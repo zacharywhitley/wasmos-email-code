@@ -45,6 +45,7 @@
 
 use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use spin::Mutex;
 use wasmcm_host::{HostedLinker, WIT_EMBEDDER_CALLBACKS_MODULE};
 use wasmtime::{Caller, Instance};
@@ -62,25 +63,28 @@ pub type ProviderCallback = Arc<
 >;
 
 /// Registry of `(provider_handle, func_idx) -> ProviderCallback`
-/// mappings. Shared behind `Arc<Mutex<_>>` so the shadowing binding's
-/// closure can consult it at call time without needing a
-/// wasmtime-store borrow.
+/// mappings. Shared behind `ArcSwap<HashMap<_,_>>` so per-call
+/// [`Self::lookup`] takes an atomic load — no mutex, no spin — and
+/// [`Self::register`] does a copy-modify-swap via `rcu`.
 ///
-/// `Mutex` (spin, matching the rest of the wasm-cm crates) not
-/// `RwLock` — call-time hits are singleton lookups; contention is
-/// negligible and single-threaded on the intended target.
+/// Registrations happen once per import at instantiate time
+/// (relatively rare, O(imports)); lookups fire on every host-call
+/// crossing (the hot path). The prior `Arc<Mutex<HashMap<_,_>>>`
+/// shape put a lock acquisition on every crossing; this shape puts
+/// it on none. Sparse-key semantics are preserved — the parent
+/// sweep considered a dense `Vec<Vec<Option<_>>>` but keeping the
+/// map avoids assumptions about how densely callers mint provider
+/// handles.
 #[derive(Clone, Default)]
 pub struct CallbackRegistry {
-    inner: Arc<Mutex<std::collections::HashMap<(u32, u32), ProviderCallback>>>,
+    inner: Arc<ArcSwap<std::collections::HashMap<(u32, u32), ProviderCallback>>>,
 }
 
 impl CallbackRegistry {
     /// Fresh empty registry.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(std::collections::HashMap::new())),
-        }
+        Self::default()
     }
 
     /// Register a callback for `(provider_handle, func_idx)`.
@@ -88,21 +92,31 @@ impl CallbackRegistry {
     /// last registration wins. Callers are expected to use
     /// distinct provider handles per interface, and distinct func
     /// indices per function within the interface.
+    ///
+    /// Implemented as copy-modify-swap over the underlying map;
+    /// concurrent registrations will retry until they win the swap.
+    /// Registration only happens at instantiate time, so contention
+    /// is negligible in practice.
     pub fn register(
         &self,
         provider_handle: u32,
         func_idx: u32,
         cb: ProviderCallback,
     ) {
-        self.inner.lock().insert((provider_handle, func_idx), cb);
+        self.inner.rcu(|old| {
+            let mut new = std::collections::HashMap::clone(old);
+            new.insert((provider_handle, func_idx), cb.clone());
+            Arc::new(new)
+        });
     }
 
     /// Look up a callback. Returns a cloned Arc so the caller can
-    /// invoke it without holding the registry lock.
+    /// invoke it without holding any registry reference. Lock-free
+    /// atomic load — no mutex.
     #[must_use]
     pub fn lookup(&self, provider_handle: u32, func_idx: u32) -> Option<ProviderCallback> {
         self.inner
-            .lock()
+            .load()
             .get(&(provider_handle, func_idx))
             .cloned()
     }
@@ -110,13 +124,13 @@ impl CallbackRegistry {
     /// Test-only: count of registered entries.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.inner.lock().len()
+        self.inner.load().len()
     }
 
     /// Test-only: any registrations at all?
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.inner.lock().is_empty()
+        self.inner.load().is_empty()
     }
 
     /// Test-only: snapshot of all registered `(provider_handle, func_idx)`
@@ -125,7 +139,7 @@ impl CallbackRegistry {
     /// (which the caller does not observe directly).
     #[must_use]
     pub fn keys(&self) -> Vec<(u32, u32)> {
-        self.inner.lock().keys().copied().collect()
+        self.inner.load().keys().copied().collect()
     }
 }
 

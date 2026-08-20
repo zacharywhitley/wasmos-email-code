@@ -12,9 +12,14 @@ name = "wasmcm_cm_host"
 wasmtime = { version = "47.0.2", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "component-model"] }
 wasmcm-host-rust = { path = "../rust" }
 anyhow = "1"
-# wasmos ADR-0026 §F.6e step 2 (2026-08-12): CallbackRegistry
-# on CmHostedLinker uses spin::Mutex to match the rest of the
-# wasm-cm crates' lock primitive.
+# CallbackRegistry on CmHostedLinker uses `ArcSwap` so the hot
+# per-call lookup path is lock-free — reads take an atomic load
+# instead of a spin.  Register (rare, at instantiate time) is a
+# clone-modify-swap on the underlying `HashMap` via `rcu`.
+arc-swap = "1"
+# The dispatcher shim closures still reuse `spin::Mutex` for
+# per-crossing scratch buffers (see `raw_extern_dispatcher` /
+# `wit_dispatcher` in `cm_hosted_linker.rs`), so the dep stays.
 spin = { workspace = true }
 # wasmos ADR-0026 §F.6e step 5 (2026-08-12): the F.4b arm needs to
 # introspect a component's declared imports before wiring an
