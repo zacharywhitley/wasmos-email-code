@@ -613,3 +613,59 @@ wasm-tools component embed --world w /tmp/counter.wit /tmp/counter.wat \
 wasm-tools component new /tmp/counter.embed.wasm \
   -o tests/fixtures/wasm/82-imported-resource.wasm
 ```
+
+## A0-multi-inst-core.wasm — multi-inst same core module (walk-correctness #3)
+
+Direct component-form WAT ([`A0-multi-inst-core.wat`](A0-multi-inst-core.wat)).
+Baseline of the multi-activation family: SAME core module `$app` is
+instantiated twice at root, each with a distinct env-bag backing a
+distinct freestanding root-level import (`log-a` / `log-b`). The
+existing per-`local_core_inst_idx` map key already disambiguates the
+reverse walk here — no fix required — but the fixture is committed
+alongside A1/A2 to cover the core-side branch (versus the nested-
+component-side multi-activation A1/A2 exercise).
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/A0-multi-inst-core.wat \
+  -o tests/fixtures/wasm/A0-multi-inst-core.wasm
+```
+
+## A1-multi-inst-nested.wasm — multi-inst same nested component (walk-correctness #3)
+
+Direct component-form WAT ([`A1-multi-inst-nested.wat`](A1-multi-inst-nested.wat)).
+Root defines a nested component `$inner` whose core module imports
+`(host, log)`. Root instantiates `$inner` TWICE with two different
+instance-typed root imports (`local:demo/log-sync`, `local:demo/log-async`)
+bound to the nested `host` arg. This produces two
+`ComponentInstance::Instantiate` records at root, both with
+`nested_path == [0]`, with different arg bags — the exact shape the
+reverse walk collapsed to a single answer before this stream. The
+`multi_inst_nested_A1_returns_union` test in
+`tests/wiring_reverse_lookup.rs` asserts the walk returns BOTH
+candidate WIT surfaces.
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/A1-multi-inst-nested.wat \
+  -o tests/fixtures/wasm/A1-multi-inst-nested.wasm
+```
+
+## A2-multi-inst-nested-async.wasm — multi-inst nested + async allow-list (walk-correctness #3)
+
+Direct component-form WAT ([`A2-multi-inst-nested-async.wat`](A2-multi-inst-nested-async.wat)).
+Structural sibling of A1, but the second activation's `host` arg is
+a freestanding root-level import named `log-async` (wrapped into a
+component-instance-from-exports). `--async-imports=log-async` uses
+the world-freestanding grammar (per
+`src/emit/async_imports.rs::AsyncImports::from_specs`) so the matcher
+matches the `($root, "log-async")` terminal reached only via the
+second activation. Without the reverse-walk widen the first
+activation's sync surface is the sole candidate the matcher sees;
+with the widen `host.log` correctly opts into the Asyncify allow-list.
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/A2-multi-inst-nested-async.wat \
+  -o tests/fixtures/wasm/A2-multi-inst-nested-async.wasm
+```
