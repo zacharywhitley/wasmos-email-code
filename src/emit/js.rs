@@ -50,6 +50,16 @@ pub fn emit_with_options(
     // annotation, not part of the generated code.
     if ctx.async_surface_seen {
         writeln!(out, "// p3: async surface detected (--async-abi={{auto|p3}})")?;
+        // Phase C C5b — advertise that top-level import wrappers now
+        // bridge Promise / AsyncIterable / Error through the scheduler's
+        // host-side helpers (`_scheduler.futureNewFromPromise`, etc.)
+        // rather than the legacy `_lowerFuture` / `_lowerStream` /
+        // `_lowerErrorContext` primitives. See
+        // docs/design-async-phase-c5b-async-lower-emit.md §Step 1.
+        writeln!(
+            out,
+            "// p3: import wrappers bridge Promise / AsyncIterable / Error via scheduler (C5b)"
+        )?;
     }
     // PR3.5d — banner listing the exact `wasm-opt` invocation + derived
     // allow-list. Consumer / Implementer roles only (transpile owns
@@ -1879,16 +1889,110 @@ fn lower_flat_scalar_return(ctx: &Ctx<'_>, ty: &Type, expr: &str) -> String {
         Type::S64 | Type::U64 => format!("BigInt({expr})"),
         Type::F32 | Type::F64 => format!("+({expr})"),
         Type::Char => format!("({expr}).codePointAt(0)"),
-        Type::ErrorContext => format!("_lowerErrorContext({expr})"),
+        Type::ErrorContext => {
+            // Phase C C5b — top-level import-wrapper position: swap the
+            // legacy `_lowerErrorContext` for the scheduler-side bridge
+            // when the world's async surface is non-empty. Sync-only
+            // worlds keep the legacy emit (byte-identical invariant).
+            // See docs/design-async-phase-c5b-async-lower-emit.md §Step 3.
+            if ctx.async_surface_seen {
+                format!("_scheduler.errorContextFromValue({expr})")
+            } else {
+                format!("_lowerErrorContext({expr})")
+            }
+        }
         Type::Id(id) => {
             let td = ctx.typedef(*id);
             match &td.kind {
-                TypeDefKind::Future(_) => format!("_lowerFuture({expr})"),
-                TypeDefKind::Stream(_) => format!("_lowerStream({expr})"),
+                TypeDefKind::Future(inner) => {
+                    if ctx.async_surface_seen {
+                        let desc = element_descriptor_pair(ctx, inner.as_ref());
+                        format!("_scheduler.futureNewFromPromise({expr}, {desc})")
+                    } else {
+                        format!("_lowerFuture({expr})")
+                    }
+                }
+                TypeDefKind::Stream(inner) => {
+                    if ctx.async_surface_seen {
+                        let desc = element_descriptor_pair(ctx, inner.as_ref());
+                        format!("_scheduler.streamNewFromAsyncIterable({expr}, {desc})")
+                    } else {
+                        format!("_lowerStream({expr})")
+                    }
+                }
                 _ => expr.into(),
             }
         }
         _ => expr.into(),
+    }
+}
+
+/// Phase C C5b — build a `{ elemLift, elemLower }` object literal that
+/// the scheduler-side bridge methods (`futureNewFromPromise` /
+/// `streamNewFromAsyncIterable`) pass through to the wire-level
+/// endpoint (`futureNew` / `streamNew`).
+///
+/// The C4 wire-level endpoints call the stored closures with a
+/// `(memory, srcPtr, dstPtr)` signature (element copy across the
+/// rendezvous). The C5b bridge additionally invokes `elemLower` with a
+/// `(memory, jsValue, dstPtr)` signature to serialise the JS value the
+/// Promise / AsyncIterable produced into a scratch memory slot before
+/// handing the pointer to `futureWrite` / `streamWrite`. Both call
+/// shapes are exercised at C5b as *shape*, not runtime — end-to-end
+/// coherence lands at C6+C8 (see docs/design-async-phase-c5b-async-
+/// lower-emit.md §"Post-C5b state").
+///
+/// `inner` is the element type of the `future<T>` / `stream<T>`; for
+/// `error-context`-adjacent unit shapes it is `None` (the caller does
+/// not descend here in that case). For unknown / complex element types
+/// the pair falls back to no-op closures — those positions are not
+/// exercised by fixtures 40-44 in the C5b snapshot set, and the
+/// aggregate/complex element migration is deferred per parent §".d.ts
+/// and future<T> / stream<T> in aggregate positions".
+fn element_descriptor_pair(ctx: &Ctx<'_>, inner: Option<&Type>) -> String {
+    let Some(ty) = inner else {
+        // Element-less future / stream (defensive — the WIT parser does
+        // not currently allow this but keep the surface total).
+        return "{ elemLift: () => {}, elemLower: () => {} }".to_string();
+    };
+    match ty {
+        Type::U8 | Type::S8 | Type::Bool => "{ \
+elemLift: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
+elemLower: (m, val, dst) => _writeU8(m, dst, val) \
+}"
+        .to_string(),
+        Type::U16 | Type::S16 => "{ \
+elemLift: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
+elemLower: (m, val, dst) => _writeU16(m, dst, val) \
+}"
+        .to_string(),
+        Type::U32 | Type::S32 | Type::Char => "{ \
+elemLift: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
+elemLower: (m, val, dst) => _writeU32(m, dst, val) \
+}"
+        .to_string(),
+        Type::U64 | Type::S64 => "{ \
+elemLift: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
+elemLower: (m, val, dst) => _writeU64(m, dst, val) \
+}"
+        .to_string(),
+        Type::F32 => "{ \
+elemLift: (m, src, dst) => _writeF32(m, dst, _readF32(m, src)), \
+elemLower: (m, val, dst) => _writeF32(m, dst, val) \
+}"
+        .to_string(),
+        Type::F64 => "{ \
+elemLift: (m, src, dst) => _writeF64(m, dst, _readF64(m, src)), \
+elemLower: (m, val, dst) => _writeF64(m, dst, val) \
+}"
+        .to_string(),
+        // Complex element types (string, record, list, ...): fall back
+        // to no-op closures. Aggregate-in-element migration is a
+        // post-C-series follow-up; the shape-only snapshot suite at
+        // C5b does not exercise these paths.
+        Type::String => "{ elemLift: () => {}, elemLower: () => {} }".to_string(),
+        Type::Id(_) => "{ elemLift: () => {}, elemLower: () => {} }".to_string(),
+        Type::ErrorContext => "{ elemLift: () => {}, elemLower: () => {} }".to_string(),
     }
 }
 
