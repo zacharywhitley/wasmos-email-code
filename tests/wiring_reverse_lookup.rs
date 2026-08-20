@@ -422,6 +422,48 @@ fn root_wire_shape_86_unknown_field_misses() {
     assert!(got.is_empty(), "got {got:?}");
 }
 
+// ─── Task #11 Gap B — plain iface func on iface-literal wire ────
+
+#[test]
+fn iface_plain_func_83_hits() {
+    // `83-iface-plain-func.wasm`: interface-literal wire
+    // (`local:demo/calc`, `double`) reaching a plain
+    // (non-method, non-resource) iface func. Guards against a
+    // regression where the Instance-typed-export scan only matches
+    // [method]-prefixed names.
+    // Core-instance layout (wit-component emitted):
+    //   * ci 0 = $local:demo/calc (FromExports of canon-lower)
+    //   * ci 1 = $main            (Instantiate $main with iface bag)
+    let got = resolve_rl(
+        "83-iface-plain-func.wasm",
+        &[],
+        1,
+        "local:demo/calc",
+        "double",
+    );
+    assert_eq!(
+        got,
+        vec![(
+            "local:demo/calc".to_string(),
+            "double".to_string(),
+        )],
+        "plain iface func on interface-literal wire must resolve \
+         to (`local:demo/calc`, `double`)",
+    );
+}
+
+#[test]
+fn iface_plain_func_83_unknown_field_misses() {
+    let got = resolve_rl(
+        "83-iface-plain-func.wasm",
+        &[],
+        1,
+        "local:demo/calc",
+        "nonexistent",
+    );
+    assert!(got.is_empty(), "got {got:?}");
+}
+
 // ─── walk-correctness #3 Step 11: forward-walk fail-loud guard ──
 
 #[test]
