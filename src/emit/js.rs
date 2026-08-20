@@ -41,6 +41,16 @@ pub fn emit_with_options(
             ctx.options.async_fallback.as_str()
         )?;
     }
+    // Phase C C5a — declare when the world's async surface is non-empty.
+    // Byte-invisible for every sync-only fixture; adds a single line
+    // near the top of `w.mjs` for any world containing `future<T>` /
+    // `stream<T>` / `async func`. Consumer + Implementer roles both
+    // share this classifier (per docs/design-async-phase-c5a-*.md §Step
+    // 1). Sits above the JS_RUNTIME block so it reads as a build
+    // annotation, not part of the generated code.
+    if ctx.async_surface_seen {
+        writeln!(out, "// p3: async surface detected (--async-abi={{auto|p3}})")?;
+    }
     // PR3.5d — banner listing the exact `wasm-opt` invocation + derived
     // allow-list. Consumer / Implementer roles only (transpile owns
     // the wasm bytes; it does not need caller-facing prep guidance).
