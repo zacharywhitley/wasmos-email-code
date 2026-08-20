@@ -392,6 +392,36 @@ fn multi_inst_nested_A2_returns_union_including_async() {
     );
 }
 
+// ─── Task #11 Gap A — jco `$root` wire fixture (positive) ──────
+
+#[test]
+fn root_wire_shape_86_hits() {
+    // `86-jco-root-shape.wasm`: literal `$root` at the core-module
+    // wire mod-name AND at the enclosing Instantiate arg-name.
+    // First fixture to prove the walker's step-1 strict compare
+    // (args[i].name == imp_mod) matches for jco's `$root`
+    // convention, not only the hand-authored `env` convention.
+    // Core-instance layout:
+    //   * ci 0 = $root_i (FromExports of $double_c)
+    //   * ci 1 = $app_i  (Instantiate $app with $root=$root_i)
+    let got = resolve_rl("86-jco-root-shape.wasm", &[], 1, "$root", "double");
+    assert_eq!(
+        got,
+        vec![("$root".to_string(), "double".to_string())],
+        "literal $root wire mod-name must walk to the freestanding \
+         WIT `double` import at the $root terminal",
+    );
+}
+
+#[test]
+fn root_wire_shape_86_unknown_field_misses() {
+    // Sanity: same fixture, unknown wire field name — no key was
+    // ever inserted for the (`$root`, `nonexistent`) pair, so the
+    // reverse walk returns an empty Vec cleanly.
+    let got = resolve_rl("86-jco-root-shape.wasm", &[], 1, "$root", "nonexistent");
+    assert!(got.is_empty(), "got {got:?}");
+}
+
 // ─── walk-correctness #3 Step 11: forward-walk fail-loud guard ──
 
 #[test]
