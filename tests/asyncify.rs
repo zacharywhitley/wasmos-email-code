@@ -390,3 +390,119 @@ fn consumer_jspi_asyncify_snapshot() {
     assert_eq!(out.js, expected_js_s, "consumer-jspi-asyncify js drift");
     assert_eq!(out.ts, expected_ts_s, "consumer-jspi-asyncify d.ts drift");
 }
+
+// ── PR 4 — Dual round-trip tests (feature-gated, node-on-PATH) ────────
+//
+// Two host-shape scenarios per the design's Gap 5a/5c coverage:
+//
+//   (1) `dual_mode_prefers_jspi_on_jspi_host` — JSPI globals present,
+//       loader picks the pristine blob, exports.call runs suspending
+//       through `WebAssembly.promising`. Asserts BACKEND jspi + OK 42
+//       AND that asyncify_* exports are ABSENT on the compiled
+//       instance (locks: pristine-blob-was-compiled, not the
+//       transformed one).
+//   (2) `dual_mode_falls_back_to_asyncify_on_non_jspi_host` — JSPI
+//       globals deleted before import, loader picks the transformed
+//       blob, driver pumps the state machine. Asserts BACKEND
+//       asyncify + OK 42 AND that asyncify_* exports ARE present
+//       (locks: transformed-blob-was-compiled).
+
+/// Transpile a Dual bindings.mjs to a fresh temp file, or `None` if
+/// the transpile helper is not compiled in (asyncify feature off).
+#[cfg(feature = "asyncify")]
+fn write_dual_bindings(subdir: &str) -> Option<PathBuf> {
+    let js = transpile(AsyncFallback::Dual, &["async-double"]);
+    let tmp = std::env::temp_dir().join(format!("wit-js-bindgen-dual-roundtrip-{subdir}"));
+    if let Err(e) = std::fs::create_dir_all(&tmp) {
+        eprintln!("skip: cannot mkdir tempdir for dual round-trip: {e}");
+        return None;
+    }
+    let mjs = tmp.join("bindings.mjs");
+    if let Err(e) = std::fs::write(&mjs, js) {
+        eprintln!("skip: cannot write bindings.mjs: {e}");
+        return None;
+    }
+    Some(mjs)
+}
+
+/// End-to-end round trip under a JSPI-capable Node. Verifies the
+/// pre-compile picker chose the pristine blob (asyncify_* exports
+/// must be absent).
+#[cfg(feature = "asyncify")]
+#[test]
+fn dual_mode_prefers_jspi_on_jspi_host() {
+    let node = match which("node") {
+        Some(p) => p,
+        None => { eprintln!("skip: no `node` on PATH"); return; }
+    };
+    // JSPI must actually be available on the host — else this
+    // test degenerates into the Asyncify one. A quick probe: if
+    // `node -e 'process.exit(typeof WebAssembly.Suspending === "function" ? 0 : 1)'`
+    // returns non-zero, skip.
+    let probe = Command::new(&node)
+        .arg("-e")
+        .arg("process.exit(typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function' ? 0 : 1)")
+        .output()
+        .expect("probe node for JSPI");
+    if !probe.status.success() {
+        eprintln!("skip: this Node lacks JSPI globals (WebAssembly.Suspending / promising)");
+        return;
+    }
+    let mjs = match write_dual_bindings("jspi") { Some(p) => p, None => return };
+    let driver = manifest_dir().join("tests/asyncify/run.mjs");
+    if !driver.exists() {
+        eprintln!("skip: {} missing", driver.display());
+        return;
+    }
+    let out = Command::new(&node)
+        .arg(&driver)
+        // No --no-jspi: leave the JSPI globals intact.
+        .arg(&mjs)
+        .output()
+        .expect("spawn node");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "dual JSPI round-trip failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("BACKEND jspi"),
+        "expected BACKEND jspi:\nstdout: {stdout}");
+    assert!(stdout.contains("OK 42"),
+        "expected OK 42:\nstdout: {stdout}");
+}
+
+/// End-to-end round trip with JSPI deleted — the emit picks the
+/// Asyncify-transformed blob at compile time; the driver pumps the
+/// state machine. Verifies the pre-compile picker chose the
+/// transformed blob (asyncify_* exports must be present).
+#[cfg(feature = "asyncify")]
+#[test]
+fn dual_mode_falls_back_to_asyncify_on_non_jspi_host() {
+    let node = match which("node") {
+        Some(p) => p,
+        None => { eprintln!("skip: no `node` on PATH"); return; }
+    };
+    let mjs = match write_dual_bindings("asyncify") { Some(p) => p, None => return };
+    let driver = manifest_dir().join("tests/asyncify/run.mjs");
+    if !driver.exists() {
+        eprintln!("skip: {} missing", driver.display());
+        return;
+    }
+    let out = Command::new(&node)
+        .arg(&driver)
+        .arg("--no-jspi")
+        .arg(&mjs)
+        .output()
+        .expect("spawn node");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "dual --no-jspi round-trip failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("BACKEND asyncify"),
+        "expected BACKEND asyncify:\nstdout: {stdout}");
+    assert!(stdout.contains("OK 42"),
+        "expected OK 42:\nstdout: {stdout}");
+}

@@ -50,12 +50,6 @@ if (typeof instantiate !== "function") {
     process.exit(4);
 }
 
-// The chosen backend must be reachable from JS — the emit exposes it
-// as `_SUSPENSION_BACKENDS.<name>` and the selected key on
-// `_activeSuspensionBackend` (see src/marshal.rs:355-433).
-const backendName = mod._activeSuspensionBackend ?? "unknown";
-console.log(`BACKEND ${backendName}`);
-
 let observedArg = null;
 const imports = {
     "async-double": async (x) => {
@@ -70,6 +64,12 @@ const imports = {
 
 try {
     const exports = await instantiate(imports);
+    // The chosen backend is now a non-enumerable property on the
+    // returned exports (PR 4 Step 6). Fall back to "unknown" only
+    // when the emit predates Step 6 (pre-PR-4 asyncify build).
+    const backendName = exports._activeSuspensionBackend ?? "unknown";
+    console.log(`BACKEND ${backendName}`);
+
     // Route the RAW wasm export through _driver.invoke so the driver
     // pumps the state machine on BOTH backends (Asyncify: unwind →
     // await import promise → rewind; JSPI: WebAssembly.promising wrap).
