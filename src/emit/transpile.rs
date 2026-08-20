@@ -1146,8 +1146,7 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                 core_module_depth = 1;
             }
             Payload::InstanceSection(reader) => {
-                let scope = w
-                    .scopes
+                w.scopes
                     .entry(path.clone())
                     .or_insert_with(ScopeWiring::default);
                 for entry in reader {
@@ -1161,14 +1160,19 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                     core_instance_index: a.index,
                                 });
                             }
-                            // Walk-correctness #3 Step 1: field exists
-                            // but not yet stamped (placeholder 0).
-                            // Step 2 replaces this with a bumped
-                            // `w.next_activation_id` before landing.
+                            // Walk-correctness #3 Step 2 — Wiring-global
+                            // monotone id so two same-module instantiates
+                            // in different scopes never collide.
+                            let activation_id = w.next_activation_id;
+                            w.next_activation_id = w.next_activation_id.saturating_add(1);
+                            let scope = w
+                                .scopes
+                                .get_mut(&path)
+                                .expect("scope inserted above");
                             scope.core_instances.push(CoreInstanceWiring::Instantiate {
                                 module_index,
                                 args: arg_vec,
-                                activation_id: 0,
+                                activation_id,
                             });
                         }
                         wasmparser::Instance::FromExports(exports) => {
@@ -1180,6 +1184,10 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                     index: e.index,
                                 });
                             }
+                            let scope = w
+                                .scopes
+                                .get_mut(&path)
+                                .expect("scope inserted above");
                             scope.core_instances.push(CoreInstanceWiring::FromExports { entries });
                         }
                     }
@@ -1427,8 +1435,7 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                 }
             }
             Payload::ComponentInstanceSection(reader) => {
-                let scope = w
-                    .scopes
+                w.scopes
                     .entry(path.clone())
                     .or_insert_with(ScopeWiring::default);
                 for entry in reader {
@@ -1440,19 +1447,25 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                         } => {
                             // Resolve the nested-component-path from
                             // the scope's nested_component_paths list.
-                            let nested_path = scope
-                                .nested_component_paths
-                                .get(component_index as usize)
-                                .cloned()
-                                .ok_or_else(|| {
-                                    anyhow!(
-                                        "transpile: component-instantiate references \
-                                         component {component_index} but scope {:?} has only \
-                                         {} nested components",
-                                        path,
-                                        scope.nested_component_paths.len()
-                                    )
-                                })?;
+                            let nested_path = {
+                                let scope = w
+                                    .scopes
+                                    .get(&path)
+                                    .expect("scope inserted above");
+                                scope
+                                    .nested_component_paths
+                                    .get(component_index as usize)
+                                    .cloned()
+                                    .ok_or_else(|| {
+                                        anyhow!(
+                                            "transpile: component-instantiate references \
+                                             component {component_index} but scope {:?} has only \
+                                             {} nested components",
+                                            path,
+                                            scope.nested_component_paths.len()
+                                        )
+                                    })?
+                            };
                             let mut arg_vec = Vec::with_capacity(args.len());
                             for a in args.iter() {
                                 arg_vec.push(ComponentInstantiateArg {
@@ -1461,15 +1474,21 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                     index: a.index,
                                 });
                             }
-                            // Walk-correctness #3 Step 1: field exists
-                            // but not yet stamped (placeholder 0).
-                            // Step 2 replaces this with a bumped
-                            // `w.next_activation_id` before landing.
+                            // Walk-correctness #3 Step 2 — Wiring-global
+                            // monotone id disambiguates two Instantiates
+                            // that share the same nested_path but supply
+                            // different arg bags.
+                            let activation_id = w.next_activation_id;
+                            w.next_activation_id = w.next_activation_id.saturating_add(1);
+                            let scope = w
+                                .scopes
+                                .get_mut(&path)
+                                .expect("scope inserted above");
                             scope.comp_instance_provenance.push(
                                 CompInstanceProv::Instantiate(ComponentInstantiationRec {
                                     nested_path,
                                     args: arg_vec,
-                                    activation_id: 0,
+                                    activation_id,
                                 }),
                             );
                         }
@@ -1482,6 +1501,10 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                     index: e.index,
                                 });
                             }
+                            let scope = w
+                                .scopes
+                                .get_mut(&path)
+                                .expect("scope inserted above");
                             scope
                                 .comp_instance_provenance
                                 .push(CompInstanceProv::FromExports { entries });
@@ -1548,7 +1571,46 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
     // types with Func-typed exports).
     extract_boundary_sigs_all_scopes(bytes, &mut w)?;
 
+    // Walk-correctness #3 Step 2 — build the reverse
+    // `nested_scope -> Vec<ActivationOf>` index. Runs after every
+    // scope's `comp_instance_provenance` is populated so an outer
+    // scope's Instantiate records are all visible. A nested scope
+    // with no entries after this pass is dead code (defined but
+    // never instantiated); consumers must treat that as an empty
+    // resolution set.
+    populate_activations_of(&mut w);
+
     Ok(w)
+}
+
+/// Walk-correctness #3 Step 2 — flatten every scope's
+/// `comp_instance_provenance` into `Wiring::activations_of`. The map
+/// key is the activated nested-scope path; each value entry names one
+/// outer-scope activation. Called once at the end of
+/// [`extract_wiring`] — the map is then stable for the remaining
+/// lifetime of the `Wiring`.
+fn populate_activations_of(w: &mut Wiring) {
+    let mut out: HashMap<Vec<u32>, Vec<ActivationOf>> = HashMap::new();
+    for (scope_path, scope) in &w.scopes {
+        for (local_idx, cip) in scope.comp_instance_provenance.iter().enumerate() {
+            if let CompInstanceProv::Instantiate(rec) = cip {
+                out.entry(rec.nested_path.clone())
+                    .or_insert_with(Vec::new)
+                    .push(ActivationOf {
+                        outer_scope: scope_path.clone(),
+                        outer_comp_inst_idx: local_idx as u32,
+                        activation_id: rec.activation_id,
+                        rec: rec.clone(),
+                    });
+            }
+        }
+    }
+    // Sort each vec by activation_id so callers get a deterministic
+    // iteration order regardless of HashMap traversal order.
+    for v in out.values_mut() {
+        v.sort_by_key(|a| a.activation_id);
+    }
+    w.activations_of = out;
 }
 
 /// Second-pass extractor: walks each component scope's type-space and
@@ -7701,5 +7763,47 @@ mod tests {
         assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
         assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+}
+
+// Walk-correctness #3 Step 2 — unit tests for activation_id stamping
+// and the `activations_of` reverse index. Uses `90-nested-simple.wasm`
+// as a single-activation baseline.
+#[cfg(test)]
+mod activation_id_tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn fixture_bytes(name: &str) -> Vec<u8> {
+        let manifest = env!("CARGO_MANIFEST_DIR");
+        let path = PathBuf::from(manifest).join("tests/fixtures/wasm").join(name);
+        fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+
+    #[test]
+    fn nested_simple_has_one_activation_at_zero() {
+        let bytes = fixture_bytes("90-nested-simple.wasm");
+        let wiring = extract_wiring(&bytes).expect("extract_wiring");
+
+        // Root scope activated by nothing.
+        assert!(
+            wiring.activations_of.get(&Vec::<u32>::new()).is_none(),
+            "root scope must never appear in activations_of"
+        );
+
+        // Nested scope [0] activated exactly once.
+        let activations = wiring
+            .activations_of
+            .get(&vec![0u32])
+            .expect("nested [0] must have at least one activation");
+        assert_eq!(activations.len(), 1, "expected exactly one activation");
+
+        // The activation_id on the entry must match the rec's field.
+        let entry = &activations[0];
+        assert_eq!(entry.activation_id, entry.rec.activation_id);
+
+        // And the outer scope is root.
+        assert_eq!(entry.outer_scope, Vec::<u32>::new());
     }
 }
