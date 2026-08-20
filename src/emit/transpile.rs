@@ -5881,11 +5881,41 @@ fn outer_scope_at_count(scope_path: &[u32], count: u32) -> Result<Vec<u32>> {
 // symmetric across all provenance variants and returns the full
 // `ResolvedResource` discriminator instead of a bare namespace.
 
+/// Walk-correctness #3 Step 3 — read every outer activation of
+/// `nested_scope` from the [`Wiring::activations_of`] reverse index.
+/// Returns an empty `Vec` for root (`Vec::new()`) OR for a nested
+/// scope defined-but-never-instantiated (dead code). Callers that
+/// need a single activation must use the guarded [`find_activating_instantiate`]
+/// singular helper below.
+fn find_activating_instantiates(
+    wiring: &Wiring,
+    nested_scope: &[u32],
+) -> Vec<(Vec<u32>, ComponentInstantiationRec)> {
+    wiring
+        .activations_of
+        .get(nested_scope)
+        .map(|v| {
+            v.iter()
+                .map(|a| (a.outer_scope.clone(), a.rec.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Locate the outer scope + `ComponentInstantiationRec` that activated
 /// `nested_scope`. Every nested scope (except root) is activated by
 /// exactly one `ComponentInstance::Instantiate` in its immediate outer
-/// scope; the walker assigns component_paths matching the invocation
-/// order, so the mapping is unique.
+/// scope on the fixtures the forward walk supports today; the walker
+/// assigns component_paths matching the invocation order, so the
+/// mapping is unique under that assumption.
+///
+/// Walk-correctness #3 Step 3 — this helper bails loud when
+/// `activations_of[nested_scope].len() != 1`. Multi-activation of a
+/// nested component is a spec-legal shape the reverse walk handles
+/// (via [`find_activating_instantiates`]), but the forward walk
+/// emitter has not yet been taught to emit per-activation core
+/// instances (see docs/design-async-phase-b-walk-correctness-3.md).
+/// Callers on the reverse-walk side must use the plural helper.
 fn find_activating_instantiate(
     wiring: &Wiring,
     nested_scope: &[u32],
@@ -5895,21 +5925,35 @@ fn find_activating_instantiate(
             "transpile: cannot find activating instantiate for the root scope"
         ));
     }
-    let outer: Vec<u32> = nested_scope[..nested_scope.len() - 1].to_vec();
-    let outer_scope = wiring.scope(&outer)?;
-    for cip in &outer_scope.comp_instance_provenance {
-        if let CompInstanceProv::Instantiate(rec) = cip {
-            if rec.nested_path == nested_scope {
-                return Ok((outer, rec.clone()));
-            }
-        }
+    let activations = find_activating_instantiates(wiring, nested_scope);
+    if activations.is_empty() {
+        let outer: Vec<u32> = nested_scope[..nested_scope.len() - 1].to_vec();
+        return Err(anyhow!(
+            "transpile: no ComponentInstance::Instantiate in outer scope {:?} \
+             with nested_path == {:?}",
+            outer,
+            nested_scope
+        ));
     }
-    Err(anyhow!(
-        "transpile: no ComponentInstance::Instantiate in outer scope {:?} \
-         with nested_path == {:?}",
-        outer,
-        nested_scope
-    ))
+    // Ambiguity: forward walk cannot pick without duplicating core-
+    // instance state. Fail loud rather than silently mis-wire the
+    // first activation.
+    debug_assert!(
+        activations.len() == 1,
+        "walk-correctness-3: multi-activation nested scope reached the singular forward walker"
+    );
+    if activations.len() > 1 {
+        let ids: Vec<u32> = activations.iter().map(|(_, r)| r.activation_id).collect();
+        return Err(anyhow!(
+            "transpile: nested scope {:?} has {} activations; forward walk cannot \
+             disambiguate (activations={:?}). Multi-activation of nested components is \
+             not yet supported by the emitter — file a bug",
+            nested_scope,
+            activations.len(),
+            ids
+        ));
+    }
+    Ok(activations.into_iter().next().unwrap())
 }
 
 // `resolve_instance_ns` — Phase 2c helper — dropped in Phase 2f
@@ -7805,5 +7849,18 @@ mod activation_id_tests {
 
         // And the outer scope is root.
         assert_eq!(entry.outer_scope, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn plural_helper_agrees_with_singular_on_single_activation() {
+        let bytes = fixture_bytes("90-nested-simple.wasm");
+        let wiring = extract_wiring(&bytes).expect("extract_wiring");
+        let plural = find_activating_instantiates(&wiring, &[0]);
+        assert_eq!(plural.len(), 1);
+        let (singular_scope, singular_rec) =
+            find_activating_instantiate(&wiring, &[0]).expect("singular find");
+        assert_eq!(plural[0].0, singular_scope);
+        assert_eq!(plural[0].1.nested_path, singular_rec.nested_path);
+        assert_eq!(plural[0].1.activation_id, singular_rec.activation_id);
     }
 }
