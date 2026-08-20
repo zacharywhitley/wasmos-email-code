@@ -419,7 +419,18 @@ struct Wiring {
     /// omit the entry (query returns `None`). Callers must therefore
     /// treat `None` as "not a WIT import in the top-level world",
     /// never as a lookup error.
-    core_import_provenance: HashMap<(Vec<u32>, u32, String, String), (String, String)>,
+    ///
+    /// Walk-correctness #3 — the value is a `BTreeSet<...>`; a
+    /// non-empty set is the resolved candidate list (size 1 in the
+    /// single-activation case, >= 2 when a nested component is
+    /// activated more than once with distinct arg bags). Callers
+    /// must treat `Some(set)` with `set.len() > 1` as the multi-
+    /// activation case and iterate every entry — the async-imports
+    /// allow-list derivation opts in the wire when ANY entry
+    /// matches. Empty sets are filtered at insertion time (so a
+    /// map hit implies at least one candidate).
+    core_import_provenance:
+        HashMap<(Vec<u32>, u32, String, String), BTreeSet<(String, String)>>,
     /// Walk-correctness #3 — monotone counter feeding `activation_id`
     /// on every `Instance::Instantiate` and every
     /// `ComponentInstance::Instantiate` observed by [`extract_wiring`].
@@ -538,21 +549,29 @@ impl Wiring {
     /// [`populate_core_import_provenance`] during `emit_with_options`,
     /// so this call is O(1) — the walker is not re-invoked at
     /// lookup time.
+    ///
+    /// Walk-correctness #3 — returns a `BTreeSet` of candidates
+    /// rather than a single pair. `None` means no map entry (canon
+    /// intrinsic / peer core-module alias / internal composed
+    /// boundary — same semantics as before). `Some(set)` always
+    /// carries at least one candidate (empty sets are filtered at
+    /// insertion). Callers with `set.len() > 1` must treat every
+    /// entry as a possible top-level WIT ancestor and union across
+    /// them; the AsyncImports allow-list opts in the wire if ANY
+    /// candidate matches.
     pub(crate) fn resolve_core_import_to_wit(
         &self,
         comp_path: &[u32],
         local_core_inst_idx: u32,
         imp_mod: &str,
         imp_field: &str,
-    ) -> Option<(&str, &str)> {
-        self.core_import_provenance
-            .get(&(
-                comp_path.to_vec(),
-                local_core_inst_idx,
-                imp_mod.to_string(),
-                imp_field.to_string(),
-            ))
-            .map(|(ns, fn_name)| (ns.as_str(), fn_name.as_str()))
+    ) -> Option<&BTreeSet<(String, String)>> {
+        self.core_import_provenance.get(&(
+            comp_path.to_vec(),
+            local_core_inst_idx,
+            imp_mod.to_string(),
+            imp_field.to_string(),
+        ))
     }
 }
 
@@ -3166,7 +3185,8 @@ fn populate_core_import_provenance(
         module_by_slot.insert((m.component_path.clone(), m.index_in_component), m);
     }
 
-    let mut out: HashMap<(Vec<u32>, u32, String, String), (String, String)> = HashMap::new();
+    let mut out: HashMap<(Vec<u32>, u32, String, String), BTreeSet<(String, String)>> =
+        HashMap::new();
     // Clone the emission order so the loop body can hold `&wiring`
     // for provenance lookups; the field itself is not mutated
     // inside the loop (only assigned to at the end).
@@ -3190,12 +3210,13 @@ fn populate_core_import_provenance(
             continue;
         };
         for (imp_mod, imp_field) in parse_core_module_imports(&module.bytes) {
-            // Walk-correctness #3 Step 4 — the walker now returns a
-            // set of candidate WIT surfaces. Until Step 5 widens the
-            // map value type, adapt by inserting the first (sorted)
-            // pair when the set is non-empty. Step 5 replaces this
-            // with a set-typed value so multi-activation wires no
-            // longer collapse.
+            // Walk-correctness #3 Step 5 — insert the full set of
+            // candidate WIT surfaces (may be size >= 2 when a
+            // nested component is activated more than once with
+            // distinct arg bags). Empty sets — walked but no WIT
+            // ancestry — are dropped so `resolve_core_import_to_wit`
+            // returning `Some(_)` always implies at least one
+            // candidate.
             let hits = resolve_core_import_walk(
                 tree,
                 wiring,
@@ -3204,10 +3225,10 @@ fn populate_core_import_provenance(
                 &imp_mod,
                 &imp_field,
             );
-            if let Some(pair) = hits.into_iter().next() {
+            if !hits.is_empty() {
                 out.insert(
                     (scope_path.clone(), *local_idx, imp_mod, imp_field),
-                    pair,
+                    hits,
                 );
             }
         }
@@ -3820,9 +3841,14 @@ pub fn wiring_reverse_lookup_for_test(
         .context("failed to detect deferred start invocations")?;
     populate_core_import_provenance(&tree, &mut wiring)
         .context("failed to populate core-import provenance map")?;
+    // Walk-correctness #3 Step 5 — resolve_core_import_to_wit now
+    // returns a set of candidates. Step 6 rewrites this shim to
+    // return the full Vec (sorted, deduped); for Step 5 we adapt by
+    // returning the first (BTreeSet-sorted) pair so existing tests
+    // continue to compile against Option<(_, _)>.
     Ok(wiring
         .resolve_core_import_to_wit(comp_path, local_core_inst_idx, imp_mod, imp_field)
-        .map(|(ns, fn_name)| (ns.to_string(), fn_name.to_string())))
+        .and_then(|set| set.iter().next().cloned()))
 }
 
 /// Extract the shim's import [0] field name from the raw core-module
