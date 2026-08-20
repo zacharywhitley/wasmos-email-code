@@ -578,6 +578,58 @@ fn iface_resource_static_84_method_still_hits() {
     );
 }
 
+// ─── Task #11 Gap E — nested walk-out to top-level WIT import ───
+
+#[test]
+fn nested_import_passthrough_95_hits() {
+    // `95-nested-import-passthrough.wasm`: root has a freestanding
+    // WIT import "log"; nested component $inner re-declares the same
+    // import. Inside $inner, "log" is canon-lowered into ci 0
+    // ($env_i, FromExports) and core module $app (ci 1 = $app_i)
+    // imports env.log. Root instantiates $inner with "log" bound to
+    // the root import.
+    //
+    // Reverse walk at inner scope [0], ci 1, ("env", "log"):
+    //   step 1: match env→$env_i via Instantiate args → CI 0.
+    //   step 2: FromExports bag exports "log" as core func $log_c
+    //           → CompFuncProv::Import at INNER scope with name "log".
+    //   step 3: Import arm → find_activating_instantiate lands on the
+    //           outer Instantiate's arg `log` → recurse at outer scope
+    //           → CompFuncProv::Import at ROOT → Some(("$root", "log")).
+    //
+    // Highest-signal gap: this is the exact walk shape PR 3's
+    // Asyncify allow-list will run against real jco output with
+    // nested-component adopts.
+    let got = resolve_rl(
+        "95-nested-import-passthrough.wasm",
+        &[0],
+        1,
+        "env",
+        "log",
+    );
+    assert_eq!(
+        got,
+        vec![("$root".to_string(), "log".to_string())],
+        "nested-scope env.log must walk out through the outer \
+         Instantiate arg to the top-level WIT freestanding import",
+    );
+}
+
+#[test]
+fn nested_import_passthrough_95_root_scope_missing() {
+    // At the root scope no core module exists (the inner scope
+    // owns $app); the wiring map holds no entry keyed on root, so
+    // the reverse walk returns an empty Vec.
+    let got = resolve_rl(
+        "95-nested-import-passthrough.wasm",
+        &[],
+        0,
+        "env",
+        "log",
+    );
+    assert!(got.is_empty(), "got {got:?}");
+}
+
 // ─── walk-correctness #3 Step 11: forward-walk fail-loud guard ──
 
 #[test]
