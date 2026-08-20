@@ -1710,4 +1710,124 @@ mod tests {
             "expected errorContextFromValue method definition in prelude, got:\n{js}"
         );
     }
+
+    // ── Emitted-body inspection: Phase C C6a per-instance scheduler
+    // map + `_lookupScheduler` helper. Load-bearing for
+    // docs/design-async-phase-c6a-scheduler-map.md §Step 5 — the new
+    // helper lives in the prelude for every async-surface fixture and
+    // is absent from every sync-only fixture; the Consumer / Implementer
+    // `instantiate()` / `createImportBag()` bodies build a
+    // `Map<instance, Scheduler>` alongside the ambient `_scheduler`
+    // alias (Option B — wrapper text stays byte-identical to C5a/C5b).
+    // The transpile-role driver test is deferred to C6d — no
+    // `emit_transpile_for_composed_async_wit` helper exists on main and
+    // no composed-async fixture lands until then.
+
+    fn emit_impl_js(wit_src: &str, world: &str) -> String {
+        let mut resolve = Resolve::default();
+        let pkg = resolve
+            .push_str(Path::new("test.wit"), wit_src)
+            .expect("parse WIT");
+        let world_id = resolve.packages[pkg]
+            .worlds
+            .values()
+            .copied()
+            .find(|w| resolve.worlds[*w].name == world)
+            .unwrap_or_else(|| panic!("world `{world}` not found in fixture"));
+        crate::emit::js::emit_with(&resolve, world_id, Role::Implementer)
+            .expect("emit impl js")
+    }
+
+    #[test]
+    fn p3_c6a_lookup_scheduler_helper_emitted_for_fixture_40() {
+        // JS_P3_SCHEDULER must contain _lookupScheduler for async surfaces.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export do-work: async func() -> future<u32>;
+                    import produce: async func() -> future<u32>;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            js.contains("function _lookupScheduler(schedulers, instance)"),
+            "expected _lookupScheduler helper in prelude, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c6a_lookup_scheduler_absent_for_sync_fixture_03_shape() {
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export log: func(msg: string);
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            !js.contains("_lookupScheduler"),
+            "sync-only fixture must not emit _lookupScheduler, got:\n{js}"
+        );
+        assert!(
+            !js.contains("_schedulers"),
+            "sync-only fixture must not emit _schedulers map, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c6a_consumer_scheduler_map_populated_for_fixture_40_shape() {
+        // instantiate() must build the map and register _instance
+        // alongside the existing C5a _scheduler binding.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export do-work: async func() -> future<u32>;
+                    import produce: async func() -> future<u32>;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            js.contains("const _schedulers = new Map();"),
+            "expected _schedulers map binding, got:\n{js}"
+        );
+        assert!(
+            js.contains("_schedulers.set(_instance, _scheduler);"),
+            "expected _schedulers registration, got:\n{js}"
+        );
+        // Option B: existing C5a wrapper text is byte-identical — no
+        // rewrite of `_scheduler.callAsyncExport(...)` at C6a.
+        assert!(
+            js.contains("_scheduler.callAsyncExport(_instance.exports[\"do-work\"]"),
+            "wrapper must still call _scheduler.callAsyncExport (Option B), got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c6a_impl_scheduler_map_binding_emitted_for_async_shape() {
+        // createImportBag(...) mirror — keyed on _mp since there's no
+        // wasm instance at bag-build time.
+        let js = emit_impl_js(
+            r#"
+                package local:demo;
+                world w {
+                    import produce: async func() -> future<u32>;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            js.contains("const _schedulers = new Map();"),
+            "expected _schedulers in impl bag, got:\n{js}"
+        );
+        assert!(
+            js.contains("_schedulers.set(_mp, _scheduler);"),
+            "expected impl registration keyed on _mp, got:\n{js}"
+        );
+    }
 }

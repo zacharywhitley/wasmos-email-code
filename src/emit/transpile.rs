@@ -5271,6 +5271,49 @@ fn emit_transpile_instantiate(
         )?;
     }
 
+    // Phase C C6a — per-instance scheduler map. One `Scheduler` per
+    // scope primary (memory/realloc sourced from the per-scope
+    // `_scopeMem` / `_scopeRealloc` registry emitted above by
+    // `emit_scope_primary_registry`); secondary instances within a
+    // scope fold into their primary's scheduler at C6a. The ambient
+    // `_scheduler` local aliases the primary instance's scheduler so
+    // every existing wrapper text below reads `_scheduler.X()`
+    // byte-identically for the single-instance shape (Option B). See
+    // docs/design-async-phase-c6a-scheduler-map.md §Step 4.
+    if ctx.async_surface_seen {
+        writeln!(out)?;
+        writeln!(
+            out,
+            "    // Phase C C6a — per-instance scheduler map. One \
+             `Scheduler` per non-null core-instance; memory/realloc \
+             sourced from the per-scope primary registry emitted \
+             above."
+        )?;
+        writeln!(out, "    const _schedulers = new Map();")?;
+        let mut keys: Vec<&Vec<u32>> = scope_primaries.keys().collect();
+        keys.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        for scope_path in keys {
+            let prim = &scope_primaries[scope_path];
+            let key = scope_key_str(scope_path);
+            writeln!(
+                out,
+                "    _schedulers.set(_instances[{g}], _makeScheduler(_instances[{g}], {{ memory: _scopeMem[{k}], realloc: _scopeRealloc[{k}] }}));",
+                g = prim.global_ci,
+                k = js_string(&key)
+            )?;
+        }
+        // Primary alias — every top-level wrapper text in
+        // emit_transpile_instantiate below reads `_scheduler.X()`
+        // (unchanged from C5a/C5b); resolve the ambient alias to the
+        // primary instance's scheduler so wrapper text stays byte-
+        // identical for the single-instance shape (all current
+        // transpile fixtures on main).
+        writeln!(
+            out,
+            "    const _scheduler = _schedulers.get(_instances[{primary_global_idx}]);"
+        )?;
+    }
+
     // PR3.5a Open Q #1 — post-instance driver bind. Mirrors the
     // Consumer emit at `emit::js::emit_instantiate`; runs after the
     // primary instance is materialised and `_memory` / `_realloc` are

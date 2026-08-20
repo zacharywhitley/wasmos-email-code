@@ -1734,4 +1734,23 @@ function _makeScheduler(instance, opts) {
         streamBufferSize: opts.streamBufferSize,
     });
 }
+
+// -----------------------------------------------------------------
+// Phase C C6a — per-instance scheduler lookup.
+//
+// Consumer + Transpile bodies build a `Map<instance, Scheduler>` and
+// populate it as they construct schedulers. Wrappers landing at C6b
+// (async intrinsics that receive a guest instance handle) call
+// `_lookupScheduler(schedulers, instance)` to resolve the right
+// scheduler for the operation. At C6a nothing calls the helper yet
+// — it is emitted so the C6b PR is a pure "wire it in" change with
+// no new prelude additions.
+//
+// Returns `null` on miss so callers can `?? _scheduler` back to the
+// ambient alias when a single-instance shape guarantees there's only
+// one scheduler in play.
+// -----------------------------------------------------------------
+function _lookupScheduler(schedulers, instance) {
+    return (schedulers && instance) ? (schedulers.get(instance) ?? null) : null;
+}
 "#;
