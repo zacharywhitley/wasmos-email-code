@@ -566,6 +566,19 @@ fn validate_no_future_stream_in_aggregates(
     f: &Function,
     label: &str,
 ) -> Result<()> {
+    // Visited set keys on (TypeId, in_aggregate) rather than TypeId
+    // alone. A typedef can be reached from BOTH a top-level position
+    // (where future<T>/stream<T> is legal) AND an aggregate position
+    // (where it must bail) inside the same function signature:
+    //
+    //   type X = future<u32>;
+    //   foo: func(a: X, b: record { c: X });
+    //
+    // Walking `a: X` inserts X with in_aggregate=false and returns
+    // Ok. Then `record.c: X` re-enters with in_aggregate=true; keying
+    // on TypeId alone would short-circuit via the visited set and
+    // silently miss the bail — the exact silent-corruption class the
+    // preflight exists to catch.
     let mut visited = IndexSet::new();
     for p in &f.params {
         walk_ty_check_agg(resolve, &p.ty, false, label, &mut visited)?;
@@ -581,7 +594,7 @@ fn walk_ty_check_agg(
     ty: &Type,
     in_aggregate: bool,
     label: &str,
-    visited: &mut IndexSet<TypeId>,
+    visited: &mut IndexSet<(TypeId, bool)>,
 ) -> Result<()> {
     if let Type::Id(id) = ty {
         walk_typedef_check_agg(resolve, *id, in_aggregate, label, visited)?;
@@ -594,9 +607,9 @@ fn walk_typedef_check_agg(
     id: TypeId,
     in_aggregate: bool,
     label: &str,
-    visited: &mut IndexSet<TypeId>,
+    visited: &mut IndexSet<(TypeId, bool)>,
 ) -> Result<()> {
-    if !visited.insert(id) {
+    if !visited.insert((id, in_aggregate)) {
         return Ok(());
     }
     let td = &resolve.types[id];
@@ -812,5 +825,186 @@ mod tests {
         assert!(AsyncFallback::Dual.needs_asyncify_transform());
         assert!(AsyncFallback::Asyncify.needs_asyncify_transform());
         assert!(!AsyncFallback::None.needs_asyncify_transform());
+    }
+
+    // ── Phase C0 aggregate-position future/stream preflight ─────────
+    //
+    // The preflight rejects future<T> / stream<T> when embedded in a
+    // record field, tuple element, variant case, option, result, or
+    // list element. Top-level future/stream in a param or result stays
+    // valid — that is the shape the P3 canonical-async ABI eventually
+    // intercepts at Phase C C4-C5b. These tests lock the discipline in
+    // an in-tree fixture so C1-C8 cannot silently regress the guard.
+
+    use std::path::Path;
+    use wit_parser::Resolve;
+
+    /// Parse `wit_src` into a Resolve, look up `world` + a top-level
+    /// function `func_name`, and run the preflight on it. Returns the
+    /// bail message on Err, or Ok(()) on pass.
+    fn preflight(wit_src: &str, world: &str, func_name: &str) -> Result<()> {
+        let mut resolve = Resolve::default();
+        let pkg = resolve
+            .push_str(Path::new("test.wit"), wit_src)
+            .expect("parse WIT");
+        let world_id = resolve.packages[pkg]
+            .worlds
+            .values()
+            .copied()
+            .find(|w| resolve.worlds[*w].name == world)
+            .unwrap_or_else(|| panic!("world `{world}` not found in fixture"));
+        let f = resolve.worlds[world_id]
+            .imports
+            .iter()
+            .chain(resolve.worlds[world_id].exports.iter())
+            .find_map(|(_, item)| match item {
+                wit_parser::WorldItem::Function(f) if f.name == func_name => Some(f),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("function `{func_name}` not found in world `{world}`"));
+        validate_no_future_stream_in_aggregates(&resolve, f, func_name)
+    }
+
+    #[test]
+    fn preflight_bails_on_future_in_record_field() {
+        let err = preflight(
+            r#"
+                package test:demo;
+                world w {
+                    record r { f: future<u32> }
+                    export foo: func(x: r);
+                }
+            "#,
+            "w",
+            "foo",
+        )
+        .expect_err("record { f: future<u32> } must bail");
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("future<T>") && msg.contains("aggregate position"),
+            "bail message must cite future<T> and aggregate position: got `{msg}`"
+        );
+        assert!(
+            msg.contains("Phase D") || msg.contains("design-async-phase-c.md"),
+            "bail message must reference Phase D / design-async-phase-c.md: got `{msg}`"
+        );
+    }
+
+    #[test]
+    fn preflight_bails_on_stream_in_variant_case() {
+        let err = preflight(
+            r#"
+                package test:demo;
+                world w {
+                    variant v { a(stream<u8>), b }
+                    export foo: func(x: v);
+                }
+            "#,
+            "w",
+            "foo",
+        )
+        .expect_err("variant { a(stream<u8>), b } must bail");
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("stream<T>"),
+            "bail must cite stream<T>: got `{msg}`"
+        );
+    }
+
+    #[test]
+    fn preflight_bails_on_future_in_list_element() {
+        preflight(
+            r#"
+                package test:demo;
+                world w {
+                    export foo: func() -> list<future<u32>>;
+                }
+            "#,
+            "w",
+            "foo",
+        )
+        .expect_err("list<future<u32>> must bail");
+    }
+
+    #[test]
+    fn preflight_bails_on_future_in_option() {
+        preflight(
+            r#"
+                package test:demo;
+                world w {
+                    export foo: func(x: option<future<u32>>);
+                }
+            "#,
+            "w",
+            "foo",
+        )
+        .expect_err("option<future<u32>> must bail");
+    }
+
+    #[test]
+    fn preflight_bails_on_future_via_typedef_reached_twice() {
+        // Regression test for the visited-set bug: the typedef `fu32`
+        // is reached from BOTH a top-level position (`a: fu32`, legal)
+        // AND an aggregate position (`b.c: fu32` via `record fr`,
+        // illegal). A visited-set keyed on TypeId alone would short-
+        // circuit the second walk and silently miss the bail — the
+        // exact silent-corruption class the preflight exists to catch.
+        //
+        // Fix: visited keyed on (TypeId, in_aggregate) so both walk
+        // contexts are visited exactly once and the aggregate arm hits
+        // the Future branch.
+        let err = preflight(
+            r#"
+                package test:demo;
+                world w {
+                    type fu32 = future<u32>;
+                    record fr { c: fu32 }
+                    export foo: func(a: fu32, b: fr);
+                }
+            "#,
+            "w",
+            "foo",
+        )
+        .expect_err("record { c: future<u32> } must bail even after top-level future<u32> walked");
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("aggregate position"),
+            "visited-set bug regressed — expected aggregate-position bail, got `{msg}`"
+        );
+    }
+
+    #[test]
+    fn preflight_accepts_top_level_future() {
+        // Top-level future<T> as a return type stays valid — that is
+        // the shape Phase C's P3 canonical-async ABI intercepts at
+        // C4-C5b. Bailing here would break the whole Phase C track.
+        preflight(
+            r#"
+                package test:demo;
+                world w {
+                    export foo: func(x: u32) -> future<u32>;
+                }
+            "#,
+            "w",
+            "foo",
+        )
+        .expect("top-level future<T> return must not bail");
+    }
+
+    #[test]
+    fn preflight_accepts_plain_sync_signature() {
+        // Sanity: no future / stream anywhere means Ok.
+        preflight(
+            r#"
+                package test:demo;
+                world w {
+                    record r { a: u32, b: string }
+                    export foo: func(x: r) -> list<u8>;
+                }
+            "#,
+            "w",
+            "foo",
+        )
+        .expect("plain sync signature must not bail");
     }
 }
