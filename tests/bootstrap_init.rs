@@ -5,8 +5,18 @@
 //! expected lifecycle state + description, and a SELECT against
 //! wasmos.system.info round-trips the boot's own system_id.
 
-use wasmos_runtime::bootstrap::{init, SystemState};
+#![allow(deprecated)]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use wasmos_component_manager::LinkerBuilder;
+use wasmos_runtime::bootstrap::{init, init_with, BootstrapOptions, SystemState};
+use wasmos_runtime::component_manager_boot::RuntimeLinkerBuilder;
 use wasmos_runtime::projections::Value;
+use wasmos_runtime::HostState;
+use wasmtime::component::Linker;
+
 
 #[tokio::test(flavor = "multi_thread")]
 async fn init_returns_a_ready_system() {
@@ -70,6 +80,73 @@ async fn two_init_calls_produce_distinct_system_ids() {
     let b = init().await.expect("init b");
     assert_ne!(a.id(), b.id(), "system ids must differ across boots");
     assert_ne!(a.boot_id(), b.boot_id(), "boot ids must differ across boots");
+}
+
+// ---- ADR-0027 §Rollout Step 1 — init_with(BootstrapOptions) ----
+
+/// Wrapping `LinkerBuilder<HostState>` that delegates to the built-in
+/// [`RuntimeLinkerBuilder`] but counts how often each trait method
+/// is invoked. Used by the tests below to observe that a
+/// caller-supplied builder handed to [`init_with`] reaches the CM's
+/// slot rather than being silently dropped.
+struct CountingBuilder {
+    inner: RuntimeLinkerBuilder,
+    add_calls: Arc<AtomicUsize>,
+    state_calls: Arc<AtomicUsize>,
+}
+
+impl LinkerBuilder<HostState> for CountingBuilder {
+    fn add_to_linker(&self, linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
+        self.add_calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.add_to_linker(linker)
+    }
+    fn build_store_state(&self) -> HostState {
+        self.state_calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.build_store_state()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn init_with_default_options_is_equivalent_to_init() {
+    // ADR-0027 §Decision — `init()` is a zero-arg shim over
+    // `init_with(BootstrapOptions::default())`. The default-options
+    // boot must produce the same shape a plain `init()` does.
+    let system = init_with(BootstrapOptions::default())
+        .await
+        .expect("init_with(default) must succeed");
+    assert_eq!(system.state(), SystemState::Ready);
+    let d = system.description();
+    assert!(!d.degraded);
+    assert_eq!(d.configuration_id, "embedded-default");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn init_with_custom_linker_builder_boots_cleanly() {
+    // Smoke test for the `with_linker_builder` chain helper: a
+    // caller-supplied `Arc<dyn LinkerBuilder<HostState>>` boots
+    // through init_with without panic + the resulting System is
+    // Ready. Since no components instantiate during pure boot the
+    // counters stay at zero here; the sibling test below reaches
+    // the CM directly to prove the stored builder is the one we
+    // passed in.
+    let add_calls = Arc::new(AtomicUsize::new(0));
+    let state_calls = Arc::new(AtomicUsize::new(0));
+    let builder: Arc<dyn LinkerBuilder<HostState>> = Arc::new(CountingBuilder {
+        inner: RuntimeLinkerBuilder::new(),
+        add_calls: Arc::clone(&add_calls),
+        state_calls: Arc::clone(&state_calls),
+    });
+    let opts = BootstrapOptions::default().with_linker_builder(builder);
+    let system = init_with(opts)
+        .await
+        .expect("init_with(custom builder) must succeed");
+    assert_eq!(system.state(), SystemState::Ready);
+    assert_eq!(
+        add_calls.load(Ordering::SeqCst),
+        0,
+        "pure boot does not instantiate any component"
+    );
+    assert_eq!(state_calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

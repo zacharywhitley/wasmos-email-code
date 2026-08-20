@@ -48,17 +48,16 @@
 //! + `add_all_to_linker`) continue to work unchanged; this module
 //! is additive scaffolding.
 //!
-//! The 2026-08-18 fork audit found that all in-tree custom-linker
-//! consumers cannot migrate to `init()` because the returned
-//! `System` doesn't expose its underlying `Linker<HostState>`.
-//! Making `init()` the sole path requires growing an optional
-//! `LinkerBuilder<S>` hook (candidate resolution (a) in
-//! `src/internal.rs` §"Open question"). The alternative is
-//! un-deprecating `internal::*` as the permanent low-level
-//! surface — candidate (b) — leaving `init()` as the SQL /
-//! service-graph API and `internal::*` as the linker API. Until
-//! one of the two is chosen, the builder-path deprecation is a
-//! signal for new callers, not a removal timeline.
+//! ADR-0027 resolves the earlier "cannot migrate to `init()`"
+//! posture: `init_with(BootstrapOptions)` accepts an optional
+//! `Arc<dyn LinkerBuilder<HostState>>` so custom-linker consumers
+//! can boot through the supported API while still populating the
+//! linker themselves. `init()` becomes `init_with(BootstrapOptions::
+//! default()).await`. The `#[deprecated]` on crate-root
+//! `HostState` / `caps::*` / `add_all_to_linker` stays as a steer to
+//! new callers — `wasmos_runtime::internal::*` is the permanent
+//! low-level home a `LinkerBuilder` impl reaches for. See
+//! `docs/adr/ADR-0027-bootstrap-linker-builder-hook.md`.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -78,7 +77,7 @@ use wasmos_component_manager::{
     Config as ComponentManagerConfig,
 };
 use crate::component_manager_boot::{RuntimeLaneDispatcher, RuntimeLinkerBuilder};
-use wasmos_component_manager::LaneDispatcher;
+use wasmos_component_manager::{LaneDispatcher, LinkerBuilder};
 #[allow(deprecated)]
 use crate::HostState;
 use wasmos_scheduler::{
@@ -718,8 +717,42 @@ pub async fn discover_configuration(ctx: &BootContext) -> DiscoveryOutcome {
 }
 
 // ---------------------------------------------------------------------
-// init() — the zero-argument entry point.
+// init() / init_with() — the top-level entry points.
 // ---------------------------------------------------------------------
+
+/// ADR-0027 §Decision — configuration for [`init_with`]. Empty by
+/// default so [`init`]'s zero-arg contract (spec §2-3) is preserved:
+/// `init()` is `init_with(BootstrapOptions::default()).await` and
+/// runs the same code path as before this ADR landed.
+///
+/// `#[non_exhaustive]` so future bootstrap knobs (a `LaneDispatcher`
+/// override, an audit-sink override) land as additive fields without
+/// a source-breaking change. Construct with [`Self::default`] and
+/// mutate the fields you care about, or use the chain-style helpers.
+#[non_exhaustive]
+#[derive(Default, Clone)]
+pub struct BootstrapOptions {
+    /// Custom `LinkerBuilder<HostState>` the bootstrap uses in place
+    /// of [`crate::component_manager_boot::RuntimeLinkerBuilder`].
+    /// `None` = use the default. See ADR-0027 §Decision (a) for the
+    /// rationale on why the hook is `Arc<dyn LinkerBuilder<HostState>>`
+    /// rather than generic over `S`.
+    pub linker_builder: Option<Arc<dyn LinkerBuilder<HostState>>>,
+}
+
+impl BootstrapOptions {
+    /// Attach a custom linker builder. Chain-style helper for the
+    /// common case; the field itself is `pub` for callers who prefer
+    /// struct-literal syntax.
+    #[must_use]
+    pub fn with_linker_builder(
+        mut self,
+        builder: Arc<dyn LinkerBuilder<HostState>>,
+    ) -> Self {
+        self.linker_builder = Some(builder);
+        self
+    }
+}
 
 /// Bring up a WasmOS instance. Zero arguments by design (spec §2-3);
 /// every configuration knob is resolved behind this boundary.
@@ -742,6 +775,17 @@ pub async fn discover_configuration(ctx: &BootContext) -> DiscoveryOutcome {
 /// call configuration-provider components (which are async imports).
 /// Slice 5's implementation is synchronous internally.
 pub async fn init() -> Result<System, InitError> {
+    init_with(BootstrapOptions::default()).await
+}
+
+/// ADR-0027 §Decision — options-carrying entry. `init()` is a
+/// zero-arg shim over this fn; the two share every step of the
+/// boot sequence documented on [`init`]. The one place a
+/// caller-supplied `LinkerBuilder<HostState>` enters the boot — it
+/// reaches [`crate::component_manager_boot::RuntimeLinkerBuilder`]'s
+/// slot on the CM's `new_with_linker_lane_and_audit` call.
+pub async fn init_with(options: BootstrapOptions) -> Result<System, InitError> {
+    let BootstrapOptions { linker_builder } = options;
     // Phase 0: bootstrap context — id assignment. Emit phase-0
     // event so the boot-events log shows the sequence starting.
     let system_id = fresh_id("sys");
@@ -792,6 +836,7 @@ pub async fn init() -> Result<System, InitError> {
                 discovery.attempts,
                 events,
                 started_at_ns,
+                linker_builder,
             ));
         }
     };
@@ -1001,6 +1046,7 @@ pub async fn init() -> Result<System, InitError> {
         Some(Arc::clone(&component_manager_audit_sink)),
         None,
         Some(capability_router),
+        linker_builder.clone(),
     )?;
     events.push(make_boot_event(
         &mut seq,
@@ -1303,8 +1349,12 @@ fn build_component_manager_with_metrics_and_audit_and_wasmcm(
         wasmcm_cm_host::component_runtime::RuntimeGuest,
     >,
     capability_router: Option<Arc<WasmosCapabilityRouter>>,
+    linker_builder: Option<Arc<dyn LinkerBuilder<HostState>>>,
 ) -> Result<Arc<ComponentManager<HostState>>, InitError> {
-    let builder = RuntimeLinkerBuilder::shared();
+    // ADR-0027 §Decision (a) — caller-supplied builder overrides the
+    // built-in `RuntimeLinkerBuilder` slot. `None` = today's default
+    // behaviour, bit-for-bit.
+    let builder = linker_builder.unwrap_or_else(RuntimeLinkerBuilder::shared);
     // ADR-0026 §Rollout F.4c — assemble the dispatcher via the
     // chained builder so both optional inputs (runtime-guest for the
     // WasmCm arm; capability-router for the F.4b caps translation)
@@ -1778,6 +1828,7 @@ fn recovery_system(
     attempts: Vec<DiscoveryAttempt>,
     boot_events: Vec<BootEventRecord>,
     started_at_ns: u64,
+    linker_builder: Option<Arc<dyn LinkerBuilder<HostState>>>,
 ) -> System {
     let recovery_cfg = SystemConfiguration {
         configuration_id: "recovery-mode".into(),
@@ -1859,6 +1910,7 @@ fn recovery_system(
         Some(Arc::clone(&recovery_component_manager_audit_sink)),
         None,
         Some(recovery_capability_router),
+        linker_builder,
     )
     .expect("component-manager engine construction infallible in practice");
     // ADR-0013 Slice-S1/S2 — recovery-mode boot wires the scheduler
