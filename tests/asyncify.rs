@@ -627,14 +627,161 @@ fn consumer_asyncify_round_trip_no_jspi() {
     );
 }
 
-// PR3.5d Implementer round-trip harness (tests/asyncify/run-implementer.mjs
-// + the paired test below) is DEFERRED until PR3.5b lands the
-// Implementer wrap-site refactor (memoryProvider.driver contract). The
-// Implementer emit currently still routes through the module-scope
-// `_suspend` primitive that calls `bindInstance(null)` — Asyncify's
-// backend hard-fails on null, so a round-trip test would fail for
-// reasons unrelated to Step 4's scope. Tracked in the design's
-// "Dependencies on other streams" and the workflow's steps_deferred.
+// ── PR3.5d Implementer round-trip (checked-in pre-asyncified fixture) ─
+
+/// End-to-end: emit Implementer bindings for `tests/asyncify/simple.wit`
+/// under `AsyncFallback::Asyncify + async_imports=["async-double"]`,
+/// then instantiate the pre-asyncified core module (checked in at
+/// `tests/fixtures/wasm/99-jspi-async-import.asyncify.wasm`) via
+/// `tests/asyncify/run-implementer.mjs`.
+///
+/// The harness drives the Implementer's `createImportBag()` flow
+/// externally (unlike Consumer's self-contained `instantiate()`):
+///   1. Compile the pre-asyncified core module.
+///   2. Build a proxy driver that satisfies the PR3.5b validation gate
+///      (`memoryProvider.driver.suspend` typeof "function"). Under JSPI
+///      the proxy delegates to `SuspensionBackends.jspi.bindInstance(null)`
+///      eagerly; under Asyncify the proxy lazily binds
+///      `SuspensionBackends.asyncify.bindInstance(instance, ...)` after
+///      instantiation completes.
+///   3. Call `createImportBag(impls, { memory, realloc, driver })`.
+///   4. `WebAssembly.instantiate` the module with that import bag.
+///   5. Route the exported `call` through `driver.invoke(fn, args)` and
+///      assert the suspending host import round-tripped its value.
+///
+/// Skipped cleanly when:
+///   * `node` is not on PATH
+///   * the pre-asyncified fixture is missing (regenerate per
+///     `tests/fixtures/wat/README.md`).
+///
+/// Not gated on the `asyncify` cargo feature — the Implementer role
+/// does NOT call `wasm-opt` (the pre-asyncified fixture is checked in),
+/// mirroring the Consumer round-trip discipline directly above.
+#[test]
+fn implementer_asyncify_round_trip_no_jspi() {
+    let node = match which("node") {
+        Some(p) => p,
+        None => {
+            eprintln!("skip: no `node` on PATH");
+            return;
+        }
+    };
+
+    let fixture = manifest_dir().join("tests/fixtures/wasm/99-jspi-async-import.asyncify.wasm");
+    if !fixture.exists() {
+        eprintln!(
+            "skip: pre-asyncified fixture missing at {} (regenerate per tests/fixtures/wat/README.md)",
+            fixture.display()
+        );
+        return;
+    }
+
+    // Emit Implementer bindings for the tiny WIT.
+    let wit = manifest_dir().join("tests/asyncify/simple.wit");
+    let (resolve, worlds) = load_wit(&wit).expect("load simple.wit");
+    let world = select_world(&resolve, &worlds, Some("simple")).expect("select simple");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["async-double"].iter().copied()).unwrap(),
+        async_fallback: AsyncFallback::Asyncify,
+        ..EmitOptions::default()
+    };
+    let js = generate_with_options(&resolve, world, Role::Implementer, opts)
+        .expect("generate implementer")
+        .js;
+
+    // Sanity: the banner + validation guard + SuspensionBackends export
+    // are all preconditions for the harness. Their absence would mean
+    // an emit regression that would surface as a confusing runtime
+    // failure downstream.
+    assert!(
+        js.contains("--- prepare-asyncify ---"),
+        "banner missing from emit — Implementer round-trip precondition failed"
+    );
+    assert!(
+        js.contains("SuspensionBackends.asyncify.bindInstance"),
+        "validation-throw pointer missing — Implementer round-trip precondition failed"
+    );
+
+    let tmp = std::env::temp_dir().join("wit-js-bindgen-implementer-roundtrip");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mjs = tmp.join("implementer.mjs");
+    std::fs::write(&mjs, js).unwrap();
+
+    let driver_path = manifest_dir().join("tests/asyncify/run-implementer.mjs");
+    if !driver_path.exists() {
+        eprintln!("skip: {} missing", driver_path.display());
+        return;
+    }
+
+    // Run the harness twice — once with JSPI globals intact (BACKEND
+    // jspi + JSPI_OK sentinel), once with them deleted (BACKEND
+    // asyncify + ASYNCIFY_OK sentinel). Each arm probes a distinct
+    // wrap-site dispatch path.
+    let run = |no_jspi: bool| -> (bool, String, String) {
+        let mut cmd = Command::new(&node);
+        cmd.arg(&driver_path);
+        if no_jspi {
+            cmd.arg("--no-jspi");
+        }
+        cmd.arg(&mjs).arg(&fixture);
+        let out = cmd.output().expect("spawn node");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    // Asyncify arm — always runs (the pre-asyncified fixture is
+    // checked in; JSPI globals are deleted inside the harness).
+    let (ok_a, stdout_a, stderr_a) = run(true);
+    assert!(
+        ok_a,
+        "implementer --no-jspi round-trip failed:\nstdout: {stdout_a}\nstderr: {stderr_a}"
+    );
+    assert!(
+        stdout_a.contains("BACKEND asyncify"),
+        "expected BACKEND asyncify under --no-jspi:\nstdout: {stdout_a}\nstderr: {stderr_a}"
+    );
+    assert!(
+        stdout_a.contains("ASYNCIFY_OK 42"),
+        "expected ASYNCIFY_OK 42 sentinel:\nstdout: {stdout_a}\nstderr: {stderr_a}"
+    );
+    assert!(
+        stdout_a.contains("OK 42"),
+        "expected OK 42:\nstdout: {stdout_a}\nstderr: {stderr_a}"
+    );
+
+    // JSPI arm — only meaningful on a Node that ships JSPI globals;
+    // skip cleanly otherwise so the test still exercises the Asyncify
+    // path on older Node builds.
+    let jspi_probe = Command::new(&node)
+        .arg("-e")
+        .arg("process.exit(typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function' ? 0 : 1)")
+        .output()
+        .expect("probe node for JSPI");
+    if !jspi_probe.status.success() {
+        eprintln!("skip JSPI arm: this Node lacks WebAssembly.Suspending / promising");
+        return;
+    }
+    let (ok_b, stdout_b, stderr_b) = run(false);
+    assert!(
+        ok_b,
+        "implementer JSPI round-trip failed:\nstdout: {stdout_b}\nstderr: {stderr_b}"
+    );
+    assert!(
+        stdout_b.contains("BACKEND jspi"),
+        "expected BACKEND jspi:\nstdout: {stdout_b}\nstderr: {stderr_b}"
+    );
+    assert!(
+        stdout_b.contains("JSPI_OK 42"),
+        "expected JSPI_OK 42 sentinel:\nstdout: {stdout_b}\nstderr: {stderr_b}"
+    );
+    assert!(
+        stdout_b.contains("OK 42"),
+        "expected OK 42:\nstdout: {stdout_b}\nstderr: {stderr_b}"
+    );
+}
 
 // ── PR3.5a snapshot fixture ────────────────────────────────────────
 
