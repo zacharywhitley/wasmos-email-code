@@ -107,12 +107,18 @@ mod binding_types;
 /// public API + its ~2650-line impl block + `SharedAsyncTaskTable`,
 /// `AsyncTaskGuard`, `WakeSink`. Extracted per rec #4.
 mod runtime_instance;
-/// `impl<E: HostEngine> Runtime<E>` — both impl blocks (~8130 lines
-/// combined) that carry the runtime's main entry surface + bind-time
-/// synthesis machinery. Split from `lib.rs` to sit adjacent to the
-/// pub struct definition itself which stays in lib.rs. Extracted per
-/// rec #4.
+/// `impl<E: HostEngine> Runtime<E>` — both impl blocks that carry the
+/// runtime's main entry surface + bind-time synthesis machinery.
+/// Split from `lib.rs` to sit adjacent to the pub struct definition
+/// itself which stays in lib.rs. Extracted per rec #4; further
+/// sibling extractions (import_validation, …) keep peeling clusters
+/// off this residual.
 mod runtime_impl;
+/// `Runtime::validate_ref_imports` — extern-type validation for
+/// caller-supplied `RefImportSource` maps. Extracted from the
+/// residual `runtime_impl.rs` per the second-pass sibling
+/// extraction of rec #4.
+mod import_validation;
 /// Nested-instantiate argument walkers — the small cluster of helpers
 /// that resolve `Alias::InstanceExport` / `Alias::CoreExport` chains
 /// into concrete arg sources feeding `Runtime::instantiate_component`
