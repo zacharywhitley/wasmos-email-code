@@ -513,6 +513,7 @@ export async function createDuckLinkDataset(
     .createWasiProvidersWithLifecycle as (opts: {
     polyfill?: unknown;
     interfaces?: readonly string[];
+    resultShapes?: Readonly<Record<string, Readonly<Record<string, "result">>>>;
   }) => Promise<{
     impls: Record<string, unknown>;
     dropDispatchers: unknown;
@@ -576,9 +577,19 @@ export async function createDuckLinkDataset(
       mkdirs: ["/.duckdb"],
     },
   });
+  // FU-4 Path B: hand the emitter's declared-return-shape map to the
+  // bridge so the throws-on-error wrap keys off the WIT contract for
+  // this binding instead of the structural fallback. The export is
+  // always present (empty `{}` for pre-Path-B bindings — see the
+  // `IMPORT_RESULT_SHAPES` comment in `libduckdb.runtime-guest.mjs`).
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const resultShapes = (bindingsMod as any).IMPORT_RESULT_SHAPES as
+    | Readonly<Record<string, Readonly<Record<string, "result">>>>
+    | undefined;
   const wasiBundle = await createWasiProvidersWithLifecycle({
     polyfill,
     interfaces: wasiInterfaces,
+    resultShapes,
   });
   const wasiImpls = wasiBundle.impls;
   const dropDispatchers = wasiBundle.dropDispatchers;

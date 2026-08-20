@@ -88,6 +88,7 @@ import {
 import type { RuntimeGuestDriver } from "./driver-types.js";
 import { parseWitFlatName, safeIdent } from "./naming.js";
 import {
+  type ImportResultShapes,
   pickWrapShape,
   wrapResultReturningFn,
 } from "./result-shape-adapter.js";
@@ -171,6 +172,19 @@ export interface BuildWasiImplsOptions {
    * When false (default) the interface joins `denied` and is omitted.
    */
   throwOnDenied?: boolean;
+  /**
+   * FU-4 Path B: the `IMPORT_RESULT_SHAPES` export of the
+   * runtime-guest binding this impls object will feed. When passed,
+   * the throws-on-error wrap decision keys off the emitter's declared
+   * contract — a fn is wrapped iff the emitter marked its return as
+   * `result<T,E>` AND its interface is throws-on-error-adapted
+   * (currently just `wasi:io/streams`). When omitted, the bridge
+   * falls back to structural inference (wrap every fn in an adapted
+   * interface minus the hand-maintained per-fn exclusion list) — the
+   * pre-Path-B behavior, preserved for bindings that were emitted
+   * before the export existed.
+   */
+  resultShapes?: ImportResultShapes;
 }
 
 /**
@@ -203,6 +217,7 @@ export async function buildWasiImpls(
 ): Promise<BuildWasiImplsResult> {
   const throwOnMissing = options?.throwOnMissing ?? false;
   const throwOnDenied = options?.throwOnDenied ?? false;
+  const resultShapes = options?.resultShapes;
 
   // Non-jco mode so raw u32 resource handles cross the boundary as
   // u32s. The runtime-guest wire tags Own/Borrow as u32 handles; the
@@ -255,15 +270,25 @@ export async function buildWasiImpls(
       if (typeof fn !== "function") continue;
       const shape = parseWitFlatName(flatName);
       const rawFn = fn as (...args: unknown[]) => unknown;
-      // Structural wrap decision (FU-4): the interface's opt-in
-      // membership in `RESULT_ADAPTED_INTERFACES`, minus per-fn
-      // `SHOULD_NOT_WRAP` exclusions, dictates whether the impl
-      // gets a `{tag,val}` folding wrap. Every fn in an adapted
-      // interface (streams today; sockets et al. in the future) is
-      // wrapped automatically — no per-fn allow-list to maintain.
-      // Fns that are already-shaped survive the wrap unchanged via
-      // structural pass-through inside `wrapResultReturningFn`.
-      const wrapShape = pickWrapShape(rawKey, flatName);
+      // Wrap decision — two modes, gated on whether the caller
+      // threaded the runtime-guest binding's `IMPORT_RESULT_SHAPES`
+      // export in via `options.resultShapes`.
+      //
+      // - FU-4 Path B (emitter map present): the emitter's declared
+      //   return-shape contract picks the fns to wrap. Absence of
+      //   an entry = not a `result<T,E>` return = no wrap. This is
+      //   the preferred path — the WIT source is the truth and no
+      //   per-fn or per-interface tables need updating when the
+      //   contract changes.
+      // - FU-4 Path A structural fallback (no emitter map): the
+      //   interface's opt-in membership in `RESULT_ADAPTED_INTERFACES`
+      //   minus per-fn `SHOULD_NOT_WRAP` exclusions. Kept for pre-
+      //   Path-B bindings.
+      //
+      // Either way, fns that are already-shaped survive the wrap
+      // unchanged via structural pass-through inside
+      // `wrapResultReturningFn`.
+      const wrapShape = pickWrapShape(rawKey, flatName, resultShapes);
       switch (shape.kind) {
         case "free": {
           // Freestanding: rekey kebab-case → lowerCamelCase to match
@@ -924,6 +949,14 @@ export interface CreateWasiProvidersOptions {
    * path does not exercise env vars.
    */
   environment?: Record<string, string>;
+  /**
+   * FU-4 Path B pass-through — forwarded verbatim to
+   * {@link buildWasiImpls}. Pass the runtime-guest binding's
+   * `IMPORT_RESULT_SHAPES` export so the throws-on-error wrap keys
+   * off the WIT-declared contract instead of the structural
+   * fallback. See {@link BuildWasiImplsOptions.resultShapes}.
+   */
+  resultShapes?: ImportResultShapes;
 }
 
 /**
@@ -1116,7 +1149,11 @@ export async function createWasiProvidersWithLifecycle(
   const { impls, dropDispatchers, missing, denied } = await buildWasiImpls(
     polyfill,
     interfaces,
-    { throwOnMissing: false, throwOnDenied: false },
+    {
+      throwOnMissing: false,
+      throwOnDenied: false,
+      resultShapes: options.resultShapes,
+    },
   );
   return { impls, dropDispatchers, missing, denied };
 }

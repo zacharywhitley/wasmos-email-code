@@ -158,28 +158,70 @@ export const RESULT_SHAPE_ADAPTERS: Readonly<
 > = Object.freeze({});
 
 /**
+ * Shape of the FU-4 Path B emitter-emitted declared-return map. The
+ * runtime-guest emitter exports one of these as `IMPORT_RESULT_SHAPES`
+ * in every `.runtime-guest.mjs` binding — outer key is the full
+ * `pkg:ns/iface@ver` string the router dispatches under (or `$root`
+ * for world-level freestanding imports); inner key is the router's
+ * `impl` lookup key (`safe_ident` for freestanding, WIT flat form for
+ * resource ops). The single value `"result"` means the fn's declared
+ * return type resolves to `result<T,E>`.
+ *
+ * Absence of an entry means the return is NOT `result<T,E>` — the
+ * bridge must not fold the impl return into `{tag, val}` for those.
+ *
+ * Passing this map into {@link pickWrapShape} (via the third param
+ * or through {@link buildWasiImpls}'s `resultShapes` option) makes
+ * the wrap decision key off the emitted contract instead of the
+ * fallback structural inference — eliminating the need for the
+ * `SHOULD_NOT_WRAP` per-fn exclusion list for that binding.
+ */
+export type ImportResultShapes = Readonly<
+  Record<string, Readonly<Record<string, "result">>>
+>;
+
+/**
  * Decide whether the polyfill fn at `(interfaceKey, flatName)`
  * should be wrapped by {@link wrapResultReturningFn} at bridge
  * time. Returns the {@link ResultErrorShape} to pass into the wrap
  * on wrap, or `undefined` when the raw fn should pass through
  * unwrapped.
  *
- * Wrap iff the interface is in {@link RESULT_ADAPTED_INTERFACES}
- * AND the flat name is NOT in the interface's
- * {@link SHOULD_NOT_WRAP} entry.
+ * Two-mode decision:
+ *
+ * 1. Emitter-map mode (FU-4 Path B). When `emitterMap` is passed —
+ *    typically the `IMPORT_RESULT_SHAPES` export of the runtime-guest
+ *    binding — wrap iff the interface is in
+ *    {@link RESULT_ADAPTED_INTERFACES} AND the emitter marks this fn
+ *    as `"result"`-returning. The declared contract does the work
+ *    the {@link SHOULD_NOT_WRAP} exclusion list did in mode 2 (a fn
+ *    returning `own<pollable>` simply has no map entry). Only the
+ *    error-shape lookup for reconstruction still consults the
+ *    per-interface table.
+ *
+ * 2. Structural fallback mode. When `emitterMap` is undefined — for
+ *    bindings emitted before FU-4 Path B, or code paths that don't
+ *    thread the map through — wrap iff the interface is in
+ *    {@link RESULT_ADAPTED_INTERFACES} AND the flat name is NOT in
+ *    the interface's {@link SHOULD_NOT_WRAP} entry.
  *
  * `interfaceKey` is the full `pkg:ns/name@ver` form the emitter
  * uses; the lookup strips `@ver` to canonical `pkg:ns/name` before
- * consulting the maps.
+ * consulting the tables. Emitter-map lookups use the full versioned
+ * key verbatim (matching what the emitter writes).
  */
 export function pickWrapShape(
   interfaceKey: string,
   flatName: string,
+  emitterMap?: ImportResultShapes,
 ): ResultErrorShape | undefined {
   const at = interfaceKey.lastIndexOf("@");
   const prefix = at >= 0 ? interfaceKey.slice(0, at) : interfaceKey;
   const shape = RESULT_ADAPTED_INTERFACES[prefix];
   if (shape === undefined) return undefined;
+  if (emitterMap !== undefined) {
+    return emitterMap[interfaceKey]?.[flatName] === "result" ? shape : undefined;
+  }
   const excluded = SHOULD_NOT_WRAP[prefix];
   if (excluded?.has(flatName)) return undefined;
   return shape;

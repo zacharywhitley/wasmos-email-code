@@ -4545,3 +4545,70 @@ export function registerHostProviders(driver, impls = {}) {
     return _handles;
 }
 
+// ---- IMPORT_RESULT_SHAPES (FU-4 Path B) ---------------------------
+
+/**
+ * Declared return-shape map for imported host-provider fns.
+ *
+ * Emitted from the WIT contract at bindgen time. Keys are the
+ * same interface-namespace strings the registerHostProviders
+ * switch uses; values are objects keyed by the router's impl
+ * lookup key. A value of `"result"` means the fn's declared
+ * return type is `result<T,E>` and the router will fold the
+ * impl return into a `{tag, val}` frame — so the bridge must
+ * wrap throws-on-error impls for these fns. Absence means
+ * the return is a bare value the router encodes directly and
+ * the bridge must NOT wrap.
+ *
+ * Consumed by `@wasmos/runtime-guest-bridge` via the
+ * `resultShapes` option to `buildWasiImpls`. Bridges built
+ * before this map existed ignore the export and fall back to
+ * structural detection.
+ */
+export const IMPORT_RESULT_SHAPES = Object.freeze({
+    "duckdb:extension/callback-dispatch@5.0.0": Object.freeze({
+        "callScalarBatchCol": "result",
+        "callAggregateCol": "result",
+        "callCastCol": "result",
+        "callScalar": "result",
+        "callTable": "result",
+    }),
+    "tvm:memory/bytes@0.1.0": Object.freeze({
+        "read": "result",
+        "write": "result",
+    }),
+    "tvm:memory/manager@0.1.0": Object.freeze({
+        "createRegion": "result",
+        "alloc": "result",
+        "dealloc": "result",
+    }),
+    "wasi:filesystem/types@0.2.9": Object.freeze({
+        "[method]descriptor.read-via-stream": "result",
+        "[method]descriptor.write-via-stream": "result",
+        "[method]descriptor.append-via-stream": "result",
+        "[method]descriptor.sync-data": "result",
+        "[method]descriptor.get-flags": "result",
+        "[method]descriptor.set-size": "result",
+        "[method]descriptor.read": "result",
+        "[method]descriptor.write": "result",
+        "[method]descriptor.read-directory": "result",
+        "[method]descriptor.sync": "result",
+        "[method]descriptor.create-directory-at": "result",
+        "[method]descriptor.stat": "result",
+        "[method]descriptor.stat-at": "result",
+        "[method]descriptor.open-at": "result",
+        "[method]descriptor.readlink-at": "result",
+        "[method]descriptor.remove-directory-at": "result",
+        "[method]descriptor.rename-at": "result",
+        "[method]descriptor.unlink-file-at": "result",
+        "[method]descriptor.metadata-hash": "result",
+        "[method]directory-entry-stream.read-directory-entry": "result",
+    }),
+    "wasi:io/streams@0.2.9": Object.freeze({
+        "[method]input-stream.read": "result",
+        "[method]output-stream.check-write": "result",
+        "[method]output-stream.write": "result",
+        "[method]output-stream.blocking-flush": "result",
+    }),
+});
+

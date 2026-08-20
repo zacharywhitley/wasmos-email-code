@@ -76,6 +76,18 @@ export interface PortableWasmBindingsModule {
     driver: PortableWasmDriver,
     instanceHandle: number,
   ): Record<string, unknown>;
+  /**
+   * FU-4 Path B declared-return-shape map. Present on bindings
+   * emitted from wit-js-bindgen with the Path B change; the loader
+   * threads this into `@wasmos/runtime-guest-bridge`'s
+   * `createWasiProvidersWithLifecycle` so throws-on-error wrapping
+   * keys off the WIT contract instead of the structural fallback.
+   * Optional — bindings emitted before Path B don't carry it, and
+   * the bridge falls back to structural inference in that case.
+   */
+  IMPORT_RESULT_SHAPES?: Readonly<
+    Record<string, Readonly<Record<string, "result">>>
+  >;
 }
 
 /**
@@ -792,7 +804,14 @@ async function loadPortableRuntimeGuestHostComponent(
     );
   }
 
-  // ---------- 3. Build the host-provider impls ----------
+  // ---------- 3. Load the runtime-guest bindings module ----------
+  // Loaded before impls-build so the FU-4 Path B `IMPORT_RESULT_SHAPES`
+  // export (when present) can feed the throws-on-error wrap decision.
+  const bindingsModule =
+    portableOptions.bindingsModule ??
+    (await loadPortableBindingsModule(manifest, entrypointBase));
+
+  // ---------- 4. Build the host-provider impls ----------
   const wasiInterfaces =
     portableOptions.wasiInterfaces ?? DEFAULT_PORTABLE_WASI_INTERFACES;
   const wasiBundle = await buildDefaultWasiImpls(
@@ -801,6 +820,7 @@ async function loadPortableRuntimeGuestHostComponent(
     portableOptions.filesystem,
     portableOptions.environment,
     portableOptions.driver !== undefined,
+    bindingsModule.IMPORT_RESULT_SHAPES,
   );
   const wasiImpls = wasiBundle.impls;
   const dropDispatchers = wasiBundle.dropDispatchers;
@@ -808,11 +828,6 @@ async function loadPortableRuntimeGuestHostComponent(
     ...wasiImpls,
     ...(portableOptions.hostImpls ?? {}),
   };
-
-  // ---------- 4. Load the runtime-guest bindings module ----------
-  const bindingsModule =
-    portableOptions.bindingsModule ??
-    (await loadPortableBindingsModule(manifest, entrypointBase));
 
   // ---------- 5. parseComponent → registerHostProviders → instantiate ----------
   let instanceHandle: number;
@@ -1240,6 +1255,9 @@ async function buildDefaultWasiImpls(
     | undefined,
   environment: Readonly<Record<string, string>> | undefined,
   driverIsStub: boolean,
+  resultShapes:
+    | Readonly<Record<string, Readonly<Record<string, "result">>>>
+    | undefined,
 ): Promise<{
   impls: Record<string, Record<string, unknown>>;
   dropDispatchers: unknown;
@@ -1273,6 +1291,9 @@ async function buildDefaultWasiImpls(
     | ((opts: {
         polyfill?: unknown;
         interfaces?: readonly string[];
+        resultShapes?: Readonly<
+          Record<string, Readonly<Record<string, "result">>>
+        >;
       }) => Promise<{
         impls: Record<string, Record<string, unknown>>;
         dropDispatchers: unknown;
@@ -1301,6 +1322,7 @@ async function buildDefaultWasiImpls(
   return await createWasiProvidersWithLifecycle({
     polyfill,
     interfaces: wasiInterfaces,
+    resultShapes,
   });
 }
 

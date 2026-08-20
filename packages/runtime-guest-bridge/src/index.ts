@@ -98,6 +98,7 @@ export {
 } from "./dispatch.js";
 
 export {
+  type ImportResultShapes,
   type ResultErrorShape,
   RESULT_ADAPTED_INTERFACES,
   RESULT_SHAPE_ADAPTERS,
