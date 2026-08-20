@@ -69,17 +69,22 @@ try {
     // exercise the wide-accept path.
     const exports = await instantiate(bytes, imports);
 
-    // Unlike the transpile-role emit (which exposes
-    // `_activeSuspensionBackend` on the returned exports via PR 4
-    // Step 6 in src/emit/transpile.rs), the Consumer emit
-    // (src/emit/js.rs) currently exposes only `_instance` and
-    // `_driver` — no backend seam. Fall back to "unknown" here rather
-    // than fail-loud; the follow-up fix (mirroring PR 4 Step 6 into
-    // the Consumer emit) is out of scope for this harness change.
-    // See the NIT 3 commit body for the audit and follow-up marker.
-    const backendName = exports._activeSuspensionBackend
-        ?? exports._instance?.exports?._activeSuspensionBackend
-        ?? "unknown";
+    // `_activeSuspensionBackend` is a mandatory non-enumerable
+    // property on the Consumer emit's returned exports — mirrored
+    // from the transpile-role seam (src/emit/transpile.rs) into
+    // src/emit/js.rs's `emit_instantiate` under the same
+    // `!async_imports.is_empty()` gate. A silent "unknown" fallback
+    // would let an emit regression slip through this harness, so
+    // fail loud instead (matches run.mjs's transpile-side check).
+    const backendName = exports._activeSuspensionBackend;
+    if (typeof backendName !== "string" || backendName.length === 0) {
+        console.error(
+            `FAIL emitted mjs did not expose \`_activeSuspensionBackend\` `
+            + `on instantiate() exports (got ${typeof backendName}: ${backendName}); `
+            + `regression against Consumer emit's backend-mirror seam.`
+        );
+        process.exit(5);
+    }
     console.log(`BACKEND ${backendName}`);
 
     // Route through _driver.invoke so both backends (Asyncify pumps
