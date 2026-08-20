@@ -134,6 +134,12 @@ mod bind_export;
 /// runtime's biggest single method (~800 lines) — extracted from
 /// `runtime_impl.rs` per rec #4 followup 4/5.
 mod canon_lower;
+/// `Runtime::synthesize_*_trampoline` — the 33 per-built-in
+/// trampoline synth methods (resource-canon, error-context,
+/// future, waitable-set, stream, task, subtask, context,
+/// backpressure). Extracted from `runtime_impl.rs` per rec #4
+/// followup 5/5.
+mod trampolines;
 /// Nested-instantiate argument walkers — the small cluster of helpers
 /// that resolve `Alias::InstanceExport` / `Alias::CoreExport` chains
 /// into concrete arg sources feeding `Runtime::instantiate_component`
