@@ -721,8 +721,10 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     const _instance_ = await WebAssembly.instantiate(module, _wasmImports);
     _instance = _instance_;
     const _backend = _selectSuspensionBackend(_instance);
+    const _memoryName = _instance.exports.memory ? "memory" : null;
+    const _reallocName = _instance.exports.cabi_realloc ? "cabi_realloc" : (_instance.exports.realloc ? "realloc" : null);
     _implDriver = (_backend !== "none" && _SUSPENSION_BACKENDS[_backend])
-        ? _SUSPENSION_BACKENDS[_backend].bindInstance(_instance, "memory", "cabi_realloc", 16384)
+        ? _SUSPENSION_BACKENDS[_backend].bindInstance(_instance, _memoryName, _reallocName, 16384)
         : { suspend: _suspend, invoke: _invoke, abortAndReset: () => {} };
     _memory = _instance.exports.memory;
     _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;

@@ -886,13 +886,29 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     // stashing its result (Risks §1 in the design).
     if !ctx.options.async_imports.is_empty() {
         writeln!(out, "    const _backend = _selectSuspensionBackend(_instance);")?;
+        // Runtime-detect the memory + realloc export names rather than
+        // hard-coding "memory" / "cabi_realloc". Guests produced by
+        // wit-component always export both, but hand-authored components
+        // can name them differently — mirrors the sibling
+        // `_realloc = _instance.exports.cabi_realloc || _instance.exports.realloc`
+        // scan below. `bindInstance` accepts a null name and validates
+        // its presence, so we surface a clear error before the driver
+        // tries to reach for an undefined export.
+        writeln!(
+            out,
+            "    const _memoryName = _instance.exports.memory ? \"memory\" : null;"
+        )?;
+        writeln!(
+            out,
+            "    const _reallocName = _instance.exports.cabi_realloc ? \"cabi_realloc\" : (_instance.exports.realloc ? \"realloc\" : null);"
+        )?;
         writeln!(
             out,
             "    _implDriver = (_backend !== \"none\" && _SUSPENSION_BACKENDS[_backend])"
         )?;
         writeln!(
             out,
-            "        ? _SUSPENSION_BACKENDS[_backend].bindInstance(_instance, \"memory\", \"cabi_realloc\", 16384)"
+            "        ? _SUSPENSION_BACKENDS[_backend].bindInstance(_instance, _memoryName, _reallocName, 16384)"
         )?;
         writeln!(
             out,
