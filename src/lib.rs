@@ -19,6 +19,15 @@ pub use component::{walk as walk_component, ComponentTree, WalkError};
 pub use emit::{AsyncFallback, AsyncImports, EmitOptions, Role};
 pub use emit::typed_client::{generate as generate_typed_client, GeneratedClient};
 
+// PR3.5c (Option E Phase B) — public library surface for the
+// `prepare-asyncify` CLI subcommand and any downstream caller that
+// wants to run the Consumer/Implementer `wasm-opt --asyncify`
+// preparation pass programmatically. `transform_bytes` is always
+// available (bails at runtime without the feature); the higher-level
+// walker helper is gated on `feature = "asyncify"`.
+pub use emit::asyncify::{prepare_component_asyncify, transform_bytes};
+pub use emit::transpile::onlylist_from_wiring_public as derive_asyncify_allowlist;
+
 // PR 2 (Option E Phase B) test-only escape hatch — reverse-look up
 // one core-side wasm `(imp_mod, imp_field)` at a specific
 // core-instance and return the WIT-space `(namespace, function_name)`

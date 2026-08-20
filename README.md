@@ -150,6 +150,42 @@ through `WebAssembly.promising(...)` — consumer-role bindings expose
 the underlying instance as a non-enumerable `exports._instance` for
 that purpose.
 
+### `prepare-asyncify` (Consumer/Implementer Asyncify prep)
+
+The `transpile` verb owns the core-wasm bytes and can run
+`wasm-opt --asyncify` against them in place when
+`--async-fallback=asyncify` is set. The `generate --role=consumer`
+and `--role=implementer` verbs do not — the emitter never sees the
+bytes. `prepare-asyncify` is the missing piece: a standalone verb
+that runs the same allow-list-driven Binaryen transform against a
+caller-supplied wasm, so a Consumer/Implementer pairing can ship an
+already-instrumented module to non-JSPI hosts.
+
+```
+# 1. Emit Consumer bindings that expect an Asyncify-transformed wasm.
+wit-js-bindgen --role=consumer \
+  --async-imports=async-double \
+  --async-fallback=asyncify \
+  path/to/world.wit -o out/
+
+# 2. Prepare the caller's core wasm with the same allow-list.
+wit-js-bindgen prepare-asyncify \
+  --async-imports=async-double \
+  path/to/module.wasm -o out/module.asyncify.wasm
+```
+
+Accepts both raw core modules and single-level components. An empty
+`--async-imports` is a no-op — the output is byte-identical to the
+input, matching the fail-soft discipline of the transpile role.
+Requires the `asyncify` cargo feature at build time OR
+`WIT_JS_BINDGEN_WASM_OPT=/path/to/wasm-opt` on the environment (a
+system Binaryen install).
+
+The same pipeline is available as a library helper
+(`wit_js_bindgen::prepare_component_asyncify`) plus
+`derive_asyncify_allowlist` for callers that want to derive the
+concrete `(mod.field)` wire-name list without running the transform.
+
 ## What this owns
 
 Takes a [WIT](https://component-model.bytecodealliance.org/design/wit.html)
