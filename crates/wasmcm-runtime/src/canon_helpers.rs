@@ -32,14 +32,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use wasmcm_canonical::{ComponentValue, ResourceHandle, MAX_FLAT_RESULTS};
-use wasmcm_ir::{
-    Component, DefValType, FuncType, PrimValType, ResourceType, TypeDef, TypeIdx, ValType,
-};
+use wasmcm_ir::{Component, ResourceType, TypeDef, TypeIdx};
 use wasmcm_host_api::Value;
 
-use crate::{
-    marshal, resolve_type_def, val_shape_of, RuntimeError, ScalarKind, ValShape,
-};
+use crate::{resolve_type_def, val_shape_of, RuntimeError, ScalarKind, ValShape};
 
 /// Build the wasmcm-host-api core [`wasmcm_host_api::FuncType`] for a
 /// canon-lower target's CM func signature, alongside the per-param /

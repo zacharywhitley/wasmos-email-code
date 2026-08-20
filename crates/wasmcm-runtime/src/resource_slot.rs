@@ -23,16 +23,14 @@
 //! `RuntimeError::UnknownResourceType` at instantiate time.
 
 use alloc::collections::BTreeMap;
-use alloc::string::String;
-use alloc::vec::Vec;
 
 use wasmcm_ir::{
-    Alias, Component, DefValType, ExternType, InstanceTypeDecl, Origin, ResourceId,
-    ResourceType, SortTag, TypeDef, TypeIdx, ValType,
+    Alias, Component, ExternType, InstanceTypeDecl, Origin, ResourceId, ResourceType, SortTag,
+    TypeDef, TypeIdx,
 };
 use wasmcm_resources::{InstanceOwner, ResourceTable};
 
-use crate::{resolve_type_def, ParentInstantiationContext, RuntimeError};
+use crate::{resolve_type_def, ParentInstantiationContext};
 
 /// The three shapes a component-level type-idx can resolve to when the
 /// resource machinery cares about "which resource identity does this

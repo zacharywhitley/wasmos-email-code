@@ -27,29 +27,26 @@
 //! sibling modules can construct / project instances during
 //! bind-time / trampoline synthesis.
 
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
-use alloc::string::{String, ToString};
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wasmcm_canonical::{
     flat_or_memory_params, flat_or_memory_results, ComponentValue, CoreValue, ParamMode,
     ResourceHandle,
 };
-use wasmcm_host_api::{FuncHandle, HostEngine, InstanceHandle, MemoryHandle, ModuleHandle, Value};
+use wasmcm_host_api::{FuncHandle, HostEngine, MemoryHandle, ModuleHandle, Value};
 use wasmcm_ir::{Component, FuncType, ResourceId, TypeIdx};
 use wasmcm_resources::{InstanceOwner, ResourceError};
 
 use crate::{
     marshal, marshal_align, marshal_size, nospin, params_tuple_layout, plan, reentrancy,
-    waitable_event, AsyncTaskTable, CallExportCoreOutcome, CanonResourceRegistry,
-    DelegateBinding, ErrorContextTable, ExportBinding, ExportBindingKind, FutureHandle,
-    FutureTable, GeneratedAdapter, HostCallbackDispatch, HostProviderId, ImportSatisfaction,
-    ImportSource, ImportedDropObservers, ImportedResourceDropObserver, InstanceResources,
-    ParamSlot, PendingPostReturn, PreemptClass, ResolvedCanonOpts, ResultSlot,
-    RuntimeCoreInstance, RuntimeError, SharedResourceRegistry, StreamHandle, StreamTable,
-    WaitableSetError, WaitableSetHandle, WaitableSetTable,
+    waitable_event, AsyncTaskTable, CallExportCoreOutcome, DelegateBinding, ExportBinding,
+    ExportBindingKind, FutureHandle, GeneratedAdapter, HostCallbackDispatch, HostProviderId,
+    ImportSatisfaction, ImportSource, ImportedResourceDropObserver, InstanceResources, ParamSlot,
+    PendingPostReturn, PreemptClass, ResolvedCanonOpts, ResultSlot, RuntimeCoreInstance,
+    RuntimeError, StreamHandle, StreamTable, WaitableSetError, WaitableSetHandle,
 };
 
 /// §15.7 (option A): per-Runtime async-task table shared across every

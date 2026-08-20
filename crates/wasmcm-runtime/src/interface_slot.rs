@@ -26,13 +26,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use wasmcm_ir::{
-    Alias, Component, DefValType, ExternType, FuncType, InstanceTypeDecl, Origin, SortTag,
-    TypeDef, TypeIdx, ValType,
+    Alias, Component, DefValType, ExternType, InstanceTypeDecl, TypeDef, TypeIdx, ValType,
 };
 
 use crate::{
-    marshal, resolve_outer_type_for_local_scope, resolve_type_def, RuntimeError,
-    SUBRES_SYNTH_BASE,
+    resolve_outer_type_for_local_scope, resolve_type_def, RuntimeError, SUBRES_SYNTH_BASE,
 };
 
 pub(crate) fn resolve_interface_func_slot(

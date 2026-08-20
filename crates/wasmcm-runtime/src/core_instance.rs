@@ -32,7 +32,7 @@ use wasmcm_adapter_gen::TypeResolver;
 use wasmcm_host_api::{FuncHandle, GlobalHandle, InstanceHandle, MemoryHandle, TableHandle};
 use wasmcm_ir::{Component, DefValType, ResourceId, TypeDef, TypeIdx};
 
-use crate::{resolve_type_def, RuntimeError, SharedResourceRegistry};
+use crate::{resolve_type_def, SharedResourceRegistry};
 
 /// Session-13 (path #1): context bundle passed from a parent
 /// component instantiation into a nested-component instantiation so

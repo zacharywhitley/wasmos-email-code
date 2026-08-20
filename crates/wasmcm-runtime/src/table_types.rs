@@ -26,7 +26,7 @@
 //! Public / `pub(crate)` visibility on every item preserved from
 //! pre-split. Nothing renamed.
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -34,7 +34,7 @@ use core::cell::UnsafeCell;
 
 use wasmcm_canonical::ComponentValue;
 use wasmcm_ir::{ResourceId, TypeIdx};
-use wasmcm_resources::{InstanceOwner, ResourceError, ResourceHandle, ResourceTable};
+use wasmcm_resources::{InstanceOwner, ResourceHandle, ResourceTable};
 
 use crate::{nospin, RuntimeError};
 

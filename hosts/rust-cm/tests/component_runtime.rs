@@ -12,8 +12,6 @@
 //! wasmcm:host/component-runtime — deferred until adapter-wasm-cm
 //! consumes the interface.
 
-use std::path::PathBuf;
-
 use wasmcm_cm_host::{
     add_component_runtime_to_linker, add_to_linker, component_runtime::RuntimeGuest,
     ComponentRuntimeHostView, CoreEngineView, DispatcherRegistry,

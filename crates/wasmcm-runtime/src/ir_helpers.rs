@@ -21,11 +21,11 @@
 //!     into a short static reason string for
 //!     `GeneratedAdapter::Deferred`
 
-use alloc::string::{String, ToString};
+use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use wasmcm_adapter_gen::GenError;
-use wasmcm_host_api::{ExternBinding, FuncHandle, ImportKey};
+use wasmcm_host_api::{ExternBinding, ImportKey};
 use wasmcm_ir::{Component, DefValType, FuncType, PrimValType, TypeDef, ValType};
 
 use crate::{

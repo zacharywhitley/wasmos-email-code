@@ -30,14 +30,13 @@
 //! root — `RuntimeInstance` remains `pub` in lib.rs.
 
 use alloc::string::String;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use wasmcm_canonical::{ComponentValue, StringEncoding};
-use wasmcm_host_api::{FuncHandle, HostFuncCallbackExt, MemoryHandle};
-use wasmcm_ir::{Component, ExternType, FuncType, SortIdx, TypeDef, TypeIdx, ValType};
+use wasmcm_host_api::{FuncHandle, MemoryHandle};
+use wasmcm_ir::{Component, ExternType, FuncType, TypeDef, TypeIdx};
 
-use crate::{marshal, resolve_type_def, RuntimeError, RuntimeInstance};
+use crate::{resolve_type_def, RuntimeError, RuntimeInstance};
 
 /// A caller-supplied satisfying source for one of a component's
 /// declared component-level imports (M7 + Wall 2 of the full-sandwich

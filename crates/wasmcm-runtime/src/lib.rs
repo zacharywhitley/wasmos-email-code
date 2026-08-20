@@ -42,30 +42,26 @@
 
 extern crate alloc;
 
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
-use alloc::string::{String, ToString};
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
-use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::AtomicUsize;
 
-use wasmcm_adapter_gen::{generate_lift_adapter, GenError, TypeResolver};
-use wasmcm_canonical::{
-    flat_or_memory_params, flat_or_memory_results, ComponentValue, CoreValue, ParamMode,
-    ResourceHandle, StringEncoding, MAX_FLAT_RESULTS,
+use wasmcm_host_api::HostEngine;
+use wasmcm_ir::{Component, TypeDef, TypeIdx};
+
+// Referenced by unit tests in `tests.rs` via `use super::*;`. Kept
+// visible at crate-root scope even though the lib body doesn't use
+// them directly — cargo can't see the test-side use during the lib
+// target build and would otherwise warn on each rebuild.
+#[cfg(test)]
+#[allow(unused_imports)]
+use {
+    alloc::collections::VecDeque,
+    alloc::string::ToString,
+    alloc::vec::Vec,
+    wasmcm_canonical::ComponentValue,
+    wasmcm_ir::{ExternType, FuncType, PrimValType, ValType},
 };
-use wasmcm_host_api::engine::HostFuncCallback;
-use wasmcm_host_api::{
-    ExternBinding, ExternImport, FuncHandle, GlobalHandle, HostEngine, ImportKey, InstanceHandle,
-    MemoryHandle, ModuleHandle, TableHandle, Value,
-};
-use wasmcm_ir::{
-    Alias, Canon, CanonOpts, Component, ComponentInstance, CoreFuncIdx, CoreGlobalIdx,
-    CoreInstance, CoreMemIdx, CoreTableIdx, DefValType, ExternType, FuncType, InstanceTypeDecl,
-    Origin, PrimValType, ResourceId, ResourceType, SortIdx, SortTag, TypeBound, TypeDef, TypeIdx,
-    ValType,
-};
-use wasmcm_resources::{InstanceOwner, ResourceError, ResourceTable};
 
 /// Runtime error taxonomy — `RuntimeError` + `ReentrancyKind`.
 /// Extracted from `lib.rs` per
@@ -212,15 +208,12 @@ pub(crate) use type_resolve::{
 pub(crate) use type_needs_memory::{
     type_walk_depth_error, type_walk_recursion_error, TYPE_WALK_RECURSION_DEPTH_CAP,
 };
-pub(crate) use type_needs_memory::{
-    func_params_need_realloc, func_signature_needs_memory, type_needs_memory,
-};
+pub(crate) use type_needs_memory::{func_params_need_realloc, func_signature_needs_memory};
 // ir_helpers re-exports — every fn is `pub(crate)` in the module,
 // unqualified here to keep the ~50 callsites unchanged.
 pub(crate) use ir_helpers::{
-    core_valtype_from_wasmparser, detect_wasi_reactor_start_shim, extern_binding_from_source,
-    extern_from_wasmparser_import, fingerprint_def_val, fingerprint_func_type,
-    fingerprint_val_type, gen_error_reason, parse_core_module_imports,
+    detect_wasi_reactor_start_shim, extern_binding_from_source, fingerprint_func_type,
+    gen_error_reason, parse_core_module_imports,
 };
 // canon_helpers re-exports — argument readers + shape bridging.
 // SUBRES_SYNTH_BASE + stream_status are also referenced from
@@ -239,10 +232,7 @@ pub(crate) use imports::{
     OuterCtx, RefImportSource, ResolvedCanonOpts,
 };
 // interface_slot re-exports.
-pub(crate) use interface_slot::{
-    extract_iface_func_names, inline_local_type_refs, inline_local_val_ref,
-    resolve_interface_func_slot,
-};
+pub(crate) use interface_slot::{extract_iface_func_names, resolve_interface_func_slot};
 // resource_slot re-exports.
 pub(crate) use resource_slot::{build_resource_id_index, resolve_resource_slot, ResourceSlot};
 // binding_types re-exports. `AdapterPolicy` is `pub` at crate root
@@ -252,18 +242,15 @@ pub use binding_types::AdapterPolicy;
 // runtime_instance re-exports. `RuntimeInstance` + `WakeSink` are
 // `pub` at crate root; the internal state family is `pub(crate)`.
 pub use runtime_instance::{RuntimeInstance, WakeSink};
-pub(crate) use runtime_instance::{AsyncTaskGuard, SharedAsyncTaskTable};
+pub(crate) use runtime_instance::SharedAsyncTaskTable;
 // arg_resolve re-exports — nested-instantiate arg walkers, all
 // `pub(crate)` in the module.
-pub(crate) use arg_resolve::{
-    canon_lift_arg_host_callback, clone_ref_import_source,
-    resolve_alias_func_arg_to_nested_instance, resolve_component_arg_source,
-};
+pub(crate) use arg_resolve::resolve_component_arg_source;
 // instance_state re-exports. `PendingPostReturn` and
 // `ImportedResourceDropObserver` are truly `pub` at crate root (both
 // are surface types callers name); the rest is `pub(crate)`.
 pub use instance_state::{ImportedResourceDropObserver, PendingPostReturn};
-pub(crate) use instance_state::{ImportedDropObservers, InstanceResources};
+pub(crate) use instance_state::InstanceResources;
 // nested_instance re-exports — all `pub(crate)`.
 pub(crate) use nested_instance::{
     feature_label, project_through_instance_chain, resolve_instance_ordinal_to_nested_idx,
@@ -299,10 +286,13 @@ pub use table_types::{
     TraceRing, WaitableSetHandle, WaitableSetTable,
 };
 use table_types::{
-    future_status, waitable_event, AsyncTaskError, AsyncTaskTable, CanonResourceRegistry,
-    ErrorContextTable, FutureError, FuturePayload, FutureSlot, SharedResourceRegistry,
-    StreamError, StreamReadObs, StreamSlot, StreamWriteObs, WaitableSetError, WaitableSetSlot,
+    future_status, waitable_event, AsyncTaskTable, CanonResourceRegistry, ErrorContextTable,
+    SharedResourceRegistry, StreamReadObs, StreamWriteObs, WaitableSetError,
 };
+// See the `#[cfg(test)]` block near the top of the file for the story.
+#[cfg(test)]
+#[allow(unused_imports)]
+use table_types::{AsyncTaskError, FutureError};
 
 /// The portable runtime.
 ///

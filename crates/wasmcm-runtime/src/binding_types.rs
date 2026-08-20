@@ -34,14 +34,13 @@
 //! it was `pub` pre-split — `AdapterPolicy` stays `pub` and is
 //! re-exported at crate root).
 
-use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use wasmcm_canonical::{ComponentValue, StringEncoding};
 use wasmcm_host_api::{FuncHandle, InstanceHandle, ModuleHandle, Value};
-use wasmcm_ir::{Component, FuncType, PrimValType, TypeIdx, ValType};
+use wasmcm_ir::{Component, FuncType, PrimValType, ValType};
 
 use crate::{marshal, plan, ResolvedCanonOpts, RuntimeError};
 

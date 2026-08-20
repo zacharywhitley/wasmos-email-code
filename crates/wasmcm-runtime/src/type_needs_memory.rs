@@ -22,7 +22,7 @@
 use alloc::vec::Vec;
 
 use wasmcm_canonical::MAX_FLAT_RESULTS;
-use wasmcm_ir::{Component, DefValType, FuncType, PrimValType, TypeDef, TypeIdx, ValType};
+use wasmcm_ir::{Component, FuncType, PrimValType, TypeDef, TypeIdx, ValType};
 
 use crate::{marshal, resolve_type_def, resolve_type_def_through_aliases, RuntimeError};
 

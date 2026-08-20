@@ -49,69 +49,59 @@
 //! commit before this extraction so the impl methods reach them
 //! from a sibling file.
 
-use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use wasmcm_adapter_gen::{generate_lift_adapter, GenError};
-use wasmcm_canonical::{
-    flat_or_memory_params, flat_or_memory_results, ComponentValue, CoreValue, ParamMode,
-    ResourceHandle, StringEncoding, MAX_FLAT_RESULTS,
-};
+use wasmcm_adapter_gen::generate_lift_adapter;
+use wasmcm_canonical::{ComponentValue, CoreValue};
 use wasmcm_host_api::engine::HostFuncCallback;
 use wasmcm_host_api::{
     ExternBinding, ExternImport, FuncHandle, GlobalHandle, HostEngine, ImportKey,
-    InstanceHandle, MemoryHandle, ModuleHandle, TableHandle, Value,
+    MemoryHandle, ModuleHandle, TableHandle, Value,
 };
 use wasmcm_ir::{
     Alias, Canon, CanonOpts, Component, ComponentInstance, CoreFuncIdx, CoreGlobalIdx,
-    CoreInstance, CoreMemIdx, CoreTableIdx, DefValType, ExternType, FuncType, InstanceTypeDecl,
-    Origin, PrimValType, ResourceId, ResourceType, SortIdx, SortTag, TypeBound, TypeDef,
-    TypeIdx, ValType,
+    CoreInstance, CoreMemIdx, CoreTableIdx, DefValType, ExternType, FuncType, Origin,
+    PrimValType, ResourceId, ResourceType, SortIdx, SortTag, TypeBound, TypeDef, TypeIdx,
+    ValType,
 };
-use wasmcm_resources::{InstanceOwner, ResourceError, ResourceTable};
+use wasmcm_resources::InstanceOwner;
 
 use crate::{
     // Sibling modules (for `foo::bar` in-body references)
-    canon_helpers, marshal, nospin, plan, reentrancy,
+    marshal, nospin, plan, reentrancy,
     // Function re-exports at crate root
-    ComponentTypeResolver, core_valtype_from_wasmparser, detect_wasi_reactor_start_shim,
-    extern_binding_from_source, extern_from_wasmparser_import, feature_label,
-    fingerprint_def_val, fingerprint_func_type,
-    fingerprint_val_type, gen_error_reason, inline_local_type_refs, inline_local_val_ref,
-    is_scalar_prim, parse_core_module_imports, resolve_interface_func_slot,
-    resolve_outer_type_for_local_scope, resolve_resource_slot, resolve_type_def,
-    resolve_type_def_alias_ref, resolve_type_def_through_aliases, string_encoding_tag,
-    val_shape_of, project_instance_body_type_export_inlined,
+    ComponentTypeResolver, detect_wasi_reactor_start_shim, extern_binding_from_source,
+    feature_label, fingerprint_func_type, gen_error_reason, is_scalar_prim,
+    parse_core_module_imports, resolve_interface_func_slot, resolve_resource_slot,
+    resolve_type_def, resolve_type_def_alias_ref, string_encoding_tag, val_shape_of,
     // Type re-exports at crate root
-    AdapterCacheEntry, AdapterCacheKey, AdapterDirection, AdapterPolicy, AsyncTaskGuard,
-    CanonResourceRegistry, DefValFingerprint, DelegateBinding, ExportBinding,
-    ExportBindingKind, FuncTypeFingerprint, GeneratedAdapter, HostCallbackDispatch,
-    HostCallbackMemory, HostProviderId, ImportedInstance, ImportedFuncBinding,
-    ImportSatisfaction, ImportSource, InlineCoreInstance, InstanceExportBinding,
-    InstanceResources, LocalBinding, LowerCoreSignature, NestedInstancePath, OuterCtx,
-    ParamSlot, ParentInstantiationContext, RefImportSource, ResolvedCanonOpts, ResourceSlot,
-    ResultSlot, RuntimeCoreInstance, Runtime, RuntimeError, RuntimeInstance, ScalarKind,
-    SharedAsyncTaskTable, SharedResourceRegistry, SignatureCache, ValShape,
+    AdapterCacheEntry, AdapterCacheKey, AdapterDirection, AdapterPolicy,
+    CanonResourceRegistry, DelegateBinding, ExportBinding, ExportBindingKind,
+    GeneratedAdapter, HostCallbackDispatch, HostCallbackMemory, ImportedInstance,
+    ImportedFuncBinding, ImportSatisfaction, ImportSource, InlineCoreInstance,
+    InstanceExportBinding, InstanceResources, LocalBinding, LowerCoreSignature,
+    NestedInstancePath, OuterCtx, ParentInstantiationContext, RefImportSource,
+    ResolvedCanonOpts, ResourceSlot, RuntimeCoreInstance, Runtime, RuntimeError,
+    RuntimeInstance, SharedResourceRegistry, SignatureCache, ValShape,
     AsyncTaskTable, ErrorContextTable, FutureTable, PreemptClass, StreamTable,
     WaitableSetTable, WaitableSetError, StreamReadObs, StreamWriteObs,
     // More function re-exports
     any_shape_needs_memory, build_resource_id_index, component_func_ty_to_core,
-    component_value_to_scalar, resolve_component_arg_source, resolve_instance_ordinal_to_nested_idx,
-    resolve_instance_ordinal_to_nested_path,
+    component_value_to_scalar, resolve_component_arg_source,
+    resolve_instance_ordinal_to_nested_idx, resolve_instance_ordinal_to_nested_path,
     context_valtype_to_host, core_valtype_of, export_ascribed_func_type,
     extract_iface_func_names, func_params_need_realloc, func_signature_needs_memory,
-    marshal_align, marshal_size, pack_stream_result, params_tuple_layout,
-    read_future_handle_arg, read_future_read_write_args, read_handle_arg,
-    read_handle_u32_arg, read_ptr_len_args, read_rep_arg, read_stream_handle_arg,
-    read_stream_read_write_args, read_waitable_join_args, read_waitable_set_handle_arg,
-    read_waitable_set_mem_args, rep_value_to_core, resource_rep_core_ty,
-    scalar_value_to_component, shim_ascribed_func_type, type_needs_memory,
+    pack_stream_result, read_future_handle_arg, read_future_read_write_args,
+    read_handle_arg, read_handle_u32_arg, read_ptr_len_args, read_rep_arg,
+    read_stream_handle_arg, read_stream_read_write_args, read_waitable_join_args,
+    read_waitable_set_handle_arg, read_waitable_set_mem_args, rep_value_to_core,
+    resource_rep_core_ty, scalar_value_to_component, shim_ascribed_func_type,
     // Const + module re-exports
-    stream_status, future_status, waitable_event, SUBRES_SYNTH_BASE,
+    stream_status, future_status, waitable_event,
     // Trace helper
     trace_record,
 };
