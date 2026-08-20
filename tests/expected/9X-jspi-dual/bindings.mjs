@@ -672,19 +672,7 @@ const _preferredBackend = _selectBlob();
 // Asyncify driver when present (Phase B PR 3+); otherwise a lazy-error backend that
 // throws only when a suspending call is actually invoked. See docs/design-async-phase-b.md.
 
-// --async-fallback=dual requested. Phase B (wasm-opt --asyncify integration)
-// is not yet wired; the module still loads on non-JSPI hosts, but only
-// invocations that would suspend throw the lazy per-call error until the
-// driver ships. See docs/design-async-phase-b.md.
-if (typeof globalThis !== "undefined"
-    && (typeof WebAssembly === "undefined"
-        || typeof WebAssembly.Suspending !== "function")) {
-    if (globalThis.console && typeof globalThis.console.warn === "function") {
-        globalThis.console.warn("wit-js-bindgen: --async-fallback=dual was requested but no "
-            + "Asyncify driver is bundled yet (Phase B PR 3+). Non-JSPI hosts will throw "
-            + "at the first actual suspending call. See docs/design-async-phase-b.md.");
-    }
-}
+export const SuspensionBackends = Object.freeze({ jspi: _SUSPENSION_BACKENDS.jspi, asyncify: _SUSPENSION_BACKENDS.asyncify });
 
 // Base64 → Uint8Array. Kept inline (no Node/browser assumption).
 function _b64ToU8(b64) {
@@ -699,19 +687,24 @@ function _b64ToU8(b64) {
 }
 
 const _module_bytes_0 = _b64ToU8(
-    "AGFzbQEAAAABBgFgAX8BfwIUAQNlbnYMYXN5bmMtZG91YmxlAAADAgEABQMBAAEHEQIEY2FsbAAB" +
-    "Bm1lbW9yeQIACggBBgAgABAACwAYBG5hbWUABANhcHABCwIAAmFkAQRjYWxs" +
+    "AGFzbQEAAAABDgJgAX8Bf2AEf39/fwF/AhQBA2Vudgxhc3luYy1kb3VibGUAAAMDAgABBQMBAAIG" +
+    "BwF/AUGACAsHIAMGbWVtb3J5AgAEY2FsbAABDGNhYmlfcmVhbGxvYwACCkkCBgAgABAAC0ABAn8j" +
+    "ACACQQFraiACQQFrQX9zcSIEIANqIgUkAAJAIAU/AEEQdE0NACAFPwBBEHRrQf//A2pBEHZAABoL" +
+    "IAQLAGsEbmFtZQAEA2FwcAEZAwACYWQBBGNhbGwCDGNhYmlfcmVhbGxvYwIxAQIGAAdvbGRfcHRy" +
+    "AQhvbGRfc2l6ZQIFYWxpZ24DCG5ld19zaXplBANwdHIFA2VuZAMHAQIBAAJvawcHAQAEYnVtcA==" +
     ""
 );
 const _module_bytes_0_asyncify = _b64ToU8(
-    "AGFzbQEAAAABEQRgAX8Bf2ABfwBgAABgAAF/AhQBA2Vudgxhc3luYy1kb3VibGUAAAMGBQABAgED" +
-    "BQMBAAEGCwJ/AUEAC38BQQALB4QBBwRjYWxsAAEGbWVtb3J5AgAVYXN5bmNpZnlfc3RhcnRfdW53" +
-    "aW5kAAIUYXN5bmNpZnlfc3RvcF91bndpbmQAAxVhc3luY2lmeV9zdGFydF9yZXdpbmQABBRhc3lu" +
-    "Y2lmeV9zdG9wX3Jld2luZAADEmFzeW5jaWZ5X2dldF9zdGF0ZQAFCvEBBZ8BAQF/IwBBAkYEQCMB" +
-    "IwEoAgBBBGs2AgAjASgCACgCACEACwJ/IwBBAkYEfyMBIwEoAgBBBGs2AgAjASgCACgCAAUgAQtB" +
-    "ACMAG0UEQCAAEAAhAUEAIwBBAUYNARogASEACyMARQRAIAAPCwALIQEjASgCACABNgIAIwEjASgC" +
-    "AEEEajYCACMBKAIAIAA2AgAjASMBKAIAQQRqNgIAQQALGQBBASQAIAAkASMBKAIAIwEoAgRLBEAA" +
-    "CwsVAEEAJAAjASgCACMBKAIESwRAAAsLGQBBAiQAIAAkASMBKAIAIwEoAgRLBEAACwsEACMACw==" +
+    "AGFzbQEAAAABGQVgAX8Bf2ABfwBgBH9/f38Bf2AAAGAAAX8CFAEDZW52DGFzeW5jLWRvdWJsZQAA" +
+    "AwcGAAIBAwEEBQMBAAIGEQN/AUGACAt/AUEAC38BQQALB5MBCAZtZW1vcnkCAARjYWxsAAEMY2Fi" +
+    "aV9yZWFsbG9jAAIVYXN5bmNpZnlfc3RhcnRfdW53aW5kAAMUYXN5bmNpZnlfc3RvcF91bndpbmQA" +
+    "BBVhc3luY2lmeV9zdGFydF9yZXdpbmQABRRhc3luY2lmeV9zdG9wX3Jld2luZAAEEmFzeW5jaWZ5" +
+    "X2dldF9zdGF0ZQAGCq4CBp8BAQF/IwFBAkYEQCMCIwIoAgBBBGs2AgAjAigCACgCACEACwJ/IwFB" +
+    "AkYEfyMCIwIoAgBBBGs2AgAjAigCACgCAAUgAQtBACMBG0UEQCAAEAAhAUEAIwFBAUYNARogASEA" +
+    "CyMBRQRAIAAPCwALIQEjAigCACABNgIAIwIjAigCAEEEajYCACMCKAIAIAA2AgAjAiMCKAIAQQRq" +
+    "NgIAQQALPAAjACACQQFraiACQQFrQX9zcSIBIANqIgAkAD8AQRB0IABJBEAgAD8AQRB0a0H//wNq" +
+    "QRB2QAAaCyABCxkAQQEkASAAJAIjAigCACMCKAIESwRAAAsLFQBBACQBIwIoAgAjAigCBEsEQAAL" +
+    "CxkAQQIkASAAJAIjAigCACMCKAIESwRAAAsLBAAjAQs=" +
     ""
 );
 
@@ -732,9 +725,21 @@ const _align_handle = 4;
 
 export async function instantiate(imports = {}) {
     let _memory, _realloc, _instance;
+    let _implDriver;
+    const _driver = {
+        suspend: (asyncFn) => {
+            if (_SUSPENSION_BACKENDS.jspi) return new WebAssembly.Suspending(asyncFn);
+            return function () { return _implDriver.suspend(asyncFn).apply(null, arguments); };
+        },
+        invoke: (exportFn) => {
+            if (_SUSPENSION_BACKENDS.jspi) return _SUSPENSION_BACKENDS.jspi.bindInstance(null).invoke(exportFn);
+            return function () { return _implDriver.invoke(exportFn, arguments); };
+        },
+        abortAndReset: () => { if (_implDriver) _implDriver.abortAndReset(); },
+    };
     const _wasmImports = {};
     _wasmImports["$root"] = {};
-    _wasmImports["$root"]["async-double"] = _suspend(async (...args) => {
+    _wasmImports["$root"]["async-double"] = _driver.suspend(async (...args) => {
         return ((await ((imports["async-double"]) ?? (() => { throw new Error("missing import: async-double"); }))((args[0] >>> 0)))) | 0;
     });
 
@@ -770,6 +775,12 @@ export async function instantiate(imports = {}) {
     _instance = { exports: Object.assign(Object.create(null), _instances[1]) };
     _memory = _instance.exports["memory"];
     _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;
+    const _backend = _selectSuspensionBackend(_instance);
+    const _memoryName = _instance.exports.memory ? "memory" : null;
+    const _reallocName = _instance.exports.cabi_realloc ? "cabi_realloc" : (_instance.exports.realloc ? "realloc" : null);
+    _implDriver = (_backend !== "none" && _SUSPENSION_BACKENDS[_backend])
+        ? _SUSPENSION_BACKENDS[_backend].bindInstance(_instance, _memoryName, _reallocName, 16384)
+        : { suspend: _suspend, invoke: _invoke, abortAndReset: () => {} };
     // Phase 2h — alias `_scopeMem["root"]` to the module-scope primary so top-level export trampolines can source from root.
     _scopeMem["root"] = _memory;
     _scopeRealloc["root"] = _realloc;
@@ -780,6 +791,7 @@ export async function instantiate(imports = {}) {
     };
     Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     Object.defineProperty(_exports, "_instances", { value: _instances, enumerable: false });
+    Object.defineProperty(_exports, "_driver", { value: _driver, enumerable: false });
     Object.defineProperty(_exports, "_activeSuspensionBackend", { value: _preferredBackend, enumerable: false });
     return _exports;
 }
