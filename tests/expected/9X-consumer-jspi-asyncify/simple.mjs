@@ -657,20 +657,6 @@ _SUSPENSION_BACKENDS.asyncify = (() => {
 // Asyncify driver when present (Phase B PR 3+); otherwise a lazy-error backend that
 // throws only when a suspending call is actually invoked. See docs/design-async-phase-b.md.
 
-// --async-fallback=asyncify requested. Phase B (wasm-opt --asyncify integration)
-// is not yet wired; the module still loads on non-JSPI hosts, but only
-// invocations that would suspend throw the lazy per-call error until the
-// driver ships. See docs/design-async-phase-b.md.
-if (typeof globalThis !== "undefined"
-    && (typeof WebAssembly === "undefined"
-        || typeof WebAssembly.Suspending !== "function")) {
-    if (globalThis.console && typeof globalThis.console.warn === "function") {
-        globalThis.console.warn("wit-js-bindgen: --async-fallback=asyncify was requested but no "
-            + "Asyncify driver is bundled yet (Phase B PR 3+). Non-JSPI hosts will throw "
-            + "at the first actual suspending call. See docs/design-async-phase-b.md.");
-    }
-}
-
 export const SuspensionBackends = Object.freeze({ jspi: _SUSPENSION_BACKENDS.jspi, asyncify: _SUSPENSION_BACKENDS.asyncify });
 
 const _size_prim_string = 8;

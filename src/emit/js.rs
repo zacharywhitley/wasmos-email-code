@@ -8,7 +8,7 @@ use wit_parser::{
     TypeDefKind, TypeId, Variant, WorldId,
 };
 
-use super::{AsyncFallback, Ctx, EmitOptions, ResourceInfo, Role};
+use super::{Ctx, EmitOptions, ResourceInfo, Role};
 use crate::marshal::{JS_RUNTIME, JS_SUSPENSION_REGISTRY};
 use crate::names::{safe_ident, safe_type};
 
@@ -61,7 +61,6 @@ pub fn emit_with_options(
             writeln!(out)?;
         }
         emit_suspension_guard(&mut out)?;
-        emit_async_fallback_notice(ctx.options.async_fallback, &mut out)?;
     }
     // PR3.5a — expose the suspension backend registry so external
     // callers can build their own driver via
@@ -132,70 +131,6 @@ pub(crate) fn emit_suspension_guard(out: &mut String) -> Result<()> {
         "// throws only when a suspending call is actually invoked. See docs/design-async-phase-b.md."
     )?;
     writeln!(out)?;
-    Ok(())
-}
-
-/// Phase A stub. `--async-fallback=asyncify` and `dual` are accepted
-/// by the CLI for surface stability but the wasm-opt transform
-/// pipeline is not yet wired (Phase B PR 3+). Emit a JS `console.warn`
-/// at module load when a caller chose one of those modes so a build
-/// that expected Firefox / Safari to actually suspend does not fail
-/// silently — it still fails, but with a discoverable message.
-pub(crate) fn emit_async_fallback_notice(
-    fallback: AsyncFallback,
-    out: &mut String,
-) -> Result<()> {
-    match fallback {
-        AsyncFallback::None => {}
-        AsyncFallback::Asyncify | AsyncFallback::Dual => {
-            writeln!(
-                out,
-                "// --async-fallback={} requested. Phase B (wasm-opt --asyncify integration)",
-                fallback.as_str()
-            )?;
-            writeln!(
-                out,
-                "// is not yet wired; the module still loads on non-JSPI hosts, but only"
-            )?;
-            writeln!(
-                out,
-                "// invocations that would suspend throw the lazy per-call error until the"
-            )?;
-            writeln!(out, "// driver ships. See docs/design-async-phase-b.md.")?;
-            writeln!(
-                out,
-                "if (typeof globalThis !== \"undefined\""
-            )?;
-            writeln!(
-                out,
-                "    && (typeof WebAssembly === \"undefined\""
-            )?;
-            writeln!(
-                out,
-                "        || typeof WebAssembly.Suspending !== \"function\")) {{"
-            )?;
-            writeln!(
-                out,
-                "    if (globalThis.console && typeof globalThis.console.warn === \"function\") {{"
-            )?;
-            writeln!(
-                out,
-                "        globalThis.console.warn(\"wit-js-bindgen: --async-fallback={} was requested but no \"",
-                fallback.as_str()
-            )?;
-            writeln!(
-                out,
-                "            + \"Asyncify driver is bundled yet (Phase B PR 3+). Non-JSPI hosts will throw \""
-            )?;
-            writeln!(
-                out,
-                "            + \"at the first actual suspending call. See docs/design-async-phase-b.md.\");"
-            )?;
-            writeln!(out, "    }}")?;
-            writeln!(out, "}}")?;
-            writeln!(out)?;
-        }
-    }
     Ok(())
 }
 

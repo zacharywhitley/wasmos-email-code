@@ -110,10 +110,9 @@ use wit_parser::{Resolve, WorldId};
 
 use crate::component::{detect_reactor_exports, detect_wasi_reactor_start_shim, walk, ComponentTree};
 use crate::emit::js::{
-    emit_async_fallback_notice, emit_export_body, emit_import_body, emit_import_body_mem,
-    emit_imported_resource_binds, emit_scoped_ctor_body, emit_scoped_method_body,
-    emit_suspension_backends_export, emit_suspension_guard, emit_type_helpers, js_string,
-    suspending_wrap, SuspendSite,
+    emit_export_body, emit_import_body, emit_import_body_mem, emit_imported_resource_binds,
+    emit_scoped_ctor_body, emit_scoped_method_body, emit_suspension_backends_export,
+    emit_suspension_guard, emit_type_helpers, js_string, suspending_wrap, SuspendSite,
 };
 use crate::emit::{Ctx, EmitOptions};
 use wit_parser::Function;
@@ -306,7 +305,6 @@ pub fn emit_with_options(
             writeln!(out)?;
         }
         emit_suspension_guard(&mut out)?;
-        emit_async_fallback_notice(ctx.options.async_fallback, &mut out)?;
         // PR3.5a Open Q #1 — expose the suspension-backend registry so
         // external callers who own their own instantiation can build a
         // per-instance driver via
