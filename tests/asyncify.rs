@@ -819,3 +819,197 @@ fn asyncify_single_blob_shape_unchanged_by_pr4() {
         "Asyncify-single-blob compile line must be the plain form"
     );
 }
+
+// ── PR3.5b Implementer-role emit tests ─────────────────────────────
+
+/// Implementer-role emit against the same tiny `simple.wit` fixture
+/// the Consumer PR3.5a snapshot uses. Under `AsyncFallback::Asyncify`
+/// the wrap sites route through `_mp.driver.suspend(...)` and the
+/// entry-point validation demands `memoryProvider.driver`.
+fn emit_implementer(fallback: AsyncFallback, specs: &[&str]) -> String {
+    let wit = manifest_dir().join("tests/asyncify/simple.wit");
+    let (resolve, worlds) = load_wit(&wit).expect("load simple.wit");
+    let world = select_world(&resolve, &worlds, Some("simple")).expect("select simple");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(specs.iter().copied()).unwrap(),
+        async_fallback: fallback,
+        ..EmitOptions::default()
+    };
+    generate_with_options(&resolve, world, Role::Implementer, opts)
+        .expect("generate implementer")
+        .js
+}
+
+/// Under `--async-fallback=asyncify` with a non-empty `--async-imports`,
+/// `createImportBag` must throw at entry when the caller forgot to
+/// hand us a driver via `memoryProvider.driver`. The message must
+/// name both the config field (`memoryProvider.driver`) AND the
+/// construction path (`SuspensionBackends.asyncify.bindInstance`) so
+/// callers can wire it up without opening the emit source. Design
+/// Risks §4.
+#[test]
+fn implementer_missing_driver_throws_under_asyncify() {
+    let js = emit_implementer(AsyncFallback::Asyncify, &["async-double"]);
+    assert!(
+        js.contains("createImportBag: --async-fallback=asyncify was configured at generate time"),
+        "expected entry-point throw message under Asyncify\nemit:\n{js}"
+    );
+    assert!(
+        js.contains("memoryProvider.driver"),
+        "throw message must name the memoryProvider.driver field\nemit:\n{js}"
+    );
+    assert!(
+        js.contains("SuspensionBackends.asyncify.bindInstance"),
+        "throw message must point at SuspensionBackends.asyncify.bindInstance\nemit:\n{js}"
+    );
+    // Guard-condition text must match the shape the wrap sites need:
+    // presence + `.suspend` function.
+    assert!(
+        js.contains("!memoryProvider.driver || typeof memoryProvider.driver.suspend !== \"function\""),
+        "expected structural guard on memoryProvider.driver + typeof suspend === function\nemit:\n{js}"
+    );
+}
+
+/// Under Asyncify/Dual the Implementer wrap sites emit
+/// `_mp.driver.suspend(...)` (the driver the caller must now supply).
+/// Under None the same sites keep the module-scope `_suspend(...)`
+/// primitive — byte-invariance for the JSPI-only path.
+#[test]
+fn implementer_wrap_sites_use_provider_driver() {
+    let js_async = emit_implementer(AsyncFallback::Asyncify, &["async-double"]);
+    assert!(
+        js_async.contains("_mp.driver.suspend("),
+        "expected _mp.driver.suspend( in Implementer emit under Asyncify\nemit:\n{js_async}"
+    );
+    // Wrap sites must NOT fall back to the module-scope `_suspend(`
+    // primitive under Asyncify — `_suspend`'s `bindInstance(null)`
+    // trips Asyncify's isAvailable(null)==false path.
+    assert!(
+        !js_async.contains("_wasmImports[\"$root\"][\"async-double\"] = _suspend("),
+        "implementer wrap site must not emit legacy _suspend( under Asyncify\nemit:\n{js_async}"
+    );
+
+    // Under None, `_mp.driver` must NOT appear — the field is
+    // optional (byte-invariance with pre-PR3.5b None output) and any
+    // wrap remains on the module-scope primitive.
+    let js_none = emit_implementer(AsyncFallback::None, &["async-double"]);
+    assert!(
+        !js_none.contains("_mp.driver"),
+        "implementer emit under None must not reference _mp.driver\nemit:\n{js_none}"
+    );
+    assert!(
+        js_none.contains("_wasmImports[\"$root\"][\"async-double\"] = _suspend("),
+        "expected legacy _suspend( at implementer wrap site under None\nemit:\n{js_none}"
+    );
+}
+
+/// Under `AsyncFallback::None` the `memoryProvider.driver` field is
+/// optional and neither the validation branch nor any wrap-site
+/// reference to `_mp.driver` may appear. This is the byte-invariance
+/// guarantee the design promises Implementer callers running on the
+/// JSPI-only path.
+#[test]
+fn implementer_driver_field_optional_under_none() {
+    let js = emit_implementer(AsyncFallback::None, &["async-double"]);
+    assert!(
+        !js.contains("createImportBag: --async-fallback=asyncify"),
+        "None-mode Implementer emit must not include the Asyncify entry-point throw\nemit:\n{js}"
+    );
+    assert!(
+        !js.contains("_mp.driver"),
+        "None-mode Implementer emit must not reference _mp.driver\nemit:\n{js}"
+    );
+}
+
+/// `SuspensionBackends` is a top-level `export const` when the
+/// Implementer emit was configured with a non-empty `--async-imports`
+/// (mirrors the Consumer emit gate). Absent when async_imports is
+/// empty. Design §Scope "Runtime: add a top-level export const
+/// SuspensionBackends ... when async_imports non-empty and role ∈
+/// {Consumer, Implementer}".
+#[test]
+fn implementer_exposes_suspension_backends_export() {
+    let js_on = emit_implementer(AsyncFallback::Asyncify, &["async-double"]);
+    assert!(
+        js_on.contains("export const SuspensionBackends = Object.freeze("),
+        "expected SuspensionBackends export in Implementer emit under non-empty --async-imports\nemit:\n{js_on}"
+    );
+    let js_off = emit_implementer(AsyncFallback::None, &[]);
+    assert!(
+        !js_off.contains("SuspensionBackends"),
+        "SuspensionBackends must NOT appear when Implementer --async-imports is empty\nemit:\n{js_off}"
+    );
+}
+
+/// End-to-end snapshot fixture — locks the full new Implementer emit
+/// shape (validation block + `_mp.driver.suspend` wrap sites +
+/// `SuspensionBackends` export) so any drift is caught in one place.
+/// BLESS=1 to regenerate.
+#[test]
+fn implementer_jspi_asyncify_snapshot() {
+    let wit = manifest_dir().join("tests/asyncify/simple.wit");
+    let (resolve, worlds) = load_wit(&wit).expect("load simple.wit");
+    let world = select_world(&resolve, &worlds, Some("simple")).expect("select simple");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["async-double"].iter().copied()).unwrap(),
+        async_fallback: AsyncFallback::Asyncify,
+        ..EmitOptions::default()
+    };
+    let out = generate_with_options(&resolve, world, Role::Implementer, opts)
+        .expect("generate implementer-jspi-asyncify snapshot");
+
+    let expected_root = manifest_dir()
+        .join("tests/expected/9X-implementer-jspi-asyncify");
+    let expected_js = expected_root.join(format!("{}.impl.mjs", out.world_name));
+    let expected_ts = expected_root.join(format!("{}.impl.d.ts", out.world_name));
+
+    if std::env::var("BLESS").is_ok() {
+        std::fs::create_dir_all(&expected_root).unwrap();
+        std::fs::write(&expected_js, &out.js).unwrap();
+        std::fs::write(&expected_ts, &out.ts).unwrap();
+        return;
+    }
+
+    let expected_js_s = std::fs::read_to_string(&expected_js)
+        .expect("expected 9X-implementer-jspi-asyncify mjs missing (run with BLESS=1)");
+    let expected_ts_s = std::fs::read_to_string(&expected_ts)
+        .expect("expected 9X-implementer-jspi-asyncify d.ts missing (run with BLESS=1)");
+    assert_eq!(out.js, expected_js_s, "implementer-jspi-asyncify js drift");
+    assert_eq!(out.ts, expected_ts_s, "implementer-jspi-asyncify d.ts drift");
+}
+
+// ── Bonus: `_invoke` primitive (src/marshal.rs) shape guardrail ────
+
+/// Bonus fix — `_invoke` in `JS_SUSPENSION_REGISTRY` had the same
+/// `.apply-on-Promise` shape the per-instance driver `.invoke` façade
+/// carried before PR3.5a Fix B. `_SUSPENSION_BACKENDS.asyncify.bindInstance(null).invoke(exportFn)`
+/// returns a Promise (async fn), so chaining an implicit
+/// `.apply(null, ...)` off the return via `_invoke(fn)(args)` throws
+/// at the first non-JSPI wasm→JS boundary. Fixed by wrapping the
+/// Asyncify branch in a callable that forwards `arguments` as the
+/// SECOND parameter to `bindInstance(null).invoke`, mirroring the
+/// per-instance driver façade shape.
+///
+/// Only reached from the none-backend fallback shim today (no live
+/// crash path), but the wrong shape is fragile — assert the correct
+/// shape is inlined and the buggy shape cannot resurface.
+#[test]
+fn invoke_primitive_wraps_asyncify_branch_in_callable() {
+    let js = emit_consumer(AsyncFallback::Asyncify, &["async-double"]);
+    // The corrected _invoke primitive dispatches to a JSPI direct-
+    // return branch and an Asyncify wrap-in-callable branch. Assert
+    // the wrap-in-callable branch is present and passes `arguments`
+    // as the SECOND parameter (matches JS_ASYNCIFY_DRIVER's
+    // `invoke(exportFn, args)` signature).
+    assert!(
+        js.contains(".bindInstance(null).invoke(exportFn, arguments)"),
+        "expected _invoke primitive to forward arguments as the SECOND parameter to bindInstance(null).invoke(...)\nemit:\n{js}"
+    );
+    // Regression guard: the naked `bindInstance(null).invoke(exportFn)`
+    // return would leak a Promise up to the caller and trap the
+    // caller's implicit `.apply(...)` call.
+    assert!(
+        !js.contains("return _SUSPENSION_BACKENDS[backend].bindInstance(null).invoke(exportFn);"),
+        "regression: _invoke primitive must not return a bare Promise (Asyncify branch)\nemit:\n{js}"
+    );
+}

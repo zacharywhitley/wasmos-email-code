@@ -468,14 +468,23 @@ function _suspend(asyncFn) {
 
 // `_invoke` wraps a wasm export the caller wants to `await`. On JSPI
 // hosts, `_SUSPENSION_BACKENDS.jspi.invoke(...)` routes through
-// `WebAssembly.promising`; on non-JSPI hosts it returns the export
-// unchanged (a sync export that never suspends works fine, and any
-// suspending import it transitively reaches would throw via
-// `_suspend`'s lazy-error path above).
+// `WebAssembly.promising` (returns a callable that returns a Promise
+// when invoked); on non-JSPI hosts it returns the export unchanged (a
+// sync export that never suspends works fine, and any suspending
+// import it transitively reaches would throw via `_suspend`'s
+// lazy-error path above). The Asyncify backend's `invoke(exportFn,
+// args)` is async and returns a Promise directly, taking `args` as its
+// SECOND parameter — chaining `_invoke(fn)(args)` off a naked
+// `bindInstance(null).invoke(fn)` return would call `(args)` on that
+// Promise. Wrap the Asyncify branch in a callable that forwards
+// `arguments` as the SECOND parameter, mirroring the per-instance
+// driver façade shape in `emit_instantiate` (see
+// `src/emit/js.rs::emit_instantiate` PR3.5a Fix B).
 function _invoke(exportFn) {
     const backend = _selectSuspensionBackend(null);
     if (backend === "none") return exportFn;
-    return _SUSPENSION_BACKENDS[backend].bindInstance(null).invoke(exportFn);
+    if (backend === "jspi") return _SUSPENSION_BACKENDS.jspi.bindInstance(null).invoke(exportFn);
+    return function () { return _SUSPENSION_BACKENDS[backend].bindInstance(null).invoke(exportFn, arguments); };
 }
 "#;
 
