@@ -82,11 +82,15 @@ try {
         ?? "unknown";
     console.log(`BACKEND ${backendName}`);
 
-    // Route through _driver.invoke so both backends (Asyncify pumps
-    // the state machine; JSPI uses WebAssembly.promising) run the
-    // full suspend/rewind cycle. Consumer emit exposes _driver as a
-    // non-enumerable property on the returned exports (PR3.5a).
-    const result = await exports._driver.invoke(exports._instance.exports.call)(21);
+    // Task #16: `_exports["call"]` is auto-wrapped through
+    // `_driver.invoke(...)` at emit time (see
+    // docs/design-async-phase-b-export-autowrap.md §Emit shape),
+    // so callers can `await exports.call(21)` directly on both JSPI
+    // and Asyncify hosts. The prior double-hop through
+    // `exports._driver.invoke(exports._instance.exports.call)` is
+    // no longer required — dropping it here is the harness half of
+    // the auto-wrap acceptance criterion.
+    const result = await exports.call(21);
     if (observedArg !== 21) {
         console.error(`FAIL async impl received ${observedArg}, expected 21`);
         process.exit(6);
