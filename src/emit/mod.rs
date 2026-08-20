@@ -56,10 +56,25 @@ pub enum AsyncFallback {
     /// unavailable. Ships one instrumented wasm; JSPI hosts skip the
     /// state machine.
     Asyncify,
-    /// (Phase B PR 4 — stub in PR 1.) Emit two wasm artifacts — an
-    /// unmodified one and an Asyncify-transformed one — and have the
-    /// loader pick the appropriate one for the host. Zero cost on
-    /// JSPI hosts, larger dist bundle overall.
+    /// Two-blob layout — the emitted `.mjs` inlines BOTH the pristine
+    /// (untransformed) core-wasm bytes AND an Asyncify-transformed
+    /// copy, side by side as base64. A pre-compile `_selectBlob()`
+    /// picker (JSPI globals present → pristine; else → transformed)
+    /// decides which blob is fed to `WebAssembly.compile` at load
+    /// time, so JSPI hosts pay zero Asyncify overhead while non-JSPI
+    /// hosts still get a working suspension backend.
+    ///
+    /// The flag is meaningful only for the `transpile` verb — it owns
+    /// the core-wasm bytes end-to-end. The `generate` verb's
+    /// consumer / implementer roles degrade to Asyncify semantics with
+    /// a CLI warning (they never see the bytes). The `runtime-guest`
+    /// role hard-errors because its byte-frame codec has no place for
+    /// a JSPI/Asyncify split.
+    ///
+    /// Tradeoff: roughly doubles the transpile `.mjs` payload
+    /// (pristine + transformed blobs are both inlined). Users
+    /// optimising for size should pick single-mode Asyncify. See
+    /// `docs/design-async-phase-b.md` for the two-blob rationale.
     Dual,
 }
 
@@ -82,6 +97,17 @@ impl AsyncFallback {
     /// the driver + wire bindInstance).
     pub fn needs_asyncify_transform(self) -> bool {
         matches!(self, Self::Asyncify | Self::Dual)
+    }
+
+    /// True when the emitter must inline BOTH the pristine and the
+    /// Asyncify-transformed core-wasm bytes as two side-by-side base64
+    /// blobs, plus a pre-compile `_selectBlob()` picker. Consumed by
+    /// [`crate::emit::transpile`]'s pristine-sidecar preservation and
+    /// two-variant `emit_module_byte_blobs` gate. Only `Dual` returns
+    /// `true`; `Asyncify` runs the transform in place (one blob) and
+    /// `None` skips the transform entirely.
+    pub fn ships_both_module_variants(self) -> bool {
+        matches!(self, Self::Dual)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -609,4 +635,24 @@ fn handle_slug(owner_ns: Option<&str>, wit_name: &str) -> String {
         None => "$root".to_string(),
     };
     format!("{ns}__{name}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ships_both_module_variants_only_true_for_dual() {
+        assert!(AsyncFallback::Dual.ships_both_module_variants());
+        assert!(!AsyncFallback::Asyncify.ships_both_module_variants());
+        assert!(!AsyncFallback::None.ships_both_module_variants());
+    }
+
+    #[test]
+    fn needs_asyncify_transform_includes_dual() {
+        // Dual still runs the transform (against the second blob).
+        assert!(AsyncFallback::Dual.needs_asyncify_transform());
+        assert!(AsyncFallback::Asyncify.needs_asyncify_transform());
+        assert!(!AsyncFallback::None.needs_asyncify_transform());
+    }
 }
