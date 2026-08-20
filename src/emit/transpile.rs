@@ -420,6 +420,40 @@ struct Wiring {
     /// treat `None` as "not a WIT import in the top-level world",
     /// never as a lookup error.
     core_import_provenance: HashMap<(Vec<u32>, u32, String, String), (String, String)>,
+    /// Walk-correctness #3 — monotone counter feeding `activation_id`
+    /// on every `Instance::Instantiate` and every
+    /// `ComponentInstance::Instantiate` observed by [`extract_wiring`].
+    /// Bumped once per record; ids are Wiring-global so a mismatch
+    /// across scopes never collides.
+    next_activation_id: u32,
+    /// Walk-correctness #3 — reverse index from a nested-component
+    /// scope path to every outer-scope activation that instantiated
+    /// it. Populated after [`extract_wiring`] returns (before
+    /// [`populate_core_import_provenance`]). A nested scope with an
+    /// empty vector is defined but never activated — dead code — and
+    /// consumers must treat that as an empty resolution set. Root
+    /// (`Vec::new()`) is never present in the map (nothing activates
+    /// root).
+    activations_of: HashMap<Vec<u32>, Vec<ActivationOf>>,
+}
+
+/// Walk-correctness #3 — one entry in [`Wiring::activations_of`]:
+/// records the outer scope, the outer scope's local comp-inst slot,
+/// the activation_id stamped at parse time, and a clone of the
+/// activating `ComponentInstantiationRec` for reverse-walk use.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+struct ActivationOf {
+    /// The outer-scope path that owns the `ComponentInstance::Instantiate`.
+    outer_scope: Vec<u32>,
+    /// The outer scope's local comp-inst index of the activating
+    /// `ComponentInstance::Instantiate` record.
+    outer_comp_inst_idx: u32,
+    /// The Wiring-global activation id stamped on the underlying rec.
+    activation_id: u32,
+    /// A clone of the activating `ComponentInstantiationRec` (nested_path,
+    /// args, activation_id).
+    rec: ComponentInstantiationRec,
 }
 
 /// Gap C — one deferred start-function invocation the emitter must
@@ -737,6 +771,13 @@ struct ComponentInstantiationRec {
     nested_path: Vec<u32>,
     /// The args passed to the nested component's imports.
     args: Vec<ComponentInstantiateArg>,
+    /// Walk-correctness #3 — Wiring-global monotone id assigned when
+    /// this `ComponentInstance::Instantiate` was first observed by
+    /// [`extract_wiring`]. Disambiguates two Instantiates that share
+    /// the same `nested_path` but supply different arg bags (a nested
+    /// component the outer scope activates more than once with
+    /// distinct wiring). See `Wiring::activations_of`.
+    activation_id: u32,
 }
 
 /// A single (name, sort, source_index) tuple in a component-instance
@@ -979,6 +1020,15 @@ enum CoreInstanceWiring {
     Instantiate {
         module_index: u32,
         args: Vec<InstantiateArg>,
+        /// Walk-correctness #3 — Wiring-global monotone id assigned
+        /// when this `Instance::Instantiate` was first observed by
+        /// [`extract_wiring`]. Ids are unique across every scope so
+        /// two same-module instantiates in different scopes never
+        /// collide. Currently emitted but not consumed by the core-
+        /// instance walk (per-`local_ci_idx` keying already
+        /// disambiguates same-scope multi-inst); reserved for future
+        /// per-activation core-instance work.
+        activation_id: u32,
     },
     /// `core:from-exports`.
     FromExports { entries: Vec<FromExportsEntry> },
@@ -1111,9 +1161,14 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                     core_instance_index: a.index,
                                 });
                             }
+                            // Walk-correctness #3 Step 1: field exists
+                            // but not yet stamped (placeholder 0).
+                            // Step 2 replaces this with a bumped
+                            // `w.next_activation_id` before landing.
                             scope.core_instances.push(CoreInstanceWiring::Instantiate {
                                 module_index,
                                 args: arg_vec,
+                                activation_id: 0,
                             });
                         }
                         wasmparser::Instance::FromExports(exports) => {
@@ -1406,10 +1461,15 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                     index: a.index,
                                 });
                             }
+                            // Walk-correctness #3 Step 1: field exists
+                            // but not yet stamped (placeholder 0).
+                            // Step 2 replaces this with a bumped
+                            // `w.next_activation_id` before landing.
                             scope.comp_instance_provenance.push(
                                 CompInstanceProv::Instantiate(ComponentInstantiationRec {
                                     nested_path,
                                     args: arg_vec,
+                                    activation_id: 0,
                                 }),
                             );
                         }
@@ -2865,6 +2925,7 @@ fn detect_deferred_starts(tree: &ComponentTree, wiring: &mut Wiring) -> Result<(
         let CoreInstanceWiring::Instantiate {
             module_index,
             args,
+            ..
         } = ci
         else {
             // FromExports bags don't have instantiate-triggered starts.
@@ -4645,7 +4706,7 @@ fn emit_one_core_instance(
     out: &mut String,
 ) -> Result<()> {
     match inst {
-        CoreInstanceWiring::Instantiate { module_index, args } => {
+        CoreInstanceWiring::Instantiate { module_index, args, .. } => {
             writeln!(out)?;
             writeln!(
                 out,
