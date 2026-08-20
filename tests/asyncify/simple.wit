@@ -1,0 +1,14 @@
+// Companion WIT for the PR3.5a Consumer-role driver snapshot.
+//
+// One world-level freestanding import (declared sync in WIT but
+// implemented async in JS — the exact shape --async-imports exists
+// to bridge) + one world-level export that forwards to it.
+//
+// Mirrors tests/jspi/jspi.wit's shape verbatim; kept in a distinct
+// namespace so the snapshot dir name stays disambiguated from the
+// PR3 JSPI-only round-trip fixture.
+package t:asyncify-simple;
+world simple {
+  import async-double: func(x: u32) -> u32;
+  export call: func(x: u32) -> u32;
+}

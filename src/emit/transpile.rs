@@ -112,7 +112,7 @@ use crate::component::{detect_reactor_exports, detect_wasi_reactor_start_shim, w
 use crate::emit::js::{
     emit_async_fallback_notice, emit_export_body, emit_import_body, emit_import_body_mem,
     emit_imported_resource_binds, emit_scoped_ctor_body, emit_scoped_method_body,
-    emit_suspension_guard, emit_type_helpers, js_string, suspending_wrap,
+    emit_suspension_guard, emit_type_helpers, js_string, suspending_wrap, SuspendSite,
 };
 use crate::emit::{Ctx, EmitOptions};
 use wit_parser::Function;
@@ -4061,7 +4061,7 @@ fn emit_transpile_instantiate(
         let src_lookup = format!("imports[{}]", js_string(name));
         let jspi = ctx.options.async_imports.matches("$root", name);
         let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-        let (open, close) = suspending_wrap(jspi);
+        let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
         writeln!(
             out,
             "    _wasmImports[\"$root\"][{}] = {open}{prefix}(...args) => {{",
@@ -4080,7 +4080,7 @@ fn emit_transpile_instantiate(
             );
             let jspi = ctx.options.async_imports.matches(&g.ns, fname);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-            let (open, close) = suspending_wrap(jspi);
+            let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
             writeln!(
                 out,
                 "    _wasmImports[{}][{}] = {open}{prefix}(...args) => {{",
@@ -4536,7 +4536,7 @@ fn emit_scoped_bag_wrapper(
         ImportRefKind::Func(f) => {
             let jspi = ctx.options.async_imports.matches(ns, name);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-            let (open, close) = suspending_wrap(jspi);
+            let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
             let src_lookup = if ns == "$root" {
                 format!("imports[{}]", js_string(name))
             } else {
@@ -4566,7 +4566,7 @@ fn emit_scoped_bag_wrapper(
         }
         ImportRefKind::ResourceCtor(r) => {
             let jspi = ctx.options.async_imports.matches(ns, name);
-            let (open, close) = suspending_wrap(jspi);
+            let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
                 out,
@@ -4577,7 +4577,7 @@ fn emit_scoped_bag_wrapper(
         }
         ImportRefKind::ResourceMethod(r, m) => {
             let jspi = ctx.options.async_imports.matches(ns, name);
-            let (open, close) = suspending_wrap(jspi);
+            let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
                 out,
@@ -4599,7 +4599,7 @@ fn emit_scoped_bag_wrapper(
         }
         ImportRefKind::ResourceStatic(r, s) => {
             let jspi = ctx.options.async_imports.matches(ns, name);
-            let (open, close) = suspending_wrap(jspi);
+            let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
                 out,

@@ -133,16 +133,125 @@ fn jspi_precedence_locked_textually_before_asyncify() {
 }
 
 #[test]
-fn dispatch_site_uses_suspend_primitive() {
-    // The wrap-site emission is unchanged from PR 1 — Asyncify's
-    // integration is purely at the backend-registration layer. Verify
-    // the dispatch site still emits `_suspend(async (...args) => ...)`
-    // and does NOT accidentally hard-code `new WebAssembly.Suspending`
-    // (which would bypass the Asyncify backend entirely).
+fn dispatch_site_uses_local_driver() {
+    // PR3.5a — Consumer wrap sites now route through the per-instance
+    // `_driver.suspend(...)` bound inside `instantiate()`, unifying
+    // JSPI and Asyncify under a single call shape. Locks that the
+    // dispatch site does NOT hard-code `new WebAssembly.Suspending`
+    // (which would bypass the Asyncify backend entirely) AND does
+    // NOT fall back to the module-scope `_suspend(...)` primitive
+    // (which calls `bindInstance(null)` and short-circuits to the
+    // lazy-error thunk on any Asyncify-only host).
     let js = emit_consumer(AsyncFallback::Asyncify, &["async-double"]);
     assert!(
-        js.contains(r#"_wasmImports["$root"]["async-double"] = _suspend(async (...args) => {"#),
-        "dispatch site must route through _suspend primitive"
+        js.contains(r#"_wasmImports["$root"]["async-double"] = _driver.suspend(async (...args) => {"#),
+        "dispatch site must route through the per-instance _driver.suspend()"
+    );
+}
+
+// ── PR3.5a Consumer-driver shape tests ─────────────────────────────
+
+/// Consumer wrap sites route through `_driver.suspend(` when any
+/// import matches the `--async-imports` allow-list, whether the
+/// fallback is None (JSPI-only) or Asyncify. Locks the unified
+/// call-shape invariant from the design (§Consumer emit).
+#[test]
+fn consumer_wrap_sites_use_local_driver() {
+    for &fb in &[AsyncFallback::None, AsyncFallback::Asyncify] {
+        let js = emit_consumer(fb, &["async-double"]);
+        assert!(
+            js.contains("_driver.suspend("),
+            "expected _driver.suspend( in emit under {fb:?}\n{js}"
+        );
+        // The Consumer-role wrap sites must NOT fall back to the
+        // module-scope `_suspend(` primitive — that primitive calls
+        // `bindInstance(null)` and short-circuits the Asyncify path.
+        assert!(
+            !js.contains("_wasmImports[\"$root\"][\"async-double\"] = _suspend("),
+            "consumer wrap site must not emit legacy _suspend( under {fb:?}\n{js}"
+        );
+    }
+}
+
+/// The `_driver` binding lives inside `instantiate()` and sequences
+/// AFTER `WebAssembly.instantiate(...)`; a `bindInstance(null)` call
+/// (as `_suspend`/`_invoke` do at module scope) cannot substitute
+/// because Asyncify requires the real instance. Also enforces the
+/// design's Risks §1 "exactly one bind per instantiate scope" gate.
+#[test]
+fn consumer_binds_driver_after_instantiate() {
+    let js = emit_consumer(AsyncFallback::Asyncify, &["async-double"]);
+    let instantiate_pos = js
+        .find("WebAssembly.instantiate(module, _wasmImports)")
+        .expect("expected WebAssembly.instantiate(...) call site");
+    let bind_pos = js
+        .find("_SUSPENSION_BACKENDS[_backend].bindInstance(_instance,")
+        .expect("expected bindInstance(_instance, ...) call");
+    assert!(
+        instantiate_pos < bind_pos,
+        "bindInstance must sequence AFTER WebAssembly.instantiate"
+    );
+}
+
+/// Risks §1 explicitly calls out the double-bind hazard from PR3's
+/// dead block. The refactor must leave exactly one `bindInstance(_instance`
+/// occurrence per `instantiate()` scope.
+#[test]
+fn consumer_binds_driver_exactly_once() {
+    let js = emit_consumer(AsyncFallback::Asyncify, &["async-double"]);
+    let occurrences = js.matches("bindInstance(_instance").count();
+    assert_eq!(
+        occurrences, 1,
+        "expected exactly one bindInstance(_instance ...) call in Consumer emit, got {occurrences}\n{js}"
+    );
+}
+
+/// `SuspensionBackends` is a top-level `export const` when the caller
+/// opted into `--async-imports`; it must NOT appear when the flag was
+/// empty (else the symbol references `_SUSPENSION_BACKENDS`, which
+/// itself is only inlined under `--async-imports`).
+#[test]
+fn consumer_exposes_suspension_backends_export() {
+    let js_on = emit_consumer(AsyncFallback::Asyncify, &["async-double"]);
+    assert!(
+        js_on.contains("export const SuspensionBackends = Object.freeze("),
+        "expected SuspensionBackends export under non-empty --async-imports"
+    );
+    let js_off = emit_consumer(AsyncFallback::None, &[]);
+    assert!(
+        !js_off.contains("SuspensionBackends"),
+        "SuspensionBackends must NOT appear when --async-imports is empty"
+    );
+}
+
+/// Consumer emit exposes the per-instance driver as a non-enumerable
+/// `_driver` property on `_exports` so `tests/asyncify/run*.mjs` (and
+/// advanced hosts) can invoke it directly.
+#[test]
+fn consumer_exports_driver_property() {
+    let js = emit_consumer(AsyncFallback::Asyncify, &["async-double"]);
+    assert!(
+        js.contains("Object.defineProperty(_exports, \"_driver\","),
+        "expected _driver to be defined on _exports as a non-enumerable property"
+    );
+}
+
+/// The design's loosened first-arg accept-list widens `instantiate()`
+/// to take Uint8Array / ArrayBuffer / Response in addition to
+/// Module / Promise<Module>. Emitted only under `--async-imports`
+/// non-empty; the default (empty) path must stay byte-identical, so
+/// verify the widening is scoped.
+#[test]
+fn consumer_module_bytes_accepted_when_async_imports_supplied() {
+    let js_on = emit_consumer(AsyncFallback::Asyncify, &["async-double"]);
+    assert!(
+        js_on.contains("module instanceof Uint8Array || module instanceof ArrayBuffer"),
+        "expected widened accept-list under non-empty --async-imports"
+    );
+    let js_off = emit_consumer(AsyncFallback::None, &[]);
+    assert!(
+        !js_off.contains("module instanceof Uint8Array"),
+        "widened accept-list must not leak into the empty-async-imports path (snapshot invariant)"
     );
 }
 
@@ -218,4 +327,46 @@ fn which(bin: &str) -> Option<PathBuf> {
     if !out.status.success() { return None; }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if s.is_empty() { None } else { Some(PathBuf::from(s)) }
+}
+
+// ── PR3.5a snapshot fixture ────────────────────────────────────────
+
+/// Emit the tiny `tests/asyncify/simple.wit` WIT under
+/// `AsyncFallback::Asyncify + async_imports=["async-double"]` (Consumer
+/// role) and compare against the checked-in snapshot at
+/// `tests/expected/9X-consumer-jspi-asyncify/`. Locks the full new
+/// emit shape end-to-end so any drift on the module-scope registry,
+/// driver binding, wrap sites, or `SuspensionBackends` export is
+/// caught in one place. BLESS=1 to regenerate.
+#[test]
+fn consumer_jspi_asyncify_snapshot() {
+    let wit = manifest_dir().join("tests/asyncify/simple.wit");
+    let (resolve, worlds) = load_wit(&wit).expect("load simple.wit");
+    let world = select_world(&resolve, &worlds, Some("simple")).expect("select simple");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["async-double"].iter().copied()).unwrap(),
+        async_fallback: AsyncFallback::Asyncify,
+        ..EmitOptions::default()
+    };
+    let out = generate_with_options(&resolve, world, Role::Consumer, opts)
+        .expect("generate consumer-jspi-asyncify snapshot");
+
+    let expected_root = manifest_dir()
+        .join("tests/expected/9X-consumer-jspi-asyncify");
+    let expected_js = expected_root.join(format!("{}.mjs", out.world_name));
+    let expected_ts = expected_root.join(format!("{}.d.ts", out.world_name));
+
+    if std::env::var("BLESS").is_ok() {
+        std::fs::create_dir_all(&expected_root).unwrap();
+        std::fs::write(&expected_js, &out.js).unwrap();
+        std::fs::write(&expected_ts, &out.ts).unwrap();
+        return;
+    }
+
+    let expected_js_s = std::fs::read_to_string(&expected_js)
+        .expect("expected 9X-consumer-jspi-asyncify mjs missing (run with BLESS=1)");
+    let expected_ts_s = std::fs::read_to_string(&expected_ts)
+        .expect("expected 9X-consumer-jspi-asyncify d.ts missing (run with BLESS=1)");
+    assert_eq!(out.js, expected_js_s, "consumer-jspi-asyncify js drift");
+    assert_eq!(out.ts, expected_ts_s, "consumer-jspi-asyncify d.ts drift");
 }

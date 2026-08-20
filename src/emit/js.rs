@@ -63,6 +63,16 @@ pub fn emit_with_options(
         emit_suspension_guard(&mut out)?;
         emit_async_fallback_notice(ctx.options.async_fallback, &mut out)?;
     }
+    // PR3.5a — expose the suspension backend registry so external
+    // callers can build their own driver via
+    // `SuspensionBackends.asyncify.bindInstance(instance, memName,
+    // reallocName)` when they own instantiation themselves. Frozen to
+    // guard against monkey-patching that would flip a backend's
+    // `isAvailable` predicate (see design Risks §7). Consumer role
+    // only in Step 1; PR3.5b will extend to Implementer.
+    if matches!(role, Role::Consumer) && !ctx.options.async_imports.is_empty() {
+        emit_suspension_backends_export(&mut out)?;
+    }
     emit_type_helpers(&ctx, &mut out)?;
     match role {
         Role::Consumer => emit_instantiate(&ctx, &mut out)?,
@@ -186,6 +196,32 @@ pub(crate) fn emit_async_fallback_notice(
             writeln!(out)?;
         }
     }
+    Ok(())
+}
+
+/// PR3.5a — emit `export const SuspensionBackends = ...` at module
+/// scope, exposing the JSPI + Asyncify backends the emitter inlined
+/// via `JS_SUSPENSION_REGISTRY` (and, when `--async-fallback=asyncify`
+/// or `dual`, `JS_ASYNCIFY_DRIVER`).
+///
+/// Callers use this to construct their own per-instance driver — the
+/// canonical use case is the Implementer role's
+/// `SuspensionBackends.asyncify.bindInstance(instance, memName,
+/// reallocName)` handoff (PR3.5b). Wrapped in `Object.freeze` so a
+/// downstream caller can't monkey-patch `isAvailable` (which would
+/// silently break the JSPI-first precedence chain across the whole
+/// module).
+///
+/// Guarded at the call site on
+/// `!options.async_imports.is_empty()` — when empty, `_SUSPENSION_BACKENDS`
+/// itself is not inlined, so the export would `ReferenceError` at
+/// module load.
+pub(crate) fn emit_suspension_backends_export(out: &mut String) -> Result<()> {
+    writeln!(
+        out,
+        "export const SuspensionBackends = Object.freeze({{ jspi: _SUSPENSION_BACKENDS.jspi, asyncify: _SUSPENSION_BACKENDS.asyncify }});"
+    )?;
+    writeln!(out)?;
     Ok(())
 }
 
@@ -687,13 +723,82 @@ fn emit_list_helpers(ctx: &Ctx<'_>, name: &str, inner: &Type, out: &mut String) 
 
 fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     writeln!(out, "export async function instantiate(module, imports = {{}}, extraImports = {{}}) {{")?;
-    writeln!(out, "    module = _resolveModule(module);")?;
+    // PR3.5a: when the caller opted into `--async-imports`, widen the
+    // first-arg accept-list to include Uint8Array / ArrayBuffer /
+    // Response so consumer callers can feed raw wasm bytes directly
+    // (JS_ASYNCIFY_DRIVER's `bindInstance` runs the state machine off
+    // a compiled `WebAssembly.Instance`, but the module argument
+    // itself is often a stream/bytes in a browser-first fetch flow).
+    // Byte-invariant for the default (empty async_imports) path.
+    if !ctx.options.async_imports.is_empty() {
+        writeln!(out, "    if (typeof Response !== \"undefined\" && module instanceof Response) {{")?;
+        writeln!(out, "        module = WebAssembly.compileStreaming(module);")?;
+        writeln!(out, "    }} else if (module instanceof Uint8Array || module instanceof ArrayBuffer) {{")?;
+        writeln!(out, "        module = WebAssembly.compile(module);")?;
+        writeln!(out, "    }} else {{")?;
+        writeln!(out, "        module = _resolveModule(module);")?;
+        writeln!(out, "    }}")?;
+    } else {
+        writeln!(out, "    module = _resolveModule(module);")?;
+    }
     writeln!(out, "    if (module && typeof module.then === \"function\") module = await module;")?;
     writeln!(out, "    let _memory, _realloc, _instance;")?;
 
     // Resource handle tables are now emitted at module scope
     // (see emit_resource_handle_tables_module_scope) so that top-level
     // `_lift_*` / `_lower_*` helpers can reference them.
+
+    // PR3.5a — per-instance driver façade.
+    //
+    // Wrap sites emit `_driver.suspend(fn)` synchronously (before
+    // `WebAssembly.instantiate`) because the returned wrapper is what
+    // wasm's imports table has to reference at instantiation time. But
+    // the Asyncify backend needs the concrete instance to bind against
+    // (`bindInstance(instance, memName, reallocName, stackSize)` reads
+    // `asyncify_get_state` and reserves scratch via `cabi_realloc`),
+    // and the instance does not exist yet. Two shapes solve this:
+    //
+    // 1. JSPI is instance-agnostic (`WebAssembly.Suspending` wraps a
+    //    function without any instance context), so we can call
+    //    `new WebAssembly.Suspending(fn)` eagerly at wrap-site time
+    //    and hand wasm a Suspending directly.
+    // 2. For Asyncify / None hosts we return a late-bind arrow that
+    //    at wasm-call time consults `_implDriver` (bound below, after
+    //    `_instance` is available). Wasm treats the arrow as a plain
+    //    import; Asyncify's state machine runs inside.
+    //
+    // Emitting this pair unconditionally when `--async-imports` is
+    // non-empty keeps the wrap-site shape a single string across
+    // JSPI-only, Asyncify, and Dual builds — the runtime dispatches.
+    if !ctx.options.async_imports.is_empty() {
+        writeln!(out, "    let _implDriver;")?;
+        writeln!(out, "    const _driver = {{")?;
+        writeln!(out, "        suspend: (asyncFn) => {{")?;
+        writeln!(
+            out,
+            "            if (_SUSPENSION_BACKENDS.jspi) return new WebAssembly.Suspending(asyncFn);"
+        )?;
+        writeln!(
+            out,
+            "            return function () {{ return _implDriver.suspend(asyncFn).apply(null, arguments); }};"
+        )?;
+        writeln!(out, "        }},")?;
+        writeln!(out, "        invoke: (exportFn) => {{")?;
+        writeln!(
+            out,
+            "            if (_SUSPENSION_BACKENDS.jspi) return _SUSPENSION_BACKENDS.jspi.bindInstance(null).invoke(exportFn);"
+        )?;
+        writeln!(
+            out,
+            "            return function () {{ return _implDriver.invoke(exportFn).apply(null, arguments); }};"
+        )?;
+        writeln!(out, "        }},")?;
+        writeln!(
+            out,
+            "        abortAndReset: () => {{ if (_implDriver) _implDriver.abortAndReset(); }},"
+        )?;
+        writeln!(out, "    }};")?;
+    }
 
     writeln!(out, "    const _wasmImports = {{}};")?;
 
@@ -702,7 +807,7 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         let src_lookup = format!("imports[{}]", js_string(name));
         let jspi = ctx.options.async_imports.matches("$root", name);
         let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-        let (open, close) = suspending_wrap(jspi);
+        let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
         writeln!(
             out,
             "    _wasmImports[\"$root\"][{}] = {open}{prefix}(...args) => {{",
@@ -718,7 +823,7 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             let src_lookup = format!("(imports[{}] ?? {{}})[{}]", js_string(&g.ns), js_string(fname));
             let jspi = ctx.options.async_imports.matches(&g.ns, fname);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-            let (open, close) = suspending_wrap(jspi);
+            let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
             writeln!(
                 out,
                 "    _wasmImports[{}][{}] = {open}{prefix}(...args) => {{",
@@ -753,29 +858,40 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     emit_wasi_version_aliases(ctx, ctx.import_ifaces.iter(), out)?;
     writeln!(out, "    const _instance_ = await WebAssembly.instantiate(module, _wasmImports);")?;
     writeln!(out, "    _instance = _instance_;")?;
-    // PR 3 — allow-list-and-emit: bind an Asyncify driver to the primary
-    // instance when the caller opted into an Asyncify fallback AND the
-    // instance actually carries the `asyncify_*` exports (Phase A stays
-    // snapshot-identical: this whole block emits only under `Asyncify`/
-    // `Dual`). `bindInstance` probes the memory + realloc export names
-    // and throws a clear message if either is missing.
-    // Both gates must fire: (a) caller opted into an Asyncify fallback,
-    // AND (b) --async-imports is non-empty (i.e. JS_SUSPENSION_REGISTRY
-    // was inlined, so `_SUSPENSION_BACKENDS` exists as a defined
-    // identifier). Referencing `_SUSPENSION_BACKENDS` when the registry
-    // wasn't inlined throws ReferenceError at module load.
-    if ctx.options.async_fallback.needs_asyncify_transform()
-        && !ctx.options.async_imports.is_empty()
-    {
+    // PR3.5a — post-instantiate driver bind.
+    //
+    // With the instance in hand, pick the runtime backend and bind
+    // the concrete driver into `_implDriver`. The wrap-site façade
+    // (`_driver`, above) reads this at wasm-call time on any host
+    // that lacks JSPI (Asyncify path or the "none"/lazy-error path).
+    //
+    // - JSPI hosts: façade already returned `WebAssembly.Suspending`
+    //   eagerly at wrap-site time, so `_implDriver` is informational
+    //   for `abortAndReset()` and the `_exports._driver` handoff.
+    // - Asyncify hosts: `_SUSPENSION_BACKENDS.asyncify.bindInstance`
+    //   reads the memory + realloc + `asyncify_*` exports and returns
+    //   a `{ suspend, invoke, abortAndReset }` driver.
+    // - Neither: fall back to the module-scope `_suspend` / `_invoke`
+    //   primitives; those preserve the "load-clean, throw-at-first-
+    //   suspending-call" lazy-error contract on hosts with no
+    //   suspension support at all.
+    //
+    // Supersedes the PR3 dead block that called `bindInstance` without
+    // stashing its result (Risks §1 in the design).
+    if !ctx.options.async_imports.is_empty() {
+        writeln!(out, "    const _backend = _selectSuspensionBackend(_instance);")?;
         writeln!(
             out,
-            "    if (_SUSPENSION_BACKENDS.asyncify && _SUSPENSION_BACKENDS.asyncify.isAvailable(_instance)) {{"
+            "    _implDriver = (_backend !== \"none\" && _SUSPENSION_BACKENDS[_backend])"
         )?;
         writeln!(
             out,
-            "        _SUSPENSION_BACKENDS.asyncify.bindInstance(_instance, \"memory\", \"cabi_realloc\", 16384);"
+            "        ? _SUSPENSION_BACKENDS[_backend].bindInstance(_instance, \"memory\", \"cabi_realloc\", 16384)"
         )?;
-        writeln!(out, "    }}")?;
+        writeln!(
+            out,
+            "        : {{ suspend: _suspend, invoke: _invoke, abortAndReset: () => {{}} }};"
+        )?;
     }
     writeln!(out, "    _memory = _instance.exports.memory;")?;
     writeln!(
@@ -846,6 +962,17 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         out,
         "    Object.defineProperty(_exports, \"_instance\", {{ value: _instance, enumerable: false }});"
     )?;
+    // PR3.5a — expose the per-instance driver bound above so test
+    // harnesses (tests/asyncify/run*.mjs) and advanced callers can
+    // inspect / drive it directly. Non-enumerable, same discipline as
+    // `_instance`. Emitted only when `--async-imports` non-empty (else
+    // `_driver` was never declared).
+    if !ctx.options.async_imports.is_empty() {
+        writeln!(
+            out,
+            "    Object.defineProperty(_exports, \"_driver\", {{ value: _driver, enumerable: false }});"
+        )?;
+    }
     // `_hostResources` exposes insert-into-handle-table helpers for
     // imported resources that have no `[constructor]` in the WIT. Those
     // resources are conceptually "host-created" — e.g. `wasi:http/types`
@@ -919,7 +1046,10 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             let src_lookup = format!("impls[{}]", js_string(name));
             let jspi = ctx.options.async_imports.matches("$root", name);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-            let (open, close) = suspending_wrap(jspi);
+            // PR3.5a Implementer wrap sites keep the `Legacy` (module-scope
+            // `_suspend(...)`) shape. Step 2 of the design (PR3.5b) will
+            // migrate these to `SuspendSite::ProviderDriver`.
+            let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
             writeln!(
                 out,
                 "    _wasmImports[\"$root\"][{}] = {open}{prefix}(...args) => {{",
@@ -944,7 +1074,10 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             );
             let jspi = ctx.options.async_imports.matches(&g.ns, fname);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-            let (open, close) = suspending_wrap(jspi);
+            // PR3.5a keeps the Implementer wrap sites on `Legacy` for
+            // byte-invariance; PR3.5b (Step 2) will migrate to
+            // `SuspendSite::ProviderDriver`.
+            let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
             writeln!(
                 out,
                 "    _wasmImports[{}][{}] = {open}{prefix}(...args) => {{",
@@ -1286,7 +1419,7 @@ pub(crate) fn emit_imported_resource_binds(
     if let Some(c) = r.constructor {
         let core = format!("[constructor]{}", r.wit_name);
         let jspi = jspi_matches(&core);
-        let (open, close) = suspending_wrap(jspi);
+        let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
         let prefix = if jspi { "async " } else { "" };
         writeln!(
             out,
@@ -1332,7 +1465,7 @@ pub(crate) fn emit_imported_resource_binds(
         let short = short_name(&m.name);
         let core = format!("[method]{}.{}", r.wit_name, short);
         let jspi = jspi_matches(&core);
-        let (open, close) = suspending_wrap(jspi);
+        let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
         let prefix = if jspi { "async " } else { "" };
         writeln!(
             out,
@@ -1364,7 +1497,7 @@ pub(crate) fn emit_imported_resource_binds(
         let short = short_name(&s.name);
         let core = format!("[static]{}.{}", r.wit_name, short);
         let jspi = jspi_matches(&core);
-        let (open, close) = suspending_wrap(jspi);
+        let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
         let prefix = if jspi { "async " } else { "" };
         writeln!(
             out,
@@ -1767,9 +1900,37 @@ pub(crate) fn emit_scoped_method_body(
     Ok(())
 }
 
-/// Prefix / suffix pair used to wrap an import dispatch arrow in
-/// `new WebAssembly.Suspending(...)` when the `--async-imports`
-/// matcher hit this import.
+/// Which suspend-wrapping surface a call site expands to.
+///
+/// PR3.5a refactored `suspending_wrap` from a plain `jspi: bool` to
+/// this enum so Consumer, Implementer, and legacy sites can share the
+/// same helper while emitting distinct wrapper texts:
+///
+/// - [`SuspendSite::Legacy`] — the module-scope `_suspend(...)`
+///   primitive from `JS_SUSPENSION_REGISTRY`. Retained for backward
+///   compatibility and for the Implementer path pre-PR3.5b (Step 2 of
+///   the design will migrate it to `ProviderDriver`).
+/// - [`SuspendSite::LocalDriver`] — the per-instance `_driver` bound
+///   inside `instantiate()` at Consumer emit time. Consumer wrap sites
+///   route through this whenever `--async-imports` is non-empty so
+///   JSPI-only and Asyncify-instrumented modules share one call shape.
+/// - [`SuspendSite::ProviderDriver`] — the caller-supplied
+///   `memoryProvider.driver`. Reserved for PR3.5b (Implementer
+///   emit); Step 1 does not use this variant.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum SuspendSite {
+    Legacy,
+    LocalDriver,
+    // Reserved for PR3.5b (Implementer emit); Step 1 emits nothing at
+    // this site. The `#[allow]` prevents the intervening PR from
+    // failing on `-D warnings` while the variant sits idle.
+    #[allow(dead_code)]
+    ProviderDriver,
+}
+
+/// Prefix / suffix pair used to wrap an import dispatch arrow in a
+/// suspension-capable wrapper when the `--async-imports` matcher hit
+/// this import.
 ///
 /// Traps to watch for even with this wrap:
 /// - A Suspending-wrapped import only actually suspends when the wasm
@@ -1780,8 +1941,17 @@ pub(crate) fn emit_scoped_method_body(
 /// - The Promise the JS impl returns is consumed once; the wasm sees
 ///   the resolved value. Retries or reentrancy across suspension are
 ///   the caller's business.
-pub(crate) fn suspending_wrap(jspi: bool) -> (&'static str, &'static str) {
-    if jspi {
+///
+/// `matched == false` yields empty strings so the caller can splice
+/// the pair around any arrow with zero cost.
+pub(crate) fn suspending_wrap(
+    matched: bool,
+    site: SuspendSite,
+) -> (&'static str, &'static str) {
+    if !matched {
+        return ("", "");
+    }
+    match site {
         // Emit through the runtime `_suspend` primitive from
         // `JS_SUSPENSION_REGISTRY` (inlined at the top of the emitted
         // module when `--async-imports` is non-empty). The primitive
@@ -1790,9 +1960,16 @@ pub(crate) fn suspending_wrap(jspi: bool) -> (&'static str, &'static str) {
         // Asyncify driver when bundled, or a lazy-error backend that
         // throws only on actual suspending invocation. See
         // `docs/design-async-phase-b.md`.
-        ("_suspend(", ")")
-    } else {
-        ("", "")
+        SuspendSite::Legacy => ("_suspend(", ")"),
+        // Consumer PR3.5a per-instance driver. Bound at `instantiate()`
+        // via `_SUSPENSION_BACKENDS[_backend].bindInstance(...)`; the
+        // wrapper shape is uniform whether the backend is JSPI or
+        // Asyncify — both surfaces expose the same `.suspend(fn)` API.
+        SuspendSite::LocalDriver => ("_driver.suspend(", ")"),
+        // PR3.5b Implementer contract: the caller passes a driver via
+        // `memoryProvider.driver`. Step 1 does not emit this shape;
+        // reserved for the follow-up.
+        SuspendSite::ProviderDriver => ("_mp.driver.suspend(", ")"),
     }
 }
 
