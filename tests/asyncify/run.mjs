@@ -64,10 +64,19 @@ const imports = {
 
 try {
     const exports = await instantiate(imports);
-    // The chosen backend is now a non-enumerable property on the
-    // returned exports (PR 4 Step 6). Fall back to "unknown" only
-    // when the emit predates Step 6 (pre-PR-4 asyncify build).
-    const backendName = exports._activeSuspensionBackend ?? "unknown";
+    // The chosen backend is a non-enumerable property on the returned
+    // exports (mandatory since PR 4 Step 6). A missing value here is
+    // a real emit regression — a silent "unknown" fallback would let
+    // a broken emit shape pass this harness, so fail loud instead.
+    const backendName = exports._activeSuspensionBackend;
+    if (typeof backendName !== "string" || backendName.length === 0) {
+        console.error(
+            `FAIL emitted mjs did not expose \`_activeSuspensionBackend\` `
+            + `on instantiate() exports (got ${typeof backendName}: ${backendName}); `
+            + `regression against PR 4 Step 6.`
+        );
+        process.exit(5);
+    }
     console.log(`BACKEND ${backendName}`);
 
     // Route the RAW wasm export through _driver.invoke so the driver

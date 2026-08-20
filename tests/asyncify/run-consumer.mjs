@@ -69,9 +69,20 @@ try {
     // exercise the wide-accept path.
     const exports = await instantiate(bytes, imports);
 
-    const backendName = exports._activeSuspensionBackend
-        ?? exports._instance?.exports?._activeSuspensionBackend
-        ?? "unknown";
+    // `_activeSuspensionBackend` is a mandatory non-enumerable property
+    // on the Consumer emit's returned exports (PR3.5a transpile façade
+    // always writes it under async_imports non-empty). A silent
+    // "unknown" fallback would let an emit regression slip through
+    // this harness, so fail loud instead.
+    const backendName = exports._activeSuspensionBackend;
+    if (typeof backendName !== "string" || backendName.length === 0) {
+        console.error(
+            `FAIL emitted mjs did not expose \`_activeSuspensionBackend\` `
+            + `on instantiate() exports (got ${typeof backendName}: ${backendName}); `
+            + `regression against PR3.5a Consumer façade.`
+        );
+        process.exit(5);
+    }
     console.log(`BACKEND ${backendName}`);
 
     // Route through _driver.invoke so both backends (Asyncify pumps
