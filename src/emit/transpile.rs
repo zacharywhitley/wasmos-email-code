@@ -1212,9 +1212,30 @@ enum CanonFunctionWiring {
 }
 
 #[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
 struct CanonOptions {
     memory_core_index: Option<u32>,
     realloc_core_index: Option<u32>,
+    /// Phase C — canonical async ABI wiring.
+    post_return_core_index: Option<u32>,
+    is_async: bool,
+    callback_core_index: Option<u32>,
+    /// Phase C — record string encoding. Today the emitter silently
+    /// assumes UTF-8; recording the discipline keeps a future UTF-16
+    /// lane possible without another sweep.
+    string_encoding: StringEncoding,
+}
+
+/// Canonical string encoding recorded on a lift/lower. Only observed at
+/// C2 — no behaviour change for non-UTF-8 values yet (any downstream
+/// emitter still assumes UTF-8). See design-async-phase-c2-canon-options.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+enum StringEncoding {
+    #[default]
+    Utf8,
+    Utf16,
+    CompactUtf16,
 }
 
 /// Re-run `wasmparser` over the whole component's sections (root +
@@ -2895,9 +2916,19 @@ fn read_canon_options(opts: &[CanonicalOption]) -> CanonOptions {
     let mut co = CanonOptions::default();
     for o in opts {
         match o {
-            CanonicalOption::Memory(idx) => co.memory_core_index = Some(*idx),
-            CanonicalOption::Realloc(idx) => co.realloc_core_index = Some(*idx),
-            _ => {}
+            CanonicalOption::Memory(i) => co.memory_core_index = Some(*i),
+            CanonicalOption::Realloc(i) => co.realloc_core_index = Some(*i),
+            CanonicalOption::PostReturn(i) => co.post_return_core_index = Some(*i),
+            CanonicalOption::Async => co.is_async = true,
+            CanonicalOption::Callback(i) => co.callback_core_index = Some(*i),
+            CanonicalOption::UTF8 => co.string_encoding = StringEncoding::Utf8,
+            CanonicalOption::UTF16 => co.string_encoding = StringEncoding::Utf16,
+            CanonicalOption::CompactUTF16 => co.string_encoding = StringEncoding::CompactUtf16,
+            // wasmparser 0.254 also carries `CoreType(_)` and `Gc`;
+            // these are intentionally unwired at C2 — the emitter has
+            // no consumer for them yet. TODO(C3+): revisit when the
+            // downstream lanes need them.
+            CanonicalOption::CoreType(_) | CanonicalOption::Gc => {}
         }
     }
     co
