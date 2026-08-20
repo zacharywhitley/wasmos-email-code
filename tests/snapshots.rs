@@ -433,3 +433,54 @@ fn wasm_and_wit_input_agree() {
     assert_eq!(g1.ts, g2.ts, "ts differs between wasm and wit input");
     assert_eq!(g1.world_name, g2.world_name, "world name differs");
 }
+
+// -----------------------------------------------------------------
+// PR 4 Step 11 — Dual two-blob transpile snapshot.
+//
+// Fixture: tests/fixtures/wasm/99-jspi-async-import.wasm with
+// --async-imports=async-double + --async-fallback=dual on the
+// transpile role. The snapshot locks the whole Dual layout:
+//   (a) both `_module_bytes_0` blobs present with distinct payloads
+//   (b) `function _selectBlob()` inlined, `const _preferredBackend`
+//       initialiser follows in source order
+//   (c) compile-loop conditional keys off `_preferredBackend` and
+//       picks the asyncify-suffixed ident on "asyncify"
+//   (d) JSPI-first precedence text in `_selectSuspensionBackend`
+//   (e) JS_ASYNCIFY_DRIVER constant inlined verbatim
+//   (f) `_activeSuspensionBackend` set to `_preferredBackend`
+//
+// Feature-gated on `asyncify` because the transform primitive
+// requires wasm-opt on-PATH; matches PR 3's snapshot-gating
+// discipline. Regenerate via:
+//   BLESS=1 cargo test --features asyncify dual_two_blob_layout
+#[cfg(feature = "asyncify")]
+#[test]
+fn dual_two_blob_layout() {
+    use wit_js_bindgen::{
+        transpile_component_with_options, AsyncFallback, AsyncImports, EmitOptions,
+    };
+    let wasm = fixtures_dir().join("wasm/99-jspi-async-import.wasm");
+    if !wasm.exists() {
+        eprintln!("skip: fixture missing: {}", wasm.display());
+        return;
+    }
+    let bytes = fs::read(&wasm).expect("read fixture");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["async-double"].iter().copied()).unwrap(),
+        async_fallback: AsyncFallback::Dual,
+        ..EmitOptions::default()
+    };
+    let js = transpile_component_with_options(&bytes, opts).expect("transpile Dual");
+
+    let expected_root = expected_dir().join("9X-jspi-dual");
+    let expected_js = expected_root.join("bindings.mjs");
+
+    if std::env::var("BLESS").is_ok() {
+        fs::create_dir_all(&expected_root).unwrap();
+        fs::write(&expected_js, &js).unwrap();
+        return;
+    }
+
+    let expected_js_s = fs::read_to_string(&expected_js).expect("expected 9X-jspi-dual/bindings.mjs missing (run BLESS=1)");
+    assert_eq!(js, expected_js_s, "Dual two-blob layout snapshot drift");
+}

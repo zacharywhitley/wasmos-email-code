@@ -43,7 +43,7 @@ fn emit(role: Role, opts: EmitOptions) -> String {
 }
 
 #[test]
-fn async_imports_wraps_named_import_in_suspend_primitive() {
+fn async_imports_wraps_named_import_in_local_driver() {
     let opts = EmitOptions {
         async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
         ..EmitOptions::default()
@@ -84,14 +84,19 @@ fn async_imports_wraps_named_import_in_suspend_primitive() {
         "expected the JSPI backend to still forward to `WebAssembly.promising`"
     );
 
-    // The dispatch site — the async-double import wrapped in
-    // `_suspend(async (...) => ...)` instead of raw
-    // `new WebAssembly.Suspending`.
+    // PR3.5a — the Consumer wrap site now routes through the
+    // per-instance `_driver.suspend(...)` façade (unifying JSPI and
+    // Asyncify) rather than the module-scope `_suspend(...)` primitive
+    // that PR3 emitted. See design step 1 (`SuspendSite::LocalDriver`).
     assert!(
         js.contains(
-            r#"_wasmImports["$root"]["async-double"] = _suspend(async (...args) => {"#
+            r#"_wasmImports["$root"]["async-double"] = _driver.suspend(async (...args) => {"#
         ),
-        "expected async-double to be wrapped in _suspend(...);\nemitted:\n{js}"
+        "expected async-double to be wrapped in _driver.suspend(...);\nemitted:\n{js}"
+    );
+    assert!(
+        !js.contains(r#"_wasmImports["$root"]["async-double"] = _suspend(async"#),
+        "consumer wrap site must no longer emit the module-scope _suspend( primitive"
     );
     // The awaited call to the user-supplied impl.
     assert!(

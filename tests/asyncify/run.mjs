@@ -50,12 +50,6 @@ if (typeof instantiate !== "function") {
     process.exit(4);
 }
 
-// The chosen backend must be reachable from JS — the emit exposes it
-// as `_SUSPENSION_BACKENDS.<name>` and the selected key on
-// `_activeSuspensionBackend` (see src/marshal.rs:355-433).
-const backendName = mod._activeSuspensionBackend ?? "unknown";
-console.log(`BACKEND ${backendName}`);
-
 let observedArg = null;
 const imports = {
     "async-double": async (x) => {
@@ -70,10 +64,20 @@ const imports = {
 
 try {
     const exports = await instantiate(imports);
-    // The generated wrapper around `call` is already async under
-    // asyncify (the driver returns a Promise). Under JSPI it is sync
-    // over a promising-wrapped raw export. Either way `await` DTRT.
-    const result = await exports.call(21);
+    // The chosen backend is now a non-enumerable property on the
+    // returned exports (PR 4 Step 6). Fall back to "unknown" only
+    // when the emit predates Step 6 (pre-PR-4 asyncify build).
+    const backendName = exports._activeSuspensionBackend ?? "unknown";
+    console.log(`BACKEND ${backendName}`);
+
+    // Route the RAW wasm export through _driver.invoke so the driver
+    // pumps the state machine on BOTH backends (Asyncify: unwind →
+    // await import promise → rewind; JSPI: WebAssembly.promising wrap).
+    // Must pass the raw _instance export (not the emitted JS wrapper)
+    // because WebAssembly.promising() requires a wasm function.
+    // Follow-up: emit-side auto-wrap as a separate PR (see
+    // docs/design-async-phase-b.md §Export-invoke).
+    const result = await exports._driver.invoke(exports._instance.exports.call)(21);
     if (observedArg !== 21) {
         console.error(`FAIL async impl received ${observedArg}, expected 21`);
         process.exit(6);
@@ -82,7 +86,11 @@ try {
         console.error(`FAIL wasm returned ${result}, expected 42`);
         process.exit(7);
     }
+    // Print BOTH sentinels: generic `OK <val>` for backend-agnostic
+    // callers and a backend-specific `ASYNCIFY_OK`/`JSPI_OK` for tests
+    // that assert a specific path was exercised.
     console.log(`OK ${result}`);
+    console.log(`${noJspi ? "ASYNCIFY_OK" : "JSPI_OK"} ${result}`);
     process.exit(0);
 } catch (e) {
     console.error(`FAIL ${e && e.stack ? e.stack : e}`);

@@ -2023,13 +2023,17 @@ fn shape_transpile_async_imports_emits_suspending_wrap() {
         js.contains("function _suspend(asyncFn)"),
         "expected the _suspend runtime primitive to be inlined"
     );
-    // The dispatch site — `async-double` wrapped in `_suspend(...)`
-    // instead of raw `new WebAssembly.Suspending`.
+    // PR3.5a Open Q #1 — the transpile role now emits the per-instance
+    // `_driver.suspend(...)` façade at the wrap site (matches Consumer),
+    // unifying JSPI and Asyncify under one call shape. The module-scope
+    // `_suspend(...)` primitive still exists (declared in
+    // `JS_SUSPENSION_REGISTRY`), but the wrap site no longer references
+    // it directly — that path short-circuits Asyncify via `bindInstance(null)`.
     assert!(
         js.contains(
-            r#"_wasmImports["$root"]["async-double"] = _suspend(async (...args) => {"#
+            r#"_wasmImports["$root"]["async-double"] = _driver.suspend(async (...args) => {"#
         ),
-        "expected async-double wrapped in _suspend(...);\nemitted:\n{js}"
+        "expected async-double wrapped in _driver.suspend(...);\nemitted:\n{js}"
     );
     // The awaited call to the user-supplied JS impl.
     assert!(
@@ -2045,6 +2049,33 @@ fn shape_transpile_async_imports_emits_suspending_wrap() {
     assert!(
         js.contains("// async-fallback: none"),
         "expected async-fallback banner recording the default"
+    );
+}
+
+/// PR3.5a Fix B — the transpile façade's `_driver.invoke(...)` non-JSPI
+/// branch must forward `arguments` as the SECOND parameter to
+/// `_implDriver.invoke`, not chain `.apply(null, arguments)` off its
+/// return value. `_implDriver.invoke(exportFn, args)` is `async` and
+/// returns a Promise; calling `.apply` on the Promise throws
+/// `TypeError: (intermediate value).apply is not a function` at the
+/// first non-JSPI wasm→JS boundary. See src/marshal.rs `JS_ASYNCIFY_DRIVER`.
+#[test]
+fn transpile_facade_driver_invoke_passes_arguments_as_second_arg() {
+    let path = fixture("99-jspi-async-import.wasm");
+    let bytes = fs::read(&path).expect("read 99 fixture");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
+        ..EmitOptions::default()
+    };
+    let js = transpile_component_with_options(&bytes, opts)
+        .unwrap_or_else(|e| panic!("transpile 99: {e:#}"));
+    assert!(
+        js.contains("_implDriver.invoke(exportFn, arguments)"),
+        "expected _driver.invoke non-JSPI branch to forward arguments as the SECOND parameter to _implDriver.invoke(...)\nemit:\n{js}"
+    );
+    assert!(
+        !js.contains("_implDriver.invoke(exportFn).apply"),
+        "regression: _implDriver.invoke(exportFn).apply(...) would call .apply on a Promise (TypeError)\nemit:\n{js}"
     );
 }
 

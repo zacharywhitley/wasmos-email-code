@@ -82,12 +82,17 @@ struct LegacyArgs {
     ///   `none`     (default) — JSPI only. Non-JSPI hosts throw only
     ///                          when a suspending call is actually
     ///                          invoked (module still loads).
-    ///   `asyncify` — (Phase B PR 3) Run `wasm-opt --asyncify` against
-    ///                the emitted wasm with an allow-list built from
+    ///   `asyncify` — Run `wasm-opt --asyncify` against the emitted
+    ///                wasm with an allow-list built from
     ///                `--async-imports`; bundle the driver alongside.
-    ///   `dual`     — (Phase B PR 4) Emit both an unmodified and an
-    ///                Asyncify-transformed wasm; loader picks at
-    ///                runtime.
+    ///   `dual`     — (transpile verb only) Emit both an unmodified
+    ///                and an Asyncify-transformed wasm as side-by-side
+    ///                base64 blobs; a pre-compile picker feeds the
+    ///                appropriate one to `WebAssembly.compile`. On
+    ///                the generate verb this degrades to `asyncify`
+    ///                with a warning (consumer/implementer roles do
+    ///                not own the wasm bytes); runtime-guest role
+    ///                hard-errors on Dual.
     ///
     /// No-op when `--async-imports` is empty. See
     /// `docs/design-async-phase-b.md` for the phasing narrative.
@@ -178,6 +183,10 @@ enum Command {
 
         /// Suspension-fallback backend to bundle. See the same-named
         /// flag on the `generate` verb for the full description.
+        /// `dual` is fully wired on the transpile verb (two-blob
+        /// emit with pre-compile picker) — this is the intended
+        /// home of that mode; consumer/implementer roles on the
+        /// generate verb only degrade to `asyncify`.
         #[arg(long = "async-fallback", default_value = "none")]
         async_fallback: String,
     },
@@ -210,7 +219,12 @@ fn run_transpile(
         .context("failed to parse --async-imports")?;
     let async_fallback = AsyncFallback::parse(async_fallback)
         .context("failed to parse --async-fallback")?;
-    warn_if_fallback_unimplemented(async_fallback, async_imports.is_empty());
+    // PR 4 — the transpile verb is Dual's home turf; it owns the
+    // core-wasm bytes and can inline both blobs. The fallback-
+    // unimplemented warning fires only for Asyncify without the
+    // cargo feature; Dual is fully wired here and produces no
+    // stderr chatter of its own.
+    warn_if_fallback_unimplemented("transpile", None, async_fallback, async_imports.is_empty());
     let options = EmitOptions {
         async_imports,
         async_fallback,
@@ -258,9 +272,41 @@ fn run_generate(args: LegacyArgs) -> Result<()> {
 
     let async_imports = AsyncImports::from_specs(args.async_imports.iter())
         .context("failed to parse --async-imports")?;
-    let async_fallback = AsyncFallback::parse(&args.async_fallback)
+    let mut async_fallback = AsyncFallback::parse(&args.async_fallback)
         .context("failed to parse --async-fallback")?;
-    warn_if_fallback_unimplemented(async_fallback, async_imports.is_empty());
+
+    // PR 4 — role-gate `--async-fallback=dual`. Dual's two-blob emit
+    // is a transpile-role capability (transpile owns the core-wasm
+    // bytes). Consumer / implementer emitters never see the bytes,
+    // so we degrade to Asyncify semantics with a stderr warning per
+    // role. Runtime-guest hard-errors: its byte-frame codec has no
+    // JSPI / Asyncify split to switch on.
+    if async_fallback == AsyncFallback::Dual {
+        if roles.iter().any(|r| matches!(r, Role::RuntimeGuest)) {
+            anyhow::bail!(
+                "--async-fallback=dual is incompatible with --role runtime-guest \
+                 (the runtime-guest byte-frame codec has no JSPI/Asyncify split \
+                 to switch on)"
+            );
+        }
+        for role in &roles {
+            warn_if_fallback_unimplemented(
+                "generate",
+                Some(*role),
+                AsyncFallback::Dual,
+                async_imports.is_empty(),
+            );
+        }
+        // Downgrade for the actual emit — consumer/implementer roles
+        // only observe Asyncify semantics (single blob, Asyncify
+        // driver inlined). The warning above tells the user why.
+        async_fallback = AsyncFallback::Asyncify;
+    } else {
+        // Non-Dual: pass through to the shared warner (Asyncify
+        // without the cargo feature still warns; None is a no-op).
+        warn_if_fallback_unimplemented("generate", None, async_fallback, async_imports.is_empty());
+    }
+
     let options = EmitOptions {
         async_imports,
         async_fallback,
@@ -298,19 +344,25 @@ fn run_generate(args: LegacyArgs) -> Result<()> {
     Ok(())
 }
 
-/// PR 1 honesty check: the `--async-fallback` flag surface is stable,
-/// but the Asyncify / Dual pipelines are not yet wired (Phase B PR 3+).
-/// Warn the user so a build with a chosen fallback does not silently
-/// degrade to `none` at runtime. The emitted module still loads and
-/// its JSPI path still works — Firefox / Safari hosts just cannot
-/// suspend until the driver is bundled.
-// PR 3 — allow-list-and-emit: Asyncify is now implemented under the
-// `asyncify` cargo feature; Dual remains unimplemented (its two-blob
-// emit lives in a subsequent PR). Under `#[cfg(feature = "asyncify")]`
-// only Dual triggers the warning; without the feature both Asyncify
-// and Dual warn, and the transpile-side bail turns the actual attempt
-// into a hard error at emit time.
-fn warn_if_fallback_unimplemented(fallback: AsyncFallback, async_imports_empty: bool) {
+/// PR 4 — verb+role-aware fallback warner. Dispatches per verb:
+///
+/// - **`transpile`** — Dual is fully wired here (two-blob emit). No
+///   warning fires for Dual; the historic Asyncify-without-feature
+///   warning is preserved.
+/// - **`generate`** — Dual is meaningful only on the transpile verb
+///   (consumer / implementer roles never see the wasm bytes; the
+///   two-blob emit is not applicable). Warn per role and degrade to
+///   Asyncify. The runtime-guest role hard-errors upstream — this
+///   warner is never reached for that combination.
+///
+/// `role` is `Some` only for the per-role loop inside `run_generate`;
+/// the shared "no --async-imports" heads-up leaves it `None`.
+fn warn_if_fallback_unimplemented(
+    verb: &str,
+    role: Option<Role>,
+    fallback: AsyncFallback,
+    async_imports_empty: bool,
+) {
     if async_imports_empty && fallback != AsyncFallback::None {
         eprintln!(
             "warning: --async-fallback={} has no effect without --async-imports",
@@ -332,12 +384,27 @@ fn warn_if_fallback_unimplemented(fallback: AsyncFallback, async_imports_empty: 
             // no warning fires. Silent success is the desired signal.
         }
         AsyncFallback::Dual => {
+            // Transpile verb: Dual is fully wired (PR 4). No warning.
+            if verb == "transpile" {
+                return;
+            }
+            // Generate verb: Dual is transpile-only; degrade to
+            // Asyncify with a per-role heads-up. `role` is `Some`
+            // when called from the per-role loop.
+            let role_str = role.map(role_slug).unwrap_or("<multi>");
             eprintln!(
-                "warning: --async-fallback=dual is accepted for CLI stability but the \
-                 two-blob emit pipeline is not yet wired (Phase B PR 4). Falls back to \
-                 Asyncify semantics (single blob). See docs/design-async-phase-b.md."
+                "warning: --async-fallback=dual is only meaningful with the transpile verb; \
+                 treating as `asyncify` for role={role_str}"
             );
         }
+    }
+}
+
+fn role_slug(r: Role) -> &'static str {
+    match r {
+        Role::Consumer => "consumer",
+        Role::Implementer => "implementer",
+        Role::RuntimeGuest => "runtime-guest",
     }
 }
 
