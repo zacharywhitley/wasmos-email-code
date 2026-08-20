@@ -1586,4 +1586,128 @@ mod tests {
             "expected single-return unwrap `values[0]` in liftReturn closure, got:\n{js}"
         );
     }
+
+    // ── Emitted-body inspection: Phase C C5b async-lower emit.
+    // Load-bearing for docs/design-async-phase-c5b-async-lower-emit.md
+    // §Step 5 — top-level future / stream / error-context returns in
+    // async import wrappers must swap the legacy _lowerFuture /
+    // _lowerStream / _lowerErrorContext calls for scheduler-side bridge
+    // helpers, and the sync-only invariant must hold (bridge methods
+    // absent when async_surface_seen is false). Mirrors the C5a p3_c5a_*
+    // tests — invoke the emitter directly rather than reading the on-
+    // disk snapshot; the snapshot suite still locks the whole .mjs
+    // byte-for-byte.
+
+    #[test]
+    fn p3_c5b_import_wrapper_uses_scheduler_future_bridge_for_fixture_40() {
+        // Same WIT shape as tests/fixtures/40-future-scalar.wit — the
+        // only async fixture with a top-level future<T> import at C5b.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export do-work: async func() -> future<u32>;
+                    import produce: async func() -> future<u32>;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            js.contains("_scheduler.futureNewFromPromise("),
+            "expected scheduler-side future bridge in import wrapper, got:\n{js}"
+        );
+        // Fixture 40 has exactly one top-level future<u32> import — no
+        // top-level `return _lowerFuture(...)` call should survive.
+        // Aggregate-position _lowerFuture calls are out of scope for
+        // C5b; the JS_RUNTIME `function _lowerFuture` definition also
+        // stays live for those callers, so match on the return-statement
+        // form the wrapper emits rather than the substring alone.
+        assert!(
+            !js.contains("return _lowerFuture("),
+            "top-level future import must not call _lowerFuture, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c5b_import_wrapper_uses_scheduler_stream_bridge() {
+        // Fixture 41 (stream<u8>) only has an export; construct a shape
+        // with a top-level stream<u8> IMPORT to exercise the C5b swap.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    import listen: async func() -> stream<u8>;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            js.contains("_scheduler.streamNewFromAsyncIterable("),
+            "expected scheduler-side stream bridge in import wrapper, got:\n{js}"
+        );
+        // As above: JS_RUNTIME `function _lowerStream` stays live for
+        // aggregate positions; assert on the wrapper's return-statement
+        // form to isolate the top-level call site.
+        assert!(
+            !js.contains("return _lowerStream("),
+            "top-level stream import must not call _lowerStream, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c5b_scheduler_bridge_methods_absent_for_fixture_03_shape() {
+        // Sync-only invariant: neither the bridge method names nor the
+        // call-site prefixes may appear when the world's async surface
+        // is empty. If either leaks, JS_P3_SCHEDULER would land in every
+        // sync fixture and the snapshot suite would mass re-bless.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export log: func(msg: string);
+                }
+            "#,
+            "w",
+        );
+        for needle in [
+            "futureNewFromPromise",
+            "streamNewFromAsyncIterable",
+            "errorContextFromValue",
+        ] {
+            assert!(
+                !js.contains(needle),
+                "sync-only fixture must not emit host-bridge `{needle}`, got:\n{js}"
+            );
+        }
+    }
+
+    #[test]
+    fn p3_c5b_scheduler_bridge_methods_defined_in_prelude_for_fixture_40() {
+        // The bridge methods themselves live in JS_P3_SCHEDULER (Scheduler
+        // class body). Confirm they show up in the emitted prelude of an
+        // async-surface fixture — the method-definition signatures use
+        // the exact parameter names the design pins.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export do-work: async func() -> future<u32>;
+                    import produce: async func() -> future<u32>;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            js.contains("futureNewFromPromise(promise, elemDesc)"),
+            "expected futureNewFromPromise method definition in prelude, got:\n{js}"
+        );
+        assert!(
+            js.contains("streamNewFromAsyncIterable(iter, elemDesc)"),
+            "expected streamNewFromAsyncIterable method definition in prelude, got:\n{js}"
+        );
+        assert!(
+            js.contains("errorContextFromValue(err)"),
+            "expected errorContextFromValue method definition in prelude, got:\n{js}"
+        );
+    }
 }
