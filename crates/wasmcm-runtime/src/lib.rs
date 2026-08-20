@@ -119,6 +119,11 @@ mod runtime_impl;
 /// residual `runtime_impl.rs` per the second-pass sibling
 /// extraction of rec #4.
 mod import_validation;
+/// `Runtime::resolve_core_mem` / `_table` / `_global` /
+/// `resolve_canon_opts` — core-instance-export resolvers + the
+/// canon-opt sufficiency checker. Extracted from `runtime_impl.rs`
+/// per rec #4 followup 2/5.
+mod core_resolve;
 /// Nested-instantiate argument walkers — the small cluster of helpers
 /// that resolve `Alias::InstanceExport` / `Alias::CoreExport` chains
 /// into concrete arg sources feeding `Runtime::instantiate_component`
