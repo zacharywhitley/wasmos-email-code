@@ -271,6 +271,81 @@ fn consumer_module_bytes_accepted_when_async_imports_supplied() {
     );
 }
 
+// ── Task #16 export auto-wrap shape tests ─────────────────────────
+//
+// Locks the design's three acceptance criteria for the emit-side
+// export auto-wrap (docs/design-async-phase-b-export-autowrap.md):
+//
+//   (1) Consumer emit wraps `_exports[<name>]` through
+//       `_driver.invoke(...)` when `--async-imports` is non-empty
+//       AND `async_fallback != None`.
+//   (2) transpile emit does the same in `emit_transpile_instantiate`.
+//   (3) `AsyncFallback::None` stays byte-invariant — the wrap-open /
+//       wrap-close pair must collapse to empty strings, matching
+//       the pre-Task-#16 bare-closure shape.
+
+#[test]
+fn consumer_exports_are_wrapped_through_driver_invoke() {
+    let js = emit_consumer(AsyncFallback::Asyncify, &["async-double"]);
+    assert!(
+        js.contains(r#"_exports["call"] = _driver.invoke("#),
+        "Consumer export `call` should be auto-wrapped through _driver.invoke; \
+         got emit fragment:\n{}",
+        js.lines()
+            .filter(|l| l.contains("_exports[\"call\"]"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+}
+
+/// Byte-invariance under `AsyncFallback::None`: the auto-wrap gate
+/// stays off even when the caller supplies `--async-imports`, and
+/// the emitted shape matches the pre-Task-#16 bare-closure form
+/// (`_exports["call"] = (...args) => {...}`, no `_driver.invoke(`
+/// prefix). Guards the design's §Scope invariant that JSPI-only
+/// fixtures do not drift.
+#[test]
+fn consumer_jspi_only_mode_stays_byte_identical_at_wrap_site() {
+    let js = emit_consumer(AsyncFallback::None, &["async-double"]);
+    // Wrap-site is a bare arrow — no `_driver.invoke(` prefix.
+    assert!(
+        js.contains(r#"_exports["call"] = (...args) => {"#),
+        "JSPI-only mode must emit the bare closure (no _driver.invoke wrap); \
+         got emit fragment:\n{}",
+        js.lines()
+            .filter(|l| l.contains("_exports[\"call\"]"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    // Belt-and-braces negative: the wrap prefix must NOT appear on
+    // `_exports["call"]` when the classifier is off.
+    assert!(
+        !js.contains(r#"_exports["call"] = _driver.invoke("#),
+        "JSPI-only mode leaked _driver.invoke( wrap into _exports[\"call\"]; \
+         AsyncFallback::None must stay byte-identical to the pre-Task-#16 shape"
+    );
+}
+
+/// Symmetric test for the transpile role — mirrors
+/// `consumer_exports_are_wrapped_through_driver_invoke` against the
+/// 9X-jspi-dual fixture. Feature-gated because the transpile helper
+/// needs the wasm-opt transform (matches
+/// `dual_two_blob_layout`).
+#[cfg(feature = "asyncify")]
+#[test]
+fn transpile_exports_are_wrapped_through_driver_invoke() {
+    let js = transpile(AsyncFallback::Dual, &["async-double"]);
+    assert!(
+        js.contains(r#"_exports["call"] = _driver.invoke("#),
+        "transpile export `call` should be auto-wrapped through _driver.invoke; \
+         got emit fragment:\n{}",
+        js.lines()
+            .filter(|l| l.contains("_exports[\"call\"]"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+}
+
 // ── Walk-correctness #3 allow-list shape tests (always compiled) ────
 //
 // These live in the same file as the PR 3d shape tests so a single
