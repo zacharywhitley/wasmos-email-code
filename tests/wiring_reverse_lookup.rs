@@ -300,6 +300,7 @@ fn unknown_scope_81_returns_none() {
 // ─── walk-correctness #3: multi-activation fixtures ────────────
 
 #[test]
+#[allow(non_snake_case)] // A0 label matches the fixture filename; keep it grep-able
 fn multi_inst_core_A0_disambiguates_per_local_ci() {
     // A0-multi-inst-core.wasm: single core module `$app` instantiated
     // twice at root with two different env-bags, each backing a
@@ -329,6 +330,7 @@ fn multi_inst_core_A0_disambiguates_per_local_ci() {
 }
 
 #[test]
+#[allow(non_snake_case)] // A1 label matches the fixture filename; keep it grep-able
 fn multi_inst_nested_A1_returns_union() {
     // A1-multi-inst-nested.wasm: SAME nested component `$inner`
     // instantiated twice at root with different instance-typed args
@@ -362,6 +364,7 @@ fn multi_inst_nested_A1_returns_union() {
 }
 
 #[test]
+#[allow(non_snake_case)] // A2 label matches the fixture filename; keep it grep-able
 fn multi_inst_nested_A2_returns_union_including_async() {
     // A2-multi-inst-nested-async.wasm: same structural shape as A1
     // but the second activation's `host` arg is the freestanding

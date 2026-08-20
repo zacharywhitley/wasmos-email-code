@@ -314,6 +314,7 @@ fn asyncify_allowlist_unions_over_activations() {
 }
 
 #[test]
+#[allow(non_snake_case)] // A1 label matches the fixture filename; keep it grep-able
 fn asyncify_allowlist_empty_on_A1_when_matcher_has_no_hits() {
     // A1-multi-inst-nested.wasm: both activations reach sync
     // interface terminals (`local:demo/log-sync`, `local:demo/log-async`).
