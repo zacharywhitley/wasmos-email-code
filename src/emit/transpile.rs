@@ -4579,6 +4579,28 @@ fn emit_transpile_instantiate(
         )?;
     }
 
+    // PR 4 — expose the chosen suspension backend as a non-enumerable
+    // `_activeSuspensionBackend` seam so introspection drivers
+    // (tests/asyncify/run.mjs, tests/asyncify/dual-probe.mjs) can
+    // observe whether the module picked JSPI or Asyncify without
+    // instantiating anything else. Under Dual, reflect
+    // `_preferredBackend` (the pre-compile pick). Under Asyncify /
+    // async-imports-with-no-fallback (single blob), reflect the
+    // post-instantiate `_selectSuspensionBackend(_instance)` answer.
+    // Under None (no --async-imports at all), skip the emit — no
+    // suspension registry is inlined, no backend to report.
+    if !ctx.options.async_imports.is_empty() {
+        let value_expr = if ctx.options.async_fallback.ships_both_module_variants() {
+            "_preferredBackend".to_string()
+        } else {
+            "_selectSuspensionBackend(_instance)".to_string()
+        };
+        writeln!(
+            out,
+            "    Object.defineProperty(_exports, \"_activeSuspensionBackend\", {{ value: {value_expr}, enumerable: false }});"
+        )?;
+    }
+
     let host_created: Vec<&crate::emit::ResourceInfo> = ctx
         .resources
         .iter()
