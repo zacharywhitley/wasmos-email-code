@@ -429,13 +429,16 @@ fn banner_appears_in_implementer_asyncify_emit() {
 
 // ── PR3.5d Step 4 — Dual → Asyncify degrade on non-transpile roles ──
 
-/// `--role=consumer --async-fallback=dual` should downgrade to
-/// Asyncify with a stderr warning; the emitted output must match the
-/// Asyncify shape (single blob equivalent — Consumer has no blob
-/// picker at all, but the banner + driver bindings should look
-/// exactly like `--async-fallback=asyncify`).
+/// `--role=consumer --async-fallback=dual` downgrades to Asyncify at
+/// the CLI parser layer. The emitter itself only sees
+/// `AsyncFallback::Asyncify` under Consumer, so this test locks the
+/// EMIT SHAPE that the downgrade routes through — it does NOT spawn
+/// the CLI or verify the stderr warning text. The stderr-warning half
+/// of the coverage remains an intentional gap; closing it requires a
+/// subprocess assertion that spawns the CLI binary (see the follow-up
+/// note in the commit that introduced this rename).
 #[test]
-fn dual_consumer_downgrades_to_asyncify_with_stderr_warning() {
+fn dual_consumer_emit_shape_matches_asyncify_under_dual() {
     // The CLI layer performs the downgrade; the emitter itself sees
     // only `AsyncFallback::Asyncify` under Consumer. We assert the
     // emitter path here (the warner is unit-tested at the shared
