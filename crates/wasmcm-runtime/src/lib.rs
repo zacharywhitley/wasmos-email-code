@@ -140,6 +140,13 @@ mod canon_lower;
 /// backpressure). Extracted from `runtime_impl.rs` per rec #4
 /// followup 5/5.
 mod trampolines;
+/// `Runtime::mint_host_callback_handle_*` — the three
+/// callback-handle mint variants (scalar / memfree, memory-mode,
+/// async) + the interleaved `synthesize_lift_to_lower_adapter`.
+/// Extracted from `runtime_impl.rs` per rec #4 followup 6/5 (the
+/// final extraction). Order preserved from the pre-split file so
+/// `git blame -L` cross-references stay stable.
+mod mint;
 /// Nested-instantiate argument walkers — the small cluster of helpers
 /// that resolve `Alias::InstanceExport` / `Alias::CoreExport` chains
 /// into concrete arg sources feeding `Runtime::instantiate_component`
