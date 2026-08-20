@@ -81,12 +81,6 @@
 // boundary).
 #![allow(deprecated)]
 
-// Re-exports of the crate-root definitions still awaiting Step 4d
-// physical relocation.  Once HostState / GuestStoreState land here,
-// the crate root swaps to `#[deprecated] pub use` and these two
-// lines go away.
-pub use crate::GuestStoreState;
-pub use crate::HostState;
 
 // ---------------------------------------------------------------------
 // Physically-owned definitions (ADR-0027 §Rollout Step 4).
@@ -728,4 +722,432 @@ pub mod caps {
         crate::wasip2_host::add_wasmos_runtime_timers_to_linker(l, g)
     }
 }
+
+// ---------------------------------------------------------------------
+// ADR-0027 §Rollout Step 4d — HostState + GuestStoreState real home.
+//
+// Trait impls (62 on HostState, 14 on GuestStoreState) stay in
+// src/lib.rs; they resolve the type via the `use crate::internal::{...}`
+// added at the top of that file.  Previously-private fields
+// (`table`, `linker_table`, `gc_table`, `stores`, `wasi`, `wasi_table`
+// on HostState; `wasi`, `wasi_p2`, `wasi_p2_table`, `limits` on
+// GuestStoreState) are now `pub(crate)` — same effective visibility
+// (accessible from every module in wasmos-runtime, invisible outside
+// the crate) but reachable across the module boundary the move
+// introduced.
+// ---------------------------------------------------------------------
+
+use wasmtime::component::ResourceTable;
+
+use crate::{BootstrapCtx, CapsCtx, GrantsCtx, continuity, grants_introspect, host_invocation, host_kv, host_network, wasip2_host};
+
+
+/// Per-store state for guest-created wasmtime stores.
+///
+/// Holds a preview-1 WASI ctx so any core-wasm module the guest instantiates
+/// via the linker can import `wasi_snapshot_preview1.*`. Starts empty; the
+/// guest customizes it through `wasi-ctx-builder`.
+pub struct GuestStoreState {
+    /// Preview-1 WASI ctx used by any core-wasm module the guest instantiates
+    /// via the (core) linker. Customized by wasi-ctx-builder.attach-to.
+    pub(crate) wasi: wasmtime_wasi::p1::WasiP1Ctx,
+    /// Preview-2 WASI ctx used by any component the guest instantiates via
+    /// the component linker. Currently defaults to an empty ctx; customizing
+    /// it via WIT is a follow-up phase.
+    pub(crate) wasi_p2: wasmtime_wasi::WasiCtx,
+    /// Backing resource table for the preview-2 WASI ctx (streams, files,
+    /// pollables, sockets, etc.).
+    pub(crate) wasi_p2_table: wasmtime::component::ResourceTable,
+    /// Resource limits enforced by wasmtime when the guest tries to grow
+    /// memories/tables or instantiate more modules than allowed. Rebuilt on
+    /// each `store.set-limits` call by the guest.
+    pub(crate) limits: wasmtime::StoreLimits,
+    /// Bootstrap ctx COPIED from the outer HostState at store creation.
+    /// Lets a nested target (loaded via adapter-wasmtime's inner linker)
+    /// call `host:bootstrap.get-artifact` and see the SAME artifacts the
+    /// outer CLI populated. Without this, CP-routed execution of targets
+    /// that import host:bootstrap fell through to the ambient wasmtime
+    /// path — see manifest-runner's fallback log.
+    pub bootstrap: BootstrapCtx,
+    /// Cap ctx COPIED from the outer HostState at store creation. Same
+    /// story as `bootstrap` — the nested target's `host:caps.granted`
+    /// query sees what the outer embedder registered.
+    pub caps: CapsCtx,
+    /// Grants ctx COPIED from the outer HostState at store creation.
+    /// Same story as `bootstrap` / `caps` — the nested target's
+    /// `host:grants.list-grants` query sees what the outer admission
+    /// decision materialised.
+    pub grants: GrantsCtx,
+}
+
+impl GuestStoreState {
+    pub fn new() -> Self {
+        Self {
+            wasi: wasmtime_wasi::WasiCtxBuilder::new().build_p1(),
+            wasi_p2: wasmtime_wasi::WasiCtxBuilder::new().build(),
+            wasi_p2_table: wasmtime::component::ResourceTable::new(),
+            limits: wasmtime::StoreLimits::default(),
+            bootstrap: BootstrapCtx::default(),
+            caps: CapsCtx::default(),
+            grants: GrantsCtx::default(),
+        }
+    }
+
+    /// Build a GuestStoreState that inherits the outer host's
+    /// bootstrap, caps, and grants context. Called from
+    /// `HostStore::new` so every store the guest creates via
+    /// `host:wasmtime/store` sees what the CLI (or any outer embedder)
+    /// populated.
+    pub fn with_outer_ctx(bootstrap: BootstrapCtx, caps: CapsCtx, grants: GrantsCtx) -> Self {
+        Self {
+            wasi: wasmtime_wasi::WasiCtxBuilder::new().build_p1(),
+            wasi_p2: wasmtime_wasi::WasiCtxBuilder::new().build(),
+            wasi_p2_table: wasmtime::component::ResourceTable::new(),
+            limits: wasmtime::StoreLimits::default(),
+            bootstrap,
+            caps,
+            grants,
+        }
+    }
+}
+
+
+/// State the outer `wasmtime::Store<HostState>` carries around.
+///
+/// Guest-created engines, configs, stores, modules, instances, funcs, memories,
+/// tables, and globals live in `table`. Linkers live in `linker_table` — a
+/// separate table so that a method needing `&mut Linker` and `&mut Store`
+/// simultaneously (e.g. linker-driven instantiation) can borrow one from each
+/// without conflicting on a single `ResourceTable`.
+///
+/// `wasi` + `wasi_table` back a preview-2 `WasiView` impl so a guest component
+/// running directly in the outer store can import `wasi:cli/*`, `wasi:io/*`,
+/// etc. Used only when the embedder grants `caps::wasi_p2` — the fields exist
+/// but stay default-empty otherwise.
+///
+/// # Concurrency
+///
+/// `HostState` is `Send`. Embedders wanting to run multiple guest components
+/// concurrently on a multi-threaded tokio runtime should:
+///
+/// * Share a single `wasmtime::Engine` across all workers — `Engine` is
+///   `Clone` + internally `Arc`-backed, cheap to hand out. Compiled
+///   `Component` / `Module` / `Cache` values are similarly `Clone`.
+/// * Give **each** guest its own `Store<HostState>`, its own `Linker`, and
+///   its own `HostState`. `ResourceTable`, `WasiCtx`, and `StoreLimits` are
+///   not designed to be shared across concurrent stores.
+/// * Spawn workers with `tokio::spawn` under a `#[tokio::main(flavor =
+///   "multi_thread")]` runtime; every host method the guest can hit is
+///   `async fn` on the hot-spot interfaces (refs / component / linker /
+///   instance), so awaits inside a worker do not block the whole scheduler.
+///
+/// See `tests/phase1.rs::phase12_2_multi_thread_concurrent_stores` for a
+/// worked example.
+pub struct HostState {
+    pub(crate) table: ResourceTable,
+    pub(crate) linker_table: ResourceTable,
+    /// GC-heap resources (OwnedRooted<StructRef|ArrayRef|ExternRef|AnyRef>,
+    /// StructRefPre, ArrayRefPre) live here so a method can borrow one of
+    /// these AND grab a `&mut Store` from `stores` at the same time.
+    pub(crate) gc_table: ResourceTable,
+    /// Guest-created wasmtime::Store<GuestStoreState> resources. Kept in
+    /// their own table so `&mut Store` and `&mut ResourceTable` (either
+    /// `table` or `gc_table`) can be held simultaneously — needed for
+    /// typed-refs `val` conversion which resolves handles from tables and
+    /// then calls `to_rooted(store)`.
+    pub(crate) stores: ResourceTable,
+    pub(crate) wasi: wasmtime_wasi::WasiCtx,
+    pub(crate) wasi_table: ResourceTable,
+    /// Optional resource limits enforced on the *outer* wasmtime::Store<HostState>.
+    /// The embedder writes this once via wasmtime::Store::limiter; it's
+    /// separate from the inner-store limits configured via WIT
+    /// (`GuestStoreState.limits`).
+    pub outer_limits: wasmtime::StoreLimits,
+    /// One-shot handoff state exposed via `host:bootstrap`. Populated
+    /// by the embedder before instantiation via [`HostState::with_bootstrap`]
+    /// or the setters. Default is empty (no artifacts, no args).
+    pub bootstrap: BootstrapCtx,
+    /// Caps taxonomy exposed via `host:caps`. Records the SET of cap
+    /// names the embedder committed to registering on the linker.
+    /// Populated by the embedder via [`HostState::with_caps`] or the
+    /// setters. Default is empty.
+    pub caps: CapsCtx,
+    /// Structured per-interface grants exposed via `host:grants`.
+    /// Records the grants an admission decision materialised for this
+    /// instance. Populated by the embedder via
+    /// [`HostState::with_grants`] or the setters. Default is empty.
+    pub grants: GrantsCtx,
+    /// WAMR-backend state — only present under `--features wamr`.
+    /// Carries a ResourceTable for WAMR-side resource handles
+    /// (Runtime, Module, Instance, Function). Populated by
+    /// `caps::wamr` when it registers host:wamr bindings on a
+    /// linker.
+    #[cfg(feature = "wamr")]
+    pub wamr: host_wamr::HostState,
+    /// wasmtime Engine — required when the embedder wires wasmcm-host
+    /// caps ([`caps::wasmcm_host`] / [`caps::wasmcm_component_runtime`]).
+    /// Populated via [`HostState::with_engine`]; None otherwise.
+    pub wasmcm_engine: Option<wasmtime::Engine>,
+    /// Persistent runtime-guest handle, cloned into every
+    /// `CoreEngineHostView` produced by the `wasmcm:host/component-runtime`
+    /// linker registration. Populated via [`HostState::with_runtime_guest`].
+    pub wasmcm_runtime_guest: Option<wasmcm_cm_host::component_runtime::RuntimeGuest>,
+    /// Ambient dispatcher registry shared with the wasmcm:host/core-engine
+    /// linker. Populated when the embedder wires [`caps::wasmcm_host`];
+    /// enables function-binding imports on `core-engine.instantiate`.
+    pub wasmcm_dispatchers: Option<wasmcm_cm_host::DispatcherRegistry>,
+    /// Dedicated ResourceTable for wasmcm-host resources (Module, Instance,
+    /// Function, Memory, Table, Global, GuestDispatch, Component). Kept
+    /// separate from the other tables so borrow-check works when a
+    /// wasmcm-host op runs alongside other host ops.
+    pub wasmcm_table: ResourceTable,
+    /// Continuity substrate wiring surfaced through
+    /// `wasmos:continuity/substrate` + `wasmos:continuity/kv`.
+    /// `None` when the embedder hasn't opted in — the linker
+    /// registrations in [`caps::continuity`] still succeed, they just
+    /// return an `internal` error on first call. Populate via
+    /// [`HostState::with_continuity`].
+    pub continuity: Option<continuity::ContinuityCtx>,
+    /// Layer-1 KV primitive backing `wasmos:host/kv`. Same opt-in
+    /// story as `continuity` — populate via [`HostState::with_host_kv`]
+    /// (or its default via [`HostState::with_default_host_kv`]).
+    pub host_kv: Option<host_kv::HostKvCtx>,
+    /// ADR-0025 identity-addressed transport backing
+    /// `wasmos:host/network`. `None` until the embedder attaches a
+    /// context via [`HostState::with_host_network`]; the linker
+    /// registration in [`caps::host_network`] still succeeds and
+    /// `connect` returns [`host_network::NetworkError::Unresolved`]
+    /// while the field is empty.
+    pub host_network: Option<host_network::HostNetworkCtx>,
+    /// Preopens + fd table backing the fs-* leaves of
+    /// `wasip2:host/primitives`. Populate preopens via
+    /// [`HostState::with_preopens`]; the fd table starts empty and
+    /// grows on `fs-open` calls. See [`wasip2_host::Wasip2FsCtx`].
+    pub wasip2_fs: wasip2_host::Wasip2FsCtx,
+    /// ADR-0018 ambient invocation scope. Bound by the runtime
+    /// before invoking any wasm-guest export (typically via the
+    /// [`host_invocation::InvocationScopeGuard`] RAII helper) and
+    /// cleared on return — including on error / panic — so
+    /// previous-call identity never leaks into the next call.
+    /// `None` on the boot path and when no guest invocation is in
+    /// flight; the `wasmos:host/invocation-context.current()` and
+    /// `wasmos:host/audit-scope.current-stream-id()` impls return
+    /// empty-value defaults in that state per ADR-0018.
+    pub invocation_scope: Option<host_invocation::InvocationScope>,
+    /// ADR-0018 §Rollout follow-up — the audit tenant this
+    /// `HostState` was booted against, captured here so per-call
+    /// mint sites do not have to plumb `tenant` separately from the
+    /// audit sink. Populated by the embedder at boot from
+    /// [`crate::audit_boot::AuditWiring::tenant`] (or via
+    /// [`Self::with_audit_tenant`]); defaults to
+    /// [`crate::audit_boot::DEFAULT_AUDIT_TENANT`] when the embedder
+    /// omits the setter.
+    ///
+    /// [`host_invocation::mint_scope_with_current_tenant`] reads
+    /// this field so a call-site can mint an invocation scope
+    /// without threading tenant through every helper signature.
+    /// The existing [`host_invocation::mint_invocation_scope`]
+    /// still takes `tenant` explicitly for embedders who override
+    /// per invocation.
+    pub audit_tenant: String,
+    /// ADR-0026 §Rollout F.6c — per-instance grants the router
+    /// resolved at instantiate time. Populated by
+    /// [`Self::with_instance_grants`] (via the runtime linker
+    /// builder's `build_store_state_with_grants` path); empty
+    /// vector for instances created via the pre-F.6c backward-compat
+    /// path. Consumed by the `wasmos:host/grants-introspect` impl
+    /// (see [`crate::grants_introspect`]).
+    ///
+    /// Distinct from the sibling [`Self::grants`] field which
+    /// carries the `host:grants/grants` (query-side) context — that
+    /// interface pre-dates ADR-0026 and speaks per-workload cap
+    /// admission, not authority-resolved grant introspection.
+    pub instance_grants: Vec<grants_introspect::GuestGrant>,
+}
+
+
+impl HostState {
+    pub fn new() -> Self {
+        Self::with_wasi(wasmtime_wasi::WasiCtxBuilder::new().build())
+    }
+
+    /// Construct with a preconfigured preview-2 WASI ctx. The embedder builds
+    /// its own `WasiCtxBuilder` (stdio inheritance, args, env, preopens,
+    /// etc.), calls `.build()`, and hands the result here. Native embedders
+    /// only — a WASM guest can't legitimately construct a `WasiCtx`.
+    pub fn with_wasi(ctx: wasmtime_wasi::WasiCtx) -> Self {
+        Self {
+            table: ResourceTable::new(),
+            linker_table: ResourceTable::new(),
+            gc_table: ResourceTable::new(),
+            stores: ResourceTable::new(),
+            wasi: ctx,
+            wasi_table: ResourceTable::new(),
+            outer_limits: wasmtime::StoreLimits::default(),
+            bootstrap: BootstrapCtx::default(),
+            caps: CapsCtx::default(),
+            grants: GrantsCtx::default(),
+            #[cfg(feature = "wamr")]
+            wamr: host_wamr::HostState::new(),
+            wasmcm_engine: None,
+            wasmcm_runtime_guest: None,
+            wasmcm_dispatchers: None,
+            wasmcm_table: ResourceTable::new(),
+            continuity: None,
+            host_kv: None,
+            host_network: None,
+            wasip2_fs: wasip2_host::Wasip2FsCtx::default(),
+            // ADR-0018 — no scope bound until the runtime wraps
+            // a guest export invocation. See
+            // `host_invocation::InvocationScopeGuard::install`
+            // for the RAII bind-site shape.
+            invocation_scope: None,
+            // ADR-0018 §Rollout — captured at construction so
+            // per-call mint sites do not have to plumb `tenant`
+            // separately from the audit sink. Defaults to the
+            // `default` tenant; embedders override via
+            // `HostState::with_audit_tenant` after reading
+            // `AuditWiring::tenant` at boot.
+            audit_tenant: crate::audit_boot::DEFAULT_AUDIT_TENANT.to_string(),
+            // ADR-0026 §Rollout F.6c — empty grants list by
+            // default; the F.6c native-lane wiring populates via
+            // `HostState::with_instance_grants` at instantiate.
+            instance_grants: Vec::new(),
+        }
+    }
+
+    /// Capture the audit tenant this `HostState` was booted against.
+    /// Called by the embedder at boot from
+    /// [`crate::audit_boot::AuditWiring::tenant`] so per-invocation
+    /// mint sites can read it via
+    /// [`host_invocation::mint_scope_with_current_tenant`] rather
+    /// than plumbing tenant separately from the audit sink.
+    #[must_use]
+    pub fn with_audit_tenant(mut self, tenant: impl Into<String>) -> Self {
+        self.audit_tenant = tenant.into();
+        self
+    }
+
+    /// Currently-configured audit tenant. See
+    /// [`Self::with_audit_tenant`] for the boot-time capture site
+    /// and [`host_invocation::mint_scope_with_current_tenant`] for
+    /// the convenience helper that reads it.
+    #[must_use]
+    pub fn audit_tenant(&self) -> &str {
+        &self.audit_tenant
+    }
+
+    /// Attach a preopen list to the wasip2:host fs surface. Each
+    /// entry is a (guest-visible name, host path) pair; the guest
+    /// sees the name via `fs-preopen-name(index)` and the host side
+    /// resolves `fs-open(dir, path)` under the corresponding path
+    /// when `dir` is that index.
+    ///
+    /// Existing fs fd-table entries are left in place; only the
+    /// preopen list is replaced.
+    #[must_use]
+    pub fn with_preopens(mut self, preopens: Vec<(String, std::path::PathBuf)>) -> Self {
+        self.wasip2_fs.preopens = preopens;
+        self
+    }
+
+    /// Attach a continuity context. Required before
+    /// [`caps::continuity`] host impls surface real behaviour — the
+    /// linker registration itself always succeeds, but calls to
+    /// `substrate.verify-active` / `kv.apply` etc. return `internal`
+    /// while this field is `None`.
+    #[must_use]
+    pub fn with_continuity(mut self, ctx: continuity::ContinuityCtx) -> Self {
+        self.continuity = Some(ctx);
+        self
+    }
+
+    /// Attach a pre-built [`host_kv::HostKvCtx`]. Same opt-in story
+    /// as [`with_continuity`](Self::with_continuity).
+    #[must_use]
+    pub fn with_host_kv(mut self, ctx: host_kv::HostKvCtx) -> Self {
+        self.host_kv = Some(ctx);
+        self
+    }
+
+    /// Convenience — attach a default (empty) KV primitive context.
+    #[must_use]
+    pub fn with_default_host_kv(self) -> Self {
+        self.with_host_kv(host_kv::HostKvCtx::new())
+    }
+
+    /// Attach a pre-built [`host_network::HostNetworkCtx`]. Same
+    /// opt-in story as [`with_host_kv`](Self::with_host_kv) — the
+    /// linker registration always succeeds; guests that call
+    /// `connect` before this is attached see
+    /// [`host_network::NetworkError::Unresolved`].
+    #[must_use]
+    pub fn with_host_network(mut self, ctx: host_network::HostNetworkCtx) -> Self {
+        self.host_network = Some(ctx);
+        self
+    }
+
+    /// Convenience — attach a default (empty) network context.
+    /// Provider registration happens on the returned ctx's
+    /// [`host_network::HostNetworkCtx::registry`].
+    #[must_use]
+    pub fn with_default_host_network(self) -> Self {
+        self.with_host_network(host_network::HostNetworkCtx::new())
+    }
+
+    /// Attach a wasmtime Engine so the wasmcm-host linker registrations
+    /// have something to compile against. Required before
+    /// [`caps::wasmcm_host`] / [`caps::wasmcm_component_runtime`] work.
+    pub fn with_engine(mut self, engine: wasmtime::Engine) -> Self {
+        self.wasmcm_engine = Some(engine);
+        self
+    }
+
+    /// Build a persistent runtime-guest handle from raw bytes and stash it
+    /// so `caps::wasmcm_component_runtime` can hand it out to its
+    /// `component-runtime` view. Bytes are typically loaded via
+    /// [`load_runtime_guest_bytes`] which respects the
+    /// `WASMCM_RUNTIME_GUEST_WASM` env var.
+    ///
+    /// # Errors
+    /// Returns any wasmtime error surfaced while instantiating runtime-guest.
+    pub fn with_runtime_guest_bytes(mut self, bytes: &[u8]) -> wasmtime::Result<Self> {
+        let rg = wasmcm_cm_host::component_runtime::RuntimeGuest::new(bytes)?;
+        self.wasmcm_runtime_guest = Some(rg);
+        Ok(self)
+    }
+
+    /// Install a persistent dispatcher registry so `caps::wasmcm_host` can
+    /// route function-binding imports through it. Optional — omit if you
+    /// only need memory/table/global bindings.
+    pub fn with_dispatcher_registry(mut self) -> Self {
+        self.wasmcm_dispatchers = Some(wasmcm_cm_host::new_dispatcher_registry());
+        self
+    }
+
+    /// Populate the one-shot bootstrap surface with a preconfigured ctx.
+    /// The embedder builds `BootstrapCtx` from CLI flags / config / etc.
+    /// and hands it in before instantiation.
+    pub fn with_bootstrap(mut self, ctx: BootstrapCtx) -> Self {
+        self.bootstrap = ctx;
+        self
+    }
+
+    /// Populate the caps report. Embedder is trusted to keep this in
+    /// sync with what they actually registered on the linker.
+    pub fn with_caps(mut self, ctx: CapsCtx) -> Self {
+        self.caps = ctx;
+        self
+    }
+
+    /// Populate the per-interface grants report. Typically fed by the
+    /// admission decision that authorised this workload — the
+    /// embedder converts the admission output into a `GrantsCtx` and
+    /// hands it in before instantiation.
+    pub fn with_grants(mut self, ctx: GrantsCtx) -> Self {
+        self.grants = ctx;
+        self
+    }
+}
+
 
