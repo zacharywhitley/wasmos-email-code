@@ -5,6 +5,51 @@ compiler emission) so the transpile test suite can drive the emitter
 through known-shape corners without depending on cargo-component or a
 Rust guest toolchain.
 
+## 50-canon-post-return.wasm — Phase C C2 post-return option surface
+
+Direct component-form WAT ([`50-canon-post-return.wat`](50-canon-post-return.wat)).
+Single core module + a canon.lift carrying a `(post-return (core func
+$pr))` option. Snapshot-inspect only — asserts the reader surfaces
+`post_return_core_index: Some(_)` on the lift's `CanonOptions`.
+Consumed by `tests/canon_options.rs::c2_canon_post_return_surfaces`.
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/50-canon-post-return.wat \
+  -o tests/fixtures/wasm/50-canon-post-return.wasm
+```
+
+## 51-canon-async.wasm — Phase C C2 async + callback option surface
+
+Direct component-form WAT ([`51-canon-async.wat`](51-canon-async.wat)).
+Single core module + a canon.lift carrying `async` and `(callback
+(core func $cb))`. Snapshot-inspect only — asserts the reader surfaces
+`is_async: true` and `callback_core_index: Some(_)` on the lift's
+`CanonOptions`. Consumed by
+`tests/canon_options.rs::c2_canon_async_callback_surfaces`.
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/51-canon-async.wat \
+  -o tests/fixtures/wasm/51-canon-async.wasm
+```
+
+## 52-canon-string-utf16.wasm — Phase C C2 UTF-16 string-encoding surface
+
+Direct component-form WAT ([`52-canon-string-utf16.wat`](52-canon-string-utf16.wat)).
+Single core module + a canon.lift returning `string` with
+`string-encoding=utf16`. Snapshot-inspect only — asserts the reader
+records `string_encoding: Utf16` on the lift's `CanonOptions`. The
+emitter still assumes UTF-8 at C2; this only proves the discipline is
+recorded. Consumed by
+`tests/canon_options.rs::c2_canon_string_utf16_surfaces`.
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/52-canon-string-utf16.wat \
+  -o tests/fixtures/wasm/52-canon-string-utf16.wasm
+```
+
 ## 80-two-modules.wasm — cross-module wiring
 
 Direct component-form WAT (this file:

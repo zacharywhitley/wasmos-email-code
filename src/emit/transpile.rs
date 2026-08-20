@@ -4459,6 +4459,31 @@ pub fn asyncify_allowlist_for_test(
     onlylist_from_wiring(&tree, &wiring, &matcher)
 }
 
+/// Phase C — C2 canonical-option reader test-only escape hatch.
+/// Runs `extract_wiring` on the component bytes and returns one
+/// `"<component_path>: <CanonFunctionWiring debug>"` string per canon-
+/// section entry across all scopes, sorted by (component_path, in-scope
+/// canon-section position). Used by `tests/canon_options.rs` to assert
+/// the reader surfaces P3 canonical options (post-return, async,
+/// callback, string-encoding) and the new `AsyncIntrinsic` variant
+/// correctly.
+///
+/// **Unstable — test-only.** Not part of the semver surface.
+#[doc(hidden)]
+pub fn canon_functions_debug_for_test(component_bytes: &[u8]) -> Result<Vec<String>> {
+    let wiring = extract_wiring(component_bytes).context("failed to extract wiring")?;
+    let mut paths: Vec<&Vec<u32>> = wiring.scopes.keys().collect();
+    paths.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    let mut out = Vec::new();
+    for path in paths {
+        let scope = wiring.scopes.get(path).expect("path from keys");
+        for cf in &scope.canon_functions {
+            out.push(format!("{path:?}: {cf:?}"));
+        }
+    }
+    Ok(out)
+}
+
 /// Extract the shim's import [0] field name from the raw core-module
 /// bytes. Only recognises the canonical shim shape (one func import
 /// wired through any of wasmparser's Single/Compact1/Compact2 import
