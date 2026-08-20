@@ -4094,7 +4094,18 @@ fn emit_transpile_instantiate(
         for rid in &g.resources {
             if let Some(r) = ctx.resource_for(*rid) {
                 if !r.exported {
-                    emit_imported_resource_binds(ctx, r, "imports", out)?;
+                    // Transpile role still emits Legacy `_suspend(...)` at
+                    // wrap sites; the Consumer `_driver` façade is not yet
+                    // exposed in this path. The follow-up PR that adds a
+                    // `_driver` binding to `emit_transpile_instantiate`
+                    // will flip this to `SuspendSite::LocalDriver`.
+                    emit_imported_resource_binds(
+                        ctx,
+                        r,
+                        "imports",
+                        SuspendSite::Legacy,
+                        out,
+                    )?;
                 }
             }
         }

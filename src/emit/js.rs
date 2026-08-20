@@ -837,7 +837,13 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         for rid in &g.resources {
             if let Some(r) = ctx.resource_for(*rid) {
                 if !r.exported {
-                    emit_imported_resource_binds(ctx, r, "imports", out)?;
+                    emit_imported_resource_binds(
+                        ctx,
+                        r,
+                        "imports",
+                        SuspendSite::LocalDriver,
+                        out,
+                    )?;
                 }
             }
         }
@@ -1401,6 +1407,7 @@ pub(crate) fn emit_imported_resource_binds(
     ctx: &Ctx<'_>,
     r: &ResourceInfo<'_>,
     source_root: &str,
+    site: SuspendSite,
     out: &mut String,
 ) -> Result<()> {
     let ns = r.owner_ns.clone().unwrap_or_default();
@@ -1419,7 +1426,7 @@ pub(crate) fn emit_imported_resource_binds(
     if let Some(c) = r.constructor {
         let core = format!("[constructor]{}", r.wit_name);
         let jspi = jspi_matches(&core);
-        let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
+        let (open, close) = suspending_wrap(jspi, site);
         let prefix = if jspi { "async " } else { "" };
         writeln!(
             out,
@@ -1465,7 +1472,7 @@ pub(crate) fn emit_imported_resource_binds(
         let short = short_name(&m.name);
         let core = format!("[method]{}.{}", r.wit_name, short);
         let jspi = jspi_matches(&core);
-        let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
+        let (open, close) = suspending_wrap(jspi, site);
         let prefix = if jspi { "async " } else { "" };
         writeln!(
             out,
@@ -1497,7 +1504,7 @@ pub(crate) fn emit_imported_resource_binds(
         let short = short_name(&s.name);
         let core = format!("[static]{}.{}", r.wit_name, short);
         let jspi = jspi_matches(&core);
-        let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
+        let (open, close) = suspending_wrap(jspi, site);
         let prefix = if jspi { "async " } else { "" };
         writeln!(
             out,
