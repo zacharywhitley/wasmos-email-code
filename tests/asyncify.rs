@@ -506,3 +506,90 @@ fn dual_mode_falls_back_to_asyncify_on_non_jspi_host() {
     assert!(stdout.contains("OK 42"),
         "expected OK 42:\nstdout: {stdout}");
 }
+
+// ── PR 4 Step 9 — Dual pre-compile-picker probe (Gap 5c) ─────────────
+//
+// The Dual emit inlines `_selectBlob()` which runs at module load
+// and pins the picked backend into `_preferredBackend` before any
+// `WebAssembly.compile`. This test asserts:
+//
+//   (a) With JSPI globals intact  → picker returns "jspi"
+//   (b) With JSPI globals deleted → picker returns "asyncify"
+//   (c) Never "none" — the picker's fallthrough is asyncify, and the
+//       dual-probe.mjs driver hard-fails if it ever observes "none".
+//
+// The probe reads `_activeSuspensionBackend` off the value returned
+// from `instantiate()`, which is a non-enumerable mirror of
+// `_preferredBackend` under Dual (Step 6). No suspending export is
+// invoked — this test isolates the pre-compile pick from the
+// runtime asyncify driver seam.
+
+#[cfg(feature = "asyncify")]
+fn run_dual_probe(no_jspi: bool) -> (bool, String, String) {
+    let node = match which("node") {
+        Some(p) => p,
+        None => return (false, String::new(), "no-node".into()),
+    };
+    let js = transpile(AsyncFallback::Dual, &["async-double"]);
+    let subdir = if no_jspi { "probe-no-jspi" } else { "probe-jspi" };
+    let tmp = std::env::temp_dir().join(format!("wit-js-bindgen-dual-{subdir}"));
+    std::fs::create_dir_all(&tmp).expect("mkdir probe tempdir");
+    let mjs = tmp.join("bindings.mjs");
+    std::fs::write(&mjs, js).expect("write bindings.mjs");
+    let driver = manifest_dir().join("tests/asyncify/dual-probe.mjs");
+    assert!(driver.exists(), "missing driver: {}", driver.display());
+    let mut cmd = Command::new(&node);
+    cmd.arg(&driver);
+    if no_jspi {
+        cmd.arg("--no-jspi");
+    }
+    cmd.arg(&mjs);
+    let out = cmd.output().expect("spawn node");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[cfg(feature = "asyncify")]
+#[test]
+fn dual_pre_compile_probe_never_returns_asyncify_without_globals() {
+    // Skip cleanly if this host's Node lacks JSPI globals — the (a)
+    // arm would then also probe as "asyncify" and the two arms would
+    // no longer contrast.
+    let node = match which("node") { Some(p) => p, None => { eprintln!("skip: no `node` on PATH"); return; } };
+    let jspi_probe = Command::new(&node)
+        .arg("-e")
+        .arg("process.exit(typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function' ? 0 : 1)")
+        .output()
+        .expect("probe node for JSPI");
+    if !jspi_probe.status.success() {
+        eprintln!("skip: this Node lacks JSPI globals — cannot distinguish jspi vs asyncify arms");
+        return;
+    }
+
+    // (a) JSPI intact → picker returns "jspi".
+    let (ok_a, stdout_a, stderr_a) = run_dual_probe(false);
+    assert!(ok_a, "probe-jspi failed:\nstdout: {stdout_a}\nstderr: {stderr_a}");
+    assert!(
+        stdout_a.contains("PREFERRED jspi"),
+        "expected PREFERRED jspi (globals intact):\nstdout: {stdout_a}\nstderr: {stderr_a}"
+    );
+    assert!(
+        !stdout_a.contains("PREFERRED none"),
+        "picker must never return 'none':\nstdout: {stdout_a}"
+    );
+
+    // (b) JSPI deleted → picker returns "asyncify".
+    let (ok_b, stdout_b, stderr_b) = run_dual_probe(true);
+    assert!(ok_b, "probe-no-jspi failed:\nstdout: {stdout_b}\nstderr: {stderr_b}");
+    assert!(
+        stdout_b.contains("PREFERRED asyncify"),
+        "expected PREFERRED asyncify (globals deleted):\nstdout: {stdout_b}\nstderr: {stderr_b}"
+    );
+    assert!(
+        !stdout_b.contains("PREFERRED none"),
+        "picker must never return 'none':\nstdout: {stdout_b}"
+    );
+}
