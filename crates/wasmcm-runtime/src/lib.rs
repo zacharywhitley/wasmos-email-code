@@ -129,6 +129,11 @@ mod core_resolve;
 /// exports into runtime `ExportBinding` values. Extracted from
 /// `runtime_impl.rs` per rec #4 followup 3/5.
 mod bind_export;
+/// `Runtime::synthesize_canon_lower_func` + the core-func alias
+/// resolvers it depends on. The canon-lower synthesis path is the
+/// runtime's biggest single method (~800 lines) — extracted from
+/// `runtime_impl.rs` per rec #4 followup 4/5.
+mod canon_lower;
 /// Nested-instantiate argument walkers — the small cluster of helpers
 /// that resolve `Alias::InstanceExport` / `Alias::CoreExport` chains
 /// into concrete arg sources feeding `Runtime::instantiate_component`
