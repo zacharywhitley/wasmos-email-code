@@ -984,6 +984,22 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         out,
         "    _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;"
     )?;
+    // Phase C C5a — scheduler binding. Async-lifted exports dispatch
+    // through this scheduler via `_scheduler.callAsyncExport(...)`
+    // (see `emit_async_export_body`). One scheduler per instance
+    // (single-slot callback/post-return); multi-callback resolution
+    // lands at C6 alongside the transpile-role scheduler map. Gated on
+    // `ctx.async_surface_seen`, so every sync-only fixture stays
+    // byte-identical.
+    if ctx.async_surface_seen {
+        writeln!(
+            out,
+            "    const _scheduler = _makeScheduler(_instance, {{"
+        )?;
+        writeln!(out, "        memory: _memory,")?;
+        writeln!(out, "        realloc: _realloc,")?;
+        writeln!(out, "    }});")?;
+    }
 
     let has_exported = ctx.resources.iter().any(|r| r.exported);
     if has_exported {
@@ -1109,6 +1125,18 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         out,
         "    Object.defineProperty(_exports, \"_instance\", {{ value: _instance, enumerable: false }});"
     )?;
+    // Phase C C5a — expose the scheduler on `_exports.$scheduler` so
+    // test harnesses (and advanced callers) can observe scheduler
+    // state — most importantly `await $scheduler.drain()`. Same
+    // non-enumerable discipline as `_instance` / `_driver` so JSON /
+    // for..in iteration stay clean. Gated on `ctx.async_surface_seen`;
+    // sync-only fixtures stay byte-identical.
+    if ctx.async_surface_seen {
+        writeln!(
+            out,
+            "    Object.defineProperty(_exports, \"$scheduler\", {{ value: _scheduler, enumerable: false }});"
+        )?;
+    }
     // PR3.5a — expose the per-instance driver bound above so test
     // harnesses (tests/asyncify/run*.mjs) and advanced callers can
     // inspect / drive it directly. Non-enumerable, same discipline as
