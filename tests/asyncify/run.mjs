@@ -79,14 +79,15 @@ try {
     }
     console.log(`BACKEND ${backendName}`);
 
-    // Route the RAW wasm export through _driver.invoke so the driver
-    // pumps the state machine on BOTH backends (Asyncify: unwind →
-    // await import promise → rewind; JSPI: WebAssembly.promising wrap).
-    // Must pass the raw _instance export (not the emitted JS wrapper)
-    // because WebAssembly.promising() requires a wasm function.
-    // Follow-up: emit-side auto-wrap as a separate PR (see
-    // docs/design-async-phase-b.md §Export-invoke).
-    const result = await exports._driver.invoke(exports._instance.exports.call)(21);
+    // Task #16: `_exports["call"]` is now auto-wrapped through
+    // `_driver.invoke(...)` at emit time — the previous manual
+    // `_driver.invoke(_instance.exports.call)(21)` double-hop is
+    // no longer required, and dropping it here IS the acceptance
+    // criterion for the auto-wrap PR (see
+    // docs/design-async-phase-b-export-autowrap.md §Testing plan
+    // 'Harness update'). Both backends run the full suspend/rewind
+    // cycle from a plain `await exports.call(21)`.
+    const result = await exports.call(21);
     if (observedArg !== 21) {
         console.error(`FAIL async impl received ${observedArg}, expected 21`);
         process.exit(6);

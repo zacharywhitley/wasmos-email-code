@@ -159,7 +159,11 @@ pub fn generate_with_options(
     let (js, ts) = match role {
         Role::Consumer | Role::Implementer => {
             let js = emit::js::emit_with_options(resolve, world, role, options.clone())?;
-            let ts = emit::ts::emit_with(resolve, world, role)?;
+            // Task #16 (Phase B export auto-wrap): the sidecar's
+            // Promise<T> promise-wrap decision reads the same
+            // classifier the JS emit uses (`should_auto_wrap_exports`),
+            // so pass the same options through here.
+            let ts = emit::ts::emit_with_options(resolve, world, role, options)?;
             (js, ts)
         }
         Role::RuntimeGuest => emit::runtime_guest::generate(resolve, world)?,

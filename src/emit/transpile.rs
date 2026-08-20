@@ -110,9 +110,10 @@ use wit_parser::{Resolve, WorldId};
 
 use crate::component::{detect_reactor_exports, detect_wasi_reactor_start_shim, walk, ComponentTree};
 use crate::emit::js::{
-    emit_export_body, emit_import_body, emit_import_body_mem, emit_imported_resource_binds,
-    emit_scoped_ctor_body, emit_scoped_method_body, emit_suspension_backends_export,
-    emit_suspension_guard, emit_type_helpers, js_string, suspending_wrap, SuspendSite,
+    emit_export_body, emit_export_body_wrapped, emit_import_body, emit_import_body_mem,
+    emit_imported_resource_binds, emit_scoped_ctor_body, emit_scoped_method_body,
+    emit_suspension_backends_export, emit_suspension_guard, emit_type_helpers, js_string,
+    suspending_wrap, SuspendSite,
 };
 use crate::emit::{AsyncFallback, Ctx, EmitOptions};
 use wit_parser::Function;
@@ -5093,29 +5094,83 @@ fn emit_transpile_instantiate(
 
     // Exports.
     writeln!(out, "    const _exports = {{}};")?;
+    // Task #16 (Phase B export auto-wrap, option (a)): mirror the
+    // Consumer emit's `_driver.invoke(...)` wrap so callers can
+    // `await exports.<name>(...)` on both JSPI and Asyncify hosts
+    // without threading through `exports._driver.invoke(raw)` by hand.
+    // The classifier collapses to the pre-Task-#16 shape under
+    // `AsyncFallback::None` so JSPI-only fixtures remain
+    // byte-identical (see
+    // docs/design-async-phase-b-export-autowrap.md §Snapshot churn).
+    // Transpile currently binds a single module-scope `_driver`
+    // (single-core-instance snapshots); the design's `_drivers[<i>]`
+    // per-owning-instance name is a future extension when multi-core
+    // wire-up lands.
+    let auto_wrap = ctx.options.should_auto_wrap_exports();
     for (name, f) in &ctx.export_funcs {
-        let prefix = if f.kind.is_async() { "async " } else { "" };
-        writeln!(
-            out,
-            "    _exports[{}] = {prefix}(...args) => {{",
-            js_string(name)
-        )?;
-        emit_export_body(ctx, name, f, "        ", out)?;
-        writeln!(out, "    }};")?;
+        if auto_wrap {
+            // Task #16 fix — see js.rs::emit_instantiate comment. The
+            // raw wasm export must be handed to `_driver.invoke` so
+            // JSPI's `WebAssembly.promising` accepts it; wrapping a JS
+            // closure trips promising's shape check and returns the
+            // closure unwrapped, and the bare closure then calls the
+            // suspending wasm export outside any promising frame.
+            let sanitized = super::sanitize_slug_local(name);
+            let wrap = format!("_p_{sanitized}");
+            writeln!(
+                out,
+                "    const {wrap} = _driver.invoke(_instance.exports[{}]);",
+                js_string(name)
+            )?;
+            writeln!(
+                out,
+                "    _exports[{}] = async (...args) => {{",
+                js_string(name)
+            )?;
+            emit_export_body_wrapped(ctx, name, f, "        ", out, Some(&wrap))?;
+            writeln!(out, "    }};")?;
+        } else {
+            let prefix = if f.kind.is_async() { "async " } else { "" };
+            writeln!(
+                out,
+                "    _exports[{}] = {prefix}(...args) => {{",
+                js_string(name)
+            )?;
+            emit_export_body(ctx, name, f, "        ", out)?;
+            writeln!(out, "    }};")?;
+        }
     }
     for g in &ctx.export_ifaces {
         writeln!(out, "    _exports[{}] = {{}};", js_string(&g.ns))?;
         for (fname, f) in &g.funcs {
             let core_name = format!("{}#{}", g.ns, fname);
-            let prefix = if f.kind.is_async() { "async " } else { "" };
-            writeln!(
-                out,
-                "    _exports[{}][{}] = {prefix}(...args) => {{",
-                js_string(&g.ns),
-                js_string(fname)
-            )?;
-            emit_export_body(ctx, &core_name, f, "        ", out)?;
-            writeln!(out, "    }};")?;
+            if auto_wrap {
+                let sanitized = super::sanitize_slug_local(&core_name);
+                let wrap = format!("_p_{sanitized}");
+                writeln!(
+                    out,
+                    "    const {wrap} = _driver.invoke(_instance.exports[{}]);",
+                    js_string(&core_name)
+                )?;
+                writeln!(
+                    out,
+                    "    _exports[{}][{}] = async (...args) => {{",
+                    js_string(&g.ns),
+                    js_string(fname)
+                )?;
+                emit_export_body_wrapped(ctx, &core_name, f, "        ", out, Some(&wrap))?;
+                writeln!(out, "    }};")?;
+            } else {
+                let prefix = if f.kind.is_async() { "async " } else { "" };
+                writeln!(
+                    out,
+                    "    _exports[{}][{}] = {prefix}(...args) => {{",
+                    js_string(&g.ns),
+                    js_string(fname)
+                )?;
+                emit_export_body(ctx, &core_name, f, "        ", out)?;
+                writeln!(out, "    }};")?;
+            }
         }
     }
     writeln!(

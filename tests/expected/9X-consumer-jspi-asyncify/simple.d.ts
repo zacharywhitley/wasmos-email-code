@@ -6,7 +6,7 @@ export interface Imports {
 }
 
 export interface Exports {
-    call: (x: number) => number;
+    call: (x: number) => Promise<number>;
 }
 
 export function instantiate(module: WebAssembly.Module | Promise<WebAssembly.Module>, imports?: Imports): Promise<Exports>;

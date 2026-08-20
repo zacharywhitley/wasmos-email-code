@@ -783,8 +783,10 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     _memory = _instance.exports.memory;
     _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;
     const _exports = {};
-    _exports["call"] = (...args) => {
-        return ((_instance.exports["call"]((args[0]) | 0)) >>> 0);
+    const _p_call = _driver.invoke(_instance.exports["call"]);
+    _exports["call"] = async (...args) => {
+        const _ret = await _p_call((args[0]) | 0);
+        return ((_ret) >>> 0);
     };
     Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     Object.defineProperty(_exports, "_driver", { value: _driver, enumerable: false });
