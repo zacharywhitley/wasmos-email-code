@@ -101,7 +101,7 @@
 //!   callers pass handles back. Requires `[resource-new]` /
 //!   `[resource-rep]` intrinsic wiring at export boundaries — Phase 2f.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 use anyhow::{anyhow, Context, Result};
@@ -230,7 +230,7 @@ pub fn emit_with_options(
         #[cfg(feature = "asyncify")]
         {
             let async_names = onlylist_from_wiring(
-                &ctx,
+                Some(&ctx),
                 &tree,
                 &wiring,
                 &ctx.options.async_imports,
@@ -445,7 +445,52 @@ struct Wiring {
     /// omit the entry (query returns `None`). Callers must therefore
     /// treat `None` as "not a WIT import in the top-level world",
     /// never as a lookup error.
-    core_import_provenance: HashMap<(Vec<u32>, u32, String, String), (String, String)>,
+    ///
+    /// Walk-correctness #3 — the value is a `BTreeSet<...>`; a
+    /// non-empty set is the resolved candidate list (size 1 in the
+    /// single-activation case, >= 2 when a nested component is
+    /// activated more than once with distinct arg bags). Callers
+    /// must treat `Some(set)` with `set.len() > 1` as the multi-
+    /// activation case and iterate every entry — the async-imports
+    /// allow-list derivation opts in the wire when ANY entry
+    /// matches. Empty sets are filtered at insertion time (so a
+    /// map hit implies at least one candidate).
+    core_import_provenance:
+        HashMap<(Vec<u32>, u32, String, String), BTreeSet<(String, String)>>,
+    /// Walk-correctness #3 — monotone counter feeding `activation_id`
+    /// on every `Instance::Instantiate` and every
+    /// `ComponentInstance::Instantiate` observed by [`extract_wiring`].
+    /// Bumped once per record; ids are Wiring-global so a mismatch
+    /// across scopes never collides.
+    next_activation_id: u32,
+    /// Walk-correctness #3 — reverse index from a nested-component
+    /// scope path to every outer-scope activation that instantiated
+    /// it. Populated after [`extract_wiring`] returns (before
+    /// [`populate_core_import_provenance`]). A nested scope with an
+    /// empty vector is defined but never activated — dead code — and
+    /// consumers must treat that as an empty resolution set. Root
+    /// (`Vec::new()`) is never present in the map (nothing activates
+    /// root).
+    activations_of: HashMap<Vec<u32>, Vec<ActivationOf>>,
+}
+
+/// Walk-correctness #3 — one entry in [`Wiring::activations_of`]:
+/// records the outer scope, the outer scope's local comp-inst slot,
+/// the activation_id stamped at parse time, and a clone of the
+/// activating `ComponentInstantiationRec` for reverse-walk use.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+struct ActivationOf {
+    /// The outer-scope path that owns the `ComponentInstance::Instantiate`.
+    outer_scope: Vec<u32>,
+    /// The outer scope's local comp-inst index of the activating
+    /// `ComponentInstance::Instantiate` record.
+    outer_comp_inst_idx: u32,
+    /// The Wiring-global activation id stamped on the underlying rec.
+    activation_id: u32,
+    /// A clone of the activating `ComponentInstantiationRec` (nested_path,
+    /// args, activation_id).
+    rec: ComponentInstantiationRec,
 }
 
 /// Gap C — one deferred start-function invocation the emitter must
@@ -530,21 +575,29 @@ impl Wiring {
     /// [`populate_core_import_provenance`] during `emit_with_options`,
     /// so this call is O(1) — the walker is not re-invoked at
     /// lookup time.
+    ///
+    /// Walk-correctness #3 — returns a `BTreeSet` of candidates
+    /// rather than a single pair. `None` means no map entry (canon
+    /// intrinsic / peer core-module alias / internal composed
+    /// boundary — same semantics as before). `Some(set)` always
+    /// carries at least one candidate (empty sets are filtered at
+    /// insertion). Callers with `set.len() > 1` must treat every
+    /// entry as a possible top-level WIT ancestor and union across
+    /// them; the AsyncImports allow-list opts in the wire if ANY
+    /// candidate matches.
     pub(crate) fn resolve_core_import_to_wit(
         &self,
         comp_path: &[u32],
         local_core_inst_idx: u32,
         imp_mod: &str,
         imp_field: &str,
-    ) -> Option<(&str, &str)> {
-        self.core_import_provenance
-            .get(&(
-                comp_path.to_vec(),
-                local_core_inst_idx,
-                imp_mod.to_string(),
-                imp_field.to_string(),
-            ))
-            .map(|(ns, fn_name)| (ns.as_str(), fn_name.as_str()))
+    ) -> Option<&BTreeSet<(String, String)>> {
+        self.core_import_provenance.get(&(
+            comp_path.to_vec(),
+            local_core_inst_idx,
+            imp_mod.to_string(),
+            imp_field.to_string(),
+        ))
     }
 }
 
@@ -800,6 +853,13 @@ struct ComponentInstantiationRec {
     nested_path: Vec<u32>,
     /// The args passed to the nested component's imports.
     args: Vec<ComponentInstantiateArg>,
+    /// Walk-correctness #3 — Wiring-global monotone id assigned when
+    /// this `ComponentInstance::Instantiate` was first observed by
+    /// [`extract_wiring`]. Disambiguates two Instantiates that share
+    /// the same `nested_path` but supply different arg bags (a nested
+    /// component the outer scope activates more than once with
+    /// distinct wiring). See `Wiring::activations_of`.
+    activation_id: u32,
 }
 
 /// A single (name, sort, source_index) tuple in a component-instance
@@ -1042,6 +1102,15 @@ enum CoreInstanceWiring {
     Instantiate {
         module_index: u32,
         args: Vec<InstantiateArg>,
+        /// Walk-correctness #3 — Wiring-global monotone id assigned
+        /// when this `Instance::Instantiate` was first observed by
+        /// [`extract_wiring`]. Ids are unique across every scope so
+        /// two same-module instantiates in different scopes never
+        /// collide. Currently emitted but not consumed by the core-
+        /// instance walk (per-`local_ci_idx` keying already
+        /// disambiguates same-scope multi-inst); reserved for future
+        /// per-activation core-instance work.
+        activation_id: u32,
     },
     /// `core:from-exports`.
     FromExports { entries: Vec<FromExportsEntry> },
@@ -1159,8 +1228,7 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                 core_module_depth = 1;
             }
             Payload::InstanceSection(reader) => {
-                let scope = w
-                    .scopes
+                w.scopes
                     .entry(path.clone())
                     .or_insert_with(ScopeWiring::default);
                 for entry in reader {
@@ -1174,9 +1242,19 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                     core_instance_index: a.index,
                                 });
                             }
+                            // Walk-correctness #3 Step 2 — Wiring-global
+                            // monotone id so two same-module instantiates
+                            // in different scopes never collide.
+                            let activation_id = w.next_activation_id;
+                            w.next_activation_id = w.next_activation_id.saturating_add(1);
+                            let scope = w
+                                .scopes
+                                .get_mut(&path)
+                                .expect("scope inserted above");
                             scope.core_instances.push(CoreInstanceWiring::Instantiate {
                                 module_index,
                                 args: arg_vec,
+                                activation_id,
                             });
                         }
                         wasmparser::Instance::FromExports(exports) => {
@@ -1188,6 +1266,10 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                     index: e.index,
                                 });
                             }
+                            let scope = w
+                                .scopes
+                                .get_mut(&path)
+                                .expect("scope inserted above");
                             scope.core_instances.push(CoreInstanceWiring::FromExports { entries });
                         }
                     }
@@ -1435,8 +1517,7 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                 }
             }
             Payload::ComponentInstanceSection(reader) => {
-                let scope = w
-                    .scopes
+                w.scopes
                     .entry(path.clone())
                     .or_insert_with(ScopeWiring::default);
                 for entry in reader {
@@ -1448,19 +1529,25 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                         } => {
                             // Resolve the nested-component-path from
                             // the scope's nested_component_paths list.
-                            let nested_path = scope
-                                .nested_component_paths
-                                .get(component_index as usize)
-                                .cloned()
-                                .ok_or_else(|| {
-                                    anyhow!(
-                                        "transpile: component-instantiate references \
-                                         component {component_index} but scope {:?} has only \
-                                         {} nested components",
-                                        path,
-                                        scope.nested_component_paths.len()
-                                    )
-                                })?;
+                            let nested_path = {
+                                let scope = w
+                                    .scopes
+                                    .get(&path)
+                                    .expect("scope inserted above");
+                                scope
+                                    .nested_component_paths
+                                    .get(component_index as usize)
+                                    .cloned()
+                                    .ok_or_else(|| {
+                                        anyhow!(
+                                            "transpile: component-instantiate references \
+                                             component {component_index} but scope {:?} has only \
+                                             {} nested components",
+                                            path,
+                                            scope.nested_component_paths.len()
+                                        )
+                                    })?
+                            };
                             let mut arg_vec = Vec::with_capacity(args.len());
                             for a in args.iter() {
                                 arg_vec.push(ComponentInstantiateArg {
@@ -1469,10 +1556,21 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                     index: a.index,
                                 });
                             }
+                            // Walk-correctness #3 Step 2 — Wiring-global
+                            // monotone id disambiguates two Instantiates
+                            // that share the same nested_path but supply
+                            // different arg bags.
+                            let activation_id = w.next_activation_id;
+                            w.next_activation_id = w.next_activation_id.saturating_add(1);
+                            let scope = w
+                                .scopes
+                                .get_mut(&path)
+                                .expect("scope inserted above");
                             scope.comp_instance_provenance.push(
                                 CompInstanceProv::Instantiate(ComponentInstantiationRec {
                                     nested_path,
                                     args: arg_vec,
+                                    activation_id,
                                 }),
                             );
                         }
@@ -1485,6 +1583,10 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                     index: e.index,
                                 });
                             }
+                            let scope = w
+                                .scopes
+                                .get_mut(&path)
+                                .expect("scope inserted above");
                             scope
                                 .comp_instance_provenance
                                 .push(CompInstanceProv::FromExports { entries });
@@ -1551,7 +1653,46 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
     // types with Func-typed exports).
     extract_boundary_sigs_all_scopes(bytes, &mut w)?;
 
+    // Walk-correctness #3 Step 2 — build the reverse
+    // `nested_scope -> Vec<ActivationOf>` index. Runs after every
+    // scope's `comp_instance_provenance` is populated so an outer
+    // scope's Instantiate records are all visible. A nested scope
+    // with no entries after this pass is dead code (defined but
+    // never instantiated); consumers must treat that as an empty
+    // resolution set.
+    populate_activations_of(&mut w);
+
     Ok(w)
+}
+
+/// Walk-correctness #3 Step 2 — flatten every scope's
+/// `comp_instance_provenance` into `Wiring::activations_of`. The map
+/// key is the activated nested-scope path; each value entry names one
+/// outer-scope activation. Called once at the end of
+/// [`extract_wiring`] — the map is then stable for the remaining
+/// lifetime of the `Wiring`.
+fn populate_activations_of(w: &mut Wiring) {
+    let mut out: HashMap<Vec<u32>, Vec<ActivationOf>> = HashMap::new();
+    for (scope_path, scope) in &w.scopes {
+        for (local_idx, cip) in scope.comp_instance_provenance.iter().enumerate() {
+            if let CompInstanceProv::Instantiate(rec) = cip {
+                out.entry(rec.nested_path.clone())
+                    .or_insert_with(Vec::new)
+                    .push(ActivationOf {
+                        outer_scope: scope_path.clone(),
+                        outer_comp_inst_idx: local_idx as u32,
+                        activation_id: rec.activation_id,
+                        rec: rec.clone(),
+                    });
+            }
+        }
+    }
+    // Sort each vec by activation_id so callers get a deterministic
+    // iteration order regardless of HashMap traversal order.
+    for v in out.values_mut() {
+        v.sort_by_key(|a| a.activation_id);
+    }
+    w.activations_of = out;
 }
 
 /// Second-pass extractor: walks each component scope's type-space and
@@ -2983,6 +3124,7 @@ fn detect_deferred_starts(tree: &ComponentTree, wiring: &mut Wiring) -> Result<(
         let CoreInstanceWiring::Instantiate {
             module_index,
             args,
+            ..
         } = ci
         else {
             // FromExports bags don't have instantiate-triggered starts.
@@ -3227,7 +3369,8 @@ fn populate_core_import_provenance(
         module_by_slot.insert((m.component_path.clone(), m.index_in_component), m);
     }
 
-    let mut out: HashMap<(Vec<u32>, u32, String, String), (String, String)> = HashMap::new();
+    let mut out: HashMap<(Vec<u32>, u32, String, String), BTreeSet<(String, String)>> =
+        HashMap::new();
     // Clone the emission order so the loop body can hold `&wiring`
     // for provenance lookups; the field itself is not mutated
     // inside the loop (only assigned to at the end).
@@ -3251,17 +3394,25 @@ fn populate_core_import_provenance(
             continue;
         };
         for (imp_mod, imp_field) in parse_core_module_imports(&module.bytes) {
-            if let Some(pair) = resolve_core_import_walk(
+            // Walk-correctness #3 Step 5 — insert the full set of
+            // candidate WIT surfaces (may be size >= 2 when a
+            // nested component is activated more than once with
+            // distinct arg bags). Empty sets — walked but no WIT
+            // ancestry — are dropped so `resolve_core_import_to_wit`
+            // returning `Some(_)` always implies at least one
+            // candidate.
+            let hits = resolve_core_import_walk(
                 tree,
                 wiring,
                 scope_path,
                 *local_idx,
                 &imp_mod,
                 &imp_field,
-            ) {
+            );
+            if !hits.is_empty() {
                 out.insert(
                     (scope_path.clone(), *local_idx, imp_mod, imp_field),
-                    pair,
+                    hits,
                 );
             }
         }
@@ -3302,21 +3453,37 @@ fn parse_core_module_imports(bytes: &[u8]) -> Vec<(String, String)> {
 }
 
 /// Reverse-walk one core import `(imp_mod, imp_field)` at the
-/// specified core-instance back to the WIT-space `(namespace,
-/// function_name)` pair. Returns `None` when the walk terminates
-/// without reaching a top-level WIT import (canon intrinsics, peer
-/// core-module aliases, guest-lifted composed boundaries).
+/// specified core-instance back to the set of WIT-space
+/// `(namespace, function_name)` pairs the import ultimately targets.
+/// Empty set (== `!contains_any`) means the walk terminated without
+/// reaching a top-level WIT import (canon intrinsics, peer core-
+/// module aliases, guest-lifted composed boundaries).
+///
+/// Walk-correctness #3 — the return type is a `BTreeSet<...>` (not
+/// `Option<(_)>`) because the same wire `(imp_mod, imp_field)` at
+/// the same core-instance-slot may reach two distinct WIT surfaces
+/// when a nested component is instantiated more than once with
+/// distinct arg bags (e.g. `env.log` at scope `[0]` may reach both
+/// root's `sync-log` and root's `async-log`, depending on which
+/// activation of `[0]` is under consideration). Union-across-
+/// activations is load-bearing for the async-imports allow-list
+/// derivation: a wire import is async-capable if ANY activation
+/// path reaches an async-marked WIT surface.
+///
+/// `BTreeSet` sorts lexicographically by Unicode code point —
+/// deterministic across platforms. All WIT-declared ns/fn names in
+/// the test corpus are ASCII.
 ///
 /// Steps (matches the Wiring model reference):
 ///   1. `(scope, local_ci_idx, imp_mod)` → source core-instance via
 ///      the enclosing `Instantiate.args[imp_mod].core_instance_index`.
 ///   2. `(scope, source_ci, imp_field)` → source-scope core-func
 ///      index via the source `FromExports.entries[imp_field].index`.
-///      (Source is Instantiate → no WIT ancestry → None.)
+///      (Source is Instantiate → no WIT ancestry → empty.)
 ///   3. Follow `core_func_provenance` — `Lower` → step 4;
 ///      `Alias` → chase into same-scope source instance's export
 ///      bag (rare in composed adopts but observed);
-///      `Resource*` / `Other` → None.
+///      `Resource*` / `Other` → empty.
 ///   4. Follow `comp_func_provenance` via
 ///      [`resolve_comp_func_to_wit`] to reach the terminal WIT name.
 fn resolve_core_import_walk(
@@ -3326,11 +3493,16 @@ fn resolve_core_import_walk(
     local_ci_idx: u32,
     imp_mod: &str,
     imp_field: &str,
-) -> Option<(String, String)> {
-    let scope = wiring.scopes.get(scope_path)?;
-    let ci = scope.core_instances.get(local_ci_idx as usize)?;
+) -> BTreeSet<(String, String)> {
+    let mut out: BTreeSet<(String, String)> = BTreeSet::new();
+    let Some(scope) = wiring.scopes.get(scope_path) else {
+        return out;
+    };
+    let Some(ci) = scope.core_instances.get(local_ci_idx as usize) else {
+        return out;
+    };
     let CoreInstanceWiring::Instantiate { args, .. } = ci else {
-        return None;
+        return out;
     };
     // Step 1: match imp_mod against the enclosing Instantiate's arg
     // names to find the source core-instance in this scope.
@@ -3343,29 +3515,37 @@ fn resolve_core_import_walk(
     // when the strict match misses, mirroring the fuzzy discipline
     // that `lookup_wit_func_by_boundary_name` already uses in the
     // trampoline path.
-    let arg = args
+    let Some(arg) = args
         .iter()
         .find(|a| a.name == imp_mod)
         .or_else(|| {
             let imp_bare = imp_mod.split('@').next().unwrap_or(imp_mod);
             args.iter()
                 .find(|a| a.name.split('@').next().unwrap_or(&a.name) == imp_bare)
-        })?;
+        })
+    else {
+        return out;
+    };
     let source_local = arg.core_instance_index;
     // Step 2: the source core-instance is expected to be a
     // FromExports bag — a real module Instantiate would mean
     // imp_field names one of THAT module's raw wasm exports, which
-    // carries no WIT ancestry (return None). This is the correct
+    // carries no WIT ancestry (return empty). This is the correct
     // answer for `80-two-modules.wasm`'s peer-module `env.add`.
-    let source_ci = scope.core_instances.get(source_local as usize)?;
+    let Some(source_ci) = scope.core_instances.get(source_local as usize) else {
+        return out;
+    };
     let mut core_func_idx = match source_ci {
         CoreInstanceWiring::FromExports { entries } => {
-            let entry = entries
+            let Some(entry) = entries
                 .iter()
-                .find(|e| e.name == imp_field && e.core_sort == "func")?;
+                .find(|e| e.name == imp_field && e.core_sort == "func")
+            else {
+                return out;
+            };
             entry.index
         }
-        CoreInstanceWiring::Instantiate { .. } => return None,
+        CoreInstanceWiring::Instantiate { .. } => return out,
     };
     // Step 3: follow the core_func_provenance chain. Aliases can
     // re-target the entry to another instance's export in the same
@@ -3375,18 +3555,23 @@ fn resolve_core_import_walk(
     // cannot form in well-formed wire output.
     let current_scope: Vec<u32> = scope_path.to_vec();
     loop {
-        let s = wiring.scopes.get(&current_scope)?;
-        let prov = s.core_func_provenance.get(core_func_idx as usize)?;
+        let Some(s) = wiring.scopes.get(&current_scope) else {
+            return out;
+        };
+        let Some(prov) = s.core_func_provenance.get(core_func_idx as usize) else {
+            return out;
+        };
         match prov {
             CoreFuncProv::Lower {
                 component_func_index,
             } => {
-                return resolve_comp_func_to_wit(
+                out.extend(resolve_comp_func_to_wit(
                     tree,
                     wiring,
                     &current_scope,
                     *component_func_index,
-                );
+                ));
+                return out;
             }
             CoreFuncProv::Alias {
                 instance_index,
@@ -3394,15 +3579,20 @@ fn resolve_core_import_walk(
             } => {
                 // Chase the alias through the source instance's
                 // export bag. Same-scope only per the wire form.
-                let src_ci = s.core_instances.get(*instance_index as usize)?;
+                let Some(src_ci) = s.core_instances.get(*instance_index as usize) else {
+                    return out;
+                };
                 core_func_idx = match src_ci {
                     CoreInstanceWiring::FromExports { entries } => {
-                        entries
+                        let Some(entry) = entries
                             .iter()
-                            .find(|e| e.name == *export_name && e.core_sort == "func")?
-                            .index
+                            .find(|e| e.name == *export_name && e.core_sort == "func")
+                        else {
+                            return out;
+                        };
+                        entry.index
                     }
-                    CoreInstanceWiring::Instantiate { .. } => return None,
+                    CoreInstanceWiring::Instantiate { .. } => return out,
                 };
             }
             CoreFuncProv::ResourceDrop { .. }
@@ -3411,33 +3601,45 @@ fn resolve_core_import_walk(
                 // Canon intrinsic — not a WIT-declared function.
                 // Asyncifying these would be a category error
                 // (drops must run synchronously).
-                return None;
+                return out;
             }
-            CoreFuncProv::Other => return None,
+            CoreFuncProv::Other => return out,
         }
     }
 }
 
 /// Step 4a: given a component-func index in a scope, walk the
-/// `comp_func_provenance` chain to the top-level WIT import (or
-/// fail with `None` if the chain terminates at a guest-lifted
-/// export or an unroutable provenance).
+/// `comp_func_provenance` chain to the top-level WIT import(s) and
+/// return the union of resolved `(ns, fn_name)` pairs. Empty set
+/// means the chain terminates at a guest-lifted export or an
+/// unroutable provenance.
+///
+/// Walk-correctness #3 — outer-crossing paths iterate every entry
+/// in [`find_activating_instantiates`] and union each activation's
+/// contribution, so a nested func-import that reaches two distinct
+/// WIT surfaces via two different outer activations returns both.
 fn resolve_comp_func_to_wit(
     tree: &ComponentTree,
     wiring: &Wiring,
     scope_path: &[u32],
     comp_func_idx: u32,
-) -> Option<(String, String)> {
-    let scope = wiring.scopes.get(scope_path)?;
-    let prov = scope.comp_func_provenance.get(comp_func_idx as usize)?;
+) -> BTreeSet<(String, String)> {
+    let mut out: BTreeSet<(String, String)> = BTreeSet::new();
+    let Some(scope) = wiring.scopes.get(scope_path) else {
+        return out;
+    };
+    let Some(prov) = scope.comp_func_provenance.get(comp_func_idx as usize) else {
+        return out;
+    };
     match prov {
         CompFuncProv::Import { import_index } => {
-            let import = tree.imports.iter().find(|i| {
-                i.component_path == scope_path
-                    && i.index_in_component == *import_index
-            })?;
+            let Some(import) = tree.imports.iter().find(|i| {
+                i.component_path == scope_path && i.index_in_component == *import_index
+            }) else {
+                return out;
+            };
             if !matches!(import.kind, crate::component::ExternKind::Func) {
-                return None;
+                return out;
             }
             if scope_path.is_empty() {
                 // Freestanding at root → the WIT world's top-level
@@ -3445,17 +3647,22 @@ fn resolve_comp_func_to_wit(
                 // WIT-declared name (may differ from the wire
                 // `imp_field` for the env-shape family — the
                 // `env.log` → `log-i32` case).
-                return Some(("$root".to_string(), import.name.clone()));
+                out.insert(("$root".to_string(), import.name.clone()));
+                return out;
             }
-            // Nested-scope freestanding import: walk one scope out
-            // and resolve the matching Instantiate arg by name.
-            let (outer_scope, outer_rec) =
-                find_activating_instantiate(wiring, scope_path).ok()?;
-            let arg = outer_rec.args.iter().find(|a| a.name == import.name)?;
-            if !matches!(arg.sort, ExtractedExternSort::Func) {
-                return None;
+            // Nested-scope freestanding import: walk EVERY outer
+            // activation and union the resolved WIT surfaces.
+            let activations = find_activating_instantiates(wiring, scope_path);
+            for (outer_scope, outer_rec) in activations {
+                let Some(arg) = outer_rec.args.iter().find(|a| a.name == import.name) else {
+                    continue;
+                };
+                if !matches!(arg.sort, ExtractedExternSort::Func) {
+                    continue;
+                }
+                out.extend(resolve_comp_func_to_wit(tree, wiring, &outer_scope, arg.index));
             }
-            resolve_comp_func_to_wit(tree, wiring, &outer_scope, arg.index)
+            out
         }
         CompFuncProv::AliasedFromInstance {
             component_instance_index,
@@ -3471,73 +3678,86 @@ fn resolve_comp_func_to_wit(
             // Guest-lifted function; not a WIT import ancestry.
             // (Internal composed-component boundaries terminate
             // here — `91-wac-plug.wasm`'s socket→plug wire lands
-            // on a plug-scope Lift and correctly reports None.)
-            None
+            // on a plug-scope Lift and correctly reports empty.)
+            out
         }
-        CompFuncProv::Other => None,
+        CompFuncProv::Other => out,
     }
 }
 
 /// Step 4b: chase an instance-typed comp-instance slot's export
-/// back to a WIT-space `(ns, fn_name)` pair. Handles the six
-/// provenance shapes the extractor produces (Import / Instantiate /
-/// FromExports / AliasedFromInstance / ExportBinding / Other).
+/// back to the set of WIT-space `(ns, fn_name)` pairs. Handles the
+/// six provenance shapes the extractor produces (Import /
+/// Instantiate / FromExports / AliasedFromInstance / ExportBinding /
+/// Other).
 ///
-/// Mirrors the forward-direction resolver
-/// [`resolve_export_of_instance`] (line 4292) but returns a
-/// WIT-space `(ns, fn_name)` instead of a JS expression.
+/// Walk-correctness #3 — outer-crossing paths (Import at nested
+/// scope, AliasedFromInstance resolved through indirection) iterate
+/// EVERY activation of the current scope and union the results.
 fn resolve_export_of_instance_to_wit(
     tree: &ComponentTree,
     wiring: &Wiring,
     scope_path: &[u32],
     comp_inst_idx: u32,
     export_name: &str,
-) -> Option<(String, String)> {
-    let scope = wiring.scopes.get(scope_path)?;
-    let cip = scope
+) -> BTreeSet<(String, String)> {
+    let mut out: BTreeSet<(String, String)> = BTreeSet::new();
+    let Some(scope) = wiring.scopes.get(scope_path) else {
+        return out;
+    };
+    let Some(cip) = scope
         .comp_instance_provenance
-        .get(comp_inst_idx as usize)?
-        .clone();
+        .get(comp_inst_idx as usize)
+        .cloned()
+    else {
+        return out;
+    };
     match cip {
         CompInstanceProv::Import { name: ns, .. } => {
             if scope_path.is_empty() {
                 // Terminal: top-level WIT interface-import surface.
-                return Some((ns, export_name.to_string()));
+                out.insert((ns, export_name.to_string()));
+                return out;
             }
-            // Nested scope: walk outer scope's activating-Instantiate
-            // args for the arg that satisfied this instance-import.
-            let (outer_scope, outer_rec) =
-                find_activating_instantiate(wiring, scope_path).ok()?;
-            let arg = outer_rec.args.iter().find(|a| a.name == ns)?;
-            if !matches!(arg.sort, ExtractedExternSort::Instance) {
-                return None;
+            // Nested scope: walk EVERY outer activation's
+            // Instantiate args for the arg that satisfied this
+            // instance-import, and union across activations.
+            let activations = find_activating_instantiates(wiring, scope_path);
+            for (outer_scope, outer_rec) in activations {
+                let Some(arg) = outer_rec.args.iter().find(|a| a.name == ns) else {
+                    continue;
+                };
+                if !matches!(arg.sort, ExtractedExternSort::Instance) {
+                    continue;
+                }
+                out.extend(resolve_export_of_instance_to_wit(
+                    tree,
+                    wiring,
+                    &outer_scope,
+                    arg.index,
+                    export_name,
+                ));
             }
-            resolve_export_of_instance_to_wit(
-                tree,
-                wiring,
-                &outer_scope,
-                arg.index,
-                export_name,
-            )
+            out
         }
         CompInstanceProv::Instantiate(rec) => {
-            let inner = wiring.scopes.get(&rec.nested_path)?;
+            let Some(inner) = wiring.scopes.get(&rec.nested_path) else {
+                return out;
+            };
             // Direct top-level export match first (fast path).
             if let Some(export) = inner
                 .component_exports
                 .iter()
                 .find(|e| e.name == export_name)
             {
-                match export.kind {
-                    ExtractedExternSort::Func => {
-                        return resolve_comp_func_to_wit(
-                            tree,
-                            wiring,
-                            &rec.nested_path,
-                            export.index,
-                        );
-                    }
-                    _ => {}
+                if matches!(export.kind, ExtractedExternSort::Func) {
+                    out.extend(resolve_comp_func_to_wit(
+                        tree,
+                        wiring,
+                        &rec.nested_path,
+                        export.index,
+                    ));
+                    return out;
                 }
             }
             // PR 2.5 fix #2: fall back to scanning the nested's
@@ -3547,26 +3767,30 @@ fn resolve_export_of_instance_to_wit(
             // routing them through an intermediate iface-instance
             // export rather than as a top-level func export. Without
             // this scan, `export_name = "[method]X.Y"` misses at the
-            // top level and the walk returns None even though the
+            // top level and the walk returns empty even though the
             // forward analog `resolve_export_of_instance` finds it.
+            //
+            // Walk-correctness #3 — union every intermediate hit
+            // instead of stopping at the first (per set semantics).
             for entry in &inner.component_exports {
                 if entry.kind != ExtractedExternSort::Instance {
                     continue;
                 }
-                if let Some(hit) = resolve_export_of_instance_to_wit(
+                let hits = resolve_export_of_instance_to_wit(
                     tree,
                     wiring,
                     &rec.nested_path,
                     entry.index,
                     export_name,
-                ) {
-                    return Some(hit);
-                }
+                );
+                out.extend(hits);
             }
-            None
+            out
         }
         CompInstanceProv::FromExports { entries } => {
-            let entry = entries.iter().find(|e| e.name == export_name)?;
+            let Some(entry) = entries.iter().find(|e| e.name == export_name) else {
+                return out;
+            };
             match entry.sort {
                 ExtractedExternSort::Func => resolve_comp_func_to_wit(
                     tree,
@@ -3574,31 +3798,34 @@ fn resolve_export_of_instance_to_wit(
                     scope_path,
                     entry.index,
                 ),
-                _ => None,
+                _ => out,
             }
         }
         CompInstanceProv::AliasedFromInstance {
             component_instance_index,
             name,
         } => {
-            // Two-hop: resolve the AliasedFromInstance's source to a
-            // concrete (scope, comp_inst_idx), then look up
-            // export_name inside. Handles the wac-plug wrapper
-            // pattern (root aliases plug's exported iface-instance
-            // as its own comp-inst).
-            let (target_scope, target_ci) = resolve_instance_indirection_to_scope(
+            // Two-hop: resolve the AliasedFromInstance's source to
+            // one or more concrete (scope, comp_inst_idx), then look
+            // up export_name inside each. Handles the wac-plug
+            // wrapper pattern (root aliases plug's exported iface-
+            // instance as its own comp-inst).
+            let targets = resolve_instance_indirection_to_scope(
                 wiring,
                 scope_path,
                 component_instance_index,
                 &name,
-            )?;
-            resolve_export_of_instance_to_wit(
-                tree,
-                wiring,
-                &target_scope,
-                target_ci,
-                export_name,
-            )
+            );
+            for (target_scope, target_ci) in targets {
+                out.extend(resolve_export_of_instance_to_wit(
+                    tree,
+                    wiring,
+                    &target_scope,
+                    target_ci,
+                    export_name,
+                ));
+            }
+            out
         }
         CompInstanceProv::ExportBinding {
             source_comp_inst_index,
@@ -3609,43 +3836,56 @@ fn resolve_export_of_instance_to_wit(
             source_comp_inst_index,
             export_name,
         ),
-        CompInstanceProv::Other => None,
+        CompInstanceProv::Other => out,
     }
 }
 
 /// Resolve an `alias export <src_inst> <name> (instance)` chain to
-/// the concrete (scope, comp_inst_idx) the alias ultimately names.
-/// Covers the wac-plug wrapper pattern (root aliases plug's
+/// the concrete (scope, comp_inst_idx) tuples the alias ultimately
+/// names. Covers the wac-plug wrapper pattern (root aliases plug's
 /// exported iface-instance as its own comp-inst, then passes it as
 /// an Instantiate arg to the socket's inner scope). Only the
 /// `Instantiate → nested scope's exported Instance` and the
 /// self-shadowing `ExportBinding` branches are implemented — richer
-/// indirection chains fall back to `None`, which the caller
+/// indirection chains fall back to an empty `Vec`, which the caller
 /// correctly treats as "no top-level WIT ancestry".
+///
+/// Walk-correctness #3 — returns a `Vec<(Vec<u32>, u32)>` rather
+/// than `Option<(_)>` because an AliasedFromInstance chain may fan
+/// out through multiple activations of the same intermediate wrapper.
 fn resolve_instance_indirection_to_scope(
     wiring: &Wiring,
     scope_path: &[u32],
     comp_inst_idx: u32,
     export_name: &str,
-) -> Option<(Vec<u32>, u32)> {
-    let scope = wiring.scopes.get(scope_path)?;
-    let cip = scope
+) -> Vec<(Vec<u32>, u32)> {
+    let mut out: Vec<(Vec<u32>, u32)> = Vec::new();
+    let Some(scope) = wiring.scopes.get(scope_path) else {
+        return out;
+    };
+    let Some(cip) = scope
         .comp_instance_provenance
-        .get(comp_inst_idx as usize)?
-        .clone();
+        .get(comp_inst_idx as usize)
+        .cloned()
+    else {
+        return out;
+    };
     match cip {
         CompInstanceProv::Instantiate(rec) => {
-            let inner = wiring.scopes.get(&rec.nested_path)?;
-            let export = inner
+            let Some(inner) = wiring.scopes.get(&rec.nested_path) else {
+                return out;
+            };
+            let Some(export) = inner
                 .component_exports
                 .iter()
-                .find(|e| e.name == export_name)?;
-            match export.kind {
-                ExtractedExternSort::Instance => {
-                    Some((rec.nested_path, export.index))
-                }
-                _ => None,
+                .find(|e| e.name == export_name)
+            else {
+                return out;
+            };
+            if matches!(export.kind, ExtractedExternSort::Instance) {
+                out.push((rec.nested_path, export.index));
             }
+            out
         }
         CompInstanceProv::ExportBinding {
             source_comp_inst_index,
@@ -3662,24 +3902,30 @@ fn resolve_instance_indirection_to_scope(
         // Instantiate. Real adopt/wac outputs that route through an
         // intermediate wrapper produce chains of AliasedFromInstance
         // that the previous _ => None arm silently dropped.
+        //
+        // Walk-correctness #3 — cross-product every intermediate
+        // resolution with every further-inner resolution.
         CompInstanceProv::AliasedFromInstance {
             component_instance_index,
             name,
         } => {
-            let (inner_scope, inner_idx) = resolve_instance_indirection_to_scope(
+            let inner_targets = resolve_instance_indirection_to_scope(
                 wiring,
                 scope_path,
                 component_instance_index,
                 &name,
-            )?;
-            resolve_instance_indirection_to_scope(
-                wiring,
-                &inner_scope,
-                inner_idx,
-                export_name,
-            )
+            );
+            for (inner_scope, inner_idx) in inner_targets {
+                out.extend(resolve_instance_indirection_to_scope(
+                    wiring,
+                    &inner_scope,
+                    inner_idx,
+                    export_name,
+                ));
+            }
+            out
         }
-        _ => None,
+        _ => out,
     }
 }
 
@@ -3699,9 +3945,13 @@ fn resolve_instance_indirection_to_scope(
 /// Returns `Ok(vec![])` when the matcher is empty; the caller uses
 /// that to skip the Binaryen invocation entirely (Asyncify with an
 /// empty import list would still pay the pre/post -O2 wall-clock cost).
-#[cfg(feature = "asyncify")]
+///
+/// Compiled unconditionally (independent of the `asyncify` cargo
+/// feature) so the walk-correctness #3 allow-list-shape tests can
+/// assert the union-over-activations invariant even on CI builds
+/// without wasm-opt bundled.
 fn onlylist_from_wiring(
-    _ctx: &Ctx<'_>,
+    _ctx: Option<&Ctx<'_>>,
     tree: &ComponentTree,
     wiring: &Wiring,
     matcher: &crate::emit::async_imports::AsyncImports,
@@ -3727,16 +3977,42 @@ fn onlylist_from_wiring(
             continue;
         };
         for (imp_mod, imp_field) in parse_core_module_imports(&module.bytes) {
-            if let Some((ns, fn_name)) = resolve_core_import_walk(
+            // Walk-correctness #3 Step 7 — a wire import is
+            // async-capable if ANY activation-path reaches an async-
+            // marked WIT surface. Iterating the full candidate set
+            // (rather than the sorted-first element used in Step 4)
+            // matches Binaryen's design intent: asyncify-imports@X
+            // marks X as possibly unwinding, so being conservative
+            // (opt in when unsure) is the correct union.
+            //
+            // Multi-activation fixtures (A1/A2 in tests/fixtures/wat/)
+            // return >1 candidate here; single-activation fixtures
+            // return exactly one (byte-identical to pre-Step-7 output).
+            let hits = resolve_core_import_walk(
                 tree,
                 wiring,
                 scope_path,
                 *local_idx,
                 &imp_mod,
                 &imp_field,
-            ) {
-                if matcher.matches(&ns, &fn_name) {
+            );
+            // Debug-only guard against the empty-set-inserted-into-map
+            // regression: an empty candidate set means the walker
+            // found no top-level WIT ancestry at all — that wire
+            // should never even have appeared in `core_import_provenance`
+            // (populate skips insertion when the set is empty).
+            debug_assert!(
+                !hits.is_empty()
+                    || wiring
+                        .resolve_core_import_to_wit(scope_path, *local_idx, &imp_mod, &imp_field)
+                        .is_none(),
+                "empty candidate set for {scope_path:?}/{local_idx} \
+                 {imp_mod}.{imp_field} was inserted into core_import_provenance",
+            );
+            for (ns, fn_name) in &hits {
+                if matcher.matches(ns, fn_name) {
                     out.insert(format!("{imp_mod}.{imp_field}"));
+                    break;
                 }
             }
         }
@@ -3747,9 +4023,15 @@ fn onlylist_from_wiring(
 /// PR 2 test-only escape hatch. Walks the component, extracts the
 /// wiring, runs `detect_deferred_starts` + `populate_core_import_provenance`,
 /// then queries the reverse map for one `(comp_path,
-/// local_core_inst_idx, imp_mod, imp_field)` tuple. Returns `None`
-/// when the import has no top-level WIT ancestry (canon intrinsic,
-/// peer core-module alias, internal composed boundary).
+/// local_core_inst_idx, imp_mod, imp_field)` tuple. Returns an empty
+/// `Vec` when the import has no top-level WIT ancestry (canon
+/// intrinsic, peer core-module alias, internal composed boundary).
+///
+/// Walk-correctness #3 — the return type is `Vec<(String, String)>`
+/// (sorted, deduped, empty = no top-level WIT ancestry). A single-
+/// activation fixture returns a one-element vector; multi-activation
+/// fixtures return the union of every candidate WIT surface the
+/// wire reaches (see A1/A2 in tests/fixtures/wat/).
 ///
 /// **Unstable — test-only.** Not part of the semver surface. PR 3's
 /// `onlylist_from_wiring` will consume the underlying
@@ -3763,7 +4045,7 @@ pub fn wiring_reverse_lookup_for_test(
     local_core_inst_idx: u32,
     imp_mod: &str,
     imp_field: &str,
-) -> Result<Option<(String, String)>> {
+) -> Result<Vec<(String, String)>> {
     let tree = walk(component_bytes)
         .map_err(|e| anyhow!("component walker: {e}"))?;
     let mut wiring = extract_wiring(component_bytes)
@@ -3774,7 +4056,37 @@ pub fn wiring_reverse_lookup_for_test(
         .context("failed to populate core-import provenance map")?;
     Ok(wiring
         .resolve_core_import_to_wit(comp_path, local_core_inst_idx, imp_mod, imp_field)
-        .map(|(ns, fn_name)| (ns.to_string(), fn_name.to_string())))
+        .map(|set| set.iter().cloned().collect())
+        .unwrap_or_default())
+}
+
+/// Walk-correctness #3 Step 10 test-only escape hatch. Derives the
+/// Asyncify allow-list (the `"<mod>.<field>"` strings that would be
+/// passed to `wasm-opt --pass-arg=asyncify-imports@…`) from a raw
+/// component + `--async-imports` spec set, without running wasm-opt.
+///
+/// Always compiled — the `asyncify` cargo feature only gates the
+/// actual Binaryen invocation. The derivation itself is pure walker
+/// code and asserting on its output on every CI job keeps the
+/// union-over-activations invariant honest.
+///
+/// **Unstable — test-only.** Not part of the semver surface.
+#[doc(hidden)]
+pub fn asyncify_allowlist_for_test(
+    component_bytes: &[u8],
+    specs: &[&str],
+) -> Result<Vec<String>> {
+    let tree = walk(component_bytes)
+        .map_err(|e| anyhow!("component walker: {e}"))?;
+    let mut wiring = extract_wiring(component_bytes)
+        .context("failed to extract wiring")?;
+    detect_deferred_starts(&tree, &mut wiring)
+        .context("failed to detect deferred start invocations")?;
+    populate_core_import_provenance(&tree, &mut wiring)
+        .context("failed to populate core-import provenance map")?;
+    let matcher = crate::emit::async_imports::AsyncImports::from_specs(specs.iter().copied())
+        .context("failed to parse --async-imports specs")?;
+    onlylist_from_wiring(None, &tree, &wiring, &matcher)
 }
 
 /// Extract the shim's import [0] field name from the raw core-module
@@ -4832,7 +5144,7 @@ fn emit_one_core_instance(
     out: &mut String,
 ) -> Result<()> {
     match inst {
-        CoreInstanceWiring::Instantiate { module_index, args } => {
+        CoreInstanceWiring::Instantiate { module_index, args, .. } => {
             writeln!(out)?;
             writeln!(
                 out,
@@ -5945,11 +6257,41 @@ fn outer_scope_at_count(scope_path: &[u32], count: u32) -> Result<Vec<u32>> {
 // symmetric across all provenance variants and returns the full
 // `ResolvedResource` discriminator instead of a bare namespace.
 
+/// Walk-correctness #3 Step 3 — read every outer activation of
+/// `nested_scope` from the [`Wiring::activations_of`] reverse index.
+/// Returns an empty `Vec` for root (`Vec::new()`) OR for a nested
+/// scope defined-but-never-instantiated (dead code). Callers that
+/// need a single activation must use the guarded [`find_activating_instantiate`]
+/// singular helper below.
+fn find_activating_instantiates(
+    wiring: &Wiring,
+    nested_scope: &[u32],
+) -> Vec<(Vec<u32>, ComponentInstantiationRec)> {
+    wiring
+        .activations_of
+        .get(nested_scope)
+        .map(|v| {
+            v.iter()
+                .map(|a| (a.outer_scope.clone(), a.rec.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Locate the outer scope + `ComponentInstantiationRec` that activated
 /// `nested_scope`. Every nested scope (except root) is activated by
 /// exactly one `ComponentInstance::Instantiate` in its immediate outer
-/// scope; the walker assigns component_paths matching the invocation
-/// order, so the mapping is unique.
+/// scope on the fixtures the forward walk supports today; the walker
+/// assigns component_paths matching the invocation order, so the
+/// mapping is unique under that assumption.
+///
+/// Walk-correctness #3 Step 3 — this helper bails loud when
+/// `activations_of[nested_scope].len() != 1`. Multi-activation of a
+/// nested component is a spec-legal shape the reverse walk handles
+/// (via [`find_activating_instantiates`]), but the forward walk
+/// emitter has not yet been taught to emit per-activation core
+/// instances (see docs/design-async-phase-b-walk-correctness-3.md).
+/// Callers on the reverse-walk side must use the plural helper.
 fn find_activating_instantiate(
     wiring: &Wiring,
     nested_scope: &[u32],
@@ -5959,21 +6301,36 @@ fn find_activating_instantiate(
             "transpile: cannot find activating instantiate for the root scope"
         ));
     }
-    let outer: Vec<u32> = nested_scope[..nested_scope.len() - 1].to_vec();
-    let outer_scope = wiring.scope(&outer)?;
-    for cip in &outer_scope.comp_instance_provenance {
-        if let CompInstanceProv::Instantiate(rec) = cip {
-            if rec.nested_path == nested_scope {
-                return Ok((outer, rec.clone()));
-            }
-        }
+    let activations = find_activating_instantiates(wiring, nested_scope);
+    if activations.is_empty() {
+        let outer: Vec<u32> = nested_scope[..nested_scope.len() - 1].to_vec();
+        return Err(anyhow!(
+            "transpile: no ComponentInstance::Instantiate in outer scope {:?} \
+             with nested_path == {:?}",
+            outer,
+            nested_scope
+        ));
     }
-    Err(anyhow!(
-        "transpile: no ComponentInstance::Instantiate in outer scope {:?} \
-         with nested_path == {:?}",
-        outer,
-        nested_scope
-    ))
+    // Ambiguity: forward walk cannot pick without duplicating core-
+    // instance state. Fail loud rather than silently mis-wire the
+    // first activation. Walk-correctness #3 Step 11 — the diagnostic
+    // must return via the anyhow `Err` path (NOT panic via
+    // debug_assert) so tests can drive
+    // `forward_walk_bails_on_multi_activation` under both debug
+    // and release profiles and thread the error through the normal
+    // `?` chain in `emit_with_options`.
+    if activations.len() > 1 {
+        let ids: Vec<u32> = activations.iter().map(|(_, r)| r.activation_id).collect();
+        return Err(anyhow!(
+            "transpile: nested scope {:?} has {} activations; forward walk cannot \
+             disambiguate (activations={:?}). Multi-activation of nested components is \
+             not yet supported by the emitter — file a bug",
+            nested_scope,
+            activations.len(),
+            ids
+        ));
+    }
+    Ok(activations.into_iter().next().unwrap())
 }
 
 // `resolve_instance_ns` — Phase 2c helper — dropped in Phase 2f
@@ -7949,5 +8306,60 @@ mod tests {
         assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
         assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+}
+
+// Walk-correctness #3 Step 2 — unit tests for activation_id stamping
+// and the `activations_of` reverse index. Uses `90-nested-simple.wasm`
+// as a single-activation baseline.
+#[cfg(test)]
+mod activation_id_tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn fixture_bytes(name: &str) -> Vec<u8> {
+        let manifest = env!("CARGO_MANIFEST_DIR");
+        let path = PathBuf::from(manifest).join("tests/fixtures/wasm").join(name);
+        fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+
+    #[test]
+    fn nested_simple_has_one_activation_at_zero() {
+        let bytes = fixture_bytes("90-nested-simple.wasm");
+        let wiring = extract_wiring(&bytes).expect("extract_wiring");
+
+        // Root scope activated by nothing.
+        assert!(
+            wiring.activations_of.get(&Vec::<u32>::new()).is_none(),
+            "root scope must never appear in activations_of"
+        );
+
+        // Nested scope [0] activated exactly once.
+        let activations = wiring
+            .activations_of
+            .get(&vec![0u32])
+            .expect("nested [0] must have at least one activation");
+        assert_eq!(activations.len(), 1, "expected exactly one activation");
+
+        // The activation_id on the entry must match the rec's field.
+        let entry = &activations[0];
+        assert_eq!(entry.activation_id, entry.rec.activation_id);
+
+        // And the outer scope is root.
+        assert_eq!(entry.outer_scope, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn plural_helper_agrees_with_singular_on_single_activation() {
+        let bytes = fixture_bytes("90-nested-simple.wasm");
+        let wiring = extract_wiring(&bytes).expect("extract_wiring");
+        let plural = find_activating_instantiates(&wiring, &[0]);
+        assert_eq!(plural.len(), 1);
+        let (singular_scope, singular_rec) =
+            find_activating_instantiate(&wiring, &[0]).expect("singular find");
+        assert_eq!(plural[0].0, singular_scope);
+        assert_eq!(plural[0].1.nested_path, singular_rec.nested_path);
+        assert_eq!(plural[0].1.activation_id, singular_rec.activation_id);
     }
 }

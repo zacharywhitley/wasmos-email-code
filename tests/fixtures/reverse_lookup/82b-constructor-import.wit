@@ -1,0 +1,12 @@
+package local:demo;
+
+interface counter {
+  resource session {
+    constructor(init: u32);
+    get: func() -> u32;
+  }
+}
+
+world w {
+  import counter;
+}

@@ -23,8 +23,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use wit_js_bindgen::{
-    generate_with_options, load_wit, select_world, transpile_component_with_options,
-    AsyncFallback, AsyncImports, EmitOptions, Role,
+    asyncify_allowlist_for_test, generate_with_options, load_wit, select_world,
+    transpile_component_with_options, AsyncFallback, AsyncImports, EmitOptions, Role,
 };
 
 fn manifest_dir() -> PathBuf {
@@ -143,6 +143,65 @@ fn dispatch_site_uses_suspend_primitive() {
     assert!(
         js.contains(r#"_wasmImports["$root"]["async-double"] = _suspend(async (...args) => {"#),
         "dispatch site must route through _suspend primitive"
+    );
+}
+
+// ── Walk-correctness #3 allow-list shape tests (always compiled) ────
+//
+// These live in the same file as the PR 3d shape tests so a single
+// `cargo test --test asyncify` (feature-off) exercises the whole
+// allow-list-derivation surface. The round-trip test below is
+// feature-gated because it needs wasm-opt on PATH.
+
+fn fixture_bytes(name: &str) -> Vec<u8> {
+    let path = manifest_dir().join("tests/fixtures/wasm").join(name);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+#[test]
+fn asyncify_allowlist_unions_over_activations() {
+    // A2-multi-inst-nested-async.wasm: nested $inner instantiated
+    // twice at root — one activation reaches
+    // `("local:demo/log-sync", "log")`, the other reaches
+    // `("$root", "log-async")`. With --async-imports=log-async the
+    // freestanding-form matcher hits `($root, "log-async")` only via
+    // the second activation.
+    //
+    // Pre-Step-7 the walker returned a single candidate (the first-
+    // sorted activation) and the second surface was silently dropped
+    // — the wire `host.log` was NOT in the allow-list.
+    //
+    // Post-Step-7 the walker returns the union and the matcher tests
+    // every candidate; `host.log` is opted in.
+    let bytes = fixture_bytes("A2-multi-inst-nested-async.wasm");
+    let allowlist = asyncify_allowlist_for_test(&bytes, &["log-async"])
+        .expect("derive A2 allow-list");
+    assert!(
+        allowlist.iter().any(|s| s == "host.log"),
+        "expected `host.log` in the async allow-list for A2 \
+         (union over activations must pick up `$root.log-async`); \
+         got: {allowlist:?}",
+    );
+}
+
+#[test]
+fn asyncify_allowlist_empty_on_A1_when_matcher_has_no_hits() {
+    // A1-multi-inst-nested.wasm: both activations reach sync
+    // interface terminals (`local:demo/log-sync`, `local:demo/log-async`).
+    // With --async-imports=log-async (world-freestanding grammar)
+    // NEITHER activation matches — the matcher looks for a `$root`
+    // freestanding named `log-async`, which A1 does not have.
+    //
+    // Companion to `asyncify_driver_NOT_inlined_when_async_imports_empty`
+    // — asserts the union-widen doesn't accidentally match iface
+    // namespaces via the freestanding-form spec.
+    let bytes = fixture_bytes("A1-multi-inst-nested.wasm");
+    let allowlist = asyncify_allowlist_for_test(&bytes, &["log-async"])
+        .expect("derive A1 allow-list");
+    assert!(
+        allowlist.is_empty(),
+        "A1 has no `$root`-freestanding `log-async`; matcher must miss \
+         both iface activations. got: {allowlist:?}",
     );
 }
 
