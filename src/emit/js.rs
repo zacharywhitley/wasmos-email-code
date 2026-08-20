@@ -41,6 +41,16 @@ pub fn emit_with_options(
             ctx.options.async_fallback.as_str()
         )?;
     }
+    // Phase C C5a — declare when the world's async surface is non-empty.
+    // Byte-invisible for every sync-only fixture; adds a single line
+    // near the top of `w.mjs` for any world containing `future<T>` /
+    // `stream<T>` / `async func`. Consumer + Implementer roles both
+    // share this classifier (per docs/design-async-phase-c5a-*.md §Step
+    // 1). Sits above the JS_RUNTIME block so it reads as a build
+    // annotation, not part of the generated code.
+    if ctx.async_surface_seen {
+        writeln!(out, "// p3: async surface detected (--async-abi={{auto|p3}})")?;
+    }
     // PR3.5d — banner listing the exact `wasm-opt` invocation + derived
     // allow-list. Consumer / Implementer roles only (transpile owns
     // the wasm bytes; it does not need caller-facing prep guidance).
@@ -974,6 +984,22 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         out,
         "    _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;"
     )?;
+    // Phase C C5a — scheduler binding. Async-lifted exports dispatch
+    // through this scheduler via `_scheduler.callAsyncExport(...)`
+    // (see `emit_async_export_body`). One scheduler per instance
+    // (single-slot callback/post-return); multi-callback resolution
+    // lands at C6 alongside the transpile-role scheduler map. Gated on
+    // `ctx.async_surface_seen`, so every sync-only fixture stays
+    // byte-identical.
+    if ctx.async_surface_seen {
+        writeln!(
+            out,
+            "    const _scheduler = _makeScheduler(_instance, {{"
+        )?;
+        writeln!(out, "        memory: _memory,")?;
+        writeln!(out, "        realloc: _realloc,")?;
+        writeln!(out, "    }});")?;
+    }
 
     let has_exported = ctx.resources.iter().any(|r| r.exported);
     if has_exported {
@@ -1099,6 +1125,18 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         out,
         "    Object.defineProperty(_exports, \"_instance\", {{ value: _instance, enumerable: false }});"
     )?;
+    // Phase C C5a — expose the scheduler on `_exports.$scheduler` so
+    // test harnesses (and advanced callers) can observe scheduler
+    // state — most importantly `await $scheduler.drain()`. Same
+    // non-enumerable discipline as `_instance` / `_driver` so JSON /
+    // for..in iteration stay clean. Gated on `ctx.async_surface_seen`;
+    // sync-only fixtures stay byte-identical.
+    if ctx.async_surface_seen {
+        writeln!(
+            out,
+            "    Object.defineProperty(_exports, \"$scheduler\", {{ value: _scheduler, enumerable: false }});"
+        )?;
+    }
     // PR3.5a — expose the per-instance driver bound above so test
     // harnesses (tests/asyncify/run*.mjs) and advanced callers can
     // inspect / drive it directly. Non-enumerable, same discipline as
@@ -1202,6 +1240,23 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         writeln!(out, "    }}")?;
     }
     writeln!(out, "    const _mp = memoryProvider;")?;
+    // Phase C C5a — Implementer scheduler. There is no wasm instance at
+    // bag-build time, so we honour a caller-supplied
+    // `memoryProvider.scheduler` first and fall back to a bind-later
+    // scheduler with `instance = null`. The callback / post-return probe
+    // in `_makeScheduler` no-ops in that case; the impl caller wires
+    // them later via the returned scheduler. Gated on
+    // `ctx.async_surface_seen` so every sync-only implementer output
+    // stays byte-identical.
+    if ctx.async_surface_seen {
+        writeln!(
+            out,
+            "    const _scheduler = _mp.scheduler ?? _makeScheduler(null, {{"
+        )?;
+        writeln!(out, "        memory: _mp.memory(),")?;
+        writeln!(out, "        realloc: _mp.realloc,")?;
+        writeln!(out, "    }});")?;
+    }
 
     let impl_ifaces = implementer_iface_groups(ctx);
     let impl_funcs = implementer_freestanding_funcs(ctx);
@@ -1873,6 +1928,17 @@ pub(crate) fn emit_export_body_wrapped(
     let flat_result = f.result.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
     let indirect_result = flat_result > 1;
 
+    // Phase C C5a — async-lift emit. When the WIT declares this export
+    // as `async func`, dispatch through `_scheduler.callAsyncExport`
+    // instead of a direct call + `_liftFuture` / `_liftStream` on the
+    // returned handle. `wrap_ident.is_some()` means the Phase B
+    // Task-#16 auto-wrap has already hoisted `_driver.invoke(...)` for
+    // JSPI/Asyncify; that path is orthogonal and stays legacy at C5a.
+    // See docs/design-async-phase-c5a-async-lift-emit.md §Step 4.
+    if f.kind.is_async() && wrap_ident.is_none() {
+        return emit_async_export_body(ctx, core_name, f, indent, indirect_result, out);
+    }
+
     let mut arg_exprs = Vec::new();
     let mut prelude = String::new();
     let mut fresh: usize = 0;
@@ -1949,6 +2015,105 @@ pub(crate) fn emit_export_body_wrapped(
                 let lifted = lift_flat_scalar_with_ctx(ctx, ty, &format!("{call}"));
                 writeln!(out, "{indent}return {lifted};")?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Phase C C5a — async-lift export body. Dispatches through
+/// `_scheduler.callAsyncExport(coreFn, flatArgs, liftReturn)` instead
+/// of a direct wasm call + inline `_liftFuture` / `_liftStream`. The
+/// liftReturn closure unwraps the single-return array to a scalar so
+/// today's `Promise<T>` (not `Promise<[T]>`) `.d.ts` declarations
+/// stay valid (see design M13 "single-return unwrap").
+///
+/// Cases:
+///   * `f.result == None` — 0-return; closure returns `undefined`.
+///   * `f.result == Some(_)` + direct (flat_slots <= 1) — closure
+///     lifts `values[0]` via `lift_flat_scalar_with_ctx` (this is
+///     where `future<T>` / `stream<T>` / `error-context` become
+///     `_liftFuture(values[0])` &c.).
+///   * `f.result == Some(_)` + indirect (flat_slots > 1) — closure
+///     ignores `values` and lifts from the caller-allocated `_retPtr`
+///     (task.return wrote into it via the guest-side canon call).
+///
+/// Aggregate-arg lowering follows the same path as the sync body
+/// (`flat_slots > 16 || contains_variant` → out-of-line
+/// `_lower_<name>` helper). Only top-level `future<T>` / `stream<T>`
+/// / `error-context` returns speak scheduler at C5a; aggregate
+/// positions stay legacy per parent §".d.ts and future<T> / stream<T>
+/// in aggregate positions".
+fn emit_async_export_body(
+    ctx: &Ctx<'_>,
+    core_name: &str,
+    f: &Function,
+    indent: &str,
+    indirect_result: bool,
+    out: &mut String,
+) -> Result<()> {
+    let mut arg_exprs: Vec<String> = Vec::new();
+    let mut prelude = String::new();
+    let mut fresh: usize = 0;
+    for (i, p) in f.params.iter().enumerate() {
+        let slots = flat_slots(ctx, &p.ty);
+        let js = format!("args[{i}]");
+        if slots <= 16 && !contains_variant(ctx, &p.ty) {
+            emit_flat_lower(
+                ctx,
+                &p.ty,
+                &js,
+                indent,
+                &mut prelude,
+                &mut arg_exprs,
+                &mut fresh,
+            )?;
+        } else {
+            let name = type_slug_ty(ctx, &p.ty);
+            let ptr_var = format!("_argPtr{i}");
+            writeln!(
+                prelude,
+                "{indent}const {ptr_var} = _realloc(0, 0, _align_{name}, _size_{name});"
+            )?;
+            writeln!(
+                prelude,
+                "{indent}_lower_{name}(_memory, _realloc, {ptr_var}, {js});"
+            )?;
+            arg_exprs.push(ptr_var);
+        }
+    }
+    if indirect_result {
+        let ret_ty = f.result.as_ref().unwrap();
+        let name = type_slug_ty(ctx, ret_ty);
+        writeln!(
+            prelude,
+            "{indent}const _retPtr = _realloc(0, 0, _align_{name}, _size_{name});"
+        )?;
+        arg_exprs.push("_retPtr".into());
+    }
+    out.push_str(&prelude);
+
+    let call_target = format!("_instance.exports[{}]", js_string(core_name));
+    let args_list = format!("[{}]", arg_exprs.join(", "));
+    match (&f.result, indirect_result) {
+        (None, _) => {
+            writeln!(
+                out,
+                "{indent}return _scheduler.callAsyncExport({call_target}, {args_list}, () => undefined);"
+            )?;
+        }
+        (Some(ret_ty), false) => {
+            let lifted = lift_flat_scalar_with_ctx(ctx, ret_ty, "values[0]");
+            writeln!(
+                out,
+                "{indent}return _scheduler.callAsyncExport({call_target}, {args_list}, (values) => {lifted});"
+            )?;
+        }
+        (Some(ret_ty), true) => {
+            let name = type_slug_ty(ctx, ret_ty);
+            writeln!(
+                out,
+                "{indent}return _scheduler.callAsyncExport({call_target}, {args_list}, () => _lift_{name}(_memory, _retPtr));"
+            )?;
         }
     }
     Ok(())

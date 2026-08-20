@@ -1486,4 +1486,104 @@ mod tests {
             );
         }
     }
+
+    // ── Emitted-body inspection: Phase C C5a async-lift emit.
+    // Load-bearing for docs/design-async-phase-c5a-async-lift-emit.md
+    // §Step 4/5 — the async export wrapper must dispatch through
+    // `_scheduler.callAsyncExport(...)` with the single-return unwrap
+    // in the liftReturn closure, and the scheduler binding + $scheduler
+    // exposure must gate on `async_surface_seen`. Mirrors the C4
+    // endpoint-method tests: invoke the emitter directly rather than
+    // reading the on-disk snapshot; the snapshot suite locks the whole
+    // .mjs byte-for-byte and these tests lock the SEMANTIC gate.
+
+    #[test]
+    fn p3_c5a_scheduler_binding_emitted_for_fixture_40_shape() {
+        // Same WIT shape as tests/fixtures/40-future-scalar.wit.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export do-work: async func() -> future<u32>;
+                    import produce: async func() -> future<u32>;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            js.contains("const _scheduler = _makeScheduler(_instance,"),
+            "expected scheduler binding, got:\n{js}"
+        );
+        assert!(
+            js.contains("Object.defineProperty(_exports, \"$scheduler\","),
+            "expected $scheduler exposure on _exports, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c5a_scheduler_binding_absent_for_fixture_03_shape() {
+        // Same WIT shape as tests/fixtures/03-string-in.wit.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export log: func(msg: string);
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            !js.contains("_makeScheduler"),
+            "sync-only fixture must not emit scheduler binding, got:\n{js}"
+        );
+        assert!(
+            !js.contains("$scheduler"),
+            "sync-only fixture must not expose $scheduler, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c5a_async_export_wrapper_uses_call_async_export() {
+        // Fixture 40's `do-work` export must call scheduler.callAsyncExport,
+        // not the legacy `_liftFuture(_instance.exports["do-work"]())`.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export do-work: async func() -> future<u32>;
+                    import produce: async func() -> future<u32>;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            js.contains("_scheduler.callAsyncExport(_instance.exports[\"do-work\"]"),
+            "expected callAsyncExport dispatch for async export, got:\n{js}"
+        );
+        // The legacy inline lift-and-return shape must be gone for this export.
+        assert!(
+            !js.contains("_liftFuture(_instance.exports[\"do-work\"]())"),
+            "legacy inline liftFuture must be replaced by callAsyncExport, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c5a_single_return_unwrap_in_liftreturn_closure() {
+        // The liftReturn closure must dereference `values[0]` (single-return
+        // unwrap for TS-compat), not `values` directly.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export do-work: async func() -> future<u32>;
+                    import produce: async func() -> future<u32>;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            js.contains("(values) => _liftFuture(values[0])"),
+            "expected single-return unwrap `values[0]` in liftReturn closure, got:\n{js}"
+        );
+    }
 }

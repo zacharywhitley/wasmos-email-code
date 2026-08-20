@@ -1509,7 +1509,16 @@ class Scheduler {
             throw new WebAssembly.RuntimeError(
                 "async lift without Callback returned non-zero packed value " + packed);
         }
-        return t.returnPromise;                         // resolved by task.return
+        // Phase C C5a — resolve returnPromise's values through the
+        // caller-supplied liftReturn closure. Prior to C5a this method
+        // accepted `liftReturn` as an unused parameter (surface-only at
+        // C3). The emitted wrapper at C5a passes a `(values) => _lift…
+        // (values[0])` closure to unwrap the single-return array back
+        // to the caller's expected scalar (see wrapper emit in
+        // src/emit/js.rs `emit_async_export_body`). Missing closure →
+        // no-op identity so ad-hoc callers stay backwards-compatible.
+        const values = await t.returnPromise;
+        return liftReturn ? liftReturn(values) : values;
     }
 
     // §F1 — CALLBACK_POLL added. §F10 — save/restore _currentTaskRef
@@ -1555,6 +1564,21 @@ class Scheduler {
         // EXIT: task.return has fired (or task.cancel); returnPromise already resolved.
     }
 
+    // Phase C C5a — observation method. Resolves when every task the
+    // scheduler owns has task-returned. Not part of the P3-mandated
+    // surface; wit-js-bindgen extension exposed on `_exports.$scheduler`
+    // so test harnesses can `await $scheduler.drain()` to observe
+    // completion. Full waitable-drain (tasks that returned but still
+    // hold outbound waitables) is a C6 refinement — this C5a version
+    // only tracks task.return.
+    async drain() {
+        while (this.tasks.size > 0) {
+            const snapshot = [...this.tasks];
+            await Promise.all(snapshot.map(t => t.returnPromise));
+            for (const t of snapshot) this.tasks.delete(t);
+        }
+    }
+
     // Host-import wrapper factory — invoked by the emitted per-import
     // glue at C5b. Not wired at C3. Every re-entry into guest / user
     // code that could itself invoke a scheduler intrinsic goes through
@@ -1578,5 +1602,37 @@ class Scheduler {
             }
         };
     }
+}
+
+// -----------------------------------------------------------------
+// Phase C C5a — scheduler factory used by consumer/implementer
+// wrapper emit. Discovers callback / post-return by wit-bindgen
+// naming convention so the emitted wrapper does not need to know
+// the Scheduler constructor's parameter shape. Caller may override
+// via `opts.callback` / `opts.postReturn`. See design deviation §2
+// in docs/design-async-phase-c5a-async-lift-emit.md — a runtime
+// probe suffices for the single-slot per-instance shape at C5a;
+// CanonOptions integration for multi-callback resolution lands at C6.
+// -----------------------------------------------------------------
+function _makeScheduler(instance, opts) {
+    let cb = opts.callback ?? null;
+    let pr = opts.postReturn ?? null;
+    if ((cb === null || pr === null) && instance) {
+        for (const name in instance.exports) {
+            if (cb === null && name.startsWith("[callback]"))
+                cb = instance.exports[name];
+            if (pr === null && name.startsWith("[post-return]"))
+                pr = instance.exports[name];
+            if (cb && pr) break;
+        }
+    }
+    return new Scheduler(instance, {
+        memory: opts.memory,
+        realloc: opts.realloc,
+        callback: cb,
+        postReturn: pr,
+        backpressureQueueMax: opts.backpressureQueueMax,
+        streamBufferSize: opts.streamBufferSize,
+    });
 }
 "#;
