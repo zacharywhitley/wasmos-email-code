@@ -62,6 +62,23 @@ The revisions folded in as of the current version:
   documented as PR 2.5 in §Sequencing.
 - Real browser CI matrix — documented as a follow-up under §Test plan.
 
+**PR 4 landed (`feat(async): --async-fallback=dual layout`):**
+
+- Two-blob decision reaffirmed against one-blob-under-Dual — pristine
+  and asyncify-transformed bytes ship side-by-side as base64, with a
+  pre-compile `_selectBlob()` picker (JSPI globals present → pristine;
+  else → transformed) deciding which blob is fed to
+  `WebAssembly.compile`. JSPI hosts pay zero Asyncify overhead;
+  non-JSPI hosts still get a working suspension backend.
+- Transpile role fully wired end-to-end (pristine sidecar + two-blob
+  emit + compile-loop ternary + `_activeSuspensionBackend` seam).
+- Consumer/Implementer roles degrade with a CLI warning to Asyncify
+  semantics (they never own the bytes). RuntimeGuest still hard-errors.
+- Snapshot at `tests/expected/9X-jspi-dual/bindings.mjs` locks the
+  whole Dual layout byte-for-byte; regenerated via `BLESS=1`.
+- The transpile-verb `Dual` arm of `warn_if_fallback_unimplemented`
+  is dropped; PR 5 finishes the `generate` verb cleanup.
+
 ## Status
 
 - **State:** design / not started
@@ -1517,22 +1534,23 @@ Five PRs plus one deferred cross-browser PR, in order:
    post-rejection reuse, single-inflight, `cabi_realloc` missing,
    under-instrumentation traps).
 
-4. **`feat(async): --async-fallback=dual layout`.**
+4. **`feat(async): --async-fallback=dual layout`.** **[Landed.]**
    Adds the second base64 blob per module in `emit_module_byte_blobs`,
    the two-function selector split (`_selectBlob` pre-compile,
    `_selectSuspensionBackend` post-instantiate), and the CLI validation
    that `Dual` on non-transpile roles degrades to `Asyncify` with a
    warning. Round-trip tests for both directions (JSPI-picks-JSPI +
    non-JSPI-picks-Asyncify) plus the byte-level "both blobs present"
-   snapshot.
+   snapshot. See §Status footnote for the PR 4 landing summary.
 
 5. **`docs(async): design + migration notes`.**
    Lands `docs/design-async.md` (Phase A summary — the source of truth
    this doc refers to), expands `docs/design.md`'s async section
    (`docs/design.md:237-276`) to reference the fallback flag, and
-   updates `README` with `--async-fallback` usage. Removes any
-   placeholder `warn_if_fallback_unimplemented` if it landed as part of
-   PR 1's scaffolding.
+   updates `README` with `--async-fallback` usage. PR 4 already dropped
+   the transpile-verb `Dual` arm of `warn_if_fallback_unimplemented`;
+   this PR finishes the cleanup for the `generate` verb's remaining
+   Asyncify-without-feature branch.
 
 **Deferred** (does not block PR 3):
 

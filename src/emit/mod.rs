@@ -49,12 +49,14 @@ pub enum AsyncFallback {
     /// hosts and keeps the Asyncify tool dependency opt-in.
     #[default]
     None,
-    /// (Phase B PR 3 — stub in PR 1.) Also run `wasm-opt --asyncify`
-    /// against the emitted wasm with the allow-list built from
-    /// `--async-imports`, and bundle an Asyncify-driver runtime that
-    /// registers itself as the `asyncify` backend when JSPI is
-    /// unavailable. Ships one instrumented wasm; JSPI hosts skip the
-    /// state machine.
+    /// Also run `wasm-opt --asyncify` against the emitted wasm with
+    /// the allow-list built from `--async-imports`, and bundle an
+    /// Asyncify-driver runtime that registers itself as the `asyncify`
+    /// backend when JSPI is unavailable. Ships one instrumented wasm;
+    /// JSPI hosts skip the state machine but still pay the Asyncify
+    /// instrumentation's per-call overhead. Use `Dual` when that
+    /// overhead is intolerable on JSPI hosts and payload doubling is
+    /// acceptable. See `docs/design-async-phase-b.md`.
     Asyncify,
     /// Two-blob layout — the emitted `.mjs` inlines BOTH the pristine
     /// (untransformed) core-wasm bytes AND an Asyncify-transformed
@@ -150,9 +152,14 @@ pub struct EmitOptions {
     pub auto_alias_wasi: bool,
     /// Which suspension-fallback backend(s) the generated module
     /// bundles alongside the JSPI backend. `None` (the default)
-    /// preserves today's zero-overhead JSPI-only shape; `Asyncify` /
-    /// `Dual` opt into the wasm-opt transform pipeline (Phase B PR 3+
-    /// — stubbed in PR 1). No-op when `async_imports.is_empty()`.
+    /// preserves today's zero-overhead JSPI-only shape; `Asyncify`
+    /// runs the wasm-opt transform in place (one blob, driver
+    /// bundled); `Dual` ships both the pristine and the transformed
+    /// core-wasm as two side-by-side base64 blobs with a pre-compile
+    /// picker so JSPI hosts pay zero Asyncify overhead. Dual is
+    /// meaningful only for the transpile verb — consumer/implementer
+    /// roles degrade to `Asyncify` semantics with a CLI warning, and
+    /// runtime-guest hard-errors. No-op when `async_imports.is_empty()`.
     pub async_fallback: AsyncFallback,
 }
 
