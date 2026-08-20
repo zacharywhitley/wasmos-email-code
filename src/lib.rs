@@ -44,6 +44,15 @@ pub use emit::transpile::wiring_reverse_lookup_for_test;
 #[doc(hidden)]
 pub use emit::transpile::asyncify_allowlist_for_test;
 
+// Phase C — C2 canonical-option reader test-only escape hatch. Returns
+// a stable, sorted debug dump of every canon-section entry across all
+// scopes so `tests/canon_options.rs` can assert on
+// `CanonFunctionWiring` / `CanonOptions` / `AsyncIntrinsicKind` shape
+// without exposing the underlying internal types.
+// `#[doc(hidden)]` on the definition — not part of the semver surface.
+#[doc(hidden)]
+pub use emit::transpile::canon_functions_debug_for_test;
+
 pub struct Generated {
     pub world_name: String,
     pub js: String,
