@@ -79,6 +79,62 @@ The revisions folded in as of the current version:
 - The transpile-verb `Dual` arm of `warn_if_fallback_unimplemented`
   is dropped; PR 5 finishes the `generate` verb cleanup.
 
+**2026-08-20 — reconciliation pass against landed PR 3.5 + PR 4 code:**
+
+- §"Runtime driver design" and §"Per-role integration" updated to
+  name the caller-facing `SuspensionBackends` frozen export
+  (`src/emit/js.rs:249`). The design originally described
+  `_SUSPENSION_BACKENDS` as strictly module-internal; PR 3.5a landed
+  a `Object.freeze({ jspi, asyncify })` re-export as the supported
+  caller entry point, and the emitted error banners advise callers to
+  reach for `SuspensionBackends.asyncify.bindInstance` (not
+  `_SUSPENSION_BACKENDS.asyncify.bindInstance`).
+- §"Instance binding — driver map" now describes the actually-landed
+  "façade + implDriver" split (`src/emit/js.rs:805`,
+  `src/emit/transpile.rs:4743`). The v1 sketch's for-loop over
+  `_instances` was superseded by an object-literal `_driver` façade
+  with an eager JSPI path (`new WebAssembly.Suspending(...)` at
+  wrap-site time, because imports must be populated BEFORE
+  `WebAssembly.instantiate`) and a late-bind Asyncify path via
+  `_implDriver` (populated after `WebAssembly.instantiate` yields
+  the instance). Per-core-instance driver maps stay design-only;
+  transpile bails on multi-instance components at
+  `src/emit/transpile.rs:4713`.
+- §"JSPI backend" / §"Asyncify backend" / §"Selector" updated to
+  call out that the emitted `_invoke` primitive's Asyncify branch
+  passes `arguments` as the SECOND parameter to
+  `bindInstance(...).invoke(fn, args)` (`src/marshal.rs:483`),
+  whereas the JSPI branch composes `bindInstance(...).invoke(fn)`
+  then calls the returned promising-wrapper positionally. The
+  divergence was PR 3.5a Fix B — Asyncify's `invoke` returns a
+  Promise directly rather than a callable, so chaining
+  `.apply(null, args)` off a Promise TypeErrors. The v1 sketch's
+  single `invoke: (exportFn) => async (...args) => {...}` shape no
+  longer holds for both backends.
+- §"Problem recap" now annotates that `emit_suspension_guard` no
+  longer throws at load time in the Phase-B emitted `.mjs` — it
+  emits a comment banner and defers the throw to `_suspend`'s
+  lazy-error path when neither backend is available.
+- §"wasm-opt integration" / §"Per-role integration" widen the
+  documented `emit_instantiate` first-arg list from
+  `Module | Promise<Module> | Uint8Array` to
+  `Module | Promise<Module> | Uint8Array | ArrayBuffer | Response`
+  to match `src/emit/js.rs:764-770` (`Response` routes through
+  `WebAssembly.compileStreaming`; `ArrayBuffer` and `Uint8Array`
+  route through `WebAssembly.compile`).
+- New §"`prepare-asyncify` verb" bullet added under §"Per-role
+  integration" — the verb takes `--async-imports` but has NO
+  `--async-fallback` flag (Asyncify is implicit; it's the whole
+  point of the verb).
+- §"Sequencing" and §"Test plan" now cross-reference the four
+  companion docs that landed since the v1 sketch:
+  `docs/async-caller-guide.md` (public caller surface),
+  `docs/async-migration.md` (upgrade path for existing callers),
+  `docs/design-async-phase-b-export-autowrap.md` (the follow-up
+  design for automatic export wrapping, task #16), and
+  `docs/design-async-phase-b-pr6-browser-ci.md` (the deferred
+  cross-browser matrix).
+
 ## Status
 
 - **State:** design / not started
@@ -108,6 +164,15 @@ Phase A gave the emitter a way to *declare* an async boundary at
 any host without `WebAssembly.Suspending` (`src/emit/js.rs:67-79`,
 `src/emit/transpile.rs:210`). That is deliberate — the alternative (silently
 lowering a returned `Promise` to garbage) is a footgun (see `docs/design.md:257-261`).
+
+> **2026-08-20 amendment.** As of the landed PR 3.5 code the renamed
+> `emit_suspension_guard` no longer throws at load time — it emits a
+> comment banner into the `.mjs` and defers the actual throw to the
+> lazy-error path inside `_suspend` / `_invoke` (`src/marshal.rs:460`),
+> which fires only when a suspend is attempted on a host with neither
+> JSPI nor an Asyncify backend bundled. The load-time throw described
+> above is the pre-Phase-B behaviour; keep that in mind when reading
+> the rest of §"Problem recap".
 
 The consequence: today, `--async-imports` shipped code cannot run on
 non-JSPI hosts at all. That excludes Safari, older Node, Cloudflare Workers
@@ -228,6 +293,37 @@ New constant in `src/marshal.rs` (appended below line 331; **not** merged
 into `JS_RUNTIME` so a no-fallback build stays lean). Gated behind
 `ctx.options.async_fallback != AsyncFallback::None` at emit time.
 
+> **2026-08-20 amendment — caller-facing surface.** The registry
+> constant itself (`_SUSPENSION_BACKENDS`) is module-internal, but
+> PR 3.5a also landed a frozen re-export at
+> `src/emit/js.rs:249`:
+>
+> ```js
+> export const SuspensionBackends = Object.freeze({
+>     jspi:     _SUSPENSION_BACKENDS.jspi,
+>     asyncify: _SUSPENSION_BACKENDS.asyncify,
+> });
+> ```
+>
+> This is the supported caller entry point for the Implementer role
+> (where the outer harness owns the instance and must call
+> `SuspensionBackends.asyncify.bindInstance(instance, memName,
+> reallocName, stackSize)` before wiring the driver into
+> `memoryProvider.driver`). Emitted error messages point at this
+> caller-facing name — see `src/emit/js.rs:1101` for the
+> `createImportBag(...)` error `"--async-fallback=asyncify was
+> configured at generate time; supply memoryProvider.driver (see
+> SuspensionBackends.asyncify.bindInstance)"` — not the internal
+> `_SUSPENSION_BACKENDS.<backend>.bindInstance` shape the JS snippets
+> below use for brevity; and downstream caller documentation in
+> `docs/async-caller-guide.md` follows the same convention. Emitted
+> only when `matches!(role, Role::Consumer | Role::Implementer)
+> && !options.async_imports.is_empty()` (see `src/emit/js.rs:87-90`):
+> transpile-role output already owns the instance internally, so no
+> caller-visible entry point is required there; and an unconditional
+> export would `ReferenceError` at module load when the underlying
+> `_SUSPENSION_BACKENDS` constant is not itself inlined.
+
 ### JSPI backend
 
 ```rust
@@ -291,6 +387,37 @@ if (typeof WebAssembly !== "undefined"
 A *second* constant, emitted only when the Rust-side transform actually
 ran and produced a variant that carries the `asyncify_*` exports (i.e.
 `AsyncFallback::Asyncify` or the fallback slot in `Dual`).
+
+> **2026-08-20 amendment — `_invoke` primitive shape divergence.**
+> PR 3.5a Fix B split the emitted `_invoke` primitive's JSPI and
+> Asyncify branches into two shapes that do *not* share a common
+> signature (`src/marshal.rs:483`):
+>
+> ```js
+> function _invoke(exportFn) {
+>     const backend = _selectSuspensionBackend(null);
+>     if (backend === "none") return exportFn;
+>     if (backend === "jspi")
+>         return _SUSPENSION_BACKENDS.jspi.bindInstance(null).invoke(exportFn);
+>     // Asyncify: bindInstance(...).invoke(fn, args) returns a Promise
+>     // directly — cannot chain `.apply(null, args)` off a Promise.
+>     return function () {
+>         return _SUSPENSION_BACKENDS[backend]
+>             .bindInstance(null).invoke(exportFn, arguments);
+>     };
+> }
+> ```
+>
+> The JSPI branch keeps the v1 sketch's `invoke: (exportFn) => (...args) => …`
+> shape — `bindInstance().invoke(fn)` returns a callable that takes
+> `args` positionally. The Asyncify branch's `bindInstance().invoke(fn, args)`
+> returns a Promise directly and takes `args` as its *second parameter*
+> (see `JS_ASYNCIFY_DRIVER` — the driver forwards `exportFn.apply(null, args)`
+> internally). A single `invoke: (exportFn) => async (...args) => {...}`
+> abstraction cannot cover both without a caller-side wrapper. The
+> `_invoke` primitive above IS that wrapper for the transpile-role
+> caller path; the per-instance driver façade in `emit_instantiate`
+> (`src/emit/js.rs:820-828`) uses the same shape at the wrap-site level.
 
 The driver below is the correctness-critique-revised shape. Departures
 from the v1 sketch:
@@ -525,6 +652,13 @@ in the first place.
 > emitted `_selectSuspensionBackend` body for the literal `jspi` branch
 > before the `asyncify` branch (see §"Test plan").
 
+> **2026-08-20 amendment.** The transpile-role caller entry point that
+> consumes this selector is the emitted `_invoke` primitive
+> (`src/marshal.rs:483`) — see §"Asyncify backend" above for the shape
+> divergence between the JSPI and Asyncify branches that PR 3.5a Fix B
+> introduced. `_selectSuspensionBackend` itself remains a plain
+> priority-ordered probe.
+
 ### Instance binding — driver map
 
 Composed components have `wiring.total_ci > 1` core instances. Each
@@ -557,6 +691,68 @@ list. For the single-instance shape (`--role consumer` /
 `--role implementer`, and single-core transpile fixtures), this
 degenerates to `_drivers[0]` with the primary instance's memory /
 realloc export names.
+
+> **2026-08-20 amendment — "façade + implDriver" split as landed.**
+> The v1 sketch above shows a single for-loop over `_instances` that
+> materialises `_drivers[i]` *after* `WebAssembly.instantiate` returns
+> — that shape is impossible for the JSPI backend, because JSPI's
+> `WebAssembly.Suspending` wrap must be **installed on imports
+> BEFORE `WebAssembly.instantiate` sees them** (the wrap has to be
+> visible to the module link step). PR 3.5a therefore landed a
+> different structure at `src/emit/js.rs:805` and mirrored at
+> `src/emit/transpile.rs:4743`:
+>
+> ```js
+> let _implDriver;                                // late-bound below
+> const _driver = {
+>     suspend: (asyncFn) => {
+>         if (_SUSPENSION_BACKENDS.jspi)
+>             return new WebAssembly.Suspending(asyncFn);      // eager
+>         return function () {                                  // late-bind
+>             return _implDriver.suspend(asyncFn).apply(null, arguments);
+>         };
+>     },
+>     invoke: (exportFn) => {
+>         if (_SUSPENSION_BACKENDS.jspi)
+>             return _SUSPENSION_BACKENDS.jspi.bindInstance(null).invoke(exportFn);
+>         return function () {
+>             return _implDriver.invoke(exportFn, arguments);
+>         };
+>     },
+>     abortAndReset: () => { if (_implDriver) _implDriver.abortAndReset(); },
+> };
+> // ... wrap sites use _driver.suspend(fn) HERE ...
+> const _instance = (await WebAssembly.instantiate(mod, _wasmImports)).instance;
+> // ... now the Asyncify driver can be bound against the concrete instance:
+> if (!_SUSPENSION_BACKENDS.jspi) {
+>     _implDriver = _SUSPENSION_BACKENDS.asyncify.bindInstance(
+>         _instance, _memoryName, _reallocName, _stackSize);
+> }
+> ```
+>
+> Two backend paths, one façade:
+>
+> - **JSPI**: `_driver.suspend(fn)` synchronously constructs
+>   `new WebAssembly.Suspending(fn)` at wrap-site time — instance-agnostic,
+>   satisfies the "before instantiate" constraint. `_driver.invoke(fn)`
+>   binds a null instance and forwards to `_SUSPENSION_BACKENDS.jspi.bindInstance(null).invoke(fn)`.
+> - **Asyncify**: `_driver.suspend(fn)` returns a *late-bind arrow* whose
+>   body consults `_implDriver` — populated only after
+>   `WebAssembly.instantiate` yields the concrete instance. The wrap-site
+>   emit stays a single string across all three backends because the
+>   Asyncify state machine runs inside the closure.
+>
+> **Per-core-instance driver maps stay design-only.** The
+> multi-instance path from the sketch above (`_drivers = new Array(...)`)
+> is not implemented — `src/emit/transpile.rs:4713` bails loudly with
+> "unimplemented — `--async-imports` with multi-instance components
+> (%d real core-module instantiations) requires the Phase B PR 4
+> per-instance driver map (`_drivers[i]`)." The canonical single-
+> instance fixture is `99-jspi-async-import` (one $env `FromExports`
+> bag + one $app real instance = `Instantiate` count 1 even though
+> `total_ci` == 2). A future PR that lifts the bail into a real
+> driver map would restore the `_drivers[i]`-per-instance shape from
+> the sketch.
 
 **Which driver does each wrap site name?** The emitter must annotate
 every `_suspend`-wrap site with the global core-instance index whose
@@ -985,6 +1181,19 @@ to a WIT-declared component import.
   to a new `_resolveModuleForBackend(module)` in `src/marshal.rs` that
   compiles bytes-shaped inputs and throws a clear error when the selected
   backend is `"asyncify"` but the module lacks the `asyncify_*` exports.
+  > **2026-08-20 amendment (matches landed code).** The widened
+  > accepted list is now emitted at `src/emit/js.rs:764-770` when
+  > `!options.async_imports.is_empty()`: `Response` routes through
+  > `WebAssembly.compileStreaming(module)`, `Uint8Array` and
+  > `ArrayBuffer` route through `WebAssembly.compile(module)`, and
+  > everything else falls through to the existing
+  > `_resolveModule(module)` (which handles `Module` and
+  > `Promise<Module>`). Under the empty-`async_imports` path the
+  > emit stays byte-invariant and only calls `_resolveModule`. The
+  > "asyncify exports missing" clear-error is currently a synchronous
+  > throw inside `bindInstance` (see `src/marshal.rs::JS_ASYNCIFY_DRIVER`
+  > memory-name-missing / realloc-missing branches), not a
+  > `_resolveModuleForBackend`-level check.
 - **After `WebAssembly.instantiate(...)`:** insert
   ```js
   const _driver = _SUSPENSION_BACKENDS[_selectSuspensionBackend(_instance)]
@@ -1026,6 +1235,25 @@ comment (`src/emit/runtime_guest.rs:41-43`) into an explicit
 yet — tracked in docs/design-async-phase-b.md §Per-role")` at whatever code
 path first consults `ctx.options.async_fallback` in this file. Matches how
 `src/emit/js.rs:55-57` already rejects the role.
+
+### `prepare-asyncify` verb — `src/main.rs`
+
+> **2026-08-20 addition (landed).** The `prepare-asyncify` verb runs
+> the Asyncify byte-rewrite in place against an externally-supplied
+> `.wasm` (component or raw core module), for use with a
+> Consumer- / Implementer-role `.mjs` produced by the `generate` verb.
+> The verb accepts `--async-imports` (same grammar as `generate` /
+> `transpile`), plus `--asyncify-stack-size` and
+> `--asyncify-ignore-indirect` as forwarding placeholders. It has
+> **no `--async-fallback` flag** — Asyncify is implicit; supplying
+> the verb *is* the fallback choice, and there is no "prepare
+> without Asyncify" mode. The output is byte-identical to the input
+> when the `async_imports` spec list is empty (fail-soft discipline
+> parallel to the `transpile` verb's empty-spec no-op). Requires the
+> `asyncify` cargo feature OR `WIT_JS_BINDGEN_WASM_OPT=<path>` on
+> the environment (matches the transpile-role transform path). See
+> `docs/async-caller-guide.md` §6 "`prepare-asyncify` — for Consumer /
+> Implementer ownership" for the intended caller workflow.
 
 ### Transpile — `src/emit/transpile.rs`
 
@@ -1416,7 +1644,21 @@ Playwright or `wasm-bindgen-test` in headless mode. One gated test in
 CI on Firefox Nightly is worth twenty simulated ones (§9a critique).
 Scoped as PR 5 in §Sequencing; does not block PR 2.
 
+> **2026-08-20 amendment.** Design + skeleton landed as
+> `docs/design-async-phase-b-pr6-browser-ci.md`; see §Sequencing PR 6
+> above. The workflow file itself is still deferred — the design doc
+> is the source of truth for the harness shape, env-gate matrix, and
+> the workerd fixture strategy.
+
 ## Migration & compat
+
+> **2026-08-20 amendment.** The caller-facing upgrade path for Phase A
+> `--async-imports` consumers now lives in `docs/async-migration.md`
+> (Phase A JSPI-only → Phase B `SuspensionBackends`-aware emit).
+> The bullets below stay as the internal-code migration list — new-
+> `EmitOptions`-field additions, `emit_jspi_guard` → `emit_suspension_guard`
+> rename, snapshot regen — and are strict-subset of what
+> `docs/async-migration.md` calls out for external callers.
 
 **Existing tests that need updating.**
 
@@ -1543,13 +1785,16 @@ Five PRs plus one deferred cross-browser PR, in order:
    non-JSPI-picks-Asyncify) plus the byte-level "both blobs present"
    snapshot. See §Status footnote for the PR 4 landing summary.
 
-5. **`docs(async): design + migration notes`.**
-   Lands `docs/design-async.md` (Phase A summary — the source of truth
-   this doc refers to), expands `docs/design.md`'s async section
-   (`docs/design.md:237-276`) to reference the fallback flag, and
-   updates `README` with `--async-fallback` usage. PR 4 already dropped
-   the transpile-verb `Dual` arm of `warn_if_fallback_unimplemented`;
-   this PR finishes the cleanup for the `generate` verb's remaining
+5. **`docs(async): design + migration notes`.** **[Landed.]**
+   Landed as `docs/async-caller-guide.md` (the public caller surface —
+   `SuspensionBackends`, driver contract, `--async-fallback` per role,
+   two-step Implementer flow) plus `docs/async-migration.md` (upgrade
+   path from Phase A JSPI-only emit — `EmitOptions` field additions,
+   guard-text rename, snapshot-regen recipes). Also expands
+   `docs/design.md`'s async section to reference the fallback flag and
+   updates `README` with `--async-fallback` usage. PR 4 dropped the
+   transpile-verb `Dual` arm of `warn_if_fallback_unimplemented`;
+   this PR finished the cleanup for the `generate` verb's remaining
    Asyncify-without-feature branch.
 
 **Deferred** (does not block PR 3):
@@ -1560,10 +1805,24 @@ Five PRs plus one deferred cross-browser PR, in order:
    test in CI on Firefox Nightly is worth twenty simulated ones.
    Landing this after PR 3 lets us validate the whole point of the
    feature against real engines.
+   > **2026-08-20 amendment.** Design + skeleton landed as
+   > `docs/design-async-phase-b-pr6-browser-ci.md` (Playwright harness,
+   > env-gate matrix, workerd fixture strategy). The actual browser
+   > CI workflow is still deferred — the design doc is the source of
+   > truth for the eventual wiring.
+
+7. **`feat(async): export auto-wrap`** — task #16 follow-up.
+   > **2026-08-20 addition.** Design landed as
+   > `docs/design-async-phase-b-export-autowrap.md`: the emitter
+   > detects component-level `async` export attributes and wraps
+   > them with `_driver.invoke` at emit time so callers don't have to
+   > reach into `SuspensionBackends` for the every-export case. Sits
+   > on top of PR 3.5 (which shipped the manual-wrap contract).
 
 Consumer- and Implementer-role Asyncify wire-up (which needs the
 `memoryProvider.driver` contract extension and the loosened
-`instantiate()` signature) can slot into PR 3 or split into a PR 3.5
-depending on scope. The RuntimeGuest role stays deferred to a separate
-Phase C and gets an `anyhow::bail!` guard in PR 3 (not `unreachable!` —
-see §4b test coverage critique).
+`instantiate()` signature) landed as PR 3.5 (see the
+`SuspensionBackends` frozen re-export and the "façade + implDriver"
+split documented above). The RuntimeGuest role stays deferred to a
+separate Phase C and gets an `anyhow::bail!` guard in PR 3 (not
+`unreachable!` — see §4b test coverage critique).
