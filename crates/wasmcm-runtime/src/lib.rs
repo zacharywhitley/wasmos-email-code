@@ -124,6 +124,11 @@ mod import_validation;
 /// canon-opt sufficiency checker. Extracted from `runtime_impl.rs`
 /// per rec #4 followup 2/5.
 mod core_resolve;
+/// `Runtime::try_bind_export` and its five siblings — bind-time
+/// export dispatchers that translate the component's declared
+/// exports into runtime `ExportBinding` values. Extracted from
+/// `runtime_impl.rs` per rec #4 followup 3/5.
+mod bind_export;
 /// Nested-instantiate argument walkers — the small cluster of helpers
 /// that resolve `Alias::InstanceExport` / `Alias::CoreExport` chains
 /// into concrete arg sources feeding `Runtime::instantiate_component`
