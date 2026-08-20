@@ -1,13 +1,23 @@
-//! Integration test for the `--async-imports` (JSPI) flag.
+//! Integration test for the `--async-imports` flag and PR 1's
+//! cross-browser suspension layer.
 //!
-//! Emits consumer + implementer bindings against tests/jspi/jspi.wit
-//! and asserts the shape of the emitted code. Then, if the host has
-//! Node with `WebAssembly.Suspending` + `WebAssembly.promising`
-//! available (Node 26+), runs the emitted module against
-//! tests/jspi/mod.wasm through tests/jspi/run.mjs and asserts a real
-//! round-trip through the JSPI suspending frame — an async JS import
-//! called from a promising-wrapped wasm export, returning the
-//! resolved value to wasm.
+//! Emits consumer + implementer bindings against `tests/jspi/jspi.wit`
+//! and asserts:
+//!
+//! - imports declared as async are wrapped in the runtime primitive
+//!   `_suspend(async (...args) => { ... })` — not
+//!   `new WebAssembly.Suspending(...)` inline anymore (PR 1 abstraction
+//!   seam; see `docs/design-async-phase-b.md`);
+//! - the JSPI backend is registered in the runtime bundle so the same
+//!   emitted `.mjs` still runs unchanged on JSPI hosts;
+//! - the hard load-time throw is gone — a module with async imports
+//!   loads on a host without JSPI, and only fails when a suspending
+//!   call is actually invoked.
+//!
+//! Then, if the host has Node with `WebAssembly.Suspending` +
+//! `WebAssembly.promising` available (Node 26+), runs the emitted
+//! module against `tests/jspi/mod.wasm` through `tests/jspi/run.mjs`
+//! and asserts a real round-trip through the JSPI suspending frame.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,26 +43,55 @@ fn emit(role: Role, opts: EmitOptions) -> String {
 }
 
 #[test]
-fn async_imports_wraps_named_import_in_suspending() {
+fn async_imports_wraps_named_import_in_suspend_primitive() {
     let opts = EmitOptions {
         async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
         ..EmitOptions::default()
     };
     let js = emit(Role::Consumer, opts);
 
-    // Guard block at load time.
+    // PR 1: the hard load-time `throw` is gone; only a soft banner
+    // remains. Modules with async imports now LOAD on hosts without
+    // JSPI — they only fail if a suspending call is actually invoked.
+    // See `docs/design-async-phase-b.md`.
     assert!(
-        js.contains("--async-imports requires WebAssembly.Suspending"),
-        "expected JSPI availability guard in emitted module"
+        !js.contains("throw new Error(\"wit-js-bindgen: --async-imports requires"),
+        "expected the hard load-time JSPI throw to be gone;\nemitted:\n{js}"
     );
-    // The dispatch site — the async-double import wrapped in Suspending
-    // with an async arrow (so the awaited call resolves the impl's
-    // Promise before lowering).
+    assert!(
+        js.contains("// wit-js-bindgen: --async-imports supplied"),
+        "expected the soft `--async-imports supplied` banner comment"
+    );
+
+    // The runtime suspension layer is inlined (from JS_SUSPENSION_REGISTRY)
+    // so downstream call sites can name `_suspend` and `_invoke`.
+    assert!(
+        js.contains("function _suspend(asyncFn)"),
+        "expected the _suspend runtime primitive to be inlined"
+    );
+    assert!(
+        js.contains("_SUSPENSION_BACKENDS"),
+        "expected the _SUSPENSION_BACKENDS registry to be inlined"
+    );
+    // JSPI backend still references the native constructors — the
+    // registry forwards `_suspend` to them when the host provides them.
+    assert!(
+        js.contains("new WebAssembly.Suspending(asyncFn)"),
+        "expected the JSPI backend to still forward to `new WebAssembly.Suspending`"
+    );
+    assert!(
+        js.contains("WebAssembly.promising(exportFn)"),
+        "expected the JSPI backend to still forward to `WebAssembly.promising`"
+    );
+
+    // The dispatch site — the async-double import wrapped in
+    // `_suspend(async (...) => ...)` instead of raw
+    // `new WebAssembly.Suspending`.
     assert!(
         js.contains(
-            r#"_wasmImports["$root"]["async-double"] = new WebAssembly.Suspending(async (...args) => {"#
+            r#"_wasmImports["$root"]["async-double"] = _suspend(async (...args) => {"#
         ),
-        "expected async-double to be wrapped in WebAssembly.Suspending;\nemitted:\n{js}"
+        "expected async-double to be wrapped in _suspend(...);\nemitted:\n{js}"
     );
     // The awaited call to the user-supplied impl.
     assert!(
@@ -63,10 +102,21 @@ fn async_imports_wraps_named_import_in_suspending() {
 
 #[test]
 fn async_imports_leaves_unnamed_imports_sync() {
-    // No spec — the flag is a no-op and no wrap should appear.
+    // No spec — the flag is a no-op and no dispatch-site wrap should
+    // appear. (The `_suspend` primitive itself is always inlined via
+    // JS_SUSPENSION_REGISTRY when async_imports is non-empty; when it
+    // is empty, neither the registry nor any dispatch site should
+    // exist.)
     let js = emit(Role::Consumer, EmitOptions::default());
-    assert!(!js.contains("WebAssembly.Suspending"));
-    assert!(!js.contains("--async-imports requires"));
+    assert!(
+        !js.contains("] = _suspend(async"),
+        "expected no dispatch-site _suspend wrap when --async-imports is empty"
+    );
+    assert!(!js.contains("// wit-js-bindgen: --async-imports supplied"));
+    assert!(
+        !js.contains("_SUSPENSION_BACKENDS"),
+        "registry should not be inlined when --async-imports is empty"
+    );
     // Sync dispatch shape preserved.
     assert!(js.contains(r#"_wasmImports["$root"]["async-double"] = (...args) => {"#));
 }
@@ -80,9 +130,9 @@ fn async_imports_applies_to_implementer_role_too() {
     let js = emit(Role::Implementer, opts);
     assert!(
         js.contains(
-            r#"_wasmImports["$root"]["async-double"] = new WebAssembly.Suspending(async (...args) => {"#
+            r#"_wasmImports["$root"]["async-double"] = _suspend(async (...args) => {"#
         ),
-        "expected implementer-role dispatch to be Suspending-wrapped too;\nemitted:\n{js}"
+        "expected implementer-role dispatch to be _suspend-wrapped too;\nemitted:\n{js}"
     );
 }
 
@@ -148,6 +198,70 @@ fn jspi_round_trip_on_real_node() {
     );
     assert!(
         stdout.trim_end().starts_with("OK 42"),
+        "unexpected stdout: {stdout}\nstderr: {stderr}"
+    );
+}
+
+/// PR 1 load-invariant test: the emitted module must LOAD on hosts
+/// without JSPI. Under the pre-PR-1 hard-guard behavior this would
+/// throw at module load; now it should evaluate to a module object
+/// with `instantiate` exposed, with the `"none"` backend selected.
+/// Only actually invoking a suspending import throws.
+///
+/// Simulates a non-JSPI host by deleting `WebAssembly.Suspending` +
+/// `.promising` from the child Node process before importing the
+/// emitted module.
+#[test]
+fn module_loads_on_host_without_jspi() {
+    let node = match which("node") {
+        Some(p) => p,
+        None => {
+            eprintln!("skip: no `node` on PATH");
+            return;
+        }
+    };
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
+        ..EmitOptions::default()
+    };
+    let out = emit(Role::Consumer, opts);
+    let tmp = std::env::temp_dir().join("wit-js-bindgen-nojspi-loadtest");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mjs = tmp.join("jspi-demo.mjs");
+    std::fs::write(&mjs, out).unwrap();
+
+    // Build the import URL. Escape defensively even though this is a
+    // temp-dir path we just wrote.
+    let url = format!("file://{}", mjs.display());
+    let url_lit = url.replace('\\', "\\\\").replace('\'', "\\'");
+    let script = format!(
+        r#"
+        delete WebAssembly.Suspending;
+        delete WebAssembly.promising;
+        const mod = await import('{url_lit}');
+        if (typeof mod.instantiate !== 'function') {{
+            console.error('missing instantiate export');
+            process.exit(2);
+        }}
+        console.log('LOADED');
+        "#,
+    );
+
+    let out = Command::new(&node)
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(&script)
+        .output()
+        .expect("spawn node");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "module failed to load without JSPI:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.trim_end().ends_with("LOADED"),
         "unexpected stdout: {stdout}\nstderr: {stderr}"
     );
 }

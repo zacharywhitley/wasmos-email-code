@@ -372,3 +372,350 @@ function _lookupRep(handle) {
     throw new Error("_lookupRep: resource handle " + handle + " not found in any live table");
 }
 "#;
+
+/// Suspension backend registry — inlined into the emitted `.mjs` only
+/// when `--async-imports` is non-empty (guarded at emit time in
+/// `src/emit/js.rs::emit_with_options` and
+/// `src/emit/transpile.rs::emit_with_options`).
+///
+/// Provides the `_suspend` / `_invoke` primitives that
+/// `suspending_wrap` and `emit_deferred_starts` reference. Ships the
+/// JSPI backend registered when `WebAssembly.Suspending` +
+/// `.promising` are present; the Asyncify slot stays `null` in PR 1
+/// (Phase B PR 3 fills it in). On hosts with neither backend the
+/// `"none"` backend loads without throwing — but any actual suspending
+/// call throws a clear per-call error, matching the "lazy per-call
+/// error at suspend time" contract chosen in
+/// `docs/design-async-phase-b.md`.
+///
+/// The JSPI backend's `invoke` deliberately does not gate on
+/// `WebAssembly.Function` existing (per amendments log §1.3 — some
+/// engines ship JSPI without the Function constructor and
+/// `WebAssembly.promising` accepts a raw wasm export regardless).
+/// A structural test detects JS-authored closures (which have a
+/// `.prototype` own property) and passes those through unchanged so a
+/// JS shim we synthesised at emit time can still be awaited normally.
+pub const JS_SUSPENSION_REGISTRY: &str = r#"
+// Suspension backend registry. Populated at module load. Backend
+// selection happens at every `_suspend` / `_invoke` call via
+// `_selectSuspensionBackend`; the registry itself is module-scope
+// and the JSPI backend is instance-agnostic in PR 1.
+const _SUSPENSION_BACKENDS = { jspi: null, asyncify: null };
+
+// JSPI backend. Instance-agnostic (`WebAssembly.Suspending` doesn't need
+// an instance handle; `WebAssembly.promising` binds one export at a time).
+if (typeof WebAssembly !== "undefined"
+    && typeof WebAssembly.Suspending === "function"
+    && typeof WebAssembly.promising === "function") {
+    _SUSPENSION_BACKENDS.jspi = {
+        isAvailable: (_instance) => true,
+        bindInstance: (_instance) => ({
+            suspend: (asyncFn) => new WebAssembly.Suspending(asyncFn),
+            invoke: (exportFn) => {
+                if (typeof exportFn !== "function") return exportFn;
+                // A JS-authored function has an own `.prototype`
+                // property; raw wasm exports do not. Pass JS closures
+                // through unchanged (the caller can already `await`
+                // their Promise). Everything else goes through
+                // `WebAssembly.promising` — with a try/catch fallback
+                // in case the engine rejects the wrap for shape
+                // reasons we did not anticipate.
+                if (Object.prototype.hasOwnProperty.call(exportFn, "prototype")) {
+                    return exportFn;
+                }
+                try {
+                    return WebAssembly.promising(exportFn);
+                } catch {
+                    return exportFn;
+                }
+            },
+        }),
+    };
+}
+
+// Per-instance backend selection. JSPI first, Asyncify second, "none"
+// last. Do not alphabetise — the source order is load-bearing.
+function _selectSuspensionBackend(instance) {
+    if (_SUSPENSION_BACKENDS.jspi
+        && _SUSPENSION_BACKENDS.jspi.isAvailable(instance)) return "jspi";
+    if (_SUSPENSION_BACKENDS.asyncify
+        && _SUSPENSION_BACKENDS.asyncify.isAvailable(instance)) return "asyncify";
+    return "none";
+}
+
+// Top-level primitives every `_suspend(...)` / `_invoke(...)` emit
+// site dispatches through. The `"none"` backend does NOT silently
+// pass an async import through to wasm — a returned Promise would be
+// lowered as garbage and the wasm caller would see corruption. Match
+// the "lazy per-call error at suspend time" contract: the module
+// loads fine on non-JSPI hosts, but the first actual suspending call
+// throws a message pointing at JSPI / --async-fallback=asyncify.
+function _suspend(asyncFn) {
+    const backend = _selectSuspensionBackend(null);
+    if (backend === "none") {
+        return function witBindgenSuspendUnsupported() {
+            throw new Error(
+                "wit-js-bindgen: this build declared suspending imports, "
+                + "but the host has no JSPI (WebAssembly.Suspending / "
+                + "promising) and no Asyncify fallback was bundled. "
+                + "Either use a JSPI-capable host (Chrome, Node >= 22), "
+                + "or regenerate with --async-fallback=asyncify."
+            );
+        };
+    }
+    return _SUSPENSION_BACKENDS[backend].bindInstance(null).suspend(asyncFn);
+}
+
+// `_invoke` wraps a wasm export the caller wants to `await`. On JSPI
+// hosts, `_SUSPENSION_BACKENDS.jspi.invoke(...)` routes through
+// `WebAssembly.promising`; on non-JSPI hosts it returns the export
+// unchanged (a sync export that never suspends works fine, and any
+// suspending import it transitively reaches would throw via
+// `_suspend`'s lazy-error path above).
+function _invoke(exportFn) {
+    const backend = _selectSuspensionBackend(null);
+    if (backend === "none") return exportFn;
+    return _SUSPENSION_BACKENDS[backend].bindInstance(null).invoke(exportFn);
+}
+"#;
+
+pub const JS_ASYNCIFY_DRIVER: &str = r#"_SUSPENSION_BACKENDS.asyncify = (() => {
+    // Binaryen Asyncify state enum — matches
+    // https://github.com/WebAssembly/binaryen/blob/main/src/passes/Asyncify.cpp
+    const State = { None: 0, Unwinding: 1, Rewinding: 2 };
+
+    // Wasm32-only descriptor layout (amendments §1.5). Two i32s =
+    // 8 bytes for [current_ptr, end_ptr]; the emit integration
+    // rejects wasm64 modules upstream so this is safe. The task
+    // prompt's \"16-byte header\" phrasing is the wasm64 shape and
+    // is deliberately not implemented here.
+    const DESC_HDR_BYTES = 8;
+    const DEFAULT_STACK_SIZE = 16 * 1024; // design-b L167
+
+    // Per-instance availability probe (amendments §1.4).
+    // Composed components (wiring.total_ci > 1) can have only some
+    // core instances instrumented by wasm-opt; a single global probe
+    // would false-positive a sibling instance whose exports Binaryen
+    // never touched, then trap at first suspend when the asyncify
+    // exports turn out to be missing on the routed instance.
+    function isAvailable(instance) {
+        const ex = instance && instance.exports;
+        if (!ex) return false;
+        return typeof ex.asyncify_get_state === "function"
+            && typeof ex.asyncify_start_unwind === "function"
+            && typeof ex.asyncify_stop_unwind === "function"
+            && typeof ex.asyncify_start_rewind === "function"
+            && typeof ex.asyncify_stop_rewind === "function";
+    }
+
+    // Bind a driver to one instance.
+    //
+    // memoryName / reallocName come from the emitter's per-core-
+    // instance scan; guests do not always use `memory` /
+    // `cabi_realloc` (some export `linear_memory`,
+    // `component_realloc`, `wasm_realloc`, …), so hardcoding would
+    // break those modules. Amendments §1.7 / design-b L293–L297.
+    function bindInstance(instance, memoryName, reallocName, stackSize) {
+        const ex = instance.exports;
+        const mem = ex[memoryName];
+        // WebAssembly.Memory has a `.buffer` object property; a raw
+        // exported function that happens to share the memory-slot
+        // name would not. Distinguishing here catches emitter bugs
+        // early with a clear per-instance error rather than a later
+        // NaN write into detached storage.
+        if (!mem || typeof mem !== "object" || typeof mem.buffer !== "object") {
+            throw new Error(
+                "asyncify driver: instance is missing memory export \"" +
+                memoryName + "\" (or export is not a WebAssembly.Memory)"
+            );
+        }
+        const realloc = ex[reallocName];
+        if (typeof realloc !== "function") {
+            throw new Error(
+                "asyncify driver: instance is missing realloc export \"" +
+                reallocName + "\""
+            );
+        }
+        const getState = ex.asyncify_get_state;
+        const startUnwind = ex.asyncify_start_unwind;
+        const stopUnwind = ex.asyncify_stop_unwind;
+        const startRewind = ex.asyncify_start_rewind;
+        const stopRewind = ex.asyncify_stop_rewind;
+
+        const STACK_SIZE = (stackSize | 0) || DEFAULT_STACK_SIZE;
+
+        // cabi_realloc shape: (old_ptr=0, old_size=0, align=4, new_size).
+        // align=4 matches design-b line 340 — the earlier v1 doc's
+        // \"align 8\" is a mis-write called out by critique §1.7.
+        const DATA_ADDR = realloc(0, 0, 4, DESC_HDR_BYTES + STACK_SIZE);
+        const STACK_BASE = DATA_ADDR + DESC_HDR_BYTES;
+        const STACK_END = STACK_BASE + STACK_SIZE;
+
+        // `memory.grow` on the underlying WebAssembly.Memory detaches
+        // any cached buffer view (design-b L341–L343). Recompute the
+        // DataView on every touch — a cached view would either throw
+        // TypeError on access or, worse, silently write into detached
+        // storage on some engines.
+        function view() { return new DataView(mem.buffer); }
+
+        // Write [current_ptr, end_ptr] into the descriptor header.
+        // Called at bind time AND on every abort — `asyncify_stop_unwind`
+        // clears state but leaves current_ptr where the aborted unwind
+        // stopped writing (amendments §1.2, design-b L286–L290,
+        // L596–L603). Without the reset, the N-th suspending call
+        // after an abort trips `RuntimeError: unreachable` when the
+        // leftover current_ptr runs past end_ptr on a fresh unwind.
+        function initDescriptor() {
+            const dv = view();
+            dv.setInt32(DATA_ADDR + 0, STACK_BASE, true);
+            dv.setInt32(DATA_ADDR + 4, STACK_END, true);
+        }
+        initDescriptor();
+
+        // JS-side reentrancy guard (amendments §1.1). During
+        // `await pending` the wasm state is None and yet the driver
+        // is not idle — a microtask, .then callback, or DOM event
+        // that re-enters the module during that window would pass a
+        // naive state==None check and clobber the shared descriptor's
+        // spilled frames. `inFlight` closes that window.
+        let inFlight = false;
+
+        // Single-flight driver scope: inFlight enforces one
+        // outstanding suspension per driver, so ONE pending/resolved/
+        // rejected cell is sufficient regardless of how many
+        // suspend()-wrapped imports the emitter attaches (design-b
+        // L437). Every wrapper reads/writes the same cell.
+        let pending = null;
+        let resolved;
+        let rejected;
+
+        function abortAndReset() {
+            try {
+                const s = getState();
+                if (s === State.Unwinding) stopUnwind();
+                else if (s === State.Rewinding) stopRewind();
+            } catch (_) { /* force-reset even if stop* threw */ }
+            initDescriptor();
+            pending = null;
+            resolved = undefined;
+            rejected = undefined;
+            inFlight = false;
+        }
+
+        // Wrap one async host import. Emit sites call
+        // `suspending_wrap = driver.suspend(hostFn)` at bind time and
+        // install `suspending_wrap` in the imports object. Wasm calls
+        // it TWICE per suspension: first-entry (wasm-side call) and
+        // second-entry (rewind after JS awaited the value).
+        //
+        // Sync-return fast path (design-b L405–L411): if the host
+        // returned a non-thenable, return it directly with no unwind.
+        // Zero cost for the common \"async import that happens to be
+        // synchronous\" case.
+        function suspend(asyncFn) {
+            return function suspending_wrap() {
+                const state = getState();
+                if (state === State.Rewinding) {
+                    // Second-entry: unwind finished, JS awaited, now
+                    // wasm is being rewound and calls us again to
+                    // collect the resolved (or rejected) value.
+                    stopRewind();
+                    if (rejected !== undefined) {
+                        const err = rejected;
+                        rejected = undefined;
+                        pending = null;
+                        throw err;
+                    }
+                    const v = resolved;
+                    resolved = undefined;
+                    pending = null;
+                    return v;
+                }
+                // First-entry.
+                if (inFlight) {
+                    throw new Error(
+                        "asyncify driver: reentrant suspending call detected. " +
+                        "Use JSPI, or a separate component instance, for " +
+                        "concurrent async work."
+                    );
+                }
+                const ret = asyncFn.apply(null, arguments);
+                if (
+                    ret === null ||
+                    (typeof ret !== "object" && typeof ret !== "function") ||
+                    typeof ret.then !== "function"
+                ) {
+                    // Sync fast path — no unwind, no stash.
+                    return ret;
+                }
+                // Async path: stash the promise and start unwind.
+                // Return value is ignored — wasm unwinds on return.
+                pending = ret;
+                startUnwind(DATA_ADDR);
+                return 0;
+            };
+        }
+
+        // Drive an instrumented export to completion across any
+        // number of suspend/await/rewind cycles (design-b L419–L458).
+        //
+        // State machine:
+        //   1. Call the export.
+        //   2. If state == Unwinding: stop the unwind, await the
+        //      pending promise, start the rewind, call the export
+        //      again to resume.
+        //   3. Loop until state == None (fully unwound + returned).
+        //
+        // `inFlight` is set BEFORE stopUnwind (so a re-entrant
+        // callback during `await` is caught) and cleared only when
+        // the loop exits successfully or `abortAndReset` fires.
+        async function invoke(exportFn, args) {
+            let ret = exportFn.apply(null, args || []);
+            while (getState() === State.Unwinding) {
+                inFlight = true;
+                stopUnwind();
+                if (pending === null) {
+                    // Emitter contract violation: state == Unwinding
+                    // implies a suspending_wrap set `pending`.
+                    abortAndReset();
+                    throw new Error(
+                        "asyncify driver: unwinding with no pending promise"
+                    );
+                }
+                const p = pending;
+                try {
+                    resolved = await p;
+                    rejected = undefined;
+                } catch (e) {
+                    resolved = undefined;
+                    // Amendments §1.6: no errored cell — deliver the
+                    // rejection by throwing at rewind stopRewind time.
+                    // Convert an `undefined` rejection into a synthetic
+                    // Error so the resolved/rejected discriminator
+                    // (`rejected !== undefined`) stays unambiguous.
+                    rejected = e === undefined
+                        ? new Error("asyncify: rejected with undefined")
+                        : e;
+                }
+                try {
+                    startRewind(DATA_ADDR);
+                    ret = exportFn.apply(null, args || []);
+                } catch (e) {
+                    abortAndReset();
+                    throw e;
+                }
+                inFlight = false;
+            }
+            return ret;
+        }
+
+        return {
+            invoke: invoke,
+            suspend: suspend,
+            abortAndReset: abortAndReset,
+        };
+    }
+
+    return { isAvailable: isAvailable, bindInstance: bindInstance };
+})();
+"#;

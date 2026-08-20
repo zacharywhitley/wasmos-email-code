@@ -110,13 +110,13 @@ use wit_parser::{Resolve, WorldId};
 
 use crate::component::{detect_reactor_exports, detect_wasi_reactor_start_shim, walk, ComponentTree};
 use crate::emit::js::{
-    emit_export_body, emit_import_body, emit_import_body_mem, emit_imported_resource_binds,
-    emit_jspi_guard, emit_scoped_ctor_body, emit_scoped_method_body, emit_type_helpers, js_string,
-    suspending_wrap,
+    emit_async_fallback_notice, emit_export_body, emit_import_body, emit_import_body_mem,
+    emit_imported_resource_binds, emit_scoped_ctor_body, emit_scoped_method_body,
+    emit_suspension_guard, emit_type_helpers, js_string, suspending_wrap,
 };
 use crate::emit::{Ctx, EmitOptions};
 use wit_parser::Function;
-use crate::marshal::JS_RUNTIME;
+use crate::marshal::{JS_RUNTIME, JS_SUSPENSION_REGISTRY};
 
 /// Emit a self-contained `.mjs` module that instantiates every core
 /// module of `component_bytes` and exposes the top-level component
@@ -145,7 +145,8 @@ pub fn emit_with_options(
     component_bytes: &[u8],
     options: EmitOptions,
 ) -> Result<String> {
-    let tree = walk(component_bytes)
+    #[cfg_attr(not(feature = "asyncify"), allow(unused_mut))]
+    let mut tree = walk(component_bytes)
         .map_err(|e| anyhow!("component walker: {e}"))?;
     let mut wiring = extract_wiring(component_bytes)
         .context("failed to extract cross-module wiring from component")?;
@@ -180,6 +181,15 @@ pub fn emit_with_options(
     detect_rep_as_handle_scopes(&tree, &mut wiring)
         .context("failed to detect rep-as-handle exporter scopes")?;
 
+    // PR 2 — populate the reverse (imp_mod, imp_field) → (ns, wit_fn)
+    // map so PR 3's async-imports allow-list derivation can query any
+    // core-side import for its top-level WIT ancestry as an O(1)
+    // lookup. Runs AFTER detect_deferred_starts so any shim-triggered
+    // Instantiate → FromExports rewrites are already applied to the
+    // wiring state the walker reads.
+    populate_core_import_provenance(&tree, &mut wiring)
+        .context("failed to populate core-import provenance map")?;
+
     // Silent-correctness gate: the wiring must reach every core module
     // the walker saw. A discrepancy means either (a) a nested
     // component we don't yet walk into or (b) a wire-level shape we
@@ -196,6 +206,71 @@ pub fn emit_with_options(
         ));
     }
 
+    // ----- Asyncify transform pass (PR 3 — allow-list-and-emit) -----
+    // Runs strictly after `populate_core_import_provenance` so
+    // `asyncify::onlylist_from_wiring` can reverse-look-up every
+    // `(imp_mod, imp_field)` to its WIT `(ns, fn_name)`; and strictly
+    // before `emit_module_byte_blobs`, which base64-embeds whatever
+    // bytes we leave on `tree.core_modules`.
+    if ctx.options.async_fallback.needs_asyncify_transform() {
+        // Wasm64 policy: Asyncify's descriptor layout is wasm32-only
+        // (i32 `current_ptr`, i32 `asyncify_start_unwind` param); the
+        // BigInt/Number JS-side driver split is not worth two shapes
+        // in Phase B. Reject up front rather than emit a driver whose
+        // pointer arithmetic silently under/overflows.
+        #[cfg(feature = "asyncify")]
+        if crate::emit::asyncify::uses_wasm64(&tree) {
+            return Err(anyhow!(
+                "--async-fallback={} does not support wasm64 modules \
+                 (Asyncify descriptor layout is wasm32-only)",
+                ctx.options.async_fallback
+            ));
+        }
+
+        #[cfg(feature = "asyncify")]
+        {
+            let async_names = onlylist_from_wiring(
+                &ctx,
+                &tree,
+                &wiring,
+                &ctx.options.async_imports,
+            )
+            .context("failed to derive Asyncify onlylist from Wiring")?;
+
+            // Skip Binaryen entirely when the derivation produced an
+            // empty list — Asyncify with no imports would instrument
+            // nothing and still burn ~2× pre/post -O2 wall-clock.
+            // Matches the fail-soft discipline of the JSPI wrap sites
+            // (a matcher against imports the fixture does not carry
+            // is a no-op, not an error).
+            if !async_names.is_empty() {
+                for m in tree.core_modules.iter_mut() {
+                    m.bytes = crate::emit::asyncify::transform_bytes(
+                        &m.bytes,
+                        &async_names,
+                        &ctx.options,
+                    )
+                    .with_context(|| format!(
+                        "asyncify transform failed for core module at \
+                         scope {:?} slot {}",
+                        m.component_path, m.index_in_component
+                    ))?;
+                }
+            }
+        }
+
+        #[cfg(not(feature = "asyncify"))]
+        {
+            return Err(anyhow!(
+                "--async-fallback={} requires the `asyncify` cargo feature — \
+                 rebuild with `cargo install wit-js-bindgen --features asyncify` \
+                 (or set WIT_JS_BINDGEN_WASM_OPT=path/to/wasm-opt to shell out \
+                 to a system Binaryen install)",
+                ctx.options.async_fallback
+            ));
+        }
+    }
+
     let mut out = String::new();
     writeln!(out, "// Generated by wit-js-bindgen 0.0.1 — do not edit.")?;
     writeln!(out, "// world: {}  role: transpile", ctx.world_ref().name)?;
@@ -207,18 +282,39 @@ pub fn emit_with_options(
         wiring.scopes.len()
     )?;
     if !ctx.options.async_imports.is_empty() {
-        writeln!(out, "// jspi: --async-imports supplied")?;
+        writeln!(out, "// async-imports: supplied (imports wrapped in `_suspend(...)`)")?;
+        writeln!(
+            out,
+            "// async-fallback: {}",
+            ctx.options.async_fallback.as_str()
+        )?;
     }
     writeln!(out)?;
 
     out.push_str(JS_RUNTIME);
     writeln!(out)?;
 
-    // Phase 2k — fail-loud at module load if the host lacks JSPI
-    // (`WebAssembly.Suspending` + `.promising`). Emitted only when the
-    // caller opted into `--async-imports`.
+    // Soft banner + fallback notice. The load-time hard throw that
+    // used to live here is gone — the suspension layer in
+    // `JS_SUSPENSION_REGISTRY` handles capability detection at call
+    // time, so Firefox / Safari hosts can load the module and use its
+    // non-suspending call paths freely. Only invocations that would
+    // actually suspend throw the lazy per-call error. See
+    // `docs/design-async-phase-b.md`.
     if !ctx.options.async_imports.is_empty() {
-        emit_jspi_guard(&mut out)?;
+        out.push_str(JS_SUSPENSION_REGISTRY);
+        writeln!(out)?;
+        // PR 3 — inline the Asyncify driver right after the suspension
+        // registry so it can populate `_SUSPENSION_BACKENDS.asyncify`
+        // (which JS_SUSPENSION_REGISTRY declared as `null`). The
+        // JSPI-first precedence in `_selectSuspensionBackend` still
+        // wins on JSPI-capable hosts.
+        if ctx.options.async_fallback.needs_asyncify_transform() {
+            out.push_str(crate::marshal::JS_ASYNCIFY_DRIVER);
+            writeln!(out)?;
+        }
+        emit_suspension_guard(&mut out)?;
+        emit_async_fallback_notice(ctx.options.async_fallback, &mut out)?;
     }
 
     emit_base64_decoder(&mut out)?;
@@ -324,6 +420,32 @@ struct Wiring {
     /// wit-bindgen 0.36+ shims do; hand-authored fixtures typically
     /// don't).
     rep_as_handle_scopes: HashSet<Vec<u32>>,
+    /// PR 2 (Option E Phase B) — reverse map from a core-side wasm
+    /// `(component_path, local_core_instance_index, imp_mod,
+    /// imp_field)` tuple to the WIT-space `(namespace,
+    /// function_name)` pair the import ultimately targets. Populated
+    /// by [`populate_core_import_provenance`] AFTER
+    /// `plan_emission` + `detect_deferred_starts` mutate the wiring;
+    /// consumed by [`Wiring::resolve_core_import_to_wit`] as an
+    /// O(1) lookup for the async-imports allow-list derivation (PR 3).
+    ///
+    /// `namespace` is either `"$root"` for freestanding world imports
+    /// or the top-level interface-namespace literal (e.g.
+    /// `"local:demo/counter"`, `"wasi:io/streams@0.2.3"`), verbatim
+    /// from the WIT world — no version-alias normalisation, the
+    /// AsyncImports matcher is the authoritative fuzzy layer.
+    /// `function_name` is the WIT-declared name at the terminal
+    /// (which may differ from `imp_field` for the hand-authored
+    /// `env`-shape family, e.g. wire `env.log` → WIT `log-i32`).
+    ///
+    /// Not every core import resolves — canon `resource.drop/new/rep`
+    /// intrinsics, module-to-module aliases (peer core-instance
+    /// exports with no WIT ancestry), and internal composed-component
+    /// boundaries that never surface at the top-level WIT world all
+    /// omit the entry (query returns `None`). Callers must therefore
+    /// treat `None` as "not a WIT import in the top-level world",
+    /// never as a lookup error.
+    core_import_provenance: HashMap<(Vec<u32>, u32, String, String), (String, String)>,
 }
 
 /// Gap C — one deferred start-function invocation the emitter must
@@ -385,6 +507,44 @@ impl Wiring {
                     path
                 )
             })
+    }
+
+    /// PR 2 (Option E Phase B) — reverse lookup: given a core-side
+    /// wasm import `(imp_mod, imp_field)` at the core-instance
+    /// identified by `(comp_path, local_core_inst_idx)`, return the
+    /// top-level WIT `(namespace, function_name)` pair the import
+    /// ultimately targets. Returns `None` for imports that do not
+    /// resolve to a WIT-declared function — canon
+    /// `resource.drop/new/rep` intrinsics, peer core-module aliases
+    /// (no WIT ancestry), and internal composed-component boundaries
+    /// that terminate at a guest-lifted export.
+    ///
+    /// `namespace` is returned verbatim from the WIT world —
+    /// `"$root"` for freestanding imports, or the interface-namespace
+    /// literal (e.g. `"local:demo/counter"`,
+    /// `"wasi:io/streams@0.2.3"`). No version-alias normalisation —
+    /// callers apply that at the AsyncImports matching layer if they
+    /// want it.
+    ///
+    /// The map is populated once by
+    /// [`populate_core_import_provenance`] during `emit_with_options`,
+    /// so this call is O(1) — the walker is not re-invoked at
+    /// lookup time.
+    pub(crate) fn resolve_core_import_to_wit(
+        &self,
+        comp_path: &[u32],
+        local_core_inst_idx: u32,
+        imp_mod: &str,
+        imp_field: &str,
+    ) -> Option<(&str, &str)> {
+        self.core_import_provenance
+            .get(&(
+                comp_path.to_vec(),
+                local_core_inst_idx,
+                imp_mod.to_string(),
+                imp_field.to_string(),
+            ))
+            .map(|(ns, fn_name)| (ns.as_str(), fn_name.as_str()))
     }
 }
 
@@ -2941,25 +3101,6 @@ fn detect_deferred_starts(tree: &ComponentTree, wiring: &mut Wiring) -> Result<(
     Ok(())
 }
 
-/// Phase 2ℓ.12 (V7) — walk every core module's import section looking
-/// for the wit-bindgen 0.36+ *rep-as-handle* export convention: for a
-/// resource type `X` the module imports `[resource-new]X` and
-/// `[resource-drop]X` from an `[export]<iface>` module namespace but
-/// does NOT import `[resource-rep]X`. That's the canonical marker that
-/// the compiled export code treats the incoming "handle" as the raw
-/// `*mut _XRep<T>` pointer — the compiler dead-code-eliminated the
-/// runtime `resource_rep` lookup because it was never called.
-///
-/// Populates `wiring.rep_as_handle_scopes` with each `component_path`
-/// whose ANY core module exhibits the pattern for AT LEAST ONE
-/// resource. Coarser than "per (scope, resource-name) tuple" but
-/// sufficient — wit-bindgen's convention is uniform per module, so a
-/// scope with one rep-as-handle resource has all rep-as-handle
-/// resources.
-///
-/// A miss (returns empty set) is silent-safe: the sig-typed
-/// trampoline emitter falls back to `_translateHandle(...)`, matching
-/// pre-Phase-2ℓ.12 behavior.
 fn detect_rep_as_handle_scopes(tree: &ComponentTree, wiring: &mut Wiring) -> Result<()> {
     use wasmparser::{Payload, Parser, TypeRef};
     // Per-scope: resources seen with new / drop / rep intrinsics.
@@ -3024,6 +3165,616 @@ fn detect_rep_as_handle_scopes(tree: &ComponentTree, wiring: &mut Wiring) -> Res
     }
 
     Ok(())
+}
+
+// ============================================================
+//  PR 2 (Option E Phase B) — reverse core-import → WIT lookup.
+//
+//  Populates `Wiring::core_import_provenance` with an O(1) reverse
+//  map keyed by `(component_path, local_core_instance_index, imp_mod,
+//  imp_field)` and valued at `(wit_namespace, wit_function_name)`.
+//  Consumed by PR 3's async-imports allow-list derivation
+//  (`onlylist_from_wiring`) but exposed here as a standalone reverse
+//  walker so its correctness can be tested in isolation.
+//
+//  Design notes (see `docs/design-async-phase-b.md` §Allow-list
+//  derivation, and the PR 2 research briefs):
+//
+//   * The walker is `imp_mod`-string-agnostic. Any of jco's `"$root"`
+//     / `"<pkg>:<name>/<iface>[@ver]"` conventions, hand-authored
+//     WATs' `"env"` convention, or wac-plug's interface-literal
+//     convention all pass through the same structural chain:
+//     enclosing scope's `Instantiate.args["<imp_mod>"]` → source
+//     core-instance's `FromExports.entries["<imp_field>"]` →
+//     `core_func_provenance` Lower → `comp_func_provenance` →
+//     `tree.imports` for the terminal WIT name. Only used as a
+//     fast-path filter is the `imp_mod` string; the authoritative
+//     answer always comes from the chain walk.
+//
+//   * Returns `None` (no map entry) for:
+//       - Canon `resource.drop/new/rep` intrinsics (not WIT-declared
+//         functions; asyncifying them is a category error).
+//       - Peer core-module aliases (source `Instantiate` not
+//         `FromExports` — bytes are a raw core export, no WIT
+//         ancestry).
+//       - Internal composed-component boundaries whose walk
+//         terminates at a `CompFuncProv::Lift` (guest-lifted, no
+//         top-level WIT import surface). Confirmed correct for
+//         `91-wac-plug.wasm` (zero top-level WIT imports).
+//
+//   * Version-alias fuzziness (e.g. wire `wasi:io/streams@0.2.0` vs
+//     WIT-declared `@0.2.3`) is NOT normalised here — we return the
+//     WIT-declared namespace verbatim. `AsyncImports::matches` at
+//     the PR 3 layer is the authoritative fuzzy matcher; keeping
+//     normalisation there preserves the user's spec grammar.
+//
+//   * Disambiguation: keying on `(component_path,
+//     local_core_inst_idx, imp_mod, imp_field)` means the same
+//     `(imp_mod, imp_field)` pair at two different core instances
+//     (or two different scopes) resolves independently — each
+//     Instantiate uniquely names one owning source-instance.
+// ============================================================
+
+fn populate_core_import_provenance(
+    tree: &ComponentTree,
+    wiring: &mut Wiring,
+) -> Result<()> {
+    // O(1) lookup from (scope_path, core-module-slot) to module
+    // bytes — mirrors `detect_deferred_starts`'s pre-pass.
+    let mut module_by_slot: HashMap<(Vec<u32>, u32), &crate::component::CoreModule> =
+        HashMap::with_capacity(tree.core_modules.len());
+    for m in &tree.core_modules {
+        module_by_slot.insert((m.component_path.clone(), m.index_in_component), m);
+    }
+
+    let mut out: HashMap<(Vec<u32>, u32, String, String), (String, String)> = HashMap::new();
+    // Clone the emission order so the loop body can hold `&wiring`
+    // for provenance lookups; the field itself is not mutated
+    // inside the loop (only assigned to at the end).
+    let order = wiring.emission_order.clone();
+    for (scope_path, local_idx) in &order {
+        let Some(scope) = wiring.scopes.get(scope_path) else {
+            continue;
+        };
+        let Some(ci) = scope.core_instances.get(*local_idx as usize) else {
+            continue;
+        };
+        let CoreInstanceWiring::Instantiate { module_index, .. } = ci else {
+            // FromExports bags don't have wasm-side imports of their
+            // own — nothing to reverse-resolve.
+            continue;
+        };
+        let Some(module) = module_by_slot.get(&(scope_path.clone(), *module_index)) else {
+            // Wiring / walker disagreement — skip defensively. A real
+            // mismatch would already have tripped downstream
+            // instantiation with a clearer error.
+            continue;
+        };
+        for (imp_mod, imp_field) in parse_core_module_imports(&module.bytes) {
+            if let Some(pair) = resolve_core_import_walk(
+                tree,
+                wiring,
+                scope_path,
+                *local_idx,
+                &imp_mod,
+                &imp_field,
+            ) {
+                out.insert(
+                    (scope_path.clone(), *local_idx, imp_mod, imp_field),
+                    pair,
+                );
+            }
+        }
+    }
+    wiring.core_import_provenance = out;
+    Ok(())
+}
+
+/// Re-parse a core module's top-level ImportSection and return a
+/// flat list of `(module, field)` pairs. Silently drops any parse
+/// errors — the wiring reverse map skips such entries rather than
+/// fail the whole emit. Handles all three wasmparser ImportSection
+/// encodings (Single / Compact1 / Compact2) via
+/// `SectionLimited::into_imports`. Mirrors the byte-level re-parse
+/// discipline of [`shim_import_field_name`].
+fn parse_core_module_imports(bytes: &[u8]) -> Vec<(String, String)> {
+    // PR 2.5 fix #5: filter to Func imports only. Memory/table/global
+    // imports never carry WIT ancestry — a raw wasm module can declare
+    // `(import "env" "log" (func …))` AND `(import "env" "log"
+    // (memory …))` in principle, and if we returned both, the second
+    // insertion into `core_import_provenance` would overwrite the
+    // first with a spurious None (since the memory can't resolve).
+    // Restricting to funcs at parse time avoids the collision.
+    use wasmparser::TypeRef;
+    let mut out = Vec::new();
+    for payload in Parser::new(0).parse_all(bytes) {
+        let Ok(payload) = payload else { continue };
+        if let Payload::ImportSection(reader) = payload {
+            for imp in reader.into_imports() {
+                let Ok(imp) = imp else { continue };
+                if matches!(imp.ty, TypeRef::Func(_)) {
+                    out.push((imp.module.to_string(), imp.name.to_string()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Reverse-walk one core import `(imp_mod, imp_field)` at the
+/// specified core-instance back to the WIT-space `(namespace,
+/// function_name)` pair. Returns `None` when the walk terminates
+/// without reaching a top-level WIT import (canon intrinsics, peer
+/// core-module aliases, guest-lifted composed boundaries).
+///
+/// Steps (matches the Wiring model reference):
+///   1. `(scope, local_ci_idx, imp_mod)` → source core-instance via
+///      the enclosing `Instantiate.args[imp_mod].core_instance_index`.
+///   2. `(scope, source_ci, imp_field)` → source-scope core-func
+///      index via the source `FromExports.entries[imp_field].index`.
+///      (Source is Instantiate → no WIT ancestry → None.)
+///   3. Follow `core_func_provenance` — `Lower` → step 4;
+///      `Alias` → chase into same-scope source instance's export
+///      bag (rare in composed adopts but observed);
+///      `Resource*` / `Other` → None.
+///   4. Follow `comp_func_provenance` via
+///      [`resolve_comp_func_to_wit`] to reach the terminal WIT name.
+fn resolve_core_import_walk(
+    tree: &ComponentTree,
+    wiring: &Wiring,
+    scope_path: &[u32],
+    local_ci_idx: u32,
+    imp_mod: &str,
+    imp_field: &str,
+) -> Option<(String, String)> {
+    let scope = wiring.scopes.get(scope_path)?;
+    let ci = scope.core_instances.get(local_ci_idx as usize)?;
+    let CoreInstanceWiring::Instantiate { args, .. } = ci else {
+        return None;
+    };
+    // Step 1: match imp_mod against the enclosing Instantiate's arg
+    // names to find the source core-instance in this scope.
+    //
+    // PR 2.5 fix #4: version-alias fuzziness. `wac plug` and some
+    // `wit-component` transforms across `--merge`/`--adopt` can leave
+    // the wire's core imp_mod at one version alias
+    // (`wasi:io/streams@0.2.0`) while the component-level Instantiate
+    // arg uses another (`@0.2.3`). Retry with bare-namespace compare
+    // when the strict match misses, mirroring the fuzzy discipline
+    // that `lookup_wit_func_by_boundary_name` already uses in the
+    // trampoline path.
+    let arg = args
+        .iter()
+        .find(|a| a.name == imp_mod)
+        .or_else(|| {
+            let imp_bare = imp_mod.split('@').next().unwrap_or(imp_mod);
+            args.iter()
+                .find(|a| a.name.split('@').next().unwrap_or(&a.name) == imp_bare)
+        })?;
+    let source_local = arg.core_instance_index;
+    // Step 2: the source core-instance is expected to be a
+    // FromExports bag — a real module Instantiate would mean
+    // imp_field names one of THAT module's raw wasm exports, which
+    // carries no WIT ancestry (return None). This is the correct
+    // answer for `80-two-modules.wasm`'s peer-module `env.add`.
+    let source_ci = scope.core_instances.get(source_local as usize)?;
+    let mut core_func_idx = match source_ci {
+        CoreInstanceWiring::FromExports { entries } => {
+            let entry = entries
+                .iter()
+                .find(|e| e.name == imp_field && e.core_sort == "func")?;
+            entry.index
+        }
+        CoreInstanceWiring::Instantiate { .. } => return None,
+    };
+    // Step 3: follow the core_func_provenance chain. Aliases can
+    // re-target the entry to another instance's export in the same
+    // scope; loop until we hit a Lower (→ step 4) or a terminal
+    // miss. The chain is bounded — every Alias's source must be a
+    // prior-defined core-instance in the same scope, so cycles
+    // cannot form in well-formed wire output.
+    let current_scope: Vec<u32> = scope_path.to_vec();
+    loop {
+        let s = wiring.scopes.get(&current_scope)?;
+        let prov = s.core_func_provenance.get(core_func_idx as usize)?;
+        match prov {
+            CoreFuncProv::Lower {
+                component_func_index,
+            } => {
+                return resolve_comp_func_to_wit(
+                    tree,
+                    wiring,
+                    &current_scope,
+                    *component_func_index,
+                );
+            }
+            CoreFuncProv::Alias {
+                instance_index,
+                export_name,
+            } => {
+                // Chase the alias through the source instance's
+                // export bag. Same-scope only per the wire form.
+                let src_ci = s.core_instances.get(*instance_index as usize)?;
+                core_func_idx = match src_ci {
+                    CoreInstanceWiring::FromExports { entries } => {
+                        entries
+                            .iter()
+                            .find(|e| e.name == *export_name && e.core_sort == "func")?
+                            .index
+                    }
+                    CoreInstanceWiring::Instantiate { .. } => return None,
+                };
+            }
+            CoreFuncProv::ResourceDrop { .. }
+            | CoreFuncProv::ResourceNew { .. }
+            | CoreFuncProv::ResourceRep { .. } => {
+                // Canon intrinsic — not a WIT-declared function.
+                // Asyncifying these would be a category error
+                // (drops must run synchronously).
+                return None;
+            }
+            CoreFuncProv::Other => return None,
+        }
+    }
+}
+
+/// Step 4a: given a component-func index in a scope, walk the
+/// `comp_func_provenance` chain to the top-level WIT import (or
+/// fail with `None` if the chain terminates at a guest-lifted
+/// export or an unroutable provenance).
+fn resolve_comp_func_to_wit(
+    tree: &ComponentTree,
+    wiring: &Wiring,
+    scope_path: &[u32],
+    comp_func_idx: u32,
+) -> Option<(String, String)> {
+    let scope = wiring.scopes.get(scope_path)?;
+    let prov = scope.comp_func_provenance.get(comp_func_idx as usize)?;
+    match prov {
+        CompFuncProv::Import { import_index } => {
+            let import = tree.imports.iter().find(|i| {
+                i.component_path == scope_path
+                    && i.index_in_component == *import_index
+            })?;
+            if !matches!(import.kind, crate::component::ExternKind::Func) {
+                return None;
+            }
+            if scope_path.is_empty() {
+                // Freestanding at root → the WIT world's top-level
+                // freestanding-func import surface. Return the
+                // WIT-declared name (may differ from the wire
+                // `imp_field` for the env-shape family — the
+                // `env.log` → `log-i32` case).
+                return Some(("$root".to_string(), import.name.clone()));
+            }
+            // Nested-scope freestanding import: walk one scope out
+            // and resolve the matching Instantiate arg by name.
+            let (outer_scope, outer_rec) =
+                find_activating_instantiate(wiring, scope_path).ok()?;
+            let arg = outer_rec.args.iter().find(|a| a.name == import.name)?;
+            if !matches!(arg.sort, ExtractedExternSort::Func) {
+                return None;
+            }
+            resolve_comp_func_to_wit(tree, wiring, &outer_scope, arg.index)
+        }
+        CompFuncProv::AliasedFromInstance {
+            component_instance_index,
+            name,
+        } => resolve_export_of_instance_to_wit(
+            tree,
+            wiring,
+            scope_path,
+            *component_instance_index,
+            name,
+        ),
+        CompFuncProv::Lift { .. } => {
+            // Guest-lifted function; not a WIT import ancestry.
+            // (Internal composed-component boundaries terminate
+            // here — `91-wac-plug.wasm`'s socket→plug wire lands
+            // on a plug-scope Lift and correctly reports None.)
+            None
+        }
+        CompFuncProv::Other => None,
+    }
+}
+
+/// Step 4b: chase an instance-typed comp-instance slot's export
+/// back to a WIT-space `(ns, fn_name)` pair. Handles the six
+/// provenance shapes the extractor produces (Import / Instantiate /
+/// FromExports / AliasedFromInstance / ExportBinding / Other).
+///
+/// Mirrors the forward-direction resolver
+/// [`resolve_export_of_instance`] (line 4292) but returns a
+/// WIT-space `(ns, fn_name)` instead of a JS expression.
+fn resolve_export_of_instance_to_wit(
+    tree: &ComponentTree,
+    wiring: &Wiring,
+    scope_path: &[u32],
+    comp_inst_idx: u32,
+    export_name: &str,
+) -> Option<(String, String)> {
+    let scope = wiring.scopes.get(scope_path)?;
+    let cip = scope
+        .comp_instance_provenance
+        .get(comp_inst_idx as usize)?
+        .clone();
+    match cip {
+        CompInstanceProv::Import { name: ns, .. } => {
+            if scope_path.is_empty() {
+                // Terminal: top-level WIT interface-import surface.
+                return Some((ns, export_name.to_string()));
+            }
+            // Nested scope: walk outer scope's activating-Instantiate
+            // args for the arg that satisfied this instance-import.
+            let (outer_scope, outer_rec) =
+                find_activating_instantiate(wiring, scope_path).ok()?;
+            let arg = outer_rec.args.iter().find(|a| a.name == ns)?;
+            if !matches!(arg.sort, ExtractedExternSort::Instance) {
+                return None;
+            }
+            resolve_export_of_instance_to_wit(
+                tree,
+                wiring,
+                &outer_scope,
+                arg.index,
+                export_name,
+            )
+        }
+        CompInstanceProv::Instantiate(rec) => {
+            let inner = wiring.scopes.get(&rec.nested_path)?;
+            // Direct top-level export match first (fast path).
+            if let Some(export) = inner
+                .component_exports
+                .iter()
+                .find(|e| e.name == export_name)
+            {
+                match export.kind {
+                    ExtractedExternSort::Func => {
+                        return resolve_comp_func_to_wit(
+                            tree,
+                            wiring,
+                            &rec.nested_path,
+                            export.index,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            // PR 2.5 fix #2: fall back to scanning the nested's
+            // Instance-typed exports and recursing into each — real
+            // wac-plug outputs alias `[method]pollable.block` and
+            // similar canonical-mangled resource-method names by
+            // routing them through an intermediate iface-instance
+            // export rather than as a top-level func export. Without
+            // this scan, `export_name = "[method]X.Y"` misses at the
+            // top level and the walk returns None even though the
+            // forward analog `resolve_export_of_instance` finds it.
+            for entry in &inner.component_exports {
+                if entry.kind != ExtractedExternSort::Instance {
+                    continue;
+                }
+                if let Some(hit) = resolve_export_of_instance_to_wit(
+                    tree,
+                    wiring,
+                    &rec.nested_path,
+                    entry.index,
+                    export_name,
+                ) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        CompInstanceProv::FromExports { entries } => {
+            let entry = entries.iter().find(|e| e.name == export_name)?;
+            match entry.sort {
+                ExtractedExternSort::Func => resolve_comp_func_to_wit(
+                    tree,
+                    wiring,
+                    scope_path,
+                    entry.index,
+                ),
+                _ => None,
+            }
+        }
+        CompInstanceProv::AliasedFromInstance {
+            component_instance_index,
+            name,
+        } => {
+            // Two-hop: resolve the AliasedFromInstance's source to a
+            // concrete (scope, comp_inst_idx), then look up
+            // export_name inside. Handles the wac-plug wrapper
+            // pattern (root aliases plug's exported iface-instance
+            // as its own comp-inst).
+            let (target_scope, target_ci) = resolve_instance_indirection_to_scope(
+                wiring,
+                scope_path,
+                component_instance_index,
+                &name,
+            )?;
+            resolve_export_of_instance_to_wit(
+                tree,
+                wiring,
+                &target_scope,
+                target_ci,
+                export_name,
+            )
+        }
+        CompInstanceProv::ExportBinding {
+            source_comp_inst_index,
+        } => resolve_export_of_instance_to_wit(
+            tree,
+            wiring,
+            scope_path,
+            source_comp_inst_index,
+            export_name,
+        ),
+        CompInstanceProv::Other => None,
+    }
+}
+
+/// Resolve an `alias export <src_inst> <name> (instance)` chain to
+/// the concrete (scope, comp_inst_idx) the alias ultimately names.
+/// Covers the wac-plug wrapper pattern (root aliases plug's
+/// exported iface-instance as its own comp-inst, then passes it as
+/// an Instantiate arg to the socket's inner scope). Only the
+/// `Instantiate → nested scope's exported Instance` and the
+/// self-shadowing `ExportBinding` branches are implemented — richer
+/// indirection chains fall back to `None`, which the caller
+/// correctly treats as "no top-level WIT ancestry".
+fn resolve_instance_indirection_to_scope(
+    wiring: &Wiring,
+    scope_path: &[u32],
+    comp_inst_idx: u32,
+    export_name: &str,
+) -> Option<(Vec<u32>, u32)> {
+    let scope = wiring.scopes.get(scope_path)?;
+    let cip = scope
+        .comp_instance_provenance
+        .get(comp_inst_idx as usize)?
+        .clone();
+    match cip {
+        CompInstanceProv::Instantiate(rec) => {
+            let inner = wiring.scopes.get(&rec.nested_path)?;
+            let export = inner
+                .component_exports
+                .iter()
+                .find(|e| e.name == export_name)?;
+            match export.kind {
+                ExtractedExternSort::Instance => {
+                    Some((rec.nested_path, export.index))
+                }
+                _ => None,
+            }
+        }
+        CompInstanceProv::ExportBinding {
+            source_comp_inst_index,
+        } => resolve_instance_indirection_to_scope(
+            wiring,
+            scope_path,
+            source_comp_inst_index,
+            export_name,
+        ),
+        // PR 2.5 fix #1: chained AliasedFromInstance. Mirror the
+        // forward analog `resolve_instance_indirection` (~L5072): if
+        // the aliased slot is itself another alias, recurse through
+        // the source instance's export bag to reach the concrete
+        // Instantiate. Real adopt/wac outputs that route through an
+        // intermediate wrapper produce chains of AliasedFromInstance
+        // that the previous _ => None arm silently dropped.
+        CompInstanceProv::AliasedFromInstance {
+            component_instance_index,
+            name,
+        } => {
+            let (inner_scope, inner_idx) = resolve_instance_indirection_to_scope(
+                wiring,
+                scope_path,
+                component_instance_index,
+                &name,
+            )?;
+            resolve_instance_indirection_to_scope(
+                wiring,
+                &inner_scope,
+                inner_idx,
+                export_name,
+            )
+        }
+        _ => None,
+    }
+}
+
+/// PR 3 — derive the Asyncify allow-list from PR 2's provenance map.
+///
+/// For every core-instance import across every scope, ask
+/// `resolve_core_import_walk` for its WIT (namespace, function name)
+/// and filter through the caller's `AsyncImports` matcher. Return the
+/// deduplicated, sorted list of concrete `"<mod>.<field>"` strings the
+/// caller passes to `wasm-opt --pass-arg=asyncify-imports@…`.
+///
+/// Mirrors the iteration shape of `populate_core_import_provenance`
+/// exactly — same scope walk, same module lookup, same intrinsic-drop
+/// semantics — so a walker fix in one place doesn't drift from the
+/// other.
+///
+/// Returns `Ok(vec![])` when the matcher is empty; the caller uses
+/// that to skip the Binaryen invocation entirely (Asyncify with an
+/// empty import list would still pay the pre/post -O2 wall-clock cost).
+#[cfg(feature = "asyncify")]
+fn onlylist_from_wiring(
+    _ctx: &Ctx<'_>,
+    tree: &ComponentTree,
+    wiring: &Wiring,
+    matcher: &crate::emit::async_imports::AsyncImports,
+) -> Result<Vec<String>> {
+    use std::collections::{BTreeSet, HashMap};
+    if matcher.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut module_by_slot: HashMap<(Vec<u32>, u32), &crate::component::CoreModule> =
+        HashMap::with_capacity(tree.core_modules.len());
+    for m in &tree.core_modules {
+        module_by_slot.insert((m.component_path.clone(), m.index_in_component), m);
+    }
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    let order = wiring.emission_order.clone();
+    for (scope_path, local_idx) in &order {
+        let Some(scope) = wiring.scopes.get(scope_path) else { continue };
+        let Some(ci) = scope.core_instances.get(*local_idx as usize) else { continue };
+        let CoreInstanceWiring::Instantiate { module_index, .. } = ci else {
+            continue;
+        };
+        let Some(module) = module_by_slot.get(&(scope_path.clone(), *module_index)) else {
+            continue;
+        };
+        for (imp_mod, imp_field) in parse_core_module_imports(&module.bytes) {
+            if let Some((ns, fn_name)) = resolve_core_import_walk(
+                tree,
+                wiring,
+                scope_path,
+                *local_idx,
+                &imp_mod,
+                &imp_field,
+            ) {
+                if matcher.matches(&ns, &fn_name) {
+                    out.insert(format!("{imp_mod}.{imp_field}"));
+                }
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// PR 2 test-only escape hatch. Walks the component, extracts the
+/// wiring, runs `detect_deferred_starts` + `populate_core_import_provenance`,
+/// then queries the reverse map for one `(comp_path,
+/// local_core_inst_idx, imp_mod, imp_field)` tuple. Returns `None`
+/// when the import has no top-level WIT ancestry (canon intrinsic,
+/// peer core-module alias, internal composed boundary).
+///
+/// **Unstable — test-only.** Not part of the semver surface. PR 3's
+/// `onlylist_from_wiring` will consume the underlying
+/// [`Wiring::resolve_core_import_to_wit`] method internally without
+/// going through this wrapper (avoiding a second `extract_wiring`
+/// re-parse per emission).
+#[doc(hidden)]
+pub fn wiring_reverse_lookup_for_test(
+    component_bytes: &[u8],
+    comp_path: &[u32],
+    local_core_inst_idx: u32,
+    imp_mod: &str,
+    imp_field: &str,
+) -> Result<Option<(String, String)>> {
+    let tree = walk(component_bytes)
+        .map_err(|e| anyhow!("component walker: {e}"))?;
+    let mut wiring = extract_wiring(component_bytes)
+        .context("failed to extract wiring")?;
+    detect_deferred_starts(&tree, &mut wiring)
+        .context("failed to detect deferred start invocations")?;
+    populate_core_import_provenance(&tree, &mut wiring)
+        .context("failed to populate core-import provenance map")?;
+    Ok(wiring
+        .resolve_core_import_to_wit(comp_path, local_core_inst_idx, imp_mod, imp_field)
+        .map(|(ns, fn_name)| (ns.to_string(), fn_name.to_string())))
 }
 
 /// Extract the shim's import [0] field name from the raw core-module
@@ -5774,17 +6525,14 @@ fn emit_deferred_starts(
         if jspi {
             writeln!(
                 out,
-                "            // JSPI: raw wasm exports need `WebAssembly.promising` \
-                 to establish a suspend-safe frame around the initializer's \
-                 transitive Suspending imports."
+                "            // Route through the `_invoke` runtime primitive so the \
+                 selected suspension backend supplies the frame the initializer's \
+                 transitive suspending imports can yield through. On JSPI hosts \
+                 `_invoke` forwards to `WebAssembly.promising`; on non-JSPI hosts \
+                 it returns the export unchanged (any actual suspending call the \
+                 initializer reaches then throws via `_suspend`'s lazy-error path)."
             )?;
-            writeln!(
-                out,
-                "            const _startPromising = (typeof WebAssembly.promising === \"function\" && typeof WebAssembly.Function === \"function\" && _startFn instanceof WebAssembly.Function)"
-            )?;
-            writeln!(out, "                ? WebAssembly.promising(_startFn)")?;
-            writeln!(out, "                : _startFn;")?;
-            writeln!(out, "            await _startPromising();")?;
+            writeln!(out, "            await _invoke(_startFn)();")?;
         } else {
             writeln!(out, "            _startFn();")?;
         }

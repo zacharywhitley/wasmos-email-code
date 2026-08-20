@@ -12,6 +12,7 @@ use wit_parser::{
 };
 
 pub mod async_imports;
+pub mod asyncify;
 pub mod js;
 pub mod runtime_guest;
 pub mod transpile;
@@ -19,6 +20,84 @@ pub mod ts;
 pub mod typed_client;
 
 pub use async_imports::AsyncImports;
+
+/// Which suspension-fallback strategy the emitter should bake into the
+/// generated `.mjs`.
+///
+/// Orthogonal to [`AsyncImports`]: `AsyncImports` decides *which*
+/// imports get routed through the `_suspend(...)` runtime primitive,
+/// and `AsyncFallback` decides which suspension *backends* the runtime
+/// bundle registers for `_suspend` to pick from.
+///
+/// The `_suspend` / `_invoke` primitives themselves live in
+/// [`crate::marshal::JS_SUSPENSION_REGISTRY`] and are inlined into
+/// every emitted `.mjs` whose `--async-imports` matcher is non-empty,
+/// regardless of `AsyncFallback` choice. The JSPI backend is always
+/// registered when the host provides `WebAssembly.Suspending` +
+/// `.promising`; the Asyncify backend is registered only when the
+/// caller opts into `--async-fallback=asyncify` or `dual` (Phase B
+/// PR 3 — currently a stub).
+///
+/// See `docs/design-async-phase-b.md` for the phasing narrative.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum AsyncFallback {
+    /// JSPI-only. On hosts without `WebAssembly.Suspending` +
+    /// `.promising`, the module loads but the first invocation of a
+    /// suspending import throws with a message pointing at
+    /// `--async-fallback=asyncify` as the fix. This is the default —
+    /// it preserves today's zero-overhead JSPI output on JSPI-capable
+    /// hosts and keeps the Asyncify tool dependency opt-in.
+    #[default]
+    None,
+    /// (Phase B PR 3 — stub in PR 1.) Also run `wasm-opt --asyncify`
+    /// against the emitted wasm with the allow-list built from
+    /// `--async-imports`, and bundle an Asyncify-driver runtime that
+    /// registers itself as the `asyncify` backend when JSPI is
+    /// unavailable. Ships one instrumented wasm; JSPI hosts skip the
+    /// state machine.
+    Asyncify,
+    /// (Phase B PR 4 — stub in PR 1.) Emit two wasm artifacts — an
+    /// unmodified one and an Asyncify-transformed one — and have the
+    /// loader pick the appropriate one for the host. Zero cost on
+    /// JSPI hosts, larger dist bundle overall.
+    Dual,
+}
+
+impl AsyncFallback {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "none" => Ok(AsyncFallback::None),
+            "asyncify" => Ok(AsyncFallback::Asyncify),
+            "dual" => Ok(AsyncFallback::Dual),
+            other => Err(anyhow!(
+                "unknown --async-fallback `{other}` (expected `none`, `asyncify`, or `dual`)"
+            )),
+        }
+    }
+    /// True when the emitter must run Binaryen's Asyncify pass over
+    /// the composed component's core modules AND inline the JS-side
+    /// Asyncify driver into the emitted `.mjs`. Consumed by both
+    /// `emit::transpile::emit_with_options` (which owns the bytes) and
+    /// `emit::js::emit_with_options` + `emit_instantiate` (which push
+    /// the driver + wire bindInstance).
+    pub fn needs_asyncify_transform(self) -> bool {
+        matches!(self, Self::Asyncify | Self::Dual)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AsyncFallback::None => "none",
+            AsyncFallback::Asyncify => "asyncify",
+            AsyncFallback::Dual => "dual",
+        }
+    }
+}
+
+impl std::fmt::Display for AsyncFallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Knobs an emission run consults besides the WIT world itself.
 ///
@@ -28,8 +107,12 @@ pub use async_imports::AsyncImports;
 /// future flags).
 #[derive(Debug, Default, Clone)]
 pub struct EmitOptions {
-    /// Imports the emitted module should wrap in
-    /// `WebAssembly.Suspending` — see `emit::async_imports`.
+    /// Imports the emitted module should route through the `_suspend`
+    /// runtime primitive — see `emit::async_imports`. On JSPI hosts
+    /// `_suspend` forwards to `new WebAssembly.Suspending(...)`; on
+    /// hosts without JSPI (and without a Phase B Asyncify driver) the
+    /// module still loads and only throws when a suspending call is
+    /// actually invoked. See `docs/design-async-phase-b.md`.
     pub async_imports: AsyncImports,
     /// Emit version-alias entries in `_wasmImports` for every declared
     /// `wasi:*@0.2.<D>` interface — one alias per older `0.2.<N>` (0 ≤
@@ -39,6 +122,12 @@ pub struct EmitOptions {
     /// link against a single set of stubs. Safe because the wasi 0.2
     /// ABI is stable across the 0.2.0..0.2.<D> track.
     pub auto_alias_wasi: bool,
+    /// Which suspension-fallback backend(s) the generated module
+    /// bundles alongside the JSPI backend. `None` (the default)
+    /// preserves today's zero-overhead JSPI-only shape; `Asyncify` /
+    /// `Dual` opt into the wasm-opt transform pipeline (Phase B PR 3+
+    /// — stubbed in PR 1). No-op when `async_imports.is_empty()`.
+    pub async_fallback: AsyncFallback,
 }
 
 /// Which side of the wasm/JS boundary the emitted code sits on.

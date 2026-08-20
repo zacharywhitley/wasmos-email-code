@@ -2007,44 +2007,66 @@ fn shape_transpile_async_imports_emits_suspending_wrap() {
     };
     let js = transpile_component_with_options(&bytes, opts)
         .unwrap_or_else(|e| panic!("transpile 99: {e:#}"));
-    // Guard block at load time.
+    // PR 1: the hard load-time throw is gone; only the soft banner
+    // remains. Modules with async imports now LOAD on hosts without
+    // JSPI. See `docs/design-async-phase-b.md`.
     assert!(
-        js.contains("--async-imports requires WebAssembly.Suspending"),
-        "expected JSPI availability guard in emitted transpile module"
+        !js.contains("throw new Error(\"wit-js-bindgen: --async-imports requires"),
+        "hard load-time JSPI throw must be gone under PR 1"
     );
-    // The Suspending wrap on the world-freestanding `async-double`.
+    assert!(
+        js.contains("// wit-js-bindgen: --async-imports supplied"),
+        "expected the soft banner comment"
+    );
+    // The `_suspend` runtime primitive is inlined via JS_SUSPENSION_REGISTRY.
+    assert!(
+        js.contains("function _suspend(asyncFn)"),
+        "expected the _suspend runtime primitive to be inlined"
+    );
+    // The dispatch site — `async-double` wrapped in `_suspend(...)`
+    // instead of raw `new WebAssembly.Suspending`.
     assert!(
         js.contains(
-            r#"_wasmImports["$root"]["async-double"] = new WebAssembly.Suspending(async (...args) => {"#
+            r#"_wasmImports["$root"]["async-double"] = _suspend(async (...args) => {"#
         ),
-        "expected async-double wrapped in WebAssembly.Suspending;\nemitted:\n{js}"
+        "expected async-double wrapped in _suspend(...);\nemitted:\n{js}"
     );
-    // The awaited call to the user-supplied JS impl. Matches the
-    // consumer-mode assertion in tests/jspi.rs::async_imports_wraps_named_import_in_suspending.
+    // The awaited call to the user-supplied JS impl.
     assert!(
         js.contains("await ((imports[\"async-double\"])"),
         "expected the wrapped dispatch to await the JS impl"
     );
     // The generated stanza is comment-tagged so a reader can spot
-    // that --async-imports actually took effect for this run.
+    // that --async-imports actually took effect.
     assert!(
-        js.contains("// jspi: --async-imports supplied"),
-        "expected jspi banner comment when --async-imports supplied"
+        js.contains("// async-imports: supplied"),
+        "expected async-imports banner comment"
+    );
+    assert!(
+        js.contains("// async-fallback: none"),
+        "expected async-fallback banner recording the default"
     );
 }
 
 /// Regression guardrail: without `--async-imports`, the same fixture
-/// must NOT emit the JSPI guard nor a Suspending wrap. Guards against
-/// the guard being emitted for every transpile output regardless of
-/// opt-in — which would break every non-JSPI host.
+/// must NOT emit a dispatch-site `_suspend` wrap nor inline the
+/// suspension registry. Guards against unconditional inlining that
+/// would break the "no snapshot churn under None default" invariant.
 #[test]
 fn shape_transpile_without_async_imports_omits_suspending_wrap() {
     let path = fixture("99-jspi-async-import.wasm");
     let bytes = fs::read(&path).expect("read 99 fixture");
     let js = transpile_component(&bytes)
         .unwrap_or_else(|e| panic!("transpile 99 (no jspi): {e:#}"));
-    assert!(!js.contains("WebAssembly.Suspending"));
-    assert!(!js.contains("--async-imports requires"));
+    assert!(
+        !js.contains("] = _suspend(async"),
+        "no dispatch-site _suspend wrap should appear without --async-imports"
+    );
+    assert!(!js.contains("// wit-js-bindgen: --async-imports supplied"));
+    assert!(
+        !js.contains("_SUSPENSION_BACKENDS"),
+        "registry should not be inlined without --async-imports"
+    );
     // Sync dispatch shape preserved.
     assert!(
         js.contains(r#"_wasmImports["$root"]["async-double"] = (...args) => {"#),
@@ -2168,32 +2190,36 @@ fn shape_adopt_inflect_ort_jspi_wraps_session_run() {
     };
     let js = transpile_component_with_options(&bytes, opts)
         .unwrap_or_else(|e| panic!("transpile inflect: {e:#}"));
-    // The JSPI guard must be at module top.
+    // PR 1: soft banner replaces the hard load-time throw.
     assert!(
-        js.contains("--async-imports requires WebAssembly.Suspending"),
-        "expected JSPI guard in emitted inflect adopt module"
+        !js.contains("throw new Error(\"wit-js-bindgen: --async-imports requires"),
+        "hard load-time JSPI throw must be gone under PR 1"
     );
-    // session.run must be Suspending-wrapped.
+    assert!(
+        js.contains("// wit-js-bindgen: --async-imports supplied"),
+        "expected the soft banner comment"
+    );
+    // session.run must be `_suspend(...)`-wrapped.
     assert!(
         js.contains(
-            r#"_wasmImports["host:onnx-runtime/runtime@0.1.0"]["[method]session.run"] = new WebAssembly.Suspending(async (...args) => {"#
+            r#"_wasmImports["host:onnx-runtime/runtime@0.1.0"]["[method]session.run"] = _suspend(async (...args) => {"#
         ),
-        "expected [method]session.run wrapped in WebAssembly.Suspending"
+        "expected [method]session.run wrapped in _suspend(...)"
     );
     // The wildcard match should also wrap the other methods.
     assert!(
         js.contains(
-            r#"_wasmImports["host:onnx-runtime/runtime@0.1.0"]["[static]session.load"] = new WebAssembly.Suspending(async (...args) => {"#
+            r#"_wasmImports["host:onnx-runtime/runtime@0.1.0"]["[static]session.load"] = _suspend(async (...args) => {"#
         ),
         "expected [static]session.load wrapped under interface wildcard"
     );
     // Regression: absent --async-imports the same fixture must not
-    // emit the JSPI guard (drift-detector).
+    // emit the async-imports banner (drift-detector).
     let sync_js = transpile_component(&bytes)
         .unwrap_or_else(|e| panic!("transpile inflect (no jspi): {e:#}"));
     assert!(
-        !sync_js.contains("--async-imports requires"),
-        "JSPI guard must NOT appear when --async-imports omitted"
+        !sync_js.contains("// wit-js-bindgen: --async-imports supplied"),
+        "async-imports banner must NOT appear when --async-imports omitted"
     );
 }
 
@@ -2236,14 +2262,14 @@ fn shape_reactor_init_emits_deferred_start() {
         "expected a reach into _instances[0][\"_initialize\"] for the reactor entry"
     );
     // No `--async-imports`: the invocation must be a plain call
-    // (`_startFn()`), not a promising-wrapped await.
+    // (`_startFn()`), not an `_invoke(_startFn)`-wrapped await.
     assert!(
         src.contains("_startFn();"),
         "expected a synchronous _startFn() call when --async-imports is not set"
     );
     assert!(
-        !src.contains("await _startPromising"),
-        "unexpected promising wrap under a non-JSPI transpile"
+        !src.contains("await _invoke(_startFn)"),
+        "unexpected _invoke wrap on the start function under a non-JSPI transpile"
     );
 }
 
@@ -2294,13 +2320,21 @@ fn shape_reactor_init_promising_wrap_under_jspi() {
     let bytes = fs::read(fixture("85-reactor-init.wasm")).expect("read fixture");
     let src = transpile_component_with_options(&bytes, opts)
         .unwrap_or_else(|e| panic!("transpile 85-reactor-init.wasm: {e:#}"));
+    // PR 1: the direct `WebAssembly.promising(_startFn)` call is
+    // replaced by an `await _invoke(_startFn)()` routed through the
+    // runtime suspension backend. On JSPI hosts `_invoke` forwards to
+    // `WebAssembly.promising`; the JSPI backend registry inside
+    // JS_SUSPENSION_REGISTRY still names `WebAssembly.promising(exportFn)`
+    // internally, so the raw string still shows up in the emitted
+    // output — but the deferred-start call site itself is now
+    // `_invoke`-based.
     assert!(
-        src.contains("WebAssembly.promising(_startFn)"),
-        "expected WebAssembly.promising(_startFn) wrap under --async-imports"
+        src.contains("await _invoke(_startFn)();"),
+        "expected an awaited call routed through _invoke(_startFn) under --async-imports"
     );
     assert!(
-        src.contains("await _startPromising();"),
-        "expected an awaited call on the promising-wrapped start function"
+        src.contains("WebAssembly.promising(exportFn)"),
+        "expected the JSPI backend inside JS_SUSPENSION_REGISTRY to still name WebAssembly.promising"
     );
 }
 
@@ -2408,11 +2442,13 @@ fn shape_option_e_phase2l10_nested_bag_uses_scope_bound_wrapper() {
          reference (no memory crossing → no scope wrap needed)"
     );
     // JSPI-wrapped resource methods installed into a nested bag must
-    // ALSO be scope-bound. Pin the shape: `new WebAssembly.Suspending(
-    // async (...args) => { ... _scopeMem[...]  ...})`.
+    // ALSO be scope-bound. Pin the shape: `_suspend(async (...args) =>
+    // { ... _scopeMem[...] ... })`. Since PR 1, dispatch sites route
+    // through the `_suspend` runtime primitive rather than naming
+    // `new WebAssembly.Suspending` directly.
     assert!(
-        src.contains("new WebAssembly.Suspending(async (...args) => {"),
-        "expected at least one nested-scope Suspending wrap"
+        src.contains("_suspend(async (...args) => {"),
+        "expected at least one nested-scope _suspend wrap"
     );
     // The specific c1_1_0 (smoke consumer scope) load-bearing wire:
     // session.load bag install must be a scope-bound async closure.
