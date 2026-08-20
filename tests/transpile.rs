@@ -1809,13 +1809,17 @@ fn shape_transpile_async_imports_emits_suspending_wrap() {
         js.contains("function _suspend(asyncFn)"),
         "expected the _suspend runtime primitive to be inlined"
     );
-    // The dispatch site — `async-double` wrapped in `_suspend(...)`
-    // instead of raw `new WebAssembly.Suspending`.
+    // PR3.5a Open Q #1 — the transpile role now emits the per-instance
+    // `_driver.suspend(...)` façade at the wrap site (matches Consumer),
+    // unifying JSPI and Asyncify under one call shape. The module-scope
+    // `_suspend(...)` primitive still exists (declared in
+    // `JS_SUSPENSION_REGISTRY`), but the wrap site no longer references
+    // it directly — that path short-circuits Asyncify via `bindInstance(null)`.
     assert!(
         js.contains(
-            r#"_wasmImports["$root"]["async-double"] = _suspend(async (...args) => {"#
+            r#"_wasmImports["$root"]["async-double"] = _driver.suspend(async (...args) => {"#
         ),
-        "expected async-double wrapped in _suspend(...);\nemitted:\n{js}"
+        "expected async-double wrapped in _driver.suspend(...);\nemitted:\n{js}"
     );
     // The awaited call to the user-supplied JS impl.
     assert!(

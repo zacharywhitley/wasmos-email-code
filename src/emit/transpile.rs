@@ -112,7 +112,8 @@ use crate::component::{detect_reactor_exports, detect_wasi_reactor_start_shim, w
 use crate::emit::js::{
     emit_async_fallback_notice, emit_export_body, emit_import_body, emit_import_body_mem,
     emit_imported_resource_binds, emit_scoped_ctor_body, emit_scoped_method_body,
-    emit_suspension_guard, emit_type_helpers, js_string, suspending_wrap, SuspendSite,
+    emit_suspension_backends_export, emit_suspension_guard, emit_type_helpers, js_string,
+    suspending_wrap, SuspendSite,
 };
 use crate::emit::{Ctx, EmitOptions};
 use wit_parser::Function;
@@ -306,6 +307,14 @@ pub fn emit_with_options(
         }
         emit_suspension_guard(&mut out)?;
         emit_async_fallback_notice(ctx.options.async_fallback, &mut out)?;
+        // PR3.5a Open Q #1 — expose the suspension-backend registry so
+        // external callers who own their own instantiation can build a
+        // per-instance driver via
+        // `SuspensionBackends.asyncify.bindInstance(instance, memName,
+        // reallocName)`. Frozen to guard against monkey-patching that
+        // would flip a backend's `isAvailable` predicate. Mirrors the
+        // Consumer emit at `emit::js::emit_with_options`.
+        emit_suspension_backends_export(&mut out)?;
     }
 
     emit_base64_decoder(&mut out)?;
@@ -4046,8 +4055,88 @@ fn emit_transpile_instantiate(
     wiring: &Wiring,
     out: &mut String,
 ) -> Result<()> {
+    // PR3.5a Open Q #1 — Phase B PR 4 will lift this to a
+    // per-core-instance driver map (`_drivers[i]`). Until then the
+    // single-instance case gets an in-place `_driver` façade so the
+    // transpile round-trip works on Asyncify hosts; the multi-instance
+    // case is deferred and bails loudly here rather than silently
+    // emitting broken JS. See design docs
+    // `design-pr3.5-consumer-implementer-asyncify.md` (Open Q #1) and
+    // `design-pr4-dual-mode.md` (Amendments §1.4).
+    //
+    // "Multi-instance" here means multiple REAL core-module
+    // instantiations (`CoreInstanceWiring::Instantiate`); synthetic
+    // `FromExports` bags are container objects without a
+    // `WebAssembly.Instance` behind them, so they don't need their
+    // own driver. The canonical single-instance shape (e.g. the
+    // `99-jspi-async-import` fixture: one $env `FromExports` bag +
+    // one $app real instance) is `Instantiate` count == 1 even
+    // though `total_ci` == 2.
+    if !ctx.options.async_imports.is_empty() {
+        let real_instance_count: usize = wiring
+            .scopes
+            .values()
+            .flat_map(|s| s.core_instances.iter())
+            .filter(|ci| matches!(ci, CoreInstanceWiring::Instantiate { .. }))
+            .count();
+        if real_instance_count > 1 {
+            return Err(anyhow!(
+                "transpile: unimplemented — `--async-imports` with multi-instance \
+                 components ({} real core-module instantiations) requires the Phase B \
+                 PR 4 per-instance driver map (`_drivers[i]`). PR 3.5a landed only the \
+                 single-instance `_driver` façade; use a single-instance fixture, drop \
+                 `--async-imports`, or wait for PR 4.",
+                real_instance_count
+            ));
+        }
+    }
+
     writeln!(out, "export async function instantiate(imports = {{}}) {{")?;
     writeln!(out, "    let _memory, _realloc, _instance;")?;
+
+    // PR3.5a Open Q #1 — per-instance driver façade. Mirrors
+    // `emit::js::emit_instantiate` (Consumer role) so the transpile
+    // and consumer paths share one wrap-site shape. Wrap sites emit
+    // `_driver.suspend(fn)` synchronously (imports table is populated
+    // BEFORE `WebAssembly.instantiate`), but the Asyncify backend
+    // needs the concrete instance to bind against — so JSPI eagerly
+    // wraps at wrap-site time (instance-agnostic) and the non-JSPI
+    // path returns a late-bind arrow that consults `_implDriver`
+    // (bound below, after the primary instance is materialised).
+    //
+    // Emitted only when `--async-imports` is non-empty; otherwise the
+    // wrap sites collapse to empty strings and the byte-invariant
+    // (snapshot-preserving) shape stands.
+    if !ctx.options.async_imports.is_empty() {
+        writeln!(out, "    let _implDriver;")?;
+        writeln!(out, "    const _driver = {{")?;
+        writeln!(out, "        suspend: (asyncFn) => {{")?;
+        writeln!(
+            out,
+            "            if (_SUSPENSION_BACKENDS.jspi) return new WebAssembly.Suspending(asyncFn);"
+        )?;
+        writeln!(
+            out,
+            "            return function () {{ return _implDriver.suspend(asyncFn).apply(null, arguments); }};"
+        )?;
+        writeln!(out, "        }},")?;
+        writeln!(out, "        invoke: (exportFn) => {{")?;
+        writeln!(
+            out,
+            "            if (_SUSPENSION_BACKENDS.jspi) return _SUSPENSION_BACKENDS.jspi.bindInstance(null).invoke(exportFn);"
+        )?;
+        writeln!(
+            out,
+            "            return function () {{ return _implDriver.invoke(exportFn).apply(null, arguments); }};"
+        )?;
+        writeln!(out, "        }},")?;
+        writeln!(
+            out,
+            "        abortAndReset: () => {{ if (_implDriver) _implDriver.abortAndReset(); }},"
+        )?;
+        writeln!(out, "    }};")?;
+    }
+
     writeln!(out, "    const _wasmImports = {{}};")?;
 
     // Host-facing trampoline bag. In Phase 2e the top-level WIT
@@ -4061,7 +4150,10 @@ fn emit_transpile_instantiate(
         let src_lookup = format!("imports[{}]", js_string(name));
         let jspi = ctx.options.async_imports.matches("$root", name);
         let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-        let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
+        // PR3.5a Open Q #1 — route wrap sites through the per-instance
+        // `_driver.suspend(...)` façade (declared above) so JSPI and
+        // Asyncify share one call shape at the wasm import boundary.
+        let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
         writeln!(
             out,
             "    _wasmImports[\"$root\"][{}] = {open}{prefix}(...args) => {{",
@@ -4080,7 +4172,9 @@ fn emit_transpile_instantiate(
             );
             let jspi = ctx.options.async_imports.matches(&g.ns, fname);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-            let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
+            // PR3.5a Open Q #1 — same LocalDriver route as the $root
+            // freestanding-import wrap site above.
+            let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
             writeln!(
                 out,
                 "    _wasmImports[{}][{}] = {open}{prefix}(...args) => {{",
@@ -4094,16 +4188,16 @@ fn emit_transpile_instantiate(
         for rid in &g.resources {
             if let Some(r) = ctx.resource_for(*rid) {
                 if !r.exported {
-                    // Transpile role still emits Legacy `_suspend(...)` at
-                    // wrap sites; the Consumer `_driver` façade is not yet
-                    // exposed in this path. The follow-up PR that adds a
-                    // `_driver` binding to `emit_transpile_instantiate`
-                    // will flip this to `SuspendSite::LocalDriver`.
+                    // PR3.5a Open Q #1 — flip transpile-role resource-bind
+                    // wrap sites to the per-instance `_driver.suspend(...)`
+                    // façade. The `_driver` local declared at the top of
+                    // `instantiate()` is in scope for every closure
+                    // `emit_imported_resource_binds` emits.
                     emit_imported_resource_binds(
                         ctx,
                         r,
                         "imports",
-                        SuspendSite::Legacy,
+                        SuspendSite::LocalDriver,
                         out,
                     )?;
                 }
@@ -4199,6 +4293,46 @@ fn emit_transpile_instantiate(
         writeln!(
             out,
             "    _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;"
+        )?;
+    }
+
+    // PR3.5a Open Q #1 — post-instance driver bind. Mirrors the
+    // Consumer emit at `emit::js::emit_instantiate`; runs after the
+    // primary instance is materialised and `_memory` / `_realloc` are
+    // pinned. The wrap-site façade above holds a late-bind reference
+    // to `_implDriver` for the non-JSPI path; JSPI hosts have already
+    // returned a `WebAssembly.Suspending` eagerly.
+    //
+    // - JSPI hosts: `_implDriver` is informational (used by
+    //   `abortAndReset()` and the `_exports._driver` handoff below).
+    // - Asyncify hosts: `_SUSPENSION_BACKENDS.asyncify.bindInstance`
+    //   reads the memory + realloc + `asyncify_*` exports and returns
+    //   a `{ suspend, invoke, abortAndReset }` driver.
+    // - Neither (backend === "none"): keep the module-scope
+    //   `_suspend`/`_invoke` primitives; those preserve the
+    //   load-clean, throw-at-first-suspending-call lazy-error
+    //   contract on hosts without any suspension support.
+    if !ctx.options.async_imports.is_empty() {
+        writeln!(out, "    const _backend = _selectSuspensionBackend(_instance);")?;
+        writeln!(
+            out,
+            "    const _memoryName = _instance.exports.memory ? \"memory\" : null;"
+        )?;
+        writeln!(
+            out,
+            "    const _reallocName = _instance.exports.cabi_realloc ? \"cabi_realloc\" : (_instance.exports.realloc ? \"realloc\" : null);"
+        )?;
+        writeln!(
+            out,
+            "    _implDriver = (_backend !== \"none\" && _SUSPENSION_BACKENDS[_backend])"
+        )?;
+        writeln!(
+            out,
+            "        ? _SUSPENSION_BACKENDS[_backend].bindInstance(_instance, _memoryName, _reallocName, 16384)"
+        )?;
+        writeln!(
+            out,
+            "        : {{ suspend: _suspend, invoke: _invoke, abortAndReset: () => {{}} }};"
         )?;
     }
 
@@ -4308,6 +4442,18 @@ fn emit_transpile_instantiate(
         out,
         "    Object.defineProperty(_exports, \"_instances\", {{ value: _instances, enumerable: false }});"
     )?;
+    // PR3.5a Open Q #1 — expose the per-instance driver so test
+    // harnesses and advanced callers can inspect / drive it directly
+    // (matches Consumer emit at `emit::js::emit_instantiate`). Non-
+    // enumerable, same discipline as `_instance` / `_instances`.
+    // Emitted only when `--async-imports` was non-empty (else `_driver`
+    // was never declared).
+    if !ctx.options.async_imports.is_empty() {
+        writeln!(
+            out,
+            "    Object.defineProperty(_exports, \"_driver\", {{ value: _driver, enumerable: false }});"
+        )?;
+    }
 
     let host_created: Vec<&crate::emit::ResourceInfo> = ctx
         .resources
@@ -4547,7 +4693,14 @@ fn emit_scoped_bag_wrapper(
         ImportRefKind::Func(f) => {
             let jspi = ctx.options.async_imports.matches(ns, name);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-            let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
+            // PR3.5a Open Q #1 — flip scoped-bag wrap sites to the
+            // per-instance `_driver.suspend(...)` façade. Unreachable
+            // in Step 1 (multi-instance components bail early at the
+            // top of `emit_transpile_instantiate` when
+            // `--async-imports` is non-empty), but keeping the shape
+            // consistent means PR 4's multi-instance driver map lands
+            // on a matching wrap-site surface.
+            let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
             let src_lookup = if ns == "$root" {
                 format!("imports[{}]", js_string(name))
             } else {
@@ -4577,7 +4730,8 @@ fn emit_scoped_bag_wrapper(
         }
         ImportRefKind::ResourceCtor(r) => {
             let jspi = ctx.options.async_imports.matches(ns, name);
-            let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
+            // PR3.5a Open Q #1 — same LocalDriver flip as the Func arm.
+            let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
                 out,
@@ -4588,7 +4742,8 @@ fn emit_scoped_bag_wrapper(
         }
         ImportRefKind::ResourceMethod(r, m) => {
             let jspi = ctx.options.async_imports.matches(ns, name);
-            let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
+            // PR3.5a Open Q #1 — same LocalDriver flip as the Func arm.
+            let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
                 out,
@@ -4610,7 +4765,8 @@ fn emit_scoped_bag_wrapper(
         }
         ImportRefKind::ResourceStatic(r, s) => {
             let jspi = ctx.options.async_imports.matches(ns, name);
-            let (open, close) = suspending_wrap(jspi, SuspendSite::Legacy);
+            // PR3.5a Open Q #1 — same LocalDriver flip as the Func arm.
+            let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
                 out,
