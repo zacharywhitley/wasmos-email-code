@@ -381,11 +381,12 @@ function _lookupRep(handle) {
 /// Provides the `_suspend` / `_invoke` primitives that
 /// `suspending_wrap` and `emit_deferred_starts` reference. Ships the
 /// JSPI backend registered when `WebAssembly.Suspending` +
-/// `.promising` are present; the Asyncify slot stays `null` in PR 1
-/// (Phase B PR 3 fills it in). On hosts with neither backend the
-/// `"none"` backend loads without throwing — but any actual suspending
-/// call throws a clear per-call error, matching the "lazy per-call
-/// error at suspend time" contract chosen in
+/// `.promising` are present; the Asyncify slot is populated by
+/// `JS_ASYNCIFY_DRIVER` when the emitter opts into the Asyncify
+/// fallback (`--async-fallback=asyncify` / `dual`). On hosts with
+/// neither backend the `"none"` backend loads without throwing — but
+/// any actual suspending call throws a clear per-call error, matching
+/// the "lazy per-call error at suspend time" contract chosen in
 /// `docs/design-async-phase-b.md`.
 ///
 /// The JSPI backend's `invoke` deliberately does not gate on

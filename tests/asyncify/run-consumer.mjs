@@ -69,6 +69,14 @@ try {
     // exercise the wide-accept path.
     const exports = await instantiate(bytes, imports);
 
+    // Unlike the transpile-role emit (which exposes
+    // `_activeSuspensionBackend` on the returned exports via PR 4
+    // Step 6 in src/emit/transpile.rs), the Consumer emit
+    // (src/emit/js.rs) currently exposes only `_instance` and
+    // `_driver` — no backend seam. Fall back to "unknown" here rather
+    // than fail-loud; the follow-up fix (mirroring PR 4 Step 6 into
+    // the Consumer emit) is out of scope for this harness change.
+    // See the NIT 3 commit body for the audit and follow-up marker.
     const backendName = exports._activeSuspensionBackend
         ?? exports._instance?.exports?._activeSuspensionBackend
         ?? "unknown";
