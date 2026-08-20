@@ -114,7 +114,7 @@ use crate::emit::js::{
     emit_scoped_ctor_body, emit_scoped_method_body, emit_suspension_backends_export,
     emit_suspension_guard, emit_type_helpers, js_string, suspending_wrap, SuspendSite,
 };
-use crate::emit::{Ctx, EmitOptions};
+use crate::emit::{AsyncFallback, Ctx, EmitOptions};
 use wit_parser::Function;
 use crate::marshal::{JS_RUNTIME, JS_SUSPENSION_REGISTRY};
 
@@ -344,7 +344,12 @@ pub fn emit_with_options(
     }
 
     emit_base64_decoder(&mut out)?;
-    emit_module_byte_blobs(&tree, &mut out)?;
+    let pristine_ref = if ctx.options.async_fallback.ships_both_module_variants() {
+        Some(&pristine_by_slot)
+    } else {
+        None
+    };
+    emit_module_byte_blobs(&tree, ctx.options.async_fallback, pristine_ref, &mut out)?;
     emit_resource_tables_module_scope(&ctx, &mut out)?;
     emit_inline_resource_tables_module_scope(&ctx, &wiring, &mut out)?;
     emit_type_helpers(&ctx, &mut out)?;
@@ -4011,10 +4016,24 @@ fn emit_base64_decoder(out: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn emit_module_byte_blobs(tree: &ComponentTree, out: &mut String) -> Result<()> {
+fn emit_module_byte_blobs(
+    tree: &ComponentTree,
+    async_fallback: AsyncFallback,
+    pristine_by_slot: Option<&HashMap<(Vec<u32>, u32), Vec<u8>>>,
+    out: &mut String,
+) -> Result<()> {
     // Phase 2e: emit every core module across every scope. We key
     // them by a stable `<component_path>__<index>` slug so the
     // emit_transpile_instantiate side can reference them.
+    //
+    // Under `AsyncFallback::Dual` (PR 4) we emit TWO blobs per
+    // module: `_module_bytes_<key>` from the pristine bytes preserved
+    // in `pristine_by_slot`, and `_module_bytes_<key>_asyncify` from
+    // the transformed bytes on `m.bytes`. Under `Asyncify`/`None`
+    // (single blob) we emit only `_module_bytes_<key>` from
+    // `m.bytes` — byte-identical to the pre-PR-4 shape so PR 3
+    // snapshots keep passing verbatim.
+    let dual = async_fallback.ships_both_module_variants();
     let mut modules: Vec<&crate::component::CoreModule> = tree.core_modules.iter().collect();
     modules.sort_by(|a, b| {
         a.component_path
@@ -4022,7 +4041,22 @@ fn emit_module_byte_blobs(tree: &ComponentTree, out: &mut String) -> Result<()> 
             .then(a.index_in_component.cmp(&b.index_in_component))
     });
     for m in modules {
-        let b64 = base64_encode(&m.bytes);
+        // The primary/first blob: pristine under Dual, whatever's on
+        // `m.bytes` otherwise.
+        let primary_bytes: &[u8] = if dual {
+            let key = (m.component_path.clone(), m.index_in_component);
+            pristine_by_slot
+                .and_then(|p| p.get(&key))
+                .map(Vec::as_slice)
+                .ok_or_else(|| anyhow!(
+                    "transpile: Dual mode missing pristine bytes for scope {:?} slot {} \
+                     (pristine_by_slot must be populated before Asyncify transform runs)",
+                    m.component_path, m.index_in_component
+                ))?
+        } else {
+            &m.bytes
+        };
+        let b64 = base64_encode(primary_bytes);
         writeln!(
             out,
             "const {} = _b64ToU8(",
@@ -4034,6 +4068,24 @@ fn emit_module_byte_blobs(tree: &ComponentTree, out: &mut String) -> Result<()> 
         }
         writeln!(out, "    \"\"")?;
         writeln!(out, ");")?;
+
+        if dual {
+            // Second blob: the Asyncify-transformed variant, which by
+            // now lives on `m.bytes` (Step 2's ordering: sidecar
+            // snapshot runs BEFORE the transform pass).
+            let b64_async = base64_encode(&m.bytes);
+            writeln!(
+                out,
+                "const {} = _b64ToU8(",
+                module_bytes_asyncify_ident(&m.component_path, m.index_in_component)
+            )?;
+            for chunk in b64_async.as_bytes().chunks(76) {
+                let s = std::str::from_utf8(chunk).unwrap_or("");
+                writeln!(out, "    \"{s}\" +")?;
+            }
+            writeln!(out, "    \"\"")?;
+            writeln!(out, ");")?;
+        }
     }
     writeln!(out)?;
     Ok(())
@@ -4055,6 +4107,16 @@ fn module_bytes_ident(component_path: &[u32], idx: u32) -> String {
         let _ = write!(&mut s, "_{idx}");
         s
     }
+}
+
+/// PR 4 — companion to [`module_bytes_ident`] for the Asyncify-
+/// transformed blob emitted under `--async-fallback=dual`. Same
+/// root-vs-nested shape as the pristine ident, with a trailing
+/// `_asyncify` suffix. The suffix is load-bearing: the compile-loop
+/// picker (`_preferredBackend === "asyncify" ? <this> : <pristine>`)
+/// and the shape-test regexes both pattern-match on it.
+fn module_bytes_asyncify_ident(component_path: &[u32], idx: u32) -> String {
+    format!("{}_asyncify", module_bytes_ident(component_path, idx))
 }
 
 fn emit_resource_tables_module_scope(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
