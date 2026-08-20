@@ -676,3 +676,36 @@ pub const JS_ASYNCIFY_DRIVER: &str = r#"_SUSPENSION_BACKENDS.asyncify = (() => {
     return { isAvailable: isAvailable, bindInstance: bindInstance };
 })();
 "#;
+
+/// PR 4 — pre-compile blob-picker for `--async-fallback=dual`. The
+/// emitted `.mjs` inlines this snippet ONLY under Dual (transpile
+/// role): [`crate::emit::AsyncFallback::ships_both_module_variants`]
+/// gates the inline site. On the JSPI-capable host the picker returns
+/// `"jspi"` so the compile loop feeds the pristine blob to
+/// `WebAssembly.compile`; on hosts without JSPI it returns
+/// `"asyncify"` and the transformed blob is compiled instead.
+///
+/// Instance-free by design — the picker consults only host globals
+/// (`WebAssembly.Suspending`, `WebAssembly.promising`) that are
+/// present at module load. That is what makes it safe to call BEFORE
+/// any `WebAssembly.compile`, unlike
+/// [`JS_SUSPENSION_REGISTRY`]'s per-instance `_selectSuspensionBackend`
+/// (which needs the instance handle for its per-instance availability
+/// probe). Never returns `"none"` — one of the two blobs is always
+/// compilable, and the runtime `_selectSuspensionBackend` (post-
+/// instantiate) still handles the "no backend available at all"
+/// degenerate case for the `_suspend` / `_invoke` primitives.
+pub const JS_PREFERRED_BLOB_PICKER: &str = r#"// Pre-compile blob picker (--async-fallback=dual). Instance-free —
+// consults host globals only, so it is safe to call before any
+// WebAssembly.compile. Never returns "none": one of the two inlined
+// blobs is always compilable, and the runtime _selectSuspensionBackend
+// (post-instantiate) handles the "no backend" degenerate case for
+// _suspend / _invoke.
+function _selectBlob() {
+    if (typeof WebAssembly !== "undefined"
+        && typeof WebAssembly.Suspending === "function"
+        && typeof WebAssembly.promising === "function") return "jspi";
+    return "asyncify";
+}
+const _preferredBackend = _selectBlob();
+"#;

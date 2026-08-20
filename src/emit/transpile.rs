@@ -332,6 +332,18 @@ pub fn emit_with_options(
             out.push_str(crate::marshal::JS_ASYNCIFY_DRIVER);
             writeln!(out)?;
         }
+        // PR 4 — Dual mode's pre-compile blob picker. `_selectBlob` is
+        // instance-free (uses host globals only) so it is safe to
+        // call at module load, unlike `_selectSuspensionBackend`
+        // which needs an instance handle for its per-instance
+        // availability probe. Emit-order note: keeping the picker
+        // adjacent to _SUSPENSION_BACKENDS is a readability win, not
+        // a correctness constraint — the two independently probe the
+        // same JSPI globals.
+        if ctx.options.async_fallback.ships_both_module_variants() {
+            out.push_str(crate::marshal::JS_PREFERRED_BLOB_PICKER);
+            writeln!(out)?;
+        }
         emit_suspension_guard(&mut out)?;
         // PR3.5a Open Q #1 — expose the suspension-backend registry so
         // external callers who own their own instantiation can build a
