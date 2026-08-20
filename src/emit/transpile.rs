@@ -3816,9 +3816,15 @@ fn onlylist_from_wiring(
 /// PR 2 test-only escape hatch. Walks the component, extracts the
 /// wiring, runs `detect_deferred_starts` + `populate_core_import_provenance`,
 /// then queries the reverse map for one `(comp_path,
-/// local_core_inst_idx, imp_mod, imp_field)` tuple. Returns `None`
-/// when the import has no top-level WIT ancestry (canon intrinsic,
-/// peer core-module alias, internal composed boundary).
+/// local_core_inst_idx, imp_mod, imp_field)` tuple. Returns an empty
+/// `Vec` when the import has no top-level WIT ancestry (canon
+/// intrinsic, peer core-module alias, internal composed boundary).
+///
+/// Walk-correctness #3 — the return type is `Vec<(String, String)>`
+/// (sorted, deduped, empty = no top-level WIT ancestry). A single-
+/// activation fixture returns a one-element vector; multi-activation
+/// fixtures return the union of every candidate WIT surface the
+/// wire reaches (see A1/A2 in tests/fixtures/wat/).
 ///
 /// **Unstable — test-only.** Not part of the semver surface. PR 3's
 /// `onlylist_from_wiring` will consume the underlying
@@ -3832,7 +3838,7 @@ pub fn wiring_reverse_lookup_for_test(
     local_core_inst_idx: u32,
     imp_mod: &str,
     imp_field: &str,
-) -> Result<Option<(String, String)>> {
+) -> Result<Vec<(String, String)>> {
     let tree = walk(component_bytes)
         .map_err(|e| anyhow!("component walker: {e}"))?;
     let mut wiring = extract_wiring(component_bytes)
@@ -3841,14 +3847,10 @@ pub fn wiring_reverse_lookup_for_test(
         .context("failed to detect deferred start invocations")?;
     populate_core_import_provenance(&tree, &mut wiring)
         .context("failed to populate core-import provenance map")?;
-    // Walk-correctness #3 Step 5 — resolve_core_import_to_wit now
-    // returns a set of candidates. Step 6 rewrites this shim to
-    // return the full Vec (sorted, deduped); for Step 5 we adapt by
-    // returning the first (BTreeSet-sorted) pair so existing tests
-    // continue to compile against Option<(_, _)>.
     Ok(wiring
         .resolve_core_import_to_wit(comp_path, local_core_inst_idx, imp_mod, imp_field)
-        .and_then(|set| set.iter().next().cloned()))
+        .map(|set| set.iter().cloned().collect())
+        .unwrap_or_default())
 }
 
 /// Extract the shim's import [0] field name from the raw core-module

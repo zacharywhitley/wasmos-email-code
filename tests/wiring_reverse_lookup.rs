@@ -27,7 +27,17 @@
 //!   * canon `resource.drop/new/rep` intrinsics
 //!     (`82-imported-resource.wasm`, `92-inline-resource.wasm`);
 //!   * unknown-module / unknown-field / out-of-range core-instance
-//!     / unknown-scope lookups (all return `None`, no panics).
+//!     / unknown-scope lookups (all return an empty `Vec`, no panics).
+//!
+//! **Walk-correctness #3 — set semantics.** The public
+//! `wiring_reverse_lookup_for_test` shim now returns
+//! `Vec<(String, String)>` (sorted, deduped, empty = no top-level
+//! WIT ancestry). Single-activation fixtures below all produce a
+//! one-element `Vec`; multi-activation fixtures (A1/A2 in Step 8+)
+//! produce the union of every candidate WIT surface the wire
+//! reaches. The tests here retain their single-element expectations
+//! by construction — every fixture in `tests/fixtures/wasm/8*` and
+//! `9*` is authored with exactly one activation per nested scope.
 //!
 //! **jco `$root` wire-name coverage.** No fixture under
 //! `tests/fixtures/wasm/` writes `"$root"` as its own core-module
@@ -62,7 +72,7 @@ fn resolve(
     ci: u32,
     imp_mod: &str,
     imp_field: &str,
-) -> Option<(String, String)> {
+) -> Vec<(String, String)> {
     let b = bytes(fixture_name);
     wiring_reverse_lookup_for_test(&b, comp_path, ci, imp_mod, imp_field)
         .unwrap_or_else(|e| panic!("reverse lookup on {fixture_name}: {e:#}"))
@@ -81,7 +91,7 @@ fn env_freestanding_81_hits() {
     let got = resolve("81-host-imported.wasm", &[], 1, "env", "log");
     assert_eq!(
         got,
-        Some(("$root".to_string(), "log-i32".to_string())),
+        vec![("$root".to_string(), "log-i32".to_string())],
         "env.log should resolve to freestanding log-i32"
     );
 }
@@ -100,7 +110,7 @@ fn env_freestanding_jspi_99_hits() {
     );
     assert_eq!(
         got,
-        Some(("$root".to_string(), "async-double".to_string())),
+        vec![("$root".to_string(), "async-double".to_string())],
     );
 }
 
@@ -121,19 +131,19 @@ fn iface_literal_method_82_hits() {
     );
     assert_eq!(
         got,
-        Some((
+        vec![(
             "local:demo/counter".to_string(),
             "[method]session.increment".to_string(),
-        )),
+        )],
     );
 }
 
 #[test]
 fn iface_literal_resource_drop_82_misses() {
     // Canon `resource.drop` is a canonical-ABI intrinsic, not a
-    // WIT-declared function. Reverse lookup must return None so the
-    // PR 3 async-imports matcher does not accidentally asyncify a
-    // synchronous drop.
+    // WIT-declared function. Reverse lookup must return an empty
+    // Vec so the PR 3 async-imports matcher does not accidentally
+    // asyncify a synchronous drop.
     let got = resolve(
         "82-imported-resource.wasm",
         &[],
@@ -141,9 +151,9 @@ fn iface_literal_resource_drop_82_misses() {
         "local:demo/counter",
         "[resource-drop]session",
     );
-    assert_eq!(
-        got, None,
-        "canon resource.drop must not resolve to a WIT function",
+    assert!(
+        got.is_empty(),
+        "canon resource.drop must not resolve to a WIT function (got {got:?})",
     );
 }
 
@@ -157,7 +167,7 @@ fn composed_wac_plug_internal_91_misses() {
     // but the reverse walk chases through the outer-scope aliased
     // Instance, into the plug scope's shim export, and terminates
     // at a `CompFuncProv::Lift` (guest-lifted func) — no top-level
-    // WIT ancestry, so `None`.
+    // WIT ancestry, so the returned Vec is empty.
     //
     // The socket is nested-component ordinal 1 at root, its `$main`
     // core module is core-instance 1 in that scope.
@@ -168,10 +178,10 @@ fn composed_wac_plug_internal_91_misses() {
         "local:sock/iface-a",
         "do-add",
     );
-    assert_eq!(
-        got, None,
-        "composed internal boundary should return None \
-         (no top-level WIT surface)",
+    assert!(
+        got.is_empty(),
+        "composed internal boundary should return empty Vec \
+         (no top-level WIT surface) — got {got:?}",
     );
 }
 
@@ -183,7 +193,7 @@ fn two_modules_peer_alias_80_misses() {
     // is `$lib`'s **real** exports (a peer core-module Instantiate,
     // not a canon-lowered FromExports bag). No WIT ancestry.
     let got = resolve("80-two-modules.wasm", &[], 1, "env", "add");
-    assert_eq!(got, None);
+    assert!(got.is_empty(), "peer-module alias must return empty Vec (got {got:?})");
 }
 
 #[test]
@@ -198,9 +208,9 @@ fn inline_resource_intrinsics_92_all_miss() {
     // None have any WIT-space ancestry.
     for field in ["make", "new", "rep", "drop"] {
         let got = resolve("92-inline-resource.wasm", &[], 2, "env", field);
-        assert_eq!(
-            got, None,
-            "env.{field} must not resolve to a WIT function",
+        assert!(
+            got.is_empty(),
+            "env.{field} must not resolve to a WIT function (got {got:?})",
         );
     }
 }
@@ -208,7 +218,7 @@ fn inline_resource_intrinsics_92_all_miss() {
 #[test]
 fn unknown_import_module_81_misses() {
     // A wire imp_mod that no Instantiate arg names — hashmap
-    // lookup returns None, not a panic.
+    // lookup returns an empty Vec, not a panic.
     let got = resolve(
         "81-host-imported.wasm",
         &[],
@@ -216,7 +226,7 @@ fn unknown_import_module_81_misses() {
         "nonexistent",
         "log",
     );
-    assert_eq!(got, None);
+    assert!(got.is_empty(), "got {got:?}");
 }
 
 #[test]
@@ -229,22 +239,22 @@ fn unknown_import_field_81_misses() {
         "env",
         "nonexistent",
     );
-    assert_eq!(got, None);
+    assert!(got.is_empty(), "got {got:?}");
 }
 
 #[test]
 fn out_of_range_core_instance_81_returns_none() {
     // A CI index the wiring doesn't have. The map lookup returns
-    // None cleanly; no key was ever inserted for the out-of-range
-    // CI, so no walk was attempted.
+    // an empty Vec cleanly; no key was ever inserted for the
+    // out-of-range CI, so no walk was attempted.
     let got = resolve("81-host-imported.wasm", &[], 99, "env", "log");
-    assert_eq!(got, None);
+    assert!(got.is_empty(), "got {got:?}");
 }
 
 #[test]
 fn unknown_scope_81_returns_none() {
     // A scope path that doesn't exist in the wiring — again the
-    // map is empty for that key, so None.
+    // map is empty for that key, so the Vec is empty.
     let got = resolve("81-host-imported.wasm", &[99], 1, "env", "log");
-    assert_eq!(got, None);
+    assert!(got.is_empty(), "got {got:?}");
 }
