@@ -9,28 +9,29 @@
 //!   Returns a [`bootstrap::System`] carrying the boot record and a
 //!   live [`sql::SqlService`] with the catalog projections
 //!   materialized.
+//! - [`bootstrap::init_with`] — the options-carrying entry (ADR-0027).
+//!   Custom-linker embedders pass their own
+//!   `Arc<dyn LinkerBuilder<HostState>>` here to boot through the
+//!   supported API while still populating the linker with their own
+//!   cap set.
 //! - [`configuration`], [`projections`], [`sql`], [`analytics`] —
 //!   the WIT-adjacent Rust surfaces the boot flow assembles.
 //!
-//! ## Deprecated low-level API (removal timeline conditional)
+//! ## Low-level API — deprecated at crate root, supported at [`internal`]
 //!
-//! [`HostState`] / [`caps`] / [`add_all_to_linker`] and friends
-//! predate the zero-argument bootstrap. They are marked
-//! `#[deprecated(since = "0.2.0")]` at the crate root to steer new
-//! callers to [`bootstrap::init`], and re-exported via [`internal`]
-//! as the supported opt-in path for callers that genuinely need
-//! direct linker access (test harnesses, embedders composing wasmos
-//! into a caller-controlled wasmtime runtime).
+//! [`HostState`] / [`caps`] / [`add_all_to_linker`] and friends are
+//! `HostState`-shaped primitives every custom `LinkerBuilder<HostState>`
+//! impl needs to reach for. They are `#[deprecated(since = "0.2.0")]`
+//! **at the crate root** to steer new callers to
+//! [`bootstrap::init_with`], and re-exported via [`internal`] as the
+//! permanent supported low-level route with no deprecation attached.
 //!
-//! **Removal in 2.0 is conditional**, not scheduled. The
-//! 2026-08-18 fork audit found that all 26 in-tree consumers under
-//! `tests/` and `examples/` genuinely need custom-linker access —
-//! `bootstrap::init()` returns a `System` handle that owns its
-//! `Linker<HostState>` and doesn't expose it. Until `init()` grows
-//! an optional `LinkerBuilder<S>` hook (or `internal::*` is
-//! un-deprecated as the permanent low-level surface),
-//! `internal::*` stays load-bearing. See `internal.rs` §"Open
-//! question" for the two candidate resolutions.
+//! ADR-0027 resolves the earlier "removal in 2.0 is conditional"
+//! posture: the two candidates (grow `init` a `LinkerBuilder` hook;
+//! un-deprecate `internal::*`) are complementary, not competing —
+//! both landed. `init_with` is the entry point; `internal::*` is the
+//! toolbox a `LinkerBuilder` reaches for. See
+//! `docs/adr/ADR-0027-bootstrap-linker-builder-hook.md`.
 
 // Silence deprecation warnings from wasmos-runtime's OWN internal
 // uses of the deprecated low-level items — bootstrap.rs +
@@ -304,7 +305,7 @@ pub mod internal;
 /// guest customizes it through `wasi-ctx-builder`.
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::GuestStoreState. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
+    note = "Use bootstrap::init_with(BootstrapOptions::default().with_linker_builder(...)) for supported embedding, or wasmos_runtime::internal::GuestStoreState for the permanent low-level API. See ADR-0027."
 )]
 pub struct GuestStoreState {
     /// Preview-1 WASI ctx used by any core-wasm module the guest instantiates
@@ -712,7 +713,7 @@ use w::types::{Error, Mutability, ValType};
 /// worked example.
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::HostState. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
+    note = "Use bootstrap::init_with(BootstrapOptions::default().with_linker_builder(...)) for supported embedding, or wasmos_runtime::internal::HostState for the permanent low-level API (which every LinkerBuilder<HostState> impl needs by name). See ADR-0027."
 )]
 pub struct HostState {
     table: ResourceTable,
@@ -1136,7 +1137,7 @@ impl wasmtime_wasi::WasiView for HostState {
 /// Marker used to plumb `&mut HostState` through `bindgen!`'s `HasData` layer.
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use wasmos_runtime::internal::HostData. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
+    note = "Use wasmos_runtime::internal::HostData for the permanent low-level API. Only referenced by bindgen! + advanced Host trait impls; no bootstrap::init_with equivalent. See ADR-0027."
 )]
 pub struct HostData;
 
@@ -1153,7 +1154,7 @@ impl HasData for HostData {
 /// HostState's bootstrap + caps at store creation).
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use wasmos_runtime::internal::GuestData. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
+    note = "Use wasmos_runtime::internal::GuestData for the permanent low-level API. Only referenced by bindgen! + advanced Host trait impls; no bootstrap::init_with equivalent. See ADR-0027."
 )]
 pub struct GuestData;
 
@@ -1175,7 +1176,7 @@ impl HasData for GuestData {
 /// For a full-trust convenience use [`add_all_to_linker`].
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::add_to_linker. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
+    note = "Use bootstrap::init_with(BootstrapOptions::default().with_linker_builder(...)) for supported embedding, or wasmos_runtime::internal::add_to_linker for the permanent low-level API (call from inside your LinkerBuilder::add_to_linker impl). See ADR-0027."
 )]
 pub fn add_to_linker<T: Send + 'static>(
     linker: &mut Linker<T>,
@@ -1244,7 +1245,7 @@ pub fn add_to_linker<T: Send + 'static>(
 /// via [`HostState::with_preopens`].
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::add_all_to_linker. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
+    note = "Use bootstrap::init_with(BootstrapOptions::default().with_linker_builder(...)) for supported embedding, or wasmos_runtime::internal::add_all_to_linker for the permanent low-level API (call from inside your LinkerBuilder::add_to_linker impl). See ADR-0027."
 )]
 pub fn add_all_to_linker<T: Send + 'static>(
     linker: &mut Linker<T>,
@@ -1340,7 +1341,7 @@ pub fn add_bootstrap_infra_to_linker<T: Send + 'static>(
 /// ```
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::caps. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
+    note = "Use bootstrap::init_with(BootstrapOptions::default().with_linker_builder(...)) for supported embedding, or wasmos_runtime::internal::caps for the permanent low-level API (call caps::* from inside your LinkerBuilder::add_to_linker impl). See ADR-0027."
 )]
 pub mod caps {
     use super::{host, HostData, HostState};

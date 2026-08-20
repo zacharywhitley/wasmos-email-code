@@ -1,65 +1,77 @@
-//! Opt-in low-level API surface.
+//! Permanent low-level API surface.
 //!
-//! This module is the supported low-level embedder path. Items here
-//! are re-exports of `HostState`, `caps::*`, `add_all_to_linker`,
-//! etc. from the crate root — with two intentions:
+//! This module is the supported home for the `HostState`-shaped
+//! primitives (`HostState`, `GuestStoreState`, `HostData`, `GuestData`,
+//! `caps::*`, `add_to_linker`, `add_all_to_linker`) a custom
+//! `LinkerBuilder<HostState>` impl needs to reach for. Items here are
+//! re-exports of the same names at the crate root — the crate-root
+//! aliases carry `#[deprecated]` to steer new callers toward
+//! `bootstrap::init_with`, while `wasmos_runtime::internal::X` is the
+//! `#[allow(deprecated)]`-free supported route.
 //!
-//! 1. **Signal by naming.** `wasmos_runtime::internal::HostState`
-//!    tells the reader "this is low-level opt-in access, not the
-//!    supported top-level embedder API." The top-level API is
-//!    `wasmos_runtime::bootstrap::init()` returning a `System`.
-//! 2. **Removal-timeline conditional.** Items re-exported here are
-//!    `#[deprecated(since = "0.2.0")]`, but the "removal in 2.0"
-//!    story is **conditional on** `bootstrap::init()` growing a
-//!    `LinkerBuilder<S>` hook — until custom-linker consumers
-//!    (`Linker<HostState>` + `Store<HostState>` + hand-picked
-//!    `caps::*` invocations) can boot through the supported API,
-//!    this module is the ONLY route for them. The 2026-08-18 fork
-//!    audit (see wasm-cm `docs/reviews/2026-08-15-structural-review.md`
-//!    §"deferral #5") found that all 26 in-tree consumers under
-//!    `tests/` and `examples/` fall in that population and cannot
-//!    migrate to `init()` today. External callers on the low-level
-//!    path should:
-//!    - route imports through `wasmos_runtime::internal::X`
-//!      (signaling intent), AND
-//!    - add `#[allow(deprecated)]` at their use site.
+//! ## Two routes, two roles (ADR-0027)
 //!
-//! Callers who only need the SQL / service-graph surface migrate to
-//! `bootstrap::init()`:
+//! **`bootstrap::init_with(BootstrapOptions)`** — the top-level
+//! embedder API. Custom-linker consumers that want to boot through
+//! the supported entry point pass their own
+//! `Arc<dyn LinkerBuilder<HostState>>`; the returned `System`
+//! carries the fully-wired CM, SqlService, scheduler, and Chronos.
 //!
 //! ```no_run
-//! # async fn demo() -> Result<(), wasmos_runtime::bootstrap::InitError> {
-//! let system = wasmos_runtime::bootstrap::init().await?;
-//! // system.sql() / system.description() etc.
+//! # use std::sync::Arc;
+//! # use wasmos_component_manager::LinkerBuilder;
+//! # use wasmos_runtime::bootstrap::{init_with, BootstrapOptions};
+//! # use wasmos_runtime::internal::HostState;
+//! # async fn demo(my_builder: Arc<dyn LinkerBuilder<HostState>>)
+//! # -> Result<(), wasmos_runtime::bootstrap::InitError> {
+//! let system = init_with(
+//!     BootstrapOptions::default().with_linker_builder(my_builder),
+//! ).await?;
+//! // system.sql() / system.description() / system.components()…
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! ## Open question: reconcile the two positions
+//! **`wasmos_runtime::internal::*`** — the permanent low-level
+//! primitives that `LinkerBuilder` impl bodies reach for (or that
+//! consumers building their own store outside `System` reach for).
+//! Not on any removal path. Use these when you are writing a custom
+//! `LinkerBuilder<HostState>`:
 //!
-//! `src/bootstrap.rs` §"builder-path deprecation" and `src/lib.rs`
-//! (crate-root docstring) both frame the low-level items as pure
-//! deprecation-then-removal. That framing predates the observation
-//! that 26 consumers legitimately need them. Two candidate
-//! resolutions:
-//! - (a) Grow `bootstrap::init()` an optional `LinkerBuilder<S>`
-//!   hook so custom-linker consumers can boot through the
-//!   supported API; then the low-level items can genuinely retire.
-//! - (b) Un-deprecate `internal::*` as the permanent supported
-//!   low-level surface; keep the crate-root `#[deprecated]` steers
-//!   new callers to `init()`.
+//! ```no_run
+//! use wasmos_runtime::internal::{caps, HostState};
+//! use wasmos_component_manager::LinkerBuilder;
+//! use wasmtime::component::Linker;
 //!
-//! Not decided; call this out in any 2.0 removal PR.
+//! struct MyBuilder;
+//! impl LinkerBuilder<HostState> for MyBuilder {
+//!     fn add_to_linker(&self, linker: &mut Linker<HostState>)
+//!         -> wasmtime::Result<()>
+//!     {
+//!         caps::host_timers(linker, |s| s)?;
+//!         caps::host_http(linker, |s| s)?;
+//!         // ...pick the caps this embedder actually needs
+//!         Ok(())
+//!     }
+//!     fn build_store_state(&self) -> HostState { HostState::new() }
+//! }
+//! # fn _sink(_b: MyBuilder) {}
+//! ```
+//!
+//! The two are complementary: `init_with` is the supported *entry
+//! point*; `internal::*` is the supported *toolbox a `LinkerBuilder`
+//! reaches for*. Neither replaces the other.
 //!
 //! ## Why not physically move the definitions?
 //!
-//! wasmos-runtime's lib.rs is ~5000 lines of intricately
+//! wasmos-runtime's `lib.rs` is ~5000 lines of intricately
 //! interoperating bindgen! + Host trait impls + HostState state.
 //! Physically relocating the definitions into `internal.rs` is a
-//! refactor several times larger than the deprecation signal
-//! itself. The re-export pattern here gets the signal + timeline
-//! into place today; the physical relocation can land alongside
-//! the 2.0 removal, when the code is coming out anyway.
+//! refactor several times larger than the architectural intent this
+//! module carries. The re-export pattern gets 90% of the value; a
+//! physical move is deferred to ADR-0027 §Rollout Step 4, which
+//! only fires if the migration counts from Step 3 make the
+//! crate-root aliases look truly vestigial.
 
 #[allow(deprecated)]
 pub use crate::{
