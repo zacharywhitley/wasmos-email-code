@@ -476,6 +476,106 @@ fn which(bin: &str) -> Option<PathBuf> {
     if s.is_empty() { None } else { Some(PathBuf::from(s)) }
 }
 
+// ── PR3.5d Consumer round-trip (checked-in pre-asyncified fixture) ──
+
+/// End-to-end: emit Consumer bindings for `tests/asyncify/simple.wit`
+/// under `AsyncFallback::Asyncify + async_imports=["async-double"]`,
+/// then hand a pre-asyncified core module (checked in at
+/// `tests/fixtures/wasm/99-jspi-async-import.asyncify.wasm`) to the
+/// emitted `instantiate()` via `tests/asyncify/run-consumer.mjs`.
+///
+/// Skipped cleanly when:
+///   * `node` is not on PATH
+///   * the pre-asyncified fixture is missing (regenerate via
+///     `tests/fixtures/wat/README.md`).
+///
+/// Not gated on the `asyncify` cargo feature — the Consumer role does
+/// NOT call `wasm-opt` (unlike transpile), so no Binaryen is needed
+/// at test time. The pre-asyncified fixture is checked in.
+#[test]
+fn consumer_asyncify_round_trip_no_jspi() {
+    let node = match which("node") {
+        Some(p) => p,
+        None => {
+            eprintln!("skip: no `node` on PATH");
+            return;
+        }
+    };
+
+    let fixture = manifest_dir().join("tests/fixtures/wasm/99-jspi-async-import.asyncify.wasm");
+    if !fixture.exists() {
+        eprintln!(
+            "skip: pre-asyncified fixture missing at {} (regenerate per tests/fixtures/wat/README.md)",
+            fixture.display()
+        );
+        return;
+    }
+
+    // Emit Consumer bindings for the tiny WIT.
+    let wit = manifest_dir().join("tests/asyncify/simple.wit");
+    let (resolve, worlds) = load_wit(&wit).expect("load simple.wit");
+    let world = select_world(&resolve, &worlds, Some("simple")).expect("select simple");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["async-double"].iter().copied()).unwrap(),
+        async_fallback: AsyncFallback::Asyncify,
+        ..EmitOptions::default()
+    };
+    let js = generate_with_options(&resolve, world, Role::Consumer, opts)
+        .expect("generate consumer")
+        .js;
+
+    // Sanity: the banner and the SuspensionBackends export both need
+    // to be present for the harness to succeed (banner is just a
+    // comment, but its absence would mean an emit regression).
+    assert!(
+        js.contains("--- prepare-asyncify ---"),
+        "banner missing from emit — Consumer round-trip precondition failed"
+    );
+
+    let tmp = std::env::temp_dir().join("wit-js-bindgen-consumer-roundtrip");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mjs = tmp.join("consumer.mjs");
+    std::fs::write(&mjs, js).unwrap();
+
+    let driver_path = manifest_dir().join("tests/asyncify/run-consumer.mjs");
+    if !driver_path.exists() {
+        eprintln!("skip: {} missing", driver_path.display());
+        return;
+    }
+
+    let out = Command::new(&node)
+        .arg(&driver_path)
+        .arg("--no-jspi")
+        .arg(&mjs)
+        .arg(&fixture)
+        .output()
+        .expect("spawn node");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "consumer asyncify round-trip failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("ASYNCIFY_OK"),
+        "expected ASYNCIFY_OK sentinel:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("OK 42"),
+        "expected OK 42:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}
+
+// PR3.5d Implementer round-trip harness (tests/asyncify/run-implementer.mjs
+// + the paired test below) is DEFERRED until PR3.5b lands the
+// Implementer wrap-site refactor (memoryProvider.driver contract). The
+// Implementer emit currently still routes through the module-scope
+// `_suspend` primitive that calls `bindInstance(null)` — Asyncify's
+// backend hard-fails on null, so a round-trip test would fail for
+// reasons unrelated to Step 4's scope. Tracked in the design's
+// "Dependencies on other streams" and the workflow's steps_deferred.
+
 // ── PR3.5a snapshot fixture ────────────────────────────────────────
 
 /// Emit the tiny `tests/asyncify/simple.wit` WIT under
