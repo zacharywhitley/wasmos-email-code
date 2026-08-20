@@ -1240,6 +1240,23 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         writeln!(out, "    }}")?;
     }
     writeln!(out, "    const _mp = memoryProvider;")?;
+    // Phase C C5a — Implementer scheduler. There is no wasm instance at
+    // bag-build time, so we honour a caller-supplied
+    // `memoryProvider.scheduler` first and fall back to a bind-later
+    // scheduler with `instance = null`. The callback / post-return probe
+    // in `_makeScheduler` no-ops in that case; the impl caller wires
+    // them later via the returned scheduler. Gated on
+    // `ctx.async_surface_seen` so every sync-only implementer output
+    // stays byte-identical.
+    if ctx.async_surface_seen {
+        writeln!(
+            out,
+            "    const _scheduler = _mp.scheduler ?? _makeScheduler(null, {{"
+        )?;
+        writeln!(out, "        memory: _mp.memory(),")?;
+        writeln!(out, "        realloc: _mp.realloc,")?;
+        writeln!(out, "    }});")?;
+    }
 
     let impl_ifaces = implementer_iface_groups(ctx);
     let impl_funcs = implementer_freestanding_funcs(ctx);
