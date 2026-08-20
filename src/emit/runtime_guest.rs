@@ -1967,7 +1967,143 @@ fn emit_register_host_providers(
     writeln!(out, "    return _handles;")?;
     writeln!(out, "}}")?;
     writeln!(out)?;
+
+    emit_import_result_shapes(ctx, &world_funcs, &iface_router_funcs, out)?;
+
     Ok(())
+}
+
+/// FU-4 Path B — emit a static per-fn declared-return-shape map so the
+/// runtime-guest bridge can decide `result<T,E>`-wrapping from the WIT
+/// contract instead of inferring it from runtime return shape.
+///
+/// The map is keyed by the same interface namespace string the
+/// registerHostProviders switch uses (`pkg:ns/iface@ver`, or `$root`
+/// for world-level freestanding imports) and inside each interface by
+/// the flat impl key the router dispatches through (`safe_ident` for
+/// freestanding, WIT flat form like `[method]input-stream.read` for
+/// resource ops). Values are always the string literal `"result"` —
+/// present iff the function's declared return type resolves to
+/// `TypeDefKind::Result`. Absence means "not a result-typed return"
+/// and the bridge must not fold the impl return into `{tag, val}`.
+///
+/// Emitting only result-typed entries keeps the map compact and lets
+/// older bridges (that don't consume it) skip the export entirely.
+/// The bridge's structural `RESULT_ADAPTED_INTERFACES` / structural
+/// pass-through remain as a fallback for bindings emitted before
+/// this map existed.
+fn emit_import_result_shapes(
+    ctx: &Ctx<'_>,
+    world_funcs: &[RouterFunc<'_>],
+    iface_router_funcs: &[(&IfaceGroup<'_>, Vec<RouterFunc<'_>>)],
+    out: &mut String,
+) -> Result<()> {
+    let mut entries: Vec<(String, Vec<(String, &'static str)>)> = Vec::new();
+    let world_entries: Vec<(String, &'static str)> = world_funcs
+        .iter()
+        .filter(|rf| is_declared_result_return(ctx, rf.func))
+        .map(|rf| (rf.impl_key.clone(), "result"))
+        .collect();
+    if !world_entries.is_empty() {
+        entries.push(("$root".to_string(), world_entries));
+    }
+    for (g, funcs) in iface_router_funcs {
+        let iface_entries: Vec<(String, &'static str)> = funcs
+            .iter()
+            .filter(|rf| is_declared_result_return(ctx, rf.func))
+            .map(|rf| (rf.impl_key.clone(), "result"))
+            .collect();
+        if !iface_entries.is_empty() {
+            entries.push((g.ns.clone(), iface_entries));
+        }
+    }
+
+    writeln!(out, "// ---- IMPORT_RESULT_SHAPES (FU-4 Path B) ---------------------------")?;
+    writeln!(out)?;
+    writeln!(out, "/**")?;
+    writeln!(
+        out,
+        " * Declared return-shape map for imported host-provider fns."
+    )?;
+    writeln!(out, " *")?;
+    writeln!(
+        out,
+        " * Emitted from the WIT contract at bindgen time. Keys are the"
+    )?;
+    writeln!(
+        out,
+        " * same interface-namespace strings the registerHostProviders"
+    )?;
+    writeln!(
+        out,
+        " * switch uses; values are objects keyed by the router's impl"
+    )?;
+    writeln!(
+        out,
+        " * lookup key. A value of `\"result\"` means the fn's declared"
+    )?;
+    writeln!(
+        out,
+        " * return type is `result<T,E>` and the router will fold the"
+    )?;
+    writeln!(
+        out,
+        " * impl return into a `{{tag, val}}` frame — so the bridge must"
+    )?;
+    writeln!(
+        out,
+        " * wrap throws-on-error impls for these fns. Absence means"
+    )?;
+    writeln!(
+        out,
+        " * the return is a bare value the router encodes directly and"
+    )?;
+    writeln!(out, " * the bridge must NOT wrap.")?;
+    writeln!(out, " *")?;
+    writeln!(
+        out,
+        " * Consumed by `@wasmos/runtime-guest-bridge` via the"
+    )?;
+    writeln!(
+        out,
+        " * `resultShapes` option to `buildWasiImpls`. Bridges built"
+    )?;
+    writeln!(
+        out,
+        " * before this map existed ignore the export and fall back to"
+    )?;
+    writeln!(out, " * structural detection.")?;
+    writeln!(out, " */")?;
+    writeln!(out, "export const IMPORT_RESULT_SHAPES = Object.freeze({{")?;
+    for (iface, fns) in &entries {
+        writeln!(out, "    {}: Object.freeze({{", js_string(iface))?;
+        for (flat, shape) in fns {
+            writeln!(out, "        {}: {},", js_string(flat), js_string(shape))?;
+        }
+        writeln!(out, "    }}),")?;
+    }
+    writeln!(out, "}});")?;
+    writeln!(out)?;
+    Ok(())
+}
+
+/// True iff `f.result` is `Some(ty)` whose ultimate underlying typedef
+/// (after transparent `TypeDefKind::Type` alias hops) is a
+/// `TypeDefKind::Result`. Named result aliases in the WIT source
+/// (`type foo-result = result<foo, bar>`) still resolve to the result
+/// kind through the alias chain.
+fn is_declared_result_return(ctx: &Ctx<'_>, f: &Function) -> bool {
+    let Some(ty) = &f.result else { return false };
+    let mut cur = *ty;
+    loop {
+        let Type::Id(id) = cur else { return false };
+        let td = ctx.typedef(id);
+        match &td.kind {
+            TypeDefKind::Result(_) => return true,
+            TypeDefKind::Type(inner) => cur = *inner,
+            _ => return false,
+        }
+    }
 }
 
 /// One dispatch slot for the router `switch`, carrying the wire
@@ -2491,6 +2627,17 @@ fn emit_ts_register_signature(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         pascal(&ctx.world_ref().name)
     )?;
     writeln!(out)?;
+
+    // FU-4 Path B declared-shape map. The .mjs export is always
+    // emitted (with `{}` for a binding whose imports are all
+    // non-result-returning); mirror the same shape here so
+    // consumers can `import { IMPORT_RESULT_SHAPES }` unconditionally.
+    writeln!(
+        out,
+        "export const IMPORT_RESULT_SHAPES: Readonly<Record<string, Readonly<Record<string, \"result\">>>>;"
+    )?;
+    writeln!(out)?;
+
     Ok(())
 }
 

@@ -50,3 +50,5 @@ export interface WImports {
 
 export function registerHostProviders(driver: RuntimeGuestDriver, impls?: WImports): Record<string, number>;
 
+export const IMPORT_RESULT_SHAPES: Readonly<Record<string, Readonly<Record<string, "result">>>>;
+
