@@ -334,6 +334,134 @@ fn asyncify_allowlist_empty_on_A1_when_matcher_has_no_hits() {
     );
 }
 
+
+// ── PR3.5d Step 4 — prepare-asyncify banner ──────────────────────────
+
+/// The banner recommends the `prepare-asyncify` CLI and shows the
+/// exact `wasm-opt` invocation + derived allow-list. Gated on
+/// Consumer/Implementer role + non-empty `--async-imports` + a
+/// fallback that needs the transform (Asyncify or Dual — Dual
+/// downgrades to Asyncify for these roles at the CLI parser).
+#[test]
+fn banner_appears_in_consumer_asyncify_emit() {
+    let js = emit_consumer(AsyncFallback::Asyncify, &["async-double"]);
+    assert!(
+        js.contains("--- prepare-asyncify ---"),
+        "expected --- prepare-asyncify --- banner in Consumer emit under Asyncify"
+    );
+    assert!(
+        js.contains("wit-js-bindgen prepare-asyncify"),
+        "expected the CLI recommendation line in the banner"
+    );
+    assert!(
+        js.contains("wasm-opt --asyncify --pass-arg=asyncify-imports@"),
+        "expected the manual wasm-opt fallback line in the banner"
+    );
+    assert!(
+        js.contains("$root.async-double"),
+        "expected the derived allow-list to include $root.async-double"
+    );
+}
+
+/// Snapshot invariant guard: the banner must not appear when the
+/// caller did not opt into an Asyncify-shaped build. Fires under
+/// `AsyncFallback::None` regardless of whether `--async-imports`
+/// was supplied.
+#[test]
+fn banner_absent_under_none_mode() {
+    let js_none_with_imports = emit_consumer(AsyncFallback::None, &["async-double"]);
+    assert!(
+        !js_none_with_imports.contains("--- prepare-asyncify ---"),
+        "banner must NOT appear under AsyncFallback::None (JSPI-only shape)"
+    );
+    let js_none_empty = emit_consumer(AsyncFallback::None, &[]);
+    assert!(
+        !js_none_empty.contains("--- prepare-asyncify ---"),
+        "banner must NOT appear when --async-imports is empty (snapshot invariant)"
+    );
+    // Empty async-imports under Asyncify: also no banner (nothing to list).
+    let js_asyncify_empty = emit_consumer(AsyncFallback::Asyncify, &[]);
+    assert!(
+        !js_asyncify_empty.contains("--- prepare-asyncify ---"),
+        "banner must NOT appear when --async-imports is empty even under Asyncify"
+    );
+}
+
+/// The transpile role owns the wasm bytes and runs the transform
+/// itself — the caller-facing banner is not applicable and must not
+/// leak into transpile output.
+#[cfg(feature = "asyncify")]
+#[test]
+fn banner_absent_in_transpile_emit() {
+    let js = transpile(AsyncFallback::Asyncify, &["async-double"]);
+    assert!(
+        !js.contains("--- prepare-asyncify ---"),
+        "transpile emit must NOT include the caller-facing prepare-asyncify banner"
+    );
+}
+
+/// Implementer emit gets the same banner — the createImportBag()
+/// caller runs `WebAssembly.instantiate` themselves and needs the
+/// same preparation guidance.
+#[test]
+fn banner_appears_in_implementer_asyncify_emit() {
+    let wit = manifest_dir().join("tests/jspi/jspi.wit");
+    let (resolve, worlds) = load_wit(&wit).expect("load");
+    let world = select_world(&resolve, &worlds, Some("jspi-demo")).expect("select");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["async-double"].iter().copied()).unwrap(),
+        async_fallback: AsyncFallback::Asyncify,
+        ..EmitOptions::default()
+    };
+    let js = generate_with_options(&resolve, world, Role::Implementer, opts)
+        .expect("generate implementer")
+        .js;
+    assert!(
+        js.contains("--- prepare-asyncify ---"),
+        "expected banner in Implementer emit under Asyncify"
+    );
+    assert!(
+        js.contains("Role `implementer`"),
+        "expected implementer role tag in the banner"
+    );
+}
+
+// ── PR3.5d Step 4 — Dual → Asyncify degrade on non-transpile roles ──
+
+/// `--role=consumer --async-fallback=dual` should downgrade to
+/// Asyncify with a stderr warning; the emitted output must match the
+/// Asyncify shape (single blob equivalent — Consumer has no blob
+/// picker at all, but the banner + driver bindings should look
+/// exactly like `--async-fallback=asyncify`).
+#[test]
+fn dual_consumer_downgrades_to_asyncify_with_stderr_warning() {
+    // The CLI layer performs the downgrade; the emitter itself sees
+    // only `AsyncFallback::Asyncify` under Consumer. We assert the
+    // emitter path here (the warner is unit-tested at the shared
+    // helper level in src/main.rs). The CLI-level end-to-end
+    // assertion is left to a manual smoke test; here we lock the
+    // shape at the emitter layer that the downgrade routes through.
+    let js_dual = emit_consumer(AsyncFallback::Dual, &["async-double"]);
+    // Under the Consumer/Implementer emit path, AsyncFallback::Dual
+    // and AsyncFallback::Asyncify produce the same shape (the Dual
+    // two-blob emit is a transpile-only capability). The banner
+    // appears under both because both `needs_asyncify_transform()`.
+    assert!(
+        js_dual.contains("--- prepare-asyncify ---"),
+        "banner must appear under Consumer + Dual (which degrades to Asyncify)"
+    );
+    // Consumer emit has no Dual two-blob picker — that machinery is
+    // scoped to transpile. Verify the tell-tale idents are absent.
+    assert!(
+        !js_dual.contains("_module_bytes_0_asyncify"),
+        "Consumer emit under Dual must not emit transpile's `_module_bytes_0_asyncify` ident"
+    );
+    assert!(
+        !js_dual.contains("function _selectBlob()"),
+        "Consumer emit under Dual must not inline transpile's _selectBlob picker"
+    );
+}
+
 // ── Round-trip test (feature-gated) ──────────────────────────────────
 
 /// End-to-end: transpile with Asyncify, spawn Node with the JSPI
@@ -407,6 +535,106 @@ fn which(bin: &str) -> Option<PathBuf> {
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if s.is_empty() { None } else { Some(PathBuf::from(s)) }
 }
+
+// ── PR3.5d Consumer round-trip (checked-in pre-asyncified fixture) ──
+
+/// End-to-end: emit Consumer bindings for `tests/asyncify/simple.wit`
+/// under `AsyncFallback::Asyncify + async_imports=["async-double"]`,
+/// then hand a pre-asyncified core module (checked in at
+/// `tests/fixtures/wasm/99-jspi-async-import.asyncify.wasm`) to the
+/// emitted `instantiate()` via `tests/asyncify/run-consumer.mjs`.
+///
+/// Skipped cleanly when:
+///   * `node` is not on PATH
+///   * the pre-asyncified fixture is missing (regenerate via
+///     `tests/fixtures/wat/README.md`).
+///
+/// Not gated on the `asyncify` cargo feature — the Consumer role does
+/// NOT call `wasm-opt` (unlike transpile), so no Binaryen is needed
+/// at test time. The pre-asyncified fixture is checked in.
+#[test]
+fn consumer_asyncify_round_trip_no_jspi() {
+    let node = match which("node") {
+        Some(p) => p,
+        None => {
+            eprintln!("skip: no `node` on PATH");
+            return;
+        }
+    };
+
+    let fixture = manifest_dir().join("tests/fixtures/wasm/99-jspi-async-import.asyncify.wasm");
+    if !fixture.exists() {
+        eprintln!(
+            "skip: pre-asyncified fixture missing at {} (regenerate per tests/fixtures/wat/README.md)",
+            fixture.display()
+        );
+        return;
+    }
+
+    // Emit Consumer bindings for the tiny WIT.
+    let wit = manifest_dir().join("tests/asyncify/simple.wit");
+    let (resolve, worlds) = load_wit(&wit).expect("load simple.wit");
+    let world = select_world(&resolve, &worlds, Some("simple")).expect("select simple");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["async-double"].iter().copied()).unwrap(),
+        async_fallback: AsyncFallback::Asyncify,
+        ..EmitOptions::default()
+    };
+    let js = generate_with_options(&resolve, world, Role::Consumer, opts)
+        .expect("generate consumer")
+        .js;
+
+    // Sanity: the banner and the SuspensionBackends export both need
+    // to be present for the harness to succeed (banner is just a
+    // comment, but its absence would mean an emit regression).
+    assert!(
+        js.contains("--- prepare-asyncify ---"),
+        "banner missing from emit — Consumer round-trip precondition failed"
+    );
+
+    let tmp = std::env::temp_dir().join("wit-js-bindgen-consumer-roundtrip");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mjs = tmp.join("consumer.mjs");
+    std::fs::write(&mjs, js).unwrap();
+
+    let driver_path = manifest_dir().join("tests/asyncify/run-consumer.mjs");
+    if !driver_path.exists() {
+        eprintln!("skip: {} missing", driver_path.display());
+        return;
+    }
+
+    let out = Command::new(&node)
+        .arg(&driver_path)
+        .arg("--no-jspi")
+        .arg(&mjs)
+        .arg(&fixture)
+        .output()
+        .expect("spawn node");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "consumer asyncify round-trip failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("ASYNCIFY_OK"),
+        "expected ASYNCIFY_OK sentinel:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("OK 42"),
+        "expected OK 42:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}
+
+// PR3.5d Implementer round-trip harness (tests/asyncify/run-implementer.mjs
+// + the paired test below) is DEFERRED until PR3.5b lands the
+// Implementer wrap-site refactor (memoryProvider.driver contract). The
+// Implementer emit currently still routes through the module-scope
+// `_suspend` primitive that calls `bindInstance(null)` — Asyncify's
+// backend hard-fails on null, so a round-trip test would fail for
+// reasons unrelated to Step 4's scope. Tracked in the design's
+// "Dependencies on other streams" and the workflow's steps_deferred.
 
 // ── PR3.5a snapshot fixture ────────────────────────────────────────
 

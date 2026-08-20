@@ -41,6 +41,20 @@ pub fn emit_with_options(
             ctx.options.async_fallback.as_str()
         )?;
     }
+    // PR3.5d — banner listing the exact `wasm-opt` invocation + derived
+    // allow-list. Consumer / Implementer roles only (transpile owns
+    // the wasm bytes; it does not need caller-facing prep guidance).
+    // Gated on `needs_asyncify_transform()` so the JSPI-only path
+    // stays byte-invariant and on `!async_imports.is_empty()` so the
+    // enumerated allow-list is not just `<none>` noise. `emit` here
+    // never sees Role::RuntimeGuest (that role errors upstream), so
+    // matching only Consumer/Implementer is sufficient.
+    if matches!(role, Role::Consumer | Role::Implementer)
+        && ctx.options.async_fallback.needs_asyncify_transform()
+        && !ctx.options.async_imports.is_empty()
+    {
+        emit_asyncify_prep_banner(&ctx, role, &mut out)?;
+    }
     writeln!(out)?;
     out.push_str(JS_RUNTIME);
     writeln!(out)?;
@@ -134,6 +148,84 @@ pub(crate) fn emit_suspension_guard(out: &mut String) -> Result<()> {
         "// throws only when a suspending call is actually invoked. See docs/design-async-phase-b.md."
     )?;
     writeln!(out)?;
+    Ok(())
+}
+
+/// PR3.5d Step 4 — emit a `--- prepare-asyncify ---` banner comment
+/// naming the caller-facing preparation flow. Gated at the call site
+/// on Consumer / Implementer role + `needs_asyncify_transform()` +
+/// non-empty `--async-imports`.
+///
+/// The Consumer / Implementer roles do NOT own the wasm bytes: they
+/// speak to a caller who instantiates a core module elsewhere and
+/// hands the exports to the emitted glue. If the caller's module was
+/// not Asyncify-instrumented in advance, the driver's state machine
+/// finds no `asyncify_get_state` export and bails at first suspending
+/// call. This banner is the emit-time hint that the caller needs
+/// either the `wit-js-bindgen prepare-asyncify` CLI (PR3.5c) or a
+/// hand-rolled `wasm-opt` invocation.
+///
+/// Banner shape (design PR3.5d Step 4):
+///   (a) role tag + intent line,
+///   (b) canonical CLI form,
+///   (c) manual `wasm-opt --asyncify --pass-arg=asyncify-imports@<list>` form,
+///   (d) derived allow-list from the WIT-side `AsyncImports` matcher —
+///       wildcard interfaces stay wildcards; the CLI resolves them
+///       from the actual module's import section.
+pub(crate) fn emit_asyncify_prep_banner(
+    ctx: &Ctx<'_>,
+    role: Role,
+    out: &mut String,
+) -> Result<()> {
+    let role_name = match role {
+        Role::Consumer => "consumer",
+        Role::Implementer => "implementer",
+        Role::RuntimeGuest => return Ok(()),
+    };
+    let entries = ctx.options.async_imports.banner_entries();
+    // `banner_entries()` is only empty when `is_empty()` is true —
+    // guarded at the call site — but be defensive.
+    let joined = if entries.is_empty() {
+        "<none>".to_string()
+    } else {
+        entries.join(",")
+    };
+    writeln!(out, "//")?;
+    writeln!(out, "// --- prepare-asyncify ---")?;
+    writeln!(
+        out,
+        "// Role `{role_name}` under --async-fallback=asyncify: the wasm module the caller"
+    )?;
+    writeln!(
+        out,
+        "// hands to this glue must be Asyncify-instrumented BEFORE instantiation. On non-JSPI"
+    )?;
+    writeln!(
+        out,
+        "// hosts the emitted driver expects `asyncify_get_state` / `asyncify_start_unwind` /"
+    )?;
+    writeln!(
+        out,
+        "// `asyncify_stop_unwind` / `asyncify_start_rewind` / `asyncify_stop_rewind` exports."
+    )?;
+    writeln!(out, "//")?;
+    writeln!(out, "// Canonical (recommended):")?;
+    writeln!(
+        out,
+        "//   wit-js-bindgen prepare-asyncify --async-imports=<list> <input.wasm> -o <output.wasm>"
+    )?;
+    writeln!(out, "//")?;
+    writeln!(out, "// Manual fallback (advanced — you must translate WIT names to wire (mod.field)):")?;
+    writeln!(
+        out,
+        "//   wasm-opt --asyncify --pass-arg=asyncify-imports@{joined} -O2 input.wasm -o output.wasm"
+    )?;
+    writeln!(out, "//")?;
+    writeln!(out, "// Allow-list (derived from --async-imports; wildcards resolved from module imports):")?;
+    for entry in &entries {
+        writeln!(out, "//   {entry}")?;
+    }
+    writeln!(out, "//")?;
     Ok(())
 }
 

@@ -666,6 +666,41 @@ wasm-tools parse \
   -o tests/fixtures/wasm/99-jspi-async-import.wasm
 ```
 
+## 99-jspi-async-import.asyncify.wasm — pre-asyncified Consumer companion (PR3.5d)
+
+Hand-authored core module ([`99-jspi-async-import-consumer.wat`](99-jspi-async-import-consumer.wat))
+that mirrors the Consumer role's runtime expectation: imports arrive
+under the `"$root"` namespace (world-level freestanding — the key the
+emitted `instantiate()` writes as `_wasmImports["$root"]["async-double"]`).
+The transpile-role fixture (`99-jspi-async-import.wasm`) is a
+component wrapping a core module that imports `env.async-double`; the
+Consumer role does not perform the component-to-core rewrite, so it
+needs a core module already in the `$root`-shape.
+
+The .asyncify.wasm variant is the pre-instrumented artifact — the
+Consumer/Implementer roles do NOT run `wasm-opt` themselves (that's
+`transpile`'s job or the `prepare-asyncify` CLI's — PR3.5c). The
+`tests/asyncify/run-consumer.mjs` harness compiles this file and hands
+the resulting Module to the emitted `instantiate()`. Checked in so CI
+without Binaryen on PATH can still run the round-trip.
+
+Regenerate on Binaryen upgrade (or if the WAT changes):
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/99-jspi-async-import-consumer.wat \
+  -o /tmp/consumer-pristine.wasm
+wasm-opt --asyncify \
+  --pass-arg=asyncify-imports@\$root.async-double \
+  /tmp/consumer-pristine.wasm \
+  -o tests/fixtures/wasm/99-jspi-async-import.asyncify.wasm
+```
+
+The `\$` escapes the shell's variable substitution — the literal
+`$root` must reach wasm-opt as-is. Verify the output exports the
+five `asyncify_*` intrinsics + `memory` + `call` + `cabi_realloc`
+via `wasm-tools print`.
+
 ## 92-inline-resource.wasm — inline-defined resource (Phase 2f)
 
 Direct component-form WAT ([`92-inline-resource.wat`](92-inline-resource.wat)).

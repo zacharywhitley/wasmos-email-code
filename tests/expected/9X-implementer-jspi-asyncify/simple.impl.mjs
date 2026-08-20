@@ -3,6 +3,22 @@
 // role: implementer
 // async-imports: supplied (imports wrapped in `_suspend(...)`)
 // async-fallback: asyncify
+//
+// --- prepare-asyncify ---
+// Role `implementer` under --async-fallback=asyncify: the wasm module the caller
+// hands to this glue must be Asyncify-instrumented BEFORE instantiation. On non-JSPI
+// hosts the emitted driver expects `asyncify_get_state` / `asyncify_start_unwind` /
+// `asyncify_stop_unwind` / `asyncify_start_rewind` / `asyncify_stop_rewind` exports.
+//
+// Canonical (recommended):
+//   wit-js-bindgen prepare-asyncify --async-imports=<list> <input.wasm> -o <output.wasm>
+//
+// Manual fallback (advanced — you must translate WIT names to wire (mod.field)):
+//   wasm-opt --asyncify --pass-arg=asyncify-imports@$root.async-double -O2 input.wasm -o output.wasm
+//
+// Allow-list (derived from --async-imports; wildcards resolved from module imports):
+//   $root.async-double
+//
 
 const _te = new TextEncoder();
 const _td = new TextDecoder("utf-8", { fatal: true });
