@@ -1,6 +1,6 @@
 # ADR 0027 — Bootstrap `LinkerBuilder<HostState>` hook + `internal::*` as permanent low-level surface
 
-- **Status:** Accepted (Steps 1 & 2 landed 2026-08-20; Step 3 consumer migration + Step 4 physical relocation pending)
+- **Status:** Accepted (all four rollout steps landed 2026-08-20)
 - **Date:** 2026-08-20
 - **Supersedes:** —
 - **Superseded by:** —
@@ -252,17 +252,45 @@ For each of the 26 consumers under `tests/` and `examples/`, decide:
 Do this in commit-per-consumer batches so a bisect can pin a
 regression to a single migration.
 
-**Step 4 — Physical relocation (optional, only if the count of Step-3
-migrations to `init()` gets high enough that the crate-root aliases
-look vestigial).**
-Move the definitions of `add_to_linker`, `add_all_to_linker`,
-`HostState`, `GuestStoreState`, `HostData`, `GuestData`, `caps` from
-`src/lib.rs` into `src/internal.rs`. The crate-root aliases become
-`pub use internal::X` (still `#[deprecated]`). This is the physical
-version of what step 2 does architecturally — deferred until the
-migration count justifies it. Step 4 is explicitly optional; the
-`internal.rs` module doc already argues that the re-export pattern
-gets 90% of the value without the churn.
+**Step 4 — Physical relocation (landed 2026-08-20; turned out to be
+required for the ADR promise, not optional).**
+
+**Discovery during Step 3:** `pub use crate::X` where `X` is
+`#[deprecated]` propagates the deprecation through the alias — rustc
+reports the ORIGINAL name in warnings and follows re-exports
+transparently. Stripping `#![allow(deprecated)]` from a caller of
+`use wasmos_runtime::internal::HostState;` still produced 6+
+deprecation warnings pointing at `wasmos_runtime::HostState`.
+
+Only inverting the ownership — definition in `internal.rs`, alias at
+crate root — makes `internal::*` imports warning-free.  So Step 4 was
+promoted from optional to required and landed in four sub-commits:
+
+- **Step 4a** — `HostData`, `GuestData` (small marker structs).
+  Pattern-proof commit; empirically verified that consumers via
+  `internal::HostData` become warning-free while other items remain
+  deprecated.
+- **Step 4b** — `add_to_linker`, `add_all_to_linker` (top-level fns
+  calling `caps::*`).  Same shape as 4a.
+- **Step 4c** — `caps` module (493 lines).  Mechanical `super::` →
+  `crate::` fixup on interior call sites; the `#![allow(deprecated)]`
+  at the top of `internal.rs` silences references to still-deprecated
+  crate-root items the caps bodies reach for.
+- **Step 4d** — `HostState` + `GuestStoreState` (heaviest — 121 +
+  32-line structs with 183 + 30-line inherent impls, plus 62 + 14
+  trait impls that stay in `lib.rs`).  Six previously-private HostState
+  fields (`table`, `linker_table`, `gc_table`, `stores`, `wasi`,
+  `wasi_table`) + four GuestStoreState fields promoted to
+  `pub(crate)` so trait impls in a different module can still access
+  them.  Bindgen! resolves `HostState` via the crate-root `pub use`
+  re-export (silenced by `#![allow(deprecated)]` at the top of
+  `lib.rs`).
+
+Result: every one of the seven items has its real definition in
+`internal.rs`.  Crate-root aliases stay as `#[deprecated] pub use`
+migration steers; they can be removed entirely in a future major
+bump if anyone still cares.  Nothing in `internal::*` triggers a
+deprecation warning for callers.
 
 ## Rejected alternatives
 
