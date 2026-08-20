@@ -788,5 +788,6 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     };
     Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     Object.defineProperty(_exports, "_driver", { value: _driver, enumerable: false });
+    Object.defineProperty(_exports, "_activeSuspensionBackend", { value: _backend, enumerable: false });
     return _exports;
 }
