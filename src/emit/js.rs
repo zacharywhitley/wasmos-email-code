@@ -1911,6 +1911,17 @@ pub(crate) fn emit_export_body_wrapped(
     let flat_result = f.result.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
     let indirect_result = flat_result > 1;
 
+    // Phase C C5a — async-lift emit. When the WIT declares this export
+    // as `async func`, dispatch through `_scheduler.callAsyncExport`
+    // instead of a direct call + `_liftFuture` / `_liftStream` on the
+    // returned handle. `wrap_ident.is_some()` means the Phase B
+    // Task-#16 auto-wrap has already hoisted `_driver.invoke(...)` for
+    // JSPI/Asyncify; that path is orthogonal and stays legacy at C5a.
+    // See docs/design-async-phase-c5a-async-lift-emit.md §Step 4.
+    if f.kind.is_async() && wrap_ident.is_none() {
+        return emit_async_export_body(ctx, core_name, f, indent, indirect_result, out);
+    }
+
     let mut arg_exprs = Vec::new();
     let mut prelude = String::new();
     let mut fresh: usize = 0;
@@ -1987,6 +1998,105 @@ pub(crate) fn emit_export_body_wrapped(
                 let lifted = lift_flat_scalar_with_ctx(ctx, ty, &format!("{call}"));
                 writeln!(out, "{indent}return {lifted};")?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Phase C C5a — async-lift export body. Dispatches through
+/// `_scheduler.callAsyncExport(coreFn, flatArgs, liftReturn)` instead
+/// of a direct wasm call + inline `_liftFuture` / `_liftStream`. The
+/// liftReturn closure unwraps the single-return array to a scalar so
+/// today's `Promise<T>` (not `Promise<[T]>`) `.d.ts` declarations
+/// stay valid (see design M13 "single-return unwrap").
+///
+/// Cases:
+///   * `f.result == None` — 0-return; closure returns `undefined`.
+///   * `f.result == Some(_)` + direct (flat_slots <= 1) — closure
+///     lifts `values[0]` via `lift_flat_scalar_with_ctx` (this is
+///     where `future<T>` / `stream<T>` / `error-context` become
+///     `_liftFuture(values[0])` &c.).
+///   * `f.result == Some(_)` + indirect (flat_slots > 1) — closure
+///     ignores `values` and lifts from the caller-allocated `_retPtr`
+///     (task.return wrote into it via the guest-side canon call).
+///
+/// Aggregate-arg lowering follows the same path as the sync body
+/// (`flat_slots > 16 || contains_variant` → out-of-line
+/// `_lower_<name>` helper). Only top-level `future<T>` / `stream<T>`
+/// / `error-context` returns speak scheduler at C5a; aggregate
+/// positions stay legacy per parent §".d.ts and future<T> / stream<T>
+/// in aggregate positions".
+fn emit_async_export_body(
+    ctx: &Ctx<'_>,
+    core_name: &str,
+    f: &Function,
+    indent: &str,
+    indirect_result: bool,
+    out: &mut String,
+) -> Result<()> {
+    let mut arg_exprs: Vec<String> = Vec::new();
+    let mut prelude = String::new();
+    let mut fresh: usize = 0;
+    for (i, p) in f.params.iter().enumerate() {
+        let slots = flat_slots(ctx, &p.ty);
+        let js = format!("args[{i}]");
+        if slots <= 16 && !contains_variant(ctx, &p.ty) {
+            emit_flat_lower(
+                ctx,
+                &p.ty,
+                &js,
+                indent,
+                &mut prelude,
+                &mut arg_exprs,
+                &mut fresh,
+            )?;
+        } else {
+            let name = type_slug_ty(ctx, &p.ty);
+            let ptr_var = format!("_argPtr{i}");
+            writeln!(
+                prelude,
+                "{indent}const {ptr_var} = _realloc(0, 0, _align_{name}, _size_{name});"
+            )?;
+            writeln!(
+                prelude,
+                "{indent}_lower_{name}(_memory, _realloc, {ptr_var}, {js});"
+            )?;
+            arg_exprs.push(ptr_var);
+        }
+    }
+    if indirect_result {
+        let ret_ty = f.result.as_ref().unwrap();
+        let name = type_slug_ty(ctx, ret_ty);
+        writeln!(
+            prelude,
+            "{indent}const _retPtr = _realloc(0, 0, _align_{name}, _size_{name});"
+        )?;
+        arg_exprs.push("_retPtr".into());
+    }
+    out.push_str(&prelude);
+
+    let call_target = format!("_instance.exports[{}]", js_string(core_name));
+    let args_list = format!("[{}]", arg_exprs.join(", "));
+    match (&f.result, indirect_result) {
+        (None, _) => {
+            writeln!(
+                out,
+                "{indent}return _scheduler.callAsyncExport({call_target}, {args_list}, () => undefined);"
+            )?;
+        }
+        (Some(ret_ty), false) => {
+            let lifted = lift_flat_scalar_with_ctx(ctx, ret_ty, "values[0]");
+            writeln!(
+                out,
+                "{indent}return _scheduler.callAsyncExport({call_target}, {args_list}, (values) => {lifted});"
+            )?;
+        }
+        (Some(ret_ty), true) => {
+            let name = type_slug_ty(ctx, ret_ty);
+            writeln!(
+                out,
+                "{indent}return _scheduler.callAsyncExport({call_target}, {args_list}, () => _lift_{name}(_memory, _retPtr));"
+            )?;
         }
     }
     Ok(())
