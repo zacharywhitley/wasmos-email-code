@@ -767,6 +767,18 @@ impl ResourceCtx<'_> {
 
 /// Compute the canonical-ABI size of a value type.
 pub(crate) fn size_of_vt(component: &Component, vt: &ValType) -> Result<u32, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    size_of_vt_guarded(component, vt, &mut visited)
+}
+
+fn size_of_vt_guarded(
+    component: &Component,
+    vt: &ValType,
+    visited: &mut RefVisited,
+) -> Result<u32, RuntimeError> {
+    if visited.len() > FLATTEN_RECURSION_DEPTH_CAP {
+        return Err(depth_error());
+    }
     match vt {
         ValType::Prim(p) => Ok(size_of(p)),
         ValType::Ref(idx) => {
@@ -776,20 +788,51 @@ pub(crate) fn size_of_vt(component: &Component, vt: &ValType) -> Result<u32, Run
             if crate::resolve_resource_slot(component, *idx).is_some() {
                 return Ok(4);
             }
-            size_of_def(component, resolve_def(component, vt)?)
+            // FU-3: mirror `flatten_vt_local_guarded` — insert before
+            // descending so a cross-scope projection that loops back
+            // through the same alias surfaces `recursion_error` instead
+            // of blowing the wasm stack. Layout walkers were previously
+            // unguarded; the value walkers bound recursion via the
+            // ComponentValue shape, but a bind-time size/align probe
+            // over a canon-lift with a self-referential aggregate
+            // (variant→record→variant chain projected through outer
+            // aliases) would recurse to death here.
+            if !visited.insert((RefScope::Outer, idx.0)) {
+                return Err(recursion_error(*idx));
+            }
+            let result = size_of_def_guarded(component, resolve_def(component, vt)?, visited);
+            visited.remove(&(RefScope::Outer, idx.0));
+            result
         }
     }
 }
 
 /// Compute the canonical-ABI alignment of a value type.
 pub(crate) fn align_of_vt(component: &Component, vt: &ValType) -> Result<u32, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    align_of_vt_guarded(component, vt, &mut visited)
+}
+
+fn align_of_vt_guarded(
+    component: &Component,
+    vt: &ValType,
+    visited: &mut RefVisited,
+) -> Result<u32, RuntimeError> {
+    if visited.len() > FLATTEN_RECURSION_DEPTH_CAP {
+        return Err(depth_error());
+    }
     match vt {
         ValType::Prim(p) => Ok(alignment(p)),
         ValType::Ref(idx) => {
             if crate::resolve_resource_slot(component, *idx).is_some() {
                 return Ok(4);
             }
-            align_of_def(component, resolve_def(component, vt)?)
+            if !visited.insert((RefScope::Outer, idx.0)) {
+                return Err(recursion_error(*idx));
+            }
+            let result = align_of_def_guarded(component, resolve_def(component, vt)?, visited);
+            visited.remove(&(RefScope::Outer, idx.0));
+            result
         }
     }
 }
@@ -825,9 +868,24 @@ fn field_layout_vt(
     component: &Component,
     vt: &ValType,
 ) -> Result<FieldLayout, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    field_layout_vt_guarded(component, vt, &mut visited)
+}
+
+/// FU-3: cycle-guarded companion. Value-walker call sites keep calling
+/// the un-guarded wrapper (bounded by the ComponentValue shape); the
+/// layout-family internals thread `visited` through so a self-referential
+/// aggregate reached via `size_of_def_guarded` / `align_of_def_guarded`
+/// surfaces `recursion_error` on second entry instead of blowing the
+/// wasm stack.
+fn field_layout_vt_guarded(
+    component: &Component,
+    vt: &ValType,
+    visited: &mut RefVisited,
+) -> Result<FieldLayout, RuntimeError> {
     Ok(FieldLayout {
-        align: align_of_vt(component, vt)?,
-        size: size_of_vt(component, vt)?,
+        align: align_of_vt_guarded(component, vt, visited)?,
+        size: size_of_vt_guarded(component, vt, visited)?,
     })
 }
 
@@ -891,15 +949,19 @@ fn resolve_def<'a>(
     }
 }
 
-fn size_of_def(component: &Component, dvt: &DefValType) -> Result<u32, RuntimeError> {
+fn size_of_def_guarded(
+    component: &Component,
+    dvt: &DefValType,
+    visited: &mut RefVisited,
+) -> Result<u32, RuntimeError> {
     match dvt {
         DefValType::Prim(p) => Ok(size_of(p)),
         DefValType::Record(fields) => {
-            let layouts = record_field_layouts(component, fields)?;
+            let layouts = record_field_layouts_guarded(component, fields, visited)?;
             Ok(size_of_record(&layouts))
         }
         DefValType::Tuple(elements) => {
-            let layouts = tuple_element_layouts(component, elements)?;
+            let layouts = tuple_element_layouts_guarded(component, elements, visited)?;
             Ok(size_of_tuple(&layouts))
         }
         #[allow(clippy::cast_possible_truncation)]
@@ -908,16 +970,21 @@ fn size_of_def(component: &Component, dvt: &DefValType) -> Result<u32, RuntimeEr
         DefValType::Enum(cases) => Ok(size_of_enum(cases.len() as u32)),
         DefValType::List(_) => Ok(size_of_list(0, 0)),
         DefValType::Variant(cases) => {
-            let payloads = variant_payload_layouts(component, cases)?;
+            let payloads = variant_payload_layouts_guarded(component, cases, visited)?;
             Ok(size_of_variant(&payloads))
         }
         DefValType::Option(inner) => {
-            let some = field_layout_vt(component, inner)?;
+            let some = field_layout_vt_guarded(component, inner, visited)?;
             let payloads = [None, Some(some)];
             Ok(size_of_variant(&payloads))
         }
         DefValType::Result { ok, err } => {
-            let payloads = result_case_layouts(component, ok.as_deref(), err.as_deref())?;
+            let payloads = result_case_layouts_guarded(
+                component,
+                ok.as_deref(),
+                err.as_deref(),
+                visited,
+            )?;
             Ok(size_of_variant(&payloads))
         }
         // M6: `own<T>` and `borrow<T>` are a single-slot i32 handle on
@@ -935,15 +1002,19 @@ fn size_of_def(component: &Component, dvt: &DefValType) -> Result<u32, RuntimeEr
     }
 }
 
-fn align_of_def(component: &Component, dvt: &DefValType) -> Result<u32, RuntimeError> {
+fn align_of_def_guarded(
+    component: &Component,
+    dvt: &DefValType,
+    visited: &mut RefVisited,
+) -> Result<u32, RuntimeError> {
     match dvt {
         DefValType::Prim(p) => Ok(alignment(p)),
         DefValType::Record(fields) => {
-            let layouts = record_field_layouts(component, fields)?;
+            let layouts = record_field_layouts_guarded(component, fields, visited)?;
             Ok(alignment_of_record(&layouts))
         }
         DefValType::Tuple(elements) => {
-            let layouts = tuple_element_layouts(component, elements)?;
+            let layouts = tuple_element_layouts_guarded(component, elements, visited)?;
             Ok(alignment_of_tuple(&layouts))
         }
         #[allow(clippy::cast_possible_truncation)]
@@ -952,16 +1023,21 @@ fn align_of_def(component: &Component, dvt: &DefValType) -> Result<u32, RuntimeE
         DefValType::Enum(cases) => Ok(alignment_of_enum(cases.len() as u32)),
         DefValType::List(_) => Ok(alignment_list()),
         DefValType::Variant(cases) => {
-            let payloads = variant_payload_layouts(component, cases)?;
+            let payloads = variant_payload_layouts_guarded(component, cases, visited)?;
             Ok(alignment_of_variant(&payloads))
         }
         DefValType::Option(inner) => {
-            let some = field_layout_vt(component, inner)?;
+            let some = field_layout_vt_guarded(component, inner, visited)?;
             let payloads = [None, Some(some)];
             Ok(alignment_of_variant(&payloads))
         }
         DefValType::Result { ok, err } => {
-            let payloads = result_case_layouts(component, ok.as_deref(), err.as_deref())?;
+            let payloads = result_case_layouts_guarded(
+                component,
+                ok.as_deref(),
+                err.as_deref(),
+                visited,
+            )?;
             Ok(alignment_of_variant(&payloads))
         }
         // M6: same shape as `size_of_def`.
@@ -1060,13 +1136,23 @@ fn result_case_layouts(
     ok: Option<&ValType>,
     err: Option<&ValType>,
 ) -> Result<[Option<FieldLayout>; 2], RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    result_case_layouts_guarded(component, ok, err, &mut visited)
+}
+
+fn result_case_layouts_guarded(
+    component: &Component,
+    ok: Option<&ValType>,
+    err: Option<&ValType>,
+    visited: &mut RefVisited,
+) -> Result<[Option<FieldLayout>; 2], RuntimeError> {
     let ok_l = match ok {
         None => None,
-        Some(v) => Some(field_layout_vt(component, v)?),
+        Some(v) => Some(field_layout_vt_guarded(component, v, visited)?),
     };
     let err_l = match err {
         None => None,
-        Some(v) => Some(field_layout_vt(component, v)?),
+        Some(v) => Some(field_layout_vt_guarded(component, v, visited)?),
     };
     Ok([ok_l, err_l])
 }
@@ -1075,9 +1161,18 @@ fn record_field_layouts(
     component: &Component,
     fields: &[RecordField],
 ) -> Result<Vec<FieldLayout>, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    record_field_layouts_guarded(component, fields, &mut visited)
+}
+
+fn record_field_layouts_guarded(
+    component: &Component,
+    fields: &[RecordField],
+    visited: &mut RefVisited,
+) -> Result<Vec<FieldLayout>, RuntimeError> {
     let mut out = Vec::with_capacity(fields.len());
     for f in fields {
-        out.push(field_layout_vt(component, &f.ty)?);
+        out.push(field_layout_vt_guarded(component, &f.ty, visited)?);
     }
     Ok(out)
 }
@@ -1086,9 +1181,18 @@ fn tuple_element_layouts(
     component: &Component,
     elements: &[ValType],
 ) -> Result<Vec<FieldLayout>, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    tuple_element_layouts_guarded(component, elements, &mut visited)
+}
+
+fn tuple_element_layouts_guarded(
+    component: &Component,
+    elements: &[ValType],
+    visited: &mut RefVisited,
+) -> Result<Vec<FieldLayout>, RuntimeError> {
     let mut out = Vec::with_capacity(elements.len());
     for e in elements {
-        out.push(field_layout_vt(component, e)?);
+        out.push(field_layout_vt_guarded(component, e, visited)?);
     }
     Ok(out)
 }
@@ -1101,11 +1205,20 @@ fn variant_payload_layouts(
     component: &Component,
     cases: &[VariantCase],
 ) -> Result<Vec<Option<FieldLayout>>, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    variant_payload_layouts_guarded(component, cases, &mut visited)
+}
+
+fn variant_payload_layouts_guarded(
+    component: &Component,
+    cases: &[VariantCase],
+    visited: &mut RefVisited,
+) -> Result<Vec<Option<FieldLayout>>, RuntimeError> {
     let mut out = Vec::with_capacity(cases.len());
     for c in cases {
         out.push(match &c.ty {
             None => None,
-            Some(vt) => Some(field_layout_vt(component, vt)?),
+            Some(vt) => Some(field_layout_vt_guarded(component, vt, visited)?),
         });
     }
     Ok(out)
@@ -1157,16 +1270,28 @@ pub(crate) fn size_of_vt_local(
     local_types: Option<&[Option<TypeDef>]>,
     vt: &ValType,
 ) -> Result<u32, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    size_of_vt_local_guarded(component, local_types, vt, &mut visited)
+}
+
+/// FU-3: cycle-guarded companion mirroring `flatten_vt_local_guarded`.
+/// Threads a `RefVisited` set through every Ref descent so a self-
+/// referential aggregate reached via a cross-scope projection surfaces
+/// [`recursion_error`] on second entry rather than blowing the wasm
+/// stack. Un-guarded `size_of_vt_local` entry stays a thin wrapper
+/// that mints a fresh visited set for value-walker call sites.
+fn size_of_vt_local_guarded(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    vt: &ValType,
+    visited: &mut RefVisited,
+) -> Result<u32, RuntimeError> {
+    if visited.len() > FLATTEN_RECURSION_DEPTH_CAP {
+        return Err(depth_error());
+    }
     match vt {
         ValType::Prim(p) => Ok(size_of(p)),
         ValType::Ref(idx) => {
-            // Resource-typed refs (Defined or SubResource, possibly via
-            // Alias/Import) are handle-shaped u32s — but the local
-            // override wins whenever it materialises a body, matching
-            // the [`flatten_vt_local`] contract (Wall 10c). The
-            // multi-shim WAC composition otherwise mints outer
-            // resources at low indices that overlap the shim
-            // interface's inline slots.
             let local_hit = local_types
                 .and_then(|lts| lts.get(idx.0 as usize))
                 .and_then(Option::as_ref);
@@ -1175,16 +1300,28 @@ pub(crate) fn size_of_vt_local(
             {
                 return Ok(4);
             }
+            let scope = if local_hit.is_some() {
+                RefScope::Local
+            } else {
+                RefScope::Outer
+            };
+            if !visited.insert((scope, idx.0)) {
+                return Err(recursion_error(*idx));
+            }
             let td = resolve_local_or_outer(component, local_types, *idx)?;
-            match td.as_ref() {
-                TypeDef::Defined(dvt) => size_of_def_local(component, local_types, dvt),
+            let result = match td.as_ref() {
+                TypeDef::Defined(dvt) => {
+                    size_of_def_local_guarded(component, local_types, dvt, visited)
+                }
                 TypeDef::Resource(_) => Ok(4),
                 other => Err(RuntimeError::Unsupported(alloc::format!(
                     "type index {} does not resolve to a defined value type (got {:?})",
                     idx.0,
                     core::mem::discriminant(other)
                 ))),
-            }
+            };
+            visited.remove(&(scope, idx.0));
+            result
         }
     }
 }
@@ -1195,6 +1332,19 @@ pub(crate) fn align_of_vt_local(
     local_types: Option<&[Option<TypeDef>]>,
     vt: &ValType,
 ) -> Result<u32, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    align_of_vt_local_guarded(component, local_types, vt, &mut visited)
+}
+
+fn align_of_vt_local_guarded(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    vt: &ValType,
+    visited: &mut RefVisited,
+) -> Result<u32, RuntimeError> {
+    if visited.len() > FLATTEN_RECURSION_DEPTH_CAP {
+        return Err(depth_error());
+    }
     match vt {
         ValType::Prim(p) => Ok(alignment(p)),
         ValType::Ref(idx) => {
@@ -1206,16 +1356,28 @@ pub(crate) fn align_of_vt_local(
             {
                 return Ok(4);
             }
+            let scope = if local_hit.is_some() {
+                RefScope::Local
+            } else {
+                RefScope::Outer
+            };
+            if !visited.insert((scope, idx.0)) {
+                return Err(recursion_error(*idx));
+            }
             let td = resolve_local_or_outer(component, local_types, *idx)?;
-            match td.as_ref() {
-                TypeDef::Defined(dvt) => align_of_def_local(component, local_types, dvt),
+            let result = match td.as_ref() {
+                TypeDef::Defined(dvt) => {
+                    align_of_def_local_guarded(component, local_types, dvt, visited)
+                }
                 TypeDef::Resource(_) => Ok(4),
                 other => Err(RuntimeError::Unsupported(alloc::format!(
                     "type index {} does not resolve to a defined value type (got {:?})",
                     idx.0,
                     core::mem::discriminant(other)
                 ))),
-            }
+            };
+            visited.remove(&(scope, idx.0));
+            result
         }
     }
 }
@@ -1225,25 +1387,38 @@ fn field_layout_vt_local(
     local_types: Option<&[Option<TypeDef>]>,
     vt: &ValType,
 ) -> Result<FieldLayout, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    field_layout_vt_local_guarded(component, local_types, vt, &mut visited)
+}
+
+fn field_layout_vt_local_guarded(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    vt: &ValType,
+    visited: &mut RefVisited,
+) -> Result<FieldLayout, RuntimeError> {
     Ok(FieldLayout {
-        align: align_of_vt_local(component, local_types, vt)?,
-        size: size_of_vt_local(component, local_types, vt)?,
+        align: align_of_vt_local_guarded(component, local_types, vt, visited)?,
+        size: size_of_vt_local_guarded(component, local_types, vt, visited)?,
     })
 }
 
-fn size_of_def_local(
+fn size_of_def_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     dvt: &DefValType,
+    visited: &mut RefVisited,
 ) -> Result<u32, RuntimeError> {
     match dvt {
         DefValType::Prim(p) => Ok(size_of(p)),
         DefValType::Record(fields) => {
-            let layouts = record_field_layouts_local(component, local_types, fields)?;
+            let layouts =
+                record_field_layouts_local_guarded(component, local_types, fields, visited)?;
             Ok(size_of_record(&layouts))
         }
         DefValType::Tuple(elements) => {
-            let layouts = tuple_element_layouts_local(component, local_types, elements)?;
+            let layouts =
+                tuple_element_layouts_local_guarded(component, local_types, elements, visited)?;
             Ok(size_of_tuple(&layouts))
         }
         #[allow(clippy::cast_possible_truncation)]
@@ -1252,20 +1427,22 @@ fn size_of_def_local(
         DefValType::Enum(cases) => Ok(size_of_enum(cases.len() as u32)),
         DefValType::List(_) => Ok(size_of_list(0, 0)),
         DefValType::Variant(cases) => {
-            let payloads = variant_payload_layouts_local(component, local_types, cases)?;
+            let payloads =
+                variant_payload_layouts_local_guarded(component, local_types, cases, visited)?;
             Ok(size_of_variant(&payloads))
         }
         DefValType::Option(inner) => {
-            let some = field_layout_vt_local(component, local_types, inner)?;
+            let some = field_layout_vt_local_guarded(component, local_types, inner, visited)?;
             let payloads = [None, Some(some)];
             Ok(size_of_variant(&payloads))
         }
         DefValType::Result { ok, err } => {
-            let payloads = result_case_layouts_local(
+            let payloads = result_case_layouts_local_guarded(
                 component,
                 local_types,
                 ok.as_deref(),
                 err.as_deref(),
+                visited,
             )?;
             Ok(size_of_variant(&payloads))
         }
@@ -1277,19 +1454,22 @@ fn size_of_def_local(
     }
 }
 
-fn align_of_def_local(
+fn align_of_def_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     dvt: &DefValType,
+    visited: &mut RefVisited,
 ) -> Result<u32, RuntimeError> {
     match dvt {
         DefValType::Prim(p) => Ok(alignment(p)),
         DefValType::Record(fields) => {
-            let layouts = record_field_layouts_local(component, local_types, fields)?;
+            let layouts =
+                record_field_layouts_local_guarded(component, local_types, fields, visited)?;
             Ok(alignment_of_record(&layouts))
         }
         DefValType::Tuple(elements) => {
-            let layouts = tuple_element_layouts_local(component, local_types, elements)?;
+            let layouts =
+                tuple_element_layouts_local_guarded(component, local_types, elements, visited)?;
             Ok(alignment_of_tuple(&layouts))
         }
         #[allow(clippy::cast_possible_truncation)]
@@ -1298,20 +1478,22 @@ fn align_of_def_local(
         DefValType::Enum(cases) => Ok(alignment_of_enum(cases.len() as u32)),
         DefValType::List(_) => Ok(alignment_list()),
         DefValType::Variant(cases) => {
-            let payloads = variant_payload_layouts_local(component, local_types, cases)?;
+            let payloads =
+                variant_payload_layouts_local_guarded(component, local_types, cases, visited)?;
             Ok(alignment_of_variant(&payloads))
         }
         DefValType::Option(inner) => {
-            let some = field_layout_vt_local(component, local_types, inner)?;
+            let some = field_layout_vt_local_guarded(component, local_types, inner, visited)?;
             let payloads = [None, Some(some)];
             Ok(alignment_of_variant(&payloads))
         }
         DefValType::Result { ok, err } => {
-            let payloads = result_case_layouts_local(
+            let payloads = result_case_layouts_local_guarded(
                 component,
                 local_types,
                 ok.as_deref(),
                 err.as_deref(),
+                visited,
             )?;
             Ok(alignment_of_variant(&payloads))
         }
@@ -1329,37 +1511,74 @@ fn result_case_layouts_local(
     ok: Option<&ValType>,
     err: Option<&ValType>,
 ) -> Result<[Option<FieldLayout>; 2], RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    result_case_layouts_local_guarded(component, local_types, ok, err, &mut visited)
+}
+
+fn result_case_layouts_local_guarded(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    ok: Option<&ValType>,
+    err: Option<&ValType>,
+    visited: &mut RefVisited,
+) -> Result<[Option<FieldLayout>; 2], RuntimeError> {
     let ok_l = match ok {
         None => None,
-        Some(v) => Some(field_layout_vt_local(component, local_types, v)?),
+        Some(v) => Some(field_layout_vt_local_guarded(component, local_types, v, visited)?),
     };
     let err_l = match err {
         None => None,
-        Some(v) => Some(field_layout_vt_local(component, local_types, v)?),
+        Some(v) => Some(field_layout_vt_local_guarded(component, local_types, v, visited)?),
     };
     Ok([ok_l, err_l])
 }
 
+// Kept as a symmetric mint-fresh-visited entry point in case a future
+// value-walker call site needs one (matches the outer-scope
+// `record_field_layouts` wrapper). Currently only the `_guarded`
+// variant is on the hot path.
+#[allow(dead_code)]
 fn record_field_layouts_local(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     fields: &[RecordField],
 ) -> Result<Vec<FieldLayout>, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    record_field_layouts_local_guarded(component, local_types, fields, &mut visited)
+}
+
+fn record_field_layouts_local_guarded(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    fields: &[RecordField],
+    visited: &mut RefVisited,
+) -> Result<Vec<FieldLayout>, RuntimeError> {
     let mut out = Vec::with_capacity(fields.len());
     for f in fields {
-        out.push(field_layout_vt_local(component, local_types, &f.ty)?);
+        out.push(field_layout_vt_local_guarded(component, local_types, &f.ty, visited)?);
     }
     Ok(out)
 }
 
+#[allow(dead_code)]
 fn tuple_element_layouts_local(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     elements: &[ValType],
 ) -> Result<Vec<FieldLayout>, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    tuple_element_layouts_local_guarded(component, local_types, elements, &mut visited)
+}
+
+fn tuple_element_layouts_local_guarded(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    elements: &[ValType],
+    visited: &mut RefVisited,
+) -> Result<Vec<FieldLayout>, RuntimeError> {
     let mut out = Vec::with_capacity(elements.len());
     for e in elements {
-        out.push(field_layout_vt_local(component, local_types, e)?);
+        out.push(field_layout_vt_local_guarded(component, local_types, e, visited)?);
     }
     Ok(out)
 }
@@ -1369,11 +1588,21 @@ fn variant_payload_layouts_local(
     local_types: Option<&[Option<TypeDef>]>,
     cases: &[VariantCase],
 ) -> Result<Vec<Option<FieldLayout>>, RuntimeError> {
+    let mut visited: RefVisited = BTreeSet::new();
+    variant_payload_layouts_local_guarded(component, local_types, cases, &mut visited)
+}
+
+fn variant_payload_layouts_local_guarded(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    cases: &[VariantCase],
+    visited: &mut RefVisited,
+) -> Result<Vec<Option<FieldLayout>>, RuntimeError> {
     let mut out = Vec::with_capacity(cases.len());
     for c in cases {
         out.push(match &c.ty {
             None => None,
-            Some(vt) => Some(field_layout_vt_local(component, local_types, vt)?),
+            Some(vt) => Some(field_layout_vt_local_guarded(component, local_types, vt, visited)?),
         });
     }
     Ok(out)
@@ -6745,5 +6974,114 @@ mod marshal_cycle_guard_tests {
             "cycle-guard: sibling-branch shares of the same leaf must flatten cleanly",
         );
         assert_eq!(flat.len(), 2, "record {{ u32, u32 }} flattens to 2 slots");
+    }
+
+    // ------------------------------------------------------------------
+    // FU-3 regression: extend the visited-set cycle guard beyond
+    // `flatten_vt_local` / `is_flat_only_type` to the layout family
+    // (size / align, both outer and interface-local). Un-guarded, the
+    // same Record ↔ Variant fixture that used to blow the guest wasm
+    // stack in `flatten_vt_local` also blew it here whenever a bind-
+    // time `func_signature_needs_memory` probe reached `size_of_vt` /
+    // `align_of_vt` over a canon-lift with a self-referential aggregate
+    // projected through outer aliases. Post-fix each entry point mints
+    // a fresh `RefVisited` set and threads it through every Ref descent,
+    // so second entry surfaces `RuntimeError::Unsupported("recursive
+    // value type at TypeIdx N")` — finite and diagnosable — instead.
+    // ------------------------------------------------------------------
+
+    fn assert_recursive_type_diag(err: RuntimeError, entry: &'static str) {
+        match err {
+            RuntimeError::Unsupported(msg) => {
+                assert!(
+                    msg.contains("recursive value type at TypeIdx"),
+                    "{entry}: expected 'recursive value type at TypeIdx' in diagnostic, got {msg:?}"
+                );
+            }
+            other => panic!(
+                "{entry}: expected RuntimeError::Unsupported; got {other:?}"
+            ),
+        }
+    }
+
+    #[test]
+    fn size_of_vt_bails_on_record_variant_cycle_with_recursion_error() {
+        let comp = build_recursive_record_variant();
+        let vt = ValType::Ref(TypeIdx(0));
+        let err = size_of_vt(&comp, &vt).expect_err(
+            "FU-3: size_of_vt against a Record→Variant→Record cycle must \
+             surface an Unsupported diagnostic rather than blowing the stack",
+        );
+        assert_recursive_type_diag(err, "size_of_vt");
+    }
+
+    #[test]
+    fn align_of_vt_bails_on_record_variant_cycle_with_recursion_error() {
+        let comp = build_recursive_record_variant();
+        let vt = ValType::Ref(TypeIdx(0));
+        let err = align_of_vt(&comp, &vt).expect_err(
+            "FU-3: align_of_vt against a Record→Variant→Record cycle must \
+             surface an Unsupported diagnostic rather than blowing the stack",
+        );
+        assert_recursive_type_diag(err, "align_of_vt");
+    }
+
+    #[test]
+    fn size_of_vt_local_bails_on_record_variant_cycle_with_recursion_error() {
+        let comp = build_recursive_record_variant();
+        let vt = ValType::Ref(TypeIdx(0));
+        let err = size_of_vt_local(&comp, None, &vt).expect_err(
+            "FU-3: size_of_vt_local (None local scope) against the same cycle \
+             must surface an Unsupported diagnostic",
+        );
+        assert_recursive_type_diag(err, "size_of_vt_local");
+    }
+
+    #[test]
+    fn align_of_vt_local_bails_on_record_variant_cycle_with_recursion_error() {
+        let comp = build_recursive_record_variant();
+        let vt = ValType::Ref(TypeIdx(0));
+        let err = align_of_vt_local(&comp, None, &vt).expect_err(
+            "FU-3: align_of_vt_local (None local scope) against the same cycle \
+             must surface an Unsupported diagnostic",
+        );
+        assert_recursive_type_diag(err, "align_of_vt_local");
+    }
+
+    /// Precision check: the layout guard must not false-positive on a
+    /// diamond share, mirroring `flatten_vt_local_does_not_false_positive_on_diamond_share`
+    /// above. `Record { a: Ref(1), b: Ref(1) }` where `Ref(1) = u32`
+    /// resolves to a well-defined size (align=4, size=8 after padding).
+    #[test]
+    fn size_align_of_vt_do_not_false_positive_on_diamond_share() {
+        let mut comp = Component::empty(0);
+        let name_a = comp.strings.intern("a");
+        let name_b = comp.strings.intern("b");
+        comp.types.push(TypeDef::Defined(DefValType::Record(Box::from([
+            RecordField {
+                name: name_a,
+                ty: ValType::Ref(TypeIdx(1)),
+            },
+            RecordField {
+                name: name_b,
+                ty: ValType::Ref(TypeIdx(1)),
+            },
+        ]))));
+        comp.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(0)));
+        comp.types
+            .push(TypeDef::Defined(DefValType::Prim(wasmcm_ir::PrimValType::U32)));
+        comp.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(1)));
+        let vt = ValType::Ref(TypeIdx(0));
+        let size = size_of_vt(&comp, &vt).expect(
+            "layout guard: sibling-branch shares of the same leaf must not \
+             trip the cycle guard",
+        );
+        let align = align_of_vt(&comp, &vt).expect(
+            "layout guard: align of the diamond record must resolve cleanly",
+        );
+        assert_eq!(size, 8, "record {{ u32, u32 }} occupies 8 bytes");
+        assert_eq!(align, 4, "record {{ u32, u32 }} aligns to 4 bytes");
     }
 }
