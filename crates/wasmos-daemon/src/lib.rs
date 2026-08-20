@@ -36,6 +36,10 @@
 //!     Real long-run leak concern, tracked as a component-manager
 //!     feature (not a daemon feature). See ADR-0010 §Rollout.
 
+// libc::getuid in src/paths.rs; std::env access in src/audit.rs.
+// See workspace Cargo.toml [workspace.lints.rust] block.
+#![allow(unsafe_code)]
+
 pub mod audit;
 pub mod auth;
 pub mod cli;

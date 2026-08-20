@@ -26,6 +26,10 @@
 //! test runs, following the shape `tests/bootstrap_discovery.rs`
 //! established for CONFIG_PROVIDER_ENV_VAR.
 
+// std::env::{set,remove}_var (2024-edition unsafe wrappers) for env
+// setup. See workspace Cargo.toml [workspace.lints.rust] block.
+#![allow(unsafe_code)]
+
 use std::path::PathBuf;
 
 use wasmos_runtime::bootstrap::{init, SystemState};

@@ -7,6 +7,10 @@
 //! rest. Each test builds its own single-runtime tokio to avoid
 //! nesting under #[tokio::test]'s runtime.
 
+// std::env::{set,remove}_var (2024-edition unsafe wrappers) for env
+// setup. See workspace Cargo.toml [workspace.lints.rust] block.
+#![allow(unsafe_code)]
+
 use std::path::PathBuf;
 
 use wasmos_runtime::bootstrap::{

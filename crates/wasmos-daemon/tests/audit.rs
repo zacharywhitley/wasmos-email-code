@@ -12,6 +12,10 @@
 //! `WASMOS_AUDIT_STORAGE_PATH` env var pointed to (a tempdir in
 //! these tests; the file gets discarded when the tempdir drops).
 
+// std::env::{set,remove}_var (2024-edition unsafe wrappers) for env
+// setup. See workspace Cargo.toml [workspace.lints.rust] block.
+#![allow(unsafe_code)]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 

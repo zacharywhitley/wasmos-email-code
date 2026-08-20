@@ -8,6 +8,10 @@
 //! * `inspect.*` — reports name / uptime / a static guest list /
 //!   metrics (JSON string).
 
+// wit-bindgen expansion in bindings.rs (wasm target only). See workspace
+// Cargo.toml [workspace.lints.rust] block.
+#![allow(unsafe_code)]
+
 // Everything below only exists on the wasm target — the crate is a
 // cdylib whose sole output is the wasm32 component. On native hosts
 // (macOS / Linux workspace builds) `bindings.rs` doesn't exist because

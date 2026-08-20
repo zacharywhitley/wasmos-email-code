@@ -21,6 +21,10 @@
 //! `adapter-wamr`'s WebsocketGuest impl (commit b66de6c) and
 //! `adapter-wasm-cm`'s Layer-2 canonical delegation.
 
+// wit-bindgen expansion in bindings.rs. See workspace Cargo.toml
+// [workspace.lints.rust] block.
+#![allow(unsafe_code)]
+
 // -- provider-manifest custom-section carrier ---------------------------
 // ADR 0001 (Decided #3): the resolver reads `wasmos-provider-manifest`
 // bytes from whichever carrier the adapter ships them in. For a .wasm

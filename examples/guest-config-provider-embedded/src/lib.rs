@@ -10,6 +10,10 @@
 //! intentionally the smallest thing that proves the resolver's
 //! happy path.
 
+// wit-bindgen expansion in bindings.rs (wasm target only). See workspace
+// Cargo.toml [workspace.lints.rust] block.
+#![allow(unsafe_code)]
+
 // Everything below only exists on the wasm target — the crate is a
 // cdylib whose sole output is the wasm32 component. Native workspace
 // build produces an empty cdylib. Mirrors the pattern in every

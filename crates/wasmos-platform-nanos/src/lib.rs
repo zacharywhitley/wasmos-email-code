@@ -78,6 +78,9 @@
 #![warn(clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
 #![allow(clippy::doc_markdown)]
+// Raw syscall wrappers for the Nanos unikernel platform (src/syscall.rs).
+// See workspace Cargo.toml [workspace.lints.rust] block.
+#![allow(unsafe_code)]
 
 // The two submodules use `alloc::{vec, string}` for their Provider
 // row + configuration values. std links `alloc` in, but the paths

@@ -4,6 +4,11 @@
 // `cargo component build` isn't part of `cargo build --workspace`.
 // Gating the whole surface produces an empty native cdylib. Mirrors
 // the pattern in crates/adapter-{wasmtime,js,wamr}.
+
+// wit-bindgen expansion in bindings.rs (wasm target only). See workspace
+// Cargo.toml [workspace.lints.rust] block.
+#![allow(unsafe_code)]
+
 #[cfg(target_family = "wasm")]
 mod component {
 

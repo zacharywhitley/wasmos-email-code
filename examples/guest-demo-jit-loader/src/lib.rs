@@ -26,6 +26,10 @@
 //! Expected `run()` return value: **1** (install index for a table that
 //! started with 1 slot and grew by 1).
 
+// wit-bindgen expansion in bindings.rs (wasm target only). See workspace
+// Cargo.toml [workspace.lints.rust] block.
+#![allow(unsafe_code)]
+
 // The crate is a cdylib whose sole output is the wasm32 component. On
 // native hosts (macOS / Linux workspace builds), `cargo component build`
 // isn't part of `cargo build --workspace`, so `bindings.rs` doesn't exist.

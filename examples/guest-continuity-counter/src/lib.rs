@@ -17,6 +17,10 @@
 //! the same bytes for the same body — the canonical structs in
 //! `canonical.rs` are the crate's serde layout, copied verbatim.
 
+// wit-bindgen expansion in bindings.rs (wasm target only). See workspace
+// Cargo.toml [workspace.lints.rust] block.
+#![allow(unsafe_code)]
+
 pub mod canonical;
 pub mod domain;
 

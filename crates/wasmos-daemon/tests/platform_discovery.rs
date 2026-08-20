@@ -17,6 +17,10 @@
 //! uses (see the `ENV_LOCK is grabbed for the whole` note there);
 //! poisoning is fatal.
 
+// std::env::{set,remove}_var (2024-edition unsafe wrappers) for env
+// setup. See workspace Cargo.toml [workspace.lints.rust] block.
+#![allow(unsafe_code)]
+
 use std::sync::Mutex;
 
 use wasmos_daemon::platform::discover_platform_providers;

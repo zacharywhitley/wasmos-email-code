@@ -55,6 +55,10 @@
 //! the commit body for the proposed [`wasmos_runtime::bootstrap::System`]
 //! helper that would let the whole file go through `init()`.
 
+// std::env::{set,remove}_var (2024-edition unsafe wrappers) for env
+// setup. See workspace Cargo.toml [workspace.lints.rust] block.
+#![allow(unsafe_code)]
+
 use std::sync::{Mutex, MutexGuard};
 
 use uuid::Uuid;

@@ -25,6 +25,10 @@
 //! after being tied to the shared global runtime — sound because
 //! the runtime cannot be dropped while any of them are live.
 
+// WAMR SDK FFI (wamr-sys) — the whole point of the crate. See
+// workspace Cargo.toml [workspace.lints.rust] block.
+#![allow(unsafe_code)]
+
 #[cfg(feature = "wamr")]
 use std::sync::OnceLock;
 

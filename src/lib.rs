@@ -41,6 +41,12 @@
 // only affects the current crate.
 #![allow(deprecated)]
 
+// libc::poll / socket / dup / WSAPoll FFI in src/wasip2_host.rs;
+// std::env::{set,remove}_var in src/sql_extensions/discover.rs
+// (2024-edition unsafe wrappers). See workspace Cargo.toml
+// [workspace.lints.rust] block for the full allowlist.
+#![allow(unsafe_code)]
+
 use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
 
 fn wt_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> wasmtime::Error {

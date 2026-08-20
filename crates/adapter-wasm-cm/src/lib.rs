@@ -22,7 +22,7 @@
 //! two-step recipe lives in the workspace justfile under
 //! `build-adapter-wasm-cm`.
 
-#![allow(missing_docs, unsafe_op_in_unsafe_fn, clippy::all, clippy::pedantic)]
+#![allow(missing_docs, unsafe_code, unsafe_op_in_unsafe_fn, clippy::all, clippy::pedantic)]
 
 // -- provider-manifest custom-section carrier ---------------------------
 // ADR 0001 (Decided #3): the resolver reads `wasmos-provider-manifest`

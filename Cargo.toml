@@ -385,14 +385,37 @@ wasmos-workflow              = { path = "crates/wasmos-workflow",              v
 # workspace uses; drops ~86 per-crate `#![allow(clippy::…)]` re-
 # declarations to one source of truth.
 #
-# `unsafe_code = "warn"` (not the wasm-cm root's `deny`) because ~10
-# in-tree crates + 6 wasm-cfg-gated examples have real `unsafe` — mostly
-# `adapter-*` bindgen expansions, the WAMR SDK entry points in
-# `host-wamr`, and the raw-syscall paths in `wasmos-init` / capability-
-# authority / chronos SQLite drivers.  `warn` surfaces new unsafe
-# without breaking crates that legitimately have some; upgrading to
-# `deny` is a bounded follow-up (`#![allow(unsafe_code)]` on each of
-# the crates above) once the current unsafe surface is audited.
+# `unsafe_code = "deny"` — the default posture. Crates that legitimately
+# hold unsafe opt out via `#![allow(unsafe_code)]` at their entry point,
+# each with a header comment naming the unsafe surface. Current allowlist
+# (17 crates + 5 test files, established 2026-08-19):
+#
+#   Real hand-written unsafe:
+#     wasmos-runtime (root)       libc::poll / socket / dup / WSAPoll in
+#                                  src/wasip2_host.rs; std::env::{set,remove}_var
+#                                  in src/sql_extensions/discover.rs
+#     host-wamr                    WAMR SDK FFI (wamr-sys)
+#     wasmos-init                  no_std bump allocator (unsafe impl Sync +
+#                                  GlobalAlloc, reset_bump_heap, PostBootCell)
+#     wasmos-platform-nanos        raw syscall wrappers
+#     wasmos-daemon                libc::getuid; env access
+#     wasmos-chronos               unsafe impl Send + Sync on WitSqliteStore
+#     wasmos-capability-authority  unsafe impl Send + Sync on SqliteGrantStore
+#
+#   Auto-generated bindings.rs (wit-bindgen / wasmtime bindgen! expansion):
+#     adapter-wasmtime, adapter-js, adapter-wamr, adapter-wasm-cm,
+#     adapter-endive
+#     examples/guest-demo-jit-loader, guest-demo-nested-cm,
+#     guest-continuity-counter, guest-demo-actor,
+#     guest-config-provider-embedded
+#
+#   Integration tests (std::env::set_var for env-driven boot paths):
+#     tests/{sql_extensions_boot, bootstrap_discovery, e2e_enforce_flip}.rs
+#     crates/wasmos-daemon/tests/{audit, platform_discovery}.rs
+#
+# The allowlist is the trust boundary — a new crate growing an `unsafe`
+# block fails to compile until it's added to this list AND its
+# `#![allow(unsafe_code)]` header comment justifies the surface.
 #
 # `pedantic = { level = "warn", priority = -1 }` — the `priority = -1`
 # lets the individual overrides below win, matching wasm-cm.  49 of 58
@@ -411,7 +434,7 @@ wasmos-workflow              = { path = "crates/wasmos-workflow",              v
 # list can't live at workspace level).
 # ---------------------------------------------------------------------------
 [workspace.lints.rust]
-unsafe_code = "warn"
+unsafe_code = "deny"
 missing_docs = "warn"
 
 [workspace.lints.clippy]

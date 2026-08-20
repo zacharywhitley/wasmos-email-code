@@ -66,6 +66,10 @@
 #![cfg_attr(target_arch = "wasm32", no_std)]
 #![warn(clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
+// no_std bump allocator: unsafe impl Sync + GlobalAlloc, reset_bump_heap,
+// PostBootCell interior mutability. See workspace Cargo.toml
+// [workspace.lints.rust] block.
+#![allow(unsafe_code)]
 
 extern crate alloc;
 
