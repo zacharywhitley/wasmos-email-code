@@ -234,6 +234,17 @@ pub struct Ctx<'a> {
     /// Emission-time knobs; kept on the context so downstream helpers
     /// don't need a parallel plumbing pass.
     pub options: EmitOptions,
+    /// Phase C C1 — set `true` when the type closure walk reached a
+    /// `future<T>` / `stream<T>` node OR any function in the world's
+    /// import/export surface carries a `FunctionKind::Async*` (async
+    /// freestanding, async method, async static). Gates whether the
+    /// emitter appends [`crate::marshal::JS_P3_WAITABLES`] — the P3
+    /// endpoint accessors that later C-series steps (C4-C6) wire
+    /// from wrapper bodies. Load-bearing for the sync-only invariant
+    /// per docs/design-async-phase-c.md §Sync-only worlds and §Step 2:
+    /// C1: no world without an async surface may see a byte of the
+    /// P3 prelude in its emitted `.mjs`.
+    pub async_surface_seen: bool,
 }
 
 pub struct IfaceGroup<'a> {
@@ -325,6 +336,61 @@ impl<'a> Ctx<'a> {
         let mut ordered: Vec<_> = visited.into_iter().collect();
         ordered.sort_by_key(|id| id.index());
 
+        // Phase C C1 — async surface detection. Load-bearing for the
+        // sync-only invariant (docs/design-async-phase-c.md §Sync-only
+        // worlds and §Step 2: C1): only worlds whose closure or
+        // function-kind surface signals async get the gated
+        // JS_P3_WAITABLES prelude. Two triggers:
+        //   (a) any typedef in the reachable closure is Future / Stream
+        //       — top-level `future<T>` / `stream<T>` in a return or
+        //       plain param, the shape the Phase C P3 ABI intercepts.
+        //   (b) any function surface is AsyncFreestanding / AsyncMethod
+        //       / AsyncStatic — the `async func` boundary.
+        // Aggregate-embedded future/stream would trigger (a) too, but
+        // the C0 preflight above bails before we get here, so the
+        // trigger is unreachable for the illegal-aggregate case.
+        let mut async_surface_seen = false;
+        for id in &ordered {
+            let td = &resolve.types[*id];
+            if matches!(td.kind, TypeDefKind::Future(_) | TypeDefKind::Stream(_)) {
+                async_surface_seen = true;
+                break;
+            }
+        }
+        if !async_surface_seen {
+            for (_, f) in import_funcs.iter().chain(export_funcs.iter()) {
+                if is_async_fn_kind(&f.kind) {
+                    async_surface_seen = true;
+                    break;
+                }
+            }
+        }
+        if !async_surface_seen {
+            for f in &world_resource_funcs {
+                if is_async_fn_kind(&f.kind) {
+                    async_surface_seen = true;
+                    break;
+                }
+            }
+        }
+        if !async_surface_seen {
+            'outer: for g in import_ifaces.iter().chain(export_ifaces.iter()) {
+                for (_, f) in &g.funcs {
+                    if is_async_fn_kind(&f.kind) {
+                        async_surface_seen = true;
+                        break 'outer;
+                    }
+                }
+                let iface = &resolve.interfaces[g.iface_id];
+                for f in iface.functions.values() {
+                    if is_async_fn_kind(&f.kind) {
+                        async_surface_seen = true;
+                        break 'outer;
+                    }
+                }
+            }
+        }
+
         let resources = collect_resources(
             resolve,
             &ordered,
@@ -344,6 +410,7 @@ impl<'a> Ctx<'a> {
             resources,
             world_resource_funcs,
             options,
+            async_surface_seen,
         })
     }
 
@@ -464,6 +531,26 @@ fn iface_ts_name(resolve: &Resolve, key: &WorldKey, id: InterfaceId) -> String {
             format!("{pkg_part}{}", iface_part.to_upper_camel_case())
         }
     }
+}
+
+/// Phase C C1 — a `FunctionKind` that puts the emitter on the P3
+/// canonical-async ABI. Reachable from the world's imports, exports,
+/// interface function maps, and world-hoisted resource function
+/// buckets; used by [`Ctx::build_with`] to compute `async_surface_seen`.
+///
+/// The four Async* variants map to `async func` declarations in the
+/// WIT source (freestanding functions, resource methods, and static
+/// resource operations). A `Constructor(_)` is never async — the
+/// canonical ABI doesn't declare async constructors — so it's excluded
+/// even though a hypothetical future spec extension might revisit
+/// that.
+fn is_async_fn_kind(kind: &FunctionKind) -> bool {
+    matches!(
+        kind,
+        FunctionKind::AsyncFreestanding
+            | FunctionKind::AsyncMethod(_)
+            | FunctionKind::AsyncStatic(_)
+    )
 }
 
 fn walk_func(resolve: &Resolve, f: &Function, out: &mut IndexSet<TypeId>) {
@@ -1006,5 +1093,206 @@ mod tests {
             "foo",
         )
         .expect("plain sync signature must not bail");
+    }
+
+    // ── Phase C C1 async-surface detection ───────────────────────────
+    //
+    // `Ctx::build_with` sets `async_surface_seen = true` on any world
+    // whose reachable type closure contains future<T> / stream<T> OR
+    // whose function surface carries an Async* FunctionKind. Load-
+    // bearing for the sync-only invariant: the gated JS_P3_WAITABLES
+    // prelude is appended in the emitters (js.rs, transpile.rs) only
+    // when this flag is set, so a stray flip would mass re-bless the
+    // sync-only fixtures on the next test run. Cover the four positive
+    // triggers (top-level future in a return, top-level stream in a
+    // param, async freestanding, async method on a resource) and one
+    // negative-space case (sync signature over primitives).
+
+    fn build_ctx(wit_src: &str, world: &str) -> Ctx<'static> {
+        let resolve: &'static mut Resolve = Box::leak(Box::new(Resolve::default()));
+        let pkg = resolve
+            .push_str(Path::new("test.wit"), wit_src)
+            .expect("parse WIT");
+        let world_id = resolve.packages[pkg]
+            .worlds
+            .values()
+            .copied()
+            .find(|w| resolve.worlds[*w].name == world)
+            .unwrap_or_else(|| panic!("world `{world}` not found in fixture"));
+        Ctx::build(resolve, world_id).expect("build Ctx")
+    }
+
+    #[test]
+    fn async_surface_detected_on_top_level_future_return() {
+        let ctx = build_ctx(
+            r#"
+                package test:demo;
+                world w {
+                    export foo: func() -> future<u32>;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            ctx.async_surface_seen,
+            "top-level future<T> return must flip async_surface_seen"
+        );
+    }
+
+    #[test]
+    fn async_surface_detected_on_top_level_stream_param() {
+        let ctx = build_ctx(
+            r#"
+                package test:demo;
+                world w {
+                    export foo: func(s: stream<u8>);
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            ctx.async_surface_seen,
+            "top-level stream<T> param must flip async_surface_seen"
+        );
+    }
+
+    #[test]
+    fn async_surface_detected_on_async_freestanding() {
+        let ctx = build_ctx(
+            r#"
+                package test:demo;
+                world w {
+                    export foo: async func(x: u32) -> u32;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            ctx.async_surface_seen,
+            "async func on the export surface must flip async_surface_seen"
+        );
+    }
+
+    #[test]
+    fn async_surface_detected_on_async_method_via_interface() {
+        // Interface-owned resource with an async method — the flag
+        // needs to reach into `iface.functions` (world.exports carries
+        // only the interface reference, not the resource's methods).
+        let ctx = build_ctx(
+            r#"
+                package test:demo;
+                interface i {
+                    resource r {
+                        step: async func() -> u32;
+                    }
+                }
+                world w {
+                    export i;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            ctx.async_surface_seen,
+            "async method on an interface-owned resource must flip async_surface_seen"
+        );
+    }
+
+    #[test]
+    fn async_surface_off_on_sync_only_world() {
+        let ctx = build_ctx(
+            r#"
+                package test:demo;
+                world w {
+                    record r { a: u32, b: string }
+                    export foo: func(x: r) -> list<u8>;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            !ctx.async_surface_seen,
+            "sync-only world must NOT flip async_surface_seen — else JS_P3_WAITABLES leaks into every sync fixture"
+        );
+    }
+
+    // ── Emitted-body inspection: JS_P3_WAITABLES gates on
+    // async_surface_seen. Load-bearing for docs/design-async-phase-c.md
+    // §Step 2: C1 test plan ("fixture 40 contains the new gated block;
+    // fixture 03 does not"). Rather than reading the on-disk snapshot
+    // (which is a downstream artefact), invoke the emitter directly on
+    // the corresponding WIT source and assert against its output. The
+    // snapshot test suite (`tests/snapshots.rs`) still locks the whole
+    // .mjs byte-for-byte; this test locks the SEMANTIC gate.
+
+    fn emit_js(wit_src: &str, world: &str) -> String {
+        let mut resolve = Resolve::default();
+        let pkg = resolve
+            .push_str(Path::new("test.wit"), wit_src)
+            .expect("parse WIT");
+        let world_id = resolve.packages[pkg]
+            .worlds
+            .values()
+            .copied()
+            .find(|w| resolve.worlds[*w].name == world)
+            .unwrap_or_else(|| panic!("world `{world}` not found in fixture"));
+        crate::emit::js::emit(&resolve, world_id).expect("emit js")
+    }
+
+    #[test]
+    fn p3_waitables_prelude_emitted_for_fixture_40_shape() {
+        // Same WIT shape as tests/fixtures/40-future-scalar.wit.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export do-work: async func() -> future<u32>;
+                    import produce: async func() -> future<u32>;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            js.contains("_makeReadableFuture") && js.contains("_makeWritableFuture"),
+            "fixture-40-shape emit must contain the P3 endpoint accessors"
+        );
+        assert!(
+            js.contains("_bridgeEndpoint"),
+            "fixture-40-shape emit must contain the cross-scope bridge stub"
+        );
+        assert!(
+            js.contains("Phase C P3 waitables (Option A split"),
+            "fixture-40-shape emit must contain the gated-prelude banner"
+        );
+    }
+
+    #[test]
+    fn p3_waitables_prelude_absent_for_fixture_03_shape() {
+        // Same WIT shape as tests/fixtures/03-string-in.wit.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export log: func(msg: string);
+                }
+            "#,
+            "w",
+        );
+        // Every JS_P3_WAITABLES-scoped identifier must be absent —
+        // the sync-only invariant. If any of these leak, the sync
+        // snapshot suite would mass re-bless.
+        for needle in [
+            "_makeReadableFuture",
+            "_makeWritableFuture",
+            "_makeReadableStream",
+            "_makeWritableStream",
+            "_bridgeEndpoint",
+            "Phase C P3 waitables",
+        ] {
+            assert!(
+                !js.contains(needle),
+                "sync-only fixture-03-shape emit leaked `{needle}` — sync invariant broken"
+            );
+        }
     }
 }
