@@ -298,7 +298,7 @@ pub mod internal;
 /// guest customizes it through `wasi-ctx-builder`.
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::GuestStoreState. Scheduled for removal in 2.0."
+    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::GuestStoreState. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
 )]
 pub struct GuestStoreState {
     /// Preview-1 WASI ctx used by any core-wasm module the guest instantiates
@@ -706,7 +706,7 @@ use w::types::{Error, Mutability, ValType};
 /// worked example.
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::HostState. Scheduled for removal in 2.0."
+    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::HostState. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
 )]
 pub struct HostState {
     table: ResourceTable,
@@ -1130,7 +1130,7 @@ impl wasmtime_wasi::WasiView for HostState {
 /// Marker used to plumb `&mut HostState` through `bindgen!`'s `HasData` layer.
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use wasmos_runtime::internal::HostData. Scheduled for removal in 2.0."
+    note = "Low-level API — use wasmos_runtime::internal::HostData. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
 )]
 pub struct HostData;
 
@@ -1147,7 +1147,7 @@ impl HasData for HostData {
 /// HostState's bootstrap + caps at store creation).
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use wasmos_runtime::internal::GuestData. Scheduled for removal in 2.0."
+    note = "Low-level API — use wasmos_runtime::internal::GuestData. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
 )]
 pub struct GuestData;
 
@@ -1169,7 +1169,7 @@ impl HasData for GuestData {
 /// For a full-trust convenience use [`add_all_to_linker`].
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::add_to_linker. Scheduled for removal in 2.0."
+    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::add_to_linker. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
 )]
 pub fn add_to_linker<T: Send + 'static>(
     linker: &mut Linker<T>,
@@ -1238,7 +1238,7 @@ pub fn add_to_linker<T: Send + 'static>(
 /// via [`HostState::with_preopens`].
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::add_all_to_linker. Scheduled for removal in 2.0."
+    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::add_all_to_linker. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
 )]
 pub fn add_all_to_linker<T: Send + 'static>(
     linker: &mut Linker<T>,
@@ -1334,7 +1334,7 @@ pub fn add_bootstrap_infra_to_linker<T: Send + 'static>(
 /// ```
 #[deprecated(
     since = "0.2.0",
-    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::caps. Scheduled for removal in 2.0."
+    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::caps. Removal conditional (not scheduled) — see wasmos_runtime::internal for the two candidate resolutions."
 )]
 pub mod caps {
     use super::{host, HostData, HostState};
