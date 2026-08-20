@@ -203,6 +203,34 @@ pub fn emit_with_options(
     // `(imp_mod, imp_field)` to its WIT `(ns, fn_name)`; and strictly
     // before `emit_module_byte_blobs`, which base64-embeds whatever
     // bytes we leave on `tree.core_modules`.
+    //
+    // Dual mode (PR 4): snapshot the pristine bytes into a sidecar
+    // map BEFORE the transform mutates `m.bytes`. The sidecar keys by
+    // `(component_path, index_in_component)` — the same tuple
+    // `emit_module_byte_blobs` iterates on — so the two-blob emitter
+    // can pair each transformed blob with its pristine counterpart.
+    // Only allocated when `ships_both_module_variants()`; Asyncify
+    // and None allocate zero pristine bytes.
+    let mut pristine_by_slot: HashMap<(Vec<u32>, u32), Vec<u8>> = HashMap::new();
+    if ctx.options.async_fallback.ships_both_module_variants() {
+        pristine_by_slot.reserve(tree.core_modules.len());
+        for m in tree.core_modules.iter() {
+            pristine_by_slot.insert(
+                (m.component_path.clone(), m.index_in_component),
+                m.bytes.clone(),
+            );
+        }
+        // Silent-correctness guard: a walker fix that starts producing
+        // duplicate (component_path, index_in_component) tuples would
+        // silently drop pristine entries and the second-blob emit would
+        // fall back to the transformed bytes — indistinguishable from
+        // Asyncify-single-blob at runtime.
+        debug_assert_eq!(
+            pristine_by_slot.len(),
+            tree.core_modules.len(),
+            "pristine sidecar dropped an entry — non-unique (component_path, index_in_component)?"
+        );
+    }
     if ctx.options.async_fallback.needs_asyncify_transform() {
         // Wasm64 policy: Asyncify's descriptor layout is wasm32-only
         // (i32 `current_ptr`, i32 `asyncify_start_unwind` param); the
