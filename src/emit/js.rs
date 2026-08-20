@@ -1009,6 +1009,15 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         writeln!(out, "        memory: _memory,")?;
         writeln!(out, "        realloc: _realloc,")?;
         writeln!(out, "    }});")?;
+        // Phase C C6a — per-instance scheduler map. Substrate for C6b
+        // (async intrinsics routed by instance handle) and C6d (cross-
+        // scope bridge waitable). For a single-instance shape the map
+        // has exactly one entry and the ambient `_scheduler` alias
+        // above is byte-identical to `_lookupScheduler(_schedulers,
+        // _instance)`. See docs/design-async-phase-c6a-scheduler-map.md
+        // §Step 2.
+        writeln!(out, "    const _schedulers = new Map();")?;
+        writeln!(out, "    _schedulers.set(_instance, _scheduler);")?;
     }
 
     let has_exported = ctx.resources.iter().any(|r| r.exported);
