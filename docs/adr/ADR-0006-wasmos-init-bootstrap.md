@@ -1,6 +1,6 @@
 # ADR-0006 — WasmOS Bootstrap and Initialization (`wasmos-init`)
 
-- Status: **Accepted** (architecture; phased implementation begins now)
+- **Status:** Accepted (architecture; phased implementation begins now)
 - Date: 2026-07-25
 - Depends on: [ADR-0001 capability-resolved assembly](0001-capability-resolved-assembly.md),
   [ADR-0002 FC admission integration](0002-fc-admission-integration.md),

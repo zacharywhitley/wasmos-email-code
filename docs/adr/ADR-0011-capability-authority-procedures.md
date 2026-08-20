@@ -1,6 +1,6 @@
 # ADR 0011 — Capability-authority procedure surface
 
-- **Status:** Proposed
+- **Status:** Accepted (S1-S8 landed; S7 enforce-flip guarded per body)
 - **Date:** 2026-08-01
 - **Supersedes:** —
 - **Superseded by:** —

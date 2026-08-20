@@ -1,6 +1,6 @@
 # ADR 0025 — Identity-addressed transport with iroh as first non-HTTP provider
 
-- **Status:** Proposed
+- **Status:** Accepted (S1-S3, S6, S7, S8 landed per body; S4 continuity uplift + S5 browser lane pending on external substrates)
 - **Date:** 2026-08-07
 - **Supersedes:** —
 - **Superseded by:** —

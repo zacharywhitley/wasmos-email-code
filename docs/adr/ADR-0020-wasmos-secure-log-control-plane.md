@@ -1,6 +1,6 @@
 # ADR 0020 — `wasmos:secure-log@0.1.0` — WIT stabilization for the audit administrative control plane
 
-- **Status:** Proposed
+- **Status:** Accepted (rollout landed; provider component shape-baseline landed as follow-up)
 - **Date:** 2026-08-03
 - **Supersedes:** —
 - **Superseded by:** —

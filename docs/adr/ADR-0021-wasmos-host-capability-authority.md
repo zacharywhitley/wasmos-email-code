@@ -1,6 +1,6 @@
 # ADR 0021 — `wasmos:host/capability-authority@0.1.0` — runtime-attested grant checks for wasm-guests
 
-- **Status:** Proposed
+- **Status:** Accepted (WIT + provider landed; runtime host-side caps::host_capability_authority still pending)
 - **Date:** 2026-08-04
 - **Supersedes:** —
 - **Superseded by:** —

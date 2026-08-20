@@ -1,6 +1,6 @@
 # ADR 0013 — Scheduler procedure surface (`wasmos.scheduler.*`)
 
-- **Status:** Proposed
+- **Status:** Accepted (S1-S2 landed; S3+ superseded by ADR-0015 Chronos)
 - **Date:** 2026-08-01
 - **Supersedes:** —
 - **Superseded by:** —

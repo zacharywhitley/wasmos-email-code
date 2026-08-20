@@ -1,6 +1,6 @@
 # ADR 0018 — `wasmos:host/invocation-context@0.1.0` — runtime-attested per-call identity
 
-- **Status:** Proposed
+- **Status:** Accepted (WIT + provider + host-side impl all landed)
 - **Date:** 2026-08-03
 - **Supersedes:** —
 - **Superseded by:** —

@@ -1,6 +1,6 @@
 # ADR 0016 — `wasmos:audit@0.1.0` — WIT stabilization for guest-facing audit submission
 
-- **Status:** Proposed
+- **Status:** Accepted (single-step rollout landed; graduation follow-ups closed via ADR-0020)
 - **Date:** 2026-08-02
 - **Supersedes:** — (graduation of a draft, not a redesign)
 - **Superseded by:** —

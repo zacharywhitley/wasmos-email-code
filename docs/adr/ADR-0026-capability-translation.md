@@ -1,6 +1,6 @@
 # ADR 0026 — Capability translation: WIT labels → wasmos grants
 
-- **Status:** Proposed
+- **Status:** Accepted (F.1-F.7 + F.5b/c + F.6a-e all landed 2026-08; workload E2E positive on both build variants per commit 5781d5d)
 - **Date:** 2026-08-08
 - **Supersedes:** —
 - **Superseded by:** —

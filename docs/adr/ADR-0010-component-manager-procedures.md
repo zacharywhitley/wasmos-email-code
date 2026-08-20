@@ -1,6 +1,6 @@
 # ADR 0010 — Component manager procedure surface (`wasmos.components.*`)
 
-- **Status:** Proposed
+- **Status:** Accepted (Slices A-E + Task-20 landed; Slice F merges into ADR-0026 rollout)
 - **Date:** 2026-08-01
 - **Supersedes:** —
 - **Superseded by:** —

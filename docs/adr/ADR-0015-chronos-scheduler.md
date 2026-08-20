@@ -1,6 +1,6 @@
 # ADR 0015 — Chronos: durable scheduler with typed WIT world
 
-- **Status:** Proposed
+- **Status:** Accepted (S0-S7 landed with per-slice follow-ups tracked inline; S6 snapshot install deferred)
 - **Date:** 2026-08-01
 - **Supersedes:** — (partial-supersede of ADR-0013's Slice-S6 planned scope; see §Rationale)
 - **Superseded by:** —
