@@ -5082,15 +5082,33 @@ fn emit_transpile_instantiate(
 
     // Exports.
     writeln!(out, "    const _exports = {{}};")?;
+    // Task #16 (Phase B export auto-wrap, option (a)): mirror the
+    // Consumer emit's `_driver.invoke(...)` wrap so callers can
+    // `await exports.<name>(...)` on both JSPI and Asyncify hosts
+    // without threading through `exports._driver.invoke(raw)` by hand.
+    // The classifier collapses to the pre-Task-#16 shape under
+    // `AsyncFallback::None` so JSPI-only fixtures remain
+    // byte-identical (see
+    // docs/design-async-phase-b-export-autowrap.md §Snapshot churn).
+    // Transpile currently binds a single module-scope `_driver`
+    // (single-core-instance snapshots); the design's `_drivers[<i>]`
+    // per-owning-instance name is a future extension when multi-core
+    // wire-up lands.
+    let auto_wrap = ctx.options.should_auto_wrap_exports();
+    let (wrap_open, wrap_close) = if auto_wrap {
+        ("_driver.invoke(", ")")
+    } else {
+        ("", "")
+    };
     for (name, f) in &ctx.export_funcs {
         let prefix = if f.kind.is_async() { "async " } else { "" };
         writeln!(
             out,
-            "    _exports[{}] = {prefix}(...args) => {{",
+            "    _exports[{}] = {wrap_open}{prefix}(...args) => {{",
             js_string(name)
         )?;
         emit_export_body(ctx, name, f, "        ", out)?;
-        writeln!(out, "    }};")?;
+        writeln!(out, "    }}{wrap_close};")?;
     }
     for g in &ctx.export_ifaces {
         writeln!(out, "    _exports[{}] = {{}};", js_string(&g.ns))?;
@@ -5099,12 +5117,12 @@ fn emit_transpile_instantiate(
             let prefix = if f.kind.is_async() { "async " } else { "" };
             writeln!(
                 out,
-                "    _exports[{}][{}] = {prefix}(...args) => {{",
+                "    _exports[{}][{}] = {wrap_open}{prefix}(...args) => {{",
                 js_string(&g.ns),
                 js_string(fname)
             )?;
             emit_export_body(ctx, &core_name, f, "        ", out)?;
-            writeln!(out, "    }};")?;
+            writeln!(out, "    }}{wrap_close};")?;
         }
     }
     writeln!(

@@ -838,9 +838,9 @@ export async function instantiate(imports = {}) {
     _scopeRealloc["root"] = _realloc;
     _instance.exports["call"] = _instances[1]["call"];
     const _exports = {};
-    _exports["call"] = (...args) => {
+    _exports["call"] = _driver.invoke((...args) => {
         return ((_instance.exports["call"]((args[0]) | 0)) >>> 0);
-    };
+    });
     Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     Object.defineProperty(_exports, "_instances", { value: _instances, enumerable: false });
     Object.defineProperty(_exports, "_driver", { value: _driver, enumerable: false });

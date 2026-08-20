@@ -170,6 +170,25 @@ pub struct EmitOptions {
     pub async_fallback: AsyncFallback,
 }
 
+impl EmitOptions {
+    /// Task #16 (Phase B export auto-wrap classifier — option (a)):
+    /// true iff every emitted `_exports[<name>]` should be wrapped
+    /// through the per-instance `_driver.invoke(...)` façade at emit
+    /// time.
+    ///
+    /// Gates on the SAME pair of conditions the wrap-site emission
+    /// (`emit::js::emit_instantiate` /
+    /// `emit::transpile::emit_transpile_instantiate`) checks — the
+    /// user has (i) supplied at least one `--async-imports` matcher
+    /// and (ii) picked a non-None fallback. `None` mode intentionally
+    /// stays byte-invariant so JSPI-only fixtures do not drift; see
+    /// docs/design-async-phase-b-export-autowrap.md §Scope
+    /// "AsyncFallback::None" and §Emit shape.
+    pub fn should_auto_wrap_exports(&self) -> bool {
+        self.async_fallback != AsyncFallback::None && !self.async_imports.is_empty()
+    }
+}
+
 /// Which side of the wasm/JS boundary the emitted code sits on.
 ///
 /// A single WIT interface has three possible JS emissions:

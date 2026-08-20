@@ -968,11 +968,30 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     }
 
     writeln!(out, "    const _exports = {{}};")?;
+    // Task #16 (Phase B export auto-wrap, option (a)): when the user
+    // has opted into `--async-imports` + a non-None fallback, every
+    // `_exports[<name>]` closure is wrapped through the per-instance
+    // `_driver.invoke(...)` façade so JS callers can just
+    // `await exports.<name>(...)` without knowing about the driver.
+    // Byte-invariant when the classifier is off — the `wrap_open` /
+    // `wrap_close` pair collapses to empty strings and the emit shape
+    // is identical to the pre-Task-#16 output. See
+    // docs/design-async-phase-b-export-autowrap.md §Emit shape.
+    let auto_wrap = ctx.options.should_auto_wrap_exports();
+    let (wrap_open, wrap_close) = if auto_wrap {
+        ("_driver.invoke(", ")")
+    } else {
+        ("", "")
+    };
     for (name, f) in &ctx.export_funcs {
         let prefix = if f.kind.is_async() { "async " } else { "" };
-        writeln!(out, "    _exports[{}] = {prefix}(...args) => {{", js_string(name))?;
+        writeln!(
+            out,
+            "    _exports[{}] = {wrap_open}{prefix}(...args) => {{",
+            js_string(name)
+        )?;
         emit_export_body(ctx, name, f, "        ", out)?;
-        writeln!(out, "    }};")?;
+        writeln!(out, "    }}{wrap_close};")?;
     }
     for g in &ctx.export_ifaces {
         writeln!(out, "    _exports[{}] = {{}};", js_string(&g.ns))?;
@@ -994,12 +1013,12 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             let prefix = if f.kind.is_async() { "async " } else { "" };
             writeln!(
                 out,
-                "    _exports[{}][{}] = {prefix}(...args) => {{",
+                "    _exports[{}][{}] = {wrap_open}{prefix}(...args) => {{",
                 js_string(&g.ns),
                 js_string(fname)
             )?;
             emit_export_body(ctx, &core_name, f, "        ", out)?;
-            writeln!(out, "    }};")?;
+            writeln!(out, "    }}{wrap_close};")?;
         }
     }
     for r in &ctx.resources {
