@@ -1041,6 +1041,26 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             "    Object.defineProperty(_exports, \"_driver\", {{ value: _driver, enumerable: false }});"
         )?;
     }
+
+    // PR 4 — mirror the transpile-role `_activeSuspensionBackend`
+    // seam (src/emit/transpile.rs, same gate + shape) onto the
+    // Consumer emit's returned `_exports` so introspection drivers
+    // (tests/asyncify/run-consumer.mjs, dual-probe.mjs) can observe
+    // the chosen backend without instantiating anything else. Unlike
+    // transpile, Consumer never ships both module variants (the caller
+    // hands us a pre-compiled `WebAssembly.Module`), so there is no
+    // pre-compile `_preferredBackend` to reflect — the value is always
+    // the post-instantiate `_selectSuspensionBackend(_instance)` answer
+    // already computed above as `_backend`. Non-enumerable, same
+    // discipline as `_instance` / `_driver`. Emitted only when
+    // `--async-imports` non-empty (else no suspension registry is
+    // inlined and there is no backend to report).
+    if !ctx.options.async_imports.is_empty() {
+        writeln!(
+            out,
+            "    Object.defineProperty(_exports, \"_activeSuspensionBackend\", {{ value: _backend, enumerable: false }});"
+        )?;
+    }
     // `_hostResources` exposes insert-into-handle-table helpers for
     // imported resources that have no `[constructor]` in the WIT. Those
     // resources are conceptually "host-created" — e.g. `wasi:http/types`
