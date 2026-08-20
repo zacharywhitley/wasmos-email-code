@@ -1208,7 +1208,55 @@ enum CanonFunctionWiring {
     Lower {
         options: CanonOptions,
     },
+    /// Phase C — any of the wide P3 intrinsic set. Inert at C2 — no
+    /// downstream consumer yet. See docs/design-async-phase-c2-canon-options.
+    AsyncIntrinsic {
+        kind: AsyncIntrinsicKind,
+        core_func_index: u32,
+        options: CanonOptions,
+    },
     Other,
+}
+
+/// Phase C — flat enum for the P3 canonical async intrinsic set as
+/// pinned by wasmparser 0.254. Field names track the wasmparser variants
+/// verbatim aside from `memory` -> `memory_core_index` (matches
+/// CanonOptions.memory_core_index) and ValType -> u8 (raw wasm valtype
+/// byte encoding). Inert at C2 — no downstream consumer.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+enum AsyncIntrinsicKind {
+    TaskReturn,
+    TaskCancel,
+    SubtaskDrop,
+    SubtaskCancel { async_: bool },
+    BackpressureInc,
+    BackpressureDec,
+    ContextGet { ty: u8, slot: u32 },
+    ContextSet { ty: u8, slot: u32 },
+    ThreadYield { cancellable: bool },
+    WaitableSetNew,
+    WaitableSetDrop,
+    WaitableJoin,
+    WaitableSetWait { cancellable: bool, memory_core_index: u32 },
+    WaitableSetPoll { cancellable: bool, memory_core_index: u32 },
+    FutureNew,
+    FutureRead,
+    FutureWrite,
+    FutureCancelRead { async_: bool },
+    FutureCancelWrite { async_: bool },
+    FutureDropReadable,
+    FutureDropWritable,
+    StreamNew,
+    StreamRead,
+    StreamWrite,
+    StreamCancelRead { async_: bool },
+    StreamCancelWrite { async_: bool },
+    StreamDropReadable,
+    StreamDropWritable,
+    ErrorContextNew,
+    ErrorContextDebugMessage,
+    ErrorContextDrop,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1408,6 +1456,57 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                 resource_type_index: resource,
                             });
                             scope.canon_functions.push(CanonFunctionWiring::Other);
+                        }
+                        // Phase C — P3 canonical async intrinsic set.
+                        // Each variant mints one new core func into
+                        // this scope's core-func space. We record the
+                        // freshly-allocated core-func index alongside
+                        // the intrinsic kind so future C3+ consumers
+                        // can dispatch. TODO(C3+): wire AsyncIntrinsic
+                        // emission.
+                        entry @ (CanonicalFunction::BackpressureInc
+                        | CanonicalFunction::BackpressureDec
+                        | CanonicalFunction::TaskReturn { .. }
+                        | CanonicalFunction::TaskCancel
+                        | CanonicalFunction::ContextGet { .. }
+                        | CanonicalFunction::ContextSet { .. }
+                        | CanonicalFunction::SubtaskDrop
+                        | CanonicalFunction::SubtaskCancel { .. }
+                        | CanonicalFunction::ThreadYield { .. }
+                        | CanonicalFunction::WaitableSetNew
+                        | CanonicalFunction::WaitableSetWait { .. }
+                        | CanonicalFunction::WaitableSetPoll { .. }
+                        | CanonicalFunction::WaitableSetDrop
+                        | CanonicalFunction::WaitableJoin
+                        | CanonicalFunction::StreamNew { .. }
+                        | CanonicalFunction::StreamRead { .. }
+                        | CanonicalFunction::StreamWrite { .. }
+                        | CanonicalFunction::StreamCancelRead { .. }
+                        | CanonicalFunction::StreamCancelWrite { .. }
+                        | CanonicalFunction::StreamDropReadable { .. }
+                        | CanonicalFunction::StreamDropWritable { .. }
+                        | CanonicalFunction::FutureNew { .. }
+                        | CanonicalFunction::FutureRead { .. }
+                        | CanonicalFunction::FutureWrite { .. }
+                        | CanonicalFunction::FutureCancelRead { .. }
+                        | CanonicalFunction::FutureCancelWrite { .. }
+                        | CanonicalFunction::FutureDropReadable { .. }
+                        | CanonicalFunction::FutureDropWritable { .. }
+                        | CanonicalFunction::ErrorContextNew { .. }
+                        | CanonicalFunction::ErrorContextDebugMessage { .. }
+                        | CanonicalFunction::ErrorContextDrop) => {
+                            let core_func_index =
+                                scope.core_func_provenance.len() as u32;
+                            let (kind, options) =
+                                map_async_intrinsic(entry);
+                            scope.core_func_provenance.push(CoreFuncProv::Other);
+                            scope.canon_functions.push(
+                                CanonFunctionWiring::AsyncIntrinsic {
+                                    kind,
+                                    core_func_index,
+                                    options,
+                                },
+                            );
                         }
                         _ => {
                             scope.canon_functions.push(CanonFunctionWiring::Other);
@@ -2910,6 +3009,132 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
         }
     }
     Ok(())
+}
+
+/// Convert a wasmparser `ValType` to its raw wasm binary encoding byte.
+/// Phase C — used to store `ContextGet`/`ContextSet` slot types on
+/// `AsyncIntrinsicKind` without pulling wasmparser into every consumer.
+/// Non-numeric types collapse to 0; today the validator only accepts
+/// `I32`/`I64` for context slots.
+fn valtype_to_u8(v: wasmparser::ValType) -> u8 {
+    match v {
+        wasmparser::ValType::I32 => 0x7f,
+        wasmparser::ValType::I64 => 0x7e,
+        wasmparser::ValType::F32 => 0x7d,
+        wasmparser::ValType::F64 => 0x7c,
+        wasmparser::ValType::V128 => 0x7b,
+        wasmparser::ValType::Ref(_) => 0,
+    }
+}
+
+/// Phase C — map a wasmparser `CanonicalFunction` async-intrinsic
+/// variant to the emitter-local `AsyncIntrinsicKind` + `CanonOptions`.
+/// Only the P3 intrinsic set is handled here; the caller filters other
+/// variants (Lift/Lower/Resource*/thread.*/…). The mapping is inert at
+/// C2 — no consumer yet. TODO(C3+): wire AsyncIntrinsic emission.
+fn map_async_intrinsic(
+    entry: CanonicalFunction,
+) -> (AsyncIntrinsicKind, CanonOptions) {
+    use AsyncIntrinsicKind as K;
+    match entry {
+        CanonicalFunction::BackpressureInc => (K::BackpressureInc, CanonOptions::default()),
+        CanonicalFunction::BackpressureDec => (K::BackpressureDec, CanonOptions::default()),
+        CanonicalFunction::TaskReturn { options, .. } => {
+            (K::TaskReturn, read_canon_options(&options))
+        }
+        CanonicalFunction::TaskCancel => (K::TaskCancel, CanonOptions::default()),
+        CanonicalFunction::ContextGet { ty, slot } => (
+            K::ContextGet {
+                ty: valtype_to_u8(ty),
+                slot,
+            },
+            CanonOptions::default(),
+        ),
+        CanonicalFunction::ContextSet { ty, slot } => (
+            K::ContextSet {
+                ty: valtype_to_u8(ty),
+                slot,
+            },
+            CanonOptions::default(),
+        ),
+        CanonicalFunction::SubtaskDrop => (K::SubtaskDrop, CanonOptions::default()),
+        CanonicalFunction::SubtaskCancel { async_ } => {
+            (K::SubtaskCancel { async_ }, CanonOptions::default())
+        }
+        CanonicalFunction::ThreadYield { cancellable } => {
+            (K::ThreadYield { cancellable }, CanonOptions::default())
+        }
+        CanonicalFunction::WaitableSetNew => (K::WaitableSetNew, CanonOptions::default()),
+        CanonicalFunction::WaitableSetWait { cancellable, memory } => (
+            K::WaitableSetWait {
+                cancellable,
+                memory_core_index: memory,
+            },
+            CanonOptions::default(),
+        ),
+        CanonicalFunction::WaitableSetPoll { cancellable, memory } => (
+            K::WaitableSetPoll {
+                cancellable,
+                memory_core_index: memory,
+            },
+            CanonOptions::default(),
+        ),
+        CanonicalFunction::WaitableSetDrop => (K::WaitableSetDrop, CanonOptions::default()),
+        CanonicalFunction::WaitableJoin => (K::WaitableJoin, CanonOptions::default()),
+        CanonicalFunction::StreamNew { .. } => (K::StreamNew, CanonOptions::default()),
+        CanonicalFunction::StreamRead { options, .. } => {
+            (K::StreamRead, read_canon_options(&options))
+        }
+        CanonicalFunction::StreamWrite { options, .. } => {
+            (K::StreamWrite, read_canon_options(&options))
+        }
+        CanonicalFunction::StreamCancelRead { async_, .. } => {
+            (K::StreamCancelRead { async_ }, CanonOptions::default())
+        }
+        CanonicalFunction::StreamCancelWrite { async_, .. } => {
+            (K::StreamCancelWrite { async_ }, CanonOptions::default())
+        }
+        CanonicalFunction::StreamDropReadable { .. } => {
+            (K::StreamDropReadable, CanonOptions::default())
+        }
+        CanonicalFunction::StreamDropWritable { .. } => {
+            (K::StreamDropWritable, CanonOptions::default())
+        }
+        CanonicalFunction::FutureNew { .. } => (K::FutureNew, CanonOptions::default()),
+        CanonicalFunction::FutureRead { options, .. } => {
+            (K::FutureRead, read_canon_options(&options))
+        }
+        CanonicalFunction::FutureWrite { options, .. } => {
+            (K::FutureWrite, read_canon_options(&options))
+        }
+        CanonicalFunction::FutureCancelRead { async_, .. } => {
+            (K::FutureCancelRead { async_ }, CanonOptions::default())
+        }
+        CanonicalFunction::FutureCancelWrite { async_, .. } => {
+            (K::FutureCancelWrite { async_ }, CanonOptions::default())
+        }
+        CanonicalFunction::FutureDropReadable { .. } => {
+            (K::FutureDropReadable, CanonOptions::default())
+        }
+        CanonicalFunction::FutureDropWritable { .. } => {
+            (K::FutureDropWritable, CanonOptions::default())
+        }
+        CanonicalFunction::ErrorContextNew { options } => {
+            (K::ErrorContextNew, read_canon_options(&options))
+        }
+        CanonicalFunction::ErrorContextDebugMessage { options } => {
+            (K::ErrorContextDebugMessage, read_canon_options(&options))
+        }
+        CanonicalFunction::ErrorContextDrop => (K::ErrorContextDrop, CanonOptions::default()),
+        // Callers pre-filter to only pass the P3 intrinsic subset —
+        // anything else (Lift/Lower/Resource*/thread.*/spawn/etc.) is
+        // handled by dedicated arms above the delegating call site.
+        // Reaching here means the caller filter drifted from this
+        // helper: fail loud so C3+ maintenance keeps them in lockstep.
+        other => unreachable!(
+            "map_async_intrinsic reached with non-async-intrinsic variant: {other:?}"
+        ),
+    }
 }
 
 fn read_canon_options(opts: &[CanonicalOption]) -> CanonOptions {
