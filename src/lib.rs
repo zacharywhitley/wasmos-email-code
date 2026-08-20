@@ -28,6 +28,13 @@ pub use emit::typed_client::{generate as generate_typed_client, GeneratedClient}
 #[doc(hidden)]
 pub use emit::transpile::wiring_reverse_lookup_for_test;
 
+// Walk-correctness #3 Step 10 test-only escape hatch — derive the
+// Asyncify `--pass-arg=asyncify-imports@…` allow-list from a raw
+// component + `--async-imports` spec set, without running wasm-opt.
+// `#[doc(hidden)]` on the definition — not part of the semver surface.
+#[doc(hidden)]
+pub use emit::transpile::asyncify_allowlist_for_test;
+
 pub struct Generated {
     pub world_name: String,
     pub js: String,

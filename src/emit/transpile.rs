@@ -221,7 +221,7 @@ pub fn emit_with_options(
         #[cfg(feature = "asyncify")]
         {
             let async_names = onlylist_from_wiring(
-                &ctx,
+                Some(&ctx),
                 &tree,
                 &wiring,
                 &ctx.options.async_imports,
@@ -3761,9 +3761,13 @@ fn resolve_instance_indirection_to_scope(
 /// Returns `Ok(vec![])` when the matcher is empty; the caller uses
 /// that to skip the Binaryen invocation entirely (Asyncify with an
 /// empty import list would still pay the pre/post -O2 wall-clock cost).
-#[cfg(feature = "asyncify")]
+///
+/// Compiled unconditionally (independent of the `asyncify` cargo
+/// feature) so the walk-correctness #3 allow-list-shape tests can
+/// assert the union-over-activations invariant even on CI builds
+/// without wasm-opt bundled.
 fn onlylist_from_wiring(
-    _ctx: &Ctx<'_>,
+    _ctx: Option<&Ctx<'_>>,
     tree: &ComponentTree,
     wiring: &Wiring,
     matcher: &crate::emit::async_imports::AsyncImports,
@@ -3870,6 +3874,35 @@ pub fn wiring_reverse_lookup_for_test(
         .resolve_core_import_to_wit(comp_path, local_core_inst_idx, imp_mod, imp_field)
         .map(|set| set.iter().cloned().collect())
         .unwrap_or_default())
+}
+
+/// Walk-correctness #3 Step 10 test-only escape hatch. Derives the
+/// Asyncify allow-list (the `"<mod>.<field>"` strings that would be
+/// passed to `wasm-opt --pass-arg=asyncify-imports@…`) from a raw
+/// component + `--async-imports` spec set, without running wasm-opt.
+///
+/// Always compiled — the `asyncify` cargo feature only gates the
+/// actual Binaryen invocation. The derivation itself is pure walker
+/// code and asserting on its output on every CI job keeps the
+/// union-over-activations invariant honest.
+///
+/// **Unstable — test-only.** Not part of the semver surface.
+#[doc(hidden)]
+pub fn asyncify_allowlist_for_test(
+    component_bytes: &[u8],
+    specs: &[&str],
+) -> Result<Vec<String>> {
+    let tree = walk(component_bytes)
+        .map_err(|e| anyhow!("component walker: {e}"))?;
+    let mut wiring = extract_wiring(component_bytes)
+        .context("failed to extract wiring")?;
+    detect_deferred_starts(&tree, &mut wiring)
+        .context("failed to detect deferred start invocations")?;
+    populate_core_import_provenance(&tree, &mut wiring)
+        .context("failed to populate core-import provenance map")?;
+    let matcher = crate::emit::async_imports::AsyncImports::from_specs(specs.iter().copied())
+        .context("failed to parse --async-imports specs")?;
+    onlylist_from_wiring(None, &tree, &wiring, &matcher)
 }
 
 /// Extract the shim's import [0] field name from the raw core-module
