@@ -412,6 +412,32 @@ until Phase C C6 (docs/design-async-phase-c.md §Step 8)"
 }
 
 // -----------------------------------------------------------------
+// Phase C C4 — scheduler-owned endpoint tables.
+//
+// Kept separate from the C1 endpoint accessor stubs above. Populated
+// and consumed by the scheduler methods in JS_P3_SCHEDULER (this same
+// gated prelude group). C5a wires the wrapper emit sites onto these;
+// at C4 the tables exist and the scheduler exposes futureNew / read /
+// write / drop methods but nothing in wrapper bodies references them.
+// -----------------------------------------------------------------
+
+// Endpoint record shapes (all live inside the scheduler's per-instance
+// unified _waitables handle table established at C3, tagged by WK_*):
+//   Future readable: { kind: WK_FUTURE_READ,  side: "readable", state, pending, elemLift }
+//   Future writable: { kind: WK_FUTURE_WRITE, side: "writable", state, pending, elemLower }
+//   Stream readable: { kind: WK_STREAM_READ,  side: "readable", state, pendingRead,  elemLift }
+//   Stream writable: { kind: WK_STREAM_WRITE, side: "writable", state, pendingWrite, elemLower, closedCode }
+// state values: "open" | "closing" | "closed"
+// pending / pendingRead / pendingWrite: null or { ptr, cap, resolve }
+
+// Error-context refcount slot: { message: string, refcount: i32 }.
+// Distinct from _errCtxTable in JS_RUNTIME (which is refcount-less;
+// C5a-b will migrate wrapper sites to this refcounted table). Kept at
+// module scope because error-contexts are not owned by any single
+// scheduler activation.
+const _errCtxRefcountTable = _makeHandleTable();
+
+// -----------------------------------------------------------------
 // Phase C P3 scheduler (gated on async_surface_seen).
 //
 // Task / Waitable / WaitableSet / Scheduler classes plus wire codes.
@@ -722,6 +748,250 @@ class Scheduler {
     _dropWaitable(idx) {
         const entry = this._waitables.get(idx);
         if (entry) { entry.waitable.dispose?.(); this._waitables.remove(idx); }
+    }
+
+    // -----------------------------------------------------------------
+    // Phase C C4 — canon future.* / stream.* / error-context.*
+    // endpoint methods.
+    //
+    // Registered on the scheduler's unified _waitables table
+    // (kind-tagged per WK_*). Each endpoint pair (readable, writable)
+    // cross-links via `.peer` so a rendezvous on one side finds the
+    // parked counterpart on the other. No host-side ring buffer — the
+    // writer parks until a reader posts (parent design §F20).
+    //
+    // `elemDesc` is a { elemLift, elemLower } pair pinned at type-lower
+    // time by the C5a-emitted wrapper. Not consumed by any wrapper at
+    // C4 — this is surface-only.
+    //
+    // Signal payload code convention (matches the reference interpreter):
+    //   code === 0 → CLOSED (peer dropped)
+    //   code === 1 → OK / READY (element transferred)
+    //   code === 2 → CANCELLED (cancel-read / cancel-write raced)
+    // -----------------------------------------------------------------
+
+    // canon future.new — allocate a paired (readable, writable) endpoint,
+    // register both under the scheduler's unified _waitables table, and
+    // return the two handles as a two-element array.
+    futureNew(elemDesc) {
+        const readable = Object.assign(new Waitable(WK_FUTURE_READ), {
+            side: "readable",
+            rec: {
+                state: "open",
+                pending: null,             // { ptr, cap, resolve } | null
+                elemLift:  elemDesc.elemLift,
+                elemLower: elemDesc.elemLower,
+            },
+        });
+        const writable = Object.assign(new Waitable(WK_FUTURE_WRITE), {
+            side: "writable",
+            rec: {
+                state: "open",
+                pending: null,
+                elemLift:  elemDesc.elemLift,
+                elemLower: elemDesc.elemLower,
+            },
+        });
+        readable.peer = writable;
+        writable.peer = readable;
+        return [
+            this._registerWaitable(WK_FUTURE_READ,  readable),
+            this._registerWaitable(WK_FUTURE_WRITE, writable),
+        ];
+    }
+
+    // canon future.read — reader posts a { ptr, cap } and either takes
+    // a parked write immediately or parks awaiting one.
+    futureRead(readHandle, ptr, cap) {
+        const w = this._lookupWaitable(readHandle, WK_FUTURE_READ);
+        if (w.rec.state === "closed")
+            return Promise.resolve({ code: 0, closed: true });
+        // If the writer is already parked, rendezvous immediately.
+        if (w.peer.rec.pending) {
+            const src = w.peer.rec.pending;
+            w.rec.elemLift(this.memory, src.ptr, ptr);       // copy element
+            const resolveW = src.resolve;
+            w.peer.rec.pending = null;
+            // Signal the writer's completion and our own.
+            w.peer.signal(1);                                // EVENT_FUTURE_WRITE code=1
+            resolveW({ code: 1, closed: false });
+            return Promise.resolve({ code: 1, closed: false });
+        }
+        // Otherwise park until a writer posts.
+        return new Promise((resolve) => {
+            w.rec.pending = { ptr, cap, resolve };
+        });
+    }
+
+    // canon future.write — mirror of futureRead.
+    futureWrite(writeHandle, ptr, cap) {
+        const w = this._lookupWaitable(writeHandle, WK_FUTURE_WRITE);
+        if (w.rec.state === "closed")
+            return Promise.resolve({ code: 0, closed: true });
+        if (w.peer.rec.pending) {
+            const dst = w.peer.rec.pending;
+            w.rec.elemLower(this.memory, ptr, dst.ptr);
+            const resolveR = dst.resolve;
+            w.peer.rec.pending = null;
+            w.peer.signal(1);                                // EVENT_FUTURE_READ code=1
+            resolveR({ code: 1, closed: false });
+            return Promise.resolve({ code: 1, closed: false });
+        }
+        return new Promise((resolve) => {
+            w.rec.pending = { ptr, cap, resolve };
+        });
+    }
+
+    // canon future.drop-readable — close reader; signal writer CLOSED
+    // if still open; remove reader from the waitables table.
+    futureDropReadable(readHandle) {
+        const w = this._lookupWaitable(readHandle, WK_FUTURE_READ);
+        w.rec.state = "closed";
+        if (w.peer && w.peer.rec.state !== "closed") w.peer.signal(0);  // n=0 CLOSED
+        this._dropWaitable(readHandle);
+    }
+    // canon future.drop-writable — symmetric.
+    futureDropWritable(writeHandle) {
+        const w = this._lookupWaitable(writeHandle, WK_FUTURE_WRITE);
+        w.rec.state = "closed";
+        if (w.peer && w.peer.rec.state !== "closed") w.peer.signal(0);
+        this._dropWaitable(writeHandle);
+    }
+
+    // canon stream.new — mirror of futureNew, WK_STREAM_READ / WK_STREAM_WRITE.
+    // Per-side pending slots are named `pendingRead` / `pendingWrite`
+    // to keep the rendezvous match self-describing.
+    streamNew(elemDesc) {
+        const readable = Object.assign(new Waitable(WK_STREAM_READ), {
+            side: "readable",
+            rec: {
+                state: "open",
+                pendingRead: null,        // { ptr, cap, resolve } | null
+                elemLift:  elemDesc.elemLift,
+                elemLower: elemDesc.elemLower,
+            },
+        });
+        const writable = Object.assign(new Waitable(WK_STREAM_WRITE), {
+            side: "writable",
+            rec: {
+                state: "open",
+                pendingWrite: null,       // { ptr, n, resolve } | null
+                elemLift:  elemDesc.elemLift,
+                elemLower: elemDesc.elemLower,
+                closedCode: 0,
+            },
+        });
+        readable.peer = writable;
+        writable.peer = readable;
+        return [
+            this._registerWaitable(WK_STREAM_READ,  readable),
+            this._registerWaitable(WK_STREAM_WRITE, writable),
+        ];
+    }
+
+    // canon stream.read — rendezvous match with pendingWrite. Returns
+    // { n, closed } where `n` is the number of elements actually
+    // transferred (min of writer.n and reader.cap). No host-side ring
+    // buffer (§F20) — if no writer is parked the reader parks itself.
+    streamRead(readHandle, ptr, cap) {
+        const w = this._lookupWaitable(readHandle, WK_STREAM_READ);
+        if (w.rec.state === "closed")
+            return Promise.resolve({ n: 0, closed: true });
+        if (w.peer.rec.pendingWrite) {
+            const src = w.peer.rec.pendingWrite;
+            const nActual = Math.min(src.n | 0, cap | 0);
+            for (let i = 0; i < nActual; i++)
+                w.rec.elemLift(this.memory, src.ptr, ptr, i);
+            const resolveW = src.resolve;
+            w.peer.rec.pendingWrite = null;
+            w.peer.signal(1);                                // EVENT_STREAM_WRITE code=1
+            resolveW({ n: nActual, closed: false });
+            return Promise.resolve({ n: nActual, closed: false });
+        }
+        return new Promise((resolve) => {
+            w.rec.pendingRead = { ptr, cap, resolve };
+        });
+    }
+
+    // canon stream.write — mirror of streamRead.
+    streamWrite(writeHandle, ptr, n) {
+        const w = this._lookupWaitable(writeHandle, WK_STREAM_WRITE);
+        if (w.rec.state === "closed")
+            return Promise.resolve({ n: 0, closed: true });
+        if (w.peer.rec.pendingRead) {
+            const dst = w.peer.rec.pendingRead;
+            const nActual = Math.min(n | 0, dst.cap | 0);
+            for (let i = 0; i < nActual; i++)
+                w.rec.elemLower(this.memory, ptr, dst.ptr, i);
+            const resolveR = dst.resolve;
+            w.peer.rec.pendingRead = null;
+            w.peer.signal(1);                                // EVENT_STREAM_READ code=1
+            resolveR({ n: nActual, closed: false });
+            return Promise.resolve({ n: nActual, closed: false });
+        }
+        return new Promise((resolve) => {
+            w.rec.pendingWrite = { ptr, n, resolve };
+        });
+    }
+
+    // canon stream.cancel-read — wake pendingRead with CANCELLED
+    // sentinel, keep the endpoint alive so the reader may re-read.
+    streamCancelRead(readHandle) {
+        const w = this._lookupWaitable(readHandle, WK_STREAM_READ);
+        const p = w.rec.pendingRead;
+        if (!p) return;
+        w.rec.pendingRead = null;
+        p.resolve({ n: 0, closed: false, cancelled: true });
+    }
+    // canon stream.cancel-write — symmetric.
+    streamCancelWrite(writeHandle) {
+        const w = this._lookupWaitable(writeHandle, WK_STREAM_WRITE);
+        const p = w.rec.pendingWrite;
+        if (!p) return;
+        w.rec.pendingWrite = null;
+        p.resolve({ n: 0, closed: false, cancelled: true });
+    }
+
+    // canon stream.drop-readable — close reader; signal writer with
+    // n=0 CLOSED if still open; remove reader from the waitables table.
+    streamDropReadable(readHandle) {
+        const w = this._lookupWaitable(readHandle, WK_STREAM_READ);
+        w.rec.state = "closed";
+        if (w.peer && w.peer.rec.state !== "closed") w.peer.signal(0);  // n=0 CLOSED
+        this._dropWaitable(readHandle);
+    }
+    // canon stream.drop-writable — symmetric.
+    streamDropWritable(writeHandle) {
+        const w = this._lookupWaitable(writeHandle, WK_STREAM_WRITE);
+        w.rec.state = "closed";
+        if (w.peer && w.peer.rec.state !== "closed") w.peer.signal(0);
+        this._dropWaitable(writeHandle);
+    }
+
+    // canon error-context.new — allocate a fresh refcount=1 entry.
+    errorContextNew(msg) {
+        return _errCtxRefcountTable.insert({
+            message: String(msg ?? ""),
+            refcount: 1,
+        });
+    }
+    // canon error-context.debug-message — read-only accessor.
+    errorContextDebugMessage(handle) {
+        const e = _errCtxRefcountTable.get(handle);
+        return e ? e.message : "";
+    }
+    // canon error-context.drop — decrement refcount, free at zero.
+    errorContextDrop(handle) {
+        const e = _errCtxRefcountTable.get(handle);
+        if (!e) return;
+        e.refcount--;
+        if (e.refcount <= 0) _errCtxRefcountTable.remove(handle);
+    }
+    // Internal — called by wrapper lift/lower at C5a when the same
+    // handle is duplicated across the wire.
+    errorContextIncRef(handle) {
+        const e = _errCtxRefcountTable.get(handle);
+        if (e) e.refcount++;
     }
 
     // canon backpressure.inc / backpressure.dec — counter, trap on overflow.

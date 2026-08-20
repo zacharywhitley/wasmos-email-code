@@ -1402,4 +1402,88 @@ mod tests {
             );
         }
     }
+
+    // ── Emitted-body inspection: Phase C C4 scheduler endpoint methods.
+    // Load-bearing for docs/design-async-phase-c4-waitable-table-migration.md
+    // §Step 3 — the endpoint surface (futureNew / streamNew /
+    // errorContextNew &c.) must be present on any async-shape world and
+    // absent on any sync-only world. The snapshot suite locks the whole
+    // .mjs byte-for-byte; these tests lock the SEMANTIC gate on the C4
+    // endpoint methods themselves.
+
+    #[test]
+    fn p3_c4_endpoint_methods_present_for_fixture_40_shape() {
+        // Same WIT shape as tests/fixtures/40-future-scalar.wit.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export do-work: async func() -> future<u32>;
+                    import produce: async func() -> future<u32>;
+                }
+            "#,
+            "w",
+        );
+        // Scheduler endpoint methods emitted at C4 (plus the module-scope
+        // _errCtxRefcountTable and the tables-block banner). Each needle
+        // is a distinct grep-anchor into the C4 surface; if any goes
+        // missing the constant has regressed or emit-side wiring silently
+        // dropped a chunk.
+        for needle in [
+            "futureNew(elemDesc)",
+            "futureRead(readHandle",
+            "futureWrite(writeHandle",
+            "futureDropReadable(readHandle)",
+            "futureDropWritable(writeHandle)",
+            "streamNew(elemDesc)",
+            "streamRead(readHandle",
+            "streamWrite(writeHandle",
+            "streamCancelRead(readHandle)",
+            "streamCancelWrite(writeHandle)",
+            "streamDropReadable(readHandle)",
+            "streamDropWritable(writeHandle)",
+            "errorContextNew(msg)",
+            "errorContextDebugMessage(handle)",
+            "errorContextDrop(handle)",
+            "errorContextIncRef(handle)",
+            "_errCtxRefcountTable = _makeHandleTable()",
+            "Phase C C4 — scheduler-owned endpoint tables",
+        ] {
+            assert!(
+                js.contains(needle),
+                "fixture-40-shape emit must contain C4 endpoint marker `{needle}`"
+            );
+        }
+    }
+
+    #[test]
+    fn p3_c4_endpoint_methods_absent_for_fixture_03_shape() {
+        // Same WIT shape as tests/fixtures/03-string-in.wit.
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export log: func(msg: string);
+                }
+            "#,
+            "w",
+        );
+        // Every C4-scoped identifier must be absent — the sync-only
+        // invariant. If any of these leak, the sync snapshot suite would
+        // mass re-bless.
+        for needle in [
+            "futureNew",
+            "futureRead",
+            "streamNew",
+            "streamRead",
+            "errorContextNew",
+            "_errCtxRefcountTable",
+            "Phase C C4",
+        ] {
+            assert!(
+                !js.contains(needle),
+                "sync-only fixture-03-shape emit leaked C4 marker `{needle}` — sync invariant broken"
+            );
+        }
+    }
 }
