@@ -369,6 +369,48 @@ function _lookupRep(handle) {
     throw new Error("_lookupRep: resource handle " + handle + " not found in any live table");
 }
 
+// -----------------------------------------------------------------
+// Phase C P3 waitables (Option A split — gated on async_surface_seen).
+//
+// New endpoint-shaped accessors for the P3 canonical-async ABI.
+// Unreferenced from wrapper code at C1 — the C-series wires them
+// from lift/lower bodies at C4-C5b and from the cross-scope
+// trampoline at C6. Keeping them in a gated prelude preserves the
+// sync-only invariant (no snapshot drift on any world without a
+// future / stream / async surface).
+// -----------------------------------------------------------------
+
+// C1 stub — returns the endpoint accessor shape the C4 scheduler
+// will produce. `elemLift` / `elemLower` are lift/lower callbacks
+// for the payload type T; `handle` is the scheduler-owned handle
+// index; the C4 rework will replace the stub body with a
+// scheduler-registered endpoint record. Never invoked at C1.
+function _makeReadableFuture(handle, elemLift) {
+    return { _p3: "readable-future", handle: handle | 0, elemLift: elemLift };
+}
+function _makeWritableFuture(handle, elemLower) {
+    return { _p3: "writable-future", handle: handle | 0, elemLower: elemLower };
+}
+function _makeReadableStream(handle, elemLift) {
+    return { _p3: "readable-stream", handle: handle | 0, elemLift: elemLift };
+}
+function _makeWritableStream(handle, elemLower) {
+    return { _p3: "writable-stream", handle: handle | 0, elemLower: elemLower };
+}
+
+// C1 stub — cross-scope bridge waitable placeholder. The C6
+// implementation expands this into a signal-forwarding subscriber
+// that pins refcount on the source scope's endpoint, queueMicrotasks
+// a signal to the destination scope's endpoint, and races drop /
+// close between source-first, destination-first, and concurrent
+// orderings per §Cross-scope trampoline (F22). Never invoked at C1.
+function _bridgeEndpoint(srcCiIdx, argHandle, dstCiIdx, side, elemTy) {
+    throw new Error(
+        "_bridgeEndpoint: cross-scope future/stream bridging is not wired \
+until Phase C C6 (docs/design-async-phase-c.md §Step 8)"
+    );
+}
+
 const _size_prim_string = 8;
 const _align_prim_string = 4;
 function _lift_prim_string(m, p) {

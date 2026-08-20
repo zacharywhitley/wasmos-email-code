@@ -9,7 +9,7 @@ use wit_parser::{
 };
 
 use super::{Ctx, EmitOptions, ResourceInfo, Role};
-use crate::marshal::{JS_RUNTIME, JS_SUSPENSION_REGISTRY};
+use crate::marshal::{JS_P3_WAITABLES, JS_RUNTIME, JS_SUSPENSION_REGISTRY};
 use crate::names::{safe_ident, safe_type};
 
 pub fn emit(resolve: &Resolve, world: WorldId) -> Result<String> {
@@ -58,6 +58,16 @@ pub fn emit_with_options(
     writeln!(out)?;
     out.push_str(JS_RUNTIME);
     writeln!(out)?;
+    // Phase C C1 — Option A waitables split. Emit the new P3 endpoint
+    // accessors only when the world's async surface is non-empty
+    // (docs/design-async-phase-c.md §Step 2: C1). Byte-invisible to
+    // every sync-only fixture; adds the gated block to worlds with
+    // `future<T>` / `stream<T>` / `async func`. Unreferenced from
+    // wrapper bodies at C1; wired at C4-C6.
+    if ctx.async_surface_seen {
+        out.push_str(JS_P3_WAITABLES);
+        writeln!(out)?;
+    }
     // Inline the suspension registry (JSPI backend + `_suspend`/`_invoke`
     // primitives) only when the caller opted in with `--async-imports`.
     // Byte-invisible to snapshot fixtures that don't set the flag.

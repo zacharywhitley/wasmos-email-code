@@ -116,7 +116,7 @@ use crate::emit::js::{
 };
 use crate::emit::{AsyncFallback, Ctx, EmitOptions};
 use wit_parser::Function;
-use crate::marshal::{JS_RUNTIME, JS_SUSPENSION_REGISTRY};
+use crate::marshal::{JS_P3_WAITABLES, JS_RUNTIME, JS_SUSPENSION_REGISTRY};
 
 /// Emit a self-contained `.mjs` module that instantiates every core
 /// module of `component_bytes` and exposes the top-level component
@@ -320,6 +320,17 @@ pub fn emit_with_options(
 
     out.push_str(JS_RUNTIME);
     writeln!(out)?;
+
+    // Phase C C1 — Option A waitables split. Symmetric to the
+    // consumer-role emitter in `emit::js::emit_with_options`. Gate
+    // is `ctx.async_surface_seen` (populated in `Ctx::build_with`);
+    // the P3 endpoint accessors stay out of the emitted module for
+    // any world without a future / stream / async surface. See
+    // docs/design-async-phase-c.md §Step 2: C1.
+    if ctx.async_surface_seen {
+        out.push_str(JS_P3_WAITABLES);
+        writeln!(out)?;
+    }
 
     // Soft banner + fallback notice. The load-time hard throw that
     // used to live here is gone — the suspension layer in
