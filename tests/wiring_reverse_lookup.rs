@@ -54,7 +54,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use wit_js_bindgen::wiring_reverse_lookup_for_test;
+use wit_js_bindgen::{transpile_component, wiring_reverse_lookup_for_test};
 
 fn fixture(name: &str) -> PathBuf {
     let manifest = env!("CARGO_MANIFEST_DIR");
@@ -351,5 +351,28 @@ fn multi_inst_nested_A2_returns_union_including_async() {
             ("local:demo/log-sync".to_string(), "log".to_string()),
         ],
         "A2 must union sync-iface + async-freestanding activations",
+    );
+}
+
+// ─── walk-correctness #3 Step 11: forward-walk fail-loud guard ──
+
+#[test]
+fn forward_walk_bails_on_multi_activation() {
+    // Driving `transpile_component` on A1 (or A2) must fail loud
+    // rather than silently mis-wire the first activation: the
+    // forward walk hits the singular `find_activating_instantiate`
+    // helper (via `resolve_nested_func_import` and friends), which
+    // Step 3 taught to bail when `activations_of[nested_scope].len()
+    // != 1`. The reverse walk uses the plural helper and continues
+    // to work — the guard is scoped to the forward path only.
+    let bytes = bytes("A1-multi-inst-nested.wasm");
+    let err = transpile_component(&bytes).expect_err(
+        "expected transpile of A1 to bail on the multi-activation \
+         forward-walk guard",
+    );
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("has 2 activations") && msg.contains("forward walk cannot"),
+        "expected the multi-activation diagnostic in the error chain, got:\n{msg}"
     );
 }

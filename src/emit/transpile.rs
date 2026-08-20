@@ -6126,11 +6126,12 @@ fn find_activating_instantiate(
     }
     // Ambiguity: forward walk cannot pick without duplicating core-
     // instance state. Fail loud rather than silently mis-wire the
-    // first activation.
-    debug_assert!(
-        activations.len() == 1,
-        "walk-correctness-3: multi-activation nested scope reached the singular forward walker"
-    );
+    // first activation. Walk-correctness #3 Step 11 — the diagnostic
+    // must return via the anyhow `Err` path (NOT panic via
+    // debug_assert) so tests can drive
+    // `forward_walk_bails_on_multi_activation` under both debug
+    // and release profiles and thread the error through the normal
+    // `?` chain in `emit_with_options`.
     if activations.len() > 1 {
         let ids: Vec<u32> = activations.iter().map(|(_, r)| r.activation_id).collect();
         return Err(anyhow!(
