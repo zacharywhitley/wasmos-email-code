@@ -630,6 +630,38 @@ fn nested_import_passthrough_95_root_scope_missing() {
     assert!(got.is_empty(), "got {got:?}");
 }
 
+// ─── Task #11 Gap F — dup (mod, field) at two core instances ────
+
+#[test]
+fn dup_key_two_ci_disambiguates_87() {
+    // `87-dup-key-two-ci.wasm`: same core module $mod instantiated
+    // twice at root, each Instantiate's env arg wired to a
+    // DIFFERENT canon-lower FromExports bag ($env_a → op-a,
+    // $env_b → op-b). Both instantiates import the same wire pair
+    // (env, foo) — a keying bug that dropped local_ci_idx would
+    // collapse both answers into one, or shadow the second by the
+    // first.
+    //
+    // Core-instance layout (extract_wiring order):
+    //   * ci 0 = $env_a (FromExports of $a_c)
+    //   * ci 1 = $env_b (FromExports of $b_c)
+    //   * ci 2 = $m_a   (Instantiate $mod with env=$env_a)
+    //   * ci 3 = $m_b   (Instantiate $mod with env=$env_b)
+    let a = resolve_rl("87-dup-key-two-ci.wasm", &[], 2, "env", "foo");
+    assert_eq!(
+        a,
+        vec![("$root".to_string(), "op-a".to_string())],
+        "ci 2's env.foo must trace through env_a's canon-lower to op-a",
+    );
+    let b = resolve_rl("87-dup-key-two-ci.wasm", &[], 3, "env", "foo");
+    assert_eq!(
+        b,
+        vec![("$root".to_string(), "op-b".to_string())],
+        "ci 3's env.foo must trace through env_b's canon-lower to op-b \
+         — proves keying on local_ci_idx",
+    );
+}
+
 // ─── walk-correctness #3 Step 11: forward-walk fail-loud guard ──
 
 #[test]
