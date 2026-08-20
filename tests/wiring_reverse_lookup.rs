@@ -56,6 +56,17 @@ use std::path::PathBuf;
 
 use wit_js_bindgen::{transpile_component, wiring_reverse_lookup_for_test};
 
+// Two fixture homes:
+//   * `fixture()` / `bytes()` / `resolve()` read the baseline PR 2e
+//     fixtures from `tests/fixtures/wasm/`, shared with the transpile
+//     tests.
+//   * `fixture_rl()` / `bytes_rl()` / `resolve_rl()` read the Gap A-F
+//     reverse-lookup-only fixtures from `tests/fixtures/reverse_lookup/`
+//     (Task #11 stream). Keeping the two subdirs distinct keeps blame
+//     history clean and lets the reverse-lookup fixture set grow as a
+//     first-class home for future gaps without touching the shared
+//     transpile fixture set.
+
 fn fixture(name: &str) -> PathBuf {
     let manifest = env!("CARGO_MANIFEST_DIR");
     PathBuf::from(manifest).join("tests/fixtures/wasm").join(name)
@@ -74,6 +85,33 @@ fn resolve(
     imp_field: &str,
 ) -> Vec<(String, String)> {
     let b = bytes(fixture_name);
+    wiring_reverse_lookup_for_test(&b, comp_path, ci, imp_mod, imp_field)
+        .unwrap_or_else(|e| panic!("reverse lookup on {fixture_name}: {e:#}"))
+}
+
+#[allow(dead_code)]
+fn fixture_rl(name: &str) -> PathBuf {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    PathBuf::from(manifest)
+        .join("tests/fixtures/reverse_lookup")
+        .join(name)
+}
+
+#[allow(dead_code)]
+fn bytes_rl(name: &str) -> Vec<u8> {
+    let path = fixture_rl(name);
+    fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+#[allow(dead_code)]
+fn resolve_rl(
+    fixture_name: &str,
+    comp_path: &[u32],
+    ci: u32,
+    imp_mod: &str,
+    imp_field: &str,
+) -> Vec<(String, String)> {
+    let b = bytes_rl(fixture_name);
     wiring_reverse_lookup_for_test(&b, comp_path, ci, imp_mod, imp_field)
         .unwrap_or_else(|e| panic!("reverse lookup on {fixture_name}: {e:#}"))
 }
