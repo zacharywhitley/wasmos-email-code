@@ -67,6 +67,38 @@ impl AsyncImports {
         self.exact.contains(&(ns.to_string(), fn_name.to_string()))
     }
 
+    /// Enumerate the matcher's entries in a stable, sorted order for
+    /// the `prepare-asyncify` banner comment (PR3.5d Step 4). Shape
+    /// mirrors what a downstream caller would pass to
+    /// `wasm-opt --pass-arg=asyncify-imports@<list>`:
+    ///
+    ///   * exact `(iface, fn)`     → `iface.fn`
+    ///   * wildcard interface only → `iface.*`
+    ///   * world-freestanding fn   → `$root.fn`
+    ///
+    /// Wildcards remain wildcards because the emit-time matcher does
+    /// not have the wasm bytes to enumerate the interface's imports —
+    /// that's the job of the `prepare-asyncify` CLI (PR3.5c), which
+    /// derives the concrete list from the actual module. This method
+    /// is a documentary aid for the banner, not a fully-resolved
+    /// allow-list.
+    pub fn banner_entries(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(
+            self.exact.len() + self.wildcard_iface.len() + self.world_fns.len(),
+        );
+        for (ns, fname) in &self.exact {
+            out.push(format!("{ns}.{fname}"));
+        }
+        for ns in &self.wildcard_iface {
+            out.push(format!("{ns}.*"));
+        }
+        for fname in &self.world_fns {
+            out.push(format!("$root.{fname}"));
+        }
+        out.sort();
+        out
+    }
+
     /// Parse a set of `--async-imports` values into a matcher.
     /// Each string may itself be comma-separated.
     pub fn from_specs<I, S>(specs: I) -> Result<Self>
@@ -168,5 +200,29 @@ mod tests {
         let m = AsyncImports::default();
         assert!(m.is_empty());
         assert!(!m.matches("wasmos:host/http@0.1.0", "fetch"));
+    }
+
+    #[test]
+    fn banner_entries_shape() {
+        let m = AsyncImports::from_specs([
+            "wasmos:host/http@0.1.0#fetch",
+            "wasmos:host/timers@0.1.0",
+            "async-double",
+        ])
+        .unwrap();
+        let entries = m.banner_entries();
+        assert_eq!(
+            entries,
+            vec![
+                "$root.async-double".to_string(),
+                "wasmos:host/http@0.1.0.fetch".to_string(),
+                "wasmos:host/timers@0.1.0.*".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn banner_entries_empty_when_default() {
+        assert!(AsyncImports::default().banner_entries().is_empty());
     }
 }
