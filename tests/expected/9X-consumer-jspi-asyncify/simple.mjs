@@ -692,7 +692,7 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
         },
         invoke: (exportFn) => {
             if (_SUSPENSION_BACKENDS.jspi) return _SUSPENSION_BACKENDS.jspi.bindInstance(null).invoke(exportFn);
-            return function () { return _implDriver.invoke(exportFn).apply(null, arguments); };
+            return function () { return _implDriver.invoke(exportFn, arguments); };
         },
         abortAndReset: () => { if (_implDriver) _implDriver.abortAndReset(); },
     };

@@ -4123,9 +4123,15 @@ fn emit_transpile_instantiate(
             out,
             "            if (_SUSPENSION_BACKENDS.jspi) return _SUSPENSION_BACKENDS.jspi.bindInstance(null).invoke(exportFn);"
         )?;
+        // NOTE: `_implDriver.invoke(exportFn, args)` is async and takes
+        // `args` as its SECOND parameter (see `JS_ASYNCIFY_DRIVER` in
+        // src/marshal.rs — it forwards them via `exportFn.apply(null, args)`
+        // internally). Forwarding `arguments` here as the second argument
+        // matches that signature; chaining `.apply(null, arguments)` off
+        // the return value would call `.apply` on a Promise (TypeError).
         writeln!(
             out,
-            "            return function () {{ return _implDriver.invoke(exportFn).apply(null, arguments); }};"
+            "            return function () {{ return _implDriver.invoke(exportFn, arguments); }};"
         )?;
         writeln!(out, "        }},")?;
         writeln!(

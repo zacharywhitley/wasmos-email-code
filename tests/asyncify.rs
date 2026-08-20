@@ -236,6 +236,26 @@ fn consumer_exports_driver_property() {
     );
 }
 
+/// PR3.5a Fix B — the Consumer `_driver.invoke(...)` non-JSPI branch
+/// must forward `arguments` as the SECOND parameter to
+/// `_implDriver.invoke`, not chain `.apply(null, arguments)` off its
+/// return value. `_implDriver.invoke(exportFn, args)` is `async` and
+/// returns a Promise; calling `.apply` on the Promise throws
+/// `TypeError: (intermediate value).apply is not a function` at the
+/// first non-JSPI wasm→JS boundary. See src/marshal.rs `JS_ASYNCIFY_DRIVER`.
+#[test]
+fn consumer_driver_invoke_passes_arguments_as_second_arg() {
+    let js = emit_consumer(AsyncFallback::Asyncify, &["async-double"]);
+    assert!(
+        js.contains("_implDriver.invoke(exportFn, arguments)"),
+        "expected _driver.invoke non-JSPI branch to forward arguments as the SECOND parameter to _implDriver.invoke(...)\nemit:\n{js}"
+    );
+    assert!(
+        !js.contains("_implDriver.invoke(exportFn).apply"),
+        "regression: _implDriver.invoke(exportFn).apply(...) would call .apply on a Promise (TypeError)\nemit:\n{js}"
+    );
+}
+
 /// The design's loosened first-arg accept-list widens `instantiate()`
 /// to take Uint8Array / ArrayBuffer / Response in addition to
 /// Module / Promise<Module>. Emitted only under `--async-imports`

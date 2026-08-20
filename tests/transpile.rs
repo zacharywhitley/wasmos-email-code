@@ -1838,6 +1838,33 @@ fn shape_transpile_async_imports_emits_suspending_wrap() {
     );
 }
 
+/// PR3.5a Fix B — the transpile façade's `_driver.invoke(...)` non-JSPI
+/// branch must forward `arguments` as the SECOND parameter to
+/// `_implDriver.invoke`, not chain `.apply(null, arguments)` off its
+/// return value. `_implDriver.invoke(exportFn, args)` is `async` and
+/// returns a Promise; calling `.apply` on the Promise throws
+/// `TypeError: (intermediate value).apply is not a function` at the
+/// first non-JSPI wasm→JS boundary. See src/marshal.rs `JS_ASYNCIFY_DRIVER`.
+#[test]
+fn transpile_facade_driver_invoke_passes_arguments_as_second_arg() {
+    let path = fixture("99-jspi-async-import.wasm");
+    let bytes = fs::read(&path).expect("read 99 fixture");
+    let opts = EmitOptions {
+        async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
+        ..EmitOptions::default()
+    };
+    let js = transpile_component_with_options(&bytes, opts)
+        .unwrap_or_else(|e| panic!("transpile 99: {e:#}"));
+    assert!(
+        js.contains("_implDriver.invoke(exportFn, arguments)"),
+        "expected _driver.invoke non-JSPI branch to forward arguments as the SECOND parameter to _implDriver.invoke(...)\nemit:\n{js}"
+    );
+    assert!(
+        !js.contains("_implDriver.invoke(exportFn).apply"),
+        "regression: _implDriver.invoke(exportFn).apply(...) would call .apply on a Promise (TypeError)\nemit:\n{js}"
+    );
+}
+
 /// Regression guardrail: without `--async-imports`, the same fixture
 /// must NOT emit a dispatch-site `_suspend` wrap nor inline the
 /// suspension registry. Guards against unconditional inlining that
