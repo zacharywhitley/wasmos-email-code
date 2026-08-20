@@ -3789,12 +3789,17 @@ fn onlylist_from_wiring(
             continue;
         };
         for (imp_mod, imp_field) in parse_core_module_imports(&module.bytes) {
-            // Walk-correctness #3 Step 4 — the walker now returns
-            // a set. Step 7 will restructure this iteration to test
-            // every candidate; for Step 4 we preserve the existing
-            // "first-hit matches" semantics via the sorted set's
-            // first element, which matches the pre-widening behaviour
-            // for single-activation fixtures.
+            // Walk-correctness #3 Step 7 — a wire import is
+            // async-capable if ANY activation-path reaches an async-
+            // marked WIT surface. Iterating the full candidate set
+            // (rather than the sorted-first element used in Step 4)
+            // matches Binaryen's design intent: asyncify-imports@X
+            // marks X as possibly unwinding, so being conservative
+            // (opt in when unsure) is the correct union.
+            //
+            // Multi-activation fixtures (A1/A2 in tests/fixtures/wat/)
+            // return >1 candidate here; single-activation fixtures
+            // return exactly one (byte-identical to pre-Step-7 output).
             let hits = resolve_core_import_walk(
                 tree,
                 wiring,
@@ -3803,9 +3808,23 @@ fn onlylist_from_wiring(
                 &imp_mod,
                 &imp_field,
             );
-            if let Some((ns, fn_name)) = hits.into_iter().next() {
-                if matcher.matches(&ns, &fn_name) {
+            // Debug-only guard against the empty-set-inserted-into-map
+            // regression: an empty candidate set means the walker
+            // found no top-level WIT ancestry at all — that wire
+            // should never even have appeared in `core_import_provenance`
+            // (populate skips insertion when the set is empty).
+            debug_assert!(
+                !hits.is_empty()
+                    || wiring
+                        .resolve_core_import_to_wit(scope_path, *local_idx, &imp_mod, &imp_field)
+                        .is_none(),
+                "empty candidate set for {scope_path:?}/{local_idx} \
+                 {imp_mod}.{imp_field} was inserted into core_import_provenance",
+            );
+            for (ns, fn_name) in &hits {
+                if matcher.matches(ns, fn_name) {
                     out.insert(format!("{imp_mod}.{imp_field}"));
+                    break;
                 }
             }
         }
