@@ -978,20 +978,44 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     // is identical to the pre-Task-#16 output. See
     // docs/design-async-phase-b-export-autowrap.md §Emit shape.
     let auto_wrap = ctx.options.should_auto_wrap_exports();
-    let (wrap_open, wrap_close) = if auto_wrap {
-        ("_driver.invoke(", ")")
-    } else {
-        ("", "")
-    };
     for (name, f) in &ctx.export_funcs {
-        let prefix = if f.kind.is_async() { "async " } else { "" };
-        writeln!(
-            out,
-            "    _exports[{}] = {wrap_open}{prefix}(...args) => {{",
-            js_string(name)
-        )?;
-        emit_export_body(ctx, name, f, "        ", out)?;
-        writeln!(out, "    }}{wrap_close};")?;
+        if auto_wrap {
+            // Task #16 fix: hoist `_driver.invoke(_instance.exports[<name>])`
+            // OUT of the closure and marshal AROUND its return value.
+            // `WebAssembly.promising` requires a wasm function (raw
+            // export), not a JS closure — passing the closure trips the
+            // try/catch fallback in `_driver.invoke` which returns the
+            // closure unwrapped, and the bare closure then invokes a
+            // suspending wasm export outside any promising frame →
+            // `SuspendError` at first suspension. Feeding the raw wasm
+            // export straight into `_driver.invoke` gives JSPI the wasm
+            // function it needs, and the Asyncify backend's
+            // `invoke(exportFn, args)` still calls `exportFn.apply(null,
+            // args || [])` in its rewind loop.
+            let sanitized = sanitize_slug(name);
+            let wrap = format!("_p_{sanitized}");
+            writeln!(
+                out,
+                "    const {wrap} = _driver.invoke(_instance.exports[{}]);",
+                js_string(name)
+            )?;
+            writeln!(
+                out,
+                "    _exports[{}] = async (...args) => {{",
+                js_string(name)
+            )?;
+            emit_export_body_wrapped(ctx, name, f, "        ", out, Some(&wrap))?;
+            writeln!(out, "    }};")?;
+        } else {
+            let prefix = if f.kind.is_async() { "async " } else { "" };
+            writeln!(
+                out,
+                "    _exports[{}] = {prefix}(...args) => {{",
+                js_string(name)
+            )?;
+            emit_export_body(ctx, name, f, "        ", out)?;
+            writeln!(out, "    }};")?;
+        }
     }
     for g in &ctx.export_ifaces {
         writeln!(out, "    _exports[{}] = {{}};", js_string(&g.ns))?;
@@ -1010,15 +1034,33 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         }
         for (fname, f) in &g.funcs {
             let core_name = format!("{}#{}", g.ns, fname);
-            let prefix = if f.kind.is_async() { "async " } else { "" };
-            writeln!(
-                out,
-                "    _exports[{}][{}] = {wrap_open}{prefix}(...args) => {{",
-                js_string(&g.ns),
-                js_string(fname)
-            )?;
-            emit_export_body(ctx, &core_name, f, "        ", out)?;
-            writeln!(out, "    }}{wrap_close};")?;
+            if auto_wrap {
+                let sanitized = sanitize_slug(&core_name);
+                let wrap = format!("_p_{sanitized}");
+                writeln!(
+                    out,
+                    "    const {wrap} = _driver.invoke(_instance.exports[{}]);",
+                    js_string(&core_name)
+                )?;
+                writeln!(
+                    out,
+                    "    _exports[{}][{}] = async (...args) => {{",
+                    js_string(&g.ns),
+                    js_string(fname)
+                )?;
+                emit_export_body_wrapped(ctx, &core_name, f, "        ", out, Some(&wrap))?;
+                writeln!(out, "    }};")?;
+            } else {
+                let prefix = if f.kind.is_async() { "async " } else { "" };
+                writeln!(
+                    out,
+                    "    _exports[{}][{}] = {prefix}(...args) => {{",
+                    js_string(&g.ns),
+                    js_string(fname)
+                )?;
+                emit_export_body(ctx, &core_name, f, "        ", out)?;
+                writeln!(out, "    }};")?;
+            }
         }
     }
     for r in &ctx.resources {
@@ -1764,6 +1806,32 @@ pub(crate) fn emit_export_body(
     indent: &str,
     out: &mut String,
 ) -> Result<()> {
+    emit_export_body_wrapped(ctx, core_name, f, indent, out, None)
+}
+
+/// Task #16 fix — Same as `emit_export_body` but with an optional
+/// pre-hoisted wrapper identifier that replaces the raw
+/// `_instance.exports[<core_name>]` call target and forces the body
+/// to `await` it. When `wrap_ident` is `Some(id)`:
+///   * the call site is `<id>(<lowered args>)`
+///   * the call is `await`ed (so the emitter caller must have marked
+///     the surrounding arrow `async`)
+///   * a non-indirect scalar return goes through
+///     `const _ret = await <call>; return <lift(_ret)>;` so the lift
+///     helper does not have to deal with the `await` expression's
+///     precedence.
+///
+/// When `wrap_ident` is `None` the emitted output is byte-identical
+/// to the pre-fix shape — the historical `_instance.exports[<name>]`
+/// call site, no `await`, no `_ret` temporary.
+pub(crate) fn emit_export_body_wrapped(
+    ctx: &Ctx<'_>,
+    core_name: &str,
+    f: &Function,
+    indent: &str,
+    out: &mut String,
+    wrap_ident: Option<&str>,
+) -> Result<()> {
     let flat_result = f.result.as_ref().map(|t| flat_slots(ctx, t)).unwrap_or(0);
     let indirect_result = flat_result > 1;
 
@@ -1811,23 +1879,38 @@ pub(crate) fn emit_export_body(
     };
 
     out.push_str(&prelude);
-    let call = format!(
-        "_instance.exports[{}]({})",
-        js_string(core_name),
-        arg_exprs.join(", ")
-    );
+    let call_fn = match wrap_ident {
+        Some(w) => w.to_string(),
+        None => format!("_instance.exports[{}]", js_string(core_name)),
+    };
+    let call = format!("{call_fn}({})", arg_exprs.join(", "));
+    let awaits = wrap_ident.is_some();
     match (&f.result, indirect_result) {
         (None, _) => {
-            writeln!(out, "{indent}{call};")?;
+            if awaits {
+                writeln!(out, "{indent}await {call};")?;
+            } else {
+                writeln!(out, "{indent}{call};")?;
+            }
         }
         (Some(_), true) => {
             let name = ret_var.unwrap();
-            writeln!(out, "{indent}{call};")?;
+            if awaits {
+                writeln!(out, "{indent}await {call};")?;
+            } else {
+                writeln!(out, "{indent}{call};")?;
+            }
             writeln!(out, "{indent}return _lift_{name}(_memory, _retPtr);")?;
         }
         (Some(ty), false) => {
-            let lifted = lift_flat_scalar_with_ctx(ctx, ty, &format!("{call}"));
-            writeln!(out, "{indent}return {lifted};")?;
+            if awaits {
+                writeln!(out, "{indent}const _ret = await {call};")?;
+                let lifted = lift_flat_scalar_with_ctx(ctx, ty, "_ret");
+                writeln!(out, "{indent}return {lifted};")?;
+            } else {
+                let lifted = lift_flat_scalar_with_ctx(ctx, ty, &format!("{call}"));
+                writeln!(out, "{indent}return {lifted};")?;
+            }
         }
     }
     Ok(())

@@ -287,9 +287,25 @@ fn consumer_module_bytes_accepted_when_async_imports_supplied() {
 #[test]
 fn consumer_exports_are_wrapped_through_driver_invoke() {
     let js = emit_consumer(AsyncFallback::Asyncify, &["async-double"]);
+    // Task #16 fix: `_driver.invoke` is called on the RAW wasm export
+    // (`_instance.exports["call"]`), NOT on a JS closure — feeding a
+    // closure to `WebAssembly.promising` fails the shape check inside
+    // `_driver.invoke`, which then returns the closure unwrapped and
+    // suspends outside a promising frame → `SuspendError`. The hoisted
+    // `const _p_call = _driver.invoke(_instance.exports["call"]);`
+    // line is the load-bearing wrap site.
     assert!(
-        js.contains(r#"_exports["call"] = _driver.invoke("#),
-        "Consumer export `call` should be auto-wrapped through _driver.invoke; \
+        js.contains(r#"const _p_call = _driver.invoke(_instance.exports["call"]);"#),
+        "Consumer export `call` should hoist `_driver.invoke(_instance.exports[\"call\"])`; \
+         got emit fragment:\n{}",
+        js.lines()
+            .filter(|l| l.contains("_driver.invoke") || l.contains("_exports[\"call\"]"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    assert!(
+        js.contains(r#"_exports["call"] = async (...args) => {"#),
+        "Consumer export `call` closure should be `async (...args) =>` under auto-wrap; \
          got emit fragment:\n{}",
         js.lines()
             .filter(|l| l.contains("_exports[\"call\"]"))
@@ -336,8 +352,17 @@ fn consumer_jspi_only_mode_stays_byte_identical_at_wrap_site() {
 fn transpile_exports_are_wrapped_through_driver_invoke() {
     let js = transpile(AsyncFallback::Dual, &["async-double"]);
     assert!(
-        js.contains(r#"_exports["call"] = _driver.invoke("#),
-        "transpile export `call` should be auto-wrapped through _driver.invoke; \
+        js.contains(r#"const _p_call = _driver.invoke(_instance.exports["call"]);"#),
+        "transpile export `call` should hoist `_driver.invoke(_instance.exports[\"call\"])`; \
+         got emit fragment:\n{}",
+        js.lines()
+            .filter(|l| l.contains("_driver.invoke") || l.contains("_exports[\"call\"]"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    assert!(
+        js.contains(r#"_exports["call"] = async (...args) => {"#),
+        "transpile export `call` closure should be `async (...args) =>` under auto-wrap; \
          got emit fragment:\n{}",
         js.lines()
             .filter(|l| l.contains("_exports[\"call\"]"))
