@@ -43,11 +43,9 @@ fn emit_consumer(fallback: AsyncFallback, specs: &[&str]) -> String {
     let wit = manifest_dir().join("tests/jspi/jspi.wit");
     let (resolve, worlds) = load_wit(&wit).expect("load");
     let world = select_world(&resolve, &worlds, Some("jspi-demo")).expect("select");
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(specs.iter().copied()).unwrap(),
-        async_fallback: fallback,
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(specs.iter().copied()).unwrap();
+    opts.async_fallback = fallback;
     generate_with_options(&resolve, world, Role::Consumer, opts)
         .expect("generate")
         .js
@@ -58,11 +56,9 @@ fn emit_consumer(fallback: AsyncFallback, specs: &[&str]) -> String {
 #[cfg(feature = "asyncify")]
 fn transpile(fallback: AsyncFallback, specs: &[&str]) -> String {
     let bytes = fixture_wasm_bytes();
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(specs.iter().copied()).unwrap(),
-        async_fallback: fallback,
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(specs.iter().copied()).unwrap();
+    opts.async_fallback = fallback;
     transpile_component_with_options(&bytes, opts).expect("transpile")
 }
 
@@ -408,11 +404,9 @@ fn banner_appears_in_implementer_asyncify_emit() {
     let wit = manifest_dir().join("tests/jspi/jspi.wit");
     let (resolve, worlds) = load_wit(&wit).expect("load");
     let world = select_world(&resolve, &worlds, Some("jspi-demo")).expect("select");
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["async-double"].iter().copied()).unwrap(),
-        async_fallback: AsyncFallback::Asyncify,
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["async-double"].iter().copied()).unwrap();
+    opts.async_fallback = AsyncFallback::Asyncify;
     let js = generate_with_options(&resolve, world, Role::Implementer, opts)
         .expect("generate implementer")
         .js;
@@ -575,11 +569,9 @@ fn consumer_asyncify_round_trip_no_jspi() {
     let wit = manifest_dir().join("tests/asyncify/simple.wit");
     let (resolve, worlds) = load_wit(&wit).expect("load simple.wit");
     let world = select_world(&resolve, &worlds, Some("simple")).expect("select simple");
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["async-double"].iter().copied()).unwrap(),
-        async_fallback: AsyncFallback::Asyncify,
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["async-double"].iter().copied()).unwrap();
+    opts.async_fallback = AsyncFallback::Asyncify;
     let js = generate_with_options(&resolve, world, Role::Consumer, opts)
         .expect("generate consumer")
         .js;
@@ -650,11 +642,9 @@ fn consumer_jspi_asyncify_snapshot() {
     let wit = manifest_dir().join("tests/asyncify/simple.wit");
     let (resolve, worlds) = load_wit(&wit).expect("load simple.wit");
     let world = select_world(&resolve, &worlds, Some("simple")).expect("select simple");
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["async-double"].iter().copied()).unwrap(),
-        async_fallback: AsyncFallback::Asyncify,
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["async-double"].iter().copied()).unwrap();
+    opts.async_fallback = AsyncFallback::Asyncify;
     let out = generate_with_options(&resolve, world, Role::Consumer, opts)
         .expect("generate consumer-jspi-asyncify snapshot");
 
@@ -1058,11 +1048,9 @@ fn emit_implementer(fallback: AsyncFallback, specs: &[&str]) -> String {
     let wit = manifest_dir().join("tests/asyncify/simple.wit");
     let (resolve, worlds) = load_wit(&wit).expect("load simple.wit");
     let world = select_world(&resolve, &worlds, Some("simple")).expect("select simple");
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(specs.iter().copied()).unwrap(),
-        async_fallback: fallback,
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(specs.iter().copied()).unwrap();
+    opts.async_fallback = fallback;
     generate_with_options(&resolve, world, Role::Implementer, opts)
         .expect("generate implementer")
         .js
@@ -1178,11 +1166,9 @@ fn implementer_jspi_asyncify_snapshot() {
     let wit = manifest_dir().join("tests/asyncify/simple.wit");
     let (resolve, worlds) = load_wit(&wit).expect("load simple.wit");
     let world = select_world(&resolve, &worlds, Some("simple")).expect("select simple");
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["async-double"].iter().copied()).unwrap(),
-        async_fallback: AsyncFallback::Asyncify,
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["async-double"].iter().copied()).unwrap();
+    opts.async_fallback = AsyncFallback::Asyncify;
     let out = generate_with_options(&resolve, world, Role::Implementer, opts)
         .expect("generate implementer-jspi-asyncify snapshot");
 

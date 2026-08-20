@@ -284,11 +284,10 @@ fn run_prepare_asyncify(
     // Options are held-in-reserve for future
     // `--asyncify-stack-size` / `--asyncify-ignore-indirect` wiring;
     // the current pipeline uses Binaryen's -O2 defaults.
-    let opts = EmitOptions {
-        async_imports: AsyncImports::default(),
-        async_fallback: AsyncFallback::Asyncify,
-        auto_alias_wasi: false,
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::default();
+    opts.async_fallback = AsyncFallback::Asyncify;
+    opts.auto_alias_wasi = false;
     let out_bytes = prepare_component_asyncify(&bytes, async_imports, &opts)
         .with_context(|| format!("prepare-asyncify failed for: {}", input.display()))?;
     fs::write(output, &out_bytes)
@@ -315,11 +314,10 @@ fn run_transpile(
     // cargo feature; Dual is fully wired here and produces no
     // stderr chatter of its own.
     warn_if_fallback_unimplemented("transpile", None, async_fallback, async_imports.is_empty());
-    let options = EmitOptions {
-        async_imports,
-        async_fallback,
-        auto_alias_wasi: false,
-    };
+    let mut options = EmitOptions::default();
+    options.async_imports = async_imports;
+    options.async_fallback = async_fallback;
+    options.auto_alias_wasi = false;
     let js = transpile_component_with_options(&bytes, options)
         .with_context(|| format!("transpile failed for: {}", component.display()))?;
     fs::write(out, js.as_bytes())
@@ -397,11 +395,10 @@ fn run_generate(args: LegacyArgs) -> Result<()> {
         warn_if_fallback_unimplemented("generate", None, async_fallback, async_imports.is_empty());
     }
 
-    let options = EmitOptions {
-        async_imports,
-        async_fallback,
-        auto_alias_wasi: args.auto_alias_wasi,
-    };
+    let mut options = EmitOptions::default();
+    options.async_imports = async_imports;
+    options.async_fallback = async_fallback;
+    options.auto_alias_wasi = args.auto_alias_wasi;
 
     let (resolve, worlds) = load_wit(&wit_path)?;
     let world = select_world(&resolve, &worlds, args.world.as_deref())?;

@@ -44,10 +44,8 @@ fn emit(role: Role, opts: EmitOptions) -> String {
 
 #[test]
 fn async_imports_wraps_named_import_in_local_driver() {
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["async-double"]).unwrap();
     let js = emit(Role::Consumer, opts);
 
     // PR 1: the hard load-time `throw` is gone; only a soft banner
@@ -128,10 +126,8 @@ fn async_imports_leaves_unnamed_imports_sync() {
 
 #[test]
 fn async_imports_applies_to_implementer_role_too() {
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["async-double"]).unwrap();
     let js = emit(Role::Implementer, opts);
     assert!(
         js.contains(
@@ -178,10 +174,8 @@ fn jspi_round_trip_on_real_node() {
     }
 
     // Emit consumer bindings with the JSPI wrap.
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["async-double"]).unwrap();
     let out = emit(Role::Consumer, opts);
     let tmp = std::env::temp_dir().join("wit-js-bindgen-jspi-test");
     std::fs::create_dir_all(&tmp).unwrap();
@@ -225,10 +219,8 @@ fn module_loads_on_host_without_jspi() {
             return;
         }
     };
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["async-double"]).unwrap();
     let out = emit(Role::Consumer, opts);
     let tmp = std::env::temp_dir().join("wit-js-bindgen-nojspi-loadtest");
     std::fs::create_dir_all(&tmp).unwrap();

@@ -2001,10 +2001,8 @@ fn adopt_wasi_nn_ort_real_ort_load_round_trip() {
 fn shape_transpile_async_imports_emits_suspending_wrap() {
     let path = fixture("99-jspi-async-import.wasm");
     let bytes = fs::read(&path).expect("read 99 fixture");
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["async-double"]).unwrap();
     let js = transpile_component_with_options(&bytes, opts)
         .unwrap_or_else(|e| panic!("transpile 99: {e:#}"));
     // PR 1: the hard load-time throw is gone; only the soft banner
@@ -2063,10 +2061,8 @@ fn shape_transpile_async_imports_emits_suspending_wrap() {
 fn transpile_facade_driver_invoke_passes_arguments_as_second_arg() {
     let path = fixture("99-jspi-async-import.wasm");
     let bytes = fs::read(&path).expect("read 99 fixture");
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["async-double"]).unwrap();
     let js = transpile_component_with_options(&bytes, opts)
         .unwrap_or_else(|e| panic!("transpile 99: {e:#}"));
     assert!(
@@ -2135,10 +2131,8 @@ fn jspi_round_trip_transpile_pipeline_via_promising() {
     }
     let path = fixture("99-jspi-async-import.wasm");
     let bytes = fs::read(&path).expect("read 99 fixture");
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["async-double"]).unwrap(),
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["async-double"]).unwrap();
     let js = transpile_component_with_options(&bytes, opts)
         .unwrap_or_else(|e| panic!("transpile 99: {e:#}"));
     let mjs = write_scratch("99-jspi-async-import.mjs", &js);
@@ -2212,13 +2206,11 @@ fn shape_adopt_inflect_ort_jspi_wraps_session_run() {
         return;
     };
     let bytes = fs::read(&path).expect("read inflect fixture");
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs([
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs([
             "host:onnx-runtime/runtime@0.1.0",
         ])
-        .unwrap(),
-        ..EmitOptions::default()
-    };
+        .unwrap();
     let js = transpile_component_with_options(&bytes, opts)
         .unwrap_or_else(|e| panic!("transpile inflect: {e:#}"));
     // PR 1: soft banner replaces the hard load-time throw.
@@ -2344,10 +2336,8 @@ fn shape_reactor_init_promising_wrap_under_jspi() {
     // Use an interface-wildcard that won't match this fixture's
     // (empty) import set — `.any` is still set to true, which flips
     // the JSPI branch in `emit_deferred_starts`.
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["local:sock/iface-a"]).unwrap(),
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["local:sock/iface-a"]).unwrap();
     let bytes = fs::read(fixture("85-reactor-init.wasm")).expect("read fixture");
     let src = transpile_component_with_options(&bytes, opts)
         .unwrap_or_else(|e| panic!("transpile 85-reactor-init.wasm: {e:#}"));
@@ -2413,11 +2403,9 @@ fn shape_option_e_phase2l10_nested_bag_uses_scope_bound_wrapper() {
         return;
     };
     let bytes = fs::read(&path).expect("read hostboundary adopt fixture");
-    let opts = EmitOptions {
-        async_imports: AsyncImports::from_specs(["host:onnx-runtime/runtime@0.1.0"])
-            .unwrap(),
-        ..EmitOptions::default()
-    };
+    let mut opts = EmitOptions::default();
+    opts.async_imports = AsyncImports::from_specs(["host:onnx-runtime/runtime@0.1.0"])
+            .unwrap();
     let src = transpile_component_with_options(&bytes, opts)
         .unwrap_or_else(|e| panic!("transpile hostboundary adopt: {e:#}"));
 

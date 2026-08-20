@@ -133,7 +133,14 @@ impl std::fmt::Display for AsyncFallback {
 /// gets emitted (consumer vs implementer scaffolding), while these
 /// affect *how* the function's body is written (JSPI wrapping,
 /// future flags).
+///
+/// Marked `#[non_exhaustive]` (Phase C0 preflight) so that later
+/// C-series PRs can add fields — notably `async_abi: AsyncAbi` in
+/// Step C7 — without breaking exhaustive-pattern struct-literal
+/// consumers downstream. See docs/design-async-phase-c.md
+/// §Prereqs and §Step 1: C0.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct EmitOptions {
     /// Imports the emitted module should route through the `_suspend`
     /// runtime primitive — see `emit::async_imports`. On JSPI hosts
@@ -292,6 +299,27 @@ impl<'a> Ctx<'a> {
 
         for id in &visited {
             reject_unsupported(resolve, *id)?;
+        }
+
+        // Phase C0 preflight sweep — bail loud when future<T> / stream<T>
+        // is embedded in an aggregate position (record field, tuple
+        // element, variant case, option, result, list element). Phase C
+        // ships the P3 canonical-async ABI for top-level future/stream
+        // only; the aggregate-embedded shape is deferred to Phase D
+        // (see docs/design-async-phase-c.md §Out of scope and §Step 1:
+        // C0). Walking a function's params and result here catches the
+        // silent-corruption path where wit-parser 0.254's walker reaches
+        // into aggregates without a per-type gate.
+        for (fname, f) in import_funcs.iter().chain(export_funcs.iter()) {
+            validate_no_future_stream_in_aggregates(resolve, f, fname)?;
+        }
+        for f in &world_resource_funcs {
+            validate_no_future_stream_in_aggregates(resolve, f, &f.name)?;
+        }
+        for g in import_ifaces.iter().chain(export_ifaces.iter()) {
+            for (fname, f) in &g.funcs {
+                validate_no_future_stream_in_aggregates(resolve, f, fname)?;
+            }
         }
 
         let mut ordered: Vec<_> = visited.into_iter().collect();
@@ -516,6 +544,129 @@ fn reject_unsupported(resolve: &Resolve, id: TypeId) -> Result<()> {
         )),
         _ => Ok(()),
     }
+}
+
+/// Phase C0 preflight — reject `future<T>` / `stream<T>` when embedded
+/// in an aggregate position (record field, tuple element, variant
+/// case, `option`, `result`, or `list` element) reachable from
+/// function `f`'s params / result. Top-level `future<T>` / `stream<T>`
+/// (as the return type or a plain parameter) is left alone — that is
+/// the shape the Phase C P3 canonical-async ABI lifts and lowers.
+///
+/// The aggregate-embedded shape is deferred to Phase D
+/// (see docs/design-async-phase-c.md §Out of scope). Emitting silently
+/// today would descend through `lift_expr` / `lower_stmt` /
+/// `emit_flat_lower` etc. and produce `_liftFuture(...)` /
+/// `_lowerFuture(...)` calls stitched into a record helper — the
+/// opaque-Promise semantics do not compose with an aggregate field's
+/// in-memory representation, so runtime output would be silently
+/// corrupt. Failing at build time keeps that from shipping.
+fn validate_no_future_stream_in_aggregates(
+    resolve: &Resolve,
+    f: &Function,
+    label: &str,
+) -> Result<()> {
+    let mut visited = IndexSet::new();
+    for p in &f.params {
+        walk_ty_check_agg(resolve, &p.ty, false, label, &mut visited)?;
+    }
+    if let Some(r) = &f.result {
+        walk_ty_check_agg(resolve, r, false, label, &mut visited)?;
+    }
+    Ok(())
+}
+
+fn walk_ty_check_agg(
+    resolve: &Resolve,
+    ty: &Type,
+    in_aggregate: bool,
+    label: &str,
+    visited: &mut IndexSet<TypeId>,
+) -> Result<()> {
+    if let Type::Id(id) = ty {
+        walk_typedef_check_agg(resolve, *id, in_aggregate, label, visited)?;
+    }
+    Ok(())
+}
+
+fn walk_typedef_check_agg(
+    resolve: &Resolve,
+    id: TypeId,
+    in_aggregate: bool,
+    label: &str,
+    visited: &mut IndexSet<TypeId>,
+) -> Result<()> {
+    if !visited.insert(id) {
+        return Ok(());
+    }
+    let td = &resolve.types[id];
+    match &td.kind {
+        TypeDefKind::Future(inner) | TypeDefKind::Stream(inner) => {
+            if in_aggregate {
+                let kind_name = match &td.kind {
+                    TypeDefKind::Future(_) => "future<T>",
+                    TypeDefKind::Stream(_) => "stream<T>",
+                    _ => unreachable!(),
+                };
+                return Err(anyhow!(
+                    "`{label}`: {kind_name} is not supported inside an aggregate \
+                     position (record field, tuple element, variant case, option, \
+                     result, or list element). Deferred to Phase D — see \
+                     docs/design-async-phase-c.md §Out of scope and §Step 1: C0."
+                ));
+            }
+            // Top-level future<T> / stream<T>: the payload T is the
+            // value the endpoint delivers, not an aggregate field
+            // wrapping a future/stream. Keep walking with
+            // in_aggregate=false so, say, future<record{...}> is
+            // accepted while future<record{ inner-fut: future<u32> }>
+            // still bails at the inner field.
+            if let Some(ty) = inner {
+                walk_ty_check_agg(resolve, ty, false, label, visited)?;
+            }
+        }
+        TypeDefKind::Record(r) => {
+            for field in &r.fields {
+                walk_ty_check_agg(resolve, &field.ty, true, label, visited)?;
+            }
+        }
+        TypeDefKind::Tuple(t) => {
+            for ty in &t.types {
+                walk_ty_check_agg(resolve, ty, true, label, visited)?;
+            }
+        }
+        TypeDefKind::Variant(v) => {
+            for c in &v.cases {
+                if let Some(ty) = &c.ty {
+                    walk_ty_check_agg(resolve, ty, true, label, visited)?;
+                }
+            }
+        }
+        TypeDefKind::Option(ty) => walk_ty_check_agg(resolve, ty, true, label, visited)?,
+        TypeDefKind::Result(r) => {
+            if let Some(ty) = &r.ok {
+                walk_ty_check_agg(resolve, ty, true, label, visited)?;
+            }
+            if let Some(ty) = &r.err {
+                walk_ty_check_agg(resolve, ty, true, label, visited)?;
+            }
+        }
+        TypeDefKind::List(ty) => walk_ty_check_agg(resolve, ty, true, label, visited)?,
+        TypeDefKind::Type(ty) => walk_ty_check_agg(resolve, ty, in_aggregate, label, visited)?,
+        TypeDefKind::Handle(h) => {
+            let inner = match h {
+                Handle::Own(id) | Handle::Borrow(id) => *id,
+            };
+            walk_typedef_check_agg(resolve, inner, in_aggregate, label, visited)?;
+        }
+        TypeDefKind::Resource
+        | TypeDefKind::Enum(_)
+        | TypeDefKind::Flags(_)
+        | TypeDefKind::Map(_, _)
+        | TypeDefKind::FixedLengthList(_, _)
+        | TypeDefKind::Unknown => {}
+    }
+    Ok(())
 }
 
 fn collect_resources<'a>(
