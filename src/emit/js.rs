@@ -1275,6 +1275,14 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         writeln!(out, "        memory: _mp.memory(),")?;
         writeln!(out, "        realloc: _mp.realloc,")?;
         writeln!(out, "    }});")?;
+        // Phase C C6a — per-instance scheduler map. Keyed on `_mp`
+        // (memoryProvider) since there is no wasm instance at bag-build
+        // time; the caller's driver code re-keys against the eventual
+        // `_instance` after `WebAssembly.instantiate` returns (see C6c
+        // design for the impl-side hand-off shape). See
+        // docs/design-async-phase-c6a-scheduler-map.md §Step 3.
+        writeln!(out, "    const _schedulers = new Map();")?;
+        writeln!(out, "    _schedulers.set(_mp, _scheduler);")?;
     }
 
     let impl_ifaces = implementer_iface_groups(ctx);
