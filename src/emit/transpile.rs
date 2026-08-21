@@ -4804,6 +4804,7 @@ fn emit_cross_scope_func_ref(
         }
         return match emit_cross_scope_trampoline(
             ctx,
+            wiring,
             current_scope,
             &dst_scope,
             dst_global_ci,
@@ -4827,6 +4828,7 @@ fn emit_cross_scope_func_ref(
             let dst_rep_as_handle =
                 wiring.rep_as_handle_scopes.contains(&dst_scope);
             return match emit_cross_scope_trampoline_from_sig(
+                wiring,
                 current_scope,
                 &dst_scope,
                 dst_global_ci,
@@ -4877,6 +4879,7 @@ fn maybe_wrap_top_level_export(
                 if scope_primaries.contains_key(&dst_scope) {
                     if let Ok(t) = emit_cross_scope_trampoline(
                         ctx,
+                        wiring,
                         &[], // source is root scope (JS-user side)
                         &dst_scope,
                         dst_global_ci,
@@ -8364,6 +8367,7 @@ fn scope_of_global_ci(wiring: &Wiring, global_ci: u32) -> Option<Vec<u32>> {
 /// simplified `WitSig` rather than a full `wit_parser::Function`.
 /// Both share `emit_cross_scope_trampoline_body`.
 fn emit_cross_scope_trampoline_from_sig(
+    wiring: &Wiring,
     src_scope_path: &[u32],
     dst_scope_path: &[u32],
     dst_global_ci: u32,
@@ -8372,6 +8376,7 @@ fn emit_cross_scope_trampoline_from_sig(
     dst_rep_as_handle: bool,
 ) -> Result<String> {
     emit_cross_scope_trampoline_body(
+        wiring,
         src_scope_path,
         dst_scope_path,
         dst_global_ci,
@@ -8384,6 +8389,7 @@ fn emit_cross_scope_trampoline_from_sig(
 
 fn emit_cross_scope_trampoline(
     ctx: &Ctx<'_>,
+    wiring: &Wiring,
     src_scope_path: &[u32],
     dst_scope_path: &[u32],
     dst_global_ci: u32,
@@ -8407,6 +8413,7 @@ fn emit_cross_scope_trampoline(
     let src_convention_js = src_scope_path.is_empty();
     emit_cross_scope_trampoline_body_ctx(
         ctx,
+        wiring,
         src_scope_path,
         dst_scope_path,
         dst_global_ci,
@@ -8516,7 +8523,50 @@ fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
 /// destination module was compiled with wit-bindgen 0.36+ which treats
 /// the incoming handle as the raw rep pointer. The scope is populated
 /// by [`detect_rep_as_handle_scopes`] during wiring extraction.
+/// Phase C C6f — resolve the source scope's primary global CI for use
+/// in `_bridgeEndpoint(_schedulers, _instances[<src_g>], ...)` at the
+/// cross-scope trampoline boundary. Mirrors the picking discipline of
+/// `detect_scope_primaries` (canon-lift with explicit memory option →
+/// first memory-alias entry → last real Instantiate) but for a single
+/// scope; used by the Endpoint arg-position and return-position arms
+/// of `emit_cross_scope_trampoline_body` / `_ctx`. Returns None only
+/// for a pathological empty scope; callers fall back to global CI 0.
+fn resolve_scope_primary_global_ci(wiring: &Wiring, scope_path: &[u32]) -> Option<u32> {
+    let scope = wiring.scopes.get(scope_path)?;
+    for cf in &scope.canon_functions {
+        if let CanonFunctionWiring::Lift { options, .. } = cf {
+            if let Some(mem_idx) = options.memory_core_index {
+                if let Some(CoreMemoryProv::Alias { instance_index, .. }) =
+                    scope.core_memory_provenance.get(mem_idx as usize)
+                {
+                    if let Ok(g) = wiring.global_ci(scope_path, *instance_index) {
+                        return Some(g);
+                    }
+                }
+            }
+        }
+    }
+    for prov in &scope.core_memory_provenance {
+        if let CoreMemoryProv::Alias { instance_index, .. } = prov {
+            if let Ok(g) = wiring.global_ci(scope_path, *instance_index) {
+                return Some(g);
+            }
+        }
+    }
+    for local_idx in (0..scope.core_instances.len()).rev() {
+        if let Some(CoreInstanceWiring::Instantiate { .. }) =
+            scope.core_instances.get(local_idx)
+        {
+            if let Ok(g) = wiring.global_ci(scope_path, local_idx as u32) {
+                return Some(g);
+            }
+        }
+    }
+    None
+}
+
 fn emit_cross_scope_trampoline_body(
+    wiring: &Wiring,
     src_scope_path: &[u32],
     dst_scope_path: &[u32],
     dst_global_ci: u32,
@@ -8784,21 +8834,31 @@ fn emit_cross_scope_trampoline_body(
                 translated_arg_names.push(format!("_a{}", src_cursor));
                 src_cursor += 1;
             }
-            WitPrimType::Endpoint { .. } => {
-                // Phase C C6d — future/stream endpoint at a cross-scope
-                // boundary. Currently unreachable: the C6d scoped walker
-                // still collapses ComponentDefinedType::Future/Stream to
-                // `WitPrimType::Aggregate` (fixture 45 lands the walker
-                // change in a follow-up). Fall through as a single raw
-                // slot for shape parity with the other endpoint-ish arms.
+            WitPrimType::Endpoint { side, payload_prim } => {
+                // Phase C C6f — future/stream endpoint at a cross-scope
+                // boundary. Mint a peer pair on dst via
+                // `_bridgeEndpoint(...)` and hand the dst-scope handle
+                // to the callee; the runtime body handles the same-
+                // scheduler case correctly (mints a fresh peer pair —
+                // wasteful but sound). See
+                // docs/design-async-phase-c6f-multi-instance-fixture45.md
+                // §Deliverable 3 + §Deviation §4.
+                let handle_slot = format!("_a{}", src_cursor);
+                let dst_handle = format!("_dstEp{idx}");
+                let src_g = resolve_scope_primary_global_ci(wiring, src_scope_path)
+                    .unwrap_or(0);
+                let elem_desc = element_descriptor_pair_for_prim(payload_prim.as_ref());
+                let side_lit = side.side_literal();
                 writeln!(
                     &mut lift_lower_stmts,
-                    "        // WARNING: cross-scope arg #{idx} of Phase C C6d Endpoint shape \
-                     falls through as a single raw slot (walker still emits Aggregate for \
-                     future<T>/stream<T> — cross-scope _bridgeEndpoint emission lands with \
-                     fixture 45)."
+                    "        const {dst_handle} = _bridgeEndpoint(_schedulers, \
+                     _instances[{src_g}], {handle_slot}, _schedulers, \
+                     _instances[{dst_g}], {side_lit_lit}, {elem_desc});",
+                    src_g = src_g,
+                    dst_g = dst_global_ci,
+                    side_lit_lit = js_string(side_lit),
                 )?;
-                translated_arg_names.push(format!("_a{}", src_cursor));
+                translated_arg_names.push(dst_handle);
                 src_cursor += 1;
             }
         }
@@ -9198,14 +9258,46 @@ fn emit_cross_scope_trampoline_body(
                     "        if (_cabiPost) _cabiPost({ret_ptr});"
                 )?;
             } else {
-                // Direct scalar return (or handle — pass through the
-                // translated slot).
-                writeln!(
-                    &mut return_stmts,
-                    "        return _target({});",
-                    translated_arg_names.join(", ")
-                )?;
-                let _ = prim;
+                match prim {
+                    WitPrimType::Endpoint { side, payload_prim } => {
+                        // Phase C C6f — future/stream endpoint RETURN
+                        // at a cross-scope boundary. `_target(...)` on
+                        // dst returns a handle in dst-scope numbering;
+                        // bridge it back to src-scope numbering before
+                        // returning to the caller. Src/dst swap on the
+                        // bridge args because the return flows from
+                        // callee(dst) → caller(src).
+                        let src_g =
+                            resolve_scope_primary_global_ci(wiring, src_scope_path)
+                                .unwrap_or(0);
+                        let elem_desc =
+                            element_descriptor_pair_for_prim(payload_prim.as_ref());
+                        let side_lit = side.side_literal();
+                        writeln!(
+                            &mut return_stmts,
+                            "        const _retH = _target({});",
+                            translated_arg_names.join(", ")
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        return _bridgeEndpoint(_schedulers, \
+                             _instances[{dst_g}], _retH, _schedulers, \
+                             _instances[{src_g}], {side_lit_lit}, {elem_desc});",
+                            dst_g = dst_global_ci,
+                            src_g = src_g,
+                            side_lit_lit = js_string(side_lit),
+                        )?;
+                    }
+                    _ => {
+                        // Direct scalar return (or handle — pass through
+                        // the translated slot).
+                        writeln!(
+                            &mut return_stmts,
+                            "        return _target({});",
+                            translated_arg_names.join(", ")
+                        )?;
+                    }
+                }
             }
         }
         None => {
@@ -9293,8 +9385,95 @@ fn emit_cross_scope_trampoline_body(
 /// discipline is preserved: every lift uses `lift_flat_expr_mem` /
 /// `lift_expr_at`, every lower uses `emit_flat_lower_mem` /
 /// `lower_stmt_at`. No hand-rolled marshaling.
+/// Phase C C6f — try to recover an `(EndpointSide, payload WitPrimType)`
+/// pair from a `wit_parser::Type`. Returns None for anything that is not
+/// a `future<T>` / `stream<T>`. The payload prim is a `Scalar { .. }` for
+/// primitive payloads (which the elemDesc factory can dispatch on) and
+/// falls back to `Aggregate` for compound payloads (no-op stub — C6g
+/// arc). Used by `emit_cross_scope_trampoline_body_ctx`'s Endpoint arm
+/// mirror to detect Future/Stream cross-scope boundaries on the ctx path
+/// (per §Deviation §6 — keeps `_body` and `_body_ctx` aligned so a
+/// wac-plug adopt lane carrying a future<T> handle gets the same bridge
+/// treatment as the sig-typed path used by fixture 45).
+fn try_endpoint_from_wit_type(
+    ctx: &Ctx<'_>,
+    ty: &wit_parser::Type,
+) -> Option<(EndpointSide, WitPrimType)> {
+    use wit_parser::{Type, TypeDefKind};
+    let id = match ty {
+        Type::Id(id) => *id,
+        _ => return None,
+    };
+    let td = ctx.typedef(id);
+    let (is_stream, inner) = match &td.kind {
+        TypeDefKind::Future(inner) => (false, inner.as_ref()),
+        TypeDefKind::Stream(inner) => (true, inner.as_ref()),
+        TypeDefKind::Type(inner) => return try_endpoint_from_wit_type(ctx, inner),
+        _ => return None,
+    };
+    let payload = match inner {
+        Some(inner_ty) => wit_prim_scalar_from_type(inner_ty),
+        None => WitPrimType::Aggregate,
+    };
+    let side = if is_stream {
+        EndpointSide::StreamReadable
+    } else {
+        EndpointSide::FutureReadable
+    };
+    Some((side, payload))
+}
+
+/// Phase C C6f — best-effort scalar-shape recovery for a `wit_parser::Type`
+/// used as a future/stream payload on the ctx-typed trampoline path.
+/// Returns a `WitPrimType::Scalar { .. }` for primitive numeric/char/bool
+/// types (where the elemDesc factory has a real copy/serialize closure)
+/// and `Aggregate` otherwise (no-op stub — C6g).
+fn wit_prim_scalar_from_type(ty: &wit_parser::Type) -> WitPrimType {
+    use wit_parser::Type;
+    match ty {
+        Type::Bool | Type::S8 | Type::U8 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 1,
+            byte_align: 1,
+            float: false,
+        },
+        Type::S16 | Type::U16 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 2,
+            byte_align: 2,
+            float: false,
+        },
+        Type::S32 | Type::U32 | Type::Char => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 4,
+            byte_align: 4,
+            float: false,
+        },
+        Type::F32 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 4,
+            byte_align: 4,
+            float: true,
+        },
+        Type::S64 | Type::U64 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 8,
+            byte_align: 8,
+            float: false,
+        },
+        Type::F64 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 8,
+            byte_align: 8,
+            float: true,
+        },
+        _ => WitPrimType::Aggregate,
+    }
+}
+
 fn emit_cross_scope_trampoline_body_ctx(
     ctx: &Ctx<'_>,
+    wiring: &Wiring,
     src_scope_path: &[u32],
     dst_scope_path: &[u32],
     dst_global_ci: u32,
@@ -9344,6 +9523,30 @@ fn emit_cross_scope_trampoline_body_ctx(
     let mut src_cursor: usize = 0;
 
     for (i, ty) in param_tys.iter().enumerate() {
+        // Phase C C6f — Endpoint interception (mirrors _body's arg
+        // Endpoint arm per §Deviation §6). future<T>/stream<T> handles
+        // cross scopes via `_bridgeEndpoint(...)` — bypass the flat
+        // lift/lower pipeline which would treat them as opaque i32s.
+        if let Some((side, payload_prim)) = try_endpoint_from_wit_type(ctx, ty) {
+            let handle_slot = format!("_a[{}]", src_cursor);
+            let dst_handle = format!("_dstEp{i}");
+            let src_g =
+                resolve_scope_primary_global_ci(wiring, src_scope_path).unwrap_or(0);
+            let elem_desc = element_descriptor_pair_for_prim(&payload_prim);
+            let side_lit = side.side_literal();
+            writeln!(
+                &mut prelude,
+                "        const {dst_handle} = _bridgeEndpoint(_schedulers, \
+                 _instances[{src_g}], {handle_slot}, _schedulers, \
+                 _instances[{dst_g}], {side_lit_lit}, {elem_desc});",
+                src_g = src_g,
+                dst_g = dst_global_ci,
+                side_lit_lit = js_string(side_lit),
+            )?;
+            translated_arg_exprs.push(dst_handle);
+            src_cursor += 1;
+            continue;
+        }
         let slots = js::flat_slots(ctx, ty);
         // Src side uses either the strict canonical rule (wasm caller)
         // or emit_export_body's `contains_variant`-upgraded rule (JS caller).
@@ -9432,6 +9635,32 @@ fn emit_cross_scope_trampoline_body_ctx(
                 writeln!(
                     &mut return_stmts,
                     "        if (_cabiPost) _cabiPost(_dstRetPtr);"
+                )?;
+            } else if let Some((side, payload_prim)) =
+                try_endpoint_from_wit_type(ctx, ret)
+            {
+                // Phase C C6f — future/stream endpoint direct RETURN
+                // (mirrors _body's return Endpoint arm per §Deviation §6).
+                // Bridge the dst-scope handle back to src-scope numbering;
+                // src/dst swap on the bridge because the return flows
+                // from callee(dst) → caller(src).
+                let src_g =
+                    resolve_scope_primary_global_ci(wiring, src_scope_path).unwrap_or(0);
+                let elem_desc = element_descriptor_pair_for_prim(&payload_prim);
+                let side_lit = side.side_literal();
+                writeln!(
+                    &mut return_stmts,
+                    "        const _retH = _target({});",
+                    translated_arg_exprs.join(", ")
+                )?;
+                writeln!(
+                    &mut return_stmts,
+                    "        return _bridgeEndpoint(_schedulers, \
+                     _instances[{dst_g}], _retH, _schedulers, \
+                     _instances[{src_g}], {side_lit_lit}, {elem_desc});",
+                    dst_g = dst_global_ci,
+                    src_g = src_g,
+                    side_lit_lit = js_string(side_lit),
                 )?;
             } else {
                 // Direct return (single flat slot). The value comes
