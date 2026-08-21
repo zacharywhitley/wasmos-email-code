@@ -1730,6 +1730,40 @@ class Scheduler {
         };
     }
 
+    // Phase C C6c — host-side subtask factory for async-lowered imports.
+    //   asyncBody: `async () => <returnValue>` closure — the entire wrap
+    //              site body captured at emit time, with args[] closed over.
+    //   destPtr:   caller-provided return slot (last positional arg of the
+    //              wasm import call under the P3 async ABI). When the async
+    //              body resolves, the return value is lifted into destPtr
+    //              via _writeU32 (single-scalar for future<T> / stream<T>
+    //              / error-context — the only C6c-covered top-level returns).
+    //              destPtr === undefined means the wasm caller was built
+    //              pre-P3 async ABI (fixture .wasm binaries at C6c) — skip
+    //              the lift; the sync return path via _packSubtaskResult
+    //              still carries the correct SUBTASK_STARTING sentinel.
+    // Returns the subtask handle (i32), packed by the caller into
+    // _packSubtaskResult(SUBTASK_STARTING, subtaskHandle).
+    beginHostImportSubtask(asyncBody, destPtr) {
+        const parent = this._currentTaskRef;
+        const t = new Task(this, parent, "host-import");
+        this.tasks.add(t);
+        t.state = STATE_STARTED;
+        const subtaskHandle = this._registerWaitable(WK_SUBTASK, t);
+        (async () => {
+            try {
+                const value = await this._withCurrentTask(t, () => asyncBody());
+                if (destPtr !== undefined) _writeU32(this.memory, destPtr, value);
+                t.taskReturn([value]);
+            } catch (e) {
+                t._rejectReturn(e);
+            } finally {
+                t.dropSelf();
+            }
+        })();
+        return subtaskHandle;
+    }
+
     // -----------------------------------------------------------------
     // Phase C C6b — canon P3 intrinsic dispatch surface. Emit-side wire
     // closures in resolve_core_func_ref call these directly through
