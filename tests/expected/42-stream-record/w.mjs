@@ -400,17 +400,108 @@ function _makeWritableStream(handle, elemLower) {
     return { _p3: "writable-stream", handle: handle | 0, elemLower: elemLower };
 }
 
-// C1 stub — cross-scope bridge waitable placeholder. The C6
-// implementation expands this into a signal-forwarding subscriber
-// that pins refcount on the source scope's endpoint, queueMicrotasks
-// a signal to the destination scope's endpoint, and races drop /
-// close between source-first, destination-first, and concurrent
-// orderings per §Cross-scope trampoline (F22). Never invoked at C1.
-function _bridgeEndpoint(srcCiIdx, argHandle, dstCiIdx, side, elemTy) {
-    throw new Error(
-        "_bridgeEndpoint: cross-scope future/stream bridging is not wired \
-until Phase C C6 (docs/design-async-phase-c.md §Step 8)"
+// Phase C C6d — cross-scope future/stream endpoint trampoline. Parallels
+// _translateHandle (marshal.rs L288-L330) for the future/stream family:
+// - Sources' waitables live inside their scheduler's _waitables table
+//   (per-scheduler in C6a's per-instance _schedulers map), not the
+//   module-scope HANDLE_TABLES that _translateHandle scans.
+// - Endpoints have LIVE STATE (pending rendezvous, peer, closed flag),
+//   so we CANNOT re-mint like _translateHandle. Instead we allocate a
+//   fresh peer pair on the destination scheduler and pump signals +
+//   element bytes across via a background async loop.
+//
+// Args:
+//   srcSchedulers: Map<instance, Scheduler> — the caller-side map.
+//   srcInstance:   caller-side wasm instance key into srcSchedulers.
+//   srcHandle:     endpoint handle in srcScheduler._waitables.
+//   dstSchedulers: Map<instance, Scheduler> — destination map (may be
+//                  the same as srcSchedulers for intra-transpile bridges).
+//   dstInstance:   destination-side wasm instance key.
+//   side:          "future.readable" | "future.writable" | "stream.readable"
+//                  | "stream.writable" — determines pump direction and
+//                  which peer method (futureRead vs futureWrite) fires.
+//   elemDesc:      { copy, serialize } — the payload's memory copier +
+//                  value-to-memory serializer, per C6b/C6c convention.
+// Returns: destination-scope endpoint handle to hand to the dst wasm.
+function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, dstInstance, side, elemDesc) {
+    // Primary lookup.
+    let srcScheduler = srcSchedulers?.get(srcInstance) ?? null;
+    let srcEntry = srcScheduler?._waitables.get(srcHandle) ?? null;
+    // Fallback scan — parallels _translateHandle's L299-L313 discipline
+    // for wac-plug composed shapes where the caller-provided instance
+    // key does not match the scheduler that actually holds the handle.
+    if (!srcEntry && srcSchedulers) {
+        for (const s of srcSchedulers.values()) {
+            const e = s._waitables.get(srcHandle);
+            if (e) { srcScheduler = s; srcEntry = e; break; }
+        }
+    }
+    if (!srcEntry) throw new Error(
+        "_bridgeEndpoint: endpoint handle " + srcHandle +
+        " not present in any source-scope scheduler"
     );
+    const dstScheduler = dstSchedulers?.get(dstInstance) ?? null;
+    if (!dstScheduler) throw new Error(
+        "_bridgeEndpoint: no destination scheduler for instance"
+    );
+    // Allocate the peer pair on the destination scheduler.
+    const isStream = side.startsWith("stream.");
+    const [dstReadHandle, dstWriteHandle] = isStream
+        ? dstScheduler.streamNew(elemDesc)
+        : dstScheduler.futureNew(elemDesc);
+    // Background pump — one element per rendezvous (matches
+    // streamNewFromAsyncIterable's per-next() discipline).
+    const srcIsReadable = side.endsWith(".readable");
+    (async () => {
+        try {
+            while (true) {
+                // Allocate an 8-byte scratch slot in the DESTINATION memory
+                // (that is where the copy closure ultimately reads/writes).
+                const ptr = dstScheduler.realloc(0, 0, 8, 8);
+                if (srcIsReadable) {
+                    // Read one from src into dst-mem, then write into dst-peer.
+                    const r = await (isStream
+                        ? srcScheduler.streamRead(srcHandle, ptr, 1)
+                        : srcScheduler.futureRead(srcHandle, ptr, 1));
+                    if (r.closed) break;
+                    if (r.aborted) { dstScheduler.futureAbort(dstWriteHandle, SIGNAL_ABORTED); break; }
+                    await (isStream
+                        ? dstScheduler.streamWrite(dstWriteHandle, ptr, 1)
+                        : dstScheduler.futureWrite(dstWriteHandle, ptr, 1));
+                    if (!isStream) break;      // futures: one shot then done
+                } else {
+                    // Symmetric — src is writable; read from dst-peer's peer,
+                    // write into src. Caller returned dstReadHandle in this
+                    // orientation.
+                    const r = await (isStream
+                        ? dstScheduler.streamRead(dstReadHandle, ptr, 1)
+                        : dstScheduler.futureRead(dstReadHandle, ptr, 1));
+                    if (r.closed) break;
+                    if (r.aborted) { srcScheduler.futureAbort(srcHandle, SIGNAL_ABORTED); break; }
+                    await (isStream
+                        ? srcScheduler.streamWrite(srcHandle, ptr, 1)
+                        : srcScheduler.futureWrite(srcHandle, ptr, 1));
+                    if (!isStream) break;
+                }
+            }
+        } catch (_) {
+            // Fault-propagate: the pump throw path fires SIGNAL_ABORTED
+            // on the destination writable (mirrors futureNewFromPromise's
+            // catch arm).
+            if (srcIsReadable) dstScheduler.futureAbort(dstWriteHandle, SIGNAL_ABORTED);
+            else               srcScheduler.futureAbort(srcHandle,       SIGNAL_ABORTED);
+        } finally {
+            // Owns the destination-side writable drop when source ran to
+            // completion; source-side drop is the src caller's responsibility.
+            if (srcIsReadable) {
+                if (isStream) dstScheduler.streamDropWritable(dstWriteHandle);
+                else          dstScheduler.futureDropWritable(dstWriteHandle);
+            }
+        }
+    })();
+    // Caller wanted the DESTINATION-scope handle in whichever side matches
+    // the semantic role the wire is passing.
+    return srcIsReadable ? dstReadHandle : dstWriteHandle;
 }
 
 // -----------------------------------------------------------------
@@ -551,6 +642,15 @@ class Task {
         this.numBorrows  = 0;                      // §F29 — method-borrow counter
         this._onReturned = [];
         this._onDropped  = [];
+        // Phase C C6d — flag toggled at the FIRST line of the async
+        // body inside beginHostImportSubtask / liftHostImport. C6c set
+        // Task.state to STATE_STARTED synchronously at IIFE construction
+        // (to satisfy taskReturn's state check) so state alone can't
+        // discriminate STARTING vs actually-running for
+        // subtask.cancel's CANCELLED_BEFORE_STARTED /
+        // CANCELLED_BEFORE_RETURNED report. See design
+        // docs/design-async-phase-c6d-bridge-endpoint.md deviation §7.
+        this._bodyStarted = false;
         let resR, rejR;
         this.returnPromise = new Promise((r, e) => { resR = r; rejR = e; });
         this._resolveReturn = resR;
@@ -1296,6 +1396,11 @@ class Scheduler {
             self.tasks.add(t);
             t.state = STATE_STARTED;
             try {
+                // Phase C C6d — the async body has actually begun
+                // (past the microtask boundary). subtaskCancel keys off
+                // this flag to discriminate CANCELLED_BEFORE_STARTED
+                // vs CANCELLED_BEFORE_RETURNED.
+                t._bodyStarted = true;
                 const result = await impl(...args, { signal: t.abort.signal });
                 t.taskReturn(result);
                 return result;
@@ -1330,6 +1435,8 @@ class Scheduler {
         const subtaskHandle = this._registerWaitable(WK_SUBTASK, t);
         (async () => {
             try {
+                // Phase C C6d — see liftHostImport for the flag rationale.
+                t._bodyStarted = true;
                 const value = await this._withCurrentTask(t, () => asyncBody());
                 if (destPtr !== undefined) _writeU32(this.memory, destPtr, value);
                 t.taskReturn([value]);
@@ -1424,16 +1531,40 @@ class Scheduler {
     // canon subtask.drop — remove subtask waitable from table.
     subtaskDrop(handle) { this._dropWaitable(handle); }
 
-    // canon subtask.cancel — cancel subtask; async_ bit determines
-    // synchronous vs. deferred completion. C6c: named-constant wire
-    // values. Precise prior-state discrimination
-    // (CANCELLED_BEFORE_STARTED / CANCELLED_BEFORE_RETURNED) lands at
-    // C6d with the subtask-status ABI.
+    // canon subtask.cancel — cancel subtask; discriminate CANCELLED_*
+    // variants by inspecting the underlying Task's state. Fires the abort
+    // signal so the running async body observes the cancel (§F29 in
+    // docs/design-async-phase-c.md).
+    //   Prior state STATE_STARTING + _bodyStarted=false → SUBTASK_CANCELLED_BEFORE_STARTED
+    //   Prior state STATE_STARTED (or CANCEL_PENDING) with _bodyStarted=true
+    //     but not yet RETURNED                          → SUBTASK_CANCELLED_BEFORE_RETURNED
+    //   Prior state STATE_RETURNED                     → SUBTASK_RETURNED (cancel is a no-op)
+    //
+    // The async_ bit no longer changes the return code. The bit
+    // controls WHETHER a subtask-status event will be enqueued (deferred
+    // completion); the CODE the caller sees is the same either way per
+    // the reference interpreter's subtask.cancel semantics. If a future
+    // wire-level distinction re-emerges we surface it here.
     subtaskCancel(handle, async_) {
         const entry = this._waitables.get(handle);
-        if (entry && entry.waitable && typeof entry.waitable.cancel === "function")
-            entry.waitable.cancel();
-        return async_ ? SUBTASK_STARTED : SUBTASK_RETURNED;
+        if (!entry || entry.kind !== WK_SUBTASK) {
+            // Best-effort: bail out with STARTED sentinel (async caller will
+            // fault-clean; sync caller retries). Matches the pre-C6d
+            // permissive no-op discipline.
+            return async_ ? SUBTASK_STARTED : SUBTASK_RETURNED;
+        }
+        const t = entry.waitable;      // WK_SUBTASK's waitable IS the Task
+        const priorState        = t.state;
+        const priorBodyStarted  = t._bodyStarted;
+        // Fire abort so the body's await observes AbortError.
+        if (priorState !== STATE_RETURNED && priorState !== STATE_DROPPED)
+            t.abort.abort(new DOMException("cancelled", "AbortError"));
+        if (priorState === STATE_STARTED || priorState === STATE_CANCEL_PENDING) {
+            t.state = STATE_CANCEL_PENDING;
+        }
+        if (priorState === STATE_RETURNED)                return SUBTASK_RETURNED;
+        if (!priorBodyStarted)                            return SUBTASK_CANCELLED_BEFORE_STARTED;
+        return SUBTASK_CANCELLED_BEFORE_RETURNED;
     }
 
     // canon future.cancel-read / future.cancel-write — wake pending

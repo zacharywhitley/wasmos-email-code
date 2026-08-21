@@ -858,6 +858,50 @@ enum WitPrimType {
     },
     /// Any other compound WIT type. Trampoline emitter degrades.
     Aggregate,
+    /// Phase C C6d — future/stream endpoint at a cross-scope boundary.
+    /// The bridge trampoline (_bridgeEndpoint) is called for these; the
+    /// payload prim resolves via resolve_future_stream_payload_prim.
+    /// Currently only populated by fixture 45's cross-scope walker
+    /// (added in a follow-up); the WitPrimType arm exists so the
+    /// trampoline emitter can react uniformly with the other prim
+    /// variants when a future<T>/stream<T> handle crosses a scope
+    /// boundary. See docs/design-async-phase-c6d-bridge-endpoint.md
+    /// §Step 2 / Deliverable 1.
+    Endpoint {
+        /// "future.readable" | "future.writable" | "stream.readable" |
+        /// "stream.writable" — matches _bridgeEndpoint's `side` arg.
+        side: EndpointSide,
+        /// Payload prim recovered from the wasmparser future/stream `ty`
+        /// index. Aggregate for compound-payload futures (Deviation §6).
+        payload_prim: Box<WitPrimType>,
+    },
+}
+
+/// Phase C C6d — the four `_bridgeEndpoint` `side` string literals as
+/// a typed enum. Keeps the WitPrimType::Endpoint arm from accidentally
+/// carrying a typo'd side string that would silently invert the pump
+/// direction (see verification concern #2 in
+/// docs/design-async-phase-c6d-bridge-endpoint.md §10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+enum EndpointSide {
+    FutureReadable,
+    FutureWritable,
+    StreamReadable,
+    StreamWritable,
+}
+
+#[allow(dead_code)]
+impl EndpointSide {
+    /// JS string literal the runtime `_bridgeEndpoint` body inspects.
+    fn side_literal(&self) -> &'static str {
+        match self {
+            EndpointSide::FutureReadable => "future.readable",
+            EndpointSide::FutureWritable => "future.writable",
+            EndpointSide::StreamReadable => "stream.readable",
+            EndpointSide::StreamWritable => "stream.writable",
+        }
+    }
 }
 
 /// Phase 2h — WIT function signature at a boundary. Populated during
@@ -1259,14 +1303,20 @@ enum AsyncIntrinsicKind {
     WaitableJoin,
     WaitableSetWait { cancellable: bool, memory_core_index: u32 },
     WaitableSetPoll { cancellable: bool, memory_core_index: u32 },
-    FutureNew,
+    /// Phase C C6d — carries the wasmparser payload component-type
+    /// index recovered at record time so the emit-side dispatcher at
+    /// `emit_async_intrinsic_dispatch` (transpile.rs L6229) can build
+    /// the elemDesc via `resolve_future_stream_payload_prim`. Prior
+    /// C6b unit variant discarded `ty` at map_async_intrinsic time.
+    FutureNew { ty_idx: u32 },
     FutureRead,
     FutureWrite,
     FutureCancelRead { async_: bool },
     FutureCancelWrite { async_: bool },
     FutureDropReadable,
     FutureDropWritable,
-    StreamNew,
+    /// Phase C C6d — see FutureNew.
+    StreamNew { ty_idx: u32 },
     StreamRead,
     StreamWrite,
     StreamCancelRead { async_: bool },
@@ -3105,7 +3155,9 @@ fn map_async_intrinsic(
         ),
         CanonicalFunction::WaitableSetDrop => (K::WaitableSetDrop, CanonOptions::default()),
         CanonicalFunction::WaitableJoin => (K::WaitableJoin, CanonOptions::default()),
-        CanonicalFunction::StreamNew { .. } => (K::StreamNew, CanonOptions::default()),
+        CanonicalFunction::StreamNew { ty } => {
+            (K::StreamNew { ty_idx: ty }, CanonOptions::default())
+        }
         CanonicalFunction::StreamRead { options, .. } => {
             (K::StreamRead, read_canon_options(&options))
         }
@@ -3124,7 +3176,9 @@ fn map_async_intrinsic(
         CanonicalFunction::StreamDropWritable { .. } => {
             (K::StreamDropWritable, CanonOptions::default())
         }
-        CanonicalFunction::FutureNew { .. } => (K::FutureNew, CanonOptions::default()),
+        CanonicalFunction::FutureNew { ty } => {
+            (K::FutureNew { ty_idx: ty }, CanonOptions::default())
+        }
         CanonicalFunction::FutureRead { options, .. } => {
             (K::FutureRead, read_canon_options(&options))
         }
@@ -6155,7 +6209,9 @@ fn resolve_core_func_ref(
                         scope_path
                     )
                 })?;
-            Ok(emit_async_intrinsic_dispatch(kind, prim_g))
+            Ok(emit_async_intrinsic_dispatch(
+                kind, prim_g, wiring, scope_path,
+            ))
         }
         CoreFuncProv::Other => Err(anyhow!(
             "transpile: core-func {core_func_index} in scope {:?} was minted by an unsupported \
@@ -6172,7 +6228,190 @@ fn resolve_core_func_ref(
 /// module; the tests reach in through this pub(crate) function.
 #[cfg(test)]
 pub(crate) fn emit_async_intrinsic_dispatch_task_return_for_test(g: u32) -> String {
-    emit_async_intrinsic_dispatch(&AsyncIntrinsicKind::TaskReturn, g)
+    emit_async_intrinsic_dispatch(
+        &AsyncIntrinsicKind::TaskReturn,
+        g,
+        &Wiring::default(),
+        &[],
+    )
+}
+
+/// Phase C C6d test-only shim — drive the FutureNew dispatcher with a
+/// synthetic u32 payload so Layer-1 tests can inspect the real (post-
+/// stub) shape without a composed-async fixture. Short-circuits
+/// `resolve_future_stream_payload_prim` by handing the resolved payload
+/// prim directly to `emit_future_or_stream_new_dispatch`.
+#[cfg(test)]
+pub(crate) fn emit_async_intrinsic_dispatch_future_new_scalar_u32_for_test(g: u32) -> String {
+    let sched = format!(
+        "(_lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler)"
+    );
+    emit_future_or_stream_new_dispatch(
+        &sched,
+        /*is_stream*/ false,
+        &WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 4,
+            byte_align: 4,
+        },
+    )
+}
+
+/// Phase C C6d test-only shim — mirror of the u32 FutureNew shim for
+/// StreamNew with a u8 payload.
+#[cfg(test)]
+pub(crate) fn emit_async_intrinsic_dispatch_stream_new_scalar_u8_for_test(g: u32) -> String {
+    let sched = format!(
+        "(_lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler)"
+    );
+    emit_future_or_stream_new_dispatch(
+        &sched,
+        /*is_stream*/ true,
+        &WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 1,
+            byte_align: 1,
+        },
+    )
+}
+
+/// Phase C C6d fixup — drive the REAL dispatch entry (through
+/// `resolve_future_stream_payload_prim`, which returns `None` until the
+/// walker extension lands) so Layer-1 tests can refute silent
+/// degradation. Contrast with the `_for_test` shims above which bypass
+/// the resolver — those lock the factory-shape invariant; this shim
+/// locks the resolver-none → fail-loud invariant.
+#[cfg(test)]
+pub(crate) fn emit_async_intrinsic_dispatch_future_new_unresolved_for_test(
+    g: u32,
+    ty_idx: u32,
+) -> String {
+    emit_async_intrinsic_dispatch(
+        &AsyncIntrinsicKind::FutureNew { ty_idx },
+        g,
+        &Wiring::default(),
+        &[],
+    )
+}
+
+/// Phase C C6d fixup — StreamNew mirror of the resolver-none shim.
+#[cfg(test)]
+pub(crate) fn emit_async_intrinsic_dispatch_stream_new_unresolved_for_test(
+    g: u32,
+    ty_idx: u32,
+) -> String {
+    emit_async_intrinsic_dispatch(
+        &AsyncIntrinsicKind::StreamNew { ty_idx },
+        g,
+        &Wiring::default(),
+        &[],
+    )
+}
+
+/// Phase C C6d — walk a scope's comp_type_provenance to recover the
+/// payload prim for a `future<T>` / `stream<T>` at `ty_idx`.
+///
+/// Populating `comp_type_provenance` with the raw
+/// `ComponentDefinedType` per-scope is a follow-up that lands with the
+/// first composed-async fixture's guest-lowered `canon future.new` /
+/// `canon stream.new` reaching the dispatch site; the current tree only
+/// stores a coarse `CompTypeProv` discriminant. Until that walker
+/// extension lands this resolver returns `None`, and the dispatch site
+/// at `emit_async_intrinsic_dispatch` emits a FAIL-LOUD JS closure —
+/// NOT a degrade to `WitPrimType::Aggregate` — so real guest-lowered
+/// `future.new`/`stream.new` intrinsics throw at first invocation with
+/// a diagnostic pointing at this deferral. See the dispatch site's
+/// `K::FutureNew | K::StreamNew` arm for the failure message.
+///
+/// (Design deviation §6's "compound payloads degrade to a no-op stub"
+/// clause remains in force but applies only to RESOLVED payload prims
+/// whose scalar arm cannot be filled in — currently only reachable via
+/// the test shims that hand in synthetic `WitPrimType::Aggregate`.)
+///
+/// The signature is threaded through `emit_async_intrinsic_dispatch`
+/// today so that the extension is a single-function edit when the
+/// composed-async walker arrives.
+fn resolve_future_stream_payload_prim(
+    wiring: &Wiring,
+    scope_path: &[u32],
+    ty_idx: u32,
+) -> Option<WitPrimType> {
+    let _scope = wiring.scopes.get(scope_path)?;
+    let _ = ty_idx;
+    // Deferred until the walker at `defined_to_prim`
+    // (ComponentDefinedType::Future/Stream arm) preserves the inner
+    // payload alongside a comp-type-index-keyed side table. The
+    // dispatch site FAIL-LOUDS when we return None (does NOT degrade
+    // to Aggregate — silent no-op elemDesc would drop payload bytes
+    // at runtime).
+    None
+}
+
+/// Phase C C6d — factory that renders the `{ copy, serialize }` object
+/// literal from a `WitPrimType`. The scalar arms produce output that
+/// LOOKS byte-identical to `element_descriptor_pair` (js.rs L1970) for
+/// u8/u16/u32/u64, but is NOT a true shared extraction of that helper
+/// because `WitPrimType::Scalar { byte_size, .. }` erases the
+/// float-vs-int distinction — `f32` and `u32` both surface as
+/// `Scalar { byte_size: 4, .. }`, so this helper cannot dispatch to
+/// `_writeF32`/`_readF32` from a `WitPrimType` alone. The design's
+/// Fence #6 asked for a single shared helper living in js.rs; the
+/// actual dedup requires either widening `WitPrimType` with a float
+/// flag or a `ScalarFloat` variant, or threading the underlying
+/// `wit_parser::Type` through the resolver. Both are follow-up work
+/// (tracked with the C6d walker extension — see
+/// `resolve_future_stream_payload_prim`). Until then this helper is
+/// deliberately conservative: the byte_size=4 arm emits u32 copy
+/// (bit-preserving for f32 loads) but the serialize path would
+/// truncate a JS f32 payload — which is why the dispatch site at
+/// `emit_async_intrinsic_dispatch` FAIL-LOUDS when the resolver
+/// returns `None`, keeping f32/f64 payloads unreachable from this
+/// helper in production.
+///
+/// Aggregate / non-scalar payloads produce a no-op stub (matches the
+/// string / Id / ErrorContext arms at js.rs L2011-L2013). Compound-
+/// payload rendezvous still fires (peer signals cross the boundary);
+/// element data is not copied — a follow-up extends this to real
+/// aggregate copies. See design deviation §6.
+fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
+    match prim {
+        WitPrimType::Scalar { byte_size, .. } => match byte_size {
+            1 => "{ copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
+                    serialize: (m, val, dst) => _writeU8(m, dst, val) }"
+                .to_string(),
+            2 => "{ copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
+                    serialize: (m, val, dst) => _writeU16(m, dst, val) }"
+                .to_string(),
+            8 => "{ copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
+                    serialize: (m, val, dst) => _writeU64(m, dst, val) }"
+                .to_string(),
+            _ => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
+                    serialize: (m, val, dst) => _writeU32(m, dst, val) }"
+                .to_string(),
+        },
+        // Every non-scalar payload — including String, Id, ErrorContext,
+        // Aggregate, and every intermediate compound (RecordPod,
+        // RecordAggregate, Variant, Flags, ListPod, ListOf*, Handle,
+        // Enum, ResultListErr, Endpoint) — degrades to the no-op stub
+        // matching the js.rs L2011-L2013 discipline for the
+        // wrap-site emit at consumer role.
+        _ => "{ copy: () => {}, serialize: () => {} }".to_string(),
+    }
+}
+
+/// Phase C C6d — render `() => sched.futureNew(elemDesc)` /
+/// `() => sched.streamNew(elemDesc)` for the FutureNew / StreamNew
+/// dispatch. Factored out of `emit_async_intrinsic_dispatch` so the
+/// test shim can short-circuit the payload resolver by handing a
+/// synthesized `WitPrimType` directly.
+fn emit_future_or_stream_new_dispatch(
+    sched: &str,
+    is_stream: bool,
+    payload: &WitPrimType,
+) -> String {
+    let elem_desc = element_descriptor_pair_for_prim(payload);
+    let method = if is_stream { "streamNew" } else { "futureNew" };
+    format!("() => {sched}.{method}({elem_desc})")
 }
 
 /// Phase C C6b — emit the JS closure that dispatches a P3 canonical
@@ -6187,11 +6426,16 @@ pub(crate) fn emit_async_intrinsic_dispatch_task_return_for_test(g: u32) -> Stri
 /// intrinsic; the Scheduler methods (added in C6b Step 2) accept the
 /// wire arguments verbatim.
 ///
-/// FutureNew / StreamNew emit fail-loud stubs — the payload-type
-/// resolution needed to build the elemDesc lands at C6d. Every other
-/// variant produces a real dispatch. See
-/// docs/design-async-phase-c6b-intrinsics-wiring.md §Step 5.
-fn emit_async_intrinsic_dispatch(kind: &AsyncIntrinsicKind, g: u32) -> String {
+/// C6d: FutureNew / StreamNew resolve the payload prim via
+/// `resolve_future_stream_payload_prim` and route through the shared
+/// `emit_future_or_stream_new_dispatch` factory; the C6b fail-loud
+/// stub is gone.
+fn emit_async_intrinsic_dispatch(
+    kind: &AsyncIntrinsicKind,
+    g: u32,
+    wiring: &Wiring,
+    scope_path: &[u32],
+) -> String {
     use AsyncIntrinsicKind as K;
     let sched = format!(
         "(_lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler)"
@@ -6223,13 +6467,42 @@ fn emit_async_intrinsic_dispatch(kind: &AsyncIntrinsicKind, g: u32) -> String {
         K::WaitableSetPoll { cancellable, .. } => {
             format!("(s, p) => {sched}.waitableSetPoll(s, p, {cancellable})")
         }
-        // FutureNew / StreamNew: fail-loud stub — payload-type
-        // resolution needed to build the elemDesc lands at C6d.
-        // See design deviation §5.
-        K::FutureNew | K::StreamNew => {
-            "() => { throw new WebAssembly.RuntimeError(\
-             \"future.new/stream.new intrinsic pending payload type resolution (C6d)\"); }"
-                .to_string()
+        // Phase C C6d — real FutureNew / StreamNew dispatch. Resolves
+        // the payload prim from the scope's comp_type_provenance and
+        // routes through the shared `emit_future_or_stream_new_dispatch`
+        // factory. When the resolver returns `None` (walker extension
+        // not yet landed for this scope's `defined` map — see
+        // `resolve_future_stream_payload_prim` for the full rationale)
+        // we emit a FAIL-LOUD JS closure rather than degrading to
+        // Aggregate → no-op `elemDesc`. Silently accepting a no-op
+        // `copy`/`serialize` pair would ship code that drops payload
+        // bytes at runtime; the fail-loud throw at first invocation
+        // preserves the C6b discipline of "unresolved intrinsics must
+        // fail at first-use, not silently corrupt data". Design
+        // deviation §6's "compound payloads degrade" clause applies
+        // only when a resolved payload's prim is `Aggregate` — see
+        // the `.unwrap_or` in `element_descriptor_pair_for_prim` for
+        // that path.
+        K::FutureNew { ty_idx } | K::StreamNew { ty_idx } => {
+            let is_stream = matches!(kind, K::StreamNew { .. });
+            match resolve_future_stream_payload_prim(wiring, scope_path, *ty_idx) {
+                Some(payload) => {
+                    emit_future_or_stream_new_dispatch(&sched, is_stream, &payload)
+                }
+                None => {
+                    let variant = if is_stream { "stream.new" } else { "future.new" };
+                    format!(
+                        "() => {{ throw new Error(\"P3 canon {variant} \
+                         payload type index {ty_idx} unresolved — \
+                         C6d resolver walker extension is a deferred \
+                         follow-up (see resolve_future_stream_payload_prim \
+                         in src/emit/transpile.rs). Real guest-lowered \
+                         {variant} intrinsics require walker landing to \
+                         resolve the payload prim from the scope's \
+                         comp_type_provenance.\"); }}"
+                    )
+                }
+            }
         }
         K::FutureRead => format!("(h, p) => {sched}.futureRead(h, p, 1)"),
         K::FutureWrite => format!("(h, p) => {sched}.futureWrite(h, p, 1)"),
@@ -8409,6 +8682,23 @@ fn emit_cross_scope_trampoline_body(
                     "        // WARNING: cross-scope arg #{idx} of unsupported aggregate \
                      WIT type falls through as a single raw slot. Silent-corruption risk \
                      for embedded strings/lists. Phase 2h extension needed.",
+                )?;
+                translated_arg_names.push(format!("_a{}", src_cursor));
+                src_cursor += 1;
+            }
+            WitPrimType::Endpoint { .. } => {
+                // Phase C C6d — future/stream endpoint at a cross-scope
+                // boundary. Currently unreachable: the C6d scoped walker
+                // still collapses ComponentDefinedType::Future/Stream to
+                // `WitPrimType::Aggregate` (fixture 45 lands the walker
+                // change in a follow-up). Fall through as a single raw
+                // slot for shape parity with the other endpoint-ish arms.
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        // WARNING: cross-scope arg #{idx} of Phase C C6d Endpoint shape \
+                     falls through as a single raw slot (walker still emits Aggregate for \
+                     future<T>/stream<T> — cross-scope _bridgeEndpoint emission lands with \
+                     fixture 45)."
                 )?;
                 translated_arg_names.push(format!("_a{}", src_cursor));
                 src_cursor += 1;

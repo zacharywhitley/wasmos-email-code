@@ -50,6 +50,22 @@ wasm-tools parse \
   -o tests/fixtures/wasm/52-canon-string-utf16.wasm
 ```
 
+## 45-composed-async.wasm — composed-async two-scope future<u32> hand-off (Phase C C6d)
+
+Direct component-form WAT ([`45-composed-async.wat`](45-composed-async.wat)).
+Two nested components composed at root: a `$producer` canon-lifts
+`produce: async func() -> future<u32>`, and a `$consumer` imports that
+instance, canon-lowers `produce` with `async`, and canon-lifts its own
+`do-work: async func() -> future<u32>` re-exported at the top level.
+The first fixture that exercises transpile-role scheduler wiring across
+two scopes; feeds `tests/snapshots.rs::composed_async`.
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/45-composed-async.wat \
+  -o tests/fixtures/wasm/45-composed-async.wasm
+```
+
 ## 80-two-modules.wasm — cross-module wiring
 
 Direct component-form WAT (this file:

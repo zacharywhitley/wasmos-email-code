@@ -2118,4 +2118,183 @@ mod tests {
             "C6b placeholder subtaskCancel return survived C6c refactor, got:\n{js}"
         );
     }
+
+    // ── Emitted-body inspection: Phase C C6d cross-scope _bridgeEndpoint +
+    // FutureNew/StreamNew payload resolution + CANCELLED_* subtask
+    // discrimination + Task._bodyStarted flag toggle. Load-bearing for
+    // docs/design-async-phase-c6d-bridge-endpoint.md §Steps 1-4.
+
+    const P3_C6D_ASYNC_FIXTURE_WIT: &str = P3_C6C_ASYNC_FIXTURE_WIT;
+
+    #[test]
+    fn p3_c6d_bridge_endpoint_body_defined_in_prelude_for_fixture_40() {
+        let js = emit_js(P3_C6D_ASYNC_FIXTURE_WIT, "w");
+        // Function signature (Deviation §1 — six params) present.
+        assert!(
+            js.contains("function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, dstInstance, side, elemDesc)"),
+            "expected _bridgeEndpoint six-arg signature, got:\n{js}"
+        );
+        // Fallback scan (Deviation §3) present.
+        assert!(
+            js.contains("for (const s of srcSchedulers.values())"),
+            "expected _bridgeEndpoint fallback scan, got:\n{js}"
+        );
+        // Peer-pair allocation via scheduler.futureNew/streamNew.
+        assert!(
+            js.contains("dstScheduler.futureNew(elemDesc)")
+                && js.contains("dstScheduler.streamNew(elemDesc)"),
+            "expected peer-pair allocation via scheduler.{{future,stream}}New, got:\n{js}"
+        );
+        // Old C1 stub GONE.
+        assert!(
+            !js.contains("cross-scope future/stream bridging is not wired"),
+            "C1 _bridgeEndpoint stub survived C6d, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c6d_bridge_endpoint_absent_for_sync_fixture_03_shape() {
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w { export log: func(msg: string); }
+            "#,
+            "w",
+        );
+        assert!(
+            !js.contains("_bridgeEndpoint"),
+            "sync-only fixture leaked _bridgeEndpoint, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c6d_subtask_cancel_discriminates_cancelled_variants() {
+        let js = emit_js(P3_C6D_ASYNC_FIXTURE_WIT, "w");
+        for needle in [
+            "if (priorState === STATE_RETURNED)                return SUBTASK_RETURNED;",
+            "if (!priorBodyStarted)                            return SUBTASK_CANCELLED_BEFORE_STARTED;",
+            "return SUBTASK_CANCELLED_BEFORE_RETURNED;",
+            "t.abort.abort(new DOMException(\"cancelled\", \"AbortError\"));",
+        ] {
+            assert!(
+                js.contains(needle),
+                "expected C6d subtaskCancel fragment `{needle}`, got:\n{js}"
+            );
+        }
+        // C6c placeholder body's typeof-cancel branch GONE. The C6c
+        // subtaskCancel had exactly one guard — `typeof
+        // entry.waitable.cancel === "function"` — which C6d's Task-
+        // state discrimination replaces. The early-return arm still
+        // uses the SUBTASK_STARTED / SUBTASK_RETURNED literal, so
+        // asserting on the plain ternary would double-fire the C6c
+        // positive assertion; the typeof-branch is the specific
+        // C6c-only shape.
+        assert!(
+            !js.contains("typeof entry.waitable.cancel === \"function\""),
+            "C6c subtaskCancel placeholder cancel-typeof branch survived C6d activation, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c6d_task_body_started_flag_toggled_in_scheduler_entry_points() {
+        let js = emit_js(P3_C6D_ASYNC_FIXTURE_WIT, "w");
+        // Task ctor initialises.
+        assert!(
+            js.contains("this._bodyStarted = false;"),
+            "expected Task._bodyStarted init, got:\n{js}"
+        );
+        // beginHostImportSubtask + liftHostImport both flip at IIFE entry.
+        let hits = js.matches("t._bodyStarted = true;").count();
+        assert!(
+            hits >= 2,
+            "expected _bodyStarted=true in both entry points (>=2), got {hits}:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c6d_future_new_dispatch_uses_scheduler_method_not_stub() {
+        // Fixture 40 has no wire-level FutureNew (guest-lowered
+        // future.new requires a canon.lower(async) with a future<T>
+        // return in a nested scope). Drive the emitter directly through
+        // the test shim, extended in Step 3 to accept a synthesized
+        // scalar payload.
+        let dispatch =
+            crate::emit::transpile::emit_async_intrinsic_dispatch_future_new_scalar_u32_for_test(3);
+        assert!(
+            dispatch.contains(".futureNew({"),
+            "expected FutureNew dispatch to call scheduler.futureNew, got: {dispatch}"
+        );
+        assert!(
+            !dispatch.contains("future.new/stream.new intrinsic pending payload type resolution"),
+            "C6b fail-loud stub survived C6d payload resolution, got: {dispatch}"
+        );
+        assert!(
+            dispatch.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src))"),
+            "expected u32 elemDesc.copy in FutureNew dispatch, got: {dispatch}"
+        );
+    }
+
+    #[test]
+    fn p3_c6d_stream_new_dispatch_uses_scheduler_method_not_stub() {
+        let dispatch =
+            crate::emit::transpile::emit_async_intrinsic_dispatch_stream_new_scalar_u8_for_test(3);
+        assert!(
+            dispatch.contains(".streamNew({"),
+            "expected StreamNew dispatch to call scheduler.streamNew, got: {dispatch}"
+        );
+        assert!(
+            dispatch.contains("copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src))"),
+            "expected u8 elemDesc.copy in StreamNew dispatch, got: {dispatch}"
+        );
+    }
+
+    #[test]
+    fn p3_c6d_future_new_dispatch_fail_louds_when_resolver_returns_none() {
+        // C6d fixup — the resolver walker extension is deferred; until
+        // it lands `resolve_future_stream_payload_prim` returns None.
+        // The dispatch site MUST fail-loud in that case rather than
+        // silently degrading to a no-op elemDesc, which would drop
+        // payload bytes at runtime.
+        let dispatch =
+            crate::emit::transpile::emit_async_intrinsic_dispatch_future_new_unresolved_for_test(3, 42);
+        // Positive — the fail-loud closure is emitted with the specific
+        // diagnostic pointing at the walker deferral.
+        assert!(
+            dispatch.contains("throw new Error("),
+            "expected FutureNew dispatch to fail-loud when resolver returns None, got: {dispatch}"
+        );
+        assert!(
+            dispatch.contains("future.new payload type index 42 unresolved"),
+            "expected FutureNew fail-loud to name the intrinsic + ty_idx, got: {dispatch}"
+        );
+        assert!(
+            dispatch.contains("C6d resolver walker extension is a deferred"),
+            "expected FutureNew fail-loud to point at the walker deferral, got: {dispatch}"
+        );
+        // Negative — the silent no-op-elemDesc degrade path must NOT
+        // reach production. If it did, `.futureNew({ copy: () => {}, ...})`
+        // would ship and drop payload bytes at first write.
+        assert!(
+            !dispatch.contains(".futureNew({ copy: () => {}"),
+            "silent no-op elemDesc leaked into production FutureNew dispatch, got: {dispatch}"
+        );
+    }
+
+    #[test]
+    fn p3_c6d_stream_new_dispatch_fail_louds_when_resolver_returns_none() {
+        let dispatch =
+            crate::emit::transpile::emit_async_intrinsic_dispatch_stream_new_unresolved_for_test(3, 7);
+        assert!(
+            dispatch.contains("throw new Error("),
+            "expected StreamNew dispatch to fail-loud when resolver returns None, got: {dispatch}"
+        );
+        assert!(
+            dispatch.contains("stream.new payload type index 7 unresolved"),
+            "expected StreamNew fail-loud to name the intrinsic + ty_idx, got: {dispatch}"
+        );
+        assert!(
+            !dispatch.contains(".streamNew({ copy: () => {}"),
+            "silent no-op elemDesc leaked into production StreamNew dispatch, got: {dispatch}"
+        );
+    }
 }
