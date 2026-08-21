@@ -9440,7 +9440,26 @@ fn try_endpoint_from_wit_type(
         _ => return None,
     };
     let payload = match inner {
-        Some(inner_ty) => wit_prim_scalar_from_type(inner_ty),
+        Some(inner_ty) => {
+            // Phase C C6g fixup — the design's §Q3 assumed fixture 45/46's
+            // trampoline flowed through `emit_cross_scope_trampoline_body`
+            // (sig-typed) and picked up an aggregate `WitPrimType::RecordPod`
+            // directly from the walker's DefinedMap. Instrumentation showed
+            // both fixtures actually route through the ctx path via
+            // `emit_cross_scope_func_ref`'s world-level lookup, so we must
+            // recover the payload shape from `wit_parser::Type` here. Scalar
+            // recovery via `wit_prim_scalar_from_type`; if that falls back to
+            // Aggregate, try POD-aggregate recovery so record/tuple/variant/
+            // flags/enum payloads reach the C6g factory arms rather than the
+            // no-op stub.
+            let scalar = wit_prim_scalar_from_type(inner_ty);
+            if matches!(scalar, WitPrimType::Aggregate) {
+                wit_prim_pod_aggregate_from_type(ctx, inner_ty)
+                    .unwrap_or(WitPrimType::Aggregate)
+            } else {
+                scalar
+            }
+        }
         None => WitPrimType::Aggregate,
     };
     let side = if is_stream {
@@ -9497,6 +9516,109 @@ fn wit_prim_scalar_from_type(ty: &wit_parser::Type) -> WitPrimType {
         },
         _ => WitPrimType::Aggregate,
     }
+}
+
+/// Phase C C6g fixup — recursive POD check for `wit_parser::Type`.
+/// Returns `true` iff every byte of the type's canonical-ABI representation
+/// is a scalar (no pointer chased through String, List, Handle, Stream,
+/// Future, Resource, ErrorContext). Used by
+/// `wit_prim_pod_aggregate_from_type` to reject payloads whose bytes cannot
+/// be memcpy'd without visiting a nested realloc — those need the C6j
+/// elemDesc contract widening.
+fn is_pod_type(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> bool {
+    use wit_parser::{Type, TypeDefKind};
+    match ty {
+        Type::Bool
+        | Type::S8
+        | Type::U8
+        | Type::S16
+        | Type::U16
+        | Type::S32
+        | Type::U32
+        | Type::Char
+        | Type::F32
+        | Type::S64
+        | Type::U64
+        | Type::F64 => true,
+        Type::String | Type::ErrorContext => false,
+        Type::Id(id) => {
+            let td = ctx.typedef(*id);
+            match &td.kind {
+                TypeDefKind::Type(inner) => is_pod_type(ctx, inner),
+                TypeDefKind::Record(r) => r.fields.iter().all(|f| is_pod_type(ctx, &f.ty)),
+                TypeDefKind::Tuple(t) => t.types.iter().all(|ft| is_pod_type(ctx, ft)),
+                TypeDefKind::Variant(v) => v
+                    .cases
+                    .iter()
+                    .all(|c| c.ty.as_ref().map_or(true, |pt| is_pod_type(ctx, pt))),
+                TypeDefKind::Flags(_) | TypeDefKind::Enum(_) => true,
+                TypeDefKind::Option(inner) => is_pod_type(ctx, inner),
+                TypeDefKind::Result(r) => {
+                    r.ok.as_ref().map_or(true, |o| is_pod_type(ctx, o))
+                        && r.err.as_ref().map_or(true, |e| is_pod_type(ctx, e))
+                }
+                // List/Handle/Future/Stream/Resource/etc. — pointer-carrying
+                // or resource-typed — reject conservatively (C6j scope).
+                _ => false,
+            }
+        }
+    }
+}
+
+/// Phase C C6g fixup — ctx-path recognizer for POD aggregate payloads
+/// carried by `future<T>` / `stream<T>` at the trampoline body site. Only
+/// recognizes structurally-POD shapes (record/tuple/variant/flags/enum/
+/// option/result over POD children) whose bytes can be memcpy'd without
+/// visiting nested pointers. Returns `None` for anything carrying a pointer
+/// (String, List, Handle, ErrorContext) — those need the C6j elemDesc
+/// contract widening (see design §Follow-up). Returns a `WitPrimType::
+/// RecordPod { size, align, flat_slots }` regardless of the underlying WIT
+/// shape (RecordPod / RecordAggregate / Variant / Flags / Enum all dispatch
+/// to the same `_copyBytes(m, src, m, dst, {size})` factory arm — the
+/// distinction between them matters at the walker for lift/lower but not
+/// at the elemDesc factory, which observes only `{ size, align, flat_slots }`).
+fn wit_prim_pod_aggregate_from_type(
+    ctx: &Ctx<'_>,
+    ty: &wit_parser::Type,
+) -> Option<WitPrimType> {
+    use wit_parser::{Type, TypeDefKind};
+    let id = match ty {
+        Type::Id(id) => *id,
+        _ => return None,
+    };
+    let td = ctx.typedef(id);
+    // Traverse type-aliases before the POD-check so a `type MyRec = record`
+    // reaches the record's kind.
+    if let TypeDefKind::Type(inner) = &td.kind {
+        return wit_prim_pod_aggregate_from_type(ctx, inner);
+    }
+    // Whitelist POD-shape kinds; every carried type must recursively be POD.
+    let ok = match &td.kind {
+        TypeDefKind::Record(r) => r.fields.iter().all(|f| is_pod_type(ctx, &f.ty)),
+        TypeDefKind::Tuple(t) => t.types.iter().all(|ft| is_pod_type(ctx, ft)),
+        TypeDefKind::Variant(v) => v
+            .cases
+            .iter()
+            .all(|c| c.ty.as_ref().map_or(true, |pt| is_pod_type(ctx, pt))),
+        TypeDefKind::Flags(_) | TypeDefKind::Enum(_) => true,
+        TypeDefKind::Option(inner) => is_pod_type(ctx, inner),
+        TypeDefKind::Result(r) => {
+            r.ok.as_ref().map_or(true, |o| is_pod_type(ctx, o))
+                && r.err.as_ref().map_or(true, |e| is_pod_type(ctx, e))
+        }
+        _ => false,
+    };
+    if !ok {
+        return None;
+    }
+    let size = crate::emit::js::size_of(ctx, ty);
+    let align = crate::emit::js::align_of(ctx, ty);
+    let flat_slots = crate::emit::js::flat_slots(ctx, ty);
+    Some(WitPrimType::RecordPod {
+        size: size as u32,
+        align: align as u32,
+        flat_slots: flat_slots as u32,
+    })
 }
 
 fn emit_cross_scope_trampoline_body_ctx(
