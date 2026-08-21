@@ -6,8 +6,8 @@ use clap::{Parser, Subcommand};
 
 use wit_js_bindgen::{
     generate_typed_client, generate_with_options, load_wit, prepare_component_asyncify,
-    select_world, transpile_component_with_options, walk_component, AsyncFallback, AsyncImports,
-    EmitOptions, Role,
+    select_world, transpile_component_with_options, walk_component, AsyncAbi, AsyncFallback,
+    AsyncImports, EmitOptions, Role,
 };
 
 #[derive(Parser)]
@@ -73,6 +73,9 @@ struct LegacyArgs {
     /// only invocations that would actually suspend throw with a
     /// message pointing at `--async-fallback=asyncify` as the fix.
     /// See `docs/design-async-phase-b.md`.
+    ///
+    /// Orthogonal to `--async-abi`, which governs `async func` (P3)
+    /// emission. See `docs/design-async-phase-c.md`.
     #[arg(long = "async-imports", value_delimiter = ',')]
     async_imports: Vec<String>,
 
@@ -98,6 +101,30 @@ struct LegacyArgs {
     /// `docs/design-async-phase-b.md` for the phasing narrative.
     #[arg(long = "async-fallback", default_value = "none")]
     async_fallback: String,
+
+    /// Emitter-side switch for the Phase C P3 canonical-async ABI
+    /// scaffolding (`_bridgeEndpoint`, `_makeScheduler`,
+    /// `_lookupScheduler`, `JS_P3_WAITABLES`, `JS_P3_SCHEDULER`).
+    ///
+    ///   `off`  (default) — Emit scaffolding when the WIT's async
+    ///                      surface (`async func`, `future<T>`,
+    ///                      `stream<T>`) triggers `Ctx::async_surface_seen`
+    ///                      (the C1-established classifier). Byte-
+    ///                      compatible with every pre-C7 fixture.
+    ///   `on`   — Require the WIT to have an async surface; hard-error
+    ///            at emit time if none. CI guard for downstream repos
+    ///            that expect every generated `.mjs` to be P3-shape.
+    ///   `dual` — (deferred) Would ship both a WIT-driven and a
+    ///            force-on emission side by side. Currently hard-errors
+    ///            with a pointer to the follow-up task; see
+    ///            `docs/design-async-phase-c7-cli-flag.md` §Deviation 5.
+    ///
+    /// Orthogonal to `--async-fallback` (which picks JSPI vs Asyncify
+    /// vs two-blob backends for `--async-imports`). See
+    /// `docs/design-async-phase-c.md` §CLI surface for the full
+    /// four-mode roadmap that C7 lands the three-mode initial cut of.
+    #[arg(long = "async-abi", default_value = "off")]
+    async_abi: String,
 
     /// Also emit the D-003 typed-client bindings. Produces one
     /// additional file pair per world:
@@ -189,6 +216,11 @@ enum Command {
         /// generate verb only degrade to `asyncify`.
         #[arg(long = "async-fallback", default_value = "none")]
         async_fallback: String,
+
+        /// Emitter-side P3 scaffolding switch. See the same-named flag
+        /// on the `generate` verb for the full mode description.
+        #[arg(long = "async-abi", default_value = "off")]
+        async_abi: String,
     },
 
     /// Run the same `wasm-opt --asyncify` transform the transpile
@@ -247,7 +279,8 @@ fn main() -> Result<()> {
             out,
             async_imports,
             async_fallback,
-        }) => run_transpile(&component, &out, &async_imports, &async_fallback),
+            async_abi,
+        }) => run_transpile(&component, &out, &async_imports, &async_fallback, &async_abi),
         Some(Command::PrepareAsyncify {
             input,
             output,
@@ -301,6 +334,7 @@ fn run_transpile(
     out: &std::path::Path,
     async_imports: &[String],
     async_fallback: &str,
+    async_abi: &str,
 ) -> Result<()> {
     let bytes = fs::read(component)
         .with_context(|| format!("failed to read component: {}", component.display()))?;
@@ -308,6 +342,8 @@ fn run_transpile(
         .context("failed to parse --async-imports")?;
     let async_fallback = AsyncFallback::parse(async_fallback)
         .context("failed to parse --async-fallback")?;
+    let async_abi = AsyncAbi::parse(async_abi)
+        .context("failed to parse --async-abi")?;
     // PR 4 — the transpile verb is Dual's home turf; it owns the
     // core-wasm bytes and can inline both blobs. The fallback-
     // unimplemented warning fires only for Asyncify without the
@@ -317,6 +353,7 @@ fn run_transpile(
     let mut options = EmitOptions::default();
     options.async_imports = async_imports;
     options.async_fallback = async_fallback;
+    options.async_abi = async_abi;
     options.auto_alias_wasi = false;
     let js = transpile_component_with_options(&bytes, options)
         .with_context(|| format!("transpile failed for: {}", component.display()))?;
@@ -362,6 +399,8 @@ fn run_generate(args: LegacyArgs) -> Result<()> {
         .context("failed to parse --async-imports")?;
     let mut async_fallback = AsyncFallback::parse(&args.async_fallback)
         .context("failed to parse --async-fallback")?;
+    let async_abi = AsyncAbi::parse(&args.async_abi)
+        .context("failed to parse --async-abi")?;
 
     // PR 4 — role-gate `--async-fallback=dual`. Dual's two-blob emit
     // is a transpile-role capability (transpile owns the core-wasm
@@ -398,6 +437,7 @@ fn run_generate(args: LegacyArgs) -> Result<()> {
     let mut options = EmitOptions::default();
     options.async_imports = async_imports;
     options.async_fallback = async_fallback;
+    options.async_abi = async_abi;
     options.auto_alias_wasi = args.auto_alias_wasi;
 
     let (resolve, worlds) = load_wit(&wit_path)?;

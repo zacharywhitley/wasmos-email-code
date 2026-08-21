@@ -16,7 +16,7 @@ pub mod marshal;
 pub mod names;
 
 pub use component::{walk as walk_component, ComponentTree, WalkError};
-pub use emit::{AsyncFallback, AsyncImports, EmitOptions, Role};
+pub use emit::{AsyncAbi, AsyncFallback, AsyncImports, EmitOptions, Role};
 pub use emit::typed_client::{generate as generate_typed_client, GeneratedClient};
 
 // PR3.5c (Option E Phase B) — public library surface for the
