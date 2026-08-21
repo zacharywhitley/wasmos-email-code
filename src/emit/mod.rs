@@ -2615,17 +2615,37 @@ mod tests {
             snap.len()
         );
 
-        // NOTE: the design's Deliverable 5 also lists two positive
-        // assertions — `_bridgeEndpoint(` call site AND `.futureNew({
-        // copy: (m, src, dst) => _writeU32` real dispatcher — that
-        // require the emitter to spawn per-nested-component instances
-        // (§Deviation §4 shape (a)) or to route both sides through the
-        // same scheduler (shape (b)). Neither shape lands in C6e; the
-        // walker + Endpoint arm + resolver + shared factory are all
-        // wired, but fixture 45's transpile-role flow still yields a
-        // single-instance shape that never reaches
-        // `emit_cross_scope_trampoline_body`'s Endpoint arm. Follow-up
-        // C6f will land the multi-instance emission and strengthen this
-        // test to include the positive assertions.
+        // Phase C C6f Deliverable 4 — positive assertions
+        // (strengthened from C6e's prelude-only checks). Fixture 45's
+        // transpile-role emit now surfaces (a) a live `_bridgeEndpoint(`
+        // call site with `_schedulers` + per-instance `_instances[G]`
+        // routing (not the ambient `_scheduler`/`_instance` aliases),
+        // (b) a real `.futureNew({ copy: _writeU32, ... })` dispatcher
+        // for the u32 payload (not the no-op stub), (c) per-instance
+        // scheduler routing via `_lookupScheduler(_schedulers,
+        // _instances[N])`, and (d) at least two
+        // `_schedulers.set(_instances[..])` entries (producer + consumer
+        // scopes).
+        assert!(
+            snap.contains("_bridgeEndpoint(_schedulers, _instances["),
+            "fixture 45 must emit a live _bridgeEndpoint call site with _schedulers + _instances[] routing (not just prelude body), got snap of {} bytes",
+            snap.len()
+        );
+        assert!(
+            snap.contains(".futureNew({ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)),"),
+            "fixture 45 must emit real u32 elemDesc dispatch (not the no-op stub), got snap of {} bytes",
+            snap.len()
+        );
+        assert!(
+            snap.contains("_lookupScheduler(_schedulers, _instances["),
+            "fixture 45 must route async-intrinsic dispatch through _lookupScheduler + per-instance scheduler map, got snap of {} bytes",
+            snap.len()
+        );
+        let scheduler_set_count = snap.matches("_schedulers.set(_instances[").count();
+        assert!(
+            scheduler_set_count >= 2,
+            "fixture 45 must emit at least 2 _schedulers.set(_instances[..]) entries (producer + consumer scope); got {scheduler_set_count} in {} bytes",
+            snap.len()
+        );
     }
 }
