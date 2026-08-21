@@ -692,7 +692,16 @@ enum WitPrimType {
     /// for Phase 2ℓ.6's variant-shaped return marshaling, which must
     /// know the exact byte size of each arm to memcpy without over-
     /// running the caller's return-area allocation.
-    Scalar { slots: u32, byte_size: u32, byte_align: u32 },
+    ///
+    /// Phase C C6e — `float` distinguishes an IEEE 754 float payload
+    /// (F32/F64) from an int payload of the same byte width. Required
+    /// so `element_descriptor_pair_for_prim` can dispatch to
+    /// `_writeF32` / `_readF32` (byte_size=4, float=true) vs
+    /// `_writeU32` / `_readU32` (byte_size=4, float=false). Every
+    /// existing pattern-match site uses `..` so the field is additive
+    /// with zero cascade. See docs/design-async-phase-c6e-walker-endpoint-widening.md
+    /// Deviation §1 for why we chose the field over a new ScalarFloat variant.
+    Scalar { slots: u32, byte_size: u32, byte_align: u32, float: bool },
     /// UTF-8 string — flat (ptr, len) at the boundary.
     String,
     /// list<T> for a POD element type — flat (ptr, len) plus per-
@@ -1986,21 +1995,25 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
             PrimitiveValType::Bool
             | PrimitiveValType::S8
             | PrimitiveValType::U8 => {
-                WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1 }
+                WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1, float: false }
             }
             PrimitiveValType::S16 | PrimitiveValType::U16 => {
-                WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2 }
+                WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2, float: false }
             }
             PrimitiveValType::S32
             | PrimitiveValType::U32
-            | PrimitiveValType::F32
             | PrimitiveValType::Char => {
-                WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4 }
+                WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: false }
+            }
+            PrimitiveValType::F32 => {
+                WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: true }
             }
             PrimitiveValType::S64
-            | PrimitiveValType::U64
-            | PrimitiveValType::F64 => {
-                WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8 }
+            | PrimitiveValType::U64 => {
+                WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: false }
+            }
+            PrimitiveValType::F64 => {
+                WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: true }
             }
             PrimitiveValType::String => WitPrimType::String,
             _ => WitPrimType::Aggregate,
@@ -6253,6 +6266,7 @@ pub(crate) fn emit_async_intrinsic_dispatch_future_new_scalar_u32_for_test(g: u3
             slots: 1,
             byte_size: 4,
             byte_align: 4,
+            float: false,
         },
     )
 }
@@ -6271,6 +6285,7 @@ pub(crate) fn emit_async_intrinsic_dispatch_stream_new_scalar_u8_for_test(g: u32
             slots: 1,
             byte_size: 1,
             byte_align: 1,
+            float: false,
         },
     )
 }
@@ -6375,19 +6390,26 @@ fn resolve_future_stream_payload_prim(
 /// aggregate copies. See design deviation §6.
 fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
     match prim {
-        WitPrimType::Scalar { byte_size, .. } => match byte_size {
-            1 => "{ copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
+        WitPrimType::Scalar { byte_size, float, .. } => match (byte_size, float) {
+            (1, _) => "{ copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
                     serialize: (m, val, dst) => _writeU8(m, dst, val) }"
                 .to_string(),
-            2 => "{ copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
+            (2, _) => "{ copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
                     serialize: (m, val, dst) => _writeU16(m, dst, val) }"
                 .to_string(),
-            8 => "{ copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
-                    serialize: (m, val, dst) => _writeU64(m, dst, val) }"
-                .to_string(),
-            _ => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
+            (4, false) => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
                     serialize: (m, val, dst) => _writeU32(m, dst, val) }"
                 .to_string(),
+            (4, true) => "{ copy: (m, src, dst) => _writeF32(m, dst, _readF32(m, src)), \
+                    serialize: (m, val, dst) => _writeF32(m, dst, val) }"
+                .to_string(),
+            (8, false) => "{ copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
+                    serialize: (m, val, dst) => _writeU64(m, dst, val) }"
+                .to_string(),
+            (8, true) => "{ copy: (m, src, dst) => _writeF64(m, dst, _readF64(m, src)), \
+                    serialize: (m, val, dst) => _writeF64(m, dst, val) }"
+                .to_string(),
+            _ => "{ copy: () => {}, serialize: () => {} }".to_string(),
         },
         // Every non-scalar payload — including String, Id, ErrorContext,
         // Aggregate, and every intermediate compound (RecordPod,
@@ -8339,16 +8361,22 @@ fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
     use wit_parser::{Handle, Type, TypeDefKind};
     match ty {
         Type::Bool | Type::S8 | Type::U8 => {
-            WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1 }
+            WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1, float: false }
         }
         Type::S16 | Type::U16 => {
-            WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2 }
+            WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2, float: false }
         }
-        Type::S32 | Type::U32 | Type::F32 | Type::Char => {
-            WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4 }
+        Type::S32 | Type::U32 | Type::Char => {
+            WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: false }
         }
-        Type::S64 | Type::U64 | Type::F64 => {
-            WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8 }
+        Type::F32 => {
+            WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: true }
+        }
+        Type::S64 | Type::U64 => {
+            WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: false }
+        }
+        Type::F64 => {
+            WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: true }
         }
         Type::String => WitPrimType::String,
         Type::ErrorContext => WitPrimType::Aggregate,
@@ -8401,7 +8429,7 @@ fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
                         else if n - 1 <= u8::MAX as usize { (1, 1) }
                         else if n - 1 <= u16::MAX as usize { (2, 2) }
                         else { (4, 4) };
-                    WitPrimType::Scalar { slots: 1, byte_size: bs, byte_align: ba }
+                    WitPrimType::Scalar { slots: 1, byte_size: bs, byte_align: ba, float: false }
                 }
                 _ => WitPrimType::Aggregate,
             }
