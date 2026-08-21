@@ -937,6 +937,26 @@ const STATE_RETURNED       = 2;
 const STATE_CANCEL_PENDING = 3;
 const STATE_DROPPED        = 4;
 
+// Subtask discriminant codes — wire values match the reference
+// interpreter's SubtaskCallbackCode (canonical-abi/definitions.py) and
+// wasmtime's SubtaskState. Emitted into _packSubtaskResult's low 4 bits.
+// SUBTASK_STARTED / SUBTASK_RETURNED consumed by subtaskCancel at C6c;
+// the CANCELLED_* variants land in the subtaskCancel dispatch at C6d.
+const SUBTASK_STARTING                  = 0;
+const SUBTASK_STARTED                   = 1;
+const SUBTASK_RETURNED                  = 2;
+const SUBTASK_CANCELLED_BEFORE_STARTED  = 3;
+const SUBTASK_CANCELLED_BEFORE_RETURNED = 4;
+
+// future / stream signal codes — matches the L1219-L1222 comment table
+// on the Scheduler class. SIGNAL_ABORTED is new at C6c; C5b's catch
+// arm previously fell through to SIGNAL_CLOSED via peer-drop, which
+// erased the distinction between "reader is done" and "writer faulted".
+const SIGNAL_CLOSED    = 0;
+const SIGNAL_OK        = 1;
+const SIGNAL_CANCELLED = 2;
+const SIGNAL_ABORTED   = 3;
+
 // unpack_callback_result: (code, waitableSetIdx). Wire layout matches
 // definitions.py `unpack_callback_result`.
 function _unpackCallback(packed) {
