@@ -127,6 +127,69 @@ impl std::fmt::Display for AsyncFallback {
     }
 }
 
+/// Phase C C7 — controls whether the emitter's P3 canonical-async
+/// scaffolding (`_bridgeEndpoint`, `_makeScheduler`, `_lookupScheduler`,
+/// `JS_P3_WAITABLES`, `JS_P3_SCHEDULER`) is emission-gated on the
+/// WIT-driven [`Ctx::async_surface_seen`] classifier (default) or
+/// force-required by CLI opt-in.
+///
+/// Orthogonal to [`AsyncFallback`]: `AsyncFallback` picks JSPI vs
+/// Asyncify vs Dual-blob suspension backends for `--async-imports`;
+/// `AsyncAbi` picks whether an `async func` / `future<T>` /
+/// `stream<T>` surface MUST be present for the scaffolding to emit.
+///
+/// See `docs/design-async-phase-c7-cli-flag.md` and
+/// `docs/design-async-phase-c.md` §CLI surface.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum AsyncAbi {
+    /// WIT-driven emission (the C1-established default). The P3
+    /// scaffolding emits iff `ctx.async_surface_seen` flipped. No
+    /// error on WITs without an async surface — they simply do not
+    /// receive the scaffolding. Byte-invariant with every fixture on
+    /// main pre-C7.
+    #[default]
+    Off,
+    /// Force-required emission. `ctx.async_surface_seen` must be
+    /// `true`; if not, `Ctx::build_with` bails at emit time with a
+    /// message pointing users at `--async-abi=off` (the default) or at
+    /// adding an `async func` / `future<T>` / `stream<T>` surface to
+    /// the WIT. CI guard for repositories that expect every generated
+    /// module to be P3-shape.
+    On,
+    /// (Stretch / deferred to follow-up.) Ship both a WIT-driven and
+    /// a force-on emission side-by-side. Currently fail-louds inside
+    /// `Ctx::build_with`; the wiring lands in a follow-up task after
+    /// C8. See design doc Deviation §5.
+    Dual,
+}
+
+impl AsyncAbi {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "off" => Ok(AsyncAbi::Off),
+            "on" => Ok(AsyncAbi::On),
+            "dual" => Ok(AsyncAbi::Dual),
+            other => Err(anyhow!(
+                "unknown --async-abi `{other}` (expected `off`, `on`, or `dual`)"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AsyncAbi::Off => "off",
+            AsyncAbi::On => "on",
+            AsyncAbi::Dual => "dual",
+        }
+    }
+}
+
+impl std::fmt::Display for AsyncAbi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Knobs an emission run consults besides the WIT world itself.
 ///
 /// Kept separate from `Role` because the role picks *which* function
@@ -168,6 +231,11 @@ pub struct EmitOptions {
     /// roles degrade to `Asyncify` semantics with a CLI warning, and
     /// runtime-guest hard-errors. No-op when `async_imports.is_empty()`.
     pub async_fallback: AsyncFallback,
+    /// Phase C C7 — force-toggle for the P3 scaffolding gate. `Off`
+    /// (default) delegates to `Ctx::async_surface_seen`; `On` requires
+    /// the classifier to flip and hard-errors otherwise; `Dual` is
+    /// deferred. See `docs/design-async-phase-c7-cli-flag.md`.
+    pub async_abi: AsyncAbi,
 }
 
 impl EmitOptions {
@@ -931,6 +999,23 @@ mod tests {
         assert!(AsyncFallback::Dual.needs_asyncify_transform());
         assert!(AsyncFallback::Asyncify.needs_asyncify_transform());
         assert!(!AsyncFallback::None.needs_asyncify_transform());
+    }
+
+    #[test]
+    fn async_abi_parse_roundtrip() {
+        for &(s, want) in &[
+            ("off", AsyncAbi::Off),
+            ("on", AsyncAbi::On),
+            ("dual", AsyncAbi::Dual),
+        ] {
+            assert_eq!(AsyncAbi::parse(s).unwrap(), want);
+            assert_eq!(want.as_str(), s);
+        }
+        assert!(
+            AsyncAbi::parse("legacy").is_err(),
+            "reserved parent-doc token must not accidentally parse"
+        );
+        assert_eq!(AsyncAbi::default(), AsyncAbi::Off);
     }
 
     // ── Phase C0 aggregate-position future/stream preflight ─────────
