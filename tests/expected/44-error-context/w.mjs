@@ -1214,12 +1214,18 @@ class Scheduler {
                 // C6c: fault-propagate as SIGNAL_ABORTED — distinct from
                 // the .finally arm's SIGNAL_CLOSED peer-drop. Guests can
                 // now discriminate "writer faulted" from "peer dropped".
+                // futureAbort marks the writer closed and enqueues
+                // SIGNAL_ABORTED on the peer; the .finally arm then drops
+                // the writer handle (which additionally enqueues
+                // SIGNAL_CLOSED — the guest observes ABORTED first,
+                // FIFO). Do NOT drop inside futureAbort itself; that
+                // would make the .finally lookup throw.
                 this.futureAbort(writeHandle, SIGNAL_ABORTED);
             } finally {
-                // .finally still runs futureDropWritable, which signals
-                // SIGNAL_CLOSED if the writer is not yet closed. When the
-                // catch arm fired futureAbort the state is already
-                // closed, so drop is a no-op.
+                // Owns the writer-handle drop. Also signals SIGNAL_CLOSED
+                // to the peer (harmless queued follow-up when the catch
+                // arm already fired SIGNAL_ABORTED — guests consume
+                // ABORTED first and stop reading).
                 this.futureDropWritable(writeHandle);
             }
         })();
@@ -1256,9 +1262,13 @@ class Scheduler {
                 // C6c: fault-propagate as SIGNAL_ABORTED — mirrors the
                 // futureNewFromPromise catch arm. futureAbort looks up
                 // by handle without a kind assertion so it works for
-                // both future and stream write handles.
+                // both future and stream write handles. It does NOT
+                // drop the handle; the .finally arm below owns the
+                // streamDropWritable call.
                 this.futureAbort(writeHandle, SIGNAL_ABORTED);
             } finally {
+                // Owns the writer-handle drop. See the mirror comment
+                // on futureNewFromPromise's .finally arm above.
                 this.streamDropWritable(writeHandle);
             }
         })();
@@ -1457,10 +1467,19 @@ class Scheduler {
     //              waitables table's kind tag).
     //   errorCode: SIGNAL_* value; defaults to SIGNAL_ABORTED for the
     //              common "impl threw" case.
+    // NOTE — futureAbort does NOT drop the handle. The caller's .finally
+    // arm (futureDropWritable / streamDropWritable) owns the drop. A
+    // double-drop here would make the .finally arm's _lookupWaitable
+    // throw ("handle X not found") because _makeHandleTable.get is not
+    // idempotent — throwing inside an unhandled (async () => …)() IIFE
+    // becomes an unhandled promise rejection. Removed post-C6c.
     futureAbort(handle, errorCode) {
         const code = errorCode ?? SIGNAL_ABORTED;
-        const entry = this._waitables.get(handle);
-        if (!entry) return;
+        // _makeHandleTable.get throws on missing/dropped slots; convert
+        // to a no-op per design deviation §4 + fence #8 so calling
+        // futureAbort on an unknown / already-dropped handle is safe.
+        let entry;
+        try { entry = this._waitables.get(handle); } catch (_) { return; }
         const w = entry.waitable;
         if (w.rec && w.rec.pending) {
             const p = w.rec.pending;
@@ -1469,7 +1488,6 @@ class Scheduler {
         }
         if (w.peer && w.peer.rec && w.peer.rec.state !== "closed") w.peer.signal(code);
         if (w.rec) w.rec.state = "closed";
-        this._dropWaitable(handle);
     }
 
     // canon error-context.new(msgPtr, msgLen) — wire form; lifts UTF-8
