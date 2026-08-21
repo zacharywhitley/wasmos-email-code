@@ -6165,6 +6165,16 @@ fn resolve_core_func_ref(
     }
 }
 
+/// Phase C C6b test-only shim — expose `emit_async_intrinsic_dispatch`
+/// so Layer-1 shape tests can drive the emitter without a
+/// composed-async fixture. Mirrors the `wiring_reverse_lookup_for_test`
+/// pattern. `AsyncIntrinsicKind` and the helper stay private to the
+/// module; the tests reach in through this pub(crate) function.
+#[cfg(test)]
+pub(crate) fn emit_async_intrinsic_dispatch_task_return_for_test(g: u32) -> String {
+    emit_async_intrinsic_dispatch(&AsyncIntrinsicKind::TaskReturn, g)
+}
+
 /// Phase C C6b — emit the JS closure that dispatches a P3 canonical
 /// async intrinsic core-func through the scope's Scheduler.
 ///
