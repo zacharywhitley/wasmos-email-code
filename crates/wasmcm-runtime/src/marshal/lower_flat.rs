@@ -27,11 +27,25 @@ use wasmcm_ir::{
 use crate::{CanonResourceRegistry, RuntimeError};
 
 use super::{
-    call_realloc, encode_string, align_of_vt, field_layout_vt, flatten_vt,
-    record_field_layouts, resolve_def, resolve_local_or_outer, size_of_vt,
-    store_value_at, tuple_element_layouts, variant_case_flats, variant_case_index,
-    variant_payload_layouts, RefScope, RefVisited, FLATTEN_RECURSION_DEPTH_CAP,
-    ResourceCtx, WireKind, depth_error, recursion_error,
+    call_realloc,
+    encode_string,
+    align_of_vt,
+    field_layout_vt,
+    flatten_vt,
+    record_field_layouts,
+    resolve_def,
+    size_of_vt,
+    store_value_at,
+    tuple_element_layouts,
+    variant_case_flats,
+    variant_case_index,
+    variant_payload_layouts,
+    ResourceCtx,
+    WireKind,
+};
+use super::holdout3::{
+    depth_error, recursion_error, resolve_local_or_outer,
+    FLATTEN_RECURSION_DEPTH_CAP, RefScope, RefVisited,
 };
 use super::layout_local::{def_kind_str, label_of, size_of_vt_local};
 
@@ -492,4 +506,3 @@ pub(super) fn unsupported_missing(kind: &str, opt: &str) -> RuntimeError {
 pub(super) fn unsupported_overflow(what: &str) -> RuntimeError {
     RuntimeError::Unsupported(format!("{what} overflowed u32"))
 }
-

@@ -35,9 +35,10 @@ use wasmcm_ir::{ResourceId, ResourceType};
 
 use crate::RuntimeError;
 
-use super::{
-    depth_error, flatten_vt_local, recursion_error, resolve_local_or_outer,
-    ResourceCtx, FLATTEN_RECURSION_DEPTH_CAP, RefScope, RefVisited,
+use super::{flatten_vt_local, ResourceCtx};
+use super::holdout3::{
+    depth_error, recursion_error, resolve_local_or_outer, FLATTEN_RECURSION_DEPTH_CAP,
+    RefScope, RefVisited,
 };
 
 // -----------------------------------------------------------------------------
@@ -625,4 +626,3 @@ pub(super) fn label_of(component: &Component, id: wasmcm_ir::StringId) -> Result
         RuntimeError::Unsupported("string table missing an interned label".into())
     })
 }
-

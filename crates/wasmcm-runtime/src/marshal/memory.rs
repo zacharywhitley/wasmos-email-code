@@ -33,12 +33,30 @@ use wasmcm_ir::{
 use crate::{CanonResourceRegistry, RuntimeError};
 
 use super::{
-    align_of_vt, call_realloc, decode_string, encode_string, field_layout_vt,
-    flatten_vt, record_field_layouts, resolve_def, resolve_labels, resolve_local_or_outer,
-    scalar_lower, size_of_vt, tuple_element_layouts, type_mismatch, unsupported_missing,
-    unsupported_overflow, variant_case_flats, variant_case_index,
-    variant_payload_layouts, ResourceCtx, RefScope, RefVisited, WireKind,
-    FLATTEN_RECURSION_DEPTH_CAP, depth_error, recursion_error,
+    align_of_vt,
+    call_realloc,
+    decode_string,
+    encode_string,
+    field_layout_vt,
+    flatten_vt,
+    record_field_layouts,
+    resolve_def,
+    resolve_labels,
+    scalar_lower,
+    size_of_vt,
+    tuple_element_layouts,
+    type_mismatch,
+    unsupported_missing,
+    unsupported_overflow,
+    variant_case_flats,
+    variant_case_index,
+    variant_payload_layouts,
+    ResourceCtx,
+    WireKind,
+};
+use super::holdout3::{
+    depth_error, recursion_error, resolve_local_or_outer,
+    FLATTEN_RECURSION_DEPTH_CAP, RefScope, RefVisited,
 };
 use super::layout_local::{def_kind_str, label_of, size_of_vt_local};
 
@@ -884,4 +902,3 @@ pub(super) fn load_string(
     let bytes = engine.memory_read(memory, u64::from(ptr), u64::from(byte_len))?;
     decode_string(&bytes, encoding, tagged)
 }
-

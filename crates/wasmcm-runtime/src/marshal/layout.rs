@@ -29,9 +29,14 @@ use wasmcm_ir::{
 
 use crate::RuntimeError;
 
+use super::holdout3::{
+    depth_error, recursion_error, resolve_local_or_outer,
+    FLATTEN_RECURSION_DEPTH_CAP, RefScope, RefVisited,
+};
 use super::layout_local::def_kind_str;
-use super::{depth_error, flatten_vt_local, recursion_error,
-            FLATTEN_RECURSION_DEPTH_CAP, RefScope, RefVisited};
+use super::{
+    flatten_vt_local,
+};
 
 // -----------------------------------------------------------------------------
 // Type walker.
@@ -520,4 +525,3 @@ pub(super) fn variant_case_flats(
     }
     Ok(out)
 }
-
