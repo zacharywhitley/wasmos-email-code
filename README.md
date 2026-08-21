@@ -186,6 +186,22 @@ The same pipeline is available as a library helper
 `derive_asyncify_allowlist` for callers that want to derive the
 concrete `(mod.field)` wire-name list without running the transform.
 
+### `--async-abi` (Phase C C7)
+
+Force the emitter's P3 canonical-async scaffolding decision:
+
+```
+--async-abi=off   # (default) WIT-driven — scaffolding emits iff the WIT has an
+                  # `async func` / `future<T>` / `stream<T>` surface. Byte-
+                  # compatible with every pre-C7 output.
+--async-abi=on    # Require an async surface; hard-error at emit if none.
+--async-abi=dual  # (deferred stretch goal) fail-louds today; see the
+                  # design doc's Deviation §5 for the follow-up task.
+```
+
+Orthogonal to `--async-fallback`. See `docs/design-async-phase-c.md`
+§"CLI surface" and `docs/design-async-phase-c7-cli-flag.md`.
+
 ## What this owns
 
 Takes a [WIT](https://component-model.bytecodealliance.org/design/wit.html)
