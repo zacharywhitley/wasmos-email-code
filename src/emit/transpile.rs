@@ -954,6 +954,15 @@ struct ScopeWiring {
     comp_instance_provenance: Vec<CompInstanceProv>,
     /// Provenance for every component-type slot in this scope.
     comp_type_provenance: Vec<CompTypeProv>,
+    /// Phase C C6e — per-scope side table: comp-type-index → payload
+    /// prim for every \`future<T>\` / \`stream<T>\` type declared in this
+    /// scope. Populated during \`extract_boundary_sigs_all_scopes\` when
+    /// the \`CT::Defined\` arm sees a \`ComponentDefinedType::Future(_)\`
+    /// or \`Stream(_)\`. Consumed by \`resolve_future_stream_payload_prim\`
+    /// at FutureNew / StreamNew dispatch time. Absent ty-idx entries
+    /// yield \`None\` from the resolver; the dispatch site then emits an
+    /// emit-time Err (Deliverable 6). Design deviation §3.
+    future_stream_payload_prims: HashMap<u32, WitPrimType>,
     /// One entry per nested-component-slot in this scope's component
     /// index space (in wire order). Records the component_path each
     /// nested component ends up walked as. e.g. root's nested-0 lives
@@ -2888,6 +2897,24 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                             let defined_snapshot = defined_stack.last().unwrap().clone();
                             let p = defined_to_prim(&dt, &defined_snapshot);
                             defined_stack.last_mut().unwrap().insert(ti_snapshot, p);
+                            // Phase C C6e — record future<T> / stream<T> payload
+                            // prim under the type-space index so
+                            // `resolve_future_stream_payload_prim` can return
+                            // `Some(prim)` at FutureNew / StreamNew dispatch
+                            // time. Absent ty-idx (None payload or non-
+                            // future/stream) leaves the resolver's map empty
+                            // for that index — resolver returns None and the
+                            // dispatch site fails at emit time per Deliverable 6.
+                            if let ComponentDefinedType::Future(Some(vt))
+                                | ComponentDefinedType::Stream(Some(vt)) = &dt
+                            {
+                                let payload_prim = valtype_to_prim(vt, &defined_snapshot);
+                                if let Some(scope) = w.scopes.get_mut(&path) {
+                                    scope
+                                        .future_stream_payload_prims
+                                        .insert(ti_snapshot, payload_prim);
+                                }
+                            }
                         }
                         CT::Func(ft) => {
                             let defined = defined_stack.last().unwrap().clone();
@@ -6323,43 +6350,26 @@ pub(crate) fn emit_async_intrinsic_dispatch_stream_new_unresolved_for_test(
     )
 }
 
-/// Phase C C6d — walk a scope's comp_type_provenance to recover the
-/// payload prim for a `future<T>` / `stream<T>` at `ty_idx`.
+/// Phase C C6e — resolve the payload prim for a `future<T>` / `stream<T>`
+/// declared at `ty_idx` in the scope located at `scope_path`.
 ///
-/// Populating `comp_type_provenance` with the raw
-/// `ComponentDefinedType` per-scope is a follow-up that lands with the
-/// first composed-async fixture's guest-lowered `canon future.new` /
-/// `canon stream.new` reaching the dispatch site; the current tree only
-/// stores a coarse `CompTypeProv` discriminant. Until that walker
-/// extension lands this resolver returns `None`, and the dispatch site
-/// at `emit_async_intrinsic_dispatch` emits a FAIL-LOUD JS closure —
-/// NOT a degrade to `WitPrimType::Aggregate` — so real guest-lowered
-/// `future.new`/`stream.new` intrinsics throw at first invocation with
-/// a diagnostic pointing at this deferral. See the dispatch site's
-/// `K::FutureNew | K::StreamNew` arm for the failure message.
+/// Reads the per-scope `future_stream_payload_prims` side table (populated
+/// during `extract_boundary_sigs_all_scopes`'s `CT::Defined` arm). Returns
+/// `Some(prim)` for scalar or compound (Aggregate) payloads, `None` when
+/// the scope doesn't exist or the ty-idx wasn't recorded (walker missed
+/// a Future/Stream ComponentDefinedType — a bug — or the type wasn't a
+/// future/stream at all).
 ///
-/// (Design deviation §6's "compound payloads degrade to a no-op stub"
-/// clause remains in force but applies only to RESOLVED payload prims
-/// whose scalar arm cannot be filled in — currently only reachable via
-/// the test shims that hand in synthetic `WitPrimType::Aggregate`.)
-///
-/// The signature is threaded through `emit_async_intrinsic_dispatch`
-/// today so that the extension is a single-function edit when the
-/// composed-async walker arrives.
+/// The dispatch site at `emit_async_intrinsic_dispatch` reacts to `None`
+/// by emitting an emit-time Err (Deliverable 6). `Some(Aggregate)` flows
+/// through the elemDesc factory's fallback stub per Deviation §5.
 fn resolve_future_stream_payload_prim(
     wiring: &Wiring,
     scope_path: &[u32],
     ty_idx: u32,
 ) -> Option<WitPrimType> {
-    let _scope = wiring.scopes.get(scope_path)?;
-    let _ = ty_idx;
-    // Deferred until the walker at `defined_to_prim`
-    // (ComponentDefinedType::Future/Stream arm) preserves the inner
-    // payload alongside a comp-type-index-keyed side table. The
-    // dispatch site FAIL-LOUDS when we return None (does NOT degrade
-    // to Aggregate — silent no-op elemDesc would drop payload bytes
-    // at runtime).
-    None
+    let scope = wiring.scopes.get(scope_path)?;
+    scope.future_stream_payload_prims.get(&ty_idx).cloned()
 }
 
 /// Phase C C6d — factory that renders the `{ copy, serialize }` object
