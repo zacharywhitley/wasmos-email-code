@@ -6478,12 +6478,40 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
                 .to_string(),
             _ => "{ copy: () => {}, serialize: () => {} }".to_string(),
         },
-        // Every non-scalar payload — including String, Id, ErrorContext,
-        // Aggregate, and every intermediate compound (RecordPod,
-        // RecordAggregate, Variant, Flags, ListPod, ListOf*, Handle,
-        // Enum, ResultListErr, Endpoint) — degrades to the no-op stub
-        // matching the js.rs L2011-L2013 discipline for the
-        // wrap-site emit at consumer role.
+        // Phase C C6g — aggregate payload with resolvable byte layout ≤ 8.
+        // Emits a symmetric memcpy pair (`copy` for memory-to-memory
+        // rendezvous, `serialize` for JS-value-to-memory when a caller
+        // invokes futureNewFromPromise). The runtime `_bridgeEndpoint`
+        // scratch at src/marshal.rs:880 is a fixed 8-byte allocation, so
+        // aggregates >8 bytes stay on the fallback no-op stub — Fence #14.
+        // See docs/design-async-phase-c6g-aggregate-payloads.md §Follow-up.
+        WitPrimType::RecordPod { size, .. } if *size <= 8 => format!(
+            "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
+                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}) }}"
+        ),
+        WitPrimType::RecordAggregate { size, .. } if *size <= 8 => format!(
+            "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
+                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}) }}"
+        ),
+        WitPrimType::Variant { size, .. } if *size <= 8 => format!(
+            "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
+                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}) }}"
+        ),
+        WitPrimType::Flags { size, .. } if *size <= 8 => format!(
+            "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
+                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}) }}"
+        ),
+        WitPrimType::Enum { size, .. } if *size <= 8 => format!(
+            "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
+                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}) }}"
+        ),
+        // Every non-scalar payload whose size exceeds 8 bytes OR carries
+        // pointers (String, ListPod, ListOf*, Handle, ResultListErr,
+        // Aggregate, Endpoint) — degrades to the no-op stub. Fence #14
+        // caps the aggregate arms above at size ≤ 8 (runtime scratch
+        // limit at src/marshal.rs:880). Larger aggregates: C6i.
+        // Pointer-carrying payloads: C6j (elemDesc contract redesign
+        // required — copy() cannot allocate through the caller's realloc).
         _ => "{ copy: () => {}, serialize: () => {} }".to_string(),
     }
 }
