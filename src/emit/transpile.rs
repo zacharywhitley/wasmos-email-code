@@ -6268,9 +6268,7 @@ fn resolve_core_func_ref(
                         scope_path
                     )
                 })?;
-            Ok(emit_async_intrinsic_dispatch(
-                kind, prim_g, wiring, scope_path,
-            ))
+            emit_async_intrinsic_dispatch(kind, prim_g, wiring, scope_path)
         }
         CoreFuncProv::Other => Err(anyhow!(
             "transpile: core-func {core_func_index} in scope {:?} was minted by an unsupported \
@@ -6293,6 +6291,7 @@ pub(crate) fn emit_async_intrinsic_dispatch_task_return_for_test(g: u32) -> Stri
         &Wiring::default(),
         &[],
     )
+    .expect("test shim: TaskReturn never fails at emit time (no payload resolver)")
 }
 
 /// Phase C C6d test-only shim — drive the FutureNew dispatcher with a
@@ -6336,35 +6335,55 @@ pub(crate) fn emit_async_intrinsic_dispatch_stream_new_scalar_u8_for_test(g: u32
     )
 }
 
-/// Phase C C6d fixup — drive the REAL dispatch entry (through
-/// `resolve_future_stream_payload_prim`, which returns `None` until the
-/// walker extension lands) so Layer-1 tests can refute silent
-/// degradation. Contrast with the `_for_test` shims above which bypass
-/// the resolver — those lock the factory-shape invariant; this shim
-/// locks the resolver-none → fail-loud invariant.
+/// Phase C C6e fixup — drive the REAL dispatch entry (through
+/// `resolve_future_stream_payload_prim`) with a populated root scope
+/// that does NOT contain the target ty-idx, so the resolver returns
+/// `None` and the dispatcher fails at emit time (returns Err). Contrast
+/// with the `_for_test` shims above which bypass the resolver — those
+/// lock the factory-shape invariant; this shim locks the walker-miss
+/// → emit-time-Err invariant recovered by C6e Deliverable 6.
+///
+/// The scope is populated but the target `ty_idx` isn't in the side
+/// table (we seed a distinct index), exercising the "walker missed"
+/// path — the more discriminating C6e refinement of the empty-scope
+/// path the C6d fixup tests used to exercise. See Deviation §7.
 #[cfg(test)]
 pub(crate) fn emit_async_intrinsic_dispatch_future_new_unresolved_for_test(
     g: u32,
     ty_idx: u32,
-) -> String {
+) -> Result<String> {
+    let mut wiring = Wiring::default();
+    let mut scope = ScopeWiring::default();
+    // Seed a DIFFERENT ty-idx so the scope's side table is non-empty
+    // but the target `ty_idx` is missing — the walker-miss path.
+    scope
+        .future_stream_payload_prims
+        .insert(ty_idx.wrapping_add(1), WitPrimType::Aggregate);
+    wiring.scopes.insert(Vec::new(), scope);
     emit_async_intrinsic_dispatch(
         &AsyncIntrinsicKind::FutureNew { ty_idx },
         g,
-        &Wiring::default(),
+        &wiring,
         &[],
     )
 }
 
-/// Phase C C6d fixup — StreamNew mirror of the resolver-none shim.
+/// Phase C C6e fixup — StreamNew mirror of the walker-miss shim.
 #[cfg(test)]
 pub(crate) fn emit_async_intrinsic_dispatch_stream_new_unresolved_for_test(
     g: u32,
     ty_idx: u32,
-) -> String {
+) -> Result<String> {
+    let mut wiring = Wiring::default();
+    let mut scope = ScopeWiring::default();
+    scope
+        .future_stream_payload_prims
+        .insert(ty_idx.wrapping_add(1), WitPrimType::Aggregate);
+    wiring.scopes.insert(Vec::new(), scope);
     emit_async_intrinsic_dispatch(
         &AsyncIntrinsicKind::StreamNew { ty_idx },
         g,
-        &Wiring::default(),
+        &wiring,
         &[],
     )
 }
@@ -6481,17 +6500,26 @@ fn emit_future_or_stream_new_dispatch(
 /// `resolve_future_stream_payload_prim` and route through the shared
 /// `emit_future_or_stream_new_dispatch` factory; the C6b fail-loud
 /// stub is gone.
+///
+/// C6e: returns `Result<String>` so a walker-miss at FutureNew /
+/// StreamNew (resolver returns None → the ty-idx wasn't in the scope's
+/// `future_stream_payload_prims` side table) fails at emit time,
+/// recovering the C6b "unresolved intrinsics must fail at first-use,
+/// not silently corrupt data" discipline. The bubbled Err reaches
+/// `resolve_core_func_ref` and aborts the whole transpile pass with a
+/// diagnostic naming the intrinsic + ty-idx + resolver function. See
+/// docs/design-async-phase-c6e-walker-endpoint-widening.md Deviation §6.
 fn emit_async_intrinsic_dispatch(
     kind: &AsyncIntrinsicKind,
     g: u32,
     wiring: &Wiring,
     scope_path: &[u32],
-) -> String {
+) -> Result<String> {
     use AsyncIntrinsicKind as K;
     let sched = format!(
         "(_lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler)"
     );
-    match kind {
+    Ok(match kind {
         K::TaskReturn => format!("(...args) => {sched}.taskReturn(...args)"),
         K::TaskCancel => format!("() => {sched}.taskCancel()"),
         K::SubtaskDrop => format!("(h) => {sched}.subtaskDrop(h)"),
@@ -6518,22 +6546,22 @@ fn emit_async_intrinsic_dispatch(
         K::WaitableSetPoll { cancellable, .. } => {
             format!("(s, p) => {sched}.waitableSetPoll(s, p, {cancellable})")
         }
-        // Phase C C6d — real FutureNew / StreamNew dispatch. Resolves
-        // the payload prim from the scope's comp_type_provenance and
+        // Phase C C6e — real FutureNew / StreamNew dispatch. Resolves
+        // the payload prim from the scope's `future_stream_payload_prims`
+        // side table (populated by extract_boundary_sigs_all_scopes) and
         // routes through the shared `emit_future_or_stream_new_dispatch`
-        // factory. When the resolver returns `None` (walker extension
-        // not yet landed for this scope's `defined` map — see
-        // `resolve_future_stream_payload_prim` for the full rationale)
-        // we emit a FAIL-LOUD JS closure rather than degrading to
-        // Aggregate → no-op `elemDesc`. Silently accepting a no-op
-        // `copy`/`serialize` pair would ship code that drops payload
-        // bytes at runtime; the fail-loud throw at first invocation
-        // preserves the C6b discipline of "unresolved intrinsics must
-        // fail at first-use, not silently corrupt data". Design
-        // deviation §6's "compound payloads degrade" clause applies
-        // only when a resolved payload's prim is `Aggregate` — see
-        // the `.unwrap_or` in `element_descriptor_pair_for_prim` for
-        // that path.
+        // factory. When the resolver returns `None` (walker missed a
+        // Future/Stream ComponentDefinedType at that ty-idx — a bug),
+        // we FAIL AT EMIT TIME with a bubbled Err rather than emitting
+        // a runtime JS throw closure, restoring the C6b discipline of
+        // catching unresolved intrinsics at transpile rather than at
+        // first invocation. Design deviation §6.
+        //
+        // The "compound payload degrades to no-op stub" clause
+        // (Deviation §5) still applies to RESOLVED payload prims whose
+        // scalar arm cannot be filled in — the walker returns
+        // `Some(Aggregate)` for those, which flows through
+        // `element_descriptor_pair_for_prim`'s fallback arm.
         K::FutureNew { ty_idx } | K::StreamNew { ty_idx } => {
             let is_stream = matches!(kind, K::StreamNew { .. });
             match resolve_future_stream_payload_prim(wiring, scope_path, *ty_idx) {
@@ -6542,16 +6570,13 @@ fn emit_async_intrinsic_dispatch(
                 }
                 None => {
                     let variant = if is_stream { "stream.new" } else { "future.new" };
-                    format!(
-                        "() => {{ throw new Error(\"P3 canon {variant} \
-                         payload type index {ty_idx} unresolved — \
-                         C6d resolver walker extension is a deferred \
-                         follow-up (see resolve_future_stream_payload_prim \
-                         in src/emit/transpile.rs). Real guest-lowered \
-                         {variant} intrinsics require walker landing to \
-                         resolve the payload prim from the scope's \
-                         comp_type_provenance.\"); }}"
-                    )
+                    return Err(anyhow!(
+                        "transpile: canon {variant} in scope {scope_path:?} references \
+                         payload type index {ty_idx} that was not resolved by \
+                         resolve_future_stream_payload_prim — either the payload is a \
+                         compound aggregate (Deviation §5; not yet supported) or the type \
+                         walker missed a Future/Stream ComponentDefinedType at that ty-idx"
+                    ));
                 }
             }
         }
@@ -6582,7 +6607,7 @@ fn emit_async_intrinsic_dispatch(
             format!("(h, p) => {sched}.errorContextDebugMessageToMemory(h, p)")
         }
         K::ErrorContextDrop => format!("(h) => {sched}.errorContextDrop(h)"),
-    }
+    })
 }
 
 /// Resolve a canon-lower into the JS expression that yields the JS

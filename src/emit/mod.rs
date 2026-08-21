@@ -2249,52 +2249,49 @@ mod tests {
     }
 
     #[test]
-    fn p3_c6d_future_new_dispatch_fail_louds_when_resolver_returns_none() {
-        // C6d fixup — the resolver walker extension is deferred; until
-        // it lands `resolve_future_stream_payload_prim` returns None.
-        // The dispatch site MUST fail-loud in that case rather than
-        // silently degrading to a no-op elemDesc, which would drop
-        // payload bytes at runtime.
-        let dispatch =
-            crate::emit::transpile::emit_async_intrinsic_dispatch_future_new_unresolved_for_test(3, 42);
-        // Positive — the fail-loud closure is emitted with the specific
-        // diagnostic pointing at the walker deferral.
+    fn p3_c6e_future_new_dispatch_fail_louds_when_walker_misses() {
+        // C6e — the resolver walker is live, but a walker-miss (target
+        // ty-idx not present in the populated scope's side table) MUST
+        // fail at emit time (Err) rather than emit a runtime JS throw
+        // closure. Recovers the C6b "unresolved intrinsics must fail at
+        // first-use, not silently corrupt data" discipline at the
+        // transpile layer per Deliverable 6. The shim seeds a scope
+        // with a distinct ty-idx so the map lookup misses.
+        let err =
+            crate::emit::transpile::emit_async_intrinsic_dispatch_future_new_unresolved_for_test(3, 42)
+                .expect_err("expected emit-time Err when walker missed ty-idx 42");
+        let msg = err.to_string();
         assert!(
-            dispatch.contains("throw new Error("),
-            "expected FutureNew dispatch to fail-loud when resolver returns None, got: {dispatch}"
+            msg.contains("future.new"),
+            "diagnostic must name intrinsic, got: {msg}"
         );
         assert!(
-            dispatch.contains("future.new payload type index 42 unresolved"),
-            "expected FutureNew fail-loud to name the intrinsic + ty_idx, got: {dispatch}"
+            msg.contains("payload type index 42"),
+            "diagnostic must name ty-idx, got: {msg}"
         );
         assert!(
-            dispatch.contains("C6d resolver walker extension is a deferred"),
-            "expected FutureNew fail-loud to point at the walker deferral, got: {dispatch}"
-        );
-        // Negative — the silent no-op-elemDesc degrade path must NOT
-        // reach production. If it did, `.futureNew({ copy: () => {}, ...})`
-        // would ship and drop payload bytes at first write.
-        assert!(
-            !dispatch.contains(".futureNew({ copy: () => {}"),
-            "silent no-op elemDesc leaked into production FutureNew dispatch, got: {dispatch}"
+            msg.contains("resolve_future_stream_payload_prim"),
+            "diagnostic must point at the resolver, got: {msg}"
         );
     }
 
     #[test]
-    fn p3_c6d_stream_new_dispatch_fail_louds_when_resolver_returns_none() {
-        let dispatch =
-            crate::emit::transpile::emit_async_intrinsic_dispatch_stream_new_unresolved_for_test(3, 7);
+    fn p3_c6e_stream_new_dispatch_fail_louds_when_walker_misses() {
+        let err =
+            crate::emit::transpile::emit_async_intrinsic_dispatch_stream_new_unresolved_for_test(3, 7)
+                .expect_err("expected emit-time Err when walker missed ty-idx 7");
+        let msg = err.to_string();
         assert!(
-            dispatch.contains("throw new Error("),
-            "expected StreamNew dispatch to fail-loud when resolver returns None, got: {dispatch}"
+            msg.contains("stream.new"),
+            "diagnostic must name intrinsic, got: {msg}"
         );
         assert!(
-            dispatch.contains("stream.new payload type index 7 unresolved"),
-            "expected StreamNew fail-loud to name the intrinsic + ty_idx, got: {dispatch}"
+            msg.contains("payload type index 7"),
+            "diagnostic must name ty-idx, got: {msg}"
         );
         assert!(
-            !dispatch.contains(".streamNew({ copy: () => {}"),
-            "silent no-op elemDesc leaked into production StreamNew dispatch, got: {dispatch}"
+            msg.contains("resolve_future_stream_payload_prim"),
+            "diagnostic must point at the resolver, got: {msg}"
         );
     }
 }
