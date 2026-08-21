@@ -29,7 +29,8 @@ use wasmcm_ir::{
 
 use crate::RuntimeError;
 
-use super::{def_kind_str, depth_error, flatten_vt_local, recursion_error,
+use super::layout_local::def_kind_str;
+use super::{depth_error, flatten_vt_local, recursion_error,
             FLATTEN_RECURSION_DEPTH_CAP, RefScope, RefVisited};
 
 // -----------------------------------------------------------------------------
