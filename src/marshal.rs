@@ -1856,13 +1856,15 @@ class Scheduler {
     subtaskDrop(handle) { this._dropWaitable(handle); }
 
     // canon subtask.cancel — cancel subtask; async_ bit determines
-    // synchronous vs. deferred completion. C6b: best-effort drop;
-    // subtask-status event wire lands at C6c.
+    // synchronous vs. deferred completion. C6c: named-constant wire
+    // values. Precise prior-state discrimination
+    // (CANCELLED_BEFORE_STARTED / CANCELLED_BEFORE_RETURNED) lands at
+    // C6d with the subtask-status ABI.
     subtaskCancel(handle, async_) {
         const entry = this._waitables.get(handle);
         if (entry && entry.waitable && typeof entry.waitable.cancel === "function")
             entry.waitable.cancel();
-        return async_ ? 0 : 1;  // SUBTASK_RETURNED sentinel lands at C6c.
+        return async_ ? SUBTASK_STARTED : SUBTASK_RETURNED;
     }
 
     // canon future.cancel-read / future.cancel-write — wake pending
