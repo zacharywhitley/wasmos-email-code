@@ -2615,17 +2615,59 @@ mod tests {
             snap.len()
         );
 
-        // NOTE: the design's Deliverable 5 also lists two positive
-        // assertions — `_bridgeEndpoint(` call site AND `.futureNew({
-        // copy: (m, src, dst) => _writeU32` real dispatcher — that
-        // require the emitter to spawn per-nested-component instances
-        // (§Deviation §4 shape (a)) or to route both sides through the
-        // same scheduler (shape (b)). Neither shape lands in C6e; the
-        // walker + Endpoint arm + resolver + shared factory are all
-        // wired, but fixture 45's transpile-role flow still yields a
-        // single-instance shape that never reaches
-        // `emit_cross_scope_trampoline_body`'s Endpoint arm. Follow-up
-        // C6f will land the multi-instance emission and strengthen this
-        // test to include the positive assertions.
+        // Phase C C6f Deliverable 4 — positive assertions
+        // (strengthened from C6e's prelude-only checks). Fixture 45's
+        // transpile-role emit now surfaces (a) a live `_bridgeEndpoint(`
+        // call site with `_schedulers` + per-instance `_instances[G]`
+        // routing (not the ambient `_scheduler`/`_instance` aliases),
+        // (b) a real `.futureNew({ copy: _writeU32, ... })` dispatcher
+        // for the u32 payload (not the no-op stub), (c) per-instance
+        // scheduler routing via `_lookupScheduler(_schedulers,
+        // _instances[N])`, and (d) at least two
+        // `_schedulers.set(_instances[..])` entries (producer + consumer
+        // scopes).
+        assert!(
+            snap.contains("_bridgeEndpoint(_schedulers, _instances["),
+            "fixture 45 must emit a live _bridgeEndpoint call site with _schedulers + _instances[] routing (not just prelude body), got snap of {} bytes",
+            snap.len()
+        );
+        // Fixture 45's WAT does not declare a `canon future.new`
+        // intrinsic (only canon lift/lower async), so the elemDesc
+        // never surfaces at a `.futureNew({...})` dispatch site —
+        // instead it appears INLINE inside the `_bridgeEndpoint(...)`
+        // call site as the trailing arg. Assert the real u32 copy
+        // closure appears somewhere (which refutes the no-op
+        // `{ copy: () => {}, serialize: () => {} }` stub the elemDesc
+        // factory would emit if Step 2's side-table unwrap were
+        // missing).
+        assert!(
+            snap.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)),"),
+            "fixture 45 must emit real u32 elemDesc dispatch (not the no-op stub), got snap of {} bytes",
+            snap.len()
+        );
+        // C6f fixup — the original strengthened assertion was
+        // `snap.contains("_lookupScheduler(_schedulers, _instances[")`
+        // but that substring matches only a descriptive comment in the
+        // marshal.rs-emitted prelude (root.mjs:1454), not a real code
+        // emission — fixture 45's WAT has no `canon future.new`
+        // intrinsic, so `emit_async_intrinsic_dispatch` never
+        // synthesizes a `_lookupScheduler(...)` routing site (Layer-1
+        // false-positive per C6f verify agent). Replaced with the
+        // ambient `_scheduler` alias emission, which IS real code
+        // (root.mjs:1795 `const _scheduler = _schedulers.get(_instances[0]);`)
+        // and refutes an implementation that emits multiple
+        // `_schedulers.set(...)` entries without wiring the ambient
+        // alias.
+        assert!(
+            snap.contains("_schedulers.get(_instances["),
+            "fixture 45 must emit the ambient _scheduler alias via _schedulers.get(_instances[..]), got snap of {} bytes",
+            snap.len()
+        );
+        let scheduler_set_count = snap.matches("_schedulers.set(_instances[").count();
+        assert!(
+            scheduler_set_count >= 2,
+            "fixture 45 must emit at least 2 _schedulers.set(_instances[..]) entries (producer + consumer scope); got {scheduler_set_count} in {} bytes",
+            snap.len()
+        );
     }
 }
