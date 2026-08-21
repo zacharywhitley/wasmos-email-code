@@ -1830,4 +1830,152 @@ mod tests {
             "expected impl registration keyed on _mp, got:\n{js}"
         );
     }
+
+    // ── Emitted-body inspection: Phase C C6b async intrinsic wiring +
+    // unified elemDesc closure signatures. Load-bearing for
+    // docs/design-async-phase-c6b-intrinsics-wiring.md §Steps 2-5.
+
+    const P3_C6B_ASYNC_FIXTURE_WIT: &str = r#"
+        package local:demo;
+        world w {
+            export do-work: async func() -> future<u32>;
+            import produce: async func() -> future<u32>;
+        }
+    "#;
+
+    const P3_C6B_SYNC_FIXTURE_WIT: &str = r#"
+        package local:demo;
+        world w {
+            export log: func(msg: string);
+        }
+    "#;
+
+    #[test]
+    fn p3_c6b_scheduler_intrinsic_methods_defined_in_prelude_for_async_shape() {
+        let js = emit_js(P3_C6B_ASYNC_FIXTURE_WIT, "w");
+        for needle in [
+            "taskReturn(...values)",
+            "taskCancel()",
+            "contextGet(slot)",
+            "contextSet(slot, val)",
+            "async threadYield(cancellable)",
+            "waitableSetNew()",
+            "waitableSetDrop(setHandle)",
+            "waitableJoin(setHandle, waitableHandle)",
+            "async waitableSetWait(setHandle, dstPtr, cancellable)",
+            "waitableSetPoll(setHandle, dstPtr, cancellable)",
+            "subtaskDrop(handle)",
+            "subtaskCancel(handle, async_)",
+            "futureCancelRead(readHandle, async_)",
+            "futureCancelWrite(writeHandle, async_)",
+            "errorContextNewFromMemory(msgPtr, msgLen)",
+            "errorContextDebugMessageToMemory(handle, dstPtr)",
+        ] {
+            assert!(
+                js.contains(needle),
+                "expected C6b intrinsic method `{needle}` in prelude, got:\n{js}"
+            );
+        }
+    }
+
+    #[test]
+    fn p3_c6b_scheduler_intrinsic_methods_absent_for_sync_fixture_shape() {
+        let js = emit_js(P3_C6B_SYNC_FIXTURE_WIT, "w");
+        for needle in [
+            "taskReturn(...values)",
+            "waitableSetNew",
+            "subtaskDrop",
+            "errorContextNewFromMemory",
+        ] {
+            assert!(
+                !js.contains(needle),
+                "sync-only fixture leaked C6b intrinsic `{needle}`, got:\n{js}"
+            );
+        }
+    }
+
+    #[test]
+    fn p3_c6b_element_descriptor_pair_uses_copy_serialize_naming() {
+        let js = emit_js(P3_C6B_ASYNC_FIXTURE_WIT, "w");
+        // New-shape emit at wrap site.
+        assert!(
+            js.contains(
+                "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
+                 serialize: (m, val, dst) => _writeU32(m, dst, val) }"
+            ),
+            "expected new copy/serialize elemDesc emit for u32 future payload, got:\n{js}"
+        );
+        // Old-shape ABSENT — no elemLift / elemLower field-literal keys
+        // survive the rename. (Legacy _makeReadable/WritableFuture use
+        // `elemLift:` / `elemLower:` as record keys too, but those are
+        // kept per fence #10; here we assert the OBJECT-LITERAL wrap
+        // site does not emit them.)
+        assert!(
+            !js.contains("elemLift: (m, src, dst) =>"),
+            "old elemLift arrow-fn field survived rename, got:\n{js}"
+        );
+        assert!(
+            !js.contains("elemLower: (m, val, dst) =>"),
+            "old elemLower arrow-fn field survived rename, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c6b_scheduler_internals_use_copy_and_serialize_slots() {
+        let js = emit_js(P3_C6B_ASYNC_FIXTURE_WIT, "w");
+        // Bridge uses .serialize (value -> memory).
+        assert!(
+            js.contains("elemDesc.serialize(this.memory, value, ptr)"),
+            "futureNewFromPromise must call elemDesc.serialize, got:\n{js}"
+        );
+        assert!(
+            js.contains("elemDesc.serialize(this.memory, step.value, ptr)"),
+            "streamNewFromAsyncIterable must call elemDesc.serialize, got:\n{js}"
+        );
+        // Wire rendezvous uses .copy (memory -> memory).
+        assert!(
+            js.contains("w.rec.copy(this.memory, src.ptr, ptr);"),
+            "futureRead must call w.rec.copy, got:\n{js}"
+        );
+        assert!(
+            js.contains("w.rec.copy(this.memory, ptr, dst.ptr);"),
+            "futureWrite must call w.rec.copy, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c6b_option_b_invariant_preserved_wrap_site_text_unchanged() {
+        let js = emit_js(P3_C6B_ASYNC_FIXTURE_WIT, "w");
+        // C5a/C5b wrap-site TEXT is byte-identical (Option B fence #6).
+        assert!(
+            js.contains("_scheduler.callAsyncExport(_instance.exports[\"do-work\"]"),
+            "wrap-site callAsyncExport text drifted, got:\n{js}"
+        );
+        assert!(
+            js.contains("_scheduler.futureNewFromPromise("),
+            "wrap-site futureNewFromPromise text drifted, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c6b_transpile_dispatch_shape_uses_lookup_with_fallback() {
+        // Drive the dispatch-emitter helper directly (no composed-async
+        // fixture on main). Confirms the emit shape uses the C6a
+        // `_lookupScheduler(_schedulers, _instances[N]) ?? _scheduler`
+        // substrate rather than hard-coding the ambient alias.
+        let dispatch =
+            crate::emit::transpile::emit_async_intrinsic_dispatch_task_return_for_test(3);
+        assert!(
+            dispatch.contains("_lookupScheduler(_schedulers, _instances[3])"),
+            "dispatch expression must reference _lookupScheduler substrate, got: {dispatch}"
+        );
+        assert!(
+            dispatch.contains("?? _scheduler"),
+            "dispatch expression must fall back to ambient alias, got: {dispatch}"
+        );
+        assert!(
+            dispatch.contains(".taskReturn(...args)"),
+            "TaskReturn dispatch must call scheduler.taskReturn, got: {dispatch}"
+        );
+    }
 }

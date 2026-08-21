@@ -425,12 +425,17 @@ until Phase C C6 (docs/design-async-phase-c.md §Step 8)"
 
 // Endpoint record shapes (all live inside the scheduler's per-instance
 // unified _waitables handle table established at C3, tagged by WK_*):
-//   Future readable: { kind: WK_FUTURE_READ,  side: "readable", state, pending, elemLift }
-//   Future writable: { kind: WK_FUTURE_WRITE, side: "writable", state, pending, elemLower }
-//   Stream readable: { kind: WK_STREAM_READ,  side: "readable", state, pendingRead,  elemLift }
-//   Stream writable: { kind: WK_STREAM_WRITE, side: "writable", state, pendingWrite, elemLower, closedCode }
+//   Future readable: { kind: WK_FUTURE_READ,  side: "readable", state, pending, copy }
+//   Future writable: { kind: WK_FUTURE_WRITE, side: "writable", state, pending, copy }
+//   Stream readable: { kind: WK_STREAM_READ,  side: "readable", state, pendingRead,  copy }
+//   Stream writable: { kind: WK_STREAM_WRITE, side: "writable", state, pendingWrite, copy, closedCode }
 // state values: "open" | "closing" | "closed"
 // pending / pendingRead / pendingWrite: null or { ptr, cap, resolve }
+// `copy` is the memory→memory rendezvous element copy closure supplied
+// by the emit-side `element_descriptor_pair`; the paired `serialize`
+// (value→memory) slot on the elemDesc is used by the bridge helpers
+// `futureNewFromPromise` / `streamNewFromAsyncIterable`. See
+// docs/design-async-phase-c6b-intrinsics-wiring.md Deliverable 2.
 
 // Error-context refcount slot: { message: string, refcount: i32 }.
 // Distinct from _errCtxTable in JS_RUNTIME (which is refcount-less;
@@ -762,9 +767,13 @@ class Scheduler {
     // parked counterpart on the other. No host-side ring buffer — the
     // writer parks until a reader posts (parent design §F20).
     //
-    // `elemDesc` is a { elemLift, elemLower } pair pinned at type-lower
-    // time by the C5a-emitted wrapper. Not consumed by any wrapper at
-    // C4 — this is surface-only.
+    // `elemDesc` is a { copy, serialize } pair pinned at type-lower
+    // time by the C5a-emitted wrapper. `copy(m, src, dst)` performs the
+    // memory->memory rendezvous element copy consumed by the wire
+    // endpoints below; `serialize(m, val, dst)` performs the value->
+    // memory bridge consumed by futureNewFromPromise /
+    // streamNewFromAsyncIterable. See
+    // docs/design-async-phase-c6b-intrinsics-wiring.md Deliverable 2.
     //
     // Signal payload code convention (matches the reference interpreter):
     //   code === 0 → CLOSED (peer dropped)
@@ -781,8 +790,7 @@ class Scheduler {
             rec: {
                 state: "open",
                 pending: null,             // { ptr, cap, resolve } | null
-                elemLift:  elemDesc.elemLift,
-                elemLower: elemDesc.elemLower,
+                copy: elemDesc.copy,       // memory -> memory rendezvous copy
             },
         });
         const writable = Object.assign(new Waitable(WK_FUTURE_WRITE), {
@@ -790,8 +798,7 @@ class Scheduler {
             rec: {
                 state: "open",
                 pending: null,
-                elemLift:  elemDesc.elemLift,
-                elemLower: elemDesc.elemLower,
+                copy: elemDesc.copy,
             },
         });
         readable.peer = writable;
@@ -811,7 +818,7 @@ class Scheduler {
         // If the writer is already parked, rendezvous immediately.
         if (w.peer.rec.pending) {
             const src = w.peer.rec.pending;
-            w.rec.elemLift(this.memory, src.ptr, ptr);       // copy element
+            w.rec.copy(this.memory, src.ptr, ptr);           // copy element
             const resolveW = src.resolve;
             w.peer.rec.pending = null;
             // Signal the writer's completion and our own.
@@ -832,7 +839,7 @@ class Scheduler {
             return Promise.resolve({ code: 0, closed: true });
         if (w.peer.rec.pending) {
             const dst = w.peer.rec.pending;
-            w.rec.elemLower(this.memory, ptr, dst.ptr);
+            w.rec.copy(this.memory, ptr, dst.ptr);
             const resolveR = dst.resolve;
             w.peer.rec.pending = null;
             w.peer.signal(1);                                // EVENT_FUTURE_READ code=1
@@ -869,8 +876,7 @@ class Scheduler {
             rec: {
                 state: "open",
                 pendingRead: null,        // { ptr, cap, resolve } | null
-                elemLift:  elemDesc.elemLift,
-                elemLower: elemDesc.elemLower,
+                copy: elemDesc.copy,      // memory -> memory rendezvous copy
             },
         });
         const writable = Object.assign(new Waitable(WK_STREAM_WRITE), {
@@ -878,8 +884,7 @@ class Scheduler {
             rec: {
                 state: "open",
                 pendingWrite: null,       // { ptr, n, resolve } | null
-                elemLift:  elemDesc.elemLift,
-                elemLower: elemDesc.elemLower,
+                copy: elemDesc.copy,
                 closedCode: 0,
             },
         });
@@ -903,7 +908,7 @@ class Scheduler {
             const src = w.peer.rec.pendingWrite;
             const nActual = Math.min(src.n | 0, cap | 0);
             for (let i = 0; i < nActual; i++)
-                w.rec.elemLift(this.memory, src.ptr, ptr, i);
+                w.rec.copy(this.memory, src.ptr, ptr, i);
             const resolveW = src.resolve;
             w.peer.rec.pendingWrite = null;
             w.peer.signal(1);                                // EVENT_STREAM_WRITE code=1
@@ -924,7 +929,7 @@ class Scheduler {
             const dst = w.peer.rec.pendingRead;
             const nActual = Math.min(n | 0, dst.cap | 0);
             for (let i = 0; i < nActual; i++)
-                w.rec.elemLower(this.memory, ptr, dst.ptr, i);
+                w.rec.copy(this.memory, ptr, dst.ptr, i);
             const resolveR = dst.resolve;
             w.peer.rec.pendingRead = null;
             w.peer.signal(1);                                // EVENT_STREAM_READ code=1
@@ -1164,7 +1169,7 @@ class Scheduler {
 
     // Bridge Promise<T> -> writable future endpoint.
     //   promise: JS Promise resolving with the value to publish.
-    //   elemDesc: { elemLift, elemLower } - same shape futureNew accepts.
+    //   elemDesc: { copy, serialize } - same shape futureNew accepts.
     // Returns the readable-end handle. The writable end is dropped when
     // the promise settles (success: after the write completes; failure:
     // after signalling CLOSED to the reader).
@@ -1175,12 +1180,15 @@ class Scheduler {
                 const value = await promise;
                 // Serialise the value into a temp slot in wasm memory,
                 // then call the wire-level futureWrite (which does the
-                // rendezvous copy through elemDesc.elemLower / elemLift).
+                // rendezvous copy through elemDesc.copy). `serialize`
+                // is value->memory; `copy` is memory->memory. See
+                // docs/design-async-phase-c6b-intrinsics-wiring.md
+                // Deliverable 2.
                 // For scalar element types this is 8 bytes; use realloc
                 // to reserve (leave leaked - the pending's resolve path
                 // completes the copy and drops the slot's usefulness).
                 const ptr = this.realloc(0, 0, 8, 8);
-                elemDesc.elemLower(this.memory, value, ptr);
+                elemDesc.serialize(this.memory, value, ptr);
                 await this.futureWrite(writeHandle, ptr, 1);
             } catch (e) {
                 // Propagate as CLOSED - the reader observes on future.read.
@@ -1195,7 +1203,7 @@ class Scheduler {
 
     // Bridge AsyncIterable<T> -> writable stream endpoint.
     //   iter: JS AsyncIterable / AsyncIterator / iterable protocol.
-    //   elemDesc: { elemLift, elemLower }.
+    //   elemDesc: { copy, serialize }.
     // Returns the readable-end handle. The background pull-loop
     // awaits each next() and rendezvous-writes.
     streamNewFromAsyncIterable(iter, elemDesc) {
@@ -1216,7 +1224,7 @@ class Scheduler {
                     // stream lift". Multi-element optimisation (batched
                     // reads) is a post-series follow-up.
                     const ptr = this.realloc(0, 0, 8, 8);
-                    elemDesc.elemLower(this.memory, step.value, ptr);
+                    elemDesc.serialize(this.memory, step.value, ptr);
                     await this.streamWrite(writeHandle, ptr, 1);
                 }
             } catch (e) {
@@ -1259,6 +1267,132 @@ class Scheduler {
                 t.dropSelf();
             }
         };
+    }
+
+    // -----------------------------------------------------------------
+    // Phase C C6b — canon P3 intrinsic dispatch surface. Emit-side wire
+    // closures in resolve_core_func_ref call these directly through
+    // `(_lookupScheduler(_schedulers, _instances[N]) ?? _scheduler).X(...)`.
+    // Task-local intrinsics (task.return, context.get/set, thread.yield)
+    // delegate to `this._currentTaskRef` (set by _withCurrentTask around
+    // every guest re-entry — see §F10 discipline).
+    // See docs/design-async-phase-c6b-intrinsics-wiring.md.
+    // -----------------------------------------------------------------
+
+    // canon task.return(flat_result…) — delegates to current task.
+    taskReturn(...values) {
+        if (!this._currentTaskRef)
+            throw new WebAssembly.RuntimeError("task.return outside of any task");
+        this._currentTaskRef.taskReturn(values);
+    }
+
+    // canon task.cancel() — transition current task to cancelled state.
+    // Full subtask-status propagation lands at C6c.
+    taskCancel() {
+        if (!this._currentTaskRef)
+            throw new WebAssembly.RuntimeError("task.cancel outside of any task");
+        this._currentTaskRef._rejectReturn(new Error("task cancelled"));
+        this._currentTaskRef.state = STATE_DROPPED;
+    }
+
+    // canon context.get<T>(slot) / context.set<T>(slot, val).
+    // Delegates to current task's context array; ty byte discarded per
+    // C6b design deviation §8.
+    contextGet(slot)      { return this._currentTaskRef?.contextGet(slot) ?? 0; }
+    contextSet(slot, val) { this._currentTaskRef?.contextSet(slot, val); }
+
+    // canon thread.yield(cancellable) — yield a microtask; return event
+    // code if cancelled, EVENT_NONE otherwise.
+    async threadYield(cancellable) {
+        await new Promise(r => queueMicrotask(r));
+        if (cancellable && this._currentTaskRef?.abort.signal.aborted)
+            return EVENT_TASK_CANCELLED;
+        return EVENT_NONE;
+    }
+
+    // canon waitable-set.new — allocate WaitableSet, register in the
+    // unified _waitables table under WK_WAITABLE_SET.
+    waitableSetNew() {
+        const set = new WaitableSet();
+        return this._registerWaitable(WK_WAITABLE_SET, set);
+    }
+    waitableSetDrop(setHandle) { this._dropWaitable(setHandle); }
+    waitableJoin(setHandle, waitableHandle) {
+        const set = this._lookupWaitable(setHandle, WK_WAITABLE_SET);
+        // Cross-kind lookup — the joined waitable can be any kind, so
+        // omit expectedKind to bypass the type check.
+        const w = this._lookupWaitable(waitableHandle);
+        set.add(w);
+    }
+
+    // canon waitable-set.wait(setHandle, dstPtr) — block until set is
+    // ready, write {event, p1, p2} 12-byte triple into memory at dstPtr.
+    // Per C6b design deviation §6 the write targets `this.memory` (the
+    // primary scope's memory); non-primary memory_core_index lands at C6d.
+    async waitableSetWait(setHandle, dstPtr, cancellable) {
+        const set = this._lookupWaitable(setHandle, WK_WAITABLE_SET);
+        const t = this._currentTaskRef;
+        const e = t ? await t.taskWait(set) : await set.wait();
+        _writeU32(this.memory, dstPtr,     e.event);
+        _writeU32(this.memory, dstPtr + 4, e.waitable?._handleIdx ?? 0);
+        _writeU32(this.memory, dstPtr + 8, e.code);
+        return e.event;
+    }
+    waitableSetPoll(setHandle, dstPtr, cancellable) {
+        const set = this._lookupWaitable(setHandle, WK_WAITABLE_SET);
+        const t = this._currentTaskRef;
+        const e = t ? t.taskPoll(set) : (set.poll() ?? { event: EVENT_NONE, waitable: null, code: 0 });
+        _writeU32(this.memory, dstPtr,     e.event);
+        _writeU32(this.memory, dstPtr + 4, e.waitable?._handleIdx ?? 0);
+        _writeU32(this.memory, dstPtr + 8, e.code);
+        return e.event;
+    }
+
+    // canon subtask.drop — remove subtask waitable from table.
+    subtaskDrop(handle) { this._dropWaitable(handle); }
+
+    // canon subtask.cancel — cancel subtask; async_ bit determines
+    // synchronous vs. deferred completion. C6b: best-effort drop;
+    // subtask-status event wire lands at C6c.
+    subtaskCancel(handle, async_) {
+        const entry = this._waitables.get(handle);
+        if (entry && entry.waitable && typeof entry.waitable.cancel === "function")
+            entry.waitable.cancel();
+        return async_ ? 0 : 1;  // SUBTASK_RETURNED sentinel lands at C6c.
+    }
+
+    // canon future.cancel-read / future.cancel-write — wake pending
+    // rendezvous with CANCELLED sentinel.
+    futureCancelRead(readHandle, async_) {
+        const w = this._lookupWaitable(readHandle, WK_FUTURE_READ);
+        const p = w.rec.pending;
+        if (!p) return 0;
+        w.rec.pending = null;
+        p.resolve({ code: 2, closed: false, cancelled: true });
+        return async_ ? 0 : 2;
+    }
+    futureCancelWrite(writeHandle, async_) {
+        const w = this._lookupWaitable(writeHandle, WK_FUTURE_WRITE);
+        const p = w.rec.pending;
+        if (!p) return 0;
+        w.rec.pending = null;
+        p.resolve({ code: 2, closed: false, cancelled: true });
+        return async_ ? 0 : 2;
+    }
+
+    // canon error-context.new(msgPtr, msgLen) — wire form; lifts UTF-8
+    // string from memory then delegates to existing errorContextNew(msg).
+    errorContextNewFromMemory(msgPtr, msgLen) {
+        const msg = _readString(this.memory, msgPtr, msgLen);
+        return this.errorContextNew(msg);
+    }
+    // canon error-context.debug-message(handle, dstPtr) — wire form;
+    // writes 8-byte (ptr, len) pair into memory at dstPtr.
+    errorContextDebugMessageToMemory(handle, dstPtr) {
+        const msg = this.errorContextDebugMessage(handle);
+        const [ptr, len] = _writeString(this.memory, this.realloc, msg);
+        _writeU32(this.memory, dstPtr,     ptr);
+        _writeU32(this.memory, dstPtr + 4, len);
     }
 }
 
@@ -1335,7 +1469,7 @@ export async function instantiate(module, imports = {}, extraImports = {}) {
     const _wasmImports = {};
     _wasmImports["$root"] = {};
     _wasmImports["$root"]["produce"] = async (...args) => {
-        return _scheduler.futureNewFromPromise(((imports["produce"]) ?? (() => { throw new Error("missing import: produce"); }))(), { elemLift: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), elemLower: (m, val, dst) => _writeU32(m, dst, val) });
+        return _scheduler.futureNewFromPromise(((imports["produce"]) ?? (() => { throw new Error("missing import: produce"); }))(), { copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), serialize: (m, val, dst) => _writeU32(m, dst, val) });
     };
     for (const _mod in extraImports) {
         _wasmImports[_mod] = Object.assign({}, _wasmImports[_mod] ?? {}, extraImports[_mod]);

@@ -1012,6 +1012,16 @@ enum CoreFuncProv {
     /// Canon `resource.rep` for an inline-defined resource type in the
     /// same scope. Populated by [`CanonicalFunction::ResourceRep`].
     ResourceRep { resource_type_index: u32 },
+    /// Phase C C6b — canon P3 async intrinsic minted a fresh core func
+    /// in this scope. The kind + options carry enough information for
+    /// `resolve_core_func_ref` to emit a per-variant scheduler dispatch
+    /// (`(_lookupScheduler(_schedulers, _instances[<primary_g>]) ??
+    /// _scheduler).<method>(...)`). See
+    /// docs/design-async-phase-c6b-intrinsics-wiring.md.
+    AsyncIntrinsic {
+        kind: AsyncIntrinsicKind,
+        options: CanonOptions,
+    },
     /// Any other core-func-minting shape not yet routable.
     Other,
 }
@@ -1508,7 +1518,12 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                 scope.core_func_provenance.len() as u32;
                             let (kind, options) =
                                 map_async_intrinsic(entry);
-                            scope.core_func_provenance.push(CoreFuncProv::Other);
+                            scope.core_func_provenance.push(
+                                CoreFuncProv::AsyncIntrinsic {
+                                    kind: kind.clone(),
+                                    options: options.clone(),
+                                },
+                            );
                             scope.canon_functions.push(
                                 CanonFunctionWiring::AsyncIntrinsic {
                                     kind,
@@ -3949,6 +3964,12 @@ fn resolve_core_import_walk(
                 // (drops must run synchronously).
                 return out;
             }
+            CoreFuncProv::AsyncIntrinsic { .. } => {
+                // Canon P3 async intrinsic — not a WIT-declared function.
+                // Dispatched via the scheduler at emit time (see
+                // resolve_core_func_ref's AsyncIntrinsic arm).
+                return out;
+            }
             CoreFuncProv::Other => return out,
         }
     }
@@ -6115,11 +6136,128 @@ fn resolve_core_func_ref(
                 )),
             }
         }
+        CoreFuncProv::AsyncIntrinsic { kind, options: _ } => {
+            // Resolve this scope's primary global CI — the scheduler
+            // that owns this intrinsic's canonical dispatch. Computed
+            // lazily so the callers of resolve_core_func_ref don't need
+            // to thread the map through their signatures; the map is
+            // small (one entry per scope) and AsyncIntrinsic dispatch
+            // is off the sync-only hot path.
+            let scope_primaries = detect_scope_primaries(wiring)?;
+            let prim_g = scope_primaries
+                .get(scope_path)
+                .map(|p| p.global_ci)
+                .ok_or_else(|| {
+                    anyhow!(
+                        "transpile: async intrinsic in scope {:?} with no primary — \
+                         a canon P3 async intrinsic requires a scheduler-owning \
+                         core-instance",
+                        scope_path
+                    )
+                })?;
+            Ok(emit_async_intrinsic_dispatch(kind, prim_g))
+        }
         CoreFuncProv::Other => Err(anyhow!(
             "transpile: core-func {core_func_index} in scope {:?} was minted by an unsupported \
              component-model intrinsic",
             scope_path
         )),
+    }
+}
+
+/// Phase C C6b test-only shim — expose `emit_async_intrinsic_dispatch`
+/// so Layer-1 shape tests can drive the emitter without a
+/// composed-async fixture. Mirrors the `wiring_reverse_lookup_for_test`
+/// pattern. `AsyncIntrinsicKind` and the helper stay private to the
+/// module; the tests reach in through this pub(crate) function.
+#[cfg(test)]
+pub(crate) fn emit_async_intrinsic_dispatch_task_return_for_test(g: u32) -> String {
+    emit_async_intrinsic_dispatch(&AsyncIntrinsicKind::TaskReturn, g)
+}
+
+/// Phase C C6b — emit the JS closure that dispatches a P3 canonical
+/// async intrinsic core-func through the scope's Scheduler.
+///
+/// Shape: `(_lookupScheduler(_schedulers, _instances[<primary_g>]) ??
+/// _scheduler).<method>(...)` — reads the per-instance scheduler map at
+/// CALL time and falls back to the ambient `_scheduler` alias when the
+/// map is empty (defensive; C6a guarantees non-empty for async surfaces
+/// but the fallback preserves the single-instance shape). The closure's
+/// arity matches the wasm import signature the guest sees for each
+/// intrinsic; the Scheduler methods (added in C6b Step 2) accept the
+/// wire arguments verbatim.
+///
+/// FutureNew / StreamNew emit fail-loud stubs — the payload-type
+/// resolution needed to build the elemDesc lands at C6d. Every other
+/// variant produces a real dispatch. See
+/// docs/design-async-phase-c6b-intrinsics-wiring.md §Step 5.
+fn emit_async_intrinsic_dispatch(kind: &AsyncIntrinsicKind, g: u32) -> String {
+    use AsyncIntrinsicKind as K;
+    let sched = format!(
+        "(_lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler)"
+    );
+    match kind {
+        K::TaskReturn => format!("(...args) => {sched}.taskReturn(...args)"),
+        K::TaskCancel => format!("() => {sched}.taskCancel()"),
+        K::SubtaskDrop => format!("(h) => {sched}.subtaskDrop(h)"),
+        K::SubtaskCancel { async_ } => {
+            format!("(h) => {sched}.subtaskCancel(h, {async_})")
+        }
+        K::BackpressureInc => format!("() => {sched}.backpressureInc()"),
+        K::BackpressureDec => format!("() => {sched}.backpressureDec()"),
+        K::ContextGet { ty: _, slot } => {
+            format!("() => {sched}.contextGet({slot})")
+        }
+        K::ContextSet { ty: _, slot } => {
+            format!("(v) => {sched}.contextSet({slot}, v)")
+        }
+        K::ThreadYield { cancellable } => {
+            format!("async () => {sched}.threadYield({cancellable})")
+        }
+        K::WaitableSetNew => format!("() => {sched}.waitableSetNew()"),
+        K::WaitableSetDrop => format!("(h) => {sched}.waitableSetDrop(h)"),
+        K::WaitableJoin => format!("(s, w) => {sched}.waitableJoin(s, w)"),
+        K::WaitableSetWait { cancellable, .. } => {
+            format!("async (s, p) => {sched}.waitableSetWait(s, p, {cancellable})")
+        }
+        K::WaitableSetPoll { cancellable, .. } => {
+            format!("(s, p) => {sched}.waitableSetPoll(s, p, {cancellable})")
+        }
+        // FutureNew / StreamNew: fail-loud stub — payload-type
+        // resolution needed to build the elemDesc lands at C6d.
+        // See design deviation §5.
+        K::FutureNew | K::StreamNew => {
+            "() => { throw new WebAssembly.RuntimeError(\
+             \"future.new/stream.new intrinsic pending payload type resolution (C6d)\"); }"
+                .to_string()
+        }
+        K::FutureRead => format!("(h, p) => {sched}.futureRead(h, p, 1)"),
+        K::FutureWrite => format!("(h, p) => {sched}.futureWrite(h, p, 1)"),
+        K::FutureCancelRead { async_ } => {
+            format!("(h) => {sched}.futureCancelRead(h, {async_})")
+        }
+        K::FutureCancelWrite { async_ } => {
+            format!("(h) => {sched}.futureCancelWrite(h, {async_})")
+        }
+        K::FutureDropReadable => format!("(h) => {sched}.futureDropReadable(h)"),
+        K::FutureDropWritable => format!("(h) => {sched}.futureDropWritable(h)"),
+        K::StreamRead => format!("(h, p, n) => {sched}.streamRead(h, p, n)"),
+        K::StreamWrite => format!("(h, p, n) => {sched}.streamWrite(h, p, n)"),
+        K::StreamCancelRead { async_: _ } => {
+            format!("(h) => {sched}.streamCancelRead(h)")
+        }
+        K::StreamCancelWrite { async_: _ } => {
+            format!("(h) => {sched}.streamCancelWrite(h)")
+        }
+        K::StreamDropReadable => format!("(h) => {sched}.streamDropReadable(h)"),
+        K::StreamDropWritable => format!("(h) => {sched}.streamDropWritable(h)"),
+        K::ErrorContextNew => {
+            format!("(p, l) => {sched}.errorContextNewFromMemory(p, l)")
+        }
+        K::ErrorContextDebugMessage => {
+            format!("(h, p) => {sched}.errorContextDebugMessageToMemory(h, p)")
+        }
+        K::ErrorContextDrop => format!("(h) => {sched}.errorContextDrop(h)"),
     }
 }
 
