@@ -2419,4 +2419,154 @@ mod tests {
             "silent no-op elemDesc leaked into production StreamNew dispatch, got: {dispatch}"
         );
     }
+
+    // ── Emitted-body inspection: Phase C C7 CLI --async-abi flag.
+    // Load-bearing for docs/design-async-phase-c7-cli-flag.md §Steps 1-3.
+    // Uses EmitOptions programmatically (mirrors tests/asyncify.rs
+    // pattern) — the CLI parse layer is unit-tested separately via
+    // `async_abi_parse_roundtrip` in this same test module.
+
+    const P3_C7_SYNC_ONLY_WIT: &str = r#"
+        package local:demo;
+        world w { export log: func(msg: string); }
+    "#;
+
+    const P3_C7_ASYNC_WIT: &str = r#"
+        package local:demo;
+        world w { export do-work: async func() -> u32; }
+    "#;
+
+    #[test]
+    fn p3_c7_async_abi_off_default_matches_pre_c6d_behavior() {
+        // Explicit AsyncAbi::Off must produce the same emission as the
+        // C6d-blessed default. Cross-check: default options and
+        // AsyncAbi::Off explicitly must be byte-identical.
+        let mut resolve = Resolve::default();
+        let pkg = resolve
+            .push_str(Path::new("t.wit"), P3_C7_SYNC_ONLY_WIT)
+            .expect("parse WIT");
+        let world = resolve.packages[pkg].worlds.values().next().copied().unwrap();
+
+        let js_default = crate::emit::js::emit_with_options(
+            &resolve,
+            world,
+            Role::Consumer,
+            EmitOptions::default(),
+        )
+        .expect("default emit");
+
+        let mut opts = EmitOptions::default();
+        opts.async_abi = AsyncAbi::Off;
+        let js_explicit_off =
+            crate::emit::js::emit_with_options(&resolve, world, Role::Consumer, opts)
+                .expect("explicit-off emit");
+
+        assert_eq!(
+            js_default, js_explicit_off,
+            "AsyncAbi::Off must be byte-identical to EmitOptions::default() — \
+             any drift means Step 3's fail-loud leaked into the default path."
+        );
+        // Positive fence: no P3 scaffolding in the sync-only output.
+        for needle in [
+            "_bridgeEndpoint",
+            "_makeScheduler",
+            "_lookupScheduler",
+            "JS_P3_WAITABLES",
+            "JS_P3_SCHEDULER",
+        ] {
+            assert!(
+                !js_default.contains(needle),
+                "sync-only fixture must not contain `{needle}` under --async-abi=off"
+            );
+        }
+    }
+
+    #[test]
+    fn p3_c7_async_abi_on_fails_loud_on_sync_only_world() {
+        // Per §Deviation 2 + §Anchors A4: `On` on a sync-only WIT must
+        // hard-error at Ctx::build_with, NOT silently emit scaffolding
+        // (fence #2) and NOT succeed with an empty scheduler.
+        let mut resolve = Resolve::default();
+        let pkg = resolve
+            .push_str(Path::new("t.wit"), P3_C7_SYNC_ONLY_WIT)
+            .expect("parse WIT");
+        let world = resolve.packages[pkg].worlds.values().next().copied().unwrap();
+
+        let mut opts = EmitOptions::default();
+        opts.async_abi = AsyncAbi::On;
+
+        let err = crate::emit::js::emit_with_options(&resolve, world, Role::Consumer, opts)
+            .expect_err("AsyncAbi::On on sync-only world must bail");
+
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("--async-abi=on requires an async surface"),
+            "expected mode-name error prefix, got: {msg}"
+        );
+        assert!(
+            msg.contains("`w`"),
+            "expected world-name interpolation, got: {msg}"
+        );
+        assert!(
+            msg.contains("--async-abi=off"),
+            "error must point at the escape hatch, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn p3_c7_async_abi_on_ok_when_async_surface_seen() {
+        // Positive-path counterpart to the fail-loud test: `On` on a
+        // WIT that DOES flip `async_surface_seen` must succeed with the
+        // same bytes as the `Off` emission (fence #5).
+        let mut resolve = Resolve::default();
+        let pkg = resolve
+            .push_str(Path::new("t.wit"), P3_C7_ASYNC_WIT)
+            .expect("parse WIT");
+        let world = resolve.packages[pkg].worlds.values().next().copied().unwrap();
+
+        let mut opts_off = EmitOptions::default();
+        opts_off.async_abi = AsyncAbi::Off;
+        let js_off = crate::emit::js::emit_with_options(&resolve, world, Role::Consumer, opts_off)
+            .expect("off emit on async WIT");
+
+        let mut opts_on = EmitOptions::default();
+        opts_on.async_abi = AsyncAbi::On;
+        let js_on = crate::emit::js::emit_with_options(&resolve, world, Role::Consumer, opts_on)
+            .expect("on emit on async WIT");
+
+        assert_eq!(
+            js_off, js_on,
+            "AsyncAbi::On and AsyncAbi::Off must produce identical bytes when \
+             async_surface_seen is already true — the flag is a guard, not a \
+             switch that adds bytes."
+        );
+        assert!(
+            js_on.contains("JS_P3_WAITABLES") || js_on.contains("_bridgeEndpoint")
+                || js_on.contains("async surface detected"),
+            "expected P3 scaffolding or async-surface banner in the async WIT emission"
+        );
+    }
+
+    #[test]
+    fn p3_c7_async_abi_dual_fails_loud_unconditionally() {
+        // Per Deviation §5: Dual ships as a fail-loud stub with a
+        // message pointing at the follow-up task. Test both a sync-only
+        // and an async WIT to prove the branch is order-independent of
+        // async_surface_seen.
+        for wit in [P3_C7_SYNC_ONLY_WIT, P3_C7_ASYNC_WIT] {
+            let mut resolve = Resolve::default();
+            let pkg = resolve.push_str(Path::new("t.wit"), wit).unwrap();
+            let world = resolve.packages[pkg].worlds.values().next().copied().unwrap();
+
+            let mut opts = EmitOptions::default();
+            opts.async_abi = AsyncAbi::Dual;
+            let err = crate::emit::js::emit_with_options(&resolve, world, Role::Consumer, opts)
+                .expect_err("Dual must fail-loud");
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("--async-abi=dual is deferred"),
+                "expected deferred-follow-up message, got: {msg}"
+            );
+        }
+    }
 }
