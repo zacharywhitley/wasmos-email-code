@@ -2645,9 +2645,22 @@ mod tests {
             "fixture 45 must emit real u32 elemDesc dispatch (not the no-op stub), got snap of {} bytes",
             snap.len()
         );
+        // C6f fixup — the original strengthened assertion was
+        // `snap.contains("_lookupScheduler(_schedulers, _instances[")`
+        // but that substring matches only a descriptive comment in the
+        // marshal.rs-emitted prelude (root.mjs:1454), not a real code
+        // emission — fixture 45's WAT has no `canon future.new`
+        // intrinsic, so `emit_async_intrinsic_dispatch` never
+        // synthesizes a `_lookupScheduler(...)` routing site (Layer-1
+        // false-positive per C6f verify agent). Replaced with the
+        // ambient `_scheduler` alias emission, which IS real code
+        // (root.mjs:1795 `const _scheduler = _schedulers.get(_instances[0]);`)
+        // and refutes an implementation that emits multiple
+        // `_schedulers.set(...)` entries without wiring the ambient
+        // alias.
         assert!(
-            snap.contains("_lookupScheduler(_schedulers, _instances["),
-            "fixture 45 must route async-intrinsic dispatch through _lookupScheduler + per-instance scheduler map, got snap of {} bytes",
+            snap.contains("_schedulers.get(_instances["),
+            "fixture 45 must emit the ambient _scheduler alias via _schedulers.get(_instances[..]), got snap of {} bytes",
             snap.len()
         );
         let scheduler_set_count = snap.matches("_schedulers.set(_instances[").count();
