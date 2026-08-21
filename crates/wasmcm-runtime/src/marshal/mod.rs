@@ -74,6 +74,15 @@ use crate::SharedResourceRegistry;
 // without touching the ~120 call sites across 17 files.
 mod string_codec;
 pub(crate) use string_codec::{call_realloc, decode_string, encode_string};
+mod layout;
+pub(crate) use layout::{align_of_vt, flatten_vt, size_of_vt};
+// Cross-module private helpers layout.rs owns but the residual mod.rs
+// body still consumes (both moved to `pub(super)` at the site).
+use layout::{
+    field_layout_vt, record_field_layouts, resolve_def,
+    result_case_layouts, tuple_element_layouts, variant_case_flats,
+    variant_payload_layouts,
+};
 
 /// §16.9.3 (M16 wasi:nn wac-plug crossing fix, output-return direction):
 /// distinguishes `own<T>` from `borrow<T>` at the LOWER-into-definer
@@ -764,494 +773,6 @@ impl ResourceCtx<'_> {
 }
 
 // -----------------------------------------------------------------------------
-// Type walker.
-//
-// Recursively resolves size / alignment / flat-type sequence for a
-// component-level ValType by chasing `TypeIdx` references through
-// `component.types`. Aggregate arms outside the M4 scope surface as
-// `RuntimeError::Unsupported` with a diagnostic naming the offending
-// arm.
-// -----------------------------------------------------------------------------
-
-/// Compute the canonical-ABI size of a value type.
-pub(crate) fn size_of_vt(component: &Component, vt: &ValType) -> Result<u32, RuntimeError> {
-    let mut visited: RefVisited = BTreeSet::new();
-    size_of_vt_guarded(component, vt, &mut visited)
-}
-
-fn size_of_vt_guarded(
-    component: &Component,
-    vt: &ValType,
-    visited: &mut RefVisited,
-) -> Result<u32, RuntimeError> {
-    if visited.len() > FLATTEN_RECURSION_DEPTH_CAP {
-        return Err(depth_error());
-    }
-    match vt {
-        ValType::Prim(p) => Ok(size_of(p)),
-        ValType::Ref(idx) => {
-            // Resource-typed refs (Defined or SubResource, possibly via
-            // Alias/Import) are handle-shaped u32s. Match the own/borrow
-            // 4-byte size without needing them to resolve as DefValType.
-            if crate::resolve_resource_slot(component, *idx).is_some() {
-                return Ok(4);
-            }
-            // FU-3: mirror `flatten_vt_local_guarded` — insert before
-            // descending so a cross-scope projection that loops back
-            // through the same alias surfaces `recursion_error` instead
-            // of blowing the wasm stack. Layout walkers were previously
-            // unguarded; the value walkers bound recursion via the
-            // ComponentValue shape, but a bind-time size/align probe
-            // over a canon-lift with a self-referential aggregate
-            // (variant→record→variant chain projected through outer
-            // aliases) would recurse to death here.
-            if !visited.insert((RefScope::Outer, idx.0)) {
-                return Err(recursion_error(*idx));
-            }
-            let result = size_of_def_guarded(component, resolve_def(component, vt)?, visited);
-            visited.remove(&(RefScope::Outer, idx.0));
-            result
-        }
-    }
-}
-
-/// Compute the canonical-ABI alignment of a value type.
-pub(crate) fn align_of_vt(component: &Component, vt: &ValType) -> Result<u32, RuntimeError> {
-    let mut visited: RefVisited = BTreeSet::new();
-    align_of_vt_guarded(component, vt, &mut visited)
-}
-
-fn align_of_vt_guarded(
-    component: &Component,
-    vt: &ValType,
-    visited: &mut RefVisited,
-) -> Result<u32, RuntimeError> {
-    if visited.len() > FLATTEN_RECURSION_DEPTH_CAP {
-        return Err(depth_error());
-    }
-    match vt {
-        ValType::Prim(p) => Ok(alignment(p)),
-        ValType::Ref(idx) => {
-            if crate::resolve_resource_slot(component, *idx).is_some() {
-                return Ok(4);
-            }
-            if !visited.insert((RefScope::Outer, idx.0)) {
-                return Err(recursion_error(*idx));
-            }
-            let result = align_of_def_guarded(component, resolve_def(component, vt)?, visited);
-            visited.remove(&(RefScope::Outer, idx.0));
-            result
-        }
-    }
-}
-
-/// Compute the canonical-ABI flat-type sequence for a value type.
-pub(crate) fn flatten_vt(
-    component: &Component,
-    vt: &ValType,
-) -> Result<Vec<CoreFlatType>, RuntimeError> {
-    // Wall 8: delegate to the alias-aware `flatten_vt_local` with a
-    // `None` local scope. The `_local` variant routes through
-    // `resolve_local_or_outer`, which chases `Alias::Outer { count: 0 }`
-    // chains (via `resolve_type_def_alias_ref`) AND
-    // `Alias::InstanceExport { sort: Type, .. }` chains (via
-    // `project_instance_body_type_export_inlined`). Both surface in the
-    // WAC-composed multi-shim shape when a canon-lift's params or
-    // results transitively `use pkg:iface.{some-type}` at the enclosing
-    // scope — the outer's `types_by_idx` lands those at `Origin::Alias`
-    // rather than `Origin::Definition`, and the bind-time
-    // `resolve_canon_opts` check (which calls `func_signature_needs_memory`
-    // and `func_params_need_realloc`, both of which walk types via
-    // `flatten_vt`) would otherwise refuse a valid canon-lift with
-    // "resolve_type_def cannot follow (Origin::Definition only)". The
-    // `None` local scope preserves the original `flatten_vt` contract —
-    // the resource-slot short-circuit inside `flatten_vt_local` behaves
-    // identically when `local_types` is `None`.
-    flatten_vt_local(component, None, vt)
-}
-
-/// Combined layout (align + size) descriptor for use with the canonical
-/// aggregate helpers.
-fn field_layout_vt(
-    component: &Component,
-    vt: &ValType,
-) -> Result<FieldLayout, RuntimeError> {
-    let mut visited: RefVisited = BTreeSet::new();
-    field_layout_vt_guarded(component, vt, &mut visited)
-}
-
-/// FU-3: cycle-guarded companion. Value-walker call sites keep calling
-/// the un-guarded wrapper (bounded by the ComponentValue shape); the
-/// layout-family internals thread `visited` through so a self-referential
-/// aggregate reached via `size_of_def_guarded` / `align_of_def_guarded`
-/// surfaces `recursion_error` on second entry instead of blowing the
-/// wasm stack.
-fn field_layout_vt_guarded(
-    component: &Component,
-    vt: &ValType,
-    visited: &mut RefVisited,
-) -> Result<FieldLayout, RuntimeError> {
-    Ok(FieldLayout {
-        align: align_of_vt_guarded(component, vt, visited)?,
-        size: size_of_vt_guarded(component, vt, visited)?,
-    })
-}
-
-fn resolve_def<'a>(
-    component: &'a Component,
-    vt: &ValType,
-) -> Result<&'a DefValType, RuntimeError> {
-    let ValType::Ref(idx) = vt else {
-        return Err(RuntimeError::Unsupported(
-            "resolve_def called on a primitive value type".into(),
-        ));
-    };
-    // Route through `types_by_idx` — the aggregate types the M4
-    // fixtures reference are declared once (`component.types[k]`) and
-    // then re-projected via `(export "name" (type $t))`, which grows
-    // the typeidx space. Reading `component.types.get(idx.0)` directly
-    // hits the producer vector, whose length no longer matches the
-    // logical typeidx space, so re-projected records / flags / enums
-    // silently resolve to the wrong entry (or `None`). The
-    // `resolve_type_def` helper in `crate::lib` already does the
-    // dispatch — reuse it.
-    //
-    // Wall 8: when `resolve_type_def` (Origin::Definition only) fails,
-    // fall back to `resolve_type_def_alias_ref` which walks
-    // `Alias::Outer { sort: Type, count: 0, index }` chains through
-    // `types_by_idx` until it reaches a Definition slot. This is the
-    // WAC-composed shim shape — each interface's outer-alias-only type
-    // slots (introduced by wit-bindgen when a shim's func signature
-    // uses aggregate types declared at the enclosing component scope)
-    // land at `Origin::Alias(_)` in the outer's `types_by_idx`, so the
-    // bind-time `func_signature_needs_memory` / `flatten_vt` walks
-    // over a canon-lift's params/results transitively hit those alias
-    // slots and previously refused with "resolve_type_def cannot
-    // follow" — cleanly resolved here without changing semantics for
-    // the Origin::Definition base case.
-    let td_opt = crate::resolve_type_def(component, *idx)
-        .or_else(|| crate::resolve_type_def_alias_ref(component, *idx));
-    let td = td_opt.ok_or_else(|| {
-        // Diagnose the alias chain — probably an Origin::Alias into
-        // an imported interface's type export that resolve_type_def
-        // (Origin::Definition only) doesn't follow.
-        let origin_dbg = component
-            .types_by_idx
-            .get(idx.0 as usize)
-            .map(|r| alloc::format!("{:?}", r.origin))
-            .unwrap_or_else(|| "out-of-range".into());
-        RuntimeError::Unsupported(alloc::format!(
-            "value type references type index {} (origin={}) which \
-             resolve_type_def cannot follow (Origin::Definition only)",
-            idx.0,
-            origin_dbg
-        ))
-    })?;
-    match td {
-        TypeDef::Defined(dvt) => Ok(dvt),
-        _ => Err(RuntimeError::Unsupported(alloc::format!(
-            "type index {} does not resolve to a defined value type (got {:?})",
-            idx.0,
-            core::mem::discriminant(td)
-        ))),
-    }
-}
-
-fn size_of_def_guarded(
-    component: &Component,
-    dvt: &DefValType,
-    visited: &mut RefVisited,
-) -> Result<u32, RuntimeError> {
-    match dvt {
-        DefValType::Prim(p) => Ok(size_of(p)),
-        DefValType::Record(fields) => {
-            let layouts = record_field_layouts_guarded(component, fields, visited)?;
-            Ok(size_of_record(&layouts))
-        }
-        DefValType::Tuple(elements) => {
-            let layouts = tuple_element_layouts_guarded(component, elements, visited)?;
-            Ok(size_of_tuple(&layouts))
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        DefValType::Flags(labels) => Ok(size_of_flags(labels.len() as u32)),
-        #[allow(clippy::cast_possible_truncation)]
-        DefValType::Enum(cases) => Ok(size_of_enum(cases.len() as u32)),
-        DefValType::List(_) => Ok(size_of_list(0, 0)),
-        DefValType::Variant(cases) => {
-            let payloads = variant_payload_layouts_guarded(component, cases, visited)?;
-            Ok(size_of_variant(&payloads))
-        }
-        DefValType::Option(inner) => {
-            let some = field_layout_vt_guarded(component, inner, visited)?;
-            let payloads = [None, Some(some)];
-            Ok(size_of_variant(&payloads))
-        }
-        DefValType::Result { ok, err } => {
-            let payloads = result_case_layouts_guarded(
-                component,
-                ok.as_deref(),
-                err.as_deref(),
-                visited,
-            )?;
-            Ok(size_of_variant(&payloads))
-        }
-        // M6: `own<T>` and `borrow<T>` are a single-slot i32 handle on
-        // the wire, per CanonicalABI.md §Element Size.
-        DefValType::Own(_) | DefValType::Borrow(_) => Ok(4),
-        // M12d Path-B: `stream<T?>` and `future<T?>` are the same wire
-        // shape as own/borrow — a single-slot i32 handle. The handle
-        // indexes into the runtime's Stream/Future tables; the element
-        // payload never appears in this frame.
-        DefValType::Stream(_) | DefValType::Future(_) => Ok(4),
-        other => Err(RuntimeError::Unsupported(format!(
-            "size_of not implemented at M4 for {}",
-            def_kind_str(other)
-        ))),
-    }
-}
-
-fn align_of_def_guarded(
-    component: &Component,
-    dvt: &DefValType,
-    visited: &mut RefVisited,
-) -> Result<u32, RuntimeError> {
-    match dvt {
-        DefValType::Prim(p) => Ok(alignment(p)),
-        DefValType::Record(fields) => {
-            let layouts = record_field_layouts_guarded(component, fields, visited)?;
-            Ok(alignment_of_record(&layouts))
-        }
-        DefValType::Tuple(elements) => {
-            let layouts = tuple_element_layouts_guarded(component, elements, visited)?;
-            Ok(alignment_of_tuple(&layouts))
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        DefValType::Flags(labels) => Ok(alignment_of_flags(labels.len() as u32)),
-        #[allow(clippy::cast_possible_truncation)]
-        DefValType::Enum(cases) => Ok(alignment_of_enum(cases.len() as u32)),
-        DefValType::List(_) => Ok(alignment_list()),
-        DefValType::Variant(cases) => {
-            let payloads = variant_payload_layouts_guarded(component, cases, visited)?;
-            Ok(alignment_of_variant(&payloads))
-        }
-        DefValType::Option(inner) => {
-            let some = field_layout_vt_guarded(component, inner, visited)?;
-            let payloads = [None, Some(some)];
-            Ok(alignment_of_variant(&payloads))
-        }
-        DefValType::Result { ok, err } => {
-            let payloads = result_case_layouts_guarded(
-                component,
-                ok.as_deref(),
-                err.as_deref(),
-                visited,
-            )?;
-            Ok(alignment_of_variant(&payloads))
-        }
-        // M6: same shape as `size_of_def`.
-        DefValType::Own(_) | DefValType::Borrow(_) => Ok(4),
-        // M12d Path-B: single-slot i32 handle, aligned to 4. Same
-        // rationale as size_of_def.
-        DefValType::Stream(_) | DefValType::Future(_) => Ok(4),
-        other => Err(RuntimeError::Unsupported(format!(
-            "alignment not implemented at M4 for {}",
-            def_kind_str(other)
-        ))),
-    }
-}
-
-// Kept alongside `flatten_def_local` for documentation of the
-// outer-only flatten contract, even though Wall 8 rerouted
-// `flatten_vt` through `flatten_vt_local(None, ...)` (the alias-aware
-// sibling). The symmetry helps a reader diffing the two paths — the
-// only wire-shape delta between `flatten_def` and `flatten_def_local`
-// is the type-ref resolver, so the flat-form arms stay identical.
-#[allow(dead_code)]
-fn flatten_def(
-    component: &Component,
-    dvt: &DefValType,
-) -> Result<Vec<CoreFlatType>, RuntimeError> {
-    match dvt {
-        DefValType::Prim(p) => Ok(flatten(p)),
-        DefValType::Record(fields) => {
-            let mut flats: Vec<Vec<CoreFlatType>> = Vec::with_capacity(fields.len());
-            for f in fields {
-                flats.push(flatten_vt(component, &f.ty)?);
-            }
-            Ok(flatten_record(flats.iter().map(Vec::as_slice)))
-        }
-        DefValType::Tuple(elements) => {
-            let mut flats: Vec<Vec<CoreFlatType>> = Vec::with_capacity(elements.len());
-            for e in elements {
-                flats.push(flatten_vt(component, e)?);
-            }
-            Ok(flatten_tuple(flats.iter().map(Vec::as_slice)))
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        DefValType::Flags(labels) => Ok(flatten_flags(labels.len() as u32)),
-        #[allow(clippy::cast_possible_truncation)]
-        DefValType::Enum(cases) => Ok(flatten_enum(cases.len() as u32)),
-        DefValType::List(_) => Ok(flatten_list()),
-        DefValType::Variant(cases) => {
-            let case_flats = variant_case_flats(component, cases)?;
-            let borrowed: Vec<Option<&[CoreFlatType]>> =
-                case_flats.iter().map(|o| o.as_deref()).collect();
-            Ok(flatten_variant(&borrowed))
-        }
-        DefValType::Option(inner) => {
-            let some_flat = flatten_vt(component, inner)?;
-            let borrowed: [Option<&[CoreFlatType]>; 2] = [None, Some(&some_flat)];
-            Ok(flatten_variant(&borrowed))
-        }
-        DefValType::Result { ok, err } => {
-            let ok_flat = match ok {
-                None => None,
-                Some(v) => Some(flatten_vt(component, v)?),
-            };
-            let err_flat = match err {
-                None => None,
-                Some(v) => Some(flatten_vt(component, v)?),
-            };
-            let borrowed: [Option<&[CoreFlatType]>; 2] =
-                [ok_flat.as_deref(), err_flat.as_deref()];
-            Ok(flatten_variant(&borrowed))
-        }
-        // M6: `own<T>` / `borrow<T>` flatten to a single i32 slot per
-        // CanonicalABI.md §Flattening. Under M6's runtime-side handle
-        // <-> rep translation the wire value is the underlying rep,
-        // not the handle — but the wire type is unchanged.
-        DefValType::Own(_) | DefValType::Borrow(_) => Ok(vec![CoreFlatType::I32]),
-        // M12a/b/e: `stream<T?>` / `future<T?>` / `error-context`
-        // flatten to a single i32 handle slot per CanonicalABI.md
-        // §Flattening (waitable-shaped types). The M12 tables (Stream,
-        // Future, ErrorContext) mint u32 handles that the guest sees
-        // via i32 slots. Same wire shape as `own`/`borrow`.
-        DefValType::Stream(_) | DefValType::Future(_) | DefValType::ErrorContext => {
-            Ok(vec![CoreFlatType::I32])
-        }
-        other => Err(RuntimeError::Unsupported(format!(
-            "flatten not implemented at M4 for {}",
-            def_kind_str(other)
-        ))),
-    }
-}
-
-/// Materialise the (ok, err) case layout pair a `result<T, E>` needs
-/// for variant-substrate layout math. Handles the four presence-arm
-/// combinations (both / ok-only / err-only / neither).
-fn result_case_layouts(
-    component: &Component,
-    ok: Option<&ValType>,
-    err: Option<&ValType>,
-) -> Result<[Option<FieldLayout>; 2], RuntimeError> {
-    let mut visited: RefVisited = BTreeSet::new();
-    result_case_layouts_guarded(component, ok, err, &mut visited)
-}
-
-fn result_case_layouts_guarded(
-    component: &Component,
-    ok: Option<&ValType>,
-    err: Option<&ValType>,
-    visited: &mut RefVisited,
-) -> Result<[Option<FieldLayout>; 2], RuntimeError> {
-    let ok_l = match ok {
-        None => None,
-        Some(v) => Some(field_layout_vt_guarded(component, v, visited)?),
-    };
-    let err_l = match err {
-        None => None,
-        Some(v) => Some(field_layout_vt_guarded(component, v, visited)?),
-    };
-    Ok([ok_l, err_l])
-}
-
-fn record_field_layouts(
-    component: &Component,
-    fields: &[RecordField],
-) -> Result<Vec<FieldLayout>, RuntimeError> {
-    let mut visited: RefVisited = BTreeSet::new();
-    record_field_layouts_guarded(component, fields, &mut visited)
-}
-
-fn record_field_layouts_guarded(
-    component: &Component,
-    fields: &[RecordField],
-    visited: &mut RefVisited,
-) -> Result<Vec<FieldLayout>, RuntimeError> {
-    let mut out = Vec::with_capacity(fields.len());
-    for f in fields {
-        out.push(field_layout_vt_guarded(component, &f.ty, visited)?);
-    }
-    Ok(out)
-}
-
-fn tuple_element_layouts(
-    component: &Component,
-    elements: &[ValType],
-) -> Result<Vec<FieldLayout>, RuntimeError> {
-    let mut visited: RefVisited = BTreeSet::new();
-    tuple_element_layouts_guarded(component, elements, &mut visited)
-}
-
-fn tuple_element_layouts_guarded(
-    component: &Component,
-    elements: &[ValType],
-    visited: &mut RefVisited,
-) -> Result<Vec<FieldLayout>, RuntimeError> {
-    let mut out = Vec::with_capacity(elements.len());
-    for e in elements {
-        out.push(field_layout_vt_guarded(component, e, visited)?);
-    }
-    Ok(out)
-}
-
-/// Compute each variant case's payload layout — `None` for payload-less
-/// cases. Used by `size_of_variant`, `alignment_of_variant`, and the
-/// memory-mode `variant_payload_offset` computation from the canonical
-/// crate.
-fn variant_payload_layouts(
-    component: &Component,
-    cases: &[VariantCase],
-) -> Result<Vec<Option<FieldLayout>>, RuntimeError> {
-    let mut visited: RefVisited = BTreeSet::new();
-    variant_payload_layouts_guarded(component, cases, &mut visited)
-}
-
-fn variant_payload_layouts_guarded(
-    component: &Component,
-    cases: &[VariantCase],
-    visited: &mut RefVisited,
-) -> Result<Vec<Option<FieldLayout>>, RuntimeError> {
-    let mut out = Vec::with_capacity(cases.len());
-    for c in cases {
-        out.push(match &c.ty {
-            None => None,
-            Some(vt) => Some(field_layout_vt_guarded(component, vt, visited)?),
-        });
-    }
-    Ok(out)
-}
-
-/// Compute each variant case's flat-type sequence — `None` for payload-
-/// less cases. Owned Vecs (rather than `&[CoreFlatType]`) because the
-/// callback-driven canonical helpers borrow the flats *by slice* for the
-/// duration of the call; we materialise the borrows just before invoking
-/// them via `case_flats_to_borrowed`.
-fn variant_case_flats(
-    component: &Component,
-    cases: &[VariantCase],
-) -> Result<Vec<Option<Vec<CoreFlatType>>>, RuntimeError> {
-    let mut out = Vec::with_capacity(cases.len());
-    for c in cases {
-        out.push(match &c.ty {
-            None => None,
-            Some(vt) => Some(flatten_vt(component, vt)?),
-        });
-    }
-    Ok(out)
-}
-
-// -----------------------------------------------------------------------------
 // Wall 12: interface-local layout helpers.
 //
 // Mirror the outer-only layout helpers above but thread the interface-
@@ -1288,7 +809,7 @@ pub(crate) fn size_of_vt_local(
 /// [`recursion_error`] on second entry rather than blowing the wasm
 /// stack. Un-guarded `size_of_vt_local` entry stays a thin wrapper
 /// that mints a fresh visited set for value-walker call sites.
-fn size_of_vt_local_guarded(
+pub(super) fn size_of_vt_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     vt: &ValType,
@@ -1344,7 +865,7 @@ pub(crate) fn align_of_vt_local(
     align_of_vt_local_guarded(component, local_types, vt, &mut visited)
 }
 
-fn align_of_vt_local_guarded(
+pub(super) fn align_of_vt_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     vt: &ValType,
@@ -1390,7 +911,7 @@ fn align_of_vt_local_guarded(
     }
 }
 
-fn field_layout_vt_local(
+pub(super) fn field_layout_vt_local(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     vt: &ValType,
@@ -1399,7 +920,7 @@ fn field_layout_vt_local(
     field_layout_vt_local_guarded(component, local_types, vt, &mut visited)
 }
 
-fn field_layout_vt_local_guarded(
+pub(super) fn field_layout_vt_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     vt: &ValType,
@@ -1411,7 +932,7 @@ fn field_layout_vt_local_guarded(
     })
 }
 
-fn size_of_def_local_guarded(
+pub(super) fn size_of_def_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     dvt: &DefValType,
@@ -1462,7 +983,7 @@ fn size_of_def_local_guarded(
     }
 }
 
-fn align_of_def_local_guarded(
+pub(super) fn align_of_def_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     dvt: &DefValType,
@@ -1513,7 +1034,7 @@ fn align_of_def_local_guarded(
     }
 }
 
-fn result_case_layouts_local(
+pub(super) fn result_case_layouts_local(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     ok: Option<&ValType>,
@@ -1523,7 +1044,7 @@ fn result_case_layouts_local(
     result_case_layouts_local_guarded(component, local_types, ok, err, &mut visited)
 }
 
-fn result_case_layouts_local_guarded(
+pub(super) fn result_case_layouts_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     ok: Option<&ValType>,
@@ -1546,7 +1067,7 @@ fn result_case_layouts_local_guarded(
 // `record_field_layouts` wrapper). Currently only the `_guarded`
 // variant is on the hot path.
 #[allow(dead_code)]
-fn record_field_layouts_local(
+pub(super) fn record_field_layouts_local(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     fields: &[RecordField],
@@ -1555,7 +1076,7 @@ fn record_field_layouts_local(
     record_field_layouts_local_guarded(component, local_types, fields, &mut visited)
 }
 
-fn record_field_layouts_local_guarded(
+pub(super) fn record_field_layouts_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     fields: &[RecordField],
@@ -1569,7 +1090,7 @@ fn record_field_layouts_local_guarded(
 }
 
 #[allow(dead_code)]
-fn tuple_element_layouts_local(
+pub(super) fn tuple_element_layouts_local(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     elements: &[ValType],
@@ -1578,7 +1099,7 @@ fn tuple_element_layouts_local(
     tuple_element_layouts_local_guarded(component, local_types, elements, &mut visited)
 }
 
-fn tuple_element_layouts_local_guarded(
+pub(super) fn tuple_element_layouts_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     elements: &[ValType],
@@ -1591,7 +1112,7 @@ fn tuple_element_layouts_local_guarded(
     Ok(out)
 }
 
-fn variant_payload_layouts_local(
+pub(super) fn variant_payload_layouts_local(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     cases: &[VariantCase],
@@ -1600,7 +1121,7 @@ fn variant_payload_layouts_local(
     variant_payload_layouts_local_guarded(component, local_types, cases, &mut visited)
 }
 
-fn variant_payload_layouts_local_guarded(
+pub(super) fn variant_payload_layouts_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     cases: &[VariantCase],
@@ -1616,7 +1137,7 @@ fn variant_payload_layouts_local_guarded(
     Ok(out)
 }
 
-fn variant_case_flats_local(
+pub(super) fn variant_case_flats_local(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     cases: &[VariantCase],
@@ -1796,7 +1317,7 @@ pub(crate) fn resolve_resource_id_local(
 /// Look up a variant case's position by label and return the index +
 /// the owned case reference. Used by the flat / memory lower and store
 /// paths.
-fn variant_case_index(
+pub(super) fn variant_case_index(
     component: &Component,
     cases: &[VariantCase],
     label: &str,
@@ -1810,7 +1331,7 @@ fn variant_case_index(
     Err(RuntimeError::Canonical(CanonError::UnknownVariantCase(label.into())))
 }
 
-fn def_kind_str(dvt: &DefValType) -> &'static str {
+pub(super) fn def_kind_str(dvt: &DefValType) -> &'static str {
     match dvt {
         DefValType::Prim(_) => "prim",
         DefValType::Record(_) => "record",
@@ -1831,7 +1352,7 @@ fn def_kind_str(dvt: &DefValType) -> &'static str {
     }
 }
 
-fn label_of(component: &Component, id: wasmcm_ir::StringId) -> Result<&str, RuntimeError> {
+pub(super) fn label_of(component: &Component, id: wasmcm_ir::StringId) -> Result<&str, RuntimeError> {
     component.strings.get(id).ok_or_else(|| {
         RuntimeError::Unsupported("string table missing an interned label".into())
     })
@@ -1844,7 +1365,7 @@ fn label_of(component: &Component, id: wasmcm_ir::StringId) -> Result<&str, Runt
 /// Convert a canonical [`CoreValue`] into a host-facing [`Value`]. The
 /// canonical ABI's flat vocabulary is a four-arm subset of the seven-
 /// arm core-Wasm value set, so this mapping is total.
-fn cv_to_host(cv: CoreValue) -> Value {
+pub(super) fn cv_to_host(cv: CoreValue) -> Value {
     match cv {
         CoreValue::I32(x) => Value::I32(x),
         CoreValue::I64(x) => Value::I64(x),
@@ -1853,7 +1374,7 @@ fn cv_to_host(cv: CoreValue) -> Value {
     }
 }
 
-fn host_to_cv(v: Value) -> Result<CoreValue, RuntimeError> {
+pub(super) fn host_to_cv(v: Value) -> Result<CoreValue, RuntimeError> {
     match v {
         Value::I32(x) => Ok(CoreValue::I32(x)),
         Value::I64(x) => Ok(CoreValue::I64(x)),
@@ -2175,7 +1696,7 @@ pub(crate) fn lower_flat_value(
 /// sidesteps having to smuggle engine access + `RuntimeError` through
 /// `Result<_, CanonError>`.
 #[allow(clippy::too_many_arguments)]
-fn lower_flat_variant(
+pub(super) fn lower_flat_variant(
     component: &Component,
     cases: &[VariantCase],
     value: &ComponentValue,
@@ -2225,7 +1746,7 @@ fn lower_flat_variant(
     )?)
 }
 
-fn scalar_lower(vt: &ValType, value: &ComponentValue) -> Result<Vec<CoreValue>, RuntimeError> {
+pub(super) fn scalar_lower(vt: &ValType, value: &ComponentValue) -> Result<Vec<CoreValue>, RuntimeError> {
     let flat = wasmcm_canonical::flat_lower(value);
     if flat.is_empty() {
         return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
@@ -2237,7 +1758,7 @@ fn scalar_lower(vt: &ValType, value: &ComponentValue) -> Result<Vec<CoreValue>, 
     Ok(flat)
 }
 
-fn lower_flat_string(
+pub(super) fn lower_flat_string(
     engine: &mut impl HostEngine,
     memory: Option<MemoryHandle>,
     realloc: Option<FuncHandle>,
@@ -2266,7 +1787,7 @@ fn lower_flat_string(
     ])
 }
 
-fn resolve_labels(
+pub(super) fn resolve_labels(
     component: &Component,
     ids: &[wasmcm_ir::StringId],
 ) -> Result<Vec<String>, RuntimeError> {
@@ -2277,21 +1798,21 @@ fn resolve_labels(
     Ok(out)
 }
 
-fn type_mismatch(expected: &'static str, found: &ComponentValue) -> RuntimeError {
+pub(super) fn type_mismatch(expected: &'static str, found: &ComponentValue) -> RuntimeError {
     RuntimeError::Canonical(CanonError::TypeMismatch {
         expected,
         found: found.kind_str(),
     })
 }
 
-fn unsupported_missing(kind: &str, opt: &str) -> RuntimeError {
+pub(super) fn unsupported_missing(kind: &str, opt: &str) -> RuntimeError {
     RuntimeError::Unsupported(format!(
         "canon lift for a {kind} value requires {opt}, but the export's canon opts did not \
          supply one"
     ))
 }
 
-fn unsupported_overflow(what: &str) -> RuntimeError {
+pub(super) fn unsupported_overflow(what: &str) -> RuntimeError {
     RuntimeError::Unsupported(format!("{what} overflowed u32"))
 }
 
@@ -2560,7 +2081,7 @@ pub(crate) fn lift_flat_value(
 /// Extract the u32 rep the guest returned in a single-i32 flat slot,
 /// used by the `own<T>` / `borrow<T>` lift path.
 #[allow(clippy::cast_sign_loss)]
-fn handle_slot_i32(slice: &[CoreValue]) -> Result<u32, RuntimeError> {
+pub(super) fn handle_slot_i32(slice: &[CoreValue]) -> Result<u32, RuntimeError> {
     match slice {
         [CoreValue::I32(v)] => Ok(*v as u32),
         _ => Err(RuntimeError::Canonical(CanonError::TypeMismatch {
@@ -2577,7 +2098,7 @@ fn handle_slot_i32(slice: &[CoreValue]) -> Result<u32, RuntimeError> {
 /// any [`RuntimeError`] the recursive lift produces through a
 /// [`core::cell::RefCell`] because the callback signature is fixed at
 /// `Result<_, CanonError>`.
-fn lift_flat_variant(
+pub(super) fn lift_flat_variant(
     component: &Component,
     cases: &[VariantCase],
     slice: &[CoreValue],
@@ -2638,7 +2159,7 @@ fn lift_flat_variant(
     Ok(out?)
 }
 
-fn lift_flat_string(
+pub(super) fn lift_flat_string(
     engine: &mut impl HostEngine,
     memory: Option<MemoryHandle>,
     encoding: StringEncoding,
@@ -2650,7 +2171,7 @@ fn lift_flat_string(
     Ok(ComponentValue::Str(s))
 }
 
-fn pair_i32(slice: &[CoreValue]) -> Result<(u32, u32), RuntimeError> {
+pub(super) fn pair_i32(slice: &[CoreValue]) -> Result<(u32, u32), RuntimeError> {
     match slice {
         [CoreValue::I32(a), CoreValue::I32(b)] => {
             #[allow(clippy::cast_sign_loss)]
@@ -2939,7 +2460,7 @@ pub(crate) fn store_value_at(
 /// bytes of shorter payloads are left as-is — matching the canonical
 /// crate's `store_variant`.
 #[allow(clippy::too_many_arguments)]
-fn store_variant_at(
+pub(super) fn store_variant_at(
     component: &Component,
     cases: &[VariantCase],
     value: &ComponentValue,
@@ -3000,7 +2521,7 @@ fn store_variant_at(
 /// `ComponentValue::Variant`. Shares layout with [`store_variant_at`]
 /// via a per-call synthesis of the payload layouts.
 #[allow(clippy::too_many_arguments)]
-fn store_option_or_result_variant(
+pub(super) fn store_option_or_result_variant(
     component: &Component,
     cases: &[(&str, Option<&ValType>)],
     value: &ComponentValue,
@@ -3068,7 +2589,7 @@ fn store_option_or_result_variant(
 
 /// Write a variant's / enum's discriminant to guest memory at `offset`
 /// using the width dictated by [`discriminant_size`].
-fn write_discriminant(
+pub(super) fn write_discriminant(
     engine: &mut impl HostEngine,
     memory: MemoryHandle,
     offset: u32,
@@ -3095,7 +2616,7 @@ fn write_discriminant(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn store_prim_at(
+pub(super) fn store_prim_at(
     _component: &Component,
     p: PrimValType,
     value: &ComponentValue,
@@ -3287,7 +2808,7 @@ pub(crate) fn load_value_at(
 /// dispatches to `load_value_at` for the selected case's payload at
 /// `offset + variant_payload_offset(payload_layouts)`.
 #[allow(clippy::too_many_arguments)]
-fn load_variant_at(
+pub(super) fn load_variant_at(
     component: &Component,
     cases: &[VariantCase],
     engine: &mut impl HostEngine,
@@ -3335,7 +2856,7 @@ fn load_variant_at(
 /// with [`wasmcm_canonical::variant_to_option`] or
 /// [`wasmcm_canonical::variant_to_result`] as needed.
 #[allow(clippy::too_many_arguments)]
-fn load_option_or_result_variant_at(
+pub(super) fn load_option_or_result_variant_at(
     component: &Component,
     cases: &[(&str, Option<&ValType>)],
     engine: &mut impl HostEngine,
@@ -3385,7 +2906,7 @@ fn load_option_or_result_variant_at(
 /// Read a variant's / enum's discriminant from guest memory at `offset`
 /// using the width dictated by [`discriminant_size`], and zero-extend
 /// to `u32`.
-fn read_discriminant(
+pub(super) fn read_discriminant(
     engine: &mut impl HostEngine,
     memory: MemoryHandle,
     offset: u32,
@@ -3400,7 +2921,7 @@ fn read_discriminant(
     Ok(raw)
 }
 
-fn load_prim_at(
+pub(super) fn load_prim_at(
     _component: &Component,
     p: PrimValType,
     engine: &mut impl HostEngine,
@@ -3432,7 +2953,7 @@ fn load_prim_at(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn load_list(
+pub(super) fn load_list(
     component: &Component,
     elem_ty: &ValType,
     engine: &mut impl HostEngine,
@@ -3477,7 +2998,7 @@ fn load_list(
     Ok(ComponentValue::List(out))
 }
 
-fn load_string(
+pub(super) fn load_string(
     engine: &mut impl HostEngine,
     memory: MemoryHandle,
     ptr: u32,
@@ -3566,7 +3087,7 @@ pub(crate) fn is_flat_only_type(
     is_flat_only_type_guarded(component, local_types, vt, &mut visited)
 }
 
-fn is_flat_only_type_guarded(
+pub(super) fn is_flat_only_type_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     vt: &ValType,
@@ -3629,7 +3150,7 @@ pub(crate) fn resolve_local_or_outer_public<'a>(
 /// See the design note on
 /// [`crate::project_instance_body_type_export_inlined`] for why the
 /// projection cannot hand back a borrow.
-fn resolve_local_or_outer<'a>(
+pub(super) fn resolve_local_or_outer<'a>(
     component: &'a Component,
     local_types: Option<&'a [Option<TypeDef>]>,
     idx: TypeIdx,
@@ -3802,7 +3323,7 @@ const fn is_flat_only_prim(p: PrimValType) -> bool {
     )
 }
 
-fn is_flat_only_def_guarded(
+pub(super) fn is_flat_only_def_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     dvt: &DefValType,
@@ -3872,7 +3393,7 @@ fn is_flat_only_def_guarded(
 /// Surfaces as `RuntimeError::Unsupported` so callers get an
 /// actionable diagnostic rather than a wasm stack-overflow trap
 /// (`RangeError` on the JS side / SIGSEGV via wasmtime).
-const FLATTEN_RECURSION_DEPTH_CAP: usize = 512;
+pub(super) const FLATTEN_RECURSION_DEPTH_CAP: usize = 512;
 /// Scope discriminator paired with a `TypeIdx` value inside the
 /// [`RefVisited`] set. Interface-local Refs live in a different index
 /// space from the outer component's `types_by_idx`, so a naïve
@@ -3881,7 +3402,7 @@ const FLATTEN_RECURSION_DEPTH_CAP: usize = 512;
 /// completely legal shape. Threading a scope tag alongside the index
 /// keeps the guard precise while still catching every real cycle.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum RefScope {
+pub(super) enum RefScope {
     /// Resolved via the outer component's `types_by_idx`.
     Outer,
     /// Resolved via the caller's `local_types` interface-local override.
@@ -3897,9 +3418,9 @@ enum RefScope {
 /// `wasm-function[…] stack overflow` the un-guarded walker used to
 /// produce when a cross-scope InstanceExport projection re-entered
 /// itself across a fresh `resolve_local_or_outer` call boundary.
-type RefVisited = BTreeSet<(RefScope, u32)>;
+pub(super) type RefVisited = BTreeSet<(RefScope, u32)>;
 
-fn recursion_error(idx: TypeIdx) -> RuntimeError {
+pub(super) fn recursion_error(idx: TypeIdx) -> RuntimeError {
     RuntimeError::Unsupported(format!(
         "recursive value type at TypeIdx({}) — the marshal walker \
          re-entered the same type on a single resolution chain; \
@@ -3917,7 +3438,7 @@ fn recursion_error(idx: TypeIdx) -> RuntimeError {
 /// Enabled by the `runtime-guest-diag-recursion` crate feature so the
 /// hot path stays clean on the release runtime-guest ship.
 #[cfg(feature = "runtime-guest-diag-recursion")]
-fn recursion_error_diag(
+pub(super) fn recursion_error_diag(
     idx: TypeIdx,
     scope: RefScope,
     visited: &RefVisited,
@@ -3943,7 +3464,7 @@ fn recursion_error_diag(
     ))
 }
 
-fn depth_error() -> RuntimeError {
+pub(super) fn depth_error() -> RuntimeError {
     RuntimeError::Unsupported(format!(
         "value type recursion depth exceeded {} — refusing to blow \
          the wasm stack; the type graph is too deep or the scope \
@@ -3978,7 +3499,7 @@ pub(crate) fn flatten_vt_local(
     flatten_vt_local_guarded(component, local_types, vt, &mut visited)
 }
 
-fn flatten_vt_local_guarded(
+pub(super) fn flatten_vt_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     vt: &ValType,
@@ -4063,7 +3584,7 @@ fn flatten_vt_local_guarded(
     }
 }
 
-fn flatten_def_local_guarded(
+pub(super) fn flatten_def_local_guarded(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     dvt: &DefValType,
@@ -4401,7 +3922,7 @@ pub(crate) fn lift_flat_component_value_memfree(
     }
 }
 
-fn lift_flat_variant_memfree(
+pub(super) fn lift_flat_variant_memfree(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     cases: &[VariantCase],
@@ -4682,7 +4203,7 @@ pub(crate) fn lower_flat_component_value_memfree(
     }
 }
 
-fn lower_flat_variant_memfree(
+pub(super) fn lower_flat_variant_memfree(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     cases: &[VariantCase],
@@ -5004,7 +4525,7 @@ pub(crate) fn load_value_at_dyn(
 }
 
 /// Read + interpret the leaf primitive at `offset`.
-fn load_prim_at_dyn(
+pub(super) fn load_prim_at_dyn(
     engine: &dyn HostEngine,
     _component: &Component,
     p: PrimValType,
@@ -5117,7 +4638,7 @@ fn load_prim_at_dyn(
 
 /// `&dyn HostEngine` mirror of [`load_list`].
 #[allow(clippy::too_many_arguments)]
-fn load_list_dyn(
+pub(super) fn load_list_dyn(
     engine: &dyn HostEngine,
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
@@ -5163,7 +4684,7 @@ fn load_list_dyn(
 /// identical: read discriminant, dispatch to case payload's
 /// `load_value_at_dyn` at the union-style offset.
 #[allow(clippy::too_many_arguments)]
-fn load_variant_at_dyn(
+pub(super) fn load_variant_at_dyn(
     engine: &dyn HostEngine,
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
@@ -5203,7 +4724,7 @@ fn load_variant_at_dyn(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn load_option_or_result_variant_at_dyn(
+pub(super) fn load_option_or_result_variant_at_dyn(
     engine: &dyn HostEngine,
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
@@ -5252,7 +4773,7 @@ fn load_option_or_result_variant_at_dyn(
     })
 }
 
-fn read_discriminant_dyn(
+pub(super) fn read_discriminant_dyn(
     engine: &dyn HostEngine,
     memory: MemoryHandle,
     offset: u32,
@@ -5574,7 +5095,7 @@ pub(crate) fn store_value_at_dyn(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn store_variant_at_dyn(
+pub(super) fn store_variant_at_dyn(
     engine: &dyn HostEngine,
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
@@ -5613,7 +5134,7 @@ fn store_variant_at_dyn(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn store_option_or_result_variant_dyn(
+pub(super) fn store_option_or_result_variant_dyn(
     engine: &dyn HostEngine,
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
@@ -5670,7 +5191,7 @@ fn store_option_or_result_variant_dyn(
     Ok(())
 }
 
-fn write_discriminant_dyn(
+pub(super) fn write_discriminant_dyn(
     engine: &dyn HostEngine,
     memory: MemoryHandle,
     offset: u32,
@@ -5694,7 +5215,7 @@ fn write_discriminant_dyn(
 }
 
 /// Symmetric prim store for memory-mode lower.
-fn store_prim_at_dyn(
+pub(super) fn store_prim_at_dyn(
     engine: &dyn HostEngine,
     p: PrimValType,
     value: &ComponentValue,
@@ -6022,7 +5543,7 @@ pub(crate) fn lift_flat_component_value_memfull(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn lift_flat_variant_memfull(
+pub(super) fn lift_flat_variant_memfull(
     engine: &dyn HostEngine,
     memory: MemoryHandle,
     encoding: StringEncoding,
@@ -6392,7 +5913,7 @@ pub(crate) fn lower_flat_component_value_memfull(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn lower_flat_variant_memfull(
+pub(super) fn lower_flat_variant_memfull(
     engine: &dyn HostEngine,
     memory: MemoryHandle,
     realloc: FuncHandle,
