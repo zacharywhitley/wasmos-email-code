@@ -2,6 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use wit_js_bindgen::{generate, generate_with, load_wit, select_world, Role};
+#[allow(unused_imports)]
+use wit_js_bindgen::{transpile_component_with_options, EmitOptions};
 
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -25,6 +27,31 @@ fn run_named(name: &str, world: Option<&str>) {
 fn run_wasm(name: &str, wasm_name: &str, world: Option<&str>) {
     let input = fixtures_dir().join("wasm").join(format!("{wasm_name}.wasm"));
     run_input(name, &input, world);
+}
+
+/// Phase C C6f — route a component-bytes fixture through the transpile
+/// emitter (`transpile_component_with_options`) rather than the
+/// Consumer emit path used by `run_wasm`. Sibling helper so fixture 45
+/// gets the multi-instance / `_bridgeEndpoint(...)` call site emission
+/// that only surfaces from the transpile emitter; every other `.wasm`
+/// fixture stays on the Consumer path (Fence #4 + #13). Transpile emit
+/// returns only the JS body (no `.d.ts`), so this helper only diffs
+/// the `.mjs` file — the existing `.d.ts` snapshot is left untouched.
+fn run_transpile_wasm(name: &str, wasm_name: &str, world: Option<&str>) {
+    let input = fixtures_dir().join("wasm").join(format!("{wasm_name}.wasm"));
+    let bytes = fs::read(&input).expect("read wasm");
+    let js = transpile_component_with_options(&bytes, EmitOptions::default())
+        .expect("transpile");
+    let world_name = world.unwrap_or("root");
+    let expected_root = expected_dir().join(name);
+    let expected_js = expected_root.join(format!("{world_name}.mjs"));
+    if std::env::var("BLESS").is_ok() {
+        fs::create_dir_all(&expected_root).unwrap();
+        fs::write(&expected_js, &js).unwrap();
+        return;
+    }
+    let expected_js_s = fs::read_to_string(&expected_js).expect("expected mjs missing");
+    assert_eq!(js, expected_js_s, "js mismatch for {name}");
 }
 
 fn run_input(name: &str, input: &Path, world: Option<&str>) {
@@ -102,7 +129,7 @@ fn run_input(name: &str, input: &Path, world: Option<&str>) {
 #[test] fn stream_record()         { run("42-stream-record"); }
 #[test] fn async_cancel()          { run("43-async-cancel"); }
 #[test] fn error_context()         { run("44-error-context"); }
-#[test] fn composed_async()        { run_wasm("45-composed-async", "45-composed-async", Some("root")); }
+#[test] fn composed_async()        { run_transpile_wasm("45-composed-async", "45-composed-async", Some("root")); }
 #[test] fn include_basic()         { run_named("50-include-basic",     Some("child")); }
 #[test] fn include_rename()        { run_named("51-include-rename",    Some("child")); }
 #[test] fn include_transitive()    { run_named("52-include-transitive", Some("grandchild")); }
