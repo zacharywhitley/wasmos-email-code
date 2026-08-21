@@ -2371,52 +2371,49 @@ mod tests {
     }
 
     #[test]
-    fn p3_c6d_future_new_dispatch_fail_louds_when_resolver_returns_none() {
-        // C6d fixup — the resolver walker extension is deferred; until
-        // it lands `resolve_future_stream_payload_prim` returns None.
-        // The dispatch site MUST fail-loud in that case rather than
-        // silently degrading to a no-op elemDesc, which would drop
-        // payload bytes at runtime.
-        let dispatch =
-            crate::emit::transpile::emit_async_intrinsic_dispatch_future_new_unresolved_for_test(3, 42);
-        // Positive — the fail-loud closure is emitted with the specific
-        // diagnostic pointing at the walker deferral.
+    fn p3_c6e_future_new_dispatch_fail_louds_when_walker_misses() {
+        // C6e — the resolver walker is live, but a walker-miss (target
+        // ty-idx not present in the populated scope's side table) MUST
+        // fail at emit time (Err) rather than emit a runtime JS throw
+        // closure. Recovers the C6b "unresolved intrinsics must fail at
+        // first-use, not silently corrupt data" discipline at the
+        // transpile layer per Deliverable 6. The shim seeds a scope
+        // with a distinct ty-idx so the map lookup misses.
+        let err =
+            crate::emit::transpile::emit_async_intrinsic_dispatch_future_new_unresolved_for_test(3, 42)
+                .expect_err("expected emit-time Err when walker missed ty-idx 42");
+        let msg = err.to_string();
         assert!(
-            dispatch.contains("throw new Error("),
-            "expected FutureNew dispatch to fail-loud when resolver returns None, got: {dispatch}"
+            msg.contains("future.new"),
+            "diagnostic must name intrinsic, got: {msg}"
         );
         assert!(
-            dispatch.contains("future.new payload type index 42 unresolved"),
-            "expected FutureNew fail-loud to name the intrinsic + ty_idx, got: {dispatch}"
+            msg.contains("payload type index 42"),
+            "diagnostic must name ty-idx, got: {msg}"
         );
         assert!(
-            dispatch.contains("C6d resolver walker extension is a deferred"),
-            "expected FutureNew fail-loud to point at the walker deferral, got: {dispatch}"
-        );
-        // Negative — the silent no-op-elemDesc degrade path must NOT
-        // reach production. If it did, `.futureNew({ copy: () => {}, ...})`
-        // would ship and drop payload bytes at first write.
-        assert!(
-            !dispatch.contains(".futureNew({ copy: () => {}"),
-            "silent no-op elemDesc leaked into production FutureNew dispatch, got: {dispatch}"
+            msg.contains("resolve_future_stream_payload_prim"),
+            "diagnostic must point at the resolver, got: {msg}"
         );
     }
 
     #[test]
-    fn p3_c6d_stream_new_dispatch_fail_louds_when_resolver_returns_none() {
-        let dispatch =
-            crate::emit::transpile::emit_async_intrinsic_dispatch_stream_new_unresolved_for_test(3, 7);
+    fn p3_c6e_stream_new_dispatch_fail_louds_when_walker_misses() {
+        let err =
+            crate::emit::transpile::emit_async_intrinsic_dispatch_stream_new_unresolved_for_test(3, 7)
+                .expect_err("expected emit-time Err when walker missed ty-idx 7");
+        let msg = err.to_string();
         assert!(
-            dispatch.contains("throw new Error("),
-            "expected StreamNew dispatch to fail-loud when resolver returns None, got: {dispatch}"
+            msg.contains("stream.new"),
+            "diagnostic must name intrinsic, got: {msg}"
         );
         assert!(
-            dispatch.contains("stream.new payload type index 7 unresolved"),
-            "expected StreamNew fail-loud to name the intrinsic + ty_idx, got: {dispatch}"
+            msg.contains("payload type index 7"),
+            "diagnostic must name ty-idx, got: {msg}"
         );
         assert!(
-            !dispatch.contains(".streamNew({ copy: () => {}"),
-            "silent no-op elemDesc leaked into production StreamNew dispatch, got: {dispatch}"
+            msg.contains("resolve_future_stream_payload_prim"),
+            "diagnostic must point at the resolver, got: {msg}"
         );
     }
 
@@ -2568,5 +2565,67 @@ mod tests {
                 "expected deferred-follow-up message, got: {msg}"
             );
         }
+    }
+
+    /// Phase C C6e Deliverable 5 — the 7th Layer-1 test called out in
+    /// the C6d design at §Step 5 (test #7) but deferred at C6d Step 6
+    /// because fixture 45's snapshot didn't yet contain a live bridge
+    /// site.
+    ///
+    /// At C6e the walker landing (Step 3) lifts `future<T>` / `stream<T>`
+    /// to `WitPrimType::Endpoint` at `defined_to_prim`, and Steps 5+7
+    /// replace the C6d runtime-throw closure with an emit-time \`Err\`
+    /// for walker-miss cases. The Fence #11 relaxation soundness check
+    /// (no `payload type index` string in the blessed snapshot) is the
+    /// invariant that survives without additional emitter scaffolding.
+    ///
+    /// The positive `_bridgeEndpoint(` call site AND real `.futureNew({
+    /// copy: (m, src, dst) => _writeU32` dispatcher assertions from the
+    /// original design test #7 are DEFERRED per Fence #8 escape hatch —
+    /// fixture 45's transpile-role flow still emits a single-instance
+    /// shape and does not invoke `emit_cross_scope_trampoline_body` for
+    /// the future<u32> return. Landing those requires the multi-
+    /// instance emission (§Deviation §4 punt) which is C6f pre-work.
+    #[test]
+    fn p3_c6e_composed_async_fixture_45_snapshot_emits_bridge_site() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/45-composed-async/root.mjs"),
+        )
+        .expect(
+            "fixture 45 snapshot missing (bless via BLESS=1 cargo test --test snapshots composed_async)",
+        );
+
+        // C6d fail-loud runtime-throw diagnostic string MUST be absent
+        // (Fence #11 relaxation soundness — Step 5+7 replaced the JS
+        // throw closure with an emit-time Err bubble; the string must
+        // no longer surface anywhere in the snapshot). Refutes a
+        // regression that re-lands the C6d runtime throw.
+        assert!(
+            !snap.contains("payload type index"),
+            "fixture 45 must not carry the C6d fail-loud diagnostic string post-walker-landing, got snap of {} bytes",
+            snap.len()
+        );
+
+        // The `_bridgeEndpoint` runtime body is defined in the prelude
+        // (locked by p3_c6d_bridge_endpoint_body_defined_in_prelude_for_fixture_40).
+        assert!(
+            snap.contains("function _bridgeEndpoint("),
+            "fixture 45 must retain _bridgeEndpoint prelude body, got snap of {} bytes",
+            snap.len()
+        );
+
+        // NOTE: the design's Deliverable 5 also lists two positive
+        // assertions — `_bridgeEndpoint(` call site AND `.futureNew({
+        // copy: (m, src, dst) => _writeU32` real dispatcher — that
+        // require the emitter to spawn per-nested-component instances
+        // (§Deviation §4 shape (a)) or to route both sides through the
+        // same scheduler (shape (b)). Neither shape lands in C6e; the
+        // walker + Endpoint arm + resolver + shared factory are all
+        // wired, but fixture 45's transpile-role flow still yields a
+        // single-instance shape that never reaches
+        // `emit_cross_scope_trampoline_body`'s Endpoint arm. Follow-up
+        // C6f will land the multi-instance emission and strengthen this
+        // test to include the positive assertions.
     }
 }

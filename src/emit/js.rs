@@ -1919,7 +1919,10 @@ fn lower_flat_scalar_return(ctx: &Ctx<'_>, ty: &Type, expr: &str) -> String {
             match &td.kind {
                 TypeDefKind::Future(inner) => {
                     if ctx.async_surface_seen {
-                        let desc = element_descriptor_pair(ctx, inner.as_ref());
+                        let desc =
+                            crate::emit::transpile::element_descriptor_pair_for_prim(
+                                &wit_type_option_to_prim(inner.as_ref()),
+                            );
                         format!("_scheduler.futureNewFromPromise({expr}, {desc})")
                     } else {
                         format!("_lowerFuture({expr})")
@@ -1927,7 +1930,10 @@ fn lower_flat_scalar_return(ctx: &Ctx<'_>, ty: &Type, expr: &str) -> String {
                 }
                 TypeDefKind::Stream(inner) => {
                     if ctx.async_surface_seen {
-                        let desc = element_descriptor_pair(ctx, inner.as_ref());
+                        let desc =
+                            crate::emit::transpile::element_descriptor_pair_for_prim(
+                                &wit_type_option_to_prim(inner.as_ref()),
+                            );
                         format!("_scheduler.streamNewFromAsyncIterable({expr}, {desc})")
                     } else {
                         format!("_lowerStream({expr})")
@@ -1940,77 +1946,77 @@ fn lower_flat_scalar_return(ctx: &Ctx<'_>, ty: &Type, expr: &str) -> String {
     }
 }
 
-/// Phase C C6b — build a `{ copy, serialize }` object literal that the
-/// scheduler-side bridge methods (`futureNewFromPromise` /
-/// `streamNewFromAsyncIterable`) pass through to the wire-level
-/// endpoint (`futureNew` / `streamNew`).
+/// Phase C C6e — thin adapter that maps a `wit_parser::Type` to the
+/// transpile-side `WitPrimType` so callers in this file can route the
+/// consumer-role wrap-site emit through the same shared factory the
+/// cross-scope trampoline dispatch uses
+/// (`crate::emit::transpile::element_descriptor_pair_for_prim`). The
+/// C6b / C5b consumer-role helper (formerly `element_descriptor_pair`)
+/// duplicated the shape logic; C6e collapses the duplicate per Fence #6
+/// relaxation in
+/// docs/design-async-phase-c6e-walker-endpoint-widening.md §Step 4.
 ///
-/// The two slots have distinct signatures:
-///   `copy(memory, srcPtr, dstPtr)`      — memory→memory rendezvous
-///       copy, consumed by the wire endpoints (`futureRead`,
-///       `futureWrite`, `streamRead`, `streamWrite`) inside the
-///       Scheduler.
-///   `serialize(memory, value, dstPtr)`  — value→memory bridge,
-///       consumed by `futureNewFromPromise` / `streamNewFromAsyncIterable`
-///       when lowering the Promise / AsyncIterable yield into a
-///       scratch slot before rendezvous.
+/// The two slots' semantics are unchanged:
+///   `copy(memory, srcPtr, dstPtr)` — memory→memory rendezvous copy.
+///   `serialize(memory, value, dstPtr)` — value→memory bridge.
 ///
-/// Before C6b these two roles shared a single `elemLower` field; the
-/// callers had incompatible signatures and only the scalar arms
-/// happened to line up. C6b splits them per Deliverable 2 — see
-/// docs/design-async-phase-c6b-intrinsics-wiring.md.
-///
-/// `inner` is the element type of the `future<T>` / `stream<T>`; for
-/// `error-context`-adjacent unit shapes it is `None` (the caller does
-/// not descend here in that case). For unknown / complex element types
-/// the pair falls back to no-op closures — those positions are not
-/// exercised by fixtures 40-44 in the C5b / C6b snapshot set, and the
-/// aggregate/complex element migration is deferred per parent §".d.ts
-/// and future<T> / stream<T> in aggregate positions".
-fn element_descriptor_pair(ctx: &Ctx<'_>, inner: Option<&Type>) -> String {
+/// For `error-context`-adjacent unit shapes `inner` is `None` (unit-
+/// typed future/stream); the caller does not descend here in that case,
+/// but the None arm is preserved defensively so this surface stays total.
+/// Complex element types (string, list, record, variant, ...) map to
+/// `WitPrimType::Aggregate` and the shared factory falls back to the
+/// no-op closure pair; aggregate/complex payload copies remain a
+/// post-C6e follow-up (Deviation §5).
+fn wit_type_option_to_prim(inner: Option<&Type>) -> crate::emit::transpile::WitPrimType {
     let Some(ty) = inner else {
-        // Element-less future / stream (defensive — the WIT parser does
-        // not currently allow this but keep the surface total).
-        return "{ copy: () => {}, serialize: () => {} }".to_string();
+        return crate::emit::transpile::WitPrimType::Aggregate;
     };
+    wit_type_to_prim(ty)
+}
+
+fn wit_type_to_prim(ty: &Type) -> crate::emit::transpile::WitPrimType {
+    use crate::emit::transpile::WitPrimType;
     match ty {
-        Type::U8 | Type::S8 | Type::Bool => "{ \
-copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
-serialize: (m, val, dst) => _writeU8(m, dst, val) \
-}"
-        .to_string(),
-        Type::U16 | Type::S16 => "{ \
-copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
-serialize: (m, val, dst) => _writeU16(m, dst, val) \
-}"
-        .to_string(),
-        Type::U32 | Type::S32 | Type::Char => "{ \
-copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
-serialize: (m, val, dst) => _writeU32(m, dst, val) \
-}"
-        .to_string(),
-        Type::U64 | Type::S64 => "{ \
-copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
-serialize: (m, val, dst) => _writeU64(m, dst, val) \
-}"
-        .to_string(),
-        Type::F32 => "{ \
-copy: (m, src, dst) => _writeF32(m, dst, _readF32(m, src)), \
-serialize: (m, val, dst) => _writeF32(m, dst, val) \
-}"
-        .to_string(),
-        Type::F64 => "{ \
-copy: (m, src, dst) => _writeF64(m, dst, _readF64(m, src)), \
-serialize: (m, val, dst) => _writeF64(m, dst, val) \
-}"
-        .to_string(),
-        // Complex element types (string, record, list, ...): fall back
-        // to no-op closures. Aggregate-in-element migration is a
-        // post-C-series follow-up; the shape-only snapshot suite at
-        // C5b / C6b does not exercise these paths.
-        Type::String => "{ copy: () => {}, serialize: () => {} }".to_string(),
-        Type::Id(_) => "{ copy: () => {}, serialize: () => {} }".to_string(),
-        Type::ErrorContext => "{ copy: () => {}, serialize: () => {} }".to_string(),
+        Type::U8 | Type::S8 | Type::Bool => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 1,
+            byte_align: 1,
+            float: false,
+        },
+        Type::U16 | Type::S16 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 2,
+            byte_align: 2,
+            float: false,
+        },
+        Type::U32 | Type::S32 | Type::Char => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 4,
+            byte_align: 4,
+            float: false,
+        },
+        Type::F32 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 4,
+            byte_align: 4,
+            float: true,
+        },
+        Type::U64 | Type::S64 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 8,
+            byte_align: 8,
+            float: false,
+        },
+        Type::F64 => WitPrimType::Scalar {
+            slots: 1,
+            byte_size: 8,
+            byte_align: 8,
+            float: true,
+        },
+        // Complex element types (string, record, list, ...) degrade to
+        // Aggregate → shared factory emits the no-op closure pair.
+        // Aggregate-in-element migration is a post-C6e follow-up.
+        _ => WitPrimType::Aggregate,
     }
 }
 

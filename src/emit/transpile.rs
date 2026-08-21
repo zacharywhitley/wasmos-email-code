@@ -681,7 +681,7 @@ impl Wiring {
 /// permissive shim with a fail-loud comment in that case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)]
-enum WitPrimType {
+pub(crate) enum WitPrimType {
     /// A single-slot primitive (bool, s/u8..64, f32, f64, char) OR an
     /// enum (which flattens to a single disc slot).
     ///
@@ -692,7 +692,16 @@ enum WitPrimType {
     /// for Phase 2ℓ.6's variant-shaped return marshaling, which must
     /// know the exact byte size of each arm to memcpy without over-
     /// running the caller's return-area allocation.
-    Scalar { slots: u32, byte_size: u32, byte_align: u32 },
+    ///
+    /// Phase C C6e — `float` distinguishes an IEEE 754 float payload
+    /// (F32/F64) from an int payload of the same byte width. Required
+    /// so `element_descriptor_pair_for_prim` can dispatch to
+    /// `_writeF32` / `_readF32` (byte_size=4, float=true) vs
+    /// `_writeU32` / `_readU32` (byte_size=4, float=false). Every
+    /// existing pattern-match site uses `..` so the field is additive
+    /// with zero cascade. See docs/design-async-phase-c6e-walker-endpoint-widening.md
+    /// Deviation §1 for why we chose the field over a new ScalarFloat variant.
+    Scalar { slots: u32, byte_size: u32, byte_align: u32, float: bool },
     /// UTF-8 string — flat (ptr, len) at the boundary.
     String,
     /// list<T> for a POD element type — flat (ptr, len) plus per-
@@ -884,7 +893,7 @@ enum WitPrimType {
 /// docs/design-async-phase-c6d-bridge-endpoint.md §10).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)]
-enum EndpointSide {
+pub(crate) enum EndpointSide {
     FutureReadable,
     FutureWritable,
     StreamReadable,
@@ -945,6 +954,15 @@ struct ScopeWiring {
     comp_instance_provenance: Vec<CompInstanceProv>,
     /// Provenance for every component-type slot in this scope.
     comp_type_provenance: Vec<CompTypeProv>,
+    /// Phase C C6e — per-scope side table: comp-type-index → payload
+    /// prim for every \`future<T>\` / \`stream<T>\` type declared in this
+    /// scope. Populated during \`extract_boundary_sigs_all_scopes\` when
+    /// the \`CT::Defined\` arm sees a \`ComponentDefinedType::Future(_)\`
+    /// or \`Stream(_)\`. Consumed by \`resolve_future_stream_payload_prim\`
+    /// at FutureNew / StreamNew dispatch time. Absent ty-idx entries
+    /// yield \`None\` from the resolver; the dispatch site then emits an
+    /// emit-time Err (Deliverable 6). Design deviation §3.
+    future_stream_payload_prims: HashMap<u32, WitPrimType>,
     /// One entry per nested-component-slot in this scope's component
     /// index space (in wire order). Records the component_path each
     /// nested component ends up walked as. e.g. root's nested-0 lives
@@ -1986,21 +2004,25 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
             PrimitiveValType::Bool
             | PrimitiveValType::S8
             | PrimitiveValType::U8 => {
-                WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1 }
+                WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1, float: false }
             }
             PrimitiveValType::S16 | PrimitiveValType::U16 => {
-                WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2 }
+                WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2, float: false }
             }
             PrimitiveValType::S32
             | PrimitiveValType::U32
-            | PrimitiveValType::F32
             | PrimitiveValType::Char => {
-                WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4 }
+                WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: false }
+            }
+            PrimitiveValType::F32 => {
+                WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: true }
             }
             PrimitiveValType::S64
-            | PrimitiveValType::U64
-            | PrimitiveValType::F64 => {
-                WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8 }
+            | PrimitiveValType::U64 => {
+                WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: false }
+            }
+            PrimitiveValType::F64 => {
+                WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: true }
             }
             PrimitiveValType::String => WitPrimType::String,
             _ => WitPrimType::Aggregate,
@@ -2660,23 +2682,42 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     None => WitPrimType::Aggregate,
                 }
             }
-            // Phase C0 preflight sweep — Future/Stream at the boundary-
-            // sig layer land here from wasmparser 0.254's walker. They
-            // stay as `Aggregate` for now (the sig-typed trampoline
-            // treats them as a 4-byte u32 handle slot when they appear
-            // at the top level, which is byte-compatible with the
-            // canonical-ABI subtask handle representation). The
-            // top-level shape is what the Phase C P3 canonical-async
-            // ABI eventually intercepts (Steps C4–C5b). Future/Stream
-            // in aggregate positions are gated ahead of this by
-            // `crate::emit::validate_no_future_stream_in_aggregates`
-            // — reached before boundary-sig extraction runs, so
-            // hitting this arm from an aggregate field is not
-            // possible in a well-formed input. See
-            // docs/design-async-phase-c.md §Out of scope and
-            // §Step 1: C0.
-            ComponentDefinedType::Future(_) | ComponentDefinedType::Stream(_) => {
-                WitPrimType::Aggregate
+            // Phase C C6e — lift Future/Stream to a `WitPrimType::Endpoint`
+            // carrying the payload prim (recovered via `valtype_to_prim`
+            // over the current scope's DefinedMap) and the readable side
+            // (Deviation §2 — component-model type declarations only
+            // expose the readable perspective; the writable peer is
+            // minted at runtime by `futureNew`/`streamNew`). The
+            // trampoline emitter's Endpoint arm at
+            // `emit_cross_scope_trampoline_body` then routes through the
+            // `_bridgeEndpoint(...)` runtime helper. Compound payloads
+            // (record/variant/list) surface as `Aggregate` inside the
+            // Endpoint, which the elemDesc factory degrades to a no-op
+            // stub per Deviation §5.
+            //
+            // Aggregate-position future/stream is still gated ahead of
+            // this by `crate::emit::validate_no_future_stream_in_aggregates`,
+            // so a Future/Stream ever reaching an aggregate field is a
+            // walker bug — no need to guard here.
+            ComponentDefinedType::Future(inner) => {
+                let payload = match inner {
+                    Some(vt) => valtype_to_prim(vt, defined),
+                    None => WitPrimType::Aggregate,
+                };
+                WitPrimType::Endpoint {
+                    side: EndpointSide::FutureReadable,
+                    payload_prim: Box::new(payload),
+                }
+            }
+            ComponentDefinedType::Stream(inner) => {
+                let payload = match inner {
+                    Some(vt) => valtype_to_prim(vt, defined),
+                    None => WitPrimType::Aggregate,
+                };
+                WitPrimType::Endpoint {
+                    side: EndpointSide::StreamReadable,
+                    payload_prim: Box::new(payload),
+                }
             }
             _ => WitPrimType::Aggregate,
         }
@@ -2875,6 +2916,24 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                             let defined_snapshot = defined_stack.last().unwrap().clone();
                             let p = defined_to_prim(&dt, &defined_snapshot);
                             defined_stack.last_mut().unwrap().insert(ti_snapshot, p);
+                            // Phase C C6e — record future<T> / stream<T> payload
+                            // prim under the type-space index so
+                            // `resolve_future_stream_payload_prim` can return
+                            // `Some(prim)` at FutureNew / StreamNew dispatch
+                            // time. Absent ty-idx (None payload or non-
+                            // future/stream) leaves the resolver's map empty
+                            // for that index — resolver returns None and the
+                            // dispatch site fails at emit time per Deliverable 6.
+                            if let ComponentDefinedType::Future(Some(vt))
+                                | ComponentDefinedType::Stream(Some(vt)) = &dt
+                            {
+                                let payload_prim = valtype_to_prim(vt, &defined_snapshot);
+                                if let Some(scope) = w.scopes.get_mut(&path) {
+                                    scope
+                                        .future_stream_payload_prims
+                                        .insert(ti_snapshot, payload_prim);
+                                }
+                            }
                         }
                         CT::Func(ft) => {
                             let defined = defined_stack.last().unwrap().clone();
@@ -6209,9 +6268,7 @@ fn resolve_core_func_ref(
                         scope_path
                     )
                 })?;
-            Ok(emit_async_intrinsic_dispatch(
-                kind, prim_g, wiring, scope_path,
-            ))
+            emit_async_intrinsic_dispatch(kind, prim_g, wiring, scope_path)
         }
         CoreFuncProv::Other => Err(anyhow!(
             "transpile: core-func {core_func_index} in scope {:?} was minted by an unsupported \
@@ -6234,6 +6291,7 @@ pub(crate) fn emit_async_intrinsic_dispatch_task_return_for_test(g: u32) -> Stri
         &Wiring::default(),
         &[],
     )
+    .expect("test shim: TaskReturn never fails at emit time (no payload resolver)")
 }
 
 /// Phase C C6d test-only shim — drive the FutureNew dispatcher with a
@@ -6253,6 +6311,7 @@ pub(crate) fn emit_async_intrinsic_dispatch_future_new_scalar_u32_for_test(g: u3
             slots: 1,
             byte_size: 4,
             byte_align: 4,
+            float: false,
         },
     )
 }
@@ -6271,80 +6330,84 @@ pub(crate) fn emit_async_intrinsic_dispatch_stream_new_scalar_u8_for_test(g: u32
             slots: 1,
             byte_size: 1,
             byte_align: 1,
+            float: false,
         },
     )
 }
 
-/// Phase C C6d fixup — drive the REAL dispatch entry (through
-/// `resolve_future_stream_payload_prim`, which returns `None` until the
-/// walker extension lands) so Layer-1 tests can refute silent
-/// degradation. Contrast with the `_for_test` shims above which bypass
-/// the resolver — those lock the factory-shape invariant; this shim
-/// locks the resolver-none → fail-loud invariant.
+/// Phase C C6e fixup — drive the REAL dispatch entry (through
+/// `resolve_future_stream_payload_prim`) with a populated root scope
+/// that does NOT contain the target ty-idx, so the resolver returns
+/// `None` and the dispatcher fails at emit time (returns Err). Contrast
+/// with the `_for_test` shims above which bypass the resolver — those
+/// lock the factory-shape invariant; this shim locks the walker-miss
+/// → emit-time-Err invariant recovered by C6e Deliverable 6.
+///
+/// The scope is populated but the target `ty_idx` isn't in the side
+/// table (we seed a distinct index), exercising the "walker missed"
+/// path — the more discriminating C6e refinement of the empty-scope
+/// path the C6d fixup tests used to exercise. See Deviation §7.
 #[cfg(test)]
 pub(crate) fn emit_async_intrinsic_dispatch_future_new_unresolved_for_test(
     g: u32,
     ty_idx: u32,
-) -> String {
+) -> Result<String> {
+    let mut wiring = Wiring::default();
+    let mut scope = ScopeWiring::default();
+    // Seed a DIFFERENT ty-idx so the scope's side table is non-empty
+    // but the target `ty_idx` is missing — the walker-miss path.
+    scope
+        .future_stream_payload_prims
+        .insert(ty_idx.wrapping_add(1), WitPrimType::Aggregate);
+    wiring.scopes.insert(Vec::new(), scope);
     emit_async_intrinsic_dispatch(
         &AsyncIntrinsicKind::FutureNew { ty_idx },
         g,
-        &Wiring::default(),
+        &wiring,
         &[],
     )
 }
 
-/// Phase C C6d fixup — StreamNew mirror of the resolver-none shim.
+/// Phase C C6e fixup — StreamNew mirror of the walker-miss shim.
 #[cfg(test)]
 pub(crate) fn emit_async_intrinsic_dispatch_stream_new_unresolved_for_test(
     g: u32,
     ty_idx: u32,
-) -> String {
+) -> Result<String> {
+    let mut wiring = Wiring::default();
+    let mut scope = ScopeWiring::default();
+    scope
+        .future_stream_payload_prims
+        .insert(ty_idx.wrapping_add(1), WitPrimType::Aggregate);
+    wiring.scopes.insert(Vec::new(), scope);
     emit_async_intrinsic_dispatch(
         &AsyncIntrinsicKind::StreamNew { ty_idx },
         g,
-        &Wiring::default(),
+        &wiring,
         &[],
     )
 }
 
-/// Phase C C6d — walk a scope's comp_type_provenance to recover the
-/// payload prim for a `future<T>` / `stream<T>` at `ty_idx`.
+/// Phase C C6e — resolve the payload prim for a `future<T>` / `stream<T>`
+/// declared at `ty_idx` in the scope located at `scope_path`.
 ///
-/// Populating `comp_type_provenance` with the raw
-/// `ComponentDefinedType` per-scope is a follow-up that lands with the
-/// first composed-async fixture's guest-lowered `canon future.new` /
-/// `canon stream.new` reaching the dispatch site; the current tree only
-/// stores a coarse `CompTypeProv` discriminant. Until that walker
-/// extension lands this resolver returns `None`, and the dispatch site
-/// at `emit_async_intrinsic_dispatch` emits a FAIL-LOUD JS closure —
-/// NOT a degrade to `WitPrimType::Aggregate` — so real guest-lowered
-/// `future.new`/`stream.new` intrinsics throw at first invocation with
-/// a diagnostic pointing at this deferral. See the dispatch site's
-/// `K::FutureNew | K::StreamNew` arm for the failure message.
+/// Reads the per-scope `future_stream_payload_prims` side table (populated
+/// during `extract_boundary_sigs_all_scopes`'s `CT::Defined` arm). Returns
+/// `Some(prim)` for scalar or compound (Aggregate) payloads, `None` when
+/// the scope doesn't exist or the ty-idx wasn't recorded (walker missed
+/// a Future/Stream ComponentDefinedType — a bug — or the type wasn't a
+/// future/stream at all).
 ///
-/// (Design deviation §6's "compound payloads degrade to a no-op stub"
-/// clause remains in force but applies only to RESOLVED payload prims
-/// whose scalar arm cannot be filled in — currently only reachable via
-/// the test shims that hand in synthetic `WitPrimType::Aggregate`.)
-///
-/// The signature is threaded through `emit_async_intrinsic_dispatch`
-/// today so that the extension is a single-function edit when the
-/// composed-async walker arrives.
+/// The dispatch site at `emit_async_intrinsic_dispatch` reacts to `None`
+/// by emitting an emit-time Err (Deliverable 6). `Some(Aggregate)` flows
+/// through the elemDesc factory's fallback stub per Deviation §5.
 fn resolve_future_stream_payload_prim(
     wiring: &Wiring,
     scope_path: &[u32],
     ty_idx: u32,
 ) -> Option<WitPrimType> {
-    let _scope = wiring.scopes.get(scope_path)?;
-    let _ = ty_idx;
-    // Deferred until the walker at `defined_to_prim`
-    // (ComponentDefinedType::Future/Stream arm) preserves the inner
-    // payload alongside a comp-type-index-keyed side table. The
-    // dispatch site FAIL-LOUDS when we return None (does NOT degrade
-    // to Aggregate — silent no-op elemDesc would drop payload bytes
-    // at runtime).
-    None
+    let scope = wiring.scopes.get(scope_path)?;
+    scope.future_stream_payload_prims.get(&ty_idx).cloned()
 }
 
 /// Phase C C6d — factory that renders the `{ copy, serialize }` object
@@ -6373,21 +6436,28 @@ fn resolve_future_stream_payload_prim(
 /// payload rendezvous still fires (peer signals cross the boundary);
 /// element data is not copied — a follow-up extends this to real
 /// aggregate copies. See design deviation §6.
-fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
+pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
     match prim {
-        WitPrimType::Scalar { byte_size, .. } => match byte_size {
-            1 => "{ copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
+        WitPrimType::Scalar { byte_size, float, .. } => match (byte_size, float) {
+            (1, _) => "{ copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
                     serialize: (m, val, dst) => _writeU8(m, dst, val) }"
                 .to_string(),
-            2 => "{ copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
+            (2, _) => "{ copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
                     serialize: (m, val, dst) => _writeU16(m, dst, val) }"
                 .to_string(),
-            8 => "{ copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
-                    serialize: (m, val, dst) => _writeU64(m, dst, val) }"
-                .to_string(),
-            _ => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
+            (4, false) => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
                     serialize: (m, val, dst) => _writeU32(m, dst, val) }"
                 .to_string(),
+            (4, true) => "{ copy: (m, src, dst) => _writeF32(m, dst, _readF32(m, src)), \
+                    serialize: (m, val, dst) => _writeF32(m, dst, val) }"
+                .to_string(),
+            (8, false) => "{ copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
+                    serialize: (m, val, dst) => _writeU64(m, dst, val) }"
+                .to_string(),
+            (8, true) => "{ copy: (m, src, dst) => _writeF64(m, dst, _readF64(m, src)), \
+                    serialize: (m, val, dst) => _writeF64(m, dst, val) }"
+                .to_string(),
+            _ => "{ copy: () => {}, serialize: () => {} }".to_string(),
         },
         // Every non-scalar payload — including String, Id, ErrorContext,
         // Aggregate, and every intermediate compound (RecordPod,
@@ -6430,17 +6500,26 @@ fn emit_future_or_stream_new_dispatch(
 /// `resolve_future_stream_payload_prim` and route through the shared
 /// `emit_future_or_stream_new_dispatch` factory; the C6b fail-loud
 /// stub is gone.
+///
+/// C6e: returns `Result<String>` so a walker-miss at FutureNew /
+/// StreamNew (resolver returns None → the ty-idx wasn't in the scope's
+/// `future_stream_payload_prims` side table) fails at emit time,
+/// recovering the C6b "unresolved intrinsics must fail at first-use,
+/// not silently corrupt data" discipline. The bubbled Err reaches
+/// `resolve_core_func_ref` and aborts the whole transpile pass with a
+/// diagnostic naming the intrinsic + ty-idx + resolver function. See
+/// docs/design-async-phase-c6e-walker-endpoint-widening.md Deviation §6.
 fn emit_async_intrinsic_dispatch(
     kind: &AsyncIntrinsicKind,
     g: u32,
     wiring: &Wiring,
     scope_path: &[u32],
-) -> String {
+) -> Result<String> {
     use AsyncIntrinsicKind as K;
     let sched = format!(
         "(_lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler)"
     );
-    match kind {
+    Ok(match kind {
         K::TaskReturn => format!("(...args) => {sched}.taskReturn(...args)"),
         K::TaskCancel => format!("() => {sched}.taskCancel()"),
         K::SubtaskDrop => format!("(h) => {sched}.subtaskDrop(h)"),
@@ -6467,22 +6546,22 @@ fn emit_async_intrinsic_dispatch(
         K::WaitableSetPoll { cancellable, .. } => {
             format!("(s, p) => {sched}.waitableSetPoll(s, p, {cancellable})")
         }
-        // Phase C C6d — real FutureNew / StreamNew dispatch. Resolves
-        // the payload prim from the scope's comp_type_provenance and
+        // Phase C C6e — real FutureNew / StreamNew dispatch. Resolves
+        // the payload prim from the scope's `future_stream_payload_prims`
+        // side table (populated by extract_boundary_sigs_all_scopes) and
         // routes through the shared `emit_future_or_stream_new_dispatch`
-        // factory. When the resolver returns `None` (walker extension
-        // not yet landed for this scope's `defined` map — see
-        // `resolve_future_stream_payload_prim` for the full rationale)
-        // we emit a FAIL-LOUD JS closure rather than degrading to
-        // Aggregate → no-op `elemDesc`. Silently accepting a no-op
-        // `copy`/`serialize` pair would ship code that drops payload
-        // bytes at runtime; the fail-loud throw at first invocation
-        // preserves the C6b discipline of "unresolved intrinsics must
-        // fail at first-use, not silently corrupt data". Design
-        // deviation §6's "compound payloads degrade" clause applies
-        // only when a resolved payload's prim is `Aggregate` — see
-        // the `.unwrap_or` in `element_descriptor_pair_for_prim` for
-        // that path.
+        // factory. When the resolver returns `None` (walker missed a
+        // Future/Stream ComponentDefinedType at that ty-idx — a bug),
+        // we FAIL AT EMIT TIME with a bubbled Err rather than emitting
+        // a runtime JS throw closure, restoring the C6b discipline of
+        // catching unresolved intrinsics at transpile rather than at
+        // first invocation. Design deviation §6.
+        //
+        // The "compound payload degrades to no-op stub" clause
+        // (Deviation §5) still applies to RESOLVED payload prims whose
+        // scalar arm cannot be filled in — the walker returns
+        // `Some(Aggregate)` for those, which flows through
+        // `element_descriptor_pair_for_prim`'s fallback arm.
         K::FutureNew { ty_idx } | K::StreamNew { ty_idx } => {
             let is_stream = matches!(kind, K::StreamNew { .. });
             match resolve_future_stream_payload_prim(wiring, scope_path, *ty_idx) {
@@ -6491,16 +6570,13 @@ fn emit_async_intrinsic_dispatch(
                 }
                 None => {
                     let variant = if is_stream { "stream.new" } else { "future.new" };
-                    format!(
-                        "() => {{ throw new Error(\"P3 canon {variant} \
-                         payload type index {ty_idx} unresolved — \
-                         C6d resolver walker extension is a deferred \
-                         follow-up (see resolve_future_stream_payload_prim \
-                         in src/emit/transpile.rs). Real guest-lowered \
-                         {variant} intrinsics require walker landing to \
-                         resolve the payload prim from the scope's \
-                         comp_type_provenance.\"); }}"
-                    )
+                    return Err(anyhow!(
+                        "transpile: canon {variant} in scope {scope_path:?} references \
+                         payload type index {ty_idx} that was not resolved by \
+                         resolve_future_stream_payload_prim — either the payload is a \
+                         compound aggregate (Deviation §5; not yet supported) or the type \
+                         walker missed a Future/Stream ComponentDefinedType at that ty-idx"
+                    ));
                 }
             }
         }
@@ -6531,7 +6607,7 @@ fn emit_async_intrinsic_dispatch(
             format!("(h, p) => {sched}.errorContextDebugMessageToMemory(h, p)")
         }
         K::ErrorContextDrop => format!("(h) => {sched}.errorContextDrop(h)"),
-    }
+    })
 }
 
 /// Resolve a canon-lower into the JS expression that yields the JS
@@ -8339,16 +8415,22 @@ fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
     use wit_parser::{Handle, Type, TypeDefKind};
     match ty {
         Type::Bool | Type::S8 | Type::U8 => {
-            WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1 }
+            WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1, float: false }
         }
         Type::S16 | Type::U16 => {
-            WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2 }
+            WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2, float: false }
         }
-        Type::S32 | Type::U32 | Type::F32 | Type::Char => {
-            WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4 }
+        Type::S32 | Type::U32 | Type::Char => {
+            WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: false }
         }
-        Type::S64 | Type::U64 | Type::F64 => {
-            WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8 }
+        Type::F32 => {
+            WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: true }
+        }
+        Type::S64 | Type::U64 => {
+            WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: false }
+        }
+        Type::F64 => {
+            WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: true }
         }
         Type::String => WitPrimType::String,
         Type::ErrorContext => WitPrimType::Aggregate,
@@ -8401,7 +8483,7 @@ fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
                         else if n - 1 <= u8::MAX as usize { (1, 1) }
                         else if n - 1 <= u16::MAX as usize { (2, 2) }
                         else { (4, 4) };
-                    WitPrimType::Scalar { slots: 1, byte_size: bs, byte_align: ba }
+                    WitPrimType::Scalar { slots: 1, byte_size: bs, byte_align: ba, float: false }
                 }
                 _ => WitPrimType::Aggregate,
             }
