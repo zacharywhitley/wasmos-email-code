@@ -845,12 +845,17 @@ until Phase C C6 (docs/design-async-phase-c.md §Step 8)"
 
 // Endpoint record shapes (all live inside the scheduler's per-instance
 // unified _waitables handle table established at C3, tagged by WK_*):
-//   Future readable: { kind: WK_FUTURE_READ,  side: "readable", state, pending, elemLift }
-//   Future writable: { kind: WK_FUTURE_WRITE, side: "writable", state, pending, elemLower }
-//   Stream readable: { kind: WK_STREAM_READ,  side: "readable", state, pendingRead,  elemLift }
-//   Stream writable: { kind: WK_STREAM_WRITE, side: "writable", state, pendingWrite, elemLower, closedCode }
+//   Future readable: { kind: WK_FUTURE_READ,  side: "readable", state, pending, copy }
+//   Future writable: { kind: WK_FUTURE_WRITE, side: "writable", state, pending, copy }
+//   Stream readable: { kind: WK_STREAM_READ,  side: "readable", state, pendingRead,  copy }
+//   Stream writable: { kind: WK_STREAM_WRITE, side: "writable", state, pendingWrite, copy, closedCode }
 // state values: "open" | "closing" | "closed"
 // pending / pendingRead / pendingWrite: null or { ptr, cap, resolve }
+// `copy` is the memory→memory rendezvous element copy closure supplied
+// by the emit-side `element_descriptor_pair`; the paired `serialize`
+// (value→memory) slot on the elemDesc is used by the bridge helpers
+// `futureNewFromPromise` / `streamNewFromAsyncIterable`. See
+// docs/design-async-phase-c6b-intrinsics-wiring.md Deliverable 2.
 
 // Error-context refcount slot: { message: string, refcount: i32 }.
 // Distinct from _errCtxTable in JS_RUNTIME (which is refcount-less;
@@ -1203,9 +1208,13 @@ class Scheduler {
     // parked counterpart on the other. No host-side ring buffer — the
     // writer parks until a reader posts (parent design §F20).
     //
-    // `elemDesc` is a { elemLift, elemLower } pair pinned at type-lower
-    // time by the C5a-emitted wrapper. Not consumed by any wrapper at
-    // C4 — this is surface-only.
+    // `elemDesc` is a { copy, serialize } pair pinned at type-lower
+    // time by the C5a-emitted wrapper. `copy(m, src, dst)` performs the
+    // memory->memory rendezvous element copy consumed by the wire
+    // endpoints below; `serialize(m, val, dst)` performs the value->
+    // memory bridge consumed by futureNewFromPromise /
+    // streamNewFromAsyncIterable. See
+    // docs/design-async-phase-c6b-intrinsics-wiring.md Deliverable 2.
     //
     // Signal payload code convention (matches the reference interpreter):
     //   code === 0 → CLOSED (peer dropped)
@@ -1222,8 +1231,7 @@ class Scheduler {
             rec: {
                 state: "open",
                 pending: null,             // { ptr, cap, resolve } | null
-                elemLift:  elemDesc.elemLift,
-                elemLower: elemDesc.elemLower,
+                copy: elemDesc.copy,       // memory -> memory rendezvous copy
             },
         });
         const writable = Object.assign(new Waitable(WK_FUTURE_WRITE), {
@@ -1231,8 +1239,7 @@ class Scheduler {
             rec: {
                 state: "open",
                 pending: null,
-                elemLift:  elemDesc.elemLift,
-                elemLower: elemDesc.elemLower,
+                copy: elemDesc.copy,
             },
         });
         readable.peer = writable;
@@ -1252,7 +1259,7 @@ class Scheduler {
         // If the writer is already parked, rendezvous immediately.
         if (w.peer.rec.pending) {
             const src = w.peer.rec.pending;
-            w.rec.elemLift(this.memory, src.ptr, ptr);       // copy element
+            w.rec.copy(this.memory, src.ptr, ptr);           // copy element
             const resolveW = src.resolve;
             w.peer.rec.pending = null;
             // Signal the writer's completion and our own.
@@ -1273,7 +1280,7 @@ class Scheduler {
             return Promise.resolve({ code: 0, closed: true });
         if (w.peer.rec.pending) {
             const dst = w.peer.rec.pending;
-            w.rec.elemLower(this.memory, ptr, dst.ptr);
+            w.rec.copy(this.memory, ptr, dst.ptr);
             const resolveR = dst.resolve;
             w.peer.rec.pending = null;
             w.peer.signal(1);                                // EVENT_FUTURE_READ code=1
@@ -1310,8 +1317,7 @@ class Scheduler {
             rec: {
                 state: "open",
                 pendingRead: null,        // { ptr, cap, resolve } | null
-                elemLift:  elemDesc.elemLift,
-                elemLower: elemDesc.elemLower,
+                copy: elemDesc.copy,      // memory -> memory rendezvous copy
             },
         });
         const writable = Object.assign(new Waitable(WK_STREAM_WRITE), {
@@ -1319,8 +1325,7 @@ class Scheduler {
             rec: {
                 state: "open",
                 pendingWrite: null,       // { ptr, n, resolve } | null
-                elemLift:  elemDesc.elemLift,
-                elemLower: elemDesc.elemLower,
+                copy: elemDesc.copy,
                 closedCode: 0,
             },
         });
@@ -1344,7 +1349,7 @@ class Scheduler {
             const src = w.peer.rec.pendingWrite;
             const nActual = Math.min(src.n | 0, cap | 0);
             for (let i = 0; i < nActual; i++)
-                w.rec.elemLift(this.memory, src.ptr, ptr, i);
+                w.rec.copy(this.memory, src.ptr, ptr, i);
             const resolveW = src.resolve;
             w.peer.rec.pendingWrite = null;
             w.peer.signal(1);                                // EVENT_STREAM_WRITE code=1
@@ -1365,7 +1370,7 @@ class Scheduler {
             const dst = w.peer.rec.pendingRead;
             const nActual = Math.min(n | 0, dst.cap | 0);
             for (let i = 0; i < nActual; i++)
-                w.rec.elemLower(this.memory, ptr, dst.ptr, i);
+                w.rec.copy(this.memory, ptr, dst.ptr, i);
             const resolveR = dst.resolve;
             w.peer.rec.pendingRead = null;
             w.peer.signal(1);                                // EVENT_STREAM_READ code=1
@@ -1605,7 +1610,7 @@ class Scheduler {
 
     // Bridge Promise<T> -> writable future endpoint.
     //   promise: JS Promise resolving with the value to publish.
-    //   elemDesc: { elemLift, elemLower } - same shape futureNew accepts.
+    //   elemDesc: { copy, serialize } - same shape futureNew accepts.
     // Returns the readable-end handle. The writable end is dropped when
     // the promise settles (success: after the write completes; failure:
     // after signalling CLOSED to the reader).
@@ -1616,12 +1621,15 @@ class Scheduler {
                 const value = await promise;
                 // Serialise the value into a temp slot in wasm memory,
                 // then call the wire-level futureWrite (which does the
-                // rendezvous copy through elemDesc.elemLower / elemLift).
+                // rendezvous copy through elemDesc.copy). `serialize`
+                // is value->memory; `copy` is memory->memory. See
+                // docs/design-async-phase-c6b-intrinsics-wiring.md
+                // Deliverable 2.
                 // For scalar element types this is 8 bytes; use realloc
                 // to reserve (leave leaked - the pending's resolve path
                 // completes the copy and drops the slot's usefulness).
                 const ptr = this.realloc(0, 0, 8, 8);
-                elemDesc.elemLower(this.memory, value, ptr);
+                elemDesc.serialize(this.memory, value, ptr);
                 await this.futureWrite(writeHandle, ptr, 1);
             } catch (e) {
                 // Propagate as CLOSED - the reader observes on future.read.
@@ -1636,7 +1644,7 @@ class Scheduler {
 
     // Bridge AsyncIterable<T> -> writable stream endpoint.
     //   iter: JS AsyncIterable / AsyncIterator / iterable protocol.
-    //   elemDesc: { elemLift, elemLower }.
+    //   elemDesc: { copy, serialize }.
     // Returns the readable-end handle. The background pull-loop
     // awaits each next() and rendezvous-writes.
     streamNewFromAsyncIterable(iter, elemDesc) {
@@ -1657,7 +1665,7 @@ class Scheduler {
                     // stream lift". Multi-element optimisation (batched
                     // reads) is a post-series follow-up.
                     const ptr = this.realloc(0, 0, 8, 8);
-                    elemDesc.elemLower(this.memory, step.value, ptr);
+                    elemDesc.serialize(this.memory, step.value, ptr);
                     await this.streamWrite(writeHandle, ptr, 1);
                 }
             } catch (e) {
