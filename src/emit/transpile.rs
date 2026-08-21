@@ -2682,23 +2682,42 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     None => WitPrimType::Aggregate,
                 }
             }
-            // Phase C0 preflight sweep — Future/Stream at the boundary-
-            // sig layer land here from wasmparser 0.254's walker. They
-            // stay as `Aggregate` for now (the sig-typed trampoline
-            // treats them as a 4-byte u32 handle slot when they appear
-            // at the top level, which is byte-compatible with the
-            // canonical-ABI subtask handle representation). The
-            // top-level shape is what the Phase C P3 canonical-async
-            // ABI eventually intercepts (Steps C4–C5b). Future/Stream
-            // in aggregate positions are gated ahead of this by
-            // `crate::emit::validate_no_future_stream_in_aggregates`
-            // — reached before boundary-sig extraction runs, so
-            // hitting this arm from an aggregate field is not
-            // possible in a well-formed input. See
-            // docs/design-async-phase-c.md §Out of scope and
-            // §Step 1: C0.
-            ComponentDefinedType::Future(_) | ComponentDefinedType::Stream(_) => {
-                WitPrimType::Aggregate
+            // Phase C C6e — lift Future/Stream to a `WitPrimType::Endpoint`
+            // carrying the payload prim (recovered via `valtype_to_prim`
+            // over the current scope's DefinedMap) and the readable side
+            // (Deviation §2 — component-model type declarations only
+            // expose the readable perspective; the writable peer is
+            // minted at runtime by `futureNew`/`streamNew`). The
+            // trampoline emitter's Endpoint arm at
+            // `emit_cross_scope_trampoline_body` then routes through the
+            // `_bridgeEndpoint(...)` runtime helper. Compound payloads
+            // (record/variant/list) surface as `Aggregate` inside the
+            // Endpoint, which the elemDesc factory degrades to a no-op
+            // stub per Deviation §5.
+            //
+            // Aggregate-position future/stream is still gated ahead of
+            // this by `crate::emit::validate_no_future_stream_in_aggregates`,
+            // so a Future/Stream ever reaching an aggregate field is a
+            // walker bug — no need to guard here.
+            ComponentDefinedType::Future(inner) => {
+                let payload = match inner {
+                    Some(vt) => valtype_to_prim(vt, defined),
+                    None => WitPrimType::Aggregate,
+                };
+                WitPrimType::Endpoint {
+                    side: EndpointSide::FutureReadable,
+                    payload_prim: Box::new(payload),
+                }
+            }
+            ComponentDefinedType::Stream(inner) => {
+                let payload = match inner {
+                    Some(vt) => valtype_to_prim(vt, defined),
+                    None => WitPrimType::Aggregate,
+                };
+                WitPrimType::Endpoint {
+                    side: EndpointSide::StreamReadable,
+                    payload_prim: Box::new(payload),
+                }
             }
             _ => WitPrimType::Aggregate,
         }
