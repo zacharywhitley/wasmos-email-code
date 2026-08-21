@@ -1701,6 +1701,132 @@ class Scheduler {
             }
         };
     }
+
+    // -----------------------------------------------------------------
+    // Phase C C6b — canon P3 intrinsic dispatch surface. Emit-side wire
+    // closures in resolve_core_func_ref call these directly through
+    // `(_lookupScheduler(_schedulers, _instances[N]) ?? _scheduler).X(...)`.
+    // Task-local intrinsics (task.return, context.get/set, thread.yield)
+    // delegate to `this._currentTaskRef` (set by _withCurrentTask around
+    // every guest re-entry — see §F10 discipline).
+    // See docs/design-async-phase-c6b-intrinsics-wiring.md.
+    // -----------------------------------------------------------------
+
+    // canon task.return(flat_result…) — delegates to current task.
+    taskReturn(...values) {
+        if (!this._currentTaskRef)
+            throw new WebAssembly.RuntimeError("task.return outside of any task");
+        this._currentTaskRef.taskReturn(values);
+    }
+
+    // canon task.cancel() — transition current task to cancelled state.
+    // Full subtask-status propagation lands at C6c.
+    taskCancel() {
+        if (!this._currentTaskRef)
+            throw new WebAssembly.RuntimeError("task.cancel outside of any task");
+        this._currentTaskRef._rejectReturn(new Error("task cancelled"));
+        this._currentTaskRef.state = STATE_DROPPED;
+    }
+
+    // canon context.get<T>(slot) / context.set<T>(slot, val).
+    // Delegates to current task's context array; ty byte discarded per
+    // C6b design deviation §8.
+    contextGet(slot)      { return this._currentTaskRef?.contextGet(slot) ?? 0; }
+    contextSet(slot, val) { this._currentTaskRef?.contextSet(slot, val); }
+
+    // canon thread.yield(cancellable) — yield a microtask; return event
+    // code if cancelled, EVENT_NONE otherwise.
+    async threadYield(cancellable) {
+        await new Promise(r => queueMicrotask(r));
+        if (cancellable && this._currentTaskRef?.abort.signal.aborted)
+            return EVENT_TASK_CANCELLED;
+        return EVENT_NONE;
+    }
+
+    // canon waitable-set.new — allocate WaitableSet, register in the
+    // unified _waitables table under WK_WAITABLE_SET.
+    waitableSetNew() {
+        const set = new WaitableSet();
+        return this._registerWaitable(WK_WAITABLE_SET, set);
+    }
+    waitableSetDrop(setHandle) { this._dropWaitable(setHandle); }
+    waitableJoin(setHandle, waitableHandle) {
+        const set = this._lookupWaitable(setHandle, WK_WAITABLE_SET);
+        // Cross-kind lookup — the joined waitable can be any kind, so
+        // omit expectedKind to bypass the type check.
+        const w = this._lookupWaitable(waitableHandle);
+        set.add(w);
+    }
+
+    // canon waitable-set.wait(setHandle, dstPtr) — block until set is
+    // ready, write {event, p1, p2} 12-byte triple into memory at dstPtr.
+    // Per C6b design deviation §6 the write targets `this.memory` (the
+    // primary scope's memory); non-primary memory_core_index lands at C6d.
+    async waitableSetWait(setHandle, dstPtr, cancellable) {
+        const set = this._lookupWaitable(setHandle, WK_WAITABLE_SET);
+        const t = this._currentTaskRef;
+        const e = t ? await t.taskWait(set) : await set.wait();
+        _writeU32(this.memory, dstPtr,     e.event);
+        _writeU32(this.memory, dstPtr + 4, e.waitable?._handleIdx ?? 0);
+        _writeU32(this.memory, dstPtr + 8, e.code);
+        return e.event;
+    }
+    waitableSetPoll(setHandle, dstPtr, cancellable) {
+        const set = this._lookupWaitable(setHandle, WK_WAITABLE_SET);
+        const t = this._currentTaskRef;
+        const e = t ? t.taskPoll(set) : (set.poll() ?? { event: EVENT_NONE, waitable: null, code: 0 });
+        _writeU32(this.memory, dstPtr,     e.event);
+        _writeU32(this.memory, dstPtr + 4, e.waitable?._handleIdx ?? 0);
+        _writeU32(this.memory, dstPtr + 8, e.code);
+        return e.event;
+    }
+
+    // canon subtask.drop — remove subtask waitable from table.
+    subtaskDrop(handle) { this._dropWaitable(handle); }
+
+    // canon subtask.cancel — cancel subtask; async_ bit determines
+    // synchronous vs. deferred completion. C6b: best-effort drop;
+    // subtask-status event wire lands at C6c.
+    subtaskCancel(handle, async_) {
+        const entry = this._waitables.get(handle);
+        if (entry && entry.waitable && typeof entry.waitable.cancel === "function")
+            entry.waitable.cancel();
+        return async_ ? 0 : 1;  // SUBTASK_RETURNED sentinel lands at C6c.
+    }
+
+    // canon future.cancel-read / future.cancel-write — wake pending
+    // rendezvous with CANCELLED sentinel.
+    futureCancelRead(readHandle, async_) {
+        const w = this._lookupWaitable(readHandle, WK_FUTURE_READ);
+        const p = w.rec.pending;
+        if (!p) return 0;
+        w.rec.pending = null;
+        p.resolve({ code: 2, closed: false, cancelled: true });
+        return async_ ? 0 : 2;
+    }
+    futureCancelWrite(writeHandle, async_) {
+        const w = this._lookupWaitable(writeHandle, WK_FUTURE_WRITE);
+        const p = w.rec.pending;
+        if (!p) return 0;
+        w.rec.pending = null;
+        p.resolve({ code: 2, closed: false, cancelled: true });
+        return async_ ? 0 : 2;
+    }
+
+    // canon error-context.new(msgPtr, msgLen) — wire form; lifts UTF-8
+    // string from memory then delegates to existing errorContextNew(msg).
+    errorContextNewFromMemory(msgPtr, msgLen) {
+        const msg = _readString(this.memory, msgPtr, msgLen);
+        return this.errorContextNew(msg);
+    }
+    // canon error-context.debug-message(handle, dstPtr) — wire form;
+    // writes 8-byte (ptr, len) pair into memory at dstPtr.
+    errorContextDebugMessageToMemory(handle, dstPtr) {
+        const msg = this.errorContextDebugMessage(handle);
+        const [ptr, len] = _writeString(this.memory, this.realloc, msg);
+        _writeU32(this.memory, dstPtr,     ptr);
+        _writeU32(this.memory, dstPtr + 4, len);
+    }
 }
 
 // -----------------------------------------------------------------
