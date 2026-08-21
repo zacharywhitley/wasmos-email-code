@@ -1083,6 +1083,15 @@ class Task {
         this.numBorrows  = 0;                      // §F29 — method-borrow counter
         this._onReturned = [];
         this._onDropped  = [];
+        // Phase C C6d — flag toggled at the FIRST line of the async
+        // body inside beginHostImportSubtask / liftHostImport. C6c set
+        // Task.state to STATE_STARTED synchronously at IIFE construction
+        // (to satisfy taskReturn's state check) so state alone can't
+        // discriminate STARTING vs actually-running for
+        // subtask.cancel's CANCELLED_BEFORE_STARTED /
+        // CANCELLED_BEFORE_RETURNED report. See design
+        // docs/design-async-phase-c6d-bridge-endpoint.md deviation §7.
+        this._bodyStarted = false;
         let resR, rejR;
         this.returnPromise = new Promise((r, e) => { resR = r; rejR = e; });
         this._resolveReturn = resR;
@@ -1828,6 +1837,11 @@ class Scheduler {
             self.tasks.add(t);
             t.state = STATE_STARTED;
             try {
+                // Phase C C6d — the async body has actually begun
+                // (past the microtask boundary). subtaskCancel keys off
+                // this flag to discriminate CANCELLED_BEFORE_STARTED
+                // vs CANCELLED_BEFORE_RETURNED.
+                t._bodyStarted = true;
                 const result = await impl(...args, { signal: t.abort.signal });
                 t.taskReturn(result);
                 return result;
@@ -1862,6 +1876,8 @@ class Scheduler {
         const subtaskHandle = this._registerWaitable(WK_SUBTASK, t);
         (async () => {
             try {
+                // Phase C C6d — see liftHostImport for the flag rationale.
+                t._bodyStarted = true;
                 const value = await this._withCurrentTask(t, () => asyncBody());
                 if (destPtr !== undefined) _writeU32(this.memory, destPtr, value);
                 t.taskReturn([value]);
@@ -1956,16 +1972,40 @@ class Scheduler {
     // canon subtask.drop — remove subtask waitable from table.
     subtaskDrop(handle) { this._dropWaitable(handle); }
 
-    // canon subtask.cancel — cancel subtask; async_ bit determines
-    // synchronous vs. deferred completion. C6c: named-constant wire
-    // values. Precise prior-state discrimination
-    // (CANCELLED_BEFORE_STARTED / CANCELLED_BEFORE_RETURNED) lands at
-    // C6d with the subtask-status ABI.
+    // canon subtask.cancel — cancel subtask; discriminate CANCELLED_*
+    // variants by inspecting the underlying Task's state. Fires the abort
+    // signal so the running async body observes the cancel (§F29 in
+    // docs/design-async-phase-c.md).
+    //   Prior state STATE_STARTING + _bodyStarted=false → SUBTASK_CANCELLED_BEFORE_STARTED
+    //   Prior state STATE_STARTED (or CANCEL_PENDING) with _bodyStarted=true
+    //     but not yet RETURNED                          → SUBTASK_CANCELLED_BEFORE_RETURNED
+    //   Prior state STATE_RETURNED                     → SUBTASK_RETURNED (cancel is a no-op)
+    //
+    // The async_ bit no longer changes the return code. The bit
+    // controls WHETHER a subtask-status event will be enqueued (deferred
+    // completion); the CODE the caller sees is the same either way per
+    // the reference interpreter's subtask.cancel semantics. If a future
+    // wire-level distinction re-emerges we surface it here.
     subtaskCancel(handle, async_) {
         const entry = this._waitables.get(handle);
-        if (entry && entry.waitable && typeof entry.waitable.cancel === "function")
-            entry.waitable.cancel();
-        return async_ ? SUBTASK_STARTED : SUBTASK_RETURNED;
+        if (!entry || entry.kind !== WK_SUBTASK) {
+            // Best-effort: bail out with STARTED sentinel (async caller will
+            // fault-clean; sync caller retries). Matches the pre-C6d
+            // permissive no-op discipline.
+            return async_ ? SUBTASK_STARTED : SUBTASK_RETURNED;
+        }
+        const t = entry.waitable;      // WK_SUBTASK's waitable IS the Task
+        const priorState        = t.state;
+        const priorBodyStarted  = t._bodyStarted;
+        // Fire abort so the body's await observes AbortError.
+        if (priorState !== STATE_RETURNED && priorState !== STATE_DROPPED)
+            t.abort.abort(new DOMException("cancelled", "AbortError"));
+        if (priorState === STATE_STARTED || priorState === STATE_CANCEL_PENDING) {
+            t.state = STATE_CANCEL_PENDING;
+        }
+        if (priorState === STATE_RETURNED)                return SUBTASK_RETURNED;
+        if (!priorBodyStarted)                            return SUBTASK_CANCELLED_BEFORE_STARTED;
+        return SUBTASK_CANCELLED_BEFORE_RETURNED;
     }
 
     // canon future.cancel-read / future.cancel-write — wake pending
