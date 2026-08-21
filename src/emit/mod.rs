@@ -2631,8 +2631,17 @@ mod tests {
             "fixture 45 must emit a live _bridgeEndpoint call site with _schedulers + _instances[] routing (not just prelude body), got snap of {} bytes",
             snap.len()
         );
+        // Fixture 45's WAT does not declare a `canon future.new`
+        // intrinsic (only canon lift/lower async), so the elemDesc
+        // never surfaces at a `.futureNew({...})` dispatch site —
+        // instead it appears INLINE inside the `_bridgeEndpoint(...)`
+        // call site as the trailing arg. Assert the real u32 copy
+        // closure appears somewhere (which refutes the no-op
+        // `{ copy: () => {}, serialize: () => {} }` stub the elemDesc
+        // factory would emit if Step 2's side-table unwrap were
+        // missing).
         assert!(
-            snap.contains(".futureNew({ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)),"),
+            snap.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)),"),
             "fixture 45 must emit real u32 elemDesc dispatch (not the no-op stub), got snap of {} bytes",
             snap.len()
         );
