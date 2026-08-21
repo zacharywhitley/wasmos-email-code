@@ -882,13 +882,11 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         let jspi = ctx.options.async_imports.matches("$root", name);
         let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
         let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
-        writeln!(
-            out,
-            "    _wasmImports[\"$root\"][{}] = {open}{prefix}(...args) => {{",
-            js_string(name)
-        )?;
-        emit_import_body(ctx, name, &src_lookup, f, "        ", jspi, out)?;
-        writeln!(out, "    }}{close};")?;
+        let migrate = (f.kind.is_async() || jspi) && ctx.async_surface_seen;
+        let lhs = format!("_wasmImports[\"$root\"][{}]", js_string(name));
+        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
+        emit_import_body(ctx, name, &src_lookup, f, body_indent, jspi, out)?;
+        emit_import_wrap_close(close, migrate, out)?;
     }
 
     for g in &ctx.import_ifaces {
@@ -898,15 +896,16 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             let jspi = ctx.options.async_imports.matches(&g.ns, fname);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
             let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
-            writeln!(
-                out,
-                "    _wasmImports[{}][{}] = {open}{prefix}(...args) => {{",
+            let migrate = (f.kind.is_async() || jspi) && ctx.async_surface_seen;
+            let lhs = format!(
+                "_wasmImports[{}][{}]",
                 js_string(&g.ns),
                 js_string(fname)
-            )?;
+            );
+            let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
             let ctx_name = format!("{}.{fname}", g.ns);
-            emit_import_body(ctx, &ctx_name, &src_lookup, f, "        ", jspi, out)?;
-            writeln!(out, "    }}{close};")?;
+            emit_import_body(ctx, &ctx_name, &src_lookup, f, body_indent, jspi, out)?;
+            emit_import_wrap_close(close, migrate, out)?;
         }
         for rid in &g.resources {
             if let Some(r) = ctx.resource_for(*rid) {
@@ -1321,17 +1320,15 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             let jspi = ctx.options.async_imports.matches("$root", name);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
             let (open, close) = suspending_wrap(jspi, impl_site);
+            let migrate = (f.kind.is_async() || jspi) && ctx.async_surface_seen;
+            let lhs = format!("_wasmImports[\"$root\"][{}]", js_string(name));
+            let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
             writeln!(
                 out,
-                "    _wasmImports[\"$root\"][{}] = {open}{prefix}(...args) => {{",
-                js_string(name)
+                "{body_indent}const _memory = _mp.memory(); const _realloc = _mp.realloc;"
             )?;
-            writeln!(
-                out,
-                "        const _memory = _mp.memory(); const _realloc = _mp.realloc;"
-            )?;
-            emit_import_body(ctx, name, &src_lookup, f, "        ", jspi, out)?;
-            writeln!(out, "    }}{close};")?;
+            emit_import_body(ctx, name, &src_lookup, f, body_indent, jspi, out)?;
+            emit_import_wrap_close(close, migrate, out)?;
         }
     }
 
@@ -1346,19 +1343,20 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             let jspi = ctx.options.async_imports.matches(&g.ns, fname);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
             let (open, close) = suspending_wrap(jspi, impl_site);
-            writeln!(
-                out,
-                "    _wasmImports[{}][{}] = {open}{prefix}(...args) => {{",
+            let migrate = (f.kind.is_async() || jspi) && ctx.async_surface_seen;
+            let lhs = format!(
+                "_wasmImports[{}][{}]",
                 js_string(&g.ns),
                 js_string(fname)
-            )?;
+            );
+            let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
             writeln!(
                 out,
-                "        const _memory = _mp.memory(); const _realloc = _mp.realloc;"
+                "{body_indent}const _memory = _mp.memory(); const _realloc = _mp.realloc;"
             )?;
             let ctx_name = format!("{}.{fname}", g.ns);
-            emit_import_body(ctx, &ctx_name, &src_lookup, f, "        ", jspi, out)?;
-            writeln!(out, "    }}{close};")?;
+            emit_import_body(ctx, &ctx_name, &src_lookup, f, body_indent, jspi, out)?;
+            emit_import_wrap_close(close, migrate, out)?;
         }
         for rid in &g.resources {
             if let Some(r) = ctx.resource_for(*rid) {
@@ -1433,17 +1431,20 @@ fn emit_impl_resource_binds(
     // wrap strings from `suspending_wrap`, so pre-PR3.5b resource
     // fixtures stay byte-identical.
     let jspi_matches = |core_name: &str| ctx.options.async_imports.matches(&ns, core_name);
+    let _ = mem_prelude; // superseded by per-site indent-aware emission below.
+    let _ = indent;
     if let Some(c) = r.constructor {
         let core = format!("[constructor]{}", r.wit_name);
         let jspi = jspi_matches(&core);
         let (open, close) = suspending_wrap(jspi, site);
         let prefix = if jspi { "async " } else { "" };
+        let migrate = jspi && ctx.async_surface_seen;
+        let lhs = format!("_wasmImports[{ns_key}][{}]", js_string(&core));
+        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
         writeln!(
             out,
-            "    _wasmImports[{ns_key}][{}] = {open}{prefix}(...args) => {{",
-            js_string(&core)
+            "{body_indent}const _memory = _mp.memory(); const _realloc = _mp.realloc;"
         )?;
-        out.push_str(mem_prelude);
         let mut lifted = Vec::new();
         let mut cursor = 0usize;
         for p in &c.params {
@@ -1451,10 +1452,10 @@ fn emit_impl_resource_binds(
             lifted.push(expr);
             cursor += n;
         }
-        writeln!(out, "{indent}const _cls = {class_lookup};")?;
+        writeln!(out, "{body_indent}const _cls = {class_lookup};")?;
         writeln!(
             out,
-            "{indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
+            "{body_indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
             r.ts_class
         )?;
         // Mirrors `emit_imported_resource_binds`: even a JSPI-marked
@@ -1463,18 +1464,18 @@ fn emit_impl_resource_binds(
         if jspi {
             writeln!(
                 out,
-                "{indent}const _inst = await (async () => new _cls({}))();",
+                "{body_indent}const _inst = await (async () => new _cls({}))();",
                 lifted.join(", ")
             )?;
         } else {
             writeln!(
                 out,
-                "{indent}const _inst = new _cls({});",
+                "{body_indent}const _inst = new _cls({});",
                 lifted.join(", ")
             )?;
         }
-        writeln!(out, "{indent}return _ht_{}.insert(_inst);", r.slug)?;
-        writeln!(out, "    }}{close};")?;
+        writeln!(out, "{body_indent}return _ht_{}.insert(_inst);", r.slug)?;
+        emit_import_wrap_close(close, migrate, out)?;
     }
     for m in &r.methods {
         let short = short_name(&m.name);
@@ -1482,15 +1483,16 @@ fn emit_impl_resource_binds(
         let jspi = jspi_matches(&core);
         let (open, close) = suspending_wrap(jspi, site);
         let prefix = if jspi { "async " } else { "" };
+        let migrate = jspi && ctx.async_surface_seen;
+        let lhs = format!("_wasmImports[{ns_key}][{}]", js_string(&core));
+        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
         writeln!(
             out,
-            "    _wasmImports[{ns_key}][{}] = {open}{prefix}(...args) => {{",
-            js_string(&core)
+            "{body_indent}const _memory = _mp.memory(); const _realloc = _mp.realloc;"
         )?;
-        out.push_str(mem_prelude);
         writeln!(
             out,
-            "{indent}const _self = _ht_{}.get(args[0]);",
+            "{body_indent}const _self = _ht_{}.get(args[0]);",
             r.slug
         )?;
         let mut lifted = Vec::new();
@@ -1506,8 +1508,8 @@ fn emit_impl_resource_binds(
         } else {
             raw_call
         };
-        emit_import_result(ctx, &call, &m.result, cursor, indent, out)?;
-        writeln!(out, "    }}{close};")?;
+        emit_import_result(ctx, &call, &m.result, cursor, body_indent, out)?;
+        emit_import_wrap_close(close, migrate, out)?;
     }
     for s in &r.statics {
         let short = short_name(&s.name);
@@ -1515,12 +1517,13 @@ fn emit_impl_resource_binds(
         let jspi = jspi_matches(&core);
         let (open, close) = suspending_wrap(jspi, site);
         let prefix = if jspi { "async " } else { "" };
+        let migrate = jspi && ctx.async_surface_seen;
+        let lhs = format!("_wasmImports[{ns_key}][{}]", js_string(&core));
+        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
         writeln!(
             out,
-            "    _wasmImports[{ns_key}][{}] = {open}{prefix}(...args) => {{",
-            js_string(&core)
+            "{body_indent}const _memory = _mp.memory(); const _realloc = _mp.realloc;"
         )?;
-        out.push_str(mem_prelude);
         let mut lifted = Vec::new();
         let mut cursor = 0usize;
         for p in &s.params {
@@ -1528,10 +1531,10 @@ fn emit_impl_resource_binds(
             lifted.push(expr);
             cursor += n;
         }
-        writeln!(out, "{indent}const _cls = {class_lookup};")?;
+        writeln!(out, "{body_indent}const _cls = {class_lookup};")?;
         writeln!(
             out,
-            "{indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
+            "{body_indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
             r.ts_class
         )?;
         let raw_call = format!("_cls.{}({})", safe_ident(&short), lifted.join(", "));
@@ -1540,8 +1543,8 @@ fn emit_impl_resource_binds(
         } else {
             raw_call
         };
-        emit_import_result(ctx, &call, &s.result, cursor, indent, out)?;
-        writeln!(out, "    }}{close};")?;
+        emit_import_result(ctx, &call, &s.result, cursor, body_indent, out)?;
+        emit_import_wrap_close(close, migrate, out)?;
     }
     let drop_core = format!("[resource-drop]{}", r.wit_name);
     writeln!(
@@ -1549,8 +1552,8 @@ fn emit_impl_resource_binds(
         "    _wasmImports[{ns_key}][{}] = (handle) => {{",
         js_string(&drop_core)
     )?;
-    writeln!(out, "{indent}const _inst = _ht_{}.remove(handle);", r.slug)?;
-    writeln!(out, "{indent}_dropHandle(_inst);")?;
+    writeln!(out, "        const _inst = _ht_{}.remove(handle);", r.slug)?;
+    writeln!(out, "        _dropHandle(_inst);")?;
     writeln!(out, "    }};")?;
     Ok(())
 }
@@ -1717,7 +1720,6 @@ pub(crate) fn emit_imported_resource_binds(
         "({source_root}[{ns_key}] ?? {{}}).{}",
         r.ts_class
     );
-    let indent = "        ";
     // Phase 2k — per-method JSPI wrap. `[method]session.run` and friends
     // are dispatched off `_wasmImports[<ns>]["[method]<wit_name>.<short>"]`,
     // so the matcher key is that full `[method]…` string. Constructors
@@ -1729,11 +1731,9 @@ pub(crate) fn emit_imported_resource_binds(
         let jspi = jspi_matches(&core);
         let (open, close) = suspending_wrap(jspi, site);
         let prefix = if jspi { "async " } else { "" };
-        writeln!(
-            out,
-            "    _wasmImports[{ns_key}][{}] = {open}{prefix}(...args) => {{",
-            js_string(&core)
-        )?;
+        let migrate = jspi && ctx.async_surface_seen;
+        let lhs = format!("_wasmImports[{ns_key}][{}]", js_string(&core));
+        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
         let mut lifted = Vec::new();
         let mut cursor = 0usize;
         for p in &c.params {
@@ -1743,11 +1743,11 @@ pub(crate) fn emit_imported_resource_binds(
         }
         writeln!(
             out,
-            "{indent}const _cls = {class_lookup};"
+            "{body_indent}const _cls = {class_lookup};"
         )?;
         writeln!(
             out,
-            "{indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
+            "{body_indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
             r.ts_class
         )?;
         // Constructors are typically synchronous even when other methods
@@ -1756,18 +1756,18 @@ pub(crate) fn emit_imported_resource_binds(
         if jspi {
             writeln!(
                 out,
-                "{indent}const _inst = await (async () => new _cls({}))();",
+                "{body_indent}const _inst = await (async () => new _cls({}))();",
                 lifted.join(", ")
             )?;
         } else {
             writeln!(
                 out,
-                "{indent}const _inst = new _cls({});",
+                "{body_indent}const _inst = new _cls({});",
                 lifted.join(", ")
             )?;
         }
-        writeln!(out, "{indent}return _ht_{}.insert(_inst);", r.slug)?;
-        writeln!(out, "    }}{close};")?;
+        writeln!(out, "{body_indent}return _ht_{}.insert(_inst);", r.slug)?;
+        emit_import_wrap_close(close, migrate, out)?;
     }
     for m in &r.methods {
         let short = short_name(&m.name);
@@ -1775,14 +1775,12 @@ pub(crate) fn emit_imported_resource_binds(
         let jspi = jspi_matches(&core);
         let (open, close) = suspending_wrap(jspi, site);
         let prefix = if jspi { "async " } else { "" };
+        let migrate = jspi && ctx.async_surface_seen;
+        let lhs = format!("_wasmImports[{ns_key}][{}]", js_string(&core));
+        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
         writeln!(
             out,
-            "    _wasmImports[{ns_key}][{}] = {open}{prefix}(...args) => {{",
-            js_string(&core)
-        )?;
-        writeln!(
-            out,
-            "{indent}const _self = _ht_{}.get(args[0]);",
+            "{body_indent}const _self = _ht_{}.get(args[0]);",
             r.slug
         )?;
         let mut lifted = Vec::new();
@@ -1798,8 +1796,8 @@ pub(crate) fn emit_imported_resource_binds(
         } else {
             raw_call
         };
-        emit_import_result(ctx, &call, &m.result, cursor, indent, out)?;
-        writeln!(out, "    }}{close};")?;
+        emit_import_result(ctx, &call, &m.result, cursor, body_indent, out)?;
+        emit_import_wrap_close(close, migrate, out)?;
     }
     for s in &r.statics {
         let short = short_name(&s.name);
@@ -1807,11 +1805,9 @@ pub(crate) fn emit_imported_resource_binds(
         let jspi = jspi_matches(&core);
         let (open, close) = suspending_wrap(jspi, site);
         let prefix = if jspi { "async " } else { "" };
-        writeln!(
-            out,
-            "    _wasmImports[{ns_key}][{}] = {open}{prefix}(...args) => {{",
-            js_string(&core)
-        )?;
+        let migrate = jspi && ctx.async_surface_seen;
+        let lhs = format!("_wasmImports[{ns_key}][{}]", js_string(&core));
+        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
         let mut lifted = Vec::new();
         let mut cursor = 0usize;
         for p in &s.params {
@@ -1821,11 +1817,11 @@ pub(crate) fn emit_imported_resource_binds(
         }
         writeln!(
             out,
-            "{indent}const _cls = {class_lookup};"
+            "{body_indent}const _cls = {class_lookup};"
         )?;
         writeln!(
             out,
-            "{indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
+            "{body_indent}if (!_cls) throw new Error(\"missing imported class: {ns}.{}\");",
             r.ts_class
         )?;
         let raw_call = format!("_cls.{}({})", safe_ident(&short), lifted.join(", "));
@@ -1834,8 +1830,8 @@ pub(crate) fn emit_imported_resource_binds(
         } else {
             raw_call
         };
-        emit_import_result(ctx, &call, &s.result, cursor, indent, out)?;
-        writeln!(out, "    }}{close};")?;
+        emit_import_result(ctx, &call, &s.result, cursor, body_indent, out)?;
+        emit_import_wrap_close(close, migrate, out)?;
     }
     let drop_core = format!("[resource-drop]{}", r.wit_name);
     writeln!(
@@ -1843,8 +1839,8 @@ pub(crate) fn emit_imported_resource_binds(
         "    _wasmImports[{ns_key}][{}] = (handle) => {{",
         js_string(&drop_core)
     )?;
-    writeln!(out, "{indent}const _inst = _ht_{}.remove(handle);", r.slug)?;
-    writeln!(out, "{indent}_dropHandle(_inst);")?;
+    writeln!(out, "        const _inst = _ht_{}.remove(handle);", r.slug)?;
+    writeln!(out, "        _dropHandle(_inst);")?;
     writeln!(out, "    }};")?;
     Ok(())
 }
@@ -2455,6 +2451,77 @@ pub(crate) fn emit_scoped_method_body(
         raw_call
     };
     emit_import_result_mem(ctx, &call, &m.result, cursor, indent, mem_expr, rlc_expr, out)?;
+    Ok(())
+}
+
+/// Phase C C6c — emit the opening scaffolding for an async-lowered
+/// import wrap site.
+///
+/// When `migrate` is `true` the site adopts the parent §Worked-example
+/// sync-arrow + `_packSubtaskResult(SUBTASK_STARTING,
+/// _scheduler.beginHostImportSubtask(async () => { … }, args[args.length - 1]))`
+/// shape from `docs/design-async-phase-c6c-sync-arrow-subtask.md` §Step 4.
+/// When `migrate` is `false` the site emits the pre-C6c
+/// `{prefix}(...args) => {` shape (byte-identical with C5b/C6b emit —
+/// fence #1). The returned `body_indent` is what the caller must use
+/// for body-lines so the two branches keep consistent formatting.
+///
+/// The gate the caller must check before flipping `migrate` is
+/// `(f.kind.is_async() || jspi) && ctx.async_surface_seen` — the
+/// second conjunct is what keeps sync-only fixtures from pulling in
+/// `_packSubtaskResult` / `beginHostImportSubtask` (fence #1 + #3).
+///
+/// Emits (migrated):
+/// ```text
+///     {lhs} = {open}(...args) => _packSubtaskResult(
+///         SUBTASK_STARTING,
+///         _scheduler.beginHostImportSubtask(async () => {
+/// ```
+/// Emits (pre-migration):
+/// ```text
+///     {lhs} = {open}{async_prefix}(...args) => {
+/// ```
+pub(crate) fn emit_import_wrap_open(
+    lhs: &str,
+    open: &str,
+    async_prefix: &str,
+    migrate: bool,
+    out: &mut String,
+) -> Result<&'static str> {
+    if migrate {
+        writeln!(out, "    {lhs} = {open}(...args) => _packSubtaskResult(")?;
+        writeln!(out, "        SUBTASK_STARTING,")?;
+        writeln!(out, "        _scheduler.beginHostImportSubtask(async () => {{")?;
+        Ok("            ")
+    } else {
+        writeln!(out, "    {lhs} = {open}{async_prefix}(...args) => {{")?;
+        Ok("        ")
+    }
+}
+
+/// Phase C C6c — emit the closing scaffolding for an async-lowered
+/// import wrap site (mirror of `emit_import_wrap_open`).
+///
+/// Emits (migrated):
+/// ```text
+///         }, args[args.length - 1])
+///     ){close};
+/// ```
+/// Emits (pre-migration):
+/// ```text
+///     }{close};
+/// ```
+pub(crate) fn emit_import_wrap_close(
+    close: &str,
+    migrate: bool,
+    out: &mut String,
+) -> Result<()> {
+    if migrate {
+        writeln!(out, "        }}, args[args.length - 1])")?;
+        writeln!(out, "    ){close};")?;
+    } else {
+        writeln!(out, "    }}{close};")?;
+    }
     Ok(())
 }
 

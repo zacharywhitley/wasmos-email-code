@@ -1978,4 +1978,144 @@ mod tests {
             "TaskReturn dispatch must call scheduler.taskReturn, got: {dispatch}"
         );
     }
+
+    // ── Emitted-body inspection: Phase C C6c sync-arrow calling convention +
+    // SUBTASK_* / SIGNAL_* constants + _packSubtaskResult + beginHostImportSubtask
+    // + futureAbort with distinct error codes. Load-bearing for
+    // docs/design-async-phase-c6c-sync-arrow-subtask.md §Steps 1-5.
+
+    const P3_C6C_ASYNC_FIXTURE_WIT: &str = r#"
+        package local:demo;
+        world w {
+            export do-work: async func() -> future<u32>;
+            import produce: async func() -> future<u32>;
+        }
+    "#;
+
+    const P3_C6C_SYNC_FIXTURE_WIT: &str = r#"
+        package local:demo;
+        world w {
+            export log: func(msg: string);
+        }
+    "#;
+
+    #[test]
+    fn p3_c6c_scheduler_subtask_constants_defined_in_prelude_for_fixture_40() {
+        let js = emit_js(P3_C6C_ASYNC_FIXTURE_WIT, "w");
+        for needle in [
+            "const SUBTASK_STARTING                  = 0;",
+            "const SUBTASK_STARTED                   = 1;",
+            "const SUBTASK_RETURNED                  = 2;",
+            "const SUBTASK_CANCELLED_BEFORE_STARTED  = 3;",
+            "const SUBTASK_CANCELLED_BEFORE_RETURNED = 4;",
+            "const SIGNAL_CLOSED    = 0;",
+            "const SIGNAL_OK        = 1;",
+            "const SIGNAL_CANCELLED = 2;",
+            "const SIGNAL_ABORTED   = 3;",
+        ] {
+            assert!(
+                js.contains(needle),
+                "expected C6c constant `{needle}` in prelude, got:\n{js}"
+            );
+        }
+    }
+
+    #[test]
+    fn p3_c6c_scheduler_begin_host_import_subtask_method_defined_for_fixture_40() {
+        let js = emit_js(P3_C6C_ASYNC_FIXTURE_WIT, "w");
+        for needle in [
+            "beginHostImportSubtask(asyncBody, destPtr) {",
+            "const subtaskHandle = this._registerWaitable(WK_SUBTASK, t);",
+            "if (destPtr !== undefined) _writeU32(this.memory, destPtr, value);",
+            "return subtaskHandle;",
+        ] {
+            assert!(
+                js.contains(needle),
+                "expected C6c beginHostImportSubtask fragment `{needle}` in prelude, got:\n{js}"
+            );
+        }
+    }
+
+    #[test]
+    fn p3_c6c_scheduler_future_abort_method_defined_for_fixture_40() {
+        let js = emit_js(P3_C6C_ASYNC_FIXTURE_WIT, "w");
+        for needle in [
+            "futureAbort(handle, errorCode) {",
+            "const code = errorCode ?? SIGNAL_ABORTED;",
+            "if (w.peer && w.peer.rec && w.peer.rec.state !== \"closed\") w.peer.signal(code);",
+            "this.futureAbort(writeHandle, SIGNAL_ABORTED);", // catch-arm caller
+        ] {
+            assert!(
+                js.contains(needle),
+                "expected C6c futureAbort fragment `{needle}` in prelude, got:\n{js}"
+            );
+        }
+        // Fence #9 — CLOSED-only catch arm gone.
+        assert!(
+            !js.contains("// Propagate as CLOSED - the reader observes on future.read."),
+            "C5b CLOSED-swallow catch arm comment survived C6c refactor, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c6c_async_lower_wrap_site_uses_sync_arrow_shape_for_fixture_40() {
+        let js = emit_js(P3_C6C_ASYNC_FIXTURE_WIT, "w");
+        // Wrap-site sync arrow + _packSubtaskResult + beginHostImportSubtask.
+        assert!(
+            js.contains("_wasmImports[\"$root\"][\"produce\"] = (...args) => _packSubtaskResult("),
+            "expected C6c sync-arrow wrap site for `produce`, got:\n{js}"
+        );
+        assert!(
+            js.contains("SUBTASK_STARTING,"),
+            "expected SUBTASK_STARTING sentinel at wrap site, got:\n{js}"
+        );
+        assert!(
+            js.contains("_scheduler.beginHostImportSubtask(async () => {"),
+            "expected beginHostImportSubtask async-body closure at wrap site, got:\n{js}"
+        );
+        assert!(
+            js.contains("}, args[args.length - 1])"),
+            "expected trailing destPtr extraction from args at wrap site, got:\n{js}"
+        );
+        // Old-shape ABSENT.
+        assert!(
+            !js.contains("_wasmImports[\"$root\"][\"produce\"] = async (...args) => {"),
+            "C5b async-arrow wrap site for `produce` survived C6c, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c6c_sync_only_import_wrap_sites_unchanged() {
+        // Option-B invariant carried forward — sync-import wrap sites in a
+        // sync fixture must NOT drift into the sync-arrow-subtask shape.
+        let js = emit_js(P3_C6C_SYNC_FIXTURE_WIT, "w");
+        assert!(
+            !js.contains("_packSubtaskResult"),
+            "sync-only fixture leaked _packSubtaskResult, got:\n{js}"
+        );
+        assert!(
+            !js.contains("beginHostImportSubtask"),
+            "sync-only fixture leaked beginHostImportSubtask, got:\n{js}"
+        );
+        // JS_P3_SCHEDULER itself must not have landed — the gate held.
+        assert!(
+            !js.contains("class Scheduler"),
+            "sync-only fixture pulled in JS_P3_SCHEDULER, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c6c_subtask_cancel_wire_values_use_named_constants() {
+        let js = emit_js(P3_C6C_ASYNC_FIXTURE_WIT, "w");
+        // Named constants in the subtaskCancel return.
+        assert!(
+            js.contains("return async_ ? SUBTASK_STARTED : SUBTASK_RETURNED;"),
+            "expected named-constant subtaskCancel return, got:\n{js}"
+        );
+        // Old placeholder gone.
+        assert!(
+            !js.contains("return async_ ? 0 : 1;  // SUBTASK_RETURNED sentinel lands at C6c."),
+            "C6b placeholder subtaskCancel return survived C6c refactor, got:\n{js}"
+        );
+    }
 }

@@ -937,6 +937,26 @@ const STATE_RETURNED       = 2;
 const STATE_CANCEL_PENDING = 3;
 const STATE_DROPPED        = 4;
 
+// Subtask discriminant codes — wire values match the reference
+// interpreter's SubtaskCallbackCode (canonical-abi/definitions.py) and
+// wasmtime's SubtaskState. Emitted into _packSubtaskResult's low 4 bits.
+// SUBTASK_STARTED / SUBTASK_RETURNED consumed by subtaskCancel at C6c;
+// the CANCELLED_* variants land in the subtaskCancel dispatch at C6d.
+const SUBTASK_STARTING                  = 0;
+const SUBTASK_STARTED                   = 1;
+const SUBTASK_RETURNED                  = 2;
+const SUBTASK_CANCELLED_BEFORE_STARTED  = 3;
+const SUBTASK_CANCELLED_BEFORE_RETURNED = 4;
+
+// future / stream signal codes — matches the L1219-L1222 comment table
+// on the Scheduler class. SIGNAL_ABORTED is new at C6c; C5b's catch
+// arm previously fell through to SIGNAL_CLOSED via peer-drop, which
+// erased the distinction between "reader is done" and "writer faulted".
+const SIGNAL_CLOSED    = 0;
+const SIGNAL_OK        = 1;
+const SIGNAL_CANCELLED = 2;
+const SIGNAL_ABORTED   = 3;
+
 // unpack_callback_result: (code, waitableSetIdx). Wire layout matches
 // definitions.py `unpack_callback_result`.
 function _unpackCallback(packed) {
@@ -1632,10 +1652,21 @@ class Scheduler {
                 elemDesc.serialize(this.memory, value, ptr);
                 await this.futureWrite(writeHandle, ptr, 1);
             } catch (e) {
-                // Propagate as CLOSED - the reader observes on future.read.
-                // Detailed error propagation (futureAbort with an error
-                // code) lands at C6.
+                // C6c: fault-propagate as SIGNAL_ABORTED — distinct from
+                // the .finally arm's SIGNAL_CLOSED peer-drop. Guests can
+                // now discriminate "writer faulted" from "peer dropped".
+                // futureAbort marks the writer closed and enqueues
+                // SIGNAL_ABORTED on the peer; the .finally arm then drops
+                // the writer handle (which additionally enqueues
+                // SIGNAL_CLOSED — the guest observes ABORTED first,
+                // FIFO). Do NOT drop inside futureAbort itself; that
+                // would make the .finally lookup throw.
+                this.futureAbort(writeHandle, SIGNAL_ABORTED);
             } finally {
+                // Owns the writer-handle drop. Also signals SIGNAL_CLOSED
+                // to the peer (harmless queued follow-up when the catch
+                // arm already fired SIGNAL_ABORTED — guests consume
+                // ABORTED first and stop reading).
                 this.futureDropWritable(writeHandle);
             }
         })();
@@ -1669,8 +1700,16 @@ class Scheduler {
                     await this.streamWrite(writeHandle, ptr, 1);
                 }
             } catch (e) {
-                // Same CLOSED-propagation policy as futures.
+                // C6c: fault-propagate as SIGNAL_ABORTED — mirrors the
+                // futureNewFromPromise catch arm. futureAbort looks up
+                // by handle without a kind assertion so it works for
+                // both future and stream write handles. It does NOT
+                // drop the handle; the .finally arm below owns the
+                // streamDropWritable call.
+                this.futureAbort(writeHandle, SIGNAL_ABORTED);
             } finally {
+                // Owns the writer-handle drop. See the mirror comment
+                // on futureNewFromPromise's .finally arm above.
                 this.streamDropWritable(writeHandle);
             }
         })();
@@ -1708,6 +1747,40 @@ class Scheduler {
                 t.dropSelf();
             }
         };
+    }
+
+    // Phase C C6c — host-side subtask factory for async-lowered imports.
+    //   asyncBody: `async () => <returnValue>` closure — the entire wrap
+    //              site body captured at emit time, with args[] closed over.
+    //   destPtr:   caller-provided return slot (last positional arg of the
+    //              wasm import call under the P3 async ABI). When the async
+    //              body resolves, the return value is lifted into destPtr
+    //              via _writeU32 (single-scalar for future<T> / stream<T>
+    //              / error-context — the only C6c-covered top-level returns).
+    //              destPtr === undefined means the wasm caller was built
+    //              pre-P3 async ABI (fixture .wasm binaries at C6c) — skip
+    //              the lift; the sync return path via _packSubtaskResult
+    //              still carries the correct SUBTASK_STARTING sentinel.
+    // Returns the subtask handle (i32), packed by the caller into
+    // _packSubtaskResult(SUBTASK_STARTING, subtaskHandle).
+    beginHostImportSubtask(asyncBody, destPtr) {
+        const parent = this._currentTaskRef;
+        const t = new Task(this, parent, "host-import");
+        this.tasks.add(t);
+        t.state = STATE_STARTED;
+        const subtaskHandle = this._registerWaitable(WK_SUBTASK, t);
+        (async () => {
+            try {
+                const value = await this._withCurrentTask(t, () => asyncBody());
+                if (destPtr !== undefined) _writeU32(this.memory, destPtr, value);
+                t.taskReturn([value]);
+            } catch (e) {
+                t._rejectReturn(e);
+            } finally {
+                t.dropSelf();
+            }
+        })();
+        return subtaskHandle;
     }
 
     // -----------------------------------------------------------------
@@ -1793,13 +1866,15 @@ class Scheduler {
     subtaskDrop(handle) { this._dropWaitable(handle); }
 
     // canon subtask.cancel — cancel subtask; async_ bit determines
-    // synchronous vs. deferred completion. C6b: best-effort drop;
-    // subtask-status event wire lands at C6c.
+    // synchronous vs. deferred completion. C6c: named-constant wire
+    // values. Precise prior-state discrimination
+    // (CANCELLED_BEFORE_STARTED / CANCELLED_BEFORE_RETURNED) lands at
+    // C6d with the subtask-status ABI.
     subtaskCancel(handle, async_) {
         const entry = this._waitables.get(handle);
         if (entry && entry.waitable && typeof entry.waitable.cancel === "function")
             entry.waitable.cancel();
-        return async_ ? 0 : 1;  // SUBTASK_RETURNED sentinel lands at C6c.
+        return async_ ? SUBTASK_STARTED : SUBTASK_RETURNED;
     }
 
     // canon future.cancel-read / future.cancel-write — wake pending
@@ -1819,6 +1894,41 @@ class Scheduler {
         w.rec.pending = null;
         p.resolve({ code: 2, closed: false, cancelled: true });
         return async_ ? 0 : 2;
+    }
+
+    // canon future.abort — wake either side's pending rendezvous with a
+    // SIGNAL_* code, mark the endpoint closed, signal the peer. Distinct
+    // from futureCancelRead / futureCancelWrite (which signal
+    // SIGNAL_CANCELLED and leave the endpoint open for re-read) and
+    // from futureDrop* (which signal SIGNAL_CLOSED as peer-drop).
+    // C6c wires the .catch arm of futureNewFromPromise /
+    // streamNewFromAsyncIterable to call this with SIGNAL_ABORTED so
+    // guests can distinguish "peer dropped" from "peer's promise rejected".
+    //   handle:    read or write endpoint handle (kind resolved from the
+    //              waitables table's kind tag).
+    //   errorCode: SIGNAL_* value; defaults to SIGNAL_ABORTED for the
+    //              common "impl threw" case.
+    // NOTE — futureAbort does NOT drop the handle. The caller's .finally
+    // arm (futureDropWritable / streamDropWritable) owns the drop. A
+    // double-drop here would make the .finally arm's _lookupWaitable
+    // throw ("handle X not found") because _makeHandleTable.get is not
+    // idempotent — throwing inside an unhandled (async () => …)() IIFE
+    // becomes an unhandled promise rejection. Removed post-C6c.
+    futureAbort(handle, errorCode) {
+        const code = errorCode ?? SIGNAL_ABORTED;
+        // _makeHandleTable.get throws on missing/dropped slots; convert
+        // to a no-op per design deviation §4 + fence #8 so calling
+        // futureAbort on an unknown / already-dropped handle is safe.
+        let entry;
+        try { entry = this._waitables.get(handle); } catch (_) { return; }
+        const w = entry.waitable;
+        if (w.rec && w.rec.pending) {
+            const p = w.rec.pending;
+            w.rec.pending = null;
+            p.resolve({ code, closed: code === SIGNAL_CLOSED, aborted: code === SIGNAL_ABORTED });
+        }
+        if (w.peer && w.peer.rec && w.peer.rec.state !== "closed") w.peer.signal(code);
+        if (w.rec) w.rec.state = "closed";
     }
 
     // canon error-context.new(msgPtr, msgLen) — wire form; lifts UTF-8
