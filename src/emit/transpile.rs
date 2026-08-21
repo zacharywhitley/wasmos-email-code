@@ -681,7 +681,7 @@ impl Wiring {
 /// permissive shim with a fail-loud comment in that case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)]
-enum WitPrimType {
+pub(crate) enum WitPrimType {
     /// A single-slot primitive (bool, s/u8..64, f32, f64, char) OR an
     /// enum (which flattens to a single disc slot).
     ///
@@ -893,7 +893,7 @@ enum WitPrimType {
 /// docs/design-async-phase-c6d-bridge-endpoint.md §10).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)]
-enum EndpointSide {
+pub(crate) enum EndpointSide {
     FutureReadable,
     FutureWritable,
     StreamReadable,
@@ -6417,7 +6417,7 @@ fn resolve_future_stream_payload_prim(
 /// payload rendezvous still fires (peer signals cross the boundary);
 /// element data is not copied — a follow-up extends this to real
 /// aggregate copies. See design deviation §6.
-fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
+pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
     match prim {
         WitPrimType::Scalar { byte_size, float, .. } => match (byte_size, float) {
             (1, _) => "{ copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
