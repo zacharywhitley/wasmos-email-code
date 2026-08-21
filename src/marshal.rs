@@ -1652,10 +1652,15 @@ class Scheduler {
                 elemDesc.serialize(this.memory, value, ptr);
                 await this.futureWrite(writeHandle, ptr, 1);
             } catch (e) {
-                // Propagate as CLOSED - the reader observes on future.read.
-                // Detailed error propagation (futureAbort with an error
-                // code) lands at C6.
+                // C6c: fault-propagate as SIGNAL_ABORTED — distinct from
+                // the .finally arm's SIGNAL_CLOSED peer-drop. Guests can
+                // now discriminate "writer faulted" from "peer dropped".
+                this.futureAbort(writeHandle, SIGNAL_ABORTED);
             } finally {
+                // .finally still runs futureDropWritable, which signals
+                // SIGNAL_CLOSED if the writer is not yet closed. When the
+                // catch arm fired futureAbort the state is already
+                // closed, so drop is a no-op.
                 this.futureDropWritable(writeHandle);
             }
         })();
@@ -1689,7 +1694,11 @@ class Scheduler {
                     await this.streamWrite(writeHandle, ptr, 1);
                 }
             } catch (e) {
-                // Same CLOSED-propagation policy as futures.
+                // C6c: fault-propagate as SIGNAL_ABORTED — mirrors the
+                // futureNewFromPromise catch arm. futureAbort looks up
+                // by handle without a kind assertion so it works for
+                // both future and stream write handles.
+                this.futureAbort(writeHandle, SIGNAL_ABORTED);
             } finally {
                 this.streamDropWritable(writeHandle);
             }
@@ -1873,6 +1882,33 @@ class Scheduler {
         w.rec.pending = null;
         p.resolve({ code: 2, closed: false, cancelled: true });
         return async_ ? 0 : 2;
+    }
+
+    // canon future.abort — wake either side's pending rendezvous with a
+    // SIGNAL_* code, mark the endpoint closed, signal the peer. Distinct
+    // from futureCancelRead / futureCancelWrite (which signal
+    // SIGNAL_CANCELLED and leave the endpoint open for re-read) and
+    // from futureDrop* (which signal SIGNAL_CLOSED as peer-drop).
+    // C6c wires the .catch arm of futureNewFromPromise /
+    // streamNewFromAsyncIterable to call this with SIGNAL_ABORTED so
+    // guests can distinguish "peer dropped" from "peer's promise rejected".
+    //   handle:    read or write endpoint handle (kind resolved from the
+    //              waitables table's kind tag).
+    //   errorCode: SIGNAL_* value; defaults to SIGNAL_ABORTED for the
+    //              common "impl threw" case.
+    futureAbort(handle, errorCode) {
+        const code = errorCode ?? SIGNAL_ABORTED;
+        const entry = this._waitables.get(handle);
+        if (!entry) return;
+        const w = entry.waitable;
+        if (w.rec && w.rec.pending) {
+            const p = w.rec.pending;
+            w.rec.pending = null;
+            p.resolve({ code, closed: code === SIGNAL_CLOSED, aborted: code === SIGNAL_ABORTED });
+        }
+        if (w.peer && w.peer.rec && w.peer.rec.state !== "closed") w.peer.signal(code);
+        if (w.rec) w.rec.state = "closed";
+        this._dropWaitable(handle);
     }
 
     // canon error-context.new(msgPtr, msgLen) — wire form; lifts UTF-8
