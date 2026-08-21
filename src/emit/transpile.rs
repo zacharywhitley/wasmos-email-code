@@ -858,6 +858,50 @@ enum WitPrimType {
     },
     /// Any other compound WIT type. Trampoline emitter degrades.
     Aggregate,
+    /// Phase C C6d — future/stream endpoint at a cross-scope boundary.
+    /// The bridge trampoline (_bridgeEndpoint) is called for these; the
+    /// payload prim resolves via resolve_future_stream_payload_prim.
+    /// Currently only populated by fixture 45's cross-scope walker
+    /// (added in a follow-up); the WitPrimType arm exists so the
+    /// trampoline emitter can react uniformly with the other prim
+    /// variants when a future<T>/stream<T> handle crosses a scope
+    /// boundary. See docs/design-async-phase-c6d-bridge-endpoint.md
+    /// §Step 2 / Deliverable 1.
+    Endpoint {
+        /// "future.readable" | "future.writable" | "stream.readable" |
+        /// "stream.writable" — matches _bridgeEndpoint's `side` arg.
+        side: EndpointSide,
+        /// Payload prim recovered from the wasmparser future/stream `ty`
+        /// index. Aggregate for compound-payload futures (Deviation §6).
+        payload_prim: Box<WitPrimType>,
+    },
+}
+
+/// Phase C C6d — the four `_bridgeEndpoint` `side` string literals as
+/// a typed enum. Keeps the WitPrimType::Endpoint arm from accidentally
+/// carrying a typo'd side string that would silently invert the pump
+/// direction (see verification concern #2 in
+/// docs/design-async-phase-c6d-bridge-endpoint.md §10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+enum EndpointSide {
+    FutureReadable,
+    FutureWritable,
+    StreamReadable,
+    StreamWritable,
+}
+
+#[allow(dead_code)]
+impl EndpointSide {
+    /// JS string literal the runtime `_bridgeEndpoint` body inspects.
+    fn side_literal(&self) -> &'static str {
+        match self {
+            EndpointSide::FutureReadable => "future.readable",
+            EndpointSide::FutureWritable => "future.writable",
+            EndpointSide::StreamReadable => "stream.readable",
+            EndpointSide::StreamWritable => "stream.writable",
+        }
+    }
 }
 
 /// Phase 2h — WIT function signature at a boundary. Populated during
@@ -1259,14 +1303,20 @@ enum AsyncIntrinsicKind {
     WaitableJoin,
     WaitableSetWait { cancellable: bool, memory_core_index: u32 },
     WaitableSetPoll { cancellable: bool, memory_core_index: u32 },
-    FutureNew,
+    /// Phase C C6d — carries the wasmparser payload component-type
+    /// index recovered at record time so the emit-side dispatcher at
+    /// `emit_async_intrinsic_dispatch` (transpile.rs L6229) can build
+    /// the elemDesc via `resolve_future_stream_payload_prim`. Prior
+    /// C6b unit variant discarded `ty` at map_async_intrinsic time.
+    FutureNew { ty_idx: u32 },
     FutureRead,
     FutureWrite,
     FutureCancelRead { async_: bool },
     FutureCancelWrite { async_: bool },
     FutureDropReadable,
     FutureDropWritable,
-    StreamNew,
+    /// Phase C C6d — see FutureNew.
+    StreamNew { ty_idx: u32 },
     StreamRead,
     StreamWrite,
     StreamCancelRead { async_: bool },
@@ -3105,7 +3155,9 @@ fn map_async_intrinsic(
         ),
         CanonicalFunction::WaitableSetDrop => (K::WaitableSetDrop, CanonOptions::default()),
         CanonicalFunction::WaitableJoin => (K::WaitableJoin, CanonOptions::default()),
-        CanonicalFunction::StreamNew { .. } => (K::StreamNew, CanonOptions::default()),
+        CanonicalFunction::StreamNew { ty } => {
+            (K::StreamNew { ty_idx: ty }, CanonOptions::default())
+        }
         CanonicalFunction::StreamRead { options, .. } => {
             (K::StreamRead, read_canon_options(&options))
         }
@@ -3124,7 +3176,9 @@ fn map_async_intrinsic(
         CanonicalFunction::StreamDropWritable { .. } => {
             (K::StreamDropWritable, CanonOptions::default())
         }
-        CanonicalFunction::FutureNew { .. } => (K::FutureNew, CanonOptions::default()),
+        CanonicalFunction::FutureNew { ty } => {
+            (K::FutureNew { ty_idx: ty }, CanonOptions::default())
+        }
         CanonicalFunction::FutureRead { options, .. } => {
             (K::FutureRead, read_canon_options(&options))
         }
@@ -6223,10 +6277,9 @@ fn emit_async_intrinsic_dispatch(kind: &AsyncIntrinsicKind, g: u32) -> String {
         K::WaitableSetPoll { cancellable, .. } => {
             format!("(s, p) => {sched}.waitableSetPoll(s, p, {cancellable})")
         }
-        // FutureNew / StreamNew: fail-loud stub — payload-type
-        // resolution needed to build the elemDesc lands at C6d.
-        // See design deviation §5.
-        K::FutureNew | K::StreamNew => {
+        // Phase C C6d — real FutureNew/StreamNew dispatch replaces the
+        // C6b fail-loud stub in Step 3.
+        K::FutureNew { .. } | K::StreamNew { .. } => {
             "() => { throw new WebAssembly.RuntimeError(\
              \"future.new/stream.new intrinsic pending payload type resolution (C6d)\"); }"
                 .to_string()
@@ -8409,6 +8462,23 @@ fn emit_cross_scope_trampoline_body(
                     "        // WARNING: cross-scope arg #{idx} of unsupported aggregate \
                      WIT type falls through as a single raw slot. Silent-corruption risk \
                      for embedded strings/lists. Phase 2h extension needed.",
+                )?;
+                translated_arg_names.push(format!("_a{}", src_cursor));
+                src_cursor += 1;
+            }
+            WitPrimType::Endpoint { .. } => {
+                // Phase C C6d — future/stream endpoint at a cross-scope
+                // boundary. Currently unreachable: the C6d scoped walker
+                // still collapses ComponentDefinedType::Future/Stream to
+                // `WitPrimType::Aggregate` (fixture 45 lands the walker
+                // change in a follow-up). Fall through as a single raw
+                // slot for shape parity with the other endpoint-ish arms.
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        // WARNING: cross-scope arg #{idx} of Phase C C6d Endpoint shape \
+                     falls through as a single raw slot (walker still emits Aggregate for \
+                     future<T>/stream<T> — cross-scope _bridgeEndpoint emission lands with \
+                     fixture 45)."
                 )?;
                 translated_arg_names.push(format!("_a{}", src_cursor));
                 src_cursor += 1;
