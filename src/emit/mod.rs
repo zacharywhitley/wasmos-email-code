@@ -2670,4 +2670,146 @@ mod tests {
             snap.len()
         );
     }
+
+    /// Phase C C6g Test 1 — factory unit: RecordPod (8 bytes) dispatches
+    /// to a symmetric _copyBytes memcpy pair, not the no-op stub.
+    /// Refutes a Step 1 regression that forgets to add the RecordPod arm
+    /// or mis-orders the guard (e.g. `if *size <= 8` typo'd to `>= 8`).
+    #[test]
+    fn p3_c6g_element_descriptor_pair_for_prim_record_pod_8_dispatches_copy_bytes() {
+        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
+            &crate::emit::transpile::WitPrimType::RecordPod {
+                size: 8,
+                align: 4,
+                flat_slots: 2,
+            },
+        );
+        assert!(
+            pair.contains("_copyBytes(m, src, m, dst, 8)"),
+            "RecordPod {{size:8}} must emit _copyBytes(m, src, m, dst, 8) — got: {pair}"
+        );
+        assert!(
+            pair.contains("_copyBytes(m, val, m, dst, 8)"),
+            "RecordPod {{size:8}} serialize must emit _copyBytes(m, val, m, dst, 8) — got: {pair}"
+        );
+        assert!(
+            !pair.contains("copy: () => {}"),
+            "RecordPod {{size:8}} must not degrade to the no-op stub — got: {pair}"
+        );
+    }
+
+    /// Phase C C6g Test 2 — factory unit: RecordPod (12 bytes — exceeds
+    /// the 8-byte runtime scratch) STAYS on the no-op stub. Refutes a
+    /// regression that drops the `if *size <= 8` guard and silently
+    /// emits a memcpy that overruns the runtime scratch at
+    /// src/marshal.rs:880. Locks Fence #14.
+    #[test]
+    fn p3_c6g_element_descriptor_pair_for_prim_no_op_stub_for_size_12_record() {
+        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
+            &crate::emit::transpile::WitPrimType::RecordPod {
+                size: 12,
+                align: 4,
+                flat_slots: 3,
+            },
+        );
+        assert!(
+            pair.contains("copy: () => {}") && pair.contains("serialize: () => {}"),
+            "RecordPod {{size:12}} must fall through to the no-op stub (>8-byte scratch limit) — got: {pair}"
+        );
+        assert!(
+            !pair.contains("_copyBytes"),
+            "RecordPod {{size:12}} must NOT emit _copyBytes (would overrun runtime scratch) — got: {pair}"
+        );
+    }
+
+    /// Phase C C6g Test 3 — factory unit: Variant / Flags / Enum with
+    /// size ≤ 8 all dispatch to _copyBytes. Refutes a Step 1 regression
+    /// that adds RecordPod but forgets sibling aggregate variants.
+    #[test]
+    fn p3_c6g_element_descriptor_pair_for_prim_variant_flags_enum_dispatch_copy_bytes() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+        for prim in &[
+            WitPrimType::Variant {
+                size: 8,
+                align: 4,
+                disc_size: 1,
+                num_cases: 2,
+            },
+            WitPrimType::Flags { size: 1, align: 1 },
+            WitPrimType::Enum {
+                size: 4,
+                align: 4,
+                num_cases: 3,
+            },
+            WitPrimType::RecordAggregate { size: 6, align: 2 },
+        ] {
+            let pair = element_descriptor_pair_for_prim(prim);
+            assert!(
+                pair.contains("_copyBytes"),
+                "{prim:?} (size ≤ 8) must emit _copyBytes — got: {pair}"
+            );
+            assert!(
+                !pair.contains("copy: () => {}"),
+                "{prim:?} (size ≤ 8) must not degrade to the no-op stub — got: {pair}"
+            );
+        }
+    }
+
+    /// Phase C C6g Test 4 — end-to-end: fixture 46's blessed snapshot
+    /// surfaces a live _bridgeEndpoint call site whose elemDesc arg
+    /// carries the real 8-byte _copyBytes closure pair. Refutes:
+    ///  * Step 3 bless landing without exercising Step 1's factory arm
+    ///    (walker unwrap missed, side table stored the Endpoint wrapper).
+    ///  * A regression that emits _writeU32 (scalar arm) on an 8-byte
+    ///    record — WOULD cross the type system but miss field b.
+    ///  * A regression that falls through the no-op stub (elemDesc is
+    ///    an empty pair).
+    /// Retains the C6f discipline of positive assertions on the full
+    /// closure format string (not just substring matches on prelude
+    /// comments — see C6f verify agent's L1454 false-positive lesson).
+    #[test]
+    fn p3_c6g_composed_async_fixture_46_snapshot_emits_record_bridge_site() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/46-composed-async-record/root.mjs"),
+        )
+        .expect(
+            "fixture 46 snapshot missing (bless via BLESS=1 cargo test --test snapshots composed_async_record)",
+        );
+        // (1) Bridge call site exists as a CALL, not just a prelude body.
+        assert!(
+            snap.contains("_bridgeEndpoint(_schedulers, _instances["),
+            "fixture 46 must emit a live _bridgeEndpoint call site — got snap of {} bytes",
+            snap.len()
+        );
+        // (2) The elemDesc arg carries the real 8-byte copy closure.
+        assert!(
+            snap.contains("copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8)"),
+            "fixture 46 must emit real _copyBytes(m, src, m, dst, 8) copy closure — got snap of {} bytes",
+            snap.len()
+        );
+        assert!(
+            snap.contains("serialize: (m, val, dst) => _copyBytes(m, val, m, dst, 8)"),
+            "fixture 46 must emit real _copyBytes(m, val, m, dst, 8) serialize closure — got snap of {} bytes",
+            snap.len()
+        );
+        // (3) Refute no-op stub survival on this fixture (elemDesc empty).
+        assert!(
+            !snap.contains("copy: () => {}, serialize: () => {}"),
+            "fixture 46 must NOT retain the no-op stub in the bridge call — got snap of {} bytes",
+            snap.len()
+        );
+        // (4) Refute scalar-arm mis-dispatch on the record payload.
+        assert!(
+            !snap.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src))"),
+            "fixture 46 must NOT emit the u32 scalar closure on a record payload — got snap of {} bytes",
+            snap.len()
+        );
+        // (5) Two _schedulers.set entries mirror fixture 45's two-scope shape.
+        let count = snap.matches("_schedulers.set(_instances[").count();
+        assert!(
+            count >= 2,
+            "fixture 46 must emit at least 2 _schedulers.set entries (producer + consumer) — got {count}"
+        );
+    }
 }
