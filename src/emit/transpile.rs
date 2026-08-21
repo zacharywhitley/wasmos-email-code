@@ -1012,6 +1012,16 @@ enum CoreFuncProv {
     /// Canon `resource.rep` for an inline-defined resource type in the
     /// same scope. Populated by [`CanonicalFunction::ResourceRep`].
     ResourceRep { resource_type_index: u32 },
+    /// Phase C C6b — canon P3 async intrinsic minted a fresh core func
+    /// in this scope. The kind + options carry enough information for
+    /// `resolve_core_func_ref` to emit a per-variant scheduler dispatch
+    /// (`(_lookupScheduler(_schedulers, _instances[<primary_g>]) ??
+    /// _scheduler).<method>(...)`). See
+    /// docs/design-async-phase-c6b-intrinsics-wiring.md.
+    AsyncIntrinsic {
+        kind: AsyncIntrinsicKind,
+        options: CanonOptions,
+    },
     /// Any other core-func-minting shape not yet routable.
     Other,
 }
@@ -1508,7 +1518,12 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                                 scope.core_func_provenance.len() as u32;
                             let (kind, options) =
                                 map_async_intrinsic(entry);
-                            scope.core_func_provenance.push(CoreFuncProv::Other);
+                            scope.core_func_provenance.push(
+                                CoreFuncProv::AsyncIntrinsic {
+                                    kind: kind.clone(),
+                                    options: options.clone(),
+                                },
+                            );
                             scope.canon_functions.push(
                                 CanonFunctionWiring::AsyncIntrinsic {
                                     kind,
@@ -3949,6 +3964,12 @@ fn resolve_core_import_walk(
                 // (drops must run synchronously).
                 return out;
             }
+            CoreFuncProv::AsyncIntrinsic { .. } => {
+                // Canon P3 async intrinsic — not a WIT-declared function.
+                // Dispatched via the scheduler at emit time (see
+                // resolve_core_func_ref's AsyncIntrinsic arm).
+                return out;
+            }
             CoreFuncProv::Other => return out,
         }
     }
@@ -6115,6 +6136,11 @@ fn resolve_core_func_ref(
                 )),
             }
         }
+        CoreFuncProv::AsyncIntrinsic { .. } => Err(anyhow!(
+            "transpile: core-func {core_func_index} in scope {:?} minted by canon P3 async \
+             intrinsic — dispatch emission lands at C6b Step 5",
+            scope_path
+        )),
         CoreFuncProv::Other => Err(anyhow!(
             "transpile: core-func {core_func_index} in scope {:?} was minted by an unsupported \
              component-model intrinsic",
