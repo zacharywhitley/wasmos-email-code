@@ -1944,72 +1944,77 @@ fn lower_flat_scalar_return(ctx: &Ctx<'_>, ty: &Type, expr: &str) -> String {
     }
 }
 
-/// Phase C C5b — build a `{ elemLift, elemLower }` object literal that
-/// the scheduler-side bridge methods (`futureNewFromPromise` /
+/// Phase C C6b — build a `{ copy, serialize }` object literal that the
+/// scheduler-side bridge methods (`futureNewFromPromise` /
 /// `streamNewFromAsyncIterable`) pass through to the wire-level
 /// endpoint (`futureNew` / `streamNew`).
 ///
-/// The C4 wire-level endpoints call the stored closures with a
-/// `(memory, srcPtr, dstPtr)` signature (element copy across the
-/// rendezvous). The C5b bridge additionally invokes `elemLower` with a
-/// `(memory, jsValue, dstPtr)` signature to serialise the JS value the
-/// Promise / AsyncIterable produced into a scratch memory slot before
-/// handing the pointer to `futureWrite` / `streamWrite`. Both call
-/// shapes are exercised at C5b as *shape*, not runtime — end-to-end
-/// coherence lands at C6+C8 (see docs/design-async-phase-c5b-async-
-/// lower-emit.md §"Post-C5b state").
+/// The two slots have distinct signatures:
+///   `copy(memory, srcPtr, dstPtr)`      — memory→memory rendezvous
+///       copy, consumed by the wire endpoints (`futureRead`,
+///       `futureWrite`, `streamRead`, `streamWrite`) inside the
+///       Scheduler.
+///   `serialize(memory, value, dstPtr)`  — value→memory bridge,
+///       consumed by `futureNewFromPromise` / `streamNewFromAsyncIterable`
+///       when lowering the Promise / AsyncIterable yield into a
+///       scratch slot before rendezvous.
+///
+/// Before C6b these two roles shared a single `elemLower` field; the
+/// callers had incompatible signatures and only the scalar arms
+/// happened to line up. C6b splits them per Deliverable 2 — see
+/// docs/design-async-phase-c6b-intrinsics-wiring.md.
 ///
 /// `inner` is the element type of the `future<T>` / `stream<T>`; for
 /// `error-context`-adjacent unit shapes it is `None` (the caller does
 /// not descend here in that case). For unknown / complex element types
 /// the pair falls back to no-op closures — those positions are not
-/// exercised by fixtures 40-44 in the C5b snapshot set, and the
+/// exercised by fixtures 40-44 in the C5b / C6b snapshot set, and the
 /// aggregate/complex element migration is deferred per parent §".d.ts
 /// and future<T> / stream<T> in aggregate positions".
 fn element_descriptor_pair(ctx: &Ctx<'_>, inner: Option<&Type>) -> String {
     let Some(ty) = inner else {
         // Element-less future / stream (defensive — the WIT parser does
         // not currently allow this but keep the surface total).
-        return "{ elemLift: () => {}, elemLower: () => {} }".to_string();
+        return "{ copy: () => {}, serialize: () => {} }".to_string();
     };
     match ty {
         Type::U8 | Type::S8 | Type::Bool => "{ \
-elemLift: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
-elemLower: (m, val, dst) => _writeU8(m, dst, val) \
+copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
+serialize: (m, val, dst) => _writeU8(m, dst, val) \
 }"
         .to_string(),
         Type::U16 | Type::S16 => "{ \
-elemLift: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
-elemLower: (m, val, dst) => _writeU16(m, dst, val) \
+copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
+serialize: (m, val, dst) => _writeU16(m, dst, val) \
 }"
         .to_string(),
         Type::U32 | Type::S32 | Type::Char => "{ \
-elemLift: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
-elemLower: (m, val, dst) => _writeU32(m, dst, val) \
+copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
+serialize: (m, val, dst) => _writeU32(m, dst, val) \
 }"
         .to_string(),
         Type::U64 | Type::S64 => "{ \
-elemLift: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
-elemLower: (m, val, dst) => _writeU64(m, dst, val) \
+copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
+serialize: (m, val, dst) => _writeU64(m, dst, val) \
 }"
         .to_string(),
         Type::F32 => "{ \
-elemLift: (m, src, dst) => _writeF32(m, dst, _readF32(m, src)), \
-elemLower: (m, val, dst) => _writeF32(m, dst, val) \
+copy: (m, src, dst) => _writeF32(m, dst, _readF32(m, src)), \
+serialize: (m, val, dst) => _writeF32(m, dst, val) \
 }"
         .to_string(),
         Type::F64 => "{ \
-elemLift: (m, src, dst) => _writeF64(m, dst, _readF64(m, src)), \
-elemLower: (m, val, dst) => _writeF64(m, dst, val) \
+copy: (m, src, dst) => _writeF64(m, dst, _readF64(m, src)), \
+serialize: (m, val, dst) => _writeF64(m, dst, val) \
 }"
         .to_string(),
         // Complex element types (string, record, list, ...): fall back
         // to no-op closures. Aggregate-in-element migration is a
         // post-C-series follow-up; the shape-only snapshot suite at
-        // C5b does not exercise these paths.
-        Type::String => "{ elemLift: () => {}, elemLower: () => {} }".to_string(),
-        Type::Id(_) => "{ elemLift: () => {}, elemLower: () => {} }".to_string(),
-        Type::ErrorContext => "{ elemLift: () => {}, elemLower: () => {} }".to_string(),
+        // C5b / C6b does not exercise these paths.
+        Type::String => "{ copy: () => {}, serialize: () => {} }".to_string(),
+        Type::Id(_) => "{ copy: () => {}, serialize: () => {} }".to_string(),
+        Type::ErrorContext => "{ copy: () => {}, serialize: () => {} }".to_string(),
     }
 }
 
