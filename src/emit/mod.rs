@@ -2247,4 +2247,54 @@ mod tests {
             "expected u8 elemDesc.copy in StreamNew dispatch, got: {dispatch}"
         );
     }
+
+    #[test]
+    fn p3_c6d_future_new_dispatch_fail_louds_when_resolver_returns_none() {
+        // C6d fixup — the resolver walker extension is deferred; until
+        // it lands `resolve_future_stream_payload_prim` returns None.
+        // The dispatch site MUST fail-loud in that case rather than
+        // silently degrading to a no-op elemDesc, which would drop
+        // payload bytes at runtime.
+        let dispatch =
+            crate::emit::transpile::emit_async_intrinsic_dispatch_future_new_unresolved_for_test(3, 42);
+        // Positive — the fail-loud closure is emitted with the specific
+        // diagnostic pointing at the walker deferral.
+        assert!(
+            dispatch.contains("throw new Error("),
+            "expected FutureNew dispatch to fail-loud when resolver returns None, got: {dispatch}"
+        );
+        assert!(
+            dispatch.contains("future.new payload type index 42 unresolved"),
+            "expected FutureNew fail-loud to name the intrinsic + ty_idx, got: {dispatch}"
+        );
+        assert!(
+            dispatch.contains("C6d resolver walker extension is a deferred"),
+            "expected FutureNew fail-loud to point at the walker deferral, got: {dispatch}"
+        );
+        // Negative — the silent no-op-elemDesc degrade path must NOT
+        // reach production. If it did, `.futureNew({ copy: () => {}, ...})`
+        // would ship and drop payload bytes at first write.
+        assert!(
+            !dispatch.contains(".futureNew({ copy: () => {}"),
+            "silent no-op elemDesc leaked into production FutureNew dispatch, got: {dispatch}"
+        );
+    }
+
+    #[test]
+    fn p3_c6d_stream_new_dispatch_fail_louds_when_resolver_returns_none() {
+        let dispatch =
+            crate::emit::transpile::emit_async_intrinsic_dispatch_stream_new_unresolved_for_test(3, 7);
+        assert!(
+            dispatch.contains("throw new Error("),
+            "expected StreamNew dispatch to fail-loud when resolver returns None, got: {dispatch}"
+        );
+        assert!(
+            dispatch.contains("stream.new payload type index 7 unresolved"),
+            "expected StreamNew fail-loud to name the intrinsic + ty_idx, got: {dispatch}"
+        );
+        assert!(
+            !dispatch.contains(".streamNew({ copy: () => {}"),
+            "silent no-op elemDesc leaked into production StreamNew dispatch, got: {dispatch}"
+        );
+    }
 }
