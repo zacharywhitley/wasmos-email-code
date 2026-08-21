@@ -2915,6 +2915,25 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                         CT::Defined(dt) => {
                             let defined_snapshot = defined_stack.last().unwrap().clone();
                             let p = defined_to_prim(&dt, &defined_snapshot);
+                            // Phase C C6f — the side table lookup contract is
+                            // "return the ELEMDESC PRIM for a future/stream
+                            // ty-idx" (consumed by
+                            // `element_descriptor_pair_for_prim` at
+                            // FutureNew/StreamNew dispatch, which has no
+                            // Endpoint arm and would fall through to the
+                            // no-op stub). `defined_to_prim` wraps
+                            // Future/Stream in `WitPrimType::Endpoint {
+                            // payload_prim, .. }`; unwrap the payload here
+                            // so the side table stores the raw payload prim
+                            // (Scalar / RecordPod / etc.) that the factory
+                            // knows how to dispatch on. Non-endpoint types
+                            // pass through verbatim.
+                            let payload_for_table = match &p {
+                                WitPrimType::Endpoint { payload_prim, .. } => {
+                                    Some((**payload_prim).clone())
+                                }
+                                _ => None,
+                            };
                             defined_stack.last_mut().unwrap().insert(ti_snapshot, p);
                             // Phase C C6e — record future<T> / stream<T> payload
                             // prim under the type-space index so
@@ -2924,10 +2943,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                             // future/stream) leaves the resolver's map empty
                             // for that index — resolver returns None and the
                             // dispatch site fails at emit time per Deliverable 6.
-                            if let ComponentDefinedType::Future(Some(vt))
-                                | ComponentDefinedType::Stream(Some(vt)) = &dt
-                            {
-                                let payload_prim = valtype_to_prim(vt, &defined_snapshot);
+                            if let Some(payload_prim) = payload_for_table {
                                 if let Some(scope) = w.scopes.get_mut(&path) {
                                     scope
                                         .future_stream_payload_prims
