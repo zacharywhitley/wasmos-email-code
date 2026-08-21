@@ -478,6 +478,43 @@ impl<'a> Ctx<'a> {
             }
         }
 
+        // Phase C C7 — `--async-abi=on` fail-loud. The classifier
+        // above computed `async_surface_seen` from the WIT alone; this
+        // branch upgrades a false to a hard error when the caller
+        // explicitly opted into P3-required emission. Mirrors the
+        // parent design's "Error at emit: `--async-abi=p3 requires an
+        // async surface; WIT has none`" verbatim except for the mode
+        // name (C7 ships `off|on|dual` per task #31 — see
+        // docs/design-async-phase-c7-cli-flag.md §Deviation 1). Lives
+        // in Ctx::build_with (not run_generate / run_transpile) so
+        // library-API callers of generate_with_options /
+        // transpile_component_with_options also get the guard.
+        //
+        // `Dual` is reserved for a follow-up task and fail-louds
+        // unconditionally at this site — see §Deviation 5.
+        let world_name = &resolve.worlds[world].name;
+        match options.async_abi {
+            AsyncAbi::Off => {}
+            AsyncAbi::On if !async_surface_seen => {
+                return Err(anyhow!(
+                    "--async-abi=on requires an async surface; world `{world_name}` has no \
+                     `async func` boundary and no reachable `future<T>` / `stream<T>` typedef. \
+                     Drop the flag to fall back to WIT-driven detection (`--async-abi=off`, \
+                     the default), or add an async surface to the WIT."
+                ));
+            }
+            AsyncAbi::On => {}
+            AsyncAbi::Dual => {
+                return Err(anyhow!(
+                    "--async-abi=dual is deferred to a follow-up task \
+                     (see docs/design-async-phase-c7-cli-flag.md §Deviation 5 and \
+                     docs/design-async-phase-c.md §CLI surface); the emitter cannot \
+                     yet produce both a WIT-driven and a force-on emission side by \
+                     side. Use --async-abi=off or --async-abi=on."
+                ));
+            }
+        }
+
         let resources = collect_resources(
             resolve,
             &ordered,
