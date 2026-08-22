@@ -1983,7 +1983,7 @@ export async function instantiate(imports = {}) {
     {
         const _bag = {};
         _bag["[task-return]"] = (...args) => (_lookupScheduler(_schedulers, _instances[0]) ?? _scheduler).taskReturn(...args);
-        _bag["[future.new]"] = () => (_lookupScheduler(_schedulers, _instances[0]) ?? _scheduler).futureNew({ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), serialize: (m, val, dst) => _copyBytes(m, val, m, dst, 8), size: 8, align: 4 });
+        _bag["[future.new]"] = () => { const _p = (_lookupScheduler(_schedulers, _instances[0]) ?? _scheduler).futureNew({ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), serialize: (m, val, dst) => _copyBytes(m, val, m, dst, 8), size: 8, align: 4 }); return (BigInt(_p[1]) << 32n) | BigInt(_p[0]); };
         _bag["[future.write]"] = (h, p) => (_lookupScheduler(_schedulers, _instances[0]) ?? _scheduler).futureWrite(h, p, 1);
         _instances[2] = _bag;
     }
