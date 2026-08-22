@@ -3506,4 +3506,83 @@ mod tests {
         assert!(!snap.contains("_translateHandle(handleScopeIdx, handleScopeIdx,"),
                 "C6l: pre-C6l _translateHandle(handleScopeIdx, handleScopeIdx, ...) form must be GONE — got snap of {} bytes", snap.len());
     }
+
+    /// Phase C C6m Test 1 — positive lock on the new fixture 4A snapshot.
+    ///
+    /// Fixture 4A (`4A-composed-list-handle-string-sync`) routes a
+    /// direct `list<tuple<own<T>, string>>` return through the sig-typed
+    /// cross-scope trampoline's `WitPrimType::ListOfHandleStringTuple`
+    /// return arm at `src/emit/transpile.rs:9186`. The C6m fix replaced
+    /// the ~24-line inline per-element pointer-copy loop with a single
+    /// call to the C6l-widened 10-arg `_copyListOfHandleStringTuple`
+    /// helper. This test asserts the emitted arm contains the widened
+    /// call form with `undefined, undefined` for the trailing scope-idx
+    /// pair (Option A per design §Q2), and that neither of the two
+    /// pre-C6m inline verbatim handle-memcpy literals survive in the
+    /// snapshot's trampoline context.
+    #[test]
+    fn p3_c6m_sig_typed_return_list_uses_widened_helper_args() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/4A-composed-list-handle-string-sync/root.mjs"),
+        ).expect("fixture 4A snapshot missing");
+        // Widened 10-arg helper call embedded verbatim in the sig-typed
+        // cross-scope trampoline arm. Positional shape locked exactly.
+        assert!(snap.contains("_copyListOfHandleStringTuple(dstMem, _dstRetPtr, srcMem, _a0, srcRealloc, true, false, 0, undefined, undefined)"),
+                "C6m: sig-typed trampoline arm must invoke widened 10-arg _copyListOfHandleStringTuple with `undefined, undefined` trailing scope-idx pair — got snap of {} bytes", snap.len());
+        // Exactly two occurrences of `_copyListOfHandleStringTuple(`:
+        // the prelude helper definition (shared with fixture 49) and
+        // the one new sig-typed arm call site.
+        let call_count = snap.matches("_copyListOfHandleStringTuple(").count();
+        assert_eq!(call_count, 2,
+                "C6m: expected exactly 2 occurrences of _copyListOfHandleStringTuple( (1 prelude definition + 1 sig-typed arm call site); got {}", call_count);
+        // Refute the pre-C6m inline per-element loop's verbatim handle
+        // memcpy literals. Both offset patterns (handle-first at
+        // offset 0, handle-second at offset 8) must be absent.
+        assert!(!snap.contains("_writeU32(srcMem, _dstElem + 0, _hIn)"),
+                "C6m: pre-C6m inline handle memcpy (handle-first) must be GONE from the sig-typed arm");
+        assert!(!snap.contains("_writeU32(srcMem, _dstElem + 8, _hIn)"),
+                "C6m: pre-C6m inline handle memcpy (handle-second) must be GONE from the sig-typed arm");
+        // Sanity: the arm is invoked from an indirect-return cross-
+        // scope trampoline (guards against a future
+        // `is_indirect_return_type` regression that would route the arm
+        // away from the return-marshaling switch).
+        assert!(snap.contains("const _dstRetPtr = _target()"),
+                "C6m: fixture 4A's sig-typed trampoline must declare an indirect return-area ptr (guards against a routing regression away from the ListOfHandleStringTuple arm)");
+    }
+
+    /// Phase C C6m Test 2 — negative regression on fixture 49.
+    ///
+    /// Fixture 49 exercises the pump-path emit at
+    /// `element_descriptor_pair_for_prim` (transpile.rs:6616) via the
+    /// `Endpoint`-arm → `_bridgeEndpoint` route. The C6m fix touches
+    /// only the sig-typed direct-return arm at transpile.rs:9186, so
+    /// fixture 49's snapshot bytes must not shift and its pump-path
+    /// call form must retain its C6l-widened live `srcScopeIdx` /
+    /// `dstScopeIdx` bindings (NOT the C6m dormant-fallback
+    /// `undefined, undefined` trailing pair). Two call-site
+    /// substrings must remain: one prelude definition + one pump-path
+    /// closure. Refutes any accidental contamination where the sig-
+    /// typed arm's call form also lands in fixture 49.
+    #[test]
+    fn p3_c6m_pump_path_unchanged() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/49-composed-async-list-handle-string/root.mjs"),
+        ).expect("fixture 49 snapshot missing");
+        // Pump-path closure form (C6l Fence #21) with LIVE srcScopeIdx
+        // / dstScopeIdx forwarding — verbatim.
+        assert!(snap.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx) => _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, "),
+                "C6m: fixture 49's pump-path copyCross closure must retain its C6l-widened live srcScopeIdx/dstScopeIdx binding form (Fence #21 restated)");
+        // Exactly two occurrences: prelude helper definition + one
+        // pump-path copyCross closure. Refutes contamination from the
+        // sig-typed arm's call form landing in fixture 49.
+        let call_count = snap.matches("_copyListOfHandleStringTuple(").count();
+        assert_eq!(call_count, 2,
+                "C6m: fixture 49 must have exactly 2 occurrences of _copyListOfHandleStringTuple( (1 prelude definition + 1 pump-path copyCross closure); got {}", call_count);
+        // Refute the C6m dormant-fallback trailing pair in fixture 49's
+        // pump path — the pump forwards live bindings, not `undefined`.
+        assert!(!snap.contains(", undefined, undefined)"),
+                "C6m: fixture 49's pump path must not emit the C6m dormant-fallback `undefined, undefined` trailing pair (its closure forwards live srcScopeIdx/dstScopeIdx from the pump)");
+    }
 }
