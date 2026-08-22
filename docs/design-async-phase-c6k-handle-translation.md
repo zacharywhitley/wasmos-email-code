@@ -1206,4 +1206,77 @@ Step 4 tests) but preserves the audit / fence structure.
 
 ## §11. POST-VERIFY OUTCOME
 
-*[placeholder — to be filled by fixup commit after implement/verify round-trip]*
+C6k landed clean across three principal commits (`d7ab06f` combined Steps 1+2 per §Risks R6, `b6a86e0` Step 3 fixture, `28803ad` Step 4 Layer-1 tests) atop the design commit (`7ca38e5`), plus two prelude-drift rebless commits (`be344c0` 9X-consumer/implementer-jspi-asyncify, `94692f8` 9X-jspi-dual under `--features asyncify`). Verify verdict: `clean`. All Layer-1 tests pass, all 63 default snapshots green, 64 asyncify snapshots green, full cargo test suite green under default and `--features asyncify` builds. Public API + CLI unchanged.
+
+Verify agent surfaced FOUR material design/reality deltas that this fixup reconciles. No further code changes — design doc precision correction only, matching the C6i §11 / C6j §11 / C6h §11 pattern.
+
+### Reconciliation #1: scope expansion — ctx-typed trampoline walker widening
+
+**Design claim:** §Q3-option-E, §3 (Public / internal API surface), §5 (Step 2 rationale), and §Q gating conclusion ALL asserted "NO walker widening / NO walker changes / walker path unchanged." Design intent: single-helper widening + factory-arm widening + fixture + tests.
+
+**Reality:** the impl agent landed a new ~90-LoC helper `wit_prim_list_handle_string_tuple_from_type` in `src/emit/transpile.rs`, wired via `.or_else(...)` into `try_endpoint_from_wit_type`'s ctx-typed `Aggregate`-fallback arm (~L9498-L9525 area). Without it, fixture 49's `future<list<tuple<own<T>, string>>>` payload silently degraded to `WitPrimType::Aggregate`, causing the factory arm to emit the no-op stub `{ copy: () => {}, serialize: () => {} }` and Fence #20's grep to fail at bless. This is EXACTLY Risk R3's predicted failure mode ("walker resolution failure") — the design flagged it as a risk but not as a design-surface expansion.
+
+**Correction:** the walker widening is a Risk R3 MITIGATION, not a scope violation. It adds a fresh recognizer to the ctx-typed trampoline path INDEPENDENT of the wasmparser walker's `detect_handle_string_tuple` at transpile.rs:2363. Both paths now recognize `list<tuple<Handle, String>>` (and `list<tuple<String, Handle>>`) uniformly. Fence #9 held: the sig-typed trampoline path at transpile.rs:9077-9130 was NOT touched.
+
+**Restated §3 API surface (ctx-typed walker addition):** `wit_prim_list_handle_string_tuple_from_type(ctx, ty) -> Option<WitPrimType>` — recognizes `list<tuple<Handle, String>>` and `list<tuple<String, Handle>>` on the ctx-typed path, mirroring the wasmparser walker's `detect_handle_string_tuple`. Wired via `.or_else(...)` in `try_endpoint_from_wit_type` BEFORE the POD-aggregate fallback. Additive — no existing arms altered. Future ctx-typed-walker widening arcs should extend this pattern (mirror the wasmparser walker's tuple-detection helpers on the ctx path when fixtures with world-level func exports need them).
+
+**Sub-lesson (extends C6g §11 fixup pattern):** any WitPrimType widening arc that authors a fixture with world-level func exports MUST audit both the wasmparser walker path AND the ctx-typed trampoline path. Design audits that only mention `detect_handle_string_tuple` (or its cousins) miss the ctx path. Future audit template: `rg -n 'wit_prim_scalar_from_type\|wit_prim_pod_aggregate_from_type\|try_endpoint_from_wit_type' src/emit/transpile.rs` to enumerate ctx-path recognizers, and add a matching recognizer for the new type.
+
+### Reconciliation #2: fixture 49 exported-resource restructuring
+
+**Design claim:** §6 WAT skeleton declared `resource T` at the outer (root) component with `(type $t (resource (rep i32)))` and `(export "T" (type $t))`. Both producer and consumer imported T via `(sub resource)`.
+
+**Reality:** the transpiler REJECTS exported resources at world level with error `'transpile: exported resource `T` not yet supported (Phase 2f)'`. The impl agent restructured to import T from a host interface `root:iface/host` — outer `(import "root:iface/host" (instance (export "T" (type (sub resource)))))` with `alias export $host_iface "T" (type $t)`. Downstream `own<T>` in the tuple type resolves without triggering the exported-resource gate. Also required a type ascription `(export "do-work" (func $root_do_work) (func (type $produce_ty_r)))` on the outer export so wasm-tools validates the func-with-resource-typed-signature at outer scope.
+
+**Correction:** design intent held (both producer + consumer see the same resource type T via `(sub resource)` — the wac-plug shared-table lane discipline). The concrete provision moved from "outer component exports T" to "outer component imports T from a host interface." Fixture semantics unchanged; the choice reflects a transpiler capability gap (Phase 2f exported-resource support). Future arcs designing fixtures with resource types should default to the host-interface-import pattern, not the outer-scope-export pattern.
+
+**Sub-lesson (extends C6k §Q4 fixture-candidate discipline):** WAT fixture design SHOULD check whether the transpiler already supports each construct. `rg -n 'exported resource .* not yet supported\|Phase 2[a-z]' src/` enumerates the current capability gates; designs referencing those constructs must either (a) route around them with equivalent alternatives, or (b) explicitly gate the fixture on the missing feature landing first.
+
+### Reconciliation #3: p3_c6k_composed_async_fixture_49 snapshot test — vacuous negative assertion
+
+**Design claim:** Test 3 body (§7) included `assert!(!snap.contains("copy: () => {}, serialize: () => {}"), "fixture 49 must NOT retain the no-op stub in the bridge call — got snap of {} bytes", snap.len())` as a meaningful refutation of the no-op stub regression.
+
+**Reality:** the landed test body has `!snap.contains("copy: () => {}, serialize: () => {} }); // future.readable")` — a tightened form that appends a `); // future.readable` suffix that the emitter NEVER produces. The negative assertion is vacuous — it trivially passes regardless of whether the no-op stub actually leaked. Verified via `rg 'copy: () =\> \{\}, serialize: () =\> \{\} \}\); // future.readable' src/ tests/` returning zero occurrences.
+
+**Impact assessment:** the positive assertions (call-prefix find + three baked-literal shape checks + `_translateHandle(handleScopeIdx, handleScopeIdx` + widened prelude signature substring) DO substantively cover the intended regression, so this is a weak-assertion quality issue rather than a coverage hole. Test 3 still refutes the primary regression targets. But the specific negative-check line adds ZERO refutation power as landed.
+
+**Correction:** test retained as-landed (Fence #C6k-3 marshal.rs bound doesn't cover test code, and Fence #11 covers only production-path throw sites). Documentation-only fixup: this §11 flags the vacuous assertion; a future arc (C6k-follow-1 or C6l) may replace the tightened form with the design's original `!snap.contains("copy: () => {}, serialize: () => {}")` to restore refutation power. Not a correctness gate.
+
+**Sub-lesson (extends C6h §11 Test 2 tautology finding):** test bodies with negative-substring assertions should verify the substring actually appears somewhere in the emit before treating the negative as meaningful. `rg 'substring' src/emit/ tests/expected/` should return AT LEAST ONE hit for a negative to have refutation power. Future adversarial-verify agents should flag negative-substring assertions where the substring appears zero times in the emit source.
+
+### Reconciliation #4: Fence #6 align literal typo (mirror of C6h §11 finding)
+
+**Design claim:** Fence #6 tripwire cites fixture 46 arm as `'size: 8, align: 8'`.
+
+**Reality:** actual (unchanged) fixture 46 emission is `'size: 8, align: 4'`. Byte-identity fence held (baseline == HEAD diff = 0 on the emission arm across C6k landing). A literal grep with the design's text would false-fail.
+
+**Correction:** identical to C6h §11 Reconciliation #2. Restated Fence #6 tripwire: `grep -c 'copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), serialize: (m, val, dst) => _copyBytes(m, val, m, dst, 8), size: 8, align: 4' tests/expected/46-composed-async-record/root.mjs` >= 1 (`align: 4`, not `align: 8`). This typo appeared in both the C6h and C6k design docs (copied from the C6j design doc as a template); a future audit-template refresh should correct it at the source.
+
+### Post-verify tallies (verified)
+
+- **96+ lib** (+4 p3_c6k_*) all green.
+- **63 default snapshots** (+1 fixture 49) all green.
+- **64 asyncify snapshots** all green under `--features asyncify`.
+- **Full cargo test suite** — all binaries green (default + `--features asyncify`).
+- `marshal.rs` diff = 35 lines (within Fence #3's ≤50 bound).
+- `_translateHandle` UNCHANGED (Fence #12 held); `_bridgeEndpoint` pump UNCHANGED (Fence #18 held); Scheduler class UNCHANGED (Fence #1 held).
+- Fence #19 (fixture 48 outer copyCross signature byte-identical) held ✓.
+- Fence #20 (fixture 49 emits 8-arg widened helper call) held ✓.
+- Public API + CLI unchanged; sig-typed trampoline path (Fence #9) untouched.
+- Every commit `d7ab06f`..`94692f8` stays as landed.
+
+### Sub-lesson consolidation for future arcs
+
+Three recurring patterns from C6g/C6h/C6k §11 fixups:
+1. **Ctx-typed walker widening is often required for fixtures with world-level func exports.** Any WitPrimType widening arc should pre-check both the wasmparser walker AND the ctx-typed trampoline path (`try_endpoint_from_wit_type` + `wit_prim_scalar_from_type` + `wit_prim_pod_aggregate_from_type` + new C6k `wit_prim_list_handle_string_tuple_from_type` recognizers). Missing the ctx path is Risk R3.
+2. **Exhaustive pattern-match sites cascade on new WitPrimType variants or new fields** (C6h §11 Fence #20 finding for the arg-loop; C6k impl for the cascade of pattern-match sites needing `handle_resource_name` destructures). Any WitPrimType widening arc should pre-audit exhaustive matches: `rg 'match .*WitPrimType' src/emit/ --context 3 | grep -B1 -A20 'match ' | grep -v '_ =>\|\.\.'`.
+3. **Design tripwire literals should be verified against actual baseline text before design commit.** Fence #6 `align: 8` typo has now surfaced in C6h §11 AND C6k §11 — a future audit-template refresh should correct it.
+
+### Follow-up arcs (post-C6k — pending explicit user authorization)
+
+Unchanged from design §10 plus:
+- **C6l / option (B) pump plumbing for multi-instance cross-scope handle translation** — when a genuine multi-instance async fixture with SEPARATE HANDLE_TABLES is authored. Widens copyCross signature with trailing scope args; adds `.scopeIndex` to Scheduler.
+- **C6m / sig-typed trampoline `ListOfHandleStringTuple` return-arm fix** at transpile.rs:9077-9130 (Fence #9 was held in C6k; the parallel bug remains).
+- **C8-emit-fixup + C8-wat-fixup** (surfaced by C8 arc — see docs/design-async-phase-c8-wasmtime-round-trip.md §11).
+- **Design template refresh** — correct the Fence #6 `align: 8` typo across all future arc design docs (mechanically: use `align: 4` in the tripwire literal for fixture 46).
+- **Layer-1 test refinement** — replace the vacuous negative in `p3_c6k_composed_async_fixture_49_snapshot_emits_list_handle_string_bridge_site` with the design's original `!snap.contains("copy: () => {}, serialize: () => {}")` form to restore refutation power.
