@@ -6653,6 +6653,19 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
                                         copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                             _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff), \
                                         serialize: () => {}, size: 4, align: 4 }".to_string(),
+        // Phase C C6h-follow-2 — list<error-context>. Outer header
+        // (ptr, len) at 8/4; body per-element 4-byte handles. `copy`
+        // is a same-memory 8-byte header memcpy (fine — same-scope
+        // rendezvous keeps both peers on the shared
+        // `_errCtxRefcountTable` and no per-element bump is needed for
+        // a MOVE); `copyCross` delegates to `_copyListOfErrorContext`
+        // which walks the body and per-element invokes
+        // `_bridgeErrorContext`. See
+        // docs/design-async-phase-c6h-follow-2-list-error-context.md §6.
+        WitPrimType::ListOfErrorContext => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
+                                              copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                                                  _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
+                                              serialize: () => {}, size: 8, align: 4 }".to_string(),
         // Remaining pointer-carrying arms (Handle, Aggregate, Endpoint)
         // still degrade to the no-op stub — cross-memory handle
         // translation and generic-aggregate transfer are deferred to
