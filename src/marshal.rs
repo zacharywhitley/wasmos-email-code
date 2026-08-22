@@ -1791,6 +1791,13 @@ class Scheduler {
         if (this.backpressure > 0) await this._awaitBackpressureRelease();
         const t = new Task(this, this._currentTaskRef, "guest-export");
         this.tasks.add(t);
+        // Phase C C8-runtime-fixup-2 — advance STARTING → STARTED
+        // BEFORE coreFn so a callback-lifted guest whose entry body
+        // synchronously invokes canon task.return (fixture 45-runtime
+        // $produce) satisfies Task.taskReturn's state guard. Matches
+        // liftHostImport / beginHostImportSubtask ordering.
+        t.state = STATE_STARTED;
+        t._bodyStarted = true;
         let packed;
         try {
             packed = this._withCurrentTask(t, () => coreFn(...flatArgs));   // §F10
@@ -1798,13 +1805,6 @@ class Scheduler {
             t.dropSelf();
             throw e;
         }
-        // §F9 — only advance to STARTED if the guest hasn't already
-        // driven the task through task.return synchronously (which
-        // would put us in RETURNED). Blindly overwriting clobbers a
-        // valid RETURNED and causes downstream state-machine checks
-        // (subtask.drop trap, wasmtime-parity assertions) to see the
-        // wrong state.
-        if (t.state === STATE_STARTING) t.state = STATE_STARTED;
 
         // §F2 — two-mode dispatch. If the guest was lifted WITH a
         // Callback canonical option, drive the callback loop.
