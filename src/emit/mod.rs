@@ -2972,4 +2972,138 @@ mod tests {
             snap.len()
         );
     }
+
+    /// Phase C C6j Test 1 — factory unit: String prim emits copyCross
+    /// invoking _copyString AND retains size:8/align:4. Refutes:
+    ///  * Step 3 regression that leaves String on the no-op stub.
+    ///  * Step 3 typo in the _copyString arg ordering.
+    ///  * Missing size/align fields (runtime pump would default to 8/8 —
+    ///    but the fallback path also needs size for the _copyBytes
+    ///    variant; ensure explicit fields present).
+    #[test]
+    fn p3_c6j_element_descriptor_pair_for_prim_string_emits_copy_cross() {
+        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
+            &crate::emit::transpile::WitPrimType::String,
+        );
+        assert!(pair.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc)"),
+                "String must emit copyCross with 6-arg cross-memory signature — got: {pair}");
+        assert!(pair.contains("_copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc)"),
+                "String must dispatch copyCross to _copyString — got: {pair}");
+        assert!(pair.contains("copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8)"),
+                "String must retain same-memory header copy — got: {pair}");
+        assert!(pair.contains("size: 8, align: 4"),
+                "String must emit size:8/align:4 header layout — got: {pair}");
+        assert!(!pair.contains("copy: () => {}"),
+                "String must not degrade to no-op stub — got: {pair}");
+    }
+
+    /// Phase C C6j Test 2 — factory unit: ListPod<u32> emits copyCross
+    /// invoking _copyListPod with per-element size/align.
+    #[test]
+    fn p3_c6j_element_descriptor_pair_for_prim_list_pod_u32_emits_copy_cross() {
+        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
+            &crate::emit::transpile::WitPrimType::ListPod { elem_size: 4, elem_align: 4 },
+        );
+        assert!(pair.contains("_copyListPod(srcMem, srcOff, dstMem, dstOff, dstRealloc, 4, 4)"),
+                "ListPod<u32> must dispatch copyCross to _copyListPod with elem_size:4/elem_align:4 — got: {pair}");
+    }
+
+    /// Phase C C6j Test 3 — factory unit: ResultListErr propagates the
+    /// outer variant size + payload_off + err_size to _copyResultListErr.
+    /// Refutes a regression that hardcodes any of the layout constants.
+    #[test]
+    fn p3_c6j_element_descriptor_pair_for_prim_result_list_err_emits_copy_cross() {
+        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
+            &crate::emit::transpile::WitPrimType::ResultListErr {
+                elem_size: 1, elem_align: 1, err_size: 4, err_align: 4,
+                size: 12, align: 4, disc_size: 1, payload_off: 4,
+            },
+        );
+        assert!(pair.contains("_copyResultListErr(srcMem, srcOff, dstMem, dstOff, dstRealloc, 1, 1, 4, 1, 4)"),
+                "ResultListErr must dispatch copyCross with (elem_size:1, elem_align:1, err_size:4, disc_size:1, payload_off:4) — got: {pair}");
+        assert!(pair.contains("size: 12, align: 4"),
+                "ResultListErr must emit outer size:12/align:4 — got: {pair}");
+    }
+
+    /// Phase C C6j Test 4 — factory unit: Scalar arms UNCHANGED
+    /// (Fence #7 held on emission arm). u32 emission does NOT gain
+    /// copyCross.
+    #[test]
+    fn p3_c6j_element_descriptor_pair_for_prim_scalar_u32_no_copy_cross_field() {
+        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
+            &crate::emit::transpile::WitPrimType::Scalar {
+                slots: 1, byte_size: 4, byte_align: 4, float: false,
+            },
+        );
+        assert!(pair.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src))"),
+                "Scalar u32 must retain _writeU32 emission — got: {pair}");
+        assert!(!pair.contains("copyCross"),
+                "Scalar arms must NOT emit copyCross (Fence #7 fixture 45 byte-identity) — got: {pair}");
+        assert!(!pair.contains("size:") && !pair.contains("align:"),
+                "Scalar arms must NOT emit size/align (Fence #7 restated) — got: {pair}");
+    }
+
+    /// Phase C C6j Test 5 — factory unit: POD aggregate arms UNCHANGED
+    /// (Fence #6 held on emission arm). RecordPod{8,4} emission does
+    /// NOT gain copyCross — the runtime pump falls back to _copyBytes.
+    #[test]
+    fn p3_c6j_element_descriptor_pair_for_prim_record_pod_8_no_copy_cross_field() {
+        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
+            &crate::emit::transpile::WitPrimType::RecordPod { size: 8, align: 4, flat_slots: 2 },
+        );
+        assert!(pair.contains("_copyBytes(m, src, m, dst, 8)"),
+                "RecordPod{{8}} must retain _copyBytes same-memory copy — got: {pair}");
+        assert!(pair.contains("size: 8, align: 4"),
+                "RecordPod{{8}} must retain C6i size:8/align:4 — got: {pair}");
+        assert!(!pair.contains("copyCross"),
+                "POD aggregate arms must NOT emit copyCross (Fence #6 restated) — got: {pair}");
+    }
+
+    /// Phase C C6j Test 6 — end-to-end: fixture 48's blessed snapshot
+    /// surfaces a live _bridgeEndpoint call site whose elemDesc arg
+    /// carries the copyCross closure invoking _copyString. Refutes:
+    ///  * Step 4 bless landing without exercising Step 3's String arm.
+    ///  * Step 3 regression that emits copyCross but wrong helper name.
+    ///  * Any regression that leaves the pointer type on the no-op stub.
+    #[test]
+    fn p3_c6j_composed_async_fixture_48_snapshot_emits_string_bridge_site() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/48-composed-async-string/root.mjs"),
+        ).expect("fixture 48 snapshot missing (bless via BLESS=1 cargo test --test snapshots composed_async_string)");
+        assert!(snap.contains("_bridgeEndpoint(_schedulers, _instances["),
+                "fixture 48 must emit a live _bridgeEndpoint call site — got snap of {} bytes", snap.len());
+        assert!(snap.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc)"),
+                "fixture 48 must emit copyCross closure invoking _copyString — got snap of {} bytes", snap.len());
+        assert!(snap.contains("function _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc)"),
+                "fixture 48 must include _copyString prelude helper — got snap of {} bytes", snap.len());
+        assert!(!snap.contains("copy: () => {}, serialize: () => {}"),
+                "fixture 48 must NOT retain the no-op stub in the bridge call — got snap of {} bytes", snap.len());
+    }
+
+    /// Phase C C6j Test 7 — runtime contract: the _bridgeEndpoint pump
+    /// allocates dual scratch (srcPtr in srcScheduler.memory, dstPtr in
+    /// dstScheduler.memory) AND falls back to _copyBytes when copyCross
+    /// is absent. Refutes:
+    ///  * Step 2 regression that keeps the single-scratch pattern.
+    ///  * Step 2 regression that never invokes elemDesc.copyCross.
+    ///  * Step 2 regression that falls back to elemDesc.copy(...) (the
+    ///    same-memory helper that recreates the pre-C6j bug).
+    #[test]
+    fn p3_c6j_bridge_endpoint_prelude_dual_scratch_cross_memory() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/45-composed-async/root.mjs"),
+        ).expect("fixture 45 snapshot missing");
+        assert!(snap.contains("const srcPtr = srcScheduler.realloc(0, 0, _elAlign, _elSize)"),
+                "pump must allocate srcPtr in srcScheduler.memory — got snap of {} bytes", snap.len());
+        assert!(snap.contains("const dstPtr = dstScheduler.realloc(0, 0, _elAlign, _elSize)"),
+                "pump must allocate dstPtr in dstScheduler.memory — got snap of {} bytes", snap.len());
+        assert!(snap.contains("elemDesc.copyCross"),
+                "pump must consult elemDesc.copyCross — got snap of {} bytes", snap.len());
+        assert!(snap.contains("_copyBytes(srcScheduler.memory, srcPtr,"),
+                "pump must fall back to _copyBytes cross-memory memcpy (srcScheduler.memory, srcPtr) when copyCross absent — got snap of {} bytes", snap.len());
+        assert!(snap.contains("dstScheduler.memory, dstPtr, _elSize)"),
+                "pump _copyBytes fallback must terminate with (dstScheduler.memory, dstPtr, _elSize) — got snap of {} bytes", snap.len());
+    }
 }
