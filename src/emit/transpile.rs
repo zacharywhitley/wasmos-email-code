@@ -865,6 +865,18 @@ pub(crate) enum WitPrimType {
         disc_size: u32,
         payload_off: u32,
     },
+    /// Phase C C6h — error-context handle at a cross-scope boundary.
+    /// Structurally a flat 4-byte u32 handle at align 4 (identical
+    /// wire shape to Scalar{4,4,false}), but a distinct variant so
+    /// the elemDesc factory can dispatch to `_bridgeErrorContext` for
+    /// cross-memory transfers (which must bump the refcount on
+    /// `_errCtxRefcountTable` before the memcpy so both peers can
+    /// independently `error-context.drop`). Same-memory `copy` is a
+    /// verbatim 4-byte handle memcpy — no refcount bump needed for
+    /// a within-scope rendezvous (writer relinquished ownership, reader
+    /// gained it, single handle throughout). See
+    /// docs/design-async-phase-c6h-error-context-bridge.md §2.
+    ErrorContext,
     /// Any other compound WIT type. Trampoline emitter degrades.
     Aggregate,
     /// Phase C C6d — future/stream endpoint at a cross-scope boundary.
@@ -2000,6 +2012,11 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
     type DefinedMap = HashMap<u32, WitPrimType>;
 
     fn prim_to_wit(p: &PrimitiveValType) -> WitPrimType {
+        // C6h: `_ => Aggregate` fall-through is now unreachable (every
+        // wasmparser 1.254 PrimitiveValType variant has an explicit arm),
+        // but keep it as a forward-compat guard for any future wasmparser
+        // primitive.
+        #[allow(unreachable_patterns)]
         match p {
             PrimitiveValType::Bool
             | PrimitiveValType::S8
@@ -2025,6 +2042,11 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                 WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: true }
             }
             PrimitiveValType::String => WitPrimType::String,
+            // Phase C C6h — error-context resolves at the walker's
+            // wasmparser-typed entry point so `future<error-context>` /
+            // `stream<error-context>` payloads reach the factory's real
+            // WitPrimType::ErrorContext arm (and not the no-op stub).
+            PrimitiveValType::ErrorContext => WitPrimType::ErrorContext,
             _ => WitPrimType::Aggregate,
         }
     }
@@ -8524,7 +8546,11 @@ fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
             WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: true }
         }
         Type::String => WitPrimType::String,
-        Type::ErrorContext => WitPrimType::Aggregate,
+        // Phase C C6h — error-context reaches the factory's real
+        // WitPrimType::ErrorContext arm on the sig-typed extractor
+        // path so future<error-context> payloads emit _bridgeErrorContext
+        // via copyCross instead of degrading to the no-op stub.
+        Type::ErrorContext => WitPrimType::ErrorContext,
         Type::Id(id) => {
             let td = ctx.typedef(*id);
             match &td.kind {
@@ -8696,6 +8722,22 @@ fn emit_cross_scope_trampoline_body(
                 // above), not at ARG position — arg-side guarding
                 // creates a boundary-per-boundary tax with no gain when
                 // the callee already refuses invalid discriminants.
+                translated_arg_names.push(format!("_a{}", src_cursor));
+                src_cursor += 1;
+            }
+            WitPrimType::ErrorContext => {
+                // Phase C C6h — error-context ARG. Canonical flat
+                // encoding: a single i32 slot carrying the handle
+                // number. The refcount table `_errCtxRefcountTable`
+                // lives at module scope (shared across memories), so
+                // a bare arg-position handle is valid on both sides
+                // without re-mint or bridge. Cross-scope refcount
+                // discipline for future/stream ENDPOINT payloads is
+                // handled by `_bridgeErrorContext` at rendezvous time
+                // (see the Endpoint arm below and §2 of the C6h
+                // design doc); direct arg-position pass-through never
+                // duplicates the handle across scopes, so no bump is
+                // needed here.
                 translated_arg_names.push(format!("_a{}", src_cursor));
                 src_cursor += 1;
             }
@@ -9559,6 +9601,12 @@ fn wit_prim_scalar_from_type(ty: &wit_parser::Type) -> WitPrimType {
         // _copyString via copyCross so future<string> / stream<string>
         // payloads cross the memory boundary correctly.
         Type::String => WitPrimType::String,
+        // Phase C C6h — error-context reaches the factory's real
+        // WitPrimType::ErrorContext arm on the ctx path so
+        // future<error-context> / stream<error-context> payloads emit
+        // _bridgeErrorContext via copyCross instead of degrading to
+        // the no-op stub.
+        Type::ErrorContext => WitPrimType::ErrorContext,
         _ => WitPrimType::Aggregate,
     }
 }
