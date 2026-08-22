@@ -339,4 +339,52 @@ Post-arc discipline for the Verify agent:
 
 ## §11. POST-VERIFY OUTCOME
 
-_(to be filled in after Step 4 lands — placeholder per house style)_
+**Landing summary.** Two of four planned steps landed clean:
+- `a7fdb6f` Step 1 — emit-side pack in `emit_future_or_stream_new_dispatch`. Final diff: 17 LoC changed in `src/emit/transpile.rs` (Fence #RF-6 ≤ 20 satisfied — initial doc-comment expansion overshot at 24 LoC and was trimmed to a single-paragraph block).
+- `104d657` Step 2 — three Layer-1 tests. Test 3 (`p3_c8_runtime_fixup_1_predecessor_arcs_hold`)'s WAT-side assertion needed adaptation: the raw substring `(import "mem" "memory" (memory 1))` occurs THREE times in `tests/fixtures/wat/45-runtime.wat` because line 19 contains it inside a header comment (`;;   `). The impl agent adapted the assertion to require six-space core-module indentation (`      (import ...)`), which excludes the comment line and matches exactly the two real canon-import clauses at lines 59 and 172. Semantic Fence #2 (C8-wat-fixup preserved) still verified.
+
+**Steps 3 & 4 DEFERRED — DEFECT #4 SURFACED.**
+
+Step 1's fix is verifiably correct at runtime: re-running `cargo test --test roundtrip composed_async_scalar_u32_round_trip -- --ignored --nocapture` with Steps 1+2 in place NO LONGER throws the `SyntaxError: Cannot convert 1,2 to a BigInt` — the wire-boundary BigInt pack works as designed.
+
+However, a FOURTH runtime-stage defect surfaces immediately after the BigInt fix:
+
+```
+Error: task.return in state 0
+    at Task.taskReturn (…/45-runtime.mjs:842:15)
+    at _bag['[task-return]'] (…/45-runtime.mjs:1971)
+    at prod_mod.produce (wasm-function[4]:0xd0)
+    at ← cons_mod.do_work (wasm-function[3]:0x9e)
+    at ← lowered_produce host closure
+    at ← Scheduler.callAsyncExport
+```
+
+The producer task invokes `task.return` (via the emitted `_bag['[task-return]']` bag entry), which dispatches to `Scheduler.taskReturn` → `Task.taskReturn`. The Task instance's state machine reports state 0 ("not started" / "invalid"), so `Task.taskReturn` refuses the call. Root cause is orthogonal to the wire-boundary pack: likely a task-lifecycle wiring issue in the async-lift adapter, the WAT's producer control flow, or `Scheduler.callAsyncExport` failing to transition the callee task's state before invoking the wasm.
+
+**Steps 3 & 4 status:**
+- **Step 3 (un-ignore `composed_async_scalar_u32_round_trip`)** — NOT COMMITTED. Committing would leave `main` red, violating the standing no-red-main rule. Impl agent correctly refused per work rule #9.
+- **Step 4 (§11 close-out)** — this fixup fulfills the §11 requirement post-mortem, documenting the deferral rather than the clean-landing outcome the placeholder originally anticipated.
+
+**New follow-up arc: C8-runtime-fixup-2** — Task #45 tracks the `task.return in state 0` defect. Once resolved, un-ignoring `composed_async_scalar_u32_round_trip` becomes atomic on that arc (BOTH scalar-u32 AND POD-aggregate round-trip tests un-ignore together per C8-stacking-a Fence #SA-6).
+
+**Fences held:**
+- #1 (CONTRACT) — pack contract emitted and Layer-1-locked.
+- #2 (NO REGRESSION of C8-emit-fixup + C8-wat-fixup) — 3 preceding-arc tests pass; WAT-import grep-count == 2 satisfied.
+- #RF-3 (Scheduler methods unchanged) — `git diff main..HEAD -- src/marshal.rs | wc -l` == 0.
+- #RF-4 (snapshots byte-identical) — `cargo test --test snapshots` reports zero drift.
+- #RF-5 (`p3_c6d_*` legacy tests) — both still pass.
+- #RF-6 (LoC bound) — 17 diff LoC ≤ 20.
+- #RF-7 (public API) — untouched.
+- #RF-9 (no new fixtures) — clean.
+
+**Fences NOT held (deferred to C8-runtime-fixup-2):**
+- #RF-8 (Round-trip un-ignored and passing) — Step 3 deferred; test still `#[ignore]`d citing C8-runtime-fixup-1 blocker (will be updated to cite C8-runtime-fixup-2 when merged, but the current wording remains accurate — this arc is still the necessary predecessor).
+
+**Sub-lesson:** the C-series defect cascade is one-per-arc. C8 surfaced #1 → C8-emit-fixup fixed #1, surfaced #2 → C8-wat-fixup fixed #2, surfaced #3 → C8-runtime-fixup-1 (this arc) fixed #3, surfaced #4 → C8-runtime-fixup-2 (Task #45) will fix #4. Each fix un-blocks the NEXT symptom on the round-trip execution path. The design-time Step 3 acceptance-criteria expectation (Step 1+2 → passing round-trip) proved too optimistic; future runtime-fixup arcs should EXPLICITLY plan for the possibility that the fix un-blocks a further downstream defect and leave Step-3 un-ignore as an OPTIONAL close-out contingent on the round-trip going green under the fix alone. Consider making this pattern explicit in future runtime-fixup design templates: an "un-ignore-if-clean" branch in the step list rather than a mandatory Step 3.
+
+**Post-arc test tallies (Steps 1+2 landed):**
+- `cargo test` full suite: 110+29+3+4+6+3+10+1+64+53+27 pass; 1 ignored (round-trip); 0 failed.
+- `cargo test --features asyncify`: 65 snapshot pass; 0 failed.
+- `cargo test --test snapshots`: 64 pass, zero drift.
+
+**Recommended merge posture:** Steps 1+2 are independently correct and lock the wire-boundary pack contract for all future runtime fixtures. Merging without Step 3 is strictly better than the pre-arc state (BigInt defect fixed at emit, Layer-1 tests lock the pack, C8-emit-fixup + C8-wat-fixup regression guarded). C8-runtime-fixup-2 will land Step 3 as its own close-out.
