@@ -427,4 +427,39 @@ No files touched — this is the merge-prep gate:
 
 ## §11. POST-VERIFY OUTCOME
 
-*Filled in by impl agent after Step 5 lands. Expected outcome: all five steps green; three new Layer-1 tests pass; new `composed_async_record_12_transpile_ok` passes; new `composed_async_record_12_round_trip` reports `ignored` citing Task #45; snapshot suite gains one entry with zero drift on any other snapshot; `cargo test --features asyncify` passes with no new failures. If any fence breaches, split the fix into a follow-up arc (do NOT expand scope mid-flight — Task #45 for round-trip execution; C8-stacking-c for string payloads; C8-stacking-d for larger POD-aggregates if needed).*
+**Landed clean.** All five steps executed in order per the design; every fence held.
+
+- Step 1: fixture WAT (~218 LoC), .wasm blob (1825 bytes), blessed snapshot (2079 lines), snapshot-suite wiring line — landed as one commit.
+- Step 2: Node driver (~90 LoC), two additive round-trip tests (transpile-ok non-ignored, round-trip #[ignore]d citing Task #45).
+- Step 3: three additive Layer-1 tests in src/emit/mod.rs — all pass.
+- Step 4: full verification sweep (cargo check green in default + asyncify; full cargo test green; cargo test --features asyncify green; every fence tripwire clean).
+- Step 5: this §11 update.
+
+**Test outcomes:**
+- `cargo test --lib p3_c8_stacking_b_` → 3 passed / 0 failed / 0 ignored.
+- `cargo test --test snapshots composed_async_record_12_runtime` → 1 passed.
+- `cargo test --test roundtrip composed_async_record_12_transpile_ok` → passed (non-ignored).
+- `cargo test --test roundtrip composed_async_record_12_round_trip` → ignored (Task #45 blocker, as designed).
+- `cargo test --test snapshots` → 67 passed / 0 failed / 0 ignored (zero drift on 66 pre-existing + 1 new fresh bless).
+- `cargo test --features asyncify --test snapshots` → 68 passed / 0 failed / 0 ignored.
+- `cargo test` (full) → all suites green; 3 total round-trip tests `#[ignore]`d (scalar + POD-8 + POD-12; all blocked on Task #45 / C8-runtime-fixup-2).
+
+**Fence-tripwire audit:**
+1. `git diff main..HEAD -- src/emit/transpile.rs | wc -l` → 0 (Fence #SB-1).
+2. `git diff main..HEAD -- src/marshal.rs | wc -l` → 0 (Fence #SB-2).
+3. `git diff main..HEAD -- Cargo.toml Cargo.lock | wc -l` → 0.
+4. `git status tests/expected/` → only `47-composed-async-record-12-runtime/` added; ZERO pre-existing modifications (Fence #SB-3 / #SB-5).
+5. File inventory matches Fence #SB-4 exactly (design doc + WAT + .wasm + snapshot dir + driver + tests/snapshots.rs mod + tests/roundtrip.rs mod + src/emit/mod.rs mod = 8 paths).
+6. `rg -c '\(type \$rec_triple \(tuple u32 u32 u32\)\)' tests/fixtures/wat/47-composed-async-record-12-runtime.wat` → 2 (producer + consumer); `rg -c '\(record ' tests/fixtures/wat/47-composed-async-record-12-runtime.wat` → 0 (Fence #SB-7).
+7. Snapshot 12-byte tripwires (Fence #SB-9):
+   - `rg -c '_copyBytes\(m, src, m, dst, 12\)' tests/expected/47-composed-async-record-12-runtime/root.mjs` → 2.
+   - `rg -c '_copyBytes\(m, val, m, dst, 12\)' tests/expected/47-composed-async-record-12-runtime/root.mjs` → 2.
+   - `rg -c 'size: 12, align: 4' tests/expected/47-composed-async-record-12-runtime/root.mjs` → 2.
+   - `rg -c 'size: 12, align: 8' tests/expected/47-composed-async-record-12-runtime/root.mjs` → 0.
+
+**Minor drift note (harmless):**
+- Design §6 anti-fence #5 predicts `rg -c '#\[ignore.*Task #45' tests/roundtrip.rs` == 1 and `#\[ignore.*C8-runtime-fixup-1` count == 2. Actual counts are 2 and 3 respectively, but the extra hit in each case is a comment line that references `#[ignore]d` textually rather than an `#[ignore = ...]` attribute. Attribute-only counts are 1 Task #45 + 2 C8-runtime-fixup-1 as designed (verified via `rg -n '#\[ignore' tests/roundtrip.rs` → 3 attribute lines total).
+
+**Follow-ups:**
+- Task #45 (C8-runtime-fixup-2) will un-ignore all three round-trip tests (`composed_async_scalar_u32_round_trip`, `composed_async_record_pod_round_trip`, `composed_async_record_12_round_trip`) atomically.
+- C8-stacking-c (fixture 48-composed-async-string-runtime; `future<string>` payload) remains the next arc in the stacking sequence.
