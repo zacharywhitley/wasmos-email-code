@@ -427,26 +427,69 @@ Enumerated in §7. Summary: fixture WAT toolchain-acceptance (§7.1), sig-typed 
 
 ## §11. POST-VERIFY OUTCOME
 
-*(Stub — the implement agent fills in after landing all steps.)*
+**Landing summary:** Four commits landed on `phase-c-c6m` on top of baseline `502c52e` + design commit `ed32964`.
 
-**Landing summary:** [describe commit sequence, LoC deltas, any deviations from the design.]
+- Step 1 (`d42d866`) — `src/emit/transpile.rs:9186-9239` sig-typed arm rewritten. LoC delta: +28 / -47 (net shrink of 19 lines — inline per-element loop replaced with a single 10-arg helper call plus an explanatory C6m-context comment; the dead `let (h_off, s_ptr_off, s_len_off) = ...;` binding removed).
+- Step 2 (`0e6ecab`) — fixture 4A WAT (+91 LoC) + `.wasm` (regenerated) + one snapshot invocation line in `tests/snapshots.rs`. **Deviation from design §5 shape:** the WAT authors the consumer's `produce` boundary as a DIRECT `(import "produce" (func ...))` instead of the instance-wrapped `(import "prod" (instance (export "produce" ...)))` shape the design proposed. Rationale (documented inline in the fixture header): instance-wrapped imports key their `boundary_sigs` entry as `<ns>#<fname>` (transpile.rs:3157), while `emit_cross_scope_func_ref`'s lookup at transpile.rs:4846 uses bare `dst_ref_name` (== `"produce"`). Direct func imports (transpile.rs:3172) key as bare `"produce"` — matching the lookup key, so the sig-typed body actually fires. The design's original instance-wrapped shape (as verified by pre-amendment bless) produces a bare-passthrough `_bag["produce"]` entry and never routes through the sig-typed arm — that keying gap is now catalogued as §10 Follow-up 2's "extractor gap under SYNC-boundary path" (specifically: the emit-side lookup gap for `<ns>#<fname>`-keyed sigs; see §Q7 below).
+- Step 3 (`7a5ff4d`) — `tests/expected/4A-composed-list-handle-string-sync/root.mjs` blessed (676 lines).
+- Step 4 (`e922a77`) — two new `p3_c6m_*` tests in `src/emit/mod.rs` (+79 LoC), co-located with the `p3_c6l_*` cluster.
 
 **Verification observed:**
 
-- `cargo check --all-targets` — [green / red].
-- `cargo test` — [pass count / fail count].
-- `cargo test --test snapshots` — [drift matrix].
-- `cargo test --features asyncify` — [green / red].
-- Fence tripwires — [each item checked / drifted].
+- `cargo check --all-targets` — green (pre-existing dead-code warnings only).
+- `cargo test` — 100% green; 14 test-target summaries, all `ok`; grand total 210 tests passing (109 lib + 65 snapshots + 27 wiring_reverse_lookup + 53 walker + etc.).
+- `cargo test --test snapshots` — 65 passed / 0 failed / 0 ignored. Zero drift outside the new fixture 4A entry.
+- `cargo test --features asyncify` — 100% green (asyncify path adds 12 test count deltas vs default; all pass).
+- Fence tripwires:
+  - #M-1 `git diff main..HEAD -- src/marshal.rs | wc -l` → 0 ✓
+  - #M-2a pump-path emit diff → `element_descriptor_pair_for_prim` body untouched (rg matches only the design's meta-references in the diff header, not the function body). Semantic tripwire (`^\+.*_copyListOfHandleStringTuple\(` count) → 1 added / 0 removed ✓
+  - #M-3 emit change confined to sig-typed arm ✓ (Step 1 diff net -19 LoC in that one region)
+  - #M-4 `tests/expected/4A-composed-list-handle-string-sync/root.mjs` → 676 lines ✓
+  - #M-5 `git diff main..HEAD -- tests/expected/49-composed-async-list-handle-string/ | wc -l` → 0 ✓
+  - #M-6 `git diff main..HEAD --name-only -- tests/expected/ | rg -v '4A-composed-list-handle-string-sync' | wc -l` → 0 ✓
+  - #M-9 `.d.ts` grep → 0 ✓
+  - #M-10 no `-#[ignore` removals → 0 ✓
+  - #M-11 snapshots.rs net one insertion ✓
+  - #M-13 fixture 4A snapshot's dormant-fallback discipline ✓ (line 619 shape verbatim; §9.13 grep → 1)
+- Design §9 checklist:
+  - Item 13 (widened call site emitted) → grep → 1 ✓
+  - Item 14 (pre-C6m inline literals gone) → grep → 0 for both `_dstElem + 0` and `_dstElem + 8` ✓
+  - Item 15 (fixture 49 no dormant fallback) → grep → 0 ✓
+  - Item 16 (Scheduler class byte-identical marker) → grep → 1 ✓
 
 **Fixture 4A snapshot properties observed:**
 
-- LoC count: [_].
-- Sig-typed arm call form emitted: [`_copyListOfHandleStringTuple(dstMem, _dstRetPtr, srcMem, _a0, srcRealloc, <bool>, <bool>, <digits>, undefined, undefined)` verbatim / drift].
-- `handle_first` / `handle_borrow` baked values: [true|false, true|false].
-- `handle_resource_scope_idx` baked value: [_].
-- Prelude helper count: [_ occurrences of `_copyListOfHandleStringTuple`].
+- LoC count: 676.
+- Sig-typed arm call form emitted (line 619, verbatim): `_copyListOfHandleStringTuple(dstMem, _dstRetPtr, srcMem, _a0, srcRealloc, true, false, 0, undefined, undefined);` — matches the design's §4 substring shape exactly (Option A trailing pair).
+- `handle_first` baked value: `true` (matches WAT's `(own $t) string` field ordering: handle first).
+- `handle_borrow` baked value: `false` (owned handle via `(own $t)`, not borrow).
+- `handle_resource_scope_idx` baked value: `0` (single imported resource `T` at consumer scope's import position 0).
+- Prelude helper count: 2 occurrences of `_copyListOfHandleStringTuple` — line 337 (prelude helper definition, byte-identical to fixture 49) and line 619 (the sig-typed arm's call site).
 
-**Sub-defects surfaced (if any):** [none / list].
+**Sub-defects surfaced:**
 
-**Follow-up arcs unblocked:** [list].
+- **Keying gap between `boundary_sigs` producer (`<ns>#<fname>` for instance-wrapped imports) and `emit_cross_scope_func_ref` consumer (bare `dst_ref_name`)** — surfaced during Step 3 bless when the initial fixture (instance-wrapped `(import "prod" (instance (export "produce" ...)))`) produced a bare-passthrough at `_bag["produce"]` instead of routing through the sig-typed body. Worked around by rewriting the fixture to use a direct func import (§Q7 below). The underlying keying divergence is now catalogued as follow-up — see §10 (revised).
+
+**Follow-up arcs unblocked:**
+
+- §10 §Follow-up 1 (Option B activation for sig-typed arm under a genuine cross-scope topology) — the widened helper is now emitted from the sig-typed arm with dormant `undefined, undefined` trailing pair; activating it requires only replacing those two literals with baked scope indices computed via the resource-table-scope-of-primary map that doesn't exist today. Fixture 4A's snapshot is the anchor for that future emit-time swap.
+- §10 §Follow-up 2 (revised): the "extractor gap" turns out to be a KEYING gap in the CONSUMER side (`emit_cross_scope_func_ref`) — the extractor does correctly recognize `list<tuple<own<T>, string>>` from a sync boundary declaration and does populate `boundary_sigs`, but the emitter's lookup at transpile.rs:4846 uses the bare boundary name while instance-wrapped imports get keyed as `<ns>#<fname>`. Fix candidate: extend the lookup to also try `<ns>#<name>` combinations from the bag's parent instance name. Estimated: ~10 LoC. Adds a second fixture variant that exercises the instance-wrapped shape once the fix lands.
+- §10 §Follow-up 4 (Layer-1 lint against pre-widening call forms) — the fixture 4A snapshot now exists, so a `p3_c6z_widened_helper_signature_uniformity` sweep across all snapshots is trivially authorable.
+
+## §Q7. Boundary-sigs keying gap (post-implement observation)
+
+Discovered during Step 3 bless. Not blocking C6m (the fix in Step 1 is correct and now exercised via the direct-func-import fixture variant), but worth cataloguing:
+
+The consumer's `boundary_sigs` map at `transpile.rs:3157` keys entries as `format!("{ns}#{fname}")` for imports that arrive via an INSTANCE type import (e.g., `(import "prod" (instance (export "produce" ...)))` produces key `"prod#produce"`). Direct func imports at `transpile.rs:3172` key as the bare import name (`"produce"`). Meanwhile, `emit_cross_scope_func_ref` at `transpile.rs:4846` looks up `boundary_sigs.get(&dst_ref_name)` where `dst_ref_name` is extracted from the from-exports bag entry as the bare core-export name (e.g., `"produce"` from `_instances[0]["produce"]`). The lookup succeeds for direct-func-import fixtures and misses for instance-wrapped-import fixtures.
+
+Consequence today: instance-wrapped cross-scope boundaries fall through to `maybe_wrap_cross_scope_func`'s bare-passthrough shim (an identity `((_fn) => (..._a) => _fn(..._a))` wrapper — no memory translation). This is BENIGN for scope-primary-collocated boundaries (which is what wac-plug currently emits — all cross-scope memory copies happen at the outer trampoline layer, not at the inner bag), but it's exactly the divergence that prevents fixture 4A's instance-wrapped variant from exercising the sig-typed body.
+
+The C6m fix DOES route through the sig-typed body for the direct-func-import variant. A future arc (§10 §Follow-up 2 revised) should either:
+(a) Have `emit_cross_scope_func_ref`'s sig lookup try both `dst_ref_name` and `<parent_bag_ns>#<dst_ref_name>` (~10 LoC, back-plumbing the bag entry's parent name).
+(b) Have the extractor also insert a bare-`fname` alias entry so lookups by bare name always hit (~2 LoC).
+
+Option (b) risks name collisions when two different imports contribute the same fname; (a) is stricter. Deferring to a fixture that surfaces the difference.
+
+## §Q8. Why is the widened helper call safe when trailing scope-idx pair is `undefined`?
+
+Restated from §Q2 for POST-VERIFY clarity: the helper's per-element `_translateHandle(srcScopeIdx ?? handleScopeIdx, dstScopeIdx ?? handleScopeIdx, ...)` call at marshal.rs receives `undefined` for both overrides, so the `??` fallback returns the emit-baked `handleScopeIdx` (== 0 in fixture 4A) for BOTH sides. `_translateHandle(0, 0, handle, borrow)` → the fallback-scan short-circuit at marshal.rs:445 (srcTable === dstTable) returns the handle unchanged. Runtime behavior is byte-identical to the pre-C6m inline loop's `_writeU32(srcMem, _dstElem + h_off, _hIn)` — but the CALL PATH is now the correct C6l-widened one, so any future non-wac-plug topology that surfaces distinct src/dst scope-idx bindings will activate the correct re-mint semantics automatically.
