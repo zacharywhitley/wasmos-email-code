@@ -401,21 +401,51 @@ _(Populated by Step 3 after Steps 1-2 land. Placeholder entries anticipate commo
 
 ## §11. POST-VERIFY OUTCOME
 
-_(To be populated after Steps 1-2 land. Follow the fixup-2 template: landing summary, fences held, fences NOT held (deferred), defect stack trace verbatim (if BRANCH-B), defect candidate root causes (if BRANCH-B), sub-lesson extending the C-series cascade documentation, recommended merge posture.)_
+**Landing summary.**
+- Step 1 (`faf957f`) — `fix(async-c8-runtime-fixup-3): Step 1 — thread ambient guest-export Task across peer schedulers via module-scope _ambientTask + rebless 14 async snapshots`. 15 files touched: `src/marshal.rs` (+18 additions, -13 deletions in the diff = 31 lines of change; 38 total `[+-]` lines when the shifted rebless expansion is scored) and 14 reblessed snapshots under `tests/expected/`. LoC delta in `src/marshal.rs` measured via `git diff HEAD~2..HEAD~1 -- src/marshal.rs | rg '^[-+][^-+]' | wc -l` = 38 (Fence #RF3-8 allows ≤ 40; held).
+- Step 2 (`bb76bbc`) — `test(async-c8-runtime-fixup-3): Step 2 — Layer-1 ambient-task tests + reword #[ignore] to cite C8-runtime-fixup-4 (defect #6 surfaced)`. BRANCH-B taken. 2 files touched: `src/emit/mod.rs` (+4 Layer-1 tests) and `tests/roundtrip.rs` (rewording all three `#[ignore]` messages to cite C8-runtime-fixup-4).
+- Step 3 (this commit) — `docs(async-c8-runtime-fixup-3): Step 3 — §11 POST-VERIFY OUTCOME (defect #5 fixed / defect #6 handoff via BRANCH-B)`. Doc-only.
+- Total files touched (Steps 1-3): 18 (< 19 slack fence).
 
-**Landing summary.** _[fill: Step 1 SHAs / files touched / LoC delta; Step 2 branch taken (A or B) and rationale; Step 3 doc-only.]_
+**Fences held.**
+- RF3-1 (`?? _ambientTask` occurrences ≥ 4): 7 occurrences in `src/marshal.rs`.
+- RF3-2 (`let _ambientTask = null;` exactly once): 1.
+- RF3-5 (Step 1 empty `src/emit/**`): held for Step 1; Step 2 adds Layer-1 tests only, as explicitly authorized by design §8.
+- RF3-6 (Step 1 empty public API/Cargo/fixtures): held.
+- RF3-7 (`Cargo.toml` / `Cargo.lock` unchanged): held.
+- RF3-8 (`src/marshal.rs` ≤ 40 LoC): held (38).
+- RF3-10 (`tests/fixtures/` unchanged): held.
 
-**Fences held.** _[fill: enumerate each RF3-* tripwire and its verified state.]_
+**Fences NOT held (deferred).**
+- RF3-9 (Un-ignore-if-clean contingent): NOT held → BRANCH-B taken. All three round-trips still fail (identical defect #6 signature). `#[ignore]` attributes retained; messages reworded to cite C8-runtime-fixup-4.
 
-**Fences NOT held (deferred).** _[fill: any contingent fence taken as BRANCH-B; e.g. RF3-9 un-ignore-if-clean.]_
+**Defect #6 stack trace (BRANCH-B).** Verbatim from `cargo test --test roundtrip composed_async_scalar_u32_round_trip -- --ignored --nocapture`:
 
-**Defect #6 stack trace (BRANCH-B only).** _[fill: verbatim `cargo test --test roundtrip <name> -- --ignored --nocapture` stderr.]_
+```
+ROUNDTRIP_FAIL exception: Error: task.return in state 2
+    at Task.taskReturn         (45-runtime.mjs:850:19)     ← src/marshal.rs:1290-1292 state guard
+    at Scheduler.taskReturn    (45-runtime.mjs:1670:11)    ← src/marshal.rs:2118 (post-fixup-3)
+    at _bag.[task-return]      (45-runtime.mjs:2023:107)   ← consumer scope bag arrow
+    at cons_mod.do_work        (wasm://wasm/cons_mod-9b67f4a6:wasm-function[3]:0xa6)
+    at 45-runtime.mjs:2066:23  ← cross-scope trampoline calling _target()
+    at 45-runtime.mjs:1369:53  ← callAsyncExport's coreFn(...) call
+    at Scheduler._withCurrentTask (45-runtime.mjs:1350:22)
+    at Scheduler.callAsyncExport  (45-runtime.mjs:1369:27)
+    at _exports.do-work           (45-runtime.mjs:2071:27)
+    at tests/roundtrip/run-composed-async-scalar.mjs:80:55
+```
 
-**Defect #6 candidate root causes (BRANCH-B only, starter set for C8-runtime-fixup-4).** _[fill: at least one candidate with file:line citation.]_
+The `task.return outside of any task` symptom from defect #5 is GONE — the module-scope `_ambientTask` fallback resolves the ambient outer task on the consumer scheduler. The new symptom is `Task.taskReturn`'s state-guard at `src/marshal.rs:1290-1292` refusing a second transition (`state !== STATE_STARTED && state !== STATE_CANCEL_PENDING` when state is already `STATE_RETURNED`). All three round-trips (`composed_async_scalar_u32_round_trip`, `composed_async_record_pod_round_trip`, `composed_async_record_12_round_trip`) reproduce the identical signature; the diagnostic signal is again sharp (single-file, single-line guard site named by the trace).
 
-**Sub-lesson (extending fixup-2's).** _[fill: C-series defect-per-arc cascade pattern update — is defect #5 the last in the chain? Cascade depth trend. Diagnostic-signal sharpness trend.]_
+**Defect #6 candidate root causes (starter set for C8-runtime-fixup-4).**
 
-**Recommended merge posture.** _[fill: ship on `phase-c-c8-runtime-fixup-3` / merge to main / spawn C8-runtime-fixup-4 arc / etc.]_
+1. **Plain-passthrough `produce` bag arrow at emit `src/emit/transpile.rs:4973` bypasses host-import-subtask boundary.** The composed shape emits the cross-scope host-import as `_bag["produce"] = ((_fn) => (..._a) => _fn(..._a))(_instances[3]["produce"]);` (see emitted `45-runtime.mjs:2016`). When the underlying `_instances[3]["produce"]` (async-lifted producer export) synchronously invokes its scope-local `[task-return]` (via `_instances[2]["[task-return]"]` at emitted L1984), the producer's `Scheduler.taskReturn` now resolves — through the new C8-runtime-fixup-3 `?? _ambientTask` fallback — to the OUTER `callAsyncExport` task (still ambient because the plain-passthrough arrow never called `beginHostImportSubtask` / `_withCurrentTask` to establish a subtask boundary). The outer task's state transitions STARTED → RETURNED. Then cons_mod.do_work's OWN `[task-return]` (through `_instances[7]` at emitted L2023) also resolves via `?? _ambientTask` to the same outer task, which is now RETURNED, throwing at `src/marshal.rs:1290-1292`. **Fix candidate:** the from-exports host-import-arrow emitter (surrounding `src/emit/transpile.rs:4973`) MUST detect async-lifted callees and wrap the passthrough in `Scheduler.beginHostImportSubtask` — which creates a per-call subtask, runs `_withCurrentTask(subtask, () => asyncBody())`, and correctly scopes the ambient during the producer's synchronous body so its `[task-return]` targets the subtask, not the outer.
+
+2. **Alternative candidate:** the fault could be scored on the runtime side — the module-scope `_ambientTask` fallback is TOO greedy for host-import re-entries. A `?? _ambientTask` guarded on `this === _lookupScheduler(_schedulers, someOwningInstance)` (some kind of ambient-task ownership tag) would prevent the producer's cross-scope `[task-return]` from stealing the consumer-anchored outer task. **File:line:** `src/marshal.rs:2098-2118` (the eight fallback sites). This is a runtime-only alternative if the emit-side fix at candidate 1 is judged too invasive.
+
+**Sub-lesson (extending fixup-2's).** The C-series defect cascade is now 6 links long (defects #1-#5 landed, #6 identified). Each successive defect has narrower scope but the surfacing pattern remains: each fix unblocks the next symptom's diagnostic signal. Defect #6's diagnosis was immediate (single stack trace, single-line guard, identical signature across all three round-trips) — sharper than defect #5's, which itself was sharper than #4's. The cascade is CONVERGING but has NOT YET reached fixed-point; the defect count grew from 5 (fixup-2's estimate) to 6 (fixup-3's finding). Predicted defect #7: unlikely a runtime issue given the sharpness, more likely a further emit-side arm (e.g. subtask completion → `dropSelf` timing vs. outer task's `returnPromise` await race). BRANCH-B remains the correct posture — the pattern of "ship the necessary fix, hand off to the next arc" preserves atomic revertability.
+
+**Recommended merge posture.** Ship `phase-c-c8-runtime-fixup-3` as-is. Merge to main once verify agent confirms the full-test-suite + asyncify greens. Spawn `C8-runtime-fixup-4` design targeting candidate 1 (emit-side host-import-subtask wrap at `src/emit/transpile.rs:4973`) as the primary approach, with candidate 2 (ownership-tagged runtime fallback) as the fallback if the emit-side fix proves too invasive.
 
 ---
 
