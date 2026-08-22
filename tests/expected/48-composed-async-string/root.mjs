@@ -670,6 +670,23 @@ function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, d
 // scheduler activation.
 const _errCtxRefcountTable = _makeHandleTable();
 
+// Phase C C6h — cross-scope error-context bridge. Reads the 4-byte
+// handle from srcMem[srcOff], bumps the refcount on the shared
+// _errCtxRefcountTable so the dst peer can independently
+// `error-context.drop` without freeing the src's live reference, then
+// memcpies the handle number verbatim into dstMem[dstOff]. Because
+// _errCtxRefcountTable is at module scope (single global table, not
+// per-scheduler), the handle number stays valid across memories — no
+// re-mint needed. See docs/design-async-phase-c6h-error-context-bridge.md §2.
+function _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff) {
+    const h = _readU32(srcMem, srcOff);
+    if (h !== 0) {
+        const e = _errCtxRefcountTable.get(h);
+        if (e) e.refcount++;
+    }
+    _writeU32(dstMem, dstOff, h);
+}
+
 // -----------------------------------------------------------------
 // Phase C P3 scheduler (gated on async_surface_seen).
 //

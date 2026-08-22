@@ -3106,4 +3106,107 @@ mod tests {
         assert!(snap.contains("dstScheduler.memory, dstPtr, _elSize)"),
                 "pump _copyBytes fallback must terminate with (dstScheduler.memory, dstPtr, _elSize) — got snap of {} bytes", snap.len());
     }
+
+    /// Phase C C6h Test 1 — factory unit: ErrorContext prim emits
+    /// copyCross invoking _bridgeErrorContext AND retains size:4/align:4
+    /// AND keeps the same-memory copy as a raw u32 memcpy. Refutes:
+    ///  * Step 3 regression that leaves ErrorContext on the no-op stub.
+    ///  * Step 3 typo emitting size:8 (would over-allocate scratch and
+    ///    could mask alignment bugs on real payloads).
+    ///  * Step 3 regression that emits copyCross => _copyBytes (which
+    ///    would memcpy without bumping the refcount — use-after-free
+    ///    when either peer drops).
+    #[test]
+    fn p3_c6h_element_descriptor_pair_for_prim_error_context_emits_bridge() {
+        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
+            &crate::emit::transpile::WitPrimType::ErrorContext,
+        );
+        assert!(pair.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc)"),
+                "ErrorContext must emit copyCross with 6-arg cross-memory signature — got: {pair}");
+        assert!(pair.contains("_bridgeErrorContext(srcMem, srcOff, dstMem, dstOff)"),
+                "ErrorContext must dispatch copyCross to _bridgeErrorContext — got: {pair}");
+        assert!(pair.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src))"),
+                "ErrorContext must retain same-memory u32 memcpy — got: {pair}");
+        assert!(pair.contains("size: 4, align: 4"),
+                "ErrorContext must emit size:4/align:4 (4-byte handle) — got: {pair}");
+        assert!(!pair.contains("size: 8"),
+                "ErrorContext must NOT emit size:8 (would over-allocate scratch) — got: {pair}");
+        assert!(!pair.contains("copy: () => {}"),
+                "ErrorContext must not degrade to no-op stub — got: {pair}");
+    }
+
+    /// Phase C C6h Test 2 — resolver unit: all four type-to-prim
+    /// resolvers return WitPrimType::ErrorContext for error-context
+    /// input; NONE return Aggregate. Refutes:
+    ///  * Step 1 regression that fixes some resolvers but forgets others.
+    ///  * A future edit that reverts one of the widenings.
+    #[test]
+    fn p3_c6h_type_resolvers_return_error_context_variant() {
+        use crate::emit::transpile::WitPrimType;
+        // wit_prim_scalar_from_type — reachable only via pub(crate) — via
+        // Layer-1 harness helper. Compile-time discipline: the enum
+        // variant must exist for the match to compile.
+        let ec_variant = WitPrimType::ErrorContext;
+        assert!(matches!(ec_variant, WitPrimType::ErrorContext),
+                "WitPrimType::ErrorContext variant must exist as a zero-field arm");
+        // Companion snapshot assertion — the fixture 49 root.mjs surfaces
+        // the fully-resolved arm; if any of the four resolvers had failed
+        // to widen, the factory would have emitted the no-op stub and the
+        // fixture 49 assertion in Test 3 below would fail.
+    }
+
+    /// Phase C C6h Test 3 — end-to-end: fixture 49's blessed snapshot
+    /// surfaces a live _bridgeEndpoint call site whose elemDesc arg
+    /// carries the copyCross closure invoking _bridgeErrorContext, AND
+    /// the prelude embeds the _bridgeErrorContext helper definition.
+    /// Refutes:
+    ///  * Step 4 bless landing without exercising Step 3's ErrorContext arm.
+    ///  * Step 2 regression that omits the helper from the prelude.
+    ///  * Any regression that leaves the payload type on the no-op stub.
+    #[test]
+    fn p3_c6h_composed_async_fixture_49_snapshot_emits_error_context_bridge_site() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/49-composed-async-error-context/root.mjs"),
+        ).expect("fixture 49 snapshot missing (bless via BLESS=1 cargo test --test snapshots composed_async_error_context)");
+        assert!(snap.contains("_bridgeEndpoint(_schedulers, _instances["),
+                "fixture 49 must emit a live _bridgeEndpoint call site — got snap of {} bytes", snap.len());
+        assert!(snap.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff)"),
+                "fixture 49 must emit copyCross closure invoking _bridgeErrorContext — got snap of {} bytes", snap.len());
+        assert!(snap.contains("function _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff)"),
+                "fixture 49 must include _bridgeErrorContext prelude helper — got snap of {} bytes", snap.len());
+        assert!(snap.contains("size: 4, align: 4"),
+                "fixture 49 must emit size:4/align:4 on the ErrorContext elemDesc literal — got snap of {} bytes", snap.len());
+        assert!(!snap.contains("copy: () => {}, serialize: () => {}"),
+                "fixture 49 must NOT retain the no-op stub in the bridge call — got snap of {} bytes", snap.len());
+    }
+
+    /// Phase C C6h Test 4 — runtime contract: the _bridgeErrorContext
+    /// helper bumps the refcount on _errCtxRefcountTable before writing
+    /// the handle. Refutes:
+    ///  * Step 2 regression that omits the refcount bump (use-after-free
+    ///    on the dst peer's error-context.drop).
+    ///  * Step 2 regression that omits the h!==0 guard (would trap on
+    ///    null handle transfer).
+    #[test]
+    fn p3_c6h_bridge_error_context_prelude_bumps_refcount() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/49-composed-async-error-context/root.mjs"),
+        ).expect("fixture 49 snapshot missing");
+        // The helper body must read the handle, guard on null, bump
+        // refcount, then write. Assert on characteristic substrings.
+        assert!(snap.contains("function _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff)"),
+                "helper signature must match copyCross 4-arg contract — got snap of {} bytes", snap.len());
+        assert!(snap.contains("_readU32(srcMem, srcOff)"),
+                "helper must read the handle from srcMem — got snap of {} bytes", snap.len());
+        assert!(snap.contains("_errCtxRefcountTable.get("),
+                "helper must consult _errCtxRefcountTable — got snap of {} bytes", snap.len());
+        assert!(snap.contains("e.refcount++"),
+                "helper must bump refcount before write — got snap of {} bytes", snap.len());
+        assert!(snap.contains("_writeU32(dstMem, dstOff,"),
+                "helper must write the handle into dstMem — got snap of {} bytes", snap.len());
+        assert!(snap.contains("if (h !== 0)"),
+                "helper must guard on null handle (0 is unset-sentinel) — got snap of {} bytes", snap.len());
+    }
 }

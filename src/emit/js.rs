@@ -2017,6 +2017,10 @@ fn wit_type_to_prim(ty: &Type) -> crate::emit::transpile::WitPrimType {
         // WitPrimType::String arm so future<string>/stream<string>
         // payloads on the js.rs consumer-role path emit copyCross.
         Type::String => WitPrimType::String,
+        // Phase C C6h — same rationale as wit_prim_scalar_from_type in
+        // transpile.rs; consumer-role wrap sites see error-context and
+        // emit the real _bridgeErrorContext bridge via copyCross.
+        Type::ErrorContext => WitPrimType::ErrorContext,
         // Complex element types (record, list, ...) still degrade to
         // Aggregate → shared factory emits the no-op closure pair.
         // Aggregate-in-element migration is a post-C6e follow-up.

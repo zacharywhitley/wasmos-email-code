@@ -133,6 +133,7 @@ fn run_input(name: &str, input: &Path, world: Option<&str>) {
 #[test] fn composed_async_record()    { run_transpile_wasm("46-composed-async-record", "46-composed-async-record", Some("root")); }
 #[test] fn composed_async_record_12() { run_transpile_wasm("47-composed-async-record-12", "47-composed-async-record-12", Some("root")); }
 #[test] fn composed_async_string()    { run_transpile_wasm("48-composed-async-string", "48-composed-async-string", Some("root")); }
+#[test] fn composed_async_error_context() { run_transpile_wasm("49-composed-async-error-context", "49-composed-async-error-context", Some("root")); }
 #[test] fn include_basic()         { run_named("50-include-basic",     Some("child")); }
 #[test] fn include_rename()        { run_named("51-include-rename",    Some("child")); }
 #[test] fn include_transitive()    { run_named("52-include-transitive", Some("grandchild")); }
