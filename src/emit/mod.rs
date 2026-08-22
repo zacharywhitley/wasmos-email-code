@@ -2432,6 +2432,100 @@ mod tests {
         );
     }
 
+    /// Phase C C8-runtime-fixup-1 Test 1 — the emitted [future.new]
+    /// dispatch closure MUST pack the Scheduler's two-element
+    /// [readable, writable] return into an i64 BigInt at the wire
+    /// boundary. Wasm import signature is `(result i64)` per the
+    /// P3 canonical ABI; returning the raw array causes
+    /// `BigInt([r, w])` → `BigInt("r,w")` → SyntaxError at runtime.
+    /// Encoding: (writable << 32) | readable, matching the WAT-side
+    /// unpacking at `tests/fixtures/wat/45-runtime.wat:84-95`.
+    /// Refutes:
+    ///   * regression that drops the pack and returns the raw array;
+    ///   * inversion of the pack (readable << 32 | writable) that
+    ///     would silently misroute handles.
+    #[test]
+    fn p3_c8_runtime_fixup_1_future_new_dispatch_packs_i64() {
+        let dispatch =
+            crate::emit::transpile::emit_async_intrinsic_dispatch_future_new_scalar_u32_for_test(3);
+        assert!(
+            dispatch.contains("BigInt(") && dispatch.contains("<< 32n"),
+            "expected FutureNew dispatch to pack pair to i64 BigInt, got: {dispatch}"
+        );
+        // Encoding order MUST place writable in the high 32 (index 1
+        // of the Scheduler's return) and readable in the low 32
+        // (index 0). Match the exact spelling the fix emits.
+        assert!(
+            dispatch.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"),
+            "expected pack `(BigInt(_p[1]) << 32n) | BigInt(_p[0])`, got: {dispatch}"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-1 Test 2 — mirror of Test 1 for
+    /// [stream.new]. Canon `stream.new` also returns `(result i64)`
+    /// per the P3 spec; the shared emit factory handles both.
+    /// Locking the pack for stream.new prevents a future stream-
+    /// runtime fixture from re-surfacing the same defect even though
+    /// the current C8 round-trip only exercises future.new.
+    #[test]
+    fn p3_c8_runtime_fixup_1_stream_new_dispatch_packs_i64() {
+        let dispatch =
+            crate::emit::transpile::emit_async_intrinsic_dispatch_stream_new_scalar_u8_for_test(3);
+        assert!(
+            dispatch.contains("BigInt(") && dispatch.contains("<< 32n"),
+            "expected StreamNew dispatch to pack pair to i64 BigInt, got: {dispatch}"
+        );
+        assert!(
+            dispatch.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"),
+            "expected pack `(BigInt(_p[1]) << 32n) | BigInt(_p[0])`, got: {dispatch}"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-1 Test 3 — negative regression.
+    /// Verifies that C8-emit-fixup's `LATE_BOUND_PREFIX` and
+    /// C8-wat-fixup's `(import "mem" "memory")` pattern remain
+    /// on-tree. If either regresses, this arc's runtime fix is
+    /// necessary but not sufficient — the round-trip would surface
+    /// a different defect. Refutes:
+    ///   * silent revert of C8-emit-fixup's fixed-prefix skip;
+    ///   * silent revert of C8-wat-fixup's memory-host imports.
+    #[test]
+    fn p3_c8_runtime_fixup_1_predecessor_arcs_hold() {
+        // C8-emit-fixup guard.
+        let transpile_src = include_str!("transpile.rs");
+        assert!(
+            transpile_src.contains(
+                "LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""
+            ),
+            "C8-emit-fixup regressed: LATE_BOUND_PREFIX constant missing from \
+             src/emit/transpile.rs — extract_instance_indices skip is gone."
+        );
+        // C8-wat-fixup guard — read the fixture WAT and count imports.
+        // The literal `(import "mem" "memory" (memory 1))` also appears
+        // inside a header-comment example line (starts with `;;   `),
+        // so scope the count to lines with the six-space canon-import
+        // indentation to exclude the comment.
+        let wat = std::fs::read_to_string(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/wat/45-runtime.wat"),
+        )
+        .expect("read 45-runtime.wat");
+        let import_count = wat
+            .matches("      (import \"mem\" \"memory\" (memory 1))")
+            .count();
+        assert_eq!(
+            import_count, 2,
+            "C8-wat-fixup regressed: expected 2 canon `(import \"mem\" \"memory\" (memory 1))` \
+             clauses (one per main core module) at core-module indentation, found {import_count}"
+        );
+        let libc_hits =
+            wat.matches("$prod_libc").count() + wat.matches("$cons_libc").count();
+        assert_eq!(
+            libc_hits, 0,
+            "C8-wat-fixup regressed: found {libc_hits} `$prod_libc` / `$cons_libc` references \
+             — the shared-memory-host pattern renamed them to $prod_mem_host / $cons_mem_host."
+        );
+    }
+
     #[test]
     fn p3_c6e_future_new_dispatch_fail_louds_when_walker_misses() {
         // C6e — the resolver walker is live, but a walker-miss (target
