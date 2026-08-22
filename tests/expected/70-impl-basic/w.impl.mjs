@@ -303,14 +303,29 @@ function _copyListOfString(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
     _writeU32(dstMem, dstOff + 4, l);
 }
 
-// Phase C C6j — cross-memory list<tuple<handle, string>> or
-// list<tuple<string, handle>>. Header at srcOff is (ptr, len); body
-// is `len` per-element 12-byte tuples at align 4. `handleFirst`
-// discriminates (handle at offset 0, string at 4/8) vs (string at
-// 0/4, handle at 8). HANDLE TRANSLATION IS OUT OF SCOPE — the
-// handle field is memcpy-preserved; a future arc widens this to
-// call _translateHandle.
-function _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, handleFirst) {
+// Phase C C6k — cross-memory list<tuple<handle, string>> or
+// list<tuple<string, handle>> with HANDLE TRANSLATION VIA
+// `_translateHandle` — the emit-baked `handleScopeIdx` short-
+// circuits under the wac-plug shared-table lane and re-mints under
+// genuine cross-scope transfer. See
+// docs/design-async-phase-c6k-handle-translation.md §5.
+//
+// Header at srcOff is (ptr, len); body is `len` per-element 12-byte
+// tuples at align 4. `handleFirst` discriminates tuple order (handle
+// at offset 0, string at 4/8) vs (string at 0/4, handle at 8).
+// `handleBorrow` is the WIT-declared own/borrow flag (borrow<T> =>
+// true; own<T> => false). `handleScopeIdx` is the resource type's
+// scope index — baked at emit time from
+// WitPrimType::ListOfHandleStringTuple.handle_resource_scope_idx.
+//
+// Under the wac-plug shared-table lane (the common case for adopt-
+// lane composed components) srcTable === dstTable inside
+// _translateHandle, which short-circuits and returns the handle
+// unchanged — preserving handle identity across the boundary. Under
+// a genuine cross-scope re-mint (a future multi-instance async
+// composition), _translateHandle allocates a fresh dst-scope slot
+// via _rscTableCreate.
+function _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, handleFirst, handleBorrow, handleScopeIdx) {
     const p = _readU32(srcMem, srcOff);
     const l = _readU32(srcMem, srcOff + 4);
     if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
@@ -318,11 +333,11 @@ function _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc
     for (let i = 0; i < l; i++) {
         const eSrc = p + i * 12, eDst = newP + i * 12;
         if (handleFirst) {
-            _writeU32(dstMem, eDst, _readU32(srcMem, eSrc));
+            _writeU32(dstMem, eDst, _translateHandle(handleScopeIdx, handleScopeIdx, _readU32(srcMem, eSrc), handleBorrow));
             _copyString(srcMem, eSrc + 4, dstMem, eDst + 4, dstRealloc);
         } else {
             _copyString(srcMem, eSrc, dstMem, eDst, dstRealloc);
-            _writeU32(dstMem, eDst + 8, _readU32(srcMem, eSrc + 8));
+            _writeU32(dstMem, eDst + 8, _translateHandle(handleScopeIdx, handleScopeIdx, _readU32(srcMem, eSrc + 8), handleBorrow));
         }
     }
     _writeU32(dstMem, dstOff, newP);
