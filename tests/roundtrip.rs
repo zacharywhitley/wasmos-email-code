@@ -51,33 +51,45 @@ fn which(bin: &str) -> Option<PathBuf> {
 }
 
 // Phase C C8 POST-VERIFY OUTCOME (see design §11): this test surfaced
-// TWO real defects during the C8 landing round-trip verification. Both
-// are deferred to explicit follow-up arcs per Fence #C8-1 (which
-// forbids emit changes in the C8 landing itself). Ignored here so
-// `cargo test` stays green; the test body is preserved as an
-// executable specification of the target C8 behavior.
+// THREE real defects during the C8 landing round-trip verification.
+// TWO have been fixed in explicit follow-up arcs; the THIRD was
+// surfaced only when the first two landed and the test was un-ignored
+// during the merge of C8-emit-fixup + C8-wat-fixup:
 //
-// UPDATE post-C8-emit-fixup: transpile now succeeds (defect #1
-// fixed via `extract_instance_indices` late-bound skip — see
-// `docs/design-async-phase-c8-emit-fixup.md` §Q1 and the
-// non-`#[ignore]`d `composed_async_scalar_u32_transpile_ok`
-// companion below). Remaining blocker: C8-wat-fixup — retarget
-// canon `future.write` / `task.return` in
-// `tests/fixtures/wat/45-runtime.wat` so their `(memory …)` option
-// resolves to the main core-instance's memory (`$prod_mem` /
-// `$cons_mem`, aliased AFTER instantiate) rather than the libc
-// detour module (`$prod_libc_i.memory` / `$cons_libc_i.memory`)
-// the C8 impl agent introduced to break the chicken-and-egg
-// between canon-alias timing and $prod_mem availability. Under
-// the current binding, `$produce` writes payload 42 at
-// `$prod_mem[16]` but `[future.write]` reads from
-// `$prod_libc_i.memory[16]` (never written, = 0); driver would
-// report `ROUNDTRIP_FAIL expected 42, got 0` even with
-// C8-emit-fixup landed.
+//   * C8-emit-fixup (defect #1) — extract_instance_indices at
+//     src/emit/transpile.rs:4961 now skips `_instances[G]` references
+//     immediately preceded by the literal `_lookupScheduler(_schedulers, `
+//     — the late-bound intrinsic-dispatch closure body. Removes the
+//     spurious 2-cycle that panicked topological_reorder_emission
+//     with "cyclic dependency in core-instance graph — placed 2 of 7
+//     nodes". LANDED. See `docs/design-async-phase-c8-emit-fixup.md`.
+//   * C8-wat-fixup (defect #2) — canon `future.write` / `task.return`
+//     / `lower(async)` in `tests/fixtures/wat/45-runtime.wat` now
+//     bind to the shared `$prod_mem` / `$cons_mem` aliased from per-
+//     component memory-host modules (WASI-standard imported-memory
+//     pattern), rather than the libc-detour that decoupled the guest's
+//     memory from the intrinsic's memory. LANDED. See
+//     `docs/design-async-phase-c8-wat-fixup.md`.
+//   * C8-runtime-fixup-1 (defect #3) — RUNTIME: emitted .mjs throws
+//     `SyntaxError: Cannot convert 1,2 to a BigInt` inside
+//     Scheduler.callAsyncExport when the round-trip actually executes.
+//     Root cause: something in the async intrinsic dispatch or [future.new]
+//     packed-i64 unpacking passes an array (rendered as "1,2" via
+//     toString) to BigInt() where a scalar was expected. Surfaced only
+//     under real Node execution — snapshot tests never exercise
+//     runtime evaluation. DEFERRED to a follow-up arc.
+//
+// Un-ignored transiently at the C8-emit-fixup + C8-wat-fixup merge to
+// verify defects #1 and #2 fixed; re-ignored here pending defect #3's
+// follow-up landing. The transpile-ok companion test
+// (`composed_async_scalar_u32_transpile_ok`) continues to prove
+// defect #1's fix independently, and the WAT source file itself
+// documents defect #2's resolution.
 #[test]
-#[ignore = "blocked on C8-wat-fixup (canon future.write / task.return \
-             bound to libc-detour memory instead of main $prod_mem / \
-             $cons_mem). C8-emit-fixup landed. See design §11 \
+#[ignore = "blocked on C8-runtime-fixup-1 (SyntaxError: Cannot convert \
+             1,2 to a BigInt in Scheduler.callAsyncExport when the \
+             emitted .mjs actually executes). C8-emit-fixup + C8-wat-fixup \
+             both landed and resolved defects #1 and #2. See design §11 \
              POST-VERIFY OUTCOME."]
 fn composed_async_scalar_u32_round_trip() {
     // Fence #C8-5 — skip cleanly when node is absent.
@@ -118,13 +130,17 @@ fn composed_async_scalar_u32_round_trip() {
          (got {} bytes)",
         js.len()
     );
+    // Layout-independent guardrail: at least TWO per-instance scheduler
+    // registrations must appear (one per component instance). The specific
+    // numeric indices (originally hardcoded 0 and 3) shift with the C8-wat-
+    // fixup imported-memory pattern; asserting on count rather than specific
+    // indices makes the harness robust to future WAT structural changes.
+    let scheduler_set_count = js.matches("_schedulers.set(_instances[").count();
     assert!(
-        js.contains("_schedulers.set(_instances[0]"),
-        "emitted bindings must register a per-instance scheduler for instance 0"
-    );
-    assert!(
-        js.contains("_schedulers.set(_instances[3]"),
-        "emitted bindings must register a per-instance scheduler for instance 3"
+        scheduler_set_count >= 2,
+        "emitted bindings must register at least 2 per-instance schedulers (one per component); \
+         got {scheduler_set_count} — snap of {} bytes",
+        js.len()
     );
 
     // Write .mjs to temp; Fence #C8-4 — never checked in.

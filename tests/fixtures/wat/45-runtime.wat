@@ -10,6 +10,18 @@
 ;; task-return; that fixture is snapshot-testable but NOT round-trip
 ;; executable. See docs/design-async-phase-c8-*.md §Q3.
 ;;
+;; Imported-memory pattern (post C8-wat-fixup):
+;;   Each nested component instantiates a small memory-host core module
+;;   FIRST (`$prod_mem_host` / `$cons_mem_host`, each exporting a single
+;;   1-page memory). Its exported memory is aliased at outer-component
+;;   scope BEFORE any canon alias declares its `(memory …)` option, and
+;;   the main core module IMPORTS that same memory via
+;;   `(import "mem" "memory" (memory 1))`. Guest writes and canonical-
+;;   intrinsic reads therefore hit ONE shared page — resolving the
+;;   original libc-detour defect where `[future.write]` read from a
+;;   different memory than `$produce` had written to. Rationale:
+;;   docs/design-async-phase-c8-wat-fixup.md §Q2.
+;;
 ;; Rebuild:
 ;;   wasm-tools parse \
 ;;     tests/fixtures/wat/45-runtime.wat \
@@ -18,7 +30,33 @@
   (component $producer
     (type $fut_u32 (future u32))
     (type $produce_ty (func async (result $fut_u32)))
+
+    ;; Memory-host core module — instantiated FIRST so its exported
+    ;; memory is visible to canon-alias `(memory …)` options BEFORE the
+    ;; main-module instantiate. The main module imports this same
+    ;; memory below, so the guest and the intrinsics share one page.
+    ;; Per C8-wat-fixup design §Q2 (imported-memory pattern).
+    (core module $prod_mem_host (memory (export "memory") 1))
+    (core instance $prod_mem_i (instantiate $prod_mem_host))
+    (alias core export $prod_mem_i "memory" (core memory $prod_mem))
+
+    ;; Canon aliases — all four intrinsics bind to the shared
+    ;; `$prod_mem`. `task.return`'s `(memory …)` option is functionally
+    ;; benign for the current scalar-handle payload (its parameter IS
+    ;; the u32 handle, no memory dereference), but retained for
+    ;; consistency and future-proofing against non-scalar payloads
+    ;; (design §Q1, tag `latent-safe`).
+    (core func $canon_future_new   (canon future.new $fut_u32))
+    (core func $canon_task_return
+      (canon task.return (result u32) (memory $prod_mem)))
+    (core func $canon_future_write
+      (canon future.write $fut_u32 async (memory $prod_mem)))
+
     (core module $prod_mod
+      ;; Import memory from the outer memory-host so guest stores and
+      ;; canonical-intrinsic loads share one page. Replaces the
+      ;; pre-fixup self-exported `(memory (export "memory") 1)`.
+      (import "mem" "memory" (memory 1))
       ;; Intrinsic imports — the canon-lifted intrinsic core funcs are
       ;; passed in via the `(with "" ...)` instantiate clause below.
       ;; [future.new] returns i64 packed = (writable << 32 | readable).
@@ -26,7 +64,6 @@
       (import "" "[future.new]"   (func $future_new   (result i64)))
       (import "" "[future.write]" (func $future_write (param i32 i32) (result i32)))
 
-      (memory (export "memory") 1)
       (func $realloc (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
         ;; Trivial bump allocator — always returns 16 (fixed scratch slot).
         i32.const 16)
@@ -77,24 +114,9 @@
         i32.const 0)
     )
 
-    ;; Intrinsic canon-lift wiring — outer-scope canon aliases produce
-    ;; the core funcs the module imports. Task-return's payload is the
-    ;; guest's return type (a u32) since fixture 45's async lift signature
-    ;; is `func async (result future<u32>)` — task.return is called with
-    ;; the FUTURE HANDLE (as a u32-shaped i32) so the caller's return-
-    ;; promise resolves with the handle we then bridge cross-scope.
-    (core func $canon_future_new   (canon future.new $fut_u32))
-
-    ;; Producer libc satisfies the `(memory ...)` canonical option on
-    ;; the intrinsics BEFORE the main module is instantiated (the main
-    ;; module's own memory is only alias-able after instantiate).
-    (core module $prod_libc (memory (export "memory") 1))
-    (core instance $prod_libc_i (instantiate $prod_libc))
-
-    (core func $canon_task_return  (canon task.return (result u32) (memory $prod_libc_i "memory")))
-    (core func $canon_future_write (canon future.write $fut_u32 async (memory $prod_libc_i "memory")))
-
     (core instance $prod_ci (instantiate $prod_mod
+      (with "mem" (instance
+        (export "memory" (memory $prod_mem))))
       (with "" (instance
         (export "[task-return]"  (func $canon_task_return))
         (export "[future.new]"   (func $canon_future_new))
@@ -103,7 +125,10 @@
     (alias core export $prod_ci "produce"       (core func $produce))
     (alias core export $prod_ci "cb"            (core func $prod_cb))
     (alias core export $prod_ci "cabi_realloc"  (core func $prod_realloc))
-    (alias core export $prod_ci "memory"        (core memory $prod_mem))
+    ;; NOTE: no `(alias core export $prod_ci "memory" ...)` here —
+    ;; `$prod_mem` is already defined at outer scope from the memory-
+    ;; host alias above, and the main module IMPORTS this same memory.
+    ;; Re-aliasing would either shadow it or fail as a duplicate.
 
     (func $produce_l (type $produce_ty)
       (canon lift (core func $produce)
@@ -121,12 +146,34 @@
     (import "prod" (instance $imp
       (export "produce" (func (type $produce_ty)))))
     (alias export $imp "produce" (func $import_produce))
+
+    ;; Memory-host core module — same pattern as the producer side.
+    ;; Instantiated FIRST so `$cons_mem` is visible to canon.lower(async)
+    ;; and canon.task.return BEFORE the main-module instantiate. The
+    ;; main module imports this same memory. Per design §Q2.
+    (core module $cons_mem_host (memory (export "memory") 1))
+    (core instance $cons_mem_i (instantiate $cons_mem_host))
+    (alias core export $cons_mem_i "memory" (core memory $cons_mem))
+
+    ;; Canon aliases — canon.lower(async) is critical-path: it writes
+    ;; the packed subtask return-word into `$cons_mem` where the guest's
+    ;; `$do_work` `i32.load` reads it back. Pre-fixup this write went to
+    ;; the libc-detour memory while the load read from the guest memory,
+    ;; producing `ROUNDTRIP_FAIL expected 42, got 0` (design §Q1).
+    (core func $lowered_produce
+      (canon lower (func $import_produce) async (memory $cons_mem)))
+
+    (core func $cons_canon_task_return
+      (canon task.return (result u32) (memory $cons_mem)))
+
     (core module $cons_mod
+      ;; Import memory from the outer memory-host so guest stores and
+      ;; canon.lower(async) writes share one page.
+      (import "mem" "memory" (memory 1))
       ;; canon-lowered async import — one param i32 for the return-slot ptr.
       (import "cons_wire" "produce" (func $lowered_produce (param i32) (result i32)))
       (import "" "[task-return]"  (func $task_return  (param i32)))
 
-      (memory (export "memory") 1)
       (func $realloc (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
         i32.const 16)
 
@@ -152,18 +199,11 @@
 
       (func $cb (export "cb") (param i32 i32 i32) (result i32) i32.const 0)
     )
-    ;; Consumer scope needs a memory alias for the canon.lower(async)
-    ;; option BEFORE the instance is instantiated.
-    (core module $cons_libc (memory (export "memory") 1))
-    (core instance $cons_libc_i (instantiate $cons_libc))
-    (core func $lowered_produce
-      (canon lower (func $import_produce) async (memory $cons_libc_i "memory")))
-
-    (core func $cons_canon_task_return
-      (canon task.return (result u32) (memory $cons_libc_i "memory")))
 
     (core instance $cons_ci
       (instantiate $cons_mod
+        (with "mem" (instance
+          (export "memory" (memory $cons_mem))))
         (with "cons_wire" (instance
           (export "produce" (func $lowered_produce))))
         (with "" (instance
@@ -172,7 +212,8 @@
     (alias core export $cons_ci "do-work"       (core func $do_work))
     (alias core export $cons_ci "cb"            (core func $cons_cb))
     (alias core export $cons_ci "cabi_realloc"  (core func $cons_realloc))
-    (alias core export $cons_ci "memory"        (core memory $cons_mem))
+    ;; NOTE: no `(alias core export $cons_ci "memory" ...)` here — same
+    ;; rationale as the producer side.
 
     (func $do_work_l (type $produce_ty)
       (canon lift (core func $do_work)
