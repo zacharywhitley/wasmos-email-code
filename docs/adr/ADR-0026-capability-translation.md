@@ -637,7 +637,7 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
   warrants. Follow-up landed as XFAIL below.
 
   **F.6e workload E2E (POSITIVE on BOTH build variants, 2026-08-12,
-  wasm-cm `877f39e` + `<pending>` + wasmos `e81ba21` + `<pending>`):**
+  wasm-cm `877f39e` + `5bf0619` + wasmos `e81ba21` + `5781d5d`):**
   wit-bindgen'd wasm-guest that imports the interface (crate at
   `tests/e2e-grants-introspect-wasm/guest/`) + native driver at
   `tests/adr_0026_f6e_workload_e2e.rs` proving the whole
@@ -660,7 +660,7 @@ actually do, (c) atomic-succeed-or-fail matches how single-grant
     `has-grant(cap)` call reaches the wasmos-side provider closure
     end-to-end and the closure returns the correct bool frame.
 
-  - **Gap 2 (FIXED, wasm-cm `<pending>`)**: with Gap 1 fixed, the
+  - **Gap 2 (FIXED, wasm-cm `5bf0619`)**: with Gap 1 fixed, the
     WIT-wire dispatch chain reached the callback closure and the
     closure returned the correct bool frame, but a deeper trap
     still fired ~10 wasm frames inside the runtime-guest's
