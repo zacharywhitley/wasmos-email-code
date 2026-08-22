@@ -9184,57 +9184,38 @@ fn emit_cross_scope_trampoline_body(
                         )?;
                     }
                     WitPrimType::ListOfHandleStringTuple {
-                        handle_borrow: _,
-                        handle_resource_scope_idx: _,
+                        handle_borrow,
+                        handle_resource_scope_idx,
                         handle_first,
                     } => {
-                        // Phase 2ℓ.5 — the get-directories return
-                        // shape. Per canonical ABI:
-                        //   * 8-byte list header at `ret_ptr` in
-                        //     dstMem: (base:u32, len:u32).
-                        //   * `len` × 12-byte records at `base`, each
-                        //     (handle:u32, str_ptr:u32, str_len:u32).
-                        //
-                        // Under wac-plug the pointers-in-dstMem cross
-                        // memory scopes to smoke's srcMem — a straight
-                        // memcpy leaves the caller reading garbage.
-                        // The trampoline must (a) rewrite each string's
-                        // ptr to point into caller memory (after copying
-                        // the bytes there via srcRealloc), and (b) pass
-                        // the handle value THROUGH unchanged — under
-                        // wac-plug the exporter's inline resource table
-                        // is shared with importers via the type-alias
-                        // linking discipline, so caller-side lookups
-                        // resolve against the same entry.
-                        let (h_off, s_ptr_off, s_len_off) = if *handle_first {
-                            (0u32, 4u32, 8u32)
-                        } else {
-                            (8u32, 0u32, 4u32)
-                        };
+                        // Phase C C6m — invoke the C6l-widened
+                        // `_copyListOfHandleStringTuple` helper (10-arg
+                        // surface). Prior to C6m this arm inlined a
+                        // per-element pointer-copy loop equivalent to the
+                        // pre-C6k 6-arg helper contract — it wrote the
+                        // handle bytes through unchanged with no
+                        // `_translateHandle` invocation. The pump-path
+                        // emit site (`element_descriptor_pair_for_prim`
+                        // at src/emit/transpile.rs:6616) tracked C6j/C6k/
+                        // C6l widenings but this second site drifted
+                        // silently because no fixture routed a direct
+                        // (non-future-wrapped) `list<tuple<own<T>,
+                        // string>>` return through the sig-typed cross-
+                        // scope trampoline. Trailing `undefined,
+                        // undefined` for srcScopeIdx/dstScopeIdx keeps
+                        // C6l's Option B pass-through dormant; the
+                        // helper's `?? handleScopeIdx` fallback restores
+                        // the emit-baked scope index at runtime. Under
+                        // wac-plug shared-table this short-circuits via
+                        // `_translateHandle`'s fallback scan
+                        // (marshal.rs:445), preserving handle identity;
+                        // under a genuine cross-scope re-mint it
+                        // allocates a fresh dst-scope slot. See
+                        // docs/design-async-phase-c6m-sig-typed-
+                        // trampoline-list-arm.md §Q2.
                         writeln!(
                             &mut return_stmts,
-                            "        // Phase 2ℓ.5 list<tuple<handle, string>> — per-element string-copy across memory scopes; handle passes through unchanged (wac-plug shares the exporter's resource table)."
-                        )?;
-                        writeln!(
-                            &mut return_stmts,
-                            "        {{ const _p = _readU32(dstMem, {ret_ptr}); \
-                             const _l = _readU32(dstMem, ({ret_ptr}) + 4); \
-                             const _elemBytes = (_l | 0) * 12; \
-                             const _dp = (_elemBytes === 0) ? 0 : srcRealloc(0, 0, 4, _elemBytes); \
-                             for (let _i = 0; _i < (_l | 0); _i++) {{ \
-                               const _srcElem = _p + _i * 12; \
-                               const _dstElem = _dp + _i * 12; \
-                               const _hIn = _readU32(dstMem, _srcElem + {h_off}); \
-                               const _sPtr = _readU32(dstMem, _srcElem + {s_ptr_off}); \
-                               const _sLen = _readU32(dstMem, _srcElem + {s_len_off}); \
-                               const _dsp = (_sLen | 0) === 0 ? 0 : srcRealloc(0, 0, 1, _sLen); \
-                               if ((_sLen | 0) > 0) _copyBytes(dstMem, _sPtr, srcMem, _dsp, _sLen); \
-                               _writeU32(srcMem, _dstElem + {h_off}, _hIn); \
-                               _writeU32(srcMem, _dstElem + {s_ptr_off}, _dsp); \
-                               _writeU32(srcMem, _dstElem + {s_len_off}, _sLen); \
-                             }} \
-                             _writeU32(srcMem, {src_ret_area}, _dp); \
-                             _writeU32(srcMem, ({src_ret_area}) + 4, _l); }}",
+                            "        _copyListOfHandleStringTuple(dstMem, {ret_ptr}, srcMem, {src_ret_area}, srcRealloc, {handle_first}, {handle_borrow}, {handle_resource_scope_idx}, undefined, undefined);"
                         )?;
                     }
                     WitPrimType::Variant { size, align: _, disc_size, num_cases } => {
