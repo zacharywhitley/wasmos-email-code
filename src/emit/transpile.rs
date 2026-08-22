@@ -4980,8 +4980,34 @@ fn maybe_wrap_cross_scope_func(
 /// expression. Used by `compute_ci_predecessors` — the resolver
 /// returns strings, and every embedded `_instances[N]` is a real
 /// dependency the emitted code will read at runtime.
+///
+/// # Phase C C8-emit-fixup — late-bound intrinsic-dispatch skip
+///
+/// One emit site — `emit_async_intrinsic_dispatch` at
+/// `src/emit/transpile.rs:6635` — produces a closure whose body
+/// reads `_lookupScheduler(_schedulers, _instances[G])` at CALL
+/// time (after `instantiate()` has populated every instance slot).
+/// Reporting `G` as a predecessor at closure-DEFINITION time
+/// creates a spurious edge from the FromExports bag containing
+/// the closure back to the primary core-instance the bag feeds
+/// INTO, producing a 2-cycle that panics
+/// `topological_reorder_emission` at
+/// `src/emit/transpile.rs:3557-3563` with "cyclic dependency in
+/// core-instance graph — placed 2 of 7 nodes". See
+/// `docs/design-async-phase-c8-emit-fixup.md` §Q1.
+///
+/// The skip is a fixed-prefix lookback: any `_instances[N]` match
+/// immediately preceded by the literal
+/// `_lookupScheduler(_schedulers, ` is a late-bound intrinsic
+/// dispatch and is NOT a real topological predecessor. The
+/// prefix is unique to `emit_async_intrinsic_dispatch` and its
+/// `#[cfg(test)]` shims; no other emitter in the codebase
+/// generates it (audit: §Q2).
 fn extract_instance_indices(js: &str) -> Vec<u32> {
     const PAT: &str = "_instances[";
+    // Phase C C8-emit-fixup — fixed lookback prefix for the ONE
+    // late-bound emit site. See doc comment above and §Q3.
+    const LATE_BOUND_PREFIX: &str = "_lookupScheduler(_schedulers, ";
     let mut out = Vec::new();
     let mut cursor = 0;
     while let Some(off) = js[cursor..].find(PAT) {
@@ -4997,6 +5023,23 @@ fn extract_instance_indices(js: &str) -> Vec<u32> {
                 continue;
             }
         }
+        // Phase C C8-emit-fixup — skip late-bound intrinsic dispatch.
+        // Look back for the fixed prefix `_lookupScheduler(_schedulers, `
+        // ending exactly at the start of `_instances[`. This is the
+        // ONE lexical shape that produces a spurious dep (see §Q1).
+        let match_start = cursor + off;
+        if match_start >= LATE_BOUND_PREFIX.len() {
+            let lookback = &js[match_start - LATE_BOUND_PREFIX.len()..match_start];
+            if lookback == LATE_BOUND_PREFIX {
+                // Advance past the closing `]` without reporting.
+                if let Some(e) = rest.find(']') {
+                    cursor = start + e + 1;
+                } else {
+                    break;
+                }
+                continue;
+            }
+        }
         let end = rest.find(']');
         if let Some(e) = end {
             if let Ok(n) = rest[..e].trim().parse::<u32>() {
@@ -5008,6 +5051,16 @@ fn extract_instance_indices(js: &str) -> Vec<u32> {
         }
     }
     out
+}
+
+/// Phase C C8-emit-fixup — expose `extract_instance_indices` for
+/// Layer-1 shape tests without exposing the private function to
+/// the public API surface. Mirrors the
+/// `emit_async_intrinsic_dispatch_task_return_for_test` shim
+/// pattern at `src/emit/transpile.rs:6328`.
+#[cfg(test)]
+pub(crate) fn extract_instance_indices_for_test(js: &str) -> Vec<u32> {
+    extract_instance_indices(js)
 }
 
 // ============================================================
