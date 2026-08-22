@@ -339,11 +339,49 @@ Restated verbatim from `docs/design-async-phase-c6h-error-context-bridge.md:602-
 
 ## §11. POST-VERIFY OUTCOME
 
-**Fixup slot** — filled in at Step 4 close-out. Expected structure (matches `docs/design-async-phase-c6m-sig-typed-trampoline-list-arm.md:428-491`):
+**Landing summary** (Steps 1-3 committed on `phase-c-c6h-follow-1` atop baseline `580de9f`):
 
-- **Landing summary**: Steps 1-3 commit SHAs; net LoC added (WAT + wasm + snapshot + snapshots.rs entry).
-- **Verification observed**: `cargo test` totals (default + asyncify); Fence tripwire matrix (each fence + observed result).
-- **Fixture 50 snapshot properties observed**: LoC count; verbatim `_bridgeEndpoint(...)` line (line number + text); observed delta count vs fixture 49; presence of `_liftStream` vs `_liftFuture` on the outer lift arm.
-- **Sub-defects surfaced**: any unexpected snapshot hunks, any sig-typed keying gap parity issue with C6m §Q7, any pump-side stream-loop assertion divergence.
-- **Reconciliations**: design-vs-reality delta corrections (parallel to C6h main-arc §11 Reconciliations #1/#2/#3 pattern).
-- **Follow-up arcs unblocked**: any preconditions cleared for the C6h §10 deferred items.
+- Step 1 — `96357e8` `test(async-c6h-follow-1): Step 1 -- fixture 50 WAT + .wasm (composed-async stream<error-context>, two-scope)`. Adds `tests/fixtures/wat/50-composed-async-stream-error-context.wat` (106 lines) and `tests/fixtures/wasm/50-composed-async-stream-error-context.wasm` (binary). WAT delta from fixture 49 = the three substitutions specified in §5 (header comments + `(future error-context)` → `(stream error-context)` at 2 sites + `$fut_ec` → `$stream_ec` at 2 sites). `wasm-tools 1.254.0` accepts the input on the first attempt; validate `--features all` returns exit 0.
+- Step 2 — `488135e` `test(async-c6h-follow-1): Step 2 -- bless fixture 50 snapshot; stream endpoint arm emits _bridgeErrorContext copyCross verbatim`. Adds `tests/expected/50-composed-async-stream-error-context/root.mjs` (2013 lines — matches fixture 49 line count exactly) and one line in `tests/snapshots.rs` (`#[test] fn composed_async_stream_error_context()`).
+- Step 3 — `0aafed2` `test(async-c6h-follow-1): Step 3 -- full-verify audit (default + asyncify) confirms zero drift outside fixture 50`. Empty commit capturing fence tripwire verification + full-suite green.
+
+Net LoC added: 106 (WAT) + binary (wasm) + 2013 (snapshot) + 1 (snapshots.rs) = 2120 lines of content + 1 blob.
+
+**Verification observed:**
+
+- `cargo test --test snapshots` — 67 passed, 0 failed (baseline + 1).
+- `cargo test --features asyncify --test snapshots` — 68 passed, 0 failed (baseline + 1).
+- `cargo test` (default full) — all binaries green.
+- `cargo test --features asyncify` (full) — all binaries green.
+
+Fence tripwire matrix — every fence in §1 passed as designed:
+- F-1 (only fixture 50 in tests/expected/ diff): 0 unexpected paths — PASS.
+- F-2 (zero src/ edits): 0 diff bytes — PASS.
+- F-3 (fixture 49 byte-identical): 0 diff bytes — PASS.
+- F-4 (fixture 48 byte-identical): 0 diff bytes — PASS.
+- F-6 (async 40-44 byte-identical): 0 diff bytes — PASS.
+- F-9 (delta from fixture 49): observed 4 lines (2 `<` + 2 `>`) — within design's ≤ 4-line bound — PASS.
+- F-10 (`_bridgeEndpoint(..., "stream.readable", ...)` full literal match): 1 occurrence — PASS.
+- F-11 (`_bridgeErrorContext` helper + `_errCtxRefcountTable` present in prelude): 1 + 1 — PASS.
+- F-12 (no `#[ignore]` flips): 0 removals — PASS.
+- F-13 (only `root.mjs` under fixture 50 dir; no `.d.ts`): 1 file, `root.mjs` — PASS.
+- F-15 (wasm re-parse identical): `diff -q` reports "identical" — PASS.
+- F-16 (two entries under `tests/expected/50-*`): 2 — PASS.
+
+**Fixture 50 snapshot properties observed:**
+
+- LoC count: 2013 (identical to fixture 49).
+- The `_bridgeEndpoint(...)` cross-scope trampoline line lives at snapshot line **2004** (matches fixture 49's line 2004 exactly — no offset drift). Verbatim text:
+  ```
+          return _bridgeEndpoint(_schedulers, _instances[3], _retH, _schedulers, _instances[0], "stream.readable", { copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff), serialize: () => {}, size: 4, align: 4 });
+  ```
+- Delta vs fixture 49: exactly **4** divergent lines (2 pairs = 2 `<` + 2 `>`):
+  1. Line 2004 — the `_bridgeEndpoint(...)` `side` literal argument: `"future.readable"` → `"stream.readable"`. This is the sole *shape-locked* divergence — the elemDesc literal, closure body, prelude helper, `_errCtxRefcountTable` reference, and scheduler-set init are byte-identical.
+  2. Line 2008 — the outer async return lift arm: `_liftFuture(values[0])` → `_liftStream(values[0])`. Predicted in §5 as "possibly present"; observed. Confirms the transpile emitter routes stream and future returns through distinct top-level lift helpers.
+- The `_liftStream` swap is a bounded, expected divergence (design §5 anticipated it in the "possible" bullet).
+
+**Sub-defects surfaced:** none. The stream-endpoint path exercises `_bridgeErrorContext` via the identical elemDesc factory arm as fixture 49; no sig-typed keying gap parity with C6m §Q7 surfaced (the extractor routed the instance-wrapped stream import through `_bridgeEndpoint` correctly, mirroring the future path); no pump-side stream-loop assertion divergence observed (snapshot-only fixture cannot prove runtime pump semantics, but the emit shape confirms the pump receives an elemDesc with the correct copyCross closure).
+
+**Reconciliations:** none. Design's §5 "expected shape-locked byte-for-byte" prediction for line 2004 matched observation exactly. Design's §5 "possible: line 2008 `_liftFuture` → `_liftStream`" prediction was confirmed present (as expected). §7 Step 2 verification bound of "at most 4 lines" was hit exactly (not exceeded), so no §11 fixup was needed for delta overrun.
+
+**Follow-up arcs unblocked:** none new. C6h §10 §Follow-1 ("stream<error-context> fixture 50") is now closed. Fixture 51 (`list<error-context>`, C6h §10 §Follow-2) remains blocked by the two-table migration (C6h §10 §Follow — two-table migration). All other C6h §10 deferred items stay deferred as documented in §10 above.
