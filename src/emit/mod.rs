@@ -2698,30 +2698,6 @@ mod tests {
         );
     }
 
-    /// Phase C C6g Test 2 — factory unit: RecordPod (12 bytes — exceeds
-    /// the 8-byte runtime scratch) STAYS on the no-op stub. Refutes a
-    /// regression that drops the `if *size <= 8` guard and silently
-    /// emits a memcpy that overruns the runtime scratch at
-    /// src/marshal.rs:880. Locks Fence #14.
-    #[test]
-    fn p3_c6g_element_descriptor_pair_for_prim_no_op_stub_for_size_12_record() {
-        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
-            &crate::emit::transpile::WitPrimType::RecordPod {
-                size: 12,
-                align: 4,
-                flat_slots: 3,
-            },
-        );
-        assert!(
-            pair.contains("copy: () => {}") && pair.contains("serialize: () => {}"),
-            "RecordPod {{size:12}} must fall through to the no-op stub (>8-byte scratch limit) — got: {pair}"
-        );
-        assert!(
-            !pair.contains("_copyBytes"),
-            "RecordPod {{size:12}} must NOT emit _copyBytes (would overrun runtime scratch) — got: {pair}"
-        );
-    }
-
     /// Phase C C6g Test 3 — factory unit: Variant / Flags / Enum with
     /// size ≤ 8 all dispatch to _copyBytes. Refutes a Step 1 regression
     /// that adds RecordPod but forgets sibling aggregate variants.

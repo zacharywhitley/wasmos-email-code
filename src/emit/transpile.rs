@@ -6478,40 +6478,51 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
                 .to_string(),
             _ => "{ copy: () => {}, serialize: () => {} }".to_string(),
         },
-        // Phase C C6g — aggregate payload with resolvable byte layout ≤ 8.
+        // Phase C C6g / C6i — aggregate payload with resolvable byte layout.
         // Emits a symmetric memcpy pair (`copy` for memory-to-memory
         // rendezvous, `serialize` for JS-value-to-memory when a caller
-        // invokes futureNewFromPromise). The runtime `_bridgeEndpoint`
-        // scratch at src/marshal.rs:880 is a fixed 8-byte allocation, so
-        // aggregates >8 bytes stay on the fallback no-op stub — Fence #14.
-        // See docs/design-async-phase-c6g-aggregate-payloads.md §Follow-up.
-        WitPrimType::RecordPod { size, .. } if *size <= 8 => format!(
+        // invokes futureNewFromPromise) AND trailing `size` / `align`
+        // fields so the runtime `_bridgeEndpoint` scratch at
+        // src/marshal.rs:880 can allocate a slot that fits the payload
+        // (C6i lifted the C6g `size <= 8` cap — the runtime now reads
+        // elemDesc.size / elemDesc.align with 8/8 fallbacks).
+        WitPrimType::RecordPod { size, align, .. } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
-                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}) }}"
+                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                size: {size}, align: {align} }}"
         ),
-        WitPrimType::RecordAggregate { size, .. } if *size <= 8 => format!(
+        WitPrimType::RecordAggregate { size, align } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
-                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}) }}"
+                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                size: {size}, align: {align} }}"
         ),
-        WitPrimType::Variant { size, .. } if *size <= 8 => format!(
+        WitPrimType::Variant { size, align, .. } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
-                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}) }}"
+                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                size: {size}, align: {align} }}"
         ),
-        WitPrimType::Flags { size, .. } if *size <= 8 => format!(
+        WitPrimType::Flags { size, align } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
-                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}) }}"
+                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                size: {size}, align: {align} }}"
         ),
-        WitPrimType::Enum { size, .. } if *size <= 8 => format!(
+        WitPrimType::Enum { size, align, .. } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
-                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}) }}"
+                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                size: {size}, align: {align} }}"
         ),
-        // Every non-scalar payload whose size exceeds 8 bytes OR carries
-        // pointers (String, ListPod, ListOf*, Handle, ResultListErr,
-        // Aggregate, Endpoint) — degrades to the no-op stub. Fence #14
-        // caps the aggregate arms above at size ≤ 8 (runtime scratch
-        // limit at src/marshal.rs:880). Larger aggregates: C6i.
-        // Pointer-carrying payloads: C6j (elemDesc contract redesign
-        // required — copy() cannot allocate through the caller's realloc).
+        // Pointer-carrying payloads (String, ListPod, ListOf*, Handle,
+        // ResultListErr, Aggregate, Endpoint) degrade to the no-op stub —
+        // memcpy alone cannot rewrite embedded pointers to the destination
+        // realloc's allocations. Widening this arm requires the C6j
+        // elemDesc contract redesign (copy() gains srcRealloc/dstRealloc
+        // args). See docs/design-async-phase-c6i-dynamic-scratch.md
+        // §Follow-up.
+        //
+        // C6i lifted the C6g `size <= 8` cap on the five POD aggregate arms
+        // above; the runtime scratch at src/marshal.rs:880 now reads
+        // elemDesc.size / elemDesc.align (with 8/8 fallbacks for scalar
+        // callers whose emission does not carry those fields — Fence #7).
         _ => "{ copy: () => {}, serialize: () => {} }".to_string(),
     }
 }
