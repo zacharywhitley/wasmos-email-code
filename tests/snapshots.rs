@@ -133,6 +133,7 @@ fn run_input(name: &str, input: &Path, world: Option<&str>) {
 #[test] fn composed_async_record()    { run_transpile_wasm("46-composed-async-record", "46-composed-async-record", Some("root")); }
 #[test] fn composed_async_record_12() { run_transpile_wasm("47-composed-async-record-12", "47-composed-async-record-12", Some("root")); }
 #[test] fn composed_async_record_pod_runtime() { run_transpile_wasm("46-composed-async-record-pod-runtime", "46-composed-async-record-pod-runtime", Some("root")); }
+#[test] fn composed_async_record_12_runtime() { run_transpile_wasm("47-composed-async-record-12-runtime", "47-composed-async-record-12-runtime", Some("root")); }
 #[test] fn composed_async_string()    { run_transpile_wasm("48-composed-async-string", "48-composed-async-string", Some("root")); }
 #[test] fn composed_async_error_context() { run_transpile_wasm("49-composed-async-error-context", "49-composed-async-error-context", Some("root")); }
 #[test] fn composed_async_stream_error_context() { run_transpile_wasm("50-composed-async-stream-error-context", "50-composed-async-stream-error-context", Some("root")); }
