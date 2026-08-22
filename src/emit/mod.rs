@@ -3129,6 +3129,131 @@ mod tests {
         );
     }
 
+    /// Phase C C8-stacking-a Test 1 — the transpile-role snapshot for
+    /// fixture 46-composed-async-record-pod-runtime emits ONE live
+    /// _bridgeEndpoint call site. Refutes a topological-pass regression
+    /// that would drop the cross-scope trampoline entirely on the
+    /// imported-memory + POD-aggregate variant.
+    #[test]
+    fn p3_c8_stacking_a_record_pod_emits_bridge_endpoint() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/46-composed-async-record-pod-runtime/root.mjs"),
+        )
+        .expect(
+            "fixture 46-runtime snapshot missing \
+             (bless via BLESS=1 cargo test --test snapshots composed_async_record_pod_runtime)",
+        );
+        // (1) Bridge call site exists as a CALL, not just a prelude body.
+        assert!(
+            snap.contains("_bridgeEndpoint(_schedulers, _instances["),
+            "fixture 46-runtime must emit a live _bridgeEndpoint call site — got snap of {} bytes",
+            snap.len()
+        );
+        // (2) RecordPod elemDesc closure carries the real 8-byte _copyBytes.
+        assert!(
+            snap.contains("copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8)"),
+            "fixture 46-runtime must emit real _copyBytes(m, src, m, dst, 8) copy closure — got snap of {} bytes",
+            snap.len()
+        );
+        assert!(
+            snap.contains("serialize: (m, val, dst) => _copyBytes(m, val, m, dst, 8)"),
+            "fixture 46-runtime must emit real _copyBytes(m, val, m, dst, 8) serialize closure — got snap of {} bytes",
+            snap.len()
+        );
+        // (3) elemDesc carries the C6i size:8/align:4 fields.
+        assert!(
+            snap.contains("size: 8, align: 4"),
+            "fixture 46-runtime elemDesc must carry `size: 8, align: 4` fields — got snap of {} bytes",
+            snap.len()
+        );
+        // (4) Refute scalar-arm mis-dispatch on the POD payload.
+        assert!(
+            !snap.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src))"),
+            "fixture 46-runtime must NOT emit the u32 scalar closure on a tuple payload — got snap of {} bytes",
+            snap.len()
+        );
+        // (5) Refute no-op stub survival.
+        assert!(
+            !snap.contains("copy: () => {}, serialize: () => {}"),
+            "fixture 46-runtime must NOT retain the no-op stub in the bridge call — got snap of {} bytes",
+            snap.len()
+        );
+    }
+
+    /// Phase C C8-stacking-a Test 2 — the transpile-role snapshot for
+    /// fixture 46-composed-async-record-pod-runtime contains BOTH gated
+    /// preludes (JS_RUNTIME + JS_P3_WAITABLES) — the async_surface_seen
+    /// flag must fire on a POD-aggregate future payload same as on a
+    /// scalar payload. Refutes a walker regression that would
+    /// mis-classify the RecordPod arm and drop the P3 waitables prelude.
+    #[test]
+    fn p3_c8_stacking_a_record_pod_prelude_shape() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/46-composed-async-record-pod-runtime/root.mjs"),
+        )
+        .expect(
+            "fixture 46-runtime snapshot missing \
+             (bless via BLESS=1 cargo test --test snapshots composed_async_record_pod_runtime)",
+        );
+        // JS_RUNTIME baseline — every fixture emits this prelude header.
+        assert!(
+            snap.contains("const _te = new TextEncoder();"),
+            "fixture 46-runtime snapshot must contain JS_RUNTIME prelude \
+             (opening `const _te = new TextEncoder();`) — got snap of {} bytes",
+            snap.len()
+        );
+        // JS_P3_WAITABLES banner — gated on async_surface_seen; MUST fire.
+        assert!(
+            snap.contains("// Phase C P3 waitables (Option A split — gated on async_surface_seen)."),
+            "fixture 46-runtime snapshot must contain JS_P3_WAITABLES prelude banner \
+             (async surface required for future<tuple<u32,u32>>) — got snap of {} bytes",
+            snap.len()
+        );
+        // At least the two anchor helpers from JS_P3_WAITABLES.
+        assert!(
+            snap.contains("function _makeReadableFuture(handle, elemLift)"),
+            "fixture 46-runtime snapshot must contain JS_P3_WAITABLES `_makeReadableFuture` helper"
+        );
+        assert!(
+            snap.contains("function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle,"),
+            "fixture 46-runtime snapshot must contain the C6j `_bridgeEndpoint` runtime helper"
+        );
+    }
+
+    /// Phase C C8-stacking-a Test 3 — transpile smoke test (Layer-1
+    /// mirror of the tests/roundtrip.rs::composed_async_record_pod_transpile_ok
+    /// non-ignored test). Reads the .wasm blob, invokes transpile,
+    /// asserts success. Skips cleanly if the .wasm blob is absent
+    /// (developer hasn't run `wasm-tools parse` locally). Value-add
+    /// over the tests/roundtrip.rs sibling: this one exercises the
+    /// transpile from unit-test scope (single-crate build; no
+    /// integration-test compile overhead), so a regression fires
+    /// earlier in the dev loop.
+    #[test]
+    fn p3_c8_stacking_a_transpile_smoke() {
+        let wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/wasm/46-composed-async-record-pod-runtime.wasm");
+        if !wasm_path.exists() {
+            eprintln!(
+                "skip: fixture 46-runtime .wasm missing at {} \
+                 (regenerate via `wasm-tools parse tests/fixtures/wat/46-composed-async-record-pod-runtime.wat -o {}`)",
+                wasm_path.display(),
+                wasm_path.display()
+            );
+            return;
+        }
+        let bytes = std::fs::read(&wasm_path).expect("read 46-runtime.wasm");
+        let result = crate::transpile_component_with_options(&bytes, crate::EmitOptions::default());
+        assert!(
+            result.is_ok(),
+            "fixture 46-runtime transpile MUST succeed (C8-emit-fixup + \
+             C6g/C6i + imported-memory precondition). Got Err: {:?}",
+            result.err()
+        );
+    }
+
     /// Phase C C6j Test 1 — factory unit: String prim emits copyCross
     /// invoking _copyString AND retains size:8/align:4. Refutes:
     ///  * Step 3 regression that leaves String on the no-op stub.

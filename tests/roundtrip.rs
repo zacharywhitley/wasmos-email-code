@@ -228,3 +228,137 @@ fn composed_async_scalar_u32_transpile_ok() {
         "emitted bindings must register per-instance schedulers"
     );
 }
+
+// Phase C C8-stacking-a POST-VERIFY OUTCOME (see design §11): both new
+// tests share the C8 round-trip's blocker on C8-runtime-fixup-1. The
+// transpile-ok sibling runs unconditionally and locks:
+//   * imported-memory core-instance topology is compatible with
+//     the C8-emit-fixup topological pass (fresh coverage — the
+//     C6g Layer-1 tests anchor only on the stub 46 fixture);
+//   * RecordPod elemDesc emission (C6g/C6i arms) survives the
+//     runtime WAT's additional memory-host modules.
+// The round-trip sibling is #[ignore]d until C8-runtime-fixup-1
+// resolves the BigInt defect; that arc will un-ignore BOTH tests
+// (scalar + POD-aggregate) atomically since they share the blocker.
+
+#[test]
+#[ignore = "blocked on C8-runtime-fixup-1 (SyntaxError: Cannot convert \
+             1,2 to a BigInt in Scheduler.callAsyncExport when the \
+             emitted .mjs actually executes). Same blocker as the scalar-u32 \
+             sibling composed_async_scalar_u32_round_trip. See design §11 \
+             POST-VERIFY OUTCOME."]
+fn composed_async_record_pod_round_trip() {
+    let node = match which("node") {
+        Some(p) => p,
+        None => {
+            eprintln!("skip: no `node` on PATH");
+            return;
+        }
+    };
+    let wasm_path = manifest_dir()
+        .join("tests/fixtures/wasm/46-composed-async-record-pod-runtime.wasm");
+    if !wasm_path.exists() {
+        eprintln!(
+            "skip: fixture 46-composed-async-record-pod-runtime .wasm missing at {} \
+             (regenerate via `wasm-tools parse tests/fixtures/wat/46-composed-async-record-pod-runtime.wat -o {}`)",
+            wasm_path.display(),
+            wasm_path.display()
+        );
+        return;
+    }
+    let bytes = std::fs::read(&wasm_path).expect("read 46-runtime.wasm");
+    let js = transpile_component_with_options(&bytes, EmitOptions::default())
+        .expect("transpile 46-runtime");
+
+    // Layout-independent guardrails — same shape as scalar sibling.
+    assert!(
+        js.contains("_bridgeEndpoint(_schedulers,"),
+        "emitted 46-runtime bindings must contain a _bridgeEndpoint call site \
+         (got {} bytes)",
+        js.len()
+    );
+    assert!(
+        js.contains("_copyBytes(m, src, m, dst, 8)"),
+        "emitted 46-runtime bindings must contain the POD-aggregate 8-byte \
+         _copyBytes closure (got {} bytes)",
+        js.len()
+    );
+    let scheduler_set_count = js.matches("_schedulers.set(_instances[").count();
+    assert!(
+        scheduler_set_count >= 2,
+        "emitted bindings must register at least 2 per-instance schedulers; \
+         got {scheduler_set_count}"
+    );
+
+    let tmp_dir = std::env::temp_dir().join("wit-js-bindgen-c8-stacking-a-roundtrip");
+    std::fs::create_dir_all(&tmp_dir).expect("create tmp dir");
+    let mjs = tmp_dir.join("46-runtime.mjs");
+    std::fs::write(&mjs, &js).expect("write emitted .mjs");
+
+    let driver = manifest_dir()
+        .join("tests/roundtrip/run-composed-async-record-pod.mjs");
+    if !driver.exists() {
+        eprintln!("skip: driver script missing at {}", driver.display());
+        return;
+    }
+
+    let out = Command::new(&node)
+        .arg(&driver)
+        .arg(&mjs)
+        .output()
+        .expect("spawn node");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "C8-stacking-a round-trip failed (exit {:?}):\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        stdout.contains("ROUNDTRIP_OK 42,100"),
+        "expected `ROUNDTRIP_OK 42,100` sentinel:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}
+
+/// Non-ignored: proves fixture 46-runtime TRANSPILES successfully.
+/// Independent proof that the imported-memory topology + POD-aggregate
+/// elemDesc emission is compatible with C8-emit-fixup's topological
+/// pass and C6g/C6i's elemDesc arms.
+#[test]
+fn composed_async_record_pod_transpile_ok() {
+    let wasm_path = manifest_dir()
+        .join("tests/fixtures/wasm/46-composed-async-record-pod-runtime.wasm");
+    if !wasm_path.exists() {
+        eprintln!(
+            "skip: fixture 46-composed-async-record-pod-runtime .wasm missing at {} \
+             (regenerate via `wasm-tools parse tests/fixtures/wat/46-composed-async-record-pod-runtime.wat -o {}`)",
+            wasm_path.display(),
+            wasm_path.display()
+        );
+        return;
+    }
+    let bytes = std::fs::read(&wasm_path).expect("read 46-runtime.wasm");
+    let result = transpile_component_with_options(&bytes, EmitOptions::default());
+    assert!(
+        result.is_ok(),
+        "fixture 46-runtime transpile MUST succeed (C8-emit-fixup + \
+         C6g/C6i precondition). Got Err: {:?}",
+        result.err()
+    );
+    let js = result.unwrap();
+    assert!(
+        js.contains("_bridgeEndpoint(_schedulers,"),
+        "emitted 46-runtime bindings must contain a _bridgeEndpoint call site \
+         (got {} bytes)",
+        js.len()
+    );
+    assert!(
+        js.contains("_copyBytes(m, src, m, dst, 8)"),
+        "emitted 46-runtime bindings must contain the POD-aggregate 8-byte \
+         _copyBytes copy closure"
+    );
+    assert!(
+        js.contains("_schedulers.set(_instances["),
+        "emitted bindings must register per-instance schedulers"
+    );
+}
