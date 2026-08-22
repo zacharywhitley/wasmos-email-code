@@ -129,8 +129,9 @@ fn run_input(name: &str, input: &Path, world: Option<&str>) {
 #[test] fn stream_record()         { run("42-stream-record"); }
 #[test] fn async_cancel()          { run("43-async-cancel"); }
 #[test] fn error_context()         { run("44-error-context"); }
-#[test] fn composed_async()        { run_transpile_wasm("45-composed-async", "45-composed-async", Some("root")); }
-#[test] fn composed_async_record() { run_transpile_wasm("46-composed-async-record", "46-composed-async-record", Some("root")); }
+#[test] fn composed_async()           { run_transpile_wasm("45-composed-async", "45-composed-async", Some("root")); }
+#[test] fn composed_async_record()    { run_transpile_wasm("46-composed-async-record", "46-composed-async-record", Some("root")); }
+#[test] fn composed_async_record_12() { run_transpile_wasm("47-composed-async-record-12", "47-composed-async-record-12", Some("root")); }
 #[test] fn include_basic()         { run_named("50-include-basic",     Some("child")); }
 #[test] fn include_rename()        { run_named("51-include-rename",    Some("child")); }
 #[test] fn include_transitive()    { run_named("52-include-transitive", Some("grandchild")); }

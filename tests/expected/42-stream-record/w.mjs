@@ -420,8 +420,13 @@ function _makeWritableStream(handle, elemLower) {
 //   side:          "future.readable" | "future.writable" | "stream.readable"
 //                  | "stream.writable" — determines pump direction and
 //                  which peer method (futureRead vs futureWrite) fires.
-//   elemDesc:      { copy, serialize } — the payload's memory copier +
-//                  value-to-memory serializer, per C6b/C6c convention.
+//   elemDesc:      { copy, serialize, size?, align? } — the payload's
+//                  memory copier + value-to-memory serializer. `size`
+//                  and `align` are OPTIONAL (default to 8/8 for
+//                  legacy scalar callers); when present, the bridge
+//                  pump's scratch allocation uses them verbatim so
+//                  aggregate payloads >8 bytes don't overrun. See
+//                  docs/design-async-phase-c6i-dynamic-scratch.md §2.
 // Returns: destination-scope endpoint handle to hand to the dst wasm.
 function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, dstInstance, side, elemDesc) {
     // Primary lookup.
@@ -455,9 +460,14 @@ function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, d
     (async () => {
         try {
             while (true) {
-                // Allocate an 8-byte scratch slot in the DESTINATION memory
-                // (that is where the copy closure ultimately reads/writes).
-                const ptr = dstScheduler.realloc(0, 0, 8, 8);
+                // Phase C C6i — dynamic scratch driven by elemDesc size/align.
+                // Falls back to 8/8 for scalar payloads whose elemDesc omits
+                // the fields (over-aligns/-allocates safely for u8/u16/u32/f32).
+                // Aggregate payloads emit real values; see
+                // docs/design-async-phase-c6i-dynamic-scratch.md §2.
+                const _elSize  = elemDesc.size  ?? 8;
+                const _elAlign = elemDesc.align ?? 8;
+                const ptr = dstScheduler.realloc(0, 0, _elAlign, _elSize);
                 if (srcIsReadable) {
                     // Read one from src into dst-mem, then write into dst-peer.
                     const r = await (isStream
@@ -1307,7 +1317,10 @@ class Scheduler {
                 // For scalar element types this is 8 bytes; use realloc
                 // to reserve (leave leaked - the pending's resolve path
                 // completes the copy and drops the slot's usefulness).
-                const ptr = this.realloc(0, 0, 8, 8);
+                // Phase C C6i — dynamic scratch driven by elemDesc size/align.
+                const _elSize  = elemDesc.size  ?? 8;
+                const _elAlign = elemDesc.align ?? 8;
+                const ptr = this.realloc(0, 0, _elAlign, _elSize);
                 elemDesc.serialize(this.memory, value, ptr);
                 await this.futureWrite(writeHandle, ptr, 1);
             } catch (e) {
@@ -1354,7 +1367,10 @@ class Scheduler {
                     // in the parent design §"Worked example - writable-
                     // stream lift". Multi-element optimisation (batched
                     // reads) is a post-series follow-up.
-                    const ptr = this.realloc(0, 0, 8, 8);
+                    // Phase C C6i — dynamic scratch driven by elemDesc size/align.
+                    const _elSize  = elemDesc.size  ?? 8;
+                    const _elAlign = elemDesc.align ?? 8;
+                    const ptr = this.realloc(0, 0, _elAlign, _elSize);
                     elemDesc.serialize(this.memory, step.value, ptr);
                     await this.streamWrite(writeHandle, ptr, 1);
                 }

@@ -2698,30 +2698,6 @@ mod tests {
         );
     }
 
-    /// Phase C C6g Test 2 — factory unit: RecordPod (12 bytes — exceeds
-    /// the 8-byte runtime scratch) STAYS on the no-op stub. Refutes a
-    /// regression that drops the `if *size <= 8` guard and silently
-    /// emits a memcpy that overruns the runtime scratch at
-    /// src/marshal.rs:880. Locks Fence #14.
-    #[test]
-    fn p3_c6g_element_descriptor_pair_for_prim_no_op_stub_for_size_12_record() {
-        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
-            &crate::emit::transpile::WitPrimType::RecordPod {
-                size: 12,
-                align: 4,
-                flat_slots: 3,
-            },
-        );
-        assert!(
-            pair.contains("copy: () => {}") && pair.contains("serialize: () => {}"),
-            "RecordPod {{size:12}} must fall through to the no-op stub (>8-byte scratch limit) — got: {pair}"
-        );
-        assert!(
-            !pair.contains("_copyBytes"),
-            "RecordPod {{size:12}} must NOT emit _copyBytes (would overrun runtime scratch) — got: {pair}"
-        );
-    }
-
     /// Phase C C6g Test 3 — factory unit: Variant / Flags / Enum with
     /// size ≤ 8 all dispatch to _copyBytes. Refutes a Step 1 regression
     /// that adds RecordPod but forgets sibling aggregate variants.
@@ -2810,6 +2786,190 @@ mod tests {
         assert!(
             count >= 2,
             "fixture 46 must emit at least 2 _schedulers.set entries (producer + consumer) — got {count}"
+        );
+    }
+
+    /// Phase C C6i Test 1 — factory unit: RecordPod (12 bytes — was
+    /// blocked by C6g Fence #14) now dispatches to _copyBytes AND
+    /// emits size:12/align:4 on the object literal. Replaces the deleted
+    /// p3_c6g_element_descriptor_pair_for_prim_no_op_stub_for_size_12_record
+    /// (whose assertion inverts under C6i's guard removal). Refutes:
+    ///  * Step 2 regression that keeps the `if *size <= 8` guard (would
+    ///    fall through to no-op stub — pair.contains("_copyBytes")
+    ///    fails).
+    ///  * Step 2 regression that emits _copyBytes but forgets to add
+    ///    the size/align fields (would make Step 1's runtime widening
+    ///    a no-op because elemDesc.size ?? 8 = 8 still).
+    #[test]
+    fn p3_c6i_element_descriptor_pair_for_prim_record_pod_12_dispatches_copy_bytes() {
+        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
+            &crate::emit::transpile::WitPrimType::RecordPod {
+                size: 12,
+                align: 4,
+                flat_slots: 3,
+            },
+        );
+        assert!(
+            pair.contains("_copyBytes(m, src, m, dst, 12)"),
+            "RecordPod {{size:12}} must emit _copyBytes(..., 12) — got: {pair}"
+        );
+        assert!(
+            pair.contains("_copyBytes(m, val, m, dst, 12)"),
+            "RecordPod {{size:12}} serialize must emit _copyBytes(m, val, m, dst, 12) — got: {pair}"
+        );
+        assert!(
+            pair.contains("size: 12"),
+            "RecordPod {{size:12}} must emit `size: 12` field — got: {pair}"
+        );
+        assert!(
+            pair.contains("align: 4"),
+            "RecordPod {{size:12}} must emit `align: 4` field — got: {pair}"
+        );
+        assert!(
+            !pair.contains("copy: () => {}"),
+            "RecordPod {{size:12}} must not degrade to the no-op stub — got: {pair}"
+        );
+    }
+
+    /// Phase C C6i Test 2 — factory unit: RecordPod (16 bytes, align 8 —
+    /// the >8-align case) emits size:16/align:8. Refutes a regression
+    /// that hardcodes align=4 in the emission format string.
+    #[test]
+    fn p3_c6i_element_descriptor_pair_for_prim_record_pod_16_align_8() {
+        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
+            &crate::emit::transpile::WitPrimType::RecordPod {
+                size: 16,
+                align: 8,
+                flat_slots: 2,
+            },
+        );
+        assert!(
+            pair.contains("_copyBytes(m, src, m, dst, 16)"),
+            "RecordPod {{size:16}} must emit _copyBytes(..., 16) — got: {pair}"
+        );
+        assert!(
+            pair.contains("size: 16"),
+            "RecordPod {{size:16}} must emit `size: 16` — got: {pair}"
+        );
+        assert!(
+            pair.contains("align: 8"),
+            "RecordPod {{size:16, align:8}} must emit `align: 8` — got: {pair}"
+        );
+    }
+
+    /// Phase C C6i Test 3 — factory unit: Scalar arms UNCHANGED (Fence
+    /// #7 held on the emission arm). u32 emission does NOT gain
+    /// size/align. Refutes a regression that widens the scalar arms
+    /// symmetrically and breaks fixture 45 byte-identity on the
+    /// emission line.
+    #[test]
+    fn p3_c6i_element_descriptor_pair_for_prim_scalar_u32_no_size_align_field() {
+        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
+            &crate::emit::transpile::WitPrimType::Scalar {
+                slots: 1,
+                byte_size: 4,
+                byte_align: 4,
+                float: false,
+            },
+        );
+        // Positive: existing C6g byte-identical shape preserved.
+        assert!(
+            pair.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src))"),
+            "Scalar u32 must retain _writeU32 emission — got: {pair}"
+        );
+        // Negative: no size/align fields snuck in.
+        assert!(
+            !pair.contains("size:") && !pair.contains("align:"),
+            "Scalar arms must NOT emit size/align fields (Fence #7 fixture 45 byte-identity) — got: {pair}"
+        );
+    }
+
+    /// Phase C C6i Test 4 — end-to-end: fixture 47's blessed snapshot
+    /// surfaces a live _bridgeEndpoint call site whose elemDesc arg
+    /// carries the 12-byte _copyBytes closure AND `size: 12, align: 4`
+    /// fields. Refutes:
+    ///  * Step 4 bless landing without exercising Step 2's guard-lift
+    ///    (elemDesc falls back to no-op stub).
+    ///  * Step 2 regression that emits _copyBytes(..., 12) but forgets
+    ///    the size/align fields — the runtime scratch would still
+    ///    default to 8 bytes and the copy would overrun.
+    ///  * A regression that hardcodes align=8 in the emission format
+    ///    (would emit `align: 8` on a 4-aligned record).
+    #[test]
+    fn p3_c6i_composed_async_fixture_47_snapshot_emits_12byte_bridge_site() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/47-composed-async-record-12/root.mjs"),
+        )
+        .expect("fixture 47 snapshot missing (bless via BLESS=1 cargo test --test snapshots composed_async_record_12)");
+        // (1) Bridge call site exists as a CALL, not just a prelude body.
+        assert!(
+            snap.contains("_bridgeEndpoint(_schedulers, _instances["),
+            "fixture 47 must emit a live _bridgeEndpoint call site — got snap of {} bytes",
+            snap.len()
+        );
+        // (2) The elemDesc arg carries the real 12-byte copy closure.
+        assert!(
+            snap.contains("copy: (m, src, dst) => _copyBytes(m, src, m, dst, 12)"),
+            "fixture 47 must emit real _copyBytes(m, src, m, dst, 12) copy closure — got snap of {} bytes",
+            snap.len()
+        );
+        assert!(
+            snap.contains("serialize: (m, val, dst) => _copyBytes(m, val, m, dst, 12)"),
+            "fixture 47 must emit real _copyBytes(m, val, m, dst, 12) serialize closure — got snap of {} bytes",
+            snap.len()
+        );
+        // (3) The elemDesc carries size:12/align:4 for dynamic scratch.
+        assert!(
+            snap.contains("size: 12, align: 4"),
+            "fixture 47 elemDesc must carry `size: 12, align: 4` fields — got snap of {} bytes",
+            snap.len()
+        );
+        // (4) Refute no-op stub survival.
+        assert!(
+            !snap.contains("copy: () => {}, serialize: () => {}"),
+            "fixture 47 must NOT retain the no-op stub in the bridge call — got snap of {} bytes",
+            snap.len()
+        );
+        // (5) Refute stale-size emission on the bridge call site (would
+        // signal Step 2 typo). Prelude scratch may still reference the
+        // pre-C6i alloc constants, so we anchor on the bridge call.
+        assert!(
+            !snap.contains(", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8),"),
+            "fixture 47 bridge call must NOT emit the 8-byte closure on a 12-byte payload — got snap of {} bytes",
+            snap.len()
+        );
+        // (6) Refute stale-align emission (align: 8 would signal Step 2
+        // format-string hardcoding).
+        assert!(
+            !snap.contains("size: 12, align: 8"),
+            "fixture 47 must NOT emit align:8 on a 4-aligned record — got snap of {} bytes",
+            snap.len()
+        );
+    }
+
+    /// Phase C C6i Test 5 — runtime contract: the _bridgeEndpoint prelude
+    /// body defers to elemDesc.size / elemDesc.align (with 8/8 defaults).
+    /// Refutes a Step 1 regression that leaves the hardcoded
+    /// `realloc(0, 0, 8, 8)` in place at src/marshal.rs:880.
+    #[test]
+    fn p3_c6i_bridge_endpoint_prelude_reads_elemdesc_size_align() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/45-composed-async/root.mjs"),
+        )
+        .expect("fixture 45 snapshot missing");
+        // Bridge pump reads elemDesc.size / elemDesc.align dynamically.
+        assert!(
+            snap.contains("elemDesc.size") && snap.contains("elemDesc.align"),
+            "prelude _bridgeEndpoint must read elemDesc.size / elemDesc.align (Step 1 marshal.rs widening) — got snap of {} bytes",
+            snap.len()
+        );
+        // Old hardcoded scratch is gone from the bridge body.
+        assert!(
+            !snap.contains("realloc(0, 0, 8, 8)"),
+            "prelude must not contain the pre-C6i hardcoded realloc(0, 0, 8, 8) — got snap of {} bytes",
+            snap.len()
         );
     }
 }
