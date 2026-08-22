@@ -6570,6 +6570,16 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
                                        {elem_size}, {elem_align}, {err_size}, {disc_size}, {payload_off}), \
                 serialize: () => {{}}, size: {size}, align: {align} }}"
         ),
+        // Phase C C6h — error-context handle. Structurally a 4-byte
+        // u32; `copy` is a verbatim same-memory u32 memcpy (writer
+        // relinquished, reader gained — one handle). `copyCross` calls
+        // _bridgeErrorContext which bumps the refcount on
+        // _errCtxRefcountTable so the dst peer can drop independently.
+        // See docs/design-async-phase-c6h-error-context-bridge.md §2.
+        WitPrimType::ErrorContext => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
+                                        copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                                            _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff), \
+                                        serialize: () => {}, size: 4, align: 4 }".to_string(),
         // Remaining pointer-carrying arms (Handle, Aggregate, Endpoint)
         // still degrade to the no-op stub — cross-memory handle
         // translation and generic-aggregate transfer are deferred to
