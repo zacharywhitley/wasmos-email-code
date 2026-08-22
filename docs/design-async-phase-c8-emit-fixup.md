@@ -544,4 +544,51 @@ The lookback skip is safe for BOTH callers: `maybe_wrap_cross_scope_func` uses t
 
 ## §11. POST-VERIFY OUTCOME
 
-*[placeholder — to be filled by fixup commit after implement/verify round-trip]*
+C8-emit-fixup landed clean across two commits (`02bf46a`..`e1a509e`) atop the design commit (`7353e17`). Verify verdict: `clean`. All three new p3_c8_* Layer-1 scanner tests pass; the new (non-`#[ignore]`d) `composed_async_scalar_u32_transpile_ok` integration test asserts fixture 45-runtime transpiles successfully — proving Defect #1 fixed independently of Defect #2. Full cargo test green: 103 lib + 29 asyncify + 3 canon_options + 4 walker + 6 jspi + 3 prepare_asyncify + 10 resource_table + 64 snapshots + 53 transpile + 27 wiring_reverse_lookup, with 1 ignored (round-trip test still blocked on C8-wat-fixup per Fence #EF-7). Full cargo test --features asyncify also green: 65 snapshots + all asyncify integration binaries. Fences #EF-1/#EF-3/#EF-4/#EF-5/#EF-6/#EF-7/#EF-8/#EF-9/#EF-10 all held.
+
+Verify agent surfaced TWO design-precision deltas (both documentation-only, zero correctness impact) that this fixup reconciles. No code, no test, no fixture altered.
+
+### Reconciliation #1: Fence #EF-2 LoC bound overshoot (52 vs ≤40)
+
+**Design claim:** Fence #EF-2 declared `src/emit/transpile.rs` diff ≤ 40 LoC.
+
+**Reality:** actual `git diff main..HEAD -- src/emit/transpile.rs | rg '^[-+][^-+]' | wc -l` == 52 — a 12-line overshoot (30%). Breakdown: ~22 doc-comment lines + ~10 `#[cfg(test)] pub(crate) extract_instance_indices_for_test` shim + ~16 body lines (scanner change + guard + advance). The design's own §4 verbatim diff sketch is itself LARGER than Fence #EF-2's stated bound — the fence's ≤40 estimate did not sum against §4's verbatim.
+
+**Correction:** the impl agent correctly followed §4's verbatim sketch. The fence text was aspirational; the code the design body specifies naturally requires ~52 delta lines when landed with full docstring + test shim. Restated Fence #EF-2 to ≤60 LoC with itemized sub-bounds:
+  * Scanner body extension: ≤20 LoC (fixed-prefix lookback + bounds guard + advance).
+  * Doc-comment expansion: ≤25 LoC (§Q1/§Q2 cross-refs + late-bound rationale).
+  * `#[cfg(test)] pub(crate)` shim: ≤10 LoC (matches `emit_async_intrinsic_dispatch_task_return_for_test` pattern at transpile.rs:6328).
+  * Total ≤55 LoC (buffer: ≤60 with 5 LoC headroom for future refinement).
+
+The overshoot ratio is 52/40 = 1.3x — well within the C-series discipline's 3x-flag threshold. Not a defect; a design-fence precision issue.
+
+**Sub-lesson (extends C6h §11 Fence #6 correction pattern):** fence LoC bounds should be computed by summing the verbatim step sketches, not estimated independently. Future arcs should verify `sum(step-level LoC sketches) ≤ fence bound` before landing the design doc.
+
+### Reconciliation #2: LATE_BOUND_PREFIX character count nit (28 vs actual 30)
+
+**Design claim:** §Q3/§4 and the task-prompt scope-note both describe the LATE_BOUND_PREFIX literal `_lookupScheduler(_schedulers, ` as 28 characters.
+
+**Reality:** the literal is actually 30 characters. Breakdown: `_lookupScheduler` (16) + `(` (1) + `_schedulers` (11) + `,` (1) + ` ` (1) = 30. The design's 28-char count was off by 2.
+
+**Impact assessment:** zero correctness impact. The code uses `LATE_BOUND_PREFIX.len()` for the bounds check (`if match_start >= LATE_BOUND_PREFIX.len()`) — the constant's actual length is queried at compile time, not the design's asserted length. Only the design/prose reference is slightly wrong.
+
+**Correction:** documented here; future arcs referencing the same literal should use 30. Layer-1 tests (§5 Test 1 - `p3_c8_extract_instance_indices_skips_intrinsic_dispatch_closure`) assert on the FULL literal shape (`"(_lookupScheduler(_schedulers, _instances[3]) ?? _scheduler).taskReturn(...args)"`) — any future change to the emitter's format string breaks the test at first `cargo test`, so the exact character count is enforceable at test time even without a documented number.
+
+**Sub-lesson:** design docs quoting character counts of load-bearing string literals should be avoided; the code's `.len()` call is authoritative. Reference the literal itself by name, not by counted length.
+
+### Post-verify tallies (verified)
+
+- **103 lib** (+3 p3_c8_*) all green.
+- **64 snapshots** all green (zero drift — Fence #EF-3 held).
+- **65 asyncify snapshots** all green under `--features asyncify`.
+- **1 new integration test** (`composed_async_scalar_u32_transpile_ok`) passes.
+- **1 test still `#[ignore]`d** (`composed_async_scalar_u32_round_trip`) — updated message names only C8-wat-fixup as remaining blocker (Fence #EF-7 held).
+- `src/marshal.rs` UNCHANGED (Fence #EF-1 held).
+- Public API + CLI UNCHANGED (Fence #EF-8 held).
+- Every commit `02bf46a`..`e1a509e` stays as landed.
+
+### Follow-up arcs (post-C8-emit-fixup — pending explicit user authorization)
+
+Unchanged from design §Follow-up plus:
+- **C8-wat-fixup** — sibling arc in flight; whichever lands second removes the `#[ignore]` on `composed_async_scalar_u32_round_trip`.
+- **Design-template refresh for LoC-bound computation discipline** — future audit-gate templates should require `sum(step-level LoC sketches) ≤ fence bound`. The Fence #EF-2 overshoot is the second time this class of precision issue surfaces (C6h §11 Fence #6 align typo was the first).
