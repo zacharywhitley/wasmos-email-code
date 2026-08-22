@@ -398,4 +398,42 @@ Enumerated below. All are latent — none affect the current `ROUNDTRIP_OK 42` s
 
 ## §11. POST-VERIFY OUTCOME
 
-*[placeholder — to be filled by fixup commit after implement/verify round-trip]*
+**Landed clean under Branch B (C8-emit-fixup NOT yet on main at implement time).** Two commits on `phase-c-c8-wat-fixup`:
+
+- **Step 1+2 combined** (per §3 recommendation) — `test(async-c8-wat-fixup): Step 1+2 - retarget canon memory bindings via imported memory host + regenerate 45-runtime.wasm`. Rewrote `tests/fixtures/wat/45-runtime.wat` per the design §Q2 option-(ii) sketch (imported-memory pattern via memory-host core modules) and regenerated `tests/fixtures/wasm/45-runtime.wasm` via `wasm-tools parse` (wasm-tools 1.254.0). Two files changed, 71 insertions / 30 deletions.
+- **Step 3** — `test(async-c8-wat-fixup): Step 3 - update #[ignore] to reflect resolved WAT defect (only C8-emit-fixup remains blocking)`. Rewrote the `#[ignore]` message and surrounding doc-block on `composed_async_scalar_u32_round_trip` per §Q6 Branch B. One file changed, 17 insertions / 22 deletions.
+
+**Verification (all green):**
+
+- `cargo check --all-targets` — clean between each step.
+- `cargo test` — 100 + 0 + 29 + 3 + 4 + 6 + 3 + 10 + (0/1 ignored) + 64 + 53 + 27 tests all passed; the single ignored test is `composed_async_scalar_u32_round_trip` as expected (Fence #WF-9 Branch B).
+- `cargo test --test snapshots` — 64 passed, zero drift (Fence #WF-4).
+- `cargo test --features asyncify` — full suite green; asyncify-gated tests unchanged.
+- `wasm-tools validate --features all tests/fixtures/wasm/45-runtime.wasm` — VALIDATE_OK.
+- `wasm-tools parse ... && diff -q ...` — regenerated blob byte-identical to committed blob (Fence #WF-5).
+
+**Fence tripwires — all held:**
+
+- **#WF-1** — `git diff main..HEAD --name-only` returns exactly 4 entries: `docs/design-async-phase-c8-wat-fixup.md` (design + this outcome), `tests/fixtures/wasm/45-runtime.wasm`, `tests/fixtures/wat/45-runtime.wat`, `tests/roundtrip.rs`. Zero unrelated files.
+- **#WF-2** — `git diff main..HEAD -- src/ | wc -l` == 0. Zero src/ changes.
+- **#WF-3** — `git diff main..HEAD --name-only -- tests/fixtures/wat/ tests/fixtures/wasm/ tests/expected/ | rg -v '45-runtime' | wc -l` == 0. Zero sibling-fixture touch. (Raw byte diff shows 168 lines because `.wasm` binaries diff non-trivially; the `--name-only` filter is the correct semantic check.)
+- **#WF-4** — `git status tests/expected/` empty; no snapshot bless.
+- **#WF-5** — regenerated `.wasm` byte-identical to committed blob.
+- **#WF-6** — WAT still invokes all three canonical intrinsics: `task_return` calls == 2, `future_new` calls == 1, `future_write` calls == 1.
+- **#WF-7** — zero canon `(memory ...)` bindings mention `$*_libc_i`; zero literal `$prod_libc` / `$cons_libc` references remain in the WAT (renamed to `$*_mem_host`).
+- **#WF-8** — `(import "mem" "memory" (memory 1))` appears 2× in real WAT (one per main core module) plus 1× in a documentation comment (line 19). `(memory (export "memory") 1)` appears 2× in real WAT (one per memory-host module) plus 1× in a documentation comment (line 59, describing the removed self-export).
+- **#WF-9** — `#[ignore]` retained; its message string now names ONLY C8-emit-fixup as the remaining blocker (Branch B satisfied).
+
+**Print evidence for the four retargeted canon-option sites** (via `wasm-tools print tests/fixtures/wasm/45-runtime.wasm`):
+
+```
+(core func $canon_task_return    (canon task.return  (result u32) (memory $prod_mem)))
+(core func $canon_future_write   (canon future.write $fut_u32 async (memory $prod_mem)))
+(core func $lowered_produce      (canon lower (func $import_produce) async (memory $cons_mem)))
+(core func $cons_canon_task_return (canon task.return (result u32) (memory $cons_mem)))
+```
+
+All four bind to the shared per-component memory alias (aliased from the memory-host module's export) rather than to a separate libc-detour memory. The pre-fixup consumer critical-path bug — `canon.lower(async) $lowered_produce` writing into `$cons_libc_i.memory` while `$do_work`'s subsequent `i32.load` reads from `$cons_mem` — is now impossible: both point at the same core memory.
+
+**No unexpected findings.** No surfaced sub-defects. The next arc (C8-emit-fixup) is unblocked by this arc; once it lands on main, follow-up per §Q6 Branch A removes the `#[ignore]` and verifies `ROUNDTRIP_OK 42` end-to-end.
+
