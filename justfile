@@ -167,6 +167,37 @@ ci-check: codegen
         exit 1; \
     fi
 
+# CI compose-guard: build every -cm shim, compile the canonical
+# wasi-sdk sample fixture, and `wac compose` them together. Catches
+# WIT-shape drift between our shim exports and what wasi-sdk emits —
+# see tests/wasi-sdk-compose/README.md.
+#
+# Requires WASI_SDK_PATH pointing to a wasi-sdk installation whose
+# `bin/clang` supports `--target=wasm32-wasip2` (wasi-sdk 33+).
+ci-check-wasi-sdk-compose: build-cores build-components
+    @if [ -z "${WASI_SDK_PATH:-}" ]; then \
+        echo "error: WASI_SDK_PATH not set" >&2; \
+        echo "hint: install wasi-sdk 33+ and export WASI_SDK_PATH=/path/to/wasi-sdk" >&2; \
+        exit 1; \
+    fi
+    @command -v wac >/dev/null 2>&1 || { \
+        echo "error: wac not on PATH; install from https://github.com/bytecodealliance/wac" >&2; \
+        exit 1; \
+    }
+    @mkdir -p {{DIST_DIR}}/wasi-sdk-compose-check
+    @out="{{DIST_DIR}}/wasi-sdk-compose-check"; \
+    "$WASI_SDK_PATH/bin/clang" --target=wasm32-wasip2 -O0 \
+        tests/wasi-sdk-compose/sample.c -o "$out/sample.component.wasm"
+    @wac compose tests/wasi-sdk-compose/compose.wac \
+        --dep tegmentum:wasi-p2-io={{DIST_DIR}}/wasi_p2_io_cm.component.wasm \
+        --dep tegmentum:wasi-p2-cli={{DIST_DIR}}/wasi_p2_cli_cm.component.wasm \
+        --dep tegmentum:wasi-p2-clocks={{DIST_DIR}}/wasi_p2_clocks_cm.component.wasm \
+        --dep tegmentum:wasi-p2-random={{DIST_DIR}}/wasi_p2_random_cm.component.wasm \
+        --dep tegmentum:wasi-p2-filesystem={{DIST_DIR}}/wasi_p2_filesystem_cm.component.wasm \
+        --dep sample:app={{DIST_DIR}}/wasi-sdk-compose-check/sample.component.wasm \
+        -o {{DIST_DIR}}/wasi-sdk-compose-check/composed.component.wasm
+    @echo "ci-check-wasi-sdk-compose: OK ({{DIST_DIR}}/wasi-sdk-compose-check/composed.component.wasm)"
+
 # Propagate top-level wit/host-primitives.wit into every -cm crate's
 # local wit/deps/wasip2-host/ copy.  wit-bindgen::generate! resolves
 # imports from the crate's own wit/deps/, not from workspace root, so

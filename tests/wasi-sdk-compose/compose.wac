@@ -1,0 +1,54 @@
+// Compose-guard wiring: instantiate every wasi-p2-*-cm shim, cross-wire
+// their inter-shim imports, then plug the resulting instances into the
+// wasi-sdk-emitted sample. The wac compose pass validates the composed
+// component, which fails loudly on any WIT-shape drift between what
+// wasi-sdk emits and what the -cm shims export.
+//
+// wasi:cli/terminal-* is intentionally not wired — the -cli-cm shim
+// does not export terminal-*; the sample only imports them for isatty
+// probes, and leaving them as remaining imports of the composed
+// component is acceptable (a downstream host satisfies them).
+
+package tegmentum:wasi-sdk-compose-check;
+
+let io = new tegmentum:wasi-p2-io { ... };
+
+let cli = new tegmentum:wasi-p2-cli {
+    "wasi:io/streams@0.2.6": io["wasi:io/streams@0.2.6"],
+    "tegmentum:wasi-p2-io-cm/stdio-factory": io["tegmentum:wasi-p2-io-cm/stdio-factory"],
+    ...
+};
+
+let clocks = new tegmentum:wasi-p2-clocks {
+    "wasi:io/poll@0.2.6": io["wasi:io/poll@0.2.6"],
+    ...
+};
+
+let random = new tegmentum:wasi-p2-random { ... };
+
+let fs = new tegmentum:wasi-p2-filesystem {
+    "wasi:io/streams@0.2.6": io["wasi:io/streams@0.2.6"],
+    "wasi:io/error@0.2.6": io["wasi:io/error@0.2.6"],
+    "wasi:clocks/wall-clock@0.2.6": clocks["wasi:clocks/wall-clock@0.2.6"],
+    "tegmentum:wasi-p2-io-cm/file-stream-factory": io["tegmentum:wasi-p2-io-cm/file-stream-factory"],
+    ...
+};
+
+let app = new sample:app {
+    "wasi:io/streams@0.2.6": io["wasi:io/streams@0.2.6"],
+    "wasi:io/error@0.2.6": io["wasi:io/error@0.2.6"],
+    "wasi:io/poll@0.2.6": io["wasi:io/poll@0.2.6"],
+    "wasi:cli/environment@0.2.6": cli["wasi:cli/environment@0.2.6"],
+    "wasi:cli/exit@0.2.6": cli["wasi:cli/exit@0.2.6"],
+    "wasi:cli/stdin@0.2.6": cli["wasi:cli/stdin@0.2.6"],
+    "wasi:cli/stdout@0.2.6": cli["wasi:cli/stdout@0.2.6"],
+    "wasi:cli/stderr@0.2.6": cli["wasi:cli/stderr@0.2.6"],
+    "wasi:clocks/monotonic-clock@0.2.6": clocks["wasi:clocks/monotonic-clock@0.2.6"],
+    "wasi:clocks/wall-clock@0.2.6": clocks["wasi:clocks/wall-clock@0.2.6"],
+    "wasi:filesystem/types@0.2.6": fs["wasi:filesystem/types@0.2.6"],
+    "wasi:filesystem/preopens@0.2.6": fs["wasi:filesystem/preopens@0.2.6"],
+    "wasi:random/random@0.2.6": random["wasi:random/random@0.2.6"],
+    ...
+};
+
+export app["wasi:cli/run@0.2.0"];
