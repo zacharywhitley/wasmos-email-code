@@ -2013,7 +2013,11 @@ fn wit_type_to_prim(ty: &Type) -> crate::emit::transpile::WitPrimType {
             byte_align: 8,
             float: true,
         },
-        // Complex element types (string, record, list, ...) degrade to
+        // Phase C C6j — Type::String reaches the factory's real
+        // WitPrimType::String arm so future<string>/stream<string>
+        // payloads on the js.rs consumer-role path emit copyCross.
+        Type::String => WitPrimType::String,
+        // Complex element types (record, list, ...) still degrade to
         // Aggregate → shared factory emits the no-op closure pair.
         // Aggregate-in-element migration is a post-C6e follow-up.
         _ => WitPrimType::Aggregate,

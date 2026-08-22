@@ -6511,18 +6511,47 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
                 serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
                 size: {size}, align: {align} }}"
         ),
-        // Pointer-carrying payloads (String, ListPod, ListOf*, Handle,
-        // ResultListErr, Aggregate, Endpoint) degrade to the no-op stub —
-        // memcpy alone cannot rewrite embedded pointers to the destination
-        // realloc's allocations. Widening this arm requires the C6j
-        // elemDesc contract redesign (copy() gains srcRealloc/dstRealloc
-        // args). See docs/design-async-phase-c6i-dynamic-scratch.md
-        // §Follow-up.
-        //
-        // C6i lifted the C6g `size <= 8` cap on the five POD aggregate arms
-        // above; the runtime scratch at src/marshal.rs:880 now reads
-        // elemDesc.size / elemDesc.align (with 8/8 fallbacks for scalar
-        // callers whose emission does not carry those fields — Fence #7).
+        // Phase C C6j — pointer-carrying payloads gain a copyCross
+        // closure for the cross-memory bridge pump. `copy` remains a
+        // same-memory header memcpy (used inside Scheduler methods for
+        // same-scope future/stream reads/writes); `copyCross` is invoked
+        // by _bridgeEndpoint when srcMem !== dstMem. See
+        // docs/design-async-phase-c6j-cross-memory-payloads.md §2.
+        WitPrimType::String => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
+                                copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                                    _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
+                                serialize: () => {}, size: 8, align: 4 }".to_string(),
+        WitPrimType::ListPod { elem_size, elem_align } => format!(
+            "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
+                copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                    _copyListPod(srcMem, srcOff, dstMem, dstOff, dstRealloc, {elem_size}, {elem_align}), \
+                serialize: () => {{}}, size: 8, align: 4 }}"
+        ),
+        WitPrimType::ListOfString => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
+                                        copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                                            _copyListOfString(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
+                                        serialize: () => {}, size: 8, align: 4 }".to_string(),
+        WitPrimType::ListOfHandleStringTuple { handle_first, .. } => format!(
+            "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
+                copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                    _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, {handle_first}), \
+                serialize: () => {{}}, size: 8, align: 4 }}"
+        ),
+        WitPrimType::ListOfStringStringTuple => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
+                                                   copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                                                       _copyListOfStringStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
+                                                   serialize: () => {}, size: 8, align: 4 }".to_string(),
+        WitPrimType::ResultListErr { elem_size, elem_align, err_size, size, align, disc_size, payload_off, .. } => format!(
+            "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
+                copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                    _copyResultListErr(srcMem, srcOff, dstMem, dstOff, dstRealloc, \
+                                       {elem_size}, {elem_align}, {err_size}, {disc_size}, {payload_off}), \
+                serialize: () => {{}}, size: {size}, align: {align} }}"
+        ),
+        // Remaining pointer-carrying arms (Handle, Aggregate, Endpoint)
+        // still degrade to the no-op stub — cross-memory handle
+        // translation and generic-aggregate transfer are deferred to
+        // C6k / a later arc. See docs/design-async-phase-c6j-*.md §Follow-up.
         _ => "{ copy: () => {}, serialize: () => {} }".to_string(),
     }
 }
@@ -9525,6 +9554,11 @@ fn wit_prim_scalar_from_type(ty: &wit_parser::Type) -> WitPrimType {
             byte_align: 8,
             float: true,
         },
+        // Phase C C6j — Type::String no longer degrades to Aggregate on
+        // the ctx-typed path. The factory's C6j String arm emits a real
+        // _copyString via copyCross so future<string> / stream<string>
+        // payloads cross the memory boundary correctly.
+        Type::String => WitPrimType::String,
         _ => WitPrimType::Aggregate,
     }
 }
