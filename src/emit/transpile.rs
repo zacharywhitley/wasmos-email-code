@@ -877,6 +877,15 @@ pub(crate) enum WitPrimType {
     /// gained it, single handle throughout). See
     /// docs/design-async-phase-c6h-error-context-bridge.md §2.
     ErrorContext,
+    /// Phase C C6h-follow-2 — list<error-context>. Canonical-ABI wire
+    /// shape is a flat (ptr, len) header at 8 bytes / align 4; the
+    /// body is `len` per-element u32 handles at 4/4 each. The cross-
+    /// scope trampoline emits a copyCross closure invoking
+    /// `_copyListOfErrorContext`, which per-element bumps the refcount
+    /// on `_errCtxRefcountTable` before memcpying the handle so both
+    /// peers can independently `error-context.drop` every element. See
+    /// docs/design-async-phase-c6h-follow-2-list-error-context.md §5.
+    ListOfErrorContext,
     /// Any other compound WIT type. Trampoline emitter degrades.
     Aggregate,
     /// Phase C C6d — future/stream endpoint at a cross-scope boundary.
@@ -2424,6 +2433,13 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                     // Phase 2ℓ.5 — list<string> needs per-element
                     // string-body copy across memory scopes.
                     WitPrimType::ListOfString
+                }
+                // Phase C C6h-follow-2 — list<error-context> reaches
+                // the factory's ListOfErrorContext arm; without this,
+                // `prim_size_align(ErrorContext) == (0, 1)` forces the
+                // generic Primitive branch below into Aggregate.
+                ComponentValType::Primitive(PrimitiveValType::ErrorContext) => {
+                    WitPrimType::ListOfErrorContext
                 }
                 ComponentValType::Primitive(pi) => {
                     let (sz, al) = prim_size_align(pi);
@@ -8638,6 +8654,13 @@ fn wit_ty_to_prim(ctx: &Ctx<'_>, ty: &wit_parser::Type) -> WitPrimType {
             match &td.kind {
                 TypeDefKind::Type(inner) => wit_ty_to_prim(ctx, inner),
                 TypeDefKind::List(inner) => {
+                    // Phase C C6h-follow-2 — list<error-context> on the
+                    // sig-typed extractor path. Precede the POD ListPod
+                    // check so `is_non_scalar_wit_type(ErrorContext)`
+                    // (transpile.rs:8414) doesn't force Aggregate.
+                    if matches!(inner, wit_parser::Type::ErrorContext) {
+                        return WitPrimType::ListOfErrorContext;
+                    }
                     let esz = crate::emit::js::size_of(ctx, inner) as u32;
                     let eal = crate::emit::js::align_of(ctx, inner) as u32;
                     // Only treat as ListPod if inner is a scalar (no
@@ -8944,6 +8967,22 @@ fn emit_cross_scope_trampoline_body(
                     &mut lift_lower_stmts,
                     "        // WARNING: cross-scope arg #{idx} of Phase-2ℓ.5 list shape \
                      falls through as a single raw slot (arg-position path unsupported)."
+                )?;
+                translated_arg_names.push(format!("_a{}", src_cursor));
+                src_cursor += 1;
+            }
+            WitPrimType::ListOfErrorContext => {
+                // Phase C C6h-follow-2 — arg-position list<error-context>
+                // is not on the fixture 51 shape (endpoint-payload return
+                // only); pass through as a single raw slot with a
+                // diagnostic warning. Mirrors the ListOfString /
+                // ListOfHandleStringTuple / ListOfStringStringTuple
+                // arg-position fall-through above.
+                writeln!(
+                    &mut lift_lower_stmts,
+                    "        // WARNING: cross-scope arg #{idx} of list<error-context> \
+                     falls through as a single raw slot (arg-position path unsupported \
+                     — return-position via endpoint payload is the load-bearing use)."
                 )?;
                 translated_arg_names.push(format!("_a{}", src_cursor));
                 src_cursor += 1;
@@ -9381,6 +9420,25 @@ fn emit_cross_scope_trampoline_body(
                         )?;
                         let _ = err_size;
                     }
+                    WitPrimType::ListOfErrorContext => {
+                        // Phase C C6h-follow-2 — direct-return
+                        // list<error-context>. Fixture 51 routes the
+                        // payload via `WitPrimType::Endpoint` (not
+                        // direct return), so this arm is defensive
+                        // symmetry: delegate to the shared runtime
+                        // helper so a future direct-return caller can't
+                        // drift from the elemDesc pump path. The
+                        // helper's own body enforces the per-element
+                        // refcount discipline.
+                        writeln!(
+                            &mut return_stmts,
+                            "        // Phase C C6h-follow-2 list<error-context> — per-element refcount-safe copy via _copyListOfErrorContext."
+                        )?;
+                        writeln!(
+                            &mut return_stmts,
+                            "        _copyListOfErrorContext(dstMem, {ret_ptr}, srcMem, {src_ret_area}, srcRealloc);"
+                        )?;
+                    }
                     WitPrimType::Aggregate => {
                         // Phase 2ℓ.5 — narrowed to 8 bytes (down from
                         // the historic 16). The canonical shape of a
@@ -9609,7 +9667,8 @@ fn try_endpoint_from_wit_type(
                 // the no-op stub — bypassing the handle-translation path
                 // fixture 49 is authored to lock. Falls back to the C6g
                 // POD-aggregate check when the tuple shape doesn't match.
-                wit_prim_list_handle_string_tuple_from_type(ctx, inner_ty)
+                wit_prim_list_error_context_from_type(ctx, inner_ty)
+                    .or_else(|| wit_prim_list_handle_string_tuple_from_type(ctx, inner_ty))
                     .or_else(|| wit_prim_pod_aggregate_from_type(ctx, inner_ty))
                     .unwrap_or(WitPrimType::Aggregate)
             } else {
@@ -9624,6 +9683,37 @@ fn try_endpoint_from_wit_type(
         EndpointSide::FutureReadable
     };
     Some((side, payload))
+}
+
+/// Phase C C6h-follow-2 — ctx-path recognizer for `list<error-context>`
+/// at the future/stream endpoint payload site. Returns
+/// `Some(WitPrimType::ListOfErrorContext)` when the shape matches;
+/// `None` otherwise (caller falls through to
+/// `wit_prim_list_handle_string_tuple_from_type` /
+/// `wit_prim_pod_aggregate_from_type`). See
+/// docs/design-async-phase-c6h-follow-2-list-error-context.md §4.
+fn wit_prim_list_error_context_from_type(
+    ctx: &Ctx<'_>,
+    ty: &wit_parser::Type,
+) -> Option<WitPrimType> {
+    use wit_parser::{Type, TypeDefKind};
+    let id = match ty {
+        Type::Id(id) => *id,
+        _ => return None,
+    };
+    let td = ctx.typedef(id);
+    let inner = match &td.kind {
+        TypeDefKind::List(inner) => inner,
+        TypeDefKind::Type(alias_inner) => {
+            return wit_prim_list_error_context_from_type(ctx, alias_inner);
+        }
+        _ => return None,
+    };
+    if matches!(inner, Type::ErrorContext) {
+        Some(WitPrimType::ListOfErrorContext)
+    } else {
+        None
+    }
 }
 
 /// Phase C C6k — ctx-path recognizer for `list<tuple<own<T>|borrow<T>, string>>`
