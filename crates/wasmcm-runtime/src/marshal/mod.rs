@@ -108,8 +108,8 @@ pub(crate) use holdout3_memfree::{
     flatten_vt_local, is_flat_only_type, lift_flat_component_value_memfree,
     lower_flat_component_value_memfree,
 };
-mod holdout3;
-pub(crate) use holdout3::{
+mod holdout3_memfull;
+pub(crate) use holdout3_memfull::{
     call_realloc_dyn, lift_flat_component_value_memfull, load_string_dyn,
     load_value_at_dyn, lower_flat_component_value_memfull, store_value_at_dyn,
 };
