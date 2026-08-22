@@ -713,6 +713,23 @@ function _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff) {
     _writeU32(dstMem, dstOff, h);
 }
 
+// Phase C C6h-follow-2 — cross-memory list<error-context> transfer.
+// Header at srcOff is (ptr, len); body is `len` per-element 4-byte
+// error-context handles at align 4. For each element delegate to
+// `_bridgeErrorContext` so the refcount-bump and null-guard live in
+// one canonical implementation. Allocate `len * 4` bytes in dst via
+// `dstRealloc`, then patch (newP, len) into the caller's header.
+// See docs/design-async-phase-c6h-follow-2-list-error-context.md §5.
+function _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
+    const p = _readU32(srcMem, srcOff);
+    const l = _readU32(srcMem, srcOff + 4);
+    if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
+    const newP = dstRealloc(0, 0, 4, l * 4);
+    for (let i = 0; i < l; i++) _bridgeErrorContext(srcMem, p + i * 4, dstMem, newP + i * 4);
+    _writeU32(dstMem, dstOff, newP);
+    _writeU32(dstMem, dstOff + 4, l);
+}
+
 // -----------------------------------------------------------------
 // Phase C P3 scheduler (gated on async_surface_seen).
 //
