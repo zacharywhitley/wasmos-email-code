@@ -9591,9 +9591,7 @@ fn wit_prim_list_handle_string_tuple_from_type(
                         idx += 1;
                     }
                     Some(Ok((borrow, 0)))
-                } else if matches!(&ftd.kind, TypeDefKind::Type(inner))
-                    && matches!(inner, Type::String)
-                {
+                } else if let TypeDefKind::Type(Type::String) = &ftd.kind {
                     Some(Err(()))
                 } else {
                     None
