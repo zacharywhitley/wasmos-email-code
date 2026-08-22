@@ -2526,6 +2526,82 @@ mod tests {
         );
     }
 
+    /// Phase C C8-runtime-fixup-2 Test 1 — Scheduler.callAsyncExport
+    /// MUST advance the callee Task to STATE_STARTED (and set
+    /// _bodyStarted = true) BEFORE invoking _withCurrentTask(t, () =>
+    /// coreFn(...flatArgs)). Callback-lifted guests whose entry body
+    /// synchronously invokes canon task.return (e.g. fixture 45-runtime's
+    /// $produce) require this so Task.taskReturn's state guard at
+    /// marshal.rs:1283 accepts the call. Refutes:
+    ///   * revert to post-hoc state advance;
+    ///   * dropping _bodyStarted, which would silently break subtaskCancel's
+    ///     STARTED / CANCELLED_BEFORE_STARTED discrimination (marshal.rs:2193).
+    #[test]
+    fn p3_c8_runtime_fixup_2_call_async_export_advances_state_before_corefn() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let call_start = src
+            .find("async callAsyncExport(coreFn, flatArgs, liftReturn)")
+            .expect("callAsyncExport method not found");
+        // Slice from the method start to the first coreFn invocation.
+        let corefn_pos = src[call_start..]
+            .find("_withCurrentTask(t, () => coreFn")
+            .expect("_withCurrentTask(t, () => coreFn call site not found");
+        let prefix = &src[call_start..call_start + corefn_pos];
+        assert!(
+            prefix.contains("t.state = STATE_STARTED;"),
+            "callAsyncExport must advance t.state = STATE_STARTED BEFORE coreFn (prefix: {prefix})"
+        );
+        assert!(
+            prefix.contains("t._bodyStarted = true;"),
+            "callAsyncExport must set t._bodyStarted = true BEFORE coreFn (prefix: {prefix})"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-2 Test 2 — the post-hoc guard
+    /// `if (t.state === STATE_STARTING) t.state = STATE_STARTED;`
+    /// MUST be absent from callAsyncExport (was at marshal.rs:1807
+    /// pre-arc). If both pre- and post- advances coexist, a guest
+    /// that legitimately transitioned to RETURNED would be re-checked
+    /// (harmless in practice — the guard's condition fails — but a
+    /// signal that the fix is half-applied). Refutes:
+    ///   * silent reintroduction of the post-hoc guard.
+    #[test]
+    fn p3_c8_runtime_fixup_2_call_async_export_has_no_post_hoc_state_guard() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        assert!(
+            !src.contains("if (t.state === STATE_STARTING) t.state = STATE_STARTED;"),
+            "obsolete post-hoc state guard must be deleted from callAsyncExport"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-2 Test 3 — negative regression on all
+    /// three predecessor arcs. If any of C8-emit-fixup / C8-wat-fixup /
+    /// C8-runtime-fixup-1 regresses, defect #4's fix is necessary but
+    /// not sufficient. Refutes silent revert of each predecessor.
+    #[test]
+    fn p3_c8_runtime_fixup_2_predecessor_arcs_hold() {
+        let transpile_src = include_str!("transpile.rs");
+        assert!(
+            transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""),
+            "C8-emit-fixup regressed: LATE_BOUND_PREFIX missing from src/emit/transpile.rs"
+        );
+        assert!(
+            transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"),
+            "C8-runtime-fixup-1 regressed: i64 pack of [future.new] return missing from src/emit/transpile.rs"
+        );
+        let wat = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/wat/45-runtime.wat"
+        ))
+        .expect("read 45-runtime.wat");
+        assert_eq!(
+            wat.matches("      (import \"mem\" \"memory\" (memory 1))")
+                .count(),
+            2,
+            "C8-wat-fixup regressed: expected 2 six-space-indented (import \"mem\" \"memory\") clauses"
+        );
+    }
+
     #[test]
     fn p3_c6e_future_new_dispatch_fail_louds_when_walker_misses() {
         // C6e — the resolver walker is live, but a walker-miss (target
