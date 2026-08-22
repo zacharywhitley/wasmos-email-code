@@ -361,14 +361,49 @@ Post-arc discipline for the Verify agent:
 
 ## §11. POST-VERIFY OUTCOME
 
-_Placeholder — filled in by Step 3 close-out commit._
+**Landing summary.** Steps 1 and 2 landed on branch `phase-c-c8-runtime-fixup-2`. Step 1 (`fix(async-c8-runtime-fixup-2): Step 1 -- advance callee Task state STARTING -> STARTED before coreFn in Scheduler.callAsyncExport (+ rebless 12 async snapshots)`) modified 13 files (`src/marshal.rs` + 12 async-surface snapshots) with +91/-91 lines; the `src/marshal.rs` slice within `JS_P3_SCHEDULER` (net 14 diff lines, well under the ≤20 Fence #RF2-8 bound) removed the seven-line §F9 comment + post-hoc guard and inserted a seven-line rationale comment + `t.state = STATE_STARTED;` + `t._bodyStarted = true;` BEFORE `_withCurrentTask(t, () => coreFn(...flatArgs))`. Each of the 12 snapshots picked up an identical +7-line insertion count (spot-checked `40-future-scalar/w.mjs` == `49-composed-async-error-context/root.mjs` == 7). Step 2 landed BRANCH-B (`test(async-c8-runtime-fixup-2): Step 2 -- Layer-1 state-advance tests + reword #[ignore] to cite C8-runtime-fixup-3 (defect #5 surfaced)`): the three `p3_c8_runtime_fixup_2_*` Layer-1 tests were added to `src/emit/mod.rs` and both `tests/roundtrip.rs` `#[ignore]` attributes were reworded to cite `C8-runtime-fixup-3` (defect #5). Step 3 (this close-out) is a doc-only edit. Total blast radius (Steps 1+2+3): 16 files — within the ≤16 target in §9 item 9.
 
-**Landing summary.** _(to fill: which steps landed; net LoC in src/marshal.rs; snapshot rebless counts; whether BRANCH-A or BRANCH-B was taken)_
+**Fences held.**
+- Fence #RF2-1 CONTRACT: `p3_c8_runtime_fixup_2_call_async_export_advances_state_before_corefn` passes; the substring `t.state = STATE_STARTED;` precedes `_withCurrentTask(t, () => coreFn` inside `callAsyncExport`.
+- Fence #RF2-2 NO REGRESSION: all three predecessor tripwires green (`p3_c8_runtime_fixup_2_predecessor_arcs_hold` passes, `LATE_BOUND_PREFIX` present, `(BigInt(_p[1]) << 32n) | BigInt(_p[0])` pack present, both `      (import "mem" "memory" (memory 1))` clauses present).
+- Fence #RF2-3 SYMMETRY: `rg -c 't\.state = STATE_STARTED;' src/marshal.rs` == 3 (was 2 pre-arc).
+- Fence #RF2-4 RELAXES-RF-4: `git diff --name-only main..HEAD -- tests/expected/ | wc -l` == 12; uniform +7-line drift confirmed on the min/max spot checks; `rg -l 'async callAsyncExport' tests/expected/` returns exactly the 12 files listed in §0.
+- Fence #RF2-5 ZERO EMIT-SIDE EDITS: `src/emit/**` diff limited to the three `p3_c8_runtime_fixup_2_*` tests in `src/emit/mod.rs`.
+- Fence #RF2-6 ZERO FIXTURE EDITS: `git diff main..HEAD -- tests/fixtures/` empty.
+- Fence #RF2-7 ZERO PUBLIC API EDITS: `git diff main..HEAD -- src/lib.rs src/cli.rs src/main.rs` empty.
+- Fence #RF2-8 LOC BOUND: `src/marshal.rs` diff = 14 lines, within ≤20.
+- Fence #RF2-10 CARGO UNTOUCHED: `git diff main..HEAD -- Cargo.toml Cargo.lock` empty.
 
-**Fences held.** _(to fill: enumerate each RF2-N tripwire's exit condition)_
+**Fences NOT held (deferred).**
+- Fence #RF2-9 CONTINGENT: BRANCH-B taken. Both round-trip tests remain `#[ignore]`d. The `#[ignore]` message strings were reworded to cite `C8-runtime-fixup-3`. Tripwire `rg 'C8-runtime-fixup-3' tests/roundtrip.rs | wc -l` == 2 (BRANCH-B tripwire satisfied). Un-ignore is deferred to C8-runtime-fixup-3.
 
-**Fences NOT held (deferred).** _(to fill: if BRANCH-B, cite RF2-9's defect-#5 branch as the deferred fence)_
+**Defect #5 stack trace.** Verbatim from `cargo test --test roundtrip composed_async_scalar_u32_round_trip -- --ignored --nocapture`:
 
-**Sub-lesson.** _(to fill: extend the C8-runtime-fixup-1 sub-lesson about the defect-per-arc cascade — is the cascade converging or diverging? what is the count of surfaced-vs-fixed defects across the C-series?)_
+```
+ROUNDTRIP_FAIL exception: RuntimeError: task.return outside of any task
+    at Scheduler.taskReturn (45-runtime.mjs:1658:19)
+    at _bag.[task-return]   (45-runtime.mjs:2010:107)
+    at cons_mod.do_work     (wasm://wasm/cons_mod-9b67f4a6:wasm-function[3]:0xa6)
+    at 45-runtime.mjs:2053:23           ← _withCurrentTask body arrow
+    at 45-runtime.mjs:1361:53           ← callAsyncExport's coreFn(...) call
+    at Scheduler._withCurrentTask (45-runtime.mjs:1342:22)
+    at Scheduler.callAsyncExport  (45-runtime.mjs:1361:27)
+    at _exports.do-work           (45-runtime.mjs:2058:27)
+    at tests/roundtrip/run-composed-async-scalar.mjs:80:55
+```
 
-**Recommended merge posture.** _(to fill)_
+The `task.return in state 0` error is GONE (confirming defect #4 is resolved). The new failure mode is `task.return outside of any task` thrown by the guard at `Scheduler.taskReturn` (`src/marshal.rs:1658-1659`, the top-level canon-dispatch entry), which fires when `this._currentTaskRef` is null. Both round-trips reproduce the same symptom (scalar and POD-aggregate, verified independently).
+
+**Defect #5 candidate root causes (starter set for C8-runtime-fixup-3):**
+
+1. **Cross-scheduler `_currentTaskRef` bridge missing (most likely).** The composed-async fixture instantiates TWO schedulers — one per core module (`prod_mod` / `cons_mod`). `_withCurrentTask` in Step 1's fix sets `_currentTaskRef` on the CONSUMER scheduler (`callAsyncExport` is invoked via `_exports.do-work` which resolves to the consumer's `_scheduler`). When `cons_mod.do_work` in turn calls into the producer's export shim (`_bag.[task-return]` at `2010:107` looks up the PRODUCER scheduler via `_lookupScheduler(_schedulers, _instances[G])`), the producer scheduler's `_currentTaskRef` is still `null`. Candidate fix: at the `[task-return]` bag arrow emit site (`src/emit/transpile.rs:6714`, `(...args) => (_lookupScheduler(_schedulers, _instances[G]) ?? _scheduler).taskReturn(...args)`), pass the current ambient task from whichever scheduler DOES have one, or wrap producer-side re-entry into `_withCurrentTask` too so both schedulers see the same current-task while the guest coreFn runs. This maps to Risk #7 in §7 which was retired for THIS arc but is exactly where defect #5 lives.
+
+2. **Missing top-level `Scheduler.taskReturn` fallback for cross-scheduler cases.** `Scheduler.taskReturn` at `marshal.rs:2098-2102` throws if `_currentTaskRef` is null. A per-scheduler task registry could fall back to "the task most recently registered on THIS scheduler" when the ambient reference lives on a sibling scheduler. Less spec-conformant than fix #1 but more localized.
+
+3. **`beginHostImportSubtask` in the consumer's producer-side bridge doesn't invoke `_withCurrentTask` for the producer's inner callAsyncExport.** The producer's `$produce` is reached via a nested `callAsyncExport` on the producer scheduler (invoked from consumer-side import-wrap glue). If that nested call is emitted without a producer-scheduler `_withCurrentTask`, the producer scheduler never sees an ambient task even when its own guest is running.
+
+Recommended next-step for C8-runtime-fixup-3: verify candidate #1 first by instrumenting the emitted `_bag.[task-return]` arrow to log `_lookupScheduler(_schedulers, _instances[G])._currentTaskRef` and comparing against the consumer scheduler's `_currentTaskRef`. If the producer's ref is null while the consumer's is populated, candidate #1 is confirmed and the fix belongs in either the bag-emit site or a shared bridge helper.
+
+**Sub-lesson (extending C8-runtime-fixup-1's).** The C-series defect-per-arc cascade continues at converging depth but with a clear pattern: each fix un-blocks a NEW symptom that is DEEPER in the state machine (defect #3 was a wire-boundary datatype pack; defect #4 was single-scheduler task-lifecycle ordering; defect #5 appears to be cross-scheduler current-task threading). The cascade IS converging in the sense that each successive defect is more localized and better-instrumented — the stack trace here names exact lines and exact arrow-emit sites rather than a generic BigInt conversion. Count across the C-series: 4 defects surfaced, 4 defects fixed (#1 C8-emit-fixup, #2 C8-wat-fixup, #3 C8-runtime-fixup-1, #4 C8-runtime-fixup-2). Defect #5 surfaces one arc after its predecessor for the fourth consecutive round-trip un-ignore attempt — the pattern is a reliable signal that C8-runtime-fixup-3 should be spawned immediately with a design template that carries forward Fence #RF2-9's "un-ignore-if-clean" contingent-branch discipline.
+
+**Recommended merge posture.** Ship Steps 1-3 as-is on `phase-c-c8-runtime-fixup-2`. All 10 fences except the contingent RF2-9 held; RF2-9's BRANCH-B tripwire (`rg 'C8-runtime-fixup-3' tests/roundtrip.rs == 2`) satisfied. Merge to `main` unblocks the C8-runtime-fixup-3 arc to start against a clean single-defect delta. Do NOT bundle candidate defect #5 fixes into this arc — the per-arc discipline is exactly what has made each cascade step reliably auditable.
