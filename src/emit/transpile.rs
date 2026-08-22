@@ -6531,10 +6531,14 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
                                         copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                             _copyListOfString(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
                                         serialize: () => {}, size: 8, align: 4 }".to_string(),
-        WitPrimType::ListOfHandleStringTuple { handle_first, .. } => format!(
+        WitPrimType::ListOfHandleStringTuple {
+            handle_first,
+            handle_borrow,
+            handle_resource_scope_idx,
+        } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                 copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
-                    _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, {handle_first}), \
+                    _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, {handle_first}, {handle_borrow}, {handle_resource_scope_idx}), \
                 serialize: () => {{}}, size: 8, align: 4 }}"
         ),
         WitPrimType::ListOfStringStringTuple => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
