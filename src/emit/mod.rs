@@ -3254,6 +3254,156 @@ mod tests {
         );
     }
 
+    /// Phase C C8-stacking-b Test 1 — the transpile-role snapshot for
+    /// fixture 47-composed-async-record-12-runtime emits ONE live
+    /// _bridgeEndpoint call site with the 12-byte POD-aggregate
+    /// elemDesc. Refutes a topological-pass regression that would drop
+    /// the cross-scope trampoline OR mis-emit an 8-byte closure on the
+    /// 12-byte payload. This is the first runtime fixture where the
+    /// C6i-guarded elemDesc.size read diverges from the `?? 8` fallback
+    /// in _bridgeEndpoint.
+    #[test]
+    fn p3_c8_stacking_b_record_12_emits_bridge_endpoint() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/47-composed-async-record-12-runtime/root.mjs"),
+        )
+        .expect(
+            "fixture 47-runtime snapshot missing \
+             (bless via BLESS=1 cargo test --test snapshots composed_async_record_12_runtime)",
+        );
+        // (1) Bridge call site exists as a CALL, not just a prelude body.
+        assert!(
+            snap.contains("_bridgeEndpoint(_schedulers, _instances["),
+            "fixture 47-runtime must emit a live _bridgeEndpoint call site — got snap of {} bytes",
+            snap.len()
+        );
+        // (2) RecordPod elemDesc closure carries the real 12-byte _copyBytes copy.
+        assert!(
+            snap.contains("copy: (m, src, dst) => _copyBytes(m, src, m, dst, 12)"),
+            "fixture 47-runtime must emit real _copyBytes(m, src, m, dst, 12) copy closure — got snap of {} bytes",
+            snap.len()
+        );
+        // (3) RecordPod elemDesc closure carries the real 12-byte _copyBytes serialize.
+        assert!(
+            snap.contains("serialize: (m, val, dst) => _copyBytes(m, val, m, dst, 12)"),
+            "fixture 47-runtime must emit real _copyBytes(m, val, m, dst, 12) serialize closure — got snap of {} bytes",
+            snap.len()
+        );
+        // (4) elemDesc carries the C6i size:12/align:4 fields.
+        assert!(
+            snap.contains("size: 12, align: 4"),
+            "fixture 47-runtime elemDesc must carry `size: 12, align: 4` fields — got snap of {} bytes",
+            snap.len()
+        );
+        // (5) Refute scalar-arm mis-dispatch on the POD payload.
+        assert!(
+            !snap.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src))"),
+            "fixture 47-runtime must NOT emit the u32 scalar closure on a tuple payload — got snap of {} bytes",
+            snap.len()
+        );
+        // (6) Refute no-op stub survival.
+        assert!(
+            !snap.contains("copy: () => {}, serialize: () => {}"),
+            "fixture 47-runtime must NOT retain the no-op stub in the bridge call — got snap of {} bytes",
+            snap.len()
+        );
+        // (7) NEW vs. C8-stacking-a: refute stale 8-byte emission on the bridge
+        //     call site — anchoring on `, { copy: ...` narrows the check to
+        //     bridge args (the [future.new] intrinsic bag literal has its OWN
+        //     elemDesc; but for THIS fixture both elemDescs are 12 bytes so a
+        //     leaked 8 would only come from a genuine regression).
+        assert!(
+            !snap.contains(", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8),"),
+            "fixture 47-runtime must NOT emit an 8-byte _copyBytes closure on any bridge/intrinsic-bag arg — got snap of {} bytes",
+            snap.len()
+        );
+        // (8) NEW: refute stale align emission — align must be 4 for u32 fields.
+        assert!(
+            !snap.contains("size: 12, align: 8"),
+            "fixture 47-runtime elemDesc must NOT emit `size: 12, align: 8` — a u32-triple aligns to 4 — got snap of {} bytes",
+            snap.len()
+        );
+    }
+
+    /// Phase C C8-stacking-b Test 2 — the transpile-role snapshot for
+    /// fixture 47-composed-async-record-12-runtime contains BOTH gated
+    /// preludes (JS_RUNTIME + JS_P3_WAITABLES). Refutes a walker
+    /// regression that would mis-classify the 12-byte RecordPod arm as
+    /// non-async and drop the P3 waitables prelude.
+    #[test]
+    fn p3_c8_stacking_b_record_12_prelude_shape() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/47-composed-async-record-12-runtime/root.mjs"),
+        )
+        .expect(
+            "fixture 47-runtime snapshot missing \
+             (bless via BLESS=1 cargo test --test snapshots composed_async_record_12_runtime)",
+        );
+        // JS_RUNTIME baseline — every fixture emits this prelude header.
+        assert!(
+            snap.contains("const _te = new TextEncoder();"),
+            "fixture 47-runtime snapshot must contain JS_RUNTIME prelude \
+             (opening `const _te = new TextEncoder();`) — got snap of {} bytes",
+            snap.len()
+        );
+        // JS_P3_WAITABLES banner — gated on async_surface_seen; MUST fire.
+        assert!(
+            snap.contains("// Phase C P3 waitables (Option A split — gated on async_surface_seen)."),
+            "fixture 47-runtime snapshot must contain JS_P3_WAITABLES prelude banner \
+             (async surface required for future<tuple<u32,u32,u32>>) — got snap of {} bytes",
+            snap.len()
+        );
+        // At least the two anchor helpers from JS_P3_WAITABLES.
+        assert!(
+            snap.contains("function _makeReadableFuture(handle, elemLift)"),
+            "fixture 47-runtime snapshot must contain JS_P3_WAITABLES `_makeReadableFuture` helper"
+        );
+        assert!(
+            snap.contains("function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle,"),
+            "fixture 47-runtime snapshot must contain the C6j `_bridgeEndpoint` runtime helper"
+        );
+    }
+
+    /// Phase C C8-stacking-b Test 3 — transpile smoke test (Layer-1
+    /// mirror of the tests/roundtrip.rs::composed_async_record_12_transpile_ok
+    /// non-ignored test). Reads the .wasm blob, invokes transpile,
+    /// asserts success and that the emitted JS contains the 12-byte
+    /// _copyBytes marker (load-bearing proof that the C6i-parametric
+    /// emit arm actually fires at size=12 in unit-test scope). Skips
+    /// cleanly if the .wasm blob is absent.
+    #[test]
+    fn p3_c8_stacking_b_transpile_smoke() {
+        let wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/wasm/47-composed-async-record-12-runtime.wasm");
+        if !wasm_path.exists() {
+            eprintln!(
+                "skip: fixture 47-runtime .wasm missing at {} \
+                 (regenerate via `wasm-tools parse tests/fixtures/wat/47-composed-async-record-12-runtime.wat -o {}`)",
+                wasm_path.display(),
+                wasm_path.display()
+            );
+            return;
+        }
+        let bytes = std::fs::read(&wasm_path).expect("read 47-runtime.wasm");
+        let result = crate::transpile_component_with_options(&bytes, crate::EmitOptions::default());
+        assert!(
+            result.is_ok(),
+            "fixture 47-runtime transpile MUST succeed (C8-emit-fixup + \
+             C6g/C6i + imported-memory precondition). Got Err: {:?}",
+            result.err()
+        );
+        let js = result.unwrap();
+        assert!(
+            js.contains("_copyBytes(m, src, m, dst, 12)"),
+            "fixture 47-runtime transpile output must contain the 12-byte \
+             _copyBytes marker — proof that the C6i-parametric RecordPod \
+             emit arm fires at size=12 (got {} bytes)",
+            js.len()
+        );
+    }
+
     /// Phase C C6j Test 1 — factory unit: String prim emits copyCross
     /// invoking _copyString AND retains size:8/align:4. Refutes:
     ///  * Step 3 regression that leaves String on the no-op stub.
