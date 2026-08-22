@@ -51,12 +51,14 @@ fn which(bin: &str) -> Option<PathBuf> {
 }
 
 // Phase C C8 POST-VERIFY OUTCOME (see design §11): this test surfaced
-// TWO real defects during the C8 landing round-trip verification. Both
-// are deferred to explicit follow-up arcs per Fence #C8-1 (which
-// forbids emit changes in the C8 landing itself). Ignored here so
-// `cargo test` stays green; the test body is preserved as an
-// executable specification of the target C8 behavior. To un-ignore,
-// land the follow-up arcs:
+// TWO real defects during the C8 landing round-trip verification.
+// C8-wat-fixup has landed and resolved the fixture-WAT libc-detour
+// memory binding defect (canon `future.write` / `task.return` /
+// `lower(async)` now bind to the shared `$prod_mem` / `$cons_mem`
+// aliased from per-component memory-host modules; see
+// `docs/design-async-phase-c8-wat-fixup.md`). The test remains
+// ignored on ONE outstanding blocker deferred per Fence #C8-1 (which
+// forbids emit changes in the C8 landing itself):
 //
 //   * C8-emit-fixup — teach `extract_instance_indices` at
 //     `src/emit/transpile.rs:4961` to skip `_instances[G]` references
@@ -70,23 +72,16 @@ fn which(bin: &str) -> Option<PathBuf> {
 //     route through a late-bound `_asyncIntrinsic(<scope_id>)` helper
 //     that reads the scheduler map by scope-id.
 //
-//   * C8-wat-fixup — retarget canon `future.write` / `task.return` in
-//     `tests/fixtures/wat/45-runtime.wat` so their `(memory …)` option
-//     resolves to the main core-instance's memory (`$prod_mem` /
-//     `$cons_mem`, aliased AFTER instantiate) rather than the libc
-//     detour module (`$prod_libc_i.memory` / `$cons_libc_i.memory`)
-//     the C8 impl agent introduced to break the chicken-and-egg
-//     between canon-alias timing and $prod_mem availability. Under
-//     the current binding, `$produce` writes payload 42 at
-//     `$prod_mem[16]` but `[future.write]` reads from
-//     `$prod_libc_i.memory[16]` (never written, = 0); driver would
-//     report `ROUNDTRIP_FAIL expected 42, got 0` even after
-//     C8-emit-fixup lands.
+// Once C8-emit-fixup lands on main, remove this `#[ignore]` attribute
+// and verify `cargo test --test roundtrip` prints `ROUNDTRIP_OK 42`
+// (per C8-wat-fixup design §Q6 Branch A). The test body below is
+// preserved as an executable specification of the target C8 behavior.
 #[test]
-#[ignore = "blocked on C8-emit-fixup (extract_instance_indices spurious \
-             self-dep) + C8-wat-fixup (canon future.write / task.return \
-             bound to libc-detour memory instead of main $prod_mem / \
-             $cons_mem). See design §11 POST-VERIFY OUTCOME."]
+#[ignore = "blocked on C8-emit-fixup only (extract_instance_indices \
+             spurious self-dep). C8-wat-fixup landed and resolved the \
+             libc-detour memory-binding defect. See \
+             docs/design-async-phase-c8-wat-fixup.md §11 POST-VERIFY \
+             OUTCOME."]
 fn composed_async_scalar_u32_round_trip() {
     // Fence #C8-5 — skip cleanly when node is absent.
     let node = match which("node") {
