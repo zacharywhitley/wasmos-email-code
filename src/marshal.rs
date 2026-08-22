@@ -1459,6 +1459,15 @@ class Scheduler {
         this._bpQueueMax      = opts.backpressureQueueMax ?? 1024;
         this.streamBufferSize = opts.streamBufferSize ?? 16;
         this._currentTaskRef  = null;                   // TLS for host-import wrappers
+        // Phase C C6l — dormant pump plumbing for multi-instance
+        // cross-scope handle translation (option B additive trailing
+        // args). Defaults to 0 so `_translateHandle(0, 0, ...)` inside
+        // `_copyListOfHandleStringTuple` triggers the fallback scan
+        // and preserves handle identity under the wac-plug shared-
+        // table lane. See
+        // docs/design-async-phase-c6l-multi-instance-handle-translation.md
+        // §Q5 for the rationale on deferring per-scope emit-side wiring.
+        this.scopeIndex       = opts.scopeIndex ?? 0;
         // §F4 — single unified waitables table with a kind discriminant.
         // Entries: { kind: WK_*, waitable: Waitable|WaitableSet }.
         // `_makeHandleTable` comes from the unconditional JS_RUNTIME
@@ -2281,6 +2290,8 @@ function _makeScheduler(instance, opts) {
         postReturn: pr,
         backpressureQueueMax: opts.backpressureQueueMax,
         streamBufferSize: opts.streamBufferSize,
+        // Phase C C6l — passthrough of the dormant scope-idx opt.
+        scopeIndex: opts.scopeIndex,
     });
 }
 
