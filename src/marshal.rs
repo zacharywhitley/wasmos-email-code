@@ -937,13 +937,20 @@ function _makeWritableStream(handle, elemLower) {
 //   side:          "future.readable" | "future.writable" | "stream.readable"
 //                  | "stream.writable" — determines pump direction and
 //                  which peer method (futureRead vs futureWrite) fires.
-//   elemDesc:      { copy, serialize, size?, align? } — the payload's
-//                  memory copier + value-to-memory serializer. `size`
-//                  and `align` are OPTIONAL (default to 8/8 for
-//                  legacy scalar callers); when present, the bridge
-//                  pump's scratch allocation uses them verbatim so
-//                  aggregate payloads >8 bytes don't overrun. See
-//                  docs/design-async-phase-c6i-dynamic-scratch.md §2.
+//   elemDesc:      { copy, serialize, copyCross?, size?, align? }.
+//                  `copy(m, src, dst)` — same-memory rendezvous copy
+//                  invoked inside Scheduler.futureRead/futureWrite/
+//                  streamRead/streamWrite. `copyCross(srcMem, srcOff,
+//                  dstMem, dstOff, srcRealloc, dstRealloc)` — cross-
+//                  memory transfer invoked by the bridge pump ONLY;
+//                  pointer-carrying payloads (String / ListPod / etc.)
+//                  emit it to translate embedded pointers via
+//                  dstRealloc into destination-memory addresses. POD
+//                  arms omit copyCross; the pump falls back to
+//                  `_copyBytes(srcMem, srcOff, dstMem, dstOff, size)`.
+//                  `size` and `align` are OPTIONAL (default to 8/8
+//                  for legacy scalar callers). See
+//                  docs/design-async-phase-c6j-cross-memory-payloads.md §2.
 // Returns: destination-scope endpoint handle to hand to the dst wasm.
 function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, dstInstance, side, elemDesc) {
     // Primary lookup.
@@ -977,37 +984,59 @@ function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, d
     (async () => {
         try {
             while (true) {
-                // Phase C C6i — dynamic scratch driven by elemDesc size/align.
-                // Falls back to 8/8 for scalar payloads whose elemDesc omits
-                // the fields (over-aligns/-allocates safely for u8/u16/u32/f32).
-                // Aggregate payloads emit real values; see
-                // docs/design-async-phase-c6i-dynamic-scratch.md §2.
+                // Phase C C6j — dual-scratch cross-memory pump. Allocate
+                // one slot in each memory; run the src scheduler's read
+                // into srcPtr, cross-memory-transfer the payload via
+                // elemDesc.copyCross (pointer-carrying types) or the
+                // _copyBytes fallback (POD), then run the dst scheduler's
+                // write from dstPtr. `size` / `align` fall back to 8/8
+                // for scalar callers whose emission omits the fields.
+                // See docs/design-async-phase-c6j-cross-memory-payloads.md §4.
                 const _elSize  = elemDesc.size  ?? 8;
                 const _elAlign = elemDesc.align ?? 8;
-                const ptr = dstScheduler.realloc(0, 0, _elAlign, _elSize);
+                const srcPtr = srcScheduler.realloc(0, 0, _elAlign, _elSize);
+                const dstPtr = dstScheduler.realloc(0, 0, _elAlign, _elSize);
                 if (srcIsReadable) {
-                    // Read one from src into dst-mem, then write into dst-peer.
+                    // Read one from src into srcMem, cross-memory-transfer
+                    // into dstMem, then write into dst-peer.
                     const r = await (isStream
-                        ? srcScheduler.streamRead(srcHandle, ptr, 1)
-                        : srcScheduler.futureRead(srcHandle, ptr, 1));
+                        ? srcScheduler.streamRead(srcHandle, srcPtr, 1)
+                        : srcScheduler.futureRead(srcHandle, srcPtr, 1));
                     if (r.closed) break;
                     if (r.aborted) { dstScheduler.futureAbort(dstWriteHandle, SIGNAL_ABORTED); break; }
+                    if (elemDesc.copyCross) {
+                        elemDesc.copyCross(srcScheduler.memory, srcPtr,
+                                           dstScheduler.memory, dstPtr,
+                                           srcScheduler.realloc, dstScheduler.realloc);
+                    } else {
+                        _copyBytes(srcScheduler.memory, srcPtr,
+                                   dstScheduler.memory, dstPtr, _elSize);
+                    }
                     await (isStream
-                        ? dstScheduler.streamWrite(dstWriteHandle, ptr, 1)
-                        : dstScheduler.futureWrite(dstWriteHandle, ptr, 1));
+                        ? dstScheduler.streamWrite(dstWriteHandle, dstPtr, 1)
+                        : dstScheduler.futureWrite(dstWriteHandle, dstPtr, 1));
                     if (!isStream) break;      // futures: one shot then done
                 } else {
-                    // Symmetric — src is writable; read from dst-peer's peer,
-                    // write into src. Caller returned dstReadHandle in this
+                    // Symmetric — src is writable; read from dst-peer into
+                    // dstMem, cross-memory-transfer into srcMem, then write
+                    // into src. Caller returned dstReadHandle in this
                     // orientation.
                     const r = await (isStream
-                        ? dstScheduler.streamRead(dstReadHandle, ptr, 1)
-                        : dstScheduler.futureRead(dstReadHandle, ptr, 1));
+                        ? dstScheduler.streamRead(dstReadHandle, dstPtr, 1)
+                        : dstScheduler.futureRead(dstReadHandle, dstPtr, 1));
                     if (r.closed) break;
                     if (r.aborted) { srcScheduler.futureAbort(srcHandle, SIGNAL_ABORTED); break; }
+                    if (elemDesc.copyCross) {
+                        elemDesc.copyCross(dstScheduler.memory, dstPtr,
+                                           srcScheduler.memory, srcPtr,
+                                           dstScheduler.realloc, srcScheduler.realloc);
+                    } else {
+                        _copyBytes(dstScheduler.memory, dstPtr,
+                                   srcScheduler.memory, srcPtr, _elSize);
+                    }
                     await (isStream
-                        ? srcScheduler.streamWrite(srcHandle, ptr, 1)
-                        : srcScheduler.futureWrite(srcHandle, ptr, 1));
+                        ? srcScheduler.streamWrite(srcHandle, srcPtr, 1)
+                        : srcScheduler.futureWrite(srcHandle, srcPtr, 1));
                     if (!isStream) break;
                 }
             }
