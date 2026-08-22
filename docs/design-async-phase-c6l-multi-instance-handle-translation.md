@@ -464,4 +464,52 @@ C6k's R6 concern (helper widening with 8 args breaks runtime for 6-arg emit site
 
 ## §11. POST-VERIFY OUTCOME
 
-*[placeholder — to be filled by fixup commit after implement/verify round-trip]*
+C6l landed clean across five commits (`4137710`..`61dd5b4`) atop the design commit (`97fb337`). Verify verdict: `clean`. All four new p3_c6l_* Layer-1 tests pass; all four updated C6k tests pass. Full cargo test green across all binaries under default and `--features asyncify` builds. Every fence held: #3 (marshal.rs diff = 32 lines ≤ 35 bound), #6/#7/#19 (fixture 45/46/48 emission arms byte-identical), #8 (no .wasm drift), #10 (no .d.ts drift), #12 (`_translateHandle` unchanged), #21/#22/#23 (C6l new fences all met).
+
+Verify agent surfaced TWO deltas the impl agent correctly handled in-arc; this §11 documents them for future audit-gate refinement.
+
+### Reconciliation #1: Step 2 doc-comment leaked `_bridgeEndpoint` literal into shared JS_RUNTIME
+
+**Symptom:** three pre-existing sync-invariant tests (`p3_c6d_bridge_endpoint_absent_for_sync_fixture_03_shape`, `p3_c7_async_abi_off_default_matches_pre_c6d_behavior`, `p3_waitables_prelude_absent_for_fixture_03_shape`) grep for the literal string `_bridgeEndpoint` in sync-only snapshots and assert its ABSENCE. Step 2's initial doc-comment on `_copyListOfHandleStringTuple` included the identifier `_bridgeEndpoint` textually. Because the helper lives in the shared JS_RUNTIME block emitted into ALL fixtures (including sync-only), the literal propagated into sync snapshots and broke the grep-based assertions.
+
+**Fix:** impl agent reworded the doc-comment to `"plumbed from the bridge pump via the schedulers .scopeIndex field"` (avoiding the exact literal), then folded the fix into Step 2 via `git commit --fixup` + `GIT_SEQUENCE_EDITOR=true git rebase --autosquash` (non-interactive). Snapshots re-blessed. All three sync-invariant tests green post-fix.
+
+**Sub-lesson:** doc-comments inside the shared JS_RUNTIME block are effectively PART of the emitted output for every fixture. Any string literal a Layer-1 test greps for MUST NOT appear in a JS_RUNTIME docstring unless the test is filtered or the literal is deliberately part of that fixture's expected output. Future arcs authoring prelude helpers should:
+1. Run `rg -n 'assert!.*!snap.contains' src/emit/mod.rs` before finalizing docstrings to enumerate the negative-substring assertions across the codebase.
+2. Grep the proposed docstring text against that set — any collision requires rewording.
+3. Consider moving cross-references from prelude docstrings to the design doc's §Q&A instead of embedding them inline.
+
+### Reconciliation #2: Step 5 rebless required THREE additional feature-gated snapshot files beyond §8's drift matrix
+
+**Symptom:** design §8's drift matrix enumerated primary snapshot buckets (sync 03-35, async 40-49, 9X-* asyncify) but the concrete test-invocation lines only listed `cargo test --test snapshots`. Three additional variants live under separate `cargo test --test asyncify` and `cargo test --features asyncify --test snapshots dual_two_blob_layout` invocations:
+1. `tests/expected/9X-consumer-jspi-asyncify/simple.mjs`
+2. `tests/expected/9X-implementer-jspi-asyncify/simple.impl.mjs`
+3. `tests/expected/9X-jspi-dual/bindings.mjs`
+
+**Fix:** impl agent identified the drift during Step 5 verification, ran the additional feature-gated bless commands, and folded the reblesses into Step 5 via `git commit --amend`. All 43 fixture files (40 primary + 2 asyncify + 1 dual-jspi) now reflect the C6l prelude drift.
+
+**Sub-lesson (extends C6k §11 Reconciliation-Sublesson pattern):** §8 drift matrices should enumerate BOTH:
+1. The `cargo test --test snapshots` invocation set (primary snapshot tests).
+2. The full list of secondary snapshot invocations (`cargo test --test asyncify`, `cargo test --features asyncify --test snapshots`, `cargo test --test jspi`, etc.).
+
+The rebless procedure should explicitly enumerate ALL such invocations. Future arcs authoring drift matrices should audit `rg -l 'BLESS=' tests/` to enumerate every test binary that participates in the bless flow.
+
+### Post-verify tallies (verified)
+
+- **107 lib** (+4 p3_c6l_*, updated 4 p3_c6k_*) all green.
+- **64 default snapshots** all green (drift confined to prelude + fixture 49 emission arm).
+- **65 asyncify snapshots** all green under `--features asyncify`.
+- **43 fixture files re-blessed** (40 primary + 2 asyncify + 1 dual-jspi).
+- `marshal.rs` diff = 32 lines (within Fence #3's ≤35 bound).
+- Emit-side `_makeScheduler` call at transpile.rs:5475 UNCHANGED (Q5 discipline held).
+- `_translateHandle` UNCHANGED (Fence #12 held).
+- `_bridgeEndpoint` function signature UNCHANGED — only interior call-site args grew (Fence #18 preserved).
+- Public API + CLI unchanged; sig-typed trampoline path (Fence #9) untouched.
+- Every commit `4137710`..`61dd5b4` stays as landed.
+
+### Follow-up arcs (post-C6l — pending explicit user authorization)
+
+Unchanged from design §Follow-up plus:
+- **Design template refinement for JS_RUNTIME docstring hygiene** — add a pre-commit checklist: "docstring literals inside the shared JS_RUNTIME block MUST NOT contain any string referenced by a `!snap.contains(...)` assertion elsewhere in the codebase." Applies to every future prelude-widening arc.
+- **Drift matrix expansion for full feature-gated bless enumeration** — every future arc's §8 drift matrix should enumerate ALL secondary snapshot invocations explicitly, not just the primary `cargo test --test snapshots` call.
+- **Fixture 4A + emit-side per-scope scopeIndex** — remains the primary blocker for activating the C6l plumbing; deferred until a non-wac-plug multi-instance composition topology becomes emitable.
