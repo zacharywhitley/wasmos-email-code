@@ -349,6 +349,9 @@ use helpers::{
     principal_subject, procedure_err_to_execution_err, UnbindOnDrop,
 };
 
+mod prng;
+use prng::SplitMix64;
+
 /// The dispatcher.
 pub struct Dispatcher {
     store: Arc<dyn ChronosStore>,
@@ -1658,32 +1661,6 @@ impl Dispatcher {
     fn next_jitter_roll(&self) -> f64 {
         let mut prng = self.jitter.lock().expect("jitter mutex poisoned");
         prng.next_f64()
-    }
-}
-
-// ---------------------------------------------------------------------
-// SplitMix64 PRNG (dep-free)
-// ---------------------------------------------------------------------
-
-#[derive(Debug)]
-struct SplitMix64 {
-    state: u64,
-}
-
-impl SplitMix64 {
-    fn new(seed: u64) -> Self {
-        Self { state: seed }
-    }
-    fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-    #[allow(clippy::cast_precision_loss)]
-    fn next_f64(&mut self) -> f64 {
-        (self.next_u64() as f64) / (u64::MAX as f64)
     }
 }
 
