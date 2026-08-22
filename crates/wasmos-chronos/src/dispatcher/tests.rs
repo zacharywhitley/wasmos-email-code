@@ -1,19 +1,23 @@
 //! Dispatcher tests. Split from `dispatcher/mod.rs` for reviewability;
 //! declared as `#[cfg(test)] mod tests;` in the parent module.
 
+use super::helpers::{build_context, derive_dispatch_capability};
 use super::*;
 use std::sync::{Arc, Mutex};
 
+use wasmos_audit::{AuditEvent, Outcome};
 use wasmos_sql_types::procedures::{InvocationContext, ProcedureError};
 use wasmos_sql_types::value::Value as SqlValue;
+use wasmos_sql_types::CancelToken;
 use wasmos_time::VirtualClock;
 
 use crate::store::InMemoryStore;
 use crate::types::{
     occurrence_id, ActorTarget, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy,
-    DeliveryPolicy, ExecutionIdentity, JobPolicies, JobSpec, LocalityPolicy, MisfirePolicy,
-    OnceSchedule, PlacementFallback, PlacementPolicy, PrincipalKind, PrincipalRef,
-    RetentionPolicy, RetryPolicy, Schedule, ServiceTarget, TimeoutPolicy,
+    DeliveryPolicy, ExecutionIdentity, ExecutionResult, InvocationTarget, JobPolicies, JobSpec,
+    LocalityPolicy, MisfirePolicy, OnceSchedule, Occurrence, OccurrenceState, PlacementFallback,
+    PlacementPolicy, PrincipalKind, PrincipalRef, QueueOverflowPolicy, RetentionPolicy,
+    RetryPolicy, Schedule, ServiceTarget, TimeoutPolicy,
 };
 
 struct MockDispatcher {
