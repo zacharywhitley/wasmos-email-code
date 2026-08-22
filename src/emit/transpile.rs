@@ -9498,7 +9498,18 @@ fn try_endpoint_from_wit_type(
             // no-op stub.
             let scalar = wit_prim_scalar_from_type(inner_ty);
             if matches!(scalar, WitPrimType::Aggregate) {
-                wit_prim_pod_aggregate_from_type(ctx, inner_ty)
+                // Phase C C6k — recognize `list<tuple<own<T>|borrow<T>, string>>`
+                // and `list<tuple<string, own<T>|borrow<T>>>` at the ctx-typed
+                // trampoline site so future/stream endpoints carrying handle-
+                // string tuples reach the widened
+                // `WitPrimType::ListOfHandleStringTuple` factory arm (Steps
+                // 1+2). Without this, `try_endpoint_from_wit_type` would
+                // return Aggregate and the elemDesc factory arm would emit
+                // the no-op stub — bypassing the handle-translation path
+                // fixture 49 is authored to lock. Falls back to the C6g
+                // POD-aggregate check when the tuple shape doesn't match.
+                wit_prim_list_handle_string_tuple_from_type(ctx, inner_ty)
+                    .or_else(|| wit_prim_pod_aggregate_from_type(ctx, inner_ty))
                     .unwrap_or(WitPrimType::Aggregate)
             } else {
                 scalar
@@ -9512,6 +9523,100 @@ fn try_endpoint_from_wit_type(
         EndpointSide::FutureReadable
     };
     Some((side, payload))
+}
+
+/// Phase C C6k — ctx-path recognizer for `list<tuple<own<T>|borrow<T>, string>>`
+/// / `list<tuple<string, own<T>|borrow<T>>>` shapes at the future/stream
+/// endpoint payload site. Returns
+/// `WitPrimType::ListOfHandleStringTuple { handle_borrow,
+/// handle_resource_scope_idx, handle_first }` when the shape matches;
+/// `None` otherwise (caller falls through to `wit_prim_pod_aggregate_from_type`).
+///
+/// The resource-scope-idx is computed from ctx.resources' imported-resource
+/// ordering (same discipline as `wit_ty_to_prim`'s `TypeDefKind::Handle`
+/// arm at src/emit/transpile.rs:8556-8572). This value is baked into the
+/// emit factory arm's `_copyListOfHandleStringTuple(..., handleBorrow,
+/// handleScopeIdx)` call so the runtime `_translateHandle` invocation
+/// short-circuits under the wac-plug shared-table lane.
+fn wit_prim_list_handle_string_tuple_from_type(
+    ctx: &Ctx<'_>,
+    ty: &wit_parser::Type,
+) -> Option<WitPrimType> {
+    use wit_parser::{Handle, Type, TypeDefKind};
+    let id = match ty {
+        Type::Id(id) => *id,
+        _ => return None,
+    };
+    let td = ctx.typedef(id);
+    let inner = match &td.kind {
+        TypeDefKind::List(inner) => inner,
+        TypeDefKind::Type(alias_inner) => {
+            return wit_prim_list_handle_string_tuple_from_type(ctx, alias_inner);
+        }
+        _ => return None,
+    };
+    let inner_id = match inner {
+        Type::Id(id) => *id,
+        _ => return None,
+    };
+    let inner_td = ctx.typedef(inner_id);
+    let tuple = match &inner_td.kind {
+        TypeDefKind::Tuple(t) => t,
+        _ => return None,
+    };
+    if tuple.types.len() != 2 {
+        return None;
+    }
+    // Classify each tuple field as Handle / String / other.
+    let classify = |field_ty: &Type| -> Option<Result<(bool, u32), ()>> {
+        match field_ty {
+            Type::String => Some(Err(())),
+            Type::Id(fid) => {
+                let ftd = ctx.typedef(*fid);
+                if let TypeDefKind::Handle(h) = &ftd.kind {
+                    let (borrow, rid) = match h {
+                        Handle::Own(r) => (false, *r),
+                        Handle::Borrow(r) => (true, *r),
+                    };
+                    // Compute resource_scope_idx by imported-resource
+                    // ordering (mirrors wit_ty_to_prim's Handle arm).
+                    let mut idx = 0u32;
+                    for r in &ctx.resources {
+                        if r.exported {
+                            continue;
+                        }
+                        if r.type_id == rid {
+                            return Some(Ok((borrow, idx)));
+                        }
+                        idx += 1;
+                    }
+                    Some(Ok((borrow, 0)))
+                } else if matches!(&ftd.kind, TypeDefKind::Type(inner))
+                    && matches!(inner, Type::String)
+                {
+                    Some(Err(()))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    };
+    let a = classify(&tuple.types[0])?;
+    let b = classify(&tuple.types[1])?;
+    match (a, b) {
+        (Ok((borrow, scope_idx)), Err(())) => Some(WitPrimType::ListOfHandleStringTuple {
+            handle_borrow: borrow,
+            handle_resource_scope_idx: scope_idx,
+            handle_first: true,
+        }),
+        (Err(()), Ok((borrow, scope_idx))) => Some(WitPrimType::ListOfHandleStringTuple {
+            handle_borrow: borrow,
+            handle_resource_scope_idx: scope_idx,
+            handle_first: false,
+        }),
+        _ => None,
+    }
 }
 
 /// Phase C C6f — best-effort scalar-shape recovery for a `wit_parser::Type`
