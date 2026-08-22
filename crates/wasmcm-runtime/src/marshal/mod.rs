@@ -72,6 +72,8 @@ use crate::SharedResourceRegistry;
 // in the source). `pub(crate) use` at the bottom of each block
 // keeps every `crate::marshal::foo` external reference resolvable
 // without touching the ~120 call sites across 17 files.
+mod guards;
+pub(crate) use guards::resolve_local_or_outer_public;
 mod string_codec;
 pub(crate) use string_codec::{call_realloc, decode_string, encode_string};
 mod layout;
@@ -106,8 +108,7 @@ pub(crate) use holdout3::{
     call_realloc_dyn, flatten_vt_local, is_flat_only_type,
     lift_flat_component_value_memfree, lift_flat_component_value_memfull,
     load_string_dyn, load_value_at_dyn, lower_flat_component_value_memfree,
-    lower_flat_component_value_memfull, resolve_local_or_outer_public,
-    store_value_at_dyn,
+    lower_flat_component_value_memfull, store_value_at_dyn,
 };
 
 /// §16.9.3 (M16 wasi:nn wac-plug crossing fix, output-return direction):

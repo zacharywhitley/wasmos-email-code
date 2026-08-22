@@ -29,7 +29,7 @@ use wasmcm_ir::{
 
 use crate::RuntimeError;
 
-use super::holdout3::{
+use super::guards::{
     depth_error, recursion_error, resolve_local_or_outer,
     FLATTEN_RECURSION_DEPTH_CAP, RefScope, RefVisited,
 };
