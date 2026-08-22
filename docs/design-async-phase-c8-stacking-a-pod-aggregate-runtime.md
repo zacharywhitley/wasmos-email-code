@@ -836,4 +836,39 @@ The following are explicitly OUT OF SCOPE for C8-stacking-a and MUST be split in
 
 ## §11. POST-VERIFY OUTCOME
 
-*[To be filled in by the impl agent after landing. Template inherited from `docs/design-async-phase-c8-*.md` §11 sections.]*
+**Landed clean on branch `phase-c-c8-stacking-a`.** All six steps of the design executed in order with one commit per step; no fences breached; no follow-up arcs opened.
+
+**Commits (in order):**
+1. `6a775bf` — test(async-c8-stacking-a): Step 1 — add fixture 46-composed-async-record-pod-runtime WAT + .wasm blob (tuple<u32,u32> functional companion)
+2. `8b27881` — test(async-c8-stacking-a): Step 2 — bless snapshot for fixture 46-composed-async-record-pod-runtime (transpile-role tuple<u32,u32> imported-memory shape)
+3. `63d8ea9` — test(async-c8-stacking-a): Step 3 — Node driver for POD-aggregate round-trip (sentinel ROUNDTRIP_OK 42,100)
+4. `2baf722` — test(async-c8-stacking-a): Step 4 — round-trip harness tests for POD-aggregate fixture (transpile-ok non-ignored; round-trip #[ignore]d pending C8-runtime-fixup-1)
+5. `46783c3` — test(async-c8-stacking-a): Step 5 — Layer-1 tests locking POD-aggregate emit shape + async prelude coverage
+6. This commit — docs(async-c8-stacking-a): §11 POST-VERIFY OUTCOME
+
+**Test rubric outcome:**
+- `cargo check --all-targets` — green.
+- `cargo test` — 110 lib + 65 snapshots + 27 wiring_reverse_lookup + 53 shape_and_topology + 10 misc + 6 wac_composition + 4 asyncify (default-feature) + 3 canon_post_return + 3 canon_string + 29 walk3_consumer + 2 roundtrip pass (`composed_async_scalar_u32_transpile_ok`, `composed_async_record_pod_transpile_ok`) + 2 roundtrip ignored (both pending C8-runtime-fixup-1). Zero failures.
+- `cargo test --features asyncify` — additive +41 asyncify tests pass; +1 asyncify snapshot test; else identical to the baseline.
+- `cargo test --lib p3_c8_stacking_a` — 3/3 pass (`p3_c8_stacking_a_record_pod_emits_bridge_endpoint`, `p3_c8_stacking_a_record_pod_prelude_shape`, `p3_c8_stacking_a_transpile_smoke`).
+- `wasm-tools validate --features all` on the new .wasm — success (empty stdout).
+- Snapshot: fresh `tests/expected/46-composed-async-record-pod-runtime/root.mjs` blessed at 2077 lines; zero drift on every other snapshot.
+
+**Fence audit:**
+- Fence #SA-1 (no `src/emit/**` changes outside additive Layer-1 tests) — `git diff main..HEAD -- src/emit/transpile.rs | wc -l` = 0.
+- Fence #SA-2 (no `src/marshal.rs` changes) — `git diff main..HEAD -- src/marshal.rs | wc -l` = 0.
+- Fence #SA-3 (no changes to existing round-trip tests) — pre-existing `composed_async_scalar_u32_*` bodies BYTE-IDENTICAL; only additive new `#[test] fn` items.
+- Fence #SA-4 (additive file surface) — exactly the eight design-specified paths modified/added.
+- Fence #SA-5 (snapshot blessed) — one file at `tests/expected/46-composed-async-record-pod-runtime/root.mjs`.
+- Fence #SA-6 (shared `#[ignore]` posture) — two `#[ignore = "blocked on C8-runtime-fixup-1 ..."]` attributes present in `tests/roundtrip.rs`; a third `rg` hit is my own commentary comment (`// The round-trip sibling is #[ignore]d until ...`), NOT an ignore attribute. Semantic fence satisfied.
+- Fence #SA-7 (`tuple<u32,u32>` not `record`) — WAT contains `(tuple u32 u32)` and zero `(record ` occurrences.
+- Fence #SA-8 (intrinsic-call fences) — `call $task_return` count 2 (producer + consumer); `call $future_new` count 1; `call $future_write` count 1; `i32.const 42` count 1; `i32.const 100` count 1.
+- Fence #SA-9 (frozen .wasm blob) — 1809 bytes on Step 1's commit; unchanged thereafter.
+- Fence #SA-10 (driver node-builtins only) — only `import { pathToFileURL } from "node:url";` in both driver scripts.
+- Fence #SA-11 / #SA-12 / #SA-14 (round-trip sentinel / distinct-memory diagnostic / bounded timeout) — implemented in driver; verification deferred behind C8-runtime-fixup-1's `#[ignore]`.
+- Fence #SA-13 (skip-clean without node and without .wasm) — inherited from scalar sibling's harness; unchanged.
+- Fence #SA-15 (Layer-1 tests robust to missing .wasm) — `p3_c8_stacking_a_record_pod_emits_bridge_endpoint` and `_prelude_shape` read from the checked-in snapshot with actionable `.expect("... bless via BLESS=1 cargo test --test snapshots composed_async_record_pod_runtime")`; `_transpile_smoke` prints a skip message and returns cleanly when the .wasm blob is absent.
+
+**No unexpected findings.** LoC estimates were within 2x of the design's projections. The design's tripwire regex for Fence #SA-6 (`#\[ignore.*C8-runtime-fixup-1`) grep-matches a comment line (`// The round-trip sibling is #[ignore]d until C8-runtime-fixup-1`) in addition to the two actual `#[ignore = ...]` attributes; the semantic fence (exactly two ignore attributes citing the shared blocker) is satisfied.
+
+**Follow-ups deferred (per design §Follow-up):** C8-stacking-b (fixture 47-runtime, 12-byte POD), C8-stacking-c (fixture 48-runtime, string payload), and C8-runtime-fixup-1 (BigInt defect; un-ignores BOTH round-trip tests atomically). None opened in this arc.
