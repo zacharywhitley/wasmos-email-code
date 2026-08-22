@@ -3279,6 +3279,10 @@ mod tests {
     ///  * Step 2 regression that omits handle_borrow.
     ///  * Step 2 regression that omits handle_resource_scope_idx.
     ///  * Step 2 destructure typo (extra .. that drops both fields).
+    ///
+    /// Phase C C6l updates the expected call to 10 args (trailing
+    /// srcScopeIdx/dstScopeIdx forwarded from the closure sig) and
+    /// widens the expected outer sig from 6 to 8 args.
     #[test]
     fn p3_c6k_element_descriptor_pair_for_prim_list_handle_string_own_bakes_borrow_and_scope_idx() {
         let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
@@ -3288,15 +3292,18 @@ mod tests {
                 handle_first: true,
             },
         );
-        assert!(pair.contains("_copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, true, false, 3)"),
-                "ListOfHandleStringTuple with own<T>/scope_idx=3/handle_first=true must emit call with (handleFirst=true, handleBorrow=false, handleScopeIdx=3) — got: {pair}");
-        assert!(pair.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc)"),
-                "Outer copyCross signature must remain 6-arg (Fence #19 byte-identical) — got: {pair}");
+        assert!(pair.contains("_copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, true, false, 3, srcScopeIdx, dstScopeIdx)"),
+                "ListOfHandleStringTuple with own<T>/scope_idx=3/handle_first=true must emit call with (handleFirst=true, handleBorrow=false, handleScopeIdx=3, srcScopeIdx, dstScopeIdx) — got: {pair}");
+        assert!(pair.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx)"),
+                "Outer copyCross signature must be 8-arg (Fence #21 — C6l pump-plumbed scope overrides) — got: {pair}");
     }
 
     /// Phase C C6k Test 2 — factory unit: ListOfHandleStringTuple
     /// with borrow<T> (handle_borrow=true) bakes true. Refutes any
     /// hardcoded false in Step 2.
+    ///
+    /// Phase C C6l updates the expected call to 10 args (trailing
+    /// srcScopeIdx/dstScopeIdx).
     #[test]
     fn p3_c6k_element_descriptor_pair_for_prim_list_handle_string_borrow_bakes_true() {
         let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
@@ -3306,8 +3313,8 @@ mod tests {
                 handle_first: false,
             },
         );
-        assert!(pair.contains("_copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, false, true, 0)"),
-                "ListOfHandleStringTuple with borrow<T>/scope_idx=0/handle_first=false must emit call with (handleFirst=false, handleBorrow=true, handleScopeIdx=0) — got: {pair}");
+        assert!(pair.contains("_copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, false, true, 0, srcScopeIdx, dstScopeIdx)"),
+                "ListOfHandleStringTuple with borrow<T>/scope_idx=0/handle_first=false must emit call with (handleFirst=false, handleBorrow=true, handleScopeIdx=0, srcScopeIdx, dstScopeIdx) — got: {pair}");
     }
 
     /// Phase C C6k Test 3 — end-to-end: fixture 49's blessed snapshot
@@ -3318,6 +3325,12 @@ mod tests {
     ///  * Step 3 bless landing without exercising Step 2's arm.
     ///  * Step 2 regression that omits either baked literal.
     ///  * Step 1 regression that keeps the memcpy-pass-through helper.
+    ///
+    /// Phase C C6l updates the expected outer sig to 8 args (with
+    /// srcScopeIdx/dstScopeIdx trailing) AND the helper call to
+    /// 10 args (baked literals plus srcScopeIdx/dstScopeIdx pass-
+    /// through). The prelude helper signature widens to 10 params
+    /// and its body uses the `?? handleScopeIdx` fallback form.
     #[test]
     fn p3_c6k_composed_async_fixture_49_snapshot_emits_list_handle_string_bridge_site() {
         let snap = std::fs::read_to_string(
@@ -3327,52 +3340,60 @@ mod tests {
         assert!(snap.contains("_bridgeEndpoint(_schedulers, _instances["),
                 "fixture 49 must emit a live _bridgeEndpoint call site — got snap of {} bytes", snap.len());
         // The exact scope-idx literal varies with the walker's
-        // wac-plug shared-table discipline; assert the 8-arg call
+        // wac-plug shared-table discipline; assert the 10-arg call
         // site's fixed prefix + trailing shape via substring checks
-        // (regex is not a dev-dependency).
-        let call_prefix = "copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, ";
+        // (regex is not a dev-dependency). C6l widens the outer sig
+        // from 6 to 8 args and appends srcScopeIdx/dstScopeIdx to
+        // the helper call.
+        let call_prefix = "copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx) => _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, ";
         let call_pos = snap.find(call_prefix).unwrap_or_else(|| panic!(
-            "fixture 49 must emit copyCross closure invoking _copyListOfHandleStringTuple — snap of {} bytes",
+            "fixture 49 must emit copyCross closure invoking _copyListOfHandleStringTuple with C6l 8-arg outer sig — snap of {} bytes",
             snap.len()));
         let tail = &snap[call_pos + call_prefix.len()..];
-        // Trailing shape: `(true|false), (true|false), <digits>)`.
+        // Trailing shape: `(true|false), (true|false), <digits>, srcScopeIdx, dstScopeIdx)`.
         let (first_flag, rest1) = tail
             .split_once(", ")
-            .expect("copyCross call site must have three baked args separated by ', '");
+            .expect("copyCross call site must have five baked/passed args separated by ', '");
         assert!(
             first_flag == "true" || first_flag == "false",
             "handleFirst must be a boolean literal — got {first_flag:?}"
         );
         let (borrow_flag, rest2) = rest1
             .split_once(", ")
-            .expect("copyCross call site must have three baked args separated by ', '");
+            .expect("copyCross call site must have five baked/passed args separated by ', '");
         assert!(
             borrow_flag == "true" || borrow_flag == "false",
             "handleBorrow must be a boolean literal — got {borrow_flag:?}"
         );
-        let end = rest2
-            .find(')')
-            .expect("copyCross call site must close with ')'");
-        let scope_idx_lit = &rest2[..end];
+        let (scope_idx_lit, rest3) = rest2
+            .split_once(", ")
+            .expect("copyCross call site must have five baked/passed args separated by ', '");
         assert!(
             !scope_idx_lit.is_empty() && scope_idx_lit.bytes().all(|b| b.is_ascii_digit()),
             "handleScopeIdx must be a decimal integer literal — got {scope_idx_lit:?}"
         );
-        assert!(snap.contains("function _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, handleFirst, handleBorrow, handleScopeIdx)"),
-                "fixture 49 must include widened _copyListOfHandleStringTuple prelude helper signature — got snap of {} bytes", snap.len());
-        assert!(snap.contains("_translateHandle(handleScopeIdx, handleScopeIdx"),
-                "fixture 49 helper body must invoke _translateHandle(handleScopeIdx, handleScopeIdx, ...) per element — got snap of {} bytes", snap.len());
+        assert!(
+            rest3.starts_with("srcScopeIdx, dstScopeIdx)"),
+            "copyCross call site must forward srcScopeIdx/dstScopeIdx trailing — got tail {rest3:?}"
+        );
+        assert!(snap.contains("function _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, handleFirst, handleBorrow, handleScopeIdx, srcScopeIdx, dstScopeIdx)"),
+                "fixture 49 must include C6l-widened _copyListOfHandleStringTuple prelude helper signature (10 params) — got snap of {} bytes", snap.len());
+        assert!(snap.contains("_translateHandle(srcScopeIdx ?? handleScopeIdx, dstScopeIdx ?? handleScopeIdx"),
+                "fixture 49 helper body must invoke _translateHandle with C6l ?? handleScopeIdx fallback form — got snap of {} bytes", snap.len());
         assert!(!snap.contains("copy: () => {}, serialize: () => {} }); // future.readable"),
                 "fixture 49 must NOT retain the no-op stub in the bridge call — got snap of {} bytes", snap.len());
     }
 
     /// Phase C C6k Test 4 — prelude regression: the shared
     /// _copyListOfHandleStringTuple helper body invokes
-    /// _translateHandle(handleScopeIdx, handleScopeIdx, ...) BOTH
-    /// on the handleFirst=true arm AND on the handleFirst=false arm
-    /// (two invocations total — one per arm). Refutes Step 1
-    /// regression that widens the signature but forgets to route
-    /// the translation call inside one of the arms.
+    /// _translateHandle BOTH on the handleFirst=true arm AND on
+    /// the handleFirst=false arm (two invocations total — one per
+    /// arm). Refutes Step 1 regression that widens the signature
+    /// but forgets to route the translation call inside one of the
+    /// arms.
+    ///
+    /// Phase C C6l updates the expected invocation shape to the
+    /// `?? handleScopeIdx` fallback form.
     #[test]
     fn p3_c6k_prelude_helper_translate_handle_in_both_arms() {
         // Pick any prelude-embedding fixture — fixture 45 suffices
@@ -3381,14 +3402,108 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/45-composed-async/root.mjs"),
         ).expect("fixture 45 snapshot missing");
-        // Both branches inside the helper body must translate.
-        let translate_count = snap.matches("_translateHandle(handleScopeIdx, handleScopeIdx").count();
+        // Both branches inside the helper body must translate — via
+        // the C6l fallback form.
+        let translate_count = snap
+            .matches("_translateHandle(srcScopeIdx ?? handleScopeIdx, dstScopeIdx ?? handleScopeIdx")
+            .count();
         assert!(translate_count >= 2,
-                "prelude _copyListOfHandleStringTuple must call _translateHandle in BOTH handleFirst branches (>= 2 occurrences); got {} — snap of {} bytes", translate_count, snap.len());
+                "prelude _copyListOfHandleStringTuple must call _translateHandle in BOTH handleFirst branches with C6l fallback form (>= 2 occurrences); got {} — snap of {} bytes", translate_count, snap.len());
         // The old memcpy-preserve pattern must be gone.
         assert!(!snap.contains("_writeU32(dstMem, eDst, _readU32(srcMem, eSrc));\n"),
                 "prelude must not retain the pre-C6k memcpy-pass-through for the handleFirst=true handle field — got snap of {} bytes", snap.len());
         assert!(!snap.contains("_writeU32(dstMem, eDst + 8, _readU32(srcMem, eSrc + 8));\n"),
                 "prelude must not retain the pre-C6k memcpy-pass-through for the handleFirst=false handle field — got snap of {} bytes", snap.len());
+    }
+
+    /// Phase C C6l Test 1 — factory unit: the ListOfHandleStringTuple
+    /// closure OUTER SIGNATURE widens to 8 args (srcScopeIdx,
+    /// dstScopeIdx trailing) AND forwards them as trailing args on
+    /// the _copyListOfHandleStringTuple helper call. Refutes any
+    /// partial-landing that widens the outer sig without forwarding
+    /// or forwards without widening.
+    #[test]
+    fn p3_c6l_element_descriptor_pair_for_prim_list_handle_string_widens_closure_sig_and_forwards_scope_args() {
+        let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
+            &crate::emit::transpile::WitPrimType::ListOfHandleStringTuple {
+                handle_borrow: false,
+                handle_resource_scope_idx: 5,
+                handle_first: true,
+            },
+        );
+        // Outer sig widened to 8 args.
+        assert!(pair.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx)"),
+                "C6l: closure outer signature must widen to 8 args (Fence #21) — got: {pair}");
+        // Helper call widened to 10 args with srcScopeIdx, dstScopeIdx trailing.
+        assert!(pair.contains("_copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, true, false, 5, srcScopeIdx, dstScopeIdx)"),
+                "C6l: helper call must widen to 10 args with srcScopeIdx/dstScopeIdx trailing — got: {pair}");
+        // Refute the pre-C6l 6-arg closure sig and 8-arg helper call.
+        assert!(!pair.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) =>"),
+                "C6l: pre-C6l 6-arg closure sig must be GONE — got: {pair}");
+        assert!(!pair.contains("_copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, true, false, 5)"),
+                "C6l: pre-C6l 8-arg helper call must be GONE — got: {pair}");
+    }
+
+    /// Phase C C6l Test 2 — prelude regression: `_bridgeEndpoint`'s
+    /// pump body embeds an 8-arg elemDesc.copyCross call on BOTH
+    /// branches (srcIsReadable AND dst->src) with correct positional
+    /// ordering. Under the dst->src branch, the (srcScopeIdx,
+    /// dstScopeIdx) contract maps to
+    /// (dstScheduler.scopeIndex, srcScheduler.scopeIndex) — the copy
+    /// direction reverses. Uses fixture 45 as a stable prelude host.
+    #[test]
+    fn p3_c6l_bridge_endpoint_pump_passes_scope_index_on_both_branches() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/45-composed-async/root.mjs"),
+        ).expect("fixture 45 snapshot missing");
+        // srcIsReadable branch: (srcScheduler.scopeIndex, dstScheduler.scopeIndex).
+        assert!(snap.contains("srcScheduler.realloc, dstScheduler.realloc,\n                                           srcScheduler.scopeIndex, dstScheduler.scopeIndex"),
+                "C6l: srcIsReadable pump branch must pass (srcScheduler.scopeIndex, dstScheduler.scopeIndex) — got snap of {} bytes", snap.len());
+        // dst->src branch: (dstScheduler.scopeIndex, srcScheduler.scopeIndex).
+        assert!(snap.contains("dstScheduler.realloc, srcScheduler.realloc,\n                                           dstScheduler.scopeIndex, srcScheduler.scopeIndex"),
+                "C6l: dst->src pump branch must pass (dstScheduler.scopeIndex, srcScheduler.scopeIndex) — got snap of {} bytes", snap.len());
+    }
+
+    /// Phase C C6l Test 3 — Scheduler class carries `.scopeIndex`
+    /// field with `opts.scopeIndex ?? 0` default; the `_makeScheduler`
+    /// factory passes `scopeIndex: opts.scopeIndex` through its
+    /// `new Scheduler` opts object. Refutes drift on either surface.
+    #[test]
+    fn p3_c6l_scheduler_class_carries_scope_index_field_with_zero_default() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/45-composed-async/root.mjs"),
+        ).expect("fixture 45 snapshot missing");
+        assert!(snap.contains("this.scopeIndex       = opts.scopeIndex ?? 0;"),
+                "C6l: Scheduler class must init this.scopeIndex from opts.scopeIndex ?? 0 (Fence #22) — got snap of {} bytes", snap.len());
+        assert!(snap.contains("scopeIndex: opts.scopeIndex,"),
+                "C6l: _makeScheduler must pass scopeIndex: opts.scopeIndex through — got snap of {} bytes", snap.len());
+    }
+
+    /// Phase C C6l Test 4 — prelude regression: the shared
+    /// _copyListOfHandleStringTuple helper signature widens to 10
+    /// params (srcScopeIdx, dstScopeIdx trailing) AND per-branch
+    /// _translateHandle calls use the `?? handleScopeIdx` fallback
+    /// form. Refutes any partial-landing where Step 2's helper body
+    /// change didn't land — the pre-C6l literal call form is GONE.
+    #[test]
+    fn p3_c6l_prelude_helper_uses_scope_idx_overrides_with_fallback() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/45-composed-async/root.mjs"),
+        ).expect("fixture 45 snapshot missing");
+        // Signature widened to 10 params.
+        assert!(snap.contains("function _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, handleFirst, handleBorrow, handleScopeIdx, srcScopeIdx, dstScopeIdx)"),
+                "C6l: prelude helper signature must widen to 10 params — got snap of {} bytes", snap.len());
+        // Fallback-form translate call must fire on BOTH per-branch invocations.
+        let fallback_count = snap
+            .matches("_translateHandle(srcScopeIdx ?? handleScopeIdx, dstScopeIdx ?? handleScopeIdx")
+            .count();
+        assert!(fallback_count >= 2,
+                "C6l: helper body must use ?? handleScopeIdx fallback form in BOTH per-branch invocations (>= 2 occurrences); got {} — snap of {} bytes", fallback_count, snap.len());
+        // Pre-C6l literal form must be GONE.
+        assert!(!snap.contains("_translateHandle(handleScopeIdx, handleScopeIdx,"),
+                "C6l: pre-C6l _translateHandle(handleScopeIdx, handleScopeIdx, ...) form must be GONE — got snap of {} bytes", snap.len());
     }
 }
