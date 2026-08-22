@@ -6650,6 +6650,18 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
 /// dispatch. Factored out of `emit_async_intrinsic_dispatch` so the
 /// test shim can short-circuit the payload resolver by handing a
 /// synthesized `WitPrimType` directly.
+///
+/// C8-runtime-fixup-1: pack `[readable, writable]` to i64 at the wire
+/// boundary — wasm import is `(result i64)` per P3 canonical ABI; a
+/// raw array would `BigInt([r,w])` → `BigInt("r,w")` → SyntaxError.
+/// Encoding matches WAT-side unpack (low 32 = readable via
+/// `i32.wrap_i64`; high 32 = writable via `i64.shr_u 32; i32.wrap_i64`
+/// — see `tests/fixtures/wat/45-runtime.wat:84-95`). Pack lives on the
+/// emit side (not `Scheduler.futureNew` / `Scheduler.streamNew`) so the
+/// three JS-internal callers that destructure the array shape
+/// (`_bridgeEndpoint`, `futureNewFromPromise`, `streamNewFromAsyncIterable`
+/// in `src/marshal.rs`) keep working. See
+/// `docs/design-async-phase-c8-runtime-fixup-1.md` §Fence #1 / #RF-3.
 fn emit_future_or_stream_new_dispatch(
     sched: &str,
     is_stream: bool,
@@ -6657,7 +6669,10 @@ fn emit_future_or_stream_new_dispatch(
 ) -> String {
     let elem_desc = element_descriptor_pair_for_prim(payload);
     let method = if is_stream { "streamNew" } else { "futureNew" };
-    format!("() => {sched}.{method}({elem_desc})")
+    format!(
+        "() => {{ const _p = {sched}.{method}({elem_desc}); \
+         return (BigInt(_p[1]) << 32n) | BigInt(_p[0]); }}"
+    )
 }
 
 /// Phase C C6b — emit the JS closure that dispatches a P3 canonical
