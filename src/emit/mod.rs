@@ -2101,6 +2101,68 @@ mod tests {
         );
     }
 
+    /// Phase C C8-emit-fixup Test 1 — the scanner skips the ONE
+    /// lexical shape emitted by `emit_async_intrinsic_dispatch`
+    /// (late-bound `_lookupScheduler(_schedulers, _instances[G])`).
+    /// This closure body reads the scheduler map at CALL time — the
+    /// `_instances[G]` reference is NOT a topological predecessor
+    /// and reporting it as one produces the 2-cycle that panicked
+    /// `topological_reorder_emission` on fixture 45-runtime. Refutes:
+    ///  * regression that reports intrinsic-closure `_instances[G]`
+    ///    as a real predecessor.
+    #[test]
+    fn p3_c8_extract_instance_indices_skips_intrinsic_dispatch_closure() {
+        let s = "(_lookupScheduler(_schedulers, _instances[3]) ?? _scheduler).taskReturn(...args)";
+        assert!(
+            crate::emit::transpile::extract_instance_indices_for_test(s).is_empty(),
+            "late-bound _lookupScheduler(_schedulers, _instances[G]) MUST be skipped — got {:?}",
+            crate::emit::transpile::extract_instance_indices_for_test(s),
+        );
+    }
+
+    /// Phase C C8-emit-fixup Test 2 — the scanner REPORTS every
+    /// other `_instances[G]` occurrence as a predecessor. Eager
+    /// references (aliases, memory/table/global exports) MUST
+    /// continue to flow through unchanged. Refutes:
+    ///  * over-broad skip that would silently drop real deps and
+    ///    cause `_instances[N] is undefined` at emitted-JS runtime.
+    #[test]
+    fn p3_c8_extract_instance_indices_reports_eager_alias_references() {
+        assert_eq!(
+            crate::emit::transpile::extract_instance_indices_for_test("_instances[3][\"produce\"]"),
+            vec![3],
+            "eager alias `_instances[G][name]` MUST be reported"
+        );
+        assert_eq!(
+            crate::emit::transpile::extract_instance_indices_for_test("_instances[7].memory"),
+            vec![7],
+            "eager memory export `_instances[G].memory` MUST be reported"
+        );
+        assert_eq!(
+            crate::emit::transpile::extract_instance_indices_for_test(
+                "_instances[2][\"cabi_realloc\"] || _instances[2].cabi_realloc || _instances[2].realloc"
+            ),
+            vec![2, 2, 2],
+            "eager realloc export chain MUST be reported for each occurrence"
+        );
+    }
+
+    /// Phase C C8-emit-fixup Test 3 — mixed input: an eager
+    /// alias reference AND a late-bound intrinsic dispatch in the
+    /// same expression. Only the eager ref is reported. Refutes:
+    ///  * skip that runs greedily and drops the eager ref adjacent
+    ///    to the intrinsic closure.
+    #[test]
+    fn p3_c8_extract_instance_indices_mixed_eager_and_late_bound() {
+        let s = "_bag[\"foo\"] = _instances[5][\"bar\"]; \
+                 _bag[\"[task-return]\"] = (_lookupScheduler(_schedulers, _instances[3]) ?? _scheduler).taskReturn;";
+        assert_eq!(
+            crate::emit::transpile::extract_instance_indices_for_test(s),
+            vec![5],
+            "eager `_instances[5]` reported; late-bound `_instances[3]` skipped"
+        );
+    }
+
     // ── Emitted-body inspection: Phase C C6c sync-arrow calling convention +
     // SUBTASK_* / SIGNAL_* constants + _packSubtaskResult + beginHostImportSubtask
     // + futureAbort with distinct error codes. Load-bearing for

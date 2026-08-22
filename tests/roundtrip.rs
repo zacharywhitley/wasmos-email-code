@@ -55,38 +55,30 @@ fn which(bin: &str) -> Option<PathBuf> {
 // are deferred to explicit follow-up arcs per Fence #C8-1 (which
 // forbids emit changes in the C8 landing itself). Ignored here so
 // `cargo test` stays green; the test body is preserved as an
-// executable specification of the target C8 behavior. To un-ignore,
-// land the follow-up arcs:
+// executable specification of the target C8 behavior.
 //
-//   * C8-emit-fixup — teach `extract_instance_indices` at
-//     `src/emit/transpile.rs:4961` to skip `_instances[G]` references
-//     that appear inside `emit_async_intrinsic_dispatch` closure
-//     bodies (the closure only reads the scheduler map at CALL time
-//     after instantiate; the topo pass mistakes the substring for a
-//     hard predecessor and reports a spurious self-dependency,
-//     panicking with "cyclic dependency in core-instance graph —
-//     placed 2 of 7 nodes"). Two options at §Q6-follow: (a) AST-aware
-//     scan that skips closure bodies, or (b) rewrite dispatch to
-//     route through a late-bound `_asyncIntrinsic(<scope_id>)` helper
-//     that reads the scheduler map by scope-id.
-//
-//   * C8-wat-fixup — retarget canon `future.write` / `task.return` in
-//     `tests/fixtures/wat/45-runtime.wat` so their `(memory …)` option
-//     resolves to the main core-instance's memory (`$prod_mem` /
-//     `$cons_mem`, aliased AFTER instantiate) rather than the libc
-//     detour module (`$prod_libc_i.memory` / `$cons_libc_i.memory`)
-//     the C8 impl agent introduced to break the chicken-and-egg
-//     between canon-alias timing and $prod_mem availability. Under
-//     the current binding, `$produce` writes payload 42 at
-//     `$prod_mem[16]` but `[future.write]` reads from
-//     `$prod_libc_i.memory[16]` (never written, = 0); driver would
-//     report `ROUNDTRIP_FAIL expected 42, got 0` even after
-//     C8-emit-fixup lands.
+// UPDATE post-C8-emit-fixup: transpile now succeeds (defect #1
+// fixed via `extract_instance_indices` late-bound skip — see
+// `docs/design-async-phase-c8-emit-fixup.md` §Q1 and the
+// non-`#[ignore]`d `composed_async_scalar_u32_transpile_ok`
+// companion below). Remaining blocker: C8-wat-fixup — retarget
+// canon `future.write` / `task.return` in
+// `tests/fixtures/wat/45-runtime.wat` so their `(memory …)` option
+// resolves to the main core-instance's memory (`$prod_mem` /
+// `$cons_mem`, aliased AFTER instantiate) rather than the libc
+// detour module (`$prod_libc_i.memory` / `$cons_libc_i.memory`)
+// the C8 impl agent introduced to break the chicken-and-egg
+// between canon-alias timing and $prod_mem availability. Under
+// the current binding, `$produce` writes payload 42 at
+// `$prod_mem[16]` but `[future.write]` reads from
+// `$prod_libc_i.memory[16]` (never written, = 0); driver would
+// report `ROUNDTRIP_FAIL expected 42, got 0` even with
+// C8-emit-fixup landed.
 #[test]
-#[ignore = "blocked on C8-emit-fixup (extract_instance_indices spurious \
-             self-dep) + C8-wat-fixup (canon future.write / task.return \
+#[ignore = "blocked on C8-wat-fixup (canon future.write / task.return \
              bound to libc-detour memory instead of main $prod_mem / \
-             $cons_mem). See design §11 POST-VERIFY OUTCOME."]
+             $cons_mem). C8-emit-fixup landed. See design §11 \
+             POST-VERIFY OUTCOME."]
 fn composed_async_scalar_u32_round_trip() {
     // Fence #C8-5 — skip cleanly when node is absent.
     let node = match which("node") {
@@ -165,5 +157,58 @@ fn composed_async_scalar_u32_round_trip() {
     assert!(
         stdout.contains("ROUNDTRIP_OK 42"),
         "expected `ROUNDTRIP_OK 42` sentinel:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}
+
+/// Phase C C8-emit-fixup — asserts that fixture 45-runtime
+/// TRANSPILES successfully. Independent of C8-wat-fixup:
+/// transpile is a pure Rust operation; success proves the
+/// spurious-self-dep bug (`extract_instance_indices` reporting
+/// the intrinsic-dispatch closure's late-bound `_instances[G]`
+/// as a real predecessor, producing a 2-cycle across the
+/// FromExports bag and its primary core-instance) is fixed
+/// without needing Node or the WAT canon-intrinsic memory
+/// binding to be correct.
+///
+/// This test is NOT `#[ignore]`. It runs on every `cargo test`
+/// and prevents regression of the topological ordering pass on
+/// fixtures whose core modules import real canon P3 intrinsics.
+/// Un-ignoring `composed_async_scalar_u32_round_trip` waits for
+/// C8-wat-fixup (see `docs/design-async-phase-c8-emit-fixup.md`
+/// §Q3 un-ignore matrix).
+#[test]
+fn composed_async_scalar_u32_transpile_ok() {
+    let wasm_path = manifest_dir().join("tests/fixtures/wasm/45-runtime.wasm");
+    if !wasm_path.exists() {
+        eprintln!(
+            "skip: fixture 45-runtime .wasm missing at {} (regenerate via \
+             `wasm-tools parse tests/fixtures/wat/45-runtime.wat -o {}`)",
+            wasm_path.display(),
+            wasm_path.display()
+        );
+        return;
+    }
+    let bytes = std::fs::read(&wasm_path).expect("read 45-runtime.wasm");
+    let result = transpile_component_with_options(&bytes, EmitOptions::default());
+    assert!(
+        result.is_ok(),
+        "fixture 45-runtime transpile MUST succeed \
+         (C8-emit-fixup precondition; see design §Q1). Got Err: {:?}",
+        result.err(),
+    );
+    // Sanity guardrails on the emitted JS — refute a silent
+    // regression that would strip the _bridgeEndpoint call site or
+    // scheduler-per-instance registration. Same shape as the (still-
+    // #[ignore]d) round-trip test's guardrails.
+    let js = result.unwrap();
+    assert!(
+        js.contains("_bridgeEndpoint(_schedulers,"),
+        "emitted 45-runtime bindings must contain a _bridgeEndpoint call site \
+         (got {} bytes)",
+        js.len()
+    );
+    assert!(
+        js.contains("_schedulers.set(_instances["),
+        "emitted bindings must register per-instance schedulers"
     );
 }
