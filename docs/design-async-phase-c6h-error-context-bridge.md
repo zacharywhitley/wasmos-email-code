@@ -628,4 +628,55 @@ git diff tests/expected/03-*/ tests/expected/9X-*/ tests/expected/A0-*/ tests/ex
 
 ## §11. POST-VERIFY OUTCOME
 
-*[placeholder — to be filled by fixup commit after implement/verify round-trip]*
+C6h landed clean across five commits (`781382f`..`6317d40`) atop the design commit (`96ebd14`). Verify verdict: `clean`. All Layer-1 tests pass, all snapshot tests green post-bless (fixture 49 fresh + async 40-48 prelude drift), sync fixtures 0 bytes drift (Fence #4-sub confirmed), Fences #6/#7/#19 held byte-identical, `marshal.rs` diff = 16 LoC (well under Fence #3's 50-LoC bound), public API + CLI unchanged.
+
+Verify agent surfaced THREE material design/reality deltas that this fixup reconciles. No code, no test, no fixture altered — design doc precision correction only, matching the C6i §11 / C6j §11 pattern.
+
+### Reconciliation #1: Fence #20 arg-loop cascade acknowledgment
+
+**Design claim:** Fence #20 asserted "every existing pattern-match on WitPrimType uses `..` or explicit arms with `_ =>` fall-through, so adding a variant does not force a cascade."
+
+**Reality:** Step 1 required adding a `WitPrimType::ErrorContext` arm to the exhaustive-match at `emit_cross_scope_trampoline_body`'s arg-loop in `src/emit/transpile.rs` (~L8680). That match had every prior variant enumerated explicitly with NO `_ =>` fall-through — adding `ErrorContext` produced a rustc E0004 error.
+
+**Correction:** the impl agent correctly followed the anchor's Option (a) — added an `ErrorContext` arm mirroring the `Enum` single-slot pass-through pattern, with a doc comment explaining why refcount bumping is unnecessary at bare arg position (only endpoint-payload rendezvous at `_bridgeEndpoint` duplicates the handle across scopes). Semantically sound: bare arg-position handles under wac-plug's shared-table lane are globally valid via module-scope `_errCtxRefcountTable`, and no fixture in C6h scope exercises arg-position error-context in a cross-scope trampoline.
+
+**Restated Fence #20:** "Adding `WitPrimType::ErrorContext` requires ONE arg-loop pattern-match arm (`emit_cross_scope_trampoline_body` arg-loop at transpile.rs:~L8680) in addition to the factory arm and four resolver widenings — a bridging edit, not a cascade. Every OTHER pattern-match on `WitPrimType` uses `..` bindings or `_ =>` fall-through. Tripwire: `cargo check` warning-clean post-Step 1 (may require `#[allow(unreachable_patterns)]` on `prim_to_wit` if the wildcard becomes unreachable after enumerating every wasmparser primitive)."
+
+### Reconciliation #2: Fence #6 align literal typo
+
+**Design claim:** Fence #6 (and its rebless verification block at §7) said the tripwire grep pattern includes `'size: 8, align: 8'` for fixture 46's aggregate emission arm.
+
+**Reality:** the actual C6j baseline emits `'size: 8, align: 4'` on fixture 46's arm. The byte-identity fence itself HELD (baseline == HEAD diff on the emission-arm line = 0 across C6h landing), but a literal grep with the design's text would false-fail against real fixture bytes.
+
+**Correction:** the impl agent correctly compared against the real baseline text, not the design's typo. No code change. This is a pure design doc typo.
+
+**Restated Fence #6:** `grep -c 'copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), serialize: (m, val, dst) => _copyBytes(m, val, m, dst, 8), size: 8, align: 4' tests/expected/46-composed-async-record/root.mjs` >= 1 (`align: 4`, not `align: 8` — matches the C6i-blessed emission byte-for-byte). Future arcs verifying Fence #6 should use this corrected literal.
+
+### Reconciliation #3: p3_c6h_type_resolvers_return_error_context_variant is a compile-guard tautology
+
+**Design claim:** Test 2 body (§8) constructs `let ec_variant = WitPrimType::ErrorContext;` then asserts `matches!(ec_variant, WitPrimType::ErrorContext)`. The design comment acknowledged the "companion snapshot assertion via fixture 49 root.mjs" — but the test as written provides only a compile-guard on the enum variant's existence, not runtime resolver coverage.
+
+**Reality:** verify agent correctly flagged this as a false-positive-in-tests. The named test is by itself a tautology; true resolver coverage lives in Tests 3/4 via the fixture 49 snapshot (which would emit the no-op stub if ANY of the four resolvers had failed to widen).
+
+**Correction:** design intent held (compile-guard was the stated purpose), but the test name is misleading. This fixup RETAINS the test as landed — the compile-guard IS useful (catches an accidental variant removal) and the fixture-49-based tests (3 and 4) provide the real resolver-widening coverage. Future arcs should NOT rely on Test 2 alone for resolver-widening evidence.
+
+**Sub-lesson (extends C6j §11):** design tests that check "compile-time enum shape" versus "runtime resolver behavior" should be named differently (`variant_exists` vs `resolver_returns_variant`). Verify agents should flag any test whose body is `assert!(matches!(literal_ctor, LiteralPattern))` as compile-guard-only.
+
+### Post-verify tallies (verified)
+
+- **86+ lib** (+4 p3_c6h_*) all green.
+- **63 snapshots** (+1 fixture 49) all green.
+- **41 asyncify snapshots** all green under `--features asyncify`.
+- **Full cargo test suite** — 96 lib unit + 29 emit + 63 snapshots + 53 wiring + all other binaries — all green.
+- Public API unchanged; CLI unchanged (`--async-abi`, `--async-fallback` behavior preserved).
+- Every commit `781382f`..`6317d40` stays as landed.
+
+### Sub-lesson for future arcs
+
+When widening `WitPrimType` with a new variant, the audit should enumerate BOTH kinds of pattern-match sites:
+- **Non-exhaustive matches** (`..` bindings or `_ =>` fall-through): additive-safe.
+- **Exhaustive matches** (explicit arms, no wildcard): require a new arm.
+
+The current cross-scope trampoline arg-loop in `emit_cross_scope_trampoline_body` is the second kind. Any future WitPrimType-widening arc (C6h-follow-1 stream, C6h-follow-2 list, or a WitPrimType::Option/Result widening) should pre-check the exhaustive match list via `rg 'match .*WitPrimType' src/emit/ --context 3 | grep -B1 -A20 'match ' | grep -v '_ =>\|\.\.'` and add arms as needed. Not a defect in C6h; a discovered audit refinement for future arcs.
+
+### Future arcs (C6h-follow-1/2/3, two-table migration, C8-stacking) should adopt the sharper Fence #20 wording and the corrected Fence #6 literal from the start.
