@@ -131,7 +131,7 @@ use std::sync::{Arc, Mutex};
 use wasmos_audit::{AuditEvent, AuditSink, NullAuditSink, Outcome};
 use wasmos_metrics::{DenialCounter, DenialKey, NullDenialCounter};
 use wasmos_sql_types::dispatcher::ProcedureDispatcher;
-use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
+use wasmos_sql_types::procedures::ProcedureResult;
 use wasmos_sql_types::CancelToken;
 
 use wasmos_time::Clock;
@@ -284,56 +284,10 @@ pub struct DispatcherReport {
     pub errors: Vec<(uuid::Uuid, SchedulerError)>,
 }
 
-/// Shared, late-swappable slot for the reach-back
-/// [`ProcedureDispatcher`].
-///
-/// The Chronos boot ordering has a chicken-and-egg: the dispatcher
-/// needs a `ProcedureDispatcher` to invoke `service` targets, but
-/// the SqlService that IS the dispatcher doesn't exist until
-/// `wasmos-runtime` has registered every provider — including the
-/// Chronos provider. Solution: [`Dispatcher`] holds the underlying
-/// `Arc<dyn ProcedureDispatcher>` behind a shared [`Mutex`] wrapped
-/// in an [`Arc`]. Boot code passes a stub at construction, then
-/// swaps in the real `SqlServiceDispatcher` via
-/// [`Dispatcher::set_procedure_dispatcher`] once the SqlService is
-/// up. Every subsequent tick reads the current dispatcher via a
-/// short-lived lock + Arc clone.
-pub type ProcedureDispatcherSlot = Arc<Mutex<Arc<dyn ProcedureDispatcher>>>;
-
-/// Construct a fresh [`ProcedureDispatcherSlot`] wrapping the given
-/// dispatcher.
-#[must_use]
-pub fn new_procedure_dispatcher_slot(
-    initial: Arc<dyn ProcedureDispatcher>,
-) -> ProcedureDispatcherSlot {
-    Arc::new(Mutex::new(initial))
-}
-
-/// Boot-time stub dispatcher. Every `dispatch` call returns
-/// [`ProcedureError::Internal`] with a hint telling operators the
-/// real dispatcher hasn't landed yet — matches the shape
-/// wasmos-scheduler's stub emits.
-///
-/// Chronos wires this in when no explicit dispatcher is passed to
-/// [`Dispatcher::new`]; wasmos-runtime bootstrap replaces it via
-/// [`Dispatcher::set_procedure_dispatcher`] once the SqlService is
-/// live.
-#[derive(Debug, Default)]
-pub struct BootStubDispatcher;
-
-impl ProcedureDispatcher for BootStubDispatcher {
-    fn dispatch(
-        &self,
-        schema: &str,
-        procedure: &str,
-        _arguments: &[wasmos_sql_types::Value],
-        _context: &InvocationContext,
-    ) -> Result<ProcedureResult, ProcedureError> {
-        Err(ProcedureError::Internal(format!(
-            "chronos: procedure dispatcher not yet attached (attempted CALL {schema}.{procedure})"
-        )))
-    }
-}
+mod procedure_slot;
+pub use procedure_slot::{
+    new_procedure_dispatcher_slot, BootStubDispatcher, ProcedureDispatcherSlot,
+};
 
 mod target_seams;
 pub use target_seams::{
@@ -1677,6 +1631,7 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    use wasmos_sql_types::procedures::{InvocationContext, ProcedureError};
     use wasmos_sql_types::value::Value as SqlValue;
     use wasmos_time::VirtualClock;
 
