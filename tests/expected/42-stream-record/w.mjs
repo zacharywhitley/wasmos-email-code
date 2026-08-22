@@ -262,6 +262,103 @@ function _copyBytes(srcMem, srcOff, dstMem, dstOff, len) {
     new Uint8Array(dstMem.buffer, dstOff, len).set(s);
 }
 
+// Phase C C6j — cross-memory string transfer. Reads (ptr, len) from
+// srcMem at srcOff, memcpys the `len` UTF-8 body bytes into a fresh
+// dstMem allocation via dstRealloc, and writes the new (ptr, len)
+// header into dstMem at dstOff. Symmetric with _writeString's
+// (ptr, len) header layout.
+function _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
+    const p = _readU32(srcMem, srcOff);
+    const l = _readU32(srcMem, srcOff + 4);
+    if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
+    const newP = dstRealloc(0, 0, 1, l);
+    _copyBytes(srcMem, p, dstMem, newP, l);
+    _writeU32(dstMem, dstOff, newP);
+    _writeU32(dstMem, dstOff + 4, l);
+}
+
+// Phase C C6j — cross-memory list<POD> transfer. Body copy is
+// `len * elemSize` bytes at `elemAlign`; per-element lift/lower is
+// unnecessary because the element type is POD (memcpy-safe).
+function _copyListPod(srcMem, srcOff, dstMem, dstOff, dstRealloc, elemSize, elemAlign) {
+    const p = _readU32(srcMem, srcOff);
+    const l = _readU32(srcMem, srcOff + 4);
+    if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
+    const bytes = l * elemSize;
+    const newP = dstRealloc(0, 0, elemAlign, bytes);
+    _copyBytes(srcMem, p, dstMem, newP, bytes);
+    _writeU32(dstMem, dstOff, newP);
+    _writeU32(dstMem, dstOff + 4, l);
+}
+
+// Phase C C6j — cross-memory list<string> transfer. Header at srcOff
+// is (ptr, len); body is `len` per-element (str_ptr, str_len) 8-byte
+// tables. Each string body copies separately via _copyString.
+function _copyListOfString(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
+    const p = _readU32(srcMem, srcOff);
+    const l = _readU32(srcMem, srcOff + 4);
+    if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
+    const newP = dstRealloc(0, 0, 4, l * 8);
+    for (let i = 0; i < l; i++) _copyString(srcMem, p + i * 8, dstMem, newP + i * 8, dstRealloc);
+    _writeU32(dstMem, dstOff, newP);
+    _writeU32(dstMem, dstOff + 4, l);
+}
+
+// Phase C C6j — cross-memory list<tuple<handle, string>> or
+// list<tuple<string, handle>>. Header at srcOff is (ptr, len); body
+// is `len` per-element 12-byte tuples at align 4. `handleFirst`
+// discriminates (handle at offset 0, string at 4/8) vs (string at
+// 0/4, handle at 8). HANDLE TRANSLATION IS OUT OF SCOPE — the
+// handle field is memcpy-preserved; a future arc widens this to
+// call _translateHandle.
+function _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, handleFirst) {
+    const p = _readU32(srcMem, srcOff);
+    const l = _readU32(srcMem, srcOff + 4);
+    if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
+    const newP = dstRealloc(0, 0, 4, l * 12);
+    for (let i = 0; i < l; i++) {
+        const eSrc = p + i * 12, eDst = newP + i * 12;
+        if (handleFirst) {
+            _writeU32(dstMem, eDst, _readU32(srcMem, eSrc));
+            _copyString(srcMem, eSrc + 4, dstMem, eDst + 4, dstRealloc);
+        } else {
+            _copyString(srcMem, eSrc, dstMem, eDst, dstRealloc);
+            _writeU32(dstMem, eDst + 8, _readU32(srcMem, eSrc + 8));
+        }
+    }
+    _writeU32(dstMem, dstOff, newP);
+    _writeU32(dstMem, dstOff + 4, l);
+}
+
+// Phase C C6j — cross-memory list<tuple<string, string>>. Per-element
+// 16 bytes at align 4: (k_ptr, k_len, v_ptr, v_len).
+function _copyListOfStringStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
+    const p = _readU32(srcMem, srcOff);
+    const l = _readU32(srcMem, srcOff + 4);
+    if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
+    const newP = dstRealloc(0, 0, 4, l * 16);
+    for (let i = 0; i < l; i++) {
+        _copyString(srcMem, p + i * 16,     dstMem, newP + i * 16,     dstRealloc);
+        _copyString(srcMem, p + i * 16 + 8, dstMem, newP + i * 16 + 8, dstRealloc);
+    }
+    _writeU32(dstMem, dstOff, newP);
+    _writeU32(dstMem, dstOff + 4, l);
+}
+
+// Phase C C6j — cross-memory result<list<POD>, Err>. Reads the
+// discriminant byte, then dispatches: Ok arm crosses the list body
+// via _copyListPod; Err arm is memcpy-safe (POD or resolvable variant).
+function _copyResultListErr(srcMem, srcOff, dstMem, dstOff, dstRealloc,
+                            elemSize, elemAlign, errSize, discSize, payloadOff) {
+    const disc = _readU8(srcMem, srcOff);
+    _writeU8(dstMem, dstOff, disc);
+    if (disc === 0) {
+        _copyListPod(srcMem, srcOff + payloadOff, dstMem, dstOff + payloadOff, dstRealloc, elemSize, elemAlign);
+    } else {
+        _copyBytes(srcMem, srcOff + payloadOff, dstMem, dstOff + payloadOff, errSize);
+    }
+}
+
 // _translateHandle: given a handle in the source scope's table, look up
 // its rep and mint a fresh handle in the destination scope's table. The
 // own/borrow flag propagates — an owned handle stays owned on the other
@@ -420,13 +517,20 @@ function _makeWritableStream(handle, elemLower) {
 //   side:          "future.readable" | "future.writable" | "stream.readable"
 //                  | "stream.writable" — determines pump direction and
 //                  which peer method (futureRead vs futureWrite) fires.
-//   elemDesc:      { copy, serialize, size?, align? } — the payload's
-//                  memory copier + value-to-memory serializer. `size`
-//                  and `align` are OPTIONAL (default to 8/8 for
-//                  legacy scalar callers); when present, the bridge
-//                  pump's scratch allocation uses them verbatim so
-//                  aggregate payloads >8 bytes don't overrun. See
-//                  docs/design-async-phase-c6i-dynamic-scratch.md §2.
+//   elemDesc:      { copy, serialize, copyCross?, size?, align? }.
+//                  `copy(m, src, dst)` — same-memory rendezvous copy
+//                  invoked inside Scheduler.futureRead/futureWrite/
+//                  streamRead/streamWrite. `copyCross(srcMem, srcOff,
+//                  dstMem, dstOff, srcRealloc, dstRealloc)` — cross-
+//                  memory transfer invoked by the bridge pump ONLY;
+//                  pointer-carrying payloads (String / ListPod / etc.)
+//                  emit it to translate embedded pointers via
+//                  dstRealloc into destination-memory addresses. POD
+//                  arms omit copyCross; the pump falls back to
+//                  `_copyBytes(srcMem, srcOff, dstMem, dstOff, size)`.
+//                  `size` and `align` are OPTIONAL (default to 8/8
+//                  for legacy scalar callers). See
+//                  docs/design-async-phase-c6j-cross-memory-payloads.md §2.
 // Returns: destination-scope endpoint handle to hand to the dst wasm.
 function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, dstInstance, side, elemDesc) {
     // Primary lookup.
@@ -460,37 +564,59 @@ function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, d
     (async () => {
         try {
             while (true) {
-                // Phase C C6i — dynamic scratch driven by elemDesc size/align.
-                // Falls back to 8/8 for scalar payloads whose elemDesc omits
-                // the fields (over-aligns/-allocates safely for u8/u16/u32/f32).
-                // Aggregate payloads emit real values; see
-                // docs/design-async-phase-c6i-dynamic-scratch.md §2.
+                // Phase C C6j — dual-scratch cross-memory pump. Allocate
+                // one slot in each memory; run the src scheduler's read
+                // into srcPtr, cross-memory-transfer the payload via
+                // elemDesc.copyCross (pointer-carrying types) or the
+                // _copyBytes fallback (POD), then run the dst scheduler's
+                // write from dstPtr. `size` / `align` fall back to 8/8
+                // for scalar callers whose emission omits the fields.
+                // See docs/design-async-phase-c6j-cross-memory-payloads.md §4.
                 const _elSize  = elemDesc.size  ?? 8;
                 const _elAlign = elemDesc.align ?? 8;
-                const ptr = dstScheduler.realloc(0, 0, _elAlign, _elSize);
+                const srcPtr = srcScheduler.realloc(0, 0, _elAlign, _elSize);
+                const dstPtr = dstScheduler.realloc(0, 0, _elAlign, _elSize);
                 if (srcIsReadable) {
-                    // Read one from src into dst-mem, then write into dst-peer.
+                    // Read one from src into srcMem, cross-memory-transfer
+                    // into dstMem, then write into dst-peer.
                     const r = await (isStream
-                        ? srcScheduler.streamRead(srcHandle, ptr, 1)
-                        : srcScheduler.futureRead(srcHandle, ptr, 1));
+                        ? srcScheduler.streamRead(srcHandle, srcPtr, 1)
+                        : srcScheduler.futureRead(srcHandle, srcPtr, 1));
                     if (r.closed) break;
                     if (r.aborted) { dstScheduler.futureAbort(dstWriteHandle, SIGNAL_ABORTED); break; }
+                    if (elemDesc.copyCross) {
+                        elemDesc.copyCross(srcScheduler.memory, srcPtr,
+                                           dstScheduler.memory, dstPtr,
+                                           srcScheduler.realloc, dstScheduler.realloc);
+                    } else {
+                        _copyBytes(srcScheduler.memory, srcPtr,
+                                   dstScheduler.memory, dstPtr, _elSize);
+                    }
                     await (isStream
-                        ? dstScheduler.streamWrite(dstWriteHandle, ptr, 1)
-                        : dstScheduler.futureWrite(dstWriteHandle, ptr, 1));
+                        ? dstScheduler.streamWrite(dstWriteHandle, dstPtr, 1)
+                        : dstScheduler.futureWrite(dstWriteHandle, dstPtr, 1));
                     if (!isStream) break;      // futures: one shot then done
                 } else {
-                    // Symmetric — src is writable; read from dst-peer's peer,
-                    // write into src. Caller returned dstReadHandle in this
+                    // Symmetric — src is writable; read from dst-peer into
+                    // dstMem, cross-memory-transfer into srcMem, then write
+                    // into src. Caller returned dstReadHandle in this
                     // orientation.
                     const r = await (isStream
-                        ? dstScheduler.streamRead(dstReadHandle, ptr, 1)
-                        : dstScheduler.futureRead(dstReadHandle, ptr, 1));
+                        ? dstScheduler.streamRead(dstReadHandle, dstPtr, 1)
+                        : dstScheduler.futureRead(dstReadHandle, dstPtr, 1));
                     if (r.closed) break;
                     if (r.aborted) { srcScheduler.futureAbort(srcHandle, SIGNAL_ABORTED); break; }
+                    if (elemDesc.copyCross) {
+                        elemDesc.copyCross(dstScheduler.memory, dstPtr,
+                                           srcScheduler.memory, srcPtr,
+                                           dstScheduler.realloc, srcScheduler.realloc);
+                    } else {
+                        _copyBytes(dstScheduler.memory, dstPtr,
+                                   srcScheduler.memory, srcPtr, _elSize);
+                    }
                     await (isStream
-                        ? srcScheduler.streamWrite(srcHandle, ptr, 1)
-                        : srcScheduler.futureWrite(srcHandle, ptr, 1));
+                        ? srcScheduler.streamWrite(srcHandle, srcPtr, 1)
+                        : srcScheduler.futureWrite(srcHandle, srcPtr, 1));
                     if (!isStream) break;
                 }
             }
