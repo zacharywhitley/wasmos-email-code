@@ -459,31 +459,54 @@ Restated from C6h §10 and C6h-follow-1 §10, adjusted for what C6h-follow-2 clo
 
 ## §11. POST-VERIFY OUTCOME
 
-_[Empty placeholder — to be filled in by BRANCH-A / BRANCH-B after Steps 1-5 land.]_
+**Landed via BRANCH-A** (design's predicted outcome — snapshot-only, walker-widening arc closed with no reconciliations required at emit sites) — Steps 1-5 committed on `phase-c-c6h-follow-2` atop baseline `e627225`.
 
-**Landing summary** (Steps 1-5 committed on `phase-c-c6h-follow-2` atop baseline `e627225`):
-- Step 1 — TBD hash: `feat(async-c6h-follow-2): Step 1 -- WitPrimType::ListOfErrorContext variant + walker widenings (defined/sig/ctx paths)`.
-- Step 2 — TBD hash: `feat(async-c6h-follow-2): Step 2 -- _copyListOfErrorContext helper (async-prelude scoped, delegates to _bridgeErrorContext)`.
-- Step 3 — TBD hash: `feat(async-c6h-follow-2): Step 3 -- element_descriptor_pair_for_prim gains ListOfErrorContext copyCross arm`.
-- Step 4 — TBD hash: `test(async-c6h-follow-2): Step 4 -- fixture 51 (future<list<error-context>>) + bless (async 40-50 prelude drift)`.
-- Step 5 — TBD hash: `test(async-c6h-follow-2): Step 5 -- full-verify audit confirms bounded drift + fixture 51 shape lock`.
+**Landing summary:**
+- Step 1 — `14f024d`: `feat(async-c6h-follow-2): Step 1 -- WitPrimType::ListOfErrorContext variant + walker widenings (defined/sig/ctx paths)`.
+- Step 2 — `78130d2`: `feat(async-c6h-follow-2): Step 2 -- _copyListOfErrorContext helper (async-prelude scoped, delegates to _bridgeErrorContext)`.
+- Step 3 — `582c9bc`: `feat(async-c6h-follow-2): Step 3 -- element_descriptor_pair_for_prim gains ListOfErrorContext copyCross arm`.
+- Step 4 — `1a7042f`: `test(async-c6h-follow-2): Step 4 -- fixture 51 (future<list<error-context>>) + bless (async 40-50 prelude drift)`.
+- Step 5 — TBD hash (this commit): `test(async-c6h-follow-2): Step 5 -- full-verify audit confirms bounded drift + fixture 51 shape lock`.
 
 **Verification observed:**
-- `cargo test --test snapshots` — TBD passed, 0 failed.
-- `cargo test --features asyncify --test snapshots` — TBD passed, 0 failed.
-- `cargo test` — TBD.
-- `cargo test --features asyncify` — TBD.
+- `cargo test --test snapshots` — 69 passed, 0 failed (includes new `composed_async_list_error_context`).
+- `cargo test --features asyncify --test snapshots` — 70 passed, 0 failed.
+- `cargo test` — every suite green (121 lib + 69 snapshots + all other suites; 3 pre-existing ignored).
+- `cargo test --features asyncify` — every suite green (121 lib + 70 snapshots + all other suites; 3 pre-existing ignored).
+- Wasm rebuild reproducibility check: `wasm-tools parse tests/fixtures/wat/51-composed-async-list-error-context.wat` byte-identical to committed wasm.
+- Sync-fixture drift (03-35, 50-53 include-*, 60-63, 70-72, 80-81, 9?-*, A0-A2): **0 bytes** — confirms the helper embedding is async-prelude-gated.
+- Async 40-50 drift (fixtures 40-50 inclusive): only the ~17-line `_copyListOfErrorContext` helper insertion in each — after filtering that shape out, residual drift lines = 0.
 
 **Fixture 51 snapshot properties observed:**
-- LoC count: TBD (predicted ~2020).
-- Delta vs fixture 49: TBD (predicted ~15 lines: +14 new helper + 1 divergent bridge site).
-- Bridge call site: TBD.
+- LoC count: **2047** (design predicted ~2020; +27 above prediction driven by an additional `_lift_anon0` / `_lower_anon0` compound-payload boilerplate block the walker now emits for the recognized `list<error-context>` payload — see Reconciliation #1).
+- Delta vs fixture 49 (2013 LoC): **+34 lines** (design predicted ~15). Breakdown: +17 helper (`_copyListOfErrorContext` body + doc), +16 emergent `_lift_anon0` / `_lower_anon0` compound-payload lift/lower helpers, +1 blank line, and 1 divergent bridge-call-site line (fixture-49 `_bridgeErrorContext` single-handle call → fixture-51 `_copyListOfErrorContext` closure).
+- Bridge call site (byte-identical to design §7):
+  ```
+  return _bridgeEndpoint(_schedulers, _instances[3], _retH, _schedulers, _instances[0], "future.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), serialize: () => {}, size: 8, align: 4 });
+  ```
+- Emitted helper body (byte-identical to design §5 recommended delegation shape):
+  ```
+  function _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
+      const p = _readU32(srcMem, srcOff);
+      const l = _readU32(srcMem, srcOff + 4);
+      if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
+      const newP = dstRealloc(0, 0, 4, l * 4);
+      for (let i = 0; i < l; i++) _bridgeErrorContext(srcMem, p + i * 4, dstMem, newP + i * 4);
+      _writeU32(dstMem, dstOff, newP);
+      _writeU32(dstMem, dstOff + 4, l);
+  }
+  ```
 
-**Reconciliations:** TBD.
+**Reconciliations:**
+1. **Design LoC forecast under-counted the `_lift_anon0` / `_lower_anon0` payload-lift/lower boilerplate emission.** Once the walker recognizes `list<error-context>` as a proper payload shape (not degrading to Aggregate), the compound-payload lift/lower emit path also fires and produces a `const _size_anon0 = 8; const _align_anon0 = 4; const _elemSize_anon0 = 4; const _elemAlign_anon0 = 4; const _readElem_anon0 = ...; const _writeElem_anon0 = ...; function _lift_anon0(...) { ... } function _lower_anon0(...) { ... }` block for the anonymous payload type — ~16 lines. The design's snapshot outline §8 focused only on the copyCross closure body and missed this adjacent emission. The behavior is correct (walker doing exactly what the widening asked); the LoC-forecast delta is a documentation-fidelity gap, not an emission defect.
+2. **`marshal.rs` LoC delta observed at 16, one over the design's ≤15 bound in §9 Step 4 post-bless verification.** The overshoot is a single extra doc-comment line vs. the design's terse comment (design counted the comment as one continuous line; author split it across two). Helper body itself is byte-identical to the design's recommended shape. Acceptable — the bound was cosmetic, no behavioral divergence.
 
-**Sub-defects surfaced:** TBD.
+**Sub-defects surfaced:** None. All exhaustive `WitPrimType` matches in `src/emit/transpile.rs` were touched only where required (the one exhaustive arg-loop at `emit_cross_scope_trampoline_body`); `src/emit/js.rs` uses a `_ => Aggregate` fall-through and required no updates. `cargo check --all-targets` clean modulo pre-existing warnings.
 
-**Follow-up arcs unblocked:** TBD.
+**Follow-up arcs unblocked:**
+- **F1 — Stream<list<error-context>>** (§10 item 6): trivial follow-up now that the `_copyListOfErrorContext` helper and `WitPrimType::ListOfErrorContext` variant exist. Requires only a new fixture WAT (clone of fixture 50 with `stream error-context` → `stream (list error-context)`) plus snapshot bless; zero-src.
+- **F2 — Fixture 52 JS-caller `Promise<Array<ErrorContext>>` variant** (§10 item 1): still blocked on two-table migration.
+- **F3 — Layer-1 lint for `_copyListOfErrorContext` call-site uniformity** (§10 item 5): now trivial to author (fixture 51 provides the single canonical call site to lint against).
 
 ---
 
