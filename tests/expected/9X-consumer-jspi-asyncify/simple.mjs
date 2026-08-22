@@ -278,6 +278,103 @@ function _copyBytes(srcMem, srcOff, dstMem, dstOff, len) {
     new Uint8Array(dstMem.buffer, dstOff, len).set(s);
 }
 
+// Phase C C6j — cross-memory string transfer. Reads (ptr, len) from
+// srcMem at srcOff, memcpys the `len` UTF-8 body bytes into a fresh
+// dstMem allocation via dstRealloc, and writes the new (ptr, len)
+// header into dstMem at dstOff. Symmetric with _writeString's
+// (ptr, len) header layout.
+function _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
+    const p = _readU32(srcMem, srcOff);
+    const l = _readU32(srcMem, srcOff + 4);
+    if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
+    const newP = dstRealloc(0, 0, 1, l);
+    _copyBytes(srcMem, p, dstMem, newP, l);
+    _writeU32(dstMem, dstOff, newP);
+    _writeU32(dstMem, dstOff + 4, l);
+}
+
+// Phase C C6j — cross-memory list<POD> transfer. Body copy is
+// `len * elemSize` bytes at `elemAlign`; per-element lift/lower is
+// unnecessary because the element type is POD (memcpy-safe).
+function _copyListPod(srcMem, srcOff, dstMem, dstOff, dstRealloc, elemSize, elemAlign) {
+    const p = _readU32(srcMem, srcOff);
+    const l = _readU32(srcMem, srcOff + 4);
+    if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
+    const bytes = l * elemSize;
+    const newP = dstRealloc(0, 0, elemAlign, bytes);
+    _copyBytes(srcMem, p, dstMem, newP, bytes);
+    _writeU32(dstMem, dstOff, newP);
+    _writeU32(dstMem, dstOff + 4, l);
+}
+
+// Phase C C6j — cross-memory list<string> transfer. Header at srcOff
+// is (ptr, len); body is `len` per-element (str_ptr, str_len) 8-byte
+// tables. Each string body copies separately via _copyString.
+function _copyListOfString(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
+    const p = _readU32(srcMem, srcOff);
+    const l = _readU32(srcMem, srcOff + 4);
+    if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
+    const newP = dstRealloc(0, 0, 4, l * 8);
+    for (let i = 0; i < l; i++) _copyString(srcMem, p + i * 8, dstMem, newP + i * 8, dstRealloc);
+    _writeU32(dstMem, dstOff, newP);
+    _writeU32(dstMem, dstOff + 4, l);
+}
+
+// Phase C C6j — cross-memory list<tuple<handle, string>> or
+// list<tuple<string, handle>>. Header at srcOff is (ptr, len); body
+// is `len` per-element 12-byte tuples at align 4. `handleFirst`
+// discriminates (handle at offset 0, string at 4/8) vs (string at
+// 0/4, handle at 8). HANDLE TRANSLATION IS OUT OF SCOPE — the
+// handle field is memcpy-preserved; a future arc widens this to
+// call _translateHandle.
+function _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, handleFirst) {
+    const p = _readU32(srcMem, srcOff);
+    const l = _readU32(srcMem, srcOff + 4);
+    if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
+    const newP = dstRealloc(0, 0, 4, l * 12);
+    for (let i = 0; i < l; i++) {
+        const eSrc = p + i * 12, eDst = newP + i * 12;
+        if (handleFirst) {
+            _writeU32(dstMem, eDst, _readU32(srcMem, eSrc));
+            _copyString(srcMem, eSrc + 4, dstMem, eDst + 4, dstRealloc);
+        } else {
+            _copyString(srcMem, eSrc, dstMem, eDst, dstRealloc);
+            _writeU32(dstMem, eDst + 8, _readU32(srcMem, eSrc + 8));
+        }
+    }
+    _writeU32(dstMem, dstOff, newP);
+    _writeU32(dstMem, dstOff + 4, l);
+}
+
+// Phase C C6j — cross-memory list<tuple<string, string>>. Per-element
+// 16 bytes at align 4: (k_ptr, k_len, v_ptr, v_len).
+function _copyListOfStringStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
+    const p = _readU32(srcMem, srcOff);
+    const l = _readU32(srcMem, srcOff + 4);
+    if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
+    const newP = dstRealloc(0, 0, 4, l * 16);
+    for (let i = 0; i < l; i++) {
+        _copyString(srcMem, p + i * 16,     dstMem, newP + i * 16,     dstRealloc);
+        _copyString(srcMem, p + i * 16 + 8, dstMem, newP + i * 16 + 8, dstRealloc);
+    }
+    _writeU32(dstMem, dstOff, newP);
+    _writeU32(dstMem, dstOff + 4, l);
+}
+
+// Phase C C6j — cross-memory result<list<POD>, Err>. Reads the
+// discriminant byte, then dispatches: Ok arm crosses the list body
+// via _copyListPod; Err arm is memcpy-safe (POD or resolvable variant).
+function _copyResultListErr(srcMem, srcOff, dstMem, dstOff, dstRealloc,
+                            elemSize, elemAlign, errSize, discSize, payloadOff) {
+    const disc = _readU8(srcMem, srcOff);
+    _writeU8(dstMem, dstOff, disc);
+    if (disc === 0) {
+        _copyListPod(srcMem, srcOff + payloadOff, dstMem, dstOff + payloadOff, dstRealloc, elemSize, elemAlign);
+    } else {
+        _copyBytes(srcMem, srcOff + payloadOff, dstMem, dstOff + payloadOff, errSize);
+    }
+}
+
 // _translateHandle: given a handle in the source scope's table, look up
 // its rep and mint a fresh handle in the destination scope's table. The
 // own/borrow flag propagates — an owned handle stays owned on the other
