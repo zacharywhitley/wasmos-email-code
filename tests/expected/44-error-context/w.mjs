@@ -755,6 +755,14 @@ const WK_FUTURE_READ  = 4;
 const WK_FUTURE_WRITE = 5;
 const WK_WAITABLE_SET = 6;
 
+// Phase C C8-runtime-fixup-3 — module-scope shared ambient task.
+// Mirrors Scheduler._currentTaskRef across _withCurrentTask save/restore
+// so composed multi-scheduler shapes can resolve a canon task-local
+// intrinsic (task.return, context.get, …) dispatched through a scope-
+// local _bag arrow whose target scheduler is not the one that owns the
+// currently-executing task. Fallback consulted in the dispatchers below.
+let _ambientTask = null;
+
 // Task states — mirrors the reference interpreter's Task.State plus
 // jco's AsyncTask.State (intrinsics/p3/async_task.rs). Named constants
 // (rather than raw integers) so grep against the emitted body finds
@@ -1338,10 +1346,10 @@ class Scheduler {
     // to clear via `_withCurrentTask(null, ...)` so a sync export
     // never adopts an ambient task.
     _withCurrentTask(t, fn) {
-        const prev = this._currentTaskRef;
-        this._currentTaskRef = t;
+        const prev = this._currentTaskRef, prevAmbient = _ambientTask;   // C8-runtime-fixup-3
+        this._currentTaskRef = t; _ambientTask = t;
         try { return fn(); }
-        finally { this._currentTaskRef = prev; }
+        finally { this._currentTaskRef = prev; _ambientTask = prevAmbient; }
     }
 
     // Async-lifted export entry — called from _exports[name] wrapper
@@ -1654,32 +1662,37 @@ class Scheduler {
     // -----------------------------------------------------------------
 
     // canon task.return(flat_result…) — delegates to current task.
+    // C8-runtime-fixup-3: `?? _ambientTask` fallback below covers the
+    // cross-scope dispatch case (see _withCurrentTask above).
     taskReturn(...values) {
-        if (!this._currentTaskRef)
+        const t = this._currentTaskRef ?? _ambientTask;
+        if (!t)
             throw new WebAssembly.RuntimeError("task.return outside of any task");
-        this._currentTaskRef.taskReturn(values);
+        t.taskReturn(values);
     }
 
     // canon task.cancel() — transition current task to cancelled state.
     // Full subtask-status propagation lands at C6c.
     taskCancel() {
-        if (!this._currentTaskRef)
+        const t = this._currentTaskRef ?? _ambientTask;
+        if (!t)
             throw new WebAssembly.RuntimeError("task.cancel outside of any task");
-        this._currentTaskRef._rejectReturn(new Error("task cancelled"));
-        this._currentTaskRef.state = STATE_DROPPED;
+        t._rejectReturn(new Error("task cancelled"));
+        t.state = STATE_DROPPED;
     }
 
     // canon context.get<T>(slot) / context.set<T>(slot, val).
     // Delegates to current task's context array; ty byte discarded per
     // C6b design deviation §8.
-    contextGet(slot)      { return this._currentTaskRef?.contextGet(slot) ?? 0; }
-    contextSet(slot, val) { this._currentTaskRef?.contextSet(slot, val); }
+    contextGet(slot)      { return (this._currentTaskRef ?? _ambientTask)?.contextGet(slot) ?? 0; }
+    contextSet(slot, val) { (this._currentTaskRef ?? _ambientTask)?.contextSet(slot, val); }
 
     // canon thread.yield(cancellable) — yield a microtask; return event
     // code if cancelled, EVENT_NONE otherwise.
     async threadYield(cancellable) {
         await new Promise(r => queueMicrotask(r));
-        if (cancellable && this._currentTaskRef?.abort.signal.aborted)
+        const t = this._currentTaskRef ?? _ambientTask;
+        if (cancellable && t?.abort.signal.aborted)
             return EVENT_TASK_CANCELLED;
         return EVENT_NONE;
     }
@@ -1705,7 +1718,7 @@ class Scheduler {
     // primary scope's memory); non-primary memory_core_index lands at C6d.
     async waitableSetWait(setHandle, dstPtr, cancellable) {
         const set = this._lookupWaitable(setHandle, WK_WAITABLE_SET);
-        const t = this._currentTaskRef;
+        const t = this._currentTaskRef ?? _ambientTask;
         const e = t ? await t.taskWait(set) : await set.wait();
         _writeU32(this.memory, dstPtr,     e.event);
         _writeU32(this.memory, dstPtr + 4, e.waitable?._handleIdx ?? 0);
@@ -1714,7 +1727,7 @@ class Scheduler {
     }
     waitableSetPoll(setHandle, dstPtr, cancellable) {
         const set = this._lookupWaitable(setHandle, WK_WAITABLE_SET);
-        const t = this._currentTaskRef;
+        const t = this._currentTaskRef ?? _ambientTask;
         const e = t ? t.taskPoll(set) : (set.poll() ?? { event: EVENT_NONE, waitable: null, code: 0 });
         _writeU32(this.memory, dstPtr,     e.event);
         _writeU32(this.memory, dstPtr + 4, e.waitable?._handleIdx ?? 0);
