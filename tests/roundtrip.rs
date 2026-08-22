@@ -86,11 +86,16 @@ fn which(bin: &str) -> Option<PathBuf> {
 // defect #1's fix independently, and the WAT source file itself
 // documents defect #2's resolution.
 #[test]
-#[ignore = "blocked on C8-runtime-fixup-1 (SyntaxError: Cannot convert \
-             1,2 to a BigInt in Scheduler.callAsyncExport when the \
-             emitted .mjs actually executes). C8-emit-fixup + C8-wat-fixup \
-             both landed and resolved defects #1 and #2. See design §11 \
-             POST-VERIFY OUTCOME."]
+#[ignore = "blocked on C8-runtime-fixup-3 (defect #5, surfaced by \
+             C8-runtime-fixup-2's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-2.md §11). \
+             Post C8-runtime-fixup-2 the pre-fix `task.return in state 0` \
+             error is resolved; the new symptom is \
+             `RuntimeError: task.return outside of any task` at \
+             Scheduler.taskReturn (marshal.rs:1658) when the producer's \
+             _bag.[task-return] is invoked from cons_mod.do_work — \
+             cross-scheduler _currentTaskRef is null on the producer \
+             scheduler."]
 fn composed_async_scalar_u32_round_trip() {
     // Fence #C8-5 — skip cleanly when node is absent.
     let node = match which("node") {
@@ -242,11 +247,14 @@ fn composed_async_scalar_u32_transpile_ok() {
 // (scalar + POD-aggregate) atomically since they share the blocker.
 
 #[test]
-#[ignore = "blocked on C8-runtime-fixup-1 (SyntaxError: Cannot convert \
-             1,2 to a BigInt in Scheduler.callAsyncExport when the \
-             emitted .mjs actually executes). Same blocker as the scalar-u32 \
-             sibling composed_async_scalar_u32_round_trip. See design §11 \
-             POST-VERIFY OUTCOME."]
+#[ignore = "blocked on C8-runtime-fixup-3 (defect #5, surfaced by \
+             C8-runtime-fixup-2's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-2.md §11). \
+             Same blocker as the scalar-u32 sibling \
+             composed_async_scalar_u32_round_trip — post C8-runtime-fixup-2 \
+             the pre-fix `task.return in state 0` error is resolved and \
+             replaced by `RuntimeError: task.return outside of any task` \
+             (cross-scheduler _currentTaskRef null on the producer)."]
 fn composed_async_record_pod_round_trip() {
     let node = match which("node") {
         Some(p) => p,
