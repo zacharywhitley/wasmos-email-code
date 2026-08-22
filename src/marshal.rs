@@ -312,6 +312,15 @@ function _copyListOfString(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
 // genuine cross-scope transfer. See
 // docs/design-async-phase-c6k-handle-translation.md §5.
 //
+// Phase C C6l — additive trailing overrides `srcScopeIdx` /
+// `dstScopeIdx` plumbed from the bridge pump via the schedulers'
+// `.scopeIndex` field. When the pump omits them (legacy callers)
+// OR the scheduler default of 0 is passed through,
+// `?? handleScopeIdx` restores the emit-baked value for backwards
+// compatibility. Numeric 0 IS a valid scope idx, so `??` (not
+// `||`) is correct. See
+// docs/design-async-phase-c6l-multi-instance-handle-translation.md §Q2.
+//
 // Header at srcOff is (ptr, len); body is `len` per-element 12-byte
 // tuples at align 4. `handleFirst` discriminates tuple order (handle
 // at offset 0, string at 4/8) vs (string at 0/4, handle at 8).
@@ -327,7 +336,7 @@ function _copyListOfString(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
 // a genuine cross-scope re-mint (a future multi-instance async
 // composition), _translateHandle allocates a fresh dst-scope slot
 // via _rscTableCreate.
-function _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, handleFirst, handleBorrow, handleScopeIdx) {
+function _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, handleFirst, handleBorrow, handleScopeIdx, srcScopeIdx, dstScopeIdx) {
     const p = _readU32(srcMem, srcOff);
     const l = _readU32(srcMem, srcOff + 4);
     if (l === 0) { _writeU32(dstMem, dstOff, 0); _writeU32(dstMem, dstOff + 4, 0); return; }
@@ -335,11 +344,11 @@ function _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc
     for (let i = 0; i < l; i++) {
         const eSrc = p + i * 12, eDst = newP + i * 12;
         if (handleFirst) {
-            _writeU32(dstMem, eDst, _translateHandle(handleScopeIdx, handleScopeIdx, _readU32(srcMem, eSrc), handleBorrow));
+            _writeU32(dstMem, eDst, _translateHandle(srcScopeIdx ?? handleScopeIdx, dstScopeIdx ?? handleScopeIdx, _readU32(srcMem, eSrc), handleBorrow));
             _copyString(srcMem, eSrc + 4, dstMem, eDst + 4, dstRealloc);
         } else {
             _copyString(srcMem, eSrc, dstMem, eDst, dstRealloc);
-            _writeU32(dstMem, eDst + 8, _translateHandle(handleScopeIdx, handleScopeIdx, _readU32(srcMem, eSrc + 8), handleBorrow));
+            _writeU32(dstMem, eDst + 8, _translateHandle(srcScopeIdx ?? handleScopeIdx, dstScopeIdx ?? handleScopeIdx, _readU32(srcMem, eSrc + 8), handleBorrow));
         }
     }
     _writeU32(dstMem, dstOff, newP);
@@ -1022,7 +1031,8 @@ function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, d
                     if (elemDesc.copyCross) {
                         elemDesc.copyCross(srcScheduler.memory, srcPtr,
                                            dstScheduler.memory, dstPtr,
-                                           srcScheduler.realloc, dstScheduler.realloc);
+                                           srcScheduler.realloc, dstScheduler.realloc,
+                                           srcScheduler.scopeIndex, dstScheduler.scopeIndex);
                     } else {
                         _copyBytes(srcScheduler.memory, srcPtr,
                                    dstScheduler.memory, dstPtr, _elSize);
@@ -1044,7 +1054,8 @@ function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, d
                     if (elemDesc.copyCross) {
                         elemDesc.copyCross(dstScheduler.memory, dstPtr,
                                            srcScheduler.memory, srcPtr,
-                                           dstScheduler.realloc, srcScheduler.realloc);
+                                           dstScheduler.realloc, srcScheduler.realloc,
+                                           dstScheduler.scopeIndex, srcScheduler.scopeIndex);
                     } else {
                         _copyBytes(dstScheduler.memory, dstPtr,
                                    srcScheduler.memory, srcPtr, _elSize);
