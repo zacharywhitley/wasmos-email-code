@@ -58,11 +58,13 @@ use crate::errors::{
 
 mod callback;
 mod canonical;
+mod global_ops;
 mod memory_ops;
 mod table_ops;
 mod types;
 mod wire;
 
+use global_ops::install_global_ops;
 use memory_ops::install_memory_ops;
 use table_ops::install_table_ops;
 
@@ -1406,40 +1408,6 @@ fn wit_host_call(
     );
 }
 
-
-fn install_global_ops(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
-    linker.func_wrap("env", "host_global_type_of", |_c: Caller<'_, HostState>, _h: u64| -> u64 { 0 })?;
-    linker.func_wrap(
-        "env",
-        "host_global_get",
-        |mut caller: Caller<'_, HostState>, global_handle: u64, out_val_ptr: u32| {
-            let mut buf = [0u8; 24];
-            buf[0..4].copy_from_slice(&HOST_VT_I32.to_le_bytes());
-            if let Some(g) = caller.data().globals.get(global_handle) {
-                if let Val::I32(v) = g.get(caller.as_context_mut()) {
-                    buf[8..16].copy_from_slice(&u64::from(v as u32).to_le_bytes());
-                }
-            }
-            let Some(mem) = caller_memory(&mut caller) else { return; };
-            let _ = mem.write(caller.as_context_mut(), out_val_ptr as usize, &buf);
-        },
-    )?;
-    linker.func_wrap(
-        "env",
-        "host_global_set",
-        |mut caller: Caller<'_, HostState>, global_handle: u64, _tag: u32, lo: u64, _hi: u64, out_err_ptr: u32| -> u32 {
-            let Some(mem) = caller_memory(&mut caller) else { return 0; };
-            clear_err(mem, &mut caller, out_err_ptr);
-            let Some(g) = caller.data().globals.get(global_handle) else {
-                write_err(mem, &mut caller, out_err_ptr, HOST_ERR_INVALID_HANDLE, 0);
-                return 0;
-            };
-            let _ = g.set(caller.as_context_mut(), Val::I32(lo as i32));
-            0
-        },
-    )?;
-    Ok(())
-}
 
 fn install_release_ops(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     linker.func_wrap("env", "host_release_module", |mut caller: Caller<'_, HostState>, h: u64, _e: u32| -> u32 {
