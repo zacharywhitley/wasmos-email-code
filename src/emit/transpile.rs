@@ -5717,6 +5717,16 @@ fn emit_transpile_instantiate(
             out,
             "    const _scheduler = _schedulers.get(_instances[{primary_global_idx}]);"
         )?;
+        // Phase C C8-runtime-fixup-8 — Touch-point C. Register this
+        // instantiation's scheduler map with the module-scope
+        // `_liveSchedulerMaps` registry so `_liftFuture`'s bridged-
+        // endpoint fallback at src/marshal.rs:136 can locate
+        // `_waitables` entries whose handles are passed through
+        // `taskReturn` at fixup-7's OUTER trampoline dispatch. Gated on
+        // `ctx.async_surface_seen` via the surrounding `if` block —
+        // sync-only fixtures emit no _schedulers map and thus no
+        // registration.
+        writeln!(out, "    _registerSchedulers(_schedulers);")?;
     }
 
     // PR3.5a Open Q #1 — post-instance driver bind. Mirrors the
