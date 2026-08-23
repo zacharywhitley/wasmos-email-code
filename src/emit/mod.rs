@@ -2654,19 +2654,51 @@ mod tests {
         );
     }
 
-    /// Phase C C8-runtime-fixup-3 Test 3 — every task-local Scheduler
-    /// dispatcher (`taskReturn`, `taskCancel`, `contextGet`, `contextSet`,
+    /// Phase C C8-consolidate — every task-local Scheduler dispatcher
+    /// (`taskReturn`, `taskCancel`, `contextGet`, `contextSet`,
     /// `threadYield`, `waitableSetWait`, `waitableSetPoll`) MUST fall back
-    /// from `this._currentTaskRef` to the module-scope `_ambientTask`.
-    /// Refutes: partial fix that patches only `taskReturn`.
+    /// from `this._currentTaskRef` to the module-scope `_ambientTask` via
+    /// the consolidated `this._currentOrAmbient()` helper. Renamed from
+    /// `p3_c8_runtime_fixup_3_task_return_falls_back_to_ambient` when the
+    /// seven inline `?? _ambientTask` sites were rewritten to helper calls.
+    /// Refutes: partial fix that patches only some dispatchers.
     #[test]
-    fn p3_c8_runtime_fixup_3_task_return_falls_back_to_ambient() {
+    fn p3_c8_consolidate_dispatchers_use_helper() {
         let src = crate::marshal::JS_P3_SCHEDULER;
-        let count = src.matches("this._currentTaskRef ?? _ambientTask").count();
+        let count = src.matches("this._currentOrAmbient()").count();
         assert!(
-            count >= 4,
-            "expected >= 4 occurrences of `this._currentTaskRef ?? _ambientTask` \
+            count >= 7,
+            "expected >= 7 calls to `this._currentOrAmbient()` \
              (one per task-local dispatcher), found {count}"
+        );
+    }
+
+    /// Phase C C8-consolidate — the `_currentOrAmbient()` helper MUST be
+    /// defined as a prototype method INSIDE `class Scheduler { … }`, not as
+    /// a module-scope arrow (which would capture `this` lexically as
+    /// `undefined` under strict-mode ES-modules) or a module-scope function
+    /// taking a scheduler argument (which would defeat the readability
+    /// motivation). Byte-offset check symmetric with
+    /// `p3_c8_runtime_fixup_3_scheduler_declares_ambient_task_module_scope`.
+    #[test]
+    fn p3_c8_consolidate_helper_defined_as_prototype_method() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let needle = "_currentOrAmbient() { return this._currentTaskRef ?? _ambientTask; }";
+        let occurrences = src.matches(needle).count();
+        assert_eq!(
+            occurrences, 1,
+            "expected exactly 1 definition of `_currentOrAmbient()` in JS_P3_SCHEDULER, found {occurrences}"
+        );
+        let decl = src
+            .find(needle)
+            .expect("`_currentOrAmbient()` method definition missing from JS_P3_SCHEDULER");
+        let class_pos = src
+            .find("class Scheduler {")
+            .expect("`class Scheduler {` missing from JS_P3_SCHEDULER");
+        assert!(
+            decl > class_pos,
+            "`_currentOrAmbient()` must appear INSIDE `class Scheduler {{` \
+             (prototype method, not module-scope arrow/function). Got decl@{decl} class@{class_pos}."
         );
     }
 

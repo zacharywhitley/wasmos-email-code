@@ -2119,11 +2119,13 @@ class Scheduler {
     // See docs/design-async-phase-c6b-intrinsics-wiring.md.
     // -----------------------------------------------------------------
 
+    _currentOrAmbient() { return this._currentTaskRef ?? _ambientTask; }
+
     // canon task.return(flat_result…) — delegates to current task.
     // C8-runtime-fixup-3: `?? _ambientTask` fallback below covers the
     // cross-scope dispatch case (see _withCurrentTask above).
     taskReturn(...values) {
-        const t = this._currentTaskRef ?? _ambientTask;
+        const t = this._currentOrAmbient();
         if (!t)
             throw new WebAssembly.RuntimeError("task.return outside of any task");
         t.taskReturn(values);
@@ -2132,7 +2134,7 @@ class Scheduler {
     // canon task.cancel() — transition current task to cancelled state.
     // Full subtask-status propagation lands at C6c.
     taskCancel() {
-        const t = this._currentTaskRef ?? _ambientTask;
+        const t = this._currentOrAmbient();
         if (!t)
             throw new WebAssembly.RuntimeError("task.cancel outside of any task");
         t._rejectReturn(new Error("task cancelled"));
@@ -2142,14 +2144,14 @@ class Scheduler {
     // canon context.get<T>(slot) / context.set<T>(slot, val).
     // Delegates to current task's context array; ty byte discarded per
     // C6b design deviation §8.
-    contextGet(slot)      { return (this._currentTaskRef ?? _ambientTask)?.contextGet(slot) ?? 0; }
-    contextSet(slot, val) { (this._currentTaskRef ?? _ambientTask)?.contextSet(slot, val); }
+    contextGet(slot)      { return this._currentOrAmbient()?.contextGet(slot) ?? 0; }
+    contextSet(slot, val) { this._currentOrAmbient()?.contextSet(slot, val); }
 
     // canon thread.yield(cancellable) — yield a microtask; return event
     // code if cancelled, EVENT_NONE otherwise.
     async threadYield(cancellable) {
         await new Promise(r => queueMicrotask(r));
-        const t = this._currentTaskRef ?? _ambientTask;
+        const t = this._currentOrAmbient();
         if (cancellable && t?.abort.signal.aborted)
             return EVENT_TASK_CANCELLED;
         return EVENT_NONE;
@@ -2176,7 +2178,7 @@ class Scheduler {
     // primary scope's memory); non-primary memory_core_index lands at C6d.
     async waitableSetWait(setHandle, dstPtr, cancellable) {
         const set = this._lookupWaitable(setHandle, WK_WAITABLE_SET);
-        const t = this._currentTaskRef ?? _ambientTask;
+        const t = this._currentOrAmbient();
         const e = t ? await t.taskWait(set) : await set.wait();
         _writeU32(this.memory, dstPtr,     e.event);
         _writeU32(this.memory, dstPtr + 4, e.waitable?._handleIdx ?? 0);
@@ -2185,7 +2187,7 @@ class Scheduler {
     }
     waitableSetPoll(setHandle, dstPtr, cancellable) {
         const set = this._lookupWaitable(setHandle, WK_WAITABLE_SET);
-        const t = this._currentTaskRef ?? _ambientTask;
+        const t = this._currentOrAmbient();
         const e = t ? t.taskPoll(set) : (set.poll() ?? { event: EVENT_NONE, waitable: null, code: 0 });
         _writeU32(this.memory, dstPtr,     e.event);
         _writeU32(this.memory, dstPtr + 4, e.waitable?._handleIdx ?? 0);
