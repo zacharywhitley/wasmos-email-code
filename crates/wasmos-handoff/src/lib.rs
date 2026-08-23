@@ -107,46 +107,11 @@ use wasmos_bootstrap_log::{BootstrapLog, EventBuilder, Severity};
 use wasmos_capability::{CapabilityId, Provider, ProviderRegistry};
 use wasmos_machine::BootstrapCapabilities;
 
+mod foundational;
 mod graphs;
 
+pub use foundational::{AuditLog, SecureLogger};
 pub use graphs::{BootstrapGraphs, PopulatableGraphs, StubGraphs};
-
-// ---------------------------------------------------------------------
-// Foundational service handles
-// ---------------------------------------------------------------------
-
-/// Minimal audit-log surface the handoff carries forward.
-///
-/// Phase 7 produces `Provider` metadata for `audit-log` and the
-/// `crypto.sign` capability its rows require. The concrete Phase-9.1
-/// implementation lives on [`SigningAuditLog`] below; this trait is
-/// still the shape a bootstrap without any signer plumbing can hand in
-/// (via [`HandoffContext::with_audit_log`]), so the handoff driver
-/// stays generic.
-pub trait AuditLog {
-    /// Append one audit record. `kind` is a short taxonomy label
-    /// (`"handoff.start"`, `"handoff.complete"`); `message` is a
-    /// human-readable summary. Concrete impls fold in signer + chain-
-    /// head handling; the handoff driver does not care.
-    fn record(&mut self, kind: &str, message: &str);
-}
-
-/// Minimal secure-logger surface.
-///
-/// Distinct from the bootstrap log ([`BootstrapLog`]) — the bootstrap
-/// log is a pre-logger for the boot phase itself; the secure logger is
-/// the post-handoff, signed-log analogue whose crypto backing was
-/// resolved by Phase 5 (via §17's `crypto.sign` capability).
-///
-/// The concrete Phase-9.2 implementation lives on
-/// [`SigningSecureLogger`] below. Bootstraps without any signer wired
-/// pass a `None` for the box on [`HandoffContext`] rather than a
-/// stub-that-lies.
-pub trait SecureLogger {
-    /// Append one line to the secure log. Concrete impls sign+chain;
-    /// the handoff driver does not care.
-    fn log(&mut self, message: &str);
-}
 
 // ---------------------------------------------------------------------
 // Signer + provider-selection (Phase-9.1 / 9.2 concrete flow)
