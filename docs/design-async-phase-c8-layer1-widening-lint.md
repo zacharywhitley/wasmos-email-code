@@ -450,4 +450,39 @@ No NEW latent defect was discovered during design-time exploration. The 4 includ
 
 ## §8. POST-VERIFY OUTCOME
 
-Reserved. Populated by the implement agent after the four `p3_c8_widening_lint_*` tests land on `phase-c-c8-layer1-widening-lint`.
+**BRANCH-A taken** (expected, per §6). All 4 lints landed clean on first try.
+
+### Landing summary
+
+- **Step 1 commit**: `61f3bfe test(async-c8-layer1-widening-lint): Step 1 — 4 defect-anchored cross-fixture Layer-1 lints (WL-A/B/C/D anchored to cascade defects #{3,4,5,6,7})`
+- **Step 2 commit**: this commit (POST-VERIFY documentation)
+- **Base**: `b778ef4` (post batch-5 landing)
+- **Files touched**: `src/emit/mod.rs` only (+328 lines, additions inside `#[cfg(test)] mod tests { … }` block)
+- **Delegation note**: the arc-3 implement agent added all four `p3_c8_widening_lint_*` tests correctly but halted (Monitor timeout) before committing. Parent agent verified via `cargo test --lib p3_c8_widening_lint_` (4/4 pass) and `cargo test --lib` (146 passed, 0 failed) on both default and asyncify configs, then committed as Step 1.
+
+### Fence-by-fence
+
+| Fence | Bound | Observed | Status |
+|-------|-------|----------|--------|
+| WL-1  | Exactly 4 new `p3_c8_widening_lint_*` tests | 4: `scheduler_snapshot_embeds_full_cascade`, `trampoline_snapshot_reading_return_one_to_one`, `write_cross_scope_target_binding_single_point_of_truth`, `async_intrinsic_dispatch_no_bare_scheduler` | PASS |
+| WL-2  | `git diff main..HEAD -- src/ ':(exclude)src/emit/mod.rs' \| wc -l` == 0 | 0 (only `src/emit/mod.rs` modified) | PASS |
+| WL-3  | `git diff --name-only main..HEAD -- tests/expected/ \| wc -l` == 0 | 0 (zero snapshot rebless) | PASS |
+| WL-4  | Both `cargo test --lib` and `cargo test --lib --features asyncify` green | 146/146 pass default, 146/146 pass asyncify | PASS |
+| WL-5  | No new lint infrastructure (`#[test]` + std + include_str + assert only) | Confirmed — only `std::fs::read_dir`, `std::fs::read_to_string`, `include_str!`, `env!`, `assert!`, `assert_eq!` used | PASS |
+| WL-6  | 4 lints contiguous under single banner, delta ≤ 250 lines | Line span 3401..3634 = 233 lines contiguous, banner comment above at ~3378 | PASS |
+| WL-7  | `#[ignore]` count unchanged, no defect-#8 lint | `rg '^#\[ignore' tests/roundtrip.rs \| wc -l` remains 3 (unchanged); patterns A/B correctly excluded per §6 BRANCH-B | PASS |
+
+### BRANCH-B triggers
+
+**NONE.** No proposed lint failed on current main. Both suggested patterns A and B were pre-excluded per §6 (defect #8 latent handoff to `C8-runtime-fixup-6`). Arc 1 (`phase-c-c8-runtime-fixup-6`) is designed to land those two lints atomically with the fix.
+
+### Follow-up spawn recommendations
+
+- On arc 1 (fixup-6) landing: verify arc 1's `p3_c8_runtime_fixup_6_inner_trampoline_snapshot_has_write_and_zero_return` + `p3_c8_runtime_fixup_6_outer_trampoline_snapshot_unchanged` land as the defect-#8 lints referenced in this arc's §7 first bullet. If arc 1 uses different lint names, cross-reference here.
+- No new latent defects discovered during design or implementation. Cascade discipline holds.
+- The §7 follow-ups (cross-fixture 1:N:M count invariants, snapshot-embed drift detection, lint DSL, pre-commit hook, `_for_test` shim coverage lint, runtime-vs-snapshot coupled invariant) remain deferred as documented.
+
+### Sub-lesson
+
+The arc-3 implement agent stalled at a Monitor call while waiting for test output notification. Parent agent recovery pattern: `git status` on the worktree revealed unstaged completed work; direct verification via `cargo test --lib p3_c8_widening_lint_` confirmed correctness; commit followed immediately. This is a cheap recovery when the agent gets close to done but doesn't cross the finish line — worth documenting for future implement-agent stalls of this shape.
+
