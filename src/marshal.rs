@@ -117,6 +117,26 @@ const _futureTable = _makeHandleTable();
 const _streamTable = _makeHandleTable();
 const _errCtxTable = _makeHandleTable();
 
+// Phase C C8-runtime-fixup-8 — module-scope registry of every emitted
+// `_schedulers` map so `_liftFuture` (and later `_liftStream`) can fall
+// back to per-scheduler `_waitables` when a bridged endpoint handle
+// (returned by `_bridgeEndpoint` at src/marshal.rs:1004 via
+// `dstScheduler.futureNew(elemDesc)`) is passed through
+// `Task.taskReturn` at fixup-7's OUTER trampoline dispatch and later
+// reaches the JS caller via `callAsyncExport`'s `liftReturn` closure.
+//
+// Populated by the emitted `_registerSchedulers(_schedulers);` one-liner
+// (see src/emit/transpile.rs Touch-point C, gated on
+// `ctx.async_surface_seen`). Iteration idiom keeps the entry as a plain
+// array so `for (const schedulers of _liveSchedulerMaps) { ... }` remains
+// legible; every entry is the same module-scope-lived `_schedulers` Map
+// so lifetime aliasing is bounded (test harness runs each round-trip in
+// a fresh process — BRANCH-C' deferral is documented in design §8).
+//
+// Design: docs/design-async-phase-c8-runtime-fixup-8.md §4 Touch-point B.
+const _liveSchedulerMaps = [];
+const _registerSchedulers = (schedulers) => { _liveSchedulerMaps.push(schedulers); };
+
 class ErrorContext extends Error {
     constructor(message) { super(message ?? ""); this.name = "ErrorContext"; }
     debugMessage() { return this.message; }
@@ -136,7 +156,40 @@ function _lowerErrorContext(err) {
 function _liftFuture(handle) {
     if (handle === 0) return Promise.resolve(undefined);
     try { return _futureTable.get(handle); }
-    catch { return Promise.reject(new Error("future#" + handle + " not registered")); }
+    catch { /* fallthrough to bridged-handle waitable scan */ }
+    // Phase C C8-runtime-fixup-8 — bridged-endpoint fallback. Scan every
+    // registered scheduler map's schedulers for a `_waitables` entry
+    // matching this handle; if found, read one element from the bridged
+    // future into a fresh scratch slot in the scheduler's OWN memory and
+    // lift the payload via the `deserialize` closure attached at
+    // `futureNew` time (Touch-point B' on Scheduler.futureNew below).
+    // `size` / `align` fall back to 8/8 for legacy scalar callers (matches
+    // `_bridgeEndpoint`'s pump defaults at src/marshal.rs:1019-1020).
+    // C6b fail-loud discipline: if BOTH the module-scope table and every
+    // scheduler's waitables miss, reject with an explicit not-found error
+    // that names both lookup surfaces so a defect surfaces at first use.
+    for (const schedulers of _liveSchedulerMaps) {
+        for (const s of schedulers.values()) {
+            let entry = null;
+            try { entry = s._waitables.get(handle); } catch { continue; }
+            if (!entry) continue;
+            const w = entry.waitable ?? entry;
+            const rec = w?.rec;
+            if (!rec || typeof rec.deserialize !== "function") continue;
+            const _elSize  = rec.size  ?? 8;
+            const _elAlign = rec.align ?? 8;
+            const scratch = s.realloc(0, 0, _elAlign, _elSize);
+            return s.futureRead(handle, scratch, 1).then((r) => {
+                if (r.closed || r.aborted) {
+                    throw new Error("bridged future#" + handle + " closed/aborted before payload arrived");
+                }
+                return rec.deserialize(s.memory, scratch);
+            });
+        }
+    }
+    return Promise.reject(new Error(
+        "future handle " + handle + " not found in _futureTable or any scheduler._waitables"
+    ));
 }
 function _lowerFuture(p) {
     const promise = (p && typeof p.then === "function") ? p : Promise.resolve(p);
