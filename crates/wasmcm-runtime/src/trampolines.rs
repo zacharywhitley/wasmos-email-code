@@ -1570,14 +1570,32 @@ impl<E: HostEngine> Runtime<E> {
                             ))
                         })?;
                         let take = core::cmp::min(src_len as usize, cap as usize);
-                        let items_result: Result<
-                            alloc::vec::Vec<ComponentValue>,
-                            wasmcm_host_api::Error,
-                        > = if is_u8_element {
+                        // Split the two element-kind paths: `stream<u8>`
+                        // does a bulk copy while still holding `reg`, so
+                        // it can push into the registry directly; the
+                        // memfull walker must release the lock across
+                        // `load_value_at_dyn` (which re-enters the same
+                        // registry via `ResourceCtx::with_registry` for
+                        // handle resolution) and then re-acquire it to
+                        // push. Both arms end with an `accepted` count
+                        // returned back to the caller.
+                        let accepted: usize = if is_u8_element {
                             let bytes = engine_dyn
                                 .memory_read(memory, u64::from(src_ptr), take as u64)
                                 .map_err(wasmcm_host_api::Error::from)?;
-                            Ok(bytes.into_iter().map(ComponentValue::U8).collect())
+                            let items: alloc::vec::Vec<ComponentValue> =
+                                bytes.into_iter().map(ComponentValue::U8).collect();
+                            // `reg` is still held from the try_lock at
+                            // the top of the callback — push through it
+                            // instead of a second try_lock (which would
+                            // self-contend and trap).
+                            reg.streams.push(raw_handle, items).map_err(|e| {
+                                wasmcm_host_api::Error::Trap(
+                                    wasmcm_host_api::TrapCode::Other(alloc::format!(
+                                        "canon stream.write trampoline: {e}"
+                                    )),
+                                )
+                            })?
                         } else {
                             // Drop the registry lock across the memory-
                             // mode lifts — load_value_at_dyn locks the
@@ -1611,7 +1629,7 @@ impl<E: HostEngine> Runtime<E> {
                                     )),
                                 )
                             })?;
-                            let mut out: alloc::vec::Vec<ComponentValue> =
+                            let mut items: alloc::vec::Vec<ComponentValue> =
                                 alloc::vec::Vec::with_capacity(take);
                             let mut ctx = crate::marshal::ResourceCtx {
                                 resources: &instance_resources,
@@ -1641,30 +1659,30 @@ impl<E: HostEngine> Runtime<E> {
                                         ),
                                     )
                                 })?;
-                                out.push(v);
+                                items.push(v);
                             }
-                            Ok(out)
+                            // Re-acquire the lock (was released for the
+                            // memfull walk) and push. `push` on the same
+                            // slot ordinal is safe because slot IDs are
+                            // grow-only and the pre-check has already
+                            // reserved capacity.
+                            let mut reg2 = registry.try_lock().ok_or_else(|| {
+                                wasmcm_host_api::Error::Trap(
+                                    wasmcm_host_api::TrapCode::Other(
+                                        "wall27: stream.write memfull re-lock: \
+                                         resource registry contended"
+                                            .into(),
+                                    ),
+                                )
+                            })?;
+                            reg2.streams.push(raw_handle, items).map_err(|e| {
+                                wasmcm_host_api::Error::Trap(
+                                    wasmcm_host_api::TrapCode::Other(alloc::format!(
+                                        "canon stream.write trampoline: {e}"
+                                    )),
+                                )
+                            })?
                         };
-                        let items = items_result?;
-                        // Re-acquire the lock (was released for the
-                        // memfull walk) and push. `push` on the same
-                        // slot ordinal is safe because slot IDs are
-                        // grow-only and the pre-check has already
-                        // reserved capacity.
-                        let mut reg2 = registry.try_lock().ok_or_else(|| {
-                            wasmcm_host_api::Error::Trap(
-                                wasmcm_host_api::TrapCode::Other(
-                                    "wall27: stream.write memfull re-lock: \
-                                     resource registry contended"
-                                        .into(),
-                                ),
-                            )
-                        })?;
-                        let accepted = reg2.streams.push(raw_handle, items).map_err(|e| {
-                            wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                                alloc::format!("canon stream.write trampoline: {e}"),
-                            ))
-                        })?;
                         Ok(alloc::vec![Value::I32(pack_stream_result(
                             accepted as u32,
                             stream_status::COMPLETED,
