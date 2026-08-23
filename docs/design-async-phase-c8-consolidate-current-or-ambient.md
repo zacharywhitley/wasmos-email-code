@@ -308,30 +308,30 @@ rg -n 'p3_c8_runtime_fixup_3_task_return_falls_back_to_ambient' src/emit/mod.rs
 
 ## §11. POST-VERIFY OUTCOME
 
-_(To be populated by the Verify agent after Step 1 lands.)_
+_Populated by the Verify agent after Step 1 landed at `2dbcbf5` (branch `phase-c-c8-current-or-ambient`, parent design-doc commit `8116abe` on top of `main@e6b5ca3`)._
 
 **Landing summary.**
-- Step 1 (`<sha>`) — `refactor(async-c8-consolidate): Step 1 — extract `_currentOrAmbient()` prototype method + rebless 15 async snapshots`. Files touched: `src/marshal.rs` (+X / −Y in the diff), 15 reblessed snapshots under `tests/expected/`, and 1-2 Layer-1 tests in `src/emit/mod.rs`.
+- Step 1 (`2dbcbf5`) — `refactor(async-c8-consolidate): extract _currentOrAmbient() prototype method`. Files touched: `src/marshal.rs` (+8 / −7 lines, 15 diff-line count exactly; helper method definition + 7 in-place call-site substitutions), `src/emit/mod.rs` (+34 / −6 test-module-only edit: renamed `p3_c8_runtime_fixup_3_task_return_falls_back_to_ambient` to `p3_c8_consolidate_dispatchers_use_helper` and added companion `p3_c8_consolidate_helper_defined_as_prototype_method` per §7 option ii), 15 reblessed snapshots under `tests/expected/` (every fixture that embeds `JS_P3_SCHEDULER`; enumerated in §0). Aggregate: 17 files, +184 / −120 (140 of those insertions and 105 of those deletions live in the snapshot fixtures).
 
 **Fences held.**
-- RF3-2 (`let _ambientTask = null;` exactly once): _(fill in)_
-- RF3-8 (`src/marshal.rs` ≤ 40 LoC): _(fill in)_
-- Consolidate-1 (semantic identity — all previously-passing tests still pass): _(fill in)_
-- Consolidate-2 (no emit change): _(fill in)_
-- Consolidate-3 (no fixture change): _(fill in)_
-- Consolidate-4 (`src/marshal.rs` ≤ 15 LoC): _(fill in)_
-- Consolidate-5 (no un-ignore attempt): _(fill in)_
-- Consolidate-6 (helper is prototype method inside `class Scheduler {`): _(fill in)_
-- Consolidate-7 (no `_currentOrAmbient` creep into task-factory sites): _(fill in)_
+- RF3-2 (`let _ambientTask = null;` exactly once): held — `rg -c '^let _ambientTask = null;' src/marshal.rs` == 1; declaration site untouched by this arc.
+- RF3-8 (`src/marshal.rs` ≤ 40 LoC): held trivially — measured 15 (well under 40).
+- Consolidate-1 (semantic identity — all previously-passing tests still pass): held — `cargo test` aggregates 336 passed / 0 failed / 3 ignored (the same three composed-async round-trips still ignored per Fence #Consolidate-5). `cargo test --features asyncify` green (exit 0). No test flipped state relative to `main@e6b5ca3`.
+- Consolidate-2 (no emit change — intent: transpile generator): held — `git diff HEAD~ -- src/emit/transpile.rs | wc -l` == 0. The only `src/emit/**` edit is the mandated Layer-1 test update in `src/emit/mod.rs` per §7 (task-brief clarified the fence's spirit).
+- Consolidate-3 (no fixture change): held — `git diff HEAD~ -- tests/fixtures/ | wc -l` == 0.
+- Consolidate-4 (`src/marshal.rs` ≤ 15 LoC): held at the bound — `git diff HEAD~ -- src/marshal.rs | rg '^[-+][^-+]' | wc -l` == 15 (exact). Required trimming the design's §4 verbatim 8-line comment header to fit; rationale preserved in the commit message and this doc.
+- Consolidate-5 (no un-ignore attempt): held — `git diff HEAD~ -- tests/roundtrip.rs | wc -l` == 0. The three defect-#6 ignores remain.
+- Consolidate-6 (helper is prototype method inside `class Scheduler {`): held — new `p3_c8_consolidate_helper_defined_as_prototype_method` Layer-1 test enforces `decl > class_pos` byte-offset check and exact-once definition count; test is green under both default and asyncify feature configurations.
+- Consolidate-7 (no `_currentOrAmbient` creep into task-factory sites): held — `rg -n 'new Task\([^)]*_currentOrAmbient' src/marshal.rs` produces no matches; the three task-factory sites at `src/marshal.rs:1817`, `2054`, `2091` continue to read `this._currentTaskRef` / `self._currentTaskRef` directly (verified by `rg -nC1` sweep).
 
 **Fences NOT held (deferred).**
-- _(none anticipated; this is a pure refactor)_
+- None. Pure-refactor scope achieved.
 
 **Deviations from §5 / §9.**
-- _(fill in, or "none")_
+- Comment header trimmed vs §4 verbatim block (deviation authorized under §9 clause 1 — comment-header refinement is permitted). The 8-line block ("Phase C C8-consolidate — single point of definition ...") was omitted to satisfy Fence #Consolidate-4's ≤ 15 diff-line count (§6's +10 LoC estimate was consistent with net delta but the fence uses raw `[-+]` counting, which sums additions and deletions). The rationale the comment carried — dispatcher-vs-factory-site partition, `_ambientTask` module-scope semantics — is preserved in the commit message body, in this design doc's §3 / §4 / §12, and in the two Layer-1 test docstrings.
 
 **Regression watch.**
-- _(any test that flipped state relative to `main@e6b5ca3`? Expected: none. If any, this fence-fails Consolidate-1.)_
+- No test flipped state relative to `main@e6b5ca3`. `cargo test` aggregate (336 passed / 0 failed / 3 ignored) is identical to the pre-arc baseline; `cargo test --features asyncify` passes; snapshot-drift check is zero (BLESS=1 pass 69/69, and the full-suite re-run implicitly re-verifies snapshots). Defect #6 remains open for C8-runtime-fixup-4; defect #5 remains fixed.
 
 ## §12. Follow-ups
 
