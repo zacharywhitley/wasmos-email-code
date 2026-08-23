@@ -117,23 +117,11 @@ const _futureTable = _makeHandleTable();
 const _streamTable = _makeHandleTable();
 const _errCtxTable = _makeHandleTable();
 
-// Phase C C8-runtime-fixup-8 — module-scope registry of every emitted
-// `_schedulers` map so `_liftFuture` (and later `_liftStream`) can fall
-// back to per-scheduler `_waitables` when a bridged endpoint handle
-// (returned by `_bridgeEndpoint` at src/marshal.rs:1004 via
-// `dstScheduler.futureNew(elemDesc)`) is passed through
-// `Task.taskReturn` at fixup-7's OUTER trampoline dispatch and later
-// reaches the JS caller via `callAsyncExport`'s `liftReturn` closure.
-//
-// Populated by the emitted `_registerSchedulers(_schedulers);` one-liner
-// (see src/emit/transpile.rs Touch-point C, gated on
-// `ctx.async_surface_seen`). Iteration idiom keeps the entry as a plain
-// array so `for (const schedulers of _liveSchedulerMaps) { ... }` remains
-// legible; every entry is the same module-scope-lived `_schedulers` Map
-// so lifetime aliasing is bounded (test harness runs each round-trip in
-// a fresh process — BRANCH-C' deferral is documented in design §8).
-//
-// Design: docs/design-async-phase-c8-runtime-fixup-8.md §4 Touch-point B.
+// Phase C C8-runtime-fixup-8 — module-scope registry of scheduler
+// maps so `_liftFuture` can fall back to per-scheduler waitables when
+// a bridged endpoint handle is passed through the async return path.
+// See docs/design-async-phase-c8-runtime-fixup-8.md §4 Touch-point B
+// for the full rationale and lifetime bounds.
 const _liveSchedulerMaps = [];
 const _registerSchedulers = (schedulers) => { _liveSchedulerMaps.push(schedulers); };
 
@@ -162,9 +150,9 @@ function _liftFuture(handle) {
     // matching this handle; if found, read one element from the bridged
     // future into a fresh scratch slot in the scheduler's OWN memory and
     // lift the payload via the `deserialize` closure attached at
-    // `futureNew` time (Touch-point B' on Scheduler.futureNew below).
+    // waitable-new time (Touch-point B' on Scheduler waitable init below).
     // `size` / `align` fall back to 8/8 for legacy scalar callers (matches
-    // `_bridgeEndpoint`'s pump defaults at src/marshal.rs:1019-1020).
+    // the cross-scope bridge pump defaults at src/marshal.rs:1019-1020).
     // C6b fail-loud discipline: if BOTH the module-scope table and every
     // scheduler's waitables miss, reject with an explicit not-found error
     // that names both lookup surfaces so a defect surfaces at first use.
@@ -178,7 +166,30 @@ function _liftFuture(handle) {
             if (!rec || typeof rec.deserialize !== "function") continue;
             const _elSize  = rec.size  ?? 8;
             const _elAlign = rec.align ?? 8;
-            const scratch = s.realloc(0, 0, _elAlign, _elSize);
+            // Under the imported-memory pattern (fixture 45+), the scope
+            // primary may be a memory-host core module that exports memory
+            // but not cabi_realloc; its scheduler's `realloc` is therefore
+            // undefined. Fall back to any sibling scheduler that shares
+            // this memory AND carries a functional realloc (the main
+            // guest module that imports the same page). See design
+            // §5.C-series C5-follow.
+            let allocFn = (typeof s.realloc === "function") ? s.realloc : null;
+            if (!allocFn) {
+                for (const sib of schedulers.values()) {
+                    if (sib === s) continue;
+                    if (sib.memory === s.memory && typeof sib.realloc === "function") {
+                        allocFn = sib.realloc;
+                        break;
+                    }
+                }
+            }
+            if (!allocFn) {
+                return Promise.reject(new Error(
+                    "bridged future#" + handle +
+                    " lift failed: no scheduler with matching memory carries a functional realloc"
+                ));
+            }
+            const scratch = allocFn(0, 0, _elAlign, _elSize);
             return s.futureRead(handle, scratch, 1).then((r) => {
                 if (r.closed || r.aborted) {
                     throw new Error("bridged future#" + handle + " closed/aborted before payload arrived");
