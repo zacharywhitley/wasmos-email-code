@@ -2873,9 +2873,16 @@ mod tests {
             scheduler.contains("let _ambientTask = null;"),
             "C8-runtime-fixup-3 regressed: module-scope `let _ambientTask = null;` missing"
         );
+        // C8-runtime-fixup-3 shipped 7 raw `this._currentTaskRef ?? _ambientTask` dispatch sites;
+        // C8-consolidate collapsed those into `this._currentOrAmbient()` calls (raw pattern then
+        // survives only inside the helper body + inside fixup-4's _invokeAsSubtask). Accept either
+        // shape — the semantic intent is "the ambient-fallback dispatch is present at ≥4 sites".
+        let raw = scheduler.matches("this._currentTaskRef ?? _ambientTask").count();
+        let via_helper = scheduler.matches("this._currentOrAmbient()").count();
         assert!(
-            scheduler.matches("this._currentTaskRef ?? _ambientTask").count() >= 4,
-            "C8-runtime-fixup-3 regressed: fewer than 4 `this._currentTaskRef ?? _ambientTask` dispatchers"
+            raw + via_helper >= 4,
+            "C8-runtime-fixup-3 regressed: fewer than 4 ambient-fallback dispatchers \
+             (raw: {raw}, via _currentOrAmbient: {via_helper})"
         );
         let wat = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
