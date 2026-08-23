@@ -179,3 +179,73 @@ TVR-9: [PASS/FAIL]  TVR-10: [PASS/FAIL]
 - /Users/zacharywhitley/git/wit-js-bindgen/Cargo.lock  (read-only reference confirming `wasmparser`/`wit-parser 0.254.0` alignment with the pinned `wasm-tools 1.254.0`)
 - /Users/zacharywhitley/git/wit-js-bindgen/examples/wasmos-browser/package.json  (read-only reference; `>=18` engine floor must remain satisfied by pinned `nodejs 26.5.0`)
 - /Users/zacharywhitley/git/wit-js-bindgen/examples/wasmos-embedder/package.json  (read-only reference; no engine field, `@types/node ^26.1.1` corroborates Node 26.x line)
+
+---
+
+## §12 Reboot pivot — bump-only (executed 2026-08-23)
+
+### §12.1 Falsified premise
+
+The Plan agent's §1 discovery pass ran the ground-truth scan from a checkout that had `.tool-versions` absent (branch `feat/option-e-phase2l13-list-rep-as-handle` at `1a3d87a`). But `.tool-versions` IS tracked on the Phase C series baseline — committed at `c58e188 feat(async-phase-c): Step 1 — C0 preparatory: #[non_exhaustive] + toolchain pins + aggregate-bail! sweep` as an 18-line Phase C0 preflight file pinning **wasm-tools 1.230.0 / wit-bindgen 0.44.0 / wasmtime 46.0.1** with a documented bump policy tied to `docs/design-async-phase-c.md §Toolchain pins`.
+
+The implement agent halted correctly (design-fence discipline): applying §4 verbatim to the existing 18-line file would fail TVR-3 (18 removed lines vs bound ≤ 1) and TVR-4 (numstat `3 18` vs required `3 0`).
+
+Also disproven: `rust-toolchain.toml` DOES exist at repo root — the existing `.tool-versions` header comment ("Rust itself lives in rust-toolchain.toml") is accurate.
+
+### §12.2 Reboot decision (bump-only)
+
+User selected **bump-only** (smallest blast radius, best fit for "low-risk hygiene arc"): change one line — `wasm-tools 1.230.0 → wasm-tools 1.254.0` — to align the CLI pin with `Cargo.lock`'s `wasmparser/wit-parser 0.254.0`. Leave `wit-bindgen 0.44.0`, `wasmtime 46.0.1`, and the header + bump-policy comment intact. Do NOT add `rust` or `nodejs` lines (rust lives in `rust-toolchain.toml`; nodejs pin belongs to a follow-up arc that also touches `examples/**/package.json` engine floors).
+
+### §12.3 Pivoted fences (supersede §3 for THIS arc)
+
+- **TVR'-1**: `git diff --stat main..HEAD` reports **exactly 2** changed paths — `.tool-versions` and `docs/design-async-phase-c8-tool-versions-reconciliation.md` (this §12 append).
+- **TVR'-2**: `git diff main..HEAD -- .tool-versions | grep -c '^+[^+]'` == **1** (one added line).
+- **TVR'-3**: `git diff main..HEAD -- .tool-versions | grep -c '^-[^-]'` == **1** (one removed line).
+- **TVR'-4**: `git diff main..HEAD --numstat -- .tool-versions` == `1 1 .tool-versions`.
+- **TVR'-5**: `Cargo.toml` / `Cargo.lock` untouched (unchanged from §3).
+- **TVR'-6**: `.github/**` / `examples/**/package.json` / `README.md` / `rust-toolchain.toml` untouched (extended §3-TVR-6 to include `rust-toolchain.toml` per §12.1's confirmation of its existence).
+- **TVR'-7**: `wc -l < .tool-versions` == **17** (14 header/comment lines + 3 pin lines, LF-terminated; unchanged from pre-arc).
+- **TVR'-8**: Every non-comment line matches `^[a-z][a-z0-9_-]* [0-9]+\.[0-9]+\.[0-9]+$` (unchanged from §3).
+- **TVR'-9**: `cargo build --release` exit 0 (unchanged).
+- **TVR'-10**: `cargo test` matches baseline pass count (unchanged).
+
+### §12.4 Pivoted §4 verbatim content (post-bump)
+
+```
+# Phase C0 preflight — external CLI tool pins for the Phase C series.
+# Read by asdf / mise / rtx to keep local dev and CI on the same
+# versions the design was written against. Matches the pin table in
+# docs/design-async-phase-c.md §Toolchain pins.
+#
+# NOTE: wit-parser 0.254 and wasmparser 0.254 are Rust-crate deps
+# and live in Cargo.toml, not here. Rust itself lives in
+# rust-toolchain.toml.
+#
+# Bump policy: security fixes may bump during the pre-release track
+# (0.1.0-p3.1 → 0.1.0-p3.2 → 0.1.0); otherwise hold until a spec
+# add-in demands it. See docs/design-async-phase-c.md §Risks
+# (spec-instability row) and §Open questions for user (wasmtime
+# patch policy).
+wasm-tools 1.254.0
+wit-bindgen 0.44.0
+wasmtime 46.0.1
+```
+
+Diff vs pre-arc (line-level): single line replaced (`wasm-tools 1.230.0` → `wasm-tools 1.254.0`).
+
+### §12.5 Rationale (why 1.254.0)
+
+`Cargo.lock` shows `wasmparser 0.254.0` and `wit-parser 0.254.0`. The `wasm-tools 1.254.0` release train is the CLI counterpart to that crate line — the compose / component-inspect side of the workflow now matches the ABI the bindgen crate is compiled against. Historical: `wasm-tools 1.230.0` was the pin at Phase C0 baseline; the crate line has since advanced to 0.254.0 through routine dependency updates, so the CLI pin has fallen behind. The bump policy in the file header allows this ("hold until a spec add-in demands it") — the ABI alignment is the "spec add-in" demand.
+
+### §12.6 Non-goals (unchanged from §2)
+
+Adding `rust` and `nodejs` lines is EXPLICITLY out of scope. Follow-ups F1 (MSRV in Cargo.toml), F2 (CI bootstrap), F3 (Node engine tightening), F4 (rust-toolchain.toml introduction — moot; the file already exists) remain deferred to their own arcs.
+
+### §12.7 POST-VERIFY OUTCOME (implementer fills)
+
+- Commit SHA: _(fill in — expected on `phase-c-c8-tool-versions` branch)_
+- `git diff main..HEAD -- .tool-versions` output verbatim: _(fill in)_
+- `git diff --stat main..HEAD` output verbatim: _(fill in)_
+- `wasm-tools --version` output: _(fill in — expected `wasm-tools 1.254.0`)_
+- `cargo test` pass count vs pre-bump baseline: _(fill in — must match)_
+- Fence PASS/FAIL table for TVR'-1..TVR'-10: _(fill in)_
