@@ -9767,12 +9767,10 @@ fn emit_cross_scope_trampoline_body(
         "        const dstRealloc = _scopeRealloc[{}];",
         js_string(&dst_key)
     )?;
-    writeln!(
-        &mut out,
-        "        const _target = _instances[{g}][{k}];",
-        g = dst_global_ci,
-        k = js_string(boundary_name)
-    )?;
+    // Phase C C8-runtime-fixup-4 — wrap `_target(...)` in a per-invocation
+    // subtask when the callee is async-lifted (Endpoint return).
+    let callee_is_async_lifted = matches!(result, Some(WitPrimType::Endpoint { .. }));
+    write_cross_scope_target_binding(&mut out, dst_global_ci, boundary_name, callee_is_async_lifted)?;
     writeln!(
         &mut out,
         "        const _cabiPost = _instances[{g}][{k}];",
@@ -9783,6 +9781,39 @@ fn emit_cross_scope_trampoline_body(
     out.push_str(&return_stmts);
     write!(&mut out, "    }})")?;
     Ok(out)
+}
+
+/// Phase C C8-runtime-fixup-4 — shared emitter for the `_target` binding
+/// inside cross-scope trampoline bodies. Two arms:
+///   - async-lifted callee (return is future<T>/stream<T> Endpoint): wraps
+///     `_target(...)` in `_dstSch._invokeAsSubtask(...)` so the callee's
+///     synchronous `[task-return]` retires a fresh subtask, not the outer
+///     `callAsyncExport`-owned ambient (defect #6, §3).
+///   - sync callee: emits the bare alias — byte-identical to pre-fixup-4.
+fn write_cross_scope_target_binding(
+    out: &mut String,
+    dst_global_ci: u32,
+    boundary_name: &str,
+    callee_is_async_lifted: bool,
+) -> Result<()> {
+    if callee_is_async_lifted {
+        writeln!(
+            out,
+            "        const _rawTarget = _instances[{g}][{k}];\n\
+             \x20       const _dstSch = _lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler;\n\
+             \x20       const _target = (...__a) => _dstSch._invokeAsSubtask(() => _rawTarget(...__a));",
+            g = dst_global_ci,
+            k = js_string(boundary_name)
+        )?;
+    } else {
+        writeln!(
+            out,
+            "        const _target = _instances[{g}][{k}];",
+            g = dst_global_ci,
+            k = js_string(boundary_name)
+        )?;
+    }
+    Ok(())
 }
 
 /// Phase 2i — ctx-aware trampoline body that walks canonical-ABI-flat
@@ -10409,12 +10440,13 @@ fn emit_cross_scope_trampoline_body_ctx(
         "        const dstRealloc = _scopeRealloc[{}];",
         js_string(&dst_key)
     )?;
-    writeln!(
-        &mut out,
-        "        const _target = _instances[{g}][{k}];",
-        g = dst_global_ci,
-        k = js_string(boundary_name)
-    )?;
+    // Phase C C8-runtime-fixup-4 — mirror of the sig-form trampoline's
+    // `_target` wrap when the ctx-level result type is a future<T> /
+    // stream<T> endpoint.
+    let callee_is_async_lifted = result_ty
+        .and_then(|t| try_endpoint_from_wit_type(ctx, t))
+        .is_some();
+    write_cross_scope_target_binding(&mut out, dst_global_ci, boundary_name, callee_is_async_lifted)?;
     writeln!(
         &mut out,
         "        const _cabiPost = _instances[{g}][{k}];",
