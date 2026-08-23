@@ -51,7 +51,8 @@ use crate::runtime_state::{
     with_state, HostProviderEntry, HostProviderHandle,
 };
 
-use super::{err_of_engine, err_of_runtime, write_err};
+use super::entry_points::{err_of_runtime, write_err};
+use super::err_of_engine;
 
 
 /// Register a host provider row in the per-guest provider table.
