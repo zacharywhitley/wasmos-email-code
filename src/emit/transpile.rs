@@ -5706,6 +5706,32 @@ fn emit_transpile_instantiate(
                 g = prim.global_ci,
                 k = js_string(&key)
             )?;
+            // Phase C C8-runtime-fixup-8 — Touch-point C-follow. Alias
+            // every SIBLING core-instance in this scope to the same
+            // scheduler so `_bridgeEndpoint`'s
+            // `srcSchedulers.get(srcInstance)` initial lookup succeeds
+            // for any instance in the scope (not just the scope primary).
+            // Fixes a latent handle-collision defect surfaced during
+            // fixup-8 round-trip: the fallback scan in `_bridgeEndpoint`
+            // matches by handle number alone, so when two schedulers
+            // both hold handle 1, the scan picks the wrong pair.
+            // Registering sibling aliases makes the initial `get()` hit
+            // the correct scheduler by identity, bypassing the fallback.
+            if let Ok(scope) = wiring.scope(scope_path) {
+                for local_idx in 0..scope.core_instances.len() {
+                    let local_u32 = local_idx as u32;
+                    if let Ok(sib_g) = wiring.global_ci(scope_path, local_u32) {
+                        if sib_g == prim.global_ci {
+                            continue;
+                        }
+                        writeln!(
+                            out,
+                            "    _schedulers.set(_instances[{sib_g}], _schedulers.get(_instances[{prim_g}]));",
+                            prim_g = prim.global_ci
+                        )?;
+                    }
+                }
+            }
         }
         // Primary alias — every top-level wrapper text in
         // emit_transpile_instantiate below reads `_scheduler.X()`
@@ -8314,6 +8340,29 @@ fn resolve_realloc_export_name(scope: &ScopeWiring, core_func_idx: u32) -> Resul
     }))
 }
 
+/// Phase C C8-runtime-fixup-8 — resolve the (instance_index, export_name)
+/// pair for a realloc core-func. Under the imported-memory pattern
+/// (fixtures 45-47 runtime WATs), the canon-lift's `(realloc …)` option
+/// aliases to an export on the MAIN core module while the `(memory …)`
+/// option aliases to a memory-host core module — the two instances
+/// differ. `resolve_realloc_export_name` returns only the export name;
+/// this sibling helper additionally surfaces the source instance index
+/// so `ScopePrimary` can emit `_scopeRealloc[k]` sourcing realloc from
+/// the correct instance (not the memory-host, which lacks cabi_realloc).
+fn resolve_realloc_alias(
+    scope: &ScopeWiring,
+    core_func_idx: u32,
+) -> Option<(u32, String)> {
+    let prov = scope.core_func_provenance.get(core_func_idx as usize)?;
+    match prov {
+        CoreFuncProv::Alias {
+            instance_index,
+            export_name,
+        } => Some((*instance_index, export_name.clone())),
+        _ => None,
+    }
+}
+
 // ============================================================
 //  Phase 2h — per-scope memory/realloc + cross-scope trampolines
 // ============================================================
@@ -8345,15 +8394,22 @@ fn scope_key_str(scope_path: &[u32]) -> String {
 /// (scalar-only scopes with no memory-touching lifts).
 #[derive(Debug, Clone)]
 struct ScopePrimary {
-    /// Global core-instance index backing this scope's memory/realloc.
+    /// Global core-instance index backing this scope's memory.
     global_ci: u32,
     /// Export name for `WebAssembly.Memory` on that core-instance.
     /// `None` if the scope has no memory-touching canon-lifts and
     /// falls back to the naive `"memory"` export name at emit time.
     memory_export_name: Option<String>,
-    /// Export name for `cabi_realloc` on that core-instance.
+    /// Export name for `cabi_realloc` on the REALLOC-hosting core-instance.
     /// `None` triggers the naive fallback (`cabi_realloc || realloc`).
     realloc_export_name: Option<String>,
+    /// Phase C C8-runtime-fixup-8 — global core-instance index that
+    /// actually EXPORTS the realloc function. Under the imported-memory
+    /// pattern (fixture 45-47 runtime WATs), the canon-lift's memory
+    /// option points to a memory-host module while its realloc option
+    /// points to the MAIN module — the two live on different global
+    /// core-instance indices. When `None`, defaults to `global_ci`.
+    realloc_global_ci: Option<u32>,
 }
 
 /// Walk every scope and detect its primary — the memory+realloc source
@@ -8379,17 +8435,25 @@ fn detect_scope_primaries(
                     }) = scope.core_memory_provenance.get(mem_idx as usize)
                     {
                         let g = wiring.global_ci(scope_path, *instance_index)?;
-                        let realloc_name = options
+                        // Phase C C8-runtime-fixup-8 — resolve realloc's
+                        // source instance separately from memory's under
+                        // the imported-memory pattern where the two live
+                        // on different core instances.
+                        let (realloc_name, realloc_g) = options
                             .realloc_core_index
-                            .and_then(|f_idx| {
-                                resolve_realloc_export_name(scope, f_idx)
+                            .and_then(|f_idx| resolve_realloc_alias(scope, f_idx))
+                            .and_then(|(inst_idx, name)| {
+                                wiring
+                                    .global_ci(scope_path, inst_idx)
                                     .ok()
-                                    .flatten()
-                            });
+                                    .map(|rg| (Some(name), Some(rg)))
+                            })
+                            .unwrap_or((None, None));
                         chosen = Some(ScopePrimary {
                             global_ci: g,
                             memory_export_name: Some(export_name.clone()),
                             realloc_export_name: realloc_name,
+                            realloc_global_ci: realloc_g,
                         });
                         break;
                     }
@@ -8415,23 +8479,27 @@ fn detect_scope_primaries(
                         // Realloc: try to find an aliased realloc-like
                         // export on the same instance (via canon
                         // functions or by naming convention).
-                        let realloc_name = scope
+                        let (realloc_name, realloc_g) = scope
                             .canon_functions
                             .iter()
                             .find_map(|cf| match cf {
                                 CanonFunctionWiring::Lift { options, .. } => options
                                     .realloc_core_index
-                                    .and_then(|f_idx| {
-                                        resolve_realloc_export_name(scope, f_idx)
-                                            .ok()
-                                            .flatten()
-                                    }),
+                                    .and_then(|f_idx| resolve_realloc_alias(scope, f_idx)),
                                 _ => None,
-                            });
+                            })
+                            .and_then(|(inst_idx, name)| {
+                                wiring
+                                    .global_ci(scope_path, inst_idx)
+                                    .ok()
+                                    .map(|rg| (Some(name), Some(rg)))
+                            })
+                            .unwrap_or((None, None));
                         chosen = Some(ScopePrimary {
                             global_ci: g,
                             memory_export_name: Some(export_name.clone()),
                             realloc_export_name: realloc_name,
+                            realloc_global_ci: realloc_g,
                         });
                         break;
                     }
@@ -8449,6 +8517,7 @@ fn detect_scope_primaries(
                             global_ci: g,
                             memory_export_name: None,
                             realloc_export_name: None,
+                            realloc_global_ci: None,
                         });
                         break;
                     }
@@ -8491,15 +8560,20 @@ fn emit_scope_primary_registry(
             ),
             None => format!("_instances[{g}].memory", g = prim.global_ci),
         };
+        // Phase C C8-runtime-fixup-8 — realloc may live on a DIFFERENT
+        // core-instance than memory under the imported-memory pattern.
+        // Source realloc from `realloc_global_ci` when the detector
+        // resolved a distinct instance; fall back to `global_ci` for
+        // legacy same-instance shapes.
+        let rlc_g = prim.realloc_global_ci.unwrap_or(prim.global_ci);
         let rlc_expr = match &prim.realloc_export_name {
             Some(name) => format!(
-                "_instances[{g}][{k}] || _instances[{g}].cabi_realloc || _instances[{g}].realloc",
-                g = prim.global_ci,
+                "_instances[{rlc_g}][{k}] || _instances[{rlc_g}].cabi_realloc || _instances[{rlc_g}].realloc"
+                ,
                 k = js_string(name)
             ),
             None => format!(
-                "_instances[{g}].cabi_realloc || _instances[{g}].realloc",
-                g = prim.global_ci
+                "_instances[{rlc_g}].cabi_realloc || _instances[{rlc_g}].realloc"
             ),
         };
         writeln!(
@@ -9849,6 +9923,18 @@ fn emit_cross_scope_trampoline_body(
                             // stay sound. See design docs/design-async-phase-
                             // c8-runtime-fixup-7.md §1 + §7 BRANCH-B for the
                             // OUTER contract rationale.
+                            // Phase C C8-runtime-fixup-8 piggyback E —
+                            // dead-else elision. The sig-form Endpoint
+                            // arm has two branches: `canon_lower_async_endpoint`
+                            // (INNER, above) and `src_scope_path.is_empty()`
+                            // (OUTER, below). Since `canon_lower_async_endpoint`
+                            // reduces to `!src_scope_path.is_empty() && Endpoint`
+                            // and we ARE inside the Endpoint branch, the two
+                            // guards are exhaustive — the pre-fixup-7
+                            // `else { return _bridgeEndpoint(...) }` arm is
+                            // unreachable. Replaced with an emit-time
+                            // `unreachable!(...)` to enforce the invariant
+                            // at codegen rather than at runtime.
                             if src_scope_path.is_empty() {
                                 writeln!(
                                     &mut return_stmts,
@@ -9866,15 +9952,10 @@ fn emit_cross_scope_trampoline_body(
                                 )?;
                                 writeln!(&mut return_stmts, "        return 0;")?;
                             } else {
-                                writeln!(
-                                    &mut return_stmts,
-                                    "        return _bridgeEndpoint(_schedulers, \
-                                     _instances[{dst_g}], _retH, _schedulers, \
-                                     _instances[{src_g}], {side_lit_lit}, {elem_desc});",
-                                    dst_g = dst_global_ci,
-                                    src_g = src_g,
-                                    side_lit_lit = js_string(side_lit),
-                                )?;
+                                unreachable!(
+                                    "sig-form Endpoint arm: canon_lower_async_endpoint || src_scope_path.is_empty() \
+                                     are exhaustive under Endpoint context — the trailing else is dead post-fixup-7"
+                                );
                             }
                         }
                     }
@@ -10583,6 +10664,14 @@ fn emit_cross_scope_trampoline_body_ctx(
                     )?;
                     writeln!(&mut return_stmts, "        return 0;")?;
                 } else if src_scope_path.is_empty() {
+                    // Phase C C8-runtime-fixup-8 piggyback E — dead-else
+                    // elision (symmetric with sig-form Touch-point E).
+                    // `canon_lower_async_endpoint` = `!src_scope_path.is_empty()
+                    // && Endpoint`; combined with `src_scope_path.is_empty()`
+                    // below, the two guards are exhaustive under Endpoint
+                    // context — the pre-fixup-7 `else { return _bridgeEndpoint(...) }`
+                    // arm is unreachable and is elided (`unreachable!()` below).
+                    //
                     // Phase C C8-runtime-fixup-7 — OUTER trampoline
                     // (root scope, ctx-form path — the ONLY path reached
                     // for top-level exports via `maybe_wrap_top_level_export`
@@ -10625,15 +10714,10 @@ fn emit_cross_scope_trampoline_body_ctx(
                     )?;
                     writeln!(&mut return_stmts, "        return 0;")?;
                 } else {
-                    writeln!(
-                        &mut return_stmts,
-                        "        return _bridgeEndpoint(_schedulers, \
-                         _instances[{dst_g}], _retH, _schedulers, \
-                         _instances[{src_g}], {side_lit_lit}, {elem_desc});",
-                        dst_g = dst_global_ci,
-                        src_g = src_g,
-                        side_lit_lit = js_string(side_lit),
-                    )?;
+                    unreachable!(
+                        "ctx-form Endpoint arm: canon_lower_async_endpoint || src_scope_path.is_empty() \
+                         are exhaustive under Endpoint context — the trailing else is dead post-fixup-7"
+                    );
                 }
             } else {
                 // Direct return (single flat slot). The value comes
