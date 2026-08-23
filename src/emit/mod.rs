@@ -3824,11 +3824,16 @@ mod tests {
     }
 
     // Phase C C8-layer1-wl-b-split — per-shape INNER / OUTER / TOTAL
-    // split of the WL-B 1:1:1 invariant. CONTINGENT-C selected: batch-7
-    // arc-1 (fixup-7) has not landed on this tree, so OUTER retains the
-    // pre-fixup-7 `return _bridgeEndpoint(_schedulers,` shape and
-    // `taskReturn(_bridged);` is the anti-witness. Anchor defects: #6
-    // (fixup-4), #7 (fixup-5), #8 (fixup-6); #9 latent (anti-witness).
+    // split of the WL-B 1:1:1 invariant. CONTINGENT-A selected: batch-7
+    // arc-1 (fixup-7) landed BRANCH-B'.defer-to-fixup-8 (defect #9 fix
+    // for OUTER task-return dispatch), so OUTER now shares the INNER
+    // `const _bridged = _bridgeEndpoint(_schedulers,` prefix and is
+    // discriminated by the follow-up statement (`, _bridged);` for
+    // INNER retPtr-write, `taskReturn(_bridged);` for OUTER). Anti-
+    // witness `return _bridgeEndpoint(_schedulers,` must be 0 across
+    // all snapshots (pre-fixup residuals fully eliminated at fixup-7
+    // integration merge). Anchor defects: #6 (fixup-4), #7 (fixup-5),
+    // #8 (fixup-6), #9 (fixup-7).
     // See docs/design-async-phase-c8-layer1-wl-b-split.md.
     #[cfg(test)]
     fn wl_b_split_walk(mut f: impl FnMut(&std::path::Path, &str)) {
@@ -3846,32 +3851,48 @@ mod tests {
         }
     }
 
-    /// WL-B-INNER — INNER canon-lower(async) prefix count equals the
-    /// retPtr-write follow-up count per snapshot (defect #8 guard).
+    /// WL-B-INNER (CONTINGENT-A) — shape-partition invariant: every
+    /// `const _bridged = _bridgeEndpoint(_schedulers,` prefix line is
+    /// followed by EITHER an INNER retPtr write (`, _bridged);`) OR an
+    /// OUTER task return (`taskReturn(_bridged);`). Fixup-7 canonicalized
+    /// OUTER onto the shared prefix, so INNER can no longer be isolated
+    /// by prefix count alone; instead, this lint asserts prefix ==
+    /// inner_write + outer_return per snapshot, so a half-applied fixup-6
+    /// regression (INNER prefix without retPtr write) or a half-applied
+    /// fixup-7 regression (OUTER prefix without taskReturn) is caught.
+    /// Anchor defects: #6, #7, #8, #9.
     #[test]
     fn p3_c8_widening_lint_trampoline_snapshot_reading_return_inner_shape() {
         let mut composed = 0usize;
         wl_b_split_walk(|p, body| {
-            let inner = body.matches("const _bridged = _bridgeEndpoint(_schedulers,").count();
-            let write = body.matches(", _bridged);").count();
-            assert_eq!(inner, write, "snapshot {}: INNER prefix ({inner}) != \
-                retPtr-write `, _bridged);` ({write}) — defect #8 shape drift", p.display());
-            if inner > 0 { composed += 1; }
+            let prefix = body.matches("const _bridged = _bridgeEndpoint(_schedulers,").count();
+            let inner_write = body.matches(", _bridged);").count();
+            let outer_return = body.matches("taskReturn(_bridged);").count();
+            assert_eq!(prefix, inner_write + outer_return, "snapshot {}: prefix ({prefix}) \
+                != inner_write `, _bridged);` ({inner_write}) + outer_return \
+                `taskReturn(_bridged);` ({outer_return}) — a bridged binding lacks its \
+                shape-specific follow-up: half-applied fixup-6 (INNER retPtr dropped, \
+                defect #8 resurrects) or half-applied fixup-7 (OUTER taskReturn dropped, \
+                defect #9 resurrects)", p.display());
+            if prefix > 0 { composed += 1; }
         });
-        assert!(composed >= 10, "expected >= 10 INNER snapshots, found {composed}");
+        assert!(composed >= 10, "expected >= 10 composed snapshots, found {composed}");
     }
 
-    /// WL-B-OUTER (CONTINGENT-C) — pre-fixup-7 OUTER shape; the
-    /// `taskReturn(_bridged);` fixup-7 witness must be 0. Refresh to
-    /// CONTINGENT-A if batch-7 arc-1 lands fixup-7.
+    /// WL-B-OUTER (CONTINGENT-A) — OUTER canon-lower(async) trampoline
+    /// dispatches task-return via `taskReturn(_bridged);` (fixup-7).
+    /// Witness: `taskReturn(_bridged);` count >= 1 per composed fixture.
+    /// Anti-witness: `return _bridgeEndpoint(_schedulers,` count == 0
+    /// (pre-fixup-7 shape fully eliminated at integration merge).
+    /// Anchor defect: #9.
     #[test]
     fn p3_c8_widening_lint_trampoline_snapshot_reading_return_outer_shape() {
         let mut composed = 0usize;
         wl_b_split_walk(|p, body| {
-            let outer = body.matches("return _bridgeEndpoint(_schedulers,").count();
-            let post7 = body.matches("taskReturn(_bridged);").count();
-            assert_eq!(post7, 0, "snapshot {}: {post7} residual `taskReturn(_bridged);` \
-                — CONTINGENT-C expects fixup-7 unlanded", p.display());
+            let outer = body.matches("taskReturn(_bridged);").count();
+            let pre = body.matches("return _bridgeEndpoint(_schedulers,").count();
+            assert_eq!(pre, 0, "snapshot {}: {pre} residual `return _bridgeEndpoint(_schedulers,` \
+                — defect #9 regressed (pre-fixup-7 OUTER shape reappeared)", p.display());
             if outer > 0 { composed += 1; }
         });
         assert!(composed >= 10, "expected >= 10 OUTER snapshots, found {composed}");
