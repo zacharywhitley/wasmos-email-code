@@ -32,20 +32,16 @@ package host:artifact-service@0.2.0;
 /// switch. Growth beyond these five arms is coordinated across both
 /// packages.
 ///
-/// ## Streaming vs buffered
+/// ## Read shape
 ///
-/// The `artifact` resource carries both shapes:
-///   - `read()` — buffered, may fail with `resource-exhausted` on
-///     host-configured size caps. Convenient for the small case.
-///   - `open-stream()` — `stream<u8>` pull. Mirrors
-///     `wasmos:runtime/http-streaming.fetch` verbatim (same
-///     `wit-bindgen` stream-return canonical ABI, same
-///     `StreamResult::Cancelled` mid-body error surfacing).
-///
-/// The adopt lane (browser: `web/src/adopt/`) satisfies via the
-/// Streams API on `Response.body`; the provision lane (native
-/// wasmtime host) satisfies via a chunked filesystem/OCI reader.
-/// Guests never observe the difference.
+/// v0.2.0 ships buffered `read()` only — `list<u8>` return with the
+/// `resource-exhausted` failure arm to signal host size caps. A
+/// v0.2.1 additive follow-up adds `open-stream() -> result<stream<u8>,
+/// artifact-error>` on the same `artifact` resource, once the
+/// wit-bindgen 0.4x async runtime story stabilises across guest
+/// ecosystems (wit-bindgen 0.41's generator emits
+/// `wit_bindgen_rt::async_support::…` bodies that don't match
+/// 0.44's runtime — a version-bump problem, not a design problem).
 ///
 /// ## Scope of this v0.2.0
 ///
@@ -73,7 +69,8 @@ interface service {
         /// Callers MAY retry with backoff at their discretion.
         io(string),
         /// Artifact exists but exceeds a host-configured size limit.
-        /// Callers that need unbounded reads MUST use `open-stream`.
+        /// v0.2.1 will add `open-stream` for the unbounded case; in
+        /// v0.2.0 the caller has no recourse and MUST NOT retry.
         resource-exhausted,
         /// Anything the host cannot classify. Terminal for this
         /// name; the next fall-through source (if any) has already
@@ -119,24 +116,16 @@ interface service {
 
         /// Buffered read: materialise every byte into one list.
         /// MAY fail with `resource-exhausted` if a host size cap
-        /// applies. Prefer `open-stream` for anything above a few
-        /// MiB (model bytes for Whisper-large, MobileNet-INT8, or
-        /// tokenizer.json files are candidates).
+        /// applies. v0.2.0 has no streaming alternative — for
+        /// unbounded reads, wait for v0.2.1's `open-stream`.
         read: func() -> result<list<u8>, artifact-error>;
-
-        /// Streaming read: pull a `stream<u8>` the caller drains.
-        /// Errors mid-body surface as `StreamResult::Cancelled` on
-        /// the reader per wit-bindgen stream-return semantics
-        /// (mirrors `wasmos:runtime/http-streaming.fetch` — same
-        /// truncation/clean-EOF taxonomy).
-        open-stream: func() -> result<stream<u8>, artifact-error>;
     }
 
     /// Resolve a name to an artifact handle. Manifest is populated
-    /// eagerly at lookup; bytes remain unfetched until `read` or
-    /// `open-stream` fires — so an inference provider can call
-    /// `lookup("encoder.onnx", "")` cheaply during bundle-shape
-    /// probing without pulling model bytes.
+    /// eagerly at lookup; bytes remain unfetched until `read` fires
+    /// — so an inference provider can call `lookup("encoder.onnx",
+    /// "")` cheaply during bundle-shape probing without pulling
+    /// model bytes.
     ///
     /// The `hint` string is opaque to this interface. Implementations
     /// MAY use it to prefer a source, a workload, or a version:

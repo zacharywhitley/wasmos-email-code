@@ -62,11 +62,20 @@ Define `host:artifact-service@0.2.0` as a new Layer-1 primitive at
 `wit/deps/host-artifact-service/service.wit`. Interface: single
 `service` with `lookup(name, hint) -> result<artifact, artifact-error>`,
 `list-artifacts() -> list<artifact-manifest>`, and an `artifact` resource
-carrying `manifest()`, `read() -> result<list<u8>, ...>`, and
-`open-stream() -> result<stream<u8>, ...>`. Failure taxonomy:
-`not-found | integrity(string) | io(string) | resource-exhausted |
-internal(string)` — arm-for-arm identical to
+carrying `manifest()` and `read() -> result<list<u8>, ...>`. Failure
+taxonomy: `not-found | integrity(string) | io(string) |
+resource-exhausted | internal(string)` — arm-for-arm identical to
 `wasmos:bootstrap-host/artifact-error`.
+
+v0.2.0 is **buffered-only**. `open-stream: func() -> result<stream<u8>,
+artifact-error>` is a **v0.2.1 additive follow-up**, pending
+stabilisation of the wit-bindgen async runtime story across guest
+ecosystems (wit-bindgen 0.41's generator emits code that references
+`wit_bindgen_rt::async_support::*` items whose ABI does not match
+wit-bindgen-rt 0.44's `async_support` module — a version-bump gap,
+not a design gap). Downstream consumers that pattern-match on the
+`resource-exhausted` arm should treat it as terminal in v0.2.0; the
+`open-stream` alternative arrives in v0.2.1.
 
 Package version `@0.2.0` distinguishes this runtime surface from the
 `@0.1.0` admission surface at `host:artifact-fetch`, and matches the
@@ -207,10 +216,11 @@ which is admission and which is runtime.
   smaller. Reversible before the ADR is Accepted.
 - **`artifact-manifest.digest` — same question.** Empty-string chosen
   for the same reason. Reversible.
-- **Does `open-stream` need a byte-range parameter?** Current shape
-  drops the whole stream; a range would fit as
-  `open-stream(range: option<byte-range>)`. Additive to `@0.2.1`
-  later if a consumer demands it.
+- **`open-stream` shape for v0.2.1.** Landing as
+  `open-stream: func() -> result<stream<u8>, artifact-error>`.
+  Whether it also carries a `byte-range` option
+  (`open-stream(range: option<byte-range>)`) is deferred to v0.2.2 —
+  no current consumer has surfaced a range-read requirement.
 - **`artifact-manifest.source: string` provenance field**
   (`"cache"` / `"origin"` / `"workload-manifest"`)? Deferred to
   `@0.2.1`; guests currently do not branch on provenance.

@@ -238,25 +238,6 @@ impl host::artifact_service::service::HostArtifact for HostArtifactServiceCtx {
         Ok(bytes)
     }
 
-    fn open_stream(
-        &mut self,
-        _self_: Resource<ArtifactRes>,
-    ) -> Result<wasmtime::component::StreamReader<u8>, ArtifactError> {
-        // v0.2.0 stub. The WIT reserves the stream-return shape; a
-        // v0.2.1 additive follow-up wires it against wasmtime's
-        // component-model stream ABI once the canonical ABI stabilises
-        // (currently gated behind the async component model feature
-        // family that this crate's default features do not enable).
-        //
-        // Guests that hit this arm should fall through to `read()` —
-        // buffered semantics are complete.
-        Err(ArtifactError::Internal(
-            "open-stream not yet supported in host:artifact-service@0.2.0 \
-             (v0.2.1 follow-up wires the stream ABI); use read() instead"
-                .to_string(),
-        ))
-    }
-
     fn drop(&mut self, rep: Resource<ArtifactRes>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(Into::into)
     }
