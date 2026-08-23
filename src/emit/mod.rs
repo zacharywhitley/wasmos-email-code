@@ -2910,6 +2910,199 @@ mod tests {
         );
     }
 
+    // ---------------------------------------------------------------
+    // Phase C C8-runtime-fixup-5 Layer-1 tests (defect #7)
+    //
+    // Locks the endpoint-handle-via-task-return plumbing:
+    //   * Task.taskReturn synchronously captures values in
+    //     `this._returnValues` before Promise resolution.
+    //   * New Scheduler._invokeAsSubtaskReadingReturn(fn) helper
+    //     mirrors _invokeAsSubtask's subtask boundary but returns
+    //     the endpoint handle from `t._returnValues[0]`.
+    //   * The cross-scope trampoline emitter swaps to the new helper
+    //     at every async-lifted call site (uniform swap; no half-
+    //     application).
+    //   * Every predecessor arc's invariant still holds — including
+    //     fixup-4's _invokeAsSubtask which fixup-5 sits BESIDE (not
+    //     ATOP) as an orthogonal sibling method.
+    //
+    // See docs/design-async-phase-c8-runtime-fixup-5.md §10.
+    // ---------------------------------------------------------------
+
+    /// Phase C C8-runtime-fixup-5 Test 1 — Fence #RF5-1 lock. The new
+    /// `_invokeAsSubtaskReadingReturn(fn)` helper MUST be present in
+    /// `JS_P3_SCHEDULER` and MUST implement the full subtask-boundary
+    /// discipline (parent lookup, STARTED + `_withCurrentTask`, guarded
+    /// `dropSelf`) AND read the endpoint handle from `t._returnValues`.
+    /// Refutes: partial implementation missing the endpoint-value read
+    /// (would silently fall back to `coreRet | 0` and reproduce defect #7).
+    #[test]
+    fn p3_c8_runtime_fixup_5_scheduler_declares_invoke_as_subtask_reading_return() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let start = src
+            .find("_invokeAsSubtaskReadingReturn(fn) {")
+            .expect("_invokeAsSubtaskReadingReturn method missing from JS_P3_SCHEDULER");
+        let end = src[start..]
+            .find("\n    }\n")
+            .expect("_invokeAsSubtaskReadingReturn closing brace not found")
+            + start;
+        let body = &src[start..end];
+        assert!(
+            body.contains("this._currentTaskRef ?? _ambientTask"),
+            "_invokeAsSubtaskReadingReturn must resolve parent as `this._currentTaskRef ?? _ambientTask` (body: {body})"
+        );
+        assert!(
+            body.contains("new Task(this,") && body.contains("\"guest-subtask\""),
+            "_invokeAsSubtaskReadingReturn must construct `new Task(this, parent, \"guest-subtask\")` (body: {body})"
+        );
+        assert!(
+            body.contains("t.state = STATE_STARTED"),
+            "_invokeAsSubtaskReadingReturn must synchronously advance the subtask to STATE_STARTED (body: {body})"
+        );
+        assert!(
+            body.contains("this._withCurrentTask(t, fn)"),
+            "_invokeAsSubtaskReadingReturn must invoke fn inside `this._withCurrentTask(t, fn)` (body: {body})"
+        );
+        assert!(
+            body.contains("t._returnValues"),
+            "_invokeAsSubtaskReadingReturn must read the endpoint handle from t._returnValues (body: {body})"
+        );
+        assert!(
+            body.contains("if (t.state !== STATE_DROPPED) t.dropSelf()"),
+            "_invokeAsSubtaskReadingReturn must guard t.dropSelf() on `t.state !== STATE_DROPPED` (body: {body})"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-5 Test 2 — Fence #RF5-3 lock. Task.taskReturn
+    /// MUST synchronously capture the returned values in `this._returnValues`
+    /// BEFORE calling `this._resolveReturn(values)`. Promise resolution is
+    /// asynchronous (fires on the next microtask tick); the field write is
+    /// synchronous with state-guard clearance. A synchronous reader (i.e.
+    /// _invokeAsSubtaskReadingReturn) MUST observe the values without
+    /// racing the resolved promise.
+    #[test]
+    fn p3_c8_runtime_fixup_5_task_taskreturn_captures_values_synchronously() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let start = src
+            .find("taskReturn(values) {")
+            .expect("Task.taskReturn method missing from JS_P3_SCHEDULER");
+        let end = src[start..]
+            .find("\n    }\n")
+            .expect("Task.taskReturn closing brace not found")
+            + start;
+        let body = &src[start..end];
+        assert!(
+            body.contains("this._returnValues = values;"),
+            "Task.taskReturn must synchronously capture values in this._returnValues (body: {body})"
+        );
+        let capture_pos = body.find("this._returnValues = values;").unwrap();
+        let resolve_pos = body
+            .find("this._resolveReturn(values);")
+            .expect("_resolveReturn missing");
+        assert!(
+            capture_pos < resolve_pos,
+            "this._returnValues = values; must precede this._resolveReturn(values); \
+             so a synchronous reader observes the values before Promise resolution schedules a microtask \
+             (capture_pos: {capture_pos}, resolve_pos: {resolve_pos})"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-5 Test 3 — Fence #RF5-2 lock. The
+    /// reblessed snapshot `tests/expected/45-composed-async/root.mjs`
+    /// MUST show the `_dstSch._invokeAsSubtaskReadingReturn(() => _rawTarget(...__a))`
+    /// shim at least twice (root→c1 `do-work` + c1→c0 `produce`), AND
+    /// the pre-fixup-5 shape `_dstSch._invokeAsSubtask(() => _rawTarget(...__a))`
+    /// MUST no longer appear (0 occurrences). Refutes: half-applied
+    /// swap that updates one emitter but not the shared helper.
+    #[test]
+    fn p3_c8_runtime_fixup_5_trampoline_swaps_to_reading_return_variant() {
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/45-composed-async/root.mjs"
+        ))
+        .expect("read tests/expected/45-composed-async/root.mjs");
+        let reading_return_hits = snap
+            .matches("_dstSch._invokeAsSubtaskReadingReturn(() => _rawTarget(...__a))")
+            .count();
+        assert!(
+            reading_return_hits >= 2,
+            "expected >= 2 `_dstSch._invokeAsSubtaskReadingReturn(() => _rawTarget(...__a))` shims in \
+             45-composed-async/root.mjs (one per async-lifted cross-scope trampoline), found {reading_return_hits}"
+        );
+        let old_variant_hits = snap
+            .matches("_dstSch._invokeAsSubtask(() => _rawTarget(...__a))")
+            .count();
+        assert_eq!(
+            old_variant_hits, 0,
+            "no pre-fixup-5 `_dstSch._invokeAsSubtask(() => _rawTarget(...__a))` shims should remain in \
+             45-composed-async/root.mjs (fixup-5 swaps all async-lifted trampolines to the ReadingReturn variant); \
+             found {old_variant_hits}"
+        );
+        let raw_target_hits = snap.matches("const _rawTarget = _instances[").count();
+        assert_eq!(
+            raw_target_hits, reading_return_hits,
+            "`_rawTarget` and `_invokeAsSubtaskReadingReturn` shim occurrences MUST be equal — a mismatch \
+             indicates a half-applied swap ({raw_target_hits} vs {reading_return_hits})"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-5 Test 4 — negative-regression composite
+    /// for all seven predecessor arcs. Fence #RF5-4 explicitly requires
+    /// fixup-4's `_invokeAsSubtask(fn)` helper to SURVIVE (fixup-5 adds
+    /// a sibling method, does NOT rename or delete). Extends the widening
+    /// pattern of `p3_c8_runtime_fixup_4_predecessor_arcs_hold`
+    /// (widened at commit 92bdf0f to accept `_currentOrAmbient()`).
+    #[test]
+    fn p3_c8_runtime_fixup_5_predecessor_arcs_hold() {
+        let transpile_src = include_str!("transpile.rs");
+        assert!(
+            transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""),
+            "C8-emit-fixup regressed: LATE_BOUND_PREFIX missing"
+        );
+        assert!(
+            transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"),
+            "C8-runtime-fixup-1 regressed: i64 pack missing"
+        );
+        let scheduler = crate::marshal::JS_P3_SCHEDULER;
+        let call_start = scheduler
+            .find("async callAsyncExport(coreFn, flatArgs, liftReturn)")
+            .expect("callAsyncExport method not found");
+        let corefn_pos = scheduler[call_start..]
+            .find("_withCurrentTask(t, () => coreFn")
+            .expect("_withCurrentTask(t, () => coreFn call site not found");
+        let prefix = &scheduler[call_start..call_start + corefn_pos];
+        assert!(
+            prefix.contains("t.state = STATE_STARTED;"),
+            "C8-runtime-fixup-2 regressed: pre-body state advance missing"
+        );
+        assert!(
+            scheduler.contains("let _ambientTask = null;"),
+            "C8-runtime-fixup-3 regressed: module-scope _ambientTask missing"
+        );
+        let raw = scheduler.matches("this._currentTaskRef ?? _ambientTask").count();
+        let via_helper = scheduler.matches("this._currentOrAmbient()").count();
+        assert!(
+            raw + via_helper >= 4,
+            "C8-runtime-fixup-3 / C8-consolidate regressed: fewer than 4 ambient-fallback dispatchers \
+             (raw: {raw}, via _currentOrAmbient: {via_helper})"
+        );
+        assert!(
+            scheduler.contains("_invokeAsSubtask(fn) {"),
+            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing (fixup-5 must NOT rename or delete it — Fence #RF5-4)"
+        );
+        let wat = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/wat/45-runtime.wat"
+        ))
+        .expect("read 45-runtime.wat");
+        assert_eq!(
+            wat.matches("      (import \"mem\" \"memory\" (memory 1))")
+                .count(),
+            2,
+            "C8-wat-fixup regressed: expected 2 six-space-indented imported-memory clauses"
+        );
+    }
+
     #[test]
     fn p3_c6e_future_new_dispatch_fail_louds_when_walker_misses() {
         // C6e — the resolver walker is live, but a walker-miss (target
