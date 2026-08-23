@@ -50,11 +50,6 @@ fn instantiate_fixture() -> (Runtime<WasmtimeCoreEngine>, wasmcm_runtime::Runtim
 /// Exercises the three-word async-lift return convention read of a
 /// single scalar (u32) payload out of `AsyncTaskTable`.
 #[test]
-#[ignore = "call_export_async_core dispatch loop LANDED but the task.return \
-            trampoline is wired to the outer instance's AsyncTaskTable while \
-            call_export_async_core runs on the projected nested view — see \
-            docs/m12c-call-export-async-lift.md §15.7 (append) for the shared-\
-            AsyncTaskTable follow-up needed to close this."]
 fn foo_scalar_roundtrip() {
     let (mut rt, mut inst) = instantiate_fixture();
     // Per-func names (fixture@0.1.0#foo) are not in `export_names()` —
@@ -89,8 +84,6 @@ fn foo_scalar_roundtrip() {
 /// otherwise. Test the `ok` arm here; the `err` arm's a follow-up
 /// once the ok arm is green.
 #[test]
-#[ignore = "shares the foo_scalar_roundtrip block: task.return trampoline \
-            targets outer AsyncTaskTable, not the nested projection view."]
 fn bar_aggregate_roundtrip() {
     let (mut rt, mut inst) = instantiate_fixture();
 
