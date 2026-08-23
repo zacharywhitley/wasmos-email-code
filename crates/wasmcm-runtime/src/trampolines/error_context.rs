@@ -4,7 +4,6 @@
 //! Extracted from `trampolines/mod.rs` as part of the sibling-split
 //! reorganisation.
 
-use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 

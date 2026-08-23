@@ -4,7 +4,6 @@
 //! reorganisation. See the module docstring on `trampolines/mod.rs`
 //! for the parent structural review reference.
 
-use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 

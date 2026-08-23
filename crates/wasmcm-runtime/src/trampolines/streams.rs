@@ -4,7 +4,6 @@
 //! Extracted from `trampolines/mod.rs` as part of the sibling-split
 //! reorganisation.
 
-use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -13,9 +12,9 @@ use wasmcm_host_api::{engine::HostFuncCallback, FuncHandle, HostEngine, MemoryHa
 use wasmcm_ir::{Component, DefValType, PrimValType, TypeDef, TypeIdx, ValType};
 
 use crate::{
-    marshal, pack_stream_result, read_stream_handle_arg, read_stream_read_write_args,
-    stream_status, trace_record, InstanceResources, Runtime, RuntimeCoreInstance,
-    RuntimeError, StreamReadObs, StreamWriteObs,
+    pack_stream_result, read_stream_handle_arg, read_stream_read_write_args, stream_status,
+    trace_record, InstanceResources, Runtime, RuntimeCoreInstance, RuntimeError, StreamReadObs,
+    StreamWriteObs,
 };
 
 impl<E: HostEngine> Runtime<E> {
