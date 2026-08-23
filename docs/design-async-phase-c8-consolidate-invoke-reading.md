@@ -533,4 +533,40 @@ Remaining consolidation candidates enumerated at make-subtask §7 and fixup-5 §
 
 ## §11. POST-VERIFY OUTCOME
 
-(Reserved — populated by Verify agent post-implementation with: commit SHAs, actual LoC delta, actual snapshot file count, Layer-1 test pass count, cargo test full-suite pass/fail, any BRANCH-B triggers or fence violations, and follow-up spawn recommendations.)
+**BRANCH taken**: **BRANCH-A** (clean refactor with byte-uniform snapshot rebless; no unexpected emit-side character changes; no tests beyond the six §7-enumerated failed; `beginHostImportSubtask` untouched).
+
+**Commit SHAs** (branch `phase-c-c8-consolidate-invoke-reading`, base `b778ef4`):
+- Step 1 (refactor + rebless 16): `5fad8fa` — `refactor(async-c8-consolidate-invoke-reading): Step 1 — _invokeAsSubtaskReadingReturn delegates to _makeSubtask + rebless 16`
+- Step 2 (Layer-1 tests): `4b26da2` — `test(async-c8-consolidate-invoke-reading): Step 2 — widen fixup-5 test + add delegation-shape test`
+- Step 3 (this doc update): filled in this commit.
+
+**Actual LoC delta** (Step 1, `git diff HEAD~1..HEAD~0 -- src/marshal.rs`): **+18 / −19 = net −1 line** in `src/marshal.rs` (comment header grew by +1 line: 8→9; body shrank by −2 lines: 11→9). Falls within CIR-3's `abs(δ) ≤ 3 AND δ ≤ 0` bound. §6.1's "delta may be −1 or −2" alternative predicted this outcome (comment header expanded by 1 line to cite the delegation and this arc's §5).
+
+**Actual snapshot rebless count**: **16 files** — exact match with §0 enumeration (`git diff --name-only HEAD~2..HEAD~1 -- tests/expected/ | wc -l == 16`). CIR-4 ✓.
+
+**Layer-1 pass count**: **143 lib tests pass** at HEAD (Step 2). p3_c8_* subset: **34 pass** (up 1 from pre-arc 33 — the new `p3_c8_consolidate_invoke_reading_delegates_to_factory` test lands). Six §7-enumerated tests:
+- §7.1 UPDATED: `p3_c8_runtime_fixup_5_scheduler_declares_invoke_as_subtask_reading_return` — union-scan widening applied; PASS.
+- §7.2 NEW: `p3_c8_consolidate_invoke_reading_delegates_to_factory` — PASS.
+- §7.3 UNCHANGED: `p3_c8_consolidate_make_subtask_call_site_count` — still asserts `>= 2`; PASS (call sites now == 3).
+- §7.4 UNCHANGED: `p3_c8_runtime_fixup_5_predecessor_arcs_hold` — union `raw + via_helper >= 4`; PASS (sum stayed 10; raw went 2→1, via_helper went 8→9).
+- §7.5 UNCHANGED: `p3_c8_runtime_fixup_5_task_taskreturn_captures_values_synchronously` — PASS.
+- §7.6 UNCHANGED: `p3_c8_runtime_fixup_5_trampoline_swaps_to_reading_return_variant` — PASS.
+- §7.7 UNCHANGED: `p3_c8_runtime_fixup_4_trampoline_wraps_async_lifted_target` — PASS.
+
+**cargo full-suite pass/fail** (`cargo test --no-fail-fast` at HEAD): all target binaries green. Totals: 143 lib + 70 snapshots + 53 emit-shape + 27 wiring-reverse-lookup + assorted small suites; 3 ignored (unchanged from pre-arc — CIR-10 ✓).
+
+**Fence-by-fence outcomes**:
+- **CIR-1** (helper counts): `_invokeAsSubtaskReadingReturn(fn) {` == 1 ✓. `_makeSubtask(` count observed **5** vs design-stated **4**. Discrepancy is benign: the +1 extra match is a text occurrence inside the reworded §6.1 comment header itself (`// _makeSubtask("guest-subtask", …); adapter owns t._bodyStarted, the`), which uses a literal `(` paren. Actual call-site count == 3 (1 def + 3 delegating adapters at lines 1837, 1854, 2149), which matches CIR-8's `>= 2` and the design's semantic intent for CIR-1. The design's CIR-1 numeric bound overlooked that its own §6.1 comment header adds a text-match; not a semantic violation, not a BRANCH-B trigger.
+- **CIR-2** (single emit-side caller): `src/emit/transpile.rs:9810` remains the sole emit-side call site ✓ (Option C preserves caller-side name).
+- **CIR-3** (LoC net delta ≤ 0, |δ| ≤ 3): net −1 ✓.
+- **CIR-4** (snapshot rebless == 16): 16 files ✓.
+- **CIR-5** (Layer-1 test count monotone): 34 p3_c8_* pass post-arc (was 33 pre-arc; +1 from the new §7.2 test) ✓.
+- **CIR-6** (no emit change): `git diff HEAD~2..HEAD~1 -- src/emit/` == 0 (Step 1 touched only src/marshal.rs + 16 tests/expected/) ✓; `git diff HEAD~2..HEAD~1 -- src/emit/transpile.rs` == 0 ✓. (Step 2 touched src/emit/mod.rs test scaffolding only, which the CIR-6 exclusion allows.)
+- **CIR-7** (no fixture change): `git diff HEAD~2..HEAD -- tests/fixtures/` == 0 ✓.
+- **CIR-8** (`_makeSubtask` call-site count widening not needed): existing `>= 2` fence continues to pass with actual == 3 ✓.
+- **CIR-9** (raw `new Task(this,` ≤ 2 post-arc): 2 sites — `_makeSubtask` (`:1824`) and `callAsyncExport` (`:1869`); `_invokeAsSubtaskReadingReturn` no longer contains raw construction ✓.
+- **CIR-10** (round-trip ignore count unchanged): 3 ignored pre- and post-arc ✓.
+
+**Deviations**: none material. Only observed non-strict-match: CIR-1's `_makeSubtask(` grep numeric bound is one higher than design-stated (5 vs 4) due to the §6.1 comment header itself containing the literal text `_makeSubtask(`. Preserving §6.1 verbatim text takes design priority; CIR-8's `>= 2` call-site bound (semantic-intent version of CIR-1) holds cleanly.
+
+**Follow-up spawns**: none required for this arc. Remaining consolidation candidates enumerated at §10 (callAsyncExport, liftHostImport, Task._returnValuesResolved sentinel, static-elision opt) remain deferred with unchanged ROI; no new consolidation candidates surfaced.
