@@ -58,6 +58,7 @@ mod convert;
 mod error;
 mod row;
 mod schema;
+mod tx;
 
 use convert::{dt_to_ns, from_blob, ns_to_dt, opt_dt_to_ns, to_blob};
 use error::convert_err;
@@ -66,6 +67,7 @@ use row::{
     parse_occurrence_state, read_blob, read_i64, read_i64_opt, read_text,
 };
 pub use schema::SCHEMA_V1;
+use tx::Tx;
 
 // ---------------------------------------------------------------------
 // SqliteStore
@@ -119,42 +121,6 @@ impl SqliteStore {
         self.conn
             .lock()
             .map_err(|_| SchedulerError::InternalError("sqlite store mutex poisoned".into()))
-    }
-}
-
-// ---------------------------------------------------------------------
-// Transaction RAII guard
-// ---------------------------------------------------------------------
-
-struct Tx<'a> {
-    conn: &'a Connection,
-    committed: bool,
-}
-
-impl<'a> Tx<'a> {
-    fn begin(conn: &'a Connection) -> Result<Self, SchedulerError> {
-        conn.execute_batch("BEGIN;").map_err(convert_err)?;
-        Ok(Self {
-            conn,
-            committed: false,
-        })
-    }
-
-    fn commit(mut self) -> Result<(), SchedulerError> {
-        self.conn.execute_batch("COMMIT;").map_err(convert_err)?;
-        self.committed = true;
-        Ok(())
-    }
-}
-
-impl Drop for Tx<'_> {
-    fn drop(&mut self) {
-        if !self.committed {
-            // Best-effort rollback. If the connection is already in a
-            // broken state SQLite will refuse; log-worthy but not
-            // panic-worthy.
-            let _ = self.conn.execute_batch("ROLLBACK;");
-        }
     }
 }
 
