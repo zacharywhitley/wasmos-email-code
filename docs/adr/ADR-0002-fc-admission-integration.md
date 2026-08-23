@@ -522,8 +522,13 @@ Bounded, ordered. Each is a separate PR.
     `wasmos-policy.fc` (with static_grants), FC re-issues a
     workload token (with static_grants), wasmos runs fc-admission,
     workload starts.
-12. `docs/adr/ADR-0003-artifact-fetch-interface.md` (proposed) if the
-    `host:artifact-fetch` shape warrants its own ADR.
+12. ~~`docs/adr/ADR-0003-artifact-fetch-interface.md` (proposed) if the
+    `host:artifact-fetch` shape warrants its own ADR.~~ **Superseded by
+    `docs/adr/ADR-0028-artifact-service-interface.md`** — that ADR
+    introduces `host:artifact-service@0.2.0` as the runtime name-based
+    sibling to `host:artifact-fetch@0.1.0` (admission digest-based).
+    The `host:artifact-fetch` shape itself did not warrant a separate
+    ADR; the runtime surface did.
 
 **Cross-repo / operational:**
 
