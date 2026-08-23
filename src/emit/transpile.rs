@@ -5706,6 +5706,32 @@ fn emit_transpile_instantiate(
                 g = prim.global_ci,
                 k = js_string(&key)
             )?;
+            // Phase C C8-runtime-fixup-8 — Touch-point C-follow. Alias
+            // every SIBLING core-instance in this scope to the same
+            // scheduler so `_bridgeEndpoint`'s
+            // `srcSchedulers.get(srcInstance)` initial lookup succeeds
+            // for any instance in the scope (not just the scope primary).
+            // Fixes a latent handle-collision defect surfaced during
+            // fixup-8 round-trip: the fallback scan in `_bridgeEndpoint`
+            // matches by handle number alone, so when two schedulers
+            // both hold handle 1, the scan picks the wrong pair.
+            // Registering sibling aliases makes the initial `get()` hit
+            // the correct scheduler by identity, bypassing the fallback.
+            if let Ok(scope) = wiring.scope(scope_path) {
+                for local_idx in 0..scope.core_instances.len() {
+                    let local_u32 = local_idx as u32;
+                    if let Ok(sib_g) = wiring.global_ci(scope_path, local_u32) {
+                        if sib_g == prim.global_ci {
+                            continue;
+                        }
+                        writeln!(
+                            out,
+                            "    _schedulers.set(_instances[{sib_g}], _schedulers.get(_instances[{prim_g}]));",
+                            prim_g = prim.global_ci
+                        )?;
+                    }
+                }
+            }
         }
         // Primary alias — every top-level wrapper text in
         // emit_transpile_instantiate below reads `_scheduler.X()`
@@ -5717,6 +5743,16 @@ fn emit_transpile_instantiate(
             out,
             "    const _scheduler = _schedulers.get(_instances[{primary_global_idx}]);"
         )?;
+        // Phase C C8-runtime-fixup-8 — Touch-point C. Register this
+        // instantiation's scheduler map with the module-scope
+        // `_liveSchedulerMaps` registry so `_liftFuture`'s bridged-
+        // endpoint fallback at src/marshal.rs:136 can locate
+        // `_waitables` entries whose handles are passed through
+        // `taskReturn` at fixup-7's OUTER trampoline dispatch. Gated on
+        // `ctx.async_surface_seen` via the surrounding `if` block —
+        // sync-only fixtures emit no _schedulers map and thus no
+        // registration.
+        writeln!(out, "    _registerSchedulers(_schedulers);")?;
     }
 
     // PR3.5a Open Q #1 — post-instance driver bind. Mirrors the
@@ -6731,24 +6767,32 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
     match prim {
         WitPrimType::Scalar { byte_size, float, .. } => match (byte_size, float) {
             (1, _) => "{ copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
-                    serialize: (m, val, dst) => _writeU8(m, dst, val) }"
+                    serialize: (m, val, dst) => _writeU8(m, dst, val), \
+                    deserialize: (m, ptr) => _readU8(m, ptr) }"
                 .to_string(),
             (2, _) => "{ copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
-                    serialize: (m, val, dst) => _writeU16(m, dst, val) }"
+                    serialize: (m, val, dst) => _writeU16(m, dst, val), \
+                    deserialize: (m, ptr) => _readU16(m, ptr) }"
                 .to_string(),
             (4, false) => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
-                    serialize: (m, val, dst) => _writeU32(m, dst, val) }"
+                    serialize: (m, val, dst) => _writeU32(m, dst, val), \
+                    deserialize: (m, ptr) => _readU32(m, ptr) }"
                 .to_string(),
             (4, true) => "{ copy: (m, src, dst) => _writeF32(m, dst, _readF32(m, src)), \
-                    serialize: (m, val, dst) => _writeF32(m, dst, val) }"
+                    serialize: (m, val, dst) => _writeF32(m, dst, val), \
+                    deserialize: (m, ptr) => _readF32(m, ptr) }"
                 .to_string(),
             (8, false) => "{ copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
-                    serialize: (m, val, dst) => _writeU64(m, dst, val) }"
+                    serialize: (m, val, dst) => _writeU64(m, dst, val), \
+                    deserialize: (m, ptr) => _readU64(m, ptr) }"
                 .to_string(),
             (8, true) => "{ copy: (m, src, dst) => _writeF64(m, dst, _readF64(m, src)), \
-                    serialize: (m, val, dst) => _writeF64(m, dst, val) }"
+                    serialize: (m, val, dst) => _writeF64(m, dst, val), \
+                    deserialize: (m, ptr) => _readF64(m, ptr) }"
                 .to_string(),
-            _ => "{ copy: () => {}, serialize: () => {} }".to_string(),
+            _ => "{ copy: () => {}, serialize: () => {}, \
+                    deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled Scalar byte_size at fixup-8\"); } }"
+                .to_string(),
         },
         // Phase C C6g / C6i — aggregate payload with resolvable byte layout.
         // Emits a symmetric memcpy pair (`copy` for memory-to-memory
@@ -6758,29 +6802,75 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         // src/marshal.rs:880 can allocate a slot that fits the payload
         // (C6i lifted the C6g `size <= 8` cap — the runtime now reads
         // elemDesc.size / elemDesc.align with 8/8 fallbacks).
-        WitPrimType::RecordPod { size, align, .. } => format!(
-            "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
-                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
-                size: {size}, align: {align} }}"
-        ),
+        //
+        // Phase C C8-runtime-fixup-8 — Touch-point A. `RecordPod`
+        // widens with a `deserialize` closure per BRANCH-B.compound-in-arc:
+        // when the aggregate is a uniform-width u32 or u64 slot tuple
+        // (`align == 4 && size == flat_slots * 4` or `align == 8 &&
+        // size == flat_slots * 8`), emit an inline per-field lift as an
+        // indexable object literal (`{ 0: _readU32(m, ptr + 0),
+        // 1: _readU32(m, ptr + 4), ... }`) so the round-trip drivers'
+        // `value?.[0]` / `value?.[1]` accessors resolve correctly for
+        // fixtures 46 (8-byte u32 pair) and 47 (12-byte u32 triple).
+        // Non-uniform aggregates fall back to a fail-loud throw per C6b
+        // discipline — a follow-up fixup lands per-field type-aware
+        // synthesis once the walker carries field-type info.
+        WitPrimType::RecordPod { size, align, flat_slots } => {
+            let deserialize = if *align == 4 && *flat_slots > 0 && *size == *flat_slots * 4 {
+                let mut fields = String::from("({ ");
+                for i in 0..*flat_slots {
+                    let off = i * 4;
+                    fields.push_str(&format!("{i}: _readU32(m, ptr + {off}), "));
+                }
+                fields.push_str("})");
+                format!("(m, ptr) => {fields}")
+            } else if *align == 8 && *flat_slots > 0 && *size == *flat_slots * 8 {
+                let mut fields = String::from("({ ");
+                for i in 0..*flat_slots {
+                    let off = i * 8;
+                    fields.push_str(&format!("{i}: _readU64(m, ptr + {off}), "));
+                }
+                fields.push_str("})");
+                format!("(m, ptr) => {fields}")
+            } else {
+                format!(
+                    "(m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: \
+                     unhandled RecordPod (size={size}, align={align}, flat_slots={flat_slots}) at fixup-8\"); }}"
+                )
+            };
+            format!(
+                "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
+                    serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                    deserialize: {deserialize}, \
+                    size: {size}, align: {align} }}"
+            )
+        }
         WitPrimType::RecordAggregate { size, align } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
                 serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: \
+                 unhandled RecordAggregate (size={size}, align={align}) at fixup-8\"); }}, \
                 size: {size}, align: {align} }}"
         ),
         WitPrimType::Variant { size, align, .. } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
                 serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: \
+                 unhandled Variant (size={size}, align={align}) at fixup-8\"); }}, \
                 size: {size}, align: {align} }}"
         ),
         WitPrimType::Flags { size, align } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
                 serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: \
+                 unhandled Flags (size={size}, align={align}) at fixup-8\"); }}, \
                 size: {size}, align: {align} }}"
         ),
         WitPrimType::Enum { size, align, .. } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
                 serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: \
+                 unhandled Enum (size={size}, align={align}) at fixup-8\"); }}, \
                 size: {size}, align: {align} }}"
         ),
         // Phase C C6j — pointer-carrying payloads gain a copyCross
@@ -6792,17 +6882,23 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         WitPrimType::String => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                                 copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                     _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
-                                serialize: () => {}, size: 8, align: 4 }".to_string(),
+                                serialize: () => {}, \
+                                deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled String at fixup-8 (no _liftString helper in scope)\"); }, \
+                                size: 8, align: 4 }".to_string(),
         WitPrimType::ListPod { elem_size, elem_align } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                 copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                     _copyListPod(srcMem, srcOff, dstMem, dstOff, dstRealloc, {elem_size}, {elem_align}), \
-                serialize: () => {{}}, size: 8, align: 4 }}"
+                serialize: () => {{}}, \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: unhandled ListPod at fixup-8\"); }}, \
+                size: 8, align: 4 }}"
         ),
         WitPrimType::ListOfString => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                                         copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                             _copyListOfString(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
-                                        serialize: () => {}, size: 8, align: 4 }".to_string(),
+                                        serialize: () => {}, \
+                                        deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled ListOfString at fixup-8\"); }, \
+                                        size: 8, align: 4 }".to_string(),
         WitPrimType::ListOfHandleStringTuple {
             handle_first,
             handle_borrow,
@@ -6811,18 +6907,24 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                 copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx) => \
                     _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, {handle_first}, {handle_borrow}, {handle_resource_scope_idx}, srcScopeIdx, dstScopeIdx), \
-                serialize: () => {{}}, size: 8, align: 4 }}"
+                serialize: () => {{}}, \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: unhandled ListOfHandleStringTuple at fixup-8\"); }}, \
+                size: 8, align: 4 }}"
         ),
         WitPrimType::ListOfStringStringTuple => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                                                    copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                                        _copyListOfStringStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
-                                                   serialize: () => {}, size: 8, align: 4 }".to_string(),
+                                                   serialize: () => {}, \
+                                                   deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled ListOfStringStringTuple at fixup-8\"); }, \
+                                                   size: 8, align: 4 }".to_string(),
         WitPrimType::ResultListErr { elem_size, elem_align, err_size, size, align, disc_size, payload_off, .. } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
                 copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                     _copyResultListErr(srcMem, srcOff, dstMem, dstOff, dstRealloc, \
                                        {elem_size}, {elem_align}, {err_size}, {disc_size}, {payload_off}), \
-                serialize: () => {{}}, size: {size}, align: {align} }}"
+                serialize: () => {{}}, \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: unhandled ResultListErr at fixup-8\"); }}, \
+                size: {size}, align: {align} }}"
         ),
         // Phase C C6h — error-context handle. Structurally a 4-byte
         // u32; `copy` is a verbatim same-memory u32 memcpy (writer
@@ -6833,7 +6935,9 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         WitPrimType::ErrorContext => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
                                         copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                             _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff), \
-                                        serialize: () => {}, size: 4, align: 4 }".to_string(),
+                                        serialize: () => {}, \
+                                        deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled ErrorContext at fixup-8\"); }, \
+                                        size: 4, align: 4 }".to_string(),
         // Phase C C6h-follow-2 — list<error-context>. Outer header
         // (ptr, len) at 8/4; body per-element 4-byte handles. `copy`
         // is a same-memory 8-byte header memcpy (fine — same-scope
@@ -6846,12 +6950,15 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         WitPrimType::ListOfErrorContext => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                                               copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                                   _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
-                                              serialize: () => {}, size: 8, align: 4 }".to_string(),
+                                              serialize: () => {}, \
+                                              deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled ListOfErrorContext at fixup-8\"); }, \
+                                              size: 8, align: 4 }".to_string(),
         // Remaining pointer-carrying arms (Handle, Aggregate, Endpoint)
         // still degrade to the no-op stub — cross-memory handle
         // translation and generic-aggregate transfer are deferred to
         // C6k / a later arc. See docs/design-async-phase-c6j-*.md §Follow-up.
-        _ => "{ copy: () => {}, serialize: () => {} }".to_string(),
+        _ => "{ copy: () => {}, serialize: () => {}, \
+                deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled prim type (Handle/Aggregate/Endpoint) at fixup-8\"); } }".to_string(),
     }
 }
 
@@ -8233,6 +8340,29 @@ fn resolve_realloc_export_name(scope: &ScopeWiring, core_func_idx: u32) -> Resul
     }))
 }
 
+/// Phase C C8-runtime-fixup-8 — resolve the (instance_index, export_name)
+/// pair for a realloc core-func. Under the imported-memory pattern
+/// (fixtures 45-47 runtime WATs), the canon-lift's `(realloc …)` option
+/// aliases to an export on the MAIN core module while the `(memory …)`
+/// option aliases to a memory-host core module — the two instances
+/// differ. `resolve_realloc_export_name` returns only the export name;
+/// this sibling helper additionally surfaces the source instance index
+/// so `ScopePrimary` can emit `_scopeRealloc[k]` sourcing realloc from
+/// the correct instance (not the memory-host, which lacks cabi_realloc).
+fn resolve_realloc_alias(
+    scope: &ScopeWiring,
+    core_func_idx: u32,
+) -> Option<(u32, String)> {
+    let prov = scope.core_func_provenance.get(core_func_idx as usize)?;
+    match prov {
+        CoreFuncProv::Alias {
+            instance_index,
+            export_name,
+        } => Some((*instance_index, export_name.clone())),
+        _ => None,
+    }
+}
+
 // ============================================================
 //  Phase 2h — per-scope memory/realloc + cross-scope trampolines
 // ============================================================
@@ -8264,15 +8394,22 @@ fn scope_key_str(scope_path: &[u32]) -> String {
 /// (scalar-only scopes with no memory-touching lifts).
 #[derive(Debug, Clone)]
 struct ScopePrimary {
-    /// Global core-instance index backing this scope's memory/realloc.
+    /// Global core-instance index backing this scope's memory.
     global_ci: u32,
     /// Export name for `WebAssembly.Memory` on that core-instance.
     /// `None` if the scope has no memory-touching canon-lifts and
     /// falls back to the naive `"memory"` export name at emit time.
     memory_export_name: Option<String>,
-    /// Export name for `cabi_realloc` on that core-instance.
+    /// Export name for `cabi_realloc` on the REALLOC-hosting core-instance.
     /// `None` triggers the naive fallback (`cabi_realloc || realloc`).
     realloc_export_name: Option<String>,
+    /// Phase C C8-runtime-fixup-8 — global core-instance index that
+    /// actually EXPORTS the realloc function. Under the imported-memory
+    /// pattern (fixture 45-47 runtime WATs), the canon-lift's memory
+    /// option points to a memory-host module while its realloc option
+    /// points to the MAIN module — the two live on different global
+    /// core-instance indices. When `None`, defaults to `global_ci`.
+    realloc_global_ci: Option<u32>,
 }
 
 /// Walk every scope and detect its primary — the memory+realloc source
@@ -8298,17 +8435,25 @@ fn detect_scope_primaries(
                     }) = scope.core_memory_provenance.get(mem_idx as usize)
                     {
                         let g = wiring.global_ci(scope_path, *instance_index)?;
-                        let realloc_name = options
+                        // Phase C C8-runtime-fixup-8 — resolve realloc's
+                        // source instance separately from memory's under
+                        // the imported-memory pattern where the two live
+                        // on different core instances.
+                        let (realloc_name, realloc_g) = options
                             .realloc_core_index
-                            .and_then(|f_idx| {
-                                resolve_realloc_export_name(scope, f_idx)
+                            .and_then(|f_idx| resolve_realloc_alias(scope, f_idx))
+                            .and_then(|(inst_idx, name)| {
+                                wiring
+                                    .global_ci(scope_path, inst_idx)
                                     .ok()
-                                    .flatten()
-                            });
+                                    .map(|rg| (Some(name), Some(rg)))
+                            })
+                            .unwrap_or((None, None));
                         chosen = Some(ScopePrimary {
                             global_ci: g,
                             memory_export_name: Some(export_name.clone()),
                             realloc_export_name: realloc_name,
+                            realloc_global_ci: realloc_g,
                         });
                         break;
                     }
@@ -8334,23 +8479,27 @@ fn detect_scope_primaries(
                         // Realloc: try to find an aliased realloc-like
                         // export on the same instance (via canon
                         // functions or by naming convention).
-                        let realloc_name = scope
+                        let (realloc_name, realloc_g) = scope
                             .canon_functions
                             .iter()
                             .find_map(|cf| match cf {
                                 CanonFunctionWiring::Lift { options, .. } => options
                                     .realloc_core_index
-                                    .and_then(|f_idx| {
-                                        resolve_realloc_export_name(scope, f_idx)
-                                            .ok()
-                                            .flatten()
-                                    }),
+                                    .and_then(|f_idx| resolve_realloc_alias(scope, f_idx)),
                                 _ => None,
-                            });
+                            })
+                            .and_then(|(inst_idx, name)| {
+                                wiring
+                                    .global_ci(scope_path, inst_idx)
+                                    .ok()
+                                    .map(|rg| (Some(name), Some(rg)))
+                            })
+                            .unwrap_or((None, None));
                         chosen = Some(ScopePrimary {
                             global_ci: g,
                             memory_export_name: Some(export_name.clone()),
                             realloc_export_name: realloc_name,
+                            realloc_global_ci: realloc_g,
                         });
                         break;
                     }
@@ -8368,6 +8517,7 @@ fn detect_scope_primaries(
                             global_ci: g,
                             memory_export_name: None,
                             realloc_export_name: None,
+                            realloc_global_ci: None,
                         });
                         break;
                     }
@@ -8410,15 +8560,20 @@ fn emit_scope_primary_registry(
             ),
             None => format!("_instances[{g}].memory", g = prim.global_ci),
         };
+        // Phase C C8-runtime-fixup-8 — realloc may live on a DIFFERENT
+        // core-instance than memory under the imported-memory pattern.
+        // Source realloc from `realloc_global_ci` when the detector
+        // resolved a distinct instance; fall back to `global_ci` for
+        // legacy same-instance shapes.
+        let rlc_g = prim.realloc_global_ci.unwrap_or(prim.global_ci);
         let rlc_expr = match &prim.realloc_export_name {
             Some(name) => format!(
-                "_instances[{g}][{k}] || _instances[{g}].cabi_realloc || _instances[{g}].realloc",
-                g = prim.global_ci,
+                "_instances[{rlc_g}][{k}] || _instances[{rlc_g}].cabi_realloc || _instances[{rlc_g}].realloc"
+                ,
                 k = js_string(name)
             ),
             None => format!(
-                "_instances[{g}].cabi_realloc || _instances[{g}].realloc",
-                g = prim.global_ci
+                "_instances[{rlc_g}].cabi_realloc || _instances[{rlc_g}].realloc"
             ),
         };
         writeln!(
@@ -9768,6 +9923,18 @@ fn emit_cross_scope_trampoline_body(
                             // stay sound. See design docs/design-async-phase-
                             // c8-runtime-fixup-7.md §1 + §7 BRANCH-B for the
                             // OUTER contract rationale.
+                            // Phase C C8-runtime-fixup-8 piggyback E —
+                            // dead-else elision. The sig-form Endpoint
+                            // arm has two branches: `canon_lower_async_endpoint`
+                            // (INNER, above) and `src_scope_path.is_empty()`
+                            // (OUTER, below). Since `canon_lower_async_endpoint`
+                            // reduces to `!src_scope_path.is_empty() && Endpoint`
+                            // and we ARE inside the Endpoint branch, the two
+                            // guards are exhaustive — the pre-fixup-7
+                            // `else { return _bridgeEndpoint(...) }` arm is
+                            // unreachable. Replaced with an emit-time
+                            // `unreachable!(...)` to enforce the invariant
+                            // at codegen rather than at runtime.
                             if src_scope_path.is_empty() {
                                 writeln!(
                                     &mut return_stmts,
@@ -9785,15 +9952,10 @@ fn emit_cross_scope_trampoline_body(
                                 )?;
                                 writeln!(&mut return_stmts, "        return 0;")?;
                             } else {
-                                writeln!(
-                                    &mut return_stmts,
-                                    "        return _bridgeEndpoint(_schedulers, \
-                                     _instances[{dst_g}], _retH, _schedulers, \
-                                     _instances[{src_g}], {side_lit_lit}, {elem_desc});",
-                                    dst_g = dst_global_ci,
-                                    src_g = src_g,
-                                    side_lit_lit = js_string(side_lit),
-                                )?;
+                                unreachable!(
+                                    "sig-form Endpoint arm: canon_lower_async_endpoint || src_scope_path.is_empty() \
+                                     are exhaustive under Endpoint context — the trailing else is dead post-fixup-7"
+                                );
                             }
                         }
                     }
@@ -10502,6 +10664,14 @@ fn emit_cross_scope_trampoline_body_ctx(
                     )?;
                     writeln!(&mut return_stmts, "        return 0;")?;
                 } else if src_scope_path.is_empty() {
+                    // Phase C C8-runtime-fixup-8 piggyback E — dead-else
+                    // elision (symmetric with sig-form Touch-point E).
+                    // `canon_lower_async_endpoint` = `!src_scope_path.is_empty()
+                    // && Endpoint`; combined with `src_scope_path.is_empty()`
+                    // below, the two guards are exhaustive under Endpoint
+                    // context — the pre-fixup-7 `else { return _bridgeEndpoint(...) }`
+                    // arm is unreachable and is elided (`unreachable!()` below).
+                    //
                     // Phase C C8-runtime-fixup-7 — OUTER trampoline
                     // (root scope, ctx-form path — the ONLY path reached
                     // for top-level exports via `maybe_wrap_top_level_export`
@@ -10544,15 +10714,10 @@ fn emit_cross_scope_trampoline_body_ctx(
                     )?;
                     writeln!(&mut return_stmts, "        return 0;")?;
                 } else {
-                    writeln!(
-                        &mut return_stmts,
-                        "        return _bridgeEndpoint(_schedulers, \
-                         _instances[{dst_g}], _retH, _schedulers, \
-                         _instances[{src_g}], {side_lit_lit}, {elem_desc});",
-                        dst_g = dst_global_ci,
-                        src_g = src_g,
-                        side_lit_lit = js_string(side_lit),
-                    )?;
+                    unreachable!(
+                        "ctx-form Endpoint arm: canon_lower_async_endpoint || src_scope_path.is_empty() \
+                         are exhaustive under Endpoint context — the trailing else is dead post-fixup-7"
+                    );
                 }
             } else {
                 // Direct return (single flat slot). The value comes

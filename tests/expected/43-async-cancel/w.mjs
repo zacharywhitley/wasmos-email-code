@@ -116,6 +116,14 @@ const _futureTable = _makeHandleTable();
 const _streamTable = _makeHandleTable();
 const _errCtxTable = _makeHandleTable();
 
+// Phase C C8-runtime-fixup-8 — module-scope registry of scheduler
+// maps so `_liftFuture` can fall back to per-scheduler waitables when
+// a bridged endpoint handle is passed through the async return path.
+// See docs/design-async-phase-c8-runtime-fixup-8.md §4 Touch-point B
+// for the full rationale and lifetime bounds.
+const _liveSchedulerMaps = [];
+const _registerSchedulers = (schedulers) => { _liveSchedulerMaps.push(schedulers); };
+
 class ErrorContext extends Error {
     constructor(message) { super(message ?? ""); this.name = "ErrorContext"; }
     debugMessage() { return this.message; }
@@ -135,7 +143,63 @@ function _lowerErrorContext(err) {
 function _liftFuture(handle) {
     if (handle === 0) return Promise.resolve(undefined);
     try { return _futureTable.get(handle); }
-    catch { return Promise.reject(new Error("future#" + handle + " not registered")); }
+    catch { /* fallthrough to bridged-handle waitable scan */ }
+    // Phase C C8-runtime-fixup-8 — bridged-endpoint fallback. Scan every
+    // registered scheduler map's schedulers for a `_waitables` entry
+    // matching this handle; if found, read one element from the bridged
+    // future into a fresh scratch slot in the scheduler's OWN memory and
+    // lift the payload via the `deserialize` closure attached at
+    // waitable-new time (Touch-point B' on Scheduler waitable init below).
+    // `size` / `align` fall back to 8/8 for legacy scalar callers (matches
+    // the cross-scope bridge pump defaults at src/marshal.rs:1019-1020).
+    // C6b fail-loud discipline: if BOTH the module-scope table and every
+    // scheduler's waitables miss, reject with an explicit not-found error
+    // that names both lookup surfaces so a defect surfaces at first use.
+    for (const schedulers of _liveSchedulerMaps) {
+        for (const s of schedulers.values()) {
+            let entry = null;
+            try { entry = s._waitables.get(handle); } catch { continue; }
+            if (!entry) continue;
+            const w = entry.waitable ?? entry;
+            const rec = w?.rec;
+            if (!rec || typeof rec.deserialize !== "function") continue;
+            const _elSize  = rec.size  ?? 8;
+            const _elAlign = rec.align ?? 8;
+            // Under the imported-memory pattern (fixture 45+), the scope
+            // primary may be a memory-host core module that exports memory
+            // but not cabi_realloc; its scheduler's `realloc` is therefore
+            // undefined. Fall back to any sibling scheduler that shares
+            // this memory AND carries a functional realloc (the main
+            // guest module that imports the same page). See design
+            // §5.C-series C5-follow.
+            let allocFn = (typeof s.realloc === "function") ? s.realloc : null;
+            if (!allocFn) {
+                for (const sib of schedulers.values()) {
+                    if (sib === s) continue;
+                    if (sib.memory === s.memory && typeof sib.realloc === "function") {
+                        allocFn = sib.realloc;
+                        break;
+                    }
+                }
+            }
+            if (!allocFn) {
+                return Promise.reject(new Error(
+                    "bridged future#" + handle +
+                    " lift failed: no scheduler with matching memory carries a functional realloc"
+                ));
+            }
+            const scratch = allocFn(0, 0, _elAlign, _elSize);
+            return s.futureRead(handle, scratch, 1).then((r) => {
+                if (r.closed || r.aborted) {
+                    throw new Error("bridged future#" + handle + " closed/aborted before payload arrived");
+                }
+                return rec.deserialize(s.memory, scratch);
+            });
+        }
+    }
+    return Promise.reject(new Error(
+        "future handle " + handle + " not found in _futureTable or any scheduler._waitables"
+    ));
 }
 function _lowerFuture(p) {
     const promise = (p && typeof p.then === "function") ? p : Promise.resolve(p);
@@ -1119,12 +1183,22 @@ class Scheduler {
     // register both under the scheduler's unified _waitables table, and
     // return the two handles as a two-element array.
     futureNew(elemDesc) {
+        // Phase C C8-runtime-fixup-8 — Touch-point B'.2. Stash the full
+        // elemDesc surface (`deserialize` / `size` / `align`) alongside
+        // `copy` on the waitable record so `_liftFuture`'s bridged-handle
+        // fallback at src/marshal.rs:136 can lift the payload from the
+        // scratch pointer via `w.rec.deserialize(mem, scratch)`. Existing
+        // `w.rec.copy(...)` call sites at futureRead/futureWrite/
+        // streamRead/streamWrite are unchanged.
         const readable = Object.assign(new Waitable(WK_FUTURE_READ), {
             side: "readable",
             rec: {
                 state: "open",
                 pending: null,             // { ptr, cap, resolve } | null
                 copy: elemDesc.copy,       // memory -> memory rendezvous copy
+                deserialize: elemDesc.deserialize,
+                size: elemDesc.size,
+                align: elemDesc.align,
             },
         });
         const writable = Object.assign(new Waitable(WK_FUTURE_WRITE), {
@@ -1133,6 +1207,9 @@ class Scheduler {
                 state: "open",
                 pending: null,
                 copy: elemDesc.copy,
+                deserialize: elemDesc.deserialize,
+                size: elemDesc.size,
+                align: elemDesc.align,
             },
         });
         readable.peer = writable;
@@ -1205,12 +1282,20 @@ class Scheduler {
     // Per-side pending slots are named `pendingRead` / `pendingWrite`
     // to keep the rendezvous match self-describing.
     streamNew(elemDesc) {
+        // Phase C C8-runtime-fixup-8 — Touch-point B'.2. Symmetric with
+        // futureNew: stash `deserialize` / `size` / `align` alongside
+        // `copy` so a future `_liftStream` bridged-handle fallback (not
+        // yet plumbed — no round-trip fixture exercises it in this arc)
+        // has the same field surface as _liftFuture.
         const readable = Object.assign(new Waitable(WK_STREAM_READ), {
             side: "readable",
             rec: {
                 state: "open",
                 pendingRead: null,        // { ptr, cap, resolve } | null
                 copy: elemDesc.copy,      // memory -> memory rendezvous copy
+                deserialize: elemDesc.deserialize,
+                size: elemDesc.size,
+                align: elemDesc.align,
             },
         });
         const writable = Object.assign(new Waitable(WK_STREAM_WRITE), {
@@ -1219,6 +1304,9 @@ class Scheduler {
                 state: "open",
                 pendingWrite: null,       // { ptr, n, resolve } | null
                 copy: elemDesc.copy,
+                deserialize: elemDesc.deserialize,
+                size: elemDesc.size,
+                align: elemDesc.align,
                 closedCode: 0,
             },
         });
