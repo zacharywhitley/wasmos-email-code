@@ -184,8 +184,7 @@ use wasmos_sql_types::value::Value;
 
 use crate::store::{ChronosStore, JobsFilter};
 use crate::types::{
-    AttemptOutcome, Datetime, ExecutionResult, ExecutionState, JobId, JobState, OccurrenceState,
-    PageRequest,
+    AttemptOutcome, ExecutionState, JobId, JobState, OccurrenceState, PageRequest,
 };
 
 /// The read capability rows are checked against under the row-level
@@ -1098,56 +1097,9 @@ fn parse_uuid(s: &str) -> Result<Uuid, ProjectionError> {
     })
 }
 
-fn dt_to_int_value(dt: Datetime) -> Value {
-    let ns = dt
-        .seconds
-        .saturating_mul(1_000_000_000)
-        .saturating_add(i64::from(dt.nanoseconds));
-    Value::S64(ns)
-}
+mod convert;
 
-/// Kebab-case string matching the [`OccurrenceState`] serde
-/// representation.
-fn occurrence_state_str(s: OccurrenceState) -> &'static str {
-    match s {
-        OccurrenceState::Pending => "pending",
-        OccurrenceState::Eligible => "eligible",
-        OccurrenceState::Claimed => "claimed",
-        OccurrenceState::Running => "running",
-        OccurrenceState::RetryWait => "retry-wait",
-        OccurrenceState::Succeeded => "succeeded",
-        OccurrenceState::Failed => "failed",
-        OccurrenceState::Skipped => "skipped",
-        OccurrenceState::Cancelled => "cancelled",
-        OccurrenceState::Expired => "expired",
-        OccurrenceState::Blocked => "blocked",
-    }
-}
-
-/// Kebab-case string matching the [`ExecutionState`] serde
-/// representation.
-fn execution_state_str(s: ExecutionState) -> &'static str {
-    match s {
-        ExecutionState::Pending => "pending",
-        ExecutionState::Claimed => "claimed",
-        ExecutionState::Running => "running",
-        ExecutionState::Succeeded => "succeeded",
-        ExecutionState::Failed => "failed",
-        ExecutionState::Cancelled => "cancelled",
-        ExecutionState::Expired => "expired",
-    }
-}
-
-/// Discriminant for the terminal-result column. `None` before the
-/// execution reaches a terminal state; otherwise `"success"` or
-/// `"failure"` matching the [`ExecutionResult`] variant.
-fn result_kind_value(result: Option<&ExecutionResult>) -> Value {
-    match result {
-        Some(ExecutionResult::Success(_)) => Value::String("success".into()),
-        Some(ExecutionResult::Failure(_)) => Value::String("failure".into()),
-        None => Value::Null,
-    }
-}
+use convert::{dt_to_int_value, execution_state_str, occurrence_state_str, result_kind_value};
 
 #[cfg(test)]
 mod tests {
@@ -1156,11 +1108,11 @@ mod tests {
 
     use crate::store::InMemoryStore;
     use crate::types::{
-        occurrence_id, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, DeliveryPolicy,
-        ExecutionIdentity, InvocationTarget, JobPolicies, JobSpec, LocalityPolicy,
-        MisfirePolicy, Occurrence, OnceSchedule, PlacementFallback, PlacementPolicy,
-        PrincipalKind, PrincipalRef, RetentionPolicy, RetryPolicy, Schedule, ServiceTarget,
-        TimeoutPolicy,
+        occurrence_id, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, Datetime,
+        DeliveryPolicy, ExecutionIdentity, ExecutionResult, InvocationTarget, JobPolicies,
+        JobSpec, LocalityPolicy, MisfirePolicy, Occurrence, OnceSchedule, PlacementFallback,
+        PlacementPolicy, PrincipalKind, PrincipalRef, RetentionPolicy, RetryPolicy, Schedule,
+        ServiceTarget, TimeoutPolicy,
     };
 
     fn scan_ctx(schema: &str, relation: &str) -> ScanRequest {
