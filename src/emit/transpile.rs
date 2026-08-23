@@ -2764,6 +2764,7 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
     fn walk_instance_decls<'d>(
         decls: &[CITD<'d>],
         outer_scopes: &[&DefinedMap],
+        outer_funcs: &[&HashMap<u32, WitSig>],
     ) -> (
         HashMap<String, WitPrimType>,
         HashMap<String, WitSig>,
@@ -2818,6 +2819,25 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                             let target = &outer_scopes[n - cnt];
                             if let Some(p) = target.get(index).cloned() {
                                 inner_defined.insert(inner_ti, p);
+                            }
+                        }
+                        // C6m §Q7 — an outer Type alias may target a
+                        // func-type defined at the outer scope
+                        // (`(type $produce_ty (func async (result ...)))`).
+                        // Without also carrying the WitSig into
+                        // `inner_funcs`, a subsequent Export{Func(fidx)}
+                        // decl that points at this alias's inner index
+                        // finds nothing → `boundary_sigs` for the
+                        // instance-wrapped import stays empty → cross-
+                        // scope trampoline falls through to Phase 2g's
+                        // identity shim. Mirror the outer func_stack
+                        // lookup here.
+                        let fn_cnt = *count as usize;
+                        let fn_n = outer_funcs.len();
+                        if fn_cnt >= 1 && fn_cnt <= fn_n {
+                            let target = &outer_funcs[fn_n - fn_cnt];
+                            if let Some(sig) = target.get(index).cloned() {
+                                inner_funcs.insert(inner_ti, sig);
                             }
                         }
                     }
@@ -3147,12 +3167,23 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                             // the direct enclosing scope's type space.
                             let outer_scopes: Vec<&DefinedMap> =
                                 defined_stack.iter().collect();
+                            let outer_funcs_ref: Vec<&HashMap<u32, WitSig>> =
+                                func_stack.iter().collect();
                             let (type_exports, func_exports) =
-                                walk_instance_decls(decls, &outer_scopes);
+                                walk_instance_decls(decls, &outer_scopes, &outer_funcs_ref);
                             // Register Func exports as boundary sigs
                             // under `<ns>#<fname>` — matches the
                             // canonical-ABI export name mangling used
                             // by the emitter's from-exports bags.
+                            //
+                            // C6m §Q7 keying contract — the consumer-
+                            // side lookup at `emit_cross_scope_func_ref`
+                            // reaches this key via `boundary_sig_lookup_keys`
+                            // which returns `[bare, "{ns}#{fname}", ...]`;
+                            // any drift in this key shape MUST be
+                            // mirrored in that helper or instance-
+                            // wrapped boundaries silently degrade to
+                            // Phase 2g's identity shim.
                             for (fname, sig) in &func_exports {
                                 let key = format!("{ns}#{fname}");
                                 scope.boundary_sigs.insert(key, sig.clone());
@@ -3165,7 +3196,13 @@ fn extract_boundary_sigs_all_scopes(bytes: &[u8], w: &mut Wiring) -> Result<()> 
                                 .insert(*ci_idx, type_exports);
                         }
                     }
-                    // Also handle direct Func imports.
+                    // Also handle direct Func imports. Keyed under
+                    // bare `entry.name.name` (no `ns#` prefix — there
+                    // is no enclosing instance-import namespace).
+                    // C6m §Q7 keying contract — `boundary_sig_lookup_keys`
+                    // yields the bare key FIRST so this direct-func
+                    // path preserves fixture 4A's byte-identical hit
+                    // on iteration 1.
                     for entry in reader.into_iter().flatten() {
                         if let ComponentTypeRef::Func(fidx) = entry.ty {
                             if let Some(sig) = funcs.get(&fidx).cloned() {
@@ -4203,6 +4240,110 @@ fn resolve_comp_func_to_wit(
     }
 }
 
+/// C6m §Q7 — canonical `boundary_sigs` lookup keys for a consumer-side
+/// FromExports bag entry. Returns the bare core-export name FIRST
+/// (matches direct-func imports keyed at extraction as bare `fname` —
+/// see `transpile.rs:3172`), followed by any `"{ns}#{fname}"` shape
+/// derivable from the bag entry's core-func provenance chain — matches
+/// instance-wrapped imports keyed at extraction as
+/// `format!("{ns}#{fname}")` (see `transpile.rs:3157`).
+///
+/// The walk is intentionally scope-local (not `resolve_comp_func_to_wit`
+/// which chases past Import boundaries to WIT-world ancestry). The
+/// extractor mints its `"{ns}#{fname}"` keys AT the scope whose
+/// ComponentImportSection carries the Instance-typed decl — so the
+/// consumer-side symmetric lookup needs to walk to THAT scope's
+/// AliasedFromInstance → Import { name: ns } and stop there. Chasing
+/// further would step out of the extractor's key namespace.
+///
+/// The chain shape handled:
+/// 1. `CoreFuncProv::Alias { .. }` — chase through the source instance's
+///    FromExports entries until we reach a `Lower` (bounded, same-scope).
+/// 2. `CoreFuncProv::Lower { component_func_index }` — inspect the
+///    referenced `CompFuncProv` at the same scope:
+///    a. `AliasedFromInstance { component_instance_index, name }` —
+///       inspect `CompInstanceProv` at the same scope: if
+///       `Import { name: ns, .. }`, emit `"{ns}#{name}"`.
+///    b. `Import { import_index }` — direct-func import; already
+///       covered by the bare-first key. No additional key needed.
+/// 3. Any other provenance shape (resource canon, async intrinsic,
+///    Lift) — no additional key.
+///
+/// See fixture 45 (instance-wrapped, `_bag["produce"] = _instances[0]["produce"]`
+/// at scope `[1]`, where scope `[1]`'s `(import "prod" (instance ...))` mints
+/// key `"prod#produce"`) vs fixture 4A (direct-func import, bare `"produce"`).
+fn boundary_sig_lookup_keys(
+    _tree: &ComponentTree,
+    wiring: &Wiring,
+    scope_path: &[u32],
+    core_func_index: u32,
+    bare_dst_ref_name: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = vec![bare_dst_ref_name.to_string()];
+    let Some(scope) = wiring.scopes.get(scope_path) else { return out };
+    // Chase alias chains within the current scope until we hit a
+    // Lower. Bounded — every Alias's source is a prior-defined
+    // core-instance in the same scope, per resolve_core_func_to_wit.
+    let mut current_index: u32 = core_func_index;
+    let lower_comp_func_idx: u32;
+    loop {
+        let Some(cfp) = scope.core_func_provenance.get(current_index as usize) else {
+            return out;
+        };
+        match cfp {
+            CoreFuncProv::Lower { component_func_index } => {
+                lower_comp_func_idx = *component_func_index;
+                break;
+            }
+            CoreFuncProv::Alias { instance_index, export_name } => {
+                let Some(src_ci) = scope.core_instances.get(*instance_index as usize)
+                else {
+                    return out;
+                };
+                match src_ci {
+                    CoreInstanceWiring::FromExports { entries } => {
+                        let Some(entry) = entries
+                            .iter()
+                            .find(|e| e.name == *export_name && e.core_sort == "func")
+                        else {
+                            return out;
+                        };
+                        if entry.index == current_index {
+                            return out;
+                        }
+                        current_index = entry.index;
+                    }
+                    CoreInstanceWiring::Instantiate { .. } => return out,
+                }
+            }
+            _ => return out,
+        }
+    }
+    // Lower's component_func_index → inspect CompFuncProv at same scope.
+    let Some(cprov) = scope.comp_func_provenance.get(lower_comp_func_idx as usize)
+    else {
+        return out;
+    };
+    if let CompFuncProv::AliasedFromInstance {
+        component_instance_index,
+        name,
+    } = cprov
+    {
+        // Look up the target comp-instance's provenance. If it's an
+        // Import in THIS scope, its `name` is the extractor's `ns` for
+        // the `"{ns}#{fname}"` boundary_sigs key.
+        if let Some(cip) = scope
+            .comp_instance_provenance
+            .get(*component_instance_index as usize)
+        {
+            if let CompInstanceProv::Import { name: ns, .. } = cip {
+                out.push(format!("{ns}#{name}"));
+            }
+        }
+    }
+    out
+}
+
 /// Step 4b: chase an instance-typed comp-instance slot's export
 /// back to the set of WIT-space `(ns, fn_name)` pairs. Handles the
 /// six provenance shapes the extractor produces (Import /
@@ -4796,6 +4937,7 @@ fn emit_cross_scope_func_ref(
     current_scope: &[u32],
     boundary_name: &str,
     raw_expr: &str,
+    candidate_keys: &[String],
 ) -> String {
     // Try to extract the (global_ci, name) shape. If the resolved
     // expression is more complex (e.g. a closure), fall back to the
@@ -4842,25 +4984,44 @@ fn emit_cross_scope_func_ref(
     // that IMPORTS the boundary name. wac-plug composed components hide
     // internal iface types from the world; the caller-side nested
     // component's import declaration is the load-bearing WIT-type source.
+    //
+    // C6m §Q7 — try each candidate key in order (bare-first, then the
+    // instance-wrapped `"{ns}#{fname}"` shapes recovered by
+    // `boundary_sig_lookup_keys`). The extractor keys instance-wrapped
+    // imports under `"{ns}#{fname}"` (transpile.rs:3157) but direct
+    // func imports under bare `fname` (transpile.rs:3172); both sides
+    // now converge via the same helper's walk. Bare-first preserves
+    // fixture 4A byte-identical (direct-func case hits on iteration 1).
+    // Fallback to `[dst_ref_name]` for callers (e.g. top-level export
+    // residual reach) that supply an empty candidate list.
+    let fallback_keys: Vec<String>;
+    let keys: &[String] = if candidate_keys.is_empty() {
+        fallback_keys = vec![dst_ref_name.clone()];
+        &fallback_keys
+    } else {
+        candidate_keys
+    };
     for scope_wiring in wiring.scopes.values() {
-        if let Some(sig) = scope_wiring.boundary_sigs.get(&dst_ref_name) {
-            if !sig_needs_trampoline(sig) {
-                return maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring);
+        for key in keys {
+            if let Some(sig) = scope_wiring.boundary_sigs.get(key) {
+                if !sig_needs_trampoline(sig) {
+                    return maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring);
+                }
+                let dst_rep_as_handle =
+                    wiring.rep_as_handle_scopes.contains(&dst_scope);
+                return match emit_cross_scope_trampoline_from_sig(
+                    wiring,
+                    current_scope,
+                    &dst_scope,
+                    dst_global_ci,
+                    &dst_ref_name,
+                    sig,
+                    dst_rep_as_handle,
+                ) {
+                    Ok(t) => t,
+                    Err(_) => maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring),
+                };
             }
-            let dst_rep_as_handle =
-                wiring.rep_as_handle_scopes.contains(&dst_scope);
-            return match emit_cross_scope_trampoline_from_sig(
-                wiring,
-                current_scope,
-                &dst_scope,
-                dst_global_ci,
-                &dst_ref_name,
-                sig,
-                dst_rep_as_handle,
-            ) {
-                Ok(t) => t,
-                Err(_) => maybe_wrap_cross_scope_func(raw_expr, current_scope, wiring),
-            };
         }
     }
 
@@ -6185,6 +6346,25 @@ fn emit_one_core_instance(
                         let raw = resolve_core_func_ref(
                             ctx, tree, wiring, scope_path, e.index,
                         )?;
+                        // C6m §Q7 — pre-compute the boundary_sigs
+                        // lookup keys. The bag entry's resolved
+                        // expression looks like `_instances[G][fname]`
+                        // where `fname` is the source-scope core-
+                        // export name; direct-func imports keyed at
+                        // extraction under bare `fname` hit on
+                        // iteration 1, while instance-wrapped imports
+                        // keyed under `"{ns}#{fname}"` need the walk
+                        // through `resolve_comp_func_to_wit` to
+                        // recover their extractor-side namespace.
+                        let candidate_keys = if let Some((_, bare)) =
+                            extract_simple_alias_ref(&raw)
+                        {
+                            boundary_sig_lookup_keys(
+                                tree, wiring, scope_path, e.index, &bare,
+                            )
+                        } else {
+                            Vec::new()
+                        };
                         emit_cross_scope_func_ref(
                             ctx,
                             wiring,
@@ -6192,6 +6372,7 @@ fn emit_one_core_instance(
                             scope_path,
                             &e.name,
                             &raw,
+                            &candidate_keys,
                         )
                     }
                     "memory" => resolve_core_memory_ref(wiring, scope_path, e.index)?,

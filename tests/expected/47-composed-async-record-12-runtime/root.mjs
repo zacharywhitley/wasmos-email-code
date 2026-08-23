@@ -2016,7 +2016,17 @@ export async function instantiate(imports = {}) {
     // scope [1] core-instance (from-exports) -> _instances[6]
     {
         const _bag = {};
-        _bag["produce"] = ((_fn) => (..._a) => _fn(..._a))(_instances[3]["produce"]);
+        _bag["produce"] = (function() {
+        // Phase 2h cross-scope trampoline: c1 -> c0 :: produce
+        const srcMem = _scopeMem["c1"];
+        const srcRealloc = _scopeRealloc["c1"];
+        const dstMem = _scopeMem["c0"];
+        const dstRealloc = _scopeRealloc["c0"];
+        const _target = _instances[3]["produce"];
+        const _cabiPost = _instances[3]["cabi_post_produce"];
+        const _retH = _target();
+        return _bridgeEndpoint(_schedulers, _instances[3], _retH, _schedulers, _instances[4], "future.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 12), serialize: (m, val, dst) => _copyBytes(m, val, m, dst, 12), size: 12, align: 4 });
+    });
         _instances[6] = _bag;
     }
 

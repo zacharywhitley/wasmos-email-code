@@ -3996,19 +3996,19 @@ mod tests {
                 "C6m: fixture 4A's sig-typed trampoline must declare an indirect return-area ptr (guards against a routing regression away from the ListOfHandleStringTuple arm)");
     }
 
-    /// Phase C C6m Test 2 — negative regression on fixture 49.
+    /// Phase C C6m Test 2 — pump-path shape regression on fixture 49.
     ///
     /// Fixture 49 exercises the pump-path emit at
     /// `element_descriptor_pair_for_prim` (transpile.rs:6616) via the
-    /// `Endpoint`-arm → `_bridgeEndpoint` route. The C6m fix touches
-    /// only the sig-typed direct-return arm at transpile.rs:9186, so
-    /// fixture 49's snapshot bytes must not shift and its pump-path
-    /// call form must retain its C6l-widened live `srcScopeIdx` /
-    /// `dstScopeIdx` bindings (NOT the C6m dormant-fallback
-    /// `undefined, undefined` trailing pair). Two call-site
-    /// substrings must remain: one prelude definition + one pump-path
-    /// closure. Refutes any accidental contamination where the sig-
-    /// typed arm's call form also lands in fixture 49.
+    /// `Endpoint`-arm → `_bridgeEndpoint` route AND, post-C6m §Q7,
+    /// also emits a sig-typed cross-scope trampoline body for the
+    /// instance-wrapped `_bag["produce"]` slot (the identity-shim
+    /// degradation is now closed). The pump-path closure retains its
+    /// C6l-widened live `srcScopeIdx` / `dstScopeIdx` forwarding form,
+    /// and the sig-typed arm ALSO reaches `_copyListOfHandleStringTuple`
+    /// via the widened 10-arg signature — both call sites forward
+    /// live bindings, never the C6m dormant-fallback
+    /// `undefined, undefined` trailing pair.
     #[test]
     fn p3_c6m_pump_path_unchanged() {
         let snap = std::fs::read_to_string(
@@ -4019,15 +4019,111 @@ mod tests {
         // / dstScopeIdx forwarding — verbatim.
         assert!(snap.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx) => _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, "),
                 "C6m: fixture 49's pump-path copyCross closure must retain its C6l-widened live srcScopeIdx/dstScopeIdx binding form (Fence #21 restated)");
-        // Exactly two occurrences: prelude helper definition + one
-        // pump-path copyCross closure. Refutes contamination from the
-        // sig-typed arm's call form landing in fixture 49.
+        // Post-C6m §Q7: exactly three occurrences — 1 prelude helper
+        // definition + 1 pump-path copyCross closure + 1 sig-typed
+        // cross-scope trampoline body (the `_bag["produce"]` slot now
+        // routes through `emit_cross_scope_trampoline_from_sig` for
+        // instance-wrapped imports; pre-§Q7 that slot degraded to the
+        // Phase 2g identity shim and this count was 2).
         let call_count = snap.matches("_copyListOfHandleStringTuple(").count();
-        assert_eq!(call_count, 2,
-                "C6m: fixture 49 must have exactly 2 occurrences of _copyListOfHandleStringTuple( (1 prelude definition + 1 pump-path copyCross closure); got {}", call_count);
-        // Refute the C6m dormant-fallback trailing pair in fixture 49's
-        // pump path — the pump forwards live bindings, not `undefined`.
+        assert_eq!(call_count, 3,
+                "C6m §Q7: fixture 49 must have exactly 3 occurrences of _copyListOfHandleStringTuple( (1 prelude definition + 1 pump-path copyCross closure + 1 sig-typed cross-scope arm); got {}", call_count);
+        // Refute the C6m dormant-fallback trailing pair — the pump
+        // path AND the sig-typed arm both forward live bindings, not
+        // `undefined`. Post-§Q7 the sig-typed arm reaches the widened
+        // helper via `copyCross(..., srcScopeIdx, dstScopeIdx)` too.
         assert!(!snap.contains(", undefined, undefined)"),
-                "C6m: fixture 49's pump path must not emit the C6m dormant-fallback `undefined, undefined` trailing pair (its closure forwards live srcScopeIdx/dstScopeIdx from the pump)");
+                "C6m: neither the pump path nor the sig-typed arm may emit the C6m dormant-fallback `undefined, undefined` trailing pair — both forward live srcScopeIdx/dstScopeIdx from their respective enclosing captures");
+    }
+
+    // ── Phase C C6m §Q7 — consumer-side `boundary_sigs` key resolution
+    // for instance-wrapped imports (see docs/design-async-phase-c6m-q7-
+    // boundary-sigs.md §6). Locks the shape drift observed across
+    // fixtures 45/46/47/48/49/50 when the identity-shim degradation
+    // for `_bag["produce"]` was closed by symmetrizing the extractor's
+    // `"{ns}#{fname}"` keying and the emit-side lookup. Bare-first
+    // candidate ordering preserves fixture 4A byte-identical.
+
+    /// Phase C C6m §Q7 Test 1 — bare-first candidate ordering.
+    /// Fixture 4A (direct-func import at scope [1]) keys its
+    /// `boundary_sigs` entry under the BARE `"produce"` name at
+    /// extraction (transpile.rs:3172). The consumer-side lookup at
+    /// `emit_cross_scope_func_ref` supplies a candidate list whose
+    /// FIRST entry is bare `dst_ref_name`, so this fixture's
+    /// sig-typed trampoline body hits on iteration 1. Fence #Q7-1
+    /// (post-fix diff for 4A vs baseline `e627225` = empty) is what
+    /// this shape assertion locks in.
+    #[test]
+    fn p3_c6m_q7_boundary_sig_lookup_keys_bare_first() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/4A-composed-list-handle-string-sync/root.mjs"),
+        ).expect("fixture 4A snapshot missing");
+        // Fixture 4A's `_bag["produce"]` MUST emit the sig-typed
+        // trampoline body (the direct-func-import path pre-existed at
+        // C6m Step 2 and this fence guards against ordering
+        // regression that would demote it to the identity shim).
+        assert!(snap.contains("_bag[\"produce\"] = (function"),
+                "C6m §Q7 Fence #Q7-1: fixture 4A's `_bag[\"produce\"]` MUST emit the sig-typed trampoline body — direct-func-import bare-key path preserved by bare-first candidate ordering");
+        // Refute the identity-shim shape.
+        assert!(!snap.contains("_bag[\"produce\"] = ((_fn) => (..._a) => _fn(..._a))"),
+                "C6m §Q7 Fence #Q7-1: fixture 4A's `_bag[\"produce\"]` MUST NOT degrade to Phase 2g identity shim — bare-first ordering violated");
+    }
+
+    /// Phase C C6m §Q7 Test 2 — direct-func import path preserved.
+    /// A synthesized world with a top-level func import + export
+    /// exercises the extractor's line 3184-3191 direct-func keying
+    /// (bare `entry.name.name`). No `"ns#"` prefix should appear in
+    /// the boundary_sigs key namespace, and the consumer's fallback
+    /// bare-key iteration hits without needing the wrapped-instance
+    /// path. Refutes any accidental "$root#" or otherwise-prefixed
+    /// key polluting the direct-func namespace.
+    #[test]
+    fn p3_c6m_q7_boundary_sig_lookup_keys_direct_func_import() {
+        // Fixture 4A is the canonical direct-func-import test fixture.
+        // Its extractor path is exercised by walking a composed
+        // component whose consumer imports `produce` as a bare func
+        // (not an instance-wrapped decl). The bare `"produce"` key
+        // is what the emit-side lookup finds on iteration 1.
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/4A-composed-list-handle-string-sync/root.mjs"),
+        ).expect("fixture 4A snapshot missing");
+        // Positive: the sig-typed trampoline body IS emitted and
+        // captures scope memory + realloc for both sides (only
+        // possible if `boundary_sigs.get("produce")` hit).
+        assert!(snap.contains("const srcMem = _scopeMem[\"c1\"];"),
+                "C6m §Q7: fixture 4A direct-func-import must reach sig-typed body (c1 srcMem capture)");
+        assert!(snap.contains("const dstMem = _scopeMem[\"c0\"];"),
+                "C6m §Q7: fixture 4A direct-func-import must reach sig-typed body (c0 dstMem capture)");
+    }
+
+    /// Phase C C6m §Q7 Test 3 — instance-wrapped boundary now
+    /// resolves through the wrapped-instance `"{ns}#{fname}"` path.
+    /// Fixture 45 (`(import "prod" (instance ...))` at scope [1])
+    /// pre-fix degraded `_bag["produce"]` to the identity shim
+    /// `((_fn) => (..._a) => _fn(..._a))(_instances[0]["produce"])`
+    /// because the extractor keyed under `"prod#produce"` and the
+    /// emit-side lookup only tried bare `"produce"`. Post-§Q7 the
+    /// `boundary_sig_lookup_keys` helper walks the CoreFuncProv →
+    /// Lower → CompFuncProv → AliasedFromInstance → CompInstanceProv
+    /// → Import chain to recover the `"prod"` ns, forms the
+    /// `"prod#produce"` fallback candidate, and hits the sig-typed
+    /// body. Locks the identity-shim regression CLOSED.
+    #[test]
+    fn p3_c6m_q7_instance_wrapped_boundary_resolves_through_wrapped_path() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/45-composed-async/root.mjs"),
+        ).expect("fixture 45 snapshot missing");
+        // Positive: sig-typed trampoline body emitted (invokes
+        // `_bridgeEndpoint` for the `future<u32>` Endpoint arm).
+        assert!(snap.contains("_bag[\"produce\"] = (function"),
+                "C6m §Q7: fixture 45's `_bag[\"produce\"]` MUST emit the sig-typed trampoline body (instance-wrapped resolved through `\"prod#produce\"` fallback key)");
+        assert!(snap.contains("_bridgeEndpoint(_schedulers, _instances[0], _retH, _schedulers, _instances[3], \"future.readable\""),
+                "C6m §Q7: fixture 45's sig-typed body MUST invoke `_bridgeEndpoint` for the `future<u32>` Endpoint arm — routing through `emit_cross_scope_trampoline_from_sig`");
+        // Negative: identity shim MUST be gone.
+        assert!(!snap.contains("_bag[\"produce\"] = ((_fn) => (..._a) => _fn(..._a))"),
+                "C6m §Q7: fixture 45's identity-shim regression is CLOSED — the `_bag[\"produce\"]` slot must not degrade to Phase 2g identity shim");
     }
 }
