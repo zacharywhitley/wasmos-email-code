@@ -2048,7 +2048,7 @@ export async function instantiate(imports = {}) {
     // scope [1] core-instance (from-exports) -> _instances[2]
     {
         const _bag = {};
-        _bag["produce"] = (function() {
+        _bag["produce"] = (function(_a0) {
         // Phase 2h cross-scope trampoline: c1 -> c0 :: produce
         const srcMem = _scopeMem["c1"];
         const srcRealloc = _scopeRealloc["c1"];
@@ -2059,7 +2059,9 @@ export async function instantiate(imports = {}) {
         const _target = (...__a) => _dstSch._invokeAsSubtaskReadingReturn(() => _rawTarget(...__a));
         const _cabiPost = _instances[0]["cabi_post_produce"];
         const _retH = _target();
-        return _bridgeEndpoint(_schedulers, _instances[0], _retH, _schedulers, _instances[3], "future.readable", { copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), serialize: (m, val, dst) => _writeU32(m, dst, val) });
+        const _bridged = _bridgeEndpoint(_schedulers, _instances[0], _retH, _schedulers, _instances[3], "future.readable", { copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), serialize: (m, val, dst) => _writeU32(m, dst, val) });
+        _writeU32(srcMem, _a0, _bridged);
+        return 0;
     });
         _instances[2] = _bag;
     }
