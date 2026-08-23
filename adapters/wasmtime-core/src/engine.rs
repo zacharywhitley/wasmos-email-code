@@ -68,7 +68,18 @@ pub struct WasmtimeCoreEngine {
     // See the module-level comment for why store and tables live in
     // separate `RefCell`s.
     pub(crate) store: RefCell<Store<StoreData>>,
-    pub(crate) tables: RefCell<Tables>,
+    // The `RefCell<Tables>` is `Box`ed so its address does not change
+    // when the outer `WasmtimeCoreEngine` (or a container it lives
+    // inside, e.g. `Runtime<WasmtimeCoreEngine>`) is moved on the stack
+    // AFTER a trampoline captured a raw pointer to it via
+    // [`TablesPtr`]. Without the indirection, a return-by-value or
+    // destructuring move (`let (rt, inst) = make(); …`) after
+    // `create_host_func_ext` invalidates the captured pointer and the
+    // memory-mode canon-lower / stream.write / task.return trampolines
+    // see garbage instead of the live handle tables. See the
+    // [`TablesPtr`] safety commentary for the drop-order half of the
+    // invariant.
+    pub(crate) tables: Box<RefCell<Tables>>,
 }
 
 impl WasmtimeCoreEngine {
@@ -96,7 +107,7 @@ impl WasmtimeCoreEngine {
         Ok(Self {
             engine,
             store: RefCell::new(store),
-            tables: RefCell::new(Tables::new()),
+            tables: Box::new(RefCell::new(Tables::new())),
         })
     }
 
@@ -642,8 +653,10 @@ impl HostEngine for WasmtimeCoreEngine {
         //
         // # Safety
         //
-        // The closure captures `TablesPtr` — a raw pointer to
-        // `self.tables`. Soundness relies on two invariants:
+        // The closure captures `TablesPtr` — a raw pointer to the
+        // `RefCell<Tables>` that lives on the HEAP inside
+        // `self.tables` (a `Box<RefCell<Tables>>`). Soundness relies
+        // on three invariants:
         //
         // 1. The closure only runs while the `wasmtime::Func` it
         //    powers is alive. That `Func` is stored inside
@@ -652,7 +665,16 @@ impl HostEngine for WasmtimeCoreEngine {
         //    declaration order — `engine`, then `store`, then
         //    `tables`. So `tables` is still alive when `store` drops,
         //    which is when the last `Func` closure drops.
-        // 2. `RefCell<Tables>` enforces aliasing dynamically; the
+        // 2. The `Box` indirection keeps the pointed-at
+        //    `RefCell<Tables>` at a stable heap address even when the
+        //    outer struct (or an enclosing container such as
+        //    `Runtime<WasmtimeCoreEngine>`) is later moved on the
+        //    stack. Without the `Box`, a return-by-value that follows
+        //    trampoline synthesis would leave the captured pointer
+        //    dangling — the exact failure mode surfaced by the
+        //    m12c async-lift yielding fixture and repaired by
+        //    heap-allocating `tables`.
+        // 3. `RefCell<Tables>` enforces aliasing dynamically; the
         //    trampoline only ever `.borrow()`s or `.borrow_mut()`s
         //    briefly, and the outer engine's tables cell is
         //    deliberately *separate* from its `store` cell (see the
@@ -662,11 +684,14 @@ impl HostEngine for WasmtimeCoreEngine {
         let wt_ty = func_type_to_wasmtime(store.engine(), &ty);
         let ty_owned = ty.clone();
         let cb_captured = callback;
-        // SAFETY: `NonNull::from(&self.tables)` derives from an active
-        // shared reference so the pointer is non-null and well-aligned.
-        // See the doc comment above for why it stays valid for the
-        // captured closure's lifetime.
-        let tables_ptr = TablesPtr(NonNull::from(&self.tables));
+        // SAFETY: `NonNull::from(self.tables.as_ref())` names the
+        // `RefCell<Tables>` LIVING ON THE HEAP inside `self.tables`
+        // (a `Box<RefCell<Tables>>`) — so the pointer stays valid
+        // even if `self` (or an enclosing `Runtime`) is later moved on
+        // the stack. The pointer is non-null and well-aligned by the
+        // Box invariant. See the doc comment above for the drop-order
+        // half of the invariant.
+        let tables_ptr = TablesPtr(NonNull::from(self.tables.as_ref()));
         let func = wasmtime::Func::new(
             &mut *store,
             wt_ty,
@@ -705,8 +730,9 @@ impl HostEngine for WasmtimeCoreEngine {
         let wt_ty = func_type_to_wasmtime(store.engine(), &ty);
         let ty_owned = ty.clone();
         let cb_captured: HostFuncCallbackExt = callback;
-        // SAFETY: same as `create_host_func_ext`.
-        let tables_ptr = TablesPtr(NonNull::from(&self.tables));
+        // SAFETY: same as `create_host_func_ext` — Box-backed
+        // `RefCell<Tables>` gives a stable heap address across moves.
+        let tables_ptr = TablesPtr(NonNull::from(self.tables.as_ref()));
         let func = wasmtime::Func::new(
             &mut *store,
             wt_ty,
@@ -730,8 +756,13 @@ impl HostEngine for WasmtimeCoreEngine {
 /// [`RefCell<Tables>`]. Captured by `create_host_func_ext` trampolines
 /// so they can resolve `wasmcm` handles against the shared tables from
 /// inside a `wasmtime::Func::new` closure (which requires
-/// `Send + Sync + 'static`). See [`WasmtimeCoreEngine::create_host_func_ext`]
-/// for the soundness argument.
+/// `Send + Sync + 'static`).
+///
+/// The pointee lives inside a [`Box`] on
+/// [`WasmtimeCoreEngine::tables`], so its address is stable across
+/// moves of the enclosing engine or `Runtime`. See
+/// [`WasmtimeCoreEngine::create_host_func_ext`] for the full
+/// soundness argument.
 #[derive(Copy, Clone)]
 struct TablesPtr(NonNull<RefCell<Tables>>);
 
