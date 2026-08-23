@@ -1613,12 +1613,22 @@ class Scheduler {
     // register both under the scheduler's unified _waitables table, and
     // return the two handles as a two-element array.
     futureNew(elemDesc) {
+        // Phase C C8-runtime-fixup-8 — Touch-point B'.2. Stash the full
+        // elemDesc surface (`deserialize` / `size` / `align`) alongside
+        // `copy` on the waitable record so `_liftFuture`'s bridged-handle
+        // fallback at src/marshal.rs:136 can lift the payload from the
+        // scratch pointer via `w.rec.deserialize(mem, scratch)`. Existing
+        // `w.rec.copy(...)` call sites at futureRead/futureWrite/
+        // streamRead/streamWrite are unchanged.
         const readable = Object.assign(new Waitable(WK_FUTURE_READ), {
             side: "readable",
             rec: {
                 state: "open",
                 pending: null,             // { ptr, cap, resolve } | null
                 copy: elemDesc.copy,       // memory -> memory rendezvous copy
+                deserialize: elemDesc.deserialize,
+                size: elemDesc.size,
+                align: elemDesc.align,
             },
         });
         const writable = Object.assign(new Waitable(WK_FUTURE_WRITE), {
@@ -1627,6 +1637,9 @@ class Scheduler {
                 state: "open",
                 pending: null,
                 copy: elemDesc.copy,
+                deserialize: elemDesc.deserialize,
+                size: elemDesc.size,
+                align: elemDesc.align,
             },
         });
         readable.peer = writable;
@@ -1699,12 +1712,20 @@ class Scheduler {
     // Per-side pending slots are named `pendingRead` / `pendingWrite`
     // to keep the rendezvous match self-describing.
     streamNew(elemDesc) {
+        // Phase C C8-runtime-fixup-8 — Touch-point B'.2. Symmetric with
+        // futureNew: stash `deserialize` / `size` / `align` alongside
+        // `copy` so a future `_liftStream` bridged-handle fallback (not
+        // yet plumbed — no round-trip fixture exercises it in this arc)
+        // has the same field surface as _liftFuture.
         const readable = Object.assign(new Waitable(WK_STREAM_READ), {
             side: "readable",
             rec: {
                 state: "open",
                 pendingRead: null,        // { ptr, cap, resolve } | null
                 copy: elemDesc.copy,      // memory -> memory rendezvous copy
+                deserialize: elemDesc.deserialize,
+                size: elemDesc.size,
+                align: elemDesc.align,
             },
         });
         const writable = Object.assign(new Waitable(WK_STREAM_WRITE), {
@@ -1713,6 +1734,9 @@ class Scheduler {
                 state: "open",
                 pendingWrite: null,       // { ptr, n, resolve } | null
                 copy: elemDesc.copy,
+                deserialize: elemDesc.deserialize,
+                size: elemDesc.size,
+                align: elemDesc.align,
                 closedCode: 0,
             },
         });
