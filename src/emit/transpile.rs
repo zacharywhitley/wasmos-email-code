@@ -6731,24 +6731,32 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
     match prim {
         WitPrimType::Scalar { byte_size, float, .. } => match (byte_size, float) {
             (1, _) => "{ copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
-                    serialize: (m, val, dst) => _writeU8(m, dst, val) }"
+                    serialize: (m, val, dst) => _writeU8(m, dst, val), \
+                    deserialize: (m, ptr) => _readU8(m, ptr) }"
                 .to_string(),
             (2, _) => "{ copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
-                    serialize: (m, val, dst) => _writeU16(m, dst, val) }"
+                    serialize: (m, val, dst) => _writeU16(m, dst, val), \
+                    deserialize: (m, ptr) => _readU16(m, ptr) }"
                 .to_string(),
             (4, false) => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
-                    serialize: (m, val, dst) => _writeU32(m, dst, val) }"
+                    serialize: (m, val, dst) => _writeU32(m, dst, val), \
+                    deserialize: (m, ptr) => _readU32(m, ptr) }"
                 .to_string(),
             (4, true) => "{ copy: (m, src, dst) => _writeF32(m, dst, _readF32(m, src)), \
-                    serialize: (m, val, dst) => _writeF32(m, dst, val) }"
+                    serialize: (m, val, dst) => _writeF32(m, dst, val), \
+                    deserialize: (m, ptr) => _readF32(m, ptr) }"
                 .to_string(),
             (8, false) => "{ copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
-                    serialize: (m, val, dst) => _writeU64(m, dst, val) }"
+                    serialize: (m, val, dst) => _writeU64(m, dst, val), \
+                    deserialize: (m, ptr) => _readU64(m, ptr) }"
                 .to_string(),
             (8, true) => "{ copy: (m, src, dst) => _writeF64(m, dst, _readF64(m, src)), \
-                    serialize: (m, val, dst) => _writeF64(m, dst, val) }"
+                    serialize: (m, val, dst) => _writeF64(m, dst, val), \
+                    deserialize: (m, ptr) => _readF64(m, ptr) }"
                 .to_string(),
-            _ => "{ copy: () => {}, serialize: () => {} }".to_string(),
+            _ => "{ copy: () => {}, serialize: () => {}, \
+                    deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled Scalar byte_size at fixup-8\"); } }"
+                .to_string(),
         },
         // Phase C C6g / C6i — aggregate payload with resolvable byte layout.
         // Emits a symmetric memcpy pair (`copy` for memory-to-memory
@@ -6758,29 +6766,75 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         // src/marshal.rs:880 can allocate a slot that fits the payload
         // (C6i lifted the C6g `size <= 8` cap — the runtime now reads
         // elemDesc.size / elemDesc.align with 8/8 fallbacks).
-        WitPrimType::RecordPod { size, align, .. } => format!(
-            "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
-                serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
-                size: {size}, align: {align} }}"
-        ),
+        //
+        // Phase C C8-runtime-fixup-8 — Touch-point A. `RecordPod`
+        // widens with a `deserialize` closure per BRANCH-B.compound-in-arc:
+        // when the aggregate is a uniform-width u32 or u64 slot tuple
+        // (`align == 4 && size == flat_slots * 4` or `align == 8 &&
+        // size == flat_slots * 8`), emit an inline per-field lift as an
+        // indexable object literal (`{ 0: _readU32(m, ptr + 0),
+        // 1: _readU32(m, ptr + 4), ... }`) so the round-trip drivers'
+        // `value?.[0]` / `value?.[1]` accessors resolve correctly for
+        // fixtures 46 (8-byte u32 pair) and 47 (12-byte u32 triple).
+        // Non-uniform aggregates fall back to a fail-loud throw per C6b
+        // discipline — a follow-up fixup lands per-field type-aware
+        // synthesis once the walker carries field-type info.
+        WitPrimType::RecordPod { size, align, flat_slots } => {
+            let deserialize = if *align == 4 && *flat_slots > 0 && *size == *flat_slots * 4 {
+                let mut fields = String::from("({ ");
+                for i in 0..*flat_slots {
+                    let off = i * 4;
+                    fields.push_str(&format!("{i}: _readU32(m, ptr + {off}), "));
+                }
+                fields.push_str("})");
+                format!("(m, ptr) => {fields}")
+            } else if *align == 8 && *flat_slots > 0 && *size == *flat_slots * 8 {
+                let mut fields = String::from("({ ");
+                for i in 0..*flat_slots {
+                    let off = i * 8;
+                    fields.push_str(&format!("{i}: _readU64(m, ptr + {off}), "));
+                }
+                fields.push_str("})");
+                format!("(m, ptr) => {fields}")
+            } else {
+                format!(
+                    "(m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: \
+                     unhandled RecordPod (size={size}, align={align}, flat_slots={flat_slots}) at fixup-8\"); }}"
+                )
+            };
+            format!(
+                "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
+                    serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                    deserialize: {deserialize}, \
+                    size: {size}, align: {align} }}"
+            )
+        }
         WitPrimType::RecordAggregate { size, align } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
                 serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: \
+                 unhandled RecordAggregate (size={size}, align={align}) at fixup-8\"); }}, \
                 size: {size}, align: {align} }}"
         ),
         WitPrimType::Variant { size, align, .. } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
                 serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: \
+                 unhandled Variant (size={size}, align={align}) at fixup-8\"); }}, \
                 size: {size}, align: {align} }}"
         ),
         WitPrimType::Flags { size, align } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
                 serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: \
+                 unhandled Flags (size={size}, align={align}) at fixup-8\"); }}, \
                 size: {size}, align: {align} }}"
         ),
         WitPrimType::Enum { size, align, .. } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
                 serialize: (m, val, dst) => _copyBytes(m, val, m, dst, {size}), \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: \
+                 unhandled Enum (size={size}, align={align}) at fixup-8\"); }}, \
                 size: {size}, align: {align} }}"
         ),
         // Phase C C6j — pointer-carrying payloads gain a copyCross
@@ -6792,17 +6846,23 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         WitPrimType::String => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                                 copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                     _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
-                                serialize: () => {}, size: 8, align: 4 }".to_string(),
+                                serialize: () => {}, \
+                                deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled String at fixup-8 (no _liftString helper in scope)\"); }, \
+                                size: 8, align: 4 }".to_string(),
         WitPrimType::ListPod { elem_size, elem_align } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                 copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                     _copyListPod(srcMem, srcOff, dstMem, dstOff, dstRealloc, {elem_size}, {elem_align}), \
-                serialize: () => {{}}, size: 8, align: 4 }}"
+                serialize: () => {{}}, \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: unhandled ListPod at fixup-8\"); }}, \
+                size: 8, align: 4 }}"
         ),
         WitPrimType::ListOfString => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                                         copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                             _copyListOfString(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
-                                        serialize: () => {}, size: 8, align: 4 }".to_string(),
+                                        serialize: () => {}, \
+                                        deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled ListOfString at fixup-8\"); }, \
+                                        size: 8, align: 4 }".to_string(),
         WitPrimType::ListOfHandleStringTuple {
             handle_first,
             handle_borrow,
@@ -6811,18 +6871,24 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                 copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx) => \
                     _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, {handle_first}, {handle_borrow}, {handle_resource_scope_idx}, srcScopeIdx, dstScopeIdx), \
-                serialize: () => {{}}, size: 8, align: 4 }}"
+                serialize: () => {{}}, \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: unhandled ListOfHandleStringTuple at fixup-8\"); }}, \
+                size: 8, align: 4 }}"
         ),
         WitPrimType::ListOfStringStringTuple => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                                                    copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                                        _copyListOfStringStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
-                                                   serialize: () => {}, size: 8, align: 4 }".to_string(),
+                                                   serialize: () => {}, \
+                                                   deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled ListOfStringStringTuple at fixup-8\"); }, \
+                                                   size: 8, align: 4 }".to_string(),
         WitPrimType::ResultListErr { elem_size, elem_align, err_size, size, align, disc_size, payload_off, .. } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, {size}), \
                 copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                     _copyResultListErr(srcMem, srcOff, dstMem, dstOff, dstRealloc, \
                                        {elem_size}, {elem_align}, {err_size}, {disc_size}, {payload_off}), \
-                serialize: () => {{}}, size: {size}, align: {align} }}"
+                serialize: () => {{}}, \
+                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: unhandled ResultListErr at fixup-8\"); }}, \
+                size: {size}, align: {align} }}"
         ),
         // Phase C C6h — error-context handle. Structurally a 4-byte
         // u32; `copy` is a verbatim same-memory u32 memcpy (writer
@@ -6833,7 +6899,9 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         WitPrimType::ErrorContext => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
                                         copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                             _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff), \
-                                        serialize: () => {}, size: 4, align: 4 }".to_string(),
+                                        serialize: () => {}, \
+                                        deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled ErrorContext at fixup-8\"); }, \
+                                        size: 4, align: 4 }".to_string(),
         // Phase C C6h-follow-2 — list<error-context>. Outer header
         // (ptr, len) at 8/4; body per-element 4-byte handles. `copy`
         // is a same-memory 8-byte header memcpy (fine — same-scope
@@ -6846,12 +6914,15 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         WitPrimType::ListOfErrorContext => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                                               copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                                   _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
-                                              serialize: () => {}, size: 8, align: 4 }".to_string(),
+                                              serialize: () => {}, \
+                                              deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled ListOfErrorContext at fixup-8\"); }, \
+                                              size: 8, align: 4 }".to_string(),
         // Remaining pointer-carrying arms (Handle, Aggregate, Endpoint)
         // still degrade to the no-op stub — cross-memory handle
         // translation and generic-aggregate transfer are deferred to
         // C6k / a later arc. See docs/design-async-phase-c6j-*.md §Follow-up.
-        _ => "{ copy: () => {}, serialize: () => {} }".to_string(),
+        _ => "{ copy: () => {}, serialize: () => {}, \
+                deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled prim type (Handle/Aggregate/Endpoint) at fixup-8\"); } }".to_string(),
     }
 }
 
