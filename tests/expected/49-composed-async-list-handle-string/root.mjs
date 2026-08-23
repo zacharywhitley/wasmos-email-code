@@ -1368,6 +1368,24 @@ class Scheduler {
         finally { this._currentTaskRef = prev; _ambientTask = prevAmbient; }
     }
 
+    // Phase C C8-runtime-fixup-4 — cross-scope guest re-entry subtask.
+    // Wraps a synchronous call into a peer-scope async-lifted export in
+    // a fresh Task so the callee's synchronous `[task-return]` (dispatched
+    // via its own scope-local bag arrow -> this Scheduler.taskReturn ->
+    // `this._currentTaskRef ?? _ambientTask`) resolves to THIS subtask,
+    // not the outer callAsyncExport-owned ambient. Mirrors the boundary
+    // discipline of beginHostImportSubtask (§C6c) but is synchronous —
+    // wasm->wasm re-entry does not go through the async host-import shim.
+    _invokeAsSubtask(fn) {
+        const parent = this._currentTaskRef ?? _ambientTask;
+        const t = new Task(this, parent, "guest-subtask");
+        this.tasks.add(t);
+        t.state = STATE_STARTED;
+        t._bodyStarted = true;
+        try { return this._withCurrentTask(t, fn); }
+        finally { if (t.state !== STATE_DROPPED) t.dropSelf(); }
+    }
+
     // Async-lifted export entry — called from _exports[name] wrapper
     // at C5a. Not wired at C3.
     async callAsyncExport(coreFn, flatArgs, liftReturn) {
@@ -2037,7 +2055,9 @@ export async function instantiate(imports = {}) {
         const srcRealloc = _scopeRealloc["c1"];
         const dstMem = _scopeMem["c0"];
         const dstRealloc = _scopeRealloc["c0"];
-        const _target = _instances[0]["produce"];
+        const _rawTarget = _instances[0]["produce"];
+        const _dstSch = _lookupScheduler(_schedulers, _instances[0]) ?? _scheduler;
+        const _target = (...__a) => _dstSch._invokeAsSubtask(() => _rawTarget(...__a));
         const _cabiPost = _instances[0]["cabi_post_produce"];
         const _retH = _target();
         return _bridgeEndpoint(_schedulers, _instances[0], _retH, _schedulers, _instances[3], "future.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx) => _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, true, false, 0, srcScopeIdx, dstScopeIdx), serialize: () => {}, size: 8, align: 4 });
@@ -2080,7 +2100,9 @@ export async function instantiate(imports = {}) {
         const srcRealloc = _scopeRealloc["root"];
         const dstMem = _scopeMem["c1"];
         const dstRealloc = _scopeRealloc["c1"];
-        const _target = _instances[3]["do-work"];
+        const _rawTarget = _instances[3]["do-work"];
+        const _dstSch = _lookupScheduler(_schedulers, _instances[3]) ?? _scheduler;
+        const _target = (...__a) => _dstSch._invokeAsSubtask(() => _rawTarget(...__a));
         const _cabiPost = _instances[3]["cabi_post_do-work"];
         const _retH = _target();
         return _bridgeEndpoint(_schedulers, _instances[3], _retH, _schedulers, _instances[0], "future.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx) => _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, true, false, 0, srcScopeIdx, dstScopeIdx), serialize: () => {}, size: 8, align: 4 });
