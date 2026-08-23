@@ -124,8 +124,12 @@ pub use signing::{AuditRecord, SecureLogEntry, SigningAuditLog, SigningSecureLog
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::boxed::Box;
+    use alloc::string::{String, ToString};
+    use alloc::vec::Vec;
+    use wasmos_bootstrap_log::BootstrapLog;
     use wasmos_capability::{
-        Provider, ProviderId, ProviderProvenance, ProviderRegistry,
+        CapabilityId, Provider, ProviderId, ProviderProvenance, ProviderRegistry,
     };
     use wasmos_machine::BootstrapCapabilities;
 
