@@ -428,9 +428,46 @@ Cascade-hold acceptance:
 
 6. **Every prior fixup-N witness continues to pass**. `cargo test --lib p3_c8_runtime_fixup_1_ p3_c8_runtime_fixup_2_ p3_c8_runtime_fixup_3_ p3_c8_runtime_fixup_4_ p3_c8_runtime_fixup_5_ p3_c8_runtime_fixup_6_ p3_c8_runtime_fixup_7_ p3_c8_runtime_fixup_8_ 2>&1 | rg 'test result: ok\.'` count matches or exceeds the pre-arc baseline.
 
-## §8. POST-VERIFY OUTCOME
+## §8. POST-VERIFY OUTCOME (scout arc, batch 9 arc-1)
 
-*(empty placeholder — filled in by the arc's implement step after landing)*
+Scout pass ran BEFORE implement fan-out to resolve the 5 open questions carried in the design's §Open Questions block. All five have concrete answers keyed to the current tree (`main` @ `04471da`); one carries a partial fence that scopes the implement branch selection.
+
+**Q1 — `element_descriptor_pair_for_aggregate` naming**: `does-not-exist` — confirmed. `grep -n "fn element_descriptor_pair" src/emit/transpile.rs` returns exactly one match: `element_descriptor_pair_for_prim` at `src/emit/transpile.rs:6730`. `git log -S "element_descriptor_pair_for_aggregate" --oneline` returns only `d46d0e7` (this design doc itself), so the name has NEVER existed as source. §4.5's existing note already flags this correctly. Implementer should not attempt to import / reference `_for_aggregate` anywhere — the widening lands at the single `_for_prim` site whose `WitPrimType` enum already carries both scalar and aggregate arms (`RecordPod`, `RecordAggregate`, `Variant`, `Flags`, `Enum`, `String`, list variants, `ErrorContext`, `Endpoint`, `Aggregate` fallback).
+
+**Q2 — Driver-side lift shape for `RecordPod` deserialize closure**: `lifted-tuple-or-object (NOT Uint8Array)` — verified by direct read of all three driver scripts.
+
+- `tests/roundtrip/run-composed-async-scalar.mjs:83` — `if (value !== 42) { … }` → scalar u32 driver expects a plain JS number.
+- `tests/roundtrip/run-composed-async-record-pod.mjs:77-79` — `const x = Array.isArray(value) ? value[0] : value?.[0] ?? value?.x; const y = Array.isArray(value) ? value[1] : value?.[1] ?? value?.y; if (x !== 42 || y !== 100) { … }` → driver accepts `[42, 100]` (array), `{ 0: 42, 1: 100 }` (indexable), OR `{ x: 42, y: 100 }` (property object). It does NOT accept a raw `Uint8Array` — `Array.isArray(Uint8Array)` is `false`, `Uint8Array[0]` would yield the LOW byte `42` on little-endian but `Uint8Array[1]` would yield the SECOND byte (`0`), failing the `y !== 100` check.
+- `tests/roundtrip/run-composed-async-record-12.mjs:78-81` — identical three-field pattern (`x/y/z`), same shape constraints.
+
+**Implication for BRANCH selection**: BRANCH-A's §4 code sketch on line 116-118 (`deserialize: (m, ptr) => { const _b = new Uint8Array(size); _b.set(new Uint8Array(m.buffer, ptr, size)); return _b; }`) DOES NOT satisfy the record-fixture drivers as written. The implement batch MUST land BRANCH-B.compound-in-arc for the two record fixtures (emit an inline `{ 0: _readU32(m, ptr + 0), 1: _readU32(m, ptr + 4) }` shape or equivalent per-field lift) OR fall back to BRANCH-B'.defer-to-fixup-9-compound and land only the scalar u32 round-trip in this arc. The scalar u32 fixture is unambiguously green under BRANCH-A because the driver assertion is a plain `!==` scalar compare.
+
+**Q3 — `_liftListPod` (and per-list `_lift*` helpers) status**: `does-not-exist` — HIGH forward risk for the `ListPod` / `ListOfString` / `ListOfHandleStringTuple` / `ListOfStringStringTuple` / `ListOfErrorContext` / `ResultListErr` arms. `grep -n "_liftListPod\|_liftList\|_lift" src/marshal.rs` returns only three lift helpers: `_liftErrorContext` (`src/marshal.rs:125`), `_liftFuture` (`:136`), `_liftStream` (`:146`). No `_liftListPod`, no `_liftList`, no `_liftString` accessible at marshal.rs's evaluation point (the emit-side wrapper text uses `_readString(m, p, len)` at `src/marshal.rs:37`, but no ptr/len-header-taking wrapper exists).
+
+**Fence impact for THIS arc**: `LOW` — none of the three round-trip fixtures (45 scalar u32, 46 record-pod-8, 47 record-12) exercise a list/string payload. The design's §4.5 table correctly marks all list arms as `HIGH` coverage-risk with `no current round-trip`, and the fallback-throw arm (`throw new Error("elemDesc.deserialize fallback: unhandled prim type <name>")`) preserves the C6b fail-loud discipline for any list payload reaching the fallback path at runtime. Implementer MAY safely emit the throw-stub for all list arms in this arc and defer the helper synthesis to fixup-9 or later. Do NOT attempt to synthesize `_liftListPod` in-arc — that expands scope and touches marshal.rs prelude authoring, which is out-of-arc.
+
+**Q4 — `JS_P3_HANDLE_TABLES` constant name**: `does-not-exist` — the correct constant is `JS_RUNTIME`. `grep -n "pub const JS_P3_" src/marshal.rs` returns exactly two matches: `JS_P3_WAITABLES` at `:915` and `JS_P3_SCHEDULER` at `:1175`. Neither houses the handle-tables prelude. The handle-tables triple (`_futureTable`, `_streamTable`, `_errCtxTable` at `src/marshal.rs:116-118`), plus the `_liftFuture` / `_liftStream` / `_liftErrorContext` bodies at `:125-156`, all live inside `JS_RUNTIME` (declared at `src/marshal.rs:7`).
+
+**Doc correction for Layer-1 test #2** (design §6 test list, item 2): the test spec reads `crate::marshal::JS_P3_HANDLE_TABLES` — this MUST be updated to `crate::marshal::JS_RUNTIME` at implement-time. Same correction applies to any Layer-3 lint referencing that identifier. Emit-anchor selection is unaffected — Touch-point B lands inside the string body of `JS_RUNTIME`, not inside `JS_P3_WAITABLES` or `JS_P3_SCHEDULER`. Suggested implement-batch action: on the fixup-8 test insertion, use `assert!(crate::marshal::JS_RUNTIME.contains("_liveSchedulerMaps") && crate::marshal::JS_RUNTIME.contains("elemDesc.deserialize(s.memory, scratch)"))` for the test-2 body.
+
+**Q5 — `_registerSchedulers` emit-gate recommendation**: `async_surface_seen` — the ONLY available gate; `has_cross_scope_endpoint` does not exist on the Ctx struct.
+
+- `grep -n "async_surface_seen: bool" src/emit/mod.rs` returns `:334` (`pub async_surface_seen: bool`), populated by `Ctx::build_with` at `:439-457`.
+- `grep -rn "has_cross_scope_endpoint" src/` returns ZERO matches. No boolean predicate under that name (nor near-synonyms `has_cross_scope`, `cross_scope_seen`, `endpoint_seen`) exists on any emit-context struct.
+
+**Rebless-surface impact**: BOUNDED — the `_registerSchedulers(_schedulers);` one-liner emits INSIDE the same `if ctx.async_surface_seen { … }` block at `src/emit/transpile.rs:5688` that already emits `const _schedulers = new Map();`. `grep -l "_schedulers = new Map" tests/expected/*/root.mjs` returns exactly 11 root.mjs files (fixtures 45, 46, 46-composed-async-record-pod-runtime, 47, 47-composed-async-record-12-runtime, 48, 49, 49-composed-async-error-context, 50, 51, 52). Every fixture that gains the `_registerSchedulers` line ALREADY has the `_schedulers` map, so the +1 line delta lands exactly in the same set §5.F1 already earmarked for rebless. No non-composed async fixture is collaterally reblessed. Under a hypothetical `has_cross_scope_endpoint` gate the impact would be identical (all 11 fixtures cross scopes; the gate would be a strict subset of `async_surface_seen && !scope_primaries.is_empty()`), so there is no reblesses-avoided win from synthesizing a tighter gate in-arc. Recommendation stands: use `async_surface_seen`, matching the existing block-level gate.
+
+**Additional finding (bonus)**: The design's §4 Touch-point B comment includes `// NOTE: futureNew currently stashes only \`copy\` on rec` — verified directly at `src/marshal.rs` (Scheduler class body, `futureNew`/`streamNew` rec-init). The B'.1 (`elemDesc: elemDesc,`) or B'.2 (extract fields alongside `copy`) coupling is REAL and CANNOT be skipped — §5.C5's `p3_c8_runtime_fixup_8_scheduler_stashes_full_elem_desc` witness is load-bearing. Implementer must land Touch-point B' coupled with Touch-point B; landing B without B' leaves `w.rec.deserialize` undefined at fallback-lift time.
+
+### Design-fence status
+
+**Design-fence status: partial-fenced at Q2 — implement batch MAY fan out, but under a CONSTRAINED branch matrix**:
+
+1. BRANCH-A (all three round-trips green with Uint8Array `deserialize` for RecordPod) is **REFUTED** by Q2. Drivers do not accept Uint8Array; scalar comparisons on `value !== 42` for the record fixtures would fail with mismatched shape.
+2. BRANCH-B.compound-in-arc (inline per-field lift closures for RecordPod / RecordAggregate arms) is the **PREFERRED** landing. Emit `deserialize: (m, ptr) => ({ 0: _readU32(m, ptr + 0), 1: _readU32(m, ptr + 4) })` for the 8-byte tuple and analogous three-field for the 12-byte. Driver acceptance at `run-composed-async-record-pod.mjs:77-79` covers indexable-object shape (`value?.[0]`).
+3. BRANCH-B'.defer-to-fixup-9-compound is the **FALLBACK** if compound-in-arc destabilizes fixture snapshots — land only the scalar u32 fixture, cite fixup-9 on the two record-fixture `#[ignore]` messages.
+
+Q1 / Q3 / Q4 / Q5 impose zero additional fences on the implement batch beyond the doc corrections noted above (Q4's `JS_P3_HANDLE_TABLES` → `JS_RUNTIME` rename in the Layer-1 test list; Q3's list-arm fallback-throw discipline).
 
 ### Branch taken
 
