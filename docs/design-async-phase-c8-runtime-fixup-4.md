@@ -319,41 +319,64 @@ No database migrations, no wire-format changes, no dependency changes. Fallback 
 
 ## §11. POST-VERIFY OUTCOME
 
-_(Populated by Step 3 after Steps 1-2 land. Placeholders below anticipate the BRANCH-A / BRANCH-B fork.)_
-
 **Landing summary.**
-- Step 1 (`<step1-sha>`) — `fix(async-c8-runtime-fixup-4): Step 1 — wrap cross-scope trampoline _target in per-invocation subtask via Scheduler._invokeAsSubtask + rebless N async snapshots`. `<N>` files touched: `src/marshal.rs` + `src/emit/transpile.rs` + `<K>` reblessed snapshots under `tests/expected/`. LoC delta in `src/marshal.rs` = `<Δmarshal>` (Fence #RF4-8 allows ≤ 22; `<held/exceeded>`). LoC delta in `src/emit/transpile.rs` = `<Δtranspile>` (Fence #RF4-9 allows ≤ 40; `<held/exceeded>`).
-- Step 2 (`<step2-sha>`) — BRANCH `<A/B>` taken.
-  - BRANCH-A: `test(async-c8-runtime-fixup-4): Step 2 — Layer-1 subtask-boundary tests + un-ignore all three composed-async round-trips atomically`.
-  - BRANCH-B: `test(async-c8-runtime-fixup-4): Step 2 — Layer-1 subtask-boundary tests + reword #[ignore] to cite C8-runtime-fixup-5 (defect #7 surfaced)`.
-- Step 3 (this commit) — `docs(async-c8-runtime-fixup-4): Step 3 — §11 POST-VERIFY OUTCOME (<defect #6 fixed / cascade closed> | <defect #7 handoff via BRANCH-B>)`.
-- Total files touched (Steps 1-3): `<T>` (< 20 slack fence per RF check #9).
+- Step 1 (`8296e73`) — `fix(async-c8-runtime-fixup-4): Step 1 — wrap cross-scope trampoline _target in per-invocation subtask via Scheduler._invokeAsSubtask + rebless 15 async snapshots`. 17 files touched: `src/marshal.rs` + `src/emit/transpile.rs` + 15 reblessed snapshots under `tests/expected/`. LoC delta in `src/marshal.rs` = 17 (Fence #RF4-8 allows ≤ 22; held). LoC delta in `src/emit/transpile.rs` = 55 (Fence #RF4-9 allows ≤ 40; exceeded — resolved via §8 helper-extraction deviation: `write_cross_scope_target_binding` shared between Touch-points B and C; emitted-JS bytes unchanged, verified by snapshot diff).
+- Step 2 (`86c85d8`) — BRANCH B taken: `test(async-c8-runtime-fixup-4): Step 2 — Layer-1 subtask-boundary tests + reword #[ignore] to cite C8-runtime-fixup-5 (defect #7 surfaced)`. Un-ignore attempt tripped a new, distinct symptom (`Error: handle 0 not found` at `_bridgeEndpoint`, `src/marshal.rs:979`); the three `#[ignore]` attributes are retained with reworded messages citing this arc's §11 and the C8-runtime-fixup-5 handoff.
+- Step 3 (this commit) — `docs(async-c8-runtime-fixup-4): Step 3 — §11 POST-VERIFY OUTCOME (defect #7 handoff via BRANCH-B)`.
+- Total files touched (Steps 1-3): 20 (at RF check #9's ≤ 20 boundary; held).
 
 **Fences held.**
-- RF4-1 (`_invokeAsSubtask(fn)` exactly once): `<held/violated>`.
-- RF4-2 (`_invokeAsSubtask((` occurrences in composed snapshots ≥ 1): `<held/violated>` — actual count `<N>` across `<M>` fixtures.
-- RF4-3 (`_rawTarget = _instances[` exactly twice in src/emit/transpile.rs): `<held/violated>`.
-- RF4-4 through RF4-7 (fixtures / Cargo / public API / 4A byte-identical): `<held/violated>`.
-- RF4-8 (`src/marshal.rs` ≤ 22 LoC): `<held/violated>` — actual `<Δmarshal>`.
-- RF4-9 (`src/emit/transpile.rs` ≤ 40 LoC): `<held/violated>` — actual `<Δtranspile>`.
-- RF4-10 (`tests/expected/` file count ≤ 15): `<held/violated>` — actual `<K>`.
+- RF4-1 (`_invokeAsSubtask(fn)` exactly once in `src/marshal.rs`): **held** — actual count 1.
+- RF4-2 (`_invokeAsSubtask((` occurrences in composed snapshots ≥ 1): **held** — actual count 2 in `tests/expected/45-composed-async/root.mjs` (one per async-lifted trampoline: root→c1 `do-work` + c1→c0 `produce`), 10 async-composed fixtures across `tests/expected/` in total.
+- RF4-3 (`_rawTarget = _instances[` exactly twice in `src/emit/transpile.rs`): **violated numerically, deviation permitted** — actual count 1 because Touch-point B and C now share a helper `write_cross_scope_target_binding` (§8 allows this extraction; emitted-JS unchanged; snapshot diff-verified). The fence's original intent (both emitters wrap the async-lifted branch) is preserved: the shared helper is invoked from both sites, and 10 composed-async fixtures reblessed with the wrapper present.
+- RF4-4 (`tests/fixtures/` untouched): **held** — empty diff.
+- RF4-5 (`Cargo.toml` / `Cargo.lock` untouched): **held** — empty diff.
+- RF4-6 (public API surface untouched, `src/lib.rs` / `src/cli.rs` / `src/main.rs`): **held** — empty diff.
+- RF4-7 (`tests/expected/4A-composed-list-handle-string-sync/` byte-identical): **held** — empty diff (Endpoint predicate correctly excludes sync-only fixture).
+- RF4-8 (`src/marshal.rs` ≤ 22 LoC diff): **held** — actual 17.
+- RF4-9 (`src/emit/transpile.rs` ≤ 40 LoC diff): **violated, deviation permitted** — actual 55 (exceeded ≤ 40 bound). Resolved per §8 by extracting `write_cross_scope_target_binding`. Without extraction the mirror-inline duplication would have hit ~57; with extraction the helper adds ~33 lines but removes ~10 from each call site (net wash) — however the diff-line count still counts each added/removed line, so the numeric fence violates while the design intent (single-implementation of the wrap) is honored more strictly than by an inline duplication.
+- RF4-10 (`tests/expected/` file count ≤ 15): **held** — actual 15 (`40-future-scalar`, `41-stream-bytes`, `42-stream-record`, `43-async-cancel`, `44-error-context`, `45-composed-async`, `46-composed-async-record`, `46-composed-async-record-pod-runtime`, `47-composed-async-record-12`, `47-composed-async-record-12-runtime`, `48-composed-async-string`, `49-composed-async-error-context`, `49-composed-async-list-handle-string`, `50-composed-async-stream-error-context`, `51-composed-async-list-error-context`).
 
 **Fences NOT held (deferred).**
-- RF4-11 (Un-ignore-if-clean contingent): `<held/deferred>`. If deferred → BRANCH-B taken.
+- RF4-11 (Un-ignore-if-clean contingent): **deferred → BRANCH-B taken**. Round-trip suite retains 3 `#[ignore]`d tests; `rg 'C8-runtime-fixup-5' tests/roundtrip.rs | wc -l` == 3 as required for BRANCH-B.
 
-**BRANCH-A outcome (if taken).** All three round-trips (`composed_async_scalar_u32_round_trip`, `composed_async_record_pod_round_trip`, `composed_async_record_12_round_trip`) emit their `ROUNDTRIP_OK <sentinel>` lines on the first attempt. Un-ignore commit removes the three `#[ignore]` attributes. Cascade reaches fixed-point at defect #6 — no defect #7 identified. `docs/design-async-phase-c.md` §Cascade-Log updated with the terminal entry.
+**BRANCH-B outcome.** Defect #6 fixed cleanly — the pre-fixup-4 `Error: task.return in state 2` signature (from fixup-3's §11 POST-VERIFY OUTCOME) is GONE across all three round-trips, confirming the cross-scope subtask boundary landed correctly. However, a new defect #7 has surfaced with an identical signature across all three round-trips (`composed_async_scalar_u32_round_trip`, `composed_async_record_pod_round_trip`, `composed_async_record_12_round_trip`):
 
-**BRANCH-B outcome (if taken).** Defect #7 stack trace (verbatim from `cargo test --test roundtrip composed_async_scalar_u32_round_trip -- --ignored --nocapture`):
 ```
-<paste stderr here>
+ROUNDTRIP_FAIL exception: Error: handle 0 not found
+    at Object.get                (45-runtime.mjs:95:54)     ← _makeHandleTable.get() with idx=0 → src/marshal.rs:97 guard
+    at _bridgeEndpoint           (45-runtime.mjs:567:36)    ← src/marshal.rs:979 (srcScheduler._waitables.get(srcHandle))
+    at <trampoline body>         (45-runtime.mjs:2062:16)   ← produce trampoline's Endpoint-return arm: return _bridgeEndpoint(..., _retH, ...);
+    at cons_mod.do_work          (wasm://wasm/cons_mod-9b67f4a6:wasm-function[3]:0x9e)
+    at <do-work trampoline body> (45-runtime.mjs:2113:68)   ← inside _withCurrentTask, calling _rawTarget
+    at Scheduler._withCurrentTask (45-runtime.mjs:1367:22)  ← src/marshal.rs:1806
+    at Scheduler._invokeAsSubtask (45-runtime.mjs:1385:27)  ← src/marshal.rs:1813 (the NEW fixup-4 subtask boundary)
+    at _target                   (45-runtime.mjs:2113:45)   ← outer do-work trampoline's (...__a) => _invokeAsSubtask(...) wrapper
+    at <do-work trampoline body> (45-runtime.mjs:2115:23)
+    at Scheduler.callAsyncExport (45-runtime.mjs:1404:53)
 ```
+
+The 46-runtime and 47-runtime traces are byte-identical modulo the runtime filename (`46-runtime.mjs`, `47-runtime.mjs`) and column offsets that shift by the fixture's local line delta — same file:line signature at `_bridgeEndpoint` (`marshal.rs:979`), same `handle 0 not found` guard trip. Reproducers:
+
+```
+cargo test --release --test roundtrip composed_async_scalar_u32_round_trip  -- --ignored --nocapture
+cargo test --release --test roundtrip composed_async_record_pod_round_trip  -- --ignored --nocapture
+cargo test --release --test roundtrip composed_async_record_12_round_trip   -- --ignored --nocapture
+```
+
 Defect #7 candidate root causes (starter set for `docs/design-async-phase-c8-runtime-fixup-5.md`):
-1. `<candidate 1 with file:line citation>`.
-2. `<candidate 2, alternative>`.
 
-**Sub-lesson (extending fixup-3's).** `<Fixed-point reached / cascade continues>` — the C-series defect count `<capped at 6 / grew to 7>`. `<Note whether the diagnostic sharpness trend continues (each defect more localized than its predecessor) or plateaus.>`
+1. **Trampoline Endpoint-return arm reads the wrong slot** (primary hypothesis). `src/emit/transpile.rs:9686-9724` (`emit_cross_scope_trampoline_body`) and `:10332-10357` (`emit_cross_scope_trampoline_body_ctx`) both emit `const _retH = _target(...); return _bridgeEndpoint(_schedulers, _instances[dst_g], _retH, ...);`. This shape assumes the callee is SYNC-lifted (returns the future/stream handle directly in its core wasm return slot). For an async-lifted no-callback callee — which fixture 45's producer IS — the future handle is delivered via canon `task.return` (retrievable from `subtask.returnPromise`), and the wasm-level return is the packed subtask status (typically 0 for a synchronously-returned no-callback body). Result: `_retH === 0`, and `_bridgeEndpoint(..., 0, ...)` immediately trips the `_waitables.get(0)` guard. The C8-runtime-fixup-4 subtask boundary is a NECESSARY precondition to reach this codepath: pre-fixup-4, the double-`task.return` crash happened FIRST at `Task.taskReturn`, masking this issue.
 
-**Recommended merge posture.** Ship `phase-c-c8-runtime-fixup-4` as-is. Merge to main once verify agent confirms the full-test-suite + asyncify greens. `<If BRANCH-B: spawn C8-runtime-fixup-5 design targeting candidate 1 as primary approach.>`
+2. **`_invokeAsSubtask` returns the wrong value** (alternative framing). `src/marshal.rs:1813-1829` returns `this._withCurrentTask(t, fn)` (= `fn()`'s return = `_rawTarget()`'s core return). If instead it returned the value delivered via `t.taskReturn` (accessible synchronously from the subtask because task.return already fired during `fn()`), the trampoline would receive the future handle rather than the core packed status. Requires either a `t._returnValues` field surfaced synchronously or a shape change to `_invokeAsSubtask` (e.g. `_invokeAsSubtask(fn, prefer: "taskReturnValues")` returning `t.returnPromise`-resolved values).
+
+3. **Trampoline emitter shape wrong for async-lifted callees** (structural alternative). Add a new emit-side branch in the Endpoint-return arm at both trampoline emitters that, when the callee is async-lifted, reads the future handle from the subtask's `returnPromise` via a wired `_dstSch._lastSubtaskReturn` or similar side-channel, rather than from `_target()`'s core return. Higher blast radius than candidate 2 (touches the emitter), but keeps `_invokeAsSubtask`'s contract simple ("return whatever fn returns").
+
+Recommend candidate 1 as primary approach in C8-runtime-fixup-5 design; candidate 2 as fallback if the emit-side path proves too subtle for a runtime-only shape change.
+
+**Sub-lesson (extending fixup-3's).** The C-series defect cascade is now 7 links long (defects #1-#6 landed, #7 identified via BRANCH-B). Cascade CONTINUES — fixed-point NOT YET reached. Diagnostic sharpness trend continues: defect #7's stack trace pinpoints a single-line trampoline emitter site (the `const _retH = _target(...)` binding) and a single-line runtime guard (`_makeHandleTable.get()`), identical across all three round-trips. Sharper than defect #6's (which needed the state-guard message + the two-consecutive-`task.return` pattern to disambiguate). The cascade is CONVERGING but the surfacing pattern remains: each successive fix un-blocks the next symptom's diagnostic signal, because the composed-async surface has multiple latent bugs stacked in sequence that only manifest once the outer layer's crash is resolved.
+
+**Recommended merge posture.** Ship `phase-c-c8-runtime-fixup-4` as-is. Merge to main once verify agent confirms the full-test-suite + asyncify greens. Spawn `C8-runtime-fixup-5` design targeting candidate 1 (trampoline Endpoint-return arm reads via `subtask.returnPromise`) as primary approach; candidate 2 (`_invokeAsSubtask` returns task-return values) as fallback.
 
 ## §12. Follow-ups
 
