@@ -1,7 +1,8 @@
 # ADR 0001 — WasmOS is a capability-resolved assembly
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-07-23
+- **Accepted:** 2026-08-23 — `crates/resolver/` landed with matching Cargo description (algorithm + `wasmos-resolve` binary), `strict_*` and `non_strict_accepts_software` tests present (10 hits) per §Decided-question-7, 878 LOC of integration tests across `tests/algorithm.rs` + `tests/system.rs`.
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**

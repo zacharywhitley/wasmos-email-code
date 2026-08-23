@@ -1,7 +1,8 @@
 # ADR 0007 — WebSocket as a wasmos:runtime capability
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-07-26
+- **Accepted:** 2026-08-23 — Layer-1 `wit/deps/wasmos-host/websocket.wit` + Layer-3 `wit/deps/wasmos-runtime/websocket.wit` landed. Wasmtime backend wired via `HostWebsocketConnection` + `"wasmos:host/websocket@0.1.0": async`; WAMR backend implemented via `tungstenite` in `crates/host-wamr/src/layer1.rs`.
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**

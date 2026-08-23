@@ -1,7 +1,8 @@
 # ADR 0012 — Grammar for `required_capability` strings
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-08-01
+- **Accepted:** 2026-08-23 — grammar enforced by `every_required_capability_matches_adr_0012_grammar` guardrail tests across sql, capability-authority, component-manager, and chronos crates. Grants stored under the `<namespace>:<subsystem>/<action>` shape throughout.
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**

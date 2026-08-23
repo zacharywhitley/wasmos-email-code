@@ -1,7 +1,8 @@
 # ADR 0005 — browser-wasi bridge component
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-07-25
+- **Accepted:** 2026-08-23 — sibling `tegmentum/browser-wasi` repo populated with active work (filesystem, stdio, poll implementations landed).
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**

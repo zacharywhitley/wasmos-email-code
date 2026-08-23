@@ -1,7 +1,8 @@
 # ADR 0002 — FortuneCookie chain-of-trust integration
 
-- **Status:** Proposed
+- **Status:** Proposed (partial: host surface landed)
 - **Date:** 2026-07-24
+- **Progress (2026-08-23):** wasmos-side WIT surface landed — `wit/deps/host-artifact-fetch/fetch.wit` publishes `host:artifact-fetch@0.1.0` per §Implementation-punch-list item 8. The wasmos `crates/admission/` `AdmissionLoader` (item 9) and workload-instantiation integration (item 10) are still open, as is the fortunecookie-side `fc-admission-component` (items 1–7).
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**
