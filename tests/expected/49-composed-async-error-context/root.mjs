@@ -1368,22 +1368,34 @@ class Scheduler {
         finally { this._currentTaskRef = prev; _ambientTask = prevAmbient; }
     }
 
-    // Phase C C8-runtime-fixup-4 — cross-scope guest re-entry subtask.
-    // Wraps a synchronous call into a peer-scope async-lifted export in
-    // a fresh Task so the callee's synchronous `[task-return]` (dispatched
-    // via its own scope-local bag arrow -> this Scheduler.taskReturn ->
-    // `this._currentTaskRef ?? _ambientTask`) resolves to THIS subtask,
-    // not the outer callAsyncExport-owned ambient. Mirrors the boundary
-    // discipline of beginHostImportSubtask (§C6c) but is synchronous —
-    // wasm->wasm re-entry does not go through the async host-import shim.
-    _invokeAsSubtask(fn) {
-        const parent = this._currentTaskRef ?? _ambientTask;
-        const t = new Task(this, parent, "guest-subtask");
+    // Phase C C8-consolidate-make-subtask — shared subtask-construction
+    // factory. Unifies the four-line prologue used by _invokeAsSubtask
+    // (purpose="guest-subtask", ambient-fallback parent) and
+    // beginHostImportSubtask (purpose="host-import", no-fallback parent).
+    // Body scheduling + cleanup shape stays in caller via `fn(t)` — see
+    // design-async-phase-c8-consolidate-make-subtask.md §3.
+    _makeSubtask(purpose, fn) {
+        const parent = purpose === "guest-subtask"
+            ? this._currentOrAmbient()
+            : this._currentTaskRef;
+        const t = new Task(this, parent, purpose);
         this.tasks.add(t);
         t.state = STATE_STARTED;
-        t._bodyStarted = true;
-        try { return this._withCurrentTask(t, fn); }
-        finally { if (t.state !== STATE_DROPPED) t.dropSelf(); }
+        return fn(t);
+    }
+
+    // Phase C C8-runtime-fixup-4 (thinned by C8-consolidate-make-subtask) —
+    // cross-scope guest re-entry subtask. Construction (parent + new Task
+    // + tasks.add + state=STARTED) is delegated to `_makeSubtask` under
+    // the "guest-subtask" purpose; adapter owns the sync body-run + guarded-drop
+    // cleanup that would drift from beginHostImportSubtask's async-IIFE
+    // shape if inlined into the factory (see design §3.3).
+    _invokeAsSubtask(fn) {
+        return this._makeSubtask("guest-subtask", (t) => {
+            t._bodyStarted = true;
+            try { return this._withCurrentTask(t, fn); }
+            finally { if (t.state !== STATE_DROPPED) t.dropSelf(); }
+        });
     }
 
     // Async-lifted export entry — called from _exports[name] wrapper
@@ -1649,7 +1661,8 @@ class Scheduler {
         };
     }
 
-    // Phase C C6c — host-side subtask factory for async-lowered imports.
+    // Phase C C6c (thinned by C8-consolidate-make-subtask) — host-side
+    // subtask factory for async-lowered imports.
     //   asyncBody: `async () => <returnValue>` closure — the entire wrap
     //              site body captured at emit time, with args[] closed over.
     //   destPtr:   caller-provided return slot (last positional arg of the
@@ -1661,28 +1674,31 @@ class Scheduler {
     //              pre-P3 async ABI (fixture .wasm binaries at C6c) — skip
     //              the lift; the sync return path via _packSubtaskResult
     //              still carries the correct SUBTASK_STARTING sentinel.
-    // Returns the subtask handle (i32), packed by the caller into
-    // _packSubtaskResult(SUBTASK_STARTING, subtaskHandle).
+    // Construction (parent + new Task + tasks.add + state=STARTED) is
+    // delegated to `_makeSubtask` under the "host-import" purpose; adapter owns the
+    // waitable registration + async-IIFE body-run + unconditional-drop
+    // cleanup that would drift from _invokeAsSubtask's sync shape if
+    // inlined into the factory (see design §3.3). Returns the subtask
+    // handle (i32), packed by the caller into _packSubtaskResult(
+    // SUBTASK_STARTING, subtaskHandle).
     beginHostImportSubtask(asyncBody, destPtr) {
-        const parent = this._currentTaskRef;
-        const t = new Task(this, parent, "host-import");
-        this.tasks.add(t);
-        t.state = STATE_STARTED;
-        const subtaskHandle = this._registerWaitable(WK_SUBTASK, t);
-        (async () => {
-            try {
-                // Phase C C6d — see liftHostImport for the flag rationale.
-                t._bodyStarted = true;
-                const value = await this._withCurrentTask(t, () => asyncBody());
-                if (destPtr !== undefined) _writeU32(this.memory, destPtr, value);
-                t.taskReturn([value]);
-            } catch (e) {
-                t._rejectReturn(e);
-            } finally {
-                t.dropSelf();
-            }
-        })();
-        return subtaskHandle;
+        return this._makeSubtask("host-import", (t) => {
+            const subtaskHandle = this._registerWaitable(WK_SUBTASK, t);
+            (async () => {
+                try {
+                    // Phase C C6d — see liftHostImport for the flag rationale.
+                    t._bodyStarted = true;
+                    const value = await this._withCurrentTask(t, () => asyncBody());
+                    if (destPtr !== undefined) _writeU32(this.memory, destPtr, value);
+                    t.taskReturn([value]);
+                } catch (e) {
+                    t._rejectReturn(e);
+                } finally {
+                    t.dropSelf();
+                }
+            })();
+            return subtaskHandle;
+        });
     }
 
     // -----------------------------------------------------------------

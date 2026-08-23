@@ -2702,6 +2702,233 @@ mod tests {
         );
     }
 
+    /// Phase C C8-consolidate-make-subtask Test 1 — the shared
+    /// `_makeSubtask(purpose, fn)` factory MUST be defined as a prototype
+    /// method inside `class Scheduler { … }` (not a module-scope arrow /
+    /// function / getter) and its body MUST carry the seven construction
+    /// invariants delegated by the two thin adapters: purpose-keyed
+    /// parent-lookup branch, ambient-fallback via `_currentOrAmbient`,
+    /// no-fallback via `_currentTaskRef`, `new Task(this, parent, purpose)`,
+    /// `this.tasks.add(t)`, `t.state = STATE_STARTED`, and `return fn(t)`.
+    /// Refutes: partial factory / wrong shape / relocated definition.
+    #[test]
+    fn p3_c8_consolidate_make_subtask_defined_as_prototype_method() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let occurrences = src.matches("_makeSubtask(purpose, fn) {").count();
+        assert_eq!(
+            occurrences, 1,
+            "expected exactly 1 definition of `_makeSubtask(purpose, fn)` in \
+             JS_P3_SCHEDULER, found {occurrences}"
+        );
+        let decl = src
+            .find("_makeSubtask(purpose, fn) {")
+            .expect("`_makeSubtask(purpose, fn)` method definition missing");
+        let class_pos = src
+            .find("class Scheduler {")
+            .expect("`class Scheduler {` missing from JS_P3_SCHEDULER");
+        assert!(
+            decl > class_pos,
+            "`_makeSubtask(purpose, fn)` must appear INSIDE `class Scheduler {{` \
+             (prototype method, not module-scope arrow/function). \
+             Got decl@{decl} class@{class_pos}."
+        );
+        let end = src[decl..]
+            .find("\n    }\n")
+            .expect("_makeSubtask closing brace not found")
+            + decl;
+        let body = &src[decl..end];
+        for needle in [
+            "purpose === \"guest-subtask\"",
+            "this._currentOrAmbient()",
+            "this._currentTaskRef",
+            "new Task(this, parent, purpose)",
+            "this.tasks.add(t)",
+            "t.state = STATE_STARTED",
+            "return fn(t)",
+        ] {
+            assert!(
+                body.contains(needle),
+                "_makeSubtask body missing required invariant `{needle}` (body: {body})"
+            );
+        }
+    }
+
+    /// Phase C C8-consolidate-make-subtask Test 2 — the parent-lookup
+    /// branch inside `_makeSubtask` MUST be purpose-keyed (not uniform):
+    /// the "guest-subtask" arm uses ambient-fallback via
+    /// `this._currentOrAmbient()`; any other purpose (currently only
+    /// "host-import") uses `this._currentTaskRef` DIRECTLY, without the
+    /// `?? _ambientTask` suffix and without an intervening
+    /// `_currentOrAmbient()` call. Refutes: uniform-fallback shape that
+    /// would break the host-import ambient-isolation invariant per
+    /// design §3.2 and per sibling arc's `#Consolidate-7` fence.
+    #[test]
+    fn p3_c8_consolidate_make_subtask_purpose_branch_asymmetry() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let decl = src
+            .find("_makeSubtask(purpose, fn) {")
+            .expect("`_makeSubtask(purpose, fn)` method definition missing");
+        let end = src[decl..]
+            .find("\n    }\n")
+            .expect("_makeSubtask closing brace not found")
+            + decl;
+        let body = &src[decl..end];
+        assert!(
+            body.contains("purpose === \"guest-subtask\""),
+            "_makeSubtask must branch on `purpose === \"guest-subtask\"` (body: {body})"
+        );
+        let branch_pos = body
+            .find("purpose === \"guest-subtask\"")
+            .expect("purpose-branch guard missing");
+        let after_branch = &body[branch_pos..];
+        let truthy_pos = after_branch
+            .find("this._currentOrAmbient()")
+            .expect("truthy branch missing `this._currentOrAmbient()` call");
+        let falsy_pos = after_branch
+            .find("this._currentTaskRef")
+            .expect("falsy branch missing `this._currentTaskRef` reference");
+        assert!(
+            truthy_pos < falsy_pos,
+            "truthy (guest-subtask -> _currentOrAmbient) branch must precede \
+             the falsy (host-import -> _currentTaskRef) branch textually \
+             (truthy@{truthy_pos} falsy@{falsy_pos}, body: {body})"
+        );
+        // The falsy branch MUST NOT drag the `?? _ambientTask` fallback in
+        // — that would re-parent host-import subtasks to cross-scope
+        // ambients (see design §3.2 step 1).
+        let falsy_tail = &after_branch[falsy_pos..];
+        assert!(
+            !falsy_tail.starts_with("this._currentTaskRef ?? _ambientTask"),
+            "falsy branch must be bare `this._currentTaskRef`, not the \
+             ambient-fallback form (body: {body})"
+        );
+        // The falsy branch MUST NOT reach `_currentOrAmbient()` either —
+        // that would collapse the asymmetry back to a uniform-fallback
+        // shape. Check that ONLY ONE `_currentOrAmbient()` occurrence
+        // exists inside the _makeSubtask body.
+        assert_eq!(
+            body.matches("this._currentOrAmbient()").count(),
+            1,
+            "_makeSubtask body must contain exactly 1 `this._currentOrAmbient()` \
+             call (in the guest-subtask branch); a second occurrence would \
+             collapse the purpose-keyed asymmetry (body: {body})"
+        );
+    }
+
+    /// Phase C C8-consolidate-make-subtask Test 3 — the post-refactor
+    /// `_invokeAsSubtask` adapter body MUST delegate construction to
+    /// `_makeSubtask("guest-subtask", …)` (top-level call), retain the
+    /// caller-owned tail semantics in its `fn(t)` callback
+    /// (`t._bodyStarted = true` + `_withCurrentTask` + guarded `dropSelf`),
+    /// and MUST NOT itself construct a Task inline. Refutes:
+    /// half-applied consolidation / wrong purpose tag / dropped tail.
+    #[test]
+    fn p3_c8_consolidate_invoke_as_subtask_delegates_to_factory() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let start = src
+            .find("_invokeAsSubtask(fn) {")
+            .expect("_invokeAsSubtask method missing from JS_P3_SCHEDULER");
+        let end = src[start..]
+            .find("\n    }\n")
+            .expect("_invokeAsSubtask closing brace not found")
+            + start;
+        let body = &src[start..end];
+        assert!(
+            body.contains("this._makeSubtask(\"guest-subtask\""),
+            "_invokeAsSubtask must delegate to `this._makeSubtask(\"guest-subtask\", …)` \
+             (body: {body})"
+        );
+        for needle in [
+            "t._bodyStarted = true",
+            "this._withCurrentTask(t, fn)",
+            "if (t.state !== STATE_DROPPED) t.dropSelf()",
+        ] {
+            assert!(
+                body.contains(needle),
+                "_invokeAsSubtask callback must contain caller-owned tail invariant \
+                 `{needle}` (body: {body})"
+            );
+        }
+        assert!(
+            !body.contains("new Task(this,"),
+            "_invokeAsSubtask adapter MUST NOT construct `new Task(this, …)` directly; \
+             delegation to _makeSubtask is required (body: {body})"
+        );
+    }
+
+    /// Phase C C8-consolidate-make-subtask Test 4 — the post-refactor
+    /// `beginHostImportSubtask` adapter body MUST delegate construction
+    /// to `_makeSubtask("host-import", …)` (top-level call), retain the
+    /// caller-owned tail (waitable registration + async IIFE +
+    /// `_bodyStarted` + `taskReturn` / `_rejectReturn` + unconditional
+    /// `dropSelf` + `subtaskHandle` return), and MUST NOT itself
+    /// construct a Task inline. Symmetric with test 3. Refutes:
+    /// half-applied consolidation / wrong purpose tag / dropped IIFE.
+    #[test]
+    fn p3_c8_consolidate_begin_host_import_subtask_delegates_to_factory() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let start = src
+            .find("beginHostImportSubtask(asyncBody, destPtr) {")
+            .expect("beginHostImportSubtask method missing from JS_P3_SCHEDULER");
+        // beginHostImportSubtask's body contains a nested async IIFE
+        // with its own `}` blocks; scan to the outermost `\n    }\n`
+        // by walking past the IIFE closer `})();`.
+        let iife_close = src[start..]
+            .find("})();\n            return subtaskHandle;\n        });\n    }\n")
+            .expect("beginHostImportSubtask IIFE + return + closing structure not found")
+            + start;
+        // Extend to include the final `\n    }\n` at method end.
+        let end = iife_close + "})();\n            return subtaskHandle;\n        });\n    }".len();
+        let body = &src[start..end];
+        assert!(
+            body.contains("this._makeSubtask(\"host-import\""),
+            "beginHostImportSubtask must delegate to \
+             `this._makeSubtask(\"host-import\", …)` (body: {body})"
+        );
+        for needle in [
+            "this._registerWaitable(WK_SUBTASK, t)",
+            "(async () =>",
+            "t._bodyStarted = true",
+            "t.taskReturn([value])",
+            "t._rejectReturn(e)",
+            "t.dropSelf()",
+            "return subtaskHandle",
+        ] {
+            assert!(
+                body.contains(needle),
+                "beginHostImportSubtask callback must contain caller-owned tail invariant \
+                 `{needle}` (body: {body})"
+            );
+        }
+        assert!(
+            !body.contains("new Task(this,"),
+            "beginHostImportSubtask adapter MUST NOT construct `new Task(this, …)` directly; \
+             delegation to _makeSubtask is required (body: {body})"
+        );
+    }
+
+    /// Phase C C8-consolidate-make-subtask Test 5 — occurrence-count
+    /// guard against regression to inline construction at either adapter
+    /// site: `this._makeSubtask(` MUST appear at least twice
+    /// (`_invokeAsSubtask` + `beginHostImportSubtask` call sites), and
+    /// the factory definition token `_makeSubtask(purpose, fn)` MUST
+    /// appear exactly once.
+    #[test]
+    fn p3_c8_consolidate_make_subtask_call_site_count() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let call_sites = src.matches("this._makeSubtask(").count();
+        assert!(
+            call_sites >= 2,
+            "expected >= 2 `this._makeSubtask(` call sites (the two thin adapters), \
+             found {call_sites}"
+        );
+        let defs = src.matches("_makeSubtask(purpose, fn)").count();
+        assert_eq!(
+            defs, 1,
+            "expected exactly 1 `_makeSubtask(purpose, fn)` factory definition, found {defs}"
+        );
+    }
+
     /// Phase C C8-runtime-fixup-3 Test 4 — negative regression on every
     /// C-series predecessor arc that this arc chains from. If any of
     /// C8-emit-fixup / C8-wat-fixup / C8-runtime-fixup-1 / C8-runtime-fixup-2
@@ -2756,26 +2983,52 @@ mod tests {
     /// Refutes: partial implementation missing any of the four invariants.
     #[test]
     fn p3_c8_runtime_fixup_4_scheduler_declares_invoke_as_subtask() {
+        // Post-C8-consolidate-make-subtask: construction invariants
+        // (parent lookup, new Task with "guest-subtask" purpose,
+        // STATE_STARTED advance) live inside `_makeSubtask`, while the
+        // adapter owns body scheduling + guarded cleanup. Scan the union
+        // of the two bodies for the four semantic invariants (§9 option
+        // (i) in design-async-phase-c8-consolidate-make-subtask.md).
         let src = crate::marshal::JS_P3_SCHEDULER;
-        let start = src
+        let adapter_start = src
             .find("_invokeAsSubtask(fn) {")
             .expect("_invokeAsSubtask method missing from JS_P3_SCHEDULER");
-        let end = src[start..]
+        let adapter_end = src[adapter_start..]
             .find("\n    }\n")
             .expect("_invokeAsSubtask closing brace not found")
-            + start;
-        let body = &src[start..end];
+            + adapter_start;
+        let adapter_body = &src[adapter_start..adapter_end];
+        let factory_start = src
+            .find("_makeSubtask(purpose, fn) {")
+            .expect("_makeSubtask factory missing from JS_P3_SCHEDULER");
+        let factory_end = src[factory_start..]
+            .find("\n    }\n")
+            .expect("_makeSubtask closing brace not found")
+            + factory_start;
+        let factory_body = &src[factory_start..factory_end];
+        let body = format!("{adapter_body}\n---MAKE-SUBTASK-BOUNDARY---\n{factory_body}");
+        // Ambient-fallback parent-lookup — accept either the raw
+        // `_currentTaskRef ?? _ambientTask` form (pre-consolidate) OR
+        // the purpose-branched `_currentOrAmbient()` form invoked from
+        // `_makeSubtask`'s "guest-subtask" branch (post-consolidate).
         assert!(
-            body.contains("this._currentTaskRef ?? _ambientTask"),
-            "_invokeAsSubtask must resolve parent as `this._currentTaskRef ?? _ambientTask` (body: {body})"
+            body.contains("this._currentTaskRef ?? _ambientTask")
+                || (body.contains("purpose === \"guest-subtask\"")
+                    && body.contains("this._currentOrAmbient()")),
+            "_invokeAsSubtask (union with _makeSubtask) must resolve parent \
+             as `this._currentTaskRef ?? _ambientTask` (or via `_makeSubtask` \
+             purpose branch to `this._currentOrAmbient()`) (body: {body})"
         );
         assert!(
             body.contains("new Task(this,") && body.contains("\"guest-subtask\""),
-            "_invokeAsSubtask must construct `new Task(this, parent, \"guest-subtask\")` (body: {body})"
+            "_invokeAsSubtask (union with _makeSubtask) must construct \
+             `new Task(this, parent, \"guest-subtask\")` — either inline or \
+             via `_makeSubtask` with that purpose tag (body: {body})"
         );
         assert!(
             body.contains("t.state = STATE_STARTED"),
-            "_invokeAsSubtask must synchronously advance the subtask to STATE_STARTED before invoking fn (body: {body})"
+            "_invokeAsSubtask (union with _makeSubtask) must synchronously \
+             advance the subtask to STATE_STARTED before invoking fn (body: {body})"
         );
         assert!(
             body.contains("this._withCurrentTask(t, fn)"),
