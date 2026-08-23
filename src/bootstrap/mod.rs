@@ -59,9 +59,11 @@
 //! low-level home a `LinkerBuilder` impl reaches for. See
 //! `docs/adr/ADR-0027-bootstrap-linker-builder-hook.md`.
 
+mod util;
+use util::{fresh_id, make_boot_event, now_ns};
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use wasmtime::{Config, Engine};
 use wasmos_audit::AuditSink;
@@ -1792,28 +1794,6 @@ fn provenance_to_records(
         .collect()
 }
 
-/// Emit one boot-event record with the current timestamp and the
-/// next sequence number. Sequence + timestamp captured atomically
-/// per call so the boot_events relation orders deterministically.
-fn make_boot_event(
-    seq: &mut u32,
-    phase: &str,
-    severity: &str,
-    event_code: &str,
-    message: impl Into<String>,
-) -> BootEventRecord {
-    let event = BootEventRecord {
-        sequence: *seq,
-        timestamp_ns: now_ns(),
-        phase: phase.into(),
-        severity: severity.into(),
-        event_code: event_code.into(),
-        message: message.into(),
-    };
-    *seq += 1;
-    event
-}
-
 /// Build the recovery-mode System. Called when discovery exhausts
 /// every candidate. State = Failed; description carries the
 /// diagnostic id; the SqlService materializes a stripped
@@ -2063,27 +2043,6 @@ fn extract_active_profile(cfg: &SystemConfiguration) -> Option<String> {
     let tail = &text[start..];
     let end = tail.find('"')?;
     Some(tail[..end].to_string())
-}
-
-// ---------------------------------------------------------------------
-// Small helpers — id + timestamp generation.
-// ---------------------------------------------------------------------
-
-/// Generate a per-boot id. Format: `<prefix>-<random hex>-<nanos>`.
-/// Not a cryptographic identifier; slice 5+ can grow to UUIDs via
-/// getrandom if a stable format is called for.
-fn fresh_id(prefix: &str) -> String {
-    let mut buf = [0u8; 8];
-    let _ = getrandom::fill(&mut buf);
-    let rand_hex: String = buf.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{prefix}-{rand_hex}-{}", now_ns())
-}
-
-fn now_ns() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------
