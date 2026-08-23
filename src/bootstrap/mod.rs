@@ -59,8 +59,10 @@
 //! low-level home a `LinkerBuilder` impl reaches for. See
 //! `docs/adr/ADR-0027-bootstrap-linker-builder-hook.md`.
 
+mod dispatcher_stub;
 mod pinning;
 mod util;
+use dispatcher_stub::BootDispatcher;
 pub use pinning::{default_version_pinned_caps, DEFAULT_CAPABILITY_VERSION};
 use util::{fresh_id, make_boot_event, now_ns};
 
@@ -497,35 +499,6 @@ impl System {
             reg.register(row);
         }
         n
-    }
-}
-
-/// Stub [`ProcedureDispatcher`] wired into the boot-time
-/// [`SchedulerEngine`]. Every dispatch returns
-/// [`ProcedureError::Internal`] because the real dispatcher needs a
-/// SqlService self-reference the boot path cannot hand out until the
-/// SqlService is already constructed — a chicken-and-egg the
-/// scheduler's re-entrant-dispatch slice will resolve by threading a
-/// `Weak<SqlService>` (or equivalent) into the engine. Until then
-/// the scheduler's timer-driven + `trigger-now` paths through this
-/// stub trip Internal, matching the "engine not spawned" behaviour
-/// of a metadata-only engine — a permissive, non-firing wiring
-/// while the boot surface stabilizes.
-#[derive(Debug, Default)]
-struct BootDispatcher;
-
-impl ProcedureDispatcher for BootDispatcher {
-    fn dispatch(
-        &self,
-        schema: &str,
-        procedure: &str,
-        _arguments: &[ProcValue],
-        _context: &ProcInvocationContext,
-    ) -> Result<ProcedureResult, ProcedureError> {
-        Err(ProcedureError::Internal(format!(
-            "bootstrap scheduler dispatcher stub: {schema}.{procedure} unreachable \
-             until SqlService self-reference lands"
-        )))
     }
 }
 
