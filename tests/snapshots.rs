@@ -139,6 +139,7 @@ fn run_input(name: &str, input: &Path, world: Option<&str>) {
 #[test] fn composed_async_stream_error_context() { run_transpile_wasm("50-composed-async-stream-error-context", "50-composed-async-stream-error-context", Some("root")); }
 #[test] fn composed_async_list_error_context() { run_transpile_wasm("51-composed-async-list-error-context", "51-composed-async-list-error-context", Some("root")); }
 #[test] fn composed_async_list_handle_string() { run_transpile_wasm("49-composed-async-list-handle-string", "49-composed-async-list-handle-string", Some("root")); }
+#[test] fn composed_async_stream_list_error_context() { run_transpile_wasm("52-composed-async-stream-list-error-context", "52-composed-async-stream-list-error-context", Some("root")); }
 #[test] fn composed_list_handle_string_sync() { run_transpile_wasm("4A-composed-list-handle-string-sync", "4A-composed-list-handle-string-sync", Some("root")); }
 #[test] fn include_basic()         { run_named("50-include-basic",     Some("child")); }
 #[test] fn include_rename()        { run_named("51-include-rename",    Some("child")); }
