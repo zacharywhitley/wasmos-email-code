@@ -1313,6 +1313,7 @@ class Task {
         // Note: children and parkedOn are NOT torn down — a task may
         // return values while still owning outbound stream writes.
         this.state = STATE_RETURNED;
+        this._returnValues = values;    // C8-runtime-fixup-5 — synchronous read side-channel for _invokeAsSubtaskReadingReturn
         this._resolveReturn(values);
         for (const cb of this._onReturned) queueMicrotask(cb);
     }
@@ -1838,6 +1839,28 @@ class Scheduler {
             try { return this._withCurrentTask(t, fn); }
             finally { if (t.state !== STATE_DROPPED) t.dropSelf(); }
         });
+    }
+
+    // Phase C C8-runtime-fixup-5 (defect #7) — cross-scope guest
+    // re-entry subtask for an ASYNC-LIFTED callee whose return value
+    // is delivered via canon task.return, not the core wasm return
+    // slot. Same subtask boundary as _invokeAsSubtask (defect #6) but
+    // returns the endpoint handle from _returnValues (populated
+    // synchronously by Task.taskReturn). Falls back to fn()'s core
+    // return if the callee did not synchronously call task.return —
+    // preserves diagnostic signal. See design §3, §5; -fixup-4.md §11.
+    _invokeAsSubtaskReadingReturn(fn) {
+        const parent = this._currentTaskRef ?? _ambientTask;
+        const t = new Task(this, parent, "guest-subtask");
+        this.tasks.add(t);
+        t.state = STATE_STARTED;
+        t._bodyStarted = true;
+        let coreRet;
+        try { coreRet = this._withCurrentTask(t, fn); }
+        finally { if (t.state !== STATE_DROPPED) t.dropSelf(); }
+        return (t._returnValues !== undefined && t._returnValues.length > 0)
+            ? (t._returnValues[0] | 0)
+            : (coreRet | 0);
     }
 
     // Async-lifted export entry — called from _exports[name] wrapper
