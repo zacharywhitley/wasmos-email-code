@@ -232,11 +232,46 @@ There is no runtime prelude (`src/marshal.rs`) or fixture-WAT change in this arc
 
 ## §10. Follow-ups spawned
 
-_(empty — filled in at §11 POST-VERIFY)_
+- **None from within this arc.** The aggregate-arm degradation warned about in §6 (fixtures 46/47's `_bag["produce"]` transitioning from identity-shim to sig-typed body) did NOT manifest as a fail-loud Phase 2h comment — the emit path correctly recognises the tuple<u32,u32> / tuple<u32,u32,u32> record payloads as `WitPrimType::RecordPod` and routes through the `_copyBytes(m, src, m, dst, N)` byte-copy arm with the right size/align. No follow-up arc needed for the aggregate arm on 46/47.
+- **Extractor gap surfaced and fixed as part of this arc (deviation from §1 out-of-scope).** The design's §1 asserted the extractor at `transpile.rs:3157` was already canonical; empirically it was NOT populating `boundary_sigs` for instance-wrapped imports whose func-type is defined at the enclosing scope and referenced via an `alias outer $consumer $produce_ty` inside the instance-type decl. `walk_instance_decls` was only carrying the outer TYPE aliases into `inner_defined` (for value-type layout) and not the outer FUNC types into `inner_funcs`, so subsequent `Export{Func(fidx)}` decls found no `WitSig` to insert into `func_exports` → the extractor produced an empty `boundary_sigs` map for scope [1] of every 45-50 fixture. Fixed in-arc by extending `walk_instance_decls` to accept `outer_funcs: &[&HashMap<u32, WitSig>]` and mirroring the outer-alias lookup in the func namespace. This is a producer-side change that the design explicitly listed as out-of-scope — it is documented as a deviation in §11 rather than spawned as a follow-up because without it the consumer-side fix would be inert. Fixture 4A byte-identical (Fence #Q7-1) preserved because 4A imports `produce` as a direct func at scope [1], not through an outer-aliased func-type inside an instance-import decl, so the extractor's line 3184-3191 direct-func path already keyed `boundary_sigs["produce"]` correctly with no change needed.
 
 ## §11. POST-VERIFY OUTCOME
 
-_(placeholder for BRANCH-A / BRANCH-B fill-in per Phase C fixup discipline; document actual snapshot deltas vs. §6 predictions, any Fence #Q7-1 / #Q7-2 violations observed and their resolutions, and whether the aggregate-arm degradation surfaced in fixture 46/47 requires a follow-up arc.)_
+**Landed on branch `phase-c-c6m-q7-boundary-sigs`.**
+
+**Snapshot deltas vs §6 predictions — MATCH EXACTLY.** All 9 predicted fixtures rebless with `_bag["produce"]` growing +12/-1 lines each from the 1-line identity shim `((_fn) => (..._a) => _fn(..._a))(_instances[0]["produce"])` to the full sig-typed trampoline body invoking `_bridgeEndpoint`. Post-bless `git diff --stat tests/expected/` reports:
+
+| Fixture | Actual delta | Predicted delta |
+|---|---|---|
+| 45-composed-async | +12/-1 | Endpoint arm w/ future<u32> `_bridgeEndpoint` copy/serialize scalar dispatchers ✓ |
+| 46-composed-async-record | +12/-1 | Same shape; record payload — POD-aggregate (8-byte tuple<u32,u32>) routes through `_copyBytes(m, src, m, dst, 8)` byte-copy arm (NOT fail-loud degrade — see §10 warning-resolved note) ✓ |
+| 46-composed-async-record-pod-runtime | +12/-1 | Same shape as 46 ✓ |
+| 47-composed-async-record-12 | +12/-1 | Same shape; 12-byte POD tuple<u32,u32,u32> → `_copyBytes(..., 12)` ✓ |
+| 47-composed-async-record-12-runtime | +12/-1 | Same shape ✓ |
+| 48-composed-async-string | +12/-1 | Endpoint arm w/ `_copyString` copyCross dispatcher ✓ |
+| 49-composed-async-error-context | +12/-1 | Endpoint arm w/ `_bridgeErrorContext` copyCross dispatcher ✓ |
+| 49-composed-async-list-handle-string | +12/-1 | Endpoint arm w/ C6l-widened 10-arg `_copyListOfHandleStringTuple(..., srcScopeIdx, dstScopeIdx)` copyCross dispatcher forwarding LIVE bindings (NOT the dormant-fallback `undefined, undefined` pair) ✓ |
+| 50-composed-async-stream-error-context | +12/-1 | Endpoint arm w/ stream + error-context payloads (`_bridgeErrorContext`) ✓ |
+| 4A-composed-list-handle-string-sync | 0 (byte-identical) | Fence #Q7-1 PRESERVED — bare-first candidate ordering hits on iteration 1 ✓ |
+
+**Fence #Q7-1 PRESERVED** — `git diff tests/expected/4A-composed-list-handle-string-sync/root.mjs` = empty post-fix. Verified.
+
+**Fence #Q7-2 PRESERVED** — top-level-path fixtures (82, 92, others) show zero snapshot drift. `emit_cross_scope_func_ref` with an empty `candidate_keys` list falls back to `[dst_ref_name]` (single-key lookup, same as pre-§Q7 shape); `maybe_wrap_top_level_export` at `transpile.rs:4879` does not call `emit_cross_scope_func_ref` at all (it calls `emit_cross_scope_trampoline` directly), so its residual reach carries zero risk. Verified.
+
+**Fixture 45 positive-assertion sanity (§8 step 7).** `rg -n '_bag\["produce"\] = \(function' tests/expected/45-composed-async/root.mjs` returns exactly one hit; `rg -n '_bag\["produce"\] = \(\(_fn\) => \(\.\.\._a\)' tests/expected/45-composed-async/root.mjs` returns zero hits. Verified.
+
+**Regression sweep.** `cargo test --release` — all 201 tests pass (0 failed, 3 ignored pre-existing blockers on C8-runtime-fixup-3). `cargo test --release --features asyncify` — all pass (dual-blob layout snapshot included). No previously-passing test regressed. Task discipline preserved: 3 ignored roundtrip tests continue to reference their pre-existing C8-runtime-fixup-3 blocker with unchanged ignore reasons.
+
+**Layer-1 tests.** Three new `p3_c6m_q7_*` tests landed in `src/emit/mod.rs`:
+- `p3_c6m_q7_boundary_sig_lookup_keys_bare_first` — locks fixture 4A's sig-typed body via bare-first ordering (Fence #Q7-1 assertion).
+- `p3_c6m_q7_boundary_sig_lookup_keys_direct_func_import` — asserts fixture 4A's direct-func-import bare `"produce"` key hit reaches the sig-typed body (scope memory + realloc captures).
+- `p3_c6m_q7_instance_wrapped_boundary_resolves_through_wrapped_path` — asserts fixture 45's `_bag["produce"]` reaches the sig-typed body via the `"prod#produce"` fallback key AND the identity-shim regression is CLOSED.
+
+The pre-existing `p3_c6m_pump_path_unchanged` test was updated in-arc: post-§Q7 fixture 49 has 3 `_copyListOfHandleStringTuple(` occurrences (was 2), the new one being the sig-typed cross-scope arm using LIVE `srcScopeIdx, dstScopeIdx` (not the C6m dormant-fallback `undefined, undefined` pair). Test comments updated to reflect the new invariant.
+
+**Deviation from design §1 out-of-scope.** The producer-side extractor at `walk_instance_decls` needed extension to handle func-typed outer aliases inside instance-import decls (see §10 second bullet). Without this, `boundary_sigs` was empty for all 9 target fixtures and the consumer-side fix alone would have been inert. Documented in §10 rather than spawned as a follow-up because it is prerequisite to the §Q7 landing itself.
+
+**Aggregate-arm degradation on fixtures 46/47 — DID NOT MANIFEST.** The design's §6 warning about the aggregate arm degrading to a Phase 2h fail-loud comment did not fire. Both fixtures emit the `_copyBytes(m, src, m, dst, N)` POD-aggregate byte-copy arm cleanly (`size: 8, align: 4` for 46 and `size: 12, align: 4` for 47). The RecordPod recognition path handles the tuple payloads without falling through to the fail-loud stub. No follow-up needed.
 
 ---
 
