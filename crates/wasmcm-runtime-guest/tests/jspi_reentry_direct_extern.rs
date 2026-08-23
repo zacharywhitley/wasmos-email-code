@@ -41,7 +41,7 @@
 //!
 //! 1. Compile-time verification: the fast path is unreachable when
 //!    the feature is off, present when on. Guarded via `cfg` gates.
-//! 2. Source-level audit: greps `exports.rs::host_callback_dispatch`
+//! 2. Source-level audit: greps `exports/sandwich.rs::host_callback_dispatch`
 //!    body for any `with_state`, `GLOBAL`, or `borrow`/`borrow_mut`
 //!    reference. Any hit fails the test — the leaf invariant would
 //!    have been broken by a refactor. This is the mechanical check
@@ -64,7 +64,7 @@ fn read_source(rel: &str) -> String {
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
 }
 
-/// The full body of `host_callback_dispatch` in exports.rs must NOT
+/// The full body of `host_callback_dispatch` in exports/sandwich.rs must NOT
 /// mention any of the following symbols. This is the mechanical check
 /// ADR-017 §Consequences (Negative) calls out as needing enforcement.
 const LEAF_INVARIANT_FORBIDDEN: &[&str] = &[
@@ -122,7 +122,7 @@ fn strip_line_comments(src: &str) -> String {
 
 #[test]
 fn host_callback_dispatch_stays_leaf() {
-    let exports = read_source("src/exports.rs");
+    let exports = read_source("src/exports/sandwich.rs");
     let body = extract_fn_body(&exports, "fn host_callback_dispatch(");
     let code_only = strip_line_comments(body);
     for forbidden in LEAF_INVARIANT_FORBIDDEN {
@@ -205,7 +205,7 @@ fn fast_path_wired_into_host_callback_dispatch() {
     // hot path, not just declared. If the extern is present but the
     // dispatch body never calls it, `--features trampoline-inline`
     // silently ships the fallback shim.
-    let exports = read_source("src/exports.rs");
+    let exports = read_source("src/exports/sandwich.rs");
     let body = extract_fn_body(&exports, "fn host_callback_dispatch(");
     assert!(
         body.contains("h::wasmcm_host_call_v2(")
