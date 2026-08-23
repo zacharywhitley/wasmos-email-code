@@ -60,12 +60,14 @@ mod callback;
 mod canonical;
 mod global_ops;
 mod memory_ops;
+mod release_ops;
 mod table_ops;
 mod types;
 mod wire;
 
 use global_ops::install_global_ops;
 use memory_ops::install_memory_ops;
+use release_ops::install_release_ops;
 use table_ops::install_table_ops;
 
 pub use canonical::WIT_EMBEDDER_CALLBACKS_MODULE;
@@ -1408,34 +1410,6 @@ fn wit_host_call(
     );
 }
 
-
-fn install_release_ops(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
-    linker.func_wrap("env", "host_release_module", |mut caller: Caller<'_, HostState>, h: u64, _e: u32| -> u32 {
-        caller.data_mut().modules.remove(h);
-        0
-    })?;
-    linker.func_wrap("env", "host_release_instance", |mut caller: Caller<'_, HostState>, h: u64, _e: u32| -> u32 {
-        caller.data_mut().instances.remove(h);
-        0
-    })?;
-    linker.func_wrap("env", "host_release_func", |mut caller: Caller<'_, HostState>, h: u64, _e: u32| -> u32 {
-        caller.data_mut().funcs.remove(h);
-        0
-    })?;
-    linker.func_wrap("env", "host_release_memory", |mut caller: Caller<'_, HostState>, h: u64, _e: u32| -> u32 {
-        caller.data_mut().memories.remove(h);
-        0
-    })?;
-    linker.func_wrap("env", "host_release_table", |mut caller: Caller<'_, HostState>, h: u64, _e: u32| -> u32 {
-        caller.data_mut().tables.remove(h);
-        0
-    })?;
-    linker.func_wrap("env", "host_release_global", |mut caller: Caller<'_, HostState>, h: u64, _e: u32| -> u32 {
-        caller.data_mut().globals.remove(h);
-        0
-    })?;
-    Ok(())
-}
 
 fn install_module_introspection(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     linker.func_wrap("env", "host_module_imports_count", |caller: Caller<'_, HostState>, module_handle: u64| -> u32 {
