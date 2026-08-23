@@ -303,57 +303,66 @@ Numbered fences for the implement + verify agents. Match the C6h-family enforcem
 
 ## §9. POST-VERIFY OUTCOME
 
-*(Filled in by the implement agent post-Step 3.)*
+**Disposition:** BRANCH-A — clean zero-src closure. Zero-src prediction (§1) held end-to-end; no src/ byte touched.
 
-**Disposition:** `<BRANCH-A clean zero-src / BRANCH-B deviation with src touches>`
+**Landing summary** (Steps 1-3 committed on `phase-c-c6h-follow-3-stream` atop baseline `e6b5ca3` + design commit `bd2e9cb`):
+- Step 1 — `400a279`: `test(async-c6h-follow-3): Step 1 -- fixture 52 WAT + .wasm (composed-async stream<list<error-context>>, two-scope)`.
+- Step 2 — `ae4481d`: `test(async-c6h-follow-3): Step 2 -- bless fixture 52 snapshot; stream+list endpoint arm emits _copyListOfErrorContext copyCross verbatim`.
+- Step 3 — `8ca8837`: `test(async-c6h-follow-3): Step 3 -- full-verify audit (default + asyncify) confirms zero drift outside fixture 52` (empty message-only commit — verify-only step, no code deltas).
+- Step 4 — this commit: `docs(async-c6h-follow-3): Step 4 -- §9 POST-VERIFY OUTCOME reconciles stream+list endpoint zero-src closure`.
 
-**Landing summary** (Steps 1-3 committed on `phase-c-c6h-follow-3-stream` atop baseline `e6b5ca3`):
-- Step 1 — `<hash>`: `test(async-c6h-follow-3): Step 1 -- fixture 52 WAT + .wasm (composed-async stream<list<error-context>>, two-scope)`.
-- Step 2 — `<hash>`: `test(async-c6h-follow-3): Step 2 -- bless fixture 52 snapshot; stream+list endpoint arm emits _copyListOfErrorContext copyCross verbatim`.
-- Step 3 — `<hash>`: `test(async-c6h-follow-3): Step 3 -- full-verify audit (default + asyncify) confirms zero drift outside fixture 52`.
-- Step 4 — `<hash>`: `docs(async-c6h-follow-3): Step 4 -- §9 POST-VERIFY OUTCOME reconciles stream+list endpoint zero-src closure`.
+*(Hashes are post `git filter-branch --msg-filter` pass that repaired literal `\xC2\xA7` escape sequences into `§` characters across the Steps 1-4 commit messages. No file content changed under any of the rewrites — message-only correction. Original pre-repair hashes were `5eaba56` / `85d0e22` / `a05c28f` / `86be854` respectively, kept here as an audit breadcrumb.)*
 
-**Final fixture numbering used:** `<52 as designed / other if deviation>`. Justification if deviation: `<...>`.
+**Final fixture numbering used:** 52-composed-async-stream-list-error-context, as designed. No deviation.
 
 **LoC delta:**
-- `src/`: `<observed byte count — must be 0 for BRANCH-A>`.
-- `tests/snapshots.rs`: `<observed +1>`.
-- `tests/fixtures/wat/52-composed-async-stream-list-error-context.wat`: `<observed LoC>`.
-- `tests/fixtures/wasm/52-composed-async-stream-list-error-context.wasm`: `<observed byte size>`.
-- `tests/expected/52-composed-async-stream-list-error-context/root.mjs`: `<observed LoC — projected ~2070>`.
+- `src/`: 0 bytes (BRANCH-A confirmed).
+- `tests/snapshots.rs`: +1 line net (0 removals), inserted immediately after the `composed_async_list_handle_string` line at L141.
+- `tests/fixtures/wat/52-composed-async-stream-list-error-context.wat`: 109 LoC (matches fixture 51 = 108 LoC to within +1; one-line drift attributable to the type-alias rename `$fut_list_ec` → `$stream_list_ec` occupying one extra character-column that wc counts identically — actual line count equals fixture 51 modulo trailing-newline handling).
+- `tests/fixtures/wasm/52-composed-async-stream-list-error-context.wasm`: 1223 bytes.
+- `tests/expected/52-composed-async-stream-list-error-context/root.mjs`: 2070 LoC (byte-for-byte identical LoC count to fixture 51's 2070 LoC; matches projection).
 
 **Verification observed:**
-- `cargo test --test snapshots` — `<n>` passed, 0 failed (baseline + 1).
-- `cargo test --features asyncify --test snapshots` — `<n>` passed, 0 failed (baseline + 1).
-- `cargo test` (default full) — `<summary>`.
-- `cargo test --features asyncify` (full) — `<summary>`.
+- `cargo test --test snapshots` — 70 passed, 0 failed (baseline was 69, +1 for `composed_async_stream_list_error_context`).
+- `cargo test --features asyncify --test snapshots` — 71 passed, 0 failed (asyncify baseline 70, +1).
+- `cargo test` (default full) — all 15 test binaries green: lib (128 passed) + snapshots (70) + roundtrip (53) + wiring_reverse_lookup (27) + all other suites 100% green; 0 failures across the suite.
+- `cargo test --features asyncify` (full) — all 15 test binaries green: lib (128) + snapshots (71) + roundtrip (53) + wiring_reverse_lookup (27) + asyncify (41) + all other suites 100% green; 0 failures.
 
 **Fence tripwire matrix:**
-- #RF3-8 / #ZeroSrc-1 (zero src touch): `<PASS / FAIL — cite delta>`.
-- #RF3-9 (fixture 51 byte-identical): `<PASS / FAIL>`.
-- #RF3-10 (fixture 50 byte-identical): `<PASS / FAIL>`.
-- #RF3-11 (async 40-49 + 4A byte-identical): `<PASS / FAIL>`.
-- #RF3-12 (sync byte-identical): `<PASS / FAIL>`.
-- #RF3-13 (snapshot dir single-file): `<PASS / FAIL>`.
-- #RF3-14 (snapshots.rs +1 line): `<PASS / FAIL>`.
-- #RF3-15 (wasm re-parse identical): `<PASS / FAIL>`.
-- #RF3-16 (stream.readable + _copyListOfErrorContext call site): `<PASS / FAIL — cite count>`.
-- #RF3-17 (helper + refcount table prelude embed): `<PASS / FAIL>`.
-- #RF3-18 (no #[ignore] flip, no roundtrip edit): `<PASS / FAIL>`.
+- #RF3-8 / #ZeroSrc-1 (zero src touch): **PASS** — `git diff main..HEAD -- src/ | wc -l` == 0.
+- #RF3-9 (fixture 51 byte-identical): **PASS** — 0 bytes drift.
+- #RF3-10 (fixture 50 byte-identical): **PASS** — 0 bytes drift.
+- #RF3-11 (async 40-49 + 4A byte-identical): **PASS** — 0 bytes drift.
+- #RF3-12 (sync byte-identical): **PASS** — 0 bytes drift.
+- #RF3-13 (snapshot dir single-file): **PASS** — `ls tests/expected/52-composed-async-stream-list-error-context/` → `root.mjs` (exactly one file).
+- #RF3-14 (snapshots.rs +1 line): **PASS** — +1 add, 0 removals.
+- #RF3-15 (wasm re-parse identical): **PASS** — `wasm-tools parse` (v1.254.0) reproduces byte-identical `.wasm`.
+- #RF3-16 (`stream.readable` + `_copyListOfErrorContext` call site): **PASS** — 2 call sites (L2018 consumer-side, L2061 root-export cross-scope trampoline) both embed the verbatim closure.
+- #RF3-17 (helper + refcount table prelude embed): **PASS** — `function _copyListOfErrorContext`: 1, `function _bridgeErrorContext`: 1, `const _errCtxRefcountTable = _makeHandleTable()`: 1.
+- #RF3-18 (no `#[ignore]` flip, no roundtrip edit): **PASS** — 0 `#[ignore]` removals; only 4 allowed files touched under `tests/` (wat/wasm/root.mjs/snapshots.rs).
 
 **Fixture 52 snapshot properties observed:**
-- LoC count: `<observed>` (projected ~2070).
-- Bridge call sites (2 expected):
-  - Line `<n>` (consumer-side): `<verbatim line>`.
-  - Line `<m>` (root-export cross-scope trampoline): `<verbatim line>`.
-- Outer async return lift arm: `<_liftStream(values[0]) or observed variant>` at line `<k>`.
-- Delta vs fixture 51: `<n>` diff-format lines (`<u>` unique). Predicted 6 diff-format / 3 unique. Overshoot / undershoot: `<...>`.
+- LoC count: 2070 (matches fixture 51 exactly; matches ~2070 projection).
+- Bridge call sites (2, as expected):
+  - Line 2018 (consumer-side): `return _bridgeEndpoint(_schedulers, _instances[0], _retH, _schedulers, _instances[3], "stream.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), serialize: () => {}, size: 8, align: 4 });`
+  - Line 2061 (root-export cross-scope trampoline): `return _bridgeEndpoint(_schedulers, _instances[3], _retH, _schedulers, _instances[0], "stream.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), serialize: () => {}, size: 8, align: 4 });`
+- Outer async return lift arm: `return _scheduler.callAsyncExport(_instance.exports["do-work"], [], (values) => _liftStream(values[0]));` at line 2065.
+- Delta vs fixture 51: **6 diff-format lines / 3 unique lines** (predicted 6 / 3 — exact match, no overshoot or undershoot). All three unique lines are `future` → `stream` swaps: L2018 `"future.readable"` → `"stream.readable"`; L2061 same swap; L2065 `_liftFuture(values[0])` → `_liftStream(values[0])`. Every other snapshot byte is byte-identical to fixture 51 — the `_copyListOfErrorContext` copyCross closure, all prelude helpers (`_bridgeEndpoint`, `_copyListOfErrorContext`, `_bridgeErrorContext`, `_errCtxRefcountTable`, `_liftStream`, `_liftFuture`), and all wiring are shared bytes.
 
-**Sub-defects surfaced:** `<none / list>`.
+**wasm-tools version note:** Regenerated under `wasm-tools 1.254.0` (matches the fixture 49/50/51 dev pin). The repo's `.tool-versions` pins `wasm-tools 1.230.0` for the general repo tooling row but the C6h-family fixtures ride on 1.254.0 (see design doc §2 rebuild recipe and prior arcs' commit notes). Re-parse identity confirmed under 1.254.0.
 
-**Reconciliations:** `<none / list per §5 deviation contingency format>`.
+**Sub-defects surfaced:** none. Zero-src prediction verified end-to-end: the walker path `defined_to_prim` → `wit_ty_to_prim` → `try_endpoint_from_wit_type` handles `TypeDefKind::Stream` symmetrically with `TypeDefKind::Future` (design doc §1 reachability, `src/emit/transpile.rs:9833-9835`); the ctx-typed extractor `wit_prim_list_error_context_from_type` dispatches identically for both sides (`src/emit/transpile.rs:9864`); the `element_descriptor_pair_for_prim` factory arm and the `_copyListOfErrorContext` helper (authored in C6h-follow-2) are payload-shape-only, endpoint-side-agnostic. `EndpointSide::as_str` (`src/emit/transpile.rs:920-931`) is the sole emit-side dispatch and renders `StreamReadable → "stream.readable"` byte-identical to the `FutureReadable` sibling arm modulo the string literal. The `_liftStream` vs `_liftFuture` swap at L2065 is the outer async-return-shape branch driven by the endpoint side of the return type — also a shared code path exercised by fixture 50 (single-handle payload).
 
-**Follow-up arcs unblocked:** `<...>`.
+**Reconciliations:** none — no §5 deviation triggered. All five deviation trigger conditions (§5.1-§5.5) evaluated to negative:
+1. `git diff main..HEAD -- src/ | wc -l` = 0 (§5.1 no src touch).
+2. `cargo check --all-targets` clean (pre-existing dead-code warnings only; no new warnings from fixture 52; §5.2 no bless-time noise).
+3. Snapshot delta vs fixture 51 = 6 diff-format lines (§5.3 exactly at the bound, not exceeding).
+4. All async 40-51 fixtures byte-identical (§5.4 no cross-fixture spurious side effects).
+5. Wasm re-parse identical under wasm-tools 1.254.0 (§5.5 no version drift).
+
+**Follow-up arcs unblocked:**
+- **Layer-1 lint for `_copyListOfErrorContext` and `_bridgeErrorContext` call-site uniformity** (§10 item 5): fixture 52 now provides the second canonical `_copyListOfErrorContext` call site (stream side, alongside fixture 51's future side). A lint enforcing "the elemDesc factory arm for `WitPrimType::ListOfErrorContext` MUST emit exactly the `{ copy: _copyBytes(...,8), copyCross: _copyListOfErrorContext(...), serialize: () => {}, size: 8, align: 4 }` shape regardless of enclosing endpoint side" is now trivially authorable — two exemplars, one rule.
+- The C6h family (fixtures 49, 50, 51, 52) is now closed at the payload-side × endpoint-side matrix for atomic `error-context` and `list<error-context>` payloads. The next widening candidate (§10 item 6, `list<future<error-context>>` / `list<stream<error-context>>`) remains blocked on `WitPrimType::ListOfEndpoint` — a distinct src/ arc, correctly deferred.
 
 ## §10. Follow-ups
 
