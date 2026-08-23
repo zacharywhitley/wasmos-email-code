@@ -9753,15 +9753,48 @@ fn emit_cross_scope_trampoline_body(
                             )?;
                             writeln!(&mut return_stmts, "        return 0;")?;
                         } else {
-                            writeln!(
-                                &mut return_stmts,
-                                "        return _bridgeEndpoint(_schedulers, \
-                                 _instances[{dst_g}], _retH, _schedulers, \
-                                 _instances[{src_g}], {side_lit_lit}, {elem_desc});",
-                                dst_g = dst_global_ci,
-                                src_g = src_g,
-                                side_lit_lit = js_string(side_lit),
-                            )?;
+                            // Phase C C8-runtime-fixup-7 — OUTER trampoline
+                            // (root scope, sig-form path). Defense-in-depth
+                            // symmetric branch to the ctx-form OUTER fix at
+                            // Touch-point B. In the current call graph
+                            // `emit_cross_scope_trampoline_from_sig` is only
+                            // reached from `emit_cross_scope_func_ref` at
+                            // src/emit/transpile.rs:5028 with a non-empty
+                            // `current_scope`, so `src_scope_path.is_empty()`
+                            // is unreachable via sig-form at the time of this
+                            // arc. The branch is kept shape-parallel with
+                            // ctx-form so future call-graph additions that
+                            // route JS-caller boundaries through sig-form
+                            // stay sound. See design docs/design-async-phase-
+                            // c8-runtime-fixup-7.md §1 + §7 BRANCH-B for the
+                            // OUTER contract rationale.
+                            if src_scope_path.is_empty() {
+                                writeln!(
+                                    &mut return_stmts,
+                                    "        const _bridged = _bridgeEndpoint(_schedulers, \
+                                     _instances[{dst_g}], _retH, _schedulers, \
+                                     _instances[{src_g}], {side_lit_lit}, {elem_desc});",
+                                    dst_g = dst_global_ci,
+                                    src_g = src_g,
+                                    side_lit_lit = js_string(side_lit),
+                                )?;
+                                writeln!(
+                                    &mut return_stmts,
+                                    "        (_lookupScheduler(_schedulers, _instances[{src_g}]) ?? _scheduler).taskReturn(_bridged);",
+                                    src_g = src_g,
+                                )?;
+                                writeln!(&mut return_stmts, "        return 0;")?;
+                            } else {
+                                writeln!(
+                                    &mut return_stmts,
+                                    "        return _bridgeEndpoint(_schedulers, \
+                                     _instances[{dst_g}], _retH, _schedulers, \
+                                     _instances[{src_g}], {side_lit_lit}, {elem_desc});",
+                                    dst_g = dst_global_ci,
+                                    src_g = src_g,
+                                    side_lit_lit = js_string(side_lit),
+                                )?;
+                            }
                         }
                     }
                     _ => {
@@ -10466,6 +10499,48 @@ fn emit_cross_scope_trampoline_body_ctx(
                     writeln!(
                         &mut return_stmts,
                         "        _writeU32(srcMem, {ret_ptr}, _bridged);"
+                    )?;
+                    writeln!(&mut return_stmts, "        return 0;")?;
+                } else if src_scope_path.is_empty() {
+                    // Phase C C8-runtime-fixup-7 — OUTER trampoline
+                    // (root scope, ctx-form path — the ONLY path reached
+                    // for top-level exports via `maybe_wrap_top_level_export`
+                    // at src/emit/transpile.rs:5079 with `src_scope_path = &[]`).
+                    // The JS caller invokes `_scheduler.callAsyncExport(
+                    // this_trampoline, [], (values) => _liftFuture(values[0]))`
+                    // (emitted by `emit_async_export_body` at
+                    // src/emit/js.rs:2244). Per no-callback async-lift contract
+                    // (`Scheduler.callAsyncExport` at src/marshal.rs:1867-1912):
+                    //   1. Trampoline MUST return `0` — any non-zero triggers
+                    //      the throw at src/marshal.rs:1900 (`"async lift
+                    //      without Callback returned non-zero packed value <N>"`).
+                    //   2. Trampoline MUST invoke `taskReturn(<value>)` on the
+                    //      outer scheduler's current task so `t.returnPromise`
+                    //      at src/marshal.rs:1910 resolves; `_currentOrAmbient()`
+                    //      at src/marshal.rs:2184 falls back to `_ambientTask`
+                    //      per fixup-3 discipline so this dispatch works even
+                    //      if the trampoline runs off the `_withCurrentTask`
+                    //      stack.
+                    // The value passed to taskReturn is the BRIDGED (src-scope)
+                    // handle — `callAsyncExport`'s `liftReturn(values)` closure
+                    // sees it as `values[0]` and passes to `_liftFuture`.
+                    // Related: if `_liftFuture` fails to resolve the bridged
+                    // handle from `_futureTable` (defect #10 followup at
+                    // fixup-8), Touch-point C activates — see design §4
+                    // Touch-point C + §7 BRANCH-B'.
+                    writeln!(
+                        &mut return_stmts,
+                        "        const _bridged = _bridgeEndpoint(_schedulers, \
+                         _instances[{dst_g}], _retH, _schedulers, \
+                         _instances[{src_g}], {side_lit_lit}, {elem_desc});",
+                        dst_g = dst_global_ci,
+                        src_g = src_g,
+                        side_lit_lit = js_string(side_lit),
+                    )?;
+                    writeln!(
+                        &mut return_stmts,
+                        "        (_lookupScheduler(_schedulers, _instances[{src_g}]) ?? _scheduler).taskReturn(_bridged);",
+                        src_g = src_g,
                     )?;
                     writeln!(&mut return_stmts, "        return 0;")?;
                 } else {

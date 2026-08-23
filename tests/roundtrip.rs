@@ -86,19 +86,27 @@ fn which(bin: &str) -> Option<PathBuf> {
 // defect #1's fix independently, and the WAT source file itself
 // documents defect #2's resolution.
 #[test]
-#[ignore = "blocked on C8-runtime-fixup-7 (defect #9, surfaced during \
-             C8-runtime-fixup-6's un-ignore attempt; see \
-             docs/design-async-phase-c8-runtime-fixup-6.md §11). \
-             Post C8-runtime-fixup-6 the INNER trampoline's canon-lower(async) \
-             emit shape is correct (retPtr write + return 0), and consumer \
-             wasm's `[task-return]` propagates a valid bridged handle. Defect \
-             pivots to the OUTER top-level export trampoline: `callAsyncExport` \
-             receives the doubly-bridged handle as `packed` and throws \
-             `async lift without Callback returned non-zero packed value 3`. \
-             Fix locus for fixup-7 (per fixup-6 §7 BRANCH-B): OUTER trampoline \
-             (ctx-form's `src_scope_path.is_empty()` branch) must emit \
-             `_lookupScheduler(_schedulers, _instances[<src_g>]).taskReturn(_bridged); return 0;` \
-             analog of the INNER retPtr-write for the JS-caller shape."]
+#[ignore = "blocked on C8-runtime-fixup-8 (defect #10, surfaced during \
+             C8-runtime-fixup-7's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-7.md §11 BRANCH-B'). \
+             Post C8-runtime-fixup-7 the OUTER trampoline dispatches the \
+             bridged handle through `_lookupScheduler(...).taskReturn(_bridged)` \
+             and returns `0` per the no-callback async-lift contract, so \
+             `callAsyncExport` no longer throws at src/marshal.rs:1900. \
+             Defect pivots ONE LAYER DEEPER: `callAsyncExport`'s \
+             `liftReturn(values)` closure `(values) => _liftFuture(values[0])` \
+             at src/emit/js.rs:2244 invokes `_liftFuture(_bridged)`; \
+             `_liftFuture` at src/marshal.rs:136-140 misses in the \
+             module-scope `_futureTable` because `_bridgeEndpoint` at \
+             src/marshal.rs:1004 registers handles via \
+             `dstScheduler.futureNew(elemDesc)` (per-scheduler `_waitables`), \
+             throwing `Error: future#3 not registered`. Fix locus for \
+             fixup-8: Touch-point C.1 shape from fixup-7 design §4 — \
+             module-scope `_liveSchedulerMaps` registry + `_liftFuture` \
+             fallback scanning `_waitables` and wrapping the found waitable \
+             as a Promise via `s.futureRead(handle, scratch, 1)` PLUS an \
+             element-deserialize closure widening of elemDesc (currently \
+             only `copy` + `serialize` — no scalar/compound `deserialize`)."]
 fn composed_async_scalar_u32_round_trip() {
     // Fence #C8-5 — skip cleanly when node is absent.
     let node = match which("node") {
@@ -250,15 +258,20 @@ fn composed_async_scalar_u32_transpile_ok() {
 // (scalar + POD-aggregate) atomically since they share the blocker.
 
 #[test]
-#[ignore = "blocked on C8-runtime-fixup-7 (defect #9, surfaced during \
-             C8-runtime-fixup-6's un-ignore attempt; see \
-             docs/design-async-phase-c8-runtime-fixup-6.md §11). \
+#[ignore = "blocked on C8-runtime-fixup-8 (defect #10, surfaced during \
+             C8-runtime-fixup-7's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-7.md §11 BRANCH-B'). \
              Same blocker as the scalar-u32 sibling \
-             composed_async_scalar_u32_round_trip — post C8-runtime-fixup-6 \
-             the INNER canon-lower(async) emit is correct, but the OUTER \
-             top-level export trampoline still hands `callAsyncExport` a \
-             non-zero packed value it treats as `async lift without Callback` \
-             (packed value 3). Fixup-7 must emit an OUTER-side taskReturn."]
+             composed_async_scalar_u32_round_trip — post C8-runtime-fixup-7 \
+             the OUTER trampoline correctly dispatches taskReturn(_bridged) \
+             + return 0, but `_liftFuture(_bridged)` at src/marshal.rs:136 \
+             misses in `_futureTable` (bridged handles live on per-scheduler \
+             `_waitables`, not the module-scope future table) and throws \
+             `Error: future#3 not registered`. Fixup-8 must land Touch-point \
+             C.1 from fixup-7 design §4 (bridged-handle fallback in \
+             `_liftFuture`) plus an element-deserialize widening of \
+             elemDesc to lift the 8-byte POD payload from the scratch \
+             pointer read by `s.futureRead`."]
 fn composed_async_record_pod_round_trip() {
     let node = match which("node") {
         Some(p) => p,
@@ -386,17 +399,19 @@ fn composed_async_record_pod_transpile_ok() {
 // + 12-byte POD) atomically since they share the blocker.
 
 #[test]
-#[ignore = "blocked on C8-runtime-fixup-7 (defect #9, surfaced during \
-             C8-runtime-fixup-6's un-ignore attempt; see \
-             docs/design-async-phase-c8-runtime-fixup-6.md §11). \
-             Same blocker as the scalar-u32 sibling \
-             composed_async_scalar_u32_round_trip and the 8-byte POD \
-             sibling composed_async_record_pod_round_trip — post \
-             C8-runtime-fixup-6 the INNER canon-lower(async) emit is \
-             correct, but the OUTER trampoline still hands `callAsyncExport` \
-             a non-zero packed value (throws `async lift without Callback \
-             returned non-zero packed value 3`). Fixup-7 must emit an \
-             OUTER-side taskReturn analog."]
+#[ignore = "blocked on C8-runtime-fixup-8 (defect #10, surfaced during \
+             C8-runtime-fixup-7's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-7.md §11 BRANCH-B'). \
+             Same blocker as the scalar-u32 + 8-byte POD siblings — \
+             post C8-runtime-fixup-7 the OUTER trampoline correctly \
+             dispatches taskReturn(_bridged) + return 0, but \
+             `_liftFuture(_bridged)` at src/marshal.rs:136 misses \
+             `_futureTable` (bridged handles live on per-scheduler \
+             `_waitables`) and throws `Error: future#3 not registered`. \
+             Fixup-8 must land Touch-point C.1 from fixup-7 design §4 \
+             (bridged-handle fallback in `_liftFuture`) plus an element-\
+             deserialize widening of elemDesc to lift the 12-byte POD \
+             payload from the scratch pointer read by `s.futureRead`."]
 fn composed_async_record_12_round_trip() {
     let node = match which("node") {
         Some(p) => p,

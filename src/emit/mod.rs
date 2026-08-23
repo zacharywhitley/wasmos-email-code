@@ -4059,8 +4059,16 @@ mod tests {
         );
     }
 
-    /// Phase C C8-runtime-fixup-6 Test 4 — OUTER trampoline unchanged.
-    /// Locks Fence #RF6-5.
+    /// Phase C C8-runtime-fixup-6 Test 4 — OUTER trampoline shape.
+    /// Original locked "OUTER unchanged" (Fence #RF6-5) as a live WITNESS
+    /// of defect #9 (`_bridgeEndpoint` handle returned as `packed` throws
+    /// at `Scheduler.callAsyncExport`). C8-runtime-fixup-7 lands the
+    /// OUTER fix (task-return dispatch + `return 0;`); the assertion is
+    /// therefore inverted here — the OUTER trampoline must NO LONGER
+    /// carry the pre-fixup-7 `return _bridgeEndpoint(...)` shape, and
+    /// MUST emit the fixup-7 taskReturn + return 0 sequence. The retPtr
+    /// write remains INNER-only (still forbidden here). See design
+    /// docs/design-async-phase-c8-runtime-fixup-7.md §4 Touch-point B.
     #[test]
     fn p3_c8_runtime_fixup_6_outer_trampoline_snapshot_unchanged() {
         let snap = std::fs::read_to_string(concat!(
@@ -4080,19 +4088,26 @@ mod tests {
             + outer_start
             + "\n    });".len();
         let outer = &snap[outer_start..outer_end];
+        // Post fixup-7: defect #9 fix landed — bridged handle is dispatched
+        // through `taskReturn` + return 0, not returned as `packed`.
         assert!(
-            outer.contains("return _bridgeEndpoint(_schedulers, _instances[3], _retH,"),
-            "OUTER trampoline must preserve the pre-fixup-6 `return _bridgeEndpoint(...)` shape — \
-             JS callers via callAsyncExport never receive a retPtr; applying the INNER fix here would \
-             trap on _writeU32(srcMem, undefined, ...). Body: {outer}"
+            !outer.contains("return _bridgeEndpoint("),
+            "OUTER trampoline MUST NOT retain the pre-fixup-7 `return _bridgeEndpoint(...)` shape — \
+             that value would be misinterpreted as `packed` by callAsyncExport (defect #9). \
+             Fixup-7 replaces it with taskReturn(_bridged) + return 0. Body: {outer}"
         );
+        assert!(
+            outer.contains("(_lookupScheduler(_schedulers, _instances[0]) ?? _scheduler).taskReturn(_bridged);"),
+            "OUTER trampoline must dispatch bridged handle through `(_lookupScheduler(...) ?? _scheduler).taskReturn(_bridged)` (fixup-7 Touch-point B). Body: {outer}"
+        );
+        assert!(
+            outer.contains("        return 0;"),
+            "OUTER trampoline must emit `return 0;` under no-callback async-lift contract (fixup-7). Body: {outer}"
+        );
+        // retPtr write is still INNER-only — OUTER has no retPtr slot.
         assert!(
             !outer.contains("_writeU32(srcMem, _a[0], _bridged)"),
-            "OUTER trampoline MUST NOT emit the retPtr write (defect #9 followup at fixup-7). Body: {outer}"
-        );
-        assert!(
-            !outer.contains("        return 0;"),
-            "OUTER trampoline MUST NOT emit `return 0;` — packed status shape is INNER-only. Body: {outer}"
+            "OUTER trampoline MUST NOT emit the retPtr write (INNER-only, fixup-6). Body: {outer}"
         );
     }
 
@@ -4111,6 +4126,192 @@ mod tests {
             "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing");
         assert!(scheduler.contains("this._returnValues = values;"),
             "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing");
+        // Trampoline emit helper still present (unchanged shape).
+        assert!(transpile_src.contains("fn write_cross_scope_target_binding("),
+            "C8-runtime-fixup-4 regressed: write_cross_scope_target_binding helper missing");
+        let wat = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/wat/45-runtime.wat"
+        )).expect("read 45-runtime.wat");
+        assert_eq!(
+            wat.matches("      (import \"mem\" \"memory\" (memory 1))").count(),
+            2,
+            "C8-wat-fixup regressed: expected 2 six-space-indented imported-memory clauses"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-7 Test 1 — ctx-form OUTER task-return dispatch.
+    /// Locks Fence #RF7-1 + RF7-2. Static-string assertion on the ctx-form
+    /// emit shape at src/emit/transpile.rs `emit_cross_scope_trampoline_body_ctx`.
+    #[test]
+    fn p3_c8_runtime_fixup_7_ctx_form_emits_outer_task_return_dispatch() {
+        let transpile_src = include_str!("transpile.rs");
+        let body_start = transpile_src
+            .find("fn emit_cross_scope_trampoline_body_ctx(")
+            .expect("emit_cross_scope_trampoline_body_ctx not found");
+        let body_end = transpile_src[body_start..]
+            .find("fn is_indirect_return_type(")
+            .expect("is_indirect_return_type follows ctx body in file order")
+            + body_start;
+        let body = &transpile_src[body_start..body_end];
+        // The OUTER branch must be gated on src_scope_path.is_empty().
+        assert!(
+            body.contains("} else if src_scope_path.is_empty() {"),
+            "ctx-form Endpoint arm must add an `else if src_scope_path.is_empty()` OUTER branch (Fence #RF7-1)"
+        );
+        // Must emit the taskReturn dispatch.
+        assert!(
+            body.contains("_lookupScheduler(_schedulers, _instances[{src_g}]) ?? _scheduler).taskReturn(_bridged)"),
+            "ctx-form OUTER branch must emit `(_lookupScheduler(...) ?? _scheduler).taskReturn(_bridged)` (Fence #RF7-1)"
+        );
+        // Must emit `return 0;` (both fixup-6 INNER branch and fixup-7 OUTER branch).
+        assert!(
+            body.matches("\"        return 0;\"").count() >= 2,
+            "ctx-form Endpoint arm must emit `return 0;` in BOTH the fixup-6 INNER branch and the fixup-7 OUTER branch (Fence #RF7-2)"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-7 Test 2 — sig-form defense-in-depth OUTER
+    /// task-return dispatch. Locks Fence #RF7-3. Static-string assertion on
+    /// the sig-form emit shape at `emit_cross_scope_trampoline_body`.
+    #[test]
+    fn p3_c8_runtime_fixup_7_sig_form_emits_outer_task_return_dispatch_defensive() {
+        let transpile_src = include_str!("transpile.rs");
+        let body_start = transpile_src
+            .find("fn emit_cross_scope_trampoline_body(")
+            .expect("emit_cross_scope_trampoline_body not found");
+        let body_end = transpile_src[body_start..]
+            .find("fn write_cross_scope_target_binding")
+            .expect("write_cross_scope_target_binding follows body in file order")
+            + body_start;
+        let body = &transpile_src[body_start..body_end];
+        // sig-form defense-in-depth OUTER branch present.
+        assert!(
+            body.contains("if src_scope_path.is_empty() {"),
+            "sig-form Endpoint arm must include defense-in-depth `if src_scope_path.is_empty()` OUTER branch (Fence #RF7-3)"
+        );
+        assert!(
+            body.contains("_lookupScheduler(_schedulers, _instances[{src_g}]) ?? _scheduler).taskReturn(_bridged)"),
+            "sig-form OUTER branch must emit `(_lookupScheduler(...) ?? _scheduler).taskReturn(_bridged)` (Fence #RF7-3)"
+        );
+        // Total taskReturn(_bridged) emits >= 2 (sig-form + ctx-form).
+        assert!(
+            transpile_src.matches("taskReturn(_bridged)").count() >= 2,
+            "transpile.rs must emit `taskReturn(_bridged)` at both sig-form and ctx-form OUTER branches (Fence #RF7-3)"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-7 Test 3 — OUTER trampoline snapshot shape.
+    /// Locks Fence #RF7-4. Snapshot spot-check on `45-composed-async/root.mjs`.
+    #[test]
+    fn p3_c8_runtime_fixup_7_outer_trampoline_snapshot_has_task_return_and_zero() {
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/45-composed-async/root.mjs"
+        ))
+        .expect("read tests/expected/45-composed-async/root.mjs");
+        // Locate the OUTER trampoline (`_instance.exports["do-work"] = (function(..._a)`).
+        let outer_start = snap
+            .find("_instance.exports[\"do-work\"] = (function(..._a)")
+            .expect("OUTER root->c1 trampoline not found");
+        // Widen the slice-end pattern per fixup-6 sub-lesson 3 — `});` inside
+        // the _bridgeEndpoint object literal's `serialize` lambda false-matches
+        // `.find("});\n")`. The actual trampoline close indent is 4 spaces.
+        let outer_end = snap[outer_start..]
+            .find("\n    });\n")
+            .expect("OUTER trampoline closing (4-space-indent) not found")
+            + outer_start;
+        let outer = &snap[outer_start..outer_end];
+        assert!(
+            outer.contains("const _bridged = _bridgeEndpoint("),
+            "OUTER trampoline must compute const _bridged = _bridgeEndpoint(...) before dispatching taskReturn \
+             (Fence #RF7-4). Body: {outer}"
+        );
+        assert!(
+            outer.contains("_lookupScheduler(_schedulers, _instances[0]) ?? _scheduler).taskReturn(_bridged);"),
+            "OUTER trampoline must dispatch bridged handle through `(_lookupScheduler(...) ?? _scheduler).taskReturn(_bridged)` \
+             (Fence #RF7-4). Body: {outer}"
+        );
+        assert!(
+            outer.contains("        return 0;"),
+            "OUTER trampoline must return 0 (packed subtask status for synchronously-returned callee under no-callback \
+             async lift shape). Body: {outer}"
+        );
+        // The pre-fixup-7 shape `return _bridgeEndpoint(...)` must be gone.
+        assert!(
+            !outer.contains("return _bridgeEndpoint("),
+            "OUTER trampoline MUST NOT retain the pre-fixup-7 `return _bridgeEndpoint(...)` shape — that value \
+             would be misinterpreted as `packed` by callAsyncExport and throw at src/marshal.rs:1900. Body: {outer}"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-7 Test 4 — INNER trampoline preserves
+    /// fixup-6 shape. Locks Fence #RF7-5. Refutes: accidental regression
+    /// of fixup-6's INNER fix while patching OUTER.
+    #[test]
+    fn p3_c8_runtime_fixup_7_inner_trampoline_snapshot_preserves_fixup_6_shape() {
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/45-composed-async/root.mjs"
+        ))
+        .expect("read tests/expected/45-composed-async/root.mjs");
+        let inner_start = snap
+            .find("_bag[\"produce\"] = (function(")
+            .expect("INNER _bag[\"produce\"] trampoline not found");
+        let inner_end = snap[inner_start..]
+            .find("\n    });\n")
+            .expect("INNER trampoline closing (4-space-indent) not found")
+            + inner_start;
+        let inner = &snap[inner_start..inner_end];
+        // Fixup-6 shape must persist.
+        assert!(
+            inner.contains("const _bridged = _bridgeEndpoint("),
+            "INNER trampoline must preserve fixup-6's `const _bridged = _bridgeEndpoint(...)` (Fence #RF7-5)"
+        );
+        assert!(
+            inner.contains("_writeU32(srcMem, _a0, _bridged);"),
+            "INNER trampoline must preserve fixup-6's retPtr write `_writeU32(srcMem, _a0, _bridged);` (Fence #RF7-5)"
+        );
+        assert!(
+            inner.contains("        return 0;"),
+            "INNER trampoline must preserve fixup-6's `return 0;` packed status (Fence #RF7-5)"
+        );
+        // Signature must remain `function(_a0)` from fixup-6.
+        let sig_line = inner.lines().next().expect("inner has at least one line");
+        assert!(
+            sig_line.contains("function(_a0)"),
+            "INNER trampoline signature must remain `function(_a0)` from fixup-6, got: {sig_line}"
+        );
+        // OUTER's taskReturn dispatch MUST NOT leak into INNER.
+        assert!(
+            !inner.contains("taskReturn(_bridged)"),
+            "INNER trampoline MUST NOT emit `taskReturn(_bridged)` — that's OUTER-only (Fence #RF7-5). Body: {inner}"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-7 Test 5 — predecessor arcs hold.
+    /// Extends `p3_c8_runtime_fixup_6_predecessor_arcs_hold` with the
+    /// fixup-6 endpoint-write assertion + confirms both fixup-5's
+    /// `_invokeAsSubtaskReadingReturn` and fixup-6's
+    /// `_writeU32(srcMem, {ret_ptr}, _bridged)` survive.
+    #[test]
+    fn p3_c8_runtime_fixup_7_predecessor_arcs_hold() {
+        let transpile_src = include_str!("transpile.rs");
+        assert!(transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""));
+        assert!(transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"));
+        let scheduler = crate::marshal::JS_P3_SCHEDULER;
+        assert!(scheduler.contains("let _ambientTask = null;"));
+        assert!(scheduler.contains("_invokeAsSubtask(fn) {"),
+            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing");
+        assert!(scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
+            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing");
+        assert!(scheduler.contains("this._returnValues = values;"),
+            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing");
+        // Fixup-6 emit shape still present.
+        assert!(transpile_src.contains("_writeU32(srcMem, {ret_ptr}, _bridged)"),
+            "C8-runtime-fixup-6 regressed: `_writeU32(srcMem, {{ret_ptr}}, _bridged)` emit missing");
+        assert!(transpile_src.contains("canon_lower_async_endpoint"),
+            "C8-runtime-fixup-6 regressed: `canon_lower_async_endpoint` detection gate missing");
         // Trampoline emit helper still present (unchanged shape).
         assert!(transpile_src.contains("fn write_cross_scope_target_binding("),
             "C8-runtime-fixup-4 regressed: write_cross_scope_target_binding helper missing");

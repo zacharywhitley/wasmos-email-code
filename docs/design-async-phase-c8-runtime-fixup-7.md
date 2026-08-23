@@ -703,4 +703,86 @@ Deferred fully to a `docs/design-async-phase-c8-wasmtime-cross-check-post-fixup-
 
 ## §11. POST-VERIFY OUTCOME
 
-*(Placeholder — parent implement pass will populate this section with BRANCH taken, landing summary, per-fence pass/fail table, reproducer trace under primary A+B (and — if applicable — under BRANCH-B.C-in-arc's Touch-point C.1), defect #10 hypothesis primed for fixup-8, sub-lessons captured, deviations from §4, and recommended merge posture.)*
+### Branch taken: BRANCH-B'.defer-to-fixup-8
+
+Primary Touch-points A (sig-form) + B (ctx-form) landed. Round-trip re-run (Step 1.5) surfaced defect #10 exactly as design §7 BRANCH-B predicted; Touch-point C.1 was NOT landed in-arc because the design-authorized deferral condition triggered ("cross-memory payload lift complexity" — elemDesc carries only `copy` + `serialize`, no scalar/compound `deserialize`; landing C.1 correctly would require widening elemDesc emission across every composed fixture, which balloons scope well past this arc). Deferred to C8-runtime-fixup-8.
+
+### Landing summary
+
+- **Touch-point A** (sig-form OUTER, defense-in-depth): landed at `src/emit/transpile.rs` — else branch inside the sig-form Endpoint arm now splits on `src_scope_path.is_empty()`, emits the taskReturn dispatch + `return 0;`, retains the pre-fix fallback for the non-empty case (unreachable under current call graph).
+- **Touch-point B** (ctx-form OUTER, primary fix): landed at `src/emit/transpile.rs` — `else if src_scope_path.is_empty()` branch inserted between the fixup-6 INNER branch and the (now-dead) fallback `else`. Emits `const _bridged = _bridgeEndpoint(...); (_lookupScheduler(_schedulers, _instances[<src_g>]) ?? _scheduler).taskReturn(_bridged); return 0;`.
+- **Touch-point C.1** (marshal.rs `_liveSchedulerMaps` + `_liftFuture` fallback): **NOT landed** — deferred to fixup-8 (see BRANCH-B' below).
+- **Snapshot rebless**: exactly the 11 composed-async fixtures enumerated at RF7-11 reblessed. Per-fixture net delta +2 lines. Total snapshot delta +33 / -11 = net +22. Non-composed async surface (40-44), sync-only composed (4A), fixtures/, marshal.rs, Cargo.toml, Cargo.lock, docs/ (except this file), and public API all byte-identical.
+- **Layer-1 tests added**: 5 new tests in `src/emit/mod.rs` per design §6 — `p3_c8_runtime_fixup_7_ctx_form_emits_outer_task_return_dispatch`, `p3_c8_runtime_fixup_7_sig_form_emits_outer_task_return_dispatch_defensive`, `p3_c8_runtime_fixup_7_outer_trampoline_snapshot_has_task_return_and_zero`, `p3_c8_runtime_fixup_7_inner_trampoline_snapshot_preserves_fixup_6_shape`, `p3_c8_runtime_fixup_7_predecessor_arcs_hold`.
+- **Fixup-6 test update**: `p3_c8_runtime_fixup_6_outer_trampoline_snapshot_unchanged` inverted from a "witness of defect #9" assertion to an "attestation that defect #9 was fixed at fixup-7". Renaming deferred to a follow-up cleanup arc to keep this arc's diff surface bounded.
+- **`#[ignore]` reword**: all 3 round-trip tests in `tests/roundtrip.rs` now cite `C8-runtime-fixup-8 (defect #10, ...)` with the full defect-#10 diagnosis carried in-message. `#[ignore]` count baseline preserved at 3.
+
+### Per-fence pass/fail table
+
+| Fence | Contract | Observed | Pass |
+|-------|----------|----------|------|
+| RF7-1 | `taskReturn(_bridged)` in transpile.rs >= 1 | 2 | ✓ |
+| RF7-2 | `        return 0;` in transpile.rs >= 3 | 4 | ✓ |
+| RF7-3 | `taskReturn(_bridged)` in transpile.rs >= 2 (sig + ctx) | 2 | ✓ |
+| RF7-4 | fixture 45 OUTER shape (bridged + taskReturn + return 0) | present, verified by `p3_c8_runtime_fixup_7_outer_trampoline_snapshot_has_task_return_and_zero` | ✓ |
+| RF7-5 | INNER shape preserved (`_writeU32(srcMem, _a0, _bridged);` == 1, fixture 45 `return 0` >= 2) | 1, 2 | ✓ |
+| RF7-6 | non-composed async fixtures diff == 0 | 0 files changed | ✓ |
+| RF7-7 | sync composed fixture (4A) diff == 0 | 0 files changed | ✓ |
+| RF7-8 | fixtures/ diff == 0 | 0 files changed | ✓ |
+| RF7-9 | marshal.rs / Cargo.toml / Cargo.lock diff == 0 (Touch-point C not activated) | 0 files changed | ✓ |
+| RF7-10 | transpile.rs diff <= 100 lines | 93 | ✓ |
+| RF7-11 | rebless == 11 files | 11 files | ✓ |
+| RF7-12 | CONTINGENT — if all 3 round-trips green, `#[ignore]` count == 0 | BRANCH-B' path taken; contingent branch: `rg 'C8-runtime-fixup-8' tests/roundtrip.rs == 3` (3) | ✓ (contingent) |
+| RF7-13 | Total `#[ignore]` count in test files <= 3 | 3 (unchanged from baseline) | ✓ |
+| RF7-14 | fixup-7 Layer-1 tests pass, count in [3,9] | 5 passing | ✓ |
+| RF7-15 | Predecessor arc test groups all green | All predecessor arcs (fixup-1..6, consolidate-*, extract-*) green | ✓ |
+| RF7-16 | asyncify parity: same pass count as default | Default: 3 pass + 3 ignore; asyncify: 3 pass + 3 ignore | ✓ |
+
+### Reproducer trace (defect #10)
+
+`cargo test --release --test roundtrip -- --ignored --nocapture 2>&1 | tail -60` (all 3 fixtures — trace shape uniform):
+
+```
+thread 'composed_async_scalar_u32_round_trip' panicked at tests/roundtrip.rs:176:5:
+C8 round-trip failed (exit Some(1)):
+stdout:
+stderr: ROUNDTRIP_FAIL exception: Error: future#3 not registered
+    at _liftFuture (…/45-runtime.mjs:137:35)
+    at …/45-runtime.mjs:2164:89
+    at Scheduler.callAsyncExport (…/45-runtime.mjs:1469:29)
+```
+
+Compare with defect #9 (pre-fixup-7, per design §0 / §1) — that trace read `RuntimeError: async lift without Callback returned non-zero packed value 3 at Scheduler.callAsyncExport` and the throw origin was `src/marshal.rs:1900`. Post fixup-7 the packed-value throw is gone — `callAsyncExport` proceeds past `:1900`, awaits `t.returnPromise` at `:1910`, gets `values = [_bridged]`, invokes `liftReturn(values)` which is `(values) => _liftFuture(values[0])`, and `_liftFuture` at `src/marshal.rs:137` throws because the bridged handle lives on `Scheduler._waitables` (`_bridgeEndpoint` at `src/marshal.rs:1004` populates that table), not module-scope `_futureTable`. Trace stack line 137:35 is exactly the `try { return _futureTable.get(handle); }` catch fall-through.
+
+### Defect #10 hypothesis (primed for fixup-8)
+
+> **`_liftFuture` at `src/marshal.rs:136-140` cannot resolve bridged-endpoint handles from the module-scope `_futureTable`** because `_bridgeEndpoint` at `src/marshal.rs:1004` registers handles via `dstScheduler.futureNew(elemDesc)` which populates `Scheduler._waitables` — a separate handle-table space from `_futureTable`. Post-fixup-7 the OUTER trampoline correctly dispatches `_bridged` through `Task.taskReturn`, `returnPromise` resolves to `[_bridged]`, and `callAsyncExport`'s `liftReturn` closure `(values) => _liftFuture(values[0])` at `src/emit/js.rs:2244` invokes `_liftFuture(_bridged)`. Lookup misses `_futureTable`, catch arm at `src/marshal.rs:139` returns `Promise.reject(new Error("future#" + _bridged + " not registered"))`.
+
+**Fix locus for fixup-8** (fixup-7 §4 Touch-point C.1 shape, plus an unavoidable widening):
+
+1. `src/marshal.rs`: add `const _liveSchedulerMaps = new Set(); function _registerSchedulers(schedulers) { _liveSchedulerMaps.add(schedulers); }` after the handle-table triple; extend `_liftFuture` with a per-scheduler `_waitables` scan on `_futureTable` miss.
+2. `src/emit/transpile.rs`: emit `_registerSchedulers(_schedulers);` at the tail of the scheduler-map block (`emit_schedulers_map_block` — `const _schedulers = new Map(); … const _scheduler = _schedulers.get(_instances[<primary>]);`).
+3. **Widening (identified during fixup-7 impl audit)** — elemDesc currently carries only `copy` + `serialize` (per `element_descriptor_pair_for_prim` at `src/emit/transpile.rs`); it lacks a `deserialize(mem, ptr) -> value` closure. Without that, `_liftFuture`'s fallback cannot lift the scalar/compound value from the scratch pointer where `s.futureRead(handle, scratch, 1)` deposits the payload. Fixup-8 must widen elemDesc for at least the composed-async fixture set (u32 scalar → `_readU32(m, ptr)`; POD-record → tuple destructure; string / list / error-context → their per-type lift closures). This is the "cross-memory payload lift complexity" that justified BRANCH-B'.
+
+**Estimated fixup-8 scope**: ~30 lines in marshal.rs (`_liveSchedulerMaps` + `_liftFuture` fallback + Promise wrap), ~1 line per emit site in transpile.rs (`_registerSchedulers(_schedulers);`), plus per-type deserialize widening in `element_descriptor_pair_for_prim` (est. +40 lines) and rebless of the same 11 composed-async fixtures (+~11 lines each — new `deserialize` field on every elemDesc literal). Total budget est. ~180 lines src + ~121 snapshot lines.
+
+### Sub-lessons captured
+
+1. **Cascade discipline**: defect #9 → defect #10 pattern held again — every runtime-fixup in the C-series that has landed since fixup-3 has exposed the next layer's bug on un-ignore. Fixup-8's design should assume the pattern continues (defect #11 may lurk in the deserialize widening — likely around scheduler-lifetime aliasing when `_liveSchedulerMaps` retains scheduler maps for the module's lifetime).
+2. **Design pseudocode under-specification**: the fixup-7 design's Touch-point C.1 pseudocode assumed elemDesc carried a `deserialize` closure — it does not. Design-audit-vs-implementation discovery worked as intended (this was caught before landing a broken C.1). Fixup-8's design should include an explicit "elemDesc field enumeration" section to prevent the same class of oversight.
+3. **Fixup-6 witness-inversion pattern**: `p3_c8_runtime_fixup_6_outer_trampoline_snapshot_unchanged` was intentionally written to LOCK defect #9's visible shape until fixed. On fixup-7 landing, the assertion had to be inverted (not deleted). This is the correct pattern — witness tests survive as attestation of predecessor defects being fixed, not silently dropped.
+4. **Anchor-line drift**: design §1 cited `p3_c8_runtime_fixup_6_predecessor_arcs_hold` at `src/emit/mod.rs:3948`; actual location was `:3924` (test starts on 3924, ends on 3948). Not fence-breaking, but future designs should cite the FUNCTION-START line, not the closing brace, when specifying insertion anchors.
+5. **Round-trip fence latency**: `cargo test --features asyncify` requires a 3-minute cold rebuild before the roundtrip subprogram even runs. RF7-16 evaluation cost ~5 min on a cold build. Fixup-8's design should pre-warm the asyncify build in Step 0 or drop RF7-16-analog for a lighter parity check.
+
+### Deviations from §4
+
+- **§4 Snapshot ripple estimate**: predicted "~22 additive lines across 11 files". Actual: `+33 -11` = net +22 (33 additions, 11 in-place substitutions of `return _bridgeEndpoint(...)` → `return 0;` counted as delete + add). Shape matches; delta accounting is consistent.
+- **§4 Touch-point C.1 pseudocode**: the design's `resolve(scratch)` sketch would have deposited a raw pointer into the Promise chain; the driver script `tests/roundtrip/run-composed-async-scalar.mjs` expects `value === 42`. Confirmed on audit that the pseudocode is under-specified for actual lift semantics — see sub-lesson 2. NOT a "deviation" per se (Touch-point C.1 was not landed), but flagged for fixup-8 design accuracy.
+- **§5 LoC budget**: transpile.rs actual diff was 93 lines, comfortably under the 100-line RF7-10 bound. The design's own §5 estimate said "+55 lines"; actual +93 reflects the fixup-7-specific comment blocks (Touch-point A defense-in-depth explainer at ~15 comment lines, Touch-point B contract explainer at ~25 comment lines). Design predicted "the remainder is design-rationale comments carried verbatim per fence discipline" — that prediction is validated.
+
+### Recommended merge posture
+
+- Merge fixup-7 in a single squashed commit (or a Step-1 fix commit + Step-2 test commit pair, per prior C-series arc convention). The primary fix is contained and the branch outcome is well-defined (BRANCH-B' with explicit fixup-8 handoff).
+- Do NOT hold this arc for fixup-8 — the primary defect #9 is resolved and the round-trips remain `#[ignore]`d with clearly-documented fixup-8 pointers. Snapshot rebless is atomic across all 11 composed-async fixtures and the emit shape is now spec-conformant for the no-callback async-lift contract.
+- Fixup-8 design doc should reference this §11's defect #10 hypothesis verbatim as its §0 TL;DR, matching the fixup-6 → fixup-7 handoff pattern (fixup-6 §11 → fixup-7 §0).
+- Wasmtime cross-check (design §10) remains blocked on the round-trips going green, which now requires fixup-8 landing first. Update `docs/design-async-phase-c8-wasmtime-cross-check-post-fixup-7.md` to `-post-fixup-8` when spawned.
