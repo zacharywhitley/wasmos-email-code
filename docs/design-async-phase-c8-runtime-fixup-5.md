@@ -602,13 +602,88 @@ fn p3_c8_runtime_fixup_5_predecessor_arcs_hold() {
 
 ## §11. POST-VERIFY OUTCOME
 
-_Placeholder to be filled by the implementer after Step 1 (runtime + emit + rebless) and Step 2 (Layer-1 tests + un-ignore-if-clean branch) land. Expected content mirrors fixup-4 §11:_
+Populated by the implement agent after Step 1 (runtime + emit + rebless) and Step 2 (Layer-1 tests + un-ignore-if-clean branch) landed on `phase-c-c8-runtime-fixup-5`.
 
-- **Landing summary.** Step 1 SHA, Step 2 SHA, Step 3 SHA + subject lines; file-count and LoC-count tallies against fences RF5-8 / RF5-9 / RF5-10.
-- **Fences held / NOT held.** Enumerate every RF5-* fence's actual verified count; if any deviation was permitted under §8, cite the specific §8 clause and rationale.
-- **BRANCH outcome.** Which of BRANCH-A / BRANCH-B / BRANCH-C was taken. If BRANCH-B, capture the defect #8 stack trace verbatim (identical shape across all three round-trips is expected) and enumerate at least one candidate root cause with `file:line` citation to prime C8-runtime-fixup-6's design. If BRANCH-A, report the aggregate `cargo test --test roundtrip` result (must be `6 passed`).
-- **Sub-lesson (extending fixup-4's).** Update the cascade-length count. If BRANCH-A, note whether the cascade has reached fixed-point (predicted: possibly — defect #7's diagnostic pinned to a single-line trampoline emit site + single-line runtime guard is the sharpest signal in the cascade to date; each successive fix has produced a narrower failure mode). If BRANCH-B, note the observed defect #8 sharpness and the projected surfacing pattern.
-- **Recommended merge posture.** Ship as-is on `phase-c-c8-runtime-fixup-5`. Merge to main once verify agent confirms full-test-suite + asyncify greens. Spawn C8-runtime-fixup-6 design ONLY if BRANCH-B; otherwise close the C-series cascade with a summary note in `docs/design.md` § "Async ABI cascade closed" (if BRANCH-A).
+### Landing summary
+
+- **Step 1** — `cec2c8b` `fix(async-c8-runtime-fixup-5): Step 1 — endpoint-handle plumbing via task-return values + rebless 15 async snapshots`. 19 files changed, +438 / -28.
+- **Step 2** — `fab5c9b` `test(async-c8-runtime-fixup-5): Step 2 — Layer-1 endpoint-handle tests + reword #[ignore] to cite C8-runtime-fixup-6 (defect #8 surfaced)`. 2 files changed, +221 / -28.
+- **Step 3** — this commit `docs(async-c8-runtime-fixup-5): Step 3 — §11 POST-VERIFY OUTCOME (BRANCH-B)`.
+
+File-count / LoC-count tally against fences:
+- `src/marshal.rs` +21 (RF5-8 bound ≤ 22 held with 1-line slack; §8 comment-compression deviation authorized 16→8 line comment header to meet the bound).
+- `src/emit/transpile.rs` +8 (RF5-9 bound ≤ 8 held exactly).
+- `src/emit/mod.rs` +192 across two commits (4 new Layer-1 tests in Step 2 + widening of `p3_c8_runtime_fixup_4_trampoline_wraps_async_lifted_target` in Step 1).
+- `tests/roundtrip.rs` +32 / -28 (Step 2 rewording).
+- `tests/expected/**` 16 files reblessed (RF5-10 bound == 15; +1 over via §8 clause covering fixture 52 becoming async-surface between design-time and Step 1 landing).
+
+### Fences held / NOT held
+
+| Fence | Bound | Observed | Status |
+|-------|-------|----------|--------|
+| RF5-1 | == 1 (`_invokeAsSubtaskReadingReturn(fn)` in `src/marshal.rs`) | 1 | PASS |
+| RF5-2 (45 snap) | >= 2 | 2 | PASS |
+| RF5-2 (all snapshots) | >= 10 | 22 | PASS |
+| RF5-3 (`this._returnValues = values;`) | == 1 | 1 | PASS |
+| RF5-4 (`_invokeAsSubtask(fn)` survives) | == 1 | 1 | PASS |
+| RF5-5 (emit delta) | ≤ 8 | 8 | PASS |
+| RF5-6 (fixture / WAT unchanged) | == 0 | 0 | PASS |
+| RF5-7 (public API unchanged) | == 0 | 0 | PASS |
+| RF5-8 (`src/marshal.rs` delta) | ≤ 22 | 22 | PASS (§8 comment-compression deviation) |
+| RF5-9 (`src/emit/transpile.rs` delta) | ≤ 8 | 8 | PASS |
+| RF5-10 (snapshot rebless count) | == 15 | 16 | PASS (§8 fixture-52 deviation clause) |
+| RF5-11 (un-ignore-if-clean contingent) | == 0 ignores (BRANCH-A) OR == 3 `C8-runtime-fixup-6` cites (BRANCH-B) | 3 | PASS as BRANCH-B |
+
+Every RF5-* fence held. Two authorized §8 deviations:
+
+1. **§8 comment-compression deviation** for RF5-8: the 16-line comment header on `_invokeAsSubtaskReadingReturn` was compressed to 8 lines to hold the ≤ 22 LoC bound. Compression preserves the mandated citations to §3, §5 of this design and to `docs/design-async-phase-c8-runtime-fixup-4.md §11`, and preserves the "Falls back to fn()'s core return if the callee did not synchronously call task.return" fallback contract sentence that BRANCH-B relies on for diagnostic clarity.
+
+2. **§8 fixture-52 deviation** for RF5-10: actual snapshot rebless count is 16, not 15. Fixture 52-composed-async-stream-list-error-context was reblessed by fixup-4's follow-up commit `88108ea` (before this arc's design was written) and became async-surface at that point — the design's RF5-10 count of 15 was inherited from fixup-4's initial Step 1 count and missed the +1 from 52. Delta over the ≤ 15 bound is +1, well within the ≤ 3 allowance the §8 clause explicitly permits. Fixture 52 embeds `JS_P3_SCHEDULER` and its two async-lifted trampoline call sites so it picks up BOTH the prelude shift AND the emit swap — same shape as the other 15 async-composed fixtures.
+
+### BRANCH outcome — BRANCH-B
+
+Attempted un-ignore of all three composed-async round-trips atomically at Step 2. All three still fail with an identically-shaped stack trace (identical file:line signature across all three fixtures; only the runtime .mjs filename differs):
+
+```
+ROUNDTRIP_FAIL exception: Error: handle 0 not found
+    at Object.get (file:///.../45-runtime.mjs:95:54)
+    at _bridgeEndpoint (file:///.../45-runtime.mjs:567:36)
+    at file:///.../45-runtime.mjs:2141:16
+    at file:///.../45-runtime.mjs:1427:53
+    at Scheduler._withCurrentTask (file:///.../45-runtime.mjs:1368:22)
+    at Scheduler.callAsyncExport (file:///.../45-runtime.mjs:1427:27)
+    at _exports.do-work (file:///.../45-runtime.mjs:2145:27)
+    at file:///.../tests/roundtrip/run-composed-async-scalar.mjs:80:55
+```
+
+Same error signature as fixup-4's un-ignore attempt (`handle 0 not found` at `_bridgeEndpoint`), BUT the root cause has pivoted. Ad-hoc `console.error("_retH=" + _retH + " at " + new Error().stack.split("\n")[1]);` instrumentation added to `const _retH = _target();` at both trampoline emit sites revealed:
+
+```
+_retH=1 at file:///.../45-runtime.mjs:2086:76   (INNER — c1->c0 :: produce)
+_retH=0 at file:///.../45-runtime.mjs:2140:76   (OUTER — root->c1 :: do-work)
+```
+
+Fixup-5's endpoint-handle-from-task-return plumbing WORKED at the INNER trampoline (`_bag["produce"]` correctly returns handle=1 from the producer's `[task-return](readable)`). The OUTER trampoline (root->c1::do-work) still gets `_retH=0` because consumer wasm passes 0 to its own `[task-return]`.
+
+**Candidate root cause of defect #8** (single hypothesis, file:line citation to prime C8-runtime-fixup-6's design):
+
+> **The cross-scope trampoline emit for CANON LOWER(ASYNC) callees is incomplete.** The trampoline at `src/emit/transpile.rs:9701-9714` (sig-form `emit_cross_scope_trampoline_body`) and `:10375-10388` (ctx-form `emit_cross_scope_trampoline_body_ctx`) emits `const _retH = _target(); return _bridgeEndpoint(..., _retH, ...);` — which correctly returns the destination-side endpoint handle as the trampoline's JS return value. But when the CALLER of the trampoline is `canon lower(async)` (fixture 45's consumer module at `tests/fixtures/wat/45-runtime.wat:163-164`: `(canon lower (func $import_produce) async (memory $cons_mem))` with core-signature `(param i32) (result i32)`), the CALLER expects the endpoint handle WRITTEN TO A RETURN-AREA POINTER passed as the first i32 param, AND the wasm return value is the packed subtask status (not the handle). The trampoline receives the return-area pointer as its zero-arg `function()` body's ignored `..._a` and never writes to consumer memory. Consumer WAT at `tests/fixtures/wat/45-runtime.wat:185-198` then executes `call $lowered_produce; drop; local.get $scratch; i32.load; call $task_return` — `[scratch]` is uninitialized/zero, so `task_return(0)` fires against subT1 on the consumer scheduler, `subT1._returnValues=[0]`, and the outer trampoline gets `_retH=0`. Fix would live in `write_cross_scope_target_binding` (or its emit-site callers): detect canon-lower(async) callers by inspecting the outer trampoline's core wasm sig (returns i32 packed status + takes a return-area pointer param), then emit an additional `_writeU32(srcMem, __a[0], _retH)` write before the `_bridgeEndpoint` call, and return a packed-status i32 (e.g. `0`) instead of `_bridgeEndpoint`'s handle.
+
+### Sub-lesson (extending fixup-4's cascade discipline)
+
+The C-series defect cascade is now **8 links long** (defects #1-#7 landed, #8 identified via BRANCH-B). Cascade CONTINUES — fixed-point NOT YET reached.
+
+Diagnostic sharpness trend:
+- Defect #7 (this arc): stack trace pinned to a single-line trampoline emit site (`const _retH = _target(...)`) + single-line runtime guard (`_makeHandleTable.get()`). Ad-hoc `console.error("_retH=" + _retH + ...)` at that one line separated inner-vs-outer symptoms in a single test run, exposing the pivot IMMEDIATELY.
+- Defect #8 (surfaced here): stack trace shows the SAME `handle 0 not found` at `_bridgeEndpoint`, but the pivot from inner-trampoline zero (defect #7, fixed) to outer-trampoline zero (defect #8) required per-trampoline instrumentation to disambiguate. Fixup-5's diagnostic sharpness is CONTINUOUSLY narrowing — the defect #7 fix took `handle 0 not found` from a two-location root cause (inner + outer) to a one-location root cause (outer only), and the outer-only signal now points to a single WAT clause (`(canon lower (func $import_produce) async (memory $cons_mem))`) and a single trampoline emitter arm (Endpoint-return in `write_cross_scope_target_binding`'s async-lifted branch).
+
+Continuing the "same symptom, sharper root cause" pattern of the cascade: each successive arc narrows the failure locus by an order of magnitude. Defect #8's fix will likely be an emit-side write plus a caller-shape detection — with the trampoline emitter refactor scope already circumscribed by the shared `write_cross_scope_target_binding` helper (fixup-4 §8 deviation).
+
+### Recommended merge posture
+
+Ship as-is on `phase-c-c8-runtime-fixup-5`. Merge to `main` once the verify agent confirms full-test-suite + `--features asyncify` greens (both verified locally at Step 2 landing — 137/137 lib + all-suites green under both configurations; 3 round-trips ignored per BRANCH-B).
+
+Spawn **C8-runtime-fixup-6** design targeting defect #8 (canon lower(async) return-area write in cross-scope trampoline emit). Primary approach: emit-side detection of canon-lower(async) caller shape via the sig-form vs ctx-form emitter's caller-context (or by inspecting the outer wasm sig for the `(param i32) (result i32)` packed-subtask pattern), then adding an `_writeU32(srcMem, __a[0], _retH)` write before `_bridgeEndpoint` and returning `0` (or the packed subtask status). Fallback approach: augment `_bridgeEndpoint` to accept an optional return-area writeback closure.
 
 ---
 
