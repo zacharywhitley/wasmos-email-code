@@ -1593,12 +1593,22 @@ mod tests {
         // Every C4-scoped identifier must be absent — the sync-only
         // invariant. If any of these leak, the sync snapshot suite would
         // mass re-bless.
+        //
+        // Post fixup-8 Touch-point B: `_liftFuture`'s bridged-handle
+        // fallback (always emitted in JS_RUNTIME) references
+        // `s.futureRead(handle, scratch, 1)` inside a dead-code branch
+        // that only fires when `_liveSchedulerMaps` is non-empty (async
+        // fixtures only). Match on the Scheduler METHOD-DEFINITION
+        // signatures instead of the bare identifiers so the fallback
+        // call site is not false-positived. Sync invariant is preserved:
+        // sync fixtures never populate `_liveSchedulerMaps` so the
+        // futureRead call is unreachable.
         for needle in [
-            "futureNew",
-            "futureRead",
-            "streamNew",
-            "streamRead",
-            "errorContextNew",
+            "futureNew(elemDesc)",
+            "futureRead(readHandle,",
+            "streamNew(elemDesc)",
+            "streamRead(readHandle,",
+            "errorContextNew(",
             "_errCtxRefcountTable",
             "Phase C C4",
         ] {
@@ -2019,13 +2029,17 @@ mod tests {
     #[test]
     fn p3_c6b_element_descriptor_pair_uses_copy_serialize_naming() {
         let js = emit_js(P3_C6B_ASYNC_FIXTURE_WIT, "w");
-        // New-shape emit at wrap site.
+        // Post fixup-8 Touch-point A: the elemDesc literal now also
+        // carries a `deserialize` field. Assert on the copy + serialize
+        // prefix (invariant); the trailing deserialize field is covered
+        // by the fixup-8 witness suite.
         assert!(
             js.contains(
                 "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
-                 serialize: (m, val, dst) => _writeU32(m, dst, val) }"
+                 serialize: (m, val, dst) => _writeU32(m, dst, val), \
+                 deserialize: (m, ptr) => _readU32(m, ptr) }"
             ),
-            "expected new copy/serialize elemDesc emit for u32 future payload, got:\n{js}"
+            "expected new copy/serialize/deserialize elemDesc emit for u32 future payload, got:\n{js}"
         );
         // Old-shape ABSENT — no elemLift / elemLower field-literal keys
         // survive the rename. (Legacy _makeReadable/WritableFuture use
@@ -4165,8 +4179,14 @@ mod tests {
     /// MUST emit the fixup-7 taskReturn + return 0 sequence. The retPtr
     /// write remains INNER-only (still forbidden here). See design
     /// docs/design-async-phase-c8-runtime-fixup-7.md §4 Touch-point B.
+    /// Phase C C8-runtime-fixup-8 piggyback D — rename per design §7
+    /// acceptance #4. Fixup-7 landed the OUTER task-return + return-0
+    /// fix (defect #9), and this test's assertions were inverted at
+    /// that time from "witness the defect" to "attest the fix". The
+    /// original name still read as a defect #9 witness; renamed here
+    /// so the name matches the body.
     #[test]
-    fn p3_c8_runtime_fixup_6_outer_trampoline_snapshot_unchanged() {
+    fn p3_c8_defect_9_witness_fixed_at_fixup_7() {
         let snap = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/expected/45-composed-async/root.mjs"
@@ -4419,6 +4439,175 @@ mod tests {
             wat.matches("      (import \"mem\" \"memory\" (memory 1))").count(),
             2,
             "C8-wat-fixup regressed: expected 2 six-space-indented imported-memory clauses"
+        );
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // Phase C C8-runtime-fixup-8 witness family. Layer-1 emitter/runtime
+    // source lints that lock the fixup-8 landing shape (Touch-points A/B/
+    // B'/C + Touch-point C-follow + Touch-point B'-follow). Per design
+    // docs/design-async-phase-c8-runtime-fixup-8.md §6.
+    // ─────────────────────────────────────────────────────────────────
+
+    /// Fixup-8 Test 1 — elemDesc emit widened with a deserialize field
+    /// on every core scalar arm. Locks Touch-point A. Refutes: widening
+    /// dropped from a scalar arm during a refactor.
+    #[test]
+    fn p3_c8_runtime_fixup_8_elem_desc_emits_deserialize() {
+        let src = include_str!("transpile.rs");
+        // At least the six scalar arms + RecordPod + Record/Variant/Flags/
+        // Enum fallback + String + list variants + fallback carry a
+        // deserialize field. Count ≥ 12 to catch a mid-file regression.
+        let count = src.matches("deserialize:").count();
+        assert!(
+            count >= 12,
+            "elemDesc.deserialize widening: expected ≥12 occurrences in transpile.rs, got {count}"
+        );
+        // Explicit scalar u32 arm emit shape (fixture 45 sentinel).
+        assert!(
+            src.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
+            "Scalar 4-byte non-float arm must emit `deserialize: (m, ptr) => _readU32(m, ptr)`"
+        );
+        // RecordPod arm produces an inline per-field lift for uniform
+        // u32-slot tuples (fixture 46 + 47 sentinel).
+        assert!(
+            src.contains("0: _readU32(m, ptr + 0)"),
+            "RecordPod uniform-u32 arm must emit inline per-field object literal"
+        );
+        // Fallback-throw discipline on unhandled arms.
+        assert!(
+            src.contains("elemDesc.deserialize fallback: unhandled"),
+            "Non-covered WitPrimType arms must emit a fail-loud `throw new Error(\"elemDesc.deserialize fallback: unhandled …\")`"
+        );
+    }
+
+    /// Fixup-8 Test 2 — JS_RUNTIME carries `_liveSchedulerMaps` and the
+    /// `_liftFuture` bridged-handle fallback. Locks Touch-point B.
+    /// Refutes: fallback body dropped or `_liveSchedulerMaps` renamed.
+    #[test]
+    fn p3_c8_runtime_fixup_8_marshal_liftfuture_has_waitable_fallback() {
+        let rt = crate::marshal::JS_RUNTIME;
+        assert!(
+            rt.contains("_liveSchedulerMaps"),
+            "JS_RUNTIME must define the _liveSchedulerMaps registry"
+        );
+        assert!(
+            rt.contains("_registerSchedulers"),
+            "JS_RUNTIME must define the _registerSchedulers hook"
+        );
+        assert!(
+            rt.contains("rec.deserialize(s.memory, scratch)"),
+            "_liftFuture fallback must call `rec.deserialize(s.memory, scratch)` after the s.futureRead awaits"
+        );
+        assert!(
+            rt.contains("future handle ")
+                && rt.contains("not found in _futureTable or any scheduler._waitables"),
+            "_liftFuture must fail loud with a not-found error naming both lookup surfaces"
+        );
+    }
+
+    /// Fixup-8 Test 3 — Scheduler.futureNew / streamNew stash the full
+    /// elemDesc field surface on the waitable rec (Touch-point B'.2).
+    /// Refutes: `w.rec.deserialize` becomes undefined post-refactor.
+    #[test]
+    fn p3_c8_runtime_fixup_8_scheduler_stashes_full_elem_desc() {
+        let sched = crate::marshal::JS_P3_SCHEDULER;
+        assert!(
+            sched.matches("deserialize: elemDesc.deserialize").count() >= 4,
+            "Scheduler.futureNew AND streamNew must stash `deserialize: elemDesc.deserialize` on \
+             both readable and writable rec (≥ 4 occurrences total)"
+        );
+        assert!(
+            sched.matches("size: elemDesc.size").count() >= 4,
+            "Scheduler.futureNew AND streamNew must stash `size: elemDesc.size` on both sides"
+        );
+        assert!(
+            sched.matches("align: elemDesc.align").count() >= 4,
+            "Scheduler.futureNew AND streamNew must stash `align: elemDesc.align` on both sides"
+        );
+    }
+
+    /// Fixup-8 Test 4 — transpile emits `_registerSchedulers(_schedulers);`
+    /// under the async_surface_seen gate. Locks Touch-point C.
+    #[test]
+    fn p3_c8_runtime_fixup_8_emits_register_schedulers() {
+        let src = include_str!("transpile.rs");
+        assert!(
+            src.contains("_registerSchedulers(_schedulers);"),
+            "transpile.rs must emit `_registerSchedulers(_schedulers);` at the tail of the scheduler-map block (Touch-point C)"
+        );
+    }
+
+    /// Fixup-8 Test 5 — snapshot spot-check on fixture 45 scalar u32:
+    /// at least one `deserialize: (m, ptr) => _readU32(m, ptr)` occurrence
+    /// in a bridgeEndpoint call site's elemDesc literal.
+    #[test]
+    fn p3_c8_runtime_fixup_8_snapshot_has_deserialize_field() {
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/45-composed-async/root.mjs"
+        ))
+        .expect("read tests/expected/45-composed-async/root.mjs");
+        assert!(
+            snap.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
+            "45-composed-async snapshot must carry `deserialize: (m, ptr) => _readU32(m, ptr)` inside a bridgeEndpoint elemDesc literal"
+        );
+    }
+
+    /// Fixup-8 Test 6 — snapshot spot-check on fixture 45: the emitted
+    /// `_registerSchedulers(_schedulers);` line lives at the tail of the
+    /// scheduler-map block. Refutes: Touch-point C hook missing.
+    #[test]
+    fn p3_c8_runtime_fixup_8_snapshot_register_schedulers_present() {
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/45-composed-async/root.mjs"
+        ))
+        .expect("read tests/expected/45-composed-async/root.mjs");
+        assert!(
+            snap.contains("    _registerSchedulers(_schedulers);"),
+            "45-composed-async snapshot must carry the emitted `_registerSchedulers(_schedulers);` one-liner (Touch-point C)"
+        );
+    }
+
+    /// Fixup-8 Test 7 — predecessor arcs hold. Re-asserts every fixup-
+    /// {1..7} witness lives and adds fixup-8-specific probes (widening
+    /// present + registry present + emit hook present). Same idiom as
+    /// `p3_c8_runtime_fixup_7_predecessor_arcs_hold`.
+    #[test]
+    fn p3_c8_runtime_fixup_8_predecessor_arcs_hold() {
+        let transpile_src = include_str!("transpile.rs");
+        assert!(transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""));
+        assert!(transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"));
+        let scheduler = crate::marshal::JS_P3_SCHEDULER;
+        assert!(scheduler.contains("let _ambientTask = null;"));
+        assert!(scheduler.contains("_invokeAsSubtask(fn) {"),
+            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing");
+        assert!(scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
+            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing");
+        assert!(scheduler.contains("this._returnValues = values;"),
+            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing");
+        assert!(transpile_src.contains("_writeU32(srcMem, {ret_ptr}, _bridged)"),
+            "C8-runtime-fixup-6 regressed: `_writeU32(srcMem, {{ret_ptr}}, _bridged)` emit missing");
+        assert!(transpile_src.contains("canon_lower_async_endpoint"),
+            "C8-runtime-fixup-6 regressed: `canon_lower_async_endpoint` detection gate missing");
+        assert!(
+            transpile_src.matches("taskReturn(_bridged)").count() >= 2,
+            "C8-runtime-fixup-7 regressed: transpile.rs must emit `taskReturn(_bridged)` at both sig-form and ctx-form OUTER branches"
+        );
+        // Fixup-8-specific probes.
+        let runtime = crate::marshal::JS_RUNTIME;
+        assert!(
+            runtime.contains("_liveSchedulerMaps"),
+            "C8-runtime-fixup-8 regressed: `_liveSchedulerMaps` registry missing from JS_RUNTIME"
+        );
+        assert!(
+            transpile_src.contains("_registerSchedulers(_schedulers);"),
+            "C8-runtime-fixup-8 regressed: emit-side `_registerSchedulers(_schedulers);` hook missing"
+        );
+        assert!(
+            transpile_src.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
+            "C8-runtime-fixup-8 regressed: scalar u32 `deserialize` widening missing from element_descriptor_pair_for_prim"
         );
     }
 
