@@ -1369,12 +1369,12 @@ class Scheduler {
         finally { this._currentTaskRef = prev; _ambientTask = prevAmbient; }
     }
 
-    // Phase C C8-consolidate-make-subtask — shared subtask-construction
-    // factory. Unifies the four-line prologue used by _invokeAsSubtask
-    // (purpose="guest-subtask", ambient-fallback parent) and
-    // beginHostImportSubtask (purpose="host-import", no-fallback parent).
-    // Body scheduling + cleanup shape stays in caller via `fn(t)` — see
-    // design-async-phase-c8-consolidate-make-subtask.md §3.
+    // Phase C C8-consolidate-make-subtask (widened by -invoke-reading and
+    // -async-task-factories) — shared subtask-construction factory. Purposes:
+    // "guest-subtask" (_invokeAsSubtask, _invokeAsSubtaskReadingReturn — via
+    // _currentOrAmbient); "host-import" (beginHostImportSubtask, liftHostImport);
+    // "guest-export" (callAsyncExport). Body stays in caller via `fn(t)` —
+    // see design-async-phase-c8-consolidate-make-subtask.md §3.
     _makeSubtask(purpose, fn) {
         const parent = purpose === "guest-subtask"
             ? this._currentOrAmbient()
@@ -1421,52 +1421,49 @@ class Scheduler {
     }
 
     // Async-lifted export entry — called from _exports[name] wrapper
-    // at C5a. Not wired at C3.
+    // at C5a. Not wired at C3. Thinned by C8-consolidate-async-task-
+    // factories: construction delegated to _makeSubtask("guest-export", …);
+    // backpressure prelude + §F2 two-mode dispatch + §C5a returnPromise
+    // resolution stay in the adapter (divergent tails per make-subtask §3.3).
     async callAsyncExport(coreFn, flatArgs, liftReturn) {
         if (this.backpressure > 0) await this._awaitBackpressureRelease();
-        const t = new Task(this, this._currentTaskRef, "guest-export");
-        this.tasks.add(t);
-        // Phase C C8-runtime-fixup-2 — advance STARTING → STARTED
-        // BEFORE coreFn so a callback-lifted guest whose entry body
-        // synchronously invokes canon task.return (fixture 45-runtime
-        // $produce) satisfies Task.taskReturn's state guard. Matches
-        // liftHostImport / beginHostImportSubtask ordering.
-        t.state = STATE_STARTED;
-        t._bodyStarted = true;
-        let packed;
-        try {
-            packed = this._withCurrentTask(t, () => coreFn(...flatArgs));   // §F10
-        } catch (e) {
-            t.dropSelf();
-            throw e;
-        }
+        return this._makeSubtask("guest-export", async (t) => {
+            t._bodyStarted = true;
+            let packed;
+            try {
+                packed = this._withCurrentTask(t, () => coreFn(...flatArgs));   // §F10
+            } catch (e) {
+                t.dropSelf();
+                throw e;
+            }
 
-        // §F2 — two-mode dispatch. If the guest was lifted WITH a
-        // Callback canonical option, drive the callback loop.
-        // Otherwise (no-callback lift), the guest ran to task.return
-        // synchronously (or via its own scheduler-owned waitables) and
-        // there is nothing to loop — just wait on returnPromise. The
-        // pre-critique draft always invoked this.callbackFn(...) and
-        // null-crashed on non-callback lifts.
-        if (this.callbackFn !== null) {
-            await this._runCallbackLoop(t, packed);
-        } else if (packed !== 0) {
-            // No-callback lift: guest shape is `func() -> future<T>`
-            // at the wire and must not return a non-zero packed value.
-            // Fail loud rather than silently drop callback state.
-            throw new WebAssembly.RuntimeError(
-                "async lift without Callback returned non-zero packed value " + packed);
-        }
-        // Phase C C5a — resolve returnPromise's values through the
-        // caller-supplied liftReturn closure. Prior to C5a this method
-        // accepted `liftReturn` as an unused parameter (surface-only at
-        // C3). The emitted wrapper at C5a passes a `(values) => _lift…
-        // (values[0])` closure to unwrap the single-return array back
-        // to the caller's expected scalar (see wrapper emit in
-        // src/emit/js.rs `emit_async_export_body`). Missing closure →
-        // no-op identity so ad-hoc callers stay backwards-compatible.
-        const values = await t.returnPromise;
-        return liftReturn ? liftReturn(values) : values;
+            // §F2 — two-mode dispatch. If the guest was lifted WITH a
+            // Callback canonical option, drive the callback loop.
+            // Otherwise (no-callback lift), the guest ran to task.return
+            // synchronously (or via its own scheduler-owned waitables) and
+            // there is nothing to loop — just wait on returnPromise. The
+            // pre-critique draft always invoked this.callbackFn(...) and
+            // null-crashed on non-callback lifts.
+            if (this.callbackFn !== null) {
+                await this._runCallbackLoop(t, packed);
+            } else if (packed !== 0) {
+                // No-callback lift: guest shape is `func() -> future<T>`
+                // at the wire and must not return a non-zero packed value.
+                // Fail loud rather than silently drop callback state.
+                throw new WebAssembly.RuntimeError(
+                    "async lift without Callback returned non-zero packed value " + packed);
+            }
+            // Phase C C5a — resolve returnPromise's values through the
+            // caller-supplied liftReturn closure. Prior to C5a this method
+            // accepted `liftReturn` as an unused parameter (surface-only at
+            // C3). The emitted wrapper at C5a passes a `(values) => _lift…
+            // (values[0])` closure to unwrap the single-return array back
+            // to the caller's expected scalar (see wrapper emit in
+            // src/emit/js.rs `emit_async_export_body`). Missing closure →
+            // no-op identity so ad-hoc callers stay backwards-compatible.
+            const values = await t.returnPromise;
+            return liftReturn ? liftReturn(values) : values;
+        });
     }
 
     // §F1 — CALLBACK_POLL added. §F10 — save/restore _currentTaskRef
@@ -1657,14 +1654,12 @@ class Scheduler {
     // Host-import wrapper factory — invoked by the emitted per-import
     // glue at C5b. Not wired at C3. Every re-entry into guest / user
     // code that could itself invoke a scheduler intrinsic goes through
-    // `_withCurrentTask` (§F10).
+    // `_withCurrentTask` (§F10). Thinned by C8-consolidate-async-task-
+    // factories: `async function` → arrow (inherits `this` lexically → drops
+    // `const self = this`); construction delegated to _makeSubtask(
+    // "host-import", …). See design §3.2 for the shape-shift safety proof.
     liftHostImport(impl) {
-        const self = this;
-        return async function(...args) {
-            const parent = self._currentTaskRef;
-            const t = new Task(self, parent, "host-import");
-            self.tasks.add(t);
-            t.state = STATE_STARTED;
+        return async (...args) => this._makeSubtask("host-import", async (t) => {
             try {
                 // Phase C C6d — the async body has actually begun
                 // (past the microtask boundary). subtaskCancel keys off
@@ -1680,7 +1675,7 @@ class Scheduler {
             } finally {
                 t.dropSelf();
             }
-        };
+        });
     }
 
     // Phase C C6c (thinned by C8-consolidate-make-subtask) — host-side
