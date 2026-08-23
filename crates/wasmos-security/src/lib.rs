@@ -86,10 +86,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
-use alloc::string::String;
-use alloc::vec::Vec;
-
-use wasmos_capability::{CapabilityId, Provider};
+use wasmos_capability::CapabilityId;
 
 // ---------------------------------------------------------------------
 // Capability vocabulary (design §17)
@@ -139,116 +136,11 @@ pub use providers::{
     tpm_providers, tpm_providers_from,
 };
 
-// ---------------------------------------------------------------------
-// Discovery entry point
-// ---------------------------------------------------------------------
+mod discovery;
+pub use discovery::{discover_security_providers, register_discovered};
 
-/// Enumerate every security provider that should be considered by the
-/// resolver on this boot, in a deterministic order:
-///
-/// 1. Hardware / vTPM / mock TPM rows (if the probe reports TPM
-///    presence).
-/// 2. PKCS#11 rows (if the probe reports fetcher availability).
-/// 3. Software-fallback rows (always).
-/// 4. The audit-log row (always, with its `crypto.sign` requirement).
-///
-/// This ordering is preserved because `ProviderRegistry::register`
-/// keeps insertion order within a capability, and Phase 5's resolver
-/// uses insertion order as one of its deterministic tie-break axes
-/// (see `wasmos_capability::ProviderRegistry` docs). Emitting the
-/// strongest rows first means the resolver's default pick lands on
-/// the strongest backend when policy doesn't demand otherwise.
-#[must_use]
-pub fn discover_security_providers<P: SecurityProbe + ?Sized>(probe: &P) -> Vec<Provider> {
-    let mut out = Vec::new();
-    // Phase-7.1 / 7.2 / 7.3: route through the enriched constructors
-    // so probes that populated `TpmDetails` / `Pkcs11Details` get their
-    // extra fields stamped into `configuration`. Probes that override
-    // only the bare `tpm()` / `pkcs11()` accessors still work — the
-    // default trait projections synthesise a details record.
-    out.extend(tpm_providers_from(&probe.tpm_details()));
-    out.extend(pkcs11_providers_from(&probe.pkcs11_details()));
-    out.extend(software_providers());
-    out.push(audit_log_provider());
-    out
-}
-
-/// Convenience: run [`discover_security_providers`] and register every
-/// row into the caller's [`wasmos_capability::ProviderRegistry`].
-///
-/// Returns the number of rows registered so callers can log the
-/// discovery outcome without walking the registry twice.
-pub fn register_discovered<P: SecurityProbe + ?Sized>(
-    probe: &P,
-    registry: &mut wasmos_capability::ProviderRegistry,
-) -> usize {
-    let rows = discover_security_providers(probe);
-    let n = rows.len();
-    for row in rows {
-        registry.register(row);
-    }
-    n
-}
-
-// ---------------------------------------------------------------------
-// Diagnostics helpers
-// ---------------------------------------------------------------------
-
-/// Render a discovered provider set as a human-readable summary. Not
-/// stable, not machine-parseable — for `wasmos-bootstrap-log`
-/// consumption and operator UX only.
-#[must_use]
-pub fn render_discovery(rows: &[Provider]) -> String {
-    use core::fmt::Write as _;
-    let mut s = String::new();
-    let _ = writeln!(s, "wasmos-security discovered {} providers:", rows.len());
-    for r in rows {
-        let _ = writeln!(
-            s,
-            "  {} -> {} (provenance={}, trust=0x{:08x})",
-            r.id,
-            r.capability,
-            r.provenance,
-            r.trust.bits()
-        );
-    }
-    s
-}
-
-/// Render the enumerated PKCS#11 object inventory as a human-readable
-/// summary (Phase-7.3.next). Sibling of [`render_discovery`] — not
-/// stable, not machine-parseable, feeds `wasmos-bootstrap-log`
-/// consumption and operator UX only.
-///
-/// Order matches the walker's — no sorting, since deterministic
-/// walkers already emit in a stable order and re-sorting here would
-/// destroy that signal for operators inspecting a real token.
-#[must_use]
-pub fn render_pkcs11_objects(objects: &[Pkcs11Object]) -> String {
-    use core::fmt::Write as _;
-    let mut s = String::new();
-    let _ = writeln!(s, "wasmos-security pkcs11 objects: {}", objects.len());
-    for o in objects {
-        let label = o.label.as_deref().unwrap_or("<unlabeled>");
-        let uri = o.pkcs11_uri.as_deref().unwrap_or("<no-uri>");
-        // Render CKA_ID as lowercase hex when present — that's the
-        // conventional operator-UX form (RFC 7512 percent-encoding is
-        // for URIs, not diagnostics).
-        let mut id_str = String::new();
-        if let Some(bytes) = o.id.as_ref() {
-            id_str.push_str(" id=");
-            if bytes.is_empty() {
-                id_str.push_str("<empty>");
-            } else {
-                for b in bytes {
-                    let _ = write!(id_str, "{b:02x}");
-                }
-            }
-        }
-        let _ = writeln!(s, "  [{}] {label}{id_str} uri={uri}", o.class.tag());
-    }
-    s
-}
+mod diagnostics;
+pub use diagnostics::{render_discovery, render_pkcs11_objects};
 
 // ---------------------------------------------------------------------
 // Tests
