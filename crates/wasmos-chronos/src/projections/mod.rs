@@ -172,10 +172,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use uuid::Uuid;
-use wasmos_capability::CapabilityId;
-use wasmos_capability_authority::{
-    CapabilityAuthority, Constraint, Decision, Principal, PrincipalKind,
-};
+use wasmos_capability_authority::{CapabilityAuthority, Principal};
 use wasmos_sql_types::projections::{
     ColumnDefinition, ColumnType, ProjectionError, ProjectionProvider, RelationDefinition,
     RelationKind, Row, RowStream, ScanRequest, SchemaDefinition,
@@ -184,15 +181,6 @@ use wasmos_sql_types::value::Value;
 
 use crate::store::{ChronosStore, JobsFilter};
 use crate::types::{ExecutionState, JobId, JobState, OccurrenceState, PageRequest};
-
-/// The read capability rows are checked against under the row-level
-/// authorization pass — same string the CALL surface's `get-job` /
-/// `list-jobs` / `list-occurrences` procedures gate on.
-const READ_CAP: &str = "wasmos:chronos/read";
-/// The constraint key row-level authorization scopes a grant against.
-/// Grants written as `wasmos:chronos/read` + `namespace = "<ns>"` are
-/// what limit a caller to jobs in `<ns>`.
-const NAMESPACE_CONSTRAINT_KEY: &str = "namespace";
 
 /// Fully-qualified schema for Chronos projections.
 pub const SCHEMA: &str = "wasmos.chronos";
@@ -393,88 +381,6 @@ impl ProjectionProvider for ChronosProjectionProvider {
     }
 }
 
-/// Return `true` if the caller identified by `principal` is
-/// authorized to read a row whose owning job lives in `namespace`.
-///
-/// Consults `authority.check(&principal, wasmos:chronos/read,
-/// [namespace = <namespace>])` and returns `true` on
-/// [`Decision::Permit`] / `false` on [`Decision::Deny`]. A malformed
-/// `wasmos:chronos/read` constant would be a build-time typo — we
-/// treat any construction failure as a deny (fail-closed).
-fn is_namespace_visible(
-    authority: &CapabilityAuthority,
-    principal: &Principal,
-    namespace: &str,
-) -> bool {
-    let Ok(capability) = CapabilityId::new(READ_CAP) else {
-        // Defense-in-depth: fail closed if the constant is ever
-        // corrupted at build time. Practically unreachable.
-        return false;
-    };
-    let constraints = [Constraint::new(
-        NAMESPACE_CONSTRAINT_KEY,
-        serde_json::Value::String(namespace.to_string()),
-    )];
-    matches!(
-        authority.check(principal, &capability, &constraints),
-        Decision::Permit { .. }
-    )
-}
-
-/// Look up a job's namespace, memoizing the answer in `cache` so a
-/// per-tick scan over N rows costs at most `distinct(job_id)`
-/// `get_job` lookups rather than N.
-///
-/// Returns `None` if the store no longer carries a row for `job_id` —
-/// the caller uses that as a signal to drop the row (a dangling
-/// occurrence / execution / revision whose parent has been hard-
-/// deleted cannot be attributed to any namespace and so cannot pass
-/// a namespace-scoped grant check).
-fn resolve_namespace(
-    store: &dyn ChronosStore,
-    cache: &mut HashMap<JobId, Option<String>>,
-    job_id: JobId,
-) -> Option<String> {
-    if let Some(cached) = cache.get(&job_id) {
-        return cached.clone();
-    }
-    let ns = store
-        .get_job(job_id)
-        .ok()
-        .flatten()
-        .map(|j| j.namespace);
-    cache.insert(job_id, ns.clone());
-    ns
-}
-
-/// Parse the SqlService wire-form principal into the typed
-/// [`Principal`] the authority's `check(...)` API expects.
-///
-/// Wire form is `"kind:id"` (e.g. `"user:alice"`); bare strings
-/// without a recognized `kind:` prefix fall back to
-/// [`PrincipalKind::Service`] — matches the shape `src/sql.rs`'s
-/// `parse_principal_wire` uses so the projection surface behaves the
-/// same way the CALL surface does. Duplicated here (rather than
-/// imported from `wasmos-runtime`) so `wasmos-chronos` stays free of
-/// the runtime dep (ADR-0015 §Crate layout).
-fn parse_principal_wire(raw: &str) -> Principal {
-    if let Some((kind_str, id)) = raw.split_once(':') {
-        if !id.is_empty() {
-            let kind = match kind_str {
-                "boot" => Some(PrincipalKind::Boot),
-                "component" => Some(PrincipalKind::Component),
-                "session" => Some(PrincipalKind::Session),
-                "service" => Some(PrincipalKind::Service),
-                "user" => Some(PrincipalKind::User),
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                return Principal::new(kind, id);
-            }
-        }
-    }
-    Principal::service(raw)
-}
 
 fn scan_jobs(
     store: &dyn ChronosStore,
@@ -917,9 +823,11 @@ fn scan_attempts(filter: Option<&str>) -> Result<RowStream, ProjectionError> {
 }
 
 
+mod auth;
 mod convert;
 mod filter;
 
+use auth::{is_namespace_visible, parse_principal_wire, resolve_namespace};
 use convert::{dt_to_int_value, execution_state_str, occurrence_state_str, result_kind_value};
 use filter::{
     parse_attempt_outcome, parse_execution_state, parse_filter_clauses, parse_job_state,
