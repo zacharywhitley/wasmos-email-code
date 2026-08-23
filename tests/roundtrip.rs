@@ -86,16 +86,17 @@ fn which(bin: &str) -> Option<PathBuf> {
 // defect #1's fix independently, and the WAT source file itself
 // documents defect #2's resolution.
 #[test]
-#[ignore = "blocked on C8-runtime-fixup-4 (defect #6, surfaced during \
-             C8-runtime-fixup-3's un-ignore attempt; see \
-             docs/design-async-phase-c8-runtime-fixup-3.md §11). \
-             Post C8-runtime-fixup-3 the cross-scheduler \
-             `task.return outside of any task` error is resolved by the \
-             module-scope _ambientTask fallback; the new symptom is \
-             `Error: task.return in state 2` thrown at \
-             Task.taskReturn (marshal.rs:1290-1292) — the ambient task \
-             is already in STATE_RETURNED when cons_mod.do_work's \
-             _bag.[task-return] fires."]
+#[ignore = "blocked on C8-runtime-fixup-5 (defect #7, surfaced during \
+             C8-runtime-fixup-4's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-4.md §11). \
+             Post C8-runtime-fixup-4 the double `task.return in state 2` \
+             error is resolved by the per-invocation subtask boundary at \
+             the cross-scope trampoline; the new symptom is \
+             `Error: handle 0 not found` thrown at `_bridgeEndpoint` \
+             (marshal.rs:979) — the trampoline's Endpoint-return arm \
+             reads the raw wasm-return value from `_target(...)` but the \
+             async-lifted callee returns its future handle via task.return, \
+             not via the core wasm return slot."]
 fn composed_async_scalar_u32_round_trip() {
     // Fence #C8-5 — skip cleanly when node is absent.
     let node = match which("node") {
@@ -247,16 +248,18 @@ fn composed_async_scalar_u32_transpile_ok() {
 // (scalar + POD-aggregate) atomically since they share the blocker.
 
 #[test]
-#[ignore = "blocked on C8-runtime-fixup-4 (defect #6, surfaced during \
-             C8-runtime-fixup-3's un-ignore attempt; see \
-             docs/design-async-phase-c8-runtime-fixup-3.md §11). \
+#[ignore = "blocked on C8-runtime-fixup-5 (defect #7, surfaced during \
+             C8-runtime-fixup-4's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-4.md §11). \
              Same blocker as the scalar-u32 sibling \
-             composed_async_scalar_u32_round_trip — post C8-runtime-fixup-3 \
-             the cross-scheduler `task.return outside of any task` error is \
-             resolved by the module-scope _ambientTask fallback and is \
-             replaced by `Error: task.return in state 2` at \
-             Task.taskReturn — the ambient task is already in \
-             STATE_RETURNED when cons_mod.do_work's _bag.[task-return] fires."]
+             composed_async_scalar_u32_round_trip — post C8-runtime-fixup-4 \
+             the double `task.return in state 2` error is resolved by the \
+             per-invocation subtask boundary and is replaced by \
+             `Error: handle 0 not found` at `_bridgeEndpoint` — the \
+             trampoline's Endpoint-return arm reads the raw wasm-return \
+             value from `_target(...)` but the async-lifted callee returns \
+             its future handle via task.return, not via the core wasm \
+             return slot."]
 fn composed_async_record_pod_round_trip() {
     let node = match which("node") {
         Some(p) => p,
@@ -384,15 +387,15 @@ fn composed_async_record_pod_transpile_ok() {
 // + 12-byte POD) atomically since they share the blocker.
 
 #[test]
-#[ignore = "blocked on C8-runtime-fixup-4 (defect #6, surfaced during \
-             C8-runtime-fixup-3's un-ignore attempt; see \
-             docs/design-async-phase-c8-runtime-fixup-3.md §11). \
+#[ignore = "blocked on C8-runtime-fixup-5 (defect #7, surfaced during \
+             C8-runtime-fixup-4's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-4.md §11). \
              Same blocker as the scalar-u32 sibling \
              composed_async_scalar_u32_round_trip and the 8-byte POD \
              sibling composed_async_record_pod_round_trip — post \
-             C8-runtime-fixup-3 the cross-scheduler `task.return outside \
-             of any task` error is resolved and replaced by \
-             `Error: task.return in state 2` at Task.taskReturn."]
+             C8-runtime-fixup-4 the double `task.return in state 2` error \
+             is resolved and replaced by `Error: handle 0 not found` at \
+             `_bridgeEndpoint`."]
 fn composed_async_record_12_round_trip() {
     let node = match which("node") {
         Some(p) => p,

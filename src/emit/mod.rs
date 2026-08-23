@@ -2710,6 +2710,154 @@ mod tests {
         );
     }
 
+    /// Phase C C8-runtime-fixup-4 Test 1 — the Scheduler prelude MUST
+    /// declare `_invokeAsSubtask(fn)` with the four invariants required
+    /// for a correct cross-scope guest re-entry subtask boundary:
+    ///   - subtask parent = `this._currentTaskRef ?? _ambientTask`
+    ///     (falls back to the module-scope ambient across schedulers)
+    ///   - new Task with the `"guest-subtask"` purpose tag
+    ///   - synchronous `state = STATE_STARTED` (mirrors callAsyncExport's
+    ///     C8-runtime-fixup-2 pre-body advance so a nested `task.return`
+    ///     satisfies the state guard)
+    ///   - callee runs inside `this._withCurrentTask(t, fn)` (installs
+    ///     `_currentTaskRef` + `_ambientTask` for the callee's duration)
+    /// Refutes: partial implementation missing any of the four invariants.
+    #[test]
+    fn p3_c8_runtime_fixup_4_scheduler_declares_invoke_as_subtask() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let start = src
+            .find("_invokeAsSubtask(fn) {")
+            .expect("_invokeAsSubtask method missing from JS_P3_SCHEDULER");
+        let end = src[start..]
+            .find("\n    }\n")
+            .expect("_invokeAsSubtask closing brace not found")
+            + start;
+        let body = &src[start..end];
+        assert!(
+            body.contains("this._currentTaskRef ?? _ambientTask"),
+            "_invokeAsSubtask must resolve parent as `this._currentTaskRef ?? _ambientTask` (body: {body})"
+        );
+        assert!(
+            body.contains("new Task(this,") && body.contains("\"guest-subtask\""),
+            "_invokeAsSubtask must construct `new Task(this, parent, \"guest-subtask\")` (body: {body})"
+        );
+        assert!(
+            body.contains("t.state = STATE_STARTED"),
+            "_invokeAsSubtask must synchronously advance the subtask to STATE_STARTED before invoking fn (body: {body})"
+        );
+        assert!(
+            body.contains("this._withCurrentTask(t, fn)"),
+            "_invokeAsSubtask must invoke fn inside `this._withCurrentTask(t, fn)` (body: {body})"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-4 Test 2 — `_invokeAsSubtask`'s `finally`
+    /// arm MUST gate `t.dropSelf()` on `t.state !== STATE_DROPPED`. A bare
+    /// unconditional `t.dropSelf()` would double-fire `_rejectReturn` on
+    /// a subtask that was already dropped (e.g. by a nested cancel path)
+    /// and break the "one dropSelf per Task" invariant.
+    #[test]
+    fn p3_c8_runtime_fixup_4_invoke_as_subtask_drops_only_when_not_dropped() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let start = src
+            .find("_invokeAsSubtask(fn) {")
+            .expect("_invokeAsSubtask method missing from JS_P3_SCHEDULER");
+        let end = src[start..]
+            .find("\n    }\n")
+            .expect("_invokeAsSubtask closing brace not found")
+            + start;
+        let body = &src[start..end];
+        assert!(
+            body.contains("if (t.state !== STATE_DROPPED) t.dropSelf()"),
+            "_invokeAsSubtask's finally arm must guard t.dropSelf() on `t.state !== STATE_DROPPED` \
+             to preserve idempotency (body: {body})"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-4 Test 3 — the emitter MUST wrap
+    /// `_target(...)` for async-lifted callees at BOTH cross-scope
+    /// trampoline boundaries visible in fixture 45. Reblessed snapshot
+    /// `tests/expected/45-composed-async/root.mjs` MUST contain the
+    /// `_rawTarget` alias AND the `_dstSch._invokeAsSubtask(...)` shim
+    /// at least twice (root→c1 `do-work` and c1→c0 `produce`). Refutes:
+    /// half-applied fix that wraps one emitter but not the other.
+    #[test]
+    fn p3_c8_runtime_fixup_4_trampoline_wraps_async_lifted_target() {
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/45-composed-async/root.mjs"
+        ))
+        .expect("read tests/expected/45-composed-async/root.mjs");
+        let raw_target_hits = snap.matches("const _rawTarget = _instances[").count();
+        assert!(
+            raw_target_hits >= 2,
+            "expected >= 2 `const _rawTarget = _instances[` sites in 45-composed-async/root.mjs \
+             (one per async-lifted cross-scope trampoline), found {raw_target_hits}"
+        );
+        let subtask_hits = snap
+            .matches("_dstSch._invokeAsSubtask(() => _rawTarget(...__a))")
+            .count();
+        assert!(
+            subtask_hits >= 2,
+            "expected >= 2 `_dstSch._invokeAsSubtask(() => _rawTarget(...__a))` shims in \
+             45-composed-async/root.mjs (mirror of `_rawTarget` count), found {subtask_hits}"
+        );
+        assert_eq!(
+            raw_target_hits, subtask_hits,
+            "`_rawTarget` and `_invokeAsSubtask` shim occurrences MUST be equal — a mismatch \
+             indicates a half-applied wrap ({raw_target_hits} vs {subtask_hits})"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-4 Test 4 — negative regression on every
+    /// C-series predecessor arc this arc chains from. If any of
+    /// C8-emit-fixup / C8-runtime-fixup-1 / C8-runtime-fixup-2 /
+    /// C8-runtime-fixup-3 / C8-wat-fixup silently reverts, defect #6's
+    /// fix would be necessary but not sufficient.
+    #[test]
+    fn p3_c8_runtime_fixup_4_predecessor_arcs_hold() {
+        let transpile_src = include_str!("transpile.rs");
+        assert!(
+            transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""),
+            "C8-emit-fixup regressed: LATE_BOUND_PREFIX missing from src/emit/transpile.rs"
+        );
+        assert!(
+            transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"),
+            "C8-runtime-fixup-1 regressed: i64 pack of [future.new] return missing from src/emit/transpile.rs"
+        );
+        let scheduler = crate::marshal::JS_P3_SCHEDULER;
+        let call_start = scheduler
+            .find("async callAsyncExport(coreFn, flatArgs, liftReturn)")
+            .expect("callAsyncExport method not found");
+        let corefn_pos = scheduler[call_start..]
+            .find("_withCurrentTask(t, () => coreFn")
+            .expect("_withCurrentTask(t, () => coreFn call site not found");
+        let prefix = &scheduler[call_start..call_start + corefn_pos];
+        assert!(
+            prefix.contains("t.state = STATE_STARTED;"),
+            "C8-runtime-fixup-2 regressed: pre-body `t.state = STATE_STARTED;` missing from callAsyncExport"
+        );
+        assert!(
+            scheduler.contains("let _ambientTask = null;"),
+            "C8-runtime-fixup-3 regressed: module-scope `let _ambientTask = null;` missing"
+        );
+        assert!(
+            scheduler.matches("this._currentTaskRef ?? _ambientTask").count() >= 4,
+            "C8-runtime-fixup-3 regressed: fewer than 4 `this._currentTaskRef ?? _ambientTask` dispatchers"
+        );
+        let wat = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/wat/45-runtime.wat"
+        ))
+        .expect("read 45-runtime.wat");
+        assert_eq!(
+            wat.matches("      (import \"mem\" \"memory\" (memory 1))")
+                .count(),
+            2,
+            "C8-wat-fixup regressed: expected 2 six-space-indented (import \"mem\" \"memory\") clauses"
+        );
+    }
+
     #[test]
     fn p3_c6e_future_new_dispatch_fail_louds_when_walker_misses() {
         // C6e — the resolver walker is live, but a walker-miss (target
