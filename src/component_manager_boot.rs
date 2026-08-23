@@ -364,6 +364,15 @@ pub struct RuntimeLaneDispatcher {
     /// `component-runtime.instantiate` flows.
     capability_router:
         Option<std::sync::Arc<crate::capability_translation::WasmosCapabilityRouter>>,
+    /// ADR-0002 §Concrete integration §wasmos-side call site — optional
+    /// admission controller consulted before every non-empty-caps
+    /// instantiate. `None` preserves the pre-admission behaviour (caller
+    /// caps flow straight into the capability router). `Some` means
+    /// every workload with non-empty caps is admitted first: the
+    /// controller returns a narrowed cap set, which then flows into the
+    /// router. A `Decision::Deny` aborts instantiate with a
+    /// `LoaderError::Instantiate` carrying the controller's reason.
+    admission_controller: Option<std::sync::Arc<crate::admission::AdmissionController>>,
 }
 
 impl std::fmt::Debug for RuntimeLaneDispatcher {
@@ -383,6 +392,13 @@ impl std::fmt::Debug for RuntimeLaneDispatcher {
                     .as_ref()
                     .map(|_| "<wasmcm_cm_host::SharedCapabilityRouter>"),
             )
+            .field(
+                "admission_controller",
+                &self
+                    .admission_controller
+                    .as_ref()
+                    .map(|_| "<crate::admission::AdmissionController>"),
+            )
             .finish()
     }
 }
@@ -395,6 +411,7 @@ impl RuntimeLaneDispatcher {
         Self {
             wasmcm_runtime_guest: None,
             capability_router: None,
+            admission_controller: None,
         }
     }
 
@@ -428,6 +445,25 @@ impl RuntimeLaneDispatcher {
         router: std::sync::Arc<crate::capability_translation::WasmosCapabilityRouter>,
     ) -> Self {
         self.capability_router = Some(router);
+        self
+    }
+
+    /// ADR-0002 §Concrete integration — attach an [`AdmissionController`]
+    /// consulted before every non-empty-caps instantiate. The controller
+    /// receives the workload envelope + requested caps, returns a
+    /// narrowed cap subset on Allow, or aborts instantiate on Deny.
+    ///
+    /// The metadata passed to `admit` is empty in the current wiring;
+    /// deployments that need policy-relevant context (tenant id,
+    /// deployment stage, request source) grow it in a follow-up.
+    ///
+    /// [`AdmissionController`]: crate::admission::AdmissionController
+    #[must_use]
+    pub fn with_admission_controller(
+        mut self,
+        controller: std::sync::Arc<crate::admission::AdmissionController>,
+    ) -> Self {
+        self.admission_controller = Some(controller);
         self
     }
 
@@ -500,6 +536,65 @@ fn build_wasmcm_result(
     })
 }
 
+/// ADR-0002 §Concrete integration — admission gate.
+///
+/// Consults an [`AdmissionController`] before the capability router
+/// translates caps. On Allow returns the narrowed cap list mapped back
+/// to the crate-native [`RequestedCap`] shape (preserving each cap's
+/// original caller-supplied scope). On Deny aborts instantiate with an
+/// `Instantiate` error carrying the controller's reason.
+///
+/// The `outer_bound` argument to [`AdmissionController::admit_workload`]
+/// collapses to the requested set here — the executor's own bound
+/// (§Executor obligations §2) is enforced downstream by the router,
+/// which refuses to translate any cap outside the wasmos runtime's
+/// authority. Passing `requested` as `outer_bound` makes
+/// `intersect_caps` a two-way filter: granted ∩ requested.
+///
+/// Metadata is empty in the current wiring; a follow-up threads
+/// tenant / stage / source context through the call stack.
+///
+/// [`AdmissionController`]: crate::admission::AdmissionController
+/// [`AdmissionController::admit_workload`]: crate::admission::AdmissionController::admit_workload
+/// [`RequestedCap`]: wasmos_component_manager::RequestedCap
+fn run_admission(
+    ac: &crate::admission::AdmissionController,
+    source_envelope: &str,
+    caps: &[wasmos_component_manager::RequestedCap],
+) -> Result<Vec<wasmos_component_manager::RequestedCap>, cm_loader::LoaderError> {
+    use crate::admission::Capability as WitCap;
+
+    let requested_wit: Vec<WitCap> = caps
+        .iter()
+        .map(|c| WitCap {
+            name: c.name.clone(),
+            scope: c.scope.clone(),
+        })
+        .collect();
+    let outer_bound = requested_wit.clone();
+    let allowed = ac
+        .admit_workload(
+            source_envelope.to_string(),
+            requested_wit,
+            &outer_bound,
+            Vec::new(),
+        )
+        .map_err(|refused| {
+            cm_loader::LoaderError::Instantiate(format!(
+                "wasmos.components.instantiate: admission denied for {}: {}",
+                refused.digest, refused.reason,
+            ))
+        })?;
+
+    let by_name: std::collections::HashMap<&str, &wasmos_component_manager::RequestedCap> =
+        caps.iter().map(|c| (c.name.as_str(), c)).collect();
+    let narrowed: Vec<wasmos_component_manager::RequestedCap> = allowed
+        .into_iter()
+        .filter_map(|a| by_name.get(a.name.as_str()).map(|orig| (*orig).clone()))
+        .collect();
+    Ok(narrowed)
+}
+
 /// ADR-0026 §Rollout F.4b — translate a caller-supplied cap list
 /// through the router. Deny/Unknown from any cap aborts the whole
 /// instantiate with the router's diagnostic string, per ADR-0026
@@ -566,6 +661,25 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                 //      bundled `RuntimeHost` bindgen world — splitting
                 //      those requires a per-interface bindgen refactor
                 //      (F.5c follow-up).
+                if caps.is_empty() {
+                    return instantiate_component(engine, compiled, builder);
+                }
+                // ADR-0002 admission gate — narrow the caller-supplied
+                // caps through the attached admission controller, if
+                // any. `None` preserves the pre-admission behaviour.
+                // Deny aborts instantiate; Allow with empty narrowed
+                // set falls back to the empty-caps path (semantically
+                // a valid outcome for a restrictive admission policy).
+                let admitted_storage: Vec<wasmos_component_manager::RequestedCap>;
+                let caps: &[wasmos_component_manager::RequestedCap] =
+                    match self.admission_controller.as_ref() {
+                        Some(ac) => {
+                            admitted_storage =
+                                run_admission(ac.as_ref(), source_envelope, caps)?;
+                            &admitted_storage
+                        }
+                        None => caps,
+                    };
                 if caps.is_empty() {
                     return instantiate_component(engine, compiled, builder);
                 }
@@ -643,6 +757,34 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                 // path. Non-empty caps + no router attached is the
                 // same fail-fast as the Native arm — silent skipping
                 // would defeat the gate.
+                if caps.is_empty() {
+                    let instance_handle = runtime_guest
+                        .instantiate_component(component_handle)
+                        .map_err(|e| {
+                            cm_loader::LoaderError::Instantiate(format!(
+                                "wasmcm: RuntimeGuest::instantiate_component: {e:#}"
+                            ))
+                        })?;
+                    return build_wasmcm_result(
+                        runtime_guest,
+                        component_handle,
+                        instance_handle,
+                        builder,
+                    );
+                }
+                // ADR-0002 admission gate — same shape as the Native
+                // arm. Narrowed to empty falls back to the empty-caps
+                // WasmCm path (semantically valid restrictive policy).
+                let admitted_storage: Vec<wasmos_component_manager::RequestedCap>;
+                let caps: &[wasmos_component_manager::RequestedCap] =
+                    match self.admission_controller.as_ref() {
+                        Some(ac) => {
+                            admitted_storage =
+                                run_admission(ac.as_ref(), source_envelope, caps)?;
+                            &admitted_storage
+                        }
+                        None => caps,
+                    };
                 if caps.is_empty() {
                     let instance_handle = runtime_guest
                         .instantiate_component(component_handle)
@@ -787,6 +929,20 @@ mod tests {
         // audit tenant defaults to `default`; guard against a silent
         // regression where the ctor forgets to set it.
         assert_eq!(s.audit_tenant(), crate::audit_boot::DEFAULT_AUDIT_TENANT);
+    }
+
+    #[test]
+    fn runtime_lane_dispatcher_debug_reflects_admission_field() {
+        // ADR-0002 wiring — the admission_controller field should be
+        // visible on Debug so operators can confirm at boot whether
+        // admission was attached. `new()` leaves it None; the string
+        // must include the field name and the None marker.
+        let d = RuntimeLaneDispatcher::new();
+        let s = format!("{d:?}");
+        assert!(
+            s.contains("admission_controller: None"),
+            "Debug output missing admission_controller field: {s}"
+        );
     }
 
     #[test]

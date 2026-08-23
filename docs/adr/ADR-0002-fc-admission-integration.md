@@ -1,8 +1,13 @@
 # ADR 0002 — FortuneCookie chain-of-trust integration
 
-- **Status:** Proposed (partial: host surface landed)
+- **Status:** Proposed (partial: full wasmos-side landed)
 - **Date:** 2026-07-24
-- **Progress (2026-08-23):** wasmos-side WIT surface landed — `wit/deps/host-artifact-fetch/fetch.wit` publishes `host:artifact-fetch@0.1.0` per §Implementation-punch-list item 8. The wasmos `crates/admission/` `AdmissionLoader` (item 9) and workload-instantiation integration (item 10) are still open, as is the fortunecookie-side `fc-admission-component` (items 1–7).
+- **Progress (2026-08-23):** wasmos-side implementation complete —
+  - Item 8: `wit/deps/host-artifact-fetch/fetch.wit` publishes `host:artifact-fetch@0.1.0`.
+  - Item 9: `src/admission.rs` ships `AdmissionController` (the punch-list `AdmissionLoader`) with `ArtifactSource` trait, `InMemoryArtifactSource`, host-side impls of `host:artifact-fetch` + `fortunecookie:admission-config`, `admit_workload` runs the two Executor-obligation intersections (§§1–2) via `intersect_caps`.
+  - Item 10: `RuntimeLaneDispatcher::with_admission_controller` attaches a controller; the Native and WasmCm arms of `fn instantiate` consult it before router translation, narrow caller-supplied caps to the admission-allowed subset, and fail-fast on `Decision::Deny` with the controller's reason surfaced through `LoaderError::Instantiate`.
+  
+  Still open: fortunecookie-side `fc-admission-component` (items 1–7), `examples/fc-admission-demo/` end-to-end (item 11, gated on FC's `.wasm` distribution), operational tooling (items 13–14).
 - **Supersedes:** —
 - **Superseded by:** —
 - **Related docs (this repo):**
