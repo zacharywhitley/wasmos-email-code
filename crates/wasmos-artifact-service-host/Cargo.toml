@@ -1,0 +1,45 @@
+[package]
+name = "wasmos-artifact-service-host"
+version = "0.1.0"
+edition = "2021"
+description = "Native wasmtime host satisfying host:artifact-service@0.2.0 — runtime, name-based, streaming artifact resolution (per ADR-0028)."
+
+# ── Positioning ──────────────────────────────────────────────────────
+#
+# Layer-1 host satisfier for the WIT at
+# `wit/deps/host-artifact-service/service.wit` (ADR-0028). Native
+# embedders link this crate and register the interface on their
+# wasmtime component linker via `add_to_linker`; guests running under
+# that linker gain a runtime name → bytes primitive with a manifest-
+# aware `lookup()`.
+#
+# Two backends ship in-crate:
+#
+#   * `FsRootBackend` — the common case. Rooted at a `PathBuf`;
+#     `lookup(name)` maps to `<root>/<name>` on disk. Path traversal
+#     (`../..`) is rejected by segment inspection before any file
+#     I/O. This is what downstream cognition embedders use in the
+#     first-cut m5.6 wiring (piper voices, espeak-ng data, ONNX
+#     weights, .tflite models).
+#
+#   * Trait `HostArtifactServiceBackend` — for embedders that need
+#     something richer (in-memory blob map, OCI-backed cache,
+#     `wasmos-artifact-resolver` walking a DeploymentManifest).
+#     Implement the trait, wrap in `HostArtifactServiceCtx::new(backend)`,
+#     register via `add_to_linker`.
+#
+# ── Scope: v0.2.0 ────────────────────────────────────────────────────
+#
+# Buffered `read()` is fully wired. `open-stream()` returns
+# `internal("streaming not yet supported in v0.2.0")` — the WIT
+# reserves the stream-return shape; a v0.2.1 additive follow-up
+# wires it against wasmtime's component-model stream ABI once the
+# canonical ABI stabilises. Guests can already probe `manifest()`
+# cheaply without pulling bytes.
+
+[dependencies]
+wasmtime = { workspace = true, features = ["component-model", "runtime"] }
+anyhow = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

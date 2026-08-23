@@ -166,8 +166,17 @@ interface service {
 }
 
 /// The world a component that satisfies `host:artifact-service`
-/// exports (used by the provision-lane wasmos-runtime satisfier
-/// crate and by the adopt-lane JS host shim's WIT projection).
+/// exports (used by the adopt-lane JS host shim's WIT projection
+/// and by any downstream in-guest satisfier component).
 world artifact-service-provider {
     export service;
+}
+
+/// The world a NATIVE wasmtime host targets when generating bindings
+/// via `wasmtime::component::bindgen!` to implement the service on
+/// the host side. Same interface, opposite direction — the host
+/// implements the `Host` / `HostArtifact` traits the wit-bindgen
+/// macro emits from this import.
+world artifact-service-native-host {
+    import service;
 }

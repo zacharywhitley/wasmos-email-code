@@ -5415,6 +5415,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-artifact-service-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tempfile",
+ "wasmtime",
+]
+
+[[package]]
 name = "wasmos-audit"
 version = "0.1.0"
 dependencies = [
