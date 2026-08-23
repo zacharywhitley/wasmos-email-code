@@ -3597,8 +3597,16 @@ mod tests {
                         "_dstSch._invokeAsSubtaskReadingReturn(() =>",
                     )
                     .count();
+                // Match `_bridgeEndpoint(_schedulers,` without `return `
+                // prefix: post C8-runtime-fixup-6, INNER trampolines emit
+                // `const _bridged = _bridgeEndpoint(...)` (canon lower(async)
+                // return-area write shape) while OUTER trampolines keep
+                // `return _bridgeEndpoint(...)` (JS-caller shape). The
+                // 1:1:1 invariant `raw = irr = brg` still holds per fixture
+                // because both bridge sites remain, just under different
+                // return-shape verbs.
                 let brg = body
-                    .matches("return _bridgeEndpoint(_schedulers,")
+                    .matches("_bridgeEndpoint(_schedulers,")
                     .count();
                 assert_eq!(
                     raw, irr,
@@ -3757,6 +3765,185 @@ mod tests {
              found {sched_hits} — a lower count suggests arms were \
              deleted OR started dispatching without going through the \
              shared local"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-6 Test 1 — sig-form emit shape.
+    /// Locks Fence #RF6-1 + RF6-3.
+    #[test]
+    fn p3_c8_runtime_fixup_6_sig_form_emits_ret_area_write() {
+        let transpile_src = include_str!("transpile.rs");
+        let body_start = transpile_src
+            .find("fn emit_cross_scope_trampoline_body(")
+            .expect("emit_cross_scope_trampoline_body not found");
+        // Bound the search: stop at the next fn keyword after the body.
+        let body_end = transpile_src[body_start..]
+            .find("fn write_cross_scope_target_binding")
+            .expect("write_cross_scope_target_binding follows body in file order")
+            + body_start;
+        let body = &transpile_src[body_start..body_end];
+        // Must reserve retPtr slot when result is Endpoint && caller is wasm.
+        assert!(
+            body.contains("endpoint_ret_ptr_name"),
+            "sig-form must reserve endpoint_ret_ptr_name for canon-lower(async) callees (Fence #RF6-1)"
+        );
+        assert!(
+            body.contains("!src_scope_path.is_empty()")
+                && body.contains("WitPrimType::Endpoint"),
+            "sig-form must gate retPtr reservation on !src_scope_path.is_empty() && Endpoint result"
+        );
+        // Must emit the ret-area write + return 0.
+        assert!(
+            body.contains("_writeU32(srcMem, {ret_ptr}, _bridged)")
+                || body.contains("_writeU32(srcMem, {}, _bridged"),
+            "sig-form Endpoint arm must emit `_writeU32(srcMem, <retPtr>, _bridged)` (Fence #RF6-1)"
+        );
+        assert!(
+            body.contains("\"        return 0;\""),
+            "sig-form Endpoint arm must emit `return 0;` for canon-lower(async) case (Fence #RF6-3)"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-6 Test 2 — ctx-form emit shape.
+    /// Locks Fence #RF6-2 + RF6-3.
+    #[test]
+    fn p3_c8_runtime_fixup_6_ctx_form_emits_ret_area_write() {
+        let transpile_src = include_str!("transpile.rs");
+        let body_start = transpile_src
+            .find("fn emit_cross_scope_trampoline_body_ctx(")
+            .expect("emit_cross_scope_trampoline_body_ctx not found");
+        let body_end = transpile_src[body_start..]
+            .find("fn is_indirect_return_type(")
+            .expect("is_indirect_return_type follows ctx body in file order")
+            + body_start;
+        let body = &transpile_src[body_start..body_end];
+        assert!(
+            body.contains("canon_lower_async_endpoint"),
+            "ctx-form must set canon_lower_async_endpoint gate (Fence #RF6-2)"
+        );
+        assert!(
+            body.contains("_writeU32(srcMem, {ret_ptr}, _bridged)"),
+            "ctx-form Endpoint arm must emit `_writeU32(srcMem, <retPtr>, _bridged)` (Fence #RF6-2)"
+        );
+        assert!(
+            body.matches("\"        return 0;\"").count() >= 1,
+            "ctx-form Endpoint arm must emit `return 0;` for canon-lower(async) case (Fence #RF6-3)"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-6 Test 3 — INNER trampoline snapshot shape.
+    /// Locks Fence #RF6-4.
+    #[test]
+    fn p3_c8_runtime_fixup_6_inner_trampoline_snapshot_has_write_and_zero_return() {
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/45-composed-async/root.mjs"
+        ))
+        .expect("read tests/expected/45-composed-async/root.mjs");
+        // Locate the INNER trampoline (`_bag["produce"] = (function(...`).
+        let inner_start = snap
+            .find("_bag[\"produce\"] = (function(")
+            .expect("INNER _bag[\"produce\"] trampoline not found");
+        // Find the trampoline's closing `});` at 4-space indent (the block
+        // context wrapping it). `find("});\n")` alone would false-match the
+        // trailing `});` at the end of the _bridgeEndpoint(...) call whose
+        // last arg is an object literal like `{ serialize: (…) => …(…) });`.
+        let inner_end = snap[inner_start..]
+            .find("\n    });\n")
+            .expect("INNER trampoline closing (\\n    });\\n) not found")
+            + inner_start
+            + "\n    });".len();
+        let inner = &snap[inner_start..inner_end];
+        assert!(
+            inner.contains("const _bridged = _bridgeEndpoint("),
+            "INNER trampoline must compute const _bridged = _bridgeEndpoint(...) before writing to memory \
+             (Fence #RF6-4). Body: {inner}"
+        );
+        assert!(
+            inner.contains("_writeU32(srcMem, _a0, _bridged);"),
+            "INNER trampoline must write bridged handle to srcMem[_a0] (retPtr from canon lower(async) \
+             caller sig). Body: {inner}"
+        );
+        assert!(
+            inner.contains("        return 0;"),
+            "INNER trampoline must return 0 (packed subtask status for synchronously-returned callee). \
+             Body: {inner}"
+        );
+        // Signature must accept the retPtr slot.
+        let sig_line = inner
+            .lines()
+            .next()
+            .expect("inner has at least one line");
+        assert!(
+            sig_line.contains("function(_a0)"),
+            "INNER trampoline signature must be `function(_a0)` to accept the canon lower(async) retPtr, \
+             not the pre-fixup `function()`. Got: {sig_line}"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-6 Test 4 — OUTER trampoline unchanged.
+    /// Locks Fence #RF6-5.
+    #[test]
+    fn p3_c8_runtime_fixup_6_outer_trampoline_snapshot_unchanged() {
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/45-composed-async/root.mjs"
+        ))
+        .expect("read tests/expected/45-composed-async/root.mjs");
+        let outer_start = snap
+            .find("_instance.exports[\"do-work\"] = (function(..._a)")
+            .expect("OUTER root->c1::do-work trampoline not found");
+        // Same 4-space closing-brace pattern as the INNER test to skip past
+        // the trailing `});` inside the _bridgeEndpoint(...) call whose last
+        // arg is an object literal like `{ serialize: (…) => …(…) });`.
+        let outer_end = snap[outer_start..]
+            .find("\n    });\n")
+            .expect("OUTER trampoline closing (\\n    });\\n) not found")
+            + outer_start
+            + "\n    });".len();
+        let outer = &snap[outer_start..outer_end];
+        assert!(
+            outer.contains("return _bridgeEndpoint(_schedulers, _instances[3], _retH,"),
+            "OUTER trampoline must preserve the pre-fixup-6 `return _bridgeEndpoint(...)` shape — \
+             JS callers via callAsyncExport never receive a retPtr; applying the INNER fix here would \
+             trap on _writeU32(srcMem, undefined, ...). Body: {outer}"
+        );
+        assert!(
+            !outer.contains("_writeU32(srcMem, _a[0], _bridged)"),
+            "OUTER trampoline MUST NOT emit the retPtr write (defect #9 followup at fixup-7). Body: {outer}"
+        );
+        assert!(
+            !outer.contains("        return 0;"),
+            "OUTER trampoline MUST NOT emit `return 0;` — packed status shape is INNER-only. Body: {outer}"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-6 Test 5 — predecessor arcs hold.
+    /// Extends `p3_c8_runtime_fixup_5_predecessor_arcs_hold`.
+    #[test]
+    fn p3_c8_runtime_fixup_6_predecessor_arcs_hold() {
+        let transpile_src = include_str!("transpile.rs");
+        assert!(transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""));
+        assert!(transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"));
+        let scheduler = crate::marshal::JS_P3_SCHEDULER;
+        assert!(scheduler.contains("let _ambientTask = null;"));
+        assert!(scheduler.contains("_invokeAsSubtask(fn) {"),
+            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing");
+        assert!(scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
+            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing");
+        assert!(scheduler.contains("this._returnValues = values;"),
+            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing");
+        // Trampoline emit helper still present (unchanged shape).
+        assert!(transpile_src.contains("fn write_cross_scope_target_binding("),
+            "C8-runtime-fixup-4 regressed: write_cross_scope_target_binding helper missing");
+        let wat = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/wat/45-runtime.wat"
+        )).expect("read 45-runtime.wat");
+        assert_eq!(
+            wat.matches("      (import \"mem\" \"memory\" (memory 1))").count(),
+            2,
+            "C8-wat-fixup regressed: expected 2 six-space-indented imported-memory clauses"
         );
     }
 

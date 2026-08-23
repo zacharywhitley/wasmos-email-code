@@ -86,21 +86,19 @@ fn which(bin: &str) -> Option<PathBuf> {
 // defect #1's fix independently, and the WAT source file itself
 // documents defect #2's resolution.
 #[test]
-#[ignore = "blocked on C8-runtime-fixup-6 (defect #8, surfaced during \
-             C8-runtime-fixup-5's un-ignore attempt; see \
-             docs/design-async-phase-c8-runtime-fixup-5.md §11). \
-             Post C8-runtime-fixup-5 the endpoint-handle-from-task-return \
-             plumbing works at the INNER trampoline (_bag[\"produce\"] \
-             correctly returns handle 1 from the producer's task.return), \
-             but the OUTER trampoline (root->c1::do-work) still ends up \
-             passing 0 to _bridgeEndpoint (marshal.rs:979). Root cause \
-             pivots from the inner trampoline's value-plumbing (fixed by \
-             fixup-5) to the CANON LOWER(ASYNC) emit shape: the trampoline \
-             at _bag[\"produce\"] returns the endpoint handle as its wasm \
-             return but the consumer WAT's canon-lower(async) shape \
-             expects the handle written to the return-area pointer \
-             ($scratch, i32 param), and consumer wasm drops the return \
-             value + reads 0 from [scratch] + task-returns 0."]
+#[ignore = "blocked on C8-runtime-fixup-7 (defect #9, surfaced during \
+             C8-runtime-fixup-6's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-6.md §11). \
+             Post C8-runtime-fixup-6 the INNER trampoline's canon-lower(async) \
+             emit shape is correct (retPtr write + return 0), and consumer \
+             wasm's `[task-return]` propagates a valid bridged handle. Defect \
+             pivots to the OUTER top-level export trampoline: `callAsyncExport` \
+             receives the doubly-bridged handle as `packed` and throws \
+             `async lift without Callback returned non-zero packed value 3`. \
+             Fix locus for fixup-7 (per fixup-6 §7 BRANCH-B): OUTER trampoline \
+             (ctx-form's `src_scope_path.is_empty()` branch) must emit \
+             `_lookupScheduler(_schedulers, _instances[<src_g>]).taskReturn(_bridged); return 0;` \
+             analog of the INNER retPtr-write for the JS-caller shape."]
 fn composed_async_scalar_u32_round_trip() {
     // Fence #C8-5 — skip cleanly when node is absent.
     let node = match which("node") {
@@ -252,14 +250,15 @@ fn composed_async_scalar_u32_transpile_ok() {
 // (scalar + POD-aggregate) atomically since they share the blocker.
 
 #[test]
-#[ignore = "blocked on C8-runtime-fixup-6 (defect #8, surfaced during \
-             C8-runtime-fixup-5's un-ignore attempt; see \
-             docs/design-async-phase-c8-runtime-fixup-5.md §11). \
+#[ignore = "blocked on C8-runtime-fixup-7 (defect #9, surfaced during \
+             C8-runtime-fixup-6's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-6.md §11). \
              Same blocker as the scalar-u32 sibling \
-             composed_async_scalar_u32_round_trip — post C8-runtime-fixup-5 \
-             the endpoint-handle plumbing works at the inner trampoline \
-             but the canon-lower(async) return-area write is absent in \
-             the outer trampoline emit, so consumer wasm task-returns 0."]
+             composed_async_scalar_u32_round_trip — post C8-runtime-fixup-6 \
+             the INNER canon-lower(async) emit is correct, but the OUTER \
+             top-level export trampoline still hands `callAsyncExport` a \
+             non-zero packed value it treats as `async lift without Callback` \
+             (packed value 3). Fixup-7 must emit an OUTER-side taskReturn."]
 fn composed_async_record_pod_round_trip() {
     let node = match which("node") {
         Some(p) => p,
@@ -387,15 +386,17 @@ fn composed_async_record_pod_transpile_ok() {
 // + 12-byte POD) atomically since they share the blocker.
 
 #[test]
-#[ignore = "blocked on C8-runtime-fixup-6 (defect #8, surfaced during \
-             C8-runtime-fixup-5's un-ignore attempt; see \
-             docs/design-async-phase-c8-runtime-fixup-5.md §11). \
+#[ignore = "blocked on C8-runtime-fixup-7 (defect #9, surfaced during \
+             C8-runtime-fixup-6's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-6.md §11). \
              Same blocker as the scalar-u32 sibling \
              composed_async_scalar_u32_round_trip and the 8-byte POD \
              sibling composed_async_record_pod_round_trip — post \
-             C8-runtime-fixup-5 the endpoint-handle plumbing works at \
-             the inner trampoline but the canon-lower(async) return-area \
-             write is absent in the outer trampoline emit."]
+             C8-runtime-fixup-6 the INNER canon-lower(async) emit is \
+             correct, but the OUTER trampoline still hands `callAsyncExport` \
+             a non-zero packed value (throws `async lift without Callback \
+             returned non-zero packed value 3`). Fixup-7 must emit an \
+             OUTER-side taskReturn analog."]
 fn composed_async_record_12_round_trip() {
     let node = match which("node") {
         Some(p) => p,

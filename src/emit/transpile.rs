@@ -9300,6 +9300,25 @@ fn emit_cross_scope_trampoline_body(
         src_ret_area_name = Some(format!("_a{}", src_cursor));
         src_cursor += 1;
     }
+    // Phase C C8-runtime-fixup-6 — canon lower(async) callee return-area
+    // slot. When an async-lifted callee (Endpoint return) is invoked
+    // from wasm via canon-lower(async), the caller's core signature is
+    // `(...params_flat, i32 retPtr) -> (result i32 packedSubtaskStatus)`.
+    // Reserve the extra src slot so `outer_params` includes it and the
+    // Endpoint return arm below can write the bridged handle to
+    // `srcMem[retPtr]`. Only applies when the trampoline is wasm-imported
+    // (`!src_scope_path.is_empty()`); OUTER trampolines exposed to JS
+    // (root scope, called from `_scheduler.callAsyncExport(..., [], ...)`)
+    // never receive a retPtr and stay on the "return bridged handle as
+    // JS value" shape — see design §7 BRANCH-B for defect #9 followup.
+    let mut endpoint_ret_ptr_name: Option<String> = None;
+    let canon_lower_async_endpoint =
+        !src_scope_path.is_empty()
+            && matches!(result, Some(WitPrimType::Endpoint { .. }));
+    if canon_lower_async_endpoint && src_ret_area_name.is_none() {
+        endpoint_ret_ptr_name = Some(format!("_a{}", src_cursor));
+        src_cursor += 1;
+    }
     let total_src_slots = src_cursor;
 
     // Determine the outer function signature — the trampoline is
@@ -9687,11 +9706,26 @@ fn emit_cross_scope_trampoline_body(
                     WitPrimType::Endpoint { side, payload_prim } => {
                         // Phase C C6f — future/stream endpoint RETURN
                         // at a cross-scope boundary. `_target(...)` on
-                        // dst returns a handle in dst-scope numbering;
-                        // bridge it back to src-scope numbering before
-                        // returning to the caller. Src/dst swap on the
-                        // bridge args because the return flows from
-                        // callee(dst) → caller(src).
+                        // dst returns a handle in dst-scope numbering
+                        // (populated synchronously by fixup-5's
+                        // `_invokeAsSubtaskReadingReturn` reading the
+                        // callee's `[task-return]`-captured values).
+                        //
+                        // Phase C C8-runtime-fixup-6 — split by caller
+                        // shape. When the caller is wasm via canon
+                        // lower(async) (INNER trampoline), the core sig
+                        // is `(...args, i32 retPtr) -> (i32 packedStatus)`:
+                        // bridge the handle to src-scope numbering,
+                        // write it into `srcMem[retPtr]`, and return `0`
+                        // (packedStatus for a synchronously-returned
+                        // callee). When the caller is JS via
+                        // `callAsyncExport` (OUTER trampoline, root
+                        // scope), no retPtr exists — return the bridged
+                        // handle as the JS value (unchanged pre-fixup-6
+                        // shape; defect #9 followup at fixup-7 if this
+                        // path is symptomatically broken after INNER
+                        // lands). See design docs/design-async-phase-
+                        // c8-runtime-fixup-6.md §2, §7 BRANCH-B.
                         let src_g =
                             resolve_scope_primary_global_ci(wiring, src_scope_path)
                                 .unwrap_or(0);
@@ -9703,15 +9737,32 @@ fn emit_cross_scope_trampoline_body(
                             "        const _retH = _target({});",
                             translated_arg_names.join(", ")
                         )?;
-                        writeln!(
-                            &mut return_stmts,
-                            "        return _bridgeEndpoint(_schedulers, \
-                             _instances[{dst_g}], _retH, _schedulers, \
-                             _instances[{src_g}], {side_lit_lit}, {elem_desc});",
-                            dst_g = dst_global_ci,
-                            src_g = src_g,
-                            side_lit_lit = js_string(side_lit),
-                        )?;
+                        if let Some(ret_ptr) = &endpoint_ret_ptr_name {
+                            writeln!(
+                                &mut return_stmts,
+                                "        const _bridged = _bridgeEndpoint(_schedulers, \
+                                 _instances[{dst_g}], _retH, _schedulers, \
+                                 _instances[{src_g}], {side_lit_lit}, {elem_desc});",
+                                dst_g = dst_global_ci,
+                                src_g = src_g,
+                                side_lit_lit = js_string(side_lit),
+                            )?;
+                            writeln!(
+                                &mut return_stmts,
+                                "        _writeU32(srcMem, {ret_ptr}, _bridged);"
+                            )?;
+                            writeln!(&mut return_stmts, "        return 0;")?;
+                        } else {
+                            writeln!(
+                                &mut return_stmts,
+                                "        return _bridgeEndpoint(_schedulers, \
+                                 _instances[{dst_g}], _retH, _schedulers, \
+                                 _instances[{src_g}], {side_lit_lit}, {elem_desc});",
+                                dst_g = dst_global_ci,
+                                src_g = src_g,
+                                side_lit_lit = js_string(side_lit),
+                            )?;
+                        }
                     }
                     _ => {
                         // Direct scalar return (or handle — pass through
@@ -10338,6 +10389,20 @@ fn emit_cross_scope_trampoline_body_ctx(
         src_ret_area_name = Some(format!("_a[{}]", src_cursor));
         src_cursor += 1;
     }
+    // Phase C C8-runtime-fixup-6 — canon lower(async) callee return-area
+    // slot for an Endpoint result. See sig-form Touch-point A for the
+    // full contract rationale. Only applies when the trampoline is
+    // wasm-imported (`!src_scope_path.is_empty()`); OUTER top-level
+    // trampolines (JS caller via `callAsyncExport`) stay on the
+    // "return bridged handle as JS value" shape.
+    let canon_lower_async_endpoint = !src_scope_path.is_empty()
+        && result_ty
+            .and_then(|t| try_endpoint_from_wit_type(ctx, t))
+            .is_some();
+    if canon_lower_async_endpoint && src_ret_area_name.is_none() {
+        src_ret_area_name = Some(format!("_a[{}]", src_cursor));
+        src_cursor += 1;
+    }
     let _ = src_cursor;
 
     // Build the return-value stanzas.
@@ -10369,11 +10434,13 @@ fn emit_cross_scope_trampoline_body_ctx(
             } else if let Some((side, payload_prim)) =
                 try_endpoint_from_wit_type(ctx, ret)
             {
-                // Phase C C6f — future/stream endpoint direct RETURN
-                // (mirrors _body's return Endpoint arm per §Deviation §6).
-                // Bridge the dst-scope handle back to src-scope numbering;
-                // src/dst swap on the bridge because the return flows
-                // from callee(dst) → caller(src).
+                // Phase C C6f — future/stream endpoint direct RETURN.
+                // Phase C C8-runtime-fixup-6 — canon lower(async) shape
+                // split (see sig-form Touch-point A). INNER trampolines
+                // (wasm caller) write the bridged handle to `srcMem[retPtr]`
+                // and return `0`; OUTER trampolines (JS caller via
+                // `callAsyncExport`, `src_scope_path.is_empty()`) return
+                // the bridged handle as the JS value (unchanged shape).
                 let src_g =
                     resolve_scope_primary_global_ci(wiring, src_scope_path).unwrap_or(0);
                 let elem_desc = element_descriptor_pair_for_prim(&payload_prim);
@@ -10383,15 +10450,35 @@ fn emit_cross_scope_trampoline_body_ctx(
                     "        const _retH = _target({});",
                     translated_arg_exprs.join(", ")
                 )?;
-                writeln!(
-                    &mut return_stmts,
-                    "        return _bridgeEndpoint(_schedulers, \
-                     _instances[{dst_g}], _retH, _schedulers, \
-                     _instances[{src_g}], {side_lit_lit}, {elem_desc});",
-                    dst_g = dst_global_ci,
-                    src_g = src_g,
-                    side_lit_lit = js_string(side_lit),
-                )?;
+                if canon_lower_async_endpoint {
+                    let ret_ptr = src_ret_area_name
+                        .as_deref()
+                        .expect("canon_lower_async_endpoint requires src_ret_area_name to be set");
+                    writeln!(
+                        &mut return_stmts,
+                        "        const _bridged = _bridgeEndpoint(_schedulers, \
+                         _instances[{dst_g}], _retH, _schedulers, \
+                         _instances[{src_g}], {side_lit_lit}, {elem_desc});",
+                        dst_g = dst_global_ci,
+                        src_g = src_g,
+                        side_lit_lit = js_string(side_lit),
+                    )?;
+                    writeln!(
+                        &mut return_stmts,
+                        "        _writeU32(srcMem, {ret_ptr}, _bridged);"
+                    )?;
+                    writeln!(&mut return_stmts, "        return 0;")?;
+                } else {
+                    writeln!(
+                        &mut return_stmts,
+                        "        return _bridgeEndpoint(_schedulers, \
+                         _instances[{dst_g}], _retH, _schedulers, \
+                         _instances[{src_g}], {side_lit_lit}, {elem_desc});",
+                        dst_g = dst_global_ci,
+                        src_g = src_g,
+                        side_lit_lit = js_string(side_lit),
+                    )?;
+                }
             } else {
                 // Direct return (single flat slot). The value comes
                 // back as _target(...). For scalars + handles the
