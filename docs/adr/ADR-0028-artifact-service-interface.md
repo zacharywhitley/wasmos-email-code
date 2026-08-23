@@ -1,6 +1,6 @@
-# ADR 0028 — `host:artifact-service@0.2.0` — runtime, name-based, streaming artifact resolution
+# ADR 0028 — `host:artifact-service@0.2.x` — runtime, name-based, streaming artifact resolution
 
-- **Status:** Proposed (2026-08-23)
+- **Status:** Accepted (2026-08-23); @0.2.1 additive follow-up landed (2026-08-23)
 - **Date:** 2026-08-23
 - **Supersedes:** —
 - **Superseded by:** —
@@ -207,6 +207,11 @@ which is admission and which is runtime.
 3. Downstream (cognition) begins importing the WIT byte-identically
    into its provider worlds — direct commit, tracked in the cognition
    `docs/wasmos-v0.2-phases/` fold plan.
+4. **@0.2.1 addition (landed 2026-08-23):** `artifact-manifest.source:
+   option<string>` — diagnostics-only field, none-by-default. Downstream
+   consumers rebuild guest bindings; JS satisfiers emit `none` unless a
+   provenance token is available (browser FetchBackend has no natural
+   source distinction until Cache API integration lands).
 
 ## Open questions
 
@@ -221,9 +226,17 @@ which is admission and which is runtime.
   Whether it also carries a `byte-range` option
   (`open-stream(range: option<byte-range>)`) is deferred to v0.2.2 —
   no current consumer has surfaced a range-read requirement.
-- **`artifact-manifest.source: string` provenance field**
+- ~~**`artifact-manifest.source: string` provenance field**
   (`"cache"` / `"origin"` / `"workload-manifest"`)? Deferred to
-  `@0.2.1`; guests currently do not branch on provenance.
+  `@0.2.1`; guests currently do not branch on provenance.~~
+  **Landed in @0.2.1 (2026-08-23)** as `source: option<string>` —
+  free-form, host-populated, none-by-default. Guests still do not
+  branch on it; diagnostics + bundle-shape tooling that walks
+  `list-artifacts()` do. See WIT file for canonical values. Note:
+  adding a field to a record is a wire-ABI break, so the `@0.2.1`
+  patch-bump is a slight abuse of semver conventions — future
+  additive record changes should consider `@0.x.0` minor bumps
+  instead.
 - **Push-based artifact enumeration** (stream-based `list-artifacts`)?
   Snapshot chosen for `@0.2.0`; stream enumeration is a follow-up
   capability if the discovery surface needs pagination.

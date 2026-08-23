@@ -1,4 +1,4 @@
-package host:artifact-service@0.2.0;
+package host:artifact-service@0.2.1;
 
 /// Runtime artifact resolution — name → bytes, with optional
 /// content-address integrity, streaming, and manifest inspection.
@@ -36,12 +36,30 @@ package host:artifact-service@0.2.0;
 ///
 /// v0.2.0 ships buffered `read()` only — `list<u8>` return with the
 /// `resource-exhausted` failure arm to signal host size caps. A
-/// v0.2.1 additive follow-up adds `open-stream() -> result<stream<u8>,
-/// artifact-error>` on the same `artifact` resource, once the
-/// wit-bindgen 0.4x async runtime story stabilises across guest
-/// ecosystems (wit-bindgen 0.41's generator emits
-/// `wit_bindgen_rt::async_support::…` bodies that don't match
+/// still-unlanded `open-stream() -> result<stream<u8>,
+/// artifact-error>` addition on the same `artifact` resource is
+/// deferred until the wit-bindgen 0.4x async runtime story
+/// stabilises across guest ecosystems (wit-bindgen 0.41's generator
+/// emits `wit_bindgen_rt::async_support::…` bodies that don't match
 /// 0.44's runtime — a version-bump problem, not a design problem).
+///
+/// ## v0.2.1 changes (this file)
+///
+/// Adds `artifact-manifest.source: option<string>` — provenance
+/// hint the host MAY populate to indicate where a resolved artifact
+/// came from (`"cache"`, `"origin"`, `"workload-manifest"`, host-
+/// specific token). Optional; hosts that don't track provenance
+/// leave it `none`. Guests currently do not branch on this field
+/// but it's exposed for diagnostics / bundle-shape tooling that
+/// walks `list-artifacts()` results.
+///
+/// Note on semver: adding a field to a record changes the canonical
+/// ABI wire layout, so callers built against @0.2.0 will not
+/// interoperate with a host serving @0.2.1 and vice-versa. Downstream
+/// consumers MUST rebuild against the new WIT. The `@0.2.1` patch-
+/// version bump follows the ADR-0028 rollout plan; readers who prefer
+/// a semver-minor bump for wire changes may cite this file as
+/// precedent for revisiting the convention.
 ///
 /// ## Scope of this v0.2.0
 ///
@@ -103,6 +121,15 @@ interface service {
         /// `host:bootstrap.artifact-descriptor.role`. Free-form
         /// (`"model"`, `"tokenizer"`, `"config"`, `"labels"`).
         role: option<string>,
+        /// Optional provenance hint. Free-form; canonical values are
+        /// `"cache"` (host served from an in-process or on-disk cache),
+        /// `"origin"` (host fetched from the transport-of-record),
+        /// `"workload-manifest"` (host resolved via
+        /// `wasmos:manifest.workload-ref`), or a host-specific token.
+        /// Hosts that don't track provenance leave this `none`.
+        /// Added in @0.2.1 for diagnostics/tooling — guests currently
+        /// do not branch on the value.
+        source: option<string>,
     }
 
     /// A resolved artifact. Owned by the host; dropping it releases
