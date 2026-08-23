@@ -12,6 +12,6 @@
 # add-in demands it. See docs/design-async-phase-c.md §Risks
 # (spec-instability row) and §Open questions for user (wasmtime
 # patch policy).
-wasm-tools 1.230.0
+wasm-tools 1.254.0
 wit-bindgen 0.44.0
 wasmtime 46.0.1
