@@ -2813,6 +2813,13 @@ mod tests {
     /// `_rawTarget` alias AND the `_dstSch._invokeAsSubtask(...)` shim
     /// at least twice (root→c1 `do-work` and c1→c0 `produce`). Refutes:
     /// half-applied fix that wraps one emitter but not the other.
+    ///
+    /// Widened at C8-runtime-fixup-5 to accept either the fixup-4 shape
+    /// (`_invokeAsSubtask(() => _rawTarget(...__a))`) OR the fixup-5
+    /// shape (`_invokeAsSubtaskReadingReturn(() => _rawTarget(...__a))`)
+    /// — the swap at `write_cross_scope_target_binding` for async-lifted
+    /// callees moves every occurrence into the ReadingReturn variant.
+    /// See docs/design-async-phase-c8-runtime-fixup-5.md §4.
     #[test]
     fn p3_c8_runtime_fixup_4_trampoline_wraps_async_lifted_target() {
         let snap = std::fs::read_to_string(concat!(
@@ -2826,18 +2833,24 @@ mod tests {
             "expected >= 2 `const _rawTarget = _instances[` sites in 45-composed-async/root.mjs \
              (one per async-lifted cross-scope trampoline), found {raw_target_hits}"
         );
-        let subtask_hits = snap
+        let fixup4_hits = snap
             .matches("_dstSch._invokeAsSubtask(() => _rawTarget(...__a))")
             .count();
+        let fixup5_hits = snap
+            .matches("_dstSch._invokeAsSubtaskReadingReturn(() => _rawTarget(...__a))")
+            .count();
+        let subtask_hits = fixup4_hits + fixup5_hits;
         assert!(
             subtask_hits >= 2,
-            "expected >= 2 `_dstSch._invokeAsSubtask(() => _rawTarget(...__a))` shims in \
-             45-composed-async/root.mjs (mirror of `_rawTarget` count), found {subtask_hits}"
+            "expected >= 2 `_dstSch._invokeAsSubtask(...)` or `_dstSch._invokeAsSubtaskReadingReturn(...)` \
+             shims in 45-composed-async/root.mjs (mirror of `_rawTarget` count), \
+             found fixup4={fixup4_hits} fixup5={fixup5_hits}"
         );
         assert_eq!(
             raw_target_hits, subtask_hits,
-            "`_rawTarget` and `_invokeAsSubtask` shim occurrences MUST be equal — a mismatch \
-             indicates a half-applied wrap ({raw_target_hits} vs {subtask_hits})"
+            "`_rawTarget` and subtask-shim occurrences MUST be equal — a mismatch \
+             indicates a half-applied wrap ({raw_target_hits} vs {subtask_hits}: \
+             fixup4={fixup4_hits} fixup5={fixup5_hits})"
         );
     }
 

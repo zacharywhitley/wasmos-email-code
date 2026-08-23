@@ -9797,11 +9797,17 @@ fn write_cross_scope_target_binding(
     callee_is_async_lifted: bool,
 ) -> Result<()> {
     if callee_is_async_lifted {
+        // Phase C C8-runtime-fixup-5 — swap _invokeAsSubtask (fixup-4;
+        // returns fn()'s core wasm return) for _invokeAsSubtaskReadingReturn
+        // (fixup-5; returns the callee's task-returned endpoint handle).
+        // Async-lifted callees deliver future/stream handles via canon
+        // task.return, not via the core wasm return slot. See
+        // docs/design-async-phase-c8-runtime-fixup-5.md §3 for defect #7.
         writeln!(
             out,
             "        const _rawTarget = _instances[{g}][{k}];\n\
              \x20       const _dstSch = _lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler;\n\
-             \x20       const _target = (...__a) => _dstSch._invokeAsSubtask(() => _rawTarget(...__a));",
+             \x20       const _target = (...__a) => _dstSch._invokeAsSubtaskReadingReturn(() => _rawTarget(...__a));",
             g = dst_global_ci,
             k = js_string(boundary_name)
         )?;
