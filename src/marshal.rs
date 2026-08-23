@@ -1841,26 +1841,25 @@ class Scheduler {
         });
     }
 
-    // Phase C C8-runtime-fixup-5 (defect #7) — cross-scope guest
-    // re-entry subtask for an ASYNC-LIFTED callee whose return value
-    // is delivered via canon task.return, not the core wasm return
-    // slot. Same subtask boundary as _invokeAsSubtask (defect #6) but
-    // returns the endpoint handle from _returnValues (populated
-    // synchronously by Task.taskReturn). Falls back to fn()'s core
-    // return if the callee did not synchronously call task.return —
-    // preserves diagnostic signal. See design §3, §5; -fixup-4.md §11.
+    // Phase C C8-runtime-fixup-5 (defect #7, thinned by C8-consolidate-invoke-reading) —
+    // cross-scope guest re-entry subtask for an ASYNC-LIFTED callee whose
+    // return is delivered via canon task.return. Construction (parent +
+    // new Task + tasks.add + state=STARTED) is delegated to
+    // _makeSubtask("guest-subtask", …); adapter owns t._bodyStarted, the
+    // sync body-run inside _withCurrentTask, guarded dropSelf, and the
+    // endpoint-handle read from _returnValues (populated synchronously by
+    // Task.taskReturn) — falls back to fn()'s core return to preserve the
+    // diagnostic signal. See design §3, §5; -fixup-4.md §11; this arc §5.
     _invokeAsSubtaskReadingReturn(fn) {
-        const parent = this._currentTaskRef ?? _ambientTask;
-        const t = new Task(this, parent, "guest-subtask");
-        this.tasks.add(t);
-        t.state = STATE_STARTED;
-        t._bodyStarted = true;
-        let coreRet;
-        try { coreRet = this._withCurrentTask(t, fn); }
-        finally { if (t.state !== STATE_DROPPED) t.dropSelf(); }
-        return (t._returnValues !== undefined && t._returnValues.length > 0)
-            ? (t._returnValues[0] | 0)
-            : (coreRet | 0);
+        return this._makeSubtask("guest-subtask", (t) => {
+            t._bodyStarted = true;
+            let coreRet;
+            try { coreRet = this._withCurrentTask(t, fn); }
+            finally { if (t.state !== STATE_DROPPED) t.dropSelf(); }
+            return (t._returnValues !== undefined && t._returnValues.length > 0)
+                ? (t._returnValues[0] | 0)
+                : (coreRet | 0);
+        });
     }
 
     // Async-lifted export entry — called from _exports[name] wrapper

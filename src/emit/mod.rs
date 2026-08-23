@@ -2856,6 +2856,52 @@ mod tests {
         );
     }
 
+    /// Phase C C8-consolidate-invoke-reading Test 1 — the post-refactor
+    /// `_invokeAsSubtaskReadingReturn` adapter body MUST delegate
+    /// construction to `_makeSubtask("guest-subtask", …)` (top-level call),
+    /// retain the caller-owned tail semantics in its `fn(t)` callback
+    /// (`t._bodyStarted = true` + `_withCurrentTask` + guarded `dropSelf` +
+    /// endpoint-handle read from `t._returnValues`), and MUST NOT itself
+    /// construct a Task inline. Refutes: half-applied consolidation /
+    /// wrong purpose tag / dropped endpoint-handle read.
+    #[test]
+    fn p3_c8_consolidate_invoke_reading_delegates_to_factory() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let start = src
+            .find("_invokeAsSubtaskReadingReturn(fn) {")
+            .expect("_invokeAsSubtaskReadingReturn method missing from JS_P3_SCHEDULER");
+        let end = src[start..]
+            .find("\n    }\n")
+            .expect("_invokeAsSubtaskReadingReturn closing brace not found")
+            + start;
+        let body = &src[start..end];
+        assert!(
+            body.contains("this._makeSubtask(\"guest-subtask\""),
+            "_invokeAsSubtaskReadingReturn must delegate to \
+             `this._makeSubtask(\"guest-subtask\", …)` (body: {body})"
+        );
+        for needle in [
+            "t._bodyStarted = true",
+            "this._withCurrentTask(t, fn)",
+            "if (t.state !== STATE_DROPPED) t.dropSelf()",
+            "t._returnValues",
+            "(t._returnValues[0] | 0)",
+            "(coreRet | 0)",
+        ] {
+            assert!(
+                body.contains(needle),
+                "_invokeAsSubtaskReadingReturn callback must contain caller-owned tail \
+                 invariant `{needle}` (body: {body})"
+            );
+        }
+        assert!(
+            !body.contains("new Task(this,"),
+            "_invokeAsSubtaskReadingReturn adapter MUST NOT construct \
+             `new Task(this, …)` directly; delegation to _makeSubtask is required \
+             (body: {body})"
+        );
+    }
+
     /// Phase C C8-consolidate-make-subtask Test 4 — the post-refactor
     /// `beginHostImportSubtask` adapter body MUST delegate construction
     /// to `_makeSubtask("host-import", …)` (top-level call), retain the
@@ -3191,38 +3237,68 @@ mod tests {
     /// (would silently fall back to `coreRet | 0` and reproduce defect #7).
     #[test]
     fn p3_c8_runtime_fixup_5_scheduler_declares_invoke_as_subtask_reading_return() {
+        // Post-C8-consolidate-invoke-reading: construction invariants
+        // (parent lookup, new Task with "guest-subtask" purpose,
+        // STATE_STARTED advance) live inside `_makeSubtask`, while the
+        // adapter owns body scheduling + endpoint-handle read + guarded
+        // cleanup. Scan the union of the two bodies for the six semantic
+        // invariants (design-async-phase-c8-consolidate-invoke-reading.md §7.1).
         let src = crate::marshal::JS_P3_SCHEDULER;
-        let start = src
+        let adapter_start = src
             .find("_invokeAsSubtaskReadingReturn(fn) {")
             .expect("_invokeAsSubtaskReadingReturn method missing from JS_P3_SCHEDULER");
-        let end = src[start..]
+        let adapter_end = src[adapter_start..]
             .find("\n    }\n")
             .expect("_invokeAsSubtaskReadingReturn closing brace not found")
-            + start;
-        let body = &src[start..end];
+            + adapter_start;
+        let adapter_body = &src[adapter_start..adapter_end];
+        let factory_start = src
+            .find("_makeSubtask(purpose, fn) {")
+            .expect("_makeSubtask factory missing from JS_P3_SCHEDULER");
+        let factory_end = src[factory_start..]
+            .find("\n    }\n")
+            .expect("_makeSubtask closing brace not found")
+            + factory_start;
+        let factory_body = &src[factory_start..factory_end];
+        let body = format!("{adapter_body}\n---MAKE-SUBTASK-BOUNDARY---\n{factory_body}");
+        // Parent-lookup — accept either the raw pre-consolidate form OR
+        // the purpose-branched factory form.
         assert!(
-            body.contains("this._currentTaskRef ?? _ambientTask"),
-            "_invokeAsSubtaskReadingReturn must resolve parent as `this._currentTaskRef ?? _ambientTask` (body: {body})"
+            body.contains("this._currentTaskRef ?? _ambientTask")
+                || (body.contains("purpose === \"guest-subtask\"")
+                    && body.contains("this._currentOrAmbient()")),
+            "_invokeAsSubtaskReadingReturn (union with _makeSubtask) must resolve parent \
+             as `this._currentTaskRef ?? _ambientTask` (or via `_makeSubtask` \
+             purpose branch to `this._currentOrAmbient()`) (body: {body})"
         );
         assert!(
             body.contains("new Task(this,") && body.contains("\"guest-subtask\""),
-            "_invokeAsSubtaskReadingReturn must construct `new Task(this, parent, \"guest-subtask\")` (body: {body})"
+            "_invokeAsSubtaskReadingReturn (union with _makeSubtask) must construct \
+             `new Task(this, parent, \"guest-subtask\")` — either inline or via \
+             `_makeSubtask` with that purpose tag (body: {body})"
         );
         assert!(
             body.contains("t.state = STATE_STARTED"),
-            "_invokeAsSubtaskReadingReturn must synchronously advance the subtask to STATE_STARTED (body: {body})"
+            "_invokeAsSubtaskReadingReturn (union with _makeSubtask) must synchronously \
+             advance the subtask to STATE_STARTED before invoking fn (body: {body})"
+        );
+        // Adapter-owned invariants: these MUST appear in the adapter body
+        // even under the union-scan (a factory-side leakage would violate
+        // the make-subtask §3.3 divergent-tails principle).
+        assert!(
+            adapter_body.contains("this._withCurrentTask(t, fn)"),
+            "_invokeAsSubtaskReadingReturn adapter must invoke fn inside \
+             `this._withCurrentTask(t, fn)` (adapter_body: {adapter_body})"
         );
         assert!(
-            body.contains("this._withCurrentTask(t, fn)"),
-            "_invokeAsSubtaskReadingReturn must invoke fn inside `this._withCurrentTask(t, fn)` (body: {body})"
+            adapter_body.contains("t._returnValues"),
+            "_invokeAsSubtaskReadingReturn adapter must read the endpoint handle \
+             from t._returnValues (adapter_body: {adapter_body})"
         );
         assert!(
-            body.contains("t._returnValues"),
-            "_invokeAsSubtaskReadingReturn must read the endpoint handle from t._returnValues (body: {body})"
-        );
-        assert!(
-            body.contains("if (t.state !== STATE_DROPPED) t.dropSelf()"),
-            "_invokeAsSubtaskReadingReturn must guard t.dropSelf() on `t.state !== STATE_DROPPED` (body: {body})"
+            adapter_body.contains("if (t.state !== STATE_DROPPED) t.dropSelf()"),
+            "_invokeAsSubtaskReadingReturn adapter must guard t.dropSelf() on \
+             `t.state !== STATE_DROPPED` (adapter_body: {adapter_body})"
         );
     }
 
