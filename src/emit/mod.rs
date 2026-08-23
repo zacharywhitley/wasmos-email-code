@@ -3645,6 +3645,81 @@ mod tests {
         );
     }
 
+    // Phase C C8-layer1-wl-b-split — per-shape INNER / OUTER / TOTAL
+    // split of the WL-B 1:1:1 invariant. CONTINGENT-C selected: batch-7
+    // arc-1 (fixup-7) has not landed on this tree, so OUTER retains the
+    // pre-fixup-7 `return _bridgeEndpoint(_schedulers,` shape and
+    // `taskReturn(_bridged);` is the anti-witness. Anchor defects: #6
+    // (fixup-4), #7 (fixup-5), #8 (fixup-6); #9 latent (anti-witness).
+    // See docs/design-async-phase-c8-layer1-wl-b-split.md.
+    #[cfg(test)]
+    fn wl_b_split_walk(mut f: impl FnMut(&std::path::Path, &str)) {
+        use std::path::PathBuf;
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/expected");
+        for entry in std::fs::read_dir(&root).expect("read tests/expected").flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() { continue; }
+            for mjs in ["root.mjs", "w.mjs"] {
+                let p = dir.join(mjs);
+                if !p.exists() { continue; }
+                let body = std::fs::read_to_string(&p).expect("read snapshot");
+                f(&p, &body);
+            }
+        }
+    }
+
+    /// WL-B-INNER — INNER canon-lower(async) prefix count equals the
+    /// retPtr-write follow-up count per snapshot (defect #8 guard).
+    #[test]
+    fn p3_c8_widening_lint_trampoline_snapshot_reading_return_inner_shape() {
+        let mut composed = 0usize;
+        wl_b_split_walk(|p, body| {
+            let inner = body.matches("const _bridged = _bridgeEndpoint(_schedulers,").count();
+            let write = body.matches(", _bridged);").count();
+            assert_eq!(inner, write, "snapshot {}: INNER prefix ({inner}) != \
+                retPtr-write `, _bridged);` ({write}) — defect #8 shape drift", p.display());
+            if inner > 0 { composed += 1; }
+        });
+        assert!(composed >= 10, "expected >= 10 INNER snapshots, found {composed}");
+    }
+
+    /// WL-B-OUTER (CONTINGENT-C) — pre-fixup-7 OUTER shape; the
+    /// `taskReturn(_bridged);` fixup-7 witness must be 0. Refresh to
+    /// CONTINGENT-A if batch-7 arc-1 lands fixup-7.
+    #[test]
+    fn p3_c8_widening_lint_trampoline_snapshot_reading_return_outer_shape() {
+        let mut composed = 0usize;
+        wl_b_split_walk(|p, body| {
+            let outer = body.matches("return _bridgeEndpoint(_schedulers,").count();
+            let post7 = body.matches("taskReturn(_bridged);").count();
+            assert_eq!(post7, 0, "snapshot {}: {post7} residual `taskReturn(_bridged);` \
+                — CONTINGENT-C expects fixup-7 unlanded", p.display());
+            if outer > 0 { composed += 1; }
+        });
+        assert!(composed >= 10, "expected >= 10 OUTER snapshots, found {composed}");
+    }
+
+    /// WL-B-TOTAL — preserves the relaxed sum-count anchor and locks
+    /// INNER + OUTER = brg_total per snapshot as a cross-check.
+    #[test]
+    fn p3_c8_widening_lint_trampoline_snapshot_reading_return_total_count() {
+        let mut composed = 0usize;
+        wl_b_split_walk(|p, body| {
+            let raw = body.matches("const _rawTarget = _instances[").count();
+            let irr = body.matches("_dstSch._invokeAsSubtaskReadingReturn(() =>").count();
+            let brg = body.matches("_bridgeEndpoint(_schedulers,").count();
+            let inner = body.matches("const _bridged = _bridgeEndpoint(_schedulers,").count();
+            assert!(inner <= brg, "snapshot {}: inner ({inner}) > brg ({brg})", p.display());
+            let outer = brg - inner;
+            assert_eq!(raw, irr, "snapshot {}: raw ({raw}) != irr ({irr})", p.display());
+            assert_eq!(irr, brg, "snapshot {}: irr ({irr}) != brg ({brg})", p.display());
+            assert_eq!(inner + outer, brg, "snapshot {}: INNER({inner})+OUTER({outer}) \
+                != total({brg}) — undocumented third bridge shape", p.display());
+            if raw > 0 { composed += 1; }
+        });
+        assert!(composed >= 10, "expected >= 10 TOTAL snapshots, found {composed}");
+    }
+
     /// Phase C C8-layer1-widening-lint Test 3 — emit-side single-
     /// point-of-truth for the shared `_target` binding helper. Fixup-4
     /// §8 Deviation-A extracted the async-lifted `_target` wrap into
