@@ -41,7 +41,7 @@
 use std::sync::{Arc, Mutex};
 
 use sqlite_component_core::db::{
-    Connection, Error as SqliteError, OpenFlags, StepResult, Value as SqliteValue,
+    Connection, OpenFlags, StepResult, Value as SqliteValue,
 };
 use uuid::Uuid;
 
@@ -54,13 +54,10 @@ use crate::types::{
     OccurrenceState, OccurrenceSummary, PageInfo, PageRequest, PrincipalRef, SchedulerError,
 };
 
-/// SQLite extended result code for a UNIQUE constraint violation.
-const SQLITE_CONSTRAINT_UNIQUE: i32 = 2067;
-/// SQLite extended result code for a PRIMARY KEY constraint violation.
-const SQLITE_CONSTRAINT_PRIMARYKEY: i32 = 1555;
-
+mod error;
 mod schema;
 
+use error::convert_err;
 pub use schema::SCHEMA_V1;
 
 // ---------------------------------------------------------------------
@@ -151,19 +148,6 @@ impl Drop for Tx<'_> {
             // panic-worthy.
             let _ = self.conn.execute_batch("ROLLBACK;");
         }
-    }
-}
-
-// ---------------------------------------------------------------------
-// Error mapping
-// ---------------------------------------------------------------------
-
-fn convert_err(e: SqliteError) -> SchedulerError {
-    match e.extended_code {
-        SQLITE_CONSTRAINT_UNIQUE | SQLITE_CONSTRAINT_PRIMARYKEY => {
-            SchedulerError::Conflict(e.message)
-        }
-        _ => SchedulerError::StorageError(format!("sqlite: {}", e.message)),
     }
 }
 
