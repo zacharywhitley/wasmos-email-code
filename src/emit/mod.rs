@@ -2538,6 +2538,12 @@ mod tests {
     ///     STARTED / CANCELLED_BEFORE_STARTED discrimination (marshal.rs:2193).
     #[test]
     fn p3_c8_runtime_fixup_2_call_async_export_advances_state_before_corefn() {
+        // Post-C8-consolidate-async-task-factories: `t.state = STATE_STARTED`
+        // lives inside `_makeSubtask`'s factory body (accessed BEFORE `fn(t)`
+        // runs). `t._bodyStarted = true` stays in the adapter callback, still
+        // synchronously before the `_withCurrentTask(t, () => coreFn(...))`
+        // call. Scan the union of the two bodies for the two semantic
+        // invariants (STATE_STARTED via factory; _bodyStarted via adapter).
         let src = crate::marshal::JS_P3_SCHEDULER;
         let call_start = src
             .find("async callAsyncExport(coreFn, flatArgs, liftReturn)")
@@ -2546,14 +2552,25 @@ mod tests {
         let corefn_pos = src[call_start..]
             .find("_withCurrentTask(t, () => coreFn")
             .expect("_withCurrentTask(t, () => coreFn call site not found");
-        let prefix = &src[call_start..call_start + corefn_pos];
+        let adapter_prefix = &src[call_start..call_start + corefn_pos];
         assert!(
-            prefix.contains("t.state = STATE_STARTED;"),
-            "callAsyncExport must advance t.state = STATE_STARTED BEFORE coreFn (prefix: {prefix})"
+            adapter_prefix.contains("t._bodyStarted = true;"),
+            "callAsyncExport adapter callback must set t._bodyStarted = true BEFORE coreFn \
+             (adapter_prefix: {adapter_prefix})"
         );
+        let factory_start = src
+            .find("_makeSubtask(purpose, fn) {")
+            .expect("_makeSubtask factory missing from JS_P3_SCHEDULER");
+        let factory_end = src[factory_start..]
+            .find("\n    }\n")
+            .expect("_makeSubtask closing brace not found")
+            + factory_start;
+        let factory_body = &src[factory_start..factory_end];
+        let union = format!("{adapter_prefix}\n---MAKE-SUBTASK-BOUNDARY---\n{factory_body}");
         assert!(
-            prefix.contains("t._bodyStarted = true;"),
-            "callAsyncExport must set t._bodyStarted = true BEFORE coreFn (prefix: {prefix})"
+            union.contains("t.state = STATE_STARTED"),
+            "callAsyncExport (union with _makeSubtask factory) must synchronously advance \
+             t.state = STATE_STARTED BEFORE coreFn (union: {union})"
         );
     }
 
@@ -2953,6 +2970,133 @@ mod tests {
         );
     }
 
+    /// Phase C C8-consolidate-async-task-factories Test 1 — the post-refactor
+    /// `callAsyncExport` adapter body MUST delegate construction to
+    /// `_makeSubtask("guest-export", …)` (top-level call within the adapter,
+    /// AFTER the pre-construction backpressure await); retain the caller-
+    /// owned tail semantics in its async `fn(t)` callback (`t._bodyStarted =
+    /// true` + sync `_withCurrentTask(t, () => coreFn(...))` under try/catch
+    /// with drop-on-throw + §F2 two-mode dispatch + `t.returnPromise` await
+    /// + `liftReturn` unwrap); and MUST NOT itself construct a Task inline.
+    /// Refutes: half-applied consolidation / wrong purpose tag / dropped
+    /// backpressure prelude / dropped §F2 dispatch / dropped liftReturn.
+    #[test]
+    fn p3_c8_consolidate_call_async_export_delegation_shape() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let start = src
+            .find("async callAsyncExport(coreFn, flatArgs, liftReturn) {")
+            .expect("callAsyncExport method missing from JS_P3_SCHEDULER");
+        // The adapter body includes the outer async method + the async (t)
+        // callback + the entire §F2 dispatch. Slice generously to the next
+        // top-level `\n    }\n`.
+        let end = src[start..]
+            .find("\n    }\n\n    // §F1")
+            .or_else(|| src[start..].find("\n    }\n\n    "))
+            .expect("callAsyncExport closing brace / next-method boundary not found")
+            + start;
+        let body = &src[start..end];
+        // Pre-construction backpressure await stays in the OUTER adapter,
+        // BEFORE the `return this._makeSubtask(...)` call.
+        let makesubtask_pos = body
+            .find("this._makeSubtask(\"guest-export\"")
+            .expect("callAsyncExport must delegate to `this._makeSubtask(\"guest-export\", …)`");
+        let prefix = &body[..makesubtask_pos];
+        assert!(
+            prefix.contains("if (this.backpressure > 0) await this._awaitBackpressureRelease();"),
+            "callAsyncExport must preserve backpressure await BEFORE the _makeSubtask delegation \
+             (prefix: {prefix})"
+        );
+        // Adapter-owned tail invariants live inside the async (t) callback.
+        for needle in [
+            "t._bodyStarted = true",
+            "this._withCurrentTask(t, () => coreFn(...flatArgs))",
+            "t.dropSelf()",
+            "await this._runCallbackLoop(t, packed)",
+            "async lift without Callback returned non-zero packed value",
+            "const values = await t.returnPromise",
+            "return liftReturn ? liftReturn(values) : values",
+        ] {
+            assert!(
+                body.contains(needle),
+                "callAsyncExport callback must contain caller-owned tail invariant \
+                 `{needle}` (body: {body})"
+            );
+        }
+        assert!(
+            !body.contains("new Task(this,"),
+            "callAsyncExport adapter MUST NOT construct `new Task(this, …)` directly; \
+             delegation to _makeSubtask is required (body: {body})"
+        );
+        assert!(
+            body.contains("async (t) =>") || body.contains("async(t) =>"),
+            "callAsyncExport callback must be `async (t) =>` so the tail's await composes \
+             through _makeSubtask's synchronous `return fn(t)` (body: {body})"
+        );
+    }
+
+    /// Phase C C8-consolidate-async-task-factories Test 2 — the post-refactor
+    /// `liftHostImport` returned wrapper MUST be an `async` ARROW (not
+    /// `async function`), MUST delegate construction to `_makeSubtask(
+    /// "host-import", …)`, MUST retain the caller-owned tail (sync
+    /// `t._bodyStarted = true` + `await impl(...)` + `t.taskReturn(result)`
+    /// on success + `t._rejectReturn(e); throw e;` on catch + unconditional
+    /// `t.dropSelf()` in finally), and MUST NOT reference `self` (arrow
+    /// inherits `this` lexically from the enclosing `liftHostImport` method,
+    /// obviating the pre-refactor `const self = this;` capture). Refutes:
+    /// half-applied shape shift / dropped `self` without arrow conversion
+    /// (would break at runtime) / dropped tail invariants.
+    #[test]
+    fn p3_c8_consolidate_lift_host_import_delegation_shape() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let start = src
+            .find("liftHostImport(impl) {")
+            .expect("liftHostImport method missing from JS_P3_SCHEDULER");
+        let end = src[start..]
+            .find("\n    }\n")
+            .expect("liftHostImport closing brace not found")
+            + start;
+        let body = &src[start..end];
+        assert!(
+            body.contains("return async (...args) =>"),
+            "liftHostImport wrapper MUST be an `async` arrow `async (...args) =>` \
+             (not `async function(...args)` — arrow inherits `this` lexically; see \
+             design §3.2 shape-shift safety proof) (body: {body})"
+        );
+        assert!(
+            !body.contains("async function"),
+            "liftHostImport MUST NOT retain `async function` shape (CATF-13) (body: {body})"
+        );
+        assert!(
+            !body.contains("const self = this"),
+            "liftHostImport MUST NOT retain the `const self = this` capture \
+             (obviated by arrow-form shape shift) (body: {body})"
+        );
+        assert!(
+            !body.contains("new Task(self,"),
+            "liftHostImport MUST NOT construct `new Task(self, …)` directly; \
+             delegation to _makeSubtask is required (CATF-10) (body: {body})"
+        );
+        assert!(
+            body.contains("this._makeSubtask(\"host-import\""),
+            "liftHostImport must delegate to `this._makeSubtask(\"host-import\", …)` \
+             (body: {body})"
+        );
+        for needle in [
+            "t._bodyStarted = true",
+            "await impl(...args, { signal: t.abort.signal })",
+            "t.taskReturn(result)",
+            "t._rejectReturn(e)",
+            "throw e",
+            "t.dropSelf()",
+        ] {
+            assert!(
+                body.contains(needle),
+                "liftHostImport callback must contain caller-owned tail invariant \
+                 `{needle}` (body: {body})"
+            );
+        }
+    }
+
     /// Phase C C8-consolidate-make-subtask Test 5 — occurrence-count
     /// guard against regression to inline construction at either adapter
     /// site: `this._makeSubtask(` MUST appear at least twice
@@ -2990,6 +3134,9 @@ mod tests {
             transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"),
             "C8-runtime-fixup-1 regressed: i64 pack of [future.new] return missing from src/emit/transpile.rs"
         );
+        // Post-C8-consolidate-async-task-factories: `t.state = STATE_STARTED`
+        // migrated to `_makeSubtask`'s factory body. Union-scan the factory
+        // body + callAsyncExport adapter prefix for the pre-coreFn invariant.
         let scheduler = crate::marshal::JS_P3_SCHEDULER;
         let call_start = scheduler
             .find("async callAsyncExport(coreFn, flatArgs, liftReturn)")
@@ -2997,10 +3144,19 @@ mod tests {
         let corefn_pos = scheduler[call_start..]
             .find("_withCurrentTask(t, () => coreFn")
             .expect("_withCurrentTask(t, () => coreFn call site not found");
-        let prefix = &scheduler[call_start..call_start + corefn_pos];
+        let adapter_prefix = &scheduler[call_start..call_start + corefn_pos];
+        let factory_start = scheduler
+            .find("_makeSubtask(purpose, fn) {")
+            .expect("_makeSubtask factory missing from JS_P3_SCHEDULER");
+        let factory_end = scheduler[factory_start..]
+            .find("\n    }\n")
+            .expect("_makeSubtask closing brace not found")
+            + factory_start;
+        let factory_body = &scheduler[factory_start..factory_end];
+        let union = format!("{adapter_prefix}\n---MAKE-SUBTASK-BOUNDARY---\n{factory_body}");
         assert!(
-            prefix.contains("t.state = STATE_STARTED;"),
-            "C8-runtime-fixup-2 regressed: pre-body `t.state = STATE_STARTED;` missing from callAsyncExport"
+            union.contains("t.state = STATE_STARTED"),
+            "C8-runtime-fixup-2 regressed: pre-body `t.state = STATE_STARTED;` missing from callAsyncExport / _makeSubtask factory union"
         );
         let wat = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -3169,6 +3325,8 @@ mod tests {
             transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"),
             "C8-runtime-fixup-1 regressed: i64 pack of [future.new] return missing from src/emit/transpile.rs"
         );
+        // Post-C8-consolidate-async-task-factories: union-scan callAsyncExport
+        // adapter prefix + _makeSubtask factory body for STATE_STARTED.
         let scheduler = crate::marshal::JS_P3_SCHEDULER;
         let call_start = scheduler
             .find("async callAsyncExport(coreFn, flatArgs, liftReturn)")
@@ -3176,10 +3334,19 @@ mod tests {
         let corefn_pos = scheduler[call_start..]
             .find("_withCurrentTask(t, () => coreFn")
             .expect("_withCurrentTask(t, () => coreFn call site not found");
-        let prefix = &scheduler[call_start..call_start + corefn_pos];
+        let adapter_prefix = &scheduler[call_start..call_start + corefn_pos];
+        let factory_start = scheduler
+            .find("_makeSubtask(purpose, fn) {")
+            .expect("_makeSubtask factory missing from JS_P3_SCHEDULER");
+        let factory_end = scheduler[factory_start..]
+            .find("\n    }\n")
+            .expect("_makeSubtask closing brace not found")
+            + factory_start;
+        let factory_body = &scheduler[factory_start..factory_end];
+        let union = format!("{adapter_prefix}\n---MAKE-SUBTASK-BOUNDARY---\n{factory_body}");
         assert!(
-            prefix.contains("t.state = STATE_STARTED;"),
-            "C8-runtime-fixup-2 regressed: pre-body `t.state = STATE_STARTED;` missing from callAsyncExport"
+            union.contains("t.state = STATE_STARTED"),
+            "C8-runtime-fixup-2 regressed: pre-body `t.state = STATE_STARTED;` missing from callAsyncExport / _makeSubtask factory union"
         );
         assert!(
             scheduler.contains("let _ambientTask = null;"),
@@ -3392,6 +3559,8 @@ mod tests {
             transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"),
             "C8-runtime-fixup-1 regressed: i64 pack missing"
         );
+        // Post-C8-consolidate-async-task-factories: union-scan callAsyncExport
+        // adapter prefix + _makeSubtask factory body for STATE_STARTED.
         let scheduler = crate::marshal::JS_P3_SCHEDULER;
         let call_start = scheduler
             .find("async callAsyncExport(coreFn, flatArgs, liftReturn)")
@@ -3399,10 +3568,19 @@ mod tests {
         let corefn_pos = scheduler[call_start..]
             .find("_withCurrentTask(t, () => coreFn")
             .expect("_withCurrentTask(t, () => coreFn call site not found");
-        let prefix = &scheduler[call_start..call_start + corefn_pos];
+        let adapter_prefix = &scheduler[call_start..call_start + corefn_pos];
+        let factory_start = scheduler
+            .find("_makeSubtask(purpose, fn) {")
+            .expect("_makeSubtask factory missing from JS_P3_SCHEDULER");
+        let factory_end = scheduler[factory_start..]
+            .find("\n    }\n")
+            .expect("_makeSubtask closing brace not found")
+            + factory_start;
+        let factory_body = &scheduler[factory_start..factory_end];
+        let union = format!("{adapter_prefix}\n---MAKE-SUBTASK-BOUNDARY---\n{factory_body}");
         assert!(
-            prefix.contains("t.state = STATE_STARTED;"),
-            "C8-runtime-fixup-2 regressed: pre-body state advance missing"
+            union.contains("t.state = STATE_STARTED"),
+            "C8-runtime-fixup-2 regressed: pre-body state advance missing (union: {union})"
         );
         assert!(
             scheduler.contains("let _ambientTask = null;"),
