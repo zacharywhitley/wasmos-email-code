@@ -86,16 +86,16 @@ fn which(bin: &str) -> Option<PathBuf> {
 // defect #1's fix independently, and the WAT source file itself
 // documents defect #2's resolution.
 #[test]
-#[ignore = "blocked on C8-runtime-fixup-3 (defect #5, surfaced by \
-             C8-runtime-fixup-2's un-ignore attempt; see \
-             docs/design-async-phase-c8-runtime-fixup-2.md §11). \
-             Post C8-runtime-fixup-2 the pre-fix `task.return in state 0` \
-             error is resolved; the new symptom is \
-             `RuntimeError: task.return outside of any task` at \
-             Scheduler.taskReturn (marshal.rs:1658) when the producer's \
-             _bag.[task-return] is invoked from cons_mod.do_work — \
-             cross-scheduler _currentTaskRef is null on the producer \
-             scheduler."]
+#[ignore = "blocked on C8-runtime-fixup-4 (defect #6, surfaced during \
+             C8-runtime-fixup-3's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-3.md §11). \
+             Post C8-runtime-fixup-3 the cross-scheduler \
+             `task.return outside of any task` error is resolved by the \
+             module-scope _ambientTask fallback; the new symptom is \
+             `Error: task.return in state 2` thrown at \
+             Task.taskReturn (marshal.rs:1290-1292) — the ambient task \
+             is already in STATE_RETURNED when cons_mod.do_work's \
+             _bag.[task-return] fires."]
 fn composed_async_scalar_u32_round_trip() {
     // Fence #C8-5 — skip cleanly when node is absent.
     let node = match which("node") {
@@ -247,14 +247,16 @@ fn composed_async_scalar_u32_transpile_ok() {
 // (scalar + POD-aggregate) atomically since they share the blocker.
 
 #[test]
-#[ignore = "blocked on C8-runtime-fixup-3 (defect #5, surfaced by \
-             C8-runtime-fixup-2's un-ignore attempt; see \
-             docs/design-async-phase-c8-runtime-fixup-2.md §11). \
+#[ignore = "blocked on C8-runtime-fixup-4 (defect #6, surfaced during \
+             C8-runtime-fixup-3's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-3.md §11). \
              Same blocker as the scalar-u32 sibling \
-             composed_async_scalar_u32_round_trip — post C8-runtime-fixup-2 \
-             the pre-fix `task.return in state 0` error is resolved and \
-             replaced by `RuntimeError: task.return outside of any task` \
-             (cross-scheduler _currentTaskRef null on the producer)."]
+             composed_async_scalar_u32_round_trip — post C8-runtime-fixup-3 \
+             the cross-scheduler `task.return outside of any task` error is \
+             resolved by the module-scope _ambientTask fallback and is \
+             replaced by `Error: task.return in state 2` at \
+             Task.taskReturn — the ambient task is already in \
+             STATE_RETURNED when cons_mod.do_work's _bag.[task-return] fires."]
 fn composed_async_record_pod_round_trip() {
     let node = match which("node") {
         Some(p) => p,
@@ -382,12 +384,15 @@ fn composed_async_record_pod_transpile_ok() {
 // + 12-byte POD) atomically since they share the blocker.
 
 #[test]
-#[ignore = "blocked on Task #45 (C8-runtime-fixup-2 — `task.return in state 0` \
-             defect surfaced after C8-runtime-fixup-1 resolved the BigInt \
-             defect). Same blocker as the scalar-u32 sibling \
+#[ignore = "blocked on C8-runtime-fixup-4 (defect #6, surfaced during \
+             C8-runtime-fixup-3's un-ignore attempt; see \
+             docs/design-async-phase-c8-runtime-fixup-3.md §11). \
+             Same blocker as the scalar-u32 sibling \
              composed_async_scalar_u32_round_trip and the 8-byte POD \
-             sibling composed_async_record_pod_round_trip. See design \
-             §11 POST-VERIFY OUTCOME."]
+             sibling composed_async_record_pod_round_trip — post \
+             C8-runtime-fixup-3 the cross-scheduler `task.return outside \
+             of any task` error is resolved and replaced by \
+             `Error: task.return in state 2` at Task.taskReturn."]
 fn composed_async_record_12_round_trip() {
     let node = match which("node") {
         Some(p) => p,

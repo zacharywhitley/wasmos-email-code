@@ -2602,6 +2602,114 @@ mod tests {
         );
     }
 
+    /// Phase C C8-runtime-fixup-3 Test 1 — module-scope `_ambientTask`
+    /// binding MUST live OUTSIDE the `class Scheduler {` block so it is
+    /// shared across every Scheduler instance in a composed multi-
+    /// scheduler shape. Refutes: accidental placement as an instance
+    /// field or method-local (per-scheduler binding wouldn't bridge the
+    /// cross-scope dispatch that defect #5 exposed).
+    #[test]
+    fn p3_c8_runtime_fixup_3_scheduler_declares_ambient_task_module_scope() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let decl = src
+            .find("let _ambientTask = null;")
+            .expect("module-scope `let _ambientTask = null;` missing from JS_P3_SCHEDULER");
+        let class_pos = src
+            .find("class Scheduler {")
+            .expect("`class Scheduler {` missing from JS_P3_SCHEDULER");
+        assert!(
+            decl < class_pos,
+            "`let _ambientTask = null;` must appear BEFORE `class Scheduler {{` \
+             (module-scope, not instance field). Got decl@{decl} class@{class_pos}."
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-3 Test 2 — `_withCurrentTask` MUST save
+    /// the outer `_ambientTask`, set the new one before invoking `fn`,
+    /// and restore the prior value in the `finally` block. Refutes:
+    /// half-applied save-without-restore (leaks stale ambient across
+    /// nested guest re-entries).
+    #[test]
+    fn p3_c8_runtime_fixup_3_with_current_task_saves_and_restores_ambient() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let start = src
+            .find("_withCurrentTask(t, fn)")
+            .expect("_withCurrentTask method not found");
+        let end = src[start..]
+            .find("\n    }\n")
+            .expect("_withCurrentTask closing brace not found")
+            + start;
+        let body = &src[start..end];
+        assert!(
+            body.contains("prevAmbient = _ambientTask"),
+            "_withCurrentTask must snapshot `_ambientTask` into a local before mutating it (body: {body})"
+        );
+        assert!(
+            body.contains("_ambientTask = t"),
+            "_withCurrentTask must assign the incoming task to `_ambientTask` (body: {body})"
+        );
+        assert!(
+            body.contains("_ambientTask = prevAmbient"),
+            "_withCurrentTask must restore `_ambientTask` in its finally block (body: {body})"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-3 Test 3 — every task-local Scheduler
+    /// dispatcher (`taskReturn`, `taskCancel`, `contextGet`, `contextSet`,
+    /// `threadYield`, `waitableSetWait`, `waitableSetPoll`) MUST fall back
+    /// from `this._currentTaskRef` to the module-scope `_ambientTask`.
+    /// Refutes: partial fix that patches only `taskReturn`.
+    #[test]
+    fn p3_c8_runtime_fixup_3_task_return_falls_back_to_ambient() {
+        let src = crate::marshal::JS_P3_SCHEDULER;
+        let count = src.matches("this._currentTaskRef ?? _ambientTask").count();
+        assert!(
+            count >= 4,
+            "expected >= 4 occurrences of `this._currentTaskRef ?? _ambientTask` \
+             (one per task-local dispatcher), found {count}"
+        );
+    }
+
+    /// Phase C C8-runtime-fixup-3 Test 4 — negative regression on every
+    /// C-series predecessor arc that this arc chains from. If any of
+    /// C8-emit-fixup / C8-wat-fixup / C8-runtime-fixup-1 / C8-runtime-fixup-2
+    /// silently reverts, defect #5's fix is necessary but not sufficient.
+    #[test]
+    fn p3_c8_runtime_fixup_3_predecessor_arcs_hold() {
+        let transpile_src = include_str!("transpile.rs");
+        assert!(
+            transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""),
+            "C8-emit-fixup regressed: LATE_BOUND_PREFIX missing from src/emit/transpile.rs"
+        );
+        assert!(
+            transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"),
+            "C8-runtime-fixup-1 regressed: i64 pack of [future.new] return missing from src/emit/transpile.rs"
+        );
+        let scheduler = crate::marshal::JS_P3_SCHEDULER;
+        let call_start = scheduler
+            .find("async callAsyncExport(coreFn, flatArgs, liftReturn)")
+            .expect("callAsyncExport method not found");
+        let corefn_pos = scheduler[call_start..]
+            .find("_withCurrentTask(t, () => coreFn")
+            .expect("_withCurrentTask(t, () => coreFn call site not found");
+        let prefix = &scheduler[call_start..call_start + corefn_pos];
+        assert!(
+            prefix.contains("t.state = STATE_STARTED;"),
+            "C8-runtime-fixup-2 regressed: pre-body `t.state = STATE_STARTED;` missing from callAsyncExport"
+        );
+        let wat = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/wat/45-runtime.wat"
+        ))
+        .expect("read 45-runtime.wat");
+        assert_eq!(
+            wat.matches("      (import \"mem\" \"memory\" (memory 1))")
+                .count(),
+            2,
+            "C8-wat-fixup regressed: expected 2 six-space-indented (import \"mem\" \"memory\") clauses"
+        );
+    }
+
     #[test]
     fn p3_c6e_future_new_dispatch_fail_louds_when_walker_misses() {
         // C6e — the resolver walker is live, but a walker-miss (target
