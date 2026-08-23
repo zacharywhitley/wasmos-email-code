@@ -2171,7 +2171,9 @@ export async function instantiate(imports = {}) {
         const _target = (...__a) => _dstSch._invokeAsSubtaskReadingReturn(() => _rawTarget(...__a));
         const _cabiPost = _instances[8]["cabi_post_do-work"];
         const _retH = _target();
-        return _bridgeEndpoint(_schedulers, _instances[8], _retH, _schedulers, _instances[0], "future.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 12), serialize: (m, val, dst) => _copyBytes(m, val, m, dst, 12), size: 12, align: 4 });
+        const _bridged = _bridgeEndpoint(_schedulers, _instances[8], _retH, _schedulers, _instances[0], "future.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 12), serialize: (m, val, dst) => _copyBytes(m, val, m, dst, 12), size: 12, align: 4 });
+        (_lookupScheduler(_schedulers, _instances[0]) ?? _scheduler).taskReturn(_bridged);
+        return 0;
     });
     const _exports = {};
     _exports["do-work"] = async (...args) => {
