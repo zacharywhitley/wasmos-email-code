@@ -3356,6 +3356,334 @@ mod tests {
         );
     }
 
+    // ---------------------------------------------------------------
+    // Phase C C8-layer1-widening-lint — cross-fixture defensive
+    // shape guards anchored to the runtime-fixup cascade (#3-#7).
+    //
+    // Widens the per-defect regression coverage currently anchored
+    // to `crate::marshal::JS_P3_SCHEDULER` (fixup-{2,3,4,5} tests
+    // above) and to `tests/expected/45-composed-async/root.mjs`
+    // (fixup-4/-5 fixture-45 tests above) into cross-fixture and
+    // cross-emitter shape assertions. Every lint is grounded in a
+    // NAMED landed defect from the cascade and would have caught
+    // a regression that DUPLICATED the defect's shape earlier —
+    // pre-snapshot-rebless or pre-round-trip.
+    //
+    // No lint is anchored to defect #8 (currently LATENT on main;
+    // three composed-async round-trips at `tests/roundtrip.rs:88`
+    // remain `#[ignore]`d citing `C8-runtime-fixup-6 (defect #8)`).
+    // Per this arc's design §6, defect-#8 shape lints are handed off
+    // to the C8-runtime-fixup-6 arc.
+    //
+    // See docs/design-async-phase-c8-layer1-widening-lint.md.
+    // ---------------------------------------------------------------
+
+    /// Phase C C8-layer1-widening-lint Test 1 — cross-fixture snapshot
+    /// embed integrity. Every emitted snapshot (`root.mjs` or `w.mjs`)
+    /// that embeds `class Scheduler {` MUST contain all six cascade-
+    /// defect fix markers spanning defects #5-#7 and the two consolidate
+    /// arcs. Existing per-defect regression guards
+    /// (`p3_c8_runtime_fixup_{3,4,5}_*` and `p3_c8_consolidate_*`)
+    /// check the module-scope `crate::marshal::JS_P3_SCHEDULER`
+    /// constant only. This lint widens coverage to the EMBEDDED
+    /// snapshot path — a hypothetical regression that forks the
+    /// embed pipeline from the JS_P3_SCHEDULER constant (e.g. a
+    /// second scheduler-prelude template introduced by a future
+    /// multi-runtime shape) would surface here BEFORE any un-ignore
+    /// attempt.
+    ///
+    /// Anchor defects: #5 (fixup-3 — module-scope `_ambientTask`);
+    /// #6 (fixup-4 — `_invokeAsSubtask` subtask boundary helper);
+    /// #7 (fixup-5 — `_invokeAsSubtaskReadingReturn` + Task
+    /// `_returnValues` capture); C8-consolidate-current-or-ambient +
+    /// C8-consolidate-make-subtask (shared helpers).
+    #[test]
+    fn p3_c8_widening_lint_scheduler_snapshot_embeds_full_cascade() {
+        use std::path::PathBuf;
+        let expected_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/expected");
+        // Six markers, one per landed cascade fix. Each marker's
+        // presence in JS_P3_SCHEDULER is independently locked by the
+        // existing p3_c8_runtime_fixup_{3,4,5}_* / p3_c8_consolidate_*
+        // tests above; this cross-cut asserts embed parity.
+        let markers: &[(&str, &str)] = &[
+            (
+                "let _ambientTask = null;",
+                "defect #5 (fixup-3): module-scope ambient task binding",
+            ),
+            (
+                "_invokeAsSubtask(fn) {",
+                "defect #6 (fixup-4): subtask boundary helper method",
+            ),
+            (
+                "_invokeAsSubtaskReadingReturn(fn) {",
+                "defect #7 (fixup-5): reading-return helper method",
+            ),
+            (
+                "this._returnValues = values",
+                "defect #7 (fixup-5): Task synchronous value capture",
+            ),
+            (
+                "_makeSubtask(purpose, fn) {",
+                "consolidate-make-subtask: shared subtask factory",
+            ),
+            (
+                "_currentOrAmbient()",
+                "consolidate-current-or-ambient: shared dispatcher helper",
+            ),
+        ];
+        let mut checked = 0usize;
+        let entries = std::fs::read_dir(&expected_dir)
+            .expect("read tests/expected directory");
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            for mjs_name in ["root.mjs", "w.mjs"] {
+                let mjs_path = dir.join(mjs_name);
+                if !mjs_path.exists() {
+                    continue;
+                }
+                let body = std::fs::read_to_string(&mjs_path)
+                    .expect("read snapshot");
+                if !body.contains("class Scheduler {") {
+                    continue;
+                }
+                checked += 1;
+                for (needle, description) in markers {
+                    assert!(
+                        body.contains(*needle),
+                        "snapshot {} embeds `class Scheduler {{` but \
+                         is missing `{}` ({}) — cascade-fix marker \
+                         forked between JS_P3_SCHEDULER constant and \
+                         emitted embed path",
+                        mjs_path.display(),
+                        needle,
+                        description,
+                    );
+                }
+            }
+        }
+        // Observed on main (b778ef4): 16 snapshots embed the class.
+        // Floor at 15 accepts one deletion between design-time and
+        // implementation-time without failing the lint spuriously.
+        assert!(
+            checked >= 15,
+            "expected >= 15 snapshots to embed `class Scheduler {{` \
+             (all async-surface fixtures), found {checked}"
+        );
+    }
+
+    /// Phase C C8-layer1-widening-lint Test 2 — cross-fixture
+    /// trampoline 1:1:1 count invariant. Existing per-fixture
+    /// regression guards check only `tests/expected/45-composed-async/
+    /// root.mjs` (`p3_c8_runtime_fixup_4_trampoline_wraps_async_lifted_target`
+    /// at src/emit/mod.rs:3077 and
+    /// `p3_c8_runtime_fixup_5_trampoline_swaps_to_reading_return_variant`
+    /// at :3271). This lint widens coverage to every emitted snapshot
+    /// containing async-composed cross-scope trampolines: for each
+    /// file, the count of `const _rawTarget = _instances[` (fixup-4
+    /// wrap prelude), the count of `_dstSch._invokeAsSubtaskReadingReturn(() =>`
+    /// (fixup-5 swap), and the count of `return _bridgeEndpoint(_schedulers,`
+    /// (Endpoint-return arm) MUST all be equal. A mismatch on any
+    /// single fixture indicates half-applied fixup-4 wrap or half-
+    /// applied fixup-5 swap — the exact shape that reintroduces
+    /// defect #6 or defect #7.
+    ///
+    /// Anchor defects: #6 (fixup-4 — `_target` wrap in subtask
+    /// boundary); #7 (fixup-5 — swap to reading-return variant).
+    #[test]
+    fn p3_c8_widening_lint_trampoline_snapshot_reading_return_one_to_one() {
+        use std::path::PathBuf;
+        let expected_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/expected");
+        let mut composed_checked = 0usize;
+        let entries = std::fs::read_dir(&expected_dir)
+            .expect("read tests/expected directory");
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            for mjs_name in ["root.mjs", "w.mjs"] {
+                let mjs_path = dir.join(mjs_name);
+                if !mjs_path.exists() {
+                    continue;
+                }
+                let body = std::fs::read_to_string(&mjs_path)
+                    .expect("read snapshot");
+                let raw = body
+                    .matches("const _rawTarget = _instances[")
+                    .count();
+                let irr = body
+                    .matches(
+                        "_dstSch._invokeAsSubtaskReadingReturn(() =>",
+                    )
+                    .count();
+                let brg = body
+                    .matches("return _bridgeEndpoint(_schedulers,")
+                    .count();
+                assert_eq!(
+                    raw, irr,
+                    "snapshot {}: raw-target binding count ({raw}) != \
+                     _invokeAsSubtaskReadingReturn shim count ({irr}) — \
+                     indicates half-applied fixup-5 endpoint-handle \
+                     swap (defect #7 shape re-emerging)",
+                    mjs_path.display()
+                );
+                assert_eq!(
+                    irr, brg,
+                    "snapshot {}: _invokeAsSubtaskReadingReturn shim \
+                     count ({irr}) != `return _bridgeEndpoint(_schedulers,` \
+                     count ({brg}) — indicates trampoline shape drift \
+                     (an extra helper without a bridge call, or a \
+                     bridge call whose `_target` binding is bare-alias \
+                     / plain `_invokeAsSubtask` — defect #6 shape)",
+                    mjs_path.display()
+                );
+                if raw > 0 {
+                    composed_checked += 1;
+                }
+            }
+        }
+        // Observed on main (b778ef4): 11 async-composed snapshots
+        // exhibit raw=irr=brg=2. Floor at 10 accepts one fixture
+        // deletion between design-time and implementation-time
+        // without failing spuriously.
+        assert!(
+            composed_checked >= 10,
+            "expected >= 10 async-composed snapshots to exhibit the \
+             trampoline shape (raw + reading-return + bridge count > 0), \
+             found {composed_checked} — a lower count indicates async- \
+             composed fixture coverage collapsed and the invariant this \
+             lint protects is no longer exercised"
+        );
+    }
+
+    /// Phase C C8-layer1-widening-lint Test 3 — emit-side single-
+    /// point-of-truth for the shared `_target` binding helper. Fixup-4
+    /// §8 Deviation-A extracted the async-lifted `_target` wrap into
+    /// `write_cross_scope_target_binding` so both trampoline emitters
+    /// (sig-form `emit_cross_scope_trampoline_body` at
+    /// src/emit/transpile.rs:8961 and ctx-form
+    /// `emit_cross_scope_trampoline_body_ctx` at :10204) pick up the
+    /// subtask-boundary wrap — and later, fixup-5's `_invokeAsSubtask`
+    /// → `_invokeAsSubtaskReadingReturn` swap — from a single source
+    /// of truth. A future refactor that inlines the binding at one
+    /// site but not the other would silently reintroduce defect #6
+    /// (and the fixup-5 swap gap) in the un-refactored emitter path.
+    ///
+    /// This lint asserts the helper is DEFINED exactly ONCE (matches
+    /// `fn write_cross_scope_target_binding(`) AND CALLED from
+    /// EXACTLY 2 sites (matches the verbatim call-site line).
+    ///
+    /// Anchor defect: #6 (fixup-4 — shared helper introduction).
+    #[test]
+    fn p3_c8_widening_lint_write_cross_scope_target_binding_single_point_of_truth(
+    ) {
+        let src = include_str!("transpile.rs");
+        let call_line = "write_cross_scope_target_binding(&mut out, \
+                         dst_global_ci, boundary_name, \
+                         callee_is_async_lifted)?;";
+        let call_sites = src.matches(call_line).count();
+        assert_eq!(
+            call_sites, 2,
+            "expected exactly 2 call sites of \
+             `write_cross_scope_target_binding` in src/emit/transpile.rs \
+             (one per trampoline emitter — sig-form + ctx-form), found \
+             {call_sites}. A count of 1 indicates a refactor un-inlined \
+             one call and will silently reintroduce defect #6 in that \
+             emitter's async-lifted path. A count of 0 indicates the \
+             fixup-4 §8 Deviation-A extraction was reverted."
+        );
+        let defs = src.matches("fn write_cross_scope_target_binding(").count();
+        assert_eq!(
+            defs, 1,
+            "expected exactly 1 definition of \
+             `write_cross_scope_target_binding` in src/emit/transpile.rs, \
+             found {defs}. Multiple definitions would fork the fixup-4 / \
+             fixup-5 invariants."
+        );
+    }
+
+    /// Phase C C8-layer1-widening-lint Test 4 — `emit_async_intrinsic_dispatch`
+    /// arm-shape lint anchored to defect #5. Every arm of
+    /// `emit_async_intrinsic_dispatch` at src/emit/transpile.rs:6913
+    /// MUST route through the shared `{sched}` template local (which
+    /// embeds the per-instance scheduler-lookup shape
+    /// `(_lookupScheduler(_schedulers, _instances[{g}]) ?? _scheduler)`)
+    /// rather than referencing a bare `_scheduler.` module-level alias.
+    /// A bare `_scheduler.` reference in a bag arrow misdispatches on
+    /// composed multi-scheduler shapes — the EXACT signature that
+    /// triggered defect #5 (`Scheduler.taskReturn` throwing
+    /// `task.return outside of any task` when the consumer scope's
+    /// `[task-return]` bag arrow hit the wrong scheduler).
+    ///
+    /// This lint scans the textual body of `fn emit_async_intrinsic_dispatch`
+    /// (bounded by the next `\nfn ` at start-of-line) and asserts:
+    ///   1. ZERO bare `_scheduler.` substrings inside the body.
+    ///   2. `{sched}.` used by at least 20 arms (floor accommodating
+    ///      arm additions between design-time and future).
+    ///
+    /// Anchor defect: #5 (fixup-3 — cross-scheduler ambient task
+    /// resolution). The `_lookupScheduler` closure inside `{sched}` is
+    /// the exact wire that fixup-3 relied on to route `[task-return]`
+    /// to the right scheduler.
+    #[test]
+    fn p3_c8_widening_lint_async_intrinsic_dispatch_no_bare_scheduler() {
+        let src = include_str!("transpile.rs");
+        let start = src
+            .find("fn emit_async_intrinsic_dispatch(")
+            .expect(
+                "emit_async_intrinsic_dispatch definition not found in \
+                 src/emit/transpile.rs — fixup-3 anchor site missing",
+            );
+        let after_start = &src[start..];
+        // Walk forward to the next start-of-line `fn ` (a sibling
+        // top-level function). The dispatch body ends before that.
+        let end_rel = after_start[1..]
+            .find("\nfn ")
+            .expect(
+                "no sibling `\\nfn ` after emit_async_intrinsic_dispatch \
+                 — file structure changed unexpectedly",
+            )
+            + 1;
+        let body = &after_start[..end_rel];
+        assert!(
+            !body.contains("_scheduler."),
+            "emit_async_intrinsic_dispatch body contains a bare \
+             `_scheduler.` reference — arms must route through the \
+             `{{sched}}` local (which embeds the safe \
+             `(_lookupScheduler(_schedulers, _instances[{{g}}]) ?? \
+             _scheduler)` lookup). A bare `_scheduler.` reintroduces \
+             defect #5 (cross-scheduler misdispatch on composed \
+             shapes). Offending body:\n{body}"
+        );
+        // Positive assertion: the shared `sched` binding is present.
+        // Substring picks up the exact literal inside the format!(...)
+        // call at src/emit/transpile.rs:6920-6922.
+        assert!(
+            body.contains(
+                "(_lookupScheduler(_schedulers, _instances[{g}]) ?? \
+                 _scheduler)"
+            ),
+            "expected the shared `sched` binding built from \
+             `(_lookupScheduler(_schedulers, _instances[{{g}}]) ?? \
+             _scheduler)` to remain the single point where the \
+             scheduler-lookup pattern is constructed. Body:\n{body}"
+        );
+        let sched_hits = body.matches("{sched}.").count();
+        assert!(
+            sched_hits >= 20,
+            "expected >= 20 arms to dispatch via `{{sched}}.` (one per \
+             AsyncIntrinsicKind variant; observed 29 on main b778ef4), \
+             found {sched_hits} — a lower count suggests arms were \
+             deleted OR started dispatching without going through the \
+             shared local"
+        );
+    }
+
     #[test]
     fn p3_c6e_future_new_dispatch_fail_louds_when_walker_misses() {
         // C6e — the resolver walker is live, but a walker-miss (target
