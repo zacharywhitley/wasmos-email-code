@@ -129,6 +129,12 @@ pub mod op {
     /// Host provider registered.
     pub const HOST_PROVIDERS_PUSH: u32 = 54;
     pub const HOST_PROVIDERS_PUSHED: u32 = 55;
+    /// Wall 28b diag: `wasmcm_scratch_enter_call` fired. `data0` = returned
+    /// handle (1-based; 0 means the machinery is disabled). `data1` = 0.
+    pub const SCRATCH_ENTER: u32 = 70;
+    /// Wall 28b diag: `wasmcm_scratch_exit_call` fired. `data0` = handle
+    /// being released. `data1` = 0.
+    pub const SCRATCH_EXIT: u32 = 71;
 }
 
 /// Ring capacity. Power of two; wraparound is legal (`seq` distinguishes).

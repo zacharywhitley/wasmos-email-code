@@ -150,12 +150,39 @@ struct HeapScratch {
     retired: bool,
 }
 
+/// Initial capacity reserved for a fresh per-fiber region.
+///
+/// The region's `Vec<u8>` can grow on demand, but growing means
+/// `Vec::reserve` may reallocate the backing buffer — which invalidates
+/// every raw pointer a prior `dispatch_alloc` handed out on this
+/// region. Girder's `host_callback_dispatch` (sandwich.rs) does three
+/// sequential `dispatch_alloc` calls and then dereferences the earlier
+/// pointers; if the third one grew the Vec, the first two would dangle
+/// and the follow-up writes trap as "memory access out of bounds".
+///
+/// Pre-reserving enough to hold a typical turn's peak sidesteps the
+/// hazard for the common case. 4 MiB matches wall-21's per-callback
+/// scratch cost + comfortable headroom (encode_frame on a modest
+/// list<u8> plus a few out-slots) while keeping the per-fiber cost
+/// bounded — five live fibers = 20 MiB, small next to the shared
+/// arena's 256 MiB static reservation.
+///
+/// Larger single allocations (nomic-embed-text-v1.5's 500 MiB model
+/// bytes) route via the zero-copy `encode_frame` heap path per Wall 22
+/// and never touch this region, so this cap does not regress them.
+const HEAP_SCRATCH_INITIAL_CAPACITY: usize = 4 * 1024 * 1024;
+
 impl HeapScratch {
     fn new() -> Self {
-        // Start empty; grow on first alloc. Most calls' peak scratch is
-        // under a few KiB (fixture round-trips) so a zero-initial region
-        // avoids paying wasm-memory-growth cost for every entry-point.
-        Self { buf: Vec::new(), cursor: 0, retired: false }
+        // Pre-reserve so a single fiber's sequential allocs stay
+        // pointer-stable — see the `HEAP_SCRATCH_INITIAL_CAPACITY`
+        // doc-comment. Bytes are only committed to wasm memory on first
+        // write, so this is a cheap virtual reservation.
+        Self {
+            buf: Vec::with_capacity(HEAP_SCRATCH_INITIAL_CAPACITY),
+            cursor: 0,
+            retired: false,
+        }
     }
 }
 
