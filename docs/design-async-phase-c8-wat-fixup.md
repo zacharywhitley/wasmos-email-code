@@ -388,7 +388,7 @@ Enumerated below. All are latent — none affect the current `ROUNDTRIP_OK 42` s
 
 - **C8b: wasmtime reference-host cross-check.** With the WAT bug resolved and (per C8-emit-fixup) the transpile bug resolved, C8b becomes viable: shell-out to `wasmtime run --wasm=component-model=y --wasm=component-model-async=y --invoke '"do-work"()' tests/fixtures/wasm/45-runtime.wasm` and byte-compare the payload against the Node-driver observation. Original C8 §Follow-up entry.
 
-- **C8-stacking-a/b/c: fixtures 46/47/48/49-runtime.** Author runtime variants for the POD-aggregate + string + list-of-handle-tuple fixtures, each with imported-memory shape (learn from this arc; do NOT re-introduce the libc detour). Each ~200 LoC WAT + ~40 LoC Rust test delta on `tests/roundtrip.rs`.
+- **C8-stacking-a/b/c: fixtures `46-composed-async-record-pod-runtime`, `47-composed-async-record-12-runtime`, `48-composed-async-string-runtime` (planned), and `49-composed-async-list-handle-string-runtime` (planned).** Author runtime variants for the POD-aggregate + string + list-of-handle-tuple fixtures, each with imported-memory shape (learn from this arc; do NOT re-introduce the libc detour). Each ~200 LoC WAT + ~40 LoC Rust test delta on `tests/roundtrip.rs`.
 
 - **Emit-side hardening: schedule-time fence on canon-option memory identity.** The transpile could add a diagnostic that flags WATs where a canon `(memory M)` binding differs from the guest module's memory — a compile-time warning would have caught this bug pre-C8. Not a small change; parking as a longer-term follow-up.
 

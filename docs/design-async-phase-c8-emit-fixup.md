@@ -536,7 +536,7 @@ The lookback skip is safe for BOTH callers: `maybe_wrap_cross_scope_func` uses t
 
 - **C8-stacking-a — add fixture 46-runtime and 47-runtime.** Once round-trip is green for fixture 45-runtime, add functional runtime WAT variants of fixtures 46 (POD-aggregate 8-byte payload) and 47 (POD-aggregate 12-byte payload) to prove the `_copyBytes` cross-memory fallback path for POD payloads at 8 and 12 bytes. Each fixture ~150 LoC WAT + ~3 KB .wasm + one new Rust test in `tests/roundtrip.rs`.
 
-- **C8-stacking-b — add fixture 48-runtime.** Prove the `copyCross` → `_copyString` cross-memory pointer-payload path executes end-to-end. String body allocated via `dstRealloc`, transferred cross-memory, and reconstructed on the reader side.
+- **C8-stacking-b — add fixture `48-composed-async-string-runtime`.** Prove the `copyCross` → `_copyString` cross-memory pointer-payload path executes end-to-end (planned runtime variant of `48-composed-async-string`; does not yet exist on disk). String body allocated via `dstRealloc`, transferred cross-memory, and reconstructed on the reader side.
 
 - **C8b — wasmtime reference-host cross-check.** Shell to `wasmtime run --invoke` as reference host; byte-compare observed outputs against Node-driven ones. Verifies the Node harness's fidelity against a reference component-model runtime.
 

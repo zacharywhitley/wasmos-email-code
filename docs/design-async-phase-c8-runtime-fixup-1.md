@@ -167,7 +167,7 @@ Explicitly out of scope for this arc:
 
 - **Refactoring `Scheduler.futureNew` / `Scheduler.streamNew` return shape.** Would break three JS-internal callers (Fence #RF-3).
 - **Adding a runtime helper `_packHandles([r, w])`** in `JS_P3_WAITABLES`. Would drift every existing async-fixture snapshot for the prelude addition. Deferred to §10 as an optional consolidation if a future arc adds a THIRD wire-boundary pack site.
-- **Stacking coverage — `46-runtime` / `47-runtime` / `48-runtime` / `49-runtime` runtime fixtures.** Explicitly deferred to C8-stacking arcs per the parent agent's instruction. This arc unblocks the single scalar u32 round-trip only.
+- **Stacking coverage — `46-composed-async-record-pod-runtime`, `47-composed-async-record-12-runtime`, `48-composed-async-string-runtime` (planned), and `49-composed-async-list-handle-string-runtime` (planned) runtime fixtures.** Explicitly deferred to C8-stacking arcs per the parent agent's instruction. This arc unblocks the single scalar u32 round-trip only.
 - **Wasmtime reference-host cross-check.** Deferred as C8b per the C8 landing design.
 - **`.tool-versions` pin drift reconciliation** (wasm-tools 1.230 vs local 1.254; wasmtime 46 vs local 47). Orthogonal.
 - **Any src/marshal.rs edit.** Fence #RF-3 forbids reshaping Scheduler methods; the only marshal.rs edit that would be in-scope would be adding the `_packHandles` helper — see §10.
@@ -325,7 +325,7 @@ Post-arc discipline for the Verify agent:
 
 ## §10. Deferred follow-ups (separate tickets)
 
-- **C8-stacking-a / b / c: fixtures 46-runtime / 47-runtime / 48-runtime / 49-runtime.** Extend the round-trip harness pattern to POD-aggregate, string, and list-of-handle-tuple payloads. Each new runtime fixture inherits (a) C8-wat-fixup's shared imported-memory pattern; (b) this arc's i64 pack contract for canon.future.new / canon.stream.new; (c) C8-emit-fixup's transpile-stage `LATE_BOUND_PREFIX` skip. Per parent-agent instruction, deferred from this arc.
+- **C8-stacking-a / b / c: fixtures `46-composed-async-record-pod-runtime`, `47-composed-async-record-12-runtime`, `48-composed-async-string-runtime` (planned), and `49-composed-async-list-handle-string-runtime` (planned).** Extend the round-trip harness pattern to POD-aggregate, string, and list-of-handle-tuple payloads. Each new runtime fixture inherits (a) C8-wat-fixup's shared imported-memory pattern; (b) this arc's i64 pack contract for canon.future.new / canon.stream.new; (c) C8-emit-fixup's transpile-stage `LATE_BOUND_PREFIX` skip. Per parent-agent instruction, deferred from this arc.
 
 - **C8b: wasmtime reference-host cross-check.** Now unblocked — invoke `wasmtime run --wasm=component-model=y --wasm=component-model-async=y --invoke '"do-work"()' tests/fixtures/wasm/45-runtime.wasm` and byte-compare the payload observation against Node's `ROUNDTRIP_OK 42`.
 
