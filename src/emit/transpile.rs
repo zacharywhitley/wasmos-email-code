@@ -6879,11 +6879,17 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         // same-scope future/stream reads/writes); `copyCross` is invoked
         // by _bridgeEndpoint when srcMem !== dstMem. See
         // docs/design-async-phase-c6j-cross-memory-payloads.md §2.
+        // Phase C C8-runtime-fixup-9 — String deserialize now lifts to a JS
+        // string via `_liftString` (marshal.rs prelude). The (ptr, len) header
+        // at `ptr` was rewritten to point into `m` (the scheduler's own memory)
+        // by the cross-scope pump's `_copyString` closure at fixup-8; the body
+        // bytes are UTF-8 encoded per the canonical ABI. See design
+        // docs/design-async-phase-c8-runtime-fixup-9.md §4 Touch-point A1.
         WitPrimType::String => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                                 copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                     _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
                                 serialize: () => {}, \
-                                deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled String at fixup-8 (no _liftString helper in scope)\"); }, \
+                                deserialize: (m, ptr) => _liftString(m, ptr), \
                                 size: 8, align: 4 }".to_string(),
         WitPrimType::ListPod { elem_size, elem_align } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
@@ -6899,6 +6905,16 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
                                         serialize: () => {}, \
                                         deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled ListOfString at fixup-8\"); }, \
                                         size: 8, align: 4 }".to_string(),
+        // Phase C C8-runtime-fixup-9 — ListOfHandleStringTuple deserialize lifts
+        // to an Array<[handle-value, string]> via `_liftListOfHandleStringTuple`
+        // (marshal.rs prelude). Tuple layout is 12 bytes per element at align 4;
+        // `handle_first` discriminates (handle @ 0, string @ 4/8) vs (string @
+        // 0/4, handle @ 8). Handles resolve via `_translateHandle` with a same-
+        // scope hint (handleScopeIdx, handleScopeIdx) — under the wac-plug
+        // shared-table lane at marshal.rs:511-513 this short-circuits and
+        // returns the source handle unchanged, preserving JS-side handle
+        // identity across the bridged-endpoint boundary. See design
+        // docs/design-async-phase-c8-runtime-fixup-9.md §4 Touch-point A2.
         WitPrimType::ListOfHandleStringTuple {
             handle_first,
             handle_borrow,
@@ -6908,7 +6924,7 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
                 copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx) => \
                     _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, {handle_first}, {handle_borrow}, {handle_resource_scope_idx}, srcScopeIdx, dstScopeIdx), \
                 serialize: () => {{}}, \
-                deserialize: (m, ptr) => {{ throw new Error(\"elemDesc.deserialize fallback: unhandled ListOfHandleStringTuple at fixup-8\"); }}, \
+                deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr, {handle_first}, {handle_borrow}, {handle_resource_scope_idx}), \
                 size: 8, align: 4 }}"
         ),
         WitPrimType::ListOfStringStringTuple => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \

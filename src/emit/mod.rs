@@ -4612,6 +4612,208 @@ mod tests {
     }
 
     // ─────────────────────────────────────────────────────────────────
+    // Phase C C8-runtime-fixup-9 — String + ListOfHandleStringTuple
+    // deserialize helpers. Replaces the two fail-loud throw stubs at
+    // element_descriptor_pair_for_prim with real per-shape lift
+    // closures backed by `_liftString` / `_liftListOfHandleStringTuple`
+    // helpers in JS_RUNTIME; also threads a permanent activation
+    // counter into `_liftFuture`'s bridged-endpoint fallback so a
+    // round-trip proves the fallback path fires (Q4).
+    //
+    // See docs/design-async-phase-c8-runtime-fixup-9.md §7 Layer 1.
+    // ─────────────────────────────────────────────────────────────────
+
+    /// Fixup-9 Test 1 — emit-side lint on the String deserialize arm.
+    /// Locks Touch-point A1: `WitPrimType::String` emits
+    /// `deserialize: (m, ptr) => _liftString(m, ptr)`. Refutes: the
+    /// throw stub regressed OR the helper name drifted.
+    #[test]
+    fn p3_c8_runtime_fixup_9_elem_desc_string_deserialize_replaces_stub() {
+        let src = include_str!("transpile.rs");
+        assert!(
+            src.contains("deserialize: (m, ptr) => _liftString(m, ptr)"),
+            "C8-runtime-fixup-9 regressed: String arm must emit `deserialize: (m, ptr) => _liftString(m, ptr)`"
+        );
+        assert!(
+            !src.contains("unhandled String at fixup-8 (no _liftString helper in scope)"),
+            "C8-runtime-fixup-9 regressed: throw stub for String arm must be gone from transpile.rs"
+        );
+    }
+
+    /// Fixup-9 Test 2 — emit-side lint on the ListOfHandleStringTuple
+    /// deserialize arm. Locks Touch-point A2: LOHST emits a call to
+    /// `_liftListOfHandleStringTuple(m, ptr, {handle_first}, {handle_borrow}, {handle_resource_scope_idx})`
+    /// with the three format-string placeholders baked at emit time.
+    /// Refutes: the throw stub regressed OR the helper's argument
+    /// tuple shape shifted.
+    #[test]
+    fn p3_c8_runtime_fixup_9_elem_desc_lohst_deserialize_replaces_stub() {
+        let src = include_str!("transpile.rs");
+        assert!(
+            src.contains("deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr,"),
+            "C8-runtime-fixup-9 regressed: LOHST arm must emit `deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr, …)`"
+        );
+        assert!(
+            !src.contains("unhandled ListOfHandleStringTuple at fixup-8"),
+            "C8-runtime-fixup-9 regressed: throw stub for LOHST arm must be gone from transpile.rs"
+        );
+    }
+
+    /// Fixup-9 Test 3 — runtime-helper test: JS_RUNTIME defines
+    /// `_liftString`. Locks Touch-point B1: canonical (ptr, len)
+    /// header read via `_readU32` + UTF-8 decode via `_readString`,
+    /// with `len === 0` early return per Q7 symmetry with `_copyString`.
+    #[test]
+    fn p3_c8_runtime_fixup_9_marshal_has_lift_string_helper() {
+        let rt = crate::marshal::JS_RUNTIME;
+        assert!(
+            rt.contains("function _liftString(m, ptr) {"),
+            "C8-runtime-fixup-9 regressed: JS_RUNTIME must define `function _liftString(m, ptr) {{`"
+        );
+        assert!(
+            rt.contains("return _readString(m, p, l);"),
+            "C8-runtime-fixup-9 regressed: `_liftString` must decode the body via `_readString(m, p, l)`"
+        );
+        assert!(
+            rt.contains("if (l === 0) return \"\";"),
+            "C8-runtime-fixup-9 regressed: `_liftString` must carry the Q7 `len === 0` early return for symmetry with `_copyString`"
+        );
+    }
+
+    /// Fixup-9 Test 4 — runtime-helper test: JS_RUNTIME defines
+    /// `_liftListOfHandleStringTuple` with the same-scope hint
+    /// discipline (`handleScopeIdx, handleScopeIdx`) to `_translateHandle`
+    /// per Q2. Refutes: helper renamed, argument tuple reshaped, or
+    /// the scope-hint discipline drifted to a different arg pair.
+    #[test]
+    fn p3_c8_runtime_fixup_9_marshal_has_lift_lohst_helper() {
+        let rt = crate::marshal::JS_RUNTIME;
+        assert!(
+            rt.contains("function _liftListOfHandleStringTuple(m, ptr, handleFirst, handleBorrow, handleScopeIdx) {"),
+            "C8-runtime-fixup-9 regressed: JS_RUNTIME must define \
+             `function _liftListOfHandleStringTuple(m, ptr, handleFirst, handleBorrow, handleScopeIdx)`"
+        );
+        assert!(
+            rt.contains("_translateHandle(handleScopeIdx, handleScopeIdx,"),
+            "C8-runtime-fixup-9 regressed: `_liftListOfHandleStringTuple` must invoke `_translateHandle(handleScopeIdx, handleScopeIdx, …)` \
+             per the Q2 same-scope hint discipline"
+        );
+    }
+
+    /// Fixup-9 Test 5 — snapshot lint (BRANCH-D2): the String throw
+    /// stub is gone from ALL fixture-48 snapshots (bare + runtime).
+    /// Refutes: an emit-arm regression re-introduces the throw stub.
+    #[test]
+    fn p3_c8_runtime_fixup_9_snapshot_no_string_stub() {
+        for suffix in ["48-composed-async-string", "48-composed-async-string-runtime"] {
+            let snap = std::fs::read_to_string(format!(
+                "{}/tests/expected/{suffix}/root.mjs",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap_or_else(|_| panic!("read tests/expected/{suffix}/root.mjs"));
+            assert!(
+                !snap.contains("unhandled String at fixup-8"),
+                "C8-runtime-fixup-9 regressed: fixture {suffix} snapshot still carries the pre-fixup-9 \
+                 `unhandled String at fixup-8` throw stub"
+            );
+        }
+    }
+
+    /// Fixup-9 Test 6 — snapshot lint (BRANCH-D2): the LOHST throw
+    /// stub is gone from ALL fixture-49 snapshots (bare + runtime).
+    #[test]
+    fn p3_c8_runtime_fixup_9_snapshot_no_lohst_stub() {
+        for suffix in [
+            "49-composed-async-list-handle-string",
+            "49-composed-async-list-handle-string-runtime",
+        ] {
+            let snap = std::fs::read_to_string(format!(
+                "{}/tests/expected/{suffix}/root.mjs",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap_or_else(|_| panic!("read tests/expected/{suffix}/root.mjs"));
+            assert!(
+                !snap.contains("unhandled ListOfHandleStringTuple at fixup-8"),
+                "C8-runtime-fixup-9 regressed: fixture {suffix} snapshot still carries the pre-fixup-9 \
+                 `unhandled ListOfHandleStringTuple at fixup-8` throw stub"
+            );
+        }
+    }
+
+    /// Fixup-9 Test 7 — Q4 activation-counter permanent instrumentation.
+    /// Locks `_liftFuture`'s bridged-endpoint fallback body carrying
+    /// the `globalThis.__liftFutureFallbackCount` increment. The round-
+    /// trip driver reads this counter post-await and refuses to sign
+    /// off unless it fires ≥1 — a fast `_futureTable` hit path would
+    /// otherwise mask the whole fixup-9 lift arm from coverage.
+    #[test]
+    fn p3_c8_runtime_fixup_9_activation_counter_wired() {
+        let rt = crate::marshal::JS_RUNTIME;
+        assert!(
+            rt.contains("globalThis.__liftFutureFallbackCount = (globalThis.__liftFutureFallbackCount || 0) + 1;"),
+            "C8-runtime-fixup-9 regressed: `_liftFuture` fallback must carry the Q4 permanent activation counter"
+        );
+    }
+
+    /// Fixup-9 Test 8 — predecessor arcs hold. Re-asserts every
+    /// fixup-{1..8} witness lives + adds fixup-9-specific probes.
+    /// Same idiom as `p3_c8_runtime_fixup_8_predecessor_arcs_hold`.
+    #[test]
+    fn p3_c8_runtime_fixup_9_predecessor_arcs_hold() {
+        let transpile_src = include_str!("transpile.rs");
+        // Fixup-{1..7} sentinels — inherited from fixup-8.
+        assert!(transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""));
+        assert!(transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"));
+        let scheduler = crate::marshal::JS_P3_SCHEDULER;
+        assert!(scheduler.contains("let _ambientTask = null;"));
+        assert!(scheduler.contains("_invokeAsSubtask(fn) {"),
+            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing");
+        assert!(scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
+            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing");
+        assert!(scheduler.contains("this._returnValues = values;"),
+            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing");
+        assert!(transpile_src.contains("_writeU32(srcMem, {ret_ptr}, _bridged)"),
+            "C8-runtime-fixup-6 regressed: `_writeU32(srcMem, {{ret_ptr}}, _bridged)` emit missing");
+        assert!(transpile_src.contains("canon_lower_async_endpoint"),
+            "C8-runtime-fixup-6 regressed: `canon_lower_async_endpoint` detection gate missing");
+        assert!(
+            transpile_src.matches("taskReturn(_bridged)").count() >= 2,
+            "C8-runtime-fixup-7 regressed: transpile.rs must emit `taskReturn(_bridged)` at both sig-form and ctx-form OUTER branches"
+        );
+        // Fixup-8 sentinels.
+        let runtime = crate::marshal::JS_RUNTIME;
+        assert!(
+            runtime.contains("_liveSchedulerMaps"),
+            "C8-runtime-fixup-8 regressed: `_liveSchedulerMaps` registry missing from JS_RUNTIME"
+        );
+        assert!(
+            transpile_src.contains("_registerSchedulers(_schedulers);"),
+            "C8-runtime-fixup-8 regressed: emit-side `_registerSchedulers(_schedulers);` hook missing"
+        );
+        assert!(
+            transpile_src.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
+            "C8-runtime-fixup-8 regressed: scalar u32 `deserialize` widening missing from element_descriptor_pair_for_prim"
+        );
+        // Fixup-9-specific probes.
+        assert!(
+            runtime.contains("function _liftString(m, ptr) {"),
+            "C8-runtime-fixup-9 regressed: `_liftString` missing from JS_RUNTIME"
+        );
+        assert!(
+            runtime.contains("function _liftListOfHandleStringTuple(m, ptr, handleFirst, handleBorrow, handleScopeIdx) {"),
+            "C8-runtime-fixup-9 regressed: `_liftListOfHandleStringTuple` missing from JS_RUNTIME"
+        );
+        assert!(
+            transpile_src.contains("deserialize: (m, ptr) => _liftString(m, ptr)"),
+            "C8-runtime-fixup-9 regressed: String arm emit shape missing"
+        );
+        assert!(
+            transpile_src.contains("deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr,"),
+            "C8-runtime-fixup-9 regressed: LOHST arm emit shape missing"
+        );
+    }
+
+    // ─────────────────────────────────────────────────────────────────
     // Would-be-defect #12 witnesses. Locks the sibling-instance alias
     // emission landed in commit 1f9bfe2 (Touch-point C-follow) with
     // runtime defense-in-depth partner 9c0aa42. Before the fix,
@@ -6597,9 +6799,25 @@ mod tests {
             .count();
         assert!(fallback_count >= 2,
                 "C6l: helper body must use ?? handleScopeIdx fallback form in BOTH per-branch invocations (>= 2 occurrences); got {} — snap of {} bytes", fallback_count, snap.len());
-        // Pre-C6l literal form must be GONE.
-        assert!(!snap.contains("_translateHandle(handleScopeIdx, handleScopeIdx,"),
-                "C6l: pre-C6l _translateHandle(handleScopeIdx, handleScopeIdx, ...) form must be GONE — got snap of {} bytes", snap.len());
+        // Pre-C6l literal form must be GONE from the _copyListOfHandleStringTuple
+        // helper body. LOOSENED at C8-runtime-fixup-9 (defect #15 activated): the
+        // literal same-scope `_translateHandle(handleScopeIdx, handleScopeIdx, …)`
+        // form is legitimately used by the NEW `_liftListOfHandleStringTuple` helper
+        // per Q2 same-scope hint discipline — a lift path has no separate src/dst
+        // scope indices. Scope the assertion to the copy helper's own body only.
+        let copy_start = snap
+            .find("function _copyListOfHandleStringTuple(")
+            .expect("C6l: _copyListOfHandleStringTuple must exist in snapshot");
+        // Find the closing brace of the function body — first line starting with `}\n`
+        // after `copy_start`. Bounded scan; the helper body is < 30 lines.
+        let after = &snap[copy_start..];
+        let copy_end_rel = after
+            .find("\n}\n")
+            .expect("C6l: _copyListOfHandleStringTuple must close with `\\n}\\n`");
+        let copy_body = &after[..copy_end_rel];
+        assert!(!copy_body.contains("_translateHandle(handleScopeIdx, handleScopeIdx,"),
+                "C6l: pre-C6l _translateHandle(handleScopeIdx, handleScopeIdx, ...) form must be GONE \
+                 from the _copyListOfHandleStringTuple helper body — got snap of {} bytes", snap.len());
     }
 
     /// Phase C C6m Test 1 — positive lock on the new fixture 4A snapshot.
