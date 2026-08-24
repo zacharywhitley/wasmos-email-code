@@ -840,6 +840,20 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
   // after we return from `new WebAssembly.Instance`.
   let mem = null;
 
+  // Wall 28b (per-fiber heap-backed scratch) — every JSPI-Suspending host
+  // binding below saves the active-scratch handle before its `await` and
+  // restores it on resume, so a fiber that interleaves with another
+  // (girder's loop-actor `run()` parked on `host.recv` while a
+  // turn-actor's `handle()` fires) finds its own scratch region on
+  // resume rather than whatever the intervening fiber's `enter_call`
+  // set. Populated below after `const ex = instance.exports` — the
+  // no-op default keeps behaviour identical when the guest predates
+  // the Wall 28b exports.
+  const scratchHooks = {
+    get: () => 0,
+    set: (_h) => {},
+  };
+
   // --------- wasmos:host/transport@0.1.0 (Canonical-ABI wire) --------
   const transport = {
     // host-engine-capabilities: func() -> u64 (no ret area; scalar)
@@ -1105,6 +1119,10 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
   // guest-memory grows that may happen while suspended.
   if (jspi) {
     const hostCallAsync = async (fh, argsPtr, argsLen, retPtr) => {
+      // Wall 28b: save the fiber's active-scratch handle so that when
+      // another fiber interleaves via `enter_call` during our await, we
+      // restore our own handle on resume before wasm touches scratch again.
+      const savedScratch = scratchHooks.get();
       let argsSnapshot;
       try {
         argsSnapshot = mem.readBytes(argsPtr, argsLen >>> 0);
@@ -1124,6 +1142,8 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
         dv.setUint32(retPtr + 8, src.length, true);
       } catch (err) {
         writeErrDisc(mem, retPtr, 4, err);
+      } finally {
+        scratchHooks.set(savedScratch);
       }
     };
     transport["host-call"] = new WebAssembly.Suspending(hostCallAsync);
@@ -1136,6 +1156,7 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     // sync binding stays for non-JSPI (Node's sync `new WebAssembly.
     // Instance` has no 8 MB cap).
     const hostInstantiateWithImportsAsync = async (mh, framePtr, frameLen, retPtr) => {
+      const savedScratch = scratchHooks.get();
       let frameSnapshot;
       try {
         frameSnapshot = mem.readBytes(framePtr, frameLen >>> 0);
@@ -1150,6 +1171,8 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
         dv.setBigUint64(retPtr + 8, BigInt.asUintN(64, handle), true);
       } catch (e) {
         writeErrDisc(mem, retPtr, 8, e);
+      } finally {
+        scratchHooks.set(savedScratch);
       }
     };
     transport["host-instantiate-with-imports"] =
@@ -1163,6 +1186,7 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     // might grow while we're awaiting and any pointer we captured
     // would land on stale data.
     const hostCompileAsync = async (bytesPtr, bytesLen, retPtr) => {
+      const savedScratch = scratchHooks.get();
       let bytesSnapshot;
       try {
         bytesSnapshot = mem.readBytes(bytesPtr, bytesLen >>> 0);
@@ -1177,6 +1201,8 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
         dv.setBigUint64(retPtr + 8, BigInt.asUintN(64, handle), true);
       } catch (e) {
         writeErrDisc(mem, retPtr, 8, e);
+      } finally {
+        scratchHooks.set(savedScratch);
       }
     };
     transport["host-compile"] = new WebAssembly.Suspending(hostCompileAsync);
@@ -1196,6 +1222,8 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
   const embedderCallbacks = {};
   if (jspi) {
     const hostCallAsync = async (providerHandle, funcIdx, argsPtr, argsLen, retPtr) => {
+      // Wall 28b: see the transport::host-call sibling above.
+      const savedScratch = scratchHooks.get();
       try {
         const argBytes = mem.readBytes(argsPtr, argsLen >>> 0);
         const value = await cb.hostCall(providerHandle >>> 0, funcIdx >>> 0, argBytes);
@@ -1214,9 +1242,16 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
         dv.setUint32(retPtr, 1, true);
         dv.setUint32(retPtr + 4, ptr, true);
         dv.setUint32(retPtr + 8, len, true);
+      } finally {
+        scratchHooks.set(savedScratch);
       }
     };
     embedderCallbacks["host-call"] = new WebAssembly.Suspending(hostCallAsync);
+    // ADR-017 host-call-v2 WIT dual: same wire shape as host-call, same
+    // wrapper. wasm-cm's `wit_bindings.rs::host_callback_dispatch_wit_v2`
+    // uses this slot when the guest was built with the `trampoline-inline`
+    // feature.
+    embedderCallbacks["host-call-v2"] = new WebAssembly.Suspending(hostCallAsync);
   } else {
     embedderCallbacks["host-call"] = (providerHandle, funcIdx, argsPtr, argsLen, retPtr) => {
       writeResultListU8OrString(mem, retPtr, () => {
@@ -1224,6 +1259,7 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
         return cb.hostCall(providerHandle >>> 0, funcIdx >>> 0, argBytes);
       });
     };
+    embedderCallbacks["host-call-v2"] = embedderCallbacks["host-call"];
   }
 
   // Filter to only the imports the module actually declares so we
@@ -1289,6 +1325,8 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
       outLenSlot,
       errPtr,
     ) => {
+      // Wall 28b: see the transport::host-call sibling above.
+      const savedScratch = scratchHooks.get();
       try {
         const argBytes = mem.readBytes(argsPtr, argsLen >>> 0);
         const value = await cb.hostCall(
@@ -1333,6 +1371,8 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
         dv.setUint32((errPtr >>> 0) + 8, msgPtr, true);
         dv.setUint32((errPtr >>> 0) + 12, 0, true);
         return 0;
+      } finally {
+        scratchHooks.set(savedScratch);
       }
     };
     envImports["wasmcm_host_call_v2"] =
@@ -1373,6 +1413,16 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     throw new Error("wasmcm-runtime-guest-loader: guest did not export `cabi_realloc`");
   }
   mem = new GuestMemory(memory, realloc);
+
+  // Wall 28b: late-bind the scratch save/restore hooks the Suspending
+  // wrappers above capture in closure. Guests that predate the Wall 28b
+  // exports keep the no-op defaults set at hook construction, so the
+  // wrappers stay behaviour-neutral for them.
+  if (typeof ex.wasmcm_scratch_get_active === "function"
+      && typeof ex.wasmcm_scratch_set_active === "function") {
+    scratchHooks.get = () => ex.wasmcm_scratch_get_active() >>> 0;
+    scratchHooks.set = (h) => { ex.wasmcm_scratch_set_active(h >>> 0); };
+  }
 
   const dispatchHostFunc = typeof ex.wasmcm_dispatch_host_func === "function"
     ? ex.wasmcm_dispatch_host_func
@@ -1480,15 +1530,22 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
           const argsPtr = argsFrame.length === 0
             ? 0
             : mem.copyIntoGuest(argsFrame, 4);
-          // rawFn is `WebAssembly.promising(rawDispatchExport)` — the
-          // return is a Promise<i32 retPtr>; awaiting inside the
-          // async wrapper gives us the concrete retPtr before we
-          // decode against the guest memory.
-          const retPtr = (await rawFn(
-            BigInt.asUintN(64, callbackId),
-            argsPtr,
-            argsFrame.length,
-          )) >>> 0;
+          // Wall 28b: rawFn is `WebAssembly.promising(rawDispatchExport)`
+          // — awaiting it opens a suspension window during which another
+          // JSPI fiber may run its own callExport and change the active
+          // scratch region. Save + restore so this fiber's region is
+          // active again when we decode the ret area.
+          const savedScratch = scratchHooks.get();
+          let retPtr;
+          try {
+            retPtr = (await rawFn(
+              BigInt.asUintN(64, callbackId),
+              argsPtr,
+              argsFrame.length,
+            )) >>> 0;
+          } finally {
+            scratchHooks.set(savedScratch);
+          }
           return decodeRet(retPtr);
         });
       }
@@ -1855,6 +1912,21 @@ class RuntimeGuestDriver {
         : (typeof ex.wasmcm_reentry_release_after_trap === "function"
              ? ex.wasmcm_reentry_release_after_trap
              : undefined);
+
+    // Wall 28b (per-fiber heap-backed scratch): every entry-point call
+    // captures a fresh region here so concurrent JSPI fibers each hold
+    // their own arena — a fiber's `dispatch_alloc`/`dispatch_free` never
+    // collides with another fiber's live allocations. Guests that
+    // predate the Wall 28b exports fall through the no-op stubs so
+    // behaviour is identical for them (single-arena LIFO discipline).
+    this._scratchEnter =
+      typeof ex.wasmcm_scratch_enter_call === "function"
+        ? (hint) => ex.wasmcm_scratch_enter_call((hint | 0) >>> 0) >>> 0
+        : (_hint) => 0;
+    this._scratchExit =
+      typeof ex.wasmcm_scratch_exit_call === "function"
+        ? (h) => { ex.wasmcm_scratch_exit_call((h | 0) >>> 0); }
+        : (_h) => {};
   }
 
   alloc(size, align = 4) {
@@ -2013,9 +2085,15 @@ class RuntimeGuestDriver {
       const errPtr = this.alloc(16, 4);
       try {
         new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
-        const h = this._instantiateWithImportsRaw(
-          componentHandle >>> 0, 0, 0, errPtr,
-        ) >>> 0;
+        const scratchHandle = this._scratchEnter(0);
+        let h;
+        try {
+          h = this._instantiateWithImportsRaw(
+            componentHandle >>> 0, 0, 0, errPtr,
+          ) >>> 0;
+        } finally {
+          if (scratchHandle !== 0) this._scratchExit(scratchHandle);
+        }
         if (h === 0) this.#checkErr(errPtr, "wasmcm_instantiate_with_imports_v2");
         return h;
       } finally {
@@ -2044,12 +2122,18 @@ class RuntimeGuestDriver {
         dv2.setUint32(rowBase + 8, providerHandle >>> 0, true);
       }
       new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
-      const h = this._instantiateWithImportsRaw(
-        componentHandle >>> 0,
-        framePtr,
-        frameLen,
-        errPtr,
-      ) >>> 0;
+      const scratchHandle = this._scratchEnter(0);
+      let h;
+      try {
+        h = this._instantiateWithImportsRaw(
+          componentHandle >>> 0,
+          framePtr,
+          frameLen,
+          errPtr,
+        ) >>> 0;
+      } finally {
+        if (scratchHandle !== 0) this._scratchExit(scratchHandle);
+      }
       if (h === 0) this.#checkErr(errPtr, "wasmcm_instantiate_with_imports_v2");
       return h;
     } finally {
@@ -2067,9 +2151,15 @@ class RuntimeGuestDriver {
       const errPtr = this.alloc(16, 4);
       try {
         new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
-        const raw = await this._instantiateWithImportsRaw(
-          componentHandle >>> 0, 0, 0, errPtr,
-        );
+        const scratchHandle = this._scratchEnter(0);
+        let raw;
+        try {
+          raw = await this._instantiateWithImportsRaw(
+            componentHandle >>> 0, 0, 0, errPtr,
+          );
+        } finally {
+          if (scratchHandle !== 0) this._scratchExit(scratchHandle);
+        }
         const h = raw >>> 0;
         if (h === 0) this.#checkErr(errPtr, "wasmcm_instantiate_with_imports_v2");
         return h;
@@ -2097,12 +2187,18 @@ class RuntimeGuestDriver {
         dv2.setUint32(rowBase + 8, providerHandle >>> 0, true);
       }
       new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
-      const raw = await this._instantiateWithImportsRaw(
-        componentHandle >>> 0,
-        framePtr,
-        frameLen,
-        errPtr,
-      );
+      const scratchHandle = this._scratchEnter(0);
+      let raw;
+      try {
+        raw = await this._instantiateWithImportsRaw(
+          componentHandle >>> 0,
+          framePtr,
+          frameLen,
+          errPtr,
+        );
+      } finally {
+        if (scratchHandle !== 0) this._scratchExit(scratchHandle);
+      }
       const h = raw >>> 0;
       if (h === 0) this.#checkErr(errPtr, "wasmcm_instantiate_with_imports_v2");
       return h;
@@ -2333,24 +2429,32 @@ class RuntimeGuestDriver {
         new Uint8Array(this.mem.memory.buffer, argsPtr, args.length).set(args);
       }
       new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      // Wall 28b: allocate a per-fiber scratch region for the wasm side
+      // so its `dispatch_alloc`/`dispatch_free` never collides with
+      // another fiber's live allocations on the shared arena.
+      const scratchHandle = this._scratchEnter(0);
       let resultPtr;
       try {
-        resultPtr = this._callExportRaw(
-          instanceHandle >>> 0,
-          namePtr,
-          nameBytes.length,
-          argsPtr,
-          args.length,
-          errPtr,
-        ) >>> 0;
-      } catch (e) {
-        // Wasm trap / Rust panic unwound the guest's Rust stack
-        // without running the `_entry_ticket` Drop that would have
-        // released the runtime-scoped MAY_ENTER guard. Force-release
-        // here before rethrowing so the next callExport on this
-        // instance is not rejected as `ReentryIntoInstance`.
-        this.#releaseReentryAfterTrap(instanceHandle);
-        throw e;
+        try {
+          resultPtr = this._callExportRaw(
+            instanceHandle >>> 0,
+            namePtr,
+            nameBytes.length,
+            argsPtr,
+            args.length,
+            errPtr,
+          ) >>> 0;
+        } catch (e) {
+          // Wasm trap / Rust panic unwound the guest's Rust stack
+          // without running the `_entry_ticket` Drop that would have
+          // released the runtime-scoped MAY_ENTER guard. Force-release
+          // here before rethrowing so the next callExport on this
+          // instance is not rejected as `ReentryIntoInstance`.
+          this.#releaseReentryAfterTrap(instanceHandle);
+          throw e;
+        }
+      } finally {
+        if (scratchHandle !== 0) this._scratchExit(scratchHandle);
       }
       // Even on zero resultPtr, check the err slot — the guest's
       // codec returns 0 for a genuinely-empty result frame. The
@@ -2388,22 +2492,28 @@ class RuntimeGuestDriver {
         new Uint8Array(this.mem.memory.buffer, argsPtr, args.length).set(args);
       }
       new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      // Wall 28b: see the sync sibling above.
+      const scratchHandle = this._scratchEnter(0);
       let raw;
       try {
-        raw = await this._callExportRaw(
-          instanceHandle >>> 0,
-          namePtr,
-          nameBytes.length,
-          argsPtr,
-          args.length,
-          errPtr,
-        );
-      } catch (e) {
-        // JSPI-promising rejected: the wasm stack unwound (trap /
-        // Rust panic). See the sync sibling above — same reasoning,
-        // release the stale entry so the next call can proceed.
-        this.#releaseReentryAfterTrap(instanceHandle);
-        throw e;
+        try {
+          raw = await this._callExportRaw(
+            instanceHandle >>> 0,
+            namePtr,
+            nameBytes.length,
+            argsPtr,
+            args.length,
+            errPtr,
+          );
+        } catch (e) {
+          // JSPI-promising rejected: the wasm stack unwound (trap /
+          // Rust panic). See the sync sibling above — same reasoning,
+          // release the stale entry so the next call can proceed.
+          this.#releaseReentryAfterTrap(instanceHandle);
+          throw e;
+        }
+      } finally {
+        if (scratchHandle !== 0) this._scratchExit(scratchHandle);
       }
       const resultPtr = raw >>> 0;
       try {
