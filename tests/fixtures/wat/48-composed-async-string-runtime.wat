@@ -216,10 +216,43 @@
       (import "cons_wire" "produce" (func $lowered_produce (param i32) (result i32)))
       (import "" "[task-return]"  (func $task_return  (param i32)))
 
-      ;; Fixed 4-byte scratch at offset 16 for the readable-future handle
-      ;; that canon.lower(async) writes back.
+      ;; Real bump allocator — the cross-scope bridge pump for a
+      ;; String payload allocates SEPARATE slots for (a) the readable-
+      ;; future handle scratch from canon.lower(async), (b) the
+      ;; destination scheduler's pump-side scratch for the future's
+      ;; per-element header, (c) `_copyString`'s fresh body allocation,
+      ;; and (d) `_liftFuture`'s bridged-endpoint fallback scratch.
+      ;; A degenerate `return 16` realloc collides all four at offset
+      ;; 16 and the lifted body reads its own header bytes. Sibling
+      ;; POD fixtures (46 / 47 -runtime) survive with a fixed realloc
+      ;; because the payload is memcpy-safe (no ptr indirection);
+      ;; fixup-9's String activation is the first fixture where the
+      ;; deserialize path actually follows a pointer out of the header.
+      ;; Bump pointer lives at memory[0..4], starts at 16 so the low
+      ;; page stays available for the counter itself. Advance by
+      ;; `size` bytes (no alignment fixup — every allocation in this
+      ;; fixture is at least 4-aligned by construction).
       (func $realloc (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
-        i32.const 16)
+        (local $p i32)
+        ;; p = memory[0..4] as u32
+        i32.const 0
+        i32.load
+        local.tee $p
+        ;; if p == 0, initialize bump pointer to 16 so the counter slot
+        ;; stays untouched.
+        i32.eqz
+        if
+          i32.const 16
+          local.set $p
+        end
+        ;; memory[0..4] = p + size
+        i32.const 0
+        local.get $p
+        local.get 3
+        i32.add
+        i32.store
+        ;; return p
+        local.get $p)
 
       ;; do-work — propagate the producer's future handle. The bridge
       ;; pump (_bridgeEndpoint) copies the string payload across memories
