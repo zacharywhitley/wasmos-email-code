@@ -187,6 +187,12 @@ function _liftFuture(handle) {
                     " lift failed: no scheduler with matching memory carries a functional realloc"
                 ));
             }
+            // Phase C C8-runtime-fixup-9 Q4 — permanent fallback-path
+            // activation counter. Tests assert this counter fires ≥1
+            // when a round-trip actually exercises the bridged-endpoint
+            // fallback (as opposed to the fast _futureTable path). See
+            // docs/design-async-phase-c8-runtime-fixup-9.md §8 (`Q4`).
+            globalThis.__liftFutureFallbackCount = (globalThis.__liftFutureFallbackCount || 0) + 1;
             const scratch = allocFn(0, 0, _elAlign, _elSize);
             return s.futureRead(handle, scratch, 1).then((r) => {
                 if (r.closed || r.aborted) {
@@ -340,6 +346,24 @@ function _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
     _writeU32(dstMem, dstOff + 4, l);
 }
 
+// Phase C C8-runtime-fixup-9 — lift a canonical-ABI string header at
+// `ptr` (i.e., `(ptr:u32, len:u32)` inside `m`) into a JS string via
+// UTF-8 decode. Symmetric with `_copyString` above (both read the
+// same 8-byte header shape); `_copyString` memcpys the body into dst
+// memory + rewrites the header, whereas `_liftString` decodes into a
+// JS value. Invoked from `_liftFuture`'s bridged-endpoint fallback
+// (marshal.rs :197) via the elemDesc `deserialize` closure emitted
+// for `WitPrimType::String`. `len === 0` early-return is symmetric
+// with `_copyString` and avoids constructing a zero-length
+// Uint8Array. See design docs/design-async-phase-c8-runtime-fixup-9.md
+// §4 Touch-point B1.
+function _liftString(m, ptr) {
+    const p = _readU32(m, ptr);
+    const l = _readU32(m, ptr + 4);
+    if (l === 0) return "";
+    return _readString(m, p, l);
+}
+
 // Phase C C6j — cross-memory list<POD> transfer. Body copy is
 // `len * elemSize` bytes at `elemAlign`; per-element lift/lower is
 // unnecessary because the element type is POD (memcpy-safe).
@@ -415,6 +439,42 @@ function _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc
     }
     _writeU32(dstMem, dstOff, newP);
     _writeU32(dstMem, dstOff + 4, l);
+}
+
+// Phase C C8-runtime-fixup-9 — lift a `list<tuple<handle, string>>`
+// canonical-ABI value at `ptr` (`(list_ptr:u32, list_len:u32)` inside
+// `m`) into a JS `Array<[handleValue, string]>` (positional/tuple
+// shape matching the WIT `tuple<own<T>, string>` representation).
+// Per-element 12-byte layout: `handle_first ? (handle:u32 @ 0,
+// str_ptr:u32 @ 4, str_len:u32 @ 8) : (str_ptr:u32 @ 0, str_len:u32
+// @ 4, handle:u32 @ 8)`. Handle values pass through `_translateHandle`
+// with a same-scope hint (handleScopeIdx, handleScopeIdx); under the
+// wac-plug shared-table lane at marshal.rs :511-513 this short-
+// circuits and returns the source handle unchanged. Under a genuine
+// cross-scope re-mint the fallback scan at :484-498 resolves via
+// any-table match. Invoked from `_liftFuture`'s bridged-endpoint
+// fallback (:197) via the elemDesc `deserialize` closure emitted for
+// `WitPrimType::ListOfHandleStringTuple`. See design
+// docs/design-async-phase-c8-runtime-fixup-9.md §4 Touch-point B2.
+function _liftListOfHandleStringTuple(m, ptr, handleFirst, handleBorrow, handleScopeIdx) {
+    const listPtr = _readU32(m, ptr);
+    const listLen = _readU32(m, ptr + 4);
+    const out = new Array(listLen);
+    for (let i = 0; i < listLen; i++) {
+        const eOff = listPtr + i * 12;
+        let handleVal, strPtr, strLen;
+        if (handleFirst) {
+            handleVal = _translateHandle(handleScopeIdx, handleScopeIdx, _readU32(m, eOff), handleBorrow);
+            strPtr = _readU32(m, eOff + 4);
+            strLen = _readU32(m, eOff + 8);
+        } else {
+            strPtr = _readU32(m, eOff);
+            strLen = _readU32(m, eOff + 4);
+            handleVal = _translateHandle(handleScopeIdx, handleScopeIdx, _readU32(m, eOff + 8), handleBorrow);
+        }
+        out[i] = [handleVal, strLen === 0 ? "" : _readString(m, strPtr, strLen)];
+    }
+    return out;
 }
 
 // Phase C C6j — cross-memory list<tuple<string, string>>. Per-element
@@ -2141,7 +2201,7 @@ export async function instantiate(imports = {}) {
         const _target = (...__a) => _dstSch._invokeAsSubtaskReadingReturn(() => _rawTarget(...__a));
         const _cabiPost = _instances[0]["cabi_post_produce"];
         const _retH = _target();
-        const _bridged = _bridgeEndpoint(_schedulers, _instances[0], _retH, _schedulers, _instances[3], "future.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc), serialize: () => {}, deserialize: (m, ptr) => { throw new Error("elemDesc.deserialize fallback: unhandled String at fixup-8 (no _liftString helper in scope)"); }, size: 8, align: 4 });
+        const _bridged = _bridgeEndpoint(_schedulers, _instances[0], _retH, _schedulers, _instances[3], "future.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc), serialize: () => {}, deserialize: (m, ptr) => _liftString(m, ptr), size: 8, align: 4 });
         _writeU32(srcMem, _a0, _bridged);
         return 0;
     });
@@ -2191,7 +2251,7 @@ export async function instantiate(imports = {}) {
         const _target = (...__a) => _dstSch._invokeAsSubtaskReadingReturn(() => _rawTarget(...__a));
         const _cabiPost = _instances[3]["cabi_post_do-work"];
         const _retH = _target();
-        const _bridged = _bridgeEndpoint(_schedulers, _instances[3], _retH, _schedulers, _instances[0], "future.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc), serialize: () => {}, deserialize: (m, ptr) => { throw new Error("elemDesc.deserialize fallback: unhandled String at fixup-8 (no _liftString helper in scope)"); }, size: 8, align: 4 });
+        const _bridged = _bridgeEndpoint(_schedulers, _instances[3], _retH, _schedulers, _instances[0], "future.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc), serialize: () => {}, deserialize: (m, ptr) => _liftString(m, ptr), size: 8, align: 4 });
         (_lookupScheduler(_schedulers, _instances[0]) ?? _scheduler).taskReturn(_bridged);
         return 0;
     });
