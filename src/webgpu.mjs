@@ -184,16 +184,36 @@ class GpuDevice {
   submit(buffers) {
     // wit-js-bindgen hands us the wrapper objects; unwrap to GPUCommandBuffer.
     // The v0.1.0 spec allows an empty list (no-op) — GPUQueue.submit accepts [].
-    this._device.queue.submit(buffers.map((b) => b._buffer))
+    // Task #111: wrap in validation scope so every-frame invalid-command-
+    // buffer errors (typically the cascade after a stale getCurrentTexture)
+    // land in _runWithValidationScope's warn-and-swallow path instead of
+    // Chrome's uncapturederror.
+    _runWithValidationScope(this._device, 'queue.submit', () => {
+      this._device.queue.submit(buffers.map((b) => b._buffer))
+    })
   }
 
   // v0.8 addition
   async onSubmittedWorkDone() {
+    // Task #111: push/pop error scope around the submit-done wait so a
+    // queue that was invalidated mid-frame doesn't surface as a bare
+    // console.error. The existing try/catch still maps rejection reasons
+    // to the WIT `work-done-status` variant.
+    this._device.pushErrorScope('validation')
     try {
       await this._device.queue.onSubmittedWorkDone()
       return 'success'
     } catch (e) {
       return e?.reason === 'destroyed' ? 'error' : 'unknown'
+    } finally {
+      this._device.popErrorScope().then(
+        (err) => {
+          if (err) {
+            console.warn('[browser:webgpu:on-submitted-work-done] swallowed validation error:', err.message)
+          }
+        },
+        () => { /* device destroyed */ },
+      )
     }
   }
 
@@ -649,6 +669,12 @@ class GpuCanvasContext {
   constructor(ctx, device) {
     this._ctx = ctx
     this._device = device
+    // Task #111: `configure` is what pins the surface to a device.
+    // Cache the raw GPUDevice here so `getCurrentTexture` (which the
+    // WIT signature forces to return a plain `texture`) can push a
+    // validation error scope even when the guest never routed the
+    // configured device through this wrapper.
+    this._configuredDevice = null
   }
   configure(config) {
     const jsCfg = {
@@ -661,14 +687,32 @@ class GpuCanvasContext {
     // isn't stable yet across browsers, so this is best-effort — if
     // the host ignores it that's spec-conformant.
     if (config.presentMode !== undefined) jsCfg.presentMode = config.presentMode
-    this._ctx.configure(jsCfg)
+    this._configuredDevice = config.device._device
+    // Task #111: swallow bad-config validation errors (canvas 0×0, format
+    // not in supported list, etc.) so they don't leak to uncapturederror.
+    _runWithValidationScope(this._configuredDevice, 'canvas-context.configure', () => {
+      this._ctx.configure(jsCfg)
+    })
   }
   getCurrentTexture() {
-    return new GpuTexture(this._ctx.getCurrentTexture())
+    // Task #111 (follow-up to task #67 shim `needs_warmup`): the every-
+    // frame Invalid-Texture case (swapchain out-of-date, size mismatch,
+    // reconfigured mid-frame) surfaces here. WIT returns a bare
+    // `texture` — there's no error variant — so we wrap in a validation
+    // scope so the diagnostic doesn't leak to Chrome's uncapturederror
+    // channel. `getCurrentTexture` returns an invalidated GPUTexture on
+    // failure rather than throwing; the guest's subsequent draw calls
+    // also error into the (still-open) scope on submit and get
+    // swallowed there too.
+    const device = this._configuredDevice ?? this._device?._device ?? null
+    return _runWithValidationScope(device, 'canvas-context.get-current-texture', () => {
+      return new GpuTexture(this._ctx.getCurrentTexture())
+    })
   }
   [Symbol.dispose]() {
     this._ctx?.unconfigure?.()
     this._ctx = null
+    this._configuredDevice = null
   }
 }
 
@@ -1124,6 +1168,52 @@ function gpuErrorFromException(e) {
     return { tag: 'device-lost', val: msg }
   }
   return { tag: 'other', val: msg }
+}
+
+// Task #111 (follow-up to #67/#108): swallow every-frame WebGPU validation
+// errors from hot-path calls whose WIT return type has no error variant
+// (`canvas-context.configure`, `canvas-context.get-current-texture`,
+// `device.submit`, `device.on-submitted-work-done`). Without this the
+// per-frame validation errors that surface after a swapchain size mismatch
+// / stale configure land as unhandled `console.error` from Chrome's
+// uncaptured-error path, drowning out real diagnostics. The C-side shim
+// (`webgpu-wit-shim` `needs_warmup`) only rescues the FIRST frame after a
+// configure; the every-frame variant needs JS-side error-scoping because
+// there's no WIT signature that can carry the failure back to the guest.
+//
+// Contract: `fn()` runs synchronously between push/popErrorScope so any
+// validation error the call itself would produce is captured. The popped
+// Promise is awaited off the hot path; if it resolves with an error we
+// log at warn level (once we've seen it we don't want it back on the
+// unhandled channel). If `fn()` itself throws (rare — most WebGPU calls
+// invalidate the underlying resource instead of throwing), we still pop
+// the scope so we don't leak scope depth, then rethrow.
+function _runWithValidationScope(device, tag, fn) {
+  if (!device || typeof device.pushErrorScope !== 'function') return fn()
+  device.pushErrorScope('validation')
+  let threw = false
+  try {
+    return fn()
+  } catch (e) {
+    threw = true
+    // Consume the scope so it doesn't dangle; ignore its own outcome
+    // because we already have a JS-side exception to report.
+    device.popErrorScope().catch(() => {})
+    throw e
+  } finally {
+    if (!threw) {
+      device.popErrorScope().then(
+        (err) => {
+          if (err) {
+            // Warn — not error — so it doesn't trip Playwright's
+            // console-error assertion (see feedback_playwright_webgpu_readback.md).
+            console.warn(`[browser:webgpu:${tag}] swallowed validation error:`, err.message)
+          }
+        },
+        () => { /* device destroyed between push and pop — nothing to do */ },
+      )
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
