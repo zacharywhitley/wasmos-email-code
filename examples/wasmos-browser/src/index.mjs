@@ -49,17 +49,19 @@ export {
   // `cargo component build` output can boot it as a single unit.
   bootComponentGuest,
   bootComponentGuestFromUrl,
-  // Multi-driver isolation helpers. Embedders that host more than one
-  // runtime-guest instance on a page (e.g. per-loop-actor isolation to
-  // avoid shadow-stack overlap on concurrent JSPI stacks) use these to
-  // snapshot the shared transport state before a secondary boot and
-  // restore it afterwards.
-  getDispatchHostCallback,
-  getDispatchHostCallbackSuspending,
-  getGuestState,
-  registerDispatchHostCallback,
-  registerDispatchHostCallbackSuspending,
-  setGuestMemory,
+  // Multi-driver isolation. Every `bootRuntimeGuest` now allocates its
+  // own transport instance by default — handle tables, guest-memory
+  // triple, dispatch-callback singletons, jspi/instrument flags are all
+  // private per boot. Embedders that host more than one runtime-guest
+  // on one page (girder's per-loop-actor isolation to avoid shadow-stack
+  // overlap on concurrent JSPI stacks) get this for free.
+  //
+  // `createTransport` is exposed for the (rarer) case of explicitly
+  // sharing state across boots — pass its return value as
+  // `bootRuntimeGuest(bytes, { transport })`. `withFreshRuntimeGuest`
+  // wraps the fresh-boot + scoped-body pattern.
+  createTransport,
+  withFreshRuntimeGuest,
 } from './wasmcm-runtime-guest-loader.mjs'
 
 // Embedder-callbacks router registry — consumers register a callback

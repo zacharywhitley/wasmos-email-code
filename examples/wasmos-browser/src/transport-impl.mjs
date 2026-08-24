@@ -165,6 +165,27 @@ class HandleTable {
   }
 }
 
+// -----------------------------------------------------------------
+// Multi-driver isolation.
+//
+// All the mutable state below (handle tables + guest-memory triple +
+// jspi/instrument/instantiate flags + dispatch-host-callback singletons)
+// used to live at module scope, forcing every consumer of this module
+// to share one driver-worth of state. Embedders that host more than
+// one `bootRuntimeGuest` on a page (girder's per-loop-actor isolation
+// to avoid shadow-stack overlap on concurrent JSPI stacks — see
+// `girder/memory/loop-recv-reply-shadow-stack.md`) would collide on
+// `setGuestMemory` / `registerDispatchHostCallback*`, and the mint-
+// time-capture fix in `createHostFuncCommon` (companion commit) was a
+// per-callable workaround for the underlying shared state.
+//
+// The state + functions are now scoped inside `_createImpl`; the module
+// exports below (unchanged names, unchanged signatures) delegate to a
+// default instance for backwards compat, and `createTransport()`
+// hands the caller a fresh, isolated instance to hook up as its own
+// driver's transport. See `wasmcm-runtime-guest-loader.mjs`'s
+// `bootRuntimeGuest` which now calls `createTransport()` per boot.
+function _createImpl() {
 const modules = new HandleTable();
 const instances = new HandleTable();
 const funcs = new HandleTable();
@@ -213,7 +234,7 @@ let guestDispatchHostFunc = null;
 // `WebAssembly.Suspending` host-call can suspend the guest stack.
 let _jspiMode = false;
 
-export function setJspiMode(enabled) {
+function setJspiMode(enabled) {
   _jspiMode = !!enabled;
 }
 
@@ -244,15 +265,15 @@ export function setJspiMode(enabled) {
 let _instrumentCore = null;
 let _instantiateCore = null;
 
-export function setInstrumentCore(fn) {
+function setInstrumentCore(fn) {
   _instrumentCore = typeof fn === "function" ? fn : null;
 }
 
-export function setInstantiateCore(fn) {
+function setInstantiateCore(fn) {
   _instantiateCore = typeof fn === "function" ? fn : null;
 }
 
-export function setGuestMemory(memory, realloc, dispatchHostFunc = null) {
+function setGuestMemory(memory, realloc, dispatchHostFunc = null) {
   guestMemory = memory;
   guestRealloc = realloc;
   guestDispatchHostFunc = dispatchHostFunc;
@@ -424,11 +445,11 @@ function frameSlotToJsValue({ tag, lo }) {
 // Modules.
 // -----------------------------------------------------------------
 
-export function hostEngineCapabilities() {
+function hostEngineCapabilities() {
   return ENGINE_CAPABILITIES;
 }
 
-export function hostCompile(bytes) {
+function hostCompile(bytes) {
   let src = bytes;
   if (_instrumentCore) {
     const out = _instrumentCore(bytes);
@@ -499,7 +520,7 @@ export function hostCompile(bytes) {
  * @param {Uint8Array} bytes
  * @returns {Promise<bigint>} host module handle
  */
-export async function hostCompileAsync(bytes) {
+async function hostCompileAsync(bytes) {
   const src = _instrumentCore ? await _instrumentCore(bytes) : bytes;
   let mod;
   try {
@@ -541,7 +562,7 @@ export async function hostCompileAsync(bytes) {
  * @param {WebAssembly.Module} module  a Module the host has already compiled
  * @returns {bigint} host module handle
  */
-export function hostRegisterPrecompiledModule(module) {
+function hostRegisterPrecompiledModule(module) {
   if (!(module instanceof WebAssembly.Module)) {
     throw err(
       HOST_ERR_INVALID,
@@ -557,7 +578,7 @@ export function hostRegisterPrecompiledModule(module) {
 // Instances.
 // -----------------------------------------------------------------
 
-export function hostInstantiate(moduleHandle) {
+function hostInstantiate(moduleHandle) {
   const rec = modules.get(moduleHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-instantiate: invalid module handle");
   if (rec.imports.length > 0 && !_instantiateCore) {
@@ -744,7 +765,7 @@ function classifyInstantiateError(rec, count, e) {
 // path uses `await WebAssembly.instantiate` which has no cap. The
 // runtime-guest loader installs this behind a `WebAssembly.Suspending`
 // wrapper in JSPI mode.
-export async function hostInstantiateWithImportsAsync(moduleHandle, importsFrame) {
+async function hostInstantiateWithImportsAsync(moduleHandle, importsFrame) {
   const decoded = decodeInstantiateFrame(moduleHandle, importsFrame);
   const { rec, importObject, count } = decoded;
   if (importObject === null) return hostInstantiate(moduleHandle);
@@ -759,7 +780,7 @@ export async function hostInstantiateWithImportsAsync(moduleHandle, importsFrame
   return instances.insert({ instance: result, module: rec.module });
 }
 
-export function hostInstantiateWithImports(moduleHandle, importsFrame) {
+function hostInstantiateWithImports(moduleHandle, importsFrame) {
   const rec = modules.get(moduleHandle);
   if (!rec) {
     throw err(HOST_ERR_INVALID_HANDLE, "host-instantiate-with-imports: invalid module handle");
@@ -954,7 +975,7 @@ export function hostInstantiateWithImports(moduleHandle, importsFrame) {
 // Instance export lookups.
 // -----------------------------------------------------------------
 
-export function hostInstanceExportFunc(instanceHandle, name) {
+function hostInstanceExportFunc(instanceHandle, name) {
   const rec = instances.get(instanceHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-instance-export-func: invalid handle");
   const fn = rec.instance.exports[name];
@@ -1025,7 +1046,7 @@ export function hostInstanceExportFunc(instanceHandle, name) {
   return handle;
 }
 
-export function hostInstanceExportMemory(instanceHandle, name) {
+function hostInstanceExportMemory(instanceHandle, name) {
   const rec = instances.get(instanceHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-instance-export-memory: invalid handle");
   const mem = rec.instance.exports[name];
@@ -1033,7 +1054,7 @@ export function hostInstanceExportMemory(instanceHandle, name) {
   return memories.insert({ memory: mem });
 }
 
-export function hostInstanceExportTable(instanceHandle, name) {
+function hostInstanceExportTable(instanceHandle, name) {
   const rec = instances.get(instanceHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-instance-export-table: invalid handle");
   const tbl = rec.instance.exports[name];
@@ -1041,7 +1062,7 @@ export function hostInstanceExportTable(instanceHandle, name) {
   return tables.insert({ table: tbl });
 }
 
-export function hostInstanceExportGlobal(instanceHandle, name) {
+function hostInstanceExportGlobal(instanceHandle, name) {
   const rec = instances.get(instanceHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-instance-export-global: invalid handle");
   const g = rec.instance.exports[name];
@@ -1055,7 +1076,7 @@ export function hostInstanceExportGlobal(instanceHandle, name) {
 // Wire: `u32 params_len | u32 results_len | u8[params_len] | u8[results_len]`.
 // -----------------------------------------------------------------
 
-export function hostFuncTypeOf(funcHandle) {
+function hostFuncTypeOf(funcHandle) {
   const rec = funcs.get(funcHandle);
   if (!rec) return new Uint8Array();
   const need = 8 + rec.paramTags.length + rec.resultTags.length;
@@ -1069,7 +1090,7 @@ export function hostFuncTypeOf(funcHandle) {
   return buf;
 }
 
-export function hostFuncTypeSize(funcHandle) {
+function hostFuncTypeSize(funcHandle) {
   const rec = funcs.get(funcHandle);
   if (!rec) return 0;
   return 8 + rec.paramTags.length + rec.resultTags.length;
@@ -1079,7 +1100,7 @@ export function hostFuncTypeSize(funcHandle) {
 // host-call.
 // -----------------------------------------------------------------
 
-export function hostCall(funcHandle, argsFrame) {
+function hostCall(funcHandle, argsFrame) {
   const rec = funcs.get(funcHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-call: invalid func handle");
   if (DEBUG) console.error(`[JS hostCall] fh=${funcHandle} kind=${rec.kind} cbId=${rec.callbackId} name=${rec.name ?? '(?)'} argsLen=${argsFrame?.length} bytes=[${argsFrame ? Array.from(argsFrame).slice(0, 64).map((b)=>b.toString(16).padStart(2,'0')).join(' ') : ''}]`);
@@ -1222,7 +1243,7 @@ function decodeFuncType(ty) {
  * on the `Err` branch.
  */
 let dispatchHostCallbackCm = null;
-export function registerDispatchHostCallback(fn) {
+function registerDispatchHostCallback(fn) {
   if (typeof fn !== "function") {
     throw new Error(
       "registerDispatchHostCallback: expected the wrapped " +
@@ -1239,7 +1260,7 @@ export function registerDispatchHostCallback(fn) {
 // (`[context-get-0]`, canon-resource trampolines) coerce their sync
 // i32 returns correctly through the sync export.
 let dispatchHostCallbackCmSuspending = null;
-export function registerDispatchHostCallbackSuspending(fn) {
+function registerDispatchHostCallbackSuspending(fn) {
   if (typeof fn !== "function") {
     throw new Error(
       "registerDispatchHostCallbackSuspending: expected the " +
@@ -1256,13 +1277,13 @@ export function registerDispatchHostCallbackSuspending(fn) {
 // capture the correct state. Callables minted during the second boot
 // capture the second driver's state directly at mint time (see
 // `createHostFuncCommon`).
-export function getDispatchHostCallback() {
+function getDispatchHostCallback() {
   return dispatchHostCallbackCm;
 }
-export function getDispatchHostCallbackSuspending() {
+function getDispatchHostCallbackSuspending() {
   return dispatchHostCallbackCmSuspending;
 }
-export function getGuestState() {
+function getGuestState() {
   return {
     memory: guestMemory,
     realloc: guestRealloc,
@@ -1431,7 +1452,7 @@ function invokeViaRawDispatchWith(
   return jsResults;
 }
 
-export function hostCreateHostFunc(callbackId, ty) {
+function hostCreateHostFunc(callbackId, ty) {
   return createHostFuncCommon(callbackId, ty, /* suspending: */ false);
 }
 
@@ -1470,7 +1491,7 @@ export function hostCreateHostFunc(callbackId, ty) {
  * @param {number[]} [resultTags] `HOST_VT_*` per result (default: empty)
  * @returns {number} funcHandle
  */
-export function hostRegisterCallable(callable, paramTags = [], resultTags = []) {
+function hostRegisterCallable(callable, paramTags = [], resultTags = []) {
   if (typeof callable !== "function") {
     throw err(HOST_ERR_INVALID, "hostRegisterCallable: callable must be a function");
   }
@@ -1495,7 +1516,7 @@ export function hostRegisterCallable(callable, paramTags = [], resultTags = []) 
  * @param {number} funcHandle
  * @returns {boolean}
  */
-export function hostUnregisterCallable(funcHandle) {
+function hostUnregisterCallable(funcHandle) {
   const rec = funcs.get(funcHandle);
   if (!rec) return false;
   funcs.release(funcHandle);
@@ -1511,7 +1532,7 @@ export function hostUnregisterCallable(funcHandle) {
 // (`[context-get-0]`, canon-resource trampolines) stay on
 // `hostCreateHostFunc` so their scalar returns coerce to i32
 // correctly (see loader's §15.9 note).
-export function hostCreateHostFuncSuspending(callbackId, ty) {
+function hostCreateHostFuncSuspending(callbackId, ty) {
   return createHostFuncCommon(callbackId, ty, /* suspending: */ true);
 }
 
@@ -1588,7 +1609,7 @@ function createHostFuncCommon(callbackId, ty, suspending) {
  *   u64 min | u64 max | u8 has_max | u8 shared | u8 is64 | 5 pad
  * (24 bytes).
  */
-export function hostMemoryTypeOf(memoryHandle) {
+function hostMemoryTypeOf(memoryHandle) {
   const rec = memories.get(memoryHandle);
   if (!rec) return new Uint8Array();
   const buf = new Uint8Array(24);
@@ -1609,13 +1630,13 @@ export function hostMemoryTypeOf(memoryHandle) {
   return buf;
 }
 
-export function hostMemorySizePages(memoryHandle) {
+function hostMemorySizePages(memoryHandle) {
   const rec = memories.get(memoryHandle);
   if (!rec) return 0n;
   return BigInt(rec.memory.buffer.byteLength / 65536);
 }
 
-export function hostMemoryGrow(memoryHandle, deltaPages) {
+function hostMemoryGrow(memoryHandle, deltaPages) {
   const rec = memories.get(memoryHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-memory-grow: invalid handle");
   try {
@@ -1627,7 +1648,7 @@ export function hostMemoryGrow(memoryHandle, deltaPages) {
   }
 }
 
-export function hostMemoryRead(memoryHandle, offset, length) {
+function hostMemoryRead(memoryHandle, offset, length) {
   const rec = memories.get(memoryHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-memory-read: invalid handle");
   const off = Number(offset);
@@ -1639,7 +1660,7 @@ export function hostMemoryRead(memoryHandle, offset, length) {
   return buf.slice(off, off + len);
 }
 
-export function hostMemoryWrite(memoryHandle, offset, src) {
+function hostMemoryWrite(memoryHandle, offset, src) {
   const rec = memories.get(memoryHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-memory-write: invalid handle");
   const off = Number(offset);
@@ -1672,40 +1693,40 @@ function memWrite(memoryHandle, offset, size) {
   return new DataView(buf, off, size);
 }
 
-export function hostMemoryReadU8(memoryHandle, offset) {
+function hostMemoryReadU8(memoryHandle, offset) {
   return memRead(memoryHandle, offset, 1).getUint8(0);
 }
-export function hostMemoryReadU16(memoryHandle, offset) {
+function hostMemoryReadU16(memoryHandle, offset) {
   return memRead(memoryHandle, offset, 2).getUint16(0, true);
 }
-export function hostMemoryReadU32(memoryHandle, offset) {
+function hostMemoryReadU32(memoryHandle, offset) {
   return memRead(memoryHandle, offset, 4).getUint32(0, true);
 }
-export function hostMemoryReadU64(memoryHandle, offset) {
+function hostMemoryReadU64(memoryHandle, offset) {
   return memRead(memoryHandle, offset, 8).getBigUint64(0, true);
 }
-export function hostMemoryReadF32(memoryHandle, offset) {
+function hostMemoryReadF32(memoryHandle, offset) {
   return memRead(memoryHandle, offset, 4).getFloat32(0, true);
 }
-export function hostMemoryReadF64(memoryHandle, offset) {
+function hostMemoryReadF64(memoryHandle, offset) {
   return memRead(memoryHandle, offset, 8).getFloat64(0, true);
 }
-export function hostMemoryWriteU8(memoryHandle, offset, v) {
+function hostMemoryWriteU8(memoryHandle, offset, v) {
   memWrite(memoryHandle, offset, 1).setUint8(0, v & 0xff);
 }
-export function hostMemoryWriteU16(memoryHandle, offset, v) {
+function hostMemoryWriteU16(memoryHandle, offset, v) {
   memWrite(memoryHandle, offset, 2).setUint16(0, v & 0xffff, true);
 }
-export function hostMemoryWriteU32(memoryHandle, offset, v) {
+function hostMemoryWriteU32(memoryHandle, offset, v) {
   memWrite(memoryHandle, offset, 4).setUint32(0, v >>> 0, true);
 }
-export function hostMemoryWriteU64(memoryHandle, offset, v) {
+function hostMemoryWriteU64(memoryHandle, offset, v) {
   memWrite(memoryHandle, offset, 8).setBigUint64(0, BigInt.asUintN(64, v), true);
 }
-export function hostMemoryWriteF32(memoryHandle, offset, v) {
+function hostMemoryWriteF32(memoryHandle, offset, v) {
   memWrite(memoryHandle, offset, 4).setFloat32(0, v, true);
 }
-export function hostMemoryWriteF64(memoryHandle, offset, v) {
+function hostMemoryWriteF64(memoryHandle, offset, v) {
   memWrite(memoryHandle, offset, 8).setFloat64(0, v, true);
 }
 
@@ -1717,7 +1738,7 @@ export function hostMemoryWriteF64(memoryHandle, offset, v) {
 // (12 bytes).
 // -----------------------------------------------------------------
 
-export function hostTableTypeOf(tableHandle) {
+function hostTableTypeOf(tableHandle) {
   const rec = tables.get(tableHandle);
   if (!rec) return new Uint8Array();
   const buf = new Uint8Array(12);
@@ -1730,13 +1751,13 @@ export function hostTableTypeOf(tableHandle) {
   return buf;
 }
 
-export function hostTableSize(tableHandle) {
+function hostTableSize(tableHandle) {
   const rec = tables.get(tableHandle);
   if (!rec) return 0;
   return rec.table.length >>> 0;
 }
 
-export function hostTableGrow(tableHandle, delta, initTag, _lo, _hi) {
+function hostTableGrow(tableHandle, delta, initTag, _lo, _hi) {
   const rec = tables.get(tableHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-table-grow: invalid handle");
   try {
@@ -1748,7 +1769,7 @@ export function hostTableGrow(tableHandle, delta, initTag, _lo, _hi) {
   }
 }
 
-export function hostTableGet(tableHandle, index) {
+function hostTableGet(tableHandle, index) {
   const rec = tables.get(tableHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-table-get: invalid handle");
   try {
@@ -1762,7 +1783,7 @@ export function hostTableGet(tableHandle, index) {
   }
 }
 
-export function hostTableSet(tableHandle, index, valTag, valLo, _valHi) {
+function hostTableSet(tableHandle, index, valTag, valLo, _valHi) {
   const rec = tables.get(tableHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-table-set: invalid handle");
   if (valTag !== HOST_VT_FUNCREF && valTag !== HOST_VT_EXTERNREF) {
@@ -1783,7 +1804,7 @@ export function hostTableSet(tableHandle, index, valTag, valLo, _valHi) {
 // Globals.
 // -----------------------------------------------------------------
 
-export function hostGlobalTypeOf(globalHandle) {
+function hostGlobalTypeOf(globalHandle) {
   const rec = globals.get(globalHandle);
   if (!rec) return 0n;
   // Encode `(mutable << 8) | valtype_tag` in the low bytes.
@@ -1797,7 +1818,7 @@ export function hostGlobalTypeOf(globalHandle) {
   return BigInt(tag);
 }
 
-export function hostGlobalGet(globalHandle) {
+function hostGlobalGet(globalHandle) {
   const rec = globals.get(globalHandle);
   if (!rec) return new Uint8Array();
   const v = rec.global.value;
@@ -1807,7 +1828,7 @@ export function hostGlobalGet(globalHandle) {
   return encodeValueFrame([jsValueToFrameSlot(v, tag)]);
 }
 
-export function hostGlobalSet(globalHandle, valTag, valLo, _hi) {
+function hostGlobalSet(globalHandle, valTag, valLo, _hi) {
   const rec = globals.get(globalHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-global-set: invalid handle");
   try {
@@ -1822,33 +1843,33 @@ export function hostGlobalSet(globalHandle, valTag, valLo, _hi) {
 // Resource release.
 // -----------------------------------------------------------------
 
-export function hostReleaseModule(h) {
+function hostReleaseModule(h) {
   if (!modules.release(h)) {
     throw err(HOST_ERR_INVALID_HANDLE, "host-release-module: invalid handle");
   }
 }
-export function hostReleaseInstance(h) {
+function hostReleaseInstance(h) {
   if (!instances.release(h)) {
     throw err(HOST_ERR_INVALID_HANDLE, "host-release-instance: invalid handle");
   }
 }
-export function hostReleaseFunc(h) {
+function hostReleaseFunc(h) {
   funcRecs.delete(h);
   if (!funcs.release(h)) {
     throw err(HOST_ERR_INVALID_HANDLE, "host-release-func: invalid handle");
   }
 }
-export function hostReleaseMemory(h) {
+function hostReleaseMemory(h) {
   if (!memories.release(h)) {
     throw err(HOST_ERR_INVALID_HANDLE, "host-release-memory: invalid handle");
   }
 }
-export function hostReleaseTable(h) {
+function hostReleaseTable(h) {
   if (!tables.release(h)) {
     throw err(HOST_ERR_INVALID_HANDLE, "host-release-table: invalid handle");
   }
 }
-export function hostReleaseGlobal(h) {
+function hostReleaseGlobal(h) {
   if (!globals.release(h)) {
     throw err(HOST_ERR_INVALID_HANDLE, "host-release-global: invalid handle");
   }
@@ -1858,13 +1879,13 @@ export function hostReleaseGlobal(h) {
 // Module introspection.
 // -----------------------------------------------------------------
 
-export function hostModuleImportsCount(moduleHandle) {
+function hostModuleImportsCount(moduleHandle) {
   const rec = modules.get(moduleHandle);
   if (!rec) return 0;
   return rec.imports.length >>> 0;
 }
 
-export function hostModuleExportsCount(moduleHandle) {
+function hostModuleExportsCount(moduleHandle) {
   const rec = modules.get(moduleHandle);
   if (!rec) return 0;
   return rec.exports.length >>> 0;
@@ -1887,7 +1908,7 @@ function encodeDescriptor(mod, name, kindTag) {
 
 const KIND_TAG = { function: 0, memory: 1, table: 2, global: 3, tag: 4 };
 
-export function hostModuleImportAt(moduleHandle, index) {
+function hostModuleImportAt(moduleHandle, index) {
   const rec = modules.get(moduleHandle);
   if (!rec) return new Uint8Array();
   const imp = rec.imports[index];
@@ -1895,7 +1916,7 @@ export function hostModuleImportAt(moduleHandle, index) {
   return encodeDescriptor(imp.module, imp.name, KIND_TAG[imp.kind] ?? 0);
 }
 
-export function hostModuleExportAt(moduleHandle, index) {
+function hostModuleExportAt(moduleHandle, index) {
   const rec = modules.get(moduleHandle);
   if (!rec) return new Uint8Array();
   const exp = rec.exports[index];
@@ -1903,6 +1924,164 @@ export function hostModuleExportAt(moduleHandle, index) {
   // Exports have no `module` field; leave empty.
   return encodeDescriptor("", exp.name, KIND_TAG[exp.kind] ?? 0);
 }
+
+// Return-object for `_createImpl` — the per-driver transport surface.
+// Every module-level export re-exposes this via the default instance
+// below.
+return {
+  getDispatchHostCallback,
+  getDispatchHostCallbackSuspending,
+  getGuestState,
+  hostCall,
+  hostCompile,
+  hostCompileAsync,
+  hostCreateHostFunc,
+  hostCreateHostFuncSuspending,
+  hostEngineCapabilities,
+  hostFuncTypeOf,
+  hostFuncTypeSize,
+  hostGlobalGet,
+  hostGlobalSet,
+  hostGlobalTypeOf,
+  hostInstanceExportFunc,
+  hostInstanceExportGlobal,
+  hostInstanceExportMemory,
+  hostInstanceExportTable,
+  hostInstantiate,
+  hostInstantiateWithImports,
+  hostInstantiateWithImportsAsync,
+  hostMemoryGrow,
+  hostMemoryRead,
+  hostMemoryReadF32,
+  hostMemoryReadF64,
+  hostMemoryReadU16,
+  hostMemoryReadU32,
+  hostMemoryReadU64,
+  hostMemoryReadU8,
+  hostMemorySizePages,
+  hostMemoryTypeOf,
+  hostMemoryWrite,
+  hostMemoryWriteF32,
+  hostMemoryWriteF64,
+  hostMemoryWriteU16,
+  hostMemoryWriteU32,
+  hostMemoryWriteU64,
+  hostMemoryWriteU8,
+  hostModuleExportAt,
+  hostModuleExportsCount,
+  hostModuleImportAt,
+  hostModuleImportsCount,
+  hostRegisterCallable,
+  hostRegisterPrecompiledModule,
+  hostReleaseFunc,
+  hostReleaseGlobal,
+  hostReleaseInstance,
+  hostReleaseMemory,
+  hostReleaseModule,
+  hostReleaseTable,
+  hostTableGet,
+  hostTableGrow,
+  hostTableSet,
+  hostTableSize,
+  hostTableTypeOf,
+  hostUnregisterCallable,
+  registerDispatchHostCallback,
+  registerDispatchHostCallbackSuspending,
+  setGuestMemory,
+  setInstantiateCore,
+  setInstrumentCore,
+  setJspiMode,
+};
+} // end _createImpl
+
+// -----------------------------------------------------------------
+// Default singleton — backwards-compat for consumers that import the
+// module-level exports directly. New embedders that want per-driver
+// isolation should call `createTransport()` per boot.
+// -----------------------------------------------------------------
+const _default = _createImpl();
+
+/**
+ * Create a fresh, isolated transport instance. Each returned object
+ * owns its own handle tables, guest-memory triple, dispatch-callback
+ * singletons, and jspi/instrument/instantiate flags — no state is
+ * shared with other instances.
+ *
+ * The wasmos-browser loader calls this per `bootRuntimeGuest` so each
+ * boot's runtime-guest hosts its callbacks on a private transport;
+ * subsequent boots don't clobber earlier drivers' registrations. See
+ * `girder/memory/loop-recv-reply-shadow-stack.md` for the concrete
+ * embedder use case.
+ */
+export function createTransport() {
+  return _createImpl();
+}
+
+// Delegating exports — every function below routes through the default
+// singleton, so existing callers of the module-level API see no
+// behavioural change.
+export const getDispatchHostCallback = _default.getDispatchHostCallback;
+export const getDispatchHostCallbackSuspending = _default.getDispatchHostCallbackSuspending;
+export const getGuestState = _default.getGuestState;
+export const hostCall = _default.hostCall;
+export const hostCompile = _default.hostCompile;
+export const hostCompileAsync = _default.hostCompileAsync;
+export const hostCreateHostFunc = _default.hostCreateHostFunc;
+export const hostCreateHostFuncSuspending = _default.hostCreateHostFuncSuspending;
+export const hostEngineCapabilities = _default.hostEngineCapabilities;
+export const hostFuncTypeOf = _default.hostFuncTypeOf;
+export const hostFuncTypeSize = _default.hostFuncTypeSize;
+export const hostGlobalGet = _default.hostGlobalGet;
+export const hostGlobalSet = _default.hostGlobalSet;
+export const hostGlobalTypeOf = _default.hostGlobalTypeOf;
+export const hostInstanceExportFunc = _default.hostInstanceExportFunc;
+export const hostInstanceExportGlobal = _default.hostInstanceExportGlobal;
+export const hostInstanceExportMemory = _default.hostInstanceExportMemory;
+export const hostInstanceExportTable = _default.hostInstanceExportTable;
+export const hostInstantiate = _default.hostInstantiate;
+export const hostInstantiateWithImports = _default.hostInstantiateWithImports;
+export const hostInstantiateWithImportsAsync = _default.hostInstantiateWithImportsAsync;
+export const hostMemoryGrow = _default.hostMemoryGrow;
+export const hostMemoryRead = _default.hostMemoryRead;
+export const hostMemoryReadF32 = _default.hostMemoryReadF32;
+export const hostMemoryReadF64 = _default.hostMemoryReadF64;
+export const hostMemoryReadU16 = _default.hostMemoryReadU16;
+export const hostMemoryReadU32 = _default.hostMemoryReadU32;
+export const hostMemoryReadU64 = _default.hostMemoryReadU64;
+export const hostMemoryReadU8 = _default.hostMemoryReadU8;
+export const hostMemorySizePages = _default.hostMemorySizePages;
+export const hostMemoryTypeOf = _default.hostMemoryTypeOf;
+export const hostMemoryWrite = _default.hostMemoryWrite;
+export const hostMemoryWriteF32 = _default.hostMemoryWriteF32;
+export const hostMemoryWriteF64 = _default.hostMemoryWriteF64;
+export const hostMemoryWriteU16 = _default.hostMemoryWriteU16;
+export const hostMemoryWriteU32 = _default.hostMemoryWriteU32;
+export const hostMemoryWriteU64 = _default.hostMemoryWriteU64;
+export const hostMemoryWriteU8 = _default.hostMemoryWriteU8;
+export const hostModuleExportAt = _default.hostModuleExportAt;
+export const hostModuleExportsCount = _default.hostModuleExportsCount;
+export const hostModuleImportAt = _default.hostModuleImportAt;
+export const hostModuleImportsCount = _default.hostModuleImportsCount;
+export const hostRegisterCallable = _default.hostRegisterCallable;
+export const hostRegisterPrecompiledModule = _default.hostRegisterPrecompiledModule;
+export const hostReleaseFunc = _default.hostReleaseFunc;
+export const hostReleaseGlobal = _default.hostReleaseGlobal;
+export const hostReleaseInstance = _default.hostReleaseInstance;
+export const hostReleaseMemory = _default.hostReleaseMemory;
+export const hostReleaseModule = _default.hostReleaseModule;
+export const hostReleaseTable = _default.hostReleaseTable;
+export const hostTableGet = _default.hostTableGet;
+export const hostTableGrow = _default.hostTableGrow;
+export const hostTableSet = _default.hostTableSet;
+export const hostTableSize = _default.hostTableSize;
+export const hostTableTypeOf = _default.hostTableTypeOf;
+export const hostUnregisterCallable = _default.hostUnregisterCallable;
+export const registerDispatchHostCallback = _default.registerDispatchHostCallback;
+export const registerDispatchHostCallbackSuspending = _default.registerDispatchHostCallbackSuspending;
+export const setGuestMemory = _default.setGuestMemory;
+export const setInstantiateCore = _default.setInstantiateCore;
+export const setInstrumentCore = _default.setInstrumentCore;
+export const setJspiMode = _default.setJspiMode;
 
 // Kept for legacy import shape compatibility (some callers may check).
 export const NODE_TRANSPORT_NOT_IMPLEMENTED_TAG = "NODE_TRANSPORT_NOT_IMPLEMENTED";

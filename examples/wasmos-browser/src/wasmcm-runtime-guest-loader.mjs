@@ -104,7 +104,7 @@
 // own parser + instantiator — no per-component transpile step.
 
 // No Node imports — browser fetch and WebAssembly globals only.
-import * as t from "./transport-impl.mjs";
+import { createTransport } from "./transport-impl.mjs";
 import * as cb from "./embedder-callbacks-impl.mjs";
 
 // Re-export the transport's host-side pre-registration helper so
@@ -112,23 +112,15 @@ import * as cb from "./embedder-callbacks-impl.mjs";
 // surface without reaching into `transport-impl.mjs` directly. See
 // `preRegisterPrecompiledModules` below for the intended flow.
 export { hostRegisterPrecompiledModule } from "./transport-impl.mjs";
-// Multi-driver isolation helpers: embedders that host more than one
-// `bootRuntimeGuest` instance on a single page can snapshot the shared
-// transport singletons before booting a second runtime-guest and restore
-// them after so the FIRST driver's subsequent `hostCreateHostFunc*` mints
-// see the correct dispatch chain. Callables minted DURING a boot capture
-// their driver's state at mint time (see `transport-impl.mjs`
-// `createHostFuncCommon`), so this snapshot/restore protects only
-// after-boot mints that would otherwise be minted with the second boot's
-// state still in place.
-export {
-  getDispatchHostCallback,
-  getDispatchHostCallbackSuspending,
-  getGuestState,
-  registerDispatchHostCallback,
-  registerDispatchHostCallbackSuspending,
-  setGuestMemory,
-} from "./transport-impl.mjs";
+// Multi-driver isolation entry point: `bootRuntimeGuest` now creates a
+// fresh `transport` instance per call by default, so each boot's handle
+// tables, guest-memory triple, and dispatch-callback singletons are
+// entirely private. `createTransport` is exposed for embedders that
+// want to share a transport across boots (e.g. registering a
+// precompiled module once and referencing it from siblings). See
+// `withFreshRuntimeGuest` below for the common shape (fresh boot, run
+// a scoped body, return).
+export { createTransport } from "./transport-impl.mjs";
 
 // -----------------------------------------------------------------
 // Error / capability constants (kept in sync with
@@ -557,6 +549,32 @@ export async function bootRuntimeGuestFromUrl(url, options = {}) {
 }
 
 /**
+ * Boot a fresh runtime-guest, run `fn(boot)` against it, and return
+ * `fn`'s result. Each fresh boot has its own transport instance — its
+ * handle tables, guest-memory triple, and dispatch-callback singletons
+ * are entirely private, so it can coexist with other in-flight boots
+ * on the same page without state collision. See
+ * `girder/memory/loop-recv-reply-shadow-stack.md` for the motivating
+ * use case: give a long-lived JSPI-parked actor its own runtime-guest
+ * so its shadow stack doesn't share `__stack_pointer` with concurrent
+ * dispatches on a shared instance.
+ *
+ * The bytes must be supplied — reusing a cached module or bytes buffer
+ * from a prior boot avoids paying the compile cost per call.
+ *
+ * @template T
+ * @param {Uint8Array | ArrayBuffer | WebAssembly.Module} rawBytes
+ *   raw runtime-guest bytes, or a `WebAssembly.Module` compiled from them
+ * @param {(boot: Awaited<ReturnType<typeof bootRuntimeGuest>>) => T | Promise<T>} fn
+ * @param {Parameters<typeof bootRuntimeGuest>[1]} [options]  forwarded to `bootRuntimeGuest`
+ * @returns {Promise<T>}
+ */
+export async function withFreshRuntimeGuest(rawBytes, fn, options = {}) {
+  const boot = await bootRuntimeGuest(rawBytes, options);
+  return await fn(boot);
+}
+
+/**
  * Boot a Component Model component workload on top of the runtime-guest
  * interpreter. Composes {@link bootRuntimeGuest},
  * `driver.parseComponent`, and `driver.instantiateWithImports` into one
@@ -778,6 +796,19 @@ export async function bootComponentGuestFromUrl(url, options = {}) {
  * }} [options]
  */
 export async function bootRuntimeGuest(rawBytes, options = {}) {
+  // Multi-driver isolation: every boot gets a fresh transport instance
+  // so its handle tables, guest-memory triple, and dispatch-callback
+  // singletons are entirely private. Embedders that host more than one
+  // `bootRuntimeGuest` on a page (girder's per-loop-actor isolation,
+  // see `girder/memory/loop-recv-reply-shadow-stack.md`) rely on this
+  // to avoid cross-driver clobbering.
+  //
+  // Callers can pass `options.transport` (returned from
+  // `createTransport()` themselves) to explicitly share state between
+  // boots — e.g. registering a `hostRegisterPrecompiledModule` on one
+  // instance and having it visible to a sibling boot. When omitted, the
+  // default is per-boot isolation.
+  const t = options.transport ?? createTransport();
   const jspiRequested = options.jspi;
   const jspiCap = jspiAvailable();
   let jspi;
@@ -1581,7 +1612,7 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     }
   }
 
-  const driver = new RuntimeGuestDriver(ex, mem, { jspi });
+  const driver = new RuntimeGuestDriver(ex, mem, { jspi, transport: t });
   const bundle = {
     module,
     instance,
@@ -1820,10 +1851,16 @@ export function preRegisterPrecompiledModules(driver, manifest, modulesByHash, b
       }
     }
   }
+  // Route through this driver's transport instance so precompiled
+  // modules register in the same handle table the driver's own
+  // `hostInstantiate` will consult. Falls back to the module-level
+  // default when the driver predates the per-driver transport (very
+  // old test paths only).
+  const drvTransport = driver.transport ?? { hostRegisterPrecompiledModule };
   let count = 0;
   for (const entry of manifest.core_modules) {
     const module = lookupModule(entry.hash);
-    const hostHandle = t.hostRegisterPrecompiledModule(module);
+    const hostHandle = drvTransport.hostRegisterPrecompiledModule(module);
     if (bytesRequired) {
       const raw = lookupBytes(entry.hash);
       const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
@@ -1871,7 +1908,7 @@ export class RuntimeGuestError extends Error {
 }
 
 class RuntimeGuestDriver {
-  constructor(ex, mem, { jspi = false } = {}) {
+  constructor(ex, mem, { jspi = false, transport = null } = {}) {
     const need = [
       "wasmcm_alloc",
       "wasmcm_free",
@@ -1889,6 +1926,13 @@ class RuntimeGuestDriver {
     this.ex = ex;
     this.mem = mem;
     this.jspi = jspi;
+    // Per-driver transport instance — owns this boot's handle tables,
+    // guest-memory triple, dispatch-callback singletons. `preRegisterPrecompiledModules`
+    // + `onImportedResourceDrop` route through this driver's transport
+    // rather than the module-level default, so multi-driver embedders
+    // stay isolated. Falls back to a no-op sentinel if a caller ever
+    // constructs a driver without `bootRuntimeGuest` (test paths).
+    this.transport = transport;
     // In JSPI mode, the two entry exports that may re-enter the host
     // (through embedder-callbacks::host-call) get wrapped in
     // `WebAssembly.promising`. Everything else on the raw C-ABI is
@@ -2693,7 +2737,10 @@ class RuntimeGuestDriver {
         // BigInt as-is (masking to u64 defensively so overflow of
         // extremely long-lived tables can't push a bit past the ABI
         // boundary and trap on the wasm-side i64 receive).
-        const funcHandle = t.hostRegisterCallable(
+        // Multi-driver isolation: register on THIS driver's transport
+        // so the funcHandle is looked up against the same funcs table
+        // when the runtime-guest later invokes it via `host_call`.
+        const funcHandle = this.transport.hostRegisterCallable(
           (h) => cb(h >>> 0),
           [HOST_VT_I32],
           [],
