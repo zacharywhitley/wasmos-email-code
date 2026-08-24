@@ -1249,6 +1249,27 @@ export function registerDispatchHostCallbackSuspending(fn) {
   dispatchHostCallbackCmSuspending = fn;
 }
 
+// Multi-driver isolation: getters for save/restore. Embedders hosting
+// multiple `bootRuntimeGuest` instances on one page can snapshot these
+// singletons before booting a second driver and restore them after, so
+// subsequent `hostCreateHostFunc*` mints intended for the first driver
+// capture the correct state. Callables minted during the second boot
+// capture the second driver's state directly at mint time (see
+// `createHostFuncCommon`).
+export function getDispatchHostCallback() {
+  return dispatchHostCallbackCm;
+}
+export function getDispatchHostCallbackSuspending() {
+  return dispatchHostCallbackCmSuspending;
+}
+export function getGuestState() {
+  return {
+    memory: guestMemory,
+    realloc: guestRealloc,
+    dispatchHostFunc: guestDispatchHostFunc,
+  };
+}
+
 function invokeViaCmDispatch(callbackId, argsFrame, paramTags, resultTags) {
   return invokeViaCmDispatchInner(
     dispatchHostCallbackCm,
@@ -1311,7 +1332,30 @@ function invokeViaCmDispatchInner(fn, callbackId, argsFrame, paramTags, resultTa
 }
 
 function invokeViaRawDispatch(callbackId, argsFrame, resultTags) {
-  if (!guestDispatchHostFunc || !guestRealloc || !guestMemory) {
+  return invokeViaRawDispatchWith(
+    guestDispatchHostFunc,
+    guestRealloc,
+    guestMemory,
+    callbackId,
+    argsFrame,
+    resultTags,
+  );
+}
+
+// Multi-driver isolation variant: takes an explicit dispatch/realloc/memory
+// triple rather than reading the module-level singletons. Called from
+// callables minted by `createHostFuncCommon` that captured their driver's
+// values at mint time. See the multi-driver isolation comment in
+// `createHostFuncCommon` for why capture-at-mint is required.
+function invokeViaRawDispatchWith(
+  dispatchHostFunc,
+  realloc,
+  memory,
+  callbackId,
+  argsFrame,
+  resultTags,
+) {
+  if (!dispatchHostFunc || !realloc || !memory) {
     throw new Error(
       "host-create-host-func trampoline: no dispatch channel available — " +
         "neither the CM-native dispatch-host-callback (loader should call " +
@@ -1321,28 +1365,28 @@ function invokeViaRawDispatch(callbackId, argsFrame, resultTags) {
     );
   }
   const argsLen = argsFrame.length;
-  const argsPtr = argsLen === 0 ? 0 : guestRealloc(0, 0, 8, argsLen);
+  const argsPtr = argsLen === 0 ? 0 : realloc(0, 0, 8, argsLen);
   if (argsLen !== 0 && argsPtr === 0) {
     throw new Error("host-create-host-func trampoline: guest cabi_realloc failed");
   }
   if (argsLen !== 0) {
-    new Uint8Array(guestMemory.buffer).set(argsFrame, argsPtr);
+    new Uint8Array(memory.buffer).set(argsFrame, argsPtr);
   }
   // Contiguous scratch: [4 result_ptr | 4 result_len | 16 err].
   const scratchLen = 4 + 4 + 16;
-  const scratchPtr = guestRealloc(0, 0, 4, scratchLen);
+  const scratchPtr = realloc(0, 0, 4, scratchLen);
   if (scratchPtr === 0) {
     throw new Error(
       "host-create-host-func trampoline: guest cabi_realloc failed for scratch slots",
     );
   }
-  new Uint8Array(guestMemory.buffer, scratchPtr, scratchLen).fill(0);
+  new Uint8Array(memory.buffer, scratchPtr, scratchLen).fill(0);
   const outResultPtrSlot = scratchPtr;
   const outResultLenSlot = scratchPtr + 4;
   const outErrPtr = scratchPtr + 8;
   if (DEBUG) console.error(`[JS invokeViaRawDispatch] cbId=${callbackId} argsLen=${argsLen}`);
   try {
-    guestDispatchHostFunc(
+    dispatchHostFunc(
       BigInt.asUintN(64, callbackId),
       argsPtr,
       argsLen,
@@ -1357,13 +1401,19 @@ function invokeViaRawDispatch(callbackId, argsFrame, resultTags) {
       `host-create-host-func trampoline: wasmcm_dispatch_host_func trap: ${e && e.message ? e.message : e}`,
     );
   }
-  const guestDv = new DataView(guestMemory.buffer);
+  const guestDv = new DataView(memory.buffer);
   const errTag = guestDv.getUint32(outErrPtr, true);
   if (errTag !== 0) {
     const msgPtr = guestDv.getUint32(outErrPtr + 4, true);
     const msgLen = guestDv.getUint32(outErrPtr + 8, true);
     const trapSub = guestDv.getUint32(outErrPtr + 12, true);
-    const msg = msgLen === 0 ? "" : guestReadString(msgPtr, msgLen);
+    // Use module-level guestReadString when memory matches; otherwise
+    // decode inline from the passed memory buffer.
+    const msg = msgLen === 0
+      ? ""
+      : new TextDecoder("utf-8").decode(
+          new Uint8Array(memory.buffer, msgPtr, msgLen),
+        );
     throw new Error(
       `host-create-host-func trampoline: guest returned err tag=${errTag} trap=${trapSub} msg=${msg}`,
     );
@@ -1371,7 +1421,7 @@ function invokeViaRawDispatch(callbackId, argsFrame, resultTags) {
   const resPtr = guestDv.getUint32(outResultPtrSlot, true);
   const resLen = guestDv.getUint32(outResultLenSlot, true);
   if (resLen === 0) return undefined;
-  const bytes = new Uint8Array(guestMemory.buffer, resPtr, resLen).slice();
+  const bytes = new Uint8Array(memory.buffer, resPtr, resLen).slice();
   const results = decodeValueFrame(bytes);
   const jsResults = results.map((s, i) =>
     frameSlotToJsValue({ tag: resultTags[i] ?? s.tag, lo: s.lo }),
@@ -1467,6 +1517,23 @@ export function hostCreateHostFuncSuspending(callbackId, ty) {
 
 function createHostFuncCommon(callbackId, ty, suspending) {
   const { paramTags, resultTags } = decodeFuncType(ty);
+  // Multi-driver isolation: capture the CURRENT dispatch fns + raw-dispatch
+  // state at mint time so a subsequent `bootRuntimeGuest` on the same
+  // page (which overwrites these module-level singletons via
+  // `registerDispatchHostCallback*` / `setGuestMemory`) does not reroute
+  // callables minted for a prior driver into the new driver's export
+  // surface. The new driver's callbacks were never registered in the
+  // prior driver's `host_func_registry` — the mis-routing surfaces as
+  // `"dispatch-host-callback: unknown callback id N"`.
+  //
+  // This lets girder (or any embedder) host multiple runtime-guest
+  // instances on one page and have each instance's actor callbacks
+  // route back to its own dispatch chain.
+  const mintedCmDispatch = dispatchHostCallbackCm;
+  const mintedCmDispatchSuspending = dispatchHostCallbackCmSuspending;
+  const mintedRawDispatch = guestDispatchHostFunc;
+  const mintedRawRealloc = guestRealloc;
+  const mintedRawMemory = guestMemory;
   const callable = (...args) => {
     // Encode args frame — shape matches the guest-side decoder in
     // `crates/wasmcm-runtime-guest/src/exports.rs::decode_value_frame`
@@ -1484,12 +1551,20 @@ function createHostFuncCommon(callbackId, ty, suspending) {
     // (Suspending-wrapped in the loader) suspend the guest wasm frame
     // until the async chain settles. Sync-mode consumers get a
     // concrete result — identical to the pre-JSPI behaviour.
-    if (dispatchHostCallbackCm !== null || dispatchHostCallbackCmSuspending !== null) {
-      return suspending
-        ? invokeViaCmDispatchSuspending(callbackId, argsFrame, paramTags, resultTags)
-        : invokeViaCmDispatch(callbackId, argsFrame, paramTags, resultTags);
+    if (mintedCmDispatch !== null || mintedCmDispatchSuspending !== null) {
+      const fn = suspending
+        ? (mintedCmDispatchSuspending ?? mintedCmDispatch)
+        : mintedCmDispatch;
+      return invokeViaCmDispatchInner(fn, callbackId, argsFrame, paramTags, resultTags);
     }
-    return invokeViaRawDispatch(callbackId, argsFrame, resultTags);
+    return invokeViaRawDispatchWith(
+      mintedRawDispatch,
+      mintedRawRealloc,
+      mintedRawMemory,
+      callbackId,
+      argsFrame,
+      resultTags,
+    );
   };
   const funcRec = {
     kind: "callback",

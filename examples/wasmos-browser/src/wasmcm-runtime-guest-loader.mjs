@@ -112,6 +112,23 @@ import * as cb from "./embedder-callbacks-impl.mjs";
 // surface without reaching into `transport-impl.mjs` directly. See
 // `preRegisterPrecompiledModules` below for the intended flow.
 export { hostRegisterPrecompiledModule } from "./transport-impl.mjs";
+// Multi-driver isolation helpers: embedders that host more than one
+// `bootRuntimeGuest` instance on a single page can snapshot the shared
+// transport singletons before booting a second runtime-guest and restore
+// them after so the FIRST driver's subsequent `hostCreateHostFunc*` mints
+// see the correct dispatch chain. Callables minted DURING a boot capture
+// their driver's state at mint time (see `transport-impl.mjs`
+// `createHostFuncCommon`), so this snapshot/restore protects only
+// after-boot mints that would otherwise be minted with the second boot's
+// state still in place.
+export {
+  getDispatchHostCallback,
+  getDispatchHostCallbackSuspending,
+  getGuestState,
+  registerDispatchHostCallback,
+  registerDispatchHostCallbackSuspending,
+  setGuestMemory,
+} from "./transport-impl.mjs";
 
 // -----------------------------------------------------------------
 // Error / capability constants (kept in sync with
