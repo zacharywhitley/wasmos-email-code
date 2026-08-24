@@ -854,6 +854,30 @@ function _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
     _writeU32(dstMem, dstOff + 4, l);
 }
 
+// Phase C C8-runtime-fixup-10 — lift a `list<error-context>` canonical-
+// ABI value at `ptr` (`(list_ptr:u32, list_len:u32)` inside `m`) into a
+// JS `Array<ErrorContext>`. Per-element 4-byte layout: a bare
+// `handle:u32` (no per-element ptr/len wrapper — error-context handles
+// are opaque). Per-element lift delegates to `_liftErrorContext`
+// (marshal.rs:133-137) which resolves via `_errCtxTable` (module-
+// scope, refcount-less) with a soft fallback to
+// `new ErrorContext("errctx#" + handle)` when the handle isn't
+// registered. Symmetric with `_copyListOfErrorContext` above (both
+// walk the same 4-byte-per-element body layout). Invoked from
+// `_liftFuture`'s bridged-endpoint fallback (marshal.rs:203) via the
+// elemDesc `deserialize` closure emitted for
+// `WitPrimType::ListOfErrorContext`. See design
+// docs/design-async-phase-c8-runtime-fixup-10.md §5 Touch-point B.
+function _liftListOfErrorContext(m, ptr) {
+    const listPtr = _readU32(m, ptr);
+    const listLen = _readU32(m, ptr + 4);
+    const out = new Array(listLen);
+    for (let i = 0; i < listLen; i++) {
+        out[i] = _liftErrorContext(_readU32(m, listPtr + i * 4));
+    }
+    return out;
+}
+
 // -----------------------------------------------------------------
 // Phase C P3 scheduler (gated on async_surface_seen).
 //
@@ -2218,7 +2242,7 @@ export async function instantiate(imports = {}) {
         const _target = (...__a) => _dstSch._invokeAsSubtaskReadingReturn(() => _rawTarget(...__a));
         const _cabiPost = _instances[0]["cabi_post_produce"];
         const _retH = _target();
-        const _bridged = _bridgeEndpoint(_schedulers, _instances[0], _retH, _schedulers, _instances[3], "stream.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), serialize: () => {}, deserialize: (m, ptr) => { throw new Error("elemDesc.deserialize fallback: unhandled ListOfErrorContext at fixup-8"); }, size: 8, align: 4 });
+        const _bridged = _bridgeEndpoint(_schedulers, _instances[0], _retH, _schedulers, _instances[3], "stream.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), serialize: () => {}, deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr), size: 8, align: 4 });
         _writeU32(srcMem, _a0, _bridged);
         return 0;
     });
@@ -2268,7 +2292,7 @@ export async function instantiate(imports = {}) {
         const _target = (...__a) => _dstSch._invokeAsSubtaskReadingReturn(() => _rawTarget(...__a));
         const _cabiPost = _instances[3]["cabi_post_do-work"];
         const _retH = _target();
-        const _bridged = _bridgeEndpoint(_schedulers, _instances[3], _retH, _schedulers, _instances[0], "stream.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), serialize: () => {}, deserialize: (m, ptr) => { throw new Error("elemDesc.deserialize fallback: unhandled ListOfErrorContext at fixup-8"); }, size: 8, align: 4 });
+        const _bridged = _bridgeEndpoint(_schedulers, _instances[3], _retH, _schedulers, _instances[0], "stream.readable", { copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), serialize: () => {}, deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr), size: 8, align: 4 });
         (_lookupScheduler(_schedulers, _instances[0]) ?? _scheduler).taskReturn(_bridged);
         return 0;
     });

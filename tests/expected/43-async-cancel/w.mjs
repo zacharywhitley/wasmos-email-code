@@ -855,6 +855,30 @@ function _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
     _writeU32(dstMem, dstOff + 4, l);
 }
 
+// Phase C C8-runtime-fixup-10 — lift a `list<error-context>` canonical-
+// ABI value at `ptr` (`(list_ptr:u32, list_len:u32)` inside `m`) into a
+// JS `Array<ErrorContext>`. Per-element 4-byte layout: a bare
+// `handle:u32` (no per-element ptr/len wrapper — error-context handles
+// are opaque). Per-element lift delegates to `_liftErrorContext`
+// (marshal.rs:133-137) which resolves via `_errCtxTable` (module-
+// scope, refcount-less) with a soft fallback to
+// `new ErrorContext("errctx#" + handle)` when the handle isn't
+// registered. Symmetric with `_copyListOfErrorContext` above (both
+// walk the same 4-byte-per-element body layout). Invoked from
+// `_liftFuture`'s bridged-endpoint fallback (marshal.rs:203) via the
+// elemDesc `deserialize` closure emitted for
+// `WitPrimType::ListOfErrorContext`. See design
+// docs/design-async-phase-c8-runtime-fixup-10.md §5 Touch-point B.
+function _liftListOfErrorContext(m, ptr) {
+    const listPtr = _readU32(m, ptr);
+    const listLen = _readU32(m, ptr + 4);
+    const out = new Array(listLen);
+    for (let i = 0; i < listLen; i++) {
+        out[i] = _liftErrorContext(_readU32(m, listPtr + i * 4));
+    }
+    return out;
+}
+
 // -----------------------------------------------------------------
 // Phase C P3 scheduler (gated on async_surface_seen).
 //

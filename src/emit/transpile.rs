@@ -6948,11 +6948,28 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         // _bridgeErrorContext which bumps the refcount on
         // _errCtxRefcountTable so the dst peer can drop independently.
         // See docs/design-async-phase-c6h-error-context-bridge.md §2.
+        //
+        // Phase C C8-runtime-fixup-10 — ErrorContext deserialize lifts
+        // to a JS `ErrorContext` instance via `_liftErrorContext`
+        // (JS_RUNTIME prelude, marshal.rs:133-137). The 4-byte handle
+        // at `ptr` was written verbatim by the cross-scope pump's
+        // `_bridgeErrorContext` closure at fixup-8; the refcount
+        // bumped on `_errCtxRefcountTable` keeps the ErrorContext
+        // live until dropped. Under the wac-plug same-module lane the
+        // handle also resolves via `_errCtxTable`; under the cross-
+        // scope bridge lane the soft-fallback branch of
+        // `_liftErrorContext` (marshal.rs:135-136) returns
+        // `new ErrorContext("errctx#" + handle)` — legal but message-
+        // lossy. Full dual-table probe (`_errCtxTable` vs
+        // `_errCtxRefcountTable`) is deferred to a dedicated dual-
+        // table-migration arc (design §9.5 Finding-1). See
+        // docs/design-async-phase-c8-runtime-fixup-10.md §5 Touch-
+        // point A1.
         WitPrimType::ErrorContext => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
                                         copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                             _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff), \
                                         serialize: () => {}, \
-                                        deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled ErrorContext at fixup-8\"); }, \
+                                        deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr)), \
                                         size: 4, align: 4 }".to_string(),
         // Phase C C6h-follow-2 — list<error-context>. Outer header
         // (ptr, len) at 8/4; body per-element 4-byte handles. `copy`
@@ -6963,11 +6980,23 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         // which walks the body and per-element invokes
         // `_bridgeErrorContext`. See
         // docs/design-async-phase-c6h-follow-2-list-error-context.md §6.
+        //
+        // Phase C C8-runtime-fixup-10 — ListOfErrorContext deserialize
+        // lifts to an Array<ErrorContext> via `_liftListOfErrorContext`
+        // (marshal.rs prelude, new this arc). Outer 8-byte header at
+        // `ptr` is `(list_ptr:u32, list_len:u32)`; body is `list_len`
+        // per-element 4-byte error-context handles at align 4. Per-
+        // element lift delegates to `_liftErrorContext`
+        // (marshal.rs:133-137) which returns an `ErrorContext`
+        // instance. Symmetric with `_copyListOfErrorContext`
+        // (marshal.rs:1268) both in header layout and per-element
+        // walk. See docs/design-async-phase-c8-runtime-fixup-10.md §5
+        // Touch-point A2.
         WitPrimType::ListOfErrorContext => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                                               copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                                   _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
                                               serialize: () => {}, \
-                                              deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled ListOfErrorContext at fixup-8\"); }, \
+                                              deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr), \
                                               size: 8, align: 4 }".to_string(),
         // Remaining pointer-carrying arms (Handle, Aggregate, Endpoint)
         // still degrade to the no-op stub — cross-memory handle
