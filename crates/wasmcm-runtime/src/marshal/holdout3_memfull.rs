@@ -1026,7 +1026,11 @@ pub(super) fn store_prim_at_dyn(
             #[allow(clippy::cast_possible_truncation)]
             let payload_len = payload.len() as u32;
             let ptr = if payload_len == 0 {
-                0
+                // Task #38: mirror the Wall-18 list<u8> fix above — wasi-preview1's
+                // with_one_import_alloc expects exactly one cabi_realloc per import
+                // even for an empty string payload. Skipping the call trips the
+                // adapter's assert_eq!(data.as_ptr(), ptr) at ~line 1257.
+                call_realloc_dyn(engine, realloc, align, 0)?
             } else {
                 let p_ = call_realloc_dyn(engine, realloc, align, payload_len)?;
                 engine
