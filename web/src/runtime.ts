@@ -14,12 +14,7 @@
 // `RuntimeBindgen`. The polyfill import is still present (Tier W + auto-
 // component paths under ./tier-w and ./auto-component migrate in later slices).
 import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
-import {
-  bootFreshRuntimeGuest,
-  getRuntimeGuest,
-  restoreTransportState,
-  snapshotTransportState,
-} from './boot'
+import { bootFreshRuntimeGuest, getRuntimeGuest } from './boot'
 import { createGirderHost } from './host'
 import { ControlActor, type CtlAction } from './control'
 import { WorkerActor } from './tier-w'
@@ -329,25 +324,12 @@ export class BrowserRuntime {
     // share the runtime-guest wasm's shadow stack with an in-flight
     // turn-actor's dispatch. Two live JSPI stacks in the same wasm
     // instance corrupt each other via `__stack_pointer`. See
-    // `memory/loop-recv-reply-shadow-stack.md` and `boot.ts`
-    // `bootFreshRuntimeGuest` for the full rationale.
+    // `memory/loop-recv-reply-shadow-stack.md` for the full rationale.
     //
-    // Bracket the WHOLE spawn (boot + parseComponent + instantiateWithImports
-    // + init) with a transport snapshot/restore so the fresh driver's
-    // `hostCreateHostFunc` mints — which fire inside `instantiateWithImports`
-    // when wit-bindgen resolves the actor's imports — capture the fresh
-    // driver's transport state at mint time (per wasmos-browser
-    // `createHostFuncCommon`). Restoring after actor setup lets subsequent
-    // shared-driver mints route back to the shared runtime-guest.
-    const savedTransport = spec.kind === 'loop' ? snapshotTransportState() : null
-    try {
-      return await this.instantiateBody(name, spec, incarnation)
-    } finally {
-      if (savedTransport) restoreTransportState(savedTransport)
-    }
-  }
-
-  private async instantiateBody(name: string, spec: SpawnSpec, incarnation: bigint): Promise<ActorExports> {
+    // The fresh boot has its own private transport instance so all
+    // downstream mints (in parseComponent + instantiateWithImports)
+    // capture the correct per-driver state without any bracketing
+    // ceremony. Requires wasmos-browser's per-boot-transport refactor.
     const boot = spec.kind === 'loop' ? await bootFreshRuntimeGuest() : await getRuntimeGuest()
     const host = createGirderHost(name, {
       incarnation: { hi: 0n, lo: incarnation },
