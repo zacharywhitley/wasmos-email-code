@@ -4814,6 +4814,229 @@ mod tests {
     }
 
     // ─────────────────────────────────────────────────────────────────
+    // C8-runtime-fixup-10 Layer-1 witnesses (batch 18). Locks:
+    //  * The ErrorContext deserialize arm now emits the inline
+    //    `_liftErrorContext(_readU32(m, ptr))` composition (Touch-point A1).
+    //  * The ListOfErrorContext deserialize arm now emits
+    //    `_liftListOfErrorContext(m, ptr)` (Touch-point A2).
+    //  * JS_RUNTIME defines the new `_liftListOfErrorContext(m, ptr)`
+    //    per-element walk (Touch-point B).
+    //  * `_liftErrorContext` (pre-existing helper at marshal.rs:133)
+    //    stays available (the ErrorContext arm depends on it).
+    //  * Neither of the two replaced throw-stub sentinels still ships
+    //    in any of the four affected fixture snapshots (BRANCH-D3
+    //    snapshot-no-stub lint).
+    //  * Every fixup-{1..9} witness continues to hold plus the two new
+    //    fixup-10 sentinels join the monotonic predecessor chain.
+    //
+    // See docs/design-async-phase-c8-runtime-fixup-10.md §7 Layer 1.
+    // ─────────────────────────────────────────────────────────────────
+
+    /// Fixup-10 Test 1 — emit-side lint on the ErrorContext deserialize
+    /// arm. Locks Touch-point A1: `WitPrimType::ErrorContext` emits
+    /// `deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr))`
+    /// (inline composition per Q1 default). Refutes: the throw stub
+    /// regressed OR the composition drifted to a different shape.
+    #[test]
+    fn p3_c8_runtime_fixup_10_elem_desc_error_context_deserialize_replaces_stub() {
+        let src = include_str!("transpile.rs");
+        assert!(
+            src.contains("deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr))"),
+            "C8-runtime-fixup-10 regressed: ErrorContext arm must emit \
+             `deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr))`"
+        );
+        assert!(
+            !src.contains("unhandled ErrorContext at fixup-8"),
+            "C8-runtime-fixup-10 regressed: throw stub for ErrorContext arm must be gone from transpile.rs"
+        );
+    }
+
+    /// Fixup-10 Test 2 — emit-side lint on the ListOfErrorContext
+    /// deserialize arm. Locks Touch-point A2: LOEC emits a call to
+    /// `_liftListOfErrorContext(m, ptr)`. Refutes: the throw stub
+    /// regressed OR the helper name drifted.
+    #[test]
+    fn p3_c8_runtime_fixup_10_elem_desc_loec_deserialize_replaces_stub() {
+        let src = include_str!("transpile.rs");
+        assert!(
+            src.contains("deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr)"),
+            "C8-runtime-fixup-10 regressed: LOEC arm must emit \
+             `deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr)`"
+        );
+        assert!(
+            !src.contains("unhandled ListOfErrorContext at fixup-8"),
+            "C8-runtime-fixup-10 regressed: throw stub for LOEC arm must be gone from transpile.rs"
+        );
+    }
+
+    /// Fixup-10 Test 3 — runtime-helper test: JS_P3_WAITABLES defines
+    /// `_liftListOfErrorContext(m, ptr)`. Locks Touch-point B: per-
+    /// element walk delegates to `_liftErrorContext(_readU32(m,
+    /// listPtr + i * 4))`. Refutes: helper dropped, renamed, or the
+    /// per-element walk restructured.
+    ///
+    /// NOTE: The helper lives in `JS_P3_WAITABLES` (adjacent to its
+    /// `_copyListOfErrorContext` cousin at marshal.rs:~1268 per Q2
+    /// default) rather than `JS_RUNTIME`. The design's §7 Test 3 named
+    /// `JS_RUNTIME`; the two `_errCtxRefcountTable`-adjacent helpers
+    /// (`_bridgeErrorContext`, `_copyListOfErrorContext`) also live in
+    /// `JS_P3_WAITABLES`, so cohabiting the new lift helper with its
+    /// cousin per Q2 keeps error-context runtime pieces clustered and
+    /// preserves the "lift adjacent to copy-cousin" pattern.
+    #[test]
+    fn p3_c8_runtime_fixup_10_marshal_has_lift_loec_helper() {
+        let rt = crate::marshal::JS_P3_WAITABLES;
+        assert!(
+            rt.contains("function _liftListOfErrorContext(m, ptr) {"),
+            "C8-runtime-fixup-10 regressed: JS_P3_WAITABLES must define `function _liftListOfErrorContext(m, ptr) {{`"
+        );
+        assert!(
+            rt.contains("out[i] = _liftErrorContext(_readU32(m, listPtr + i * 4));"),
+            "C8-runtime-fixup-10 regressed: `_liftListOfErrorContext` per-element walk shape drifted"
+        );
+    }
+
+    /// Fixup-10 Test 4 — runtime-helper test: JS_RUNTIME still defines
+    /// `_liftErrorContext(handle)` (the pre-existing helper the
+    /// ErrorContext arm now calls). Refutes: accidental deletion or
+    /// signature rename of `_liftErrorContext`.
+    #[test]
+    fn p3_c8_runtime_fixup_10_marshal_lift_error_context_still_present() {
+        let rt = crate::marshal::JS_RUNTIME;
+        assert!(
+            rt.contains("function _liftErrorContext(handle) {"),
+            "C8-runtime-fixup-10 regressed: JS_RUNTIME must retain `function _liftErrorContext(handle) {{` \
+             (the ErrorContext deserialize arm depends on it)"
+        );
+    }
+
+    /// Fixup-10 Test 5 — snapshot lint (BRANCH-D3): the ErrorContext
+    /// throw stub is gone from BOTH fixture-49-err-ctx / fixture-50
+    /// snapshots. Refutes: an emit-arm regression re-introduces the
+    /// throw stub in the shipped fixtures.
+    #[test]
+    fn p3_c8_runtime_fixup_10_snapshot_no_error_context_stub() {
+        for suffix in [
+            "49-composed-async-error-context",
+            "50-composed-async-stream-error-context",
+        ] {
+            let snap = std::fs::read_to_string(format!(
+                "{}/tests/expected/{suffix}/root.mjs",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap_or_else(|_| panic!("read tests/expected/{suffix}/root.mjs"));
+            assert!(
+                !snap.contains("unhandled ErrorContext at fixup-8"),
+                "C8-runtime-fixup-10 regressed: fixture {suffix} snapshot still carries the pre-fixup-10 \
+                 `unhandled ErrorContext at fixup-8` throw stub"
+            );
+        }
+    }
+
+    /// Fixup-10 Test 6 — snapshot lint (BRANCH-D3): the LOEC throw
+    /// stub is gone from BOTH fixture-51 / fixture-52 snapshots.
+    #[test]
+    fn p3_c8_runtime_fixup_10_snapshot_no_loec_stub() {
+        for suffix in [
+            "51-composed-async-list-error-context",
+            "52-composed-async-stream-list-error-context",
+        ] {
+            let snap = std::fs::read_to_string(format!(
+                "{}/tests/expected/{suffix}/root.mjs",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap_or_else(|_| panic!("read tests/expected/{suffix}/root.mjs"));
+            assert!(
+                !snap.contains("unhandled ListOfErrorContext at fixup-8"),
+                "C8-runtime-fixup-10 regressed: fixture {suffix} snapshot still carries the pre-fixup-10 \
+                 `unhandled ListOfErrorContext at fixup-8` throw stub"
+            );
+        }
+    }
+
+    /// Fixup-10 Test 7 — predecessor arcs hold. Re-asserts every
+    /// fixup-{1..9} witness lives + adds fixup-10-specific probes.
+    /// Same idiom as `p3_c8_runtime_fixup_9_predecessor_arcs_hold`.
+    #[test]
+    fn p3_c8_runtime_fixup_10_predecessor_arcs_hold() {
+        let transpile_src = include_str!("transpile.rs");
+        // Fixup-{1..7} sentinels — inherited from fixup-8/9.
+        assert!(transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""));
+        assert!(transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"));
+        let scheduler = crate::marshal::JS_P3_SCHEDULER;
+        assert!(scheduler.contains("let _ambientTask = null;"));
+        assert!(scheduler.contains("_invokeAsSubtask(fn) {"),
+            "C8-runtime-fixup-4 regressed: _invokeAsSubtask(fn) helper missing");
+        assert!(scheduler.contains("_invokeAsSubtaskReadingReturn(fn) {"),
+            "C8-runtime-fixup-5 regressed: _invokeAsSubtaskReadingReturn(fn) helper missing");
+        assert!(scheduler.contains("this._returnValues = values;"),
+            "C8-runtime-fixup-5 regressed: Task.taskReturn sync capture missing");
+        assert!(transpile_src.contains("_writeU32(srcMem, {ret_ptr}, _bridged)"),
+            "C8-runtime-fixup-6 regressed: `_writeU32(srcMem, {{ret_ptr}}, _bridged)` emit missing");
+        assert!(transpile_src.contains("canon_lower_async_endpoint"),
+            "C8-runtime-fixup-6 regressed: `canon_lower_async_endpoint` detection gate missing");
+        assert!(
+            transpile_src.matches("taskReturn(_bridged)").count() >= 2,
+            "C8-runtime-fixup-7 regressed: transpile.rs must emit `taskReturn(_bridged)` at both sig-form and ctx-form OUTER branches"
+        );
+        // Fixup-8 sentinels.
+        let runtime = crate::marshal::JS_RUNTIME;
+        assert!(
+            runtime.contains("_liveSchedulerMaps"),
+            "C8-runtime-fixup-8 regressed: `_liveSchedulerMaps` registry missing from JS_RUNTIME"
+        );
+        assert!(
+            transpile_src.contains("_registerSchedulers(_schedulers);"),
+            "C8-runtime-fixup-8 regressed: emit-side `_registerSchedulers(_schedulers);` hook missing"
+        );
+        assert!(
+            transpile_src.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
+            "C8-runtime-fixup-8 regressed: scalar u32 `deserialize` widening missing from element_descriptor_pair_for_prim"
+        );
+        // Fixup-9 sentinels.
+        assert!(
+            runtime.contains("function _liftString(m, ptr) {"),
+            "C8-runtime-fixup-9 regressed: `_liftString` missing from JS_RUNTIME"
+        );
+        assert!(
+            runtime.contains("function _liftListOfHandleStringTuple(m, ptr, handleFirst, handleBorrow, handleScopeIdx) {"),
+            "C8-runtime-fixup-9 regressed: `_liftListOfHandleStringTuple` missing from JS_RUNTIME"
+        );
+        assert!(
+            transpile_src.contains("deserialize: (m, ptr) => _liftString(m, ptr)"),
+            "C8-runtime-fixup-9 regressed: String arm emit shape missing"
+        );
+        assert!(
+            transpile_src.contains("deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr,"),
+            "C8-runtime-fixup-9 regressed: LOHST arm emit shape missing"
+        );
+        assert!(
+            runtime.contains("globalThis.__liftFutureFallbackCount = (globalThis.__liftFutureFallbackCount || 0) + 1;"),
+            "C8-runtime-fixup-9 regressed: `_liftFuture` fallback activation counter missing"
+        );
+        // Fixup-10-specific probes. Note: `_liftListOfErrorContext`
+        // lives in JS_P3_WAITABLES (adjacent to `_copyListOfErrorContext`
+        // per Q2 default insertion at marshal.rs:~1277), NOT JS_RUNTIME.
+        let waitables = crate::marshal::JS_P3_WAITABLES;
+        assert!(
+            waitables.contains("function _liftListOfErrorContext(m, ptr) {"),
+            "C8-runtime-fixup-10 regressed: `_liftListOfErrorContext` missing from JS_P3_WAITABLES"
+        );
+        assert!(
+            runtime.contains("function _liftErrorContext(handle) {"),
+            "C8-runtime-fixup-10 regressed: `_liftErrorContext` missing from JS_RUNTIME (pre-existing helper)"
+        );
+        assert!(
+            transpile_src.contains("deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr))"),
+            "C8-runtime-fixup-10 regressed: ErrorContext arm emit shape missing"
+        );
+        assert!(
+            transpile_src.contains("deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr)"),
+            "C8-runtime-fixup-10 regressed: LOEC arm emit shape missing"
+        );
+    }
+
+    // ─────────────────────────────────────────────────────────────────
     // Would-be-defect #12 witnesses. Locks the sibling-instance alias
     // emission landed in commit 1f9bfe2 (Touch-point C-follow) with
     // runtime defense-in-depth partner 9c0aa42. Before the fix,
