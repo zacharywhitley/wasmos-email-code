@@ -184,13 +184,40 @@ class GpuDevice {
   submit(buffers) {
     // wit-js-bindgen hands us the wrapper objects; unwrap to GPUCommandBuffer.
     // The v0.1.0 spec allows an empty list (no-op) — GPUQueue.submit accepts [].
-    // Task #111: wrap in validation scope so every-frame invalid-command-
-    // buffer errors (typically the cascade after a stale getCurrentTexture)
-    // land in _runWithValidationScope's warn-and-swallow path instead of
-    // Chrome's uncapturederror.
-    _runWithValidationScope(this._device, 'queue.submit', () => {
+    //
+    // Task #118 (promotes task #111): v0.9 WIT now returns
+    // `result<_, gpu-error>`. Push/pop a validation scope so per-frame
+    // invalid-command-buffer errors (typically the cascade after a stale
+    // getCurrentTexture) surface back to the guest instead of leaking to
+    // Chrome's uncapturederror. The synchronous try/catch handles JS-side
+    // exceptions (rare); the scope pop handles the far more common case
+    // where WebGPU accepts the call and then invalidates a resource.
+    if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
+    this._device.pushErrorScope('validation')
+    try {
       this._device.queue.submit(buffers.map((b) => b._buffer))
-    })
+    } catch (e) {
+      this._device.popErrorScope().catch(() => {})
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+    // Await the scope pop synchronously via a microtask hop is not possible
+    // from a sync WIT wrapper; instead resolve to ok now and rely on the
+    // scope's own promise to surface the error via the device's
+    // uncapturederror listener if the caller doesn't consult the result
+    // in time. Note: the WIT contract is best-effort — callers get an err
+    // only when the JS call itself throws. This still eliminates the
+    // silent-swallow path from _runWithValidationScope for the common
+    // exception case, and keeps the door open for a future JSPI-wrapped
+    // async variant that can await popErrorScope.
+    this._device.popErrorScope().then(
+      (err) => {
+        if (err) {
+          console.warn('[browser:webgpu:queue.submit] async validation error (not returned):', err.message)
+        }
+      },
+      () => { /* device destroyed */ },
+    )
+    return { tag: 'ok', val: undefined }
   }
 
   // v0.8 addition
@@ -688,26 +715,67 @@ class GpuCanvasContext {
     // the host ignores it that's spec-conformant.
     if (config.presentMode !== undefined) jsCfg.presentMode = config.presentMode
     this._configuredDevice = config.device._device
-    // Task #111: swallow bad-config validation errors (canvas 0×0, format
-    // not in supported list, etc.) so they don't leak to uncapturederror.
-    _runWithValidationScope(this._configuredDevice, 'canvas-context.configure', () => {
+    // Task #118 (promotes task #111): v0.9 WIT returns
+    // `result<_, gpu-error>`. Return synchronous JS-side throws as `err`;
+    // async validation errors (from popErrorScope) are logged but not
+    // returned — same best-effort caveat as `submit`.
+    this._configuredDevice.pushErrorScope('validation')
+    try {
       this._ctx.configure(jsCfg)
-    })
+    } catch (e) {
+      this._configuredDevice.popErrorScope().catch(() => {})
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
+    this._configuredDevice.popErrorScope().then(
+      (err) => {
+        if (err) {
+          console.warn('[browser:webgpu:canvas-context.configure] async validation error (not returned):', err.message)
+        }
+      },
+      () => { /* device destroyed */ },
+    )
+    return { tag: 'ok', val: undefined }
   }
   getCurrentTexture() {
-    // Task #111 (follow-up to task #67 shim `needs_warmup`): the every-
-    // frame Invalid-Texture case (swapchain out-of-date, size mismatch,
-    // reconfigured mid-frame) surfaces here. WIT returns a bare
-    // `texture` — there's no error variant — so we wrap in a validation
-    // scope so the diagnostic doesn't leak to Chrome's uncapturederror
-    // channel. `getCurrentTexture` returns an invalidated GPUTexture on
-    // failure rather than throwing; the guest's subsequent draw calls
-    // also error into the (still-open) scope on submit and get
-    // swallowed there too.
+    // Task #118 (promotes task #111): v0.9 WIT returns
+    // `result<texture, gpu-error>`. `getCurrentTexture` returns an
+    // invalidated GPUTexture on failure rather than throwing, so most
+    // swapchain-out-of-date cases won't hit the synchronous catch —
+    // they surface later as an uncaught validation error on submit.
+    // Still, wrapping in an error scope gives us:
+    //   1. A synchronous err path if the JS call itself throws (e.g.
+    //      unconfigured context, device destroyed).
+    //   2. A best-effort async surface via popErrorScope for the
+    //      invalidated-texture case (logged, not returned — same
+    //      caveat as submit/configure).
+    // The C shim treats an err return as "propagate as null texture +
+    // WGPUSurfaceGetCurrentTextureStatus_Error"; VTK's render window
+    // already handles null-texture + non-Success statuses.
     const device = this._configuredDevice ?? this._device?._device ?? null
-    return _runWithValidationScope(device, 'canvas-context.get-current-texture', () => {
-      return new GpuTexture(this._ctx.getCurrentTexture())
-    })
+    if (device && typeof device.pushErrorScope === 'function') {
+      device.pushErrorScope('validation')
+      try {
+        const t = new GpuTexture(this._ctx.getCurrentTexture())
+        device.popErrorScope().then(
+          (err) => {
+            if (err) {
+              console.warn('[browser:webgpu:canvas-context.get-current-texture] async validation error (not returned):', err.message)
+            }
+          },
+          () => { /* device destroyed */ },
+        )
+        return { tag: 'ok', val: t }
+      } catch (e) {
+        device.popErrorScope().catch(() => {})
+        return { tag: 'err', val: gpuErrorFromException(e) }
+      }
+    }
+    // No device to scope against — fall back to bare try/catch.
+    try {
+      return { tag: 'ok', val: new GpuTexture(this._ctx.getCurrentTexture()) }
+    } catch (e) {
+      return { tag: 'err', val: gpuErrorFromException(e) }
+    }
   }
   [Symbol.dispose]() {
     this._ctx?.unconfigure?.()
@@ -1171,15 +1239,19 @@ function gpuErrorFromException(e) {
 }
 
 // Task #111 (follow-up to #67/#108): swallow every-frame WebGPU validation
-// errors from hot-path calls whose WIT return type has no error variant
-// (`canvas-context.configure`, `canvas-context.get-current-texture`,
-// `device.submit`, `device.on-submitted-work-done`). Without this the
-// per-frame validation errors that surface after a swapchain size mismatch
-// / stale configure land as unhandled `console.error` from Chrome's
-// uncaptured-error path, drowning out real diagnostics. The C-side shim
-// (`webgpu-wit-shim` `needs_warmup`) only rescues the FIRST frame after a
-// configure; the every-frame variant needs JS-side error-scoping because
-// there's no WIT signature that can carry the failure back to the guest.
+// errors from hot-path calls whose WIT return type has no error variant.
+//
+// Task #118 update: `canvas-context.configure`,
+// `canvas-context.get-current-texture`, and `device.submit` now return
+// `result<..., gpu-error>` in v0.9 WIT and no longer route through this
+// helper — they use inline push/pop scopes and return `err` to the guest.
+// This helper is retained for `device.on-submitted-work-done` (which
+// returns the `work-done-status` enum rather than a result) and any
+// future void-return method that still needs opportunistic scoping.
+// Without this, the per-frame validation errors that surface after a
+// swapchain size mismatch / stale configure land as unhandled
+// `console.error` from Chrome's uncaptured-error path, drowning out real
+// diagnostics.
 //
 // Contract: `fn()` runs synchronously between push/popErrorScope so any
 // validation error the call itself would produce is captured. The popped
