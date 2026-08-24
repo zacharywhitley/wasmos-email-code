@@ -4865,6 +4865,246 @@ mod tests {
         );
     }
 
+    // ─────────────────────────────────────────────────────────────────
+    // Phase C C8-runtime-fixup-8 — defect #11 witness family. Locks the
+    // `resolve_realloc_alias` correctness under the imported-memory
+    // pattern (would-be defect #11, realloc-provenance). Landed in
+    // commit 1f9bfe2 (transpile emit-side) with runtime defense-in-
+    // depth partner 9c0aa42 (marshal.rs sibling-scheduler realloc scan).
+    // Before the fix, `_scopeRealloc[k]` sourced realloc from the scope's
+    // memory-hosting instance; under fixtures 46-runtime / 47-runtime the
+    // memory-host is a mem_host core module that exports memory but NOT
+    // cabi_realloc, so every `_scopeRealloc[k]` use resolved to undefined.
+    // The fix threads a distinct `realloc_global_ci` through `ScopePrimary`
+    // via `resolve_realloc_alias(scope, f_idx)` so realloc is sourced from
+    // the MAIN guest module's instance (which does export cabi_realloc).
+    // ─────────────────────────────────────────────────────────────────
+
+    /// Defect-#11 Test 1 — the `resolve_realloc_alias` helper is defined
+    /// AND is referenced from `detect_scope_primaries`. Refutes: the
+    /// alias-lookup function deleted, renamed, or made unreferenced (dead
+    /// code) during a refactor that would silently regress realloc
+    /// provenance back to the pre-fix behavior.
+    #[test]
+    fn p3_c8_runtime_fixup_8_defect_11_witness_resolve_realloc_alias_exists() {
+        let src = include_str!("transpile.rs");
+        assert!(
+            src.contains("fn resolve_realloc_alias("),
+            "resolve_realloc_alias helper must exist in transpile.rs (would-be defect #11)"
+        );
+        // Signature must return (instance_index, export_name) — the
+        // whole point of the helper is surfacing the instance index
+        // that hosts realloc, distinct from the memory host.
+        assert!(
+            src.contains("fn resolve_realloc_alias(")
+                && src.contains("-> Option<(u32, String)>"),
+            "resolve_realloc_alias must return `Option<(u32, String)>` (instance_index, export_name)"
+        );
+        // The helper must be reached from at least both call sites
+        // installed by the fix (canon-lift primary path + fallback-scan
+        // path in detect_scope_primaries).
+        let call_count = src.matches("resolve_realloc_alias(scope, f_idx)").count();
+        assert!(
+            call_count >= 2,
+            "resolve_realloc_alias must be called from ≥2 sites in detect_scope_primaries \
+             (primary canon-lift path + core_memory_provenance fallback), got {call_count}"
+        );
+    }
+
+    /// Defect-#11 Test 2 — `ScopePrimary` struct carries a distinct
+    /// `realloc_global_ci` field alongside the memory-hosting `global_ci`
+    /// field. Refutes: the two fields collapsed / reunified during a
+    /// well-meaning "simplification" that would restore the pre-fix
+    /// single-instance assumption.
+    #[test]
+    fn p3_c8_runtime_fixup_8_defect_11_witness_scope_primary_has_realloc_field() {
+        let src = include_str!("transpile.rs");
+        assert!(
+            src.contains("struct ScopePrimary {"),
+            "ScopePrimary struct must exist in transpile.rs"
+        );
+        // Memory-hosting instance field.
+        assert!(
+            src.contains("global_ci: u32,"),
+            "ScopePrimary must retain the memory-hosting `global_ci: u32` field"
+        );
+        // Distinct realloc-hosting instance field (the fix's addition).
+        assert!(
+            src.contains("realloc_global_ci: Option<u32>,"),
+            "ScopePrimary must carry a distinct `realloc_global_ci: Option<u32>` field \
+             (would-be defect #11: memory and realloc may live on different core instances \
+             under the imported-memory pattern)"
+        );
+        // Emit path branches on the realloc-host, not blindly on global_ci.
+        assert!(
+            src.contains("prim.realloc_global_ci.unwrap_or(prim.global_ci)"),
+            "emit_scope_primary_registry must source `_scopeRealloc[k]` from \
+             `realloc_global_ci` (fallback to `global_ci` for legacy same-instance shapes)"
+        );
+    }
+
+    /// Defect-#11 Test 3 — snapshot spot-check on the imported-memory
+    /// runtime fixture (46-composed-async-record-pod-runtime): the
+    /// emitted `_scopeRealloc[k]` line references an `_instances[N]`
+    /// index DIFFERENT from the `_scopeMem[k]` line's `_instances[M]`
+    /// index. Refutes: emitter regresses back to sourcing realloc from
+    /// the memory-hosting instance (the pre-fix behavior, which would
+    /// resolve to undefined under mem_host modules that lack
+    /// cabi_realloc).
+    #[test]
+    fn p3_c8_runtime_fixup_8_defect_11_witness_snapshot_realloc_sourced_correctly() {
+        // Fixture 46-composed-async-record-pod-runtime exercises the
+        // imported-memory pattern: mem_host (instance 0 for c0, instance
+        // 4 for c1) is a separate core module from the main guest
+        // (instance 3 for c0, instance 8 for c1) that carries realloc.
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/46-composed-async-record-pod-runtime/root.mjs"
+        ))
+        .expect("read tests/expected/46-composed-async-record-pod-runtime/root.mjs");
+        // c0 scope: memory hosted on instance 0, realloc hosted on
+        // instance 3 — distinct instances, exactly the pattern the fix
+        // enables.
+        assert!(
+            snap.contains("_scopeMem[\"c0\"] = _instances[0][\"memory\"];"),
+            "46-runtime snapshot must anchor `_scopeMem[\"c0\"]` on the mem_host instance (0)"
+        );
+        assert!(
+            snap.contains(
+                "_scopeRealloc[\"c0\"] = _instances[3][\"cabi_realloc\"] \
+                 || _instances[3].cabi_realloc || _instances[3].realloc;"
+            ),
+            "46-runtime snapshot must source `_scopeRealloc[\"c0\"]` from the MAIN guest \
+             instance (3), NOT from the mem_host instance (0) that lacks cabi_realloc"
+        );
+        // c1 scope: memory on instance 4, realloc on instance 8.
+        assert!(
+            snap.contains("_scopeMem[\"c1\"] = _instances[4][\"memory\"];"),
+            "46-runtime snapshot must anchor `_scopeMem[\"c1\"]` on the mem_host instance (4)"
+        );
+        assert!(
+            snap.contains(
+                "_scopeRealloc[\"c1\"] = _instances[8][\"cabi_realloc\"] \
+                 || _instances[8].cabi_realloc || _instances[8].realloc;"
+            ),
+            "46-runtime snapshot must source `_scopeRealloc[\"c1\"]` from the MAIN guest \
+             instance (8), NOT from the mem_host instance (4)"
+        );
+    }
+
+    /// Defect-#11 Test 4 — same different-instance invariant on the
+    /// SECOND imported-memory fixture (47-composed-async-record-12-
+    /// runtime). Both runtime fixtures must exhibit the fix's output
+    /// shape; a single-fixture witness is a weaker attestation because
+    /// a partial regression could pass one fixture while failing the
+    /// other. Locks the invariant across the whole imported-memory
+    /// fixture family.
+    #[test]
+    fn p3_c8_runtime_fixup_8_defect_11_witness_snapshot_47_runtime_realloc_distinct() {
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/47-composed-async-record-12-runtime/root.mjs"
+        ))
+        .expect("read tests/expected/47-composed-async-record-12-runtime/root.mjs");
+        assert!(
+            snap.contains("_scopeMem[\"c0\"] = _instances[0][\"memory\"];")
+                && snap.contains(
+                    "_scopeRealloc[\"c0\"] = _instances[3][\"cabi_realloc\"] \
+                     || _instances[3].cabi_realloc || _instances[3].realloc;"
+                ),
+            "47-runtime snapshot must anchor c0 memory on instance 0 and c0 realloc on \
+             the distinct main-guest instance 3"
+        );
+        assert!(
+            snap.contains("_scopeMem[\"c1\"] = _instances[4][\"memory\"];")
+                && snap.contains(
+                    "_scopeRealloc[\"c1\"] = _instances[8][\"cabi_realloc\"] \
+                     || _instances[8].cabi_realloc || _instances[8].realloc;"
+                ),
+            "47-runtime snapshot must anchor c1 memory on instance 4 and c1 realloc on \
+             the distinct main-guest instance 8"
+        );
+    }
+
+    /// Defect-#11 Test 5 — legacy same-instance fixture (45-composed-
+    /// async) still emits realloc on the memory-hosting instance, i.e.
+    /// the fix did NOT regress the non-imported-memory topology. The
+    /// pre-fix code path is still valid for scopes where memory and
+    /// realloc happen to share an instance; the fix must preserve that
+    /// behavior via the `realloc_global_ci.unwrap_or(global_ci)`
+    /// fallback in `emit_scope_primary_registry`.
+    #[test]
+    fn p3_c8_runtime_fixup_8_defect_11_witness_snapshot_45_legacy_same_instance() {
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/45-composed-async/root.mjs"
+        ))
+        .expect("read tests/expected/45-composed-async/root.mjs");
+        // For 45 both memory and realloc live on the SAME instance
+        // (c0 → 0, c1 → 3): the fix's `unwrap_or(global_ci)` fallback
+        // preserves the legacy shape.
+        assert!(
+            snap.contains("_scopeMem[\"c0\"] = _instances[0][\"memory\"];")
+                && snap.contains(
+                    "_scopeRealloc[\"c0\"] = _instances[0][\"cabi_realloc\"] \
+                     || _instances[0].cabi_realloc || _instances[0].realloc;"
+                ),
+            "45-composed-async snapshot (legacy same-instance) must emit c0 memory and \
+             realloc on the SAME instance (0) — the fix must preserve this shape"
+        );
+        assert!(
+            snap.contains("_scopeMem[\"c1\"] = _instances[3][\"memory\"];")
+                && snap.contains(
+                    "_scopeRealloc[\"c1\"] = _instances[3][\"cabi_realloc\"] \
+                     || _instances[3].cabi_realloc || _instances[3].realloc;"
+                ),
+            "45-composed-async snapshot (legacy same-instance) must emit c1 memory and \
+             realloc on the SAME instance (3) — the fix must preserve this shape"
+        );
+    }
+
+    /// Defect-#11 Test 6 — runtime defense-in-depth partner (commit
+    /// 9c0aa42): `_liftFuture` scans sibling schedulers in the same
+    /// `_liveSchedulerMaps` entry for one whose `memory` matches the
+    /// current scheduler AND whose `realloc` is a function. Even with
+    /// the emit-side fix correct, this fallback catches topology
+    /// permutations the emit-side heuristic may miss. Locks the
+    /// fallback body's key predicates. Refutes: sibling-scan loop
+    /// removed or `typeof s.realloc === "function"` guard dropped.
+    #[test]
+    fn p3_c8_runtime_fixup_8_defect_11_witness_runtime_sibling_scheduler_scan() {
+        let rt = crate::marshal::JS_RUNTIME;
+        // The primary guard — `s.realloc` may be undefined under the
+        // pre-fix pathological topology; the scan hunts for a sibling
+        // that carries a real function.
+        assert!(
+            rt.contains("(typeof s.realloc === \"function\") ? s.realloc : null"),
+            "JS_RUNTIME _liftFuture must guard `s.realloc` with a typeof-function check \
+             (defense-in-depth for defect #11)"
+        );
+        // The sibling-scheduler scan loop.
+        assert!(
+            rt.contains("for (const sib of schedulers.values())"),
+            "JS_RUNTIME _liftFuture must scan sibling schedulers in the same \
+             `_liveSchedulerMaps` entry"
+        );
+        // Sibling match criterion — same memory AND functional realloc.
+        assert!(
+            rt.contains("sib.memory === s.memory")
+                && rt.contains("typeof sib.realloc === \"function\""),
+            "sibling scan must match on `sib.memory === s.memory` AND \
+             `typeof sib.realloc === \"function\"`"
+        );
+        // Fail-loud when no sibling qualifies — no silent fallthrough.
+        assert!(
+            rt.contains(
+                "no scheduler with matching memory carries a functional realloc"
+            ),
+            "runtime must fail loud when neither the primary scheduler nor any \
+             sibling carries a functional realloc"
+        );
+    }
+
     #[test]
     fn p3_c6e_future_new_dispatch_fail_louds_when_walker_misses() {
         // C6e — the resolver walker is live, but a walker-miss (target
