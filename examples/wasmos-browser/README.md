@@ -263,6 +263,81 @@ Shape parity with `@tegmentum/wasi-polyfill`'s `instrumentCore` +
 pattern. A minimal end-to-end verification of the seam lives at
 `src/node-smoke-hooks.mjs` (run via `npm run test:node-smoke:hooks`).
 
+## Multiple runtime-guest instances on one page
+
+`bootRuntimeGuest` returns a bundle with its own **isolated transport
+instance** — private handle tables, guest-memory triple, and
+dispatch-callback singletons. Booting a second runtime-guest on the
+same page yields a second bundle whose state does not collide with the
+first's, and each bundle's actor callbacks route back to its own
+runtime-guest.
+
+### Why isolation matters — the shadow-stack constraint on wasm32
+
+Under JSPI (`WebAssembly.Suspending` + `WebAssembly.promising`), the
+browser preserves each fiber's operand stack and its `__stack_pointer`
+global value across suspend/resume. But the **shadow stack itself
+lives in linear memory** and is shared across every JSPI fiber on the
+same wasm instance — Rust code on `wasm32-unknown-unknown` uses
+`__stack_pointer` to spill locals into a shared shadow-stack area.
+Two live fibers therefore write to overlapping ranges of the same
+region; when the first fiber resumes, dereferences of its saved
+locals hit whatever the second fiber wrote there.
+
+For most workloads this is invisible: only one JSPI fiber is alive at
+a time. It bites when a long-lived actor parks on a suspending host
+call (e.g. `host.recv` in a loop-actor world) and a peer actor's
+dispatch reaches back into the same runtime-guest while the first is
+still parked. See
+[`girder/memory/loop-recv-reply-shadow-stack.md`](https://github.com/tegmentum/girder/blob/main/memory/loop-recv-reply-shadow-stack.md)
+for a concrete diagnosis + repro.
+
+### The pattern — one runtime-guest per long-lived JSPI fiber
+
+Give each long-lived-JSPI-parked actor its own runtime-guest so its
+shadow stack is private. Turn-actors that never park across a suspend
+can keep sharing one instance.
+
+```js
+import {
+  bootRuntimeGuest,
+  withFreshRuntimeGuest,
+} from '@tegmentum/wasmos-browser'
+
+// Shared instance for turn-style actors.
+const shared = await bootRuntimeGuest(bytes, { jspi: 'auto' })
+
+// Fresh isolated instance for a loop-actor (long-lived JSPI stack).
+await withFreshRuntimeGuest(bytes, async (loopBoot) => {
+  await loopBoot.driver.parseComponent(loopActorBytes)
+  // ... instantiate + run the loop-actor here
+})
+```
+
+Reusing the compiled `WebAssembly.Module` avoids repeat compile cost:
+
+```js
+const shared = await bootRuntimeGuest(bytes, { jspi: 'auto' })
+// shared.module is a WebAssembly.Module already compiled once.
+const fresh = await bootRuntimeGuest(shared.module, { jspi: 'auto' })
+```
+
+### `createTransport` — sharing state across boots
+
+The default (fresh transport per boot) covers the isolation case. If
+you want two boots to share a transport (e.g. register a precompiled
+module once and reference it from siblings), construct one explicitly
+and hand it to each boot:
+
+```js
+import { createTransport, bootRuntimeGuest } from '@tegmentum/wasmos-browser'
+
+const transport = createTransport()
+const a = await bootRuntimeGuest(bytes, { jspi: 'auto', transport })
+const b = await bootRuntimeGuest(bytes, { jspi: 'auto', transport })
+// a and b share the same transport's HandleTables etc.
+```
+
 ## What it does not do
 
 - **No workload-typed bindings out of the box.** The driver speaks
