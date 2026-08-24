@@ -14,7 +14,12 @@
 // `RuntimeBindgen`. The polyfill import is still present (Tier W + auto-
 // component paths under ./tier-w and ./auto-component migrate in later slices).
 import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
-import { getRuntimeGuest } from './boot'
+import {
+  bootFreshRuntimeGuest,
+  getRuntimeGuest,
+  restoreTransportState,
+  snapshotTransportState,
+} from './boot'
 import { createGirderHost } from './host'
 import { ControlActor, type CtlAction } from './control'
 import { WorkerActor } from './tier-w'
@@ -319,7 +324,31 @@ export class BrowserRuntime {
    *  simply never yield through the wrapper — no cost.
    */
   private async instantiate(name: string, spec: SpawnSpec, incarnation: bigint): Promise<ActorExports> {
-    const boot = await getRuntimeGuest()
+    // Loop-actors get their own runtime-guest so their long-lived JSPI
+    // stack (parked on host.recv, resumed to call host.reply) doesn't
+    // share the runtime-guest wasm's shadow stack with an in-flight
+    // turn-actor's dispatch. Two live JSPI stacks in the same wasm
+    // instance corrupt each other via `__stack_pointer`. See
+    // `memory/loop-recv-reply-shadow-stack.md` and `boot.ts`
+    // `bootFreshRuntimeGuest` for the full rationale.
+    //
+    // Bracket the WHOLE spawn (boot + parseComponent + instantiateWithImports
+    // + init) with a transport snapshot/restore so the fresh driver's
+    // `hostCreateHostFunc` mints — which fire inside `instantiateWithImports`
+    // when wit-bindgen resolves the actor's imports — capture the fresh
+    // driver's transport state at mint time (per wasmos-browser
+    // `createHostFuncCommon`). Restoring after actor setup lets subsequent
+    // shared-driver mints route back to the shared runtime-guest.
+    const savedTransport = spec.kind === 'loop' ? snapshotTransportState() : null
+    try {
+      return await this.instantiateBody(name, spec, incarnation)
+    } finally {
+      if (savedTransport) restoreTransportState(savedTransport)
+    }
+  }
+
+  private async instantiateBody(name: string, spec: SpawnSpec, incarnation: bigint): Promise<ActorExports> {
+    const boot = spec.kind === 'loop' ? await bootFreshRuntimeGuest() : await getRuntimeGuest()
     const host = createGirderHost(name, {
       incarnation: { hi: 0n, lo: incarnation },
       onSend: (to, type, payload) => this.deliver(to, this.envelope(name, to, type, payload)),
