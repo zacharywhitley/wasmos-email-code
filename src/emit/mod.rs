@@ -4611,6 +4611,260 @@ mod tests {
         );
     }
 
+    // ─────────────────────────────────────────────────────────────────
+    // Would-be-defect #12 witnesses. Locks the sibling-instance alias
+    // emission landed in commit 1f9bfe2 (Touch-point C-follow) with
+    // runtime defense-in-depth partner 9c0aa42. Before the fix,
+    // `_bridgeEndpoint`'s fallback scan resolved handles by number
+    // alone across sibling instances that share a scheduler — handles
+    // are per-scheduler and collide across sibling core-instances
+    // (fixture 47-runtime: pair-A on `_instances[0]` and pair-B on
+    // `_instances[4]`, both holding handles 1 and 2). The fix aliases
+    // every sibling core-instance in each scope to the same scheduler
+    // literal in the emitted `_schedulers` Map so the initial
+    // `_schedulers.get(srcInstance)` succeeds by identity and never
+    // falls through to the ambiguous fallback scan.
+    //
+    // Previously only round-trip fixtures 45 / 46 / 47 covered this
+    // invariant (implicit — the round-trip either worked or failed).
+    // These witnesses give the invariant direct emit-side and
+    // snapshot-side attestation so a refactor that regressed the
+    // aliasing would trip a Layer-1 test rather than silently corrupt
+    // handle routing.
+    // ─────────────────────────────────────────────────────────────────
+
+    /// Fixup-8 defect #12 witness — emit-side lint. Asserts that
+    /// transpile.rs still carries the sibling-alias emission loop
+    /// inside the scheduler-map block: iterate the scope's core-
+    /// instances, skip the primary (`sib_g == prim.global_ci`), and
+    /// emit `_schedulers.set(_instances[SIB], _schedulers.get(_instances[PRIM]))`
+    /// for every non-primary sibling. Refutes: aliasing removed or
+    /// regressed to per-instance-unique-scheduler emission.
+    #[test]
+    fn p3_c8_runtime_fixup_8_defect_12_witness_sibling_alias_emit() {
+        let src = include_str!("transpile.rs");
+        // Landmark comment planted by 1f9bfe2 identifying the alias
+        // block. A refactor that renames or removes it should trip
+        // this probe first.
+        assert!(
+            src.contains("Touch-point C-follow"),
+            "C8-runtime-fixup-8 defect-#12 regressed: `Touch-point C-follow` comment landmark missing from transpile.rs \
+             (marks the sibling-alias emission block introduced by 1f9bfe2)"
+        );
+        // The alias-emission format string itself. The `sib_g` /
+        // `prim_g` placeholder names are load-bearing witnesses that
+        // the loop still distinguishes sibling from primary indices.
+        assert!(
+            src.contains(
+                "_schedulers.set(_instances[{sib_g}], _schedulers.get(_instances[{prim_g}]));"
+            ),
+            "C8-runtime-fixup-8 defect-#12 regressed: sibling-alias emit template \
+             `_schedulers.set(_instances[{{sib_g}}], _schedulers.get(_instances[{{prim_g}}]));` missing"
+        );
+        // Skip-primary guard — the `continue` that prevents a self-
+        // alias `_schedulers.set(_instances[N], _schedulers.get(_instances[N]))`
+        // from being emitted. If this guard breaks, snapshot diffs
+        // would appear on every fixture with a multi-instance scope.
+        assert!(
+            src.contains("if sib_g == prim.global_ci {"),
+            "C8-runtime-fixup-8 defect-#12 regressed: sibling-alias skip-primary guard \
+             `if sib_g == prim.global_ci` missing (self-alias would leak into snapshots)"
+        );
+        // The sibling loop is driven by `scope.core_instances.len()`
+        // — a refactor that iterates something else (e.g. only the
+        // primary's own index range) would break sibling coverage.
+        assert!(
+            src.contains("for local_idx in 0..scope.core_instances.len() {"),
+            "C8-runtime-fixup-8 defect-#12 regressed: sibling loop must range over \
+             `scope.core_instances.len()` to cover every sibling in the scope"
+        );
+    }
+
+    /// Fixup-8 defect #12 witness — snapshot spot-check on fixture 45.
+    /// Asserts that the emitted `_schedulers` block references at
+    /// least one scheduler through both a `_makeScheduler(…)` create
+    /// call AND a `_schedulers.get(_instances[N])` sibling-alias call
+    /// — the invariant: distinct-instance-count-per-scheduler ≥ 2 for
+    /// at least one scheduler. Refutes: alias emission dropped so the
+    /// snapshot regresses to one-instance-per-scheduler.
+    #[test]
+    fn p3_c8_runtime_fixup_8_defect_12_witness_snapshot_sibling_alias() {
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/45-composed-async/root.mjs"
+        ))
+        .expect("read tests/expected/45-composed-async/root.mjs");
+        // Fixture 45's scope c1 has three sibling core-instances (1,
+        // 2, 3) with `_instances[3]` as primary; the alias lines are
+        // deterministic in that snapshot.
+        let alias_a = "_schedulers.set(_instances[1], _schedulers.get(_instances[3]));";
+        let alias_b = "_schedulers.set(_instances[2], _schedulers.get(_instances[3]));";
+        assert!(
+            snap.contains(alias_a),
+            "45-composed-async snapshot must carry sibling-alias line `{alias_a}` \
+             (Touch-point C-follow, defect-#12 witness)"
+        );
+        assert!(
+            snap.contains(alias_b),
+            "45-composed-async snapshot must carry sibling-alias line `{alias_b}` \
+             (Touch-point C-follow, defect-#12 witness)"
+        );
+        // Invariant check — a self-alias `_schedulers.set(_instances[N],
+        // _schedulers.get(_instances[N]))` would signal that the skip-
+        // primary guard broke. Scan every scheduler-set line and refute
+        // any self-alias.
+        for line in snap.lines() {
+            let trimmed = line.trim_start();
+            if !trimmed.starts_with("_schedulers.set(_instances[") {
+                continue;
+            }
+            // Extract `set(_instances[X]` and `get(_instances[Y]` and
+            // fail if X == Y and this is a get-form alias line.
+            if !trimmed.contains("_schedulers.get(_instances[") {
+                continue;
+            }
+            let set_idx = trimmed
+                .strip_prefix("_schedulers.set(_instances[")
+                .and_then(|s| s.split(']').next())
+                .expect("parse set index");
+            let get_idx = trimmed
+                .split("_schedulers.get(_instances[")
+                .nth(1)
+                .and_then(|s| s.split(']').next())
+                .expect("parse get index");
+            assert_ne!(
+                set_idx, get_idx,
+                "self-alias detected in 45-composed-async snapshot: `{line}` \
+                 — skip-primary guard `if sib_g == prim.global_ci` must be broken"
+            );
+        }
+    }
+
+    /// Fixup-8 defect #12 witness — snapshot spot-check on fixture
+    /// 47-composed-async-record-12-runtime, the fixture that most
+    /// clearly demonstrates the sibling-aliasing invariant: two
+    /// distinct primary schedulers each with multiple sibling aliases.
+    /// Locks the multi-scope shape (two scopes c0/c1 with primaries
+    /// _instances[0] and _instances[4], each with ≥ 3 sibling aliases).
+    /// This is the exact shape whose handle-collision defect motivated
+    /// the fix — pair-A lives on scope c0's primary and pair-B on scope
+    /// c1's primary, both holding handles {1, 2}.
+    #[test]
+    fn p3_c8_runtime_fixup_8_defect_12_witness_snapshot_multi_scope_alias_family() {
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/47-composed-async-record-12-runtime/root.mjs"
+        ))
+        .expect("read tests/expected/47-composed-async-record-12-runtime/root.mjs");
+        // Scope c0: primary _instances[0] with siblings 1, 2, 3.
+        for sib in [1u32, 2, 3] {
+            let line = format!(
+                "_schedulers.set(_instances[{sib}], _schedulers.get(_instances[0]));"
+            );
+            assert!(
+                snap.contains(&line),
+                "47-runtime snapshot must alias sibling _instances[{sib}] to scope-c0 primary _instances[0]: expected `{line}`"
+            );
+        }
+        // Scope c1: primary _instances[4] with siblings 5, 6, 7, 8.
+        for sib in [5u32, 6, 7, 8] {
+            let line = format!(
+                "_schedulers.set(_instances[{sib}], _schedulers.get(_instances[4]));"
+            );
+            assert!(
+                snap.contains(&line),
+                "47-runtime snapshot must alias sibling _instances[{sib}] to scope-c1 primary _instances[4]: expected `{line}`"
+            );
+        }
+        // Both primaries must be created via `_makeScheduler` (not
+        // aliased to something else). Locks that the two scopes each
+        // have their own Scheduler literal — aliasing pair-A and
+        // pair-B together would silently re-introduce the handle
+        // collision at the primary layer.
+        assert!(
+            snap.contains(
+                "_schedulers.set(_instances[0], _makeScheduler(_instances[0],"
+            ),
+            "47-runtime snapshot must create the scope-c0 primary scheduler via _makeScheduler(_instances[0], …)"
+        );
+        assert!(
+            snap.contains(
+                "_schedulers.set(_instances[4], _makeScheduler(_instances[4],"
+            ),
+            "47-runtime snapshot must create the scope-c1 primary scheduler via _makeScheduler(_instances[4], …)"
+        );
+        // Cross-scope disjointness — no sibling in scope c0 (indices
+        // 1..=3) may alias to the scope-c1 primary (_instances[4]), and
+        // vice versa. Locks the per-scope aliasing discipline.
+        for sib in [1u32, 2, 3] {
+            let cross = format!(
+                "_schedulers.set(_instances[{sib}], _schedulers.get(_instances[4]));"
+            );
+            assert!(
+                !snap.contains(&cross),
+                "47-runtime snapshot must NOT cross-alias scope-c0 sibling _instances[{sib}] to scope-c1 primary _instances[4]"
+            );
+        }
+        for sib in [5u32, 6, 7, 8] {
+            let cross = format!(
+                "_schedulers.set(_instances[{sib}], _schedulers.get(_instances[0]));"
+            );
+            assert!(
+                !snap.contains(&cross),
+                "47-runtime snapshot must NOT cross-alias scope-c1 sibling _instances[{sib}] to scope-c0 primary _instances[0]"
+            );
+        }
+    }
+
+    /// Fixup-8 defect #12 witness — cross-scope trampoline call sites
+    /// depend on `_schedulers.get(_instances[N])` returning the correct
+    /// scheduler by identity even when N is a SIBLING (not a primary).
+    /// Locks fixture 47-runtime, which is the shape whose handle-
+    /// collision defect motivated the fix: two scopes with two pairs
+    /// (pair-A / pair-B) each holding handles {1, 2}, and a
+    /// `_bridgeEndpoint` call site whose src or dst names a sibling
+    /// (`_instances[8]` is the scope-c1 module-1 sibling, aliased
+    /// to primary `_instances[4]`). Without the sibling-alias
+    /// emission, `_lookupScheduler(_schedulers, _instances[8])` would
+    /// miss and fall through to the ambient `_scheduler`, silently
+    /// routing to the wrong scope.
+    #[test]
+    fn p3_c8_runtime_fixup_8_defect_12_witness_snapshot_call_site_uses_sibling() {
+        let snap = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/expected/47-composed-async-record-12-runtime/root.mjs"
+        ))
+        .expect("read tests/expected/47-composed-async-record-12-runtime/root.mjs");
+        // `_instances[8]` is scope-c1 module-1 — a sibling of primary
+        // `_instances[4]`. The dst-side `_lookupScheduler` at the
+        // `do-work` trampoline resolves it, and `_bridgeEndpoint`
+        // names it as dstInstance. Both call sites depend on the
+        // alias `_schedulers.set(_instances[8], _schedulers.get(_instances[4]))`
+        // being present so `_schedulers.get(_instances[8])` returns
+        // scope-c1's scheduler by identity.
+        assert!(
+            snap.contains("_lookupScheduler(_schedulers, _instances[8])"),
+            "47-runtime snapshot must carry `_lookupScheduler(_schedulers, _instances[8])` \
+             at the do-work trampoline — the dst-side lookup that exercises the sibling alias"
+        );
+        assert!(
+            snap.contains("_bridgeEndpoint(_schedulers, _instances[8],"),
+            "47-runtime snapshot must carry `_bridgeEndpoint(_schedulers, _instances[8], …)` \
+             — the src-side call that hands a sibling instance to the bridge"
+        );
+        // Cross-check: `_instances[8]` is NOT a primary — it must not
+        // appear as the first argument to `_makeScheduler` (only the
+        // primary indices 0 and 4 create schedulers). If a refactor
+        // accidentally promoted _instances[8] to primary, snapshots
+        // would diverge and the aliasing invariant would be lost.
+        assert!(
+            !snap.contains("_makeScheduler(_instances[8],"),
+            "47-runtime snapshot must NOT create `_makeScheduler(_instances[8], …)` \
+             — _instances[8] is a scope-c1 sibling and must reach its scheduler via the alias, \
+             not by creating a distinct scheduler"
+        );
+    }
+
     #[test]
     fn p3_c6e_future_new_dispatch_fail_louds_when_walker_misses() {
         // C6e — the resolver walker is live, but a walker-miss (target
