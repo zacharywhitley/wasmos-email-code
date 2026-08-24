@@ -489,3 +489,91 @@ fn composed_async_record_12_transpile_ok() {
         "emitted bindings must register per-instance schedulers"
     );
 }
+
+// Phase C C8-runtime-fixup-9 — String round-trip. First fixture where
+// the `_liftFuture` bridged-endpoint fallback path (landed in fixup-8)
+// actually executes end-to-end with a pointer-carrying payload — the
+// `deserialize` closure emitted for `WitPrimType::String` (replaces
+// fixup-8's fail-loud throw stub) is what lifts the `(ptr, len)`
+// header at the scheduler's scratch offset into a JS string. Fixture
+// 48-composed-async-string-runtime's producer WAT writes ASCII `"hello"`
+// into its own memory + hands it across the bridge; the JS driver
+// asserts the resolved payload equals `"hello"` AND that the fallback
+// counter (Q4 permanent instrumentation) fired at least once — refuting
+// a silent regression where the fast _futureTable path would mask the
+// entire lift arm from coverage.
+//
+// See docs/design-async-phase-c8-runtime-fixup-9.md §4 Touch-point D +
+// §8 (fixture activation plan) + §12 (BRANCH-A landing acceptance).
+#[test]
+fn composed_async_string_round_trip() {
+    let node = match which("node") {
+        Some(p) => p,
+        None => {
+            eprintln!("skip: no `node` on PATH");
+            return;
+        }
+    };
+    let wasm_path = manifest_dir()
+        .join("tests/fixtures/wasm/48-composed-async-string-runtime.wasm");
+    if !wasm_path.exists() {
+        eprintln!(
+            "skip: fixture 48-composed-async-string-runtime .wasm missing at {} \
+             (regenerate via `wasm-tools parse tests/fixtures/wat/48-composed-async-string-runtime.wat -o {}`)",
+            wasm_path.display(),
+            wasm_path.display()
+        );
+        return;
+    }
+    let bytes = std::fs::read(&wasm_path).expect("read 48-runtime.wasm");
+    let js = transpile_component_with_options(&bytes, EmitOptions::default())
+        .expect("transpile 48-runtime");
+
+    // Layout-independent guardrails — mirror the scalar/record siblings.
+    assert!(
+        js.contains("_bridgeEndpoint(_schedulers,"),
+        "emitted 48-runtime bindings must contain a _bridgeEndpoint call site \
+         (got {} bytes)",
+        js.len()
+    );
+    assert!(
+        js.contains("deserialize: (m, ptr) => _liftString(m, ptr)"),
+        "emitted 48-runtime bindings must carry the fixup-9 String \
+         `deserialize: (m, ptr) => _liftString(m, ptr)` arm"
+    );
+    let scheduler_set_count = js.matches("_schedulers.set(_instances[").count();
+    assert!(
+        scheduler_set_count >= 2,
+        "emitted bindings must register at least 2 per-instance schedulers; \
+         got {scheduler_set_count}"
+    );
+
+    let tmp_dir = std::env::temp_dir().join("wit-js-bindgen-c8-fixup-9-roundtrip");
+    std::fs::create_dir_all(&tmp_dir).expect("create tmp dir");
+    let mjs = tmp_dir.join("48-runtime.mjs");
+    std::fs::write(&mjs, &js).expect("write emitted .mjs");
+
+    let driver = manifest_dir()
+        .join("tests/roundtrip/run-composed-async-string.mjs");
+    if !driver.exists() {
+        eprintln!("skip: driver script missing at {}", driver.display());
+        return;
+    }
+
+    let out = Command::new(&node)
+        .arg(&driver)
+        .arg(&mjs)
+        .output()
+        .expect("spawn node");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "C8-runtime-fixup-9 round-trip failed (exit {:?}):\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        stdout.contains("ROUNDTRIP_OK hello"),
+        "expected `ROUNDTRIP_OK hello` sentinel:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}
