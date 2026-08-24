@@ -5105,6 +5105,153 @@ mod tests {
         );
     }
 
+    /// Batch 13 arc B — JS_RUNTIME comment-line linter. Guards against
+    /// documentation drift: every `_helperName` identifier referenced
+    /// from a full-line `//` comment inside JS_RUNTIME MUST resolve to
+    /// something. Concretely, the identifier must EITHER be defined /
+    /// used elsewhere on a non-comment line inside JS_RUNTIME, OR
+    /// appear somewhere in `src/emit/mod.rs` / `src/emit/transpile.rs`
+    /// (which covers per-emission symbols like `_instances`,
+    /// `_scopeMem`, `_schedulers`, `_bag`, ...that JS_RUNTIME's
+    /// helpers close over at runtime but are spelled by the emitter,
+    /// plus symbols defined in sibling runtime constants such as
+    /// `_waitables` from JS_P3_SCHEDULER, plus prose references in
+    /// Rust doc-comments to symbols named in other layers).
+    ///
+    /// The identifier regex is `_[a-zA-Z][a-zA-Z0-9_]*`, restricted by
+    /// a "prev char must not be a word char" boundary check so that
+    /// `HANDLE_TABLES` doesn't spuriously match `_TABLES` and
+    /// `cabi_realloc` doesn't spuriously match `_realloc`.
+    ///
+    /// Only FULL-line comments (leading whitespace + `//`) are parsed;
+    /// end-of-line comments after code are skipped as too noisy.
+    ///
+    /// A failure surfaces as a multi-line panic listing every
+    /// `(JS_RUNTIME line-number, identifier, comment snippet)`.
+    /// Historical resolutions:
+    ///   * comment referenced an outer-context symbol → allowlist
+    ///     scan of emit/mod.rs + transpile.rs catches it;
+    ///   * comment referenced a truly stale helper → update or
+    ///     delete the comment in `src/marshal.rs` JS_RUNTIME body.
+    #[test]
+    fn js_runtime_comments_must_reference_defined_helpers() {
+        // Word-boundary-aware extractor for `_[a-zA-Z][a-zA-Z0-9_]*`
+        // identifiers. Iterates bytes but only slices at ASCII
+        // boundaries (identifier bytes are all ASCII by construction).
+        fn is_word_cont(b: u8) -> bool {
+            b.is_ascii_alphanumeric() || b == b'_'
+        }
+        fn extract_idents(line: &str) -> Vec<String> {
+            let bytes = line.as_bytes();
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'_' {
+                    let wb = i == 0 || !is_word_cont(bytes[i - 1]);
+                    if wb && i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
+                        let start = i;
+                        i += 2;
+                        while i < bytes.len() && is_word_cont(bytes[i]) {
+                            i += 1;
+                        }
+                        out.push(line[start..i].to_string());
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            out
+        }
+
+        let rt = crate::marshal::JS_RUNTIME;
+
+        // Defined set — every `_ident` that appears on any NON-comment
+        // line inside JS_RUNTIME. Using "appears anywhere in code"
+        // (not just definition-shaped patterns like `function _x(`,
+        // `const _x`, `_x:`, `_x =`) is a superset that is simpler and
+        // still catches drift: a stale name usually doesn't appear
+        // anywhere in the runtime code either, so this stays strict
+        // where it matters while dodging brittle definition parsing.
+        let mut defined: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for line in rt.lines() {
+            let stripped = line.trim_start();
+            if stripped.starts_with("//") {
+                continue;
+            }
+            for ident in extract_idents(line) {
+                defined.insert(ident);
+            }
+        }
+
+        // Outer-context allowlist — scan the two large emitter source
+        // files for any `_ident` occurrence. Deliberately not limited
+        // to quoted-string literals: a prose reference in a Rust doc
+        // comment (e.g. `*mut _XRep<T>`) is still evidence the symbol
+        // is known to some layer of the system. The failure mode we
+        // guard against — a comment naming `_totallyFakeHelper` after
+        // a rename — is IMMUNE to this widening because a stale name
+        // won't appear in either source file post-refactor.
+        //
+        // Alternative considered and rejected: restrict the scan to
+        // `"..."` string literals only. That would be marginally
+        // stricter but adds parser complexity (multi-line raw strings,
+        // escapes, format!() interpolation) with negligible benefit —
+        // the false-negative window it closes is smaller than the
+        // false-positive window it opens for legitimately-referenced
+        // symbols that happen to be named only in Rust prose.
+        let emit_mod_src = include_str!("mod.rs");
+        let transpile_src = include_str!("transpile.rs");
+        for source in [emit_mod_src, transpile_src] {
+            for line in source.lines() {
+                for ident in extract_idents(line) {
+                    defined.insert(ident);
+                }
+            }
+        }
+
+        // Collect violations.
+        let mut violations: Vec<(usize, String, String)> = Vec::new();
+        for (idx, line) in rt.lines().enumerate() {
+            let stripped = line.trim_start();
+            if !stripped.starts_with("//") {
+                continue;
+            }
+            let lineno = idx + 1;
+            let mut on_line: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            for ident in extract_idents(line) {
+                if defined.contains(&ident) {
+                    continue;
+                }
+                if on_line.insert(ident.clone()) {
+                    violations.push((lineno, ident, line.trim().to_string()));
+                }
+            }
+        }
+
+        if !violations.is_empty() {
+            let mut msg = String::from(
+                "\nJS_RUNTIME comment-line linter flagged references to undefined helpers.\n\n\
+                 Each violation is a full-line `//` comment inside `pub const JS_RUNTIME`\n\
+                 (src/marshal.rs) that names an identifier matching\n\
+                 `_[a-zA-Z][a-zA-Z0-9_]*` (word-boundary respected) which is:\n\
+                   * NOT used on any non-comment line inside JS_RUNTIME, AND\n\
+                   * NOT mentioned anywhere in src/emit/mod.rs or src/emit/transpile.rs.\n\n\
+                 This usually means a helper was renamed or removed by a refactor and\n\
+                 the referring comment drifted stale. To resolve:\n\
+                   * update or delete the offending comment in src/marshal.rs, OR\n\
+                   * if the identifier is a legitimate outer-context symbol, ensure\n\
+                     the emitter (mod.rs / transpile.rs) mentions it (a string literal\n\
+                     inside a Rust format!/write! or a Rust source mention both suffice).\n\n\
+                 Violations (JS_RUNTIME line number, identifier, comment snippet):\n"
+            );
+            for (lineno, ident, snip) in &violations {
+                msg.push_str(&format!("  L{lineno:>4}  {ident:<28}  |  {snip}\n"));
+            }
+            panic!("{}", msg);
+        }
+    }
+
     #[test]
     fn p3_c6e_future_new_dispatch_fail_louds_when_walker_misses() {
         // C6e — the resolver walker is live, but a walker-miss (target
