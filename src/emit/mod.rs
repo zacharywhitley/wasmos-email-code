@@ -6629,4 +6629,289 @@ mod tests {
         assert!(!snap.contains("_bag[\"produce\"] = ((_fn) => (..._a) => _fn(..._a))"),
                 "C6m §Q7: fixture 45's identity-shim regression is CLOSED — the `_bag[\"produce\"]` slot must not degrade to Phase 2g identity shim");
     }
+
+    /// Batch 13 arc A — fixture-naming linter (doc-hygiene guard).
+    ///
+    /// Refuses bare `\d\d-runtime` shorthand tokens in `docs/**.md` that
+    /// do not resolve to any real fixture, expected-snapshot directory,
+    /// or round-trip blob. The shorthand is systematically ambiguous:
+    /// `45-runtime` is a genuine wasmtime round-trip blob at
+    /// `tests/fixtures/wat/45-runtime.wat`, but the composed-async
+    /// counterparts (`46-composed-async-record-pod-runtime`,
+    /// `47-composed-async-record-12-runtime`, …) share the same
+    /// `NN-…-runtime` prefix+suffix compression — so the same shorthand
+    /// spelling could point at either family. Batch 12 discovered a
+    /// concrete instance of this mis-attribution: the two-pair sibling
+    /// topology was five times blamed on `45-runtime` when it actually
+    /// lives in `47-composed-async-record-12-runtime` (commit `501159d`).
+    /// This linter refuses new bare shorthands that don't resolve to any
+    /// existing fixture family, forcing authors to spell the specific
+    /// fixture name (mirroring the batch-12 correction).
+    ///
+    /// Resolution set is precomputed once and contains every
+    /// `\d\d-runtime` token derivable from:
+    ///   * `tests/fixtures/wat/*.wat` and `tests/fixtures/wasm/*.wasm`
+    ///     basenames — captures `45-runtime` directly.
+    ///   * Subdirectory names under `tests/fixtures/` and `tests/expected/`.
+    ///   * `\b\d\d-runtime\b` substrings within any of the above names —
+    ///     captures `12-runtime` inside `47-composed-async-record-12-runtime`.
+    ///   * The `<NN>-runtime` compression derived from names matching
+    ///     `^(\d\d)-.+-runtime$` — captures `47-runtime` from
+    ///     `47-composed-async-record-12-runtime` and `46-runtime` from
+    ///     `46-composed-async-record-pod-runtime`.
+    ///
+    /// Skips content inside triple-backtick fenced code blocks
+    /// (illustrative, not authoritative — matches the batch-12 policy
+    /// of leaving code-example references alone).
+    ///
+    /// Disambiguation escape hatch: if the current line or either of
+    /// the two preceding lines contains a `tests/(fixtures|expected)/<name>`
+    /// path fragment whose `<name>` contains the flagged token as a
+    /// substring, the reference is treated as resolved (the surrounding
+    /// path pins the referent).
+    #[test]
+    fn docs_must_not_reference_nonexistent_runtime_fixtures() {
+        use std::collections::HashSet;
+        use std::path::{Path, PathBuf};
+
+        // --- helpers (all-ASCII regex `\b\d\d-runtime\b`, no dep) -----------
+
+        fn is_word(b: u8) -> bool {
+            b.is_ascii_alphanumeric() || b == b'_'
+        }
+
+        // Find every match of `\b\d\d-runtime\b` in `haystack`. Returns
+        // `(byte_offset_of_first_digit, token_string)`.
+        fn find_shorthand_matches(haystack: &str) -> Vec<(usize, String)> {
+            let bytes = haystack.as_bytes();
+            let needle = b"-runtime";
+            let n = bytes.len();
+            let mut hits = Vec::new();
+            if n < 2 + needle.len() {
+                return hits;
+            }
+            let mut i = 0;
+            while i + needle.len() <= n {
+                if &bytes[i..i + needle.len()] == needle
+                    && i >= 2
+                    && bytes[i - 2].is_ascii_digit()
+                    && bytes[i - 1].is_ascii_digit()
+                {
+                    let before_ok = i == 2 || !is_word(bytes[i - 3]);
+                    let after_ok =
+                        i + needle.len() == n || !is_word(bytes[i + needle.len()]);
+                    if before_ok && after_ok {
+                        hits.push((
+                            i - 2,
+                            std::str::from_utf8(&bytes[i - 2..i + needle.len()])
+                                .expect("ascii slice")
+                                .to_string(),
+                        ));
+                    }
+                }
+                i += 1;
+            }
+            hits
+        }
+
+        // Populate `set` with every `\d\d-runtime` shorthand derivable
+        // from `name`: substring matches AND prefix+suffix compression.
+        fn absorb_name(name: &str, set: &mut HashSet<String>) {
+            for (_, tok) in find_shorthand_matches(name) {
+                set.insert(tok);
+            }
+            let bytes = name.as_bytes();
+            let suffix = b"-runtime";
+            if bytes.len() >= 3 + suffix.len()
+                && bytes[0].is_ascii_digit()
+                && bytes[1].is_ascii_digit()
+                && bytes[2] == b'-'
+                && bytes.ends_with(suffix)
+            {
+                set.insert(format!("{}-runtime", &name[..2]));
+            }
+        }
+
+        // Extract `<name>` from every `tests/(fixtures|expected)/<name>`
+        // fragment in `haystack`. Used for the nearby-path disambiguation.
+        fn path_fragment_names(haystack: &str) -> Vec<String> {
+            let mut out = Vec::new();
+            let bytes = haystack.as_bytes();
+            for anchor in ["tests/fixtures/", "tests/expected/"] {
+                let anchor_b = anchor.as_bytes();
+                if bytes.len() < anchor_b.len() {
+                    continue;
+                }
+                let mut i = 0;
+                while i + anchor_b.len() <= bytes.len() {
+                    if &bytes[i..i + anchor_b.len()] == anchor_b {
+                        let start = i + anchor_b.len();
+                        let mut end = start;
+                        while end < bytes.len() {
+                            let c = bytes[end];
+                            if !(c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+                                break;
+                            }
+                            end += 1;
+                        }
+                        if end > start {
+                            out.push(
+                                std::str::from_utf8(&bytes[start..end])
+                                    .expect("ascii fragment")
+                                    .to_string(),
+                            );
+                        }
+                        i = end.max(i + 1);
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            out
+        }
+
+        // Recursive markdown walker (no walkdir dep).
+        fn walk_md(root: &Path, out: &mut Vec<PathBuf>) {
+            let iter = match std::fs::read_dir(root) {
+                Ok(x) => x,
+                Err(_) => return,
+            };
+            for entry in iter.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk_md(&path, out);
+                } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
+                    out.push(path);
+                }
+            }
+        }
+
+        // --- (1) build resolution set ---------------------------------------
+
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let mut resolution: HashSet<String> = HashSet::new();
+
+        for (subdir, ext) in [
+            ("tests/fixtures/wat", "wat"),
+            ("tests/fixtures/wasm", "wasm"),
+        ] {
+            let dir = manifest.join(subdir);
+            if !dir.exists() {
+                continue;
+            }
+            for entry in std::fs::read_dir(&dir)
+                .expect("read fixtures wat/wasm dir")
+                .flatten()
+            {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some(ext) {
+                    continue;
+                }
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    absorb_name(stem, &mut resolution);
+                }
+            }
+        }
+        for subdir in ["tests/fixtures", "tests/expected"] {
+            let dir = manifest.join(subdir);
+            if !dir.exists() {
+                continue;
+            }
+            for entry in std::fs::read_dir(&dir)
+                .expect("read fixture / expected root")
+                .flatten()
+            {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                if let Some(name) = entry.file_name().to_str() {
+                    absorb_name(name, &mut resolution);
+                }
+            }
+        }
+
+        // --- (2) walk docs/**.md and collect violations ---------------------
+
+        let docs_root = manifest.join("docs");
+        let mut md_files = Vec::new();
+        if docs_root.exists() {
+            walk_md(&docs_root, &mut md_files);
+        }
+        md_files.sort();
+
+        let mut violations: Vec<String> = Vec::new();
+
+        for path in &md_files {
+            let body = match std::fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            let lines: Vec<&str> = body.lines().collect();
+            let mut in_fence = false;
+            for (idx, line) in lines.iter().enumerate() {
+                // Fence toggle — a line whose first non-whitespace is
+                // ``` opens OR closes the fenced block. Track state
+                // linearly per file (the spec's "track fence state per
+                // file" requirement).
+                if line.trim_start().starts_with("```") {
+                    in_fence = !in_fence;
+                    continue;
+                }
+                if in_fence {
+                    continue;
+                }
+                let hits = find_shorthand_matches(line);
+                if hits.is_empty() {
+                    continue;
+                }
+                // Nearby-path disambiguation: gather full path fragments
+                // from current line + up to two preceding lines. A full
+                // path is a full path even if it lives inside a fence, so
+                // we don't guard on `in_fence` for the lookback slice.
+                let mut nearby: Vec<String> = Vec::new();
+                for back in 0..=2 {
+                    if idx >= back {
+                        nearby.extend(path_fragment_names(lines[idx - back]));
+                    }
+                }
+                for (_, tok) in hits {
+                    if resolution.contains(&tok) {
+                        continue;
+                    }
+                    if nearby.iter().any(|n| n.contains(&tok)) {
+                        continue;
+                    }
+                    // Multi-byte-safe context trim to 120 chars.
+                    let trimmed = line.trim();
+                    let context: String = trimmed.chars().take(120).collect();
+                    let rel = path
+                        .strip_prefix(&manifest)
+                        .unwrap_or(path.as_path());
+                    violations.push(format!(
+                        "  {}:{}: bare `{}` does not resolve — line: {}",
+                        rel.display(),
+                        idx + 1,
+                        tok,
+                        context
+                    ));
+                }
+            }
+        }
+
+        assert!(
+            violations.is_empty(),
+            "batch 13 arc A doc-hygiene guard: {n} bare `NN-runtime` \
+             shorthand token(s) in `docs/**.md` do not resolve to any \
+             fixture / expected directory / round-trip blob (mirrors the \
+             batch-12 correction in commit 501159d):\n{list}\n\
+             Fix by spelling the specific fixture (e.g. \
+             `48-composed-async-string-runtime` in place of bare \
+             `48-runtime`) or by adding the full \
+             `tests/(fixtures|expected)/<name>/…` path on the same or one \
+             of the two preceding lines.",
+            n = violations.len(),
+            list = violations.join("\n"),
+        );
+    }
 }

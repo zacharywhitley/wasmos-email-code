@@ -52,7 +52,7 @@ Any regression in **Q2 of the C6j audit** (the "silently corrupt when srcMem ≠
 Fixtures 46 (POD aggregate 8-byte) and 47 (POD aggregate 12-byte) exercise the same `_copyBytes` fallback path with larger `_elSize` — additive coverage, deferred to a C8-stacking follow-on. Fixture 48 (`future<string>` pointer) exercises the pump's `copyCross` branch (invoking the emitted `_copyString`) — the crown-jewel test but structurally identical to 45 modulo the pump's if-branch. Recommend stacking as:
 - **C8 (this arc):** fixture 45 only → proves the pump wiring and Node harness pattern.
 - **C8-stacking-a (follow-up):** add 46-runtime + 47-runtime → prove POD-aggregate `_copyBytes` fallback at 8 and 12 bytes.
-- **C8-stacking-b (follow-up):** add 48-runtime → prove `copyCross` → `_copyString` executes with a real UTF-8 body allocation via `dstRealloc`.
+- **C8-stacking-b (follow-up):** add `48-composed-async-string-runtime` (planned) → prove `copyCross` → `_copyString` executes with a real UTF-8 body allocation via `dstRealloc`.
 - **C8b (parallel follow-up):** shell to `wasmtime run --invoke` as reference host; byte-compare observed outputs.
 
 Splitting keeps each arc's LoC bound tight (≤ 400 lines) and every arc's failure mode narrow.
@@ -683,7 +683,7 @@ None of these six items are "regressions" — items 2-5 are theoretical or laten
 
 - **C8-stacking-a: fixture 46-runtime + 47-runtime.** Author functional companions for the POD-aggregate 8-byte and 12-byte payload fixtures. Each ~120 LoC WAT + one Rust test (~40 LoC delta on `tests/roundtrip.rs`). Exercises the pump's `_copyBytes` fallback at `size=8` and `size=12` respectively — refutes any regression in C6i's dynamic scratch (Fence #16) at execution time. Scope: ~300 LoC total.
 
-- **C8-stacking-b: fixture 48-runtime.** Author a functional companion for the `future<string>` payload fixture. Exercises the pump's `copyCross` → `_copyString` branch with a real UTF-8 body copied across two `dstRealloc` allocations. The crown-jewel test that proves C6j's pointer-type contract executes end-to-end. Scope: ~200 LoC.
+- **C8-stacking-b: fixture `48-composed-async-string-runtime` (planned).** Author a functional companion for the `future<string>` payload fixture. Exercises the pump's `copyCross` → `_copyString` branch with a real UTF-8 body copied across two `dstRealloc` allocations. The crown-jewel test that proves C6j's pointer-type contract executes end-to-end. Scope: ~200 LoC.
 
 - **C8-stacking-c: writable-future direction.** Fixture 45 exercises `future.readable`; a mirror fixture where the do-work signature is `async func(fut: future<u32>) -> u32` (consumer reads a caller-supplied future) exercises the `future.writable` side of the pump loop (Q6 item 5). Scope: ~200 LoC.
 
@@ -758,4 +758,4 @@ An end-to-end round-trip test that surfaces a latent bug in a scope-fenced arc h
   * **C8-emit-fixup** — fix `extract_instance_indices` spurious self-dep (option (a) or (b) above). Un-ignore the round-trip test (verify it now advances past transpile and produces the WAT bug's error before landing).
   * **C8-wat-fixup** — retarget canon intrinsic memory bindings in `45-runtime.wat`; regenerate `.wasm`. Un-ignore the round-trip test if C8-emit-fixup is already landed (verify it now produces `ROUNDTRIP_OK 42`).
   * **C8-emit-fixup + C8-wat-fixup can land in either order.** Whichever lands second removes the last blocker on the un-ignore.
-  * (Previously deferred: C8-stacking-a/b/c fixtures 46/47/48-runtime; C8b wasmtime reference-host cross-check. Still deferred.)
+  * (Previously deferred: C8-stacking-a/b/c fixtures `46-composed-async-record-pod-runtime`, `47-composed-async-record-12-runtime`, and `48-composed-async-string-runtime` (planned); C8b wasmtime reference-host cross-check. Still deferred.)
