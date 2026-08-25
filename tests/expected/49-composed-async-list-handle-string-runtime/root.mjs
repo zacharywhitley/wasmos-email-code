@@ -2222,9 +2222,10 @@ const _module_bytes_c1__0 = _b64ToU8(
 const _module_bytes_c1__1 = _b64ToU8(
     "AGFzbQEAAAABHQVgAX8Bf2ABfwBgBH9/f38Bf2AAAX9gA39/fwF/AjQDA21lbQZtZW1vcnkCAAEJ" +
     "Y29uc193aXJlB3Byb2R1Y2UAAAANW3Rhc2stcmV0dXJuXQABAwQDAgMEBx8DDGNhYmlfcmVhbGxv" +
-    "YwACB2RvLXdvcmsAAwJjYgAECioDBABBEAseAQF/QQBBAEEEQQQQAiEAIAAQABogACgCABABQQAL" +
-    "BABBAAsAVQRuYW1lAAkIY29uc19tb2QBNQUAD2xvd2VyZWRfcHJvZHVjZQELdGFza19yZXR1cm4C" +
-    "B3JlYWxsb2MDB2RvX3dvcmsEAmNiAgwBAwEAB3NjcmF0Y2g=" +
+    "YwACB2RvLXdvcmsAAwJjYgAECkUDHwEBf0EAKAIAIgRFBEBBECEEC0EAIAQgA2o2AgAgBAseAQF/" +
+    "QQBBAEEEQQQQAiEAIAAQABogACgCABABQQALBABBAAsAWgRuYW1lAAkIY29uc19tb2QBNQUAD2xv" +
+    "d2VyZWRfcHJvZHVjZQELdGFza19yZXR1cm4CB3JlYWxsb2MDB2RvX3dvcmsEAmNiAhECAgEEAXAD" +
+    "AQAHc2NyYXRjaA==" +
     ""
 );
 
@@ -2434,7 +2435,12 @@ export async function instantiate(imports = {}) {
     Object.defineProperty(_exports, "_instances", { value: _instances, enumerable: false });
     Object.defineProperty(_exports, "_hostResources", {
         value: {
-            insertT(inst) { return _ht_root_iface_host__T.insert(inst); },
+            insertT(inst) {
+                const _hh = _ht_root_iface_host__T.insert(inst);
+                const _rh = _rscTableCreateOwn(_rt_root_iface_host__T, _hh);
+                if (_hh !== _rh) throw new Error("_hostResources.insertT: table drift — _ht_=" + _hh + " _rt_=" + _rh);
+                return _hh;
+            },
         },
         enumerable: false,
     });
