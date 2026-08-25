@@ -1546,11 +1546,16 @@ mod tests {
             "#,
             "w",
         );
-        // Scheduler endpoint methods emitted at C4 (plus the module-scope
-        // _errCtxRefcountTable and the tables-block banner). Each needle
-        // is a distinct grep-anchor into the C4 surface; if any goes
-        // missing the constant has regressed or emit-side wiring silently
+        // Scheduler endpoint methods emitted at C4. Each needle is a
+        // distinct grep-anchor into the C4 surface; if any goes missing
+        // the constant has regressed or emit-side wiring silently
         // dropped a chunk.
+        //
+        // Batch 20 dual-table-migration: the `_errCtxRefcountTable`
+        // declaration that used to live in JS_P3_WAITABLES was folded
+        // into the JS_RUNTIME `_errCtxTable`; the corresponding needle
+        // is loosened here and the presence of the unified table is
+        // enforced by `p3_dual_table_migration_*` witnesses below.
         for needle in [
             "futureNew(elemDesc)",
             "futureRead(readHandle",
@@ -1568,7 +1573,6 @@ mod tests {
             "errorContextDebugMessage(handle)",
             "errorContextDrop(handle)",
             "errorContextIncRef(handle)",
-            "_errCtxRefcountTable = _makeHandleTable()",
             "Phase C C4 — scheduler-owned endpoint tables",
         ] {
             assert!(
@@ -1603,13 +1607,19 @@ mod tests {
         // call site is not false-positived. Sync invariant is preserved:
         // sync fixtures never populate `_liveSchedulerMaps` so the
         // futureRead call is unreachable.
+        //
+        // Batch 20 dual-table-migration: the pre-migration
+        // `_errCtxRefcountTable` marker was dropped from this needle
+        // list because the name was DELETED from source entirely;
+        // sync-invariant coverage for the new unified `_errCtxTable`
+        // absence is handled inside `p3_dual_table_migration_*`
+        // witnesses.
         for needle in [
             "futureNew(elemDesc)",
             "futureRead(readHandle,",
             "streamNew(elemDesc)",
             "streamRead(readHandle,",
             "errorContextNew(",
-            "_errCtxRefcountTable",
             "Phase C C4",
         ] {
             assert!(
@@ -4876,13 +4886,16 @@ mod tests {
     /// per-element walk restructured.
     ///
     /// NOTE: The helper lives in `JS_P3_WAITABLES` (adjacent to its
-    /// `_copyListOfErrorContext` cousin at marshal.rs:~1268 per Q2
+    /// `_copyListOfErrorContext` cousin at marshal.rs:~1293 per Q2
     /// default) rather than `JS_RUNTIME`. The design's §7 Test 3 named
-    /// `JS_RUNTIME`; the two `_errCtxRefcountTable`-adjacent helpers
+    /// `JS_RUNTIME`; the two error-context bridge helpers
     /// (`_bridgeErrorContext`, `_copyListOfErrorContext`) also live in
     /// `JS_P3_WAITABLES`, so cohabiting the new lift helper with its
     /// cousin per Q2 keeps error-context runtime pieces clustered and
-    /// preserves the "lift adjacent to copy-cousin" pattern.
+    /// preserves the "lift adjacent to copy-cousin" pattern. Batch 20
+    /// dual-table-migration folded the previous refcount table into
+    /// the unified module-scope `_errCtxTable` in JS_RUNTIME — the
+    /// helpers themselves stay put.
     #[test]
     fn p3_c8_runtime_fixup_10_marshal_has_lift_loec_helper() {
         let rt = crate::marshal::JS_P3_WAITABLES;
@@ -5033,6 +5046,215 @@ mod tests {
         assert!(
             transpile_src.contains("deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr)"),
             "C8-runtime-fixup-10 regressed: LOEC arm emit shape missing"
+        );
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // Batch 20 dual-table-migration witnesses. Lock the consolidation
+    // of `_errCtxTable` (JS_RUNTIME) + `_errCtxRefcountTable`
+    // (JS_P3_WAITABLES) into a single unified `_errCtxTable` slot
+    // whose value shape is `{ instance: ErrorContext, refcount }`.
+    // Per Q6 default: both directions asserted — old name gone from
+    // JS_P3_WAITABLES AND new folded shape present in JS_RUNTIME.
+    // Also refutes: message-lossy soft fallback (Finding-2)
+    // regression, Scenario 3 (JS-lowered handle queried by guest via
+    // `.debug-message`) regression, and the sync-only invariant
+    // hold-fast against the newly-hoisted unified table.
+    // See docs/design-async-phase-c-dual-table-migration.md §7.
+    // ─────────────────────────────────────────────────────────────────
+
+    /// Batch 20 Test 1 — the pre-migration `_errCtxRefcountTable`
+    /// symbol is entirely gone from every marshal.rs const AS CODE.
+    /// Comment archaeology mentioning the deleted name is allowed
+    /// (documentation of what was consolidated); this witness lints
+    /// on the actual code shapes: declaration (`= _makeHandleTable`),
+    /// method access (`_errCtxRefcountTable.`), and identifier use
+    /// (`_errCtxRefcountTable)`). Refutes: accidental re-split or
+    /// leftover live reference.
+    #[test]
+    fn p3_dual_table_migration_old_table_gone() {
+        let rt = crate::marshal::JS_RUNTIME;
+        let wt = crate::marshal::JS_P3_WAITABLES;
+        let sc = crate::marshal::JS_P3_SCHEDULER;
+        for (name, blob) in [
+            ("JS_RUNTIME", rt),
+            ("JS_P3_WAITABLES", wt),
+            ("JS_P3_SCHEDULER", sc),
+        ] {
+            assert!(
+                !blob.contains("_errCtxRefcountTable = _makeHandleTable"),
+                "dual-table-migration regressed: pre-migration `_errCtxRefcountTable = _makeHandleTable` \
+                 declaration re-surfaced in {name}"
+            );
+            assert!(
+                !blob.contains("_errCtxRefcountTable.get")
+                    && !blob.contains("_errCtxRefcountTable.insert")
+                    && !blob.contains("_errCtxRefcountTable.remove"),
+                "dual-table-migration regressed: pre-migration `_errCtxRefcountTable.<op>` \
+                 call site re-surfaced in {name}"
+            );
+        }
+    }
+
+    /// Batch 20 Test 2 — the unified `_errCtxTable` slot in
+    /// JS_RUNTIME now stores `{ instance, refcount }` records (Q2
+    /// default: fold refcount into one shape). Locks the wrapper
+    /// helpers (`_liftErrorContext`, `_lowerErrorContext`) against
+    /// the folded shape AND locks the scheduler helpers
+    /// (`errorContextNew` / `errorContextDrop` / `errorContextIncRef`
+    /// / `errorContextDebugMessage`) against the unified table name.
+    #[test]
+    fn p3_dual_table_migration_unified_shape_present() {
+        let rt = crate::marshal::JS_RUNTIME;
+        let sc = crate::marshal::JS_P3_SCHEDULER;
+        // `_lowerErrorContext` inserts the folded record.
+        assert!(
+            rt.contains("_errCtxTable.insert({ instance: e, refcount: 1 })"),
+            "dual-table-migration regressed: `_lowerErrorContext` must insert the folded \
+             `{{ instance, refcount }}` record shape into _errCtxTable"
+        );
+        // `_liftErrorContext` returns `.instance` (record shape unwrap).
+        assert!(
+            rt.contains("return _errCtxTable.get(handle).instance;"),
+            "dual-table-migration regressed: `_liftErrorContext` must return `.instance` \
+             from the folded record shape"
+        );
+        // Scheduler-side canonical helpers read/write the unified table.
+        assert!(
+            sc.contains("_errCtxTable.insert({"),
+            "dual-table-migration regressed: `errorContextNew` must insert into unified `_errCtxTable`"
+        );
+        assert!(
+            sc.contains("instance: new ErrorContext(String(msg ?? \"\"))"),
+            "dual-table-migration regressed: `errorContextNew` must cache the `ErrorContext` instance \
+             for wrapper-side identity preservation (#18)"
+        );
+        assert!(
+            sc.contains("_errCtxTable.remove(handle)"),
+            "dual-table-migration regressed: `errorContextDrop` must free from unified `_errCtxTable`"
+        );
+    }
+
+    /// Batch 20 Test 3 — the message-lossy soft fallback
+    /// `new ErrorContext("errctx#" + handle)` is GONE from
+    /// `_liftErrorContext` (Finding-2 fix). Refutes: regression that
+    /// re-introduces the fallback. Consequence: every fixture that
+    /// used to emit `"errctx#"` under the message-lossy lane now
+    /// resolves to the producer-supplied string. Lint targets the
+    /// literal code shape (`"errctx#" + handle` concatenation);
+    /// design archaeology mentioning the removed pattern in comments
+    /// is allowed.
+    #[test]
+    fn p3_dual_table_migration_lift_no_synthetic_message() {
+        let rt = crate::marshal::JS_RUNTIME;
+        assert!(
+            !rt.contains("\"errctx#\" + handle"),
+            "dual-table-migration regressed: message-lossy `\"errctx#\" + handle` soft-fallback \
+             code re-surfaced in JS_RUNTIME `_liftErrorContext`"
+        );
+    }
+
+    /// Batch 20 Test 4 — Scenario 3 fix: `errorContextDebugMessage`
+    /// now reads the unified `_errCtxTable` (was `_errCtxRefcountTable`
+    /// pre-migration). A guest that queries `.debug-message` on a
+    /// JS-side wrapper-lowered handle (via `_lowerErrorContext`) now
+    /// gets the caller-supplied message rather than empty string.
+    #[test]
+    fn p3_dual_table_migration_scenario_3_fixed() {
+        let sc = crate::marshal::JS_P3_SCHEDULER;
+        assert!(
+            sc.contains("errorContextDebugMessage(handle)"),
+            "dual-table-migration regressed: `errorContextDebugMessage` method missing"
+        );
+        assert!(
+            sc.contains("_errCtxTable.get(handle)")
+                && sc.contains("e.instance.message"),
+            "dual-table-migration regressed: `errorContextDebugMessage` must resolve via \
+             unified `_errCtxTable.get(handle).instance.message` (Scenario 3 fix)"
+        );
+    }
+
+    /// Batch 20 Test 5 — module-scope invariant (Q5 / R5):
+    /// `_errCtxTable = _makeHandleTable()` appears EXACTLY ONCE
+    /// across the emitted prelude. No per-scheduler shadow. Cross-
+    /// scope bridge assumption (handle numbers valid across
+    /// memories) preserved.
+    #[test]
+    fn p3_dual_table_migration_module_scope_invariant() {
+        let rt = crate::marshal::JS_RUNTIME;
+        let wt = crate::marshal::JS_P3_WAITABLES;
+        let sc = crate::marshal::JS_P3_SCHEDULER;
+        let count_rt = rt.matches("_errCtxTable = _makeHandleTable()").count();
+        let count_wt = wt.matches("_errCtxTable = _makeHandleTable()").count();
+        let count_sc = sc.matches("_errCtxTable = _makeHandleTable()").count();
+        assert_eq!(count_rt, 1,
+            "dual-table-migration regressed: expected exactly one `_errCtxTable = _makeHandleTable()` \
+             declaration in JS_RUNTIME, got {count_rt}");
+        assert_eq!(count_wt, 0,
+            "dual-table-migration regressed: `_errCtxTable = _makeHandleTable()` leaked into \
+             JS_P3_WAITABLES ({count_wt} matches)");
+        assert_eq!(count_sc, 0,
+            "dual-table-migration regressed: `_errCtxTable = _makeHandleTable()` leaked into \
+             JS_P3_SCHEDULER ({count_sc} matches)");
+    }
+
+    /// Batch 20 Test 6 — sync-only fixtures (fixture 03-string-in
+    /// shape) still ship no scheduler-owned error-context helper
+    /// references. The unified table lives in JS_RUNTIME so it IS
+    /// present in sync fixtures (that was true pre-migration too),
+    /// but the async-gated `errorContextNew` etc. must stay gated.
+    #[test]
+    fn p3_dual_table_migration_sync_only_invariant_holds() {
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    export log: func(msg: string);
+                }
+            "#,
+            "w",
+        );
+        // The wrapper-side helpers (in JS_RUNTIME) ARE always emitted.
+        assert!(
+            js.contains("function _liftErrorContext(handle)"),
+            "sync-only invariant broken: `_liftErrorContext` must always be present in JS_RUNTIME"
+        );
+        // The scheduler-owned helpers must stay gated. Also refute
+        // any re-emission of the deleted `_errCtxRefcountTable`
+        // declaration or method access.
+        for needle in [
+            "errorContextNew(msg)",
+            "errorContextDebugMessage(handle)",
+            "errorContextDrop(handle)",
+            "errorContextIncRef(handle)",
+            "_errCtxRefcountTable = _makeHandleTable",
+            "_errCtxRefcountTable.get",
+        ] {
+            assert!(
+                !js.contains(needle),
+                "sync-only invariant broken: `{needle}` leaked into sync fixture emit"
+            );
+        }
+    }
+
+    /// Batch 20 Test 7 — fixture 44 snapshot no longer carries the
+    /// message-lossy `"errctx#" + handle` soft-fallback CODE. This
+    /// is the most demonstrable in-tree defect the migration fixes;
+    /// a re-bless that silently regressed the fallback would trip
+    /// here before the round-trip harness caught it. Design-time
+    /// archaeology comments that mention the removed string are
+    /// allowed.
+    #[test]
+    fn p3_dual_table_migration_fixture_44_no_synthetic_message() {
+        let snap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/expected/44-error-context/w.mjs"),
+        )
+        .expect("fixture 44 snapshot missing");
+        assert!(
+            !snap.contains("\"errctx#\" + handle"),
+            "dual-table-migration regressed: fixture 44 snapshot still carries the \
+             pre-migration message-lossy `\"errctx#\" + handle` fallback code"
         );
     }
 
@@ -6764,12 +6986,16 @@ mod tests {
     }
 
     /// Phase C C6h Test 4 — runtime contract: the _bridgeErrorContext
-    /// helper bumps the refcount on _errCtxRefcountTable before writing
-    /// the handle. Refutes:
+    /// helper bumps the refcount on the unified `_errCtxTable` before
+    /// writing the handle. Refutes:
     ///  * Step 2 regression that omits the refcount bump (use-after-free
     ///    on the dst peer's error-context.drop).
     ///  * Step 2 regression that omits the h!==0 guard (would trap on
     ///    null handle transfer).
+    ///
+    /// Batch 20 dual-table-migration: needle updated from the pre-
+    /// migration `_errCtxRefcountTable.get(` to the unified
+    /// `_errCtxTable.get(`. Semantics preserved.
     #[test]
     fn p3_c6h_bridge_error_context_prelude_bumps_refcount() {
         let snap = std::fs::read_to_string(
@@ -6782,14 +7008,25 @@ mod tests {
                 "helper signature must match copyCross 4-arg contract — got snap of {} bytes", snap.len());
         assert!(snap.contains("_readU32(srcMem, srcOff)"),
                 "helper must read the handle from srcMem — got snap of {} bytes", snap.len());
-        assert!(snap.contains("_errCtxRefcountTable.get("),
-                "helper must consult _errCtxRefcountTable — got snap of {} bytes", snap.len());
+        assert!(snap.contains("_errCtxTable.get("),
+                "helper must consult the unified _errCtxTable — got snap of {} bytes", snap.len());
         assert!(snap.contains("e.refcount++"),
                 "helper must bump refcount before write — got snap of {} bytes", snap.len());
         assert!(snap.contains("_writeU32(dstMem, dstOff,"),
                 "helper must write the handle into dstMem — got snap of {} bytes", snap.len());
         assert!(snap.contains("if (h !== 0)"),
                 "helper must guard on null handle (0 is unset-sentinel) — got snap of {} bytes", snap.len());
+        // Batch 20 dual-table-migration sentinel — the pre-migration
+        // name must NOT appear as live code in the snapshot. Comment
+        // archaeology mentioning the removed name is allowed.
+        assert!(
+            !snap.contains("_errCtxRefcountTable = _makeHandleTable")
+                && !snap.contains("_errCtxRefcountTable.get")
+                && !snap.contains("_errCtxRefcountTable.insert")
+                && !snap.contains("_errCtxRefcountTable.remove"),
+            "batch 20 dual-table-migration regressed: pre-migration `_errCtxRefcountTable` \
+             re-surfaced as live code in fixture 49 snapshot"
+        );
     }
 
     /// Phase C C6k Test 1 — factory unit: ListOfHandleStringTuple
