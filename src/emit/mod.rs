@@ -5050,6 +5050,219 @@ mod tests {
     }
 
     // ─────────────────────────────────────────────────────────────────
+    // C8-runtime-fixup-11 witnesses. Lock the widened
+    // `_hostResources.insert<T>` emit shape that dual-populates the
+    // JS-instance table `_ht_<slug>` AND the cross-scope-registered
+    // resource table `_rt_<slug>` at matching handle numbers. Closes
+    // the table-split gap that made the bridge pump's
+    // `_translateHandle` throw on fixture 49-composed-async-list-
+    // handle-string-runtime. See
+    // docs/design-async-phase-c8-runtime-fixup-11.md §5 Touch-point A
+    // + §7 Layer-1 test plan.
+    // ─────────────────────────────────────────────────────────────────
+
+    /// Fixup-11 Test 1 — transpile.rs emits the dual-insert body.
+    /// Locks: `_ht_<slug>.insert(inst)` AND `_rscTableCreateOwn(_rt_<slug>, _hh)`
+    /// both appear inside the `_hostResources` emit block, and the
+    /// defense-in-depth drift-throw is present. Refutes: reversion to
+    /// the pre-fixup-11 single-line `_ht_`-only body.
+    #[test]
+    fn p3_c8_runtime_fixup_11_inserttypehandle_dual_populates() {
+        let src = include_str!("transpile.rs");
+        assert!(
+            src.contains("const _hh = _ht_{}.insert(inst);"),
+            "C8-runtime-fixup-11 regressed: transpile.rs missing `_ht_.insert(inst)` first-leg emit"
+        );
+        assert!(
+            src.contains("const _rh = _rscTableCreateOwn(_rt_{}, _hh);"),
+            "C8-runtime-fixup-11 regressed: transpile.rs missing `_rscTableCreateOwn(_rt_, _hh)` second-leg emit"
+        );
+        assert!(
+            src.contains("if (_hh !== _rh) throw new Error"),
+            "C8-runtime-fixup-11 regressed: transpile.rs missing defense-in-depth drift-throw"
+        );
+    }
+
+    /// Fixup-11 Test 2 — js.rs emits the same widened shape
+    /// (parallel Consumer-side emit) so future fixtures reaching this
+    /// path keep table parity. The current fixture set does not
+    /// exercise this path (no fixture emits `_hostResources` through
+    /// js.rs today — grep-verified), so this witness is source-only.
+    /// Refutes: divergence between transpile.rs and js.rs emit shapes.
+    #[test]
+    fn p3_c8_runtime_fixup_11_inserttypehandle_dual_populates_js() {
+        let src = include_str!("js.rs");
+        assert!(
+            src.contains("const _hh = _ht_{}.insert(inst);"),
+            "C8-runtime-fixup-11 regressed: js.rs missing `_ht_.insert(inst)` first-leg emit"
+        );
+        assert!(
+            src.contains("const _rh = _rscTableCreateOwn(_rt_{}, _hh);"),
+            "C8-runtime-fixup-11 regressed: js.rs missing `_rscTableCreateOwn(_rt_, _hh)` second-leg emit"
+        );
+        assert!(
+            src.contains("if (_hh !== _rh) throw new Error"),
+            "C8-runtime-fixup-11 regressed: js.rs missing defense-in-depth drift-throw"
+        );
+    }
+
+    /// Fixup-11 Test 3 — Q2 conditional gate: verify the target
+    /// fixtures actually contain the widened body on-disk, and that
+    /// fixture 30 (host-resource with `[constructor]session`) does
+    /// NOT emit `_hostResources` at all (its resource is filtered
+    /// out of `host_created` upstream since it carries a constructor).
+    /// Together these anchor the design's Q2 default: no ReferenceError
+    /// under fixture 30, no missed rebless on the 3 target fixtures.
+    #[test]
+    fn p3_c8_runtime_fixup_11_snapshot_insertT_body_present() {
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        for fixture in [
+            "49-composed-async-list-handle-string-runtime",
+            "49-composed-async-list-handle-string",
+            "4A-composed-list-handle-string-sync",
+        ] {
+            let path = manifest_dir
+                .join("tests/expected")
+                .join(fixture)
+                .join("root.mjs");
+            let snap = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read snapshot {}: {e}", path.display()));
+            assert!(
+                snap.contains("const _rh = _rscTableCreateOwn(_rt_root_iface_host__T, _hh);"),
+                "C8-runtime-fixup-11 regressed: fixture {fixture} missing dual-insert `_rscTableCreateOwn(_rt_root_iface_host__T, _hh)`"
+            );
+            assert!(
+                snap.contains("if (_hh !== _rh) throw new Error"),
+                "C8-runtime-fixup-11 regressed: fixture {fixture} missing drift-throw"
+            );
+        }
+        // Fixture 30 (host-resource with [constructor]session) must
+        // NOT emit `_hostResources` — its session has a constructor
+        // and is filtered out of `host_created`. Anchors design §10
+        // Q2 conditional gate: no ReferenceError risk.
+        let fx30 = manifest_dir
+            .join("tests/expected/30-host-resource/w.mjs");
+        let snap30 = std::fs::read_to_string(&fx30)
+            .expect("read fixture 30 w.mjs");
+        assert!(
+            !snap30.contains("_hostResources"),
+            "C8-runtime-fixup-11 gate regressed: fixture 30 now emits `_hostResources` (its resource must be constructor-carrying and thus filtered out of host_created)"
+        );
+        assert!(
+            !snap30.contains("_rt_local_demo_logger__session"),
+            "C8-runtime-fixup-11 gate regressed: fixture 30 now emits `_rt_local_demo_logger__session` — Q2 conditional gate assumption invalidated"
+        );
+    }
+
+    /// Fixup-11 Test 4 — marshal helper dependencies remain intact.
+    /// Refutes: an unrelated regression removing `_rscTableCreateOwn`
+    /// or `_translateHandle` from JS_RUNTIME while landing.
+    #[test]
+    fn p3_c8_runtime_fixup_11_marshal_helpers_intact() {
+        let runtime = crate::marshal::JS_RUNTIME;
+        assert!(
+            runtime.contains("function _rscTableCreateOwn(t, rep)"),
+            "C8-runtime-fixup-11 regressed: `_rscTableCreateOwn` helper missing from JS_RUNTIME"
+        );
+        assert!(
+            runtime.contains("function _rscTableCreate(t, rep, owned)"),
+            "C8-runtime-fixup-11 regressed: `_rscTableCreate` helper missing from JS_RUNTIME"
+        );
+        assert!(
+            runtime.contains("function _translateHandle("),
+            "C8-runtime-fixup-11 regressed: `_translateHandle` helper missing from JS_RUNTIME"
+        );
+    }
+
+    /// Fixup-11 Test 5 — round-trip driver script is on-disk. Refutes:
+    /// accidental deletion / rename of the fixture-49 driver. The
+    /// executable test lives in `tests/roundtrip.rs` as
+    /// `composed_async_list_handle_string_round_trip`.
+    #[test]
+    fn p3_c8_runtime_fixup_11_roundtrip_driver_present() {
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let driver = manifest_dir
+            .join("tests/roundtrip/run-composed-async-list-handle-string-runtime.mjs");
+        assert!(
+            driver.exists(),
+            "C8-runtime-fixup-11 driver missing at {}",
+            driver.display()
+        );
+        let src = std::fs::read_to_string(&driver)
+            .expect("read fixup-11 driver script");
+        assert!(
+            src.contains("_hostResources.insertT"),
+            "C8-runtime-fixup-11 driver regressed: missing `_hostResources.insertT` pre-call"
+        );
+        assert!(
+            src.contains("ROUNDTRIP_OK"),
+            "C8-runtime-fixup-11 driver regressed: missing `ROUNDTRIP_OK` sentinel"
+        );
+    }
+
+    /// Fixup-11 Test 6 — predecessor arcs still hold. Extends the
+    /// widening pattern from fixup-{1..10} + dual-table-migration.
+    /// Re-asserts every prior fixup-9/10 witness plus fixup-11 emit
+    /// sentinels. Same idiom as `p3_c8_runtime_fixup_10_predecessor_arcs_hold`.
+    #[test]
+    fn p3_c8_runtime_fixup_11_predecessor_arcs_hold() {
+        let transpile_src = include_str!("transpile.rs");
+        let js_src = include_str!("js.rs");
+        let runtime = crate::marshal::JS_RUNTIME;
+        let waitables = crate::marshal::JS_P3_WAITABLES;
+
+        // Fixup-{1..8} sentinels — inherited from fixup-9/10.
+        assert!(transpile_src.contains("LATE_BOUND_PREFIX: &str = \"_lookupScheduler(_schedulers, \""));
+        assert!(transpile_src.contains("(BigInt(_p[1]) << 32n) | BigInt(_p[0])"));
+        assert!(runtime.contains("_liveSchedulerMaps"),
+            "C8-runtime-fixup-8 regressed via fixup-11: `_liveSchedulerMaps` registry missing");
+
+        // Fixup-9 sentinels.
+        assert!(
+            runtime.contains("function _liftString(m, ptr) {"),
+            "C8-runtime-fixup-9 regressed via fixup-11: `_liftString` missing"
+        );
+        assert!(
+            runtime.contains("function _liftListOfHandleStringTuple(m, ptr, handleFirst, handleBorrow, handleScopeIdx) {"),
+            "C8-runtime-fixup-9 regressed via fixup-11: `_liftListOfHandleStringTuple` missing"
+        );
+        assert!(
+            runtime.contains("globalThis.__liftFutureFallbackCount"),
+            "C8-runtime-fixup-9 regressed via fixup-11: fallback activation counter missing"
+        );
+
+        // Fixup-10 sentinels.
+        assert!(
+            waitables.contains("function _liftListOfErrorContext(m, ptr) {"),
+            "C8-runtime-fixup-10 regressed via fixup-11: `_liftListOfErrorContext` missing"
+        );
+        assert!(
+            runtime.contains("function _liftErrorContext(handle) {"),
+            "C8-runtime-fixup-10 regressed via fixup-11: `_liftErrorContext` missing"
+        );
+
+        // Dual-table-migration sentinel (batch 20).
+        assert!(
+            runtime.contains("_errCtxTable.get(handle).instance"),
+            "dual-table-migration regressed via fixup-11: unified `_errCtxTable.get(handle).instance` lift missing"
+        );
+
+        // Fixup-11 sentinels — this arc's landing shape.
+        assert!(
+            transpile_src.contains("const _rh = _rscTableCreateOwn(_rt_{}, _hh);"),
+            "C8-runtime-fixup-11 regressed: transpile.rs dual-insert emit shape missing"
+        );
+        assert!(
+            js_src.contains("const _rh = _rscTableCreateOwn(_rt_{}, _hh);"),
+            "C8-runtime-fixup-11 regressed: js.rs dual-insert emit shape missing"
+        );
+        assert!(
+            transpile_src.contains("if (_hh !== _rh) throw new Error"),
+            "C8-runtime-fixup-11 regressed: transpile.rs drift-throw missing"
+        );
+    }
+
+    // ─────────────────────────────────────────────────────────────────
     // Batch 20 dual-table-migration witnesses. Lock the consolidation
     // of `_errCtxTable` (JS_RUNTIME) + `_errCtxRefcountTable`
     // (JS_P3_WAITABLES) into a single unified `_errCtxTable` slot
