@@ -30,40 +30,6 @@
 // GPU* objects are freed by the browser as their JS references drop.
 
 // ---------------------------------------------------------------------------
-// JSPI feature detection
-// ---------------------------------------------------------------------------
-// Task #123: `device.submit`, `canvas-context.configure`, and
-// `canvas-context.get-current-texture` now return `result<..., gpu-error>`
-// in v0.9 WIT. WebGPU's validation-error surface is fundamentally async —
-// `pushErrorScope('validation')` / `popErrorScope()` returns a
-// `Promise<GPUError|null>` that must be awaited to see anything more than
-// synchronous JS-side throws.
-//
-// On a JSPI-capable host (Chrome 137+, Node 22+, Firefox behind
-// `javascript.options.wasm_js_promise_integration`), the three methods'
-// impls run as `async` functions. wit-js-bindgen's `_suspend(...)`
-// primitive (emitted when the bindings are generated with
-// `--async-imports=browser:webgpu/gpu@0.9.0#[method]device.submit,
-// browser:webgpu/gpu@0.9.0#[method]canvas-context.configure,
-// browser:webgpu/gpu@0.9.0#[method]canvas-context.get-current-texture`)
-// wraps them in `WebAssembly.Suspending` so the sync-declared WIT call
-// suspends until the awaited work resolves. The wasm-cm frame-bridge
-// path (`demo/lib/frame-bridge.mjs`) already awaits Promise returns
-// unconditionally, so async impls work there without a regen.
-//
-// On a non-JSPI host, or when the consumer/implementer bindings have
-// NOT been regenerated with the flag above, a returned Promise gets
-// lowered as garbage by the sync `_lower_*` writer — corrupting the
-// callee's stack. Fall back to the sync-throws-only behavior in that
-// case: JS-side exceptions still surface as `err`; async validation
-// errors are logged at `warn` and NOT returned (same best-effort caveat
-// as prior to task #123).
-const _JSPI_AVAILABLE =
-  typeof WebAssembly !== 'undefined' &&
-  typeof WebAssembly.Suspending === 'function' &&
-  typeof WebAssembly.promising === 'function'
-
-// ---------------------------------------------------------------------------
 // Resource wrappers
 // ---------------------------------------------------------------------------
 // Each wrapper mirrors the corresponding `*Instance` shape in
@@ -218,60 +184,16 @@ class GpuDevice {
   submit(buffers) {
     // wit-js-bindgen hands us the wrapper objects; unwrap to GPUCommandBuffer.
     // The v0.1.0 spec allows an empty list (no-op) — GPUQueue.submit accepts [].
-    //
-    // Task #118 (promotes task #111): v0.9 WIT now returns
-    // `result<_, gpu-error>`. Push/pop a validation scope so per-frame
-    // invalid-command-buffer errors (typically the cascade after a stale
-    // getCurrentTexture) surface back to the guest instead of leaking to
-    // Chrome's uncapturederror. The synchronous try/catch handles JS-side
-    // exceptions (rare); the scope pop handles the far more common case
-    // where WebGPU accepts the call and then invalidates a resource.
-    //
-    // Task #123: this is the NON-JSPI fallback — async validation errors
-    // are logged at `warn` and NOT returned. When JSPI is available the
-    // async prototype override installed at the end of the module runs
-    // instead, awaiting popErrorScope and returning the error to the
-    // guest as `{tag:'err', val: ...}`.
-    if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
-    this._device.pushErrorScope('validation')
-    try {
-      this._device.queue.submit(buffers.map((b) => b._buffer))
-    } catch (e) {
-      this._device.popErrorScope().catch(() => {})
-      return { tag: 'err', val: gpuErrorFromException(e) }
-    }
-    this._device.popErrorScope().then(
-      (err) => {
-        if (err) {
-          console.warn('[browser:webgpu:queue.submit] async validation error (not returned):', err.message)
-        }
-      },
-      () => { /* device destroyed */ },
-    )
-    return { tag: 'ok', val: undefined }
+    this._device.queue.submit(buffers.map((b) => b._buffer))
   }
 
   // v0.8 addition
   async onSubmittedWorkDone() {
-    // Task #111: push/pop error scope around the submit-done wait so a
-    // queue that was invalidated mid-frame doesn't surface as a bare
-    // console.error. The existing try/catch still maps rejection reasons
-    // to the WIT `work-done-status` variant.
-    this._device.pushErrorScope('validation')
     try {
       await this._device.queue.onSubmittedWorkDone()
       return 'success'
     } catch (e) {
       return e?.reason === 'destroyed' ? 'error' : 'unknown'
-    } finally {
-      this._device.popErrorScope().then(
-        (err) => {
-          if (err) {
-            console.warn('[browser:webgpu:on-submitted-work-done] swallowed validation error:', err.message)
-          }
-        },
-        () => { /* device destroyed */ },
-      )
     }
   }
 
@@ -727,12 +649,6 @@ class GpuCanvasContext {
   constructor(ctx, device) {
     this._ctx = ctx
     this._device = device
-    // Task #111: `configure` is what pins the surface to a device.
-    // Cache the raw GPUDevice here so `getCurrentTexture` (which the
-    // WIT signature forces to return a plain `texture`) can push a
-    // validation error scope even when the guest never routed the
-    // configured device through this wrapper.
-    this._configuredDevice = null
   }
   configure(config) {
     const jsCfg = {
@@ -745,83 +661,29 @@ class GpuCanvasContext {
     // isn't stable yet across browsers, so this is best-effort — if
     // the host ignores it that's spec-conformant.
     if (config.presentMode !== undefined) jsCfg.presentMode = config.presentMode
-    this._configuredDevice = config.device._device
-    // Task #118 (promotes task #111): v0.9 WIT returns
-    // `result<_, gpu-error>`. Return synchronous JS-side throws as `err`;
-    // async validation errors (from popErrorScope) are logged but not
-    // returned — same best-effort caveat as `submit`.
-    //
-    // Task #123: NON-JSPI fallback path. On JSPI hosts the async
-    // prototype override at the end of the module supersedes this and
-    // awaits popErrorScope before returning.
-    this._configuredDevice.pushErrorScope('validation')
-    try {
-      this._ctx.configure(jsCfg)
-    } catch (e) {
-      this._configuredDevice.popErrorScope().catch(() => {})
-      return { tag: 'err', val: gpuErrorFromException(e) }
-    }
-    this._configuredDevice.popErrorScope().then(
-      (err) => {
-        if (err) {
-          console.warn('[browser:webgpu:canvas-context.configure] async validation error (not returned):', err.message)
-        }
-      },
-      () => { /* device destroyed */ },
-    )
-    return { tag: 'ok', val: undefined }
+    this._ctx.configure(jsCfg)
+    // Task-#67 replacement — no-op JS-side warmup was tried and
+    // failed. Rationale: `context.configure()` alone leaves the
+    // current frame in a state Chrome sometimes reports "Invalid
+    // Texture" on the first `getCurrentTexture`. The shim's original
+    // fix (return `Outdated` once) breaks single-render callers
+    // because they never retry. Calling `getCurrentTexture` here to
+    // warm the pipeline THEN calling `.destroy()` on the returned
+    // texture invalidates the handle — Chrome hands VTK the SAME
+    // texture on the next getCurrentTexture, now marked destroyed,
+    // and the ensuing Queue.Submit fails ("Destroyed texture used in
+    // a submit"). Just don't try to warm at this level — let VTK's
+    // FIRST getCurrentTexture flow through naturally. When browsers
+    // do produce the Invalid Texture, the demo shows the previous
+    // frame or black; single-render callers wanting a guaranteed
+    // paint should call Render() twice.
   }
   getCurrentTexture() {
-    // Task #118 (promotes task #111): v0.9 WIT returns
-    // `result<texture, gpu-error>`. `getCurrentTexture` returns an
-    // invalidated GPUTexture on failure rather than throwing, so most
-    // swapchain-out-of-date cases won't hit the synchronous catch —
-    // they surface later as an uncaught validation error on submit.
-    // Still, wrapping in an error scope gives us:
-    //   1. A synchronous err path if the JS call itself throws (e.g.
-    //      unconfigured context, device destroyed).
-    //   2. A best-effort async surface via popErrorScope for the
-    //      invalidated-texture case (logged, not returned — same
-    //      caveat as submit/configure).
-    // The C shim treats an err return as "propagate as null texture +
-    // WGPUSurfaceGetCurrentTextureStatus_Error"; VTK's render window
-    // already handles null-texture + non-Success statuses.
-    //
-    // Task #123: NON-JSPI fallback path. On JSPI hosts the async
-    // prototype override at the end of the module supersedes this and
-    // awaits popErrorScope so the invalidated-swapchain case actually
-    // reaches the guest as `{tag:'err'}` — critical for VTK's
-    // resize-triggered swapchain-recreation loop.
-    const device = this._configuredDevice ?? this._device?._device ?? null
-    if (device && typeof device.pushErrorScope === 'function') {
-      device.pushErrorScope('validation')
-      try {
-        const t = new GpuTexture(this._ctx.getCurrentTexture())
-        device.popErrorScope().then(
-          (err) => {
-            if (err) {
-              console.warn('[browser:webgpu:canvas-context.get-current-texture] async validation error (not returned):', err.message)
-            }
-          },
-          () => { /* device destroyed */ },
-        )
-        return { tag: 'ok', val: t }
-      } catch (e) {
-        device.popErrorScope().catch(() => {})
-        return { tag: 'err', val: gpuErrorFromException(e) }
-      }
-    }
-    // No device to scope against — fall back to bare try/catch.
-    try {
-      return { tag: 'ok', val: new GpuTexture(this._ctx.getCurrentTexture()) }
-    } catch (e) {
-      return { tag: 'err', val: gpuErrorFromException(e) }
-    }
+    return new GpuTexture(this._ctx.getCurrentTexture())
   }
   [Symbol.dispose]() {
     this._ctx?.unconfigure?.()
     this._ctx = null
-    this._configuredDevice = null
   }
 }
 
@@ -1277,175 +1139,6 @@ function gpuErrorFromException(e) {
     return { tag: 'device-lost', val: msg }
   }
   return { tag: 'other', val: msg }
-}
-
-// Task #111 (follow-up to #67/#108): swallow every-frame WebGPU validation
-// errors from hot-path calls whose WIT return type has no error variant.
-//
-// Task #118 update: `canvas-context.configure`,
-// `canvas-context.get-current-texture`, and `device.submit` now return
-// `result<..., gpu-error>` in v0.9 WIT and no longer route through this
-// helper — they use inline push/pop scopes and return `err` to the guest.
-// This helper is retained for `device.on-submitted-work-done` (which
-// returns the `work-done-status` enum rather than a result) and any
-// future void-return method that still needs opportunistic scoping.
-// Without this, the per-frame validation errors that surface after a
-// swapchain size mismatch / stale configure land as unhandled
-// `console.error` from Chrome's uncaptured-error path, drowning out real
-// diagnostics.
-//
-// Contract: `fn()` runs synchronously between push/popErrorScope so any
-// validation error the call itself would produce is captured. The popped
-// Promise is awaited off the hot path; if it resolves with an error we
-// log at warn level (once we've seen it we don't want it back on the
-// unhandled channel). If `fn()` itself throws (rare — most WebGPU calls
-// invalidate the underlying resource instead of throwing), we still pop
-// the scope so we don't leak scope depth, then rethrow.
-function _runWithValidationScope(device, tag, fn) {
-  if (!device || typeof device.pushErrorScope !== 'function') return fn()
-  device.pushErrorScope('validation')
-  let threw = false
-  try {
-    return fn()
-  } catch (e) {
-    threw = true
-    // Consume the scope so it doesn't dangle; ignore its own outcome
-    // because we already have a JS-side exception to report.
-    device.popErrorScope().catch(() => {})
-    throw e
-  } finally {
-    if (!threw) {
-      device.popErrorScope().then(
-        (err) => {
-          if (err) {
-            // Warn — not error — so it doesn't trip Playwright's
-            // console-error assertion (see feedback_playwright_webgpu_readback.md).
-            console.warn(`[browser:webgpu:${tag}] swallowed validation error:`, err.message)
-          }
-        },
-        () => { /* device destroyed between push and pop — nothing to do */ },
-      )
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Task #123: JSPI-aware async overrides for the result<..., gpu-error>
-// methods.
-// ---------------------------------------------------------------------------
-// The class methods above are the sync-throws-only fallback. On a
-// JSPI-capable host (see `_JSPI_AVAILABLE` at module top) we swap in
-// `async` variants that push a validation scope, await `popErrorScope()`,
-// and return `{tag:'err', val:<gpu-error>}` when the async pop resolves
-// non-null. This is the pattern already used by `onSubmittedWorkDone`
-// (see the class body above) and documented in the WIT for that method:
-// "The JS glue wraps in `WebAssembly.Suspending` on JSPI hosts and blocks
-// until the queue drains."
-//
-// Preconditions for the async path to work end-to-end:
-//   1. `_JSPI_AVAILABLE` is true (module-load feature check).
-//   2. The consumer wraps these imports in `WebAssembly.Suspending`
-//      before installing them into the wasm imports object. This is
-//      what wit-js-bindgen's `_suspend(...)` primitive does when the
-//      bindings are regenerated with:
-//         --async-imports=browser:webgpu/gpu@0.9.0#[method]device.submit,\
-//                         browser:webgpu/gpu@0.9.0#[method]canvas-context.configure,\
-//                         browser:webgpu/gpu@0.9.0#[method]canvas-context.get-current-texture
-//      The demo's wasm-cm frame-bridge path
-//      (`vtk-wasm/demo/lib/frame-bridge.mjs`) already awaits Promise
-//      returns unconditionally (`if (jsResult && typeof jsResult.then …)`
-//      at line 460), so async impls work there without a regen.
-//
-// If precondition (2) is not met on a JSPI host, the sync consumer glue
-// will lower the returned Promise as garbage and corrupt the callee. A
-// hard-fail-loud override could crash the wrong caller in that case;
-// instead the swap-in is opt-out by the consumer. Set
-// `globalThis.__BROWSER_WEBGPU_DISABLE_JSPI = true` before importing to
-// force the sync fallback even on JSPI hosts (escape hatch for callers
-// that use the raw wit-js-bindgen glue without the async-imports regen).
-if (_JSPI_AVAILABLE
-    && !(typeof globalThis !== 'undefined' && globalThis.__BROWSER_WEBGPU_DISABLE_JSPI)) {
-  GpuDevice.prototype.submit = async function submitJspi(buffers) {
-    if (this._lost) return { tag: 'err', val: { tag: 'device-lost', val: this._lost.message } }
-    this._device.pushErrorScope('validation')
-    try {
-      this._device.queue.submit(buffers.map((b) => b._buffer))
-    } catch (e) {
-      // Consume the scope so it doesn't dangle; JS-side exception wins.
-      this._device.popErrorScope().catch(() => {})
-      return { tag: 'err', val: gpuErrorFromException(e) }
-    }
-    let popped
-    try {
-      popped = await this._device.popErrorScope()
-    } catch {
-      // Device destroyed between push and pop — nothing to report.
-      return { tag: 'ok', val: undefined }
-    }
-    if (popped) return { tag: 'err', val: gpuErrorFromException(popped) }
-    return { tag: 'ok', val: undefined }
-  }
-
-  GpuCanvasContext.prototype.configure = async function configureJspi(config) {
-    const jsCfg = {
-      device: config.device._device,
-      format: textureFormatToJs(config.format),
-      alphaMode: config.alphaMode,
-    }
-    if (config.presentMode !== undefined) jsCfg.presentMode = config.presentMode
-    this._configuredDevice = config.device._device
-    this._configuredDevice.pushErrorScope('validation')
-    try {
-      this._ctx.configure(jsCfg)
-    } catch (e) {
-      this._configuredDevice.popErrorScope().catch(() => {})
-      return { tag: 'err', val: gpuErrorFromException(e) }
-    }
-    let popped
-    try {
-      popped = await this._configuredDevice.popErrorScope()
-    } catch {
-      return { tag: 'ok', val: undefined }
-    }
-    if (popped) return { tag: 'err', val: gpuErrorFromException(popped) }
-    return { tag: 'ok', val: undefined }
-  }
-
-  GpuCanvasContext.prototype.getCurrentTexture = async function getCurrentTextureJspi() {
-    const device = this._configuredDevice ?? this._device?._device ?? null
-    if (!device || typeof device.pushErrorScope !== 'function') {
-      // No device to scope against — bare try/catch, but stay async so
-      // the wasm caller's suspend boundary sees a Promise consistently.
-      try {
-        return { tag: 'ok', val: new GpuTexture(this._ctx.getCurrentTexture()) }
-      } catch (e) {
-        return { tag: 'err', val: gpuErrorFromException(e) }
-      }
-    }
-    device.pushErrorScope('validation')
-    let t
-    try {
-      t = new GpuTexture(this._ctx.getCurrentTexture())
-    } catch (e) {
-      device.popErrorScope().catch(() => {})
-      return { tag: 'err', val: gpuErrorFromException(e) }
-    }
-    let popped
-    try {
-      popped = await device.popErrorScope()
-    } catch {
-      // Device destroyed between push and pop — return the texture we
-      // did construct; subsequent use will fail loudly on its own.
-      return { tag: 'ok', val: t }
-    }
-    if (popped) {
-      // Dispose the wrapper we minted — the underlying GPUTexture is
-      // invalid; do not leak the JS wrapper into the handle table.
-      t[Symbol.dispose]?.()
-      return { tag: 'err', val: gpuErrorFromException(popped) }
-    }
-    return { tag: 'ok', val: t }
-  }
 }
 
 // ---------------------------------------------------------------------------
