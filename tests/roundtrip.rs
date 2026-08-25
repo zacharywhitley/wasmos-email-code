@@ -577,3 +577,91 @@ fn composed_async_string_round_trip() {
         "expected `ROUNDTRIP_OK hello` sentinel:\nstdout: {stdout}\nstderr: {stderr}"
     );
 }
+
+// Batch 20 dual-table-migration — end-to-end message-fidelity round-
+// trip harness (design §7 Option A / §9 Q8=YES). Instantiates the
+// single-component fixture 4A-error-context-runtime, invokes the
+// exported async `try-error()`, and asserts the resolved
+// `ErrorContext.message` equals the guest-supplied UTF-8 body
+// "batch 20 message". Load-bearing refutation of the pre-migration
+// message-lossy soft fallback (Finding-2) at execution time —
+// snapshot-only fixtures 44 / 49 / 50 / 51 / 52 could not surface
+// the defect without a real guest exercising `[error-context.new]`.
+//
+// Not `#[ignore]` — runs in the standard suite. Skips cleanly when
+// `node` is absent (Fence #C8-5) or the .wasm blob is missing
+// (regenerate via the WAT header recipe).
+#[test]
+fn error_context_runtime_message_fidelity() {
+    let node = match which("node") {
+        Some(p) => p,
+        None => {
+            eprintln!("skip: no `node` on PATH");
+            return;
+        }
+    };
+    let wasm_path = manifest_dir()
+        .join("tests/fixtures/wasm/4A-error-context-runtime.wasm");
+    if !wasm_path.exists() {
+        eprintln!(
+            "skip: fixture 4A-error-context-runtime .wasm missing at {} \
+             (regenerate via `wasm-tools parse tests/fixtures/wat/4A-error-context-runtime.wat -o {}`)",
+            wasm_path.display(),
+            wasm_path.display()
+        );
+        return;
+    }
+    let bytes = std::fs::read(&wasm_path).expect("read 4A-error-context-runtime.wasm");
+    let js = transpile_component_with_options(&bytes, EmitOptions::default())
+        .expect("transpile 4A-error-context-runtime");
+
+    // Layout-independent guardrails — refute an emit regression that
+    // would drop the ErrorContext-arm lift or leak the removed
+    // `_errCtxRefcountTable` symbol back into the emitted bindings.
+    assert!(
+        js.contains("(values) => _liftErrorContext(values[0])"),
+        "emitted 4A-error-context-runtime bindings must carry the \
+         `_liftErrorContext(values[0])` lift callback for the async \
+         error-context return arm (got {} bytes)",
+        js.len()
+    );
+    assert!(
+        js.contains("_errCtxTable.get(handle).instance"),
+        "emitted bindings must carry the unified `_errCtxTable.get(handle).instance` \
+         lift (batch 20 dual-table-migration)"
+    );
+    assert!(
+        !js.contains("_errCtxRefcountTable = _makeHandleTable"),
+        "batch 20 dual-table-migration regressed: pre-migration \
+         `_errCtxRefcountTable` declaration re-surfaced in emitted 4A-error-context-runtime"
+    );
+
+    let tmp_dir = std::env::temp_dir().join("wit-js-bindgen-batch20-dual-table-roundtrip");
+    std::fs::create_dir_all(&tmp_dir).expect("create tmp dir");
+    let mjs = tmp_dir.join("4A-error-context-runtime.mjs");
+    std::fs::write(&mjs, &js).expect("write emitted .mjs");
+
+    let driver = manifest_dir()
+        .join("tests/roundtrip/run-error-context-runtime.mjs");
+    if !driver.exists() {
+        eprintln!("skip: driver script missing at {}", driver.display());
+        return;
+    }
+
+    let out = Command::new(&node)
+        .arg(&driver)
+        .arg(&mjs)
+        .output()
+        .expect("spawn node");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "batch 20 dual-table-migration round-trip failed (exit {:?}):\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        stdout.contains("ROUNDTRIP_OK batch 20 message"),
+        "expected `ROUNDTRIP_OK batch 20 message` sentinel:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}

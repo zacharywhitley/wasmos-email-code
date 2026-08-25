@@ -143,6 +143,13 @@ fn run_input(name: &str, input: &Path, world: Option<&str>) {
 #[test] fn composed_async_list_handle_string_runtime() { run_transpile_wasm("49-composed-async-list-handle-string-runtime", "49-composed-async-list-handle-string-runtime", Some("root")); }
 #[test] fn composed_async_stream_list_error_context() { run_transpile_wasm("52-composed-async-stream-list-error-context", "52-composed-async-stream-list-error-context", Some("root")); }
 #[test] fn composed_list_handle_string_sync() { run_transpile_wasm("4A-composed-list-handle-string-sync", "4A-composed-list-handle-string-sync", Some("root")); }
+// Batch 20 dual-table-migration — end-to-end message-fidelity fixture
+// (design §7 Option A / §9 Q8=YES). Single-component runtime fixture
+// mirroring 44-error-context's WIT shape (async error-context return)
+// with a real guest that invokes the canonical `[error-context.new]`
+// intrinsic; asserts that _liftErrorContext resolves the producer's
+// message rather than the removed synthetic-hash fallback.
+#[test] fn error_context_runtime() { run_transpile_wasm("4A-error-context-runtime", "4A-error-context-runtime", Some("root")); }
 #[test] fn include_basic()         { run_named("50-include-basic",     Some("child")); }
 #[test] fn include_rename()        { run_named("51-include-rename",    Some("child")); }
 #[test] fn include_transitive()    { run_named("52-include-transitive", Some("grandchild")); }
