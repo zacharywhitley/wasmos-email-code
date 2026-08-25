@@ -1276,6 +1276,7 @@ enum CoreInstanceWiring {
         /// instance walk (per-`local_ci_idx` keying already
         /// disambiguates same-scope multi-inst); reserved for future
         /// per-activation core-instance work.
+        #[allow(dead_code)]
         activation_id: u32,
     },
     /// `core:from-exports`.
