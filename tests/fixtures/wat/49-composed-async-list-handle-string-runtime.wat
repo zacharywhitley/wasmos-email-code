@@ -39,12 +39,10 @@
 ;; _copyListOfHandleStringTuple.
 ;;
 ;; SEMANTICS NOTE — the "runtime" suffix denotes intrinsic-dispatch
-;; wiring for snapshot fidelity, NOT that this WAT round-trips end-
-;; to-end under Node. Actual round-trip execution requires (a) a
-;; live host-side T resource insertion via `_hostResources.insertT`
-;; and (b) the bridge pump's list-of-handle-tuple cross-mint path
-;; to survive; neither is exercised by `cargo test --lib`. The
-;; snapshot ensures the emit path lays out every helper correctly.
+;; wiring that also round-trips end-to-end under Node via the
+;; `composed_async_list_handle_string_round_trip` entry in
+;; `tests/roundtrip.rs` (driver: `tests/roundtrip/run-composed-async-list-handle-string.mjs`);
+;; landed in batch 22 per docs/design-async-phase-c8-runtime-fixup-11.md.
 ;;
 ;; Imported-memory pattern (per C8-wat-fixup): identical to
 ;; 47-runtime's structure — each nested component instantiates a
