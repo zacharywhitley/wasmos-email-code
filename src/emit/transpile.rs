@@ -869,22 +869,23 @@ pub(crate) enum WitPrimType {
     /// Structurally a flat 4-byte u32 handle at align 4 (identical
     /// wire shape to Scalar{4,4,false}), but a distinct variant so
     /// the elemDesc factory can dispatch to `_bridgeErrorContext` for
-    /// cross-memory transfers (which must bump the refcount on
-    /// `_errCtxRefcountTable` before the memcpy so both peers can
-    /// independently `error-context.drop`). Same-memory `copy` is a
-    /// verbatim 4-byte handle memcpy — no refcount bump needed for
-    /// a within-scope rendezvous (writer relinquished ownership, reader
-    /// gained it, single handle throughout). See
-    /// docs/design-async-phase-c6h-error-context-bridge.md §2.
+    /// cross-memory transfers (which must bump the refcount on the
+    /// unified module-scope `_errCtxTable` before the memcpy so both
+    /// peers can independently `error-context.drop`). Same-memory
+    /// `copy` is a verbatim 4-byte handle memcpy — no refcount bump
+    /// needed for a within-scope rendezvous (writer relinquished
+    /// ownership, reader gained it, single handle throughout). See
+    /// docs/design-async-phase-c6h-error-context-bridge.md §2 and
+    /// docs/design-async-phase-c-dual-table-migration.md §5.
     ErrorContext,
     /// Phase C C6h-follow-2 — list<error-context>. Canonical-ABI wire
     /// shape is a flat (ptr, len) header at 8 bytes / align 4; the
     /// body is `len` per-element u32 handles at 4/4 each. The cross-
     /// scope trampoline emits a copyCross closure invoking
     /// `_copyListOfErrorContext`, which per-element bumps the refcount
-    /// on `_errCtxRefcountTable` before memcpying the handle so both
-    /// peers can independently `error-context.drop` every element. See
-    /// docs/design-async-phase-c6h-follow-2-list-error-context.md §5.
+    /// on the unified `_errCtxTable` before memcpying the handle so
+    /// both peers can independently `error-context.drop` every element.
+    /// See docs/design-async-phase-c6h-follow-2-list-error-context.md §5.
     ListOfErrorContext,
     /// Any other compound WIT type. Trampoline emitter degrades.
     Aggregate,
@@ -6945,26 +6946,26 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         // Phase C C6h — error-context handle. Structurally a 4-byte
         // u32; `copy` is a verbatim same-memory u32 memcpy (writer
         // relinquished, reader gained — one handle). `copyCross` calls
-        // _bridgeErrorContext which bumps the refcount on
-        // _errCtxRefcountTable so the dst peer can drop independently.
-        // See docs/design-async-phase-c6h-error-context-bridge.md §2.
+        // _bridgeErrorContext which bumps the refcount on the unified
+        // module-scope `_errCtxTable` so the dst peer can drop
+        // independently. See
+        // docs/design-async-phase-c6h-error-context-bridge.md §2.
         //
         // Phase C C8-runtime-fixup-10 — ErrorContext deserialize lifts
         // to a JS `ErrorContext` instance via `_liftErrorContext`
-        // (JS_RUNTIME prelude, marshal.rs:133-137). The 4-byte handle
-        // at `ptr` was written verbatim by the cross-scope pump's
-        // `_bridgeErrorContext` closure at fixup-8; the refcount
-        // bumped on `_errCtxRefcountTable` keeps the ErrorContext
-        // live until dropped. Under the wac-plug same-module lane the
-        // handle also resolves via `_errCtxTable`; under the cross-
-        // scope bridge lane the soft-fallback branch of
-        // `_liftErrorContext` (marshal.rs:135-136) returns
-        // `new ErrorContext("errctx#" + handle)` — legal but message-
-        // lossy. Full dual-table probe (`_errCtxTable` vs
-        // `_errCtxRefcountTable`) is deferred to a dedicated dual-
-        // table-migration arc (design §9.5 Finding-1). See
-        // docs/design-async-phase-c8-runtime-fixup-10.md §5 Touch-
-        // point A1.
+        // (JS_RUNTIME prelude, marshal.rs:133-...).
+        //
+        // Batch 20 dual-table-migration (RESOLVED) — the previous
+        // dual-table split (JS_RUNTIME `_errCtxTable` refcount-less vs
+        // JS_P3_WAITABLES `_errCtxRefcountTable` refcounted) was folded
+        // into a single unified `_errCtxTable` in JS_RUNTIME whose slot
+        // shape is `{ instance: ErrorContext, refcount }`. Both
+        // wrapper-side `_liftErrorContext` and cross-scope bridged
+        // `_bridgeErrorContext` now resolve through the same table, so
+        // the message-lossy `new ErrorContext("errctx#" + handle)`
+        // soft fallback (Finding-1 / Finding-2) is REMOVED — the
+        // producer message round-trips end-to-end. See
+        // docs/design-async-phase-c-dual-table-migration.md §5.
         WitPrimType::ErrorContext => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
                                         copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
                                             _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff), \
@@ -6974,12 +6975,11 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         // Phase C C6h-follow-2 — list<error-context>. Outer header
         // (ptr, len) at 8/4; body per-element 4-byte handles. `copy`
         // is a same-memory 8-byte header memcpy (fine — same-scope
-        // rendezvous keeps both peers on the shared
-        // `_errCtxRefcountTable` and no per-element bump is needed for
-        // a MOVE); `copyCross` delegates to `_copyListOfErrorContext`
-        // which walks the body and per-element invokes
-        // `_bridgeErrorContext`. See
-        // docs/design-async-phase-c6h-follow-2-list-error-context.md §6.
+        // rendezvous keeps both peers on the shared unified
+        // `_errCtxTable` and no per-element bump is needed for a MOVE);
+        // `copyCross` delegates to `_copyListOfErrorContext` which
+        // walks the body and per-element invokes `_bridgeErrorContext`.
+        // See docs/design-async-phase-c6h-follow-2-list-error-context.md §6.
         //
         // Phase C C8-runtime-fixup-10 — ListOfErrorContext deserialize
         // lifts to an Array<ErrorContext> via `_liftListOfErrorContext`
@@ -9227,16 +9227,17 @@ fn emit_cross_scope_trampoline_body(
             WitPrimType::ErrorContext => {
                 // Phase C C6h — error-context ARG. Canonical flat
                 // encoding: a single i32 slot carrying the handle
-                // number. The refcount table `_errCtxRefcountTable`
-                // lives at module scope (shared across memories), so
-                // a bare arg-position handle is valid on both sides
-                // without re-mint or bridge. Cross-scope refcount
-                // discipline for future/stream ENDPOINT payloads is
-                // handled by `_bridgeErrorContext` at rendezvous time
-                // (see the Endpoint arm below and §2 of the C6h
-                // design doc); direct arg-position pass-through never
-                // duplicates the handle across scopes, so no bump is
-                // needed here.
+                // number. The unified module-scope `_errCtxTable`
+                // (batch 20 dual-table-migration; folded the previous
+                // JS_P3_WAITABLES `_errCtxRefcountTable`) is shared
+                // across memories, so a bare arg-position handle is
+                // valid on both sides without re-mint or bridge.
+                // Cross-scope refcount discipline for future/stream
+                // ENDPOINT payloads is handled by `_bridgeErrorContext`
+                // at rendezvous time (see the Endpoint arm below and
+                // §2 of the C6h design doc); direct arg-position
+                // pass-through never duplicates the handle across
+                // scopes, so no bump is needed here.
                 translated_arg_names.push(format!("_a{}", src_cursor));
                 src_cursor += 1;
             }

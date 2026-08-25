@@ -131,6 +131,19 @@ function _dropHandle(inst) {
 
 const _futureTable = _makeHandleTable();
 const _streamTable = _makeHandleTable();
+// Unified error-context handle table. Slots hold
+// `{ instance: ErrorContext, refcount: i32 }` records. Both wrapper-
+// side lifts (`_liftErrorContext` / `_lowerErrorContext`, below) and
+// scheduler-owned canon-ABI methods (`errorContextNew` /
+// `errorContextDebugMessage` / `errorContextDrop` /
+// `errorContextIncRef`) read/write this ONE table — batch 20 dual-
+// table-migration folded the previous refcount-only twin table into
+// this slot so lifts across the wrapper / scheduler / cross-scope-
+// bridge lanes all resolve to the producer-supplied instance rather
+// than the message-lossy synthetic-hash fallback. Module-scope
+// preserves the cross-memory bridge invariant (handle numbers stay
+// valid across peer memories). See
+// docs/design-async-phase-c-dual-table-migration.md §5 Groups A-C.
 const _errCtxTable = _makeHandleTable();
 
 // Phase C C8-runtime-fixup-8 — module-scope registry of scheduler
@@ -146,15 +159,23 @@ class ErrorContext extends Error {
     debugMessage() { return this.message; }
 }
 
+// Batch 20 dual-table-migration — reads the unified `_errCtxTable`
+// slot and returns its cached `ErrorContext` instance so the message
+// the producer supplied round-trips end-to-end (Finding-2 fix). The
+// pre-migration soft fallback (a synthetic-hash message on MISS)
+// was demonstrably message-lossy on fixtures 44 / 49 / 50 / 51 / 52
+// — removed here. Handle 0 stays the empty-ErrorContext sentinel;
+// unknown-handle now surfaces the unified table's not-found error
+// per C6b fail-loud discipline. See
+// docs/design-async-phase-c-dual-table-migration.md §5 Group C.
 function _liftErrorContext(handle) {
     if (handle === 0) return new ErrorContext("");
-    try { return _errCtxTable.get(handle); }
-    catch { return new ErrorContext("errctx#" + handle); }
+    return _errCtxTable.get(handle).instance;
 }
 function _lowerErrorContext(err) {
     if (err == null) return 0;
     const e = err instanceof ErrorContext ? err : new ErrorContext(String(err?.message ?? err));
-    return _errCtxTable.insert(e);
+    return _errCtxTable.insert({ instance: e, refcount: 1 });
 }
 
 function _liftFuture(handle) {

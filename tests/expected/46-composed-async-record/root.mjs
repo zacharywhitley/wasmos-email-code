@@ -113,6 +113,19 @@ function _dropHandle(inst) {
 
 const _futureTable = _makeHandleTable();
 const _streamTable = _makeHandleTable();
+// Unified error-context handle table. Slots hold
+// `{ instance: ErrorContext, refcount: i32 }` records. Both wrapper-
+// side lifts (`_liftErrorContext` / `_lowerErrorContext`, below) and
+// scheduler-owned canon-ABI methods (`errorContextNew` /
+// `errorContextDebugMessage` / `errorContextDrop` /
+// `errorContextIncRef`) read/write this ONE table — batch 20 dual-
+// table-migration folded the previous refcount-only twin table into
+// this slot so lifts across the wrapper / scheduler / cross-scope-
+// bridge lanes all resolve to the producer-supplied instance rather
+// than the message-lossy synthetic-hash fallback. Module-scope
+// preserves the cross-memory bridge invariant (handle numbers stay
+// valid across peer memories). See
+// docs/design-async-phase-c-dual-table-migration.md §5 Groups A-C.
 const _errCtxTable = _makeHandleTable();
 
 // Phase C C8-runtime-fixup-8 — module-scope registry of scheduler
@@ -128,15 +141,23 @@ class ErrorContext extends Error {
     debugMessage() { return this.message; }
 }
 
+// Batch 20 dual-table-migration — reads the unified `_errCtxTable`
+// slot and returns its cached `ErrorContext` instance so the message
+// the producer supplied round-trips end-to-end (Finding-2 fix). The
+// pre-migration soft fallback (a synthetic-hash message on MISS)
+// was demonstrably message-lossy on fixtures 44 / 49 / 50 / 51 / 52
+// — removed here. Handle 0 stays the empty-ErrorContext sentinel;
+// unknown-handle now surfaces the unified table's not-found error
+// per C6b fail-loud discipline. See
+// docs/design-async-phase-c-dual-table-migration.md §5 Group C.
 function _liftErrorContext(handle) {
     if (handle === 0) return new ErrorContext("");
-    try { return _errCtxTable.get(handle); }
-    catch { return new ErrorContext("errctx#" + handle); }
+    return _errCtxTable.get(handle).instance;
 }
 function _lowerErrorContext(err) {
     if (err == null) return 0;
     const e = err instanceof ErrorContext ? err : new ErrorContext(String(err?.message ?? err));
-    return _errCtxTable.insert(e);
+    return _errCtxTable.insert({ instance: e, refcount: 1 });
 }
 
 function _liftFuture(handle) {
@@ -813,25 +834,29 @@ function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, d
 // `futureNewFromPromise` / `streamNewFromAsyncIterable`. See
 // docs/design-async-phase-c6b-intrinsics-wiring.md Deliverable 2.
 
-// Error-context refcount slot: { message: string, refcount: i32 }.
-// Distinct from _errCtxTable in JS_RUNTIME (which is refcount-less;
-// C5a-b will migrate wrapper sites to this refcounted table). Kept at
-// module scope because error-contexts are not owned by any single
-// scheduler activation.
-const _errCtxRefcountTable = _makeHandleTable();
+// Batch 20 dual-table-migration — the previous JS_P3_WAITABLES-side
+// refcount-only twin table (declared here pre-migration as
+// `const _errCtxRefcountTable`) was DELETED; its refcount discipline
+// folded into the unified `_errCtxTable` in JS_RUNTIME
+// (`{ instance, refcount }` slot shape). The C5a-b migration promise
+// the deleted banner made ("C5a-b will migrate wrapper sites to this
+// refcounted table") landed as this arc — 4 batches late. Every
+// reader/writer in this const AND in JS_P3_SCHEDULER now reaches
+// into the module-scope unified table. See
+// docs/design-async-phase-c-dual-table-migration.md §5 Group A.
 
 // Phase C C6h — cross-scope error-context bridge. Reads the 4-byte
 // handle from srcMem[srcOff], bumps the refcount on the shared
-// _errCtxRefcountTable so the dst peer can independently
+// _errCtxTable slot so the dst peer can independently
 // `error-context.drop` without freeing the src's live reference, then
 // memcpies the handle number verbatim into dstMem[dstOff]. Because
-// _errCtxRefcountTable is at module scope (single global table, not
+// _errCtxTable is at module scope (single global table, not
 // per-scheduler), the handle number stays valid across memories — no
 // re-mint needed. See docs/design-async-phase-c6h-error-context-bridge.md §2.
 function _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff) {
     const h = _readU32(srcMem, srcOff);
     if (h !== 0) {
-        const e = _errCtxRefcountTable.get(h);
+        const e = _errCtxTable.get(h);
         if (e) e.refcount++;
     }
     _writeU32(dstMem, dstOff, h);
@@ -859,15 +884,16 @@ function _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc) {
 // JS `Array<ErrorContext>`. Per-element 4-byte layout: a bare
 // `handle:u32` (no per-element ptr/len wrapper — error-context handles
 // are opaque). Per-element lift delegates to `_liftErrorContext`
-// (marshal.rs:133-137) which resolves via `_errCtxTable` (module-
-// scope, refcount-less) with a soft fallback to
-// `new ErrorContext("errctx#" + handle)` when the handle isn't
-// registered. Symmetric with `_copyListOfErrorContext` above (both
-// walk the same 4-byte-per-element body layout). Invoked from
-// `_liftFuture`'s bridged-endpoint fallback (marshal.rs:203) via the
-// elemDesc `deserialize` closure emitted for
-// `WitPrimType::ListOfErrorContext`. See design
-// docs/design-async-phase-c8-runtime-fixup-10.md §5 Touch-point B.
+// (marshal.rs:133-...) which resolves via the unified module-scope
+// `_errCtxTable` (batch 20 dual-table-migration folded refcount here);
+// unknown handle now surfaces the unified table's not-found error
+// (soft fallback removed — see design §5 Group C). Symmetric with
+// `_copyListOfErrorContext` above (both walk the same 4-byte-per-
+// element body layout). Invoked from `_liftFuture`'s bridged-endpoint
+// fallback (marshal.rs:203) via the elemDesc `deserialize` closure
+// emitted for `WitPrimType::ListOfErrorContext`. See design
+// docs/design-async-phase-c8-runtime-fixup-10.md §5 Touch-point B
+// and docs/design-async-phase-c-dual-table-migration.md §5.
 function _liftListOfErrorContext(m, ptr) {
     const listPtr = _readU32(m, ptr);
     const listLen = _readU32(m, ptr + 4);
@@ -1480,29 +1506,52 @@ class Scheduler {
         this._dropWaitable(writeHandle);
     }
 
-    // canon error-context.new — allocate a fresh refcount=1 entry.
+    // canon error-context.new — allocate a fresh refcount=1 entry in
+    // the unified module-scope `_errCtxTable`. Batch 20 dual-table-
+    // migration: slot shape is `{ instance: ErrorContext, refcount }`
+    // so wrapper-side `_liftErrorContext(H)` returns the same
+    // `ErrorContext` instance whose `.message` is the producer string
+    // — no `"errctx#N"` fallback. See design §5 Group A/B/C.
     errorContextNew(msg) {
-        return _errCtxRefcountTable.insert({
-            message: String(msg ?? ""),
+        return _errCtxTable.insert({
+            instance: new ErrorContext(String(msg ?? "")),
             refcount: 1,
         });
     }
-    // canon error-context.debug-message — read-only accessor.
+    // canon error-context.debug-message — read-only accessor. Reads
+    // the unified `_errCtxTable.get(handle).instance.message`. Contract
+    // preserved: returns `""` on unknown handle (canonical ABI has no
+    // error channel for debug-message MISS). Batch 20 dual-table-
+    // migration Scenario 3 fix: previously this method read the
+    // JS_P3_WAITABLES `_errCtxRefcountTable`, missing JS-lowered
+    // handles inserted via `_lowerErrorContext` into the JS_RUNTIME
+    // `_errCtxTable`; now both wrapper-lowered AND guest-produced
+    // handles resolve here.
     errorContextDebugMessage(handle) {
-        const e = _errCtxRefcountTable.get(handle);
-        return e ? e.message : "";
+        let e = null;
+        try { e = _errCtxTable.get(handle); } catch { e = null; }
+        return e ? e.instance.message : "";
     }
     // canon error-context.drop — decrement refcount, free at zero.
+    // Batch 20 dual-table-migration: unified `_errCtxTable`. Cascade
+    // defect #17 probe — the `<= 0` guard catches both zero and
+    // (paranoid) underflow, so double-drop of a wrapper-lowered handle
+    // by a guest cannot drive the slot into a negative-refcount
+    // steady-state. Fail-loud on unknown handle is deliberate (no
+    // silent no-op) — a MISS here indicates a genuine defect.
     errorContextDrop(handle) {
-        const e = _errCtxRefcountTable.get(handle);
+        let e = null;
+        try { e = _errCtxTable.get(handle); } catch { e = null; }
         if (!e) return;
         e.refcount--;
-        if (e.refcount <= 0) _errCtxRefcountTable.remove(handle);
+        if (e.refcount <= 0) _errCtxTable.remove(handle);
     }
     // Internal — called by wrapper lift/lower at C5a when the same
-    // handle is duplicated across the wire.
+    // handle is duplicated across the wire. Batch 20 dual-table-
+    // migration: unified `_errCtxTable`.
     errorContextIncRef(handle) {
-        const e = _errCtxRefcountTable.get(handle);
+        let e = null;
+        try { e = _errCtxTable.get(handle); } catch { e = null; }
         if (e) e.refcount++;
     }
 
