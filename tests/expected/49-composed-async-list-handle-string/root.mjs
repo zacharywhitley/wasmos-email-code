@@ -2376,7 +2376,12 @@ export async function instantiate(imports = {}) {
     Object.defineProperty(_exports, "_instances", { value: _instances, enumerable: false });
     Object.defineProperty(_exports, "_hostResources", {
         value: {
-            insertT(inst) { return _ht_root_iface_host__T.insert(inst); },
+            insertT(inst) {
+                const _hh = _ht_root_iface_host__T.insert(inst);
+                const _rh = _rscTableCreateOwn(_rt_root_iface_host__T, _hh);
+                if (_hh !== _rh) throw new Error("_hostResources.insertT: table drift — _ht_=" + _hh + " _rt_=" + _rh);
+                return _hh;
+            },
         },
         enumerable: false,
     });

@@ -262,8 +262,51 @@
       (import "cons_wire" "produce" (func $lowered_produce (param i32) (result i32)))
       (import "" "[task-return]"  (func $task_return  (param i32)))
 
+      ;; Real bump allocator — the cross-scope bridge pump for a
+      ;; list<tuple<own<T>, string>> payload allocates SEPARATE slots
+      ;; for (a) the readable-future handle scratch from
+      ;; canon.lower(async), (b) the destination scheduler's pump-
+      ;; side scratch for the future's 8-byte list header,
+      ;; (c) `_copyListOfHandleStringTuple`'s fresh 12-byte tuple
+      ;; body allocation, (d) `_copyString`'s fresh body allocation
+      ;; per per-element string, and (e) `_liftFuture`'s bridged-
+      ;; endpoint fallback scratch. A degenerate `return 16` realloc
+      ;; collides all five at offset 16 and the deserialize path
+      ;; reads its own header/body bytes overwritten by aliasing.
+      ;; Fixture 48-composed-async-string-runtime lands the same
+      ;; pattern in its own consumer WAT for the same reason (fixup-9
+      ;; §7 test plan). Bump pointer lives at memory[0..4], starts
+      ;; at 16 so the low page stays available for the counter slot
+      ;; itself. Advance by `size` bytes (no alignment fixup — every
+      ;; allocation in this fixture is at least 4-aligned by
+      ;; construction). Phase C C8-runtime-fixup-11 cascade-shakeout:
+      ;; the degenerate realloc was inherited from the pre-fixup-9
+      ;; fixture template; snapshot-only tests never surfaced it
+      ;; because the emit path is realloc-value-agnostic. Round-trip
+      ;; execution under fixup-11's driver surfaces the aliasing.
+      ;; See docs/design-async-phase-c8-runtime-fixup-11.md §9 and
+      ;; the fixup-9 sibling comment at 48-runtime.wat:219-234.
       (func $realloc (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
-        i32.const 16)
+        (local $p i32)
+        ;; p = memory[0..4] as u32
+        i32.const 0
+        i32.load
+        local.tee $p
+        ;; if p == 0, initialize bump pointer to 16 so the counter
+        ;; slot stays untouched.
+        i32.eqz
+        if
+          i32.const 16
+          local.set $p
+        end
+        ;; memory[0..4] = p + size
+        i32.const 0
+        local.get $p
+        local.get 3
+        i32.add
+        i32.store
+        ;; return p
+        local.get $p)
 
       ;; do-work — propagate the producer's future handle. The bridge
       ;; pump (_bridgeEndpoint) copies the 8-byte list header + walks

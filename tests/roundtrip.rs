@@ -665,3 +665,103 @@ fn error_context_runtime_message_fidelity() {
         "expected `ROUNDTRIP_OK batch 20 message` sentinel:\nstdout: {stdout}\nstderr: {stderr}"
     );
 }
+
+// Phase C C8-runtime-fixup-11 — end-to-end round-trip harness for
+// fixture 49-composed-async-list-handle-string-runtime, the FIRST
+// fixture that exercises the bridge-pump list-of-handle-tuple cross-
+// mint path over a `list<tuple<own<T>, string>>` payload. Pre-inserts
+// a host T resource via `_hostResources.insertT({})` (which now
+// dual-populates both `_ht_root_iface_host__T` AND
+// `_rt_root_iface_host__T` at handle 1 per fixup-11 Touch-point A),
+// invokes `do-work()`, and asserts the lifted `[[1,"hi"]]` shape.
+//
+// Refutes: the pre-fixup-11 defect where `insertT(inst)` populated
+// only `_ht_` and the pump's `_translateHandle` threw
+// "resource handle 1 not present in scope 0" on the first per-element
+// cross-mint (design §4 execution trace).
+//
+// Not `#[ignore]` — runs in the standard suite. Skips cleanly when
+// `node` is absent (Fence #C8-5) or the .wasm blob is missing.
+//
+// See docs/design-async-phase-c8-runtime-fixup-11.md §5 Touch-point D
+// + §12 acceptance.
+#[test]
+fn composed_async_list_handle_string_round_trip() {
+    let node = match which("node") {
+        Some(p) => p,
+        None => {
+            eprintln!("skip: no `node` on PATH");
+            return;
+        }
+    };
+    let wasm_path = manifest_dir()
+        .join("tests/fixtures/wasm/49-composed-async-list-handle-string-runtime.wasm");
+    if !wasm_path.exists() {
+        eprintln!(
+            "skip: fixture 49-composed-async-list-handle-string-runtime .wasm missing at {} \
+             (regenerate via `wasm-tools parse tests/fixtures/wat/49-composed-async-list-handle-string-runtime.wat -o {}`)",
+            wasm_path.display(),
+            wasm_path.display()
+        );
+        return;
+    }
+    let bytes = std::fs::read(&wasm_path).expect("read 49-composed-async-list-handle-string-runtime.wasm");
+    let js = transpile_component_with_options(&bytes, EmitOptions::default())
+        .expect("transpile 49-composed-async-list-handle-string-runtime");
+
+    // Layout-independent guardrails. The bridge-pump call site and
+    // the fixup-9 LOHST deserialize arm both remain load-bearing;
+    // the fixup-11 dual-insert `_rscTableCreateOwn(_rt_..., ...)` is
+    // the widening this arc adds.
+    assert!(
+        js.contains("_bridgeEndpoint(_schedulers,"),
+        "emitted 49-runtime bindings must contain a _bridgeEndpoint call site \
+         (got {} bytes)",
+        js.len()
+    );
+    assert!(
+        js.contains("deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr,"),
+        "emitted 49-runtime bindings must carry the fixup-9 LOHST \
+         `deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr, ...)` arm"
+    );
+    assert!(
+        js.contains("_rscTableCreateOwn(_rt_root_iface_host__T, _hh);"),
+        "emitted 49-runtime bindings must carry the fixup-11 dual-insert \
+         `_rscTableCreateOwn(_rt_root_iface_host__T, _hh)` in the `_hostResources.insertT` body"
+    );
+    let scheduler_set_count = js.matches("_schedulers.set(_instances[").count();
+    assert!(
+        scheduler_set_count >= 2,
+        "emitted bindings must register at least 2 per-instance schedulers; \
+         got {scheduler_set_count}"
+    );
+
+    let tmp_dir = std::env::temp_dir().join("wit-js-bindgen-c8-fixup-11-roundtrip");
+    std::fs::create_dir_all(&tmp_dir).expect("create tmp dir");
+    let mjs = tmp_dir.join("49-composed-async-list-handle-string-runtime.mjs");
+    std::fs::write(&mjs, &js).expect("write emitted .mjs");
+
+    let driver = manifest_dir()
+        .join("tests/roundtrip/run-composed-async-list-handle-string-runtime.mjs");
+    if !driver.exists() {
+        eprintln!("skip: driver script missing at {}", driver.display());
+        return;
+    }
+
+    let out = Command::new(&node)
+        .arg(&driver)
+        .arg(&mjs)
+        .output()
+        .expect("spawn node");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "C8-runtime-fixup-11 round-trip failed (exit {:?}):\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        stdout.contains(r#"ROUNDTRIP_OK [[1,"hi"]]"#),
+        "expected `ROUNDTRIP_OK [[1,\"hi\"]]` sentinel:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}
