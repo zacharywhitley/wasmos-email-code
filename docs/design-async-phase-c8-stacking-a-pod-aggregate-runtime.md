@@ -871,4 +871,4 @@ The following are explicitly OUT OF SCOPE for C8-stacking-a and MUST be split in
 
 **No unexpected findings.** LoC estimates were within 2x of the design's projections. The design's tripwire regex for Fence #SA-6 (`#\[ignore.*C8-runtime-fixup-1`) grep-matches a comment line (`// The round-trip sibling is #[ignore]d until C8-runtime-fixup-1`) in addition to the two actual `#[ignore = ...]` attributes; the semantic fence (exactly two ignore attributes citing the shared blocker) is satisfied.
 
-**Follow-ups deferred (per design §Follow-up):** C8-stacking-b (fixture `47-composed-async-record-12-runtime`, 12-byte POD), C8-stacking-c (fixture `48-composed-async-string-runtime` (planned), string payload), and C8-runtime-fixup-1 (BigInt defect; un-ignores BOTH round-trip tests atomically). None opened in this arc.
+**Follow-ups deferred (per design §Follow-up):** C8-stacking-b (fixture `47-composed-async-record-12-runtime`, 12-byte POD), C8-stacking-c (fixture `48-composed-async-string-runtime`, string payload), and C8-runtime-fixup-1 (BigInt defect; un-ignores BOTH round-trip tests atomically). None opened in this arc.
