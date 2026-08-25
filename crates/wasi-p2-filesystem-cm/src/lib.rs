@@ -517,13 +517,33 @@ mod component {
 
         fn stat_at(
             &self,
-            _path_flags: PathFlags,
-            _path: String,
+            path_flags: PathFlags,
+            path: String,
         ) -> Result<DescriptorStat, ErrorCode> {
-            unimplemented!(
-                "wasi-p2-filesystem-cm: stat-at has no host-primitive counterpart; \
-                 use open-at + stat instead"
-            );
+            // Route through the fs-stat-at host primitive (added in
+            // commit 3e54552's step-3 primitives pass). Prior to that
+            // this method was `unimplemented!()`; wasi-libc's `stat()` /
+            // `fstatat()` route directly to `path_filestat_get` →
+            // `stat-at`, so any adopt-mode guest calling stat() was
+            // trapping opaque. Now services the call.
+            //
+            // `follow-symlinks` honoured — SYMLINK_FOLLOW arm of
+            // path-flags translates directly.
+            let follow = path_flags.contains(PathFlags::SYMLINK_FOLLOW);
+            let root = self.root();
+            let s = map_host_res(host::fs_stat_at(root, &path, follow))?;
+            let mtime = Datetime {
+                seconds: s.mtime_ns / 1_000_000_000,
+                nanoseconds: (s.mtime_ns % 1_000_000_000) as u32,
+            };
+            Ok(DescriptorStat {
+                type_: host_kind_to_descriptor_type(s.kind),
+                link_count: 1,
+                size: s.size_bytes,
+                data_access_timestamp: None,
+                data_modification_timestamp: Some(mtime),
+                status_change_timestamp: None,
+            })
         }
 
         fn set_times_at(
