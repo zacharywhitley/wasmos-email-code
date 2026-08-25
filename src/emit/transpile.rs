@@ -6003,11 +6003,41 @@ fn emit_transpile_instantiate(
         )?;
         writeln!(out, "        value: {{")?;
         for r in &host_created {
+            // Phase C C8-runtime-fixup-11 — insert<T> must populate BOTH
+            // the JS-instance table `_ht_<slug>` (consumed by
+            // `_lift_<slug>` and the canonical `[resource-drop]<T>`
+            // accessor) AND the cross-scope-registered resource table
+            // `_rt_<slug>` (consumed by the bridge pump's
+            // `_translateHandle`). Both tables start with slot 0 reserved
+            // so the first insertion returns handle 1 in each, and under
+            // the shared-scope wac-plug pattern allocation is single-
+            // threaded per instantiate — the two handles ALWAYS match.
+            // A defense-in-depth throw fires if they diverge (e.g. a
+            // future subsystem freeing from one table but not the
+            // other). Q2 conditional gate: this transpile-emit path
+            // always emits `_rt_<slug>` for imported resources via
+            // `emit_resource_tables_module_scope`, so the `_rt_` symbol
+            // is guaranteed in scope. See
+            // docs/design-async-phase-c8-runtime-fixup-11.md §5
+            // Touch-point A + §10 Q1/Q2.
+            writeln!(out, "            insert{}(inst) {{", r.ts_class)?;
             writeln!(
                 out,
-                "            insert{}(inst) {{ return _ht_{}.insert(inst); }},",
-                r.ts_class, r.slug
+                "                const _hh = _ht_{}.insert(inst);",
+                r.slug
             )?;
+            writeln!(
+                out,
+                "                const _rh = _rscTableCreateOwn(_rt_{}, _hh);",
+                r.slug
+            )?;
+            writeln!(
+                out,
+                "                if (_hh !== _rh) throw new Error(\"_hostResources.insert{}: table drift — _ht_=\" + _hh + \" _rt_=\" + _rh);",
+                r.ts_class
+            )?;
+            writeln!(out, "                return _hh;")?;
+            writeln!(out, "            }},")?;
         }
         writeln!(out, "        }},")?;
         writeln!(out, "        enumerable: false,")?;

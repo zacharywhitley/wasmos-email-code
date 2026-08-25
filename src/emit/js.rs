@@ -1205,11 +1205,37 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         )?;
         writeln!(out, "        value: {{")?;
         for r in &host_created {
+            // Phase C C8-runtime-fixup-11 — parallel widening to
+            // `src/emit/transpile.rs`. Dual-populates `_ht_<slug>` +
+            // `_rt_<slug>` at matching handle numbers so the bridge
+            // pump's `_translateHandle` resolves host-inserted handles
+            // across scopes. Q2 conditional gate: this consumer-side
+            // emit path does not currently generate `_rt_<slug>` for
+            // any snapshotted fixture (no `_hostResources` block is
+            // reached from the fixture set through this path today),
+            // so the widened body is silent on-disk while keeping
+            // shape parity with the transpile emitter for the fixup-11
+            // Layer-1 witness family. See
+            // docs/design-async-phase-c8-runtime-fixup-11.md §5
+            // Touch-point A + §10 Q1/Q2.
+            writeln!(out, "            insert{}(inst) {{", r.ts_class)?;
             writeln!(
                 out,
-                "            insert{}(inst) {{ return _ht_{}.insert(inst); }},",
-                r.ts_class, r.slug
+                "                const _hh = _ht_{}.insert(inst);",
+                r.slug
             )?;
+            writeln!(
+                out,
+                "                const _rh = _rscTableCreateOwn(_rt_{}, _hh);",
+                r.slug
+            )?;
+            writeln!(
+                out,
+                "                if (_hh !== _rh) throw new Error(\"_hostResources.insert{}: table drift — _ht_=\" + _hh + \" _rt_=\" + _rh);",
+                r.ts_class
+            )?;
+            writeln!(out, "                return _hh;")?;
+            writeln!(out, "            }},")?;
         }
         writeln!(out, "        }},")?;
         writeln!(out, "        enumerable: false,")?;
