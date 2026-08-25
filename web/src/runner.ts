@@ -389,7 +389,7 @@ async function proactiveTick(): Promise<Record<string, unknown>> {
   await rt.setControlActor('/control-actor.wasm', enc('tick=20;restart-on-tick=victim'))
   await rt.spawn('victim', '/echo-actor.wasm') // never fails; only the timer restarts it
   await new Promise((r) => setTimeout(r, 120)) // ~6 ticks at 20ms
-  rt.stopTimer()
+  await rt.stopTimer() // drain any in-flight driveTick before the scenario returns
   return { ok: rt.restartsOf('victim') >= 1, restarts: rt.restartsOf('victim') }
 }
 

@@ -197,7 +197,7 @@ export class BrowserRuntime {
 
   /** Install the S12 wasm control-actor as the supervision policy. */
   async setControlActor(wasmUrl: string, initArgs = new Uint8Array()): Promise<void> {
-    this.stopTimer() // clear any prior cadence (hot-swap)
+    await this.stopTimer() // clear any prior cadence (hot-swap) — await settles in-flight ticks
     this.control = await ControlActor.load(wasmUrl, initArgs, {
       isUp: (name) => !this.isDown(name),
     })
@@ -221,16 +221,37 @@ export class BrowserRuntime {
   }
 
   private startTimer(intervalMs: number): void {
-    this.timer = setInterval(() => void this.driveTick(), intervalMs)
+    this.timer = setInterval(() => {
+      // Track the in-flight tick so `stopTimer` can await it. Fire-and-
+      // forget from setInterval's POV, but any in-flight tick's async
+      // control-actor call is a live JSPI stack on the shared runtime-
+      // guest; if the scenario returns before it settles, a peer
+      // scenario's `setControlActor` runs concurrently against the same
+      // runtime-guest and corrupts internal state (surfaces on
+      // instantiate_template as a `RawVec<Handle<ModuleKind>>::drop →
+      // __rdl_dealloc` memory-OOB).
+      const tick = this.driveTick().finally(() => {
+        if (this.inflightTick === tick) this.inflightTick = undefined
+      })
+      this.inflightTick = tick
+    }, intervalMs)
   }
 
-  /** Stop the proactive tick (hot-swap, or test cleanup). */
-  stopTimer(): void {
+  /** Stop the proactive tick (hot-swap, or test cleanup). Awaits any
+   *  in-flight tick so the caller's next `setControlActor` on the
+   *  shared runtime-guest does not overlap a leftover async control
+   *  operation. */
+  async stopTimer(): Promise<void> {
     if (this.timer !== undefined) {
       clearInterval(this.timer)
       this.timer = undefined
     }
+    if (this.inflightTick) {
+      try { await this.inflightTick } catch { /* driveTick swallows its own errors */ }
+      this.inflightTick = undefined
+    }
   }
+  private inflightTick?: Promise<void>
 
   /** Carry out the mechanism the control-actor drove via `girder:host/ctl` (one-
    *  for-all restarts, deliveries). `instantiate` (templates) and `set-timer`
