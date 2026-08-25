@@ -5114,7 +5114,7 @@ mod tests {
     /// Together these anchor the design's Q2 default: no ReferenceError
     /// under fixture 30, no missed rebless on the 3 target fixtures.
     #[test]
-    fn p3_c8_runtime_fixup_11_snapshot_insertT_body_present() {
+    fn p3_c8_runtime_fixup_11_snapshot_insert_t_body_present() {
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         for fixture in [
             "49-composed-async-list-handle-string-runtime",
