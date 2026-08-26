@@ -9,7 +9,7 @@ description = "wit-bindgen-driven Rust host implementation of wasmcm:host/core-e
 name = "wasmcm_cm_host"
 
 [dependencies]
-wasmtime = { version = "47.0.2", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "component-model"] }
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "component-model"] }
 wasmcm-host-rust = { path = "../rust" }
 anyhow = "1"
 # CallbackRegistry on CmHostedLinker uses `ArcSwap` so the hot

@@ -33,7 +33,7 @@ wasmcm-host-api = { workspace = true }
 wasmcm-adapter-gen = { workspace = true }
 wasmcm-ir = { workspace = true }
 wasmcm-adapter-wasmtime-core = { path = "../../adapters/wasmtime-core", version = "0.0.1" }
-wasmtime = { version = "47.0.2", default-features = false, features = ["cranelift", "runtime", "std", "component-model", "gc", "gc-drc"] }
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "component-model", "gc", "gc-drc"] }
 # WAST-directive parser used by the M12 sweep tests. `wast` is the same
 # crate wasmtime/wasm-tools use to parse their own .wast fixtures; we
 # pin `254` to line up with the workspace `wasmparser = "0.254"`.

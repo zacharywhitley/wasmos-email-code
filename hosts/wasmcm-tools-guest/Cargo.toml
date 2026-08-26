@@ -17,7 +17,7 @@ wasmcm-tools-core = { workspace = true }
 [dev-dependencies]
 # Parity test: instantiate the built wasmcm_tools.component.wasm and
 # diff its output against the native wasmcm CLI.
-wasmtime = { version = "47.0.2", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "component-model"] }
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "component-model"] }
 
 # The workspace-level lints deny `unsafe_code`. `wit-bindgen`'s
 # generated glue contains a small amount of unavoidable `unsafe` at the

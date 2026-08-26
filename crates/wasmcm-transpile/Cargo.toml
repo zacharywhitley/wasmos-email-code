@@ -16,7 +16,7 @@ wasmcm-parser = { workspace = true }
 wasmparser = { workspace = true }
 
 [dev-dependencies]
-wasmtime = { version = "47.0.2", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc"] }
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc"] }
 
 [lints.rust]
 unsafe_code = "deny"

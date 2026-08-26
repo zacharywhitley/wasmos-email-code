@@ -18,7 +18,7 @@ wasmparser = { workspace = true }
 # End-to-end execution tests instantiate the generated adapter through
 # wasmtime's core-Wasm surface (no component-model feature) — the same
 # adapter integration path the runtime crate will exercise.
-wasmtime = { version = "47.0.2", default-features = false, features = ["cranelift", "runtime", "std"] }
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std"] }
 
 [lints]
 workspace = true

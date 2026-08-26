@@ -17,7 +17,7 @@ description = "ADR-014 wasmtime-core provider — WasmCM's portable Component Mo
 # feature bleed on `wasmtime`'s `component-model` would still be
 # excluded from this crate.
 [dependencies]
-wasmtime = { version = "47.0.2", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc"] }
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc"] }
 wasmcm-host-api = { workspace = true }
 wasmcm-runtime-api = { workspace = true }
 wasmcm-runtime = { workspace = true, features = [] }

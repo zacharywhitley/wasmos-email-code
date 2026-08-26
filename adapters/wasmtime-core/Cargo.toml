@@ -23,7 +23,7 @@ description = "Wasmtime-backed adapter that implements wasmcm:host/core-engine u
 # engine independently of any engine's native Component Model implementation.
 # If a future refactor turns this on, the boundary has been violated.
 [dependencies]
-wasmtime = { version = "47.0.2", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc"] }
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc"] }
 wasmcm-host-api = { workspace = true }
 thiserror = { workspace = true }
 

@@ -13,7 +13,7 @@ description = "ADR-014 wasmtime-native provider — thin ComponentRuntime wrappe
 # what distinguishes the native path from `hosts/wasmtime-core` which
 # deliberately keeps `component-model` OFF.
 [dependencies]
-wasmtime = { version = "47.0.2", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "component-model"] }
+wasmtime = { version = "48.0.0", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc", "component-model"] }
 wasmcm-runtime-api = { workspace = true }
 # The existing wit-bindgen linker-installer utility. Not required for
 # the trait skeleton but composed by higher-level flows that want the
