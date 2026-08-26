@@ -24,7 +24,7 @@ rust-version = "1.80"
 
 # §10.1 dependency pins. `wasmtime` major/minor pinned, patch-flexible (§10.1).
 [workspace.dependencies]
-wasmtime = { version = "46.0.1", default-features = false, features = [
+wasmtime = { version = "48.0.0", default-features = false, features = [
     "component-model",
     "async",
     "pooling-allocator",
@@ -38,7 +38,7 @@ wasmtime = { version = "46.0.1", default-features = false, features = [
 # WASI 0.2 for the opt-in `ExecMode::TurnWasi` actor flavor (heavyweight
 # wasi-sdk guests that need wasi:random/wasi:clocks). Only this flavor's
 # linker exposes it; the sandboxed WasiCtx grants no preopens/env.
-wasmtime-wasi = { version = "46.0.1" }
+wasmtime-wasi = { version = "48.0.0" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1"
 # C1 distributed transport (§12.2 / spike S4): leaf crate, serde + postcard
