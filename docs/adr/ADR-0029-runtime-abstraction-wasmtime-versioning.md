@@ -1,0 +1,310 @@
+# ADR 0029 — Runtime abstraction + Wasmtime LTS/edge versioning
+
+- **Status:** Accepted (2026-08-26)
+- **Date:** 2026-08-26
+- **Supersedes:** —
+- **Superseded by:** —
+- **Related docs (this repo):**
+  `docs/adr/ADR-0006-wasmos-init-bootstrap.md` §4-§5 §31 — the existing
+  `RuntimeProvider` abstraction over `wasmos-runtime-provider`; this ADR
+  is the multi-crate follow-up that stops leaking `wasmtime::*` above the
+  provider seam,
+  `docs/adr/ADR-0017-wasmos-delivery.md` §Consequences — engine-selection
+  responsibilities of `wasmos-runtime-provider`,
+  `docs/adr/ADR-0022-cm-linker-sharing.md` — the linker-sharing model
+  this ADR eventually replaces with an import-registration API that
+  hides `wasmtime::component::Linker` from consumers,
+  `docs/design/runtime-abstraction/README.md` — Phase 0 inventory of
+  every current `wasmtime::` / `wasmtime_wasi::` use across the six
+  path-dep-linked repos (wasmos, wasm-cm, ducklink, girder, tvm-wasm,
+  datalink) that the API design draws from.
+
+## Context
+
+The 2026-08-26 wasmtime 47 → 48 upgrade proved the cost of the current
+topology. Six repos — wasmos, wasm-cm, ducklink (+ its
+native-extension submodule), girder, tvm-wasm, datalink — all pin
+`wasmtime = "…"` directly, and all traffic in `wasmtime::Engine`,
+`wasmtime::Component`, `wasmtime::Store`, `wasmtime::Error`, and
+`wasmtime_wasi::*` across the boundaries between them. Two side-by-side
+majors in the graph is fatal — cargo will happily resolve both, then
+every seam that hands a `Component` from one crate to another fails
+compilation with `expected wasmtime::Error, found Error` from the
+mismatched crate identities. This is what forced the previous upgrade
+into a synchronised bump across six repos on the same afternoon.
+
+Wasmtime's release cadence — frequent majors plus a parallel LTS line
+— makes this synchronisation cost recurring, not one-off. Every future
+major will drag the same six-repo coordinated migration if the
+topology stays as it is.
+
+The failure mode is:
+
+```text
+Wasmtime major release
+        |
+        v
+wasmos + wasm-cm + ducklink + girder + tvm-wasm + datalink break
+        |
+        v
+coordinated cross-repo migration
+```
+
+The target is:
+
+```text
+Wasmtime major release
+        |
+        v
+one wasmos runtime adapter breaks
+        |
+        v
+adapter is updated; conformance passes
+        |
+        v
+consumers unchanged
+```
+
+## Decision
+
+Introduce a runtime abstraction layer inside wasmos that owns wasmtime
+integration exclusively, and ship two parallel wasmtime adapters — LTS
+(current: wasmtime 48.x) and edge (current: latest validated wasmtime
+major) — selected at build time via cargo features.
+
+### Architectural invariant
+
+> **No wasmtime-owned type may cross the wasmos runtime-adapter
+> boundary.**
+
+This applies to public function arguments, return values, fields, trait
+bounds, associated types, error types, callback signatures, and
+generics constrained by wasmtime traits. Enforced by CI (see below).
+
+### Crate topology
+
+```text
+runtime/
+    api/           — wasmos-runtime-api           (no wasmtime dep)
+    wasmtime/
+        v48/       — wasmos-runtime-wasmtime-v48  (LTS adapter)
+        edge/      — wasmos-runtime-wasmtime-edge (latest-major adapter)
+    conformance/   — wasmos-runtime-conformance   (runtime-independent)
+    selector/      — wasmos-runtime               (feature-gated re-export)
+```
+
+Version-specific adapter crate names are **immutable in meaning** —
+`wasmos-runtime-wasmtime-v48` must never come to mean wasmtime 60. When
+wasmtime 60 becomes LTS, create `wasmos-runtime-wasmtime-v60` and
+retarget the LTS channel mapping; do not mutate the v48 crate.
+
+### Three independent version dimensions
+
+1. **Runtime API version** — the wasmos execution contract (starts at 1).
+2. **Runtime implementation version** — wasmtime patch/major
+   (48.0.x today). Consumers normally do not read this.
+3. **Runtime capabilities** — namespaced feature identifiers
+   (`wasm:component-model`, `wasi:http`, `wasmos:async`, …). Applications
+   test capabilities, not versions.
+
+### Runtime channels
+
+- **lts** — default production; wasmtime 48.x.
+- **edge** — latest wasmtime major validated by wasmos.
+- **dev** — optional CI-only; tracks upstream `main` for early breakage
+  warning.
+
+Cargo feature selection:
+
+```text
+wasmos-runtime feature = "wasmtime-lts"   # default
+wasmos-runtime feature = "wasmtime-edge"
+```
+
+Standard distributions ship one adapter, not both, to keep binary
+size, compile time, attack surface, and dependency duplication in
+check.
+
+### API design principle
+
+The runtime API models wasmos requirements, not wasmtime types. We do
+NOT create `WasmOSEngine`/`WasmOSStore`/`WasmOSLinker`/`WasmOSComponent`
+one-to-one with wasmtime — that would freeze the wasmtime architecture
+into wasmos and defeat the purpose. Instead we derive the surface from
+the Phase 0 inventory (see `docs/design/runtime-abstraction/README.md`)
+and expose the smallest set of operations wasmos actually needs.
+
+Runtime-owned objects (`CompiledComponent`, `Instance`,
+`ExecutionContext`, …) are opaque — consumers cannot see whether the
+underlying representation is `wasmtime::component::Component` or some
+other implementation.
+
+### Error boundary
+
+`wasmtime::Error` never crosses the adapter. Adapters translate into
+a wasmos-owned `RuntimeError` taxonomy (Compilation, Instantiation,
+Trap, MissingImport, CapabilityUnavailable, ResourceLimit,
+Cancelled, Internal) preserving runtime-specific diagnostic metadata
+in the `Internal` arm without leaking the type.
+
+### Native escape hatch
+
+Advanced consumers legitimately needing native wasmtime functionality
+use an explicitly nonportable crate — `wasmos-runtime-wasmtime-native`
+— rather than escaping through the primary runtime API. This makes
+the coupling explicit and analogous to depending on an OS-specific
+API beneath a portable OS abstraction.
+
+### Enforcement
+
+Two CI gates:
+
+1. **Dependency graph check** — `cargo metadata` must show no crate
+   outside an allowlist (`wasmos-runtime-wasmtime-{v48,edge,native}`)
+   with a dependency path to `wasmtime` / `wasmtime-wasi` / related
+   crates. A temporary exception list is permitted during migration
+   but must trend to zero.
+2. **Public API scan** — rustdoc-JSON or `cargo-public-api` sweep
+   rejects any wasmtime type in a public signature outside the
+   allowlisted adapter crates.
+
+### Conformance suite
+
+`wasmos-runtime-conformance` is the executable specification of the
+runtime contract. Every adapter passes the same suite. Differential
+testing runs the same workloads through LTS + edge adapters and
+compares defined invariants — this is the primary confidence
+mechanism for future wasmtime upgrades.
+
+### Cache policy
+
+Portable components (`*.wasm`) remain the authoritative artefact.
+Wasmtime-serialised / precompiled artefacts are runtime-private cache
+entries. Cache keys include: component content hash, runtime
+implementation, runtime version, target arch, target OS, compiler
+backend, wasm feature set, engine configuration, adapter version.
+Wasmtime patch (48.0.1 → 48.0.2) and major (48 → 49) upgrades may
+invalidate the cache; they must NOT require rebuilding application
+components.
+
+## Migration phases
+
+The migration is deliberately incremental. See section 41-49 of the
+design (persisted in the design doc) for full detail; the phase
+skeleton is:
+
+- **Phase 0** — Inventory every direct wasmtime use across the six
+  peer repos, classified per section 42. Deliverable:
+  `docs/design/runtime-abstraction/inventory-*.md` (this ADR's
+  companion) — drives every subsequent design decision.
+- **Phase 1** — Define minimum `wasmos-runtime-api` capable of
+  representing the inventory's requirements. Validate against
+  representative workloads (simple wasmos service, cognition
+  component, FijiVM component, WASI-heavy component, async
+  component).
+  - **Phase 1a (2026-08-26): API scaffold landed** at `runtime/api/`.
+    Well-founded parts (error taxonomy, capability model, metadata,
+    version dimensions, `RuntimeConfig` + `ExecutionLimits` +
+    `CompileOptions`) are complete + tested. Zero wasmtime deps
+    in the resolved graph. The [`Runtime`] trait's method surface
+    and `Instance` type are placeholders with
+    `TODO(phase-1b, workload=<name>)` markers naming the workload
+    that will validate the shape.
+  - **Phase 1b (next): workload validation.** Run one simple
+    workload + one WASI-heavy + one async through the abstraction
+    to grow the [`Runtime`] + [`Instance`] method surface. The ADR
+    is explicit: derive the API from real workloads, not
+    speculatively.
+- **Phase 2** — Implement `wasmos-runtime-wasmtime-v48` from the API.
+  Establish 48.x as first LTS.
+- **Phase 3** — Extract runtime-independent conformance suite from
+  the initial adapter.
+- **Phase 4** — Migrate wasmos services incrementally (simple →
+  standard-component-calls → WASI-heavy → async → cognition →
+  continuity → FijiVM → native integrations); remove each service's
+  direct wasmtime dependency as it migrates.
+- **Phase 5** — Enforce the dependency + public-API CI gates; drive
+  the exception list to zero.
+- **Phase 6** — Introduce the edge adapter. This is the architectural
+  test — if adding wasmtime 49 changes anything above the adapter,
+  the abstraction is incomplete.
+- **Phase 7** — Differential testing across LTS + edge.
+
+## Consequences
+
+**Positive:**
+
+- Wasmtime major upgrades change one adapter, not six repos.
+- LTS + edge channels shipping in parallel let production stay
+  conservative while development validates the next major.
+- Application manifests declare `wasmos-runtime-api: >=1` +
+  capabilities, never `wasmtime = "..."`.
+- Security patches on the underlying wasmtime version ship without
+  requiring rebuilds above the adapter.
+- Cache invalidation follows the runtime; application artefacts do
+  not need rebuild on wasmtime patch bumps.
+- Future runtime implementations (WAMR, browser, native-JS) become
+  additional adapters rather than parallel forks of the ecosystem.
+
+**Negative / costs:**
+
+- Non-trivial one-time cost: seven implementation phases across the
+  wasmos + peer-repo ecosystem.
+- Every wasmtime feature wasmos wants to expose must be modelled
+  through the runtime API — the API surface must grow deliberately.
+- CI enforcement adds two new gates that will initially block a lot
+  of pre-existing code (Phase 5 explicitly plans a temporary
+  exception list).
+- Two adapters double the maintenance cost inside the runtime layer;
+  scoped by keeping consumers uniform above it.
+
+**Accepted trade-offs:**
+
+- The runtime API is deliberately smaller than wasmtime's — some
+  wasmtime capabilities will not be surfaced. Consumers needing them
+  either request an API extension or drop to
+  `wasmos-runtime-wasmtime-native` explicitly, accepting the coupling.
+- Standard distributions ship one runtime, not both — differential
+  testing is a CI concern, not a runtime-selection concern for
+  end users.
+
+## Success criterion
+
+The design is validated not by wasmtime 48 working (that's just
+Phase 2) but by what happens on the *next* wasmtime major release:
+
+```text
+wasmtime 49 ships
+        |
+        v
+wasmos-runtime-wasmtime-edge adapter breaks
+        |
+        v
+adapter is updated; conformance passes
+        |
+        v
+wasmos-runtime-wasmtime-v49 promoted to edge; LTS unchanged
+        |
+        v
+zero source changes in wasmos-runtime, cognition, continuity,
+FijiVM, girder, bonfire, CEE, VTK, tooling
+```
+
+If a subsequent major upgrade instead requires source changes above
+the adapter, the abstraction is leaking and Phase 5 enforcement was
+premature.
+
+## Open questions
+
+- **Async story timing.** WASI Preview 3 is still evolving; the async
+  execution surface (section 18) may need a second revision once P3
+  stabilises. The v48 adapter should not build in P3 assumptions
+  until the edge adapter has real experience.
+- **Native escape hatch scope.** How large `wasmos-runtime-wasmtime-native`
+  is allowed to grow needs a separate governance decision — too small
+  forces consumers to fight the API, too large defeats the isolation
+  purpose.
+- **Cache format stability across adapter versions.** Whether the
+  runtime-private cache directory layout is a stable ABI across
+  wasmos releases or an implementation detail that each release may
+  reshape needs a call once the first real cache is implemented.
