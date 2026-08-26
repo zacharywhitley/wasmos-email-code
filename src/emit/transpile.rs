@@ -6795,33 +6795,88 @@ fn resolve_future_stream_payload_prim(
 /// payload rendezvous still fires (peer signals cross the boundary);
 /// element data is not copied — a follow-up extends this to real
 /// aggregate copies. See design deviation §6.
+//
+// Phase C C8-consolidate-deserialize-arm (batch 26) — the four active
+// pointer-carrying arms (String, LOHST, ErrorContext, LOEC) and the six
+// Scalar sub-branches now delegate their object-literal composition to
+// `build_pointer_arm` and `build_scalar_arm` respectively. Byte-identity
+// of the emitted JS is pinned by the Layer-1 frozen-string witness
+// family in src/emit/mod.rs (`p3_c8_consolidate_deserialize_arm_*_output_frozen`).
+// See docs/design-async-phase-c8-consolidate-deserialize-arm.md §5.1 Option A.
+
+/// Phase C C8-consolidate-deserialize-arm — shared arm-body builder for
+/// pointer-carrying deserialize arms of `element_descriptor_pair_for_prim`.
+/// The four fixup-9/10 active arms (String, LOHST, ErrorContext, LOEC)
+/// share the copy / copyCross / serialize / deserialize / size / align
+/// object-literal skeleton; this helper composes it from caller-supplied
+/// per-arm parts. All variation lives in the caller strings:
+///
+/// * `copy_expr` — body of `copy: (m, src, dst) => …`. Usually
+///   `_copyBytes(m, src, m, dst, {N})` for pointer-carrying header
+///   arms; ErrorContext irregularly uses
+///   `_writeU32(m, dst, _readU32(m, src))` (4-byte handle direct copy).
+/// * `copy_cross_sig` — parameter list inside `copyCross: (…) => …`.
+///   Six-param default `srcMem, srcOff, dstMem, dstOff, srcRealloc,
+///   dstRealloc`; LOHST extends with `srcScopeIdx, dstScopeIdx` (8 params).
+/// * `copy_cross_body` — body of the copyCross arrow (any expression).
+/// * `deserialize_expr` — body of `deserialize: (m, ptr) => …`. Accepts
+///   both bare-helper-call forms (`_liftString(m, ptr)`) and nested-
+///   expression forms (`_liftErrorContext(_readU32(m, ptr))`).
+/// * `size` / `align` — bytes.
+///
+/// LOHST's `handle_first` / `handle_borrow` / `handle_resource_scope_idx`
+/// fields are interpolated CALLER-SIDE into `copy_cross_body` and
+/// `deserialize_expr`, keeping this helper's signature purely string-
+/// oriented (per design §11 LOHST-field-interpolation rule).
+///
+/// Byte-identity of the emitted JS is the acceptance test — the
+/// `p3_c8_consolidate_deserialize_arm_*_output_frozen` witnesses in
+/// src/emit/mod.rs pin each arm's exact output against a frozen
+/// expected string. See
+/// docs/design-async-phase-c8-consolidate-deserialize-arm.md §5.1.
+fn build_pointer_arm(
+    copy_expr: &str,
+    copy_cross_sig: &str,
+    copy_cross_body: &str,
+    deserialize_expr: &str,
+    size: u32,
+    align: u32,
+) -> String {
+    format!(
+        "{{ copy: (m, src, dst) => {copy_expr}, \
+         copyCross: ({copy_cross_sig}) => \
+         {copy_cross_body}, \
+         serialize: () => {{}}, \
+         deserialize: (m, ptr) => {deserialize_expr}, \
+         size: {size}, align: {align} }}"
+    )
+}
+
+/// Phase C C8-consolidate-deserialize-arm — shared arm-body builder for
+/// the six Scalar sub-branches of `element_descriptor_pair_for_prim`.
+/// Each scalar arm's shape is `copy(_writeN(m, dst, _readN(m, src))) +
+/// serialize(_writeN(m, dst, val)) + deserialize(_readN(m, ptr))` — no
+/// copyCross / size / align fields (Fence #7 fixture 45 byte-identity —
+/// see `p3_c6i_element_descriptor_pair_for_prim_scalar_u32_no_size_align_field`
+/// and `p3_c6j_element_descriptor_pair_for_prim_scalar_u32_no_copy_cross_field`).
+/// See docs/design-async-phase-c8-consolidate-deserialize-arm.md §5.1.
+fn build_scalar_arm(read_op: &str, write_op: &str) -> String {
+    format!(
+        "{{ copy: (m, src, dst) => {write_op}(m, dst, {read_op}(m, src)), \
+         serialize: (m, val, dst) => {write_op}(m, dst, val), \
+         deserialize: (m, ptr) => {read_op}(m, ptr) }}"
+    )
+}
+
 pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
     match prim {
         WitPrimType::Scalar { byte_size, float, .. } => match (byte_size, float) {
-            (1, _) => "{ copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
-                    serialize: (m, val, dst) => _writeU8(m, dst, val), \
-                    deserialize: (m, ptr) => _readU8(m, ptr) }"
-                .to_string(),
-            (2, _) => "{ copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
-                    serialize: (m, val, dst) => _writeU16(m, dst, val), \
-                    deserialize: (m, ptr) => _readU16(m, ptr) }"
-                .to_string(),
-            (4, false) => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
-                    serialize: (m, val, dst) => _writeU32(m, dst, val), \
-                    deserialize: (m, ptr) => _readU32(m, ptr) }"
-                .to_string(),
-            (4, true) => "{ copy: (m, src, dst) => _writeF32(m, dst, _readF32(m, src)), \
-                    serialize: (m, val, dst) => _writeF32(m, dst, val), \
-                    deserialize: (m, ptr) => _readF32(m, ptr) }"
-                .to_string(),
-            (8, false) => "{ copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
-                    serialize: (m, val, dst) => _writeU64(m, dst, val), \
-                    deserialize: (m, ptr) => _readU64(m, ptr) }"
-                .to_string(),
-            (8, true) => "{ copy: (m, src, dst) => _writeF64(m, dst, _readF64(m, src)), \
-                    serialize: (m, val, dst) => _writeF64(m, dst, val), \
-                    deserialize: (m, ptr) => _readF64(m, ptr) }"
-                .to_string(),
+            (1, _) => build_scalar_arm("_readU8", "_writeU8"),
+            (2, _) => build_scalar_arm("_readU16", "_writeU16"),
+            (4, false) => build_scalar_arm("_readU32", "_writeU32"),
+            (4, true) => build_scalar_arm("_readF32", "_writeF32"),
+            (8, false) => build_scalar_arm("_readU64", "_writeU64"),
+            (8, true) => build_scalar_arm("_readF64", "_writeF64"),
             _ => "{ copy: () => {}, serialize: () => {}, \
                     deserialize: (m, ptr) => { throw new Error(\"elemDesc.deserialize fallback: unhandled Scalar byte_size at fixup-8\"); } }"
                 .to_string(),
@@ -6917,12 +6972,13 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         // by the cross-scope pump's `_copyString` closure at fixup-8; the body
         // bytes are UTF-8 encoded per the canonical ABI. See design
         // docs/design-async-phase-c8-runtime-fixup-9.md §4 Touch-point A1.
-        WitPrimType::String => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
-                                copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
-                                    _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
-                                serialize: () => {}, \
-                                deserialize: (m, ptr) => _liftString(m, ptr), \
-                                size: 8, align: 4 }".to_string(),
+        WitPrimType::String => build_pointer_arm(
+            "_copyBytes(m, src, m, dst, 8)",
+            "srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc",
+            "_copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc)",
+            "_liftString(m, ptr)",
+            8, 4,
+        ),
         WitPrimType::ListPod { elem_size, elem_align } => format!(
             "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                 copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
@@ -6951,13 +7007,12 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
             handle_first,
             handle_borrow,
             handle_resource_scope_idx,
-        } => format!(
-            "{{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
-                copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx) => \
-                    _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, {handle_first}, {handle_borrow}, {handle_resource_scope_idx}, srcScopeIdx, dstScopeIdx), \
-                serialize: () => {{}}, \
-                deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr, {handle_first}, {handle_borrow}, {handle_resource_scope_idx}), \
-                size: 8, align: 4 }}"
+        } => build_pointer_arm(
+            "_copyBytes(m, src, m, dst, 8)",
+            "srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx",
+            &format!("_copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, {handle_first}, {handle_borrow}, {handle_resource_scope_idx}, srcScopeIdx, dstScopeIdx)"),
+            &format!("_liftListOfHandleStringTuple(m, ptr, {handle_first}, {handle_borrow}, {handle_resource_scope_idx})"),
+            8, 4,
         ),
         WitPrimType::ListOfStringStringTuple => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
                                                    copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
@@ -6997,12 +7052,13 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         // soft fallback (Finding-1 / Finding-2) is REMOVED — the
         // producer message round-trips end-to-end. See
         // docs/design-async-phase-c-dual-table-migration.md §5.
-        WitPrimType::ErrorContext => "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
-                                        copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
-                                            _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff), \
-                                        serialize: () => {}, \
-                                        deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr)), \
-                                        size: 4, align: 4 }".to_string(),
+        WitPrimType::ErrorContext => build_pointer_arm(
+            "_writeU32(m, dst, _readU32(m, src))",
+            "srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc",
+            "_bridgeErrorContext(srcMem, srcOff, dstMem, dstOff)",
+            "_liftErrorContext(_readU32(m, ptr))",
+            4, 4,
+        ),
         // Phase C C6h-follow-2 — list<error-context>. Outer header
         // (ptr, len) at 8/4; body per-element 4-byte handles. `copy`
         // is a same-memory 8-byte header memcpy (fine — same-scope
@@ -7023,12 +7079,13 @@ pub(crate) fn element_descriptor_pair_for_prim(prim: &WitPrimType) -> String {
         // (marshal.rs:1268) both in header layout and per-element
         // walk. See docs/design-async-phase-c8-runtime-fixup-10.md §5
         // Touch-point A2.
-        WitPrimType::ListOfErrorContext => "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
-                                              copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
-                                                  _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
-                                              serialize: () => {}, \
-                                              deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr), \
-                                              size: 8, align: 4 }".to_string(),
+        WitPrimType::ListOfErrorContext => build_pointer_arm(
+            "_copyBytes(m, src, m, dst, 8)",
+            "srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc",
+            "_copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc)",
+            "_liftListOfErrorContext(m, ptr)",
+            8, 4,
+        ),
         // Remaining pointer-carrying arms (Handle, Aggregate, Endpoint)
         // still degrade to the no-op stub — cross-memory handle
         // translation and generic-aggregate transfer are deferred to
