@@ -5263,6 +5263,153 @@ mod tests {
     }
 
     // ─────────────────────────────────────────────────────────────────
+    // Phase C C8-consolidate-deserialize-arm witness family (batch 26).
+    // FROZEN-STRING witnesses that pin the exact byte-for-byte output
+    // of `element_descriptor_pair_for_prim` for the 4 pointer-carrying
+    // arms (String, LOHST, ErrorContext, LOEC) and the 6 Scalar sub-
+    // branches (byte_size ∈ {1, 2, 4, 8} × float ∈ {false, true where
+    // applicable}). Locks the emit shape prior to the Option A helper
+    // introduction (`build_pointer_arm` + `build_scalar_arm`) so any
+    // format!-template whitespace or ordering drift in the helper is
+    // caught immediately at Layer-1 — the zero-snapshot-delta acceptance
+    // test for this refactor. See
+    // docs/design-async-phase-c8-consolidate-deserialize-arm.md §7
+    // Witness 2 + §10 R1.
+    // ─────────────────────────────────────────────────────────────────
+
+    /// C8-consolidate-deserialize-arm Test 1 — String arm output frozen.
+    /// The 4-arm skeleton (copy / copyCross / serialize / deserialize /
+    /// size / align) must produce the exact single-line JS string emitted
+    /// pre-refactor. Refutes: helper's `format!` template drops or shifts
+    /// a whitespace, field name, arrow, or separator.
+    #[test]
+    fn p3_c8_consolidate_deserialize_arm_string_output_frozen() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+        let expected = "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
+                        copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                        _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
+                        serialize: () => {}, \
+                        deserialize: (m, ptr) => _liftString(m, ptr), \
+                        size: 8, align: 4 }";
+        assert_eq!(
+            element_descriptor_pair_for_prim(&WitPrimType::String),
+            expected,
+            "C8-consolidate-deserialize-arm regressed: String arm output drifted from frozen baseline"
+        );
+    }
+
+    /// C8-consolidate-deserialize-arm Test 2 — ListOfHandleStringTuple arm
+    /// output frozen (with baked handle_first=true, handle_borrow=false,
+    /// handle_resource_scope_idx=0 to match fixup-9 fixture-49 shape).
+    #[test]
+    fn p3_c8_consolidate_deserialize_arm_lohst_output_frozen() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+        let expected = "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
+                        copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx) => \
+                        _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, true, false, 0, srcScopeIdx, dstScopeIdx), \
+                        serialize: () => {}, \
+                        deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr, true, false, 0), \
+                        size: 8, align: 4 }";
+        assert_eq!(
+            element_descriptor_pair_for_prim(&WitPrimType::ListOfHandleStringTuple {
+                handle_first: true,
+                handle_borrow: false,
+                handle_resource_scope_idx: 0,
+            }),
+            expected,
+            "C8-consolidate-deserialize-arm regressed: LOHST arm output drifted from frozen baseline"
+        );
+    }
+
+    /// C8-consolidate-deserialize-arm Test 3 — ErrorContext arm output
+    /// frozen. Irregular arm: uses `_writeU32`/`_readU32` for copy (not
+    /// `_copyBytes`), size 4 (not 8), and a NESTED-expression deserialize
+    /// (`_liftErrorContext(_readU32(m, ptr))`, not a bare helper call).
+    /// Locks all three irregularities against helper-template drift.
+    #[test]
+    fn p3_c8_consolidate_deserialize_arm_error_context_output_frozen() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+        let expected = "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
+                        copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                        _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff), \
+                        serialize: () => {}, \
+                        deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr)), \
+                        size: 4, align: 4 }";
+        assert_eq!(
+            element_descriptor_pair_for_prim(&WitPrimType::ErrorContext),
+            expected,
+            "C8-consolidate-deserialize-arm regressed: ErrorContext arm output drifted from frozen baseline"
+        );
+    }
+
+    /// C8-consolidate-deserialize-arm Test 4 — ListOfErrorContext arm
+    /// output frozen.
+    #[test]
+    fn p3_c8_consolidate_deserialize_arm_loec_output_frozen() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+        let expected = "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
+                        copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                        _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
+                        serialize: () => {}, \
+                        deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr), \
+                        size: 8, align: 4 }";
+        assert_eq!(
+            element_descriptor_pair_for_prim(&WitPrimType::ListOfErrorContext),
+            expected,
+            "C8-consolidate-deserialize-arm regressed: LOEC arm output drifted from frozen baseline"
+        );
+    }
+
+    /// C8-consolidate-deserialize-arm Test 5 — 6 Scalar sub-branch outputs
+    /// frozen. Each pair (`byte_size`, `float`) maps to a `_readN`/`_writeN`
+    /// dyad; the arm-body shape is `{ copy / serialize / deserialize }`
+    /// with NO copyCross / size / align (Fence #7). Locks all six shapes
+    /// against helper-template drift.
+    #[test]
+    fn p3_c8_consolidate_deserialize_arm_scalar_outputs_frozen() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+        let cases: &[(u32, bool, &str)] = &[
+            (1, false,
+             "{ copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
+              serialize: (m, val, dst) => _writeU8(m, dst, val), \
+              deserialize: (m, ptr) => _readU8(m, ptr) }"),
+            (2, false,
+             "{ copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
+              serialize: (m, val, dst) => _writeU16(m, dst, val), \
+              deserialize: (m, ptr) => _readU16(m, ptr) }"),
+            (4, false,
+             "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
+              serialize: (m, val, dst) => _writeU32(m, dst, val), \
+              deserialize: (m, ptr) => _readU32(m, ptr) }"),
+            (4, true,
+             "{ copy: (m, src, dst) => _writeF32(m, dst, _readF32(m, src)), \
+              serialize: (m, val, dst) => _writeF32(m, dst, val), \
+              deserialize: (m, ptr) => _readF32(m, ptr) }"),
+            (8, false,
+             "{ copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
+              serialize: (m, val, dst) => _writeU64(m, dst, val), \
+              deserialize: (m, ptr) => _readU64(m, ptr) }"),
+            (8, true,
+             "{ copy: (m, src, dst) => _writeF64(m, dst, _readF64(m, src)), \
+              serialize: (m, val, dst) => _writeF64(m, dst, val), \
+              deserialize: (m, ptr) => _readF64(m, ptr) }"),
+        ];
+        for (byte_size, float, expected) in cases {
+            let prim = WitPrimType::Scalar {
+                slots: 1,
+                byte_size: *byte_size,
+                byte_align: *byte_size,
+                float: *float,
+            };
+            assert_eq!(
+                element_descriptor_pair_for_prim(&prim),
+                *expected,
+                "C8-consolidate-deserialize-arm regressed: Scalar {{ byte_size: {byte_size}, float: {float} }} arm output drifted from frozen baseline"
+            );
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────
     // Batch 20 dual-table-migration witnesses. Lock the consolidation
     // of `_errCtxTable` (JS_RUNTIME) + `_errCtxRefcountTable`
     // (JS_P3_WAITABLES) into a single unified `_errCtxTable` slot
