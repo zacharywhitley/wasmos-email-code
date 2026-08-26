@@ -1,0 +1,164 @@
+//! End-to-end smoke test: `wasmos-runtime-api` → LTS adapter →
+//! wasmtime 48 → back through the API.
+//!
+//! This is the Phase 1b validation loop starting. Any awkwardness
+//! observed while writing these tests becomes a
+//! `TODO(phase-1b, workload=hello-world)` marker in the api crate,
+//! and the api crate gets refined until the tests read naturally.
+//!
+//! Findings from this first pass:
+//!
+//! 1. Constructing `ComponentSource::Bytes` requires a
+//!    `bytes::Bytes` — feels fine, since the workspace already
+//!    standardises on `bytes::Bytes` for zero-copy HTTP handoff.
+//! 2. `Runtime::metadata()` returning `&RuntimeMetadata` (not a
+//!    clone) reads naturally — consumers frequently want to inspect
+//!    without paying for a clone.
+//! 3. `compile_component` returning `RuntimeResult<CompiledComponent>`
+//!    reads naturally. No sign that the async surface is a mismatch
+//!    (wasmtime's own `Component::from_binary` is sync, but wrapping
+//!    it in `async fn` is trivial and lets future adapters that
+//!    need to `.await` on I/O keep the same signature).
+//! 4. `CompiledComponent` being opaque means the test can only
+//!    check `name()` — that's fine at Phase 2a; the real validation
+//!    is that the pipeline compiles a real Wasm component without
+//!    the caller needing to name a single `wasmtime::` type.
+
+use bytes::Bytes;
+
+use wasmos_runtime_api::capability::well_known::{WASI_HTTP, WASM_COMPONENT_MODEL};
+use wasmos_runtime_api::config::RuntimeConfig;
+use wasmos_runtime_api::{ComponentSource, RuntimeCapabilities, Runtime, RuntimeChannel};
+use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+
+/// The smallest valid Wasm component — an empty component whose only
+/// export is the component-model core. `wat::parse_str` renders this
+/// to bytes at test time; the adapter compiles it end-to-end.
+const MINIMAL_COMPONENT_WAT: &str = "(component)";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compile_a_minimal_component_end_to_end() {
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig {
+        async_support: true,
+        ..Default::default()
+    })
+    .expect("engine construction");
+
+    // ADR §Decision — this test file has ZERO `use wasmtime::…`. The
+    // architectural invariant is that consumers program against the
+    // abstraction, never the underlying runtime.
+    let bytes = Bytes::from(wat::parse_str(MINIMAL_COMPONENT_WAT).unwrap());
+    let source = ComponentSource::Bytes { bytes, name: Some("minimal".to_string()) };
+
+    let compiled = runtime
+        .compile_component(source, Default::default())
+        .await
+        .expect("compile minimal component");
+
+    assert_eq!(compiled.name(), "minimal");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runtime_metadata_matches_adapter_identity() {
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+    let meta = runtime.metadata();
+
+    assert_eq!(meta.api_version.get(), 1);
+    assert_eq!(&*meta.implementation, "wasmtime");
+    assert_eq!(&*meta.implementation_version, "48.0.1");
+    assert_eq!(meta.channel, RuntimeChannel::Lts);
+    assert!(meta.adapter.starts_with("wasmos-runtime-wasmtime-v48 "));
+
+    // ADR §12 — capability testing, not version testing.
+    assert!(meta.capabilities().contains(&WASM_COMPONENT_MODEL));
+    assert!(meta.capabilities().contains(&WASI_HTTP));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn constructor_rejects_missing_capabilities() {
+    // Require a capability the LTS adapter deliberately does NOT
+    // declare — `wasmos:fuel` has zero inventory consumers.
+    let required =
+        RuntimeCapabilities::from_iter([wasmos_runtime_api::capability::well_known::WASMOS_FUEL]);
+
+    let err = WasmtimeV48Runtime::new(RuntimeConfig {
+        required_capabilities: Some(required),
+        ..Default::default()
+    })
+    .expect_err("should fail on missing capability");
+
+    // Error carries the required capability + a snapshot of what IS
+    // available (ADR §57).
+    match err {
+        wasmos_runtime_api::RuntimeError::CapabilityUnavailable(inner) => {
+            assert_eq!(inner.required.as_str(), "wasmos:fuel");
+            assert!(!inner.available.is_empty());
+            assert!(inner.available.contains(&WASM_COMPONENT_MODEL));
+        }
+        other => panic!("expected CapabilityUnavailable, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn precompiled_from_wrong_runtime_is_rejected() {
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+
+    let source = ComponentSource::Precompiled {
+        bytes: Bytes::from_static(b"pretend-precompiled-bytes"),
+        runtime: "wasmer".to_string(),
+        runtime_version: "6.0.0".to_string(),
+        name: Some("fake".to_string()),
+    };
+
+    let err = runtime
+        .compile_component(source, Default::default())
+        .await
+        .expect_err("should reject cross-runtime precompiled");
+
+    match err {
+        wasmos_runtime_api::RuntimeError::Compilation(inner) => {
+            assert!(inner.message.contains("wasmer"), "{}", inner.message);
+            assert!(inner.message.contains("48.0.1"), "{}", inner.message);
+        }
+        other => panic!("expected Compilation error, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compile_invalid_bytes_returns_compilation_error() {
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+
+    let source = ComponentSource::Bytes {
+        bytes: Bytes::from_static(b"not wasm at all"),
+        name: Some("garbage".to_string()),
+    };
+
+    let err = runtime
+        .compile_component(source, Default::default())
+        .await
+        .expect_err("should fail to compile garbage");
+
+    // ADR §16 — wasmtime::Error MUST NOT surface. The error is a
+    // RuntimeError::Compilation with a message the wasmtime layer
+    // produced, but the wasmtime type is not exposed.
+    match err {
+        wasmos_runtime_api::RuntimeError::Compilation(_) => {}
+        other => panic!("expected Compilation, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compile_a_minimal_core_module() {
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+
+    // The smallest valid core module.
+    let bytes = Bytes::from(wat::parse_str("(module)").unwrap());
+    let source = ComponentSource::Bytes { bytes, name: Some("empty-module".to_string()) };
+
+    let compiled = runtime
+        .compile_module(source, Default::default())
+        .await
+        .expect("compile empty module");
+
+    assert_eq!(compiled.name(), "empty-module");
+}

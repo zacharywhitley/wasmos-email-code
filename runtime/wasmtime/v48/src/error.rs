@@ -1,0 +1,60 @@
+//! Error translation between wasmtime 48 and `wasmos_runtime_api`
+//! (ADR section 16).
+//!
+//! `wasmtime::Error` NEVER crosses the adapter boundary. Every fallible
+//! wasmtime call in this crate maps through the helpers below into a
+//! [`wasmos_runtime_api::RuntimeError`] variant. Runtime-specific
+//! diagnostic detail is preserved in the
+//! [`wasmos_runtime_api::error::RuntimeInternalError`] arm without
+//! leaking the underlying type.
+
+use std::borrow::Cow;
+
+use wasmos_runtime_api::error::{CompilationError, InstantiationError, RuntimeInternalError};
+use wasmos_runtime_api::{RuntimeError, RuntimeResult};
+
+/// Translate a wasmtime error into a [`RuntimeError::Compilation`].
+/// Used at every `Component::from_binary`, `Component::from_file`,
+/// `Component::deserialize` call site — the whole compilation surface.
+pub(crate) fn compilation(err: wasmtime::Error, anchor: Option<String>) -> RuntimeError {
+    let mut e = CompilationError::new(err.to_string());
+    if let Some(a) = anchor {
+        e = e.with_anchor(a);
+    }
+    RuntimeError::Compilation(e)
+}
+
+/// Translate a wasmtime error into a [`RuntimeError::Instantiation`].
+/// Used at `Store::new` + `Linker::instantiate` + `*Pre::instantiate`
+/// call sites.
+// TODO(phase-1b, workload=hello-world): used the moment
+// runtime::instantiate grows a real body. Present now so the error
+// translation surface is a single edit target for Phase 1b.
+#[allow(dead_code)]
+pub(crate) fn instantiation(err: wasmtime::Error) -> RuntimeError {
+    RuntimeError::Instantiation(InstantiationError::new(err.to_string()))
+}
+
+/// Wasmtime-internal-shaped catchall. When none of the more specific
+/// arms applies (a config-time engine construction failure, an
+/// unexpected internal), map here — this preserves the wasmtime error
+/// message and codes without leaking the type.
+pub(crate) fn internal(err: wasmtime::Error, code: Option<&'static str>) -> RuntimeError {
+    RuntimeError::Internal(RuntimeInternalError {
+        runtime: Cow::Borrowed("wasmtime"),
+        code: code.map(|c| c.to_string()),
+        message: Cow::Owned(err.to_string()),
+    })
+}
+
+/// Adapter-level convenience: run a fallible closure that returns
+/// `wasmtime::Result<T>`, mapping the error through
+/// [`internal`] with a static code tag. Used mostly for engine
+/// construction, where a wasmtime error genuinely doesn't fit any
+/// other taxonomy arm.
+pub(crate) fn map_internal<T>(
+    result: wasmtime::Result<T>,
+    code: &'static str,
+) -> RuntimeResult<T> {
+    result.map_err(|e| internal(e, Some(code)))
+}

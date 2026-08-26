@@ -5875,6 +5875,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-runtime-wasmtime-v48"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "tokio",
+ "wasmos-runtime-api",
+ "wasmtime",
+ "wat",
+]
+
+[[package]]
 name = "wasmos-scheduler"
 version = "0.1.0"
 dependencies = [

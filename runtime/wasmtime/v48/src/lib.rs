@@ -1,0 +1,59 @@
+//! `wasmos-runtime-wasmtime-v48` — the LTS adapter for
+//! `wasmos-runtime-api`. Backs the LTS channel with wasmtime 48.x.
+//!
+//! See
+//! [`docs/adr/ADR-0029-runtime-abstraction-wasmtime-versioning.md`](../../../../docs/adr/ADR-0029-runtime-abstraction-wasmtime-versioning.md)
+//! for the design.
+//!
+//! ## The one place wasmtime is allowed
+//!
+//! This crate is the ONE place in the wasmos workspace (alongside the
+//! future `wasmos-runtime-wasmtime-edge` and
+//! `wasmos-runtime-wasmtime-native` crates) authorised to import
+//! `wasmtime::*`. Every wasmtime call site in the six inventoried
+//! repos migrates here during Phase 4.
+//!
+//! ## Public API surface rule
+//!
+//! **No `wasmtime`-owned type may appear in this crate's public API.**
+//! All fallible methods return
+//! [`wasmos_runtime_api::RuntimeResult<T>`]; all inputs + outputs use
+//! `wasmos_runtime_api` types. If a future edit adds a `pub fn foo() ->
+//! wasmtime::Something`, the CI public-API scan (ADR section 27) will
+//! catch it. The whole point of the abstraction is that this rule
+//! holds mechanically.
+
+#![deny(missing_docs)]
+#![warn(rust_2018_idioms)]
+// Workspace policy is `unsafe_code = deny` with per-crate opt-outs
+// documented in the top-level Cargo.toml. This adapter's opt-out
+// surface is the `wasmtime::component::Component::deserialize` call
+// in `src/runtime.rs`, guarded by an (adapter, runtime, version)
+// triple-check: the source's declared runtime name + version must
+// match this adapter's compile-time constants before deserialisation
+// is attempted, so the safety obligation ("bytes came from a
+// compatible wasmtime build") is discharged by construction.
+//
+// Any additional `unsafe` block added to this crate must carry a
+// SAFETY comment naming the invariant it upholds, per the workspace
+// pattern (see wasmos-init, wasmos-chronos allowlist entries).
+#![allow(unsafe_code)]
+
+mod compiled;
+mod error;
+mod runtime;
+
+pub use runtime::WasmtimeV48Runtime;
+
+/// The wasmtime crate version this adapter is built against. Reported
+/// via [`wasmos_runtime_api::RuntimeMetadata::implementation_version`].
+///
+/// Bumped in lockstep with the adapter's wasmtime pin. `CARGO_PKG_VERSION`
+/// tracks the adapter version separately (see the ADR section 25
+/// discussion of adapter identity).
+pub const WASMTIME_VERSION: &str = "48.0.1";
+
+/// The adapter crate identity string, used for
+/// [`wasmos_runtime_api::RuntimeMetadata::adapter`]. Includes the
+/// version so bug reports carry both.
+pub const ADAPTER_IDENTITY: &str = concat!("wasmos-runtime-wasmtime-v48 ", env!("CARGO_PKG_VERSION"));

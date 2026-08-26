@@ -217,6 +217,22 @@ skeleton is:
     speculatively.
 - **Phase 2** — Implement `wasmos-runtime-wasmtime-v48` from the API.
   Establish 48.x as first LTS.
+  - **Phase 2a (2026-08-26): LTS adapter compile-path landed** at
+    `runtime/wasmtime/v48/`. Implements
+    `Runtime::{metadata, compile_component, compile_module}` end-to-end
+    through wasmtime 48; `Runtime::instantiate` remains a placeholder
+    pending Phase 1b's `ExecutionContext` growth. All error
+    translation goes through `error.rs`, so `wasmtime::Error` never
+    crosses the boundary. Six e2e tests pass covering the metadata
+    surface, capability negotiation, component + module compilation,
+    invalid-bytes rejection, and cross-runtime precompiled rejection.
+    Consumer-side test file imports zero `wasmtime::*` symbols — the
+    architectural invariant holds by construction.
+  - **Phase 2b (next): instantiate + invoke.** Grow `Runtime::instantiate`
+    into a real body once `ExecutionContext` grows the WASI + resource
+    table + host-state slots (Phase 1b deliverable). Then land the
+    first `Instance::call` method against a simple hello-world
+    workload — this closes the Phase 1b + Phase 2 loop together.
 - **Phase 3** — Extract runtime-independent conformance suite from
   the initial adapter.
 - **Phase 4** — Migrate wasmos services incrementally (simple →
