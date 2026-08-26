@@ -4462,29 +4462,72 @@ mod tests {
     /// Fixup-8 Test 1 — elemDesc emit widened with a deserialize field
     /// on every core scalar arm. Locks Touch-point A. Refutes: widening
     /// dropped from a scalar arm during a refactor.
+    ///
+    /// Batch 26 (C8-consolidate-deserialize-arm) — rewrote the ≥12
+    /// source-text `deserialize:` count assertion AND the u32 scalar
+    /// source-text substring assertion to FUNCTION-OUTPUT tests: the
+    /// Option A `build_pointer_arm` / `build_scalar_arm` helpers
+    /// concentrate the `deserialize:` field label into a single template,
+    /// so the raw source-text count no longer reflects arm coverage.
+    /// The RecordPod inline-per-field lift and the fallback-throw
+    /// sentinel remain out-of-scope of the refactor and stay as
+    /// source-text greps.
     #[test]
     fn p3_c8_runtime_fixup_8_elem_desc_emits_deserialize() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
         let src = include_str!("transpile.rs");
-        // At least the six scalar arms + RecordPod + Record/Variant/Flags/
-        // Enum fallback + String + list variants + fallback carry a
-        // deserialize field. Count ≥ 12 to catch a mid-file regression.
-        let count = src.matches("deserialize:").count();
+        // Every material WitPrimType arm carries a `deserialize:` field —
+        // asserted via the FUNCTION OUTPUT (post-consolidation the raw
+        // `deserialize:` literal no longer appears once per arm in source).
+        let variants: &[WitPrimType] = &[
+            WitPrimType::Scalar { slots: 1, byte_size: 1, byte_align: 1, float: false },
+            WitPrimType::Scalar { slots: 1, byte_size: 2, byte_align: 2, float: false },
+            WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: false },
+            WitPrimType::Scalar { slots: 1, byte_size: 4, byte_align: 4, float: true },
+            WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: false },
+            WitPrimType::Scalar { slots: 1, byte_size: 8, byte_align: 8, float: true },
+            WitPrimType::RecordPod { size: 8, align: 4, flat_slots: 2 },
+            WitPrimType::RecordAggregate { size: 6, align: 2 },
+            WitPrimType::Variant { size: 8, align: 4, disc_size: 1, num_cases: 2 },
+            WitPrimType::Flags { size: 1, align: 1 },
+            WitPrimType::Enum { size: 4, align: 4, num_cases: 3 },
+            WitPrimType::String,
+            WitPrimType::ErrorContext,
+            WitPrimType::ListOfErrorContext,
+        ];
+        for prim in variants {
+            let arm = element_descriptor_pair_for_prim(prim);
+            assert!(
+                arm.contains("deserialize:"),
+                "elemDesc.deserialize widening: arm for {prim:?} missing `deserialize:` field — got: {arm}"
+            );
+        }
         assert!(
-            count >= 12,
-            "elemDesc.deserialize widening: expected ≥12 occurrences in transpile.rs, got {count}"
+            variants.len() >= 12,
+            "elemDesc.deserialize widening witness must probe ≥12 variants to hold its semantic; probed {}",
+            variants.len()
         );
-        // Explicit scalar u32 arm emit shape (fixture 45 sentinel).
+        // Explicit scalar u32 arm emit shape (fixture 45 sentinel) — now
+        // asserted via the function output rather than source substring,
+        // since the string literal split between `build_scalar_arm`'s
+        // template and its `read_op` caller argument post-refactor.
+        let scalar_u32 = element_descriptor_pair_for_prim(&WitPrimType::Scalar {
+            slots: 1, byte_size: 4, byte_align: 4, float: false,
+        });
         assert!(
-            src.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
-            "Scalar 4-byte non-float arm must emit `deserialize: (m, ptr) => _readU32(m, ptr)`"
+            scalar_u32.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
+            "Scalar 4-byte non-float arm must emit `deserialize: (m, ptr) => _readU32(m, ptr)` — got: {scalar_u32}"
         );
         // RecordPod arm produces an inline per-field lift for uniform
-        // u32-slot tuples (fixture 46 + 47 sentinel).
+        // u32-slot tuples (fixture 46 + 47 sentinel). RecordPod is NOT
+        // consolidated by batch 26; source-text grep still holds.
         assert!(
             src.contains("0: _readU32(m, ptr + 0)"),
             "RecordPod uniform-u32 arm must emit inline per-field object literal"
         );
-        // Fallback-throw discipline on unhandled arms.
+        // Fallback-throw discipline on unhandled arms. Throw-stub arms
+        // are NOT consolidated by batch 26 (per §Q3 — fail-loud per-arm
+        // sentinels stay verbatim); source-text grep still holds.
         assert!(
             src.contains("elemDesc.deserialize fallback: unhandled"),
             "Non-covered WitPrimType arms must emit a fail-loud `throw new Error(\"elemDesc.deserialize fallback: unhandled …\")`"
@@ -4615,10 +4658,22 @@ mod tests {
             transpile_src.contains("_registerSchedulers(_schedulers);"),
             "C8-runtime-fixup-8 regressed: emit-side `_registerSchedulers(_schedulers);` hook missing"
         );
-        assert!(
-            transpile_src.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
-            "C8-runtime-fixup-8 regressed: scalar u32 `deserialize` widening missing from element_descriptor_pair_for_prim"
-        );
+        // Batch 26 (C8-consolidate-deserialize-arm) — rewrote the scalar
+        // u32 sentinel from a source-text grep on transpile.rs to a
+        // FUNCTION-OUTPUT test on `element_descriptor_pair_for_prim`,
+        // since the Option A `build_scalar_arm` helper concentrates the
+        // `deserialize: (m, ptr) => _readN(m, ptr)` literal into a
+        // template and no longer emits the raw substring in source.
+        {
+            use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+            let arm = element_descriptor_pair_for_prim(&WitPrimType::Scalar {
+                slots: 1, byte_size: 4, byte_align: 4, float: false,
+            });
+            assert!(
+                arm.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
+                "C8-runtime-fixup-8 regressed: scalar u32 `deserialize` widening missing from element_descriptor_pair_for_prim — got: {arm}"
+            );
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────
@@ -4637,12 +4692,24 @@ mod tests {
     /// Locks Touch-point A1: `WitPrimType::String` emits
     /// `deserialize: (m, ptr) => _liftString(m, ptr)`. Refutes: the
     /// throw stub regressed OR the helper name drifted.
+    ///
+    /// Batch 26 (C8-consolidate-deserialize-arm) — rewrote the positive
+    /// source-text substring assertion to a FUNCTION-OUTPUT test: post
+    /// Option A `build_pointer_arm` refactor the raw literal
+    /// `deserialize: (m, ptr) => _liftString(m, ptr)` no longer appears
+    /// verbatim in transpile.rs (the label and the caller expression
+    /// live in separate places), so the equivalent semantic is asserted
+    /// on the actual returned string. The negative throw-stub sentinel
+    /// assertion remains a source-text grep since that string was
+    /// deleted at fixup-9 landing.
     #[test]
     fn p3_c8_runtime_fixup_9_elem_desc_string_deserialize_replaces_stub() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
         let src = include_str!("transpile.rs");
+        let arm = element_descriptor_pair_for_prim(&WitPrimType::String);
         assert!(
-            src.contains("deserialize: (m, ptr) => _liftString(m, ptr)"),
-            "C8-runtime-fixup-9 regressed: String arm must emit `deserialize: (m, ptr) => _liftString(m, ptr)`"
+            arm.contains("deserialize: (m, ptr) => _liftString(m, ptr)"),
+            "C8-runtime-fixup-9 regressed: String arm must emit `deserialize: (m, ptr) => _liftString(m, ptr)` — got: {arm}"
         );
         assert!(
             !src.contains("unhandled String at fixup-8 (no _liftString helper in scope)"),
@@ -4656,12 +4723,23 @@ mod tests {
     /// with the three format-string placeholders baked at emit time.
     /// Refutes: the throw stub regressed OR the helper's argument
     /// tuple shape shifted.
+    ///
+    /// Batch 26 (C8-consolidate-deserialize-arm) — rewrote the positive
+    /// source-text substring assertion to a FUNCTION-OUTPUT test (same
+    /// rationale as fixup-9 Test 1). The negative throw-stub sentinel
+    /// assertion remains a source-text grep.
     #[test]
     fn p3_c8_runtime_fixup_9_elem_desc_lohst_deserialize_replaces_stub() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
         let src = include_str!("transpile.rs");
+        let arm = element_descriptor_pair_for_prim(&WitPrimType::ListOfHandleStringTuple {
+            handle_first: true,
+            handle_borrow: false,
+            handle_resource_scope_idx: 0,
+        });
         assert!(
-            src.contains("deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr,"),
-            "C8-runtime-fixup-9 regressed: LOHST arm must emit `deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr, …)`"
+            arm.contains("deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr,"),
+            "C8-runtime-fixup-9 regressed: LOHST arm must emit `deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr, …)` — got: {arm}"
         );
         assert!(
             !src.contains("unhandled ListOfHandleStringTuple at fixup-8"),
@@ -4800,10 +4878,22 @@ mod tests {
             transpile_src.contains("_registerSchedulers(_schedulers);"),
             "C8-runtime-fixup-8 regressed: emit-side `_registerSchedulers(_schedulers);` hook missing"
         );
-        assert!(
-            transpile_src.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
-            "C8-runtime-fixup-8 regressed: scalar u32 `deserialize` widening missing from element_descriptor_pair_for_prim"
-        );
+        // Batch 26 (C8-consolidate-deserialize-arm) — rewrote the scalar
+        // u32 sentinel from a source-text grep on transpile.rs to a
+        // FUNCTION-OUTPUT test on `element_descriptor_pair_for_prim`,
+        // since the Option A `build_scalar_arm` helper concentrates the
+        // `deserialize: (m, ptr) => _readN(m, ptr)` literal into a
+        // template and no longer emits the raw substring in source.
+        {
+            use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+            let arm = element_descriptor_pair_for_prim(&WitPrimType::Scalar {
+                slots: 1, byte_size: 4, byte_align: 4, float: false,
+            });
+            assert!(
+                arm.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
+                "C8-runtime-fixup-8 regressed: scalar u32 `deserialize` widening missing from element_descriptor_pair_for_prim — got: {arm}"
+            );
+        }
         // Fixup-9-specific probes.
         assert!(
             runtime.contains("function _liftString(m, ptr) {"),
@@ -4813,14 +4903,25 @@ mod tests {
             runtime.contains("function _liftListOfHandleStringTuple(m, ptr, handleFirst, handleBorrow, handleScopeIdx) {"),
             "C8-runtime-fixup-9 regressed: `_liftListOfHandleStringTuple` missing from JS_RUNTIME"
         );
-        assert!(
-            transpile_src.contains("deserialize: (m, ptr) => _liftString(m, ptr)"),
-            "C8-runtime-fixup-9 regressed: String arm emit shape missing"
-        );
-        assert!(
-            transpile_src.contains("deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr,"),
-            "C8-runtime-fixup-9 regressed: LOHST arm emit shape missing"
-        );
+        // Batch 26 (C8-consolidate-deserialize-arm) — rewrote the String
+        // and LOHST arm-emit sentinels from source-text greps to
+        // FUNCTION-OUTPUT tests (Option A `build_pointer_arm` consolidated
+        // the raw substrings out of transpile.rs source).
+        {
+            use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+            let string_arm = element_descriptor_pair_for_prim(&WitPrimType::String);
+            assert!(
+                string_arm.contains("deserialize: (m, ptr) => _liftString(m, ptr)"),
+                "C8-runtime-fixup-9 regressed: String arm emit shape missing — got: {string_arm}"
+            );
+            let lohst_arm = element_descriptor_pair_for_prim(&WitPrimType::ListOfHandleStringTuple {
+                handle_first: true, handle_borrow: false, handle_resource_scope_idx: 0,
+            });
+            assert!(
+                lohst_arm.contains("deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr,"),
+                "C8-runtime-fixup-9 regressed: LOHST arm emit shape missing — got: {lohst_arm}"
+            );
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────
@@ -4847,13 +4948,20 @@ mod tests {
     /// `deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr))`
     /// (inline composition per Q1 default). Refutes: the throw stub
     /// regressed OR the composition drifted to a different shape.
+    ///
+    /// Batch 26 (C8-consolidate-deserialize-arm) — rewrote the positive
+    /// source-text substring assertion to a FUNCTION-OUTPUT test (same
+    /// rationale as fixup-9 Test 1). The negative throw-stub sentinel
+    /// assertion remains a source-text grep.
     #[test]
     fn p3_c8_runtime_fixup_10_elem_desc_error_context_deserialize_replaces_stub() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
         let src = include_str!("transpile.rs");
+        let arm = element_descriptor_pair_for_prim(&WitPrimType::ErrorContext);
         assert!(
-            src.contains("deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr))"),
+            arm.contains("deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr))"),
             "C8-runtime-fixup-10 regressed: ErrorContext arm must emit \
-             `deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr))`"
+             `deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr))` — got: {arm}"
         );
         assert!(
             !src.contains("unhandled ErrorContext at fixup-8"),
@@ -4865,13 +4973,20 @@ mod tests {
     /// deserialize arm. Locks Touch-point A2: LOEC emits a call to
     /// `_liftListOfErrorContext(m, ptr)`. Refutes: the throw stub
     /// regressed OR the helper name drifted.
+    ///
+    /// Batch 26 (C8-consolidate-deserialize-arm) — rewrote the positive
+    /// source-text substring assertion to a FUNCTION-OUTPUT test (same
+    /// rationale as fixup-9 Test 1). The negative throw-stub sentinel
+    /// assertion remains a source-text grep.
     #[test]
     fn p3_c8_runtime_fixup_10_elem_desc_loec_deserialize_replaces_stub() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
         let src = include_str!("transpile.rs");
+        let arm = element_descriptor_pair_for_prim(&WitPrimType::ListOfErrorContext);
         assert!(
-            src.contains("deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr)"),
+            arm.contains("deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr)"),
             "C8-runtime-fixup-10 regressed: LOEC arm must emit \
-             `deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr)`"
+             `deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr)` — got: {arm}"
         );
         assert!(
             !src.contains("unhandled ListOfErrorContext at fixup-8"),
@@ -5002,10 +5117,22 @@ mod tests {
             transpile_src.contains("_registerSchedulers(_schedulers);"),
             "C8-runtime-fixup-8 regressed: emit-side `_registerSchedulers(_schedulers);` hook missing"
         );
-        assert!(
-            transpile_src.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
-            "C8-runtime-fixup-8 regressed: scalar u32 `deserialize` widening missing from element_descriptor_pair_for_prim"
-        );
+        // Batch 26 (C8-consolidate-deserialize-arm) — rewrote the scalar
+        // u32 sentinel from a source-text grep on transpile.rs to a
+        // FUNCTION-OUTPUT test on `element_descriptor_pair_for_prim`,
+        // since the Option A `build_scalar_arm` helper concentrates the
+        // `deserialize: (m, ptr) => _readN(m, ptr)` literal into a
+        // template and no longer emits the raw substring in source.
+        {
+            use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+            let arm = element_descriptor_pair_for_prim(&WitPrimType::Scalar {
+                slots: 1, byte_size: 4, byte_align: 4, float: false,
+            });
+            assert!(
+                arm.contains("deserialize: (m, ptr) => _readU32(m, ptr)"),
+                "C8-runtime-fixup-8 regressed: scalar u32 `deserialize` widening missing from element_descriptor_pair_for_prim — got: {arm}"
+            );
+        }
         // Fixup-9 sentinels.
         assert!(
             runtime.contains("function _liftString(m, ptr) {"),
@@ -5015,14 +5142,25 @@ mod tests {
             runtime.contains("function _liftListOfHandleStringTuple(m, ptr, handleFirst, handleBorrow, handleScopeIdx) {"),
             "C8-runtime-fixup-9 regressed: `_liftListOfHandleStringTuple` missing from JS_RUNTIME"
         );
-        assert!(
-            transpile_src.contains("deserialize: (m, ptr) => _liftString(m, ptr)"),
-            "C8-runtime-fixup-9 regressed: String arm emit shape missing"
-        );
-        assert!(
-            transpile_src.contains("deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr,"),
-            "C8-runtime-fixup-9 regressed: LOHST arm emit shape missing"
-        );
+        // Batch 26 (C8-consolidate-deserialize-arm) — rewrote the String,
+        // LOHST, ErrorContext, and LOEC arm-emit sentinels from source-
+        // text greps to FUNCTION-OUTPUT tests (Option A `build_pointer_arm`
+        // consolidated the raw substrings out of transpile.rs source).
+        {
+            use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+            let string_arm = element_descriptor_pair_for_prim(&WitPrimType::String);
+            assert!(
+                string_arm.contains("deserialize: (m, ptr) => _liftString(m, ptr)"),
+                "C8-runtime-fixup-9 regressed: String arm emit shape missing — got: {string_arm}"
+            );
+            let lohst_arm = element_descriptor_pair_for_prim(&WitPrimType::ListOfHandleStringTuple {
+                handle_first: true, handle_borrow: false, handle_resource_scope_idx: 0,
+            });
+            assert!(
+                lohst_arm.contains("deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr,"),
+                "C8-runtime-fixup-9 regressed: LOHST arm emit shape missing — got: {lohst_arm}"
+            );
+        }
         assert!(
             runtime.contains("globalThis.__liftFutureFallbackCount = (globalThis.__liftFutureFallbackCount || 0) + 1;"),
             "C8-runtime-fixup-9 regressed: `_liftFuture` fallback activation counter missing"
@@ -5039,14 +5177,19 @@ mod tests {
             runtime.contains("function _liftErrorContext(handle) {"),
             "C8-runtime-fixup-10 regressed: `_liftErrorContext` missing from JS_RUNTIME (pre-existing helper)"
         );
-        assert!(
-            transpile_src.contains("deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr))"),
-            "C8-runtime-fixup-10 regressed: ErrorContext arm emit shape missing"
-        );
-        assert!(
-            transpile_src.contains("deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr)"),
-            "C8-runtime-fixup-10 regressed: LOEC arm emit shape missing"
-        );
+        {
+            use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+            let ec_arm = element_descriptor_pair_for_prim(&WitPrimType::ErrorContext);
+            assert!(
+                ec_arm.contains("deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr))"),
+                "C8-runtime-fixup-10 regressed: ErrorContext arm emit shape missing — got: {ec_arm}"
+            );
+            let loec_arm = element_descriptor_pair_for_prim(&WitPrimType::ListOfErrorContext);
+            assert!(
+                loec_arm.contains("deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr)"),
+                "C8-runtime-fixup-10 regressed: LOEC arm emit shape missing — got: {loec_arm}"
+            );
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────
@@ -5260,6 +5403,153 @@ mod tests {
             transpile_src.contains("if (_hh !== _rh) throw new Error"),
             "C8-runtime-fixup-11 regressed: transpile.rs drift-throw missing"
         );
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // Phase C C8-consolidate-deserialize-arm witness family (batch 26).
+    // FROZEN-STRING witnesses that pin the exact byte-for-byte output
+    // of `element_descriptor_pair_for_prim` for the 4 pointer-carrying
+    // arms (String, LOHST, ErrorContext, LOEC) and the 6 Scalar sub-
+    // branches (byte_size ∈ {1, 2, 4, 8} × float ∈ {false, true where
+    // applicable}). Locks the emit shape prior to the Option A helper
+    // introduction (`build_pointer_arm` + `build_scalar_arm`) so any
+    // format!-template whitespace or ordering drift in the helper is
+    // caught immediately at Layer-1 — the zero-snapshot-delta acceptance
+    // test for this refactor. See
+    // docs/design-async-phase-c8-consolidate-deserialize-arm.md §7
+    // Witness 2 + §10 R1.
+    // ─────────────────────────────────────────────────────────────────
+
+    /// C8-consolidate-deserialize-arm Test 1 — String arm output frozen.
+    /// The 4-arm skeleton (copy / copyCross / serialize / deserialize /
+    /// size / align) must produce the exact single-line JS string emitted
+    /// pre-refactor. Refutes: helper's `format!` template drops or shifts
+    /// a whitespace, field name, arrow, or separator.
+    #[test]
+    fn p3_c8_consolidate_deserialize_arm_string_output_frozen() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+        let expected = "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
+                        copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                        _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
+                        serialize: () => {}, \
+                        deserialize: (m, ptr) => _liftString(m, ptr), \
+                        size: 8, align: 4 }";
+        assert_eq!(
+            element_descriptor_pair_for_prim(&WitPrimType::String),
+            expected,
+            "C8-consolidate-deserialize-arm regressed: String arm output drifted from frozen baseline"
+        );
+    }
+
+    /// C8-consolidate-deserialize-arm Test 2 — ListOfHandleStringTuple arm
+    /// output frozen (with baked handle_first=true, handle_borrow=false,
+    /// handle_resource_scope_idx=0 to match fixup-9 fixture-49 shape).
+    #[test]
+    fn p3_c8_consolidate_deserialize_arm_lohst_output_frozen() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+        let expected = "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
+                        copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc, srcScopeIdx, dstScopeIdx) => \
+                        _copyListOfHandleStringTuple(srcMem, srcOff, dstMem, dstOff, dstRealloc, true, false, 0, srcScopeIdx, dstScopeIdx), \
+                        serialize: () => {}, \
+                        deserialize: (m, ptr) => _liftListOfHandleStringTuple(m, ptr, true, false, 0), \
+                        size: 8, align: 4 }";
+        assert_eq!(
+            element_descriptor_pair_for_prim(&WitPrimType::ListOfHandleStringTuple {
+                handle_first: true,
+                handle_borrow: false,
+                handle_resource_scope_idx: 0,
+            }),
+            expected,
+            "C8-consolidate-deserialize-arm regressed: LOHST arm output drifted from frozen baseline"
+        );
+    }
+
+    /// C8-consolidate-deserialize-arm Test 3 — ErrorContext arm output
+    /// frozen. Irregular arm: uses `_writeU32`/`_readU32` for copy (not
+    /// `_copyBytes`), size 4 (not 8), and a NESTED-expression deserialize
+    /// (`_liftErrorContext(_readU32(m, ptr))`, not a bare helper call).
+    /// Locks all three irregularities against helper-template drift.
+    #[test]
+    fn p3_c8_consolidate_deserialize_arm_error_context_output_frozen() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+        let expected = "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
+                        copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                        _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff), \
+                        serialize: () => {}, \
+                        deserialize: (m, ptr) => _liftErrorContext(_readU32(m, ptr)), \
+                        size: 4, align: 4 }";
+        assert_eq!(
+            element_descriptor_pair_for_prim(&WitPrimType::ErrorContext),
+            expected,
+            "C8-consolidate-deserialize-arm regressed: ErrorContext arm output drifted from frozen baseline"
+        );
+    }
+
+    /// C8-consolidate-deserialize-arm Test 4 — ListOfErrorContext arm
+    /// output frozen.
+    #[test]
+    fn p3_c8_consolidate_deserialize_arm_loec_output_frozen() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+        let expected = "{ copy: (m, src, dst) => _copyBytes(m, src, m, dst, 8), \
+                        copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => \
+                        _copyListOfErrorContext(srcMem, srcOff, dstMem, dstOff, dstRealloc), \
+                        serialize: () => {}, \
+                        deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr), \
+                        size: 8, align: 4 }";
+        assert_eq!(
+            element_descriptor_pair_for_prim(&WitPrimType::ListOfErrorContext),
+            expected,
+            "C8-consolidate-deserialize-arm regressed: LOEC arm output drifted from frozen baseline"
+        );
+    }
+
+    /// C8-consolidate-deserialize-arm Test 5 — 6 Scalar sub-branch outputs
+    /// frozen. Each pair (`byte_size`, `float`) maps to a `_readN`/`_writeN`
+    /// dyad; the arm-body shape is `{ copy / serialize / deserialize }`
+    /// with NO copyCross / size / align (Fence #7). Locks all six shapes
+    /// against helper-template drift.
+    #[test]
+    fn p3_c8_consolidate_deserialize_arm_scalar_outputs_frozen() {
+        use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
+        let cases: &[(u32, bool, &str)] = &[
+            (1, false,
+             "{ copy: (m, src, dst) => _writeU8(m, dst, _readU8(m, src)), \
+              serialize: (m, val, dst) => _writeU8(m, dst, val), \
+              deserialize: (m, ptr) => _readU8(m, ptr) }"),
+            (2, false,
+             "{ copy: (m, src, dst) => _writeU16(m, dst, _readU16(m, src)), \
+              serialize: (m, val, dst) => _writeU16(m, dst, val), \
+              deserialize: (m, ptr) => _readU16(m, ptr) }"),
+            (4, false,
+             "{ copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src)), \
+              serialize: (m, val, dst) => _writeU32(m, dst, val), \
+              deserialize: (m, ptr) => _readU32(m, ptr) }"),
+            (4, true,
+             "{ copy: (m, src, dst) => _writeF32(m, dst, _readF32(m, src)), \
+              serialize: (m, val, dst) => _writeF32(m, dst, val), \
+              deserialize: (m, ptr) => _readF32(m, ptr) }"),
+            (8, false,
+             "{ copy: (m, src, dst) => _writeU64(m, dst, _readU64(m, src)), \
+              serialize: (m, val, dst) => _writeU64(m, dst, val), \
+              deserialize: (m, ptr) => _readU64(m, ptr) }"),
+            (8, true,
+             "{ copy: (m, src, dst) => _writeF64(m, dst, _readF64(m, src)), \
+              serialize: (m, val, dst) => _writeF64(m, dst, val), \
+              deserialize: (m, ptr) => _readF64(m, ptr) }"),
+        ];
+        for (byte_size, float, expected) in cases {
+            let prim = WitPrimType::Scalar {
+                slots: 1,
+                byte_size: *byte_size,
+                byte_align: *byte_size,
+                float: *float,
+            };
+            assert_eq!(
+                element_descriptor_pair_for_prim(&prim),
+                *expected,
+                "C8-consolidate-deserialize-arm regressed: Scalar {{ byte_size: {byte_size}, float: {float} }} arm output drifted from frozen baseline"
+            );
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────
