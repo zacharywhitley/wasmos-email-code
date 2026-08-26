@@ -18,6 +18,7 @@
 //! So we keep them separate. Adapters that only implement one flavour
 //! return `RuntimeError::CapabilityUnavailable` from the other.
 
+use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -116,6 +117,18 @@ impl CompiledComponent {
     pub fn name(&self) -> &str {
         self.inner.name()
     }
+
+    /// **Adapter-facing.** Access the concrete implementation via
+    /// `Any` downcast. This is how an adapter recovers its
+    /// runtime-native handle from the opaque wrapper.
+    ///
+    /// Consumers should NEVER call this — it exists solely for the
+    /// runtime-adapter side of the boundary (the ADR §8 opaque-object
+    /// pattern needs SOME way for the owning adapter to reach its
+    /// own concrete type back).
+    pub fn as_any(&self) -> &dyn Any {
+        self.inner.as_any()
+    }
 }
 
 impl std::fmt::Debug for CompiledComponent {
@@ -139,6 +152,12 @@ impl std::fmt::Debug for CompiledComponent {
 pub trait CompiledComponentImpl: Send + Sync + 'static {
     /// Human-readable label from the source [`ComponentSource`].
     fn name(&self) -> &str;
+
+    /// `Any`-downcast escape hatch — the ADR §8 seam that lets an
+    /// adapter recover its own concrete type from an opaque handle.
+    /// **Not for consumer use.** Idiomatic body: `fn as_any(&self)
+    /// -> &dyn Any { self }`.
+    fn as_any(&self) -> &dyn Any;
 }
 
 /// Opaque compiled core-Wasm module handle. Same pattern as
@@ -158,6 +177,10 @@ impl CompiledModule {
     pub fn name(&self) -> &str {
         self.inner.name()
     }
+    /// See [`CompiledComponent::as_any`]. Adapter-facing.
+    pub fn as_any(&self) -> &dyn Any {
+        self.inner.as_any()
+    }
 }
 
 impl std::fmt::Debug for CompiledModule {
@@ -171,4 +194,6 @@ impl std::fmt::Debug for CompiledModule {
 pub trait CompiledModuleImpl: Send + Sync + 'static {
     /// Human-readable label for diagnostics.
     fn name(&self) -> &str;
+    /// See [`CompiledComponentImpl::as_any`]. Adapter-facing.
+    fn as_any(&self) -> &dyn Any;
 }

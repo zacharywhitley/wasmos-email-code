@@ -1,0 +1,102 @@
+//! Internal per-store host state for the LTS adapter.
+//!
+//! Owns the [`wasmtime_wasi::WasiCtx`] + [`wasmtime::component::ResourceTable`]
+//! that the wasip2 host trait impls read from. Implements
+//! [`wasmtime_wasi::WasiView`] so `wasmtime_wasi::p2::add_to_linker_async`
+//! can wire the generated Host impls in.
+//!
+//! This type is `pub(crate)` — it never leaves the adapter.
+
+use wasmos_runtime_api::RuntimeResult;
+use wasmos_runtime_api::wasi::WasiEnvironment;
+use wasmtime_wasi::{FsPerms, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+
+use crate::error::internal;
+
+/// The `T` in `wasmtime::Store<T>` for every instance this adapter
+/// creates. Carries the WASI context + resource table.
+pub(crate) struct AdapterHostState {
+    pub(crate) wasi: WasiCtx,
+    pub(crate) table: ResourceTable,
+}
+
+impl AdapterHostState {
+    /// Build the host state from a portable [`WasiEnvironment`]
+    /// description. This is where the wasmtime-specific
+    /// `WasiCtxBuilder` shape lives — the portable
+    /// [`WasiEnvironment`] type stays in the api crate.
+    pub(crate) fn build(env: Option<&WasiEnvironment>) -> RuntimeResult<Self> {
+        let wasi = match env {
+            None => WasiCtxBuilder::new().build(),
+            Some(env) => build_wasi_ctx(env)?,
+        };
+        Ok(Self { wasi, table: ResourceTable::new() })
+    }
+}
+
+impl WasiView for AdapterHostState {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView { ctx: &mut self.wasi, table: &mut self.table }
+    }
+}
+
+/// The one place [`WasiCtxBuilder`] is exercised. Every knob mapping
+/// here is deliberate — a wasmtime-wasi API change (see the 47→48
+/// `FsPerms` collapse) lands as an edit to this fn body only.
+fn build_wasi_ctx(env: &WasiEnvironment) -> RuntimeResult<WasiCtx> {
+    let mut builder = WasiCtxBuilder::new();
+
+    // Args + env. The wasmtime-wasi builder accepts iterators.
+    if !env.args.is_empty() {
+        builder.args(&env.args);
+    }
+    for (k, v) in &env.env {
+        builder.env(k, v);
+    }
+
+    // Stdio inheritance. Wasmtime-wasi's WasiCtxBuilder has separate
+    // `inherit_stdin/stdout/stderr` toggles; the portable API's
+    // three booleans map directly.
+    if env.inherit_stdin {
+        builder.inherit_stdin();
+    }
+    if env.inherit_stdout {
+        builder.inherit_stdout();
+    }
+    if env.inherit_stderr {
+        builder.inherit_stderr();
+    }
+
+    // Preopens. Read/write mode maps to the collapsed FsPerms
+    // (which was introduced in wasmtime-wasi 48 — see
+    // docs/design/runtime-abstraction/inventory-datalink.md for the
+    // migration).
+    for preopen in &env.preopens {
+        let perms = if preopen.read_only { FsPerms::ReadOnly } else { FsPerms::ReadWrite };
+        builder
+            .preopened_dir(&preopen.host_path, &preopen.guest_path, perms)
+            .map_err(|e| internal(e, Some("preopen")))?;
+    }
+
+    // Network. Wasmtime-wasi 48 exposes `inherit_network` +
+    // `allow_ip_name_lookup` + `socket_addr_check` for the network
+    // permission model. The portable API's two booleans map to the
+    // common case (inherit + name-lookup); finer-grained policies
+    // land at Phase 3 when a workload asks.
+    if env.allow_network {
+        builder.inherit_network();
+    }
+    if env.allow_ip_name_lookup {
+        builder.allow_ip_name_lookup(true);
+    }
+
+    Ok(builder.build())
+}
+
+/// Wasmtime `component::HasData` impl for the adapter host state.
+/// Required by wasmtime's bindgen surface so `add_to_linker_async`
+/// can attach generated Host impls that borrow from `&mut AdapterHostState`.
+impl wasmtime::component::HasData for AdapterHostState {
+    type Data<'a> = &'a mut AdapterHostState;
+}
+

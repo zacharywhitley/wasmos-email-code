@@ -8,6 +8,8 @@
 //! types do — the wasmtime engine's `Arc<Inner>` shape makes this
 //! trivial.
 
+use std::any::Any;
+
 use wasmos_runtime_api::component::{CompiledComponentImpl, CompiledModuleImpl};
 
 /// LTS-adapter concrete backing for
@@ -37,6 +39,9 @@ impl CompiledComponentImpl for WasmtimeCompiledComponent {
     fn name(&self) -> &str {
         &self.name
     }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
 }
 
 /// LTS-adapter concrete backing for
@@ -57,5 +62,8 @@ pub(crate) struct WasmtimeCompiledModule {
 impl CompiledModuleImpl for WasmtimeCompiledModule {
     fn name(&self) -> &str {
         &self.name
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }

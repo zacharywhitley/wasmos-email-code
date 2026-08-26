@@ -28,7 +28,9 @@ use wasmos_runtime_api::{
 };
 
 use crate::compiled::{WasmtimeCompiledComponent, WasmtimeCompiledModule};
-use crate::error::{compilation, map_internal};
+use crate::error::{compilation, instantiation, map_internal};
+use crate::host_state::AdapterHostState;
+use crate::instance::WasmtimeInstance;
 use crate::{ADAPTER_IDENTITY, WASMTIME_VERSION};
 
 /// The wasmtime 48 LTS runtime implementation.
@@ -118,7 +120,10 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
     // `WASMOS_ASYNC` in `default_capabilities`) even though it no
     // longer needs a wasmtime-side flip. Keep the field on
     // RuntimeConfig — it's read by consumers doing capability
-    // negotiation.
+    // negotiation. The adapter always builds an async-configured
+    // engine (Store::new_async + instantiate_async are the runtime
+    // paths); a sync-only mode would land as a separate adapter,
+    // not a runtime-config toggle.
     let _ = config.async_support;
 
     // Optimization level — semantic knob (ADR section 20).
@@ -282,20 +287,82 @@ impl Runtime for WasmtimeV48Runtime {
 
     async fn instantiate(
         &self,
-        _component: &CompiledComponent,
-        _context: ExecutionContext,
+        component: &CompiledComponent,
+        context: ExecutionContext,
     ) -> RuntimeResult<Instance> {
-        // TODO(phase-1b, workload=hello-world): the actual Store::new
-        // + Linker::instantiate_async path lands here. Blocked on
-        // ExecutionContext growing a `WasiContext` slot + host-state
-        // slot + resource-table slot — those are Phase 1b
-        // deliverables.
+        // Recover the concrete wasmtime component from the opaque
+        // handle. The opaque design (see component.rs +
+        // compiled.rs) means every adapter has to downcast through
+        // its own concrete impl type here; the api crate deliberately
+        // does not expose the raw component. Since the caller can
+        // only have obtained this `CompiledComponent` from
+        // `self.compile_component`, the downcast always succeeds —
+        // but a wrong-adapter handle would surface as an
+        // Instantiation error, which is the right taxonomy.
+        let wt_component = extract_component(component)?;
+
+        // Build per-instance host state from the portable WASI
+        // description in the context.
+        let host_state = AdapterHostState::build(context.wasi.as_ref())?;
+
+        // Build a per-instance linker. Wire wasi:cli / filesystem /
+        // clocks / random / sockets / io / http via wasmtime-wasi's
+        // async linker installer. Other host imports (wasmos:host/*,
+        // ducklink capability worlds, girder actor bindings) land as
+        // Phase 3+ deliverables through the eventual
+        // `register_host_interface` API surface.
+        let mut linker = wasmtime::component::Linker::<AdapterHostState>::new(&self.engine);
+        wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(instantiation)?;
+
+        // Store::new; the async-configured engine (default for this
+        // adapter) makes this a Store<AdapterHostState> whose calls
+        // can .await.
+        let mut store = wasmtime::Store::new(&self.engine, host_state);
+
+        // Attempt to instantiate as a wasip2 Command. If the guest
+        // does not export the Command world, `Command::instantiate_async`
+        // fails; we fall back to a plain instantiate so the caller
+        // still gets an `Instance` handle they can use for future
+        // non-Command invoke methods.
         //
-        // For Phase 2a, the placeholder Runtime::instantiate returns
-        // the placeholder Instance so the smoke test can verify the
-        // compile path end-to-end without hanging on an unimplemented
-        // instantiate. When Phase 1b runs a workload through, this
-        // body is the first thing that has to grow.
-        Ok(Instance::placeholder())
+        // TODO(phase-3, workload=generic-invoke): once
+        // `Instance::call_export` (or similar) lands, the fallback
+        // will actually be useful. For Phase 2b, an Instance without
+        // a Command binding can be constructed but only
+        // `call_wasi_command` is defined on it, which surfaces
+        // MissingImport cleanly.
+        let command =
+            match wasmtime_wasi::p2::bindings::Command::instantiate_async(
+                &mut store,
+                wt_component,
+                &linker,
+            )
+            .await
+            {
+                Ok(command) => Some(command),
+                Err(_) => None,
+            };
+
+        let name = component.name().to_string();
+        Ok(Instance::from_impl(Box::new(WasmtimeInstance { name, store, command })))
     }
+}
+
+/// Recover the wasmtime `Component` behind the opaque
+/// [`CompiledComponent`] handle via the ADR §8 `as_any` seam.
+/// Returns a wasmos-side error (never a wasmtime error) if the
+/// handle came from a different adapter.
+fn extract_component(handle: &CompiledComponent) -> RuntimeResult<&wasmtime::component::Component> {
+    handle
+        .as_any()
+        .downcast_ref::<WasmtimeCompiledComponent>()
+        .map(|c| &c.inner)
+        .ok_or_else(|| {
+            RuntimeError::Instantiation(
+                wasmos_runtime_api::error::InstantiationError::new(
+                    "CompiledComponent was not produced by wasmos-runtime-wasmtime-v48 \
+                     — passing an artefact between adapters is not supported",
+                ),
+            )
+        })
 }

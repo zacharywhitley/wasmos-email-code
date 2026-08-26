@@ -5884,6 +5884,7 @@ dependencies = [
  "tokio",
  "wasmos-runtime-api",
  "wasmtime",
+ "wasmtime-wasi",
  "wat",
 ]
 

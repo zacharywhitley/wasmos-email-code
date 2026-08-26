@@ -228,11 +228,34 @@ skeleton is:
     invalid-bytes rejection, and cross-runtime precompiled rejection.
     Consumer-side test file imports zero `wasmtime::*` symbols — the
     architectural invariant holds by construction.
-  - **Phase 2b (next): instantiate + invoke.** Grow `Runtime::instantiate`
-    into a real body once `ExecutionContext` grows the WASI + resource
-    table + host-state slots (Phase 1b deliverable). Then land the
-    first `Instance::call` method against a simple hello-world
-    workload — this closes the Phase 1b + Phase 2 loop together.
+  - **Phase 2b (2026-08-26): instantiate + first invoke landed.**
+    `ExecutionContext` grew a `wasi: Option<WasiEnvironment>` slot;
+    `WasiEnvironment` is a portable data-only description (args, env,
+    stdio flags, preopens, network flags — a `Preopen` uses the
+    read-only-vs-read-write model matching wasmtime-wasi 48's
+    `FsPerms` collapse). `Runtime::instantiate` is now a real body:
+    per-instance `Linker` construction, `p2::add_to_linker_async`
+    wiring the wasip2 host trait impls, `Store::new`, best-effort
+    `Command::instantiate_async`. `Instance::call_wasi_command`
+    surfaces the `wasi:cli/run/run` export or a
+    `RuntimeError::MissingImport` when the guest doesn't implement
+    the Command world. Ten tests total pass (6 compile + 4
+    instantiate); the instantiate test file has zero
+    `use wasmtime` imports, so the architectural invariant holds
+    end-to-end through the whole compile → instantiate → invoke
+    pipeline. Positive-path Command test (a guest that actually
+    runs to Ok) deferred to Phase 3 fixture crate that builds a
+    cargo-component hello-world.
+  - **Phase 3+ deliverables identified from Phase 2b friction:**
+    (a) `ExecutionContext` needs a `host_state: Box<dyn Any + Send
+    + 'static>` slot once ducklink `ExtensionServices` lands;
+    (b) `register_host_interface(&mut self, iface: &str, handler)`
+    on `Runtime` to satisfy wasmos service imports beyond wasi;
+    (c) a cargo-component test-fixture crate `runtime/fixtures/`
+    to build positive-path Command + WASI-heavy + async fixtures
+    once; (d) growing `Instance` with typed export invocation +
+    resource-passing surface as later workloads (Cognition, FijiVM)
+    reach the abstraction.
 - **Phase 3** — Extract runtime-independent conformance suite from
   the initial adapter.
 - **Phase 4** — Migrate wasmos services incrementally (simple →

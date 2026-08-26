@@ -41,6 +41,8 @@
 
 mod compiled;
 mod error;
+mod host_state;
+mod instance;
 mod runtime;
 
 pub use runtime::WasmtimeV48Runtime;

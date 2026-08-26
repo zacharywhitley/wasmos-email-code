@@ -47,6 +47,13 @@ wasmtime = { workspace = true, features = [
     "gc-drc",
 ] }
 
+# `wasmtime-wasi` — the wasip2 host trait impls + `Command` binding.
+# Same major as `wasmtime` (workspace-pinned 48.0.0). Default features
+# — the adapter needs the full wasip2 surface (cli / clocks / random
+# / filesystem / sockets / io) so the ExecutionContext.wasi
+# declaration is meaningful.
+wasmtime-wasi = { workspace = true }
+
 # Error propagation. `anyhow` for the internal error-mapping path
 # only; NEVER surfaced through the public API (all fallible methods
 # return wasmos_runtime_api::RuntimeResult<T>).

@@ -1,12 +1,5 @@
 //! The top-level [`Runtime`] trait — the primary abstraction consumers
 //! program against (ADR §7).
-//!
-//! **Skeleton only.** The exact method surface is Phase 1b work — the
-//! ADR is explicit that "the final API should be derived from actual
-//! wasmos workloads" (§7). This module defines the minimum surface
-//! visible from the inventory synthesis; concrete method additions
-//! land as Phase 1b runs representative workloads through and
-//! discovers what's genuinely required.
 
 use async_trait::async_trait;
 
@@ -32,13 +25,6 @@ use crate::metadata::RuntimeMetadata;
 /// `Send + Sync + 'static` is required because every real consumer
 /// holds this in an `Arc` and spawns work across tokio tasks (girder
 /// actor loops, wasmos control-plane, ducklink extension threads).
-///
-/// ## Invocation surface
-///
-/// [`Instance`] is where the actual "call a guest export" methods
-/// will live — but they need workload validation to shape correctly.
-/// Phase 1a leaves `Instance` a placeholder opaque type; Phase 1b
-/// runs a simple workload through and grows the method surface.
 #[async_trait]
 pub trait Runtime: Send + Sync + 'static {
     /// Runtime identity + capabilities. Cheap (no allocation, no
@@ -59,12 +45,7 @@ pub trait Runtime: Send + Sync + 'static {
 
     /// Compile a core-Wasm module. Adapters that do not implement
     /// core-Wasm return [`crate::RuntimeError::CapabilityUnavailable`]
-    /// with the missing capability. tvm-wasm + girder + wasmos test
-    /// harnesses drive this path.
-    ///
-    /// TODO(phase-1b, workload=tvm-wasm): validate the shape against
-    /// tvm-wasm's `TvmBuilder::build` path — the biggest core-Wasm
-    /// consumer in the inventory.
+    /// with the missing capability.
     async fn compile_module(
         &self,
         source: ComponentSource,
@@ -74,54 +55,83 @@ pub trait Runtime: Send + Sync + 'static {
     /// Instantiate a compiled component under the given execution
     /// context. Returns an opaque [`Instance`] handle.
     ///
-    /// TODO(phase-1b, workload=hello-world): the specific
-    /// [`Instance`] type + its invoke methods land at Phase 1b. Today
-    /// this returns a placeholder.
+    /// The [`ExecutionContext`]'s `wasi` field controls which WASI
+    /// imports are wired into the guest's linker. `None` = no WASI;
+    /// `Some(_)` = the described WASI environment.
     async fn instantiate(
         &self,
         component: &CompiledComponent,
         context: ExecutionContext,
     ) -> RuntimeResult<Instance>;
 
-    // TODO(phase-1b, workload=hello-world): add `register_host_interface`
+    // TODO(phase-3, workload=ducklink): add `register_host_interface`
     //   — the ADR §9 note that the abstraction should expose "an
     //   import registration mechanism", NOT a `linker()` getter.
     //   Discover the right shape by running a component through.
-    // TODO(phase-1b, workload=ducklink): add `precompile_to_cache` for
-    //   the `engine.precompile_component` path — but only after
-    //   ducklink's actual cache use is threaded through.
+    // TODO(phase-3, workload=ducklink): add `precompile_to_cache` for
+    //   the `engine.precompile_component` path.
 }
 
-/// Opaque per-instantiation instance handle.
+/// Opaque per-instantiation instance handle. Owns the runtime's
+/// backing store, resource table, WASI context, and instance data.
 ///
-/// **Placeholder only.** Invocation methods (`call`, `call_async`,
-/// `call_typed`, resource-passing, cancellation) land at Phase 1b
-/// after a simple workload discovers the shape. `Send + 'static` is
-/// asserted because every real consumer needs to `spawn` an actor
-/// loop that owns one.
-///
-/// TODO(phase-1b, workload=hello-world): expand.
+/// The API surface below is grown per-workload — each new
+/// `call_<world>` method lands only when a workload actually needs
+/// it (ADR §7: derive from real workloads, don't speculate).
 pub struct Instance {
-    // TODO(phase-1b, workload=hello-world): opaque
-    // `Arc<dyn InstanceImpl>` here, same pattern as CompiledComponent.
-    // Left as `()` for now so the trait's return type is nameable.
-    _placeholder: (),
+    inner: Box<dyn InstanceImpl>,
 }
 
 impl Instance {
-    /// **Adapter-facing.** Constructor. Consumers never call this
-    /// directly; they receive `Instance` values from
-    /// [`Runtime::instantiate`].
+    /// **Adapter-facing.** Wrap an adapter's implementation into the
+    /// opaque handle. Consumers never call this directly.
+    pub fn from_impl(inner: Box<dyn InstanceImpl>) -> Self {
+        Self { inner }
+    }
+
+    /// Human-readable name (from the [`CompiledComponent`] that was
+    /// instantiated). For diagnostics only.
+    pub fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    /// Call the `wasi:cli/run/run` export of a wasip2 Command
+    /// component.
     ///
-    /// TODO(phase-1b, workload=hello-world): change signature once
-    /// `InstanceImpl` exists.
-    pub fn placeholder() -> Self {
-        Self { _placeholder: () }
+    /// This is the wasip2 Command world's single entry point — a
+    /// component that implements the Command world exports exactly
+    /// one function taking no arguments and returning
+    /// `result<_, _>` (Wasm-side); Ok is `Ok(())`, guest-signalled
+    /// failure is `Err(())`.
+    ///
+    /// Adapters return [`crate::RuntimeError::MissingImport`] if the
+    /// instantiated component does not expose the Command world.
+    pub async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>> {
+        self.inner.call_wasi_command().await
     }
 }
 
 impl std::fmt::Debug for Instance {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Instance").finish_non_exhaustive()
+        f.debug_struct("Instance").field("name", &self.name()).finish_non_exhaustive()
     }
+}
+
+/// Adapter-facing trait — implemented by each adapter for its
+/// per-instantiation handle. Not consumer-visible; consumers only see
+/// the opaque [`Instance`] wrapper.
+///
+/// Method surface grows per-workload. Phase 2b lands
+/// [`Self::call_wasi_command`] to satisfy the hello-world workload.
+/// Additional methods (typed export invocation, guest-facing resource
+/// creation, cancellation, streaming) land as workloads justify.
+#[async_trait]
+pub trait InstanceImpl: Send + 'static {
+    /// Human-readable name from the [`CompiledComponent`] this
+    /// instance was made from.
+    fn name(&self) -> &str;
+
+    /// Call the wasip2 `wasi:cli/run/run` export. See
+    /// [`Instance::call_wasi_command`].
+    async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>>;
 }
