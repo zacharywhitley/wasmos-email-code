@@ -1023,6 +1023,102 @@ fn handle_slug(owner_ns: Option<&str>, wit_name: &str) -> String {
 mod tests {
     use super::*;
 
+    // ─────────────────────────────────────────────────────────────────
+    // Sync-invariant meta-witness — canonical needle catalog (batch 27).
+    //
+    // Multiple `p3_*_sync_only_*` witnesses in this test module assert
+    // that specific P3 async-only symbols do NOT leak into a sync-only
+    // fixture emit. Historically each witness inlined its own string
+    // literal(s); a typo or narrowed spelling could pass the local
+    // witness while a real regression slipped by every witness whose
+    // needle set did not overlap.
+    //
+    // This catalog is the single source of truth for every such
+    // forbidden needle. All witnesses named in
+    // `SYNC_INVARIANT_WITNESS_NAMES` MUST source their needles from
+    // this module, and no other test may inline a raw string literal
+    // that matches a catalog entry inside a `js.contains(...)` or
+    // `snap.contains(...)` assertion. The meta-witness
+    // `p3_sync_only_invariant_catalog_meta_witness` enforces both
+    // rules by scanning `include_str!("mod.rs")`.
+    //
+    // See `docs/design-async-phase-c-sync-invariant-meta-witness.md`.
+    // ─────────────────────────────────────────────────────────────────
+    pub(super) mod sync_invariant_catalog {
+        // ── Cluster A: cross-scope bridge + scheduler-map plumbing ──
+        pub const BRIDGE_ENDPOINT: &str = "_bridgeEndpoint";
+        pub const LOOKUP_SCHEDULER: &str = "_lookupScheduler";
+        pub const MAKE_SCHEDULER: &str = "_makeScheduler";
+        pub const SCHEDULERS_MAP: &str = "_schedulers";
+
+        // ── Cluster B: JS_P3_* prelude gates ─────────────────────────
+        pub const JS_P3_WAITABLES_TOKEN: &str = "JS_P3_WAITABLES";
+        pub const JS_P3_SCHEDULER_TOKEN: &str = "JS_P3_SCHEDULER";
+
+        // ── Cluster C: Scheduler class + subtask wrappers ────────────
+        pub const CLASS_SCHEDULER: &str = "class Scheduler";
+        pub const PACK_SUBTASK_RESULT: &str = "_packSubtaskResult";
+        pub const BEGIN_HOST_IMPORT_SUBTASK: &str = "beginHostImportSubtask";
+
+        // ── Cluster D: Scheduler intrinsic methods (async-only) ──────
+        pub const INTRINSIC_TASK_RETURN: &str = "taskReturn(...values)";
+        pub const INTRINSIC_WAITABLE_SET_NEW: &str = "waitableSetNew";
+        pub const INTRINSIC_SUBTASK_DROP: &str = "subtaskDrop";
+        pub const INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY: &str = "errorContextNewFromMemory";
+
+        // ── Cluster E: Scheduler-owned error-context helpers ─────────
+        //    (dual-table-migration invariant — see batch 20 test 6).
+        pub const ERROR_CONTEXT_NEW_MSG: &str = "errorContextNew(msg)";
+        pub const ERROR_CONTEXT_DEBUG_MESSAGE: &str = "errorContextDebugMessage(handle)";
+        pub const ERROR_CONTEXT_DROP: &str = "errorContextDrop(handle)";
+        pub const ERROR_CONTEXT_INC_REF: &str = "errorContextIncRef(handle)";
+        pub const ERR_CTX_REFCOUNT_TABLE_DECL: &str = "_errCtxRefcountTable = _makeHandleTable";
+        pub const ERR_CTX_REFCOUNT_TABLE_GET: &str = "_errCtxRefcountTable.get";
+
+        /// The complete canonical catalog. Any new sync-forbidden
+        /// string must land here before any witness may assert against
+        /// it. Order is groupwise (A→E) but not load-bearing.
+        pub const ALL: &[&str] = &[
+            // A
+            BRIDGE_ENDPOINT,
+            LOOKUP_SCHEDULER,
+            MAKE_SCHEDULER,
+            SCHEDULERS_MAP,
+            // B
+            JS_P3_WAITABLES_TOKEN,
+            JS_P3_SCHEDULER_TOKEN,
+            // C
+            CLASS_SCHEDULER,
+            PACK_SUBTASK_RESULT,
+            BEGIN_HOST_IMPORT_SUBTASK,
+            // D
+            INTRINSIC_TASK_RETURN,
+            INTRINSIC_WAITABLE_SET_NEW,
+            INTRINSIC_SUBTASK_DROP,
+            INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
+            // E
+            ERROR_CONTEXT_NEW_MSG,
+            ERROR_CONTEXT_DEBUG_MESSAGE,
+            ERROR_CONTEXT_DROP,
+            ERROR_CONTEXT_INC_REF,
+            ERR_CTX_REFCOUNT_TABLE_DECL,
+            ERR_CTX_REFCOUNT_TABLE_GET,
+        ];
+    }
+
+    /// Names of every witness that MUST source its sync-forbidden
+    /// needles from `sync_invariant_catalog`. The meta-witness verifies
+    /// each name here (a) exists as a `fn` in this file and (b) its
+    /// body contains at least one `sync_invariant_catalog::` reference.
+    pub(super) const SYNC_INVARIANT_WITNESS_NAMES: &[&str] = &[
+        "p3_c6a_lookup_scheduler_absent_for_sync_fixture_03_shape",
+        "p3_c6b_scheduler_intrinsic_methods_absent_for_sync_fixture_shape",
+        "p3_c6c_sync_only_import_wrap_sites_unchanged",
+        "p3_c6d_bridge_endpoint_absent_for_sync_fixture_03_shape",
+        "p3_dual_table_migration_sync_only_invariant_holds",
+        "p3_c7_async_abi_off_default_matches_pre_c6d_behavior",
+    ];
+
     #[test]
     fn ships_both_module_variants_only_true_for_dual() {
         assert!(AsyncFallback::Dual.ships_both_module_variants());
@@ -1901,6 +1997,9 @@ mod tests {
 
     #[test]
     fn p3_c6a_lookup_scheduler_absent_for_sync_fixture_03_shape() {
+        // Batch 27 — needles sourced from sync_invariant_catalog to
+        // participate in canonical-drift meta-witness enforcement.
+        use sync_invariant_catalog::{LOOKUP_SCHEDULER, SCHEDULERS_MAP};
         let js = emit_js(
             r#"
                 package local:demo;
@@ -1911,12 +2010,12 @@ mod tests {
             "w",
         );
         assert!(
-            !js.contains("_lookupScheduler"),
-            "sync-only fixture must not emit _lookupScheduler, got:\n{js}"
+            !js.contains(LOOKUP_SCHEDULER),
+            "sync-only fixture must not emit {LOOKUP_SCHEDULER}, got:\n{js}"
         );
         assert!(
-            !js.contains("_schedulers"),
-            "sync-only fixture must not emit _schedulers map, got:\n{js}"
+            !js.contains(SCHEDULERS_MAP),
+            "sync-only fixture must not emit {SCHEDULERS_MAP} map, got:\n{js}"
         );
     }
 
@@ -2022,12 +2121,18 @@ mod tests {
 
     #[test]
     fn p3_c6b_scheduler_intrinsic_methods_absent_for_sync_fixture_shape() {
+        // Batch 27 — needles sourced from sync_invariant_catalog to
+        // participate in canonical-drift meta-witness enforcement.
+        use sync_invariant_catalog::{
+            INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY, INTRINSIC_SUBTASK_DROP,
+            INTRINSIC_TASK_RETURN, INTRINSIC_WAITABLE_SET_NEW,
+        };
         let js = emit_js(P3_C6B_SYNC_FIXTURE_WIT, "w");
         for needle in [
-            "taskReturn(...values)",
-            "waitableSetNew",
-            "subtaskDrop",
-            "errorContextNewFromMemory",
+            INTRINSIC_TASK_RETURN,
+            INTRINSIC_WAITABLE_SET_NEW,
+            INTRINSIC_SUBTASK_DROP,
+            INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
         ] {
             assert!(
                 !js.contains(needle),
@@ -2296,18 +2401,23 @@ mod tests {
     fn p3_c6c_sync_only_import_wrap_sites_unchanged() {
         // Option-B invariant carried forward — sync-import wrap sites in a
         // sync fixture must NOT drift into the sync-arrow-subtask shape.
+        // Batch 27 — needles sourced from sync_invariant_catalog to
+        // participate in canonical-drift meta-witness enforcement.
+        use sync_invariant_catalog::{
+            BEGIN_HOST_IMPORT_SUBTASK, CLASS_SCHEDULER, PACK_SUBTASK_RESULT,
+        };
         let js = emit_js(P3_C6C_SYNC_FIXTURE_WIT, "w");
         assert!(
-            !js.contains("_packSubtaskResult"),
-            "sync-only fixture leaked _packSubtaskResult, got:\n{js}"
+            !js.contains(PACK_SUBTASK_RESULT),
+            "sync-only fixture leaked {PACK_SUBTASK_RESULT}, got:\n{js}"
         );
         assert!(
-            !js.contains("beginHostImportSubtask"),
-            "sync-only fixture leaked beginHostImportSubtask, got:\n{js}"
+            !js.contains(BEGIN_HOST_IMPORT_SUBTASK),
+            "sync-only fixture leaked {BEGIN_HOST_IMPORT_SUBTASK}, got:\n{js}"
         );
         // JS_P3_SCHEDULER itself must not have landed — the gate held.
         assert!(
-            !js.contains("class Scheduler"),
+            !js.contains(CLASS_SCHEDULER),
             "sync-only fixture pulled in JS_P3_SCHEDULER, got:\n{js}"
         );
     }
@@ -2362,6 +2472,9 @@ mod tests {
 
     #[test]
     fn p3_c6d_bridge_endpoint_absent_for_sync_fixture_03_shape() {
+        // Batch 27 — needles sourced from sync_invariant_catalog to
+        // participate in canonical-drift meta-witness enforcement.
+        use sync_invariant_catalog::BRIDGE_ENDPOINT;
         let js = emit_js(
             r#"
                 package local:demo;
@@ -2370,8 +2483,8 @@ mod tests {
             "w",
         );
         assert!(
-            !js.contains("_bridgeEndpoint"),
-            "sync-only fixture leaked _bridgeEndpoint, got:\n{js}"
+            !js.contains(BRIDGE_ENDPOINT),
+            "sync-only fixture leaked {BRIDGE_ENDPOINT}, got:\n{js}"
         );
     }
 
@@ -5708,6 +5821,12 @@ mod tests {
     /// but the async-gated `errorContextNew` etc. must stay gated.
     #[test]
     fn p3_dual_table_migration_sync_only_invariant_holds() {
+        // Batch 27 — needles sourced from sync_invariant_catalog to
+        // participate in canonical-drift meta-witness enforcement.
+        use sync_invariant_catalog::{
+            ERROR_CONTEXT_DEBUG_MESSAGE, ERROR_CONTEXT_DROP, ERROR_CONTEXT_INC_REF,
+            ERROR_CONTEXT_NEW_MSG, ERR_CTX_REFCOUNT_TABLE_DECL, ERR_CTX_REFCOUNT_TABLE_GET,
+        };
         let js = emit_js(
             r#"
                 package local:demo;
@@ -5726,12 +5845,12 @@ mod tests {
         // any re-emission of the deleted `_errCtxRefcountTable`
         // declaration or method access.
         for needle in [
-            "errorContextNew(msg)",
-            "errorContextDebugMessage(handle)",
-            "errorContextDrop(handle)",
-            "errorContextIncRef(handle)",
-            "_errCtxRefcountTable = _makeHandleTable",
-            "_errCtxRefcountTable.get",
+            ERROR_CONTEXT_NEW_MSG,
+            ERROR_CONTEXT_DEBUG_MESSAGE,
+            ERROR_CONTEXT_DROP,
+            ERROR_CONTEXT_INC_REF,
+            ERR_CTX_REFCOUNT_TABLE_DECL,
+            ERR_CTX_REFCOUNT_TABLE_GET,
         ] {
             assert!(
                 !js.contains(needle),
@@ -6496,12 +6615,18 @@ mod tests {
              any drift means Step 3's fail-loud leaked into the default path."
         );
         // Positive fence: no P3 scaffolding in the sync-only output.
+        // Batch 27 — needles sourced from sync_invariant_catalog to
+        // participate in canonical-drift meta-witness enforcement.
+        use sync_invariant_catalog::{
+            BRIDGE_ENDPOINT, JS_P3_SCHEDULER_TOKEN, JS_P3_WAITABLES_TOKEN,
+            LOOKUP_SCHEDULER, MAKE_SCHEDULER,
+        };
         for needle in [
-            "_bridgeEndpoint",
-            "_makeScheduler",
-            "_lookupScheduler",
-            "JS_P3_WAITABLES",
-            "JS_P3_SCHEDULER",
+            BRIDGE_ENDPOINT,
+            MAKE_SCHEDULER,
+            LOOKUP_SCHEDULER,
+            JS_P3_WAITABLES_TOKEN,
+            JS_P3_SCHEDULER_TOKEN,
         ] {
             assert!(
                 !js_default.contains(needle),
@@ -8241,5 +8366,129 @@ mod tests {
             n = violations.len(),
             list = violations.join("\n"),
         );
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // Batch 27 — canonical sync-invariant catalog meta-witness.
+    //
+    // Enforces four invariants against `sync_invariant_catalog` and the
+    // witnesses listed in `SYNC_INVARIANT_WITNESS_NAMES`:
+    //
+    //   (1) `ALL` is deduplicated and of expected length.
+    //   (2) Every named `pub const` in the catalog module appears in
+    //       `ALL`.
+    //   (3) Every listed witness function exists in `src/emit/mod.rs`
+    //       and its body references `sync_invariant_catalog::` at
+    //       least once.
+    //   (4) Every listed witness function body contains NO raw quoted
+    //       string literal matching a catalog entry — needles must
+    //       flow through the constants, not be re-inlined.
+    //
+    // See `docs/design-async-phase-c-sync-invariant-meta-witness.md`.
+    // ─────────────────────────────────────────────────────────────────
+
+    /// Expected size of `sync_invariant_catalog::ALL`. Bump in lockstep
+    /// with any catalog addition — this is the compile-time-ish gate
+    /// that flags an unintentional drop.
+    const EXPECTED_CATALOG_LEN: usize = 19;
+
+    #[test]
+    fn p3_sync_only_invariant_catalog_meta_witness() {
+        use sync_invariant_catalog as cat;
+
+        // (1) Catalog integrity — deduplicated + expected size.
+        let mut sorted = cat::ALL.to_vec();
+        sorted.sort_unstable();
+        let dedup_len = {
+            let mut v = sorted.clone();
+            v.dedup();
+            v.len()
+        };
+        assert_eq!(
+            dedup_len,
+            cat::ALL.len(),
+            "sync_invariant_catalog::ALL contains duplicates"
+        );
+        assert_eq!(
+            cat::ALL.len(),
+            EXPECTED_CATALOG_LEN,
+            "sync_invariant_catalog::ALL length ({}) drifted from EXPECTED_CATALOG_LEN ({}) — \
+             adjust the constant in lockstep with any catalog addition/removal.",
+            cat::ALL.len(),
+            EXPECTED_CATALOG_LEN,
+        );
+
+        // (2) Every named `pub const` is in `ALL`. If a new constant
+        // lands in the catalog module but is forgotten from `ALL`, this
+        // list still forces its addition here (kept manual and dense
+        // on purpose — the catalog is small).
+        for c in [
+            cat::BRIDGE_ENDPOINT,
+            cat::LOOKUP_SCHEDULER,
+            cat::MAKE_SCHEDULER,
+            cat::SCHEDULERS_MAP,
+            cat::JS_P3_WAITABLES_TOKEN,
+            cat::JS_P3_SCHEDULER_TOKEN,
+            cat::CLASS_SCHEDULER,
+            cat::PACK_SUBTASK_RESULT,
+            cat::BEGIN_HOST_IMPORT_SUBTASK,
+            cat::INTRINSIC_TASK_RETURN,
+            cat::INTRINSIC_WAITABLE_SET_NEW,
+            cat::INTRINSIC_SUBTASK_DROP,
+            cat::INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
+            cat::ERROR_CONTEXT_NEW_MSG,
+            cat::ERROR_CONTEXT_DEBUG_MESSAGE,
+            cat::ERROR_CONTEXT_DROP,
+            cat::ERROR_CONTEXT_INC_REF,
+            cat::ERR_CTX_REFCOUNT_TABLE_DECL,
+            cat::ERR_CTX_REFCOUNT_TABLE_GET,
+        ] {
+            assert!(
+                cat::ALL.contains(&c),
+                "canonical constant `{c}` is not present in sync_invariant_catalog::ALL"
+            );
+        }
+
+        // (3) + (4) — per-witness enforcement against the file's own
+        // source text.
+        let src = include_str!("mod.rs");
+        for &witness in SYNC_INVARIANT_WITNESS_NAMES {
+            let sig = format!("fn {witness}()");
+            let start = src.find(&sig).unwrap_or_else(|| {
+                panic!(
+                    "sync-invariant witness `{witness}` not found in src/emit/mod.rs — \
+                     did it get renamed? update SYNC_INVARIANT_WITNESS_NAMES."
+                )
+            });
+            // Body runs from the signature through the next line that
+            // is exactly `    }` (4-space indent — the function close).
+            // Inner block closes sit at >= 8-space indent so they do
+            // not match this needle.
+            let body_start = start + sig.len();
+            let end_rel = src[body_start..].find("\n    }\n").unwrap_or_else(|| {
+                panic!("could not locate function-close for witness `{witness}`")
+            });
+            let body = &src[body_start..body_start + end_rel];
+
+            // (3) — witness must reference the catalog module.
+            assert!(
+                body.contains("sync_invariant_catalog::"),
+                "witness `{witness}` does not reference `sync_invariant_catalog::` — \
+                 batch-27 canonical-drift lock violated. Re-import needles via \
+                 `use sync_invariant_catalog::CONST;` rather than inlining raw \
+                 string literals."
+            );
+
+            // (4) — no raw catalog needle as a quoted string literal.
+            for &needle in cat::ALL {
+                let quoted = format!("\"{needle}\"");
+                assert!(
+                    !body.contains(&quoted),
+                    "witness `{witness}` inlined the raw literal {quoted} — \
+                     use the `sync_invariant_catalog::` constant instead so \
+                     canonical-drift detection stays intact."
+                );
+            }
+        }
     }
 }
