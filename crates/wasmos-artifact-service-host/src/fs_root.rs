@@ -70,6 +70,7 @@ impl HostArtifactServiceBackend for FsRootBackend {
             size: meta.len(),
             content_type: None,
             role: None,
+            source: None,
         })
     }
 
@@ -102,6 +103,7 @@ impl HostArtifactServiceBackend for FsRootBackend {
                 size: meta.len(),
                 content_type: None,
                 role: None,
+                source: None,
             });
         }
         out
