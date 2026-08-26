@@ -2,6 +2,11 @@
 members = [
     "crates/*",
     "examples/*",
+    # ADR-0029 §6 runtime abstraction layer. `runtime/api` is the
+    # wasmtime-independent contract; `runtime/wasmtime/{v48,edge}` will
+    # land as Phase 2 (LTS adapter) + Phase 6 (edge adapter);
+    # `runtime/conformance` at Phase 3; `runtime/selector` at Phase 6.
+    "runtime/api",
 ]
 exclude = [
     # Isolated workspace root — the wasmos-audit-provider crate is a
@@ -367,6 +372,11 @@ wasmos-platform-cloudflare   = { path = "crates/wasmos-platform-cloudflare",   v
 wasmos-platform-fly          = { path = "crates/wasmos-platform-fly",          version = "0.1.0" }
 wasmos-platform-nanos        = { path = "crates/wasmos-platform-nanos",        version = "0.1.0" }
 wasmos-resolver              = { path = "crates/resolver",                     version = "0.1.0" }
+# ADR-0029 §6.1 — wasmtime-independent runtime execution contract.
+# Every wasmos service consumes this in Phase 4+ instead of pulling
+# `wasmtime` directly. Adapters (wasmtime-v48 LTS, wasmtime-edge) are
+# the only crates permitted a `wasmtime` dep after Phase 5.
+wasmos-runtime-api           = { path = "runtime/api",                         version = "0.1.0" }
 wasmos-runtime-provider      = { path = "crates/wasmos-runtime-provider",      version = "0.1.0" }
 wasmos-scheduler             = { path = "crates/wasmos-scheduler",             version = "0.1.0" }
 wasmos-scheduler-compat      = { path = "crates/wasmos-scheduler-compat",      version = "0.1.0" }

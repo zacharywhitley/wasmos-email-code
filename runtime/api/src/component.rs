@@ -1,0 +1,174 @@
+//! Opaque compiled-artefact handles + the source-material enum
+//! (ADR §8, §21).
+//!
+//! `CompiledComponent` and `CompiledModule` are opaque handles — the
+//! runtime API deliberately does NOT expose the underlying
+//! `wasmtime::component::Component` / `wasmtime::Module`. Higher-level
+//! code operates on these handles; adapters convert to/from their
+//! native type internally.
+//!
+//! ## Why two types
+//!
+//! The Phase 0 inventory shows both are load-bearing:
+//! - Every repo compiles `Component`s. That's the primary artefact.
+//! - tvm-wasm + girder + wasmos also compile core `Module`s (TVM
+//!   guests, SIR module, ducklink test harnesses). Collapsing them
+//!   would force the CM abstraction on every consumer.
+//!
+//! So we keep them separate. Adapters that only implement one flavour
+//! return `RuntimeError::CapabilityUnavailable` from the other.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use bytes::Bytes;
+
+/// Where a component's Wasm bytes come from. Adapters resolve to
+/// bytes internally; consumers construct whichever variant matches
+/// their producer (an HTTP fetcher yields `Bytes`, an artefact
+/// service yields a `Path`, a JIT loader yields inline bytes).
+///
+/// Every variant carries an optional `name` — a human-readable label
+/// used in diagnostics + trap-frame anchoring. Adapters should
+/// populate when they know one; consumers may set explicitly.
+#[derive(Clone, Debug)]
+pub enum ComponentSource {
+    /// Component bytes already in memory. Zero-copy handoff via
+    /// `bytes::Bytes` (matches wasmos-runtime's `component-model-bytes`
+    /// feature policy).
+    Bytes {
+        /// The Wasm bytes themselves.
+        bytes: Bytes,
+        /// Optional label for diagnostics.
+        name: Option<String>,
+    },
+    /// Component bytes readable from a filesystem path. Adapters
+    /// resolve; the API does not read the filesystem here.
+    Path {
+        /// The absolute path to the `.wasm` file.
+        path: PathBuf,
+        /// Optional label. Defaults to the file's basename when unset.
+        name: Option<String>,
+    },
+    /// A precompiled/serialised runtime-private artefact. See ADR
+    /// §21-23 for the "portable component + runtime-private cache
+    /// entry" distinction.
+    ///
+    /// The `runtime` field names the runtime that produced the
+    /// artefact (e.g. `"wasmtime"`); adapters MUST reject artefacts
+    /// produced by a different runtime with
+    /// [`crate::error::CompilationError`] rather than attempting to
+    /// deserialise foreign bytes.
+    ///
+    /// TODO(phase-1b, workload=ducklink): the ducklink HMAC-sealed
+    /// `.cwasm` path uses `unsafe { Component::deserialize }`; that
+    /// unsafety needs to be reflected in either an
+    /// `unsafe fn compile_from_precompiled` API or a distinct
+    /// `TrustedPrecompiled` variant. Decide at Phase 1b.
+    Precompiled {
+        /// The precompiled bytes.
+        bytes: Bytes,
+        /// Runtime name that produced these bytes.
+        runtime: String,
+        /// Runtime version that produced them.
+        runtime_version: String,
+        /// Optional label.
+        name: Option<String>,
+    },
+}
+
+impl ComponentSource {
+    /// The human-readable label for diagnostics. Falls back to
+    /// `"<unnamed>"` when unset.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Bytes { name, .. }
+            | Self::Path { name, .. }
+            | Self::Precompiled { name, .. } => name.as_deref().unwrap_or("<unnamed>"),
+        }
+    }
+}
+
+/// An opaque, ref-counted, adapter-owned compiled component. Consumers
+/// pass this to [`crate::Runtime::instantiate`] but cannot inspect
+/// its innards.
+///
+/// The inner `Arc<dyn CompiledComponentImpl>` is intentionally
+/// non-public — consumers get a handle, not a raw
+/// `wasmtime::component::Component`. This is the ADR §8 opaque-object
+/// pattern applied.
+#[derive(Clone)]
+pub struct CompiledComponent {
+    inner: Arc<dyn CompiledComponentImpl>,
+}
+
+impl CompiledComponent {
+    /// Construct from an adapter-provided implementation. **Not for
+    /// consumer use** — adapters call this from their
+    /// `compile_component` implementation. Consumers get instances
+    /// from [`crate::Runtime::compile_component`].
+    pub fn from_impl(inner: Arc<dyn CompiledComponentImpl>) -> Self {
+        Self { inner }
+    }
+
+    /// Human-readable name (from the [`ComponentSource`] that produced
+    /// it). For diagnostics only.
+    pub fn name(&self) -> &str {
+        self.inner.name()
+    }
+}
+
+impl std::fmt::Debug for CompiledComponent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompiledComponent").field("name", &self.name()).finish_non_exhaustive()
+    }
+}
+
+/// Adapter-facing trait — implemented by each runtime adapter to
+/// carry its native `wasmtime::component::Component` (or equivalent)
+/// behind the opaque [`CompiledComponent`] handle.
+///
+/// **Not for consumer use** — consumers only ever see
+/// [`CompiledComponent`], never a bare `dyn CompiledComponentImpl`.
+///
+/// TODO(phase-1b, workload=simple-hello-world): the trait's minimal
+/// surface (just `name` today) will grow as Phase 1b discovers what
+/// [`crate::Runtime::instantiate`] actually needs to project through.
+/// Do NOT add "convenience" methods here without a specific workload
+/// needing them.
+pub trait CompiledComponentImpl: Send + Sync + 'static {
+    /// Human-readable label from the source [`ComponentSource`].
+    fn name(&self) -> &str;
+}
+
+/// Opaque compiled core-Wasm module handle. Same pattern as
+/// [`CompiledComponent`] but for the core-module path (tvm-wasm,
+/// girder SIR, wasmos test harnesses).
+#[derive(Clone)]
+pub struct CompiledModule {
+    inner: Arc<dyn CompiledModuleImpl>,
+}
+
+impl CompiledModule {
+    /// Adapter-facing constructor. See [`CompiledComponent::from_impl`].
+    pub fn from_impl(inner: Arc<dyn CompiledModuleImpl>) -> Self {
+        Self { inner }
+    }
+    /// Human-readable name for diagnostics.
+    pub fn name(&self) -> &str {
+        self.inner.name()
+    }
+}
+
+impl std::fmt::Debug for CompiledModule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompiledModule").field("name", &self.name()).finish_non_exhaustive()
+    }
+}
+
+/// Adapter-facing trait for [`CompiledModule`]. See
+/// [`CompiledComponentImpl`].
+pub trait CompiledModuleImpl: Send + Sync + 'static {
+    /// Human-readable label for diagnostics.
+    fn name(&self) -> &str;
+}

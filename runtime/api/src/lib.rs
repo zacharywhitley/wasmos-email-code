@@ -1,0 +1,72 @@
+//! `wasmos-runtime-api` — the wasmtime-independent WasmOS execution
+//! contract. See
+//! [`docs/adr/ADR-0029-runtime-abstraction-wasmtime-versioning.md`](../../../docs/adr/ADR-0029-runtime-abstraction-wasmtime-versioning.md)
+//! for the design.
+//!
+//! ## Architectural invariant (ADR §Decision)
+//!
+//! > **No wasmtime-owned type may cross the wasmos runtime-adapter
+//! > boundary.**
+//!
+//! This crate has zero dependency on `wasmtime`, `wasmtime-wasi`, or
+//! `wasmtime-wasi-http`. If a future edit adds one, either the crate
+//! stops being wasmtime-independent (a design regression the CI
+//! dependency-graph check in ADR §26 will catch) or the added dep is
+//! a lint error to fix at review time. Keep this crate lean.
+//!
+//! ## Three independent version dimensions (ADR §11)
+//!
+//! Applications and services distinguish:
+//!
+//! 1. **[`RuntimeApiVersion`]** — the wasmos execution contract version
+//!    (starts at 1). Applications care about this; changes are rare.
+//! 2. **`implementation_version`** on [`RuntimeMetadata`] — the
+//!    underlying runtime (wasmtime 48.0.x today). Consumers should
+//!    normally not read this except for diagnostics.
+//! 3. **[`RuntimeCapabilities`]** — namespaced capability identifiers
+//!    (`wasm:component-model`, `wasi:http`, `wasmos:async`, …). This
+//!    is what applications test, never the version.
+//!
+//! Never collapse the three into a single version number.
+//!
+//! ## Phase 1 status
+//!
+//! This is the initial API scaffold landed at the end of Phase 0
+//! (see [`docs/design/runtime-abstraction/README.md`](../../../docs/design/runtime-abstraction/README.md)).
+//! The types + error taxonomy + capability model + metadata are settled
+//! by the inventory; the [`Runtime`] trait surface and
+//! [`ExecutionContext`] shape are **initial sketches** that will be
+//! refined by Phase 1b (moving representative workloads through the
+//! abstraction per ADR §43). Items still needing workload validation
+//! carry `// TODO(phase-1b, workload=<name>): ...` markers.
+
+#![deny(missing_docs)]
+#![warn(rust_2018_idioms)]
+
+pub mod capability;
+pub mod component;
+pub mod config;
+pub mod context;
+pub mod error;
+pub mod metadata;
+pub mod resource;
+pub mod runtime;
+
+// Flat re-exports for the ergonomic surface consumers use most.
+pub use capability::{CapabilityId, RuntimeCapabilities};
+pub use component::{CompiledComponent, CompiledModule, ComponentSource};
+pub use config::{CompileOptions, ExecutionLimits, RuntimeConfig};
+pub use context::ExecutionContext;
+pub use error::{CapabilityError, RuntimeError, RuntimeResult};
+pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
+pub use resource::{Resource, ResourceAny, ResourceTable};
+pub use runtime::{Instance, Runtime};
+
+/// The runtime API version this crate implements. Applications declare
+/// their required minimum in a manifest as `wasmos-runtime-api: ">=1"`
+/// (ADR §11.1, §13, §56).
+///
+/// Bumped only on breaking changes to the execution contract itself —
+/// not on wasmtime patch/major upgrades, and not on capability
+/// additions (those grow the capability set, not the API version).
+pub const API_VERSION: RuntimeApiVersion = RuntimeApiVersion::new(1);

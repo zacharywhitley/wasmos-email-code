@@ -1,0 +1,253 @@
+//! Runtime capabilities (ADR §12-13).
+//!
+//! Applications test capabilities, not versions.
+//!
+//! ## Bad
+//!
+//! ```ignore
+//! if wasmtime_version >= 49 { /* new stuff */ }
+//! ```
+//!
+//! ## Good
+//!
+//! ```ignore
+//! if runtime.capabilities().contains(&CapabilityId::from("wasi:p3")) {
+//!     /* new stuff */
+//! }
+//! ```
+//!
+//! Capabilities use stable string identifiers namespaced by producer
+//! (`wasm:*` for core WebAssembly features, `wasi:*` for WASI
+//! surfaces, `wasmos:*` for wasmos-owned semantic capabilities).
+//! Growing the capability set is additive — new identifiers can appear
+//! without changing the wasmos-runtime-api version.
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// Stable identifier for a runtime capability. Namespaced by producer.
+///
+/// Constructed via [`CapabilityId::from`] with a `&'static str` for
+/// the well-known set (see the [`well_known`] module) or from a
+/// `String` for capabilities named by an adapter or extension.
+///
+/// The identifier is compared as a string — the runtime API does not
+/// impose a schema on the shape beyond "namespaced with `:` /`/`".
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CapabilityId(Cow<'static, str>);
+
+impl CapabilityId {
+    /// The identifier as a `&str`. Never empty.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Access the underlying `Cow` — useful when serialising without
+    /// an intermediate allocation.
+    pub fn as_cow(&self) -> &Cow<'static, str> {
+        &self.0
+    }
+}
+
+impl From<&'static str> for CapabilityId {
+    fn from(s: &'static str) -> Self {
+        Self(Cow::Borrowed(s))
+    }
+}
+
+impl From<String> for CapabilityId {
+    fn from(s: String) -> Self {
+        Self(Cow::Owned(s))
+    }
+}
+
+impl fmt::Display for CapabilityId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The set of capabilities a [`crate::Runtime`] provides or a caller
+/// requires. Backed by `BTreeSet` for deterministic iteration order
+/// (matters for diagnostics, cache-key stability, and telemetry).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RuntimeCapabilities {
+    caps: BTreeSet<CapabilityId>,
+}
+
+impl RuntimeCapabilities {
+    /// Construct an empty set.
+    pub fn new() -> Self {
+        Self { caps: BTreeSet::new() }
+    }
+
+    /// Construct from an iterator of capability ids.
+    pub fn from_iter<I>(iter: I) -> Self
+    where
+        I: IntoIterator<Item = CapabilityId>,
+    {
+        Self { caps: iter.into_iter().collect() }
+    }
+
+    /// Add a capability. Returns `true` if it was newly inserted.
+    pub fn insert(&mut self, cap: CapabilityId) -> bool {
+        self.caps.insert(cap)
+    }
+
+    /// Test whether a capability is present. This is the primary
+    /// consumer-facing method — applications should always test
+    /// capabilities before relying on optional runtime features.
+    pub fn contains(&self, cap: &CapabilityId) -> bool {
+        self.caps.contains(cap)
+    }
+
+    /// True when this set contains every capability in `required`.
+    /// The primary check for [`crate::RuntimeConfig::required_capabilities`]
+    /// validation.
+    pub fn satisfies(&self, required: &RuntimeCapabilities) -> bool {
+        required.caps.iter().all(|c| self.caps.contains(c))
+    }
+
+    /// Iterate in deterministic (sorted) order.
+    pub fn iter(&self) -> impl Iterator<Item = &CapabilityId> {
+        self.caps.iter()
+    }
+
+    /// Number of capabilities in the set.
+    pub fn len(&self) -> usize {
+        self.caps.len()
+    }
+
+    /// Whether the set is empty.
+    pub fn is_empty(&self) -> bool {
+        self.caps.is_empty()
+    }
+}
+
+/// Well-known capability identifiers. Adapters and applications
+/// SHOULD use these constants rather than re-typing the strings, so
+/// the compiler catches typos.
+///
+/// This list is derived from the Phase 0 inventory: every capability
+/// below has at least one production consumer across the six
+/// inventoried repos, EXCEPT `wasm:fuel` which has zero consumers but
+/// is included as a placeholder for the ADR §57 capability-mismatch
+/// diagnostic surface.
+pub mod well_known {
+    use super::CapabilityId;
+    use std::borrow::Cow;
+
+    // --- Core WebAssembly feature capabilities ------------------------------
+
+    /// Component Model support. Universally required — every repo in
+    /// the inventory uses it.
+    pub const WASM_COMPONENT_MODEL: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasm:component-model"));
+
+    /// Wasm exceptions proposal. Enabled by ducklink, wasmos, girder.
+    pub const WASM_EXCEPTIONS: CapabilityId = CapabilityId(Cow::Borrowed("wasm:exceptions"));
+
+    /// Reference types + `externref` / `funcref`. Enabled by wasm-cm,
+    /// tvm-wasm; required by girder via the `gc` feature.
+    pub const WASM_REFERENCE_TYPES: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasm:reference-types"));
+
+    /// WasmGC. Enabled everywhere the `gc, gc-drc` features are set
+    /// (wasm-cm, tvm-wasm, girder). Actively USED only in wasmos
+    /// (`StructType`, `ArrayType`, `Collector::*`).
+    pub const WASM_GC: CapabilityId = CapabilityId(Cow::Borrowed("wasm:gc"));
+
+    /// Wasm threads proposal. Enabled by girder, wasm-cm, tvm-wasm.
+    pub const WASM_THREADS: CapabilityId = CapabilityId(Cow::Borrowed("wasm:threads"));
+
+    /// Multi-memory. Enabled by tvm-wasm.
+    pub const WASM_MULTI_MEMORY: CapabilityId = CapabilityId(Cow::Borrowed("wasm:multi-memory"));
+
+    /// Bulk-memory operations. Universally used via wasi transitively.
+    pub const WASM_BULK_MEMORY: CapabilityId = CapabilityId(Cow::Borrowed("wasm:bulk-memory"));
+
+    /// 64-bit memory addressing.
+    pub const WASM_MEMORY64: CapabilityId = CapabilityId(Cow::Borrowed("wasm:memory64"));
+
+    /// Stack switching. Enabled in `tests/wasm-cm-parse-suite`.
+    pub const WASM_STACK_SWITCHING: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasm:stack-switching"));
+
+    // --- WASI capabilities --------------------------------------------------
+
+    /// WASI Preview 2. Universally required by every repo except
+    /// tvm-wasm.
+    pub const WASI_P2: CapabilityId = CapabilityId(Cow::Borrowed("wasi:p2"));
+
+    /// WASI Preview 3. Reserved for the edge adapter; no LTS
+    /// implementation yet.
+    pub const WASI_P3: CapabilityId = CapabilityId(Cow::Borrowed("wasi:p3"));
+
+    /// `wasi:http`. Ducklink is the only inventory consumer via
+    /// `wasmtime_wasi_http`; wasmos routes HTTP through its own
+    /// `wasmos:host/http` interface. Both flavours satisfy this cap.
+    pub const WASI_HTTP: CapabilityId = CapabilityId(Cow::Borrowed("wasi:http"));
+
+    /// `wasi:sockets`. No inventory consumer today; declared for the
+    /// capability-negotiation surface.
+    pub const WASI_SOCKETS: CapabilityId = CapabilityId(Cow::Borrowed("wasi:sockets"));
+
+    /// `wasi:filesystem`. Universally consumed.
+    pub const WASI_FILESYSTEM: CapabilityId = CapabilityId(Cow::Borrowed("wasi:filesystem"));
+
+    // --- WasmOS-owned semantic capabilities ---------------------------------
+
+    /// Async invocation surface. Consumed by girder, wasmos, datalink;
+    /// ducklink is fully sync but still receives async-capable
+    /// runtimes (async is a superset of sync).
+    pub const WASMOS_ASYNC: CapabilityId = CapabilityId(Cow::Borrowed("wasmos:async"));
+
+    /// Fuel-based execution metering. **Zero inventory consumers** —
+    /// placeholder for future opt-in. Adapters MAY implement, callers
+    /// MUST test via `capabilities().contains(&WASMOS_FUEL)` before
+    /// setting [`crate::ExecutionLimits::fuel`].
+    pub const WASMOS_FUEL: CapabilityId = CapabilityId(Cow::Borrowed("wasmos:fuel"));
+
+    /// Epoch-interruption cancellation. Consumed by girder for
+    /// cooperative actor scheduling.
+    pub const WASMOS_EPOCH_INTERRUPTION: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:epoch-interruption"));
+
+    /// `ResourceLimiter`-style memory/table caps. Consumed by girder
+    /// (3 impls on public structs) and wasmos (`StoreLimits` in
+    /// `internal.rs`).
+    pub const WASMOS_RESOURCE_LIMITS: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:resource-limits"));
+
+    /// Pooling instance allocator. Consumed by girder (9 knobs) and
+    /// wasmos-runtime-provider (mirror shape).
+    pub const WASMOS_POOLING_ALLOCATOR: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:pooling-allocator"));
+
+    /// Continuation-style suspension (girder actor loop pattern).
+    pub const WASMOS_CONTINUATION: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:continuation"));
+
+    /// Runtime-private serialised/precompiled artifact cache. Consumed
+    /// by ducklink (`Cache::from_file`, `precompile_component`).
+    pub const WASMOS_COMPILE_CACHE: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:compile-cache"));
+
+    /// WasmBacktrace + trap frame info. Consumed by wasmos
+    /// (`host_wasmtime_misc.rs`).
+    pub const WASMOS_BACKTRACE: CapabilityId = CapabilityId(Cow::Borrowed("wasmos:backtrace"));
+
+    /// JIT profiler integration (`PerfMap`, `JitDump`, `VTune`,
+    /// `Pulley`). Consumed by wasmos.
+    pub const WASMOS_PROFILING: CapabilityId = CapabilityId(Cow::Borrowed("wasmos:profiling"));
+
+    /// Shared memory (`SharedMemory`, `MemoryType::shared`). Consumed
+    /// by girder (TVM shared-region) and wasmos (host-invocation).
+    pub const WASMOS_SHARED_MEMORY: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:shared-memory"));
+}
