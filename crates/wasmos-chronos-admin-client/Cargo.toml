@@ -41,13 +41,13 @@ crate-type = ["rlib"]
 
 [dependencies]
 # Pinned to match the top-level `wasmos-runtime` workspace's
-# `wasmtime = "47.0.2"` dep — the two crates must share a single
+# `wasmtime = "48.0.0"` dep — the two crates must share a single
 # `wasmtime` version so a downstream that pulls both in a real
 # workspace does not end up with two incompatible Component / Store
 # instances. `component-model` is the surface the client uses;
 # `async` enables `TypedFunc::call_async` so wrapper methods integrate
 # with tokio the way ADR-0015 §Dispatch-invoke wiring calls for.
-wasmtime = { version = "47.0.2", default-features = false, features = [
+wasmtime = { version = "48.0.0", default-features = false, features = [
     "component-model",
     "async",
     "runtime",
@@ -71,7 +71,7 @@ thiserror = "2"
 # in by feature unification when a downstream links both crates.
 tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
 
-# `wasmtime-wasi` — pinned to the same 47.0.x line as `wasmtime` above.
+# `wasmtime-wasi` — pinned to the same 48.0.x line as `wasmtime` above.
 # The `ProviderClient` path (see `src/provider.rs`) wires
 # `wasmtime_wasi::p2::add_to_linker_async` so a pre-composed
 # chronos-guest `.wasm` can resolve its transitive `wasi:*` imports
@@ -80,7 +80,7 @@ tokio = { version = "1", default-features = false, features = ["rt", "sync"] }
 # stays wasi-agnostic — an embedder that wants a different wasi
 # posture (custom preopens, no-wasi, ...) uses `ClientBuilder` and
 # skips the wasi linker call.
-wasmtime-wasi = "47.0.2"
+wasmtime-wasi = "48.0.0"
 
 [dev-dependencies]
 # Multi-thread flavor for the integration test that exercises

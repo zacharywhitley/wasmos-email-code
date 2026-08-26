@@ -54,7 +54,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 # Pinned to match the top-level `wasmos-runtime` workspace's
-# `wasmtime = "47.0.2"` dep — the two crates must share a single
+# `wasmtime = "48.0.0"` dep — the two crates must share a single
 # `wasmtime` version so a downstream that pulls both in a real
 # workspace does not end up with two incompatible Component / Store
 # instances. `component-model` is the surface the client uses;
@@ -62,7 +62,7 @@ crate-type = ["rlib"]
 # with tokio the way the wasmos-chronos-admin-client precedent does.
 # `runtime` + `cranelift` cover the actual execution path — the CLI
 # runs on a native host, so no wasm32 target constraints apply.
-wasmtime = { version = "47.0.2", default-features = false, features = [
+wasmtime = { version = "48.0.0", default-features = false, features = [
     "component-model",
     "async",
     "runtime",
@@ -78,7 +78,7 @@ wasmtime = { version = "47.0.2", default-features = false, features = [
 # `AuditClient::store_with` builder lets callers add preopens (used by
 # the composed-provider e2e smoke and by any `--preopen` CLI flag a
 # future landing might grow). Pinned to the same wasmtime major.
-wasmtime-wasi = { version = "47.0.2", default-features = false }
+wasmtime-wasi = { version = "48.0.0", default-features = false }
 
 # `clap` derive for the CLI shape. `Parser` + `Subcommand` +
 # `ValueEnum` give us zero-boilerplate mapping between the WIT

@@ -176,7 +176,7 @@ uuid = { version = "1", features = ["v7"] }
 # the example pulls it in directly from the wasmtime crate. Version
 # pinned loosely; the exact version is chosen by the workspace lock
 # via wasmos-runtime's transitive dep.
-wasmtime = "47"
+wasmtime = "48"
 
 # Browser-side smoke test at `tests/browser_roundtrip.rs`. Uses
 # `wasm_bindgen_test` — the same runner iroh's own wasm test suite

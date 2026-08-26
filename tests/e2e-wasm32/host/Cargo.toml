@@ -28,8 +28,8 @@ path = "src/lib.rs"
 # in lockstep avoids a second wasmtime rebuild in the shared cargo
 # cache when the operator runs both `cargo test -p wasmos-runtime
 # ...` and this harness in the same session.
-wasmtime      = { version = "47.0.2", features = ["component-model-bytes"] }
-wasmtime-wasi = "47.0.2"
+wasmtime      = { version = "48.0.0", features = ["component-model-bytes"] }
+wasmtime-wasi = "48.0.0"
 
 # tokio single-thread rt — wasmtime's async instantiation loop needs
 # a reactor. `rt-multi-thread` deliberately OFF: the harness runs

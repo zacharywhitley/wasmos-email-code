@@ -279,8 +279,8 @@ exclude = [
 # ---------------------------------------------------------------------------
 [workspace.dependencies]
 # --- runtime + component-model substrate --------------------------------
-wasmtime = "47.0.2"
-wasmtime-wasi = "47.0.2"
+wasmtime = "48.0.0"
+wasmtime-wasi = "48.0.0"
 wasmparser = "0.253"
 wat = "1"
 wit-bindgen = "0.44"
@@ -502,7 +502,7 @@ wamr = ["dep:host-wamr", "host-wamr/wamr"]
 # `component-model-bytes` enables `impl WriteBuffer<u8> for bytes::Bytes`
 # so the wasmos:host/http-streaming Host impl can hand reqwest chunks to
 # the outbound `stream<u8>` without an intermediate Vec<u8> copy. Not on
-# by default in wasmtime 47; explicit opt-in here.
+# by default in wasmtime 48; explicit opt-in here.
 wasmtime = { workspace = true, features = ["component-model-bytes"] }
 wasmtime-wasi = { workspace = true }
 anyhow = { workspace = true }
@@ -788,3 +788,24 @@ workspace = true
 opt-level = 3
 lto = true
 codegen-units = 1
+
+# ---------------------------------------------------------------------------
+# `datalink` git-dep rev-pin patch.
+#
+# `ducklink-runtime` (path-dep at `../ducklink/crates/ducklink-runtime`) pulls
+# `datalink-contract` + `datalink-dynlink` as git deps
+# (`git = "https://github.com/tegmentum/datalink.git", rev = "c10378e9..."`).
+# That upstream rev pins `wasmtime = "47.0.2"`; when this workspace bumped to
+# wasmtime 48, cargo resolved two side-by-side wasmtime majors — and every
+# call site that hands a `wasmtime::Engine` / `Component` between wasmos-runtime
+# and ducklink-runtime failed to type-check with `expected wasmtime::Error,
+# found Error` (mismatched crate identities).
+#
+# Redirect both datalink crates to a local `~/git/datalink` checkout whose
+# `wasmtime` pin has been bumped to 48.0.0 in lockstep. When the upstream
+# datalink repo publishes a wasmtime-48 rev, drop this patch and bump the
+# `rev = ...` inside ducklink-runtime's `Cargo.toml` instead.
+# ---------------------------------------------------------------------------
+[patch."https://github.com/tegmentum/datalink.git"]
+datalink-contract = { path = "../datalink/crates/datalink-contract" }
+datalink-dynlink  = { path = "../datalink/crates/datalink-dynlink" }
