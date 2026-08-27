@@ -1044,15 +1044,57 @@ mod tests {
     //
     // See `docs/design-async-phase-c-sync-invariant-meta-witness.md`.
     // ─────────────────────────────────────────────────────────────────
+
+    // ─────────────────────────────────────────────────────────────────
+    // Batch 30 — shared cross-catalog constants (`catalog_common`).
+    //
+    // Trilogy §7 candidate 1 (see
+    // `docs/design-async-phase-c-cross-catalog-consistency.md`) called
+    // out the two EQUAL pairs surfaced by the batch-29 audit —
+    // `_bridgeEndpoint` and `JS_P3_WAITABLES` — as candidates for a
+    // mechanical dedup, hoisting the underlying string literal into a
+    // single shared `pub const` that both per-lane catalogs re-export.
+    // The batch-29 meta-witness makes that refactor a purely
+    // mechanical, safety-net-covered rename: the invariant is already
+    // locked, so a divergence introduced during the hoist would trip
+    // an EQUAL-row assertion before it landed.
+    //
+    // This module IS that hoist. Both `sync_invariant_catalog` and
+    // `async_present_catalog` re-export from here via `pub use`, so
+    // callers keep their pre-batch-30 spellings unchanged (including
+    // `async_present_catalog::BRIDGE_ENDPOINT_TOKEN`, aliased on
+    // re-export). Post-refactor the two EQUAL rows in
+    // `CROSS_CATALOG_PAIRS` become STRUCTURAL EQUAL by re-export
+    // identity, not accidental value-match — the pair table stays
+    // unchanged and the meta-witness rule (2) EQUAL check remains
+    // valid (now trivially true, as documentation).
+    //
+    // Scope discipline: only literals whose canonical value is
+    // provably identical across both lanes belong here. Compound
+    // async signatures / call-site prefixes that WRAP a bare sync
+    // identifier stay in `async_present_catalog` (SYNC_IN_ASYNC
+    // rows in the batch-29 table).
+    // ─────────────────────────────────────────────────────────────────
+    pub(super) mod catalog_common {
+        /// Cross-scope bridge function name. Sync catalog asserts its
+        /// ABSENCE (sync-only fixtures); async catalog asserts its
+        /// PRESENCE (async fixtures + fixup-6/7/8 trampolines).
+        pub const BRIDGE_ENDPOINT: &str = "_bridgeEndpoint";
+
+        /// P3 async-lane prelude gate identifier. Sync catalog asserts
+        /// its ABSENCE; async catalog asserts its PRESENCE.
+        pub const JS_P3_WAITABLES_TOKEN: &str = "JS_P3_WAITABLES";
+    }
+
     pub(super) mod sync_invariant_catalog {
         // ── Cluster A: cross-scope bridge + scheduler-map plumbing ──
-        pub const BRIDGE_ENDPOINT: &str = "_bridgeEndpoint";
+        pub use super::catalog_common::BRIDGE_ENDPOINT;
         pub const LOOKUP_SCHEDULER: &str = "_lookupScheduler";
         pub const MAKE_SCHEDULER: &str = "_makeScheduler";
         pub const SCHEDULERS_MAP: &str = "_schedulers";
 
         // ── Cluster B: JS_P3_* prelude gates ─────────────────────────
-        pub const JS_P3_WAITABLES_TOKEN: &str = "JS_P3_WAITABLES";
+        pub use super::catalog_common::JS_P3_WAITABLES_TOKEN;
         pub const JS_P3_SCHEDULER_TOKEN: &str = "JS_P3_SCHEDULER";
 
         // ── Cluster C: Scheduler class + subtask wrappers ────────────
@@ -1140,18 +1182,23 @@ mod tests {
     // The meta-witness `p3_async_present_catalog_meta_witness`
     // enforces both rules by scanning `include_str!("mod.rs")`.
     //
-    // Deliberate DUPLICATION with `sync_invariant_catalog`: constants
-    // that name bare identifiers (e.g. `BRIDGE_ENDPOINT_TOKEN`,
-    // `JS_P3_WAITABLES_TOKEN`) re-encode literals that already live in
-    // the sync catalog. The batch-27 catalog is the frozen artifact of
-    // that arc and this arc's mandate excludes touching it. A cross-
-    // catalog consistency meta-witness is a documented follow-up.
+    // Cross-catalog EQUAL pairs (batch 30 dedup): where a bare
+    // identifier appears verbatim in both catalogs — currently
+    // `BRIDGE_ENDPOINT_TOKEN` and `JS_P3_WAITABLES_TOKEN` — the
+    // literal is defined once in `super::catalog_common` and re-
+    // exported here via `pub use`, preserving caller-visible spellings
+    // (the async lane's `BRIDGE_ENDPOINT_TOKEN` is an alias for the
+    // shared `BRIDGE_ENDPOINT`). Compound async signatures / call-
+    // site prefixes that WRAP the bare sync identifier stay defined
+    // locally — those are the SYNC_IN_ASYNC rows in the batch-29
+    // cross-catalog table.
     //
     // See `docs/design-async-phase-c-async-present-catalog.md`.
+    // See `docs/design-async-phase-c-cross-catalog-consistency.md` §7.
     // ─────────────────────────────────────────────────────────────────
     pub(super) mod async_present_catalog {
         // ── Cluster A: cross-scope `_bridgeEndpoint` (definition + call sites)
-        pub const BRIDGE_ENDPOINT_TOKEN: &str = "_bridgeEndpoint";
+        pub use super::catalog_common::BRIDGE_ENDPOINT as BRIDGE_ENDPOINT_TOKEN;
         pub const BRIDGE_ENDPOINT_FN_SIG_MINIMAL: &str = "function _bridgeEndpoint(";
         pub const BRIDGE_ENDPOINT_FN_SIG_PREFIX: &str =
             "function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle,";
@@ -1190,7 +1237,7 @@ mod tests {
             "_scheduler.beginHostImportSubtask(async () => {";
 
         // ── Cluster E: `JS_P3_*` prelude gates (positive)
-        pub const JS_P3_WAITABLES_TOKEN: &str = "JS_P3_WAITABLES";
+        pub use super::catalog_common::JS_P3_WAITABLES_TOKEN;
 
         /// The complete canonical catalog. Any new async-present-
         /// required string must land here before any witness may assert
