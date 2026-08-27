@@ -1084,6 +1084,23 @@ mod tests {
         /// P3 async-lane prelude gate identifier. Sync catalog asserts
         /// its ABSENCE; async catalog asserts its PRESENCE.
         pub const JS_P3_WAITABLES_TOKEN: &str = "JS_P3_WAITABLES";
+
+        // ── Cluster G (batch 33) — Scheduler bridge-method prelude
+        //    signatures. Sync catalog asserts ABSENCE transitively via
+        //    the batch-32 bare-name witness (the SIG form is a proper
+        //    superstring of the bare form, so bare absence implies SIG
+        //    absence). Async catalog asserts PRESENCE at the Scheduler
+        //    class-body method-definition site in the prelude of every
+        //    async-surface fixture. Hoisted at cluster birth (batch-30
+        //    pattern applied inline) so the 3 EQUAL cross-catalog pairs
+        //    land as re-export identity rather than accidental value-
+        //    match. See docs/design-async-phase-c-catalog-cluster-g-
+        //    signatures.md.
+        pub const FUTURE_NEW_FROM_PROMISE_SIG: &str =
+            "futureNewFromPromise(promise, elemDesc)";
+        pub const STREAM_NEW_FROM_ASYNC_ITERABLE_SIG: &str =
+            "streamNewFromAsyncIterable(iter, elemDesc)";
+        pub const ERROR_CONTEXT_FROM_VALUE_SIG: &str = "errorContextFromValue(err)";
     }
 
     pub(super) mod sync_invariant_catalog {
@@ -1127,9 +1144,22 @@ mod tests {
         pub const STREAM_NEW_FROM_ASYNC_ITERABLE: &str = "streamNewFromAsyncIterable";
         pub const ERROR_CONTEXT_FROM_VALUE: &str = "errorContextFromValue";
 
+        // ── Cluster G: Scheduler bridge-method prelude-signature
+        //    absence (batch 33 — hoisted via catalog_common at cluster
+        //    birth per batch-30 pattern; the batch-32 Cluster F′
+        //    bare-name witness transitively guarantees signature
+        //    absence, so this cluster contributes catalog coverage +
+        //    documented EQUAL cross-catalog pairs without requiring a
+        //    dedicated sync-side signature witness).
+        //    See docs/design-async-phase-c-catalog-cluster-g-signatures.md.
+        pub use super::catalog_common::{
+            ERROR_CONTEXT_FROM_VALUE_SIG, FUTURE_NEW_FROM_PROMISE_SIG,
+            STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
+        };
+
         /// The complete canonical catalog. Any new sync-forbidden
         /// string must land here before any witness may assert against
-        /// it. Order is groupwise (A→F′) but not load-bearing.
+        /// it. Order is groupwise (A→G) but not load-bearing.
         pub const ALL: &[&str] = &[
             // A
             BRIDGE_ENDPOINT,
@@ -1159,6 +1189,11 @@ mod tests {
             FUTURE_NEW_FROM_PROMISE,
             STREAM_NEW_FROM_ASYNC_ITERABLE,
             ERROR_CONTEXT_FROM_VALUE,
+            // G — batch 33 scheduler-bridge prelude-signature absence
+            //     (transitively covered by F′; via catalog_common).
+            FUTURE_NEW_FROM_PROMISE_SIG,
+            STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
+            ERROR_CONTEXT_FROM_VALUE_SIG,
         ];
     }
 
@@ -1275,9 +1310,22 @@ mod tests {
         pub const SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX: &str =
             "_scheduler.streamNewFromAsyncIterable(";
 
+        // ── Cluster G: Scheduler bridge-method prelude-signature
+        //    presence (batch 33 — hoisted via catalog_common at cluster
+        //    birth per batch-30 pattern; the three signatures below are
+        //    byte-identical between sync-absence and async-presence,
+        //    yielding STRUCTURAL EQUAL cross-catalog pairs by
+        //    re-export identity, mirroring `BRIDGE_ENDPOINT_TOKEN` and
+        //    `JS_P3_WAITABLES_TOKEN`).
+        //    See docs/design-async-phase-c-catalog-cluster-g-signatures.md.
+        pub use super::catalog_common::{
+            ERROR_CONTEXT_FROM_VALUE_SIG, FUTURE_NEW_FROM_PROMISE_SIG,
+            STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
+        };
+
         /// The complete canonical catalog. Any new async-present-
         /// required string must land here before any witness may assert
-        /// against it. Order is groupwise (A→F) but not load-bearing.
+        /// against it. Order is groupwise (A→G) but not load-bearing.
         pub const ALL: &[&str] = &[
             // A
             BRIDGE_ENDPOINT_TOKEN,
@@ -1308,6 +1356,11 @@ mod tests {
             SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK,
             SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX,
             SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX,
+            // G — batch 33 scheduler-bridge prelude-signature presence
+            //     (via catalog_common re-export).
+            FUTURE_NEW_FROM_PROMISE_SIG,
+            STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
+            ERROR_CONTEXT_FROM_VALUE_SIG,
         ];
     }
 
@@ -1350,6 +1403,8 @@ mod tests {
         "p3_c5b_import_wrapper_uses_scheduler_future_bridge_for_fixture_40",
         "p3_c5b_import_wrapper_uses_scheduler_stream_bridge",
         "p3_c6b_option_b_invariant_preserved_wrap_site_text_unchanged",
+        // Batch 33 — Cluster G scheduler-bridge prelude signatures.
+        "p3_c5b_scheduler_bridge_methods_defined_in_prelude_for_fixture_40",
     ];
 
     #[test]
@@ -2176,6 +2231,13 @@ mod tests {
         // class body). Confirm they show up in the emitted prelude of an
         // async-surface fixture — the method-definition signatures use
         // the exact parameter names the design pins.
+        // Batch 33 — needles sourced from async_present_catalog Cluster G
+        // (via catalog_common; symmetric with sync_invariant_catalog
+        // Cluster G).
+        use async_present_catalog::{
+            ERROR_CONTEXT_FROM_VALUE_SIG, FUTURE_NEW_FROM_PROMISE_SIG,
+            STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
+        };
         let js = emit_js(
             r#"
                 package local:demo;
@@ -2187,16 +2249,16 @@ mod tests {
             "w",
         );
         assert!(
-            js.contains("futureNewFromPromise(promise, elemDesc)"),
-            "expected futureNewFromPromise method definition in prelude, got:\n{js}"
+            js.contains(FUTURE_NEW_FROM_PROMISE_SIG),
+            "expected {FUTURE_NEW_FROM_PROMISE_SIG} method definition in prelude, got:\n{js}"
         );
         assert!(
-            js.contains("streamNewFromAsyncIterable(iter, elemDesc)"),
-            "expected streamNewFromAsyncIterable method definition in prelude, got:\n{js}"
+            js.contains(STREAM_NEW_FROM_ASYNC_ITERABLE_SIG),
+            "expected {STREAM_NEW_FROM_ASYNC_ITERABLE_SIG} method definition in prelude, got:\n{js}"
         );
         assert!(
-            js.contains("errorContextFromValue(err)"),
-            "expected errorContextFromValue method definition in prelude, got:\n{js}"
+            js.contains(ERROR_CONTEXT_FROM_VALUE_SIG),
+            "expected {ERROR_CONTEXT_FROM_VALUE_SIG} method definition in prelude, got:\n{js}"
         );
     }
 
@@ -8733,7 +8795,7 @@ mod tests {
     /// Expected size of `sync_invariant_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_CATALOG_LEN: usize = 22;
+    const EXPECTED_CATALOG_LEN: usize = 25;
 
     #[test]
     fn p3_sync_only_invariant_catalog_meta_witness() {
@@ -8789,6 +8851,10 @@ mod tests {
             cat::FUTURE_NEW_FROM_PROMISE,
             cat::STREAM_NEW_FROM_ASYNC_ITERABLE,
             cat::ERROR_CONTEXT_FROM_VALUE,
+            // Batch 33 — Cluster G (via catalog_common re-export).
+            cat::FUTURE_NEW_FROM_PROMISE_SIG,
+            cat::STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
+            cat::ERROR_CONTEXT_FROM_VALUE_SIG,
         ] {
             assert!(
                 cat::ALL.contains(&c),
@@ -8864,7 +8930,7 @@ mod tests {
     /// Expected size of `async_present_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 23;
+    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 26;
 
     #[test]
     fn p3_async_present_catalog_meta_witness() {
@@ -8922,6 +8988,10 @@ mod tests {
             cat::SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK,
             cat::SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX,
             cat::SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX,
+            // Batch 33 — Cluster G (via catalog_common re-export).
+            cat::FUTURE_NEW_FROM_PROMISE_SIG,
+            cat::STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
+            cat::ERROR_CONTEXT_FROM_VALUE_SIG,
         ] {
             assert!(
                 cat::ALL.contains(&c),
@@ -9036,7 +9106,7 @@ mod tests {
     /// any documented cross-catalog pair addition — this is the
     /// compile-time-ish gate that flags an unintentional table-row
     /// drop.
-    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 26;
+    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 32;
 
     /// The complete canonical table of cross-catalog relations.
     /// Grouped by underlying identifier (documentation order); the
@@ -9269,6 +9339,64 @@ mod tests {
             async_value: async_present_catalog::SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX,
             relation: CrossCatalogRelation::SyncInAsync,
         },
+        // ── Cluster G (batch 33): 6 rows — 3 EQUAL (SIG↔SIG via
+        //    catalog_common re-export identity) + 3 SYNC_IN_ASYNC
+        //    (Cluster F′ bare-name ⊂ Cluster G signature).
+        // Cluster G EQUAL — `futureNewFromPromise(promise, elemDesc)`.
+        CrossCatalogPair {
+            identifier: "futureNewFromPromise(promise, elemDesc)",
+            sync_const_name: "FUTURE_NEW_FROM_PROMISE_SIG",
+            sync_value: sync_invariant_catalog::FUTURE_NEW_FROM_PROMISE_SIG,
+            async_const_name: "FUTURE_NEW_FROM_PROMISE_SIG",
+            async_value: async_present_catalog::FUTURE_NEW_FROM_PROMISE_SIG,
+            relation: CrossCatalogRelation::Equal,
+        },
+        // Cluster G EQUAL — `streamNewFromAsyncIterable(iter, elemDesc)`.
+        CrossCatalogPair {
+            identifier: "streamNewFromAsyncIterable(iter, elemDesc)",
+            sync_const_name: "STREAM_NEW_FROM_ASYNC_ITERABLE_SIG",
+            sync_value: sync_invariant_catalog::STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
+            async_const_name: "STREAM_NEW_FROM_ASYNC_ITERABLE_SIG",
+            async_value: async_present_catalog::STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
+            relation: CrossCatalogRelation::Equal,
+        },
+        // Cluster G EQUAL — `errorContextFromValue(err)`.
+        CrossCatalogPair {
+            identifier: "errorContextFromValue(err)",
+            sync_const_name: "ERROR_CONTEXT_FROM_VALUE_SIG",
+            sync_value: sync_invariant_catalog::ERROR_CONTEXT_FROM_VALUE_SIG,
+            async_const_name: "ERROR_CONTEXT_FROM_VALUE_SIG",
+            async_value: async_present_catalog::ERROR_CONTEXT_FROM_VALUE_SIG,
+            relation: CrossCatalogRelation::Equal,
+        },
+        // Cluster F′ bare ⊂ Cluster G SIG — batch-33 cross-cluster
+        // substring rows surfaced by the batch-29 full-scan when the
+        // async-side SIG needle is scanned against the sync-side bare
+        // (Cluster F′) needle.
+        CrossCatalogPair {
+            identifier: "futureNewFromPromise",
+            sync_const_name: "FUTURE_NEW_FROM_PROMISE",
+            sync_value: sync_invariant_catalog::FUTURE_NEW_FROM_PROMISE,
+            async_const_name: "FUTURE_NEW_FROM_PROMISE_SIG",
+            async_value: async_present_catalog::FUTURE_NEW_FROM_PROMISE_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "streamNewFromAsyncIterable",
+            sync_const_name: "STREAM_NEW_FROM_ASYNC_ITERABLE",
+            sync_value: sync_invariant_catalog::STREAM_NEW_FROM_ASYNC_ITERABLE,
+            async_const_name: "STREAM_NEW_FROM_ASYNC_ITERABLE_SIG",
+            async_value: async_present_catalog::STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "errorContextFromValue",
+            sync_const_name: "ERROR_CONTEXT_FROM_VALUE",
+            sync_value: sync_invariant_catalog::ERROR_CONTEXT_FROM_VALUE,
+            async_const_name: "ERROR_CONTEXT_FROM_VALUE_SIG",
+            async_value: async_present_catalog::ERROR_CONTEXT_FROM_VALUE_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
     ];
 
     #[test]
@@ -9394,6 +9522,19 @@ mod tests {
                 sync_invariant_catalog::STREAM_NEW_FROM_ASYNC_ITERABLE,
             ),
             ("ERROR_CONTEXT_FROM_VALUE", sync_invariant_catalog::ERROR_CONTEXT_FROM_VALUE),
+            // Batch 33 — Cluster G (via catalog_common re-export).
+            (
+                "FUTURE_NEW_FROM_PROMISE_SIG",
+                sync_invariant_catalog::FUTURE_NEW_FROM_PROMISE_SIG,
+            ),
+            (
+                "STREAM_NEW_FROM_ASYNC_ITERABLE_SIG",
+                sync_invariant_catalog::STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
+            ),
+            (
+                "ERROR_CONTEXT_FROM_VALUE_SIG",
+                sync_invariant_catalog::ERROR_CONTEXT_FROM_VALUE_SIG,
+            ),
         ];
         let async_named: &[(&str, &str)] = &[
             ("BRIDGE_ENDPOINT_TOKEN", async_present_catalog::BRIDGE_ENDPOINT_TOKEN),
@@ -9464,6 +9605,19 @@ mod tests {
             (
                 "SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX",
                 async_present_catalog::SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX,
+            ),
+            // Batch 33 — Cluster G (via catalog_common re-export).
+            (
+                "FUTURE_NEW_FROM_PROMISE_SIG",
+                async_present_catalog::FUTURE_NEW_FROM_PROMISE_SIG,
+            ),
+            (
+                "STREAM_NEW_FROM_ASYNC_ITERABLE_SIG",
+                async_present_catalog::STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
+            ),
+            (
+                "ERROR_CONTEXT_FROM_VALUE_SIG",
+                async_present_catalog::ERROR_CONTEXT_FROM_VALUE_SIG,
             ),
         ];
 
