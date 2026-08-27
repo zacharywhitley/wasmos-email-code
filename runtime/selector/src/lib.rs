@@ -42,19 +42,29 @@
 #![warn(rust_2018_idioms)]
 
 // Compile-time check: exactly one adapter feature must be selected.
-// `wasmtime-lts` is the default (see Cargo.toml). If both this and a
-// future feature are enabled at the same time, Cargo will still build
-// (features are additive), but the type alias below would collide —
-// the mutual-exclusion check catches that at compile time.
+// `wasmtime-lts` is the default (see Cargo.toml). Because Cargo
+// features are additive, a downstream consumer could accidentally
+// enable multiple adapters simultaneously — the mutual-exclusion
+// check catches that at compile time.
 //
-// When adding a new adapter feature, append it to the compile-error
+// When adding a new adapter feature: (1) add it to the "at least one"
+// alternation below, (2) add every 2-combination to the mutex
 // alternation below.
-#[cfg(not(any(feature = "wasmtime-lts")))]
+#[cfg(not(any(feature = "wasmtime-lts", feature = "wasmtime-edge")))]
 compile_error!(
     "wasmos-runtime-select: at least one adapter feature must be enabled. \
-     Enable exactly one of: `wasmtime-lts` (default). Future: `wasmtime-edge`, \
+     Enable exactly one of: `wasmtime-lts` (default), `wasmtime-edge`. Future: \
      `wamr`, `browser`, `endive` — see the adapter-development guide at \
      docs/design/runtime-abstraction/ADAPTER_GUIDE.md."
+);
+
+#[cfg(all(feature = "wasmtime-lts", feature = "wasmtime-edge"))]
+compile_error!(
+    "wasmos-runtime-select: select exactly ONE adapter feature. \
+     `wasmtime-lts` and `wasmtime-edge` are mutually exclusive — the two \
+     adapters ship distinct wasmtime versions (or will, once wasmtime \
+     49+ lands and edge bumps first). Enabling both would leave the \
+     `SelectedRuntime` type alias ambiguous."
 );
 
 // Re-export the runtime-api entry points so consumers only import
@@ -82,17 +92,15 @@ pub use wasmos_runtime_api::capability::well_known;
 #[cfg(feature = "wasmtime-lts")]
 pub type SelectedRuntime = wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
-// TODO(phase-6): add mutual-exclusion #[cfg] arms for future
-// adapter features. When wasmtime-edge lands:
-//
-//   #[cfg(all(feature = "wasmtime-lts", feature = "wasmtime-edge"))]
-//   compile_error!("select exactly one adapter — wasmtime-lts and wasmtime-edge are mutually exclusive");
-//
-//   #[cfg(feature = "wasmtime-edge")]
-//   pub type SelectedRuntime = wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
+#[cfg(feature = "wasmtime-edge")]
+pub type SelectedRuntime = wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
 
 /// A short label describing which adapter was selected. Consumers
 /// use this only for diagnostics; behaviour is dictated by the
 /// [`Runtime`] trait, not by this string.
 #[cfg(feature = "wasmtime-lts")]
 pub const SELECTED_ADAPTER_LABEL: &str = "wasmtime-lts";
+
+/// See [`SELECTED_ADAPTER_LABEL`].
+#[cfg(feature = "wasmtime-edge")]
+pub const SELECTED_ADAPTER_LABEL: &str = "wasmtime-edge";

@@ -38,6 +38,13 @@ pub const ADAPTER_ALLOWLIST: &[&str] = &[
     // wasmtime operations. Every wasmtime API call in the workspace
     // eventually funnels through this crate.
     "wasmos-runtime-wasmtime-v48",
+    // Phase 6 (2026-08-27): edge adapter — tracks the latest
+    // validated wasmtime major. Today (2026-08-27) points at the
+    // same wasmtime 48.0.x as the LTS crate; will bump first when
+    // wasmtime 49+ ships. Same architectural role as v48 — the ONE
+    // place code translates the runtime-independent API into
+    // wasmtime operations, just against a different wasmtime pin.
+    "wasmos-runtime-wasmtime-edge",
     // Phase 6.5 selector/facade (2026-08-26): feature-gated
     // re-export of ONE adapter at build time. When wasmtime-lts is
     // the active feature, this crate transitively pulls wasmtime
@@ -46,6 +53,12 @@ pub const ADAPTER_ALLOWLIST: &[&str] = &[
     // instead — either way, this crate is part of the abstraction
     // infrastructure, not migration debt. Permanent allowlist entry.
     "wasmos-runtime-select",
+    // Phase 6 differential-testing harness (2026-08-27): runs the
+    // conformance suite against two adapter instances and diffs their
+    // results check-by-check (ADR §30). Pulls both LTS and edge as
+    // dev-deps to exercise them; permanent allowlist entry —
+    // architectural infrastructure, not migration debt.
+    "wasmos-runtime-differential",
     // Future entries:
     // - "wasmos-runtime-wasmtime-edge"    at Phase 6
     // - "wasmos-runtime-wasmtime-native"  when ADR §17 escape hatch lands

@@ -5899,6 +5899,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-runtime-differential"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "wasmos-runtime-api",
+ "wasmos-runtime-conformance",
+ "wasmos-runtime-wasmtime-edge",
+ "wasmos-runtime-wasmtime-v48",
+]
+
+[[package]]
 name = "wasmos-runtime-provider"
 version = "0.1.0"
 dependencies = [
@@ -5916,7 +5927,23 @@ dependencies = [
  "tokio",
  "wasmos-runtime-api",
  "wasmos-runtime-conformance",
+ "wasmos-runtime-wasmtime-edge",
  "wasmos-runtime-wasmtime-v48",
+ "wat",
+]
+
+[[package]]
+name = "wasmos-runtime-wasmtime-edge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "tokio",
+ "wasmos-runtime-api",
+ "wasmos-runtime-conformance",
+ "wasmtime",
+ "wasmtime-wasi",
  "wat",
 ]
 

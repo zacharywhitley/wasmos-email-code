@@ -22,6 +22,11 @@ fn adapter_src() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../wasmtime/v48/src")
 }
 
+/// The edge adapter's src/ — same shape as v48's.
+fn edge_adapter_src() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../wasmtime/edge/src")
+}
+
 #[test]
 fn v48_adapter_pub_api_has_zero_wasmtime_types() {
     let src = adapter_src();
@@ -76,6 +81,36 @@ fn runtime_conformance_pub_api_has_zero_wasmtime_types() {
     assert!(
         violations.is_empty(),
         "wasmos-runtime-conformance has wasmtime types in public API: {violations:?}"
+    );
+}
+
+#[test]
+fn edge_adapter_pub_api_has_zero_wasmtime_types() {
+    let src = edge_adapter_src();
+    assert!(src.exists(), "edge adapter src not found at {}", src.display());
+
+    let violations = scan_pub_wasmtime_types(&src).expect("scan runtime/wasmtime/edge/src");
+
+    if !violations.is_empty() {
+        let mut msg = String::from(
+            "ADR-0029 §27: wasmos-runtime-wasmtime-edge leaks wasmtime types in its public API:\n\n",
+        );
+        for v in &violations {
+            msg.push_str("  ");
+            msg.push_str(&format!("{v}"));
+            msg.push('\n');
+        }
+        panic!("{msg}");
+    }
+}
+
+#[test]
+fn runtime_differential_pub_api_has_zero_wasmtime_types() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../differential/src");
+    let violations = scan_pub_wasmtime_types(&src).expect("scan runtime/differential/src");
+    assert!(
+        violations.is_empty(),
+        "wasmos-runtime-differential has wasmtime types in public API: {violations:?}"
     );
 }
 

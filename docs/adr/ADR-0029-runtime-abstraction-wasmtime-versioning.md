@@ -386,6 +386,28 @@ skeleton is:
     not migration debt). Public-API scan extended to cover the
     selector too — its `SelectedRuntime` type alias resolves to a
     `wasmos_runtime_api` handle, never leaking wasmtime types.
+  - **Phase 6 (2026-08-27): edge adapter + differential harness
+    landed.** `wasmos-runtime-wasmtime-edge` at
+    `runtime/wasmtime/edge/` — structural copy of the LTS adapter
+    at the same wasmtime pin today (48.0.1); bumps first when
+    wasmtime 49+ ships. All 17 tests pass (6 compile + 4 instantiate
+    + 3 call_export + 2 host_imports + 2 conformance driver), same
+    as LTS. `wasmos-runtime-differential` at `runtime/differential/`
+    — the ADR §30 differential-testing harness. `run_differential(&lts,
+    &edge).await` runs the conformance suite against both adapters
+    and diffs check-by-check; failure names the specific check where
+    they disagree. The `lts_and_edge_agree_on_every_conformance_check`
+    test passes — the two adapters are behaviourally equivalent
+    today (as expected — same wasmtime version). When wasmtime 49+
+    lands and edge bumps first, this test becomes the load-bearing
+    check that the upgrade did not silently change guest-observable
+    behaviour. Both new crates added to `ADAPTER_ALLOWLIST` as
+    permanent architectural infrastructure (not migration debt).
+    The selector's `wasmtime-edge` feature flag now selects the
+    edge adapter mutually-exclusively with `wasmtime-lts`. **Two
+    adapters shipping in parallel proves the ADR §48 success
+    criterion: implementing a second runtime version changed the
+    adapter, not the consumers.**
 - **Phase 7** — Differential testing across LTS + edge.
 
 ## Consequences

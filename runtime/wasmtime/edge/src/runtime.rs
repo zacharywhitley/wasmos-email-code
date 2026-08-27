@@ -1,0 +1,381 @@
+//! [`wasmos_runtime_api::Runtime`] implementation backed by
+//! wasmtime 48.
+//!
+//! This is where the [`WasmtimeEdgeRuntime`] type lives — it owns the
+//! `wasmtime::Engine` and satisfies the runtime-independent contract.
+//! Every method translates wasmos-runtime-api types into wasmtime
+//! calls and back, never letting a wasmtime-owned type escape.
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use wasmos_runtime_api::capability::well_known::{
+    WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
+    WASMOS_EPOCH_INTERRUPTION, WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS,
+    WASMOS_SHARED_MEMORY, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS, WASM_GC,
+    WASM_REFERENCE_TYPES, WASM_THREADS,
+};
+use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
+use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
+use wasmos_runtime_api::context::ExecutionContext;
+use wasmos_runtime_api::error::CapabilityError;
+use wasmos_runtime_api::metadata::RuntimeChannel;
+use wasmos_runtime_api::runtime::{Instance, Runtime};
+use wasmos_runtime_api::{
+    API_VERSION, RuntimeCapabilities, RuntimeError, RuntimeMetadata, RuntimeResult,
+};
+
+use crate::compiled::{WasmtimeCompiledComponent, WasmtimeCompiledModule};
+use crate::error::{compilation, instantiation, map_internal};
+use crate::host_imports::wire_host_imports;
+use crate::host_state::AdapterHostState;
+use crate::instance::WasmtimeInstance;
+use crate::{ADAPTER_IDENTITY, WASMTIME_VERSION};
+
+/// The wasmtime 48 LTS runtime implementation.
+///
+/// Holds a `wasmtime::Engine` internally — but the type never appears
+/// in this struct's public API. Consumers construct via
+/// [`Self::new`] with a portable [`RuntimeConfig`], then use it
+/// through the [`Runtime`] trait.
+pub struct WasmtimeEdgeRuntime {
+    engine: wasmtime::Engine,
+    metadata: RuntimeMetadata,
+}
+
+impl std::fmt::Debug for WasmtimeEdgeRuntime {
+    /// Renders adapter identity + implementation version; deliberately
+    /// does NOT dump the wasmtime engine (would leak internal shape).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WasmtimeEdgeRuntime")
+            .field("adapter", &self.metadata.adapter)
+            .field("implementation_version", &self.metadata.implementation_version)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WasmtimeEdgeRuntime {
+    /// Construct a new runtime with the given portable config.
+    ///
+    /// Fails with [`RuntimeError::CapabilityUnavailable`] if the
+    /// config's `required_capabilities` names anything this adapter
+    /// does not provide (ADR section 13).
+    pub fn new(config: RuntimeConfig) -> RuntimeResult<Self> {
+        let capabilities = default_capabilities();
+
+        // ADR section 13 — fail before instantiation on capability
+        // mismatch.
+        if let Some(required) = config.required_capabilities.as_ref() {
+            for cap in required.iter() {
+                if !capabilities.contains(cap) {
+                    return Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
+                        cap.clone(),
+                        capabilities.iter().cloned().collect(),
+                    )));
+                }
+            }
+        }
+
+        let engine = build_engine(&config)?;
+
+        let metadata = RuntimeMetadata {
+            api_version: API_VERSION,
+            implementation: Cow::Borrowed("wasmtime"),
+            implementation_version: Cow::Borrowed(WASMTIME_VERSION),
+            channel: RuntimeChannel::Edge,
+            capabilities,
+            adapter: Cow::Borrowed(ADAPTER_IDENTITY),
+        };
+
+        Ok(Self { engine, metadata })
+    }
+
+    /// Adapter-internal: expose the wasmtime engine for
+    /// same-crate consumers (e.g. the future `runtime.rs` invocation
+    /// paths, the future `wasmos-runtime-wasmtime-native` escape
+    /// hatch). NOT `pub` — consumers outside this crate must never
+    /// reach the engine directly.
+    #[allow(dead_code)]
+    pub(crate) fn engine(&self) -> &wasmtime::Engine {
+        &self.engine
+    }
+}
+
+/// Build a wasmtime `Config` from the portable [`RuntimeConfig`] +
+/// construct the `Engine`. Every knob mapping here is deliberate — a
+/// future wasmtime version that changes a knob shape lands as a
+/// change to this fn body only.
+fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
+    let mut cfg = wasmtime::Config::new();
+
+    // Component Model is always on — universally required per Phase 0
+    // inventory.
+    cfg.wasm_component_model(true);
+
+    // Async support: in wasmtime 42+ `Config::async_support` is a
+    // no-op — the store's async-ness is derived from the runtime
+    // async-configured trait methods. `config.async_support` remains
+    // a meaningful wasmos-owned capability declaration (declared via
+    // `WASMOS_ASYNC` in `default_capabilities`) even though it no
+    // longer needs a wasmtime-side flip. Keep the field on
+    // RuntimeConfig — it's read by consumers doing capability
+    // negotiation. The adapter always builds an async-configured
+    // engine (Store::new_async + instantiate_async are the runtime
+    // paths); a sync-only mode would land as a separate adapter,
+    // not a runtime-config toggle.
+    let _ = config.async_support;
+
+    // Optimization level — semantic knob (ADR section 20).
+    let opt = match config.optimization {
+        OptimizationLevel::None => wasmtime::OptLevel::None,
+        OptimizationLevel::Balanced | OptimizationLevel::Speed => wasmtime::OptLevel::Speed,
+        OptimizationLevel::SpeedAndSize => wasmtime::OptLevel::SpeedAndSize,
+    };
+    cfg.cranelift_opt_level(opt);
+
+    // WasmGC — enabled unconditionally to match the workspace's
+    // `gc, gc-drc` feature pins. Wasmos uses it; other consumers
+    // ignore it. Zero cost when unused.
+    cfg.wasm_reference_types(true);
+    cfg.wasm_gc(true);
+
+    map_internal(wasmtime::Engine::new(&cfg), "engine-construction")
+}
+
+/// The capabilities this adapter statically provides. Independent of
+/// per-invocation config — capabilities are a property of the
+/// runtime, not the invocation.
+fn default_capabilities() -> RuntimeCapabilities {
+    RuntimeCapabilities::from_iter([
+        // Core Wasm capabilities the wasmtime 48 build supports:
+        WASM_COMPONENT_MODEL,
+        WASM_EXCEPTIONS,
+        WASM_REFERENCE_TYPES,
+        WASM_GC,
+        WASM_THREADS,
+        WASM_BULK_MEMORY,
+        // WASI:
+        WASI_P2,
+        WASI_HTTP,
+        WASI_FILESYSTEM,
+        // WasmOS-owned semantic capabilities:
+        WASMOS_ASYNC,
+        WASMOS_COMPILE_CACHE,
+        WASMOS_EPOCH_INTERRUPTION,
+        WASMOS_POOLING_ALLOCATOR,
+        WASMOS_PROFILING,
+        WASMOS_RESOURCE_LIMITS,
+        WASMOS_SHARED_MEMORY,
+        // Deliberately NOT declared: WASI_P3 (edge adapter's job),
+        // WASM_MULTI_MEMORY (not verified across the ecosystem yet),
+        // WASMOS_FUEL (zero inventory consumers per Phase 0
+        // synthesis — the LTS adapter defers implementation until a
+        // consumer asks; ADR section 12 says apps must test caps
+        // rather than versions, and this is the payoff).
+    ])
+}
+
+#[async_trait]
+impl Runtime for WasmtimeEdgeRuntime {
+    fn metadata(&self) -> &RuntimeMetadata {
+        &self.metadata
+    }
+
+    async fn compile_component(
+        &self,
+        source: ComponentSource,
+        _options: CompileOptions,
+    ) -> RuntimeResult<CompiledComponent> {
+        // TODO(phase-1b, workload=hello-world): CompileOptions.cache_hint
+        // is ignored today. Wire once the ducklink cache workload
+        // lands (that's the only inventory consumer of the cache
+        // capability).
+        let name = source.name().to_string();
+
+        let component = match source {
+            ComponentSource::Bytes { bytes, .. } => {
+                wasmtime::component::Component::from_binary(&self.engine, &bytes)
+                    .map_err(|e| compilation(e, None))?
+            }
+            ComponentSource::Path { path, .. } => {
+                let bytes = tokio::fs::read(&path).await.map_err(|e| {
+                    RuntimeError::Compilation(
+                        wasmos_runtime_api::error::CompilationError::new(format!(
+                            "failed to read {}: {e}",
+                            path.display()
+                        ))
+                        .with_anchor(path.display().to_string()),
+                    )
+                })?;
+                wasmtime::component::Component::from_binary(&self.engine, &bytes)
+                    .map_err(|e| compilation(e, Some(path.display().to_string())))?
+            }
+            ComponentSource::Precompiled { bytes, runtime, runtime_version, .. } => {
+                // ADR section 21 — reject cross-runtime precompiled
+                // artefacts before attempting deserialisation. Note
+                // that a version mismatch within the same runtime
+                // (48.0.0 vs 48.0.1) is also refused: wasmtime does
+                // not guarantee cross-patch cache compatibility.
+                if runtime != "wasmtime" || runtime_version != WASMTIME_VERSION {
+                    return Err(RuntimeError::Compilation(
+                        wasmos_runtime_api::error::CompilationError::new(format!(
+                            "precompiled artefact from {runtime} {runtime_version} \
+                             does not match this adapter (wasmtime {WASMTIME_VERSION})"
+                        )),
+                    ));
+                }
+                // SAFETY: `Component::deserialize` requires the caller
+                // guarantees the bytes came from a compatible wasmtime
+                // build. The runtime + version check above is that
+                // guarantee.
+                // TODO(phase-1b, workload=ducklink): the ducklink
+                // path also HMAC-verifies. That's a consumer concern;
+                // the adapter should offer a hook but not require it.
+                unsafe { wasmtime::component::Component::deserialize(&self.engine, &bytes) }
+                    .map_err(|e| compilation(e, None))?
+            }
+        };
+
+        let handle: Arc<dyn wasmos_runtime_api::component::CompiledComponentImpl> =
+            Arc::new(WasmtimeCompiledComponent { inner: component, name });
+        Ok(CompiledComponent::from_impl(handle))
+    }
+
+    async fn compile_module(
+        &self,
+        source: ComponentSource,
+        _options: CompileOptions,
+    ) -> RuntimeResult<CompiledModule> {
+        let name = source.name().to_string();
+
+        let module = match source {
+            ComponentSource::Bytes { bytes, .. } => {
+                wasmtime::Module::from_binary(&self.engine, &bytes)
+                    .map_err(|e| compilation(e, None))?
+            }
+            ComponentSource::Path { path, .. } => {
+                let bytes = tokio::fs::read(&path).await.map_err(|e| {
+                    RuntimeError::Compilation(
+                        wasmos_runtime_api::error::CompilationError::new(format!(
+                            "failed to read {}: {e}",
+                            path.display()
+                        ))
+                        .with_anchor(path.display().to_string()),
+                    )
+                })?;
+                wasmtime::Module::from_binary(&self.engine, &bytes)
+                    .map_err(|e| compilation(e, Some(path.display().to_string())))?
+            }
+            ComponentSource::Precompiled { .. } => {
+                // Core-module precompiled path — deliberately not
+                // implemented in Phase 2a. Zero inventory consumers of
+                // precompiled core modules. Would land at Phase 2b
+                // if/when tvm-wasm asks.
+                return Err(RuntimeError::Compilation(
+                    wasmos_runtime_api::error::CompilationError::new(
+                        "precompiled core modules are not supported by this adapter yet",
+                    ),
+                ));
+            }
+        };
+
+        let handle: Arc<dyn wasmos_runtime_api::component::CompiledModuleImpl> =
+            Arc::new(WasmtimeCompiledModule { inner: module, name });
+        Ok(CompiledModule::from_impl(handle))
+    }
+
+    async fn instantiate(
+        &self,
+        component: &CompiledComponent,
+        context: ExecutionContext,
+    ) -> RuntimeResult<Instance> {
+        // Recover the concrete wasmtime component from the opaque
+        // handle. The opaque design (see component.rs +
+        // compiled.rs) means every adapter has to downcast through
+        // its own concrete impl type here; the api crate deliberately
+        // does not expose the raw component. Since the caller can
+        // only have obtained this `CompiledComponent` from
+        // `self.compile_component`, the downcast always succeeds —
+        // but a wrong-adapter handle would surface as an
+        // Instantiation error, which is the right taxonomy.
+        let wt_component = extract_component(component)?;
+
+        // Build per-instance host state from the portable WASI
+        // description in the context.
+        let host_state = AdapterHostState::build(context.wasi.as_ref())?;
+
+        // Build a per-instance linker. Wire wasi:cli / filesystem /
+        // clocks / random / sockets / io / http via wasmtime-wasi's
+        // async linker installer, then wire any custom host
+        // interfaces the caller registered on `context.host_imports`
+        // (ADR §9). The custom-imports pass runs AFTER wasi so a
+        // consumer can override wasi behaviour if they need to;
+        // silent last-wins.
+        let mut linker = wasmtime::component::Linker::<AdapterHostState>::new(&self.engine);
+        wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(instantiation)?;
+        wire_host_imports(&self.engine, &mut linker, wt_component, &context.host_imports)?;
+
+        // Store::new; the async-configured engine (default for this
+        // adapter) makes this a Store<AdapterHostState> whose calls
+        // can .await.
+        let mut store = wasmtime::Store::new(&self.engine, host_state);
+
+        // Two-phase instantiate: first the raw component (needed by
+        // `call_export`'s dynamic path); then attempt the wasip2
+        // Command binding on top of that (needed by
+        // `call_wasi_command`). The raw path always succeeds if the
+        // component's imports match the linker; the Command path
+        // additionally requires the guest to export the Command
+        // world.
+        //
+        // If the raw instantiate itself fails, that's a real
+        // Instantiation error — surface it.
+        let raw = wasmtime::component::Linker::<AdapterHostState>::new(&self.engine);
+        // Reuse the wasi-wired `linker` we already built above for
+        // the raw instantiate; the fresh `raw` binding above is just
+        // there to explain the pattern in comment. Discard.
+        let _ = raw;
+
+        let raw_instance = linker
+            .instantiate_async(&mut store, wt_component)
+            .await
+            .map_err(instantiation)?;
+
+        // Now attempt the Command binding. `Command::new` is the
+        // "unwrap a pre-instantiated component as a Command" path;
+        // it succeeds iff the guest exports the Command world.
+        // A non-Command guest gives us `None` and we keep the raw
+        // instance — call_wasi_command surfaces MissingImport
+        // cleanly; call_export still works.
+        let command = wasmtime_wasi::p2::bindings::Command::new(&mut store, &raw_instance).ok();
+
+        let name = component.name().to_string();
+        Ok(Instance::from_impl(Box::new(WasmtimeInstance {
+            name,
+            store,
+            raw: raw_instance,
+            command,
+        })))
+    }
+}
+
+/// Recover the wasmtime `Component` behind the opaque
+/// [`CompiledComponent`] handle via the ADR §8 `as_any` seam.
+/// Returns a wasmos-side error (never a wasmtime error) if the
+/// handle came from a different adapter.
+fn extract_component(handle: &CompiledComponent) -> RuntimeResult<&wasmtime::component::Component> {
+    handle
+        .as_any()
+        .downcast_ref::<WasmtimeCompiledComponent>()
+        .map(|c| &c.inner)
+        .ok_or_else(|| {
+            RuntimeError::Instantiation(
+                wasmos_runtime_api::error::InstantiationError::new(
+                    "CompiledComponent was not produced by wasmos-runtime-wasmtime-v48 \
+                     — passing an artefact between adapters is not supported",
+                ),
+            )
+        })
+}

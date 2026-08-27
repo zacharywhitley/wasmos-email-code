@@ -32,14 +32,17 @@ default = ["wasmtime-lts"]
 # ADR-0029 §10.1.
 wasmtime-lts = ["dep:wasmos-runtime-wasmtime-v48"]
 
-# Future feature flags corresponding to future adapters. Each opts
-# into exactly one adapter dep. The feature names match ADR-0029
-# §10 channel names.
+# Wasmtime edge adapter — tracks the latest validated wasmtime
+# major (ADR-0029 §10.2). Today (2026-08-27) points at the same
+# wasmtime 48.0.x as the LTS channel because wasmtime 49 has not
+# shipped; bumps first when 49+ lands.
+wasmtime-edge = ["dep:wasmos-runtime-wasmtime-edge"]
+
+# Future feature flags corresponding to future adapters:
 #
-# wasmtime-edge = ["dep:wasmos-runtime-wasmtime-edge"]  # Phase 6
-# wamr          = ["dep:wasmos-runtime-wamr"]           # after WAMR adapter
-# browser       = ["dep:wasmos-runtime-browser"]        # after browser adapter
-# endive        = ["dep:wasmos-runtime-endive"]         # after Endive adapter
+# wamr    = ["dep:wasmos-runtime-wamr"]     # WAMR adapter
+# browser = ["dep:wasmos-runtime-browser"]  # browser JS adapter
+# endive  = ["dep:wasmos-runtime-endive"]   # Endive adapter
 
 [dependencies]
 # The runtime-independent contract every adapter satisfies. Consumers
@@ -51,6 +54,7 @@ wasmos-runtime-api = { workspace = true }
 # flags above. `optional = true` on all — cargo enforces the "exactly
 # one selected" invariant via the assertion in src/lib.rs.
 wasmos-runtime-wasmtime-v48 = { workspace = true, optional = true }
+wasmos-runtime-wasmtime-edge = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The executable specification — same crate every adapter tests
