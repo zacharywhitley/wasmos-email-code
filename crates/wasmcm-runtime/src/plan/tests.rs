@@ -917,6 +917,99 @@ fn try_build_memfull_accepts_four_deep_list_of_scalar() {
     assert!(plan.requires_memory());
 }
 
+/// R4.N Phase 5a (2026-08-27) — `list<record<{scalar fields}>>`
+/// acceptance. The memfree `try_build` refuses (the outer list is
+/// memfull). The memfull-enabled `try_build_memfull` accepts and
+/// wraps the record as `LeafKind::ListRecord { fields, elem_size,
+/// elem_align }` with each field's layout baked at build time so
+/// the executor pays no layout math per element.
+#[test]
+fn try_build_memfull_accepts_list_record_of_scalars() {
+    let mut comp = Component::empty(0);
+    let f_a = comp.strings.intern("a");
+    let f_b = comp.strings.intern("b");
+    let rec_ty = TypeDef::Defined(DefValType::Record(alloc::boxed::Box::from([
+        wasmcm_ir::RecordField {
+            name: f_a,
+            ty: ValType::Prim(PrimValType::U32),
+        },
+        wasmcm_ir::RecordField {
+            name: f_b,
+            ty: ValType::Prim(PrimValType::U8),
+        },
+    ])));
+    #[allow(clippy::cast_possible_truncation)]
+    let rec_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(rec_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(rec_idx.0),
+    ));
+    let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
+        rec_idx,
+    ))));
+    #[allow(clippy::cast_possible_truncation)]
+    let list_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(list_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(list_idx.0),
+    ));
+    let ft = func_ty(&mut comp, &[("recs", ValType::Ref(list_idx))], None);
+    assert!(
+        MarshalPlan::try_build(&comp, &ft)
+            .expect("plan build never errors on well-typed IR")
+            .is_none(),
+        "memfree try_build must refuse list<record> — outer list is memfull"
+    );
+    let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+        .expect("plan build never errors")
+        .expect("R4.N Phase 5a: list<record<{u32, u8}>> now covered");
+    assert!(plan.requires_memory());
+    assert_eq!(plan.params_flat_width(), 2);
+}
+
+/// R4.N Phase 5a — refusal when a record field is `string` (memfull
+/// scalar, but not a trivially-copyable one). Interpreter fallback
+/// takes over. Phase 5b territory.
+#[test]
+fn try_build_memfull_refuses_list_record_with_string_field() {
+    let mut comp = Component::empty(0);
+    let f_name = comp.strings.intern("name");
+    let f_id = comp.strings.intern("id");
+    let rec_ty = TypeDef::Defined(DefValType::Record(alloc::boxed::Box::from([
+        wasmcm_ir::RecordField {
+            name: f_name,
+            ty: ValType::Prim(PrimValType::String),
+        },
+        wasmcm_ir::RecordField {
+            name: f_id,
+            ty: ValType::Prim(PrimValType::U32),
+        },
+    ])));
+    #[allow(clippy::cast_possible_truncation)]
+    let rec_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(rec_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(rec_idx.0),
+    ));
+    let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
+        rec_idx,
+    ))));
+    #[allow(clippy::cast_possible_truncation)]
+    let list_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(list_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(list_idx.0),
+    ));
+    let ft = func_ty(&mut comp, &[("recs", ValType::Ref(list_idx))], None);
+    let refused = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+        .expect("plan build never errors on well-typed IR");
+    assert!(
+        refused.is_none(),
+        "Phase 5a scope is scalar-only fields; string field must refuse so \
+         the interpreter takes over. Phase 5b will lift this restriction."
+    );
+}
+
 /// `variant { text(string), count(u32) }` — mixed memfull /
 /// memfree cases join to `[i32 disc, i64 slot0]` (the string's ptr
 /// I32 widens to fit the u32 case's I32 payload joined against the
@@ -1220,6 +1313,21 @@ fn leaf_flat_width_list_family_is_two() {
     assert_eq!(
         leaf_flat_width(&LeafKind::ListList {
             inner: alloc::boxed::Box::new(LeafKind::ListString(StringEncoding::Utf8)),
+        }),
+        2
+    );
+    // R4.N Phase 5a (2026-08-27) list<record<{scalars}>> — same
+    // 2-slot outer wire; per-element record bytes pack in the heap
+    // buffer at `ptr` at `elem_size` stride, not on the flat wire.
+    assert_eq!(
+        leaf_flat_width(&LeafKind::ListRecord {
+            fields: alloc::boxed::Box::from([super::RecordFieldPlan {
+                label: alloc::string::String::from("x"),
+                offset: 0,
+                prim: PrimValType::U32,
+            }]),
+            elem_size: 4,
+            elem_align: 4,
         }),
         2
     );

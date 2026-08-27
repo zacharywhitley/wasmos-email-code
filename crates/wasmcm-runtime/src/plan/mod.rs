@@ -63,7 +63,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use wasmcm_canonical::{
-    alignment, flatten, flatten_variant, size_of, CoreFlatType, StringEncoding,
+    align_up, alignment, flatten, flatten_variant, size_of, CoreFlatType, StringEncoding,
 };
 use wasmcm_host_api::{FuncHandle, HostEngine, MemoryHandle};
 use wasmcm_ir::{
@@ -394,6 +394,37 @@ pub(super) enum LeafKind {
     ListList {
         inner: alloc::boxed::Box<LeafKind>,
     },
+    /// R4.N Phase 5a (2026-08-27): `list<record<T>>` where every
+    /// field of `T` is a trivially-copyable scalar primitive.
+    /// Wire = outer `[ptr, count]` header + `count * elem_size`
+    /// contiguous element records laid out per canonical ABI
+    /// (fields in declared order, each field aligned to its
+    /// natural align, tail-padded to `elem_align`).
+    ///
+    /// Each `RecordFieldPlan` bakes the field's label (for
+    /// name-match at encode time), offset within the element, and
+    /// `PrimValType` (for encode/decode routing) at plan-build
+    /// time — the executor does no layout math per call.
+    ///
+    /// Phase 5a scope: fields ∈ scalar prims only (bool, s8..s64,
+    /// u8..u64, f32, f64, char). String / list / record / tuple /
+    /// variant fields refuse cleanly at build time (Phase 5b+ will
+    /// grow the coverage as callers appear).
+    ListRecord {
+        fields: alloc::boxed::Box<[RecordFieldPlan]>,
+        elem_size: u32,
+        elem_align: u32,
+    },
+}
+
+/// Per-field metadata for [`LeafKind::ListRecord`]. Baked at
+/// plan-build time; the executor consumes it as a pre-computed
+/// layout table.
+#[derive(Debug, Clone)]
+pub(super) struct RecordFieldPlan {
+    pub(super) label: alloc::string::String,
+    pub(super) offset: u32,
+    pub(super) prim: PrimValType,
 }
 
 /// One case's plan-time metadata inside a [`PlanOp::Variant`] frame.
@@ -944,6 +975,69 @@ pub(super) fn push_list_ops(
             }
         }
     }
+    // R4.N Phase 5a (2026-08-27): `list<record<{scalar fields}>>` —
+    // batched scalar-field structs. Element `T` must be a record
+    // whose fields are ALL trivially-copyable scalar prims (bool,
+    // integer, float, char); string / list / aggregate fields
+    // refuse cleanly so the interpreter takes over (Phase 5b+
+    // territory). Field labels + offsets + prims baked at build
+    // time so the executor pays no layout math per element.
+    if let ValType::Ref(idx) = elem_ty {
+        if let Some(td) = resolve_ref_local_or_outer(component, ctx.local_types, *idx) {
+            if let wasmcm_ir::TypeDef::Defined(DefValType::Record(fields)) = td {
+                let mut elem_align: u32 = 1;
+                let mut cursor: u32 = 0;
+                let mut field_plans: Vec<RecordFieldPlan> = Vec::with_capacity(fields.len());
+                let mut refuse = false;
+                for f in fields.iter() {
+                    let ValType::Prim(prim) = &f.ty else {
+                        refuse = true;
+                        break;
+                    };
+                    if matches!(prim, PrimValType::String | PrimValType::ErrorContext) {
+                        refuse = true;
+                        break;
+                    }
+                    let field_align = alignment(prim);
+                    let field_size = size_of(prim);
+                    if field_align > elem_align {
+                        elem_align = field_align;
+                    }
+                    cursor = align_up(cursor, field_align);
+                    let label = component
+                        .strings
+                        .get(f.name)
+                        .ok_or_else(|| {
+                            RuntimeError::Unsupported(
+                                "plan: string table missing an interned record field label"
+                                    .into(),
+                            )
+                        })?
+                        .to_string();
+                    field_plans.push(RecordFieldPlan {
+                        label,
+                        offset: cursor,
+                        prim: *prim,
+                    });
+                    cursor = cursor.saturating_add(field_size);
+                }
+                if !refuse && !field_plans.is_empty() {
+                    let elem_size = align_up(cursor, elem_align);
+                    out.push(PlanOp::Leaf(LeafKind::ListRecord {
+                        fields: field_plans.into_boxed_slice(),
+                        elem_size,
+                        elem_align,
+                    }));
+                    return Ok(true);
+                }
+                // Non-scalar field or empty-record shape → fall
+                // through to the interpreter.
+                if refuse {
+                    return Ok(false);
+                }
+            }
+        }
+    }
     // R4.N Phase 4 (2026-08-27): `list<list<T>>` — before the
     // scalar-prim classification refuses non-prim inner types,
     // detect the nested-list shape. Recursively build a sub-plan
@@ -1058,7 +1152,8 @@ fn ops_require_memory(ops: &[PlanOp]) -> bool {
                 | LeafKind::ListOwn { .. }
                 | LeafKind::ListBorrow { .. }
                 | LeafKind::ListString(_)
-                | LeafKind::ListList { .. } => return true,
+                | LeafKind::ListList { .. }
+                | LeafKind::ListRecord { .. } => return true,
                 _ => {}
             },
             PlanOp::Variant { cases, .. } => {
@@ -1477,7 +1572,8 @@ pub(super) const fn leaf_flat_width(k: &LeafKind) -> usize {
         | LeafKind::ListOwn { .. }
         | LeafKind::ListBorrow { .. }
         | LeafKind::ListString(_)
-        | LeafKind::ListList { .. } => 2,
+        | LeafKind::ListList { .. }
+        | LeafKind::ListRecord { .. } => 2,
         // R3 memfree leaves — all single-slot.
         LeafKind::Bool
         | LeafKind::S8
