@@ -482,3 +482,55 @@ bindgen/memory/`):
 - Batch 32 (`4e6d568`) — Cluster F′.
 - Batch 33 (`3c39329`) — Cluster G.
 - Batch 34 (`acfa4ca`) — residuals sweep (baseline for this memo).
+
+## §12 Closure (batch 36 — formal acceptance)
+
+On merge of this memo's follow-on closure arc (batch 36, branch
+`chore/task-6-closure`, baseline `main` at `8fd4cc3`), Task #6 (Phase C
+P3 async ABI parent) is formally declared **completed**. Batch 35's §10
+recommendation — Path D — is accepted without modification.
+
+- **Path D formally accepted.** Task #6 is closed as of the batch-36 merge
+  commit landing. No further Phase-C-owned work is required before
+  transitioning to the next parent task in the tracker. The
+  fixture-demanded scope enumerated in §4/§5 is complete; the 11-batch
+  zero-snapshot-delta streak plus fixup-12's ZERO/9 triage (§7) confirm
+  Layer-1 refactor exhaustion; the catalog trilogy (§6) is complete
+  modulo the reclassified residuals below.
+
+- **Residual 2 reclassified.** `errorContextFromValue` async-side
+  call-site lift (§8 item 1) is reclassified as its own follow-up
+  micro-arc (a future Task #NN-A successor of #6) rather than a
+  Phase-C-owned blocker. It is picked up on demand when a fixture that
+  surfaces the dispatch call-site is authored (see §8 item 1 for the
+  precise witness precondition).
+
+- **Cluster H reclassified.** Async-catalog scheduler-surface scaffolding
+  (§8 item 2) is reclassified as its own follow-up micro-arc (a future
+  Task #NN-B successor of #6) rather than a Phase-C-owned blocker. It is
+  picked up on demand when a witness enrollment audit justifies the
+  surface lift per `[[catalog-hoist-at-birth]]`.
+
+- **Follow-up 3 addressed in-arc.** The stale Task #45 / C8-runtime-
+  fixup-2 narrative citations flagged in §8 item 3 are surgically swept
+  by batch 36 (tense-only rewrites in `tests/roundtrip.rs` comments; no
+  attribute or structural changes; historical design memos left intact
+  as coherent historical context per the arc's bounded-scope rule).
+
+- **Follow-up 4 remains open.** The two `TODO(C3+)` comments at
+  `src/emit/transpile.rs:1575,3260` (§8 item 4) require a separate
+  obsolescence scout to determine whether they are stale-and-deletable
+  or parked-extension-points-and-retainable. Not attempted by batch 36
+  per its bounded-scope constraint. Future micro-arc (Task #NN-C).
+
+- **Follow-up 5 remains open.** Session-tree drift housekeeping (§8
+  item 5 — intermittent `examples/wasmos-browser/*` diffs plus the
+  batch-23 stash) is deferred as a separate housekeeping arc. Not
+  attempted by batch 36.
+
+- **Completing arc.** The 15-batch cadence spanning batches 20-34
+  (dual-table migration → fixup-11 → chore sweep → fixup-12 triage →
+  consolidate-deserialize-arm → catalog trilogy 27/28/29 → catalog-
+  common hoist 30 → Cluster F/F′/G 31/32/33 → catalog residuals sweep
+  34) together with the close-out review of batch 35 and the formal
+  closure marker of batch 36 constitute the completing arc for Task #6.
