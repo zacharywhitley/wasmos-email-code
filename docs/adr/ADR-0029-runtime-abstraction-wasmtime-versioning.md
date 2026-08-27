@@ -427,6 +427,27 @@ skeleton is:
     set but never consulted `context.limits`. Now the declaration
     matches reality. Both adapters pass 25 conformance checks; the
     differential test still confirms equivalence.
+  - **Phase 6.2 (2026-08-27): execution-deadline enforced end-to-end.**
+    Both LTS + edge adapters now enforce
+    `ExecutionLimits::execution_deadline` — a runaway guest is
+    interrupted within the configured wall-clock duration.
+    Implementation: `Config::epoch_interruption(true)` at engine
+    build; per-instance `Store::set_epoch_deadline` + a spawned
+    tokio task that sleeps for the deadline then calls
+    `engine.increment_epoch()`; JoinHandle stored on
+    `WasmtimeInstance` so a normal-completing instance's `Drop`
+    aborts the still-pending timer (no stray increments). Stores
+    without a deadline set `set_epoch_deadline(u64::MAX)` so
+    another store's timer firing doesn't spuriously trap them.
+    New conformance check `limits.execution_deadline_traps_infinite_spin`
+    instantiates an inline WAT `(loop $l br $l)` component with a
+    250 ms deadline; the check passes when `call_export("spin")`
+    returns a Trap/Internal error within 5 s (20× buffer catches
+    off-by-far bugs without hanging CI). Both adapters pass 26
+    conformance checks; differential equivalence maintained. The
+    two most-load-bearing declared capabilities
+    (`wasmos:resource-limits`, `wasmos:epoch-interruption`) now
+    fully match their implementation reality.
 - **Phase 7** — Differential testing across LTS + edge.
 
 ## Consequences

@@ -60,6 +60,25 @@ pub fn add_component() -> Bytes {
     Bytes::from(wat::parse_str(wat).expect("wat::parse_str on add component"))
 }
 
+/// A component whose exported `spin()` runs an infinite core-Wasm
+/// loop — used to verify the `wasmos:epoch-interruption` capability
+/// actually enforces
+/// [`wasmos_runtime_api::ExecutionLimits::execution_deadline`]. A
+/// runtime that honours the deadline traps the guest during the
+/// spin, surfacing to the caller as an error rather than hanging.
+pub fn infinite_spin_component() -> Bytes {
+    let wat = r#"
+        (component
+          (core module $m
+            (func (export "spin")
+              (loop $l br $l)))
+          (core instance $i (instantiate $m))
+          (func (export "spin")
+            (canon lift (core func $i "spin"))))
+    "#;
+    Bytes::from(wat::parse_str(wat).expect("wat::parse_str on infinite-spin component"))
+}
+
 /// A component whose core module tries to grow linear memory by
 /// `pages` (each page is 64 KiB) — the guest-visible export
 /// `grow(u32) -> s32` returns the previous page count on success or

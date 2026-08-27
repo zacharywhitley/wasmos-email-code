@@ -27,11 +27,27 @@ pub(crate) struct WasmtimeInstance {
     /// The raw component instance. Used by [`Self::call_export`] for
     /// dynamic export lookup.
     pub(crate) raw: Instance,
+    /// Handle to the background task that will fire
+    /// `engine.increment_epoch()` when the caller's
+    /// `ExecutionLimits::execution_deadline` elapses. `None` when no
+    /// deadline was configured. The Drop impl aborts the task, so
+    /// if the guest finishes normally before the deadline the timer
+    /// never fires — no stray increments after the instance is
+    /// gone.
+    pub(crate) deadline_timer: Option<tokio::task::JoinHandle<()>>,
     /// Present only when the guest exports the wasip2 Command world.
     /// Populated at instantiation time so `call_wasi_command` can
     /// surface a MissingImport error cleanly if the guest doesn't
     /// implement the Command world.
     pub(crate) command: Option<Command>,
+}
+
+impl Drop for WasmtimeInstance {
+    fn drop(&mut self) {
+        if let Some(handle) = self.deadline_timer.take() {
+            handle.abort();
+        }
+    }
 }
 
 #[async_trait]

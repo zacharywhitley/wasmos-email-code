@@ -27,5 +27,10 @@ bytes = { workspace = true }
 # `async-trait` because we call async Runtime trait methods.
 async-trait = "0.1"
 
+# `tokio::time::timeout` bounds the execution_deadline check so a
+# broken adapter fails loudly rather than hanging CI on an infinite
+# loop. Feature footprint minimised — the check needs `time` only.
+tokio = { workspace = true, features = ["time"] }
+
 [lints]
 workspace = true

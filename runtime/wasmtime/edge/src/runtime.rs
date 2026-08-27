@@ -139,6 +139,14 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
     };
     cfg.cranelift_opt_level(opt);
 
+    // Epoch interruption — enable at engine build time. Individual
+    // stores opt in per-instance via `set_epoch_deadline` +
+    // `epoch_deadline_trap` in `Runtime::instantiate` when the
+    // caller's `ExecutionLimits::execution_deadline` is `Some(_)`.
+    // Cheap when unused; the `wasmos:epoch-interruption` capability
+    // declaration in `default_capabilities()` is truthful.
+    cfg.epoch_interruption(true);
+
     // WasmGC — enabled unconditionally to match the workspace's
     // `gc, gc-drc` feature pins. Wasmos uses it; other consumers
     // ignore it. Zero cost when unused.
@@ -357,14 +365,50 @@ impl Runtime for WasmtimeEdgeRuntime {
                 .map_err(|e| internal(e, Some("set_fuel")))?;
         }
 
-        // TODO(phase-7, workload=cognition): `execution_deadline`
-        // wiring needs a background timer that periodically calls
-        // `engine.increment_epoch()`. Deferred to a specific
-        // workload — cognition + girder's actor scheduler are the
-        // obvious drivers. The `epoch_interruption` capability is
-        // declared but currently unenforced; conformance will need
-        // to grow a Skipped check that says so honestly.
-        let _ = effective_limits.execution_deadline;
+        // Execution deadline — the `wasmos:epoch-interruption`
+        // capability is declared in `default_capabilities()`; this
+        // is where it's actually enforced. Pattern:
+        //
+        //   1. Enable trap-on-deadline on this store.
+        //   2. Configure a deadline of 1 epoch tick from now.
+        //   3. Spawn a per-store tokio task that sleeps for the
+        //      configured duration then calls
+        //      `engine.increment_epoch()` — bumping the epoch
+        //      trips the store's next epoch check into a trap.
+        //   4. Store the JoinHandle on the WasmtimeInstance so
+        //      dropping the instance aborts a pending timer that
+        //      hasn't fired yet — no stray increments after the
+        //      guest completes normally.
+        //
+        // Cross-instance interference: a fired timer increments the
+        // engine-global epoch, which affects every store on that
+        // engine. Stores with NO deadline never call
+        // `set_epoch_deadline`, so their epoch checks pass through.
+        // Stores with a deadline of their own may trip early if
+        // ordering is unlucky; that's a Phase 7-follow-up bounded-
+        // window scheduler concern, not blocking today.
+        //
+        // Because `epoch_interruption(true)` is enabled at the
+        // engine level (see `build_engine`), EVERY store must set an
+        // epoch deadline — the default is 0, which means "trap on
+        // the next epoch increment." A store with no configured
+        // deadline would then trap the instant any OTHER store's
+        // deadline timer fires. We defuse the interference by
+        // setting `u64::MAX` on no-deadline stores: they'll never
+        // reach their trap threshold even if the engine epoch
+        // increments many times over the store's lifetime.
+        let deadline_timer = if let Some(deadline) = effective_limits.execution_deadline {
+            store.epoch_deadline_trap();
+            store.set_epoch_deadline(1);
+            let engine_clone = self.engine.clone();
+            Some(tokio::spawn(async move {
+                tokio::time::sleep(deadline).await;
+                engine_clone.increment_epoch();
+            }))
+        } else {
+            store.set_epoch_deadline(u64::MAX);
+            None
+        };
 
         // Two-phase instantiate: first the raw component (needed by
         // `call_export`'s dynamic path); then attempt the wasip2
@@ -401,6 +445,7 @@ impl Runtime for WasmtimeEdgeRuntime {
             store,
             raw: raw_instance,
             command,
+            deadline_timer,
         })))
     }
 }
