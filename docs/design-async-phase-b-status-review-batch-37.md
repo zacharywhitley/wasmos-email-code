@@ -379,3 +379,44 @@ the batch stays clean of the memory-consultation ledger.
 - Design commit: `039273d`.
 - Skeleton commit: `a0df1b9`.
 - Batch 36 (baseline for this memo): `fc8dae5` (Task #6 formal closure).
+
+## §11 Closure (batch 38 — formal acceptance)
+
+On merge of this memo's follow-on closure arc (batch 38, branch
+`chore/task-5-closure`, baseline `main` at `7f5c261`), Task #5 (Phase B
+PR 6 CI parent) is formally declared **completed**. Batch 37's §9
+recommendation — Path C — is accepted without modification.
+
+- **Path C formally accepted.** Task #5 and Task #19 share an identical
+  title ending "(design + skeleton)"; Task #19's landing at anchor
+  `de43839` delivered exactly the two artefacts named in the shared
+  title — the 204-LOC design (`docs/design-async-phase-b-pr6-browser-
+  ci.md`) plus the 86-LOC feature-gated skeleton
+  (`tests/asyncify-browser.rs`). Task #5 is the parent bucket, closable
+  on the child's landing.
+
+- **PR-6-runtime work reclassified.** The remaining Phase B PR 6 runtime
+  scope (`.github/workflows/browser-ci.yml`, Playwright wrapper page,
+  root-level `package.json` for `npx playwright install`, browser-blob
+  cache setup, matrix-green validation) is reclassified as follow-up
+  micro-arc "PR 6 runtime — Playwright harness +
+  `.github/workflows/browser-ci.yml`" (future Task #NN-D successor of
+  #5). Genuinely un-executable in-session — requires real cloud runners
+  for matrix validation and repo-admin write to `.github/workflows/`,
+  neither of which is exercisable from a local doc-only worktree.
+
+- **Sibling-parent close-out symmetry.** Batch 36 (merge `fc8dae5`,
+  `docs/design-async-phase-c-status-review-batch-35.md` §12) closed
+  Task #6 (Phase C P3 async ABI parent) under Path D; this batch-38 arc
+  closes the sibling parent Task #5 under Path C. The session reaches a
+  clean full-parent close-out state — no `in_progress` parent tasks
+  remain.
+
+- **Session-tree drift remains open.** The `examples/wasmos-browser/*`
+  drift housekeeping (§5 confirmed scope-orthogonal to Task #5; batch 36
+  §12 item 5 already scoped it as its own arc) is **not** gated by this
+  closure and belongs to its own future housekeeping micro-arc.
+
+- **Baseline invariant.** `cargo test -q` remains at 434/0/0 across the
+  batch-38 acceptance. No source, fixture, snapshot, or CI-config edits;
+  memo §11 addition only.
