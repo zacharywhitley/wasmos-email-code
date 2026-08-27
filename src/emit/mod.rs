@@ -1239,9 +1239,29 @@ mod tests {
         // ── Cluster E: `JS_P3_*` prelude gates (positive)
         pub use super::catalog_common::JS_P3_WAITABLES_TOKEN;
 
+        // ── Cluster F: scheduler-bridge method call prefixes (C5a/C5b
+        //    top-level async lift/lower dispatch). Batch 31 lift of the
+        //    batch-28 §5 candidate triple. See
+        //    docs/design-async-phase-c-async-present-cluster-f.md.
+        //
+        //    `SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK` is a fixture-40-
+        //    specific compound literal (analog of Cluster C's
+        //    `LOOKUP_TASK_RETURN_DISPATCH_IDX0`) — the `"do-work"` tail
+        //    is fixture data, but the drift-sensitive canonical prefix
+        //    `_scheduler.callAsyncExport(_instance.exports[` is what
+        //    the constant protects, and the exact same literal recurs
+        //    verbatim across three witnesses on main. The other two
+        //    constants are open call-site prefixes.
+        pub const SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK: &str =
+            "_scheduler.callAsyncExport(_instance.exports[\"do-work\"]";
+        pub const SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX: &str =
+            "_scheduler.futureNewFromPromise(";
+        pub const SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX: &str =
+            "_scheduler.streamNewFromAsyncIterable(";
+
         /// The complete canonical catalog. Any new async-present-
         /// required string must land here before any witness may assert
-        /// against it. Order is groupwise (A→E) but not load-bearing.
+        /// against it. Order is groupwise (A→F) but not load-bearing.
         pub const ALL: &[&str] = &[
             // A
             BRIDGE_ENDPOINT_TOKEN,
@@ -1268,6 +1288,10 @@ mod tests {
             BEGIN_HOST_IMPORT_ASYNC_ARROW,
             // E
             JS_P3_WAITABLES_TOKEN,
+            // F
+            SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK,
+            SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX,
+            SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX,
         ];
     }
 
@@ -1305,6 +1329,11 @@ mod tests {
         "p3_c6j_composed_async_fixture_48_snapshot_emits_string_bridge_site",
         "p3_c6h_composed_async_fixture_49_snapshot_emits_error_context_bridge_site",
         "p3_c6k_composed_async_fixture_49_snapshot_emits_list_handle_string_bridge_site",
+        // Batch 31 — Cluster F scheduler-bridge method call prefixes.
+        "p3_c5a_async_export_wrapper_uses_call_async_export",
+        "p3_c5b_import_wrapper_uses_scheduler_future_bridge_for_fixture_40",
+        "p3_c5b_import_wrapper_uses_scheduler_stream_bridge",
+        "p3_c6b_option_b_invariant_preserved_wrap_site_text_unchanged",
     ];
 
     #[test]
@@ -1979,6 +2008,8 @@ mod tests {
     fn p3_c5a_async_export_wrapper_uses_call_async_export() {
         // Fixture 40's `do-work` export must call scheduler.callAsyncExport,
         // not the legacy `_liftFuture(_instance.exports["do-work"]())`.
+        // Batch 31 — needle sourced from async_present_catalog Cluster F.
+        use async_present_catalog::SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK;
         let js = emit_js(
             r#"
                 package local:demo;
@@ -1990,8 +2021,8 @@ mod tests {
             "w",
         );
         assert!(
-            js.contains("_scheduler.callAsyncExport(_instance.exports[\"do-work\"]"),
-            "expected callAsyncExport dispatch for async export, got:\n{js}"
+            js.contains(SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK),
+            "expected callAsyncExport dispatch `{SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK}` for async export, got:\n{js}"
         );
         // The legacy inline lift-and-return shape must be gone for this export.
         assert!(
@@ -2035,6 +2066,8 @@ mod tests {
     fn p3_c5b_import_wrapper_uses_scheduler_future_bridge_for_fixture_40() {
         // Same WIT shape as tests/fixtures/40-future-scalar.wit — the
         // only async fixture with a top-level future<T> import at C5b.
+        // Batch 31 — needle sourced from async_present_catalog Cluster F.
+        use async_present_catalog::SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX;
         let js = emit_js(
             r#"
                 package local:demo;
@@ -2046,8 +2079,8 @@ mod tests {
             "w",
         );
         assert!(
-            js.contains("_scheduler.futureNewFromPromise("),
-            "expected scheduler-side future bridge in import wrapper, got:\n{js}"
+            js.contains(SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX),
+            "expected scheduler-side future bridge `{SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX}` in import wrapper, got:\n{js}"
         );
         // Fixture 40 has exactly one top-level future<u32> import — no
         // top-level `return _lowerFuture(...)` call should survive.
@@ -2065,6 +2098,8 @@ mod tests {
     fn p3_c5b_import_wrapper_uses_scheduler_stream_bridge() {
         // Fixture 41 (stream<u8>) only has an export; construct a shape
         // with a top-level stream<u8> IMPORT to exercise the C5b swap.
+        // Batch 31 — needle sourced from async_present_catalog Cluster F.
+        use async_present_catalog::SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX;
         let js = emit_js(
             r#"
                 package local:demo;
@@ -2075,8 +2110,8 @@ mod tests {
             "w",
         );
         assert!(
-            js.contains("_scheduler.streamNewFromAsyncIterable("),
-            "expected scheduler-side stream bridge in import wrapper, got:\n{js}"
+            js.contains(SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX),
+            "expected scheduler-side stream bridge `{SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX}` in import wrapper, got:\n{js}"
         );
         // As above: JS_RUNTIME `function _lowerStream` stays live for
         // aggregate positions; assert on the wrapper's return-statement
@@ -2223,7 +2258,12 @@ mod tests {
         // alongside the existing C5a _scheduler binding.
         // Batch 28 — scheduler-map needles sourced from
         // async_present_catalog.
-        use async_present_catalog::{SCHEDULERS_MAP_NEW, SCHEDULERS_SET_UNDERSCORE_INSTANCE};
+        // Batch 31 — Cluster F callAsyncExport wrap-site needle also
+        // sourced from async_present_catalog.
+        use async_present_catalog::{
+            SCHEDULERS_MAP_NEW, SCHEDULERS_SET_UNDERSCORE_INSTANCE,
+            SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK,
+        };
         let js = emit_js(
             r#"
                 package local:demo;
@@ -2245,8 +2285,8 @@ mod tests {
         // Option B: existing C5a wrapper text is byte-identical — no
         // rewrite of `_scheduler.callAsyncExport(...)` at C6a.
         assert!(
-            js.contains("_scheduler.callAsyncExport(_instance.exports[\"do-work\"]"),
-            "wrapper must still call _scheduler.callAsyncExport (Option B), got:\n{js}"
+            js.contains(SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK),
+            "wrapper must still call `{SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK}` (Option B), got:\n{js}"
         );
     }
 
@@ -2399,15 +2439,19 @@ mod tests {
 
     #[test]
     fn p3_c6b_option_b_invariant_preserved_wrap_site_text_unchanged() {
+        // Batch 31 — needles sourced from async_present_catalog Cluster F.
+        use async_present_catalog::{
+            SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK, SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX,
+        };
         let js = emit_js(P3_C6B_ASYNC_FIXTURE_WIT, "w");
         // C5a/C5b wrap-site TEXT is byte-identical (Option B fence #6).
         assert!(
-            js.contains("_scheduler.callAsyncExport(_instance.exports[\"do-work\"]"),
-            "wrap-site callAsyncExport text drifted, got:\n{js}"
+            js.contains(SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK),
+            "wrap-site callAsyncExport text drifted from `{SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK}`, got:\n{js}"
         );
         assert!(
-            js.contains("_scheduler.futureNewFromPromise("),
-            "wrap-site futureNewFromPromise text drifted, got:\n{js}"
+            js.contains(SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX),
+            "wrap-site futureNewFromPromise text drifted from `{SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX}`, got:\n{js}"
         );
     }
 
@@ -8795,7 +8839,7 @@ mod tests {
     /// Expected size of `async_present_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 20;
+    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 23;
 
     #[test]
     fn p3_async_present_catalog_meta_witness() {
@@ -8849,6 +8893,10 @@ mod tests {
             cat::SYNC_ARROW_PRODUCE_PACK,
             cat::BEGIN_HOST_IMPORT_ASYNC_ARROW,
             cat::JS_P3_WAITABLES_TOKEN,
+            // Batch 31 — Cluster F.
+            cat::SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK,
+            cat::SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX,
+            cat::SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX,
         ] {
             assert!(
                 cat::ALL.contains(&c),
@@ -9350,6 +9398,19 @@ mod tests {
                 async_present_catalog::BEGIN_HOST_IMPORT_ASYNC_ARROW,
             ),
             ("JS_P3_WAITABLES_TOKEN", async_present_catalog::JS_P3_WAITABLES_TOKEN),
+            // Batch 31 — Cluster F.
+            (
+                "SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK",
+                async_present_catalog::SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK,
+            ),
+            (
+                "SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX",
+                async_present_catalog::SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX,
+            ),
+            (
+                "SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX",
+                async_present_catalog::SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX,
+            ),
         ];
 
         // Sanity-check that the reverse-map enumerations match each
