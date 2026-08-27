@@ -184,9 +184,9 @@ fn composed_async_scalar_u32_round_trip() {
 /// This test is NOT `#[ignore]`. It runs on every `cargo test`
 /// and prevents regression of the topological ordering pass on
 /// fixtures whose core modules import real canon P3 intrinsics.
-/// Un-ignoring `composed_async_scalar_u32_round_trip` waits for
-/// C8-wat-fixup (see `docs/design-async-phase-c8-emit-fixup.md`
-/// §Q3 un-ignore matrix).
+/// Un-ignoring `composed_async_scalar_u32_round_trip` was completed
+/// via C8-wat-fixup + the C8-runtime-fixup-{1,2,...} cascade (see
+/// `docs/design-async-phase-c8-emit-fixup.md` §Q3 un-ignore matrix).
 #[test]
 fn composed_async_scalar_u32_transpile_ok() {
     let wasm_path = manifest_dir().join("tests/fixtures/wasm/45-runtime.wasm");
@@ -209,8 +209,8 @@ fn composed_async_scalar_u32_transpile_ok() {
     );
     // Sanity guardrails on the emitted JS — refute a silent
     // regression that would strip the _bridgeEndpoint call site or
-    // scheduler-per-instance registration. Same shape as the (still-
-    // #[ignore]d) round-trip test's guardrails.
+    // scheduler-per-instance registration. Same shape as the
+    // (formerly #[ignore]d, now live) round-trip test's guardrails.
     let js = result.unwrap();
     assert!(
         js.contains("_bridgeEndpoint(_schedulers,"),
@@ -225,16 +225,17 @@ fn composed_async_scalar_u32_transpile_ok() {
 }
 
 // Phase C C8-stacking-a POST-VERIFY OUTCOME (see design §11): both new
-// tests share the C8 round-trip's blocker on C8-runtime-fixup-1. The
-// transpile-ok sibling runs unconditionally and locks:
+// tests originally shared the C8 round-trip's blocker on C8-runtime-fixup-1.
+// The transpile-ok sibling runs unconditionally and locks:
 //   * imported-memory core-instance topology is compatible with
 //     the C8-emit-fixup topological pass (fresh coverage — the
 //     C6g Layer-1 tests anchor only on the stub 46 fixture);
 //   * RecordPod elemDesc emission (C6g/C6i arms) survives the
 //     runtime WAT's additional memory-host modules.
-// The round-trip sibling is #[ignore]d until C8-runtime-fixup-1
-// resolves the BigInt defect; that arc will un-ignore BOTH tests
-// (scalar + POD-aggregate) atomically since they share the blocker.
+// The round-trip sibling was previously #[ignore]d pending C8-runtime-fixup-1;
+// that arc (and its C8-runtime-fixup-2 follow-on) landed and both tests
+// (scalar + POD-aggregate) were un-ignored atomically since they shared the
+// blocker.
 
 #[test]
 fn composed_async_record_pod_round_trip() {
@@ -357,11 +358,12 @@ fn composed_async_record_pod_transpile_ok() {
 // sibling of the 46-runtime pair. First runtime fixture where the
 // C6i-guarded elemDesc.size diverges from the `?? 8` fallback in
 // _bridgeEndpoint (allocates 12 bytes instead of 8; copies 12 bytes
-// instead of 8). The round-trip sibling is #[ignore]d until Task #45
-// (C8-runtime-fixup-2) resolves the `task.return in state 0` defect
-// surfaced after C8-runtime-fixup-1 resolved the BigInt defect; that
-// arc will un-ignore all three round-trip tests (scalar + 8-byte POD
-// + 12-byte POD) atomically since they share the blocker.
+// instead of 8). The round-trip sibling was previously #[ignore]d
+// pending Task #45 (C8-runtime-fixup-2), which resolved the
+// `task.return in state 0` defect surfaced after C8-runtime-fixup-1
+// resolved the BigInt defect; that arc un-ignored all three round-trip
+// tests (scalar + 8-byte POD + 12-byte POD) atomically since they
+// shared the blocker.
 
 #[test]
 fn composed_async_record_12_round_trip() {
