@@ -5865,6 +5865,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-runtime-conformance"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "wasmos-runtime-api",
+ "wat",
+]
+
+[[package]]
 name = "wasmos-runtime-provider"
 version = "0.1.0"
 dependencies = [
@@ -5883,6 +5893,7 @@ dependencies = [
  "bytes",
  "tokio",
  "wasmos-runtime-api",
+ "wasmos-runtime-conformance",
  "wasmtime",
  "wasmtime-wasi",
  "wat",

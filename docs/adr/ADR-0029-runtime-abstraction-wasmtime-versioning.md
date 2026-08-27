@@ -258,6 +258,29 @@ skeleton is:
     reach the abstraction.
 - **Phase 3** — Extract runtime-independent conformance suite from
   the initial adapter.
+  - **Phase 3a (2026-08-26): conformance-suite scaffold landed** at
+    `runtime/conformance/`. `wasmos-runtime-conformance` exposes one
+    public function — `pub async fn run_conformance<R: Runtime>(runtime: &R)
+    -> ConformanceReport` — that runs 20 category checks
+    (metadata × 6, capabilities × 3, compilation × 4, instantiation × 3,
+    invocation × 1, boundary × 3). Every adapter runs the same suite;
+    the LTS adapter's `tests/conformance.rs` invokes it, and both
+    calls pass. Structured [`ConformanceReport`] with per-check
+    `Passed / Failed(msg) / Skipped(msg)` outcomes; suite-level
+    `all_passed()` treats a skip as a failure (silent coverage-drop
+    is a bigger risk than a loud failure).
+    The conformance crate has zero wasmtime deps in its resolved
+    graph — the executable specification is itself an example of the
+    architectural invariant holding.
+  - **Phase 3b (next): positive-path fixtures.** Build
+    `runtime/fixtures/` — a cargo-component-based test-guest crate
+    tree producing real wasip2 Command / WASI-heavy / async guests
+    once. Grows the conformance suite from 20 checks to ~35+ with
+    positive-path coverage (a Command guest that runs to Ok, a
+    filesystem guest that reads a preopen file, an async guest that
+    yields). Deferred here because cargo-component adds toolchain
+    dependencies that shouldn't be a prerequisite to run the
+    negative-path suite CI already validates against.
 - **Phase 4** — Migrate wasmos services incrementally (simple →
   standard-component-calls → WASI-heavy → async → cognition →
   continuity → FijiVM → native integrations); remove each service's

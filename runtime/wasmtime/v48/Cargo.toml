@@ -76,6 +76,10 @@ async-trait = "0.1"
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 # wat for constructing minimal component fixtures inline in tests.
 wat = { workspace = true }
+# The runtime-independent executable specification (ADR-0029 §6.4).
+# Any adapter that claims wasmos-runtime-api conformance MUST pass
+# this suite; the adapter's own test binary runs it.
+wasmos-runtime-conformance = { workspace = true }
 
 [lints]
 workspace = true

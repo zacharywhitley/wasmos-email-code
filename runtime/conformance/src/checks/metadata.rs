@@ -1,0 +1,86 @@
+//! `metadata.*` checks — runtime identity + the three independent
+//! version dimensions (ADR section 11, 14, 38).
+
+use wasmos_runtime_api::Runtime;
+
+use crate::report::{ConformanceReport, Outcome};
+
+/// Run every metadata check against `runtime` and append to `report`.
+pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    reports_nonzero_api_version(runtime, report);
+    reports_nonempty_implementation_name(runtime, report);
+    reports_nonempty_implementation_version(runtime, report);
+    reports_nonempty_adapter_identity(runtime, report);
+    reports_component_model_capability(runtime, report);
+    reports_wasi_p2_capability(runtime, report);
+}
+
+fn reports_nonzero_api_version<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    let outcome = if runtime.metadata().api_version.get() >= 1 {
+        Outcome::Passed
+    } else {
+        Outcome::Failed(format!(
+            "api_version must be >= 1 (starts at 1 per ADR section 11.1); got {}",
+            runtime.metadata().api_version
+        ))
+    };
+    report.record("metadata.reports_nonzero_api_version", outcome);
+}
+
+fn reports_nonempty_implementation_name<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    let outcome = if !runtime.metadata().implementation.is_empty() {
+        Outcome::Passed
+    } else {
+        Outcome::Failed("implementation name is empty".to_string())
+    };
+    report.record("metadata.reports_nonempty_implementation_name", outcome);
+}
+
+fn reports_nonempty_implementation_version<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let outcome = if !runtime.metadata().implementation_version.is_empty() {
+        Outcome::Passed
+    } else {
+        Outcome::Failed("implementation_version is empty".to_string())
+    };
+    report.record("metadata.reports_nonempty_implementation_version", outcome);
+}
+
+fn reports_nonempty_adapter_identity<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    let outcome = if !runtime.metadata().adapter.is_empty() {
+        Outcome::Passed
+    } else {
+        Outcome::Failed("adapter identity is empty".to_string())
+    };
+    report.record("metadata.reports_nonempty_adapter_identity", outcome);
+}
+
+fn reports_component_model_capability<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    let cap = wasmos_runtime_api::capability::well_known::WASM_COMPONENT_MODEL;
+    let outcome = if runtime.metadata().capabilities().contains(&cap) {
+        Outcome::Passed
+    } else {
+        Outcome::Failed(
+            "runtime must declare wasm:component-model (universal per Phase 0 inventory)"
+                .to_string(),
+        )
+    };
+    report.record("metadata.reports_component_model_capability", outcome);
+}
+
+fn reports_wasi_p2_capability<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    let cap = wasmos_runtime_api::capability::well_known::WASI_P2;
+    let outcome = if runtime.metadata().capabilities().contains(&cap) {
+        Outcome::Passed
+    } else {
+        // wasip3-only edge builds might legitimately drop p2, but at
+        // Phase 3 no such runtime exists — so treat as fail. Revisit
+        // if that changes.
+        Outcome::Failed(
+            "runtime must declare wasi:p2 (universally required per Phase 0 inventory)".to_string(),
+        )
+    };
+    report.record("metadata.reports_wasi_p2_capability", outcome);
+}
