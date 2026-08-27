@@ -319,32 +319,42 @@ impl Runtime for WasmtimeV48Runtime {
         // can .await.
         let mut store = wasmtime::Store::new(&self.engine, host_state);
 
-        // Attempt to instantiate as a wasip2 Command. If the guest
-        // does not export the Command world, `Command::instantiate_async`
-        // fails; we fall back to a plain instantiate so the caller
-        // still gets an `Instance` handle they can use for future
-        // non-Command invoke methods.
+        // Two-phase instantiate: first the raw component (needed by
+        // `call_export`'s dynamic path); then attempt the wasip2
+        // Command binding on top of that (needed by
+        // `call_wasi_command`). The raw path always succeeds if the
+        // component's imports match the linker; the Command path
+        // additionally requires the guest to export the Command
+        // world.
         //
-        // TODO(phase-3, workload=generic-invoke): once
-        // `Instance::call_export` (or similar) lands, the fallback
-        // will actually be useful. For Phase 2b, an Instance without
-        // a Command binding can be constructed but only
-        // `call_wasi_command` is defined on it, which surfaces
-        // MissingImport cleanly.
-        let command =
-            match wasmtime_wasi::p2::bindings::Command::instantiate_async(
-                &mut store,
-                wt_component,
-                &linker,
-            )
+        // If the raw instantiate itself fails, that's a real
+        // Instantiation error — surface it.
+        let raw = wasmtime::component::Linker::<AdapterHostState>::new(&self.engine);
+        // Reuse the wasi-wired `linker` we already built above for
+        // the raw instantiate; the fresh `raw` binding above is just
+        // there to explain the pattern in comment. Discard.
+        let _ = raw;
+
+        let raw_instance = linker
+            .instantiate_async(&mut store, wt_component)
             .await
-            {
-                Ok(command) => Some(command),
-                Err(_) => None,
-            };
+            .map_err(instantiation)?;
+
+        // Now attempt the Command binding. `Command::new` is the
+        // "unwrap a pre-instantiated component as a Command" path;
+        // it succeeds iff the guest exports the Command world.
+        // A non-Command guest gives us `None` and we keep the raw
+        // instance — call_wasi_command surfaces MissingImport
+        // cleanly; call_export still works.
+        let command = wasmtime_wasi::p2::bindings::Command::new(&mut store, &raw_instance).ok();
 
         let name = component.name().to_string();
-        Ok(Instance::from_impl(Box::new(WasmtimeInstance { name, store, command })))
+        Ok(Instance::from_impl(Box::new(WasmtimeInstance {
+            name,
+            store,
+            raw: raw_instance,
+            command,
+        })))
     }
 }
 

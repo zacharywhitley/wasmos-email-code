@@ -256,6 +256,26 @@ skeleton is:
     once; (d) growing `Instance` with typed export invocation +
     resource-passing surface as later workloads (Cognition, FijiVM)
     reach the abstraction.
+  - **Phase 4-preflight (2026-08-26): `Value` + `Instance::call_export`
+    landed** at `runtime/api/src/value.rs` +
+    `runtime/wasmtime/v48/src/{value,instance,runtime}.rs`. Portable
+    `Value` type (unit / bool / signed-and-unsigned ints of every
+    WIT width / f32 / f64 / char / string / list / record / tuple /
+    variant / enum / option / result / flags — every non-resource
+    WIT value shape). `Instance::call_export(&mut self, name, args)`
+    dynamically invokes an exported function; wasmtime 48's Val
+    variants `Map` / `Future` / `Stream` / `ErrorContext` /
+    `FixedLengthList` are explicitly rejected with a Compilation
+    error naming the WIT concept so a future reader knows what
+    Value variant to add. Runtime::instantiate refactored to a
+    two-phase pattern: raw `linker.instantiate_async` first (fails
+    cleanly on cross-engine handles), then best-effort
+    `Command::new` on top for the wasi:cli/run path. Conformance
+    suite grew from 20 to 23 checks (3 new positive-path
+    invocation.call_export_* checks). This unblocks Phase 4
+    migrations — every remaining wasmtime consumer that uses
+    `wasmtime::component::Val` (the wasmos-runtime conversions.rs
+    module alone has 93 sites) now has a landing zone.
 - **Phase 3** — Extract runtime-independent conformance suite from
   the initial adapter.
   - **Phase 3a (2026-08-26): conformance-suite scaffold landed** at

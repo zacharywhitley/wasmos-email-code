@@ -44,6 +44,7 @@ mod error;
 mod host_state;
 mod instance;
 mod runtime;
+mod value;
 
 pub use runtime::WasmtimeV48Runtime;
 

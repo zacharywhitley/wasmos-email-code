@@ -8,6 +8,7 @@ use crate::config::CompileOptions;
 use crate::context::ExecutionContext;
 use crate::error::RuntimeResult;
 use crate::metadata::RuntimeMetadata;
+use crate::value::Value;
 
 /// The wasmos runtime. One instance per adapter build; consumers
 /// hold it behind an `Arc` and share it across tasks.
@@ -109,6 +110,44 @@ impl Instance {
     pub async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>> {
         self.inner.call_wasi_command().await
     }
+
+    /// Dynamically call an exported function by name, passing
+    /// [`Value`] arguments and receiving [`Value`] results.
+    ///
+    /// This is the ADR §7 "operation, not machinery" surface — the
+    /// analogue of wasmtime's `Func::call` on the component-model
+    /// dynamic path (`wasmtime::component::Val`). Migrating consumers
+    /// from raw wasmtime typically funnel here: any place they had
+    /// `let func = instance.get_func(&mut store, "name").unwrap();
+    /// func.call(&mut store, &[Val::...], &mut results)?;` becomes
+    /// `instance.call_export("name", &[Value::...]).await?`.
+    ///
+    /// ## Naming
+    ///
+    /// `name` follows wasmtime's dotted convention:
+    /// `"foo"` for a root-level export, `"iface#method"` for an
+    /// interface method (e.g. `"wasmos:host/websocket#open"`), and
+    /// dotted paths for nested. Adapters translate to their native
+    /// export-lookup mechanism.
+    ///
+    /// ## Errors
+    ///
+    /// - `RuntimeError::MissingImport` when no export by `name`
+    ///   exists on the instance. (Naming is `MissingImport` per the
+    ///   [`crate::error::MissingImportError`] taxonomy — it covers
+    ///   both host-side missing imports and guest-side missing
+    ///   exports at the same "wire-time cannot resolve a name" level.)
+    /// - `RuntimeError::Trap` when the call succeeds but the guest
+    ///   traps during execution.
+    /// - `RuntimeError::Internal` for other runtime-side failures
+    ///   (value-marshalling mismatch, resource-table exhaustion).
+    pub async fn call_export(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> RuntimeResult<Vec<Value>> {
+        self.inner.call_export(name, args).await
+    }
 }
 
 impl std::fmt::Debug for Instance {
@@ -134,4 +173,9 @@ pub trait InstanceImpl: Send + 'static {
     /// Call the wasip2 `wasi:cli/run/run` export. See
     /// [`Instance::call_wasi_command`].
     async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>>;
+
+    /// Dynamically call an exported function by name. See
+    /// [`Instance::call_export`].
+    async fn call_export(&mut self, name: &str, args: &[Value])
+        -> RuntimeResult<Vec<Value>>;
 }

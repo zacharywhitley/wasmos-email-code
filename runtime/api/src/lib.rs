@@ -51,6 +51,7 @@ pub mod error;
 pub mod metadata;
 pub mod resource;
 pub mod runtime;
+pub mod value;
 pub mod wasi;
 
 // Flat re-exports for the ergonomic surface consumers use most.
@@ -62,6 +63,7 @@ pub use error::{CapabilityError, RuntimeError, RuntimeResult};
 pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 pub use resource::{Resource, ResourceAny, ResourceTable};
 pub use runtime::{Instance, InstanceImpl, Runtime};
+pub use value::Value;
 pub use wasi::{Preopen, WasiEnvironment};
 
 /// The runtime API version this crate implements. Applications declare

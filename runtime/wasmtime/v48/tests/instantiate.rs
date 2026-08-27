@@ -93,20 +93,21 @@ async fn instantiate_without_wasi_is_allowed() {
         .expect("instantiate pure component without wasi");
 }
 
-/// Handles produced by one runtime cannot be passed to another
-/// adapter — the boundary check surfaces a clean error, not a
-/// mysterious wasmtime type mismatch.
+/// A compiled component cannot be instantiated on a runtime whose
+/// engine did not produce it. The two-phase instantiate that landed
+/// in Phase 4-preflight (raw instantiate + optional Command binding)
+/// surfaces this cleanly as `Instantiation` — the wasmtime engine's
+/// own identity check bubbles through the error-translation seam
+/// rather than being swallowed.
 ///
-/// We simulate a "wrong-adapter handle" by constructing two
-/// WasmtimeV48Runtime instances and swapping. In production the
-/// two instances share a wasmtime type identity (they're the same
-/// adapter version), so this test primarily exercises that
-/// `extract_component` doesn't panic — it verifies the downcast
-/// path works when the handle IS from the same adapter. The
-/// cross-adapter rejection path (v48 handle passed to an edge
-/// adapter) will be covered once the edge adapter lands at Phase 6.
+/// The rejection is a wasmtime-level engine-identity mismatch, not
+/// an adapter-level one — the `as_any` downcast still succeeds
+/// because both handles were produced by the same adapter version.
+/// The engine-identity check is what wasmtime enforces at
+/// `Linker::instantiate_async` (see the "cross-`Engine`
+/// instantiation" error text).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cross_runtime_component_handle_still_works() {
+async fn cross_engine_component_handle_rejected() {
     let runtime1 = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine 1");
     let runtime2 = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine 2");
 
@@ -119,18 +120,21 @@ async fn cross_runtime_component_handle_still_works() {
         .await
         .expect("compile on runtime 1");
 
-    // Same-adapter, different-engine: the downcast succeeds (both
-    // are `WasmtimeCompiledComponent`), but wasmtime's own engine-
-    // identity check inside `Command::instantiate_async` would
-    // reject; we fall through to Command = None and the empty
-    // component's call_wasi_command surfaces MissingImport.
-    let mut instance = runtime2
+    let err = runtime2
         .instantiate(&component, ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()))
         .await
-        .expect("instantiate on runtime 2");
+        .expect_err("cross-engine instantiate should fail");
 
-    let err = instance.call_wasi_command().await.expect_err("empty component");
-    matches!(err, RuntimeError::MissingImport(_));
+    match err {
+        RuntimeError::Instantiation(inner) => {
+            assert!(
+                inner.message.contains("cross-`Engine`") || inner.message.contains("Engine"),
+                "instantiation error should name the engine mismatch; got: {}",
+                inner.message
+            );
+        }
+        other => panic!("expected Instantiation, got {other:?}"),
+    }
 }
 
 /// The WasiEnvironment builder API reads cleanly at consumer sites —
