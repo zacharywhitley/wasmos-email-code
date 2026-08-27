@@ -728,6 +728,155 @@ fn try_build_memfull_accepts_list_string_utf16() {
     assert!(plan.requires_memory(), "requires_memory() must be true");
 }
 
+/// R4.N Phase 4 (2026-08-27) — `list<list<u8>>` acceptance under
+/// the memfull entry point. The memfree `try_build` still refuses
+/// (both `list<u8>` and its outer `list<list<u8>>` require memory).
+/// The memfull-enabled `try_build_memfull` accepts and wraps the
+/// inner `LeafKind::ListU8` as `LeafKind::ListList { inner: ListU8 }`
+/// so the mint routes through the memfull helpers.
+///
+/// Fires the common batched-byte-buffer shape (e.g. per-token
+/// byte payloads for a batched tokenizer output).
+#[test]
+fn try_build_memfull_accepts_list_list_u8() {
+    let mut comp = Component::empty(0);
+    let inner_idx = register_list_u8(&mut comp);
+    // list<list<u8>> — outer list over the inner list type.
+    let outer_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(
+        ValType::Ref(inner_idx),
+    )));
+    #[allow(clippy::cast_possible_truncation)]
+    let outer_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(outer_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(outer_idx.0),
+    ));
+    let ft = func_ty(
+        &mut comp,
+        &[("batches", ValType::Ref(outer_idx))],
+        Some(ValType::Prim(PrimValType::U32)),
+    );
+    assert!(
+        MarshalPlan::try_build(&comp, &ft)
+            .expect("plan build never errors on well-typed IR")
+            .is_none(),
+        "memfree try_build must refuse list<list<u8>> — the inner is memfull"
+    );
+    let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+        .expect("plan build never errors on well-typed IR")
+        .expect("R4.N Phase 4: list<list<u8>> now covered by try_build_memfull");
+    assert!(
+        plan.requires_memory(),
+        "list<list<u8>> plan must mark requires_memory() so the mint routes memfull"
+    );
+    assert_eq!(plan.params_flat_width(), 2);
+    assert_eq!(plan.result_flat_width(), 1);
+}
+
+/// R4.N Phase 4 — `list<list<u32>>` acceptance (scalar inner).
+/// Fires shape-vector-per-batch shapes (e.g. `list<list<u32>>` for
+/// N tensor shapes in a batch).
+#[test]
+fn try_build_memfull_accepts_list_list_scalar() {
+    let mut comp = Component::empty(0);
+    // Inner: list<u32>
+    let inner_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Prim(
+        PrimValType::U32,
+    ))));
+    #[allow(clippy::cast_possible_truncation)]
+    let inner_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(inner_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(inner_idx.0),
+    ));
+    // Outer: list<list<u32>>
+    let outer_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(
+        ValType::Ref(inner_idx),
+    )));
+    #[allow(clippy::cast_possible_truncation)]
+    let outer_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(outer_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(outer_idx.0),
+    ));
+    let ft = func_ty(&mut comp, &[("shapes", ValType::Ref(outer_idx))], None);
+    let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+        .expect("plan build never errors")
+        .expect("R4.N Phase 4: list<list<u32>> now covered");
+    assert!(plan.requires_memory());
+    assert_eq!(plan.params_flat_width(), 2);
+}
+
+/// R4.N Phase 4 — `list<list<string>>` acceptance. The outer
+/// `ListList` wraps the inner `ListString(encoding)` so a caller
+/// with per-sample metadata (e.g. a batch of tag lists) round-trips.
+#[test]
+fn try_build_memfull_accepts_list_list_string() {
+    let mut comp = Component::empty(0);
+    // Inner: list<string>
+    let inner_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Prim(
+        PrimValType::String,
+    ))));
+    #[allow(clippy::cast_possible_truncation)]
+    let inner_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(inner_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(inner_idx.0),
+    ));
+    // Outer: list<list<string>>
+    let outer_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(
+        ValType::Ref(inner_idx),
+    )));
+    #[allow(clippy::cast_possible_truncation)]
+    let outer_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(outer_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(outer_idx.0),
+    ));
+    let ft = func_ty(&mut comp, &[("tags", ValType::Ref(outer_idx))], None);
+    let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+        .expect("plan build never errors")
+        .expect("R4.N Phase 4: list<list<string>> now covered");
+    assert!(plan.requires_memory());
+}
+
+/// R4.N Phase 4 — `list<list<list<u8>>>` (fully-recursive nesting)
+/// must refuse cleanly under Phase 4a scope; interpreter takes over.
+/// Regression-guards the Phase 4a → 4b boundary — when 4b lands
+/// (fully-recursive inner), this test's `is_none()` flips to
+/// acceptance and the assertion documents the shift.
+#[test]
+fn try_build_memfull_refuses_list_list_list_at_phase_4a() {
+    let mut comp = Component::empty(0);
+    // Innermost: list<u8>
+    let l0 = register_list_u8(&mut comp);
+    // Middle: list<list<u8>>
+    let l1_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(l0))));
+    #[allow(clippy::cast_possible_truncation)]
+    let l1 = TypeIdx(comp.types.len() as u32);
+    comp.types.push(l1_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(l1.0),
+    ));
+    // Outer: list<list<list<u8>>>
+    let l2_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(l1))));
+    #[allow(clippy::cast_possible_truncation)]
+    let l2 = TypeIdx(comp.types.len() as u32);
+    comp.types.push(l2_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(l2.0),
+    ));
+    let ft = func_ty(&mut comp, &[("triply", ValType::Ref(l2))], None);
+    let refused = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+        .expect("plan build never errors on well-typed IR");
+    assert!(
+        refused.is_none(),
+        "Phase 4a scope limits `list<list<T>>` inner to memfull-list leaves; \
+         fully-recursive `list<list<list<_>>>` must refuse so the interpreter \
+         takes over. When Phase 4b lands, promote this to an acceptance test."
+    );
+}
+
 /// `variant { text(string), count(u32) }` — mixed memfull /
 /// memfree cases join to `[i32 disc, i64 slot0]` (the string's ptr
 /// I32 widens to fit the u32 case's I32 payload joined against the
@@ -1016,6 +1165,22 @@ fn leaf_flat_width_list_family_is_two() {
     );
     assert_eq!(
         leaf_flat_width(&LeafKind::ListString(StringEncoding::Utf16)),
+        2
+    );
+    // R4.N Phase 4 (2026-08-27) list<list<T>> — same 2-slot outer
+    // wire header regardless of what's inside; per-element inner
+    // headers are packed in the heap buffer at `ptr`, not on the
+    // flat wire.
+    assert_eq!(
+        leaf_flat_width(&LeafKind::ListList {
+            inner: alloc::boxed::Box::new(LeafKind::ListU8),
+        }),
+        2
+    );
+    assert_eq!(
+        leaf_flat_width(&LeafKind::ListList {
+            inner: alloc::boxed::Box::new(LeafKind::ListString(StringEncoding::Utf8)),
+        }),
         2
     );
 }

@@ -491,6 +491,56 @@ fn lift_leaf(
             }
             return Ok(ComponentValue::List(out));
         }
+        // R4.N Phase 4 (2026-08-27) `list<list<T>>` — read outer
+        // `[ptr, count]`, then `count * 8` bytes at ptr; for each
+        // 8-byte pair `[inner_ptr, inner_second]` reconstruct the
+        // inner list via the inner leaf's decoder. Phase 4a inner
+        // scope: {ListU8, ListScalar, ListString}. Zero-count fast
+        // path returns `List(Vec::new())`.
+        LeafKind::ListList { inner } => {
+            let ctx = require_mem_ctx(mem_ctx, "list<list<T>>")?;
+            let (ptr, count) = lift_pair_i32(host_results, cursor)?;
+            if count == 0 {
+                return Ok(ComponentValue::List(Vec::new()));
+            }
+            let header_bytes = count.checked_mul(8).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan lift_leaf: list<list<T>> outer header overflows u32".into(),
+                )
+            })?;
+            let header = ctx
+                .engine
+                .memory_read(ctx.memory, u64::from(ptr), u64::from(header_bytes))
+                .map_err(RuntimeError::Engine)?;
+            let mut out = Vec::with_capacity(count as usize);
+            for i in 0..count as usize {
+                let off = i.checked_mul(8).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan lift_leaf: list<list<T>> element offset overflows usize"
+                            .into(),
+                    )
+                })?;
+                let end = off.checked_add(8).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan lift_leaf: list<list<T>> element end overflows usize".into(),
+                    )
+                })?;
+                let slice = header.get(off..end).ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "plan lift_leaf: list<list<T>> element {i} out of buffer \
+                         length {}",
+                        header.len()
+                    ))
+                })?;
+                let mut a = [0u8; 4];
+                a.copy_from_slice(&slice[0..4]);
+                let inner_ptr = u32::from_le_bytes(a);
+                a.copy_from_slice(&slice[4..8]);
+                let inner_second = u32::from_le_bytes(a);
+                out.push(decode_inner_list_from_memory(inner, inner_ptr, inner_second, &ctx)?);
+            }
+            return Ok(ComponentValue::List(out));
+        }
         _ => {}
     }
     let v = host_results.get(*cursor).ok_or_else(|| {
@@ -643,11 +693,125 @@ fn lift_leaf(
         | LeafKind::ListScalar { .. }
         | LeafKind::ListOwn { .. }
         | LeafKind::ListBorrow { .. }
-        | LeafKind::ListString(_) => Err(RuntimeError::Unsupported(
+        | LeafKind::ListString(_)
+        | LeafKind::ListList { .. } => Err(RuntimeError::Unsupported(
             "plan lift_leaf: memfull leaf reached single-slot dispatch path — \
              the top-of-fn early return should have handled it"
                 .into(),
         )),
+    }
+}
+
+/// R4.N Phase 4 (2026-08-27): decode a single inner list element out
+/// of guest memory given its `(inner_ptr, inner_second)` u32 pair.
+/// Mirrors the lift-side logic of [`LeafKind::ListU8`] /
+/// [`LeafKind::ListScalar`] / [`LeafKind::ListString`] — bit-identical
+/// to what those top-level leaves would decode from the same
+/// pair, only sourced from a nested position inside a
+/// `list<list<T>>` outer buffer.
+///
+/// Phase 4a inner scope: {ListU8, ListScalar, ListString}. Plan
+/// builder rejects other kinds at build time; the wildcard is an
+/// invariant break.
+fn decode_inner_list_from_memory(
+    inner: &LeafKind,
+    inner_ptr: u32,
+    inner_second: u32,
+    ctx: &super::MemfullCtx<'_>,
+) -> Result<ComponentValue, RuntimeError> {
+    match inner {
+        LeafKind::ListU8 => {
+            if inner_second == 0 {
+                return Ok(ComponentValue::Bytes(Vec::new()));
+            }
+            let bytes = ctx
+                .engine
+                .memory_read(ctx.memory, u64::from(inner_ptr), u64::from(inner_second))
+                .map_err(RuntimeError::Engine)?;
+            Ok(ComponentValue::Bytes(bytes))
+        }
+        LeafKind::ListScalar {
+            elem_prim,
+            elem_size,
+            ..
+        } => {
+            if inner_second == 0 {
+                return Ok(ComponentValue::List(Vec::new()));
+            }
+            let byte_len = inner_second.checked_mul(*elem_size).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan decode_inner_list: list<T> byte length overflows u32".into(),
+                )
+            })?;
+            let bytes = ctx
+                .engine
+                .memory_read(ctx.memory, u64::from(inner_ptr), u64::from(byte_len))
+                .map_err(RuntimeError::Engine)?;
+            let mut out = Vec::with_capacity(inner_second as usize);
+            for i in 0..inner_second as usize {
+                let off = i.checked_mul(*elem_size as usize).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan decode_inner_list: list<T> element offset overflows usize"
+                            .into(),
+                    )
+                })?;
+                out.push(decode_scalar_at(*elem_prim, &bytes, off)?);
+            }
+            Ok(ComponentValue::List(out))
+        }
+        LeafKind::ListString(encoding) => {
+            if inner_second == 0 {
+                return Ok(ComponentValue::List(Vec::new()));
+            }
+            let header_bytes = inner_second.checked_mul(8).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan decode_inner_list: list<string> header overflows u32".into(),
+                )
+            })?;
+            let header = ctx
+                .engine
+                .memory_read(ctx.memory, u64::from(inner_ptr), u64::from(header_bytes))
+                .map_err(RuntimeError::Engine)?;
+            let mut out = Vec::with_capacity(inner_second as usize);
+            for i in 0..inner_second as usize {
+                let off = i.checked_mul(8).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan decode_inner_list: list<string> element offset overflows"
+                            .into(),
+                    )
+                })?;
+                let end = off.checked_add(8).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan decode_inner_list: list<string> element end overflows".into(),
+                    )
+                })?;
+                let slice = header.get(off..end).ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "plan decode_inner_list: list<string> element {i} out of buffer \
+                         length {}",
+                        header.len()
+                    ))
+                })?;
+                let mut a = [0u8; 4];
+                a.copy_from_slice(&slice[0..4]);
+                let str_ptr = u32::from_le_bytes(a);
+                a.copy_from_slice(&slice[4..8]);
+                let str_tagged = u32::from_le_bytes(a);
+                let s = crate::marshal::load_string_dyn(
+                    ctx.engine,
+                    ctx.memory,
+                    str_ptr,
+                    str_tagged,
+                    *encoding,
+                )?;
+                out.push(ComponentValue::Str(s));
+            }
+            Ok(ComponentValue::List(out))
+        }
+        other => Err(RuntimeError::Unsupported(alloc::format!(
+            "plan decode_inner_list_from_memory: unsupported inner leaf {other:?} — \
+             plan builder should have rejected at build time"
+        ))),
     }
 }
 

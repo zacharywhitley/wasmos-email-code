@@ -367,6 +367,33 @@ pub(super) enum LeafKind {
     /// discipline as [`Self::String`]) so the per-element loop
     /// never has to consult the surface's opt bag at call time.
     ListString(StringEncoding),
+    /// R4.N Phase 4 (2026-08-27): `list<list<T>>` — nested-list
+    /// shape covering the common batched cases: `list<list<u8>>`
+    /// (batched byte buffers), `list<list<T>>` for scalar `T`
+    /// (batched shape vectors etc.), and `list<list<string>>`.
+    ///
+    /// Wire discipline:
+    /// - Outer flat: `[ptr, count]` (2 slots) — same as sibling list
+    ///   variants.
+    /// - Outer heap buffer at `ptr`: `count * 8` bytes at align 4.
+    ///   Each 8-byte entry is a per-element `[inner_ptr, inner_second]`
+    ///   i32 pair — bit-identical to what the `LeafKind::ListU8` /
+    ///   `LeafKind::ListString` / `LeafKind::ListScalar` outer wire
+    ///   emits at the top level.
+    /// - Each `inner_ptr` addresses that element's own realloc'd
+    ///   payload, sized per the inner leaf's convention:
+    ///   `ListU8` → `count` bytes; `ListScalar` → `count * elem_size`
+    ///   bytes at `elem_align`; `ListString` → `count * 8` bytes
+    ///   header (mirroring the top-level `ListString`).
+    ///
+    /// The `inner` box is restricted at plan-build time to one of the
+    /// three variants above; fully-recursive `list<list<list<_>>>`
+    /// falls out to the interpreter until Phase 4b lands. Plan
+    /// builder emits `Ok(false)` for the recursive case so the
+    /// interpreter fallback fires.
+    ListList {
+        inner: alloc::boxed::Box<LeafKind>,
+    },
 }
 
 /// One case's plan-time metadata inside a [`PlanOp::Variant`] frame.
@@ -917,6 +944,45 @@ pub(super) fn push_list_ops(
             }
         }
     }
+    // R4.N Phase 4 (2026-08-27): `list<list<T>>` — before the
+    // scalar-prim classification refuses non-prim inner types,
+    // detect the nested-list shape. Recursively build a sub-plan
+    // for the inner `list<T'>`, extract its resulting single
+    // memfull-list Leaf, and wrap it in `LeafKind::ListList { inner }`.
+    //
+    // Phase 4a scope: inner leaf ∈ {ListU8, ListScalar, ListString}.
+    // Fully-recursive `list<list<list<_>>>` and aggregate-element
+    // inners (list<record<_>>, list<own<T>> nested inside a list,
+    // etc.) refuse cleanly so the interpreter takes over.
+    if let ValType::Ref(idx) = elem_ty {
+        if let Some(td) = resolve_ref_local_or_outer(component, ctx.local_types, *idx) {
+            if let wasmcm_ir::TypeDef::Defined(DefValType::List(inner_ty)) = td {
+                let mut sub: Vec<PlanOp> = Vec::new();
+                if !push_list_ops(component, inner_ty, ctx, &mut sub)? {
+                    return Ok(false);
+                }
+                if sub.len() != 1 {
+                    return Ok(false);
+                }
+                let inner_leaf = match sub.into_iter().next().unwrap() {
+                    PlanOp::Leaf(k) => k,
+                    _ => return Ok(false),
+                };
+                if !matches!(
+                    &inner_leaf,
+                    LeafKind::ListU8
+                        | LeafKind::ListScalar { .. }
+                        | LeafKind::ListString(_)
+                ) {
+                    return Ok(false);
+                }
+                out.push(PlanOp::Leaf(LeafKind::ListList {
+                    inner: alloc::boxed::Box::new(inner_leaf),
+                }));
+                return Ok(true);
+            }
+        }
+    }
     let elem_prim = match elem_ty {
         ValType::Prim(p) => *p,
         ValType::Ref(idx) => {
@@ -985,7 +1051,8 @@ fn ops_require_memory(ops: &[PlanOp]) -> bool {
                 | LeafKind::ListScalar { .. }
                 | LeafKind::ListOwn { .. }
                 | LeafKind::ListBorrow { .. }
-                | LeafKind::ListString(_) => return true,
+                | LeafKind::ListString(_)
+                | LeafKind::ListList { .. } => return true,
                 _ => {}
             },
             PlanOp::Variant { cases, .. } => {
@@ -1403,7 +1470,8 @@ pub(super) const fn leaf_flat_width(k: &LeafKind) -> usize {
         | LeafKind::ListScalar { .. }
         | LeafKind::ListOwn { .. }
         | LeafKind::ListBorrow { .. }
-        | LeafKind::ListString(_) => 2,
+        | LeafKind::ListString(_)
+        | LeafKind::ListList { .. } => 2,
         // R3 memfree leaves — all single-slot.
         LeafKind::Bool
         | LeafKind::S8

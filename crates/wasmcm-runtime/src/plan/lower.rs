@@ -656,6 +656,62 @@ fn lower_leaf(
                 out.push(Value::I32(tagged as i32));
             }
         }
+        // R4.N Phase 4 (2026-08-27) `list<list<T>>` — per outer
+        // element, invoke the INNER leaf's encoder to produce that
+        // element's `(inner_ptr, inner_second)` u32 pair; write both
+        // as little-endian into a running outer header buffer.
+        // Then allocate the outer header (`count * 8` bytes at
+        // align 4), memory-write it, emit `[outer_ptr, outer_count]`.
+        //
+        // Phase 4a scope: inner ∈ {ListU8, ListScalar, ListString}.
+        // The plan builder rejects other inner kinds at build time,
+        // so the exhaustive match below only handles those three.
+        LeafKind::ListList { inner } => {
+            let ctx = require_mem_ctx(mem_ctx, "list<list<T>>")?;
+            let elems = match v {
+                ComponentValue::List(l) => l.as_slice(),
+                other => return Err(mismatch("list<list<T>>", other)),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let count = elems.len() as u32;
+            let header_bytes = count.checked_mul(8).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan lower_leaf: list<list<T>> header byte length overflows u32"
+                        .into(),
+                )
+            })?;
+            let ptr = if count == 0 {
+                0
+            } else {
+                let mut header: Vec<u8> = Vec::with_capacity(header_bytes as usize);
+                for e in elems {
+                    let (inner_ptr, inner_second) =
+                        encode_inner_list_into_memory(inner, e, &ctx)?;
+                    header.extend_from_slice(&inner_ptr.to_le_bytes());
+                    header.extend_from_slice(&inner_second.to_le_bytes());
+                }
+                debug_assert_eq!(
+                    header.len() as u32,
+                    header_bytes,
+                    "list<list<T>> outer header byte length mismatches count * 8"
+                );
+                let p = crate::marshal::call_realloc_dyn(
+                    ctx.engine,
+                    ctx.realloc,
+                    4,
+                    header_bytes,
+                )?;
+                ctx.engine
+                    .memory_write(ctx.memory, u64::from(p), &header)
+                    .map_err(RuntimeError::Engine)?;
+                p
+            };
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                out.push(Value::I32(ptr as i32));
+                out.push(Value::I32(count as i32));
+            }
+        }
         // R4.N Phase 2 (2026-08-14) `list<own<T>>` — per-element
         // remap each `ComponentValue::Own(handle)` through
         // `wire_of_by_id_pub` (id was baked at plan-build time), pack
@@ -906,6 +962,149 @@ fn lower_leaf(
         }
     }
     Ok(())
+}
+
+/// R4.N Phase 4 (2026-08-27): encode a single inner list element
+/// into guest memory and return the `(inner_ptr, inner_second)` u32
+/// pair its outer wire would carry. Mirrors the lower-side logic of
+/// [`LeafKind::ListU8`] / [`LeafKind::ListScalar`] /
+/// [`LeafKind::ListString`] — bit-identical, since a `list<list<T>>`
+/// element's payload IS the exact same payload the top-level leaf
+/// would produce, only written into a heap buffer rather than a flat
+/// `Value` pair.
+///
+/// Phase 4a scope: `inner` MUST be one of the three variants above.
+/// The plan builder rejects other kinds at build time so no `_ =>`
+/// arm reaches production; the wildcard here is an invariant break.
+fn encode_inner_list_into_memory(
+    inner: &LeafKind,
+    v: &ComponentValue,
+    ctx: &MemfullCtx<'_>,
+) -> Result<(u32, u32), RuntimeError> {
+    match inner {
+        LeafKind::ListU8 => {
+            let bytes: Cow<'_, [u8]> = match v {
+                ComponentValue::Bytes(b) => Cow::Borrowed(b.as_slice()),
+                ComponentValue::List(elems) => {
+                    let mut buf = Vec::with_capacity(elems.len());
+                    for e in elems {
+                        let ComponentValue::U8(x) = e else {
+                            return Err(mismatch("list<u8> element", e));
+                        };
+                        buf.push(*x);
+                    }
+                    Cow::Owned(buf)
+                }
+                other => return Err(mismatch("list<u8>", other)),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let count = bytes.len() as u32;
+            let ptr = if count == 0 {
+                0
+            } else {
+                let p = crate::marshal::call_realloc_dyn(ctx.engine, ctx.realloc, 1, count)?;
+                ctx.engine
+                    .memory_write(ctx.memory, u64::from(p), bytes.as_ref())
+                    .map_err(RuntimeError::Engine)?;
+                p
+            };
+            Ok((ptr, count))
+        }
+        LeafKind::ListScalar {
+            elem_prim,
+            elem_size,
+            elem_align,
+        } => {
+            let elems = match v {
+                ComponentValue::List(l) => l.as_slice(),
+                other => return Err(mismatch("list<T>", other)),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let count = elems.len() as u32;
+            let byte_len = count.checked_mul(*elem_size).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan encode_inner_list: list<T> byte length overflows u32".into(),
+                )
+            })?;
+            let ptr = if count == 0 {
+                0
+            } else {
+                let mut buf = Vec::with_capacity(byte_len as usize);
+                for e in elems {
+                    encode_scalar_into(*elem_prim, e, &mut buf)?;
+                }
+                let p = crate::marshal::call_realloc_dyn(
+                    ctx.engine,
+                    ctx.realloc,
+                    *elem_align,
+                    byte_len,
+                )?;
+                ctx.engine
+                    .memory_write(ctx.memory, u64::from(p), &buf)
+                    .map_err(RuntimeError::Engine)?;
+                p
+            };
+            Ok((ptr, count))
+        }
+        LeafKind::ListString(encoding) => {
+            let elems = match v {
+                ComponentValue::List(l) => l.as_slice(),
+                other => return Err(mismatch("list<string>", other)),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let count = elems.len() as u32;
+            let header_bytes = count.checked_mul(8).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan encode_inner_list: list<string> header overflows u32".into(),
+                )
+            })?;
+            let ptr = if count == 0 {
+                0
+            } else {
+                let mut header: Vec<u8> = Vec::with_capacity(header_bytes as usize);
+                for e in elems {
+                    let ComponentValue::Str(s) = e else {
+                        return Err(mismatch("list<string> element", e));
+                    };
+                    let (payload, tagged, align) =
+                        crate::marshal::encode_string(s, *encoding)?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let payload_len = payload.len() as u32;
+                    let str_ptr = if payload_len == 0 {
+                        0
+                    } else {
+                        let p = crate::marshal::call_realloc_dyn(
+                            ctx.engine,
+                            ctx.realloc,
+                            align,
+                            payload_len,
+                        )?;
+                        ctx.engine
+                            .memory_write(ctx.memory, u64::from(p), &payload)
+                            .map_err(RuntimeError::Engine)?;
+                        p
+                    };
+                    header.extend_from_slice(&str_ptr.to_le_bytes());
+                    header.extend_from_slice(&tagged.to_le_bytes());
+                }
+                let p = crate::marshal::call_realloc_dyn(
+                    ctx.engine,
+                    ctx.realloc,
+                    4,
+                    header_bytes,
+                )?;
+                ctx.engine
+                    .memory_write(ctx.memory, u64::from(p), &header)
+                    .map_err(RuntimeError::Engine)?;
+                p
+            };
+            Ok((ptr, count))
+        }
+        other => Err(RuntimeError::Unsupported(alloc::format!(
+            "plan encode_inner_list_into_memory: unsupported inner leaf {other:?} — \
+             plan builder should have rejected at build time"
+        ))),
+    }
 }
 
 /// Extract a [`MemfullCtx`] from `mem_ctx` or surface a diagnostic
