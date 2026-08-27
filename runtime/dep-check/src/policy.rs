@@ -38,6 +38,14 @@ pub const ADAPTER_ALLOWLIST: &[&str] = &[
     // wasmtime operations. Every wasmtime API call in the workspace
     // eventually funnels through this crate.
     "wasmos-runtime-wasmtime-v48",
+    // Phase 6.5 selector/facade (2026-08-26): feature-gated
+    // re-export of ONE adapter at build time. When wasmtime-lts is
+    // the active feature, this crate transitively pulls wasmtime
+    // through the v48 adapter. When wasm-cm / WAMR / browser
+    // features land, it may transitively pull those runtimes
+    // instead — either way, this crate is part of the abstraction
+    // infrastructure, not migration debt. Permanent allowlist entry.
+    "wasmos-runtime-select",
     // Future entries:
     // - "wasmos-runtime-wasmtime-edge"    at Phase 6
     // - "wasmos-runtime-wasmtime-native"  when ADR §17 escape hatch lands

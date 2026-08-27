@@ -78,3 +78,19 @@ fn runtime_conformance_pub_api_has_zero_wasmtime_types() {
         "wasmos-runtime-conformance has wasmtime types in public API: {violations:?}"
     );
 }
+
+#[test]
+fn runtime_select_pub_api_has_zero_wasmtime_types() {
+    // The selector re-exports adapter types via a type alias, but
+    // the type alias itself resolves to a wasmos-runtime-api handle
+    // (`SelectedRuntime`), not a wasmtime type. So the source should
+    // scan clean even though the selector transitively pulls
+    // wasmtime through the LTS adapter (that's what
+    // ADAPTER_ALLOWLIST covers via the dep-graph check).
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../selector/src");
+    let violations = scan_pub_wasmtime_types(&src).expect("scan runtime/selector/src");
+    assert!(
+        violations.is_empty(),
+        "wasmos-runtime-select has wasmtime types in public API: {violations:?}"
+    );
+}

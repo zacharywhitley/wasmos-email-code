@@ -369,6 +369,23 @@ skeleton is:
 - **Phase 6** — Introduce the edge adapter. This is the architectural
   test — if adding wasmtime 49 changes anything above the adapter,
   the abstraction is incomplete.
+  - **Phase 6.5 (2026-08-26): selector/facade crate landed** at
+    `runtime/selector/`. `wasmos-runtime-select` feature-gates
+    exactly one adapter at build time; consumers program against
+    `wasmos-runtime-api` re-exported through the selector, and the
+    adapter choice is a `Cargo.toml` feature flag. Today only
+    `wasmtime-lts` is implemented; future adapters (WAMR, Endive,
+    browser JS, wasmtime edge) each add a feature flag + a `#[cfg]`
+    arm that resolves `SelectedRuntime` to the new adapter. The
+    conformance suite passes end-to-end through the selector — the
+    facade doesn't hide behaviour drift. Ships with
+    `docs/design/runtime-abstraction/ADAPTER_GUIDE.md` — the nine-
+    step recipe for adding a new adapter, referencing every file in
+    `runtime/wasmtime/v48/` as the template. Added to
+    `ADAPTER_ALLOWLIST` (permanent architectural infrastructure,
+    not migration debt). Public-API scan extended to cover the
+    selector too — its `SelectedRuntime` type alias resolves to a
+    `wasmos_runtime_api` handle, never leaking wasmtime types.
 - **Phase 7** — Differential testing across LTS + edge.
 
 ## Consequences

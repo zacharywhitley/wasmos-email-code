@@ -5909,6 +5909,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-runtime-select"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "tokio",
+ "wasmos-runtime-api",
+ "wasmos-runtime-conformance",
+ "wasmos-runtime-wasmtime-v48",
+ "wat",
+]
+
+[[package]]
 name = "wasmos-runtime-wasmtime-v48"
 version = "0.1.0"
 dependencies = [

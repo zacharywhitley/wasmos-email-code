@@ -12,6 +12,7 @@ members = [
     "runtime/api",
     "runtime/conformance",
     "runtime/dep-check",
+    "runtime/selector",
     "runtime/wasmtime/v48",
 ]
 exclude = [
@@ -394,6 +395,10 @@ wasmos-runtime-conformance   = { path = "runtime/conformance",                 v
 # only; the selector crate (wasmos-runtime, Phase 6) feature-picks
 # between LTS + edge without exposing the choice above.
 wasmos-runtime-wasmtime-v48  = { path = "runtime/wasmtime/v48",                 version = "0.1.0" }
+# ADR-0029 §6.5 selector/facade — feature-gated pick between adapters
+# at build time. Consumers depend on this crate + program against
+# wasmos-runtime-api; the adapter choice is a Cargo feature flag.
+wasmos-runtime-select        = { path = "runtime/selector",                    version = "0.1.0" }
 wasmos-runtime-provider      = { path = "crates/wasmos-runtime-provider",      version = "0.1.0" }
 wasmos-scheduler             = { path = "crates/wasmos-scheduler",             version = "0.1.0" }
 wasmos-scheduler-compat      = { path = "crates/wasmos-scheduler-compat",      version = "0.1.0" }

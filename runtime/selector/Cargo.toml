@@ -1,0 +1,65 @@
+[package]
+name        = "wasmos-runtime-select"
+version     = "0.1.0"
+edition     = "2024"
+description = "ADR-0029 section 6.5 — the runtime selector/facade crate. Feature-gated re-exports of one specific adapter (wasmtime LTS, wasmtime edge, WAMR, browser JS, ...) selected at build time. Consumers depend on `wasmos-runtime = { features = [\"wasmtime-lts\"] }` and program against wasmos-runtime-api; the adapter choice is a build-time decision and does not affect consumer source code. Multi-runtime story per ADR section 53."
+publish     = false
+
+# ADR section 24 — the standard wasmos distribution ships ONE adapter,
+# not several simultaneously. This avoids feature-union blowup, keeps
+# binary size predictable, and matches the section 58 packaging model
+# (wasmos-lts / wasmos-edge distributions).
+#
+# The default feature "wasmtime-lts" satisfies the ADR section 24
+# statement: "The default production build should select the LTS
+# runtime."
+
+# NOTE: this crate ships as `wasmos-runtime-select` because the root
+# workspace crate already claims `wasmos-runtime`. Post-Phase 4 (once
+# the root crate is migrated to consume this facade), the two will
+# be reconciled — either the root renames or this crate takes over
+# the wasmos-runtime name.
+
+[lib]
+name       = "wasmos_runtime_select"
+path       = "src/lib.rs"
+crate-type = ["rlib"]
+
+[features]
+default = ["wasmtime-lts"]
+
+# Wasmtime 48.x LTS adapter — the default production channel per
+# ADR-0029 §10.1.
+wasmtime-lts = ["dep:wasmos-runtime-wasmtime-v48"]
+
+# Future feature flags corresponding to future adapters. Each opts
+# into exactly one adapter dep. The feature names match ADR-0029
+# §10 channel names.
+#
+# wasmtime-edge = ["dep:wasmos-runtime-wasmtime-edge"]  # Phase 6
+# wamr          = ["dep:wasmos-runtime-wamr"]           # after WAMR adapter
+# browser       = ["dep:wasmos-runtime-browser"]        # after browser adapter
+# endive        = ["dep:wasmos-runtime-endive"]         # after Endive adapter
+
+[dependencies]
+# The runtime-independent contract every adapter satisfies. Consumers
+# program against this — the selected adapter is just a build-time
+# decision.
+wasmos-runtime-api = { workspace = true }
+
+# Optional per-adapter deps. Exactly one is selected via the feature
+# flags above. `optional = true` on all — cargo enforces the "exactly
+# one selected" invariant via the assertion in src/lib.rs.
+wasmos-runtime-wasmtime-v48 = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The executable specification — same crate every adapter tests
+# against. Selector tests through it too, proving the facade
+# doesn't hide behaviour drift.
+wasmos-runtime-conformance = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+wat = { workspace = true }
+bytes = { workspace = true }
+
+[lints]
+workspace = true
