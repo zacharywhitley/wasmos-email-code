@@ -26,7 +26,7 @@
 
 use bytes::Bytes;
 
-use wasmos_runtime_api::capability::well_known::{WASI_HTTP, WASM_COMPONENT_MODEL};
+use wasmos_runtime_api::capability::well_known::{WASI_P2, WASM_COMPONENT_MODEL};
 use wasmos_runtime_api::config::RuntimeConfig;
 use wasmos_runtime_api::{ComponentSource, RuntimeCapabilities, Runtime, RuntimeChannel};
 use wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
@@ -71,7 +71,7 @@ async fn runtime_metadata_matches_adapter_identity() {
 
     // ADR §12 — capability testing, not version testing.
     assert!(meta.capabilities().contains(&WASM_COMPONENT_MODEL));
-    assert!(meta.capabilities().contains(&WASI_HTTP));
+    assert!(meta.capabilities().contains(&WASI_P2));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

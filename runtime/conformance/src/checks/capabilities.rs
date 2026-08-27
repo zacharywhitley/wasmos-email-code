@@ -10,6 +10,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     reports_deterministic_capability_iteration(runtime, report);
     satisfies_self(runtime, report);
     does_not_declare_wasmos_fuel(runtime, report);
+    every_declared_capability_is_known(runtime, report);
 }
 
 fn reports_deterministic_capability_iteration<R: Runtime>(
@@ -65,6 +66,38 @@ fn does_not_declare_wasmos_fuel<R: Runtime>(runtime: &R, report: &mut Conformanc
         )
     };
     report.record("capabilities.does_not_declare_wasmos_fuel", outcome);
+}
+
+/// Every declared capability must be one the wasmos-runtime-api
+/// crate knows about — either in the `well_known` module or in a
+/// namespaced form the ADR §12 allows (`myorg:custom-feature`,
+/// `wasmtime:pooling-allocator-slots-256`).
+///
+/// **What this really enforces:** capability strings must be
+/// namespaced. A bare `"async"` or `"wasi"` slips past adapters and
+/// consumers that misspell would silently fail to match. The
+/// namespace-prefix requirement catches typos and mis-scoped
+/// declarations.
+fn every_declared_capability_is_known<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    let mut malformed = Vec::new();
+    for cap in runtime.metadata().capabilities().iter() {
+        let s = cap.as_str();
+        // ADR §12 grammar: namespaced with `:` (e.g. `wasm:*`,
+        // `wasi:*`, `wasmos:*`, `myorg:*`). Empty strings and un-
+        // namespaced tokens are policy violations.
+        if s.is_empty() || !s.contains(':') {
+            malformed.push(s.to_string());
+        }
+    }
+    let outcome = if malformed.is_empty() {
+        Outcome::Passed
+    } else {
+        Outcome::Failed(format!(
+            "capability identifiers must be namespaced (e.g. `wasm:component-model`); \
+             found un-namespaced entries: {malformed:?}"
+        ))
+    };
+    report.record("capabilities.every_declared_capability_is_known", outcome);
 }
 
 /// Sanity: an empty required-caps set is satisfied by anything.

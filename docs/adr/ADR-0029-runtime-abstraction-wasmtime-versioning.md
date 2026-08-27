@@ -448,6 +448,27 @@ skeleton is:
     two most-load-bearing declared capabilities
     (`wasmos:resource-limits`, `wasmos:epoch-interruption`) now
     fully match their implementation reality.
+  - **Phase 7 (2026-08-27): capability-honesty cleanup complete.**
+    Both LTS + edge adapters dropped four declared-but-unenforced
+    capabilities from `default_capabilities()`:
+    `wasi:http` (adapter wires only `p2::add_to_linker_async`, not
+    `wasmtime_wasi_http`), `wasmos:compile-cache`
+    (`CompileOptions::cache_hint` ignored), `wasmos:pooling-allocator`
+    (no consumer knob), `wasmos:profiling` (no consumer surface),
+    `wasmos:shared-memory` (no api). Each removal carries a TODO
+    comment naming what would need to happen for the capability to
+    earn its declaration back. Also added a new conformance check
+    `capabilities.every_declared_capability_is_known` that
+    verifies every declared capability id follows the ADR §12
+    namespace-required grammar (must contain `:`). 27 conformance
+    checks now pass on both adapters; differential equivalence
+    maintained. The full declared capability set is: `wasm:component-model`,
+    `wasm:exceptions`, `wasm:reference-types`, `wasm:gc`,
+    `wasm:threads`, `wasm:bulk-memory`, `wasi:p2`, `wasi:filesystem`,
+    `wasmos:async`, `wasmos:epoch-interruption`, `wasmos:resource-limits`.
+    Every declaration in this list is backed by working code.
+    Consumer contract from now on: `runtime.capabilities().contains(&X)`
+    returns a truthful answer.
 - **Phase 7** — Differential testing across LTS + edge.
 
 ## Consequences

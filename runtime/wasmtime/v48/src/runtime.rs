@@ -12,10 +12,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use wasmos_runtime_api::capability::well_known::{
-    WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
-    WASMOS_EPOCH_INTERRUPTION, WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS,
-    WASMOS_SHARED_MEMORY, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS, WASM_GC,
-    WASM_REFERENCE_TYPES, WASM_THREADS,
+    WASI_FILESYSTEM, WASI_P2, WASMOS_ASYNC, WASMOS_EPOCH_INTERRUPTION, WASMOS_RESOURCE_LIMITS,
+    WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS, WASM_GC, WASM_REFERENCE_TYPES,
+    WASM_THREADS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -159,6 +158,18 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
 /// The capabilities this adapter statically provides. Independent of
 /// per-invocation config — capabilities are a property of the
 /// runtime, not the invocation.
+///
+/// **ADR §12 capability-honesty rule:** every entry in this set MUST
+/// correspond to a working implementation in the adapter. Declaring
+/// a capability the adapter doesn't actually enforce is worse than
+/// omitting it — consumers who guard on `capabilities().contains(&X)`
+/// before invoking a feature believe they're protected but aren't.
+/// The Phase 6.1 + 6.2 capability-honesty passes fixed several such
+/// declarations by wiring the corresponding enforcement; the Phase 7
+/// pass here removes the remaining declarations that aren't backed.
+///
+/// Each removed capability carries a TODO comment naming what would
+/// need to happen for it to earn its declaration back.
 fn default_capabilities() -> RuntimeCapabilities {
     RuntimeCapabilities::from_iter([
         // Core Wasm capabilities the wasmtime 48 build supports:
@@ -170,22 +181,48 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASM_BULK_MEMORY,
         // WASI:
         WASI_P2,
-        WASI_HTTP,
         WASI_FILESYSTEM,
-        // WasmOS-owned semantic capabilities:
-        WASMOS_ASYNC,
-        WASMOS_COMPILE_CACHE,
-        WASMOS_EPOCH_INTERRUPTION,
-        WASMOS_POOLING_ALLOCATOR,
-        WASMOS_PROFILING,
-        WASMOS_RESOURCE_LIMITS,
-        WASMOS_SHARED_MEMORY,
-        // Deliberately NOT declared: WASI_P3 (edge adapter's job),
-        // WASM_MULTI_MEMORY (not verified across the ecosystem yet),
-        // WASMOS_FUEL (zero inventory consumers per Phase 0
-        // synthesis — the LTS adapter defers implementation until a
-        // consumer asks; ADR section 12 says apps must test caps
-        // rather than versions, and this is the payoff).
+        // WasmOS-owned semantic capabilities — each is genuinely
+        // implemented as of the phase named in its adjacent comment:
+        WASMOS_ASYNC, // Phase 2b — `add_to_linker_async`, `call_async`
+        WASMOS_EPOCH_INTERRUPTION, // Phase 6.2 — Store::set_epoch_deadline
+        WASMOS_RESOURCE_LIMITS, // Phase 6.1 — impl ResourceLimiter
+        //
+        // Deliberately NOT declared (Phase 7 capability-honesty
+        // cleanup, ADR §12):
+        //
+        // - WASI_P3           — edge adapter's job when wasmtime-wasi
+        //                       exposes stable p3 bindings.
+        // - WASM_MULTI_MEMORY — not verified across the inventory yet.
+        // - WASI_HTTP         — this adapter wires only
+        //                       wasmtime_wasi::p2::add_to_linker_async,
+        //                       NOT wasmtime_wasi_http. Adding wasi:http
+        //                       requires a wasmtime-wasi-http dep + the
+        //                       add_only_http_to_linker_sync call.
+        //                       Re-declare when wired.
+        // - WASMOS_FUEL       — zero inventory consumers per Phase 0.
+        //                       Store::set_fuel wiring is in place
+        //                       (runtime.rs), but the capability is
+        //                       gated on a consumer asking.
+        // - WASMOS_COMPILE_CACHE — CompileOptions::cache_hint is
+        //                       ignored today. Re-declare when either
+        //                       a directory-backed cache or a
+        //                       precompile_component + deserialize
+        //                       round-trip is wired.
+        // - WASMOS_POOLING_ALLOCATOR — no consumer knob wires
+        //                       Config::allocation_strategy. Would
+        //                       need a RuntimeConfig::allocation
+        //                       field + adapter mapping.
+        //                       Re-declare when wired.
+        // - WASMOS_PROFILING  — no consumer surface exposes
+        //                       Config::profiler(ProfilingStrategy).
+        //                       Would need a portable
+        //                       ProfilingStrategy enum. Re-declare
+        //                       when the api crate models it.
+        // - WASMOS_SHARED_MEMORY — no api for host-side SharedMemory
+        //                       creation. Would need a
+        //                       SharedMemoryHandle in the api crate.
+        //                       Re-declare when wired.
     ])
 }
 
