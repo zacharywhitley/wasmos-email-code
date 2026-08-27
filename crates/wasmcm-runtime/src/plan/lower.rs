@@ -734,6 +734,78 @@ fn lower_leaf(
                 out.push(Value::I32(count as i32));
             }
         }
+        // R4.N Phase 5b (2026-08-27) `list<tuple<{scalar elements}>>`
+        // — positional sibling of ListRecord. Per outer element,
+        // iterate the pre-baked element plan and encode each scalar
+        // at its baked offset within the element's slot. Element
+        // tuples lay out contiguously in the outer buffer at
+        // `elem_size` stride (tail padded to `elem_align`). Plan
+        // builder rejects non-scalar elements at build time.
+        LeafKind::ListTuple {
+            elements,
+            elem_size,
+            elem_align,
+        } => {
+            let ctx = require_mem_ctx(mem_ctx, "list<tuple<{scalars}>>")?;
+            let elems = match v {
+                ComponentValue::List(l) => l.as_slice(),
+                other => return Err(mismatch("list<tuple>", other)),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let count = elems.len() as u32;
+            let byte_len = count.checked_mul(*elem_size).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan lower_leaf: list<tuple> byte length overflows u32".into(),
+                )
+            })?;
+            let ptr = if count == 0 {
+                0
+            } else {
+                let mut buf: Vec<u8> = alloc::vec![0u8; byte_len as usize];
+                for (i, e) in elems.iter().enumerate() {
+                    let ComponentValue::Tuple(elem_values) = e else {
+                        return Err(mismatch("list<tuple> element", e));
+                    };
+                    if elem_values.len() != elements.len() {
+                        return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
+                            expected: "tuple with declared element count",
+                            found: "tuple with mismatched element count",
+                        }));
+                    }
+                    let elem_off = (i as u32) * *elem_size;
+                    for (declared, val) in elements.iter().zip(elem_values.iter()) {
+                        let field_off = (elem_off + declared.offset) as usize;
+                        let field_size = wasmcm_canonical::size_of(&declared.prim) as usize;
+                        let end = field_off + field_size;
+                        let mut scratch: Vec<u8> = Vec::with_capacity(field_size);
+                        encode_scalar_into(declared.prim, val, &mut scratch)?;
+                        buf.get_mut(field_off..end)
+                            .ok_or_else(|| {
+                                RuntimeError::Unsupported(
+                                    "plan lower_leaf: list<tuple> element slot out of buffer"
+                                        .into(),
+                                )
+                            })?
+                            .copy_from_slice(&scratch);
+                    }
+                }
+                let p = crate::marshal::call_realloc_dyn(
+                    ctx.engine,
+                    ctx.realloc,
+                    *elem_align,
+                    byte_len,
+                )?;
+                ctx.engine
+                    .memory_write(ctx.memory, u64::from(p), &buf)
+                    .map_err(RuntimeError::Engine)?;
+                p
+            };
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                out.push(Value::I32(ptr as i32));
+                out.push(Value::I32(count as i32));
+            }
+        }
         // R4.N Phase 4 (2026-08-27) `list<list<T>>` — per outer
         // element, invoke the INNER leaf's encoder to produce that
         // element's `(inner_ptr, inner_second)` u32 pair; write both

@@ -1010,6 +1010,83 @@ fn try_build_memfull_refuses_list_record_with_string_field() {
     );
 }
 
+/// R4.N Phase 5b (2026-08-27) — `list<tuple<{scalar elements}>>`
+/// acceptance. Positional sibling of Phase 5a's `list<record>`
+/// acceptance. Memfree `try_build` refuses (outer list is memfull).
+/// Memfull `try_build_memfull` accepts and wraps as
+/// `LeafKind::ListTuple { elements, elem_size, elem_align }` with
+/// each element's layout baked at build time — no per-element
+/// layout math at execute time.
+#[test]
+fn try_build_memfull_accepts_list_tuple_of_scalars() {
+    let mut comp = Component::empty(0);
+    let tup_ty = TypeDef::Defined(DefValType::Tuple(alloc::boxed::Box::from([
+        ValType::Prim(PrimValType::U32),
+        ValType::Prim(PrimValType::U8),
+    ])));
+    #[allow(clippy::cast_possible_truncation)]
+    let tup_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(tup_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(tup_idx.0),
+    ));
+    let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
+        tup_idx,
+    ))));
+    #[allow(clippy::cast_possible_truncation)]
+    let list_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(list_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(list_idx.0),
+    ));
+    let ft = func_ty(&mut comp, &[("tups", ValType::Ref(list_idx))], None);
+    assert!(
+        MarshalPlan::try_build(&comp, &ft)
+            .expect("plan build never errors on well-typed IR")
+            .is_none(),
+        "memfree try_build must refuse list<tuple> — outer list is memfull"
+    );
+    let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+        .expect("plan build never errors")
+        .expect("R4.N Phase 5b: list<tuple<{u32, u8}>> now covered");
+    assert!(plan.requires_memory());
+    assert_eq!(plan.params_flat_width(), 2);
+}
+
+/// R4.N Phase 5b — refusal when a tuple element is `string`.
+/// Interpreter fallback takes over. Future phase territory.
+#[test]
+fn try_build_memfull_refuses_list_tuple_with_string_element() {
+    let mut comp = Component::empty(0);
+    let tup_ty = TypeDef::Defined(DefValType::Tuple(alloc::boxed::Box::from([
+        ValType::Prim(PrimValType::String),
+        ValType::Prim(PrimValType::U32),
+    ])));
+    #[allow(clippy::cast_possible_truncation)]
+    let tup_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(tup_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(tup_idx.0),
+    ));
+    let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
+        tup_idx,
+    ))));
+    #[allow(clippy::cast_possible_truncation)]
+    let list_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(list_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(list_idx.0),
+    ));
+    let ft = func_ty(&mut comp, &[("tups", ValType::Ref(list_idx))], None);
+    let refused = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+        .expect("plan build never errors on well-typed IR");
+    assert!(
+        refused.is_none(),
+        "Phase 5b scope is scalar-only elements; string element must refuse \
+         so the interpreter takes over."
+    );
+}
+
 /// `variant { text(string), count(u32) }` — mixed memfull /
 /// memfree cases join to `[i32 disc, i64 slot0]` (the string's ptr
 /// I32 widens to fit the u32 case's I32 payload joined against the
@@ -1323,6 +1400,19 @@ fn leaf_flat_width_list_family_is_two() {
         leaf_flat_width(&LeafKind::ListRecord {
             fields: alloc::boxed::Box::from([super::RecordFieldPlan {
                 label: alloc::string::String::from("x"),
+                offset: 0,
+                prim: PrimValType::U32,
+            }]),
+            elem_size: 4,
+            elem_align: 4,
+        }),
+        2
+    );
+    // R4.N Phase 5b (2026-08-27) list<tuple<{scalars}>> — positional
+    // sibling of ListRecord; same 2-slot outer wire.
+    assert_eq!(
+        leaf_flat_width(&LeafKind::ListTuple {
+            elements: alloc::boxed::Box::from([super::TupleElementPlan {
                 offset: 0,
                 prim: PrimValType::U32,
             }]),

@@ -415,6 +415,29 @@ pub(super) enum LeafKind {
         elem_size: u32,
         elem_align: u32,
     },
+    /// R4.N Phase 5b (2026-08-27): `list<tuple<T>>` where every
+    /// element of `T` is a trivially-copyable scalar primitive.
+    /// Positional sibling of [`Self::ListRecord`]: same wire
+    /// (outer `[ptr, count]` header + `count * elem_size`
+    /// contiguous element tuples laid out per canonical ABI —
+    /// elements in declared order, each aligned to its natural
+    /// align, tail-padded to `elem_align`), same executor
+    /// discipline, only unnamed on the value side (encodes /
+    /// decodes as [`wasmcm_canonical::ComponentValue::Tuple`]).
+    ///
+    /// Each [`TupleElementPlan`] bakes the element's offset and
+    /// `PrimValType` at plan-build time — the executor pays no
+    /// layout math per element. No `label` field (positional
+    /// tuples have no per-element names).
+    ///
+    /// Phase 5b scope: elements ∈ scalar prims only. String /
+    /// list / record / tuple / variant elements refuse cleanly
+    /// at build time (future phases will grow the coverage).
+    ListTuple {
+        elements: alloc::boxed::Box<[TupleElementPlan]>,
+        elem_size: u32,
+        elem_align: u32,
+    },
 }
 
 /// Per-field metadata for [`LeafKind::ListRecord`]. Baked at
@@ -423,6 +446,15 @@ pub(super) enum LeafKind {
 #[derive(Debug, Clone)]
 pub(super) struct RecordFieldPlan {
     pub(super) label: alloc::string::String,
+    pub(super) offset: u32,
+    pub(super) prim: PrimValType,
+}
+
+/// Per-element metadata for [`LeafKind::ListTuple`]. Positional
+/// sibling of [`RecordFieldPlan`] — no `label` field (tuples
+/// have no per-element names). Baked at plan-build time.
+#[derive(Debug, Clone)]
+pub(super) struct TupleElementPlan {
     pub(super) offset: u32,
     pub(super) prim: PrimValType,
 }
@@ -1038,6 +1070,56 @@ pub(super) fn push_list_ops(
             }
         }
     }
+    // R4.N Phase 5b (2026-08-27): `list<tuple<{scalar elements}>>` —
+    // positional sibling of Phase 5a. Element `T` must be a tuple
+    // whose elements are ALL trivially-copyable scalar prims; string
+    // / list / aggregate elements refuse cleanly so the interpreter
+    // takes over. Element offsets + prims baked at build time so the
+    // executor pays no layout math per element.
+    if let ValType::Ref(idx) = elem_ty {
+        if let Some(td) = resolve_ref_local_or_outer(component, ctx.local_types, *idx) {
+            if let wasmcm_ir::TypeDef::Defined(DefValType::Tuple(elements)) = td {
+                let mut elem_align: u32 = 1;
+                let mut cursor: u32 = 0;
+                let mut element_plans: Vec<TupleElementPlan> =
+                    Vec::with_capacity(elements.len());
+                let mut refuse = false;
+                for e in elements.iter() {
+                    let ValType::Prim(prim) = e else {
+                        refuse = true;
+                        break;
+                    };
+                    if matches!(prim, PrimValType::String | PrimValType::ErrorContext) {
+                        refuse = true;
+                        break;
+                    }
+                    let e_align = alignment(prim);
+                    let e_size = size_of(prim);
+                    if e_align > elem_align {
+                        elem_align = e_align;
+                    }
+                    cursor = align_up(cursor, e_align);
+                    element_plans.push(TupleElementPlan {
+                        offset: cursor,
+                        prim: *prim,
+                    });
+                    cursor = cursor.saturating_add(e_size);
+                }
+                if !refuse && !element_plans.is_empty() {
+                    let elem_size = align_up(cursor, elem_align);
+                    out.push(PlanOp::Leaf(LeafKind::ListTuple {
+                        elements: element_plans.into_boxed_slice(),
+                        elem_size,
+                        elem_align,
+                    }));
+                    return Ok(true);
+                }
+                if refuse {
+                    return Ok(false);
+                }
+            }
+        }
+    }
     // R4.N Phase 4 (2026-08-27): `list<list<T>>` — before the
     // scalar-prim classification refuses non-prim inner types,
     // detect the nested-list shape. Recursively build a sub-plan
@@ -1153,7 +1235,8 @@ fn ops_require_memory(ops: &[PlanOp]) -> bool {
                 | LeafKind::ListBorrow { .. }
                 | LeafKind::ListString(_)
                 | LeafKind::ListList { .. }
-                | LeafKind::ListRecord { .. } => return true,
+                | LeafKind::ListRecord { .. }
+                | LeafKind::ListTuple { .. } => return true,
                 _ => {}
             },
             PlanOp::Variant { cases, .. } => {
@@ -1573,7 +1656,8 @@ pub(super) const fn leaf_flat_width(k: &LeafKind) -> usize {
         | LeafKind::ListBorrow { .. }
         | LeafKind::ListString(_)
         | LeafKind::ListList { .. }
-        | LeafKind::ListRecord { .. } => 2,
+        | LeafKind::ListRecord { .. }
+        | LeafKind::ListTuple { .. } => 2,
         // R3 memfree leaves — all single-slot.
         LeafKind::Bool
         | LeafKind::S8

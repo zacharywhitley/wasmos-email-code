@@ -539,6 +539,52 @@ fn lift_leaf(
             }
             return Ok(ComponentValue::List(out));
         }
+        // R4.N Phase 5b (2026-08-27) `list<tuple<{scalar elements}>>`
+        // — positional sibling of ListRecord. Read outer `[ptr,
+        // count]`, then `count * elem_size` bytes at ptr, decode each
+        // element per the pre-baked element plan (offset + prim),
+        // emit as `ComponentValue::List` of `ComponentValue::Tuple`.
+        LeafKind::ListTuple {
+            elements,
+            elem_size,
+            ..
+        } => {
+            let ctx = require_mem_ctx(mem_ctx, "list<tuple<{scalars}>>")?;
+            let (ptr, count) = lift_pair_i32(host_results, cursor)?;
+            if count == 0 {
+                return Ok(ComponentValue::List(Vec::new()));
+            }
+            let byte_len = count.checked_mul(*elem_size).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan lift_leaf: list<tuple> byte length overflows u32".into(),
+                )
+            })?;
+            let bytes = ctx
+                .engine
+                .memory_read(ctx.memory, u64::from(ptr), u64::from(byte_len))
+                .map_err(RuntimeError::Engine)?;
+            let mut out = Vec::with_capacity(count as usize);
+            for i in 0..count as usize {
+                let elem_off = i.checked_mul(*elem_size as usize).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan lift_leaf: list<tuple> element offset overflows usize".into(),
+                    )
+                })?;
+                let mut tup_out: Vec<ComponentValue> = Vec::with_capacity(elements.len());
+                for el in elements.iter() {
+                    let el_off = elem_off.checked_add(el.offset as usize).ok_or_else(|| {
+                        RuntimeError::Unsupported(
+                            "plan lift_leaf: list<tuple> element offset overflows usize"
+                                .into(),
+                        )
+                    })?;
+                    let val = decode_scalar_at(el.prim, &bytes, el_off)?;
+                    tup_out.push(val);
+                }
+                out.push(ComponentValue::Tuple(tup_out));
+            }
+            return Ok(ComponentValue::List(out));
+        }
         // R4.N Phase 4 (2026-08-27) `list<list<T>>` — read outer
         // `[ptr, count]`, then `count * 8` bytes at ptr; for each
         // 8-byte pair `[inner_ptr, inner_second]` reconstruct the
@@ -743,7 +789,8 @@ fn lift_leaf(
         | LeafKind::ListBorrow { .. }
         | LeafKind::ListString(_)
         | LeafKind::ListList { .. }
-        | LeafKind::ListRecord { .. } => Err(RuntimeError::Unsupported(
+        | LeafKind::ListRecord { .. }
+        | LeafKind::ListTuple { .. } => Err(RuntimeError::Unsupported(
             "plan lift_leaf: memfull leaf reached single-slot dispatch path — \
              the top-of-fn early return should have handled it"
                 .into(),
