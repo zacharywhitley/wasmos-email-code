@@ -1119,6 +1119,147 @@ mod tests {
         "p3_c7_async_abi_off_default_matches_pre_c6d_behavior",
     ];
 
+    // ─────────────────────────────────────────────────────────────────
+    // Batch 28 — canonical async-present catalog (symmetric follow-up
+    // to batch 27's `sync_invariant_catalog`).
+    //
+    // Every constant here is a substring that MUST APPEAR when the P3
+    // async lane is on (async fixtures, composed-async snapshots, and
+    // the fixup-6/7/8 trampoline runtimes). Historically each async-
+    // present witness inlined its own literal(s); a typo, narrowed
+    // spelling, or drift in a canonical call-site prefix could pass
+    // the local witness while a real regression slipped by another
+    // witness whose subset does not overlap.
+    //
+    // This catalog is the single source of truth for every such
+    // required-present needle. All witnesses named in
+    // `ASYNC_PRESENT_WITNESS_NAMES` MUST source their needles from
+    // this module, and no listed witness may inline a raw string
+    // literal matching a catalog entry (as either a plain `"..."`
+    // string with escaped internal quotes or a raw `r#"..."#` string).
+    // The meta-witness `p3_async_present_catalog_meta_witness`
+    // enforces both rules by scanning `include_str!("mod.rs")`.
+    //
+    // Deliberate DUPLICATION with `sync_invariant_catalog`: constants
+    // that name bare identifiers (e.g. `BRIDGE_ENDPOINT_TOKEN`,
+    // `JS_P3_WAITABLES_TOKEN`) re-encode literals that already live in
+    // the sync catalog. The batch-27 catalog is the frozen artifact of
+    // that arc and this arc's mandate excludes touching it. A cross-
+    // catalog consistency meta-witness is a documented follow-up.
+    //
+    // See `docs/design-async-phase-c-async-present-catalog.md`.
+    // ─────────────────────────────────────────────────────────────────
+    pub(super) mod async_present_catalog {
+        // ── Cluster A: cross-scope `_bridgeEndpoint` (definition + call sites)
+        pub const BRIDGE_ENDPOINT_TOKEN: &str = "_bridgeEndpoint";
+        pub const BRIDGE_ENDPOINT_FN_SIG_MINIMAL: &str = "function _bridgeEndpoint(";
+        pub const BRIDGE_ENDPOINT_FN_SIG_PREFIX: &str =
+            "function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle,";
+        pub const BRIDGE_ENDPOINT_FN_SIG_FULL: &str =
+            "function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, dstInstance, side, elemDesc)";
+        pub const BRIDGE_ENDPOINT_CALL_PREFIX: &str = "_bridgeEndpoint(_schedulers, _instances[";
+        pub const BRIDGED_CONST_LET: &str = "const _bridged = _bridgeEndpoint(";
+
+        // ── Cluster B: scheduler-map plumbing (make / register / populate)
+        pub const SCHEDULERS_MAP_NEW: &str = "const _schedulers = new Map();";
+        pub const SCHEDULERS_SET_INSTANCES_PREFIX: &str = "_schedulers.set(_instances[";
+        pub const SCHEDULERS_GET_INSTANCES_PREFIX: &str = "_schedulers.get(_instances[";
+        pub const SCHEDULERS_SET_UNDERSCORE_INSTANCE: &str =
+            "_schedulers.set(_instance, _scheduler);";
+        pub const SCHEDULERS_SET_UNDERSCORE_MP: &str = "_schedulers.set(_mp, _scheduler);";
+        pub const MAKE_SCHEDULER_INSTANCE_DECL: &str =
+            "const _scheduler = _makeScheduler(_instance,";
+        pub const REGISTER_SCHEDULERS_CALL_INDENT4: &str = "    _registerSchedulers(_schedulers);";
+
+        // ── Cluster C: `_lookupScheduler` helper + late-bound task-return dispatch
+        pub const LOOKUP_SCHEDULER_FN_DECL: &str =
+            "function _lookupScheduler(schedulers, instance)";
+        pub const LOOKUP_SCHEDULER_CALL_PREFIX: &str =
+            "_lookupScheduler(_schedulers, _instances[";
+        pub const LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE: &str =
+            "_lookupScheduler(_schedulers, _instances[{src_g}]) ?? _scheduler).taskReturn(_bridged)";
+        pub const LOOKUP_TASK_RETURN_DISPATCH_IDX0: &str =
+            "_lookupScheduler(_schedulers, _instances[0]) ?? _scheduler).taskReturn(_bridged);";
+
+        // ── Cluster D: sync-arrow subtask wire (C6c async-lower)
+        //    `SYNC_ARROW_PRODUCE_PACK` uses a raw string because the
+        //    canonical LHS contains double-quoted JS string keys.
+        pub const SYNC_ARROW_PRODUCE_PACK: &str =
+            r#"_wasmImports["$root"]["produce"] = (...args) => _packSubtaskResult("#;
+        pub const BEGIN_HOST_IMPORT_ASYNC_ARROW: &str =
+            "_scheduler.beginHostImportSubtask(async () => {";
+
+        // ── Cluster E: `JS_P3_*` prelude gates (positive)
+        pub const JS_P3_WAITABLES_TOKEN: &str = "JS_P3_WAITABLES";
+
+        /// The complete canonical catalog. Any new async-present-
+        /// required string must land here before any witness may assert
+        /// against it. Order is groupwise (A→E) but not load-bearing.
+        pub const ALL: &[&str] = &[
+            // A
+            BRIDGE_ENDPOINT_TOKEN,
+            BRIDGE_ENDPOINT_FN_SIG_MINIMAL,
+            BRIDGE_ENDPOINT_FN_SIG_PREFIX,
+            BRIDGE_ENDPOINT_FN_SIG_FULL,
+            BRIDGE_ENDPOINT_CALL_PREFIX,
+            BRIDGED_CONST_LET,
+            // B
+            SCHEDULERS_MAP_NEW,
+            SCHEDULERS_SET_INSTANCES_PREFIX,
+            SCHEDULERS_GET_INSTANCES_PREFIX,
+            SCHEDULERS_SET_UNDERSCORE_INSTANCE,
+            SCHEDULERS_SET_UNDERSCORE_MP,
+            MAKE_SCHEDULER_INSTANCE_DECL,
+            REGISTER_SCHEDULERS_CALL_INDENT4,
+            // C
+            LOOKUP_SCHEDULER_FN_DECL,
+            LOOKUP_SCHEDULER_CALL_PREFIX,
+            LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE,
+            LOOKUP_TASK_RETURN_DISPATCH_IDX0,
+            // D
+            SYNC_ARROW_PRODUCE_PACK,
+            BEGIN_HOST_IMPORT_ASYNC_ARROW,
+            // E
+            JS_P3_WAITABLES_TOKEN,
+        ];
+    }
+
+    /// Names of every witness that MUST source its async-present
+    /// needles from `async_present_catalog`. The meta-witness verifies
+    /// each name here (a) exists as a `fn` in this file and (b) its
+    /// body contains at least one `async_present_catalog::` reference,
+    /// and (c) does NOT inline any catalog needle as a raw quoted
+    /// literal.
+    pub(super) const ASYNC_PRESENT_WITNESS_NAMES: &[&str] = &[
+        "p3_waitables_prelude_emitted_for_fixture_40_shape",
+        "p3_c5a_scheduler_binding_emitted_for_fixture_40_shape",
+        "p3_c6a_lookup_scheduler_helper_emitted_for_fixture_40",
+        "p3_c6a_consumer_scheduler_map_populated_for_fixture_40_shape",
+        "p3_c6a_impl_scheduler_map_binding_emitted_for_async_shape",
+        "p3_c6b_transpile_dispatch_shape_uses_lookup_with_fallback",
+        "p3_c6c_async_lower_wrap_site_uses_sync_arrow_shape_for_fixture_40",
+        "p3_c6d_bridge_endpoint_body_defined_in_prelude_for_fixture_40",
+        "p3_c8_runtime_fixup_6_inner_trampoline_snapshot_has_write_and_zero_return",
+        "p3_c8_defect_9_witness_fixed_at_fixup_7",
+        "p3_c8_runtime_fixup_7_ctx_form_emits_outer_task_return_dispatch",
+        "p3_c8_runtime_fixup_7_sig_form_emits_outer_task_return_dispatch_defensive",
+        "p3_c8_runtime_fixup_7_outer_trampoline_snapshot_has_task_return_and_zero",
+        "p3_c8_runtime_fixup_7_inner_trampoline_snapshot_preserves_fixup_6_shape",
+        "p3_c8_runtime_fixup_8_snapshot_register_schedulers_present",
+        "p3_c8_runtime_fixup_8_defect_12_witness_snapshot_call_site_uses_sibling",
+        "p3_c6e_composed_async_fixture_45_snapshot_emits_bridge_site",
+        "p3_c7_async_abi_on_ok_when_async_surface_seen",
+        "p3_c6g_composed_async_fixture_46_snapshot_emits_record_bridge_site",
+        "p3_c6i_composed_async_fixture_47_snapshot_emits_12byte_bridge_site",
+        "p3_c8_stacking_a_record_pod_emits_bridge_endpoint",
+        "p3_c8_stacking_a_record_pod_prelude_shape",
+        "p3_c8_stacking_b_record_12_emits_bridge_endpoint",
+        "p3_c8_stacking_b_record_12_prelude_shape",
+        "p3_c6j_composed_async_fixture_48_snapshot_emits_string_bridge_site",
+        "p3_c6h_composed_async_fixture_49_snapshot_emits_error_context_bridge_site",
+        "p3_c6k_composed_async_fixture_49_snapshot_emits_list_handle_string_bridge_site",
+    ];
+
     #[test]
     fn ships_both_module_variants_only_true_for_dual() {
         assert!(AsyncFallback::Dual.ships_both_module_variants());
@@ -1479,6 +1620,10 @@ mod tests {
     #[test]
     fn p3_waitables_prelude_emitted_for_fixture_40_shape() {
         // Same WIT shape as tests/fixtures/40-future-scalar.wit.
+        // Batch 28 — bridge-endpoint needle sourced from
+        // async_present_catalog to participate in canonical-drift
+        // meta-witness enforcement.
+        use async_present_catalog::BRIDGE_ENDPOINT_TOKEN;
         let js = emit_js(
             r#"
                 package local:demo;
@@ -1494,8 +1639,8 @@ mod tests {
             "fixture-40-shape emit must contain the P3 endpoint accessors"
         );
         assert!(
-            js.contains("_bridgeEndpoint"),
-            "fixture-40-shape emit must contain the cross-scope bridge stub"
+            js.contains(BRIDGE_ENDPOINT_TOKEN),
+            "fixture-40-shape emit must contain the cross-scope bridge stub `{BRIDGE_ENDPOINT_TOKEN}`"
         );
         assert!(
             js.contains("Phase C P3 waitables (Option A split"),
@@ -1738,6 +1883,9 @@ mod tests {
     #[test]
     fn p3_c5a_scheduler_binding_emitted_for_fixture_40_shape() {
         // Same WIT shape as tests/fixtures/40-future-scalar.wit.
+        // Batch 28 — scheduler-binding needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::MAKE_SCHEDULER_INSTANCE_DECL;
         let js = emit_js(
             r#"
                 package local:demo;
@@ -1749,8 +1897,8 @@ mod tests {
             "w",
         );
         assert!(
-            js.contains("const _scheduler = _makeScheduler(_instance,"),
-            "expected scheduler binding, got:\n{js}"
+            js.contains(MAKE_SCHEDULER_INSTANCE_DECL),
+            "expected scheduler binding `{MAKE_SCHEDULER_INSTANCE_DECL}`, got:\n{js}"
         );
         assert!(
             js.contains("Object.defineProperty(_exports, \"$scheduler\","),
@@ -1979,6 +2127,9 @@ mod tests {
     #[test]
     fn p3_c6a_lookup_scheduler_helper_emitted_for_fixture_40() {
         // JS_P3_SCHEDULER must contain _lookupScheduler for async surfaces.
+        // Batch 28 — helper-fn-signature needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::LOOKUP_SCHEDULER_FN_DECL;
         let js = emit_js(
             r#"
                 package local:demo;
@@ -1990,8 +2141,8 @@ mod tests {
             "w",
         );
         assert!(
-            js.contains("function _lookupScheduler(schedulers, instance)"),
-            "expected _lookupScheduler helper in prelude, got:\n{js}"
+            js.contains(LOOKUP_SCHEDULER_FN_DECL),
+            "expected _lookupScheduler helper in prelude (`{LOOKUP_SCHEDULER_FN_DECL}`), got:\n{js}"
         );
     }
 
@@ -2023,6 +2174,9 @@ mod tests {
     fn p3_c6a_consumer_scheduler_map_populated_for_fixture_40_shape() {
         // instantiate() must build the map and register _instance
         // alongside the existing C5a _scheduler binding.
+        // Batch 28 — scheduler-map needles sourced from
+        // async_present_catalog.
+        use async_present_catalog::{SCHEDULERS_MAP_NEW, SCHEDULERS_SET_UNDERSCORE_INSTANCE};
         let js = emit_js(
             r#"
                 package local:demo;
@@ -2034,12 +2188,12 @@ mod tests {
             "w",
         );
         assert!(
-            js.contains("const _schedulers = new Map();"),
-            "expected _schedulers map binding, got:\n{js}"
+            js.contains(SCHEDULERS_MAP_NEW),
+            "expected _schedulers map binding `{SCHEDULERS_MAP_NEW}`, got:\n{js}"
         );
         assert!(
-            js.contains("_schedulers.set(_instance, _scheduler);"),
-            "expected _schedulers registration, got:\n{js}"
+            js.contains(SCHEDULERS_SET_UNDERSCORE_INSTANCE),
+            "expected _schedulers registration `{SCHEDULERS_SET_UNDERSCORE_INSTANCE}`, got:\n{js}"
         );
         // Option B: existing C5a wrapper text is byte-identical — no
         // rewrite of `_scheduler.callAsyncExport(...)` at C6a.
@@ -2053,6 +2207,8 @@ mod tests {
     fn p3_c6a_impl_scheduler_map_binding_emitted_for_async_shape() {
         // createImportBag(...) mirror — keyed on _mp since there's no
         // wasm instance at bag-build time.
+        // Batch 28 — needles sourced from async_present_catalog.
+        use async_present_catalog::{SCHEDULERS_MAP_NEW, SCHEDULERS_SET_UNDERSCORE_MP};
         let js = emit_impl_js(
             r#"
                 package local:demo;
@@ -2063,12 +2219,12 @@ mod tests {
             "w",
         );
         assert!(
-            js.contains("const _schedulers = new Map();"),
-            "expected _schedulers in impl bag, got:\n{js}"
+            js.contains(SCHEDULERS_MAP_NEW),
+            "expected {SCHEDULERS_MAP_NEW} in impl bag, got:\n{js}"
         );
         assert!(
-            js.contains("_schedulers.set(_mp, _scheduler);"),
-            "expected impl registration keyed on _mp, got:\n{js}"
+            js.contains(SCHEDULERS_SET_UNDERSCORE_MP),
+            "expected impl registration `{SCHEDULERS_SET_UNDERSCORE_MP}`, got:\n{js}"
         );
     }
 
@@ -2214,11 +2370,13 @@ mod tests {
         // fixture on main). Confirms the emit shape uses the C6a
         // `_lookupScheduler(_schedulers, _instances[N]) ?? _scheduler`
         // substrate rather than hard-coding the ambient alias.
+        // Batch 28 — needle sourced from async_present_catalog.
+        use async_present_catalog::LOOKUP_SCHEDULER_CALL_PREFIX;
         let dispatch =
             crate::emit::transpile::emit_async_intrinsic_dispatch_task_return_for_test(3);
         assert!(
-            dispatch.contains("_lookupScheduler(_schedulers, _instances[3])"),
-            "dispatch expression must reference _lookupScheduler substrate, got: {dispatch}"
+            dispatch.contains(LOOKUP_SCHEDULER_CALL_PREFIX),
+            "dispatch expression must reference _lookupScheduler substrate `{LOOKUP_SCHEDULER_CALL_PREFIX}`, got: {dispatch}"
         );
         assert!(
             dispatch.contains("?? _scheduler"),
@@ -2372,19 +2530,22 @@ mod tests {
 
     #[test]
     fn p3_c6c_async_lower_wrap_site_uses_sync_arrow_shape_for_fixture_40() {
+        // Batch 28 — sync-arrow + host-import needles sourced from
+        // async_present_catalog.
+        use async_present_catalog::{BEGIN_HOST_IMPORT_ASYNC_ARROW, SYNC_ARROW_PRODUCE_PACK};
         let js = emit_js(P3_C6C_ASYNC_FIXTURE_WIT, "w");
         // Wrap-site sync arrow + _packSubtaskResult + beginHostImportSubtask.
         assert!(
-            js.contains("_wasmImports[\"$root\"][\"produce\"] = (...args) => _packSubtaskResult("),
-            "expected C6c sync-arrow wrap site for `produce`, got:\n{js}"
+            js.contains(SYNC_ARROW_PRODUCE_PACK),
+            "expected C6c sync-arrow wrap site for `produce` (`{SYNC_ARROW_PRODUCE_PACK}`), got:\n{js}"
         );
         assert!(
             js.contains("SUBTASK_STARTING,"),
             "expected SUBTASK_STARTING sentinel at wrap site, got:\n{js}"
         );
         assert!(
-            js.contains("_scheduler.beginHostImportSubtask(async () => {"),
-            "expected beginHostImportSubtask async-body closure at wrap site, got:\n{js}"
+            js.contains(BEGIN_HOST_IMPORT_ASYNC_ARROW),
+            "expected beginHostImportSubtask async-body closure at wrap site (`{BEGIN_HOST_IMPORT_ASYNC_ARROW}`), got:\n{js}"
         );
         assert!(
             js.contains("}, args[args.length - 1])"),
@@ -2446,11 +2607,14 @@ mod tests {
 
     #[test]
     fn p3_c6d_bridge_endpoint_body_defined_in_prelude_for_fixture_40() {
+        // Batch 28 — full prelude signature sourced from
+        // async_present_catalog.
+        use async_present_catalog::BRIDGE_ENDPOINT_FN_SIG_FULL;
         let js = emit_js(P3_C6D_ASYNC_FIXTURE_WIT, "w");
         // Function signature (Deviation §1 — six params) present.
         assert!(
-            js.contains("function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle, dstSchedulers, dstInstance, side, elemDesc)"),
-            "expected _bridgeEndpoint six-arg signature, got:\n{js}"
+            js.contains(BRIDGE_ENDPOINT_FN_SIG_FULL),
+            "expected _bridgeEndpoint six-arg signature `{BRIDGE_ENDPOINT_FN_SIG_FULL}`, got:\n{js}"
         );
         // Fallback scan (Deviation §3) present.
         assert!(
@@ -4246,6 +4410,9 @@ mod tests {
     /// Locks Fence #RF6-4.
     #[test]
     fn p3_c8_runtime_fixup_6_inner_trampoline_snapshot_has_write_and_zero_return() {
+        // Batch 28 — bridged-const-let needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::BRIDGED_CONST_LET;
         let snap = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/expected/45-composed-async/root.mjs"
@@ -4266,8 +4433,8 @@ mod tests {
             + "\n    });".len();
         let inner = &snap[inner_start..inner_end];
         assert!(
-            inner.contains("const _bridged = _bridgeEndpoint("),
-            "INNER trampoline must compute const _bridged = _bridgeEndpoint(...) before writing to memory \
+            inner.contains(BRIDGED_CONST_LET),
+            "INNER trampoline must compute `{BRIDGED_CONST_LET}...` before writing to memory \
              (Fence #RF6-4). Body: {inner}"
         );
         assert!(
@@ -4310,6 +4477,9 @@ mod tests {
     /// so the name matches the body.
     #[test]
     fn p3_c8_defect_9_witness_fixed_at_fixup_7() {
+        // Batch 28 — task-return-dispatch needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::LOOKUP_TASK_RETURN_DISPATCH_IDX0;
         let snap = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/expected/45-composed-async/root.mjs"
@@ -4336,8 +4506,9 @@ mod tests {
              Fixup-7 replaces it with taskReturn(_bridged) + return 0. Body: {outer}"
         );
         assert!(
-            outer.contains("(_lookupScheduler(_schedulers, _instances[0]) ?? _scheduler).taskReturn(_bridged);"),
-            "OUTER trampoline must dispatch bridged handle through `(_lookupScheduler(...) ?? _scheduler).taskReturn(_bridged)` (fixup-7 Touch-point B). Body: {outer}"
+            outer.contains(LOOKUP_TASK_RETURN_DISPATCH_IDX0),
+            "OUTER trampoline must dispatch bridged handle through `(_lookupScheduler(...) ?? _scheduler).taskReturn(_bridged)` \
+             (fixup-7 Touch-point B — canonical form `{LOOKUP_TASK_RETURN_DISPATCH_IDX0}`). Body: {outer}"
         );
         assert!(
             outer.contains("        return 0;"),
@@ -4384,6 +4555,9 @@ mod tests {
     /// emit shape at src/emit/transpile.rs `emit_cross_scope_trampoline_body_ctx`.
     #[test]
     fn p3_c8_runtime_fixup_7_ctx_form_emits_outer_task_return_dispatch() {
+        // Batch 28 — dispatch-template needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE;
         let transpile_src = include_str!("transpile.rs");
         let body_start = transpile_src
             .find("fn emit_cross_scope_trampoline_body_ctx(")
@@ -4400,8 +4574,9 @@ mod tests {
         );
         // Must emit the taskReturn dispatch.
         assert!(
-            body.contains("_lookupScheduler(_schedulers, _instances[{src_g}]) ?? _scheduler).taskReturn(_bridged)"),
-            "ctx-form OUTER branch must emit `(_lookupScheduler(...) ?? _scheduler).taskReturn(_bridged)` (Fence #RF7-1)"
+            body.contains(LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE),
+            "ctx-form OUTER branch must emit `(_lookupScheduler(...) ?? _scheduler).taskReturn(_bridged)` \
+             (Fence #RF7-1 — canonical template `{LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE}`)"
         );
         // Must emit `return 0;` (both fixup-6 INNER branch and fixup-7 OUTER branch).
         assert!(
@@ -4415,6 +4590,9 @@ mod tests {
     /// the sig-form emit shape at `emit_cross_scope_trampoline_body`.
     #[test]
     fn p3_c8_runtime_fixup_7_sig_form_emits_outer_task_return_dispatch_defensive() {
+        // Batch 28 — dispatch-template needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE;
         let transpile_src = include_str!("transpile.rs");
         let body_start = transpile_src
             .find("fn emit_cross_scope_trampoline_body(")
@@ -4430,8 +4608,9 @@ mod tests {
             "sig-form Endpoint arm must include defense-in-depth `if src_scope_path.is_empty()` OUTER branch (Fence #RF7-3)"
         );
         assert!(
-            body.contains("_lookupScheduler(_schedulers, _instances[{src_g}]) ?? _scheduler).taskReturn(_bridged)"),
-            "sig-form OUTER branch must emit `(_lookupScheduler(...) ?? _scheduler).taskReturn(_bridged)` (Fence #RF7-3)"
+            body.contains(LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE),
+            "sig-form OUTER branch must emit `(_lookupScheduler(...) ?? _scheduler).taskReturn(_bridged)` \
+             (Fence #RF7-3 — canonical template `{LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE}`)"
         );
         // Total taskReturn(_bridged) emits >= 2 (sig-form + ctx-form).
         assert!(
@@ -4444,6 +4623,9 @@ mod tests {
     /// Locks Fence #RF7-4. Snapshot spot-check on `45-composed-async/root.mjs`.
     #[test]
     fn p3_c8_runtime_fixup_7_outer_trampoline_snapshot_has_task_return_and_zero() {
+        // Batch 28 — bridged-const-let + task-return-dispatch needles
+        // sourced from async_present_catalog.
+        use async_present_catalog::{BRIDGED_CONST_LET, LOOKUP_TASK_RETURN_DISPATCH_IDX0};
         let snap = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/expected/45-composed-async/root.mjs"
@@ -4462,14 +4644,14 @@ mod tests {
             + outer_start;
         let outer = &snap[outer_start..outer_end];
         assert!(
-            outer.contains("const _bridged = _bridgeEndpoint("),
-            "OUTER trampoline must compute const _bridged = _bridgeEndpoint(...) before dispatching taskReturn \
+            outer.contains(BRIDGED_CONST_LET),
+            "OUTER trampoline must compute `{BRIDGED_CONST_LET}...` before dispatching taskReturn \
              (Fence #RF7-4). Body: {outer}"
         );
         assert!(
-            outer.contains("_lookupScheduler(_schedulers, _instances[0]) ?? _scheduler).taskReturn(_bridged);"),
+            outer.contains(LOOKUP_TASK_RETURN_DISPATCH_IDX0),
             "OUTER trampoline must dispatch bridged handle through `(_lookupScheduler(...) ?? _scheduler).taskReturn(_bridged)` \
-             (Fence #RF7-4). Body: {outer}"
+             (Fence #RF7-4 — canonical form `{LOOKUP_TASK_RETURN_DISPATCH_IDX0}`). Body: {outer}"
         );
         assert!(
             outer.contains("        return 0;"),
@@ -4489,6 +4671,9 @@ mod tests {
     /// of fixup-6's INNER fix while patching OUTER.
     #[test]
     fn p3_c8_runtime_fixup_7_inner_trampoline_snapshot_preserves_fixup_6_shape() {
+        // Batch 28 — bridged-const-let needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::BRIDGED_CONST_LET;
         let snap = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/expected/45-composed-async/root.mjs"
@@ -4504,8 +4689,8 @@ mod tests {
         let inner = &snap[inner_start..inner_end];
         // Fixup-6 shape must persist.
         assert!(
-            inner.contains("const _bridged = _bridgeEndpoint("),
-            "INNER trampoline must preserve fixup-6's `const _bridged = _bridgeEndpoint(...)` (Fence #RF7-5)"
+            inner.contains(BRIDGED_CONST_LET),
+            "INNER trampoline must preserve fixup-6's `{BRIDGED_CONST_LET}...` (Fence #RF7-5)"
         );
         assert!(
             inner.contains("_writeU32(srcMem, _a0, _bridged);"),
@@ -4725,14 +4910,17 @@ mod tests {
     /// scheduler-map block. Refutes: Touch-point C hook missing.
     #[test]
     fn p3_c8_runtime_fixup_8_snapshot_register_schedulers_present() {
+        // Batch 28 — register-schedulers needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::REGISTER_SCHEDULERS_CALL_INDENT4;
         let snap = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/expected/45-composed-async/root.mjs"
         ))
         .expect("read tests/expected/45-composed-async/root.mjs");
         assert!(
-            snap.contains("    _registerSchedulers(_schedulers);"),
-            "45-composed-async snapshot must carry the emitted `_registerSchedulers(_schedulers);` one-liner (Touch-point C)"
+            snap.contains(REGISTER_SCHEDULERS_CALL_INDENT4),
+            "45-composed-async snapshot must carry the emitted `{REGISTER_SCHEDULERS_CALL_INDENT4}` one-liner (Touch-point C)"
         );
     }
 
@@ -6099,6 +6287,11 @@ mod tests {
     /// routing to the wrong scope.
     #[test]
     fn p3_c8_runtime_fixup_8_defect_12_witness_snapshot_call_site_uses_sibling() {
+        // Batch 28 — canonical call-site prefixes sourced from
+        // async_present_catalog. Assemble the fixture-47-specific
+        // `[8]` extensions via `format!` so the drift-sensitive
+        // `_schedulers, _instances[` prefix flows through the catalog.
+        use async_present_catalog::{BRIDGE_ENDPOINT_CALL_PREFIX, LOOKUP_SCHEDULER_CALL_PREFIX};
         let snap = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/expected/47-composed-async-record-12-runtime/root.mjs"
@@ -6111,14 +6304,16 @@ mod tests {
         // alias `_schedulers.set(_instances[8], _schedulers.get(_instances[4]))`
         // being present so `_schedulers.get(_instances[8])` returns
         // scope-c1's scheduler by identity.
+        let lookup_needle = format!("{LOOKUP_SCHEDULER_CALL_PREFIX}8])");
         assert!(
-            snap.contains("_lookupScheduler(_schedulers, _instances[8])"),
-            "47-runtime snapshot must carry `_lookupScheduler(_schedulers, _instances[8])` \
+            snap.contains(&lookup_needle),
+            "47-runtime snapshot must carry `{lookup_needle}` \
              at the do-work trampoline — the dst-side lookup that exercises the sibling alias"
         );
+        let bridge_needle = format!("{BRIDGE_ENDPOINT_CALL_PREFIX}8],");
         assert!(
-            snap.contains("_bridgeEndpoint(_schedulers, _instances[8],"),
-            "47-runtime snapshot must carry `_bridgeEndpoint(_schedulers, _instances[8], …)` \
+            snap.contains(&bridge_needle),
+            "47-runtime snapshot must carry `{bridge_needle} …` \
              — the src-side call that hands a sibling instance to the bridge"
         );
         // Cross-check: `_instances[8]` is NOT a primary — it must not
@@ -6672,6 +6867,9 @@ mod tests {
         // Positive-path counterpart to the fail-loud test: `On` on a
         // WIT that DOES flip `async_surface_seen` must succeed with the
         // same bytes as the `Off` emission (fence #5).
+        // Batch 28 — canonical async-lane tokens sourced from
+        // async_present_catalog.
+        use async_present_catalog::{BRIDGE_ENDPOINT_TOKEN, JS_P3_WAITABLES_TOKEN};
         let mut resolve = Resolve::default();
         let pkg = resolve
             .push_str(Path::new("t.wit"), P3_C7_ASYNC_WIT)
@@ -6695,9 +6893,10 @@ mod tests {
              switch that adds bytes."
         );
         assert!(
-            js_on.contains("JS_P3_WAITABLES") || js_on.contains("_bridgeEndpoint")
+            js_on.contains(JS_P3_WAITABLES_TOKEN)
+                || js_on.contains(BRIDGE_ENDPOINT_TOKEN)
                 || js_on.contains("async surface detected"),
-            "expected P3 scaffolding or async-surface banner in the async WIT emission"
+            "expected P3 scaffolding (`{JS_P3_WAITABLES_TOKEN}` / `{BRIDGE_ENDPOINT_TOKEN}`) or async-surface banner in the async WIT emission"
         );
     }
 
@@ -6745,6 +6944,12 @@ mod tests {
     /// instance emission (§Deviation §4 punt) which is C6f pre-work.
     #[test]
     fn p3_c6e_composed_async_fixture_45_snapshot_emits_bridge_site() {
+        // Batch 28 — bridge / scheduler-map needles sourced from
+        // async_present_catalog.
+        use async_present_catalog::{
+            BRIDGE_ENDPOINT_CALL_PREFIX, BRIDGE_ENDPOINT_FN_SIG_MINIMAL,
+            SCHEDULERS_GET_INSTANCES_PREFIX, SCHEDULERS_SET_INSTANCES_PREFIX,
+        };
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/45-composed-async/root.mjs"),
@@ -6767,8 +6972,8 @@ mod tests {
         // The `_bridgeEndpoint` runtime body is defined in the prelude
         // (locked by p3_c6d_bridge_endpoint_body_defined_in_prelude_for_fixture_40).
         assert!(
-            snap.contains("function _bridgeEndpoint("),
-            "fixture 45 must retain _bridgeEndpoint prelude body, got snap of {} bytes",
+            snap.contains(BRIDGE_ENDPOINT_FN_SIG_MINIMAL),
+            "fixture 45 must retain `{BRIDGE_ENDPOINT_FN_SIG_MINIMAL}...` prelude body, got snap of {} bytes",
             snap.len()
         );
 
@@ -6784,8 +6989,8 @@ mod tests {
         // `_schedulers.set(_instances[..])` entries (producer + consumer
         // scopes).
         assert!(
-            snap.contains("_bridgeEndpoint(_schedulers, _instances["),
-            "fixture 45 must emit a live _bridgeEndpoint call site with _schedulers + _instances[] routing (not just prelude body), got snap of {} bytes",
+            snap.contains(BRIDGE_ENDPOINT_CALL_PREFIX),
+            "fixture 45 must emit a live `{BRIDGE_ENDPOINT_CALL_PREFIX}...` call site with _schedulers + _instances[] routing (not just prelude body), got snap of {} bytes",
             snap.len()
         );
         // Fixture 45's WAT does not declare a `canon future.new`
@@ -6802,28 +7007,27 @@ mod tests {
             "fixture 45 must emit real u32 elemDesc dispatch (not the no-op stub), got snap of {} bytes",
             snap.len()
         );
-        // C6f fixup — the original strengthened assertion was
-        // `snap.contains("_lookupScheduler(_schedulers, _instances[")`
-        // but that substring matches only a descriptive comment in the
-        // marshal.rs-emitted prelude (root.mjs:1454), not a real code
-        // emission — fixture 45's WAT has no `canon future.new`
-        // intrinsic, so `emit_async_intrinsic_dispatch` never
-        // synthesizes a `_lookupScheduler(...)` routing site (Layer-1
-        // false-positive per C6f verify agent). Replaced with the
-        // ambient `_scheduler` alias emission, which IS real code
-        // (root.mjs:1795 `const _scheduler = _schedulers.get(_instances[0]);`)
-        // and refutes an implementation that emits multiple
-        // `_schedulers.set(...)` entries without wiring the ambient
-        // alias.
+        // C6f fixup — the original strengthened assertion checked for
+        // the `LOOKUP_SCHEDULER_CALL_PREFIX` substring, but that only
+        // matched a descriptive comment in the marshal.rs-emitted
+        // prelude (root.mjs:1454), not a real code emission — fixture
+        // 45's WAT has no `canon future.new` intrinsic, so
+        // `emit_async_intrinsic_dispatch` never synthesizes a
+        // `_lookupScheduler(...)` routing site (Layer-1 false-positive
+        // per C6f verify agent). Replaced with the ambient `_scheduler`
+        // alias emission, which IS real code (root.mjs:1795 emits the
+        // ambient alias via `_schedulers.get(_instances[0])`) and
+        // refutes an implementation that emits multiple set-entries
+        // without wiring the ambient alias.
         assert!(
-            snap.contains("_schedulers.get(_instances["),
-            "fixture 45 must emit the ambient _scheduler alias via _schedulers.get(_instances[..]), got snap of {} bytes",
+            snap.contains(SCHEDULERS_GET_INSTANCES_PREFIX),
+            "fixture 45 must emit the ambient _scheduler alias via `{SCHEDULERS_GET_INSTANCES_PREFIX}..])`, got snap of {} bytes",
             snap.len()
         );
-        let scheduler_set_count = snap.matches("_schedulers.set(_instances[").count();
+        let scheduler_set_count = snap.matches(SCHEDULERS_SET_INSTANCES_PREFIX).count();
         assert!(
             scheduler_set_count >= 2,
-            "fixture 45 must emit at least 2 _schedulers.set(_instances[..]) entries (producer + consumer scope); got {scheduler_set_count} in {} bytes",
+            "fixture 45 must emit at least 2 `{SCHEDULERS_SET_INSTANCES_PREFIX}..])` entries (producer + consumer scope); got {scheduler_set_count} in {} bytes",
             snap.len()
         );
     }
@@ -6902,6 +7106,9 @@ mod tests {
     /// comments — see C6f verify agent's L1454 false-positive lesson).
     #[test]
     fn p3_c6g_composed_async_fixture_46_snapshot_emits_record_bridge_site() {
+        // Batch 28 — bridge-call + scheduler-set needles sourced from
+        // async_present_catalog.
+        use async_present_catalog::{BRIDGE_ENDPOINT_CALL_PREFIX, SCHEDULERS_SET_INSTANCES_PREFIX};
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/46-composed-async-record/root.mjs"),
@@ -6911,8 +7118,8 @@ mod tests {
         );
         // (1) Bridge call site exists as a CALL, not just a prelude body.
         assert!(
-            snap.contains("_bridgeEndpoint(_schedulers, _instances["),
-            "fixture 46 must emit a live _bridgeEndpoint call site — got snap of {} bytes",
+            snap.contains(BRIDGE_ENDPOINT_CALL_PREFIX),
+            "fixture 46 must emit a live `{BRIDGE_ENDPOINT_CALL_PREFIX}...` call site — got snap of {} bytes",
             snap.len()
         );
         // (2) The elemDesc arg carries the real 8-byte copy closure.
@@ -6939,10 +7146,10 @@ mod tests {
             snap.len()
         );
         // (5) Two _schedulers.set entries mirror fixture 45's two-scope shape.
-        let count = snap.matches("_schedulers.set(_instances[").count();
+        let count = snap.matches(SCHEDULERS_SET_INSTANCES_PREFIX).count();
         assert!(
             count >= 2,
-            "fixture 46 must emit at least 2 _schedulers.set entries (producer + consumer) — got {count}"
+            "fixture 46 must emit at least 2 `{SCHEDULERS_SET_INSTANCES_PREFIX}..])` entries (producer + consumer) — got {count}"
         );
     }
 
@@ -7054,6 +7261,9 @@ mod tests {
     ///    (would emit `align: 8` on a 4-aligned record).
     #[test]
     fn p3_c6i_composed_async_fixture_47_snapshot_emits_12byte_bridge_site() {
+        // Batch 28 — bridge-call needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::BRIDGE_ENDPOINT_CALL_PREFIX;
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/47-composed-async-record-12/root.mjs"),
@@ -7061,8 +7271,8 @@ mod tests {
         .expect("fixture 47 snapshot missing (bless via BLESS=1 cargo test --test snapshots composed_async_record_12)");
         // (1) Bridge call site exists as a CALL, not just a prelude body.
         assert!(
-            snap.contains("_bridgeEndpoint(_schedulers, _instances["),
-            "fixture 47 must emit a live _bridgeEndpoint call site — got snap of {} bytes",
+            snap.contains(BRIDGE_ENDPOINT_CALL_PREFIX),
+            "fixture 47 must emit a live `{BRIDGE_ENDPOINT_CALL_PREFIX}...` call site — got snap of {} bytes",
             snap.len()
         );
         // (2) The elemDesc arg carries the real 12-byte copy closure.
@@ -7137,6 +7347,9 @@ mod tests {
     /// imported-memory + POD-aggregate variant.
     #[test]
     fn p3_c8_stacking_a_record_pod_emits_bridge_endpoint() {
+        // Batch 28 — bridge-call needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::BRIDGE_ENDPOINT_CALL_PREFIX;
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/46-composed-async-record-pod-runtime/root.mjs"),
@@ -7147,8 +7360,8 @@ mod tests {
         );
         // (1) Bridge call site exists as a CALL, not just a prelude body.
         assert!(
-            snap.contains("_bridgeEndpoint(_schedulers, _instances["),
-            "fixture 46-runtime must emit a live _bridgeEndpoint call site — got snap of {} bytes",
+            snap.contains(BRIDGE_ENDPOINT_CALL_PREFIX),
+            "fixture 46-runtime must emit a live `{BRIDGE_ENDPOINT_CALL_PREFIX}...` call site — got snap of {} bytes",
             snap.len()
         );
         // (2) RecordPod elemDesc closure carries the real 8-byte _copyBytes.
@@ -7190,6 +7403,9 @@ mod tests {
     /// mis-classify the RecordPod arm and drop the P3 waitables prelude.
     #[test]
     fn p3_c8_stacking_a_record_pod_prelude_shape() {
+        // Batch 28 — bridge-endpoint prelude signature sourced from
+        // async_present_catalog.
+        use async_present_catalog::BRIDGE_ENDPOINT_FN_SIG_PREFIX;
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/46-composed-async-record-pod-runtime/root.mjs"),
@@ -7218,8 +7434,8 @@ mod tests {
             "fixture 46-runtime snapshot must contain JS_P3_WAITABLES `_makeReadableFuture` helper"
         );
         assert!(
-            snap.contains("function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle,"),
-            "fixture 46-runtime snapshot must contain the C6j `_bridgeEndpoint` runtime helper"
+            snap.contains(BRIDGE_ENDPOINT_FN_SIG_PREFIX),
+            "fixture 46-runtime snapshot must contain the C6j `{BRIDGE_ENDPOINT_FN_SIG_PREFIX}...` runtime helper"
         );
     }
 
@@ -7265,6 +7481,9 @@ mod tests {
     /// in _bridgeEndpoint.
     #[test]
     fn p3_c8_stacking_b_record_12_emits_bridge_endpoint() {
+        // Batch 28 — bridge-call needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::BRIDGE_ENDPOINT_CALL_PREFIX;
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/47-composed-async-record-12-runtime/root.mjs"),
@@ -7275,8 +7494,8 @@ mod tests {
         );
         // (1) Bridge call site exists as a CALL, not just a prelude body.
         assert!(
-            snap.contains("_bridgeEndpoint(_schedulers, _instances["),
-            "fixture 47-runtime must emit a live _bridgeEndpoint call site — got snap of {} bytes",
+            snap.contains(BRIDGE_ENDPOINT_CALL_PREFIX),
+            "fixture 47-runtime must emit a live `{BRIDGE_ENDPOINT_CALL_PREFIX}...` call site — got snap of {} bytes",
             snap.len()
         );
         // (2) RecordPod elemDesc closure carries the real 12-byte _copyBytes copy.
@@ -7334,6 +7553,9 @@ mod tests {
     /// non-async and drop the P3 waitables prelude.
     #[test]
     fn p3_c8_stacking_b_record_12_prelude_shape() {
+        // Batch 28 — bridge-endpoint prelude signature sourced from
+        // async_present_catalog.
+        use async_present_catalog::BRIDGE_ENDPOINT_FN_SIG_PREFIX;
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/47-composed-async-record-12-runtime/root.mjs"),
@@ -7362,8 +7584,8 @@ mod tests {
             "fixture 47-runtime snapshot must contain JS_P3_WAITABLES `_makeReadableFuture` helper"
         );
         assert!(
-            snap.contains("function _bridgeEndpoint(srcSchedulers, srcInstance, srcHandle,"),
-            "fixture 47-runtime snapshot must contain the C6j `_bridgeEndpoint` runtime helper"
+            snap.contains(BRIDGE_ENDPOINT_FN_SIG_PREFIX),
+            "fixture 47-runtime snapshot must contain the C6j `{BRIDGE_ENDPOINT_FN_SIG_PREFIX}...` runtime helper"
         );
     }
 
@@ -7499,12 +7721,15 @@ mod tests {
     ///  * Any regression that leaves the pointer type on the no-op stub.
     #[test]
     fn p3_c6j_composed_async_fixture_48_snapshot_emits_string_bridge_site() {
+        // Batch 28 — bridge-call needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::BRIDGE_ENDPOINT_CALL_PREFIX;
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/48-composed-async-string/root.mjs"),
         ).expect("fixture 48 snapshot missing (bless via BLESS=1 cargo test --test snapshots composed_async_string)");
-        assert!(snap.contains("_bridgeEndpoint(_schedulers, _instances["),
-                "fixture 48 must emit a live _bridgeEndpoint call site — got snap of {} bytes", snap.len());
+        assert!(snap.contains(BRIDGE_ENDPOINT_CALL_PREFIX),
+                "fixture 48 must emit a live `{BRIDGE_ENDPOINT_CALL_PREFIX}...` call site — got snap of {} bytes", snap.len());
         assert!(snap.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc)"),
                 "fixture 48 must emit copyCross closure invoking _copyString — got snap of {} bytes", snap.len());
         assert!(snap.contains("function _copyString(srcMem, srcOff, dstMem, dstOff, dstRealloc)"),
@@ -7597,12 +7822,15 @@ mod tests {
     ///  * Any regression that leaves the payload type on the no-op stub.
     #[test]
     fn p3_c6h_composed_async_fixture_49_snapshot_emits_error_context_bridge_site() {
+        // Batch 28 — bridge-call needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::BRIDGE_ENDPOINT_CALL_PREFIX;
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/49-composed-async-error-context/root.mjs"),
         ).expect("fixture 49 snapshot missing (bless via BLESS=1 cargo test --test snapshots composed_async_error_context)");
-        assert!(snap.contains("_bridgeEndpoint(_schedulers, _instances["),
-                "fixture 49 must emit a live _bridgeEndpoint call site — got snap of {} bytes", snap.len());
+        assert!(snap.contains(BRIDGE_ENDPOINT_CALL_PREFIX),
+                "fixture 49 must emit a live `{BRIDGE_ENDPOINT_CALL_PREFIX}...` call site — got snap of {} bytes", snap.len());
         assert!(snap.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff)"),
                 "fixture 49 must emit copyCross closure invoking _bridgeErrorContext — got snap of {} bytes", snap.len());
         assert!(snap.contains("function _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff)"),
@@ -7718,12 +7946,15 @@ mod tests {
     /// and its body uses the `?? handleScopeIdx` fallback form.
     #[test]
     fn p3_c6k_composed_async_fixture_49_snapshot_emits_list_handle_string_bridge_site() {
+        // Batch 28 — bridge-call needle sourced from
+        // async_present_catalog.
+        use async_present_catalog::BRIDGE_ENDPOINT_CALL_PREFIX;
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/49-composed-async-list-handle-string/root.mjs"),
         ).expect("fixture 49 snapshot missing (bless via BLESS=1 cargo test --test snapshots composed_async_list_handle_string)");
-        assert!(snap.contains("_bridgeEndpoint(_schedulers, _instances["),
-                "fixture 49 must emit a live _bridgeEndpoint call site — got snap of {} bytes", snap.len());
+        assert!(snap.contains(BRIDGE_ENDPOINT_CALL_PREFIX),
+                "fixture 49 must emit a live `{BRIDGE_ENDPOINT_CALL_PREFIX}...` call site — got snap of {} bytes", snap.len());
         // The exact scope-idx literal varies with the walker's
         // wac-plug shared-table discipline; assert the 10-arg call
         // site's fixed prefix + trailing shape via substring checks
@@ -8486,6 +8717,145 @@ mod tests {
                     !body.contains(&quoted),
                     "witness `{witness}` inlined the raw literal {quoted} — \
                      use the `sync_invariant_catalog::` constant instead so \
+                     canonical-drift detection stays intact."
+                );
+            }
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // Batch 28 — canonical async-present catalog meta-witness.
+    //
+    // Direct mirror of `p3_sync_only_invariant_catalog_meta_witness`.
+    // Enforces four invariants against `async_present_catalog` and the
+    // witnesses listed in `ASYNC_PRESENT_WITNESS_NAMES`:
+    //
+    //   (1) `ALL` is deduplicated and of expected length.
+    //   (2) Every named `pub const` in the catalog module appears in
+    //       `ALL`.
+    //   (3) Every listed witness function exists in `src/emit/mod.rs`
+    //       and its body references `async_present_catalog::` at least
+    //       once.
+    //   (4) Every listed witness function body contains NO raw quoted
+    //       string literal matching a catalog entry — needles must
+    //       flow through the constants, not be re-inlined. The check
+    //       covers BOTH the plain `"..."` form (with escaped internal
+    //       quotes/backslashes) AND the raw `r#"..."#` form.
+    //
+    // See `docs/design-async-phase-c-async-present-catalog.md`.
+    // ─────────────────────────────────────────────────────────────────
+
+    /// Expected size of `async_present_catalog::ALL`. Bump in lockstep
+    /// with any catalog addition — this is the compile-time-ish gate
+    /// that flags an unintentional drop.
+    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 20;
+
+    #[test]
+    fn p3_async_present_catalog_meta_witness() {
+        use async_present_catalog as cat;
+
+        // (1) Catalog integrity — deduplicated + expected size.
+        let mut sorted = cat::ALL.to_vec();
+        sorted.sort_unstable();
+        let dedup_len = {
+            let mut v = sorted.clone();
+            v.dedup();
+            v.len()
+        };
+        assert_eq!(
+            dedup_len,
+            cat::ALL.len(),
+            "async_present_catalog::ALL contains duplicates"
+        );
+        assert_eq!(
+            cat::ALL.len(),
+            EXPECTED_ASYNC_PRESENT_CATALOG_LEN,
+            "async_present_catalog::ALL length ({}) drifted from \
+             EXPECTED_ASYNC_PRESENT_CATALOG_LEN ({}) — adjust the constant in \
+             lockstep with any catalog addition/removal.",
+            cat::ALL.len(),
+            EXPECTED_ASYNC_PRESENT_CATALOG_LEN,
+        );
+
+        // (2) Every named `pub const` is in `ALL`. If a new constant
+        // lands in the catalog module but is forgotten from `ALL`, this
+        // list still forces its addition here (kept manual and dense
+        // on purpose — the catalog is small).
+        for c in [
+            cat::BRIDGE_ENDPOINT_TOKEN,
+            cat::BRIDGE_ENDPOINT_FN_SIG_MINIMAL,
+            cat::BRIDGE_ENDPOINT_FN_SIG_PREFIX,
+            cat::BRIDGE_ENDPOINT_FN_SIG_FULL,
+            cat::BRIDGE_ENDPOINT_CALL_PREFIX,
+            cat::BRIDGED_CONST_LET,
+            cat::SCHEDULERS_MAP_NEW,
+            cat::SCHEDULERS_SET_INSTANCES_PREFIX,
+            cat::SCHEDULERS_GET_INSTANCES_PREFIX,
+            cat::SCHEDULERS_SET_UNDERSCORE_INSTANCE,
+            cat::SCHEDULERS_SET_UNDERSCORE_MP,
+            cat::MAKE_SCHEDULER_INSTANCE_DECL,
+            cat::REGISTER_SCHEDULERS_CALL_INDENT4,
+            cat::LOOKUP_SCHEDULER_FN_DECL,
+            cat::LOOKUP_SCHEDULER_CALL_PREFIX,
+            cat::LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE,
+            cat::LOOKUP_TASK_RETURN_DISPATCH_IDX0,
+            cat::SYNC_ARROW_PRODUCE_PACK,
+            cat::BEGIN_HOST_IMPORT_ASYNC_ARROW,
+            cat::JS_P3_WAITABLES_TOKEN,
+        ] {
+            assert!(
+                cat::ALL.contains(&c),
+                "canonical constant `{c}` is not present in async_present_catalog::ALL"
+            );
+        }
+
+        // (3) + (4) — per-witness enforcement against the file's own
+        // source text.
+        let src = include_str!("mod.rs");
+        for &witness in ASYNC_PRESENT_WITNESS_NAMES {
+            let sig = format!("fn {witness}()");
+            let start = src.find(&sig).unwrap_or_else(|| {
+                panic!(
+                    "async-present witness `{witness}` not found in src/emit/mod.rs — \
+                     did it get renamed? update ASYNC_PRESENT_WITNESS_NAMES."
+                )
+            });
+            // Body runs from the signature through the next line that
+            // is exactly `    }` (4-space indent — the function close).
+            // Inner block closes sit at >= 8-space indent so they do
+            // not match this needle.
+            let body_start = start + sig.len();
+            let end_rel = src[body_start..].find("\n    }\n").unwrap_or_else(|| {
+                panic!("could not locate function-close for witness `{witness}`")
+            });
+            let body = &src[body_start..body_start + end_rel];
+
+            // (3) — witness must reference the catalog module.
+            assert!(
+                body.contains("async_present_catalog::"),
+                "witness `{witness}` does not reference `async_present_catalog::` — \
+                 batch-28 canonical-drift lock violated. Re-import needles via \
+                 `use async_present_catalog::CONST;` rather than inlining raw \
+                 string literals."
+            );
+
+            // (4) — no raw catalog needle as a quoted string literal.
+            // Check BOTH the plain `"..."` (with escaped internal
+            // double-quotes + backslashes) AND the raw `r#"..."#` form.
+            for &needle in cat::ALL {
+                let escaped = needle.replace('\\', "\\\\").replace('"', "\\\"");
+                let plain_form = format!("\"{escaped}\"");
+                let raw_form = format!("r#\"{needle}\"#");
+                assert!(
+                    !body.contains(&plain_form),
+                    "witness `{witness}` inlined the raw literal {plain_form} — \
+                     use the `async_present_catalog::` constant instead so \
+                     canonical-drift detection stays intact."
+                );
+                assert!(
+                    !body.contains(&raw_form),
+                    "witness `{witness}` inlined the raw string literal {raw_form} — \
+                     use the `async_present_catalog::` constant instead so \
                      canonical-drift detection stays intact."
                 );
             }
