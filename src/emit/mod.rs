@@ -8861,4 +8861,509 @@ mod tests {
             }
         }
     }
+
+    // ─────────────────────────────────────────────────────────────────
+    // Batch 29 — cross-catalog consistency meta-witness.
+    //
+    // Third arc in the meta-witness discipline trilogy (batch 27 sync
+    // catalog + batch 28 async catalog + this arc). Locks the invariant
+    // that where the two per-lane catalogs re-encode the same canonical
+    // JS identifier, the string values agree — either exactly (EQUAL)
+    // or via a documented substring relation (SYNC_IN_ASYNC when a
+    // compound async signature/call-site prefix wraps a bare sync
+    // token; ASYNC_IN_SYNC reserved for future). A rename applied to
+    // one catalog but forgotten on the other trips this witness with a
+    // diagnostic naming both const pairs and both values.
+    //
+    // The arc is strictly additive — no touches to either catalog, to
+    // the batch-27 / batch-28 meta-witnesses, or to any listed witness.
+    //
+    // See `docs/design-async-phase-c-cross-catalog-consistency.md`.
+    // ─────────────────────────────────────────────────────────────────
+
+    /// Relation between a sync-catalog needle and an async-catalog
+    /// needle. See memo §2 for the audit that populated the table.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    enum CrossCatalogRelation {
+        /// Sync value exactly matches async value.
+        Equal,
+        /// Sync value is a proper substring of async value (compound
+        /// async form wraps the bare sync identifier).
+        SyncInAsync,
+        /// Async value is a proper substring of sync value. Currently
+        /// no rows; reserved for future cluster additions.
+        #[allow(dead_code)]
+        AsyncInSync,
+    }
+
+    /// A single documented cross-catalog relationship between one
+    /// `sync_invariant_catalog` const and one `async_present_catalog`
+    /// const. `sync_value` / `async_value` reference the constants
+    /// directly so drift in either catalog surfaces as a rule-2
+    /// assertion failure with both const names printed for diagnosis.
+    struct CrossCatalogPair {
+        /// Human-readable name of the underlying JS identifier this
+        /// pair covers (for diagnostics only — not compared).
+        identifier: &'static str,
+        sync_const_name: &'static str,
+        sync_value: &'static str,
+        async_const_name: &'static str,
+        async_value: &'static str,
+        relation: CrossCatalogRelation,
+    }
+
+    /// Expected size of `CROSS_CATALOG_PAIRS`. Bump in lockstep with
+    /// any documented cross-catalog pair addition — this is the
+    /// compile-time-ish gate that flags an unintentional table-row
+    /// drop.
+    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 24;
+
+    /// The complete canonical table of cross-catalog relations.
+    /// Grouped by underlying identifier (documentation order); the
+    /// meta-witness iterates linearly — order is not load-bearing.
+    ///
+    /// Any (sync_needle, async_needle) pair where sync == async or
+    /// either is a proper substring of the other MUST appear here.
+    /// The rule-3 full-scan enforces that; adding a new needle to
+    /// either catalog that creates a fresh cross-catalog relation
+    /// forces a documented row here.
+    const CROSS_CATALOG_PAIRS: &[CrossCatalogPair] = &[
+        // ── `_bridgeEndpoint` (6 rows: 1 EQUAL + 5 SYNC_IN_ASYNC) ──
+        CrossCatalogPair {
+            identifier: "_bridgeEndpoint",
+            sync_const_name: "BRIDGE_ENDPOINT",
+            sync_value: sync_invariant_catalog::BRIDGE_ENDPOINT,
+            async_const_name: "BRIDGE_ENDPOINT_TOKEN",
+            async_value: async_present_catalog::BRIDGE_ENDPOINT_TOKEN,
+            relation: CrossCatalogRelation::Equal,
+        },
+        CrossCatalogPair {
+            identifier: "_bridgeEndpoint",
+            sync_const_name: "BRIDGE_ENDPOINT",
+            sync_value: sync_invariant_catalog::BRIDGE_ENDPOINT,
+            async_const_name: "BRIDGE_ENDPOINT_FN_SIG_MINIMAL",
+            async_value: async_present_catalog::BRIDGE_ENDPOINT_FN_SIG_MINIMAL,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_bridgeEndpoint",
+            sync_const_name: "BRIDGE_ENDPOINT",
+            sync_value: sync_invariant_catalog::BRIDGE_ENDPOINT,
+            async_const_name: "BRIDGE_ENDPOINT_FN_SIG_PREFIX",
+            async_value: async_present_catalog::BRIDGE_ENDPOINT_FN_SIG_PREFIX,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_bridgeEndpoint",
+            sync_const_name: "BRIDGE_ENDPOINT",
+            sync_value: sync_invariant_catalog::BRIDGE_ENDPOINT,
+            async_const_name: "BRIDGE_ENDPOINT_FN_SIG_FULL",
+            async_value: async_present_catalog::BRIDGE_ENDPOINT_FN_SIG_FULL,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_bridgeEndpoint",
+            sync_const_name: "BRIDGE_ENDPOINT",
+            sync_value: sync_invariant_catalog::BRIDGE_ENDPOINT,
+            async_const_name: "BRIDGE_ENDPOINT_CALL_PREFIX",
+            async_value: async_present_catalog::BRIDGE_ENDPOINT_CALL_PREFIX,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_bridgeEndpoint",
+            sync_const_name: "BRIDGE_ENDPOINT",
+            sync_value: sync_invariant_catalog::BRIDGE_ENDPOINT,
+            async_const_name: "BRIDGED_CONST_LET",
+            async_value: async_present_catalog::BRIDGED_CONST_LET,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        // ── `_lookupScheduler` (4 rows: 4 SYNC_IN_ASYNC) ──────────
+        CrossCatalogPair {
+            identifier: "_lookupScheduler",
+            sync_const_name: "LOOKUP_SCHEDULER",
+            sync_value: sync_invariant_catalog::LOOKUP_SCHEDULER,
+            async_const_name: "LOOKUP_SCHEDULER_FN_DECL",
+            async_value: async_present_catalog::LOOKUP_SCHEDULER_FN_DECL,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_lookupScheduler",
+            sync_const_name: "LOOKUP_SCHEDULER",
+            sync_value: sync_invariant_catalog::LOOKUP_SCHEDULER,
+            async_const_name: "LOOKUP_SCHEDULER_CALL_PREFIX",
+            async_value: async_present_catalog::LOOKUP_SCHEDULER_CALL_PREFIX,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_lookupScheduler",
+            sync_const_name: "LOOKUP_SCHEDULER",
+            sync_value: sync_invariant_catalog::LOOKUP_SCHEDULER,
+            async_const_name: "LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE",
+            async_value: async_present_catalog::LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_lookupScheduler",
+            sync_const_name: "LOOKUP_SCHEDULER",
+            sync_value: sync_invariant_catalog::LOOKUP_SCHEDULER,
+            async_const_name: "LOOKUP_TASK_RETURN_DISPATCH_IDX0",
+            async_value: async_present_catalog::LOOKUP_TASK_RETURN_DISPATCH_IDX0,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        // ── `_makeScheduler` (1 row: 1 SYNC_IN_ASYNC) ─────────────
+        CrossCatalogPair {
+            identifier: "_makeScheduler",
+            sync_const_name: "MAKE_SCHEDULER",
+            sync_value: sync_invariant_catalog::MAKE_SCHEDULER,
+            async_const_name: "MAKE_SCHEDULER_INSTANCE_DECL",
+            async_value: async_present_catalog::MAKE_SCHEDULER_INSTANCE_DECL,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        // ── `_schedulers` (10 rows: 10 SYNC_IN_ASYNC) ─────────────
+        CrossCatalogPair {
+            identifier: "_schedulers",
+            sync_const_name: "SCHEDULERS_MAP",
+            sync_value: sync_invariant_catalog::SCHEDULERS_MAP,
+            async_const_name: "SCHEDULERS_MAP_NEW",
+            async_value: async_present_catalog::SCHEDULERS_MAP_NEW,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_schedulers",
+            sync_const_name: "SCHEDULERS_MAP",
+            sync_value: sync_invariant_catalog::SCHEDULERS_MAP,
+            async_const_name: "SCHEDULERS_SET_INSTANCES_PREFIX",
+            async_value: async_present_catalog::SCHEDULERS_SET_INSTANCES_PREFIX,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_schedulers",
+            sync_const_name: "SCHEDULERS_MAP",
+            sync_value: sync_invariant_catalog::SCHEDULERS_MAP,
+            async_const_name: "SCHEDULERS_GET_INSTANCES_PREFIX",
+            async_value: async_present_catalog::SCHEDULERS_GET_INSTANCES_PREFIX,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_schedulers",
+            sync_const_name: "SCHEDULERS_MAP",
+            sync_value: sync_invariant_catalog::SCHEDULERS_MAP,
+            async_const_name: "SCHEDULERS_SET_UNDERSCORE_INSTANCE",
+            async_value: async_present_catalog::SCHEDULERS_SET_UNDERSCORE_INSTANCE,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_schedulers",
+            sync_const_name: "SCHEDULERS_MAP",
+            sync_value: sync_invariant_catalog::SCHEDULERS_MAP,
+            async_const_name: "SCHEDULERS_SET_UNDERSCORE_MP",
+            async_value: async_present_catalog::SCHEDULERS_SET_UNDERSCORE_MP,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_schedulers",
+            sync_const_name: "SCHEDULERS_MAP",
+            sync_value: sync_invariant_catalog::SCHEDULERS_MAP,
+            async_const_name: "REGISTER_SCHEDULERS_CALL_INDENT4",
+            async_value: async_present_catalog::REGISTER_SCHEDULERS_CALL_INDENT4,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_schedulers",
+            sync_const_name: "SCHEDULERS_MAP",
+            sync_value: sync_invariant_catalog::SCHEDULERS_MAP,
+            async_const_name: "BRIDGE_ENDPOINT_CALL_PREFIX",
+            async_value: async_present_catalog::BRIDGE_ENDPOINT_CALL_PREFIX,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_schedulers",
+            sync_const_name: "SCHEDULERS_MAP",
+            sync_value: sync_invariant_catalog::SCHEDULERS_MAP,
+            async_const_name: "LOOKUP_SCHEDULER_CALL_PREFIX",
+            async_value: async_present_catalog::LOOKUP_SCHEDULER_CALL_PREFIX,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_schedulers",
+            sync_const_name: "SCHEDULERS_MAP",
+            sync_value: sync_invariant_catalog::SCHEDULERS_MAP,
+            async_const_name: "LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE",
+            async_value: async_present_catalog::LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "_schedulers",
+            sync_const_name: "SCHEDULERS_MAP",
+            sync_value: sync_invariant_catalog::SCHEDULERS_MAP,
+            async_const_name: "LOOKUP_TASK_RETURN_DISPATCH_IDX0",
+            async_value: async_present_catalog::LOOKUP_TASK_RETURN_DISPATCH_IDX0,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        // ── `JS_P3_WAITABLES` (1 row: 1 EQUAL) ────────────────────
+        CrossCatalogPair {
+            identifier: "JS_P3_WAITABLES",
+            sync_const_name: "JS_P3_WAITABLES_TOKEN",
+            sync_value: sync_invariant_catalog::JS_P3_WAITABLES_TOKEN,
+            async_const_name: "JS_P3_WAITABLES_TOKEN",
+            async_value: async_present_catalog::JS_P3_WAITABLES_TOKEN,
+            relation: CrossCatalogRelation::Equal,
+        },
+        // ── `_packSubtaskResult` (1 row: 1 SYNC_IN_ASYNC) ─────────
+        CrossCatalogPair {
+            identifier: "_packSubtaskResult",
+            sync_const_name: "PACK_SUBTASK_RESULT",
+            sync_value: sync_invariant_catalog::PACK_SUBTASK_RESULT,
+            async_const_name: "SYNC_ARROW_PRODUCE_PACK",
+            async_value: async_present_catalog::SYNC_ARROW_PRODUCE_PACK,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        // ── `beginHostImportSubtask` (1 row: 1 SYNC_IN_ASYNC) ─────
+        CrossCatalogPair {
+            identifier: "beginHostImportSubtask",
+            sync_const_name: "BEGIN_HOST_IMPORT_SUBTASK",
+            sync_value: sync_invariant_catalog::BEGIN_HOST_IMPORT_SUBTASK,
+            async_const_name: "BEGIN_HOST_IMPORT_ASYNC_ARROW",
+            async_value: async_present_catalog::BEGIN_HOST_IMPORT_ASYNC_ARROW,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+    ];
+
+    #[test]
+    fn p3_cross_catalog_consistency_meta_witness() {
+        // (1) Documented pair count matches the expected constant.
+        assert_eq!(
+            CROSS_CATALOG_PAIRS.len(),
+            EXPECTED_CROSS_CATALOG_PAIRS,
+            "CROSS_CATALOG_PAIRS length ({}) drifted from \
+             EXPECTED_CROSS_CATALOG_PAIRS ({}) — adjust the constant in \
+             lockstep with any documented cross-catalog pair addition/removal.",
+            CROSS_CATALOG_PAIRS.len(),
+            EXPECTED_CROSS_CATALOG_PAIRS,
+        );
+
+        // (2) Every documented pair's declared relation holds against
+        // the LIVE catalog const values. This is where cross-catalog
+        // drift manifests: if one catalog's const value is renamed but
+        // its cross-catalog partner is not, this assertion fires with
+        // both const names + both values in the diagnostic.
+        for pair in CROSS_CATALOG_PAIRS {
+            match pair.relation {
+                CrossCatalogRelation::Equal => {
+                    assert_eq!(
+                        pair.sync_value, pair.async_value,
+                        "cross-catalog DIVERGE for identifier `{}`: \
+                         sync_invariant_catalog::{} = {:?} does not equal \
+                         async_present_catalog::{} = {:?}. Both catalogs \
+                         re-encode the same canonical JS identifier and \
+                         must agree — rename ONE side without the other \
+                         is the exact silent-drift this meta-witness \
+                         locks. Update the mismatching catalog or, if \
+                         the rename is intentional across both catalogs, \
+                         update both consts in lockstep.",
+                        pair.identifier,
+                        pair.sync_const_name,
+                        pair.sync_value,
+                        pair.async_const_name,
+                        pair.async_value,
+                    );
+                }
+                CrossCatalogRelation::SyncInAsync => {
+                    assert!(
+                        pair.async_value.contains(pair.sync_value)
+                            && pair.sync_value != pair.async_value,
+                        "cross-catalog SYNC_IN_ASYNC relation broken for \
+                         identifier `{}`: async_present_catalog::{} = {:?} \
+                         no longer contains sync_invariant_catalog::{} = {:?} \
+                         as a proper substring. The two catalogs re-encode \
+                         the same canonical JS identifier from opposite \
+                         angles — a rename applied to one side but not the \
+                         other is the exact silent-drift this meta-witness \
+                         locks. Update the mismatching catalog or, if the \
+                         rename is intentional across both catalogs, \
+                         update both consts in lockstep.",
+                        pair.identifier,
+                        pair.async_const_name,
+                        pair.async_value,
+                        pair.sync_const_name,
+                        pair.sync_value,
+                    );
+                }
+                CrossCatalogRelation::AsyncInSync => {
+                    assert!(
+                        pair.sync_value.contains(pair.async_value)
+                            && pair.sync_value != pair.async_value,
+                        "cross-catalog ASYNC_IN_SYNC relation broken for \
+                         identifier `{}`: sync_invariant_catalog::{} = {:?} \
+                         no longer contains async_present_catalog::{} = {:?} \
+                         as a proper substring.",
+                        pair.identifier,
+                        pair.sync_const_name,
+                        pair.sync_value,
+                        pair.async_const_name,
+                        pair.async_value,
+                    );
+                }
+            }
+        }
+
+        // (3) Full-scan for undocumented cross-catalog relations. Any
+        // pair (s, a) in sync_invariant_catalog::ALL × async_present
+        // _catalog::ALL with s == a, a.contains(s), or s.contains(a)
+        // MUST be documented above. A fresh needle added to either
+        // catalog that creates a new cross-catalog overlap trips this
+        // check with a clear diagnostic naming both const values and
+        // the detected relation, forcing a documented CROSS_CATALOG
+        // _PAIRS row.
+        //
+        // Note the scan compares VALUES; to reverse-map a value back
+        // to its const name for the diagnostic we walk the manual
+        // (name, value) enumeration below. Kept in sync with each
+        // catalog's `pub const` list — the batch-27 and batch-28
+        // meta-witnesses independently guarantee those lists are
+        // complete against their `ALL` slices.
+        let sync_named: &[(&str, &str)] = &[
+            ("BRIDGE_ENDPOINT", sync_invariant_catalog::BRIDGE_ENDPOINT),
+            ("LOOKUP_SCHEDULER", sync_invariant_catalog::LOOKUP_SCHEDULER),
+            ("MAKE_SCHEDULER", sync_invariant_catalog::MAKE_SCHEDULER),
+            ("SCHEDULERS_MAP", sync_invariant_catalog::SCHEDULERS_MAP),
+            ("JS_P3_WAITABLES_TOKEN", sync_invariant_catalog::JS_P3_WAITABLES_TOKEN),
+            ("JS_P3_SCHEDULER_TOKEN", sync_invariant_catalog::JS_P3_SCHEDULER_TOKEN),
+            ("CLASS_SCHEDULER", sync_invariant_catalog::CLASS_SCHEDULER),
+            ("PACK_SUBTASK_RESULT", sync_invariant_catalog::PACK_SUBTASK_RESULT),
+            ("BEGIN_HOST_IMPORT_SUBTASK", sync_invariant_catalog::BEGIN_HOST_IMPORT_SUBTASK),
+            ("INTRINSIC_TASK_RETURN", sync_invariant_catalog::INTRINSIC_TASK_RETURN),
+            ("INTRINSIC_WAITABLE_SET_NEW", sync_invariant_catalog::INTRINSIC_WAITABLE_SET_NEW),
+            ("INTRINSIC_SUBTASK_DROP", sync_invariant_catalog::INTRINSIC_SUBTASK_DROP),
+            (
+                "INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY",
+                sync_invariant_catalog::INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
+            ),
+            ("ERROR_CONTEXT_NEW_MSG", sync_invariant_catalog::ERROR_CONTEXT_NEW_MSG),
+            ("ERROR_CONTEXT_DEBUG_MESSAGE", sync_invariant_catalog::ERROR_CONTEXT_DEBUG_MESSAGE),
+            ("ERROR_CONTEXT_DROP", sync_invariant_catalog::ERROR_CONTEXT_DROP),
+            ("ERROR_CONTEXT_INC_REF", sync_invariant_catalog::ERROR_CONTEXT_INC_REF),
+            ("ERR_CTX_REFCOUNT_TABLE_DECL", sync_invariant_catalog::ERR_CTX_REFCOUNT_TABLE_DECL),
+            ("ERR_CTX_REFCOUNT_TABLE_GET", sync_invariant_catalog::ERR_CTX_REFCOUNT_TABLE_GET),
+        ];
+        let async_named: &[(&str, &str)] = &[
+            ("BRIDGE_ENDPOINT_TOKEN", async_present_catalog::BRIDGE_ENDPOINT_TOKEN),
+            (
+                "BRIDGE_ENDPOINT_FN_SIG_MINIMAL",
+                async_present_catalog::BRIDGE_ENDPOINT_FN_SIG_MINIMAL,
+            ),
+            (
+                "BRIDGE_ENDPOINT_FN_SIG_PREFIX",
+                async_present_catalog::BRIDGE_ENDPOINT_FN_SIG_PREFIX,
+            ),
+            ("BRIDGE_ENDPOINT_FN_SIG_FULL", async_present_catalog::BRIDGE_ENDPOINT_FN_SIG_FULL),
+            ("BRIDGE_ENDPOINT_CALL_PREFIX", async_present_catalog::BRIDGE_ENDPOINT_CALL_PREFIX),
+            ("BRIDGED_CONST_LET", async_present_catalog::BRIDGED_CONST_LET),
+            ("SCHEDULERS_MAP_NEW", async_present_catalog::SCHEDULERS_MAP_NEW),
+            (
+                "SCHEDULERS_SET_INSTANCES_PREFIX",
+                async_present_catalog::SCHEDULERS_SET_INSTANCES_PREFIX,
+            ),
+            (
+                "SCHEDULERS_GET_INSTANCES_PREFIX",
+                async_present_catalog::SCHEDULERS_GET_INSTANCES_PREFIX,
+            ),
+            (
+                "SCHEDULERS_SET_UNDERSCORE_INSTANCE",
+                async_present_catalog::SCHEDULERS_SET_UNDERSCORE_INSTANCE,
+            ),
+            (
+                "SCHEDULERS_SET_UNDERSCORE_MP",
+                async_present_catalog::SCHEDULERS_SET_UNDERSCORE_MP,
+            ),
+            (
+                "MAKE_SCHEDULER_INSTANCE_DECL",
+                async_present_catalog::MAKE_SCHEDULER_INSTANCE_DECL,
+            ),
+            (
+                "REGISTER_SCHEDULERS_CALL_INDENT4",
+                async_present_catalog::REGISTER_SCHEDULERS_CALL_INDENT4,
+            ),
+            ("LOOKUP_SCHEDULER_FN_DECL", async_present_catalog::LOOKUP_SCHEDULER_FN_DECL),
+            (
+                "LOOKUP_SCHEDULER_CALL_PREFIX",
+                async_present_catalog::LOOKUP_SCHEDULER_CALL_PREFIX,
+            ),
+            (
+                "LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE",
+                async_present_catalog::LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE,
+            ),
+            (
+                "LOOKUP_TASK_RETURN_DISPATCH_IDX0",
+                async_present_catalog::LOOKUP_TASK_RETURN_DISPATCH_IDX0,
+            ),
+            ("SYNC_ARROW_PRODUCE_PACK", async_present_catalog::SYNC_ARROW_PRODUCE_PACK),
+            (
+                "BEGIN_HOST_IMPORT_ASYNC_ARROW",
+                async_present_catalog::BEGIN_HOST_IMPORT_ASYNC_ARROW,
+            ),
+            ("JS_P3_WAITABLES_TOKEN", async_present_catalog::JS_P3_WAITABLES_TOKEN),
+        ];
+
+        // Sanity-check that the reverse-map enumerations match each
+        // catalog's `ALL` slice. This catches an unnoticed drift where
+        // a new pub const lands in a catalog but is forgotten from the
+        // scan enumeration here.
+        assert_eq!(
+            sync_named.len(),
+            sync_invariant_catalog::ALL.len(),
+            "cross-catalog scan sync-named enumeration ({}) drifted from \
+             sync_invariant_catalog::ALL length ({}) — update the \
+             `sync_named` slice inside p3_cross_catalog_consistency_meta_witness.",
+            sync_named.len(),
+            sync_invariant_catalog::ALL.len(),
+        );
+        assert_eq!(
+            async_named.len(),
+            async_present_catalog::ALL.len(),
+            "cross-catalog scan async-named enumeration ({}) drifted from \
+             async_present_catalog::ALL length ({}) — update the \
+             `async_named` slice inside p3_cross_catalog_consistency_meta_witness.",
+            async_named.len(),
+            async_present_catalog::ALL.len(),
+        );
+
+        let mut undocumented: Vec<String> = Vec::new();
+        for &(sn, sv) in sync_named {
+            for &(an, av) in async_named {
+                let detected: Option<CrossCatalogRelation> = if sv == av {
+                    Some(CrossCatalogRelation::Equal)
+                } else if av.contains(sv) {
+                    Some(CrossCatalogRelation::SyncInAsync)
+                } else if sv.contains(av) {
+                    Some(CrossCatalogRelation::AsyncInSync)
+                } else {
+                    None
+                };
+                let Some(rel) = detected else { continue };
+                let documented = CROSS_CATALOG_PAIRS.iter().any(|p| {
+                    p.sync_const_name == sn
+                        && p.async_const_name == an
+                        && p.relation == rel
+                });
+                if !documented {
+                    undocumented.push(format!(
+                        "  sync_invariant_catalog::{sn} ({sv:?}) ↔ \
+                         async_present_catalog::{an} ({av:?}) — detected \
+                         relation {rel:?}; add a CROSS_CATALOG_PAIRS entry."
+                    ));
+                }
+            }
+        }
+        assert!(
+            undocumented.is_empty(),
+            "cross-catalog audit surfaced {n} undocumented \
+             (sync, async, relation) triple(s) — a fresh needle in \
+             either catalog created a new cross-catalog overlap. Add a \
+             row to CROSS_CATALOG_PAIRS for each and bump \
+             EXPECTED_CROSS_CATALOG_PAIRS to match:\n{list}",
+            n = undocumented.len(),
+            list = undocumented.join("\n"),
+        );
+    }
 }
