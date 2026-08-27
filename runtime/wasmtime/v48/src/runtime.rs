@@ -29,6 +29,7 @@ use wasmos_runtime_api::{
 
 use crate::compiled::{WasmtimeCompiledComponent, WasmtimeCompiledModule};
 use crate::error::{compilation, instantiation, map_internal};
+use crate::host_imports::wire_host_imports;
 use crate::host_state::AdapterHostState;
 use crate::instance::WasmtimeInstance;
 use crate::{ADAPTER_IDENTITY, WASMTIME_VERSION};
@@ -307,12 +308,14 @@ impl Runtime for WasmtimeV48Runtime {
 
         // Build a per-instance linker. Wire wasi:cli / filesystem /
         // clocks / random / sockets / io / http via wasmtime-wasi's
-        // async linker installer. Other host imports (wasmos:host/*,
-        // ducklink capability worlds, girder actor bindings) land as
-        // Phase 3+ deliverables through the eventual
-        // `register_host_interface` API surface.
+        // async linker installer, then wire any custom host
+        // interfaces the caller registered on `context.host_imports`
+        // (ADR §9). The custom-imports pass runs AFTER wasi so a
+        // consumer can override wasi behaviour if they need to;
+        // silent last-wins.
         let mut linker = wasmtime::component::Linker::<AdapterHostState>::new(&self.engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(instantiation)?;
+        wire_host_imports(&self.engine, &mut linker, wt_component, &context.host_imports)?;
 
         // Store::new; the async-configured engine (default for this
         // adapter) makes this a Store<AdapterHostState> whose calls

@@ -305,6 +305,27 @@ skeleton is:
   standard-component-calls → WASI-heavy → async → cognition →
   continuity → FijiVM → native integrations); remove each service's
   direct wasmtime dependency as it migrates.
+  - **Phase 4-unblocker (2026-08-26): `HostCall` + `HostImports`
+    + `ExecutionContext::with_host_imports` landed.** This is the
+    ADR §9 "import registration mechanism" surface — instead of
+    reaching into a wasmtime `Linker`, consumers register one
+    `HostCall` per WIT interface, and the adapter iterates the
+    guest component's imports on that interface at instantiate
+    time to install a `func_new_async` closure for each method.
+    Every method dispatch flows through the caller's
+    `HostCall::call(method, args)` with `Value`-marshalled
+    arguments. `runtime/wasmtime/v48/src/host_imports.rs` is the
+    one place `linker.func_new_async` is called in the whole
+    adapter. Verified end-to-end: a WAT component imports
+    `example:host/echo` (a `bump(v: u32) -> u32` method), the test
+    registers a handler, calls `instance.call_export("run", [U32])`,
+    the guest dispatches to the host, handler returns
+    `Value::U32(arg + 100)`, guest returns that to the caller.
+    Zero `use wasmtime` in the test file — the abstraction covers
+    the whole loop. Phase 4 migrations are now genuinely
+    unblocked: adapter-endive's `wasmos:host/websocket` wiring
+    (365-line test file, 76-77 `use wasmtime`) is the natural
+    first migration target.
 - **Phase 5** — Enforce the dependency + public-API CI gates; drive
   the exception list to zero.
   - **Phase 5a (2026-08-26): dep-graph gate landed** at

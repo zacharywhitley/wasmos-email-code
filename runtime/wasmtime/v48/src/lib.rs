@@ -41,6 +41,7 @@
 
 mod compiled;
 mod error;
+mod host_imports;
 mod host_state;
 mod instance;
 mod runtime;

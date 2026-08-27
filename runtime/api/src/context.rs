@@ -6,6 +6,7 @@
 //! for the ExtensionServices-shaped ducklink path.
 
 use crate::config::ExecutionLimits;
+use crate::host_imports::HostImports;
 use crate::wasi::WasiEnvironment;
 
 /// The per-instantiation execution context passed to
@@ -29,6 +30,16 @@ pub struct ExecutionContext {
     /// components. `Some(WasiEnvironment::sandboxed())` runs with an
     /// empty (but present) WASI environment.
     pub wasi: Option<WasiEnvironment>,
+
+    /// Host-interface registrations. Each entry maps a WIT interface
+    /// name to a [`crate::HostCall`] callback that satisfies every
+    /// method the guest calls on that interface (ADR §9).
+    ///
+    /// Default is empty — the guest gets whatever the adapter
+    /// automatically wires (typically wasi:*) but no custom host
+    /// interfaces. Register via `.with_host_imports(HostImports::new()
+    /// .register("wasmos:host/websocket", handler))`.
+    pub host_imports: HostImports,
     // TODO(phase-3, workload=ducklink): add host-state slot. This is
     //   the ExtensionServices-shaped path — probably a
     //   `Box<dyn Any + Send + 'static>` with an adapter-side downcast
@@ -64,6 +75,15 @@ impl ExecutionContext {
     /// Override the wall-clock execution deadline for this instance.
     pub fn with_deadline(mut self, deadline: std::time::Duration) -> Self {
         self.limits.execution_deadline = Some(deadline);
+        self
+    }
+
+    /// Attach a set of host-interface registrations. This is where
+    /// the ADR §9 "register a callback for a WIT interface" surface
+    /// gets wired — the adapter iterates `imports` at instantiate
+    /// time and wires every registered interface's methods.
+    pub fn with_host_imports(mut self, imports: HostImports) -> Self {
+        self.host_imports = imports;
         self
     }
 }

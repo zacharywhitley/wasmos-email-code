@@ -1,0 +1,171 @@
+//! Wire [`wasmos_runtime_api::HostImports`] into a wasmtime
+//! `Linker<AdapterHostState>` (ADR-0029 §9).
+//!
+//! At instantiate time the adapter iterates the component's imports,
+//! finds every interface the caller registered a
+//! [`wasmos_runtime_api::HostCall`] for, and installs a
+//! `func_new_async` closure for each method the guest imports from
+//! that interface. The closure lifts wasmtime `Val` → `Value`,
+//! calls the caller's `HostCall`, and lowers the returns back to
+//! `Val`.
+//!
+//! The one place in the adapter where "wasmtime dynamic host imports"
+//! is spelled out — every `linker.func_new_async` call in the whole
+//! adapter lives here.
+
+use std::sync::Arc;
+
+use wasmos_runtime_api::error::MissingImportError;
+use wasmos_runtime_api::host_imports::HostImports;
+use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value};
+use wasmtime::component::types::ComponentItem;
+use wasmtime::component::{Component, Linker, Val};
+
+use crate::error::instantiation;
+use crate::host_state::AdapterHostState;
+use crate::value::{value_to_wasmtime, wasmtime_to_value};
+
+/// Iterate `component`'s imports, and for every interface the caller
+/// registered a handler for, install a `func_new_async` closure that
+/// dispatches each method to the caller's [`HostCall`].
+///
+/// The scan is one-shot at instantiate time — the linker is
+/// per-instance, so registrations only affect that specific instance.
+pub(crate) fn wire_host_imports(
+    engine: &wasmtime::Engine,
+    linker: &mut Linker<AdapterHostState>,
+    component: &Component,
+    imports: &HostImports,
+) -> RuntimeResult<()> {
+    if imports.is_empty() {
+        return Ok(());
+    }
+
+    // Component imports are a name → ComponentItem map. We're
+    // interested in the ComponentInstance variants — those are the
+    // "the guest imports the following methods from this interface"
+    // shape.
+    for (iface_name, extern_item) in component.component_type().imports(engine) {
+        let Some(handler) = imports.get(iface_name) else {
+            continue;
+        };
+        let ComponentItem::ComponentInstance(iface) = extern_item.ty else {
+            // A registration named an interface but the guest
+            // imported something else at that name (a bare function,
+            // a resource type, a nested component). We deliberately
+            // don't error — the guest doesn't need the callback so
+            // the registration is inert.
+            continue;
+        };
+
+        let mut linker_iface = linker.instance(iface_name).map_err(instantiation)?;
+
+        for (method, method_extern) in iface.exports(engine) {
+            let ComponentItem::ComponentFunc(_) = method_extern.ty else {
+                // A method-shaped import that isn't a function
+                // (a resource type, a nested instance). Skip —
+                // the guest doesn't invoke it via HostCall.
+                continue;
+            };
+
+            let handler = Arc::clone(handler);
+            let method = method.to_string();
+
+            linker_iface
+                .func_new_async(
+                    &method.clone(),
+                    move |_store, _ty, wt_args: &[Val], wt_results: &mut [Val]| {
+                        let handler = Arc::clone(&handler);
+                        let method = method.clone();
+
+                        // Lift args synchronously so a marshalling
+                        // failure surfaces without needing to await.
+                        let lifted: Result<Vec<Value>, RuntimeError> =
+                            wt_args.iter().map(wasmtime_to_value).collect();
+
+                        Box::new(async move {
+                            let args = lifted.map_err(|e| {
+                                wasmtime::Error::msg(format!("host arg marshalling failed: {e}"))
+                            })?;
+                            let out = handler.call(&method, args).await.map_err(|e| {
+                                wasmtime::Error::msg(format!(
+                                    "host handler for `{method}` failed: {e}"
+                                ))
+                            })?;
+
+                            if out.len() != wt_results.len() {
+                                return Err(wasmtime::Error::msg(format!(
+                                    "host handler for `{method}` returned {} values, \
+                                     component expects {}",
+                                    out.len(),
+                                    wt_results.len(),
+                                )));
+                            }
+                            for (i, v) in out.into_iter().enumerate() {
+                                let wt = value_to_wasmtime(&v).map_err(|e| {
+                                    wasmtime::Error::msg(format!(
+                                        "host return marshalling failed: {e}"
+                                    ))
+                                })?;
+                                wt_results[i] = wt;
+                            }
+                            Ok(())
+                        })
+                    },
+                )
+                .map_err(instantiation)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Sanity check: after wiring, if any interface the caller registered
+/// was NOT found among the component's imports, that's a signal —
+/// the caller registered a handler for something the guest doesn't
+/// import. Adapters MAY surface this; today it's silent because a
+/// consumer might register a set of handlers reusable across many
+/// components (only some of which use each interface).
+///
+/// TODO(phase-3, workload=strict-registration): decide whether to
+/// promote this to an error. Not blocking today.
+#[allow(dead_code)]
+pub(crate) fn unused_registrations<'a>(
+    engine: &wasmtime::Engine,
+    component: &Component,
+    imports: &'a HostImports,
+) -> Vec<&'a str> {
+    let component_imports: std::collections::BTreeSet<String> = component
+        .component_type()
+        .imports(engine)
+        .map(|(n, _)| n.to_string())
+        .collect();
+
+    imports
+        .iter()
+        .filter(|(iface, _)| !component_imports.contains(*iface))
+        .map(|(iface, _)| iface)
+        .collect()
+}
+
+/// Helper used by tests: check that at least one registered interface
+/// exists on `component` as a `ComponentInstance` import. Returns
+/// [`RuntimeError::MissingImport`] otherwise.
+///
+/// Not exposed on `Runtime::instantiate` — callers who need strict
+/// mode can call this before instantiating; the default instantiate
+/// is permissive.
+#[allow(dead_code)]
+pub(crate) fn require_registrations_used(
+    engine: &wasmtime::Engine,
+    component: &Component,
+    imports: &HostImports,
+) -> RuntimeResult<()> {
+    let unused = unused_registrations(engine, component, imports);
+    if let Some(iface) = unused.first() {
+        return Err(RuntimeError::MissingImport(MissingImportError::interface(
+            (*iface).to_string(),
+        )));
+    }
+    Ok(())
+}
