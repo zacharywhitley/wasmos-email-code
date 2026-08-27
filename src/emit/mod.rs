@@ -1117,9 +1117,19 @@ mod tests {
         pub const ERR_CTX_REFCOUNT_TABLE_DECL: &str = "_errCtxRefcountTable = _makeHandleTable";
         pub const ERR_CTX_REFCOUNT_TABLE_GET: &str = "_errCtxRefcountTable.get";
 
+        // ── Cluster F′: Scheduler-bridge bare method-name absence ────
+        //    (batch 32 — symmetric mirror of async_present_catalog
+        //     Cluster F, which lifts the dispatch-site call prefixes;
+        //     this cluster lifts the bare method identifiers whose
+        //     ABSENCE the sync-only fixture-03 shape witness asserts).
+        //    See docs/design-async-phase-c-sync-catalog-cluster-f-prime.md.
+        pub const FUTURE_NEW_FROM_PROMISE: &str = "futureNewFromPromise";
+        pub const STREAM_NEW_FROM_ASYNC_ITERABLE: &str = "streamNewFromAsyncIterable";
+        pub const ERROR_CONTEXT_FROM_VALUE: &str = "errorContextFromValue";
+
         /// The complete canonical catalog. Any new sync-forbidden
         /// string must land here before any witness may assert against
-        /// it. Order is groupwise (A→E) but not load-bearing.
+        /// it. Order is groupwise (A→F′) but not load-bearing.
         pub const ALL: &[&str] = &[
             // A
             BRIDGE_ENDPOINT,
@@ -1145,6 +1155,10 @@ mod tests {
             ERROR_CONTEXT_INC_REF,
             ERR_CTX_REFCOUNT_TABLE_DECL,
             ERR_CTX_REFCOUNT_TABLE_GET,
+            // F′ — batch 32 scheduler-bridge method absence.
+            FUTURE_NEW_FROM_PROMISE,
+            STREAM_NEW_FROM_ASYNC_ITERABLE,
+            ERROR_CONTEXT_FROM_VALUE,
         ];
     }
 
@@ -1159,6 +1173,8 @@ mod tests {
         "p3_c6d_bridge_endpoint_absent_for_sync_fixture_03_shape",
         "p3_dual_table_migration_sync_only_invariant_holds",
         "p3_c7_async_abi_off_default_matches_pre_c6d_behavior",
+        // Batch 32 — Cluster F′ scheduler-bridge method absence.
+        "p3_c5b_scheduler_bridge_methods_absent_for_fixture_03_shape",
     ];
 
     // ─────────────────────────────────────────────────────────────────
@@ -2128,6 +2144,11 @@ mod tests {
         // call-site prefixes may appear when the world's async surface
         // is empty. If either leaks, JS_P3_SCHEDULER would land in every
         // sync fixture and the snapshot suite would mass re-bless.
+        // Batch 32 — needles sourced from sync_invariant_catalog Cluster
+        // F′ to participate in canonical-drift meta-witness enforcement.
+        use sync_invariant_catalog::{
+            ERROR_CONTEXT_FROM_VALUE, FUTURE_NEW_FROM_PROMISE, STREAM_NEW_FROM_ASYNC_ITERABLE,
+        };
         let js = emit_js(
             r#"
                 package local:demo;
@@ -2138,9 +2159,9 @@ mod tests {
             "w",
         );
         for needle in [
-            "futureNewFromPromise",
-            "streamNewFromAsyncIterable",
-            "errorContextFromValue",
+            FUTURE_NEW_FROM_PROMISE,
+            STREAM_NEW_FROM_ASYNC_ITERABLE,
+            ERROR_CONTEXT_FROM_VALUE,
         ] {
             assert!(
                 !js.contains(needle),
@@ -8712,7 +8733,7 @@ mod tests {
     /// Expected size of `sync_invariant_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_CATALOG_LEN: usize = 19;
+    const EXPECTED_CATALOG_LEN: usize = 22;
 
     #[test]
     fn p3_sync_only_invariant_catalog_meta_witness() {
@@ -8764,6 +8785,10 @@ mod tests {
             cat::ERROR_CONTEXT_INC_REF,
             cat::ERR_CTX_REFCOUNT_TABLE_DECL,
             cat::ERR_CTX_REFCOUNT_TABLE_GET,
+            // Batch 32 — Cluster F′.
+            cat::FUTURE_NEW_FROM_PROMISE,
+            cat::STREAM_NEW_FROM_ASYNC_ITERABLE,
+            cat::ERROR_CONTEXT_FROM_VALUE,
         ] {
             assert!(
                 cat::ALL.contains(&c),
@@ -9011,7 +9036,7 @@ mod tests {
     /// any documented cross-catalog pair addition — this is the
     /// compile-time-ish gate that flags an unintentional table-row
     /// drop.
-    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 24;
+    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 26;
 
     /// The complete canonical table of cross-catalog relations.
     /// Grouped by underlying identifier (documentation order); the
@@ -9222,6 +9247,28 @@ mod tests {
             async_value: async_present_catalog::BEGIN_HOST_IMPORT_ASYNC_ARROW,
             relation: CrossCatalogRelation::SyncInAsync,
         },
+        // ── `futureNewFromPromise` (1 row: 1 SYNC_IN_ASYNC) ───────
+        //    Batch 32 — sync-side Cluster F′ bare method-name paired
+        //    with async-side Cluster F dispatch-site prefix.
+        CrossCatalogPair {
+            identifier: "futureNewFromPromise",
+            sync_const_name: "FUTURE_NEW_FROM_PROMISE",
+            sync_value: sync_invariant_catalog::FUTURE_NEW_FROM_PROMISE,
+            async_const_name: "SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX",
+            async_value: async_present_catalog::SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        // ── `streamNewFromAsyncIterable` (1 row: 1 SYNC_IN_ASYNC) ─
+        //    Batch 32 — sync-side Cluster F′ bare method-name paired
+        //    with async-side Cluster F dispatch-site prefix.
+        CrossCatalogPair {
+            identifier: "streamNewFromAsyncIterable",
+            sync_const_name: "STREAM_NEW_FROM_ASYNC_ITERABLE",
+            sync_value: sync_invariant_catalog::STREAM_NEW_FROM_ASYNC_ITERABLE,
+            async_const_name: "SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX",
+            async_value: async_present_catalog::SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
     ];
 
     #[test]
@@ -9340,6 +9387,13 @@ mod tests {
             ("ERROR_CONTEXT_INC_REF", sync_invariant_catalog::ERROR_CONTEXT_INC_REF),
             ("ERR_CTX_REFCOUNT_TABLE_DECL", sync_invariant_catalog::ERR_CTX_REFCOUNT_TABLE_DECL),
             ("ERR_CTX_REFCOUNT_TABLE_GET", sync_invariant_catalog::ERR_CTX_REFCOUNT_TABLE_GET),
+            // Batch 32 — Cluster F′.
+            ("FUTURE_NEW_FROM_PROMISE", sync_invariant_catalog::FUTURE_NEW_FROM_PROMISE),
+            (
+                "STREAM_NEW_FROM_ASYNC_ITERABLE",
+                sync_invariant_catalog::STREAM_NEW_FROM_ASYNC_ITERABLE,
+            ),
+            ("ERROR_CONTEXT_FROM_VALUE", sync_invariant_catalog::ERROR_CONTEXT_FROM_VALUE),
         ];
         let async_named: &[(&str, &str)] = &[
             ("BRIDGE_ENDPOINT_TOKEN", async_present_catalog::BRIDGE_ENDPOINT_TOKEN),
