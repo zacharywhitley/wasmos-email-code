@@ -13,6 +13,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     reports_nonempty_adapter_identity(runtime, report);
     reports_component_model_capability(runtime, report);
     reports_wasi_p2_capability(runtime, report);
+    reports_wasi_http_capability(runtime, report);
 }
 
 fn reports_nonzero_api_version<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
@@ -68,6 +69,24 @@ fn reports_component_model_capability<R: Runtime>(runtime: &R, report: &mut Conf
         )
     };
     report.record("metadata.reports_component_model_capability", outcome);
+}
+
+fn reports_wasi_http_capability<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    let cap = wasmos_runtime_api::capability::well_known::WASI_HTTP;
+    // wasi:http is not universally required — a runtime that doesn't
+    // wire wasmtime-wasi-http (or a non-wasmtime runtime that doesn't
+    // ship an http implementation) may legitimately omit it. Skip
+    // cleanly when absent; PASS when declared.
+    let outcome = if runtime.metadata().capabilities().contains(&cap) {
+        Outcome::Passed
+    } else {
+        Outcome::Skipped(
+            "runtime does not declare wasi:http — permitted (not universally required); the \
+             capability model lets consumers test presence before use"
+                .to_string(),
+        )
+    };
+    report.record("metadata.reports_wasi_http_capability", outcome);
 }
 
 fn reports_wasi_p2_capability<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {

@@ -12,9 +12,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use wasmos_runtime_api::capability::well_known::{
-    WASI_FILESYSTEM, WASI_P2, WASMOS_ASYNC, WASMOS_EPOCH_INTERRUPTION, WASMOS_RESOURCE_LIMITS,
-    WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS, WASM_GC, WASM_REFERENCE_TYPES,
-    WASM_THREADS,
+    WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASMOS_ASYNC, WASMOS_EPOCH_INTERRUPTION,
+    WASMOS_RESOURCE_LIMITS, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS, WASM_GC,
+    WASM_REFERENCE_TYPES, WASM_THREADS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -182,6 +182,7 @@ fn default_capabilities() -> RuntimeCapabilities {
         // WASI:
         WASI_P2,
         WASI_FILESYSTEM,
+        WASI_HTTP, // Phase 8a — add_only_http_to_linker_async wired
         // WasmOS-owned semantic capabilities — each is genuinely
         // implemented as of the phase named in its adjacent comment:
         WASMOS_ASYNC, // Phase 2b — `add_to_linker_async`, `call_async`
@@ -194,12 +195,10 @@ fn default_capabilities() -> RuntimeCapabilities {
         // - WASI_P3           — edge adapter's job when wasmtime-wasi
         //                       exposes stable p3 bindings.
         // - WASM_MULTI_MEMORY — not verified across the inventory yet.
-        // - WASI_HTTP         — this adapter wires only
-        //                       wasmtime_wasi::p2::add_to_linker_async,
-        //                       NOT wasmtime_wasi_http. Adding wasi:http
-        //                       requires a wasmtime-wasi-http dep + the
-        //                       add_only_http_to_linker_sync call.
-        //                       Re-declare when wired.
+        // - WASI_HTTP: was here through Phase 7; Phase 8a landed the
+        //   wasmtime-wasi-http dep + add_only_http_to_linker_async
+        //   wiring + WasiHttpView impl on AdapterHostState. Now
+        //   declared in the enabled list above.
         // - WASMOS_FUEL       — zero inventory consumers per Phase 0.
         //                       Store::set_fuel wiring is in place
         //                       (runtime.rs), but the capability is
@@ -375,6 +374,12 @@ impl Runtime for WasmtimeEdgeRuntime {
         // silent last-wins.
         let mut linker = wasmtime::component::Linker::<AdapterHostState>::new(&self.engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(instantiation)?;
+        // Phase 8a — wasi:http. `add_only_http_to_linker_async` wires
+        // only the wasi:http interfaces (not the wasi:cli/etc. that
+        // `p2::add_to_linker_async` already covered), so the two calls
+        // together give the full wasi p2 + http surface without
+        // double-adding any interface.
+        wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).map_err(instantiation)?;
         wire_host_imports(&self.engine, &mut linker, wt_component, &context.host_imports)?;
 
         // Store::new; the async-configured engine (default for this

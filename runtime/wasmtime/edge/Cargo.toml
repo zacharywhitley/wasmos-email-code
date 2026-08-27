@@ -51,6 +51,9 @@ wasmtime = { workspace = true, features = [
     "gc-drc",
 ] }
 wasmtime-wasi = { workspace = true }
+# Phase 8a — wasi:http capability backing. Same pattern as the LTS
+# adapter (see runtime/wasmtime/v48/Cargo.toml).
+wasmtime-wasi-http = "48.0.1"
 
 anyhow = { workspace = true }
 bytes = { workspace = true }

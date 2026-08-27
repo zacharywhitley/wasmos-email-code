@@ -54,6 +54,14 @@ wasmtime = { workspace = true, features = [
 # declaration is meaningful.
 wasmtime-wasi = { workspace = true }
 
+# `wasmtime-wasi-http` — Phase 8a: backs the `wasi:http` capability
+# declaration. Ducklink is the inventory-motivated consumer per
+# Phase 0. Async wiring (add_only_http_to_linker_async) at instantiate
+# time. Not a workspace dep (only this adapter needs it directly);
+# pinned to the same wasmtime 48 major as everything else so cargo's
+# resolver picks the matching version.
+wasmtime-wasi-http = "48.0.1"
+
 # Error propagation. `anyhow` for the internal error-mapping path
 # only; NEVER surfaced through the public API (all fallible methods
 # return wasmos_runtime_api::RuntimeResult<T>).

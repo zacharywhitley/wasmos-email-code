@@ -5945,6 +5945,7 @@ dependencies = [
  "wasmos-runtime-conformance",
  "wasmtime",
  "wasmtime-wasi",
+ "wasmtime-wasi-http",
  "wat",
 ]
 
@@ -5960,6 +5961,7 @@ dependencies = [
  "wasmos-runtime-conformance",
  "wasmtime",
  "wasmtime-wasi",
+ "wasmtime-wasi-http",
  "wat",
 ]
 

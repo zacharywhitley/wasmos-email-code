@@ -469,6 +469,21 @@ skeleton is:
     Every declaration in this list is backed by working code.
     Consumer contract from now on: `runtime.capabilities().contains(&X)`
     returns a truthful answer.
+  - **Phase 8a (2026-08-27): `wasi:http` re-declared.** Following the
+    Phase 7 pattern for earning a capability back: (a) added
+    `wasmtime-wasi-http = "48.0.1"` as a direct adapter dep,
+    (b) grew `AdapterHostState` with a `http: WasiHttpCtx` field +
+    `impl WasiHttpView`, (c) added
+    `wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)`
+    call in `Runtime::instantiate` (paired with the existing
+    `wasi::p2::add_to_linker_async` — the two together give the full
+    wasi p2 + http surface without double-adding), (d) re-declared
+    `WASI_HTTP` in `default_capabilities()`, (e) added
+    `metadata.reports_wasi_http_capability` conformance check.
+    Ducklink is the inventory-motivated consumer (per Phase 0). Both
+    LTS + edge adapters land the change in lockstep; differential
+    equivalence maintained at 28 checks each. The truthful capability
+    set expands from 11 to 12 entries.
 - **Phase 7** — Differential testing across LTS + edge.
 
 ## Consequences

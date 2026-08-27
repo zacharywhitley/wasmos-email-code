@@ -11,6 +11,7 @@ use wasmos_runtime_api::RuntimeResult;
 use wasmos_runtime_api::config::ExecutionLimits;
 use wasmos_runtime_api::wasi::WasiEnvironment;
 use wasmtime_wasi::{FsPerms, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::error::internal;
 
@@ -27,6 +28,13 @@ use crate::error::internal;
 /// specifically warns against.
 pub(crate) struct AdapterHostState {
     pub(crate) wasi: WasiCtx,
+    /// Phase 8a — wasi:http ctx. Present unconditionally on every
+    /// instance because the wasi:http linker is wired at instantiate
+    /// time whether or not the specific guest imports it (extra
+    /// linker capacity is cheap; forcing consumers to opt in would
+    /// be a Val-flag surface without an inventory-motivated need
+    /// today).
+    pub(crate) http: WasiHttpCtx,
     pub(crate) table: ResourceTable,
     pub(crate) limits: ExecutionLimits,
 }
@@ -44,7 +52,26 @@ impl AdapterHostState {
             None => WasiCtxBuilder::new().build(),
             Some(env) => build_wasi_ctx(env)?,
         };
-        Ok(Self { wasi, table: ResourceTable::new(), limits })
+        Ok(Self {
+            wasi,
+            http: WasiHttpCtx::new(),
+            table: ResourceTable::new(),
+            limits,
+        })
+    }
+}
+
+/// Satisfies the wasi:http host trait impls. Together with the
+/// `wasmtime_wasi_http::p2::add_only_http_to_linker_async` call in
+/// `runtime.rs::instantiate`, this satisfies a guest's
+/// `wasi:http/outgoing-handler` imports.
+impl WasiHttpView for AdapterHostState {
+    fn http(&mut self) -> WasiHttpCtxView<'_> {
+        WasiHttpCtxView {
+            ctx: &mut self.http,
+            table: &mut self.table,
+            hooks: Default::default(),
+        }
     }
 }
 
