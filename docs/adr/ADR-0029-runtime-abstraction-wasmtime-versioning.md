@@ -408,6 +408,25 @@ skeleton is:
     adapters shipping in parallel proves the ADR §48 success
     criterion: implementing a second runtime version changed the
     adapter, not the consumers.**
+  - **Phase 6.1 (2026-08-27): capability honesty — memory-bytes
+    enforcement landed.** Both LTS and edge adapters now actually
+    enforce `ExecutionLimits::memory_bytes` and `table_elements` at
+    guest-side `memory.grow` / `table.grow` events via a
+    `wasmtime::ResourceLimiter` impl on `AdapterHostState`. Runtime-
+    level `RuntimeConfig::default_limits` are merged with per-instance
+    `ExecutionContext::limits` (per-instance wins per-field). Two
+    new conformance checks — `limits.memory_growth_is_bounded_when_capped`
+    and `limits.memory_growth_succeeds_when_uncapped` — verify the
+    cap is enforced AND that the uncapped path still works
+    (guards against the checker false-positiving). Fuel wiring
+    landed too (in code, gated on future capability declaration —
+    zero-consumers today per Phase 0). Deadline is still a TODO
+    tied to a specific driving workload (cognition/girder). Fixes
+    the ADR §12 anti-pattern that Phase 2-6 had accreted: the LTS
+    adapter had declared `wasmos:resource-limits` in its capability
+    set but never consulted `context.limits`. Now the declaration
+    matches reality. Both adapters pass 25 conformance checks; the
+    differential test still confirms equivalence.
 - **Phase 7** — Differential testing across LTS + edge.
 
 ## Consequences

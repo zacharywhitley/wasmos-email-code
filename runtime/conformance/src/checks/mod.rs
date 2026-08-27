@@ -13,4 +13,5 @@ pub mod capabilities;
 pub mod compilation;
 pub mod instantiation;
 pub mod invocation;
+pub mod limits;
 pub mod metadata;

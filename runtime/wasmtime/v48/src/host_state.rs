@@ -8,29 +8,89 @@
 //! This type is `pub(crate)` — it never leaves the adapter.
 
 use wasmos_runtime_api::RuntimeResult;
+use wasmos_runtime_api::config::ExecutionLimits;
 use wasmos_runtime_api::wasi::WasiEnvironment;
 use wasmtime_wasi::{FsPerms, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use crate::error::internal;
 
 /// The `T` in `wasmtime::Store<T>` for every instance this adapter
-/// creates. Carries the WASI context + resource table.
+/// creates. Carries the WASI context + resource table + the
+/// per-instance [`ExecutionLimits`] the caller declared on the
+/// [`wasmos_runtime_api::ExecutionContext`].
+///
+/// This state implements [`wasmtime::ResourceLimiter`] so wasmtime's
+/// engine consults `context.limits` at every memory/table growth
+/// event. Without this impl (Phase 6 and earlier), the LTS adapter
+/// declared `WASMOS_RESOURCE_LIMITS` in `default_capabilities()` but
+/// never actually enforced any — a bug the ADR §12 capability model
+/// specifically warns against.
 pub(crate) struct AdapterHostState {
     pub(crate) wasi: WasiCtx,
     pub(crate) table: ResourceTable,
+    pub(crate) limits: ExecutionLimits,
 }
 
 impl AdapterHostState {
     /// Build the host state from a portable [`WasiEnvironment`]
-    /// description. This is where the wasmtime-specific
-    /// `WasiCtxBuilder` shape lives — the portable
-    /// [`WasiEnvironment`] type stays in the api crate.
-    pub(crate) fn build(env: Option<&WasiEnvironment>) -> RuntimeResult<Self> {
+    /// description + per-instance limits. This is where the
+    /// wasmtime-specific `WasiCtxBuilder` shape lives — the
+    /// portable types stay in the api crate.
+    pub(crate) fn build(
+        env: Option<&WasiEnvironment>,
+        limits: ExecutionLimits,
+    ) -> RuntimeResult<Self> {
         let wasi = match env {
             None => WasiCtxBuilder::new().build(),
             Some(env) => build_wasi_ctx(env)?,
         };
-        Ok(Self { wasi, table: ResourceTable::new() })
+        Ok(Self { wasi, table: ResourceTable::new(), limits })
+    }
+}
+
+/// Enforce [`ExecutionLimits::memory_bytes`] and [`ExecutionLimits::table_elements`]
+/// at every growth event. Wasmtime consults this when the guest calls
+/// `memory.grow` / `table.grow` — returning `Ok(false)` from either
+/// method aborts the growth and surfaces to the guest as the
+/// respective grow-failure signal.
+///
+/// `context.limits.fuel` and `execution_deadline` are NOT enforced
+/// via this trait — those are separate wasmtime knobs
+/// (`Store::set_fuel` + `Store::set_epoch_deadline`) applied at
+/// instantiate time in `runtime.rs`.
+impl wasmtime::ResourceLimiter for AdapterHostState {
+    fn memory_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        if let Some(cap) = self.limits.memory_bytes {
+            let cap = cap as usize;
+            if desired > cap {
+                // Return Ok(false) rather than Err — Ok(false) is
+                // the wasmtime idiom for "growth denied"; the guest
+                // sees a well-defined grow failure. Err would surface
+                // as an internal trap, which is a worse UX for a
+                // configured limit.
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn table_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        if let Some(cap) = self.limits.table_elements {
+            if desired > cap as usize {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 

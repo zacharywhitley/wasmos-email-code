@@ -59,3 +59,28 @@ pub fn add_component() -> Bytes {
     "#;
     Bytes::from(wat::parse_str(wat).expect("wat::parse_str on add component"))
 }
+
+/// A component whose core module tries to grow linear memory by
+/// `pages` (each page is 64 KiB) — the guest-visible export
+/// `grow(u32) -> s32` returns the previous page count on success or
+/// `-1` on failure. Used by `limits.memory_growth_is_bounded` to
+/// verify that a runtime declaring `WASMOS_RESOURCE_LIMITS` actually
+/// enforces [`wasmos_runtime_api::ExecutionLimits::memory_bytes`].
+///
+/// The guest starts with a 1-page memory and can grow to a much
+/// larger size if the host permits. With a low memory-bytes cap in
+/// [`wasmos_runtime_api::ExecutionContext`], the grow call fails.
+pub fn memory_grow_component() -> Bytes {
+    let wat = r#"
+        (component
+          (core module $m
+            (memory (export "mem") 1)
+            (func (export "grow") (param i32) (result i32)
+              local.get 0
+              memory.grow))
+          (core instance $i (instantiate $m))
+          (func (export "grow") (param "pages" u32) (result s32)
+            (canon lift (core func $i "grow"))))
+    "#;
+    Bytes::from(wat::parse_str(wat).expect("wat::parse_str on memory-grow component"))
+}

@@ -28,7 +28,7 @@ use wasmos_runtime_api::{
 };
 
 use crate::compiled::{WasmtimeCompiledComponent, WasmtimeCompiledModule};
-use crate::error::{compilation, instantiation, map_internal};
+use crate::error::{compilation, instantiation, internal, map_internal};
 use crate::host_imports::wire_host_imports;
 use crate::host_state::AdapterHostState;
 use crate::instance::WasmtimeInstance;
@@ -43,6 +43,10 @@ use crate::{ADAPTER_IDENTITY, WASMTIME_VERSION};
 pub struct WasmtimeEdgeRuntime {
     engine: wasmtime::Engine,
     metadata: RuntimeMetadata,
+    /// Runtime-level default limits carried over from
+    /// [`RuntimeConfig::default_limits`]. Each instantiate merges
+    /// per-instance overrides on top of these.
+    default_limits: wasmos_runtime_api::ExecutionLimits,
 }
 
 impl std::fmt::Debug for WasmtimeEdgeRuntime {
@@ -89,7 +93,7 @@ impl WasmtimeEdgeRuntime {
             adapter: Cow::Borrowed(ADAPTER_IDENTITY),
         };
 
-        Ok(Self { engine, metadata })
+        Ok(Self { engine, metadata, default_limits: config.default_limits })
     }
 
     /// Adapter-internal: expose the wasmtime engine for
@@ -302,9 +306,20 @@ impl Runtime for WasmtimeEdgeRuntime {
         // Instantiation error, which is the right taxonomy.
         let wt_component = extract_component(component)?;
 
+        // Merge per-instance limits with the runtime-level defaults —
+        // per-instance `Some(_)` overrides the default; `None` fields
+        // inherit. This is what ADR §19 "override the runtime-level
+        // default_limits" prescribes.
+        let effective_limits = merge_limits(
+            self.metadata.channel, // unused; kept for future flag-based mode
+            &self.default_limits,
+            &context.limits,
+        );
+
         // Build per-instance host state from the portable WASI
-        // description in the context.
-        let host_state = AdapterHostState::build(context.wasi.as_ref())?;
+        // description + effective limits.
+        let host_state =
+            AdapterHostState::build(context.wasi.as_ref(), effective_limits.clone())?;
 
         // Build a per-instance linker. Wire wasi:cli / filesystem /
         // clocks / random / sockets / io / http via wasmtime-wasi's
@@ -321,6 +336,35 @@ impl Runtime for WasmtimeEdgeRuntime {
         // adapter) makes this a Store<AdapterHostState> whose calls
         // can .await.
         let mut store = wasmtime::Store::new(&self.engine, host_state);
+
+        // Install the ResourceLimiter — this is what actually
+        // enforces `context.limits.memory_bytes` and
+        // `.table_elements` at guest-side memory.grow / table.grow
+        // events. The closure captures the store data by
+        // projection; wasmtime consults it every time the guest
+        // asks for more memory.
+        store.limiter(|state| state as &mut dyn wasmtime::ResourceLimiter);
+
+        // Apply fuel if the runtime + caller both asked for it. This
+        // adapter does NOT declare `wasmos:fuel` capability today
+        // (Phase 0 inventory found zero consumers), so this arm is
+        // effectively unreachable — but wiring it correctly makes
+        // adding the capability a one-line change to
+        // `default_capabilities()`.
+        if let Some(fuel) = effective_limits.fuel {
+            store
+                .set_fuel(fuel)
+                .map_err(|e| internal(e, Some("set_fuel")))?;
+        }
+
+        // TODO(phase-7, workload=cognition): `execution_deadline`
+        // wiring needs a background timer that periodically calls
+        // `engine.increment_epoch()`. Deferred to a specific
+        // workload — cognition + girder's actor scheduler are the
+        // obvious drivers. The `epoch_interruption` capability is
+        // declared but currently unenforced; conformance will need
+        // to grow a Skipped check that says so honestly.
+        let _ = effective_limits.execution_deadline;
 
         // Two-phase instantiate: first the raw component (needed by
         // `call_export`'s dynamic path); then attempt the wasip2
@@ -365,6 +409,26 @@ impl Runtime for WasmtimeEdgeRuntime {
 /// [`CompiledComponent`] handle via the ADR §8 `as_any` seam.
 /// Returns a wasmos-side error (never a wasmtime error) if the
 /// handle came from a different adapter.
+/// Merge per-instance limits with the runtime-level defaults per
+/// ADR §19. Each field of the per-instance override that is
+/// `Some(_)` wins; `None` fields inherit the runtime default.
+///
+/// `_channel` is not consulted today — kept in the signature so a
+/// future channel-scoped default (edge overriding LTS defaults, say)
+/// slots in without changing the fn signature.
+fn merge_limits(
+    _channel: wasmos_runtime_api::RuntimeChannel,
+    runtime_default: &wasmos_runtime_api::ExecutionLimits,
+    per_instance: &wasmos_runtime_api::ExecutionLimits,
+) -> wasmos_runtime_api::ExecutionLimits {
+    wasmos_runtime_api::ExecutionLimits {
+        fuel: per_instance.fuel.or(runtime_default.fuel),
+        memory_bytes: per_instance.memory_bytes.or(runtime_default.memory_bytes),
+        table_elements: per_instance.table_elements.or(runtime_default.table_elements),
+        execution_deadline: per_instance.execution_deadline.or(runtime_default.execution_deadline),
+    }
+}
+
 fn extract_component(handle: &CompiledComponent) -> RuntimeResult<&wasmtime::component::Component> {
     handle
         .as_any()
