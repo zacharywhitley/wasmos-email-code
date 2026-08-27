@@ -950,10 +950,15 @@ pub(super) fn push_list_ops(
     // for the inner `list<T'>`, extract its resulting single
     // memfull-list Leaf, and wrap it in `LeafKind::ListList { inner }`.
     //
-    // Phase 4a scope: inner leaf ∈ {ListU8, ListScalar, ListString}.
-    // Fully-recursive `list<list<list<_>>>` and aggregate-element
-    // inners (list<record<_>>, list<own<T>> nested inside a list,
-    // etc.) refuse cleanly so the interpreter takes over.
+    // Phase 4a landed the base shapes: inner ∈ {ListU8, ListScalar,
+    // ListString}. Phase 4b (2026-08-27) promotes the guard to ALSO
+    // accept `ListList` as inner — the encode / decode helpers in
+    // lower.rs / lift.rs recurse into themselves, so
+    // `list<list<list<_>>>` and deeper nesting land through the same
+    // `LeafKind::ListList { inner: Box<ListList { ... }> }` chain.
+    // Aggregate-element inners (list<record<_>>, list<own<T>>
+    // nested inside a list, etc.) still refuse cleanly — those are
+    // Phase 5's territory.
     if let ValType::Ref(idx) = elem_ty {
         if let Some(td) = resolve_ref_local_or_outer(component, ctx.local_types, *idx) {
             if let wasmcm_ir::TypeDef::Defined(DefValType::List(inner_ty)) = td {
@@ -973,6 +978,7 @@ pub(super) fn push_list_ops(
                     LeafKind::ListU8
                         | LeafKind::ListScalar { .. }
                         | LeafKind::ListString(_)
+                        | LeafKind::ListList { .. }
                 ) {
                     return Ok(false);
                 }

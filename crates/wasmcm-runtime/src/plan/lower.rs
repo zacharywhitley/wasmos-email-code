@@ -1100,6 +1100,47 @@ fn encode_inner_list_into_memory(
             };
             Ok((ptr, count))
         }
+        // R4.N Phase 4b (2026-08-27): fully-recursive nesting —
+        // when the inner leaf is itself a `ListList`, recurse into
+        // this helper for each outer element to produce that
+        // element's own `(ptr, count)` outer wire, then pack the
+        // resulting pairs into the enclosing outer buffer. Same
+        // recursion the plan builder does at compile time.
+        LeafKind::ListList { inner: deeper } => {
+            let elems = match v {
+                ComponentValue::List(l) => l.as_slice(),
+                other => return Err(mismatch("list<list<T>>", other)),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let count = elems.len() as u32;
+            let header_bytes = count.checked_mul(8).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan encode_inner_list: list<list<T>> header overflows u32".into(),
+                )
+            })?;
+            let ptr = if count == 0 {
+                0
+            } else {
+                let mut header: Vec<u8> = Vec::with_capacity(header_bytes as usize);
+                for e in elems {
+                    let (inner_ptr, inner_second) =
+                        encode_inner_list_into_memory(deeper, e, ctx)?;
+                    header.extend_from_slice(&inner_ptr.to_le_bytes());
+                    header.extend_from_slice(&inner_second.to_le_bytes());
+                }
+                let p = crate::marshal::call_realloc_dyn(
+                    ctx.engine,
+                    ctx.realloc,
+                    4,
+                    header_bytes,
+                )?;
+                ctx.engine
+                    .memory_write(ctx.memory, u64::from(p), &header)
+                    .map_err(RuntimeError::Engine)?;
+                p
+            };
+            Ok((ptr, count))
+        }
         other => Err(RuntimeError::Unsupported(alloc::format!(
             "plan encode_inner_list_into_memory: unsupported inner leaf {other:?} — \
              plan builder should have rejected at build time"

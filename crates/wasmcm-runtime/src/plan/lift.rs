@@ -808,6 +808,59 @@ fn decode_inner_list_from_memory(
             }
             Ok(ComponentValue::List(out))
         }
+        // R4.N Phase 4b (2026-08-27): fully-recursive nesting —
+        // when the inner leaf is itself a `ListList`, recurse into
+        // this helper for each outer element to reconstruct its
+        // own nested list value. Same recursion the sibling
+        // `encode_inner_list_into_memory` does on the lower side.
+        LeafKind::ListList { inner: deeper } => {
+            if inner_second == 0 {
+                return Ok(ComponentValue::List(Vec::new()));
+            }
+            let header_bytes = inner_second.checked_mul(8).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan decode_inner_list: list<list<T>> header overflows u32".into(),
+                )
+            })?;
+            let header = ctx
+                .engine
+                .memory_read(ctx.memory, u64::from(inner_ptr), u64::from(header_bytes))
+                .map_err(RuntimeError::Engine)?;
+            let mut out = Vec::with_capacity(inner_second as usize);
+            for i in 0..inner_second as usize {
+                let off = i.checked_mul(8).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan decode_inner_list: list<list<T>> element offset overflows"
+                            .into(),
+                    )
+                })?;
+                let end = off.checked_add(8).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan decode_inner_list: list<list<T>> element end overflows"
+                            .into(),
+                    )
+                })?;
+                let slice = header.get(off..end).ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "plan decode_inner_list: list<list<T>> element {i} out of buffer \
+                         length {}",
+                        header.len()
+                    ))
+                })?;
+                let mut a = [0u8; 4];
+                a.copy_from_slice(&slice[0..4]);
+                let deeper_ptr = u32::from_le_bytes(a);
+                a.copy_from_slice(&slice[4..8]);
+                let deeper_second = u32::from_le_bytes(a);
+                out.push(decode_inner_list_from_memory(
+                    deeper,
+                    deeper_ptr,
+                    deeper_second,
+                    ctx,
+                )?);
+            }
+            Ok(ComponentValue::List(out))
+        }
         other => Err(RuntimeError::Unsupported(alloc::format!(
             "plan decode_inner_list_from_memory: unsupported inner leaf {other:?} — \
              plan builder should have rejected at build time"

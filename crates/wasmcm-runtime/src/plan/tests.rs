@@ -840,13 +840,15 @@ fn try_build_memfull_accepts_list_list_string() {
     assert!(plan.requires_memory());
 }
 
-/// R4.N Phase 4 — `list<list<list<u8>>>` (fully-recursive nesting)
-/// must refuse cleanly under Phase 4a scope; interpreter takes over.
-/// Regression-guards the Phase 4a → 4b boundary — when 4b lands
-/// (fully-recursive inner), this test's `is_none()` flips to
-/// acceptance and the assertion documents the shift.
+/// R4.N Phase 4b (2026-08-27) — fully-recursive nesting.
+/// `list<list<list<u8>>>` (triply-nested) now lands via
+/// `LeafKind::ListList { inner: Box<ListList { inner: Box<ListU8> }> }`.
+/// The encode / decode helpers in `lower.rs` / `lift.rs` recurse into
+/// themselves when they see an inner `ListList`, so arbitrary
+/// nesting depth composes without new plan machinery. Regression-
+/// guards Phase 4b's promotion of the Phase 4a guard test.
 #[test]
-fn try_build_memfull_refuses_list_list_list_at_phase_4a() {
+fn try_build_memfull_accepts_list_list_list_via_phase_4b() {
     let mut comp = Component::empty(0);
     // Innermost: list<u8>
     let l0 = register_list_u8(&mut comp);
@@ -867,14 +869,52 @@ fn try_build_memfull_refuses_list_list_list_at_phase_4a() {
         wasmcm_ir::Origin::Definition(l2.0),
     ));
     let ft = func_ty(&mut comp, &[("triply", ValType::Ref(l2))], None);
-    let refused = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
-        .expect("plan build never errors on well-typed IR");
+    let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+        .expect("plan build never errors on well-typed IR")
+        .expect("R4.N Phase 4b: list<list<list<u8>>> now covered by try_build_memfull");
     assert!(
-        refused.is_none(),
-        "Phase 4a scope limits `list<list<T>>` inner to memfull-list leaves; \
-         fully-recursive `list<list<list<_>>>` must refuse so the interpreter \
-         takes over. When Phase 4b lands, promote this to an acceptance test."
+        plan.requires_memory(),
+        "list<list<list<u8>>> plan must mark requires_memory() so the mint \
+         routes through the memfull helpers"
     );
+    assert_eq!(plan.params_flat_width(), 2);
+}
+
+/// R4.N Phase 4b — arbitrary-depth composition. `list⁴<u32>`
+/// (four-deep nesting over a scalar leaf) covers the same
+/// recursion path as `list<list<list<u8>>>` above but through
+/// `ListScalar`. Sanity-check that the recursion isn't
+/// hard-coded to depth 3.
+#[test]
+fn try_build_memfull_accepts_four_deep_list_of_scalar() {
+    let mut comp = Component::empty(0);
+    // Innermost: list<u32>
+    let inner_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Prim(
+        PrimValType::U32,
+    ))));
+    #[allow(clippy::cast_possible_truncation)]
+    let mut cur = TypeIdx(comp.types.len() as u32);
+    comp.types.push(inner_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(cur.0),
+    ));
+    // Wrap 3 more times → list<list<list<list<u32>>>>
+    for _ in 0..3 {
+        let outer =
+            TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(cur))));
+        #[allow(clippy::cast_possible_truncation)]
+        let outer_idx = TypeIdx(comp.types.len() as u32);
+        comp.types.push(outer);
+        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+            wasmcm_ir::Origin::Definition(outer_idx.0),
+        ));
+        cur = outer_idx;
+    }
+    let ft = func_ty(&mut comp, &[("nested", ValType::Ref(cur))], None);
+    let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+        .expect("plan build never errors")
+        .expect("R4.N Phase 4b: arbitrary-depth list<T> nesting covered");
+    assert!(plan.requires_memory());
 }
 
 /// `variant { text(string), count(u32) }` — mixed memfull /
