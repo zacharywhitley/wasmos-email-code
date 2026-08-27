@@ -432,6 +432,65 @@ fn lift_leaf(
             }
             return Ok(ComponentValue::List(out));
         }
+        // R4.N Phase 3 (2026-08-27) `list<string>` — read the outer
+        // `[ptr, count]` header, then read `count * 8` bytes at
+        // `ptr`, decode each pair into `(str_ptr, str_tagged)` i32,
+        // and call `load_string_dyn` per element to reconstruct the
+        // string payload. Symmetric with the `LeafKind::ListString`
+        // lower path above; same 8-byte stride at align 4. Zero-count
+        // fast path returns `List(Vec::new())` — canonical: a
+        // zero-count list has an unused `ptr` slot (no memory read).
+        LeafKind::ListString(encoding) => {
+            let ctx = require_mem_ctx(mem_ctx, "list<string>")?;
+            let (ptr, count) = lift_pair_i32(host_results, cursor)?;
+            if count == 0 {
+                return Ok(ComponentValue::List(Vec::new()));
+            }
+            let header_bytes = count.checked_mul(8).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan lift_leaf: list<string> header byte length overflows u32".into(),
+                )
+            })?;
+            let header = ctx
+                .engine
+                .memory_read(ctx.memory, u64::from(ptr), u64::from(header_bytes))
+                .map_err(RuntimeError::Engine)?;
+            let mut out = Vec::with_capacity(count as usize);
+            for i in 0..count as usize {
+                let off = i.checked_mul(8).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan lift_leaf: list<string> element offset overflows usize".into(),
+                    )
+                })?;
+                let end = off.checked_add(8).ok_or_else(|| {
+                    RuntimeError::Unsupported(
+                        "plan lift_leaf: list<string> element end offset overflows usize"
+                            .into(),
+                    )
+                })?;
+                let slice = header.get(off..end).ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "plan lift_leaf: list<string> element {i} out of buffer \
+                         length {}",
+                        header.len()
+                    ))
+                })?;
+                let mut a = [0u8; 4];
+                a.copy_from_slice(&slice[0..4]);
+                let str_ptr = u32::from_le_bytes(a);
+                a.copy_from_slice(&slice[4..8]);
+                let str_tagged = u32::from_le_bytes(a);
+                let s = crate::marshal::load_string_dyn(
+                    ctx.engine,
+                    ctx.memory,
+                    str_ptr,
+                    str_tagged,
+                    *encoding,
+                )?;
+                out.push(ComponentValue::Str(s));
+            }
+            return Ok(ComponentValue::List(out));
+        }
         _ => {}
     }
     let v = host_results.get(*cursor).ok_or_else(|| {
@@ -583,7 +642,8 @@ fn lift_leaf(
         | LeafKind::String(_)
         | LeafKind::ListScalar { .. }
         | LeafKind::ListOwn { .. }
-        | LeafKind::ListBorrow { .. } => Err(RuntimeError::Unsupported(
+        | LeafKind::ListBorrow { .. }
+        | LeafKind::ListString(_) => Err(RuntimeError::Unsupported(
             "plan lift_leaf: memfull leaf reached single-slot dispatch path — \
              the top-of-fn early return should have handled it"
                 .into(),

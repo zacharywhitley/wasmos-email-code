@@ -339,6 +339,34 @@ pub(super) enum LeafKind {
     ListBorrow {
         resource_id: ResourceId,
     },
+    /// R4.N Phase 3 (2026-08-27): `list<string>` — outer canonical
+    /// header `[ptr, count]` (2 slots). The buffer at `ptr` is a
+    /// packed sequence of per-element `[str_ptr, str_tagged]` i32
+    /// pairs (8 bytes / element, align 4) — bit-identical to the
+    /// wire layout the interpreter's `store_value_at_dyn` /
+    /// `load_value_at_dyn` walkers would produce for
+    /// `list<string>`.
+    ///
+    /// - Lift reads the outer `[ptr, count]` header, then reads
+    ///   `count * 8` bytes at `ptr`, decodes each pair into a
+    ///   `(str_ptr, str_tagged)` i32, then calls
+    ///   `crate::marshal::load_string_dyn` per element to reconstruct
+    ///   the [`ComponentValue::Str`] payload. Emits
+    ///   [`ComponentValue::List`] of `ComponentValue::Str`.
+    /// - Lower iterates the caller's `ComponentValue::List` entries,
+    ///   calls [`crate::marshal::encode_string`] per element to build
+    ///   the payload bytes + `tagged` word, allocates each payload via
+    ///   `cabi_realloc(0, 0, align, payload_len)` (the payload's
+    ///   canonical alignment is 1 for utf-8 / latin-1, 2 for
+    ///   utf-16), memory-writes the payload, records the resulting
+    ///   `(str_ptr, str_tagged)` into a running header buffer, then
+    ///   `cabi_realloc(0, 0, 4, count * 8)` for the header, writes it,
+    ///   emits the outer `[ptr, count]`.
+    ///
+    /// The declared encoding is baked at plan-build time (same
+    /// discipline as [`Self::String`]) so the per-element loop
+    /// never has to consult the surface's opt bag at call time.
+    ListString(StringEncoding),
 }
 
 /// One case's plan-time metadata inside a [`PlanOp::Variant`] frame.
@@ -916,8 +944,23 @@ pub(super) fn push_list_ops(
         out.push(PlanOp::Leaf(LeafKind::ListU8));
         return Ok(true);
     }
-    // String / error-context aren't trivially-copyable — refuse up front.
-    if matches!(elem_prim, PrimValType::String | PrimValType::ErrorContext) {
+    // R4.N Phase 3 (2026-08-27) `list<string>` — same shape as
+    // `LeafKind::String` but repeated `count` times behind an outer
+    // `[ptr, count]` header. Only reachable when the caller opts into
+    // memfull; the outer-only / memfree build still surfaces
+    // `Ok(false)` so the interpreter fallback fires for `list<string>`
+    // signatures that never opted in.
+    if matches!(elem_prim, PrimValType::String) {
+        return match ctx.allow_memfull {
+            Some(enc) => {
+                out.push(PlanOp::Leaf(LeafKind::ListString(enc)));
+                Ok(true)
+            }
+            None => Ok(false),
+        };
+    }
+    // Error-context isn't trivially-copyable — refuse up front.
+    if matches!(elem_prim, PrimValType::ErrorContext) {
         return Ok(false);
     }
     let elem_size = size_of(&elem_prim);
@@ -941,7 +984,8 @@ fn ops_require_memory(ops: &[PlanOp]) -> bool {
                 | LeafKind::String(_)
                 | LeafKind::ListScalar { .. }
                 | LeafKind::ListOwn { .. }
-                | LeafKind::ListBorrow { .. } => return true,
+                | LeafKind::ListBorrow { .. }
+                | LeafKind::ListString(_) => return true,
                 _ => {}
             },
             PlanOp::Variant { cases, .. } => {
@@ -1358,7 +1402,8 @@ pub(super) const fn leaf_flat_width(k: &LeafKind) -> usize {
         | LeafKind::String(_)
         | LeafKind::ListScalar { .. }
         | LeafKind::ListOwn { .. }
-        | LeafKind::ListBorrow { .. } => 2,
+        | LeafKind::ListBorrow { .. }
+        | LeafKind::ListString(_) => 2,
         // R3 memfree leaves — all single-slot.
         LeafKind::Bool
         | LeafKind::S8

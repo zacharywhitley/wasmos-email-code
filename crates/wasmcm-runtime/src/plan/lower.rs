@@ -781,6 +781,79 @@ fn lower_leaf(
                 out.push(Value::I32(count as i32));
             }
         }
+        // R4.N Phase 3 (2026-08-27) `list<string>` — per-element
+        // encode each string into its own payload via
+        // `encode_string`, allocate + memory-write each payload,
+        // append the resulting `[str_ptr, str_tagged]` i32 pair into
+        // a running header buffer; then allocate the outer header
+        // buffer (`count * 8` bytes at align 4), write it, emit the
+        // outer `[ptr, count]`. Buffer layout is byte-identical to
+        // what the interpreter's `store_value_at_dyn` walker would
+        // produce for `list<string>`.
+        LeafKind::ListString(encoding) => {
+            let ctx = require_mem_ctx(mem_ctx, "list<string>")?;
+            let elems = match v {
+                ComponentValue::List(l) => l.as_slice(),
+                other => return Err(mismatch("list<string>", other)),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let count = elems.len() as u32;
+            let header_bytes = count.checked_mul(8).ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "plan lower_leaf: list<string> header byte length overflows u32".into(),
+                )
+            })?;
+            let ptr = if count == 0 {
+                0
+            } else {
+                let mut header: Vec<u8> = Vec::with_capacity(header_bytes as usize);
+                for e in elems {
+                    let ComponentValue::Str(s) = e else {
+                        return Err(mismatch("list<string> element", e));
+                    };
+                    let (payload, tagged, align) =
+                        crate::marshal::encode_string(s, *encoding)?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let payload_len = payload.len() as u32;
+                    let str_ptr = if payload_len == 0 {
+                        0
+                    } else {
+                        let p = crate::marshal::call_realloc_dyn(
+                            ctx.engine,
+                            ctx.realloc,
+                            align,
+                            payload_len,
+                        )?;
+                        ctx.engine
+                            .memory_write(ctx.memory, u64::from(p), &payload)
+                            .map_err(RuntimeError::Engine)?;
+                        p
+                    };
+                    header.extend_from_slice(&str_ptr.to_le_bytes());
+                    header.extend_from_slice(&tagged.to_le_bytes());
+                }
+                debug_assert_eq!(
+                    header.len() as u32,
+                    header_bytes,
+                    "list<string> header byte length mismatches count * 8"
+                );
+                let p = crate::marshal::call_realloc_dyn(
+                    ctx.engine,
+                    ctx.realloc,
+                    4,
+                    header_bytes,
+                )?;
+                ctx.engine
+                    .memory_write(ctx.memory, u64::from(p), &header)
+                    .map_err(RuntimeError::Engine)?;
+                p
+            };
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                out.push(Value::I32(ptr as i32));
+                out.push(Value::I32(count as i32));
+            }
+        }
         // R4.2 `list<T>` for a trivially-copyable scalar `T` —
         // per-element convert into a contiguous byte buffer, allocate
         // via `cabi_realloc` at `elem_align`, `memory_write` the

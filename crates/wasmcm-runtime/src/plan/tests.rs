@@ -660,6 +660,74 @@ fn try_build_memfull_accepts_result_with_list_u8_and_string() {
     assert!(plan.requires_memory(), "requires_memory() must be true");
 }
 
+/// R4.N Phase 3 (2026-08-27) — `list<string>` acceptance under the
+/// memfull entry point. The memfree `try_build` still refuses
+/// (memfree lists never carry string elements: the element itself
+/// is a memfull leaf). The memfull-enabled `try_build_memfull`
+/// accepts and marks `requires_memory()` so mint routes through
+/// the memfull helpers.
+///
+/// Fires the `wasi:nn` `list<string>` metadata surfaces (e.g. graph
+/// output labels) and the WebGPU descriptor arms that carry per-slot
+/// `list<string>` fields.
+#[test]
+fn try_build_memfull_accepts_list_string() {
+    let mut comp = Component::empty(0);
+    let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Prim(
+        PrimValType::String,
+    ))));
+    #[allow(clippy::cast_possible_truncation)]
+    let list_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(list_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(list_idx.0),
+    ));
+    let ft = func_ty(
+        &mut comp,
+        &[("names", ValType::Ref(list_idx))],
+        Some(ValType::Prim(PrimValType::U32)),
+    );
+    assert!(
+        MarshalPlan::try_build(&comp, &ft)
+            .expect("plan build never errors on well-typed IR")
+            .is_none(),
+        "memfree try_build must refuse list<string> — the element is memfull"
+    );
+    let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
+        .expect("plan build never errors on well-typed IR")
+        .expect("R4.N Phase 3: list<string> now covered by try_build_memfull");
+    assert!(
+        plan.requires_memory(),
+        "list<string> plan must mark requires_memory() so mint routes through the memfull helpers"
+    );
+    // Params: [ptr, count] = 2 slots. Result: single i32 = 1 slot.
+    assert_eq!(plan.params_flat_width(), 2);
+    assert_eq!(plan.result_flat_width(), 1);
+}
+
+/// R4.N Phase 3 (2026-08-27) — `list<string>` under Utf16 encoding.
+/// The encoding is baked at plan-build time (same discipline as
+/// `LeafKind::String`), so a caller opting into Utf16 must see the
+/// plan accept it without falling back to Utf8.
+#[test]
+fn try_build_memfull_accepts_list_string_utf16() {
+    let mut comp = Component::empty(0);
+    let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Prim(
+        PrimValType::String,
+    ))));
+    #[allow(clippy::cast_possible_truncation)]
+    let list_idx = TypeIdx(comp.types.len() as u32);
+    comp.types.push(list_ty);
+    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
+        wasmcm_ir::Origin::Definition(list_idx.0),
+    ));
+    let ft = func_ty(&mut comp, &[("names", ValType::Ref(list_idx))], None);
+    let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf16)
+        .expect("plan build never errors on well-typed IR")
+        .expect("Utf16-encoded list<string> is accepted");
+    assert!(plan.requires_memory(), "requires_memory() must be true");
+}
+
 /// `variant { text(string), count(u32) }` — mixed memfull /
 /// memfree cases join to `[i32 disc, i64 slot0]` (the string's ptr
 /// I32 widens to fit the u32 case's I32 payload joined against the
@@ -937,6 +1005,17 @@ fn leaf_flat_width_list_family_is_two() {
         leaf_flat_width(&LeafKind::ListBorrow {
             resource_id: ResourceId::new(0, 0),
         }),
+        2
+    );
+    // R4.N Phase 3 (2026-08-27) list<string> — same 2-slot wire
+    // header as siblings (per-element strings are packed in the
+    // heap buffer at `ptr`, not on the flat wire).
+    assert_eq!(
+        leaf_flat_width(&LeafKind::ListString(StringEncoding::Utf8)),
+        2
+    );
+    assert_eq!(
+        leaf_flat_width(&LeafKind::ListString(StringEncoding::Utf16)),
         2
     );
 }
