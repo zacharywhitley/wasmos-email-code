@@ -22,5 +22,20 @@ cargo_metadata = "0.19"
 # so any addition is a code-review-visible change.
 serde = { workspace = true, features = ["derive"] }
 
+# `syn` — full Rust AST parser. Used by src/api_scan.rs to walk
+# every `pub` item in the LTS adapter's source and verify no
+# wasmtime type appears in a public signature (ADR §27). The
+# "full" feature enables parsing of function bodies + everything
+# needed to see through use aliases; "visit" enables the Visit
+# trait we use to walk pub items.
+syn = { version = "2", features = ["full", "visit"] }
+
+[dev-dependencies]
+# `tempfile` for the API-scanner self-tests — write deliberately-
+# leaking source into a temp crate and assert the scanner catches
+# it. Guards against a syn upgrade silently missing a new AST
+# variant.
+tempfile = { workspace = true }
+
 [lints]
 workspace = true

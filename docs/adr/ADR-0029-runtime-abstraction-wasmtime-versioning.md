@@ -324,13 +324,27 @@ skeleton is:
     `violation_shape.rs` unit-tests the drift reporting. The
     `scan` binary emits the operator-facing view of consumers +
     verdict for populating the exceptions list.
-  - **Phase 5b (next): public-API surface scan.** Add
-    rustdoc-JSON or `cargo-public-api` sweep that rejects any
-    wasmtime type appearing in the public signatures of
-    non-allowlisted crates (the ADR §27 counterpart to §26's
-    dep-graph check). Blocks on rustdoc-JSON reaching a stable
-    format; today `cargo-public-api` is a viable external-tool
-    substitute.
+  - **Phase 5b (2026-08-26): public-API surface scan landed** in
+    `runtime/dep-check/src/api_scan.rs`. syn-based AST walker
+    identifies any `pub` item (fn / struct / enum / trait / type /
+    const / static / use) whose signature references a wasmtime-family
+    crate. Attributes each hit to the enclosing item name +
+    file:line. Complements the Phase 5a dep-graph check: dep-graph
+    permits the LTS adapter to have a wasmtime dep, but this scan
+    enforces the adapter's public API doesn't leak wasmtime types
+    (which would inherit the version pin into every downstream
+    consumer). Three gate tests:
+    `v48_adapter_pub_api_has_zero_wasmtime_types` (the ADR §27
+    invariant on the one allowlisted crate),
+    `runtime_api_pub_api_has_zero_wasmtime_types` +
+    `runtime_conformance_pub_api_has_zero_wasmtime_types` (defence-
+    in-depth on the invariant-holding crates). Nine scanner
+    self-tests exercise catch/skip behaviour (pub fn return, pub
+    struct field, private field skipped, fn body skipped, pub use,
+    wasmtime_wasi variant, nested pub module, subdirectory walk,
+    `src/tests/` skip). Scanner rejects `wasmtime::*`,
+    `wasmtime_wasi::*`, `wasmtime_wasi_http::*` — the three
+    wasmtime-family crate roots.
 - **Phase 6** — Introduce the edge adapter. This is the architectural
   test — if adding wasmtime 49 changes anything above the adapter,
   the abstraction is incomplete.
