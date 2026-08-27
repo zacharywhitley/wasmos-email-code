@@ -1,0 +1,26 @@
+[package]
+name        = "wasmos-runtime-dep-check"
+version     = "0.1.0"
+edition     = "2024"
+description = "ADR-0029 section 26-28 — mechanical enforcement of the runtime-adapter boundary invariant: no crate in the wasmos workspace may transitively depend on `wasmtime` / `wasmtime-wasi` / `wasmtime-wasi-http` unless it is on the approved-adapter allowlist. A separate migration-exceptions list documents the crates still on the wasmtime-direct path pending Phase 4 migration. When both lists are trending correctly (allowlist stable, exceptions to zero), the abstraction is complete."
+publish     = false
+
+[lib]
+name       = "wasmos_runtime_dep_check"
+path       = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+# `cargo_metadata` parses `cargo metadata --format-version 1` output.
+# We deliberately shell out to `cargo` rather than embedding a
+# resolver — the check runs in CI + as a test, both of which have
+# cargo available.
+cargo_metadata = "0.19"
+
+# `serde` for the config file (allowlist + exceptions), if we grow
+# one at Phase 5b. Today the lists are hard-coded in src/policy.rs
+# so any addition is a code-review-visible change.
+serde = { workspace = true, features = ["derive"] }
+
+[lints]
+workspace = true

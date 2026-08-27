@@ -287,6 +287,30 @@ skeleton is:
   direct wasmtime dependency as it migrates.
 - **Phase 5** — Enforce the dependency + public-API CI gates; drive
   the exception list to zero.
+  - **Phase 5a (2026-08-26): dep-graph gate landed** at
+    `runtime/dep-check/`. `wasmos-runtime-dep-check` walks the
+    resolved `cargo metadata` graph, identifies every workspace crate
+    that transitively reaches a wasmtime-family crate (`wasmtime`,
+    `wasmtime-wasi`, `wasmtime-wasi-http`), and enforces the policy:
+    ADAPTER_ALLOWLIST (1 crate: `wasmos-runtime-wasmtime-v48`) +
+    MIGRATION_EXCEPTIONS (14 crates: the pre-migration debt). Two
+    directions of drift are surfaced simultaneously — an
+    unexpected new consumer AND an obsolete exception (a Phase 4
+    win the operator forgot to record) both fail CI. Three test
+    files: `enforce.rs` gates the workspace, `api_is_wasmtime_free.rs`
+    guards the invariant-holding crates specifically (regression
+    here is severe — the api + conformance crates MUST stay
+    wasmtime-free forever, they are not migration debt), and
+    `violation_shape.rs` unit-tests the drift reporting. The
+    `scan` binary emits the operator-facing view of consumers +
+    verdict for populating the exceptions list.
+  - **Phase 5b (next): public-API surface scan.** Add
+    rustdoc-JSON or `cargo-public-api` sweep that rejects any
+    wasmtime type appearing in the public signatures of
+    non-allowlisted crates (the ADR §27 counterpart to §26's
+    dep-graph check). Blocks on rustdoc-JSON reaching a stable
+    format; today `cargo-public-api` is a viable external-tool
+    substitute.
 - **Phase 6** — Introduce the edge adapter. This is the architectural
   test — if adding wasmtime 49 changes anything above the adapter,
   the abstraction is incomplete.

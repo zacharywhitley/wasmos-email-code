@@ -11,6 +11,7 @@ members = [
     # test guests).
     "runtime/api",
     "runtime/conformance",
+    "runtime/dep-check",
     "runtime/wasmtime/v48",
 ]
 exclude = [
