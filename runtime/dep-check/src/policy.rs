@@ -138,10 +138,21 @@ pub const MIGRATION_EXCEPTIONS: &[&str] = &[
     // Transitive consumers (reach wasmtime through wasmos-runtime or
     // girder-runtime). These auto-drain when their upstream migrates:
     "wasmos-capability-authority",
-    "wasmos-chronos",
-    "wasmos-chronos-e2e",
+    // Phase 4.3.a (2026-08-28): the following drains landed
+    // simultaneously:
+    //   * `wasmos-chronos-e2e` and `wasmos-scheduler` — both
+    //     migrated from a `wasmos-runtime` dev-dep to the extracted
+    //     `wasmos-sql` crate.
+    //   * `wasmos-chronos` and `wasmos-scheduler-compat` — both
+    //     drained as a cascade effect of the dev-dep-aware BFS
+    //     landed in this commit (`runtime/dep-check/src/lib.rs`).
+    //     Their only wasmtime path was `-> cap-authority -> [dev-dep]
+    //     wasmos-runtime -> wasmtime`; the BFS now uses production-
+    //     only edges for hops after the starting workspace member,
+    //     so a dev-dep of a transitively-reached package no longer
+    //     counts. `cargo build -p wasmos-chronos` never built
+    //     wasmtime anyway; the previous scan was over-eager.
+    //   See `docs/design/runtime-abstraction/phase-4-3-sql-service-extraction.md`.
     "wasmos-daemon",
     "wasmos-girder-continuity",
-    "wasmos-scheduler",
-    "wasmos-scheduler-compat",
 ];

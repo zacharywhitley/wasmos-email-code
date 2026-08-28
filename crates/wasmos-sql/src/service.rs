@@ -75,41 +75,32 @@ use sqlite_component_core::db::{
     Connection as SqliteConn, Error as SqliteError, StepResult, Value as SqliteValue,
 };
 
-use crate::procedures::{
+use wasmos_sql_types::procedures::{
     ExecutionClass, InvocationContext, ProcedureDefinition, ProcedureError,
     ProcedureProvider, ProcedureResult, ReturnShape,
 };
-use crate::projections::{
-    ColumnType, ProjectionError, ProjectionProvider, ScanRequest, Value,
+use wasmos_sql_types::projections::{
+    ColumnType, ProjectionError, ProjectionProvider, ScanRequest,
 };
-use crate::sql_extensions::ExtensionInstance;
+use wasmos_sql_types::Value;
+use crate::SqlExtensionLifecycle;
 use wasmos_audit::{AuditEvent, AuditSink, NullAuditSink, Outcome};
 use wasmos_capability_authority::{
     CapabilityAuthority, CapabilityId, Decision, Principal, PrincipalKind,
 };
+use crate::types::{engine_for_schema, Engine, QueryResult, SqlError};
 
-mod duckdb_adapter;
-mod helpers;
-mod parser;
-mod shape;
-mod sqlite_adapter;
-#[cfg(test)]
-mod tests;
-mod types;
-
-pub use types::{engine_for_schema, Engine, QueryResult, SqlError};
-
-use duckdb_adapter::{
+use crate::duckdb_adapter::{
     build_create_table_sql_duckdb, column_type_duckdb, duckdb_to_value, map_duckdb_err,
     map_projection_err, value_to_duckdb,
 };
-use helpers::{
+use crate::helpers::{
     choose_primary_engine, default_null_audit_sink, intrinsic_procedures, map_procedure_err,
     parse_principal_wire, procedure_result_to_query_result,
 };
-use parser::{is_call_statement, parse_call, parse_call_args};
-use shape::{extract_quoted_refs, looks_like_select_or_metadata};
-use sqlite_adapter::{
+use crate::parser::{is_call_statement, parse_call, parse_call_args};
+use crate::shape::{extract_quoted_refs, looks_like_select_or_metadata};
+use crate::sqlite_adapter::{
     build_create_table_sql, build_insert_sql, column_type_sqlite, map_sqlite_err,
     sqlite_to_value, value_to_sqlite,
 };
@@ -153,7 +144,7 @@ pub struct SqlService {
     /// refresh() alongside `table_engines`. Used by slice-9b's
     /// cross-engine side-materialization to rebuild `CREATE TABLE`
     /// on the primary engine.
-    table_schemas: Mutex<HashMap<String, Vec<crate::projections::ColumnDefinition>>>,
+    table_schemas: Mutex<HashMap<String, Vec<wasmos_sql_types::projections::ColumnDefinition>>>,
     /// Cached principal / capability snapshot passed to
     /// `ProjectionProvider::scan`. Zero values in slice 4/9a (the
     /// initial catalog has no row-level authorization); later
@@ -168,7 +159,7 @@ pub struct SqlService {
     /// `Once` at [`Self::with_extensions`]'s tail. Stage 9c-2a's
     /// install is a stub (iterate + log); Stages 9c-2b/c grow the
     /// live wasm-load + `create_scalar_function` binding path.
-    extensions: Vec<Arc<ExtensionInstance>>,
+    extensions: Vec<Arc<dyn SqlExtensionLifecycle>>,
     /// One-shot install guard for [`Self::install_extensions`].
     /// Ensures the DuckDB-side registration path runs exactly once
     /// per SqlService, even if a future `refresh()` re-entry happens
@@ -196,7 +187,7 @@ pub struct SqlService {
     /// default is [`NullAuditSink`] with a construction-time WARN so an
     /// unwired boot path is visible in operator logs; runtime bootstrap
     /// swaps in a real per-consumer scoped sink via [`Self::with_audit`]
-    /// (component-id [`crate::audit_boot::SQL_SERVICE_COMPONENT_ID`]).
+    /// (component-id [`wasmos_runtime::audit_boot::SQL_SERVICE_COMPONENT_ID`]).
     ///
     /// # Fail-closed
     ///
@@ -286,7 +277,7 @@ impl SqlService {
     /// binding yet). The Once guard is present so Stages 9c-2b/c
     /// grow the real binding without changing the public surface.
     pub fn with_extensions(
-        extensions: Vec<ExtensionInstance>,
+        extensions: Vec<Arc<dyn SqlExtensionLifecycle>>,
     ) -> Result<Self, SqlError> {
         Self::with_extensions_and_audit(extensions, default_null_audit_sink())
     }
@@ -304,12 +295,12 @@ impl SqlService {
     /// open failures and any [`Self::install_extensions`] error are
     /// propagated.
     pub fn with_extensions_and_audit(
-        extensions: Vec<ExtensionInstance>,
+        extensions: Vec<Arc<dyn SqlExtensionLifecycle>>,
         audit: Arc<dyn AuditSink>,
     ) -> Result<Self, SqlError> {
         let mut svc = Self::new_with_audit(audit)?;
         for ext in extensions {
-            svc.extensions.push(Arc::new(ext));
+            svc.extensions.push(ext);
         }
         svc.install_extensions()?;
         Ok(svc)
@@ -399,9 +390,9 @@ impl SqlService {
 
     /// ADR-0016 — attach the per-consumer scoped audit sink. Runtime
     /// bootstrap calls this after
-    /// [`crate::audit_boot::build_audit_wiring`] returns; the sink
+    /// [`wasmos_runtime::audit_boot::build_audit_wiring`] returns; the sink
     /// handed in is expected to be
-    /// [`crate::audit_boot::scoped_sink(_, SQL_SERVICE_COMPONENT_ID)`]
+    /// [`wasmos_runtime::audit_boot::scoped_sink(_, SQL_SERVICE_COMPONENT_ID)`]
     /// so every emitted event stamps `producer = wasmos.sql-service`.
     ///
     /// A `Self::new`-constructed SqlService starts with a
@@ -520,8 +511,8 @@ impl SqlService {
     /// Prefer [`Self::with_extensions`] when the extensions are
     /// known at construction time — it batches install into the
     /// same one-shot pass the boot path uses.
-    pub fn register_extension(&mut self, extension: ExtensionInstance) {
-        self.extensions.push(Arc::new(extension));
+    pub fn register_extension(&mut self, extension: Arc<dyn SqlExtensionLifecycle>) {
+        self.extensions.push(extension);
     }
 
     /// Number of registered extensions. Public for the bootstrap
@@ -534,7 +525,7 @@ impl SqlService {
     /// Iterator over registered extensions. Stable public accessor
     /// for the eventual `wasmos.system.sql_extensions` projection
     /// (Stage 9c-3).
-    pub fn extensions(&self) -> impl Iterator<Item = &ExtensionInstance> + '_ {
+    pub fn extensions(&self) -> impl Iterator<Item = &dyn SqlExtensionLifecycle> + '_ {
         self.extensions.iter().map(|arc| arc.as_ref())
     }
 
@@ -617,8 +608,8 @@ impl SqlService {
         let mut work: Vec<(
             String,
             Engine,
-            Vec<crate::projections::ColumnDefinition>,
-            Vec<crate::projections::Row>,
+            Vec<wasmos_sql_types::projections::ColumnDefinition>,
+            Vec<wasmos_sql_types::projections::Row>,
         )> = Vec::new();
         for provider in &self.providers {
             for schema in provider.schemas() {
@@ -660,8 +651,8 @@ impl SqlService {
     fn materialize_sqlite(
         &self,
         qualified: &str,
-        columns: &[crate::projections::ColumnDefinition],
-        rows: Vec<crate::projections::Row>,
+        columns: &[wasmos_sql_types::projections::ColumnDefinition],
+        rows: Vec<wasmos_sql_types::projections::Row>,
     ) -> Result<(), SqlError> {
         let drop_sql = format!("DROP TABLE IF EXISTS \"{qualified}\";");
         self.sqlite.execute_batch(&drop_sql).map_err(map_sqlite_err)?;
@@ -692,8 +683,8 @@ impl SqlService {
     fn materialize_duckdb(
         &self,
         qualified: &str,
-        columns: &[crate::projections::ColumnDefinition],
-        rows: Vec<crate::projections::Row>,
+        columns: &[wasmos_sql_types::projections::ColumnDefinition],
+        rows: Vec<wasmos_sql_types::projections::Row>,
     ) -> Result<(), SqlError> {
         // DuckDB accepts quoted-dotted identifiers in DDL, matching
         // the SQLite path.
@@ -840,10 +831,10 @@ impl SqlService {
             Engine::Sqlite => self.execute_sqlite(&scan_sql)?,
             Engine::DuckDb => self.execute_duckdb(&scan_sql)?,
         };
-        let rows: Vec<crate::projections::Row> = src
+        let rows: Vec<wasmos_sql_types::projections::Row> = src
             .rows
             .into_iter()
-            .map(|columns| crate::projections::Row { columns })
+            .map(|columns| wasmos_sql_types::projections::Row { columns })
             .collect();
 
         // Materialize into the destination engine using the same

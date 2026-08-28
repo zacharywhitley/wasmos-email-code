@@ -7,7 +7,7 @@
 /// tabular results (SELECT + a handful of SQL utility surfaces).
 /// Slice 9a inputs are entirely controlled; slice 9b or later
 /// swaps this for a real parse-tree check.
-pub(super) fn looks_like_select_or_metadata(sql: &str) -> bool {
+pub(crate) fn looks_like_select_or_metadata(sql: &str) -> bool {
     let trimmed = sql.trim_start().to_lowercase();
     trimmed.starts_with("select")
         || trimmed.starts_with("with")
@@ -27,7 +27,7 @@ pub(super) fn looks_like_select_or_metadata(sql: &str) -> bool {
 /// Slice 9b or later swaps this for a real SQL parser (sqlparser-rs)
 /// when the routing needs to handle unquoted refs, CTEs, or
 /// sub-queries with independent FROM lists.
-pub(super) fn extract_quoted_refs(sql: &str) -> Vec<String> {
+pub(crate) fn extract_quoted_refs(sql: &str) -> Vec<String> {
     let mut out = Vec::new();
     let bytes = sql.as_bytes();
     let mut i = 0;

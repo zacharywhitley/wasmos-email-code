@@ -14,10 +14,11 @@ crate-type = ["rlib"]
 # The service under test.
 wasmos-chronos = { workspace = true }
 # Provides SqlService — the CALL entry point Chronos registers into.
-# Same dev-dep pattern wasmos-scheduler and wasmos-capability-authority
-# use in their own e2e tests, but factored into this separate crate to
-# avoid the CPU-cost issue that would attach to wasmos-chronos itself.
-wasmos-runtime = { path = "../.." }
+# ADR-0029 Phase 4.3.a: migrated from `wasmos-runtime` (which
+# transitively pulled wasmtime through its `[dependencies]` graph)
+# to the extracted `wasmos-sql` crate. Drains this entry from
+# `runtime/dep-check/src/policy.rs::MIGRATION_EXCEPTIONS`.
+wasmos-sql = { workspace = true }
 # ProcedureProvider surface + Value cell type for asserting on rows.
 wasmos-sql-types = { workspace = true }
 # Clock trait used to construct the Chronos provider.

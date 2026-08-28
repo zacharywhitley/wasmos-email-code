@@ -612,6 +612,77 @@ skeleton is:
     subcommand's exit + stdout markers (4 tests, all pass).
     Truthful adapter output verified on both LTS and edge:
     31/31 conformance checks pass under both.
+  - **Phase 4.3.a (2026-08-28): `SqlService` extraction executed.**
+    New crate `crates/wasmos-sql/` with 8 source files (~2200
+    lines) moved verbatim from `src/sql/`: lib.rs (module wiring +
+    the `SqlExtensionLifecycle` trait), service.rs (SqlService),
+    parser.rs, duckdb_adapter.rs, sqlite_adapter.rs, helpers.rs,
+    shape.rs, types.rs, tests.rs. Zero wasmtime dep — the crate
+    pulls `wasmos-sql-types`, `wasmos-capability-authority`,
+    `wasmos-audit`, `sqlite-component-core`, `duckdb`, `regex`,
+    `log` (all non-wasmtime). Design predecessor: the same-day
+    Phase 4.3 design note.
+
+    Trait bridge landed as planned. `SqlService.extensions:
+    Vec<Arc<ExtensionInstance>>` became
+    `Vec<Arc<dyn SqlExtensionLifecycle>>`; `register_extension` and
+    `with_extensions[_and_audit]` take `Arc<dyn ...>`.
+    `impl wasmos_sql::SqlExtensionLifecycle for ExtensionInstance`
+    landed in `src/sql_extensions/instance.rs` (all three methods
+    delegate to the concrete inherent impls that already had the
+    matching signature — zero body-of-work beyond the impl header).
+    One production caller `src/bootstrap/mod.rs:1525` wraps the
+    `Vec<ExtensionInstance>` in `Arc::new(_) as Arc<dyn _>` before
+    calling the new signature — a 3-line change.
+
+    Backward-compat: `wasmos-runtime`'s `src/sql.rs` is a re-export
+    shim over `wasmos_sql::*` (same shape as the existing
+    `src/procedures.rs` and `src/projections.rs` shims over
+    `wasmos-sql-types`). Every existing
+    `wasmos_runtime::sql::SqlService` import in the workspace keeps
+    compiling untouched.
+
+    Consumer migrations landed alongside:
+      - `crates/wasmos-chronos-e2e/Cargo.toml`: dev-dep
+        `wasmos-runtime = { path = "../.." }` → `wasmos-sql =
+        { workspace = true }`. Test imports change:
+        `use wasmos_runtime::sql::SqlService` → `use wasmos_sql::SqlService`.
+      - `crates/wasmos-scheduler/Cargo.toml`: same dev-dep swap.
+        Test imports change: `use wasmos_runtime::sql::SqlService`
+        → `use wasmos_sql::SqlService`;
+        `wasmos_runtime::projections::Value` →
+        `wasmos_sql_types::Value` (Value lives at the sql-types
+        crate root, not under `projections::`).
+      - Neither consumer's production Cargo.toml changed; both
+        wasmos-runtime deps were `[dev-dependencies]` only.
+
+    `MIGRATION_EXCEPTIONS` (in
+    `runtime/dep-check/src/policy.rs`) dropped four entries in
+    this commit's cascade — the two directly migrated consumers
+    plus two transitive tails uncovered by a companion scan fix:
+      - `wasmos-chronos-e2e` — direct migration.
+      - `wasmos-scheduler` — direct migration.
+      - `wasmos-chronos` — cascade drain (see BFS fix below).
+      - `wasmos-scheduler-compat` — cascade drain (same).
+
+    Companion fix to `runtime/dep-check/src/lib.rs`:
+    dep-boundary BFS is now dev-dep-aware. Pre-fix, every hop of
+    the BFS used `Node.dependencies` (all-in-one, dev-deps
+    included), which meant a consumer whose ONLY reach to
+    wasmtime went through a dev-dep of a *transitively-reached*
+    package was flagged as a wasmtime consumer even though
+    `cargo build -p <that consumer>` never built wasmtime. Now
+    the BFS uses `Node.deps` + `dep_kinds`, with a two-map split:
+    the first hop out of the starting workspace member uses
+    all-including-dev edges (`cargo test -p <member>` really
+    does build that member's own dev-deps), every subsequent hop
+    uses production-only edges. This matches build-time reality:
+    `wasmos-chronos` had a production dep on
+    `wasmos-capability-authority` whose ONLY wasmtime path was
+    `-> [dev-dep] wasmos-runtime -> wasmtime` — the previous
+    scan chased through that dev-dep, the new scan doesn't.
+    `wasmos-scheduler-compat` drained for the same reason.
+    Count: 12 → 8. All 22 dep-check tests still pass.
   - **Phase 4.3 (2026-08-27, design landed; execution as Phase
     4.3.a): `SqlService` extraction design.** Full design note at
     `docs/design/runtime-abstraction/phase-4-3-sql-service-extraction.md`.

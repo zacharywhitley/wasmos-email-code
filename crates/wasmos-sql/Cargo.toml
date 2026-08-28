@@ -1,0 +1,45 @@
+[package]
+name = "wasmos-sql"
+version = "0.1.0"
+edition = "2021"
+description = "SqlService — the wasmos CALL / SELECT dispatch engine over an in-memory SQLite + DuckDB pair, with typed `ProjectionProvider` + `ProcedureProvider` registration. Extracted from `wasmos-runtime` at ADR-0029 Phase 4.3.a so downstream consumers (chronos, scheduler, capability-authority tests) can depend on the sql surface without transitively pulling wasmtime through the runtime crate. Wasmtime-coupled DuckDB extensions are supplied at runtime by the embedder via the portable [`SqlExtensionLifecycle`] trait; concrete `wasmos_runtime::sql_extensions::ExtensionInstance` implements the trait but never appears in this crate."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Portable types crate — ProjectionProvider, ProcedureProvider, Value,
+# ColumnType, ProjectionError already live here (ADR-0011 Slice-S4
+# extraction). This crate consumes them; the wasmos-runtime shim
+# re-exports them under the historical `wasmos_runtime::projections::*`
+# path.
+wasmos-sql-types = { workspace = true }
+
+# CALL-time authorization — `Principal`, `PrincipalKind`, `CapabilityId`
+# reach the CALL dispatch path in `parser.rs`/`mod.rs`. Zero wasmtime
+# coupling (per the workspace dep scan).
+wasmos-capability-authority = { workspace = true }
+
+# CALL audit sink surface — `SqlService` accepts an `Arc<dyn AuditSink>`;
+# defaults to `NullAuditSink` when caller omits. No wasmtime coupling.
+wasmos-audit = { workspace = true }
+
+# SQLite via the sqlite-component-core façade shared with sqlink's
+# component ABI. Not in [workspace.dependencies] today — declared
+# directly by wasmos-runtime; wasmos-sql mirrors the same path.
+sqlite-component-core = { path = "../../../sqlink/sqlite-wasm/core" }
+
+# DuckDB — `bundled` matches the wasmos-runtime feature set so the two
+# crates cohabit one DuckDB build.
+duckdb = { workspace = true, features = ["bundled"] }
+
+# CALL-statement parsing regex support.
+regex = { workspace = true }
+
+# Structured logging (SqlService's extension-install path + refresh
+# emits telemetry). No engine coupling; standard workspace pin.
+log = { workspace = true }
+
+[lints]
+workspace = true

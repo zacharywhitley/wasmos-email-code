@@ -199,6 +199,30 @@ impl ExtensionInstance {
     }
 }
 
+/// ADR-0029 Phase 4.3.a — bridge to the portable
+/// [`wasmos_sql::SqlExtensionLifecycle`] trait so `SqlService` (which
+/// now lives in the wasmtime-free `wasmos-sql` crate) can hold
+/// registered extensions without naming the wasmtime-coupled
+/// concrete type. Every existing
+/// `SqlService::register_extension(instance)` /
+/// `with_extensions(vec![...])` call site keeps working: the caller
+/// wraps the concrete `ExtensionInstance` in `Arc::new(...)` and the
+/// resulting `Arc<ExtensionInstance>` coerces to
+/// `Arc<dyn SqlExtensionLifecycle>` at the API boundary.
+impl wasmos_sql::SqlExtensionLifecycle for ExtensionInstance {
+    fn name(&self) -> &str {
+        ExtensionInstance::name(self)
+    }
+
+    fn path(&self) -> &Path {
+        ExtensionInstance::path(self)
+    }
+
+    fn size_bytes(&self) -> u64 {
+        ExtensionInstance::size_bytes(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

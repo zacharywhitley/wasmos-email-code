@@ -45,7 +45,7 @@ pub mod policy;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-use cargo_metadata::{Metadata, MetadataCommand, Package, PackageId, Resolve};
+use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, Package, PackageId, Resolve};
 
 /// The three wasmtime-related crate names we treat as
 /// "wasmtime-family" for the boundary check. Any transitive dep on
@@ -86,10 +86,50 @@ impl WasmtimeConsumers {
         let package_by_id: HashMap<&PackageId, &Package> =
             metadata.packages.iter().map(|p| (&p.id, p)).collect();
 
-        let deps_by_id: HashMap<&PackageId, Vec<&PackageId>> = resolve
+        // Build TWO edge maps against the resolved graph:
+        //
+        // 1. `all_deps_by_id` — every resolved edge including dev-deps.
+        //    Used when the BFS is stepping OUT OF the workspace member
+        //    we started from: `cargo test -p <member>` builds that
+        //    member's dev-deps, so a member reaches wasmtime via its
+        //    own dev-dep even though no production consumer builds
+        //    that path.
+        // 2. `prod_deps_by_id` — only edges with at least one `Normal`
+        //    or `Build` kind; dev-only edges dropped. Used for every
+        //    hop AFTER the first, because a dev-dep of an
+        //    intermediate package is only built when THAT package's
+        //    tests are built, not when the starting member is.
+        //
+        // ADR-0029 Phase 4.3.a (2026-08-28): the earlier scan used
+        // `n.dependencies` (all-in-one) at every hop, which meant a
+        // consumer whose ONLY reach to wasmtime was through a
+        // dev-dep-of-a-dep chain (e.g. `wasmos-sql -> wasmos-capability-
+        // authority -> wasmos-runtime -> wasmtime`, where the last
+        // hop is a dev-dep of cap-authority) was flagged even though
+        // `cargo build -p wasmos-sql` never builds wasmtime. The
+        // two-map split matches build-time reality without losing
+        // sensitivity to a member's own dev-deps.
+        let all_deps_by_id: HashMap<&PackageId, Vec<&PackageId>> = resolve
             .nodes
             .iter()
             .map(|n| (&n.id, n.dependencies.iter().collect()))
+            .collect();
+        let prod_deps_by_id: HashMap<&PackageId, Vec<&PackageId>> = resolve
+            .nodes
+            .iter()
+            .map(|n| {
+                let production_deps = n
+                    .deps
+                    .iter()
+                    .filter(|d| {
+                        d.dep_kinds
+                            .iter()
+                            .any(|k| matches!(k.kind, DependencyKind::Normal | DependencyKind::Build))
+                    })
+                    .map(|d| &d.pkg)
+                    .collect();
+                (&n.id, production_deps)
+            })
             .collect();
 
         // For each workspace member, run a BFS toward wasmtime-family
@@ -97,7 +137,12 @@ impl WasmtimeConsumers {
         let mut consumers = BTreeMap::new();
         for member_id in &metadata.workspace_members {
             let member = package_by_id[member_id];
-            if let Some(path) = shortest_path_to_wasmtime(member_id, &package_by_id, &deps_by_id) {
+            if let Some(path) = shortest_path_to_wasmtime(
+                member_id,
+                &package_by_id,
+                &all_deps_by_id,
+                &prod_deps_by_id,
+            ) {
                 consumers.insert(member.name.to_string(), path);
             }
         }
@@ -114,20 +159,34 @@ impl WasmtimeConsumers {
 /// BFS from `start` toward any wasmtime-family package. Returns
 /// `Some(path)` where `path` is a `->` joined chain of package names
 /// from `start` to the first wasmtime-family package reached.
+///
+/// The first hop out of `start` uses `all_deps_by_id` (dev-deps of
+/// the starting member DO count — `cargo test -p <start>` builds
+/// them). Every subsequent hop uses `prod_deps_by_id` (dev-deps of
+/// interior nodes DO NOT count — those are only built when THAT
+/// node's own tests are built). This is the semantics the
+/// dep-boundary check actually wants; see the `find` comment for the
+/// full rationale.
 fn shortest_path_to_wasmtime(
     start: &PackageId,
     package_by_id: &HashMap<&PackageId, &Package>,
-    deps_by_id: &HashMap<&PackageId, Vec<&PackageId>>,
+    all_deps_by_id: &HashMap<&PackageId, Vec<&PackageId>>,
+    prod_deps_by_id: &HashMap<&PackageId, Vec<&PackageId>>,
 ) -> Option<String> {
-    let mut queue: std::collections::VecDeque<(PackageId, Vec<String>)> =
+    // Queue element: (node, path, distance from start). Distance
+    // gates the dev-dep-visibility switch: distance 0 (still at
+    // `start`) uses all-including-dev edges; distance >= 1 uses
+    // production-only edges.
+    let mut queue: std::collections::VecDeque<(PackageId, Vec<String>, usize)> =
         std::collections::VecDeque::new();
     let mut seen: BTreeSet<PackageId> = BTreeSet::new();
     let start_name = package_by_id.get(start).map(|p| p.name.to_string()).unwrap_or_default();
-    queue.push_back((start.clone(), vec![start_name]));
+    queue.push_back((start.clone(), vec![start_name], 0));
     seen.insert(start.clone());
 
-    while let Some((node, path)) = queue.pop_front() {
-        if let Some(deps) = deps_by_id.get(&node) {
+    while let Some((node, path, distance)) = queue.pop_front() {
+        let edges = if distance == 0 { all_deps_by_id } else { prod_deps_by_id };
+        if let Some(deps) = edges.get(&node) {
             for dep in deps {
                 if !seen.insert((*dep).clone()) {
                     continue;
@@ -143,7 +202,7 @@ fn shortest_path_to_wasmtime(
                     return Some(next_path.join(" -> "));
                 }
 
-                queue.push_back(((*dep).clone(), next_path));
+                queue.push_back(((*dep).clone(), next_path, distance + 1));
             }
         }
     }

@@ -5,7 +5,7 @@
 //! [`super`] so downstream `crate::sql::{Engine, engine_for_schema,
 //! QueryResult, SqlError}` paths stay stable.
 
-use crate::projections::Value;
+use wasmos_sql_types::Value;
 
 /// One of the two SQL execution engines the SqlService fronts.
 /// Ownership of a relation is fixed at materialization time via

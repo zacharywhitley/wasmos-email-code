@@ -5508,7 +5508,7 @@ version = "0.1.0"
 dependencies = [
  "tokio",
  "wasmos-chronos",
- "wasmos-runtime",
+ "wasmos-sql",
  "wasmos-sql-types",
  "wasmos-time",
 ]
@@ -5858,6 +5858,7 @@ dependencies = [
  "wasmos-metrics",
  "wasmos-resolver",
  "wasmos-scheduler",
+ "wasmos-sql",
  "wasmos-sql-types",
  "wasmos-time",
  "wasmos-workflow",
@@ -5993,7 +5994,7 @@ dependencies = [
  "uuid",
  "wasm-continuity-kv-backend",
  "wasmos-capability",
- "wasmos-runtime",
+ "wasmos-sql",
  "wasmos-sql-types",
  "wasmos-workflow",
 ]
@@ -6042,6 +6043,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "wasmos-sql"
+version = "0.1.0"
+dependencies = [
+ "duckdb",
+ "log",
+ "regex",
+ "sqlite-component-core",
+ "wasmos-audit",
+ "wasmos-capability-authority",
+ "wasmos-sql-types",
 ]
 
 [[package]]

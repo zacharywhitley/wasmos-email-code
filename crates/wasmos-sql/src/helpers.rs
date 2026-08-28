@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
-use crate::procedures::{
+use wasmos_sql_types::procedures::{
     ExecutionClass, ProcedureDefinition, ProcedureError, ProcedureResult, ReturnShape,
 };
-use crate::projections::Value;
+use wasmos_sql_types::Value;
 use wasmos_audit::{AuditSink, NullAuditSink};
 use wasmos_capability_authority::{Principal, PrincipalKind};
 
@@ -32,7 +32,7 @@ use super::types::{Engine, QueryResult, SqlError};
 /// [`super::SqlService::new_with_audit`] /
 /// [`super::SqlService::with_extensions_and_audit`] constructors do
 /// NOT hit this helper — that path stays quiet.
-pub(super) fn default_null_audit_sink() -> Arc<dyn AuditSink> {
+pub(crate) fn default_null_audit_sink() -> Arc<dyn AuditSink> {
     log::warn!(
         target: "wasmos.sql.audit",
         "SqlService constructed with NullAuditSink — central-check \
@@ -48,7 +48,7 @@ pub(super) fn default_null_audit_sink() -> Arc<dyn AuditSink> {
 /// so legacy callers (the default `"wasmos-runtime"` principal
 /// SqlService uses when no operator sets one) still produce a
 /// well-typed Principal rather than crashing the check.
-pub(super) fn parse_principal_wire(raw: &str) -> Principal {
+pub(crate) fn parse_principal_wire(raw: &str) -> Principal {
     if let Some((kind_str, id)) = raw.split_once(':') {
         if !id.is_empty() {
             let kind = match kind_str {
@@ -73,7 +73,7 @@ pub(super) fn parse_principal_wire(raw: &str) -> Principal {
 /// callers who need DuckDB as primary can arrange for their query
 /// to reference more DuckDB tables (usually the natural shape when
 /// analytical data is the query's real target).
-pub(super) fn choose_primary_engine(ref_engines: &[(String, Engine)]) -> Engine {
+pub(crate) fn choose_primary_engine(ref_engines: &[(String, Engine)]) -> Engine {
     let (mut sqlite_count, mut duckdb_count) = (0u32, 0u32);
     for (_, e) in ref_engines {
         match e {
@@ -92,7 +92,7 @@ pub(super) fn choose_primary_engine(ref_engines: &[(String, Engine)]) -> Engine 
 /// ships `wasmos.system.refresh`; the same list backs both the
 /// dispatch table and the eventual `wasmos.sql.procedures`
 /// projection.
-pub(super) fn intrinsic_procedures() -> Vec<ProcedureDefinition> {
+pub(crate) fn intrinsic_procedures() -> Vec<ProcedureDefinition> {
     vec![ProcedureDefinition {
         schema_name: "wasmos.system".into(),
         procedure_name: "refresh".into(),
@@ -119,7 +119,7 @@ pub(super) fn intrinsic_procedures() -> Vec<ProcedureDefinition> {
     }]
 }
 
-pub(super) fn procedure_result_to_query_result(r: ProcedureResult) -> QueryResult {
+pub(crate) fn procedure_result_to_query_result(r: ProcedureResult) -> QueryResult {
     match r {
         ProcedureResult::Void => QueryResult {
             column_names: Vec::new(),
@@ -139,7 +139,7 @@ pub(super) fn procedure_result_to_query_result(r: ProcedureResult) -> QueryResul
     }
 }
 
-pub(super) fn map_procedure_err(e: ProcedureError, fqn: &str) -> SqlError {
+pub(crate) fn map_procedure_err(e: ProcedureError, fqn: &str) -> SqlError {
     match e {
         ProcedureError::NotFound => SqlError::NotFound(format!("procedure: {fqn}")),
         ProcedureError::Unauthorized => {

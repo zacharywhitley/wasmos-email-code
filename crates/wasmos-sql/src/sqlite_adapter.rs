@@ -5,11 +5,12 @@
 
 use sqlite_component_core::db::{Error as SqliteError, Value as SqliteValue};
 
-use crate::projections::{ColumnType, Value};
+use wasmos_sql_types::projections::ColumnType;
+use wasmos_sql_types::Value;
 
 use super::types::SqlError;
 
-pub(super) fn value_to_sqlite(v: Value) -> SqliteValue {
+pub(crate) fn value_to_sqlite(v: Value) -> SqliteValue {
     match v {
         Value::Null => SqliteValue::Null,
         Value::Bool(b) => SqliteValue::Integer(if b { 1 } else { 0 }),
@@ -27,7 +28,7 @@ pub(super) fn value_to_sqlite(v: Value) -> SqliteValue {
     }
 }
 
-pub(super) fn sqlite_to_value(v: SqliteValue) -> Value {
+pub(crate) fn sqlite_to_value(v: SqliteValue) -> Value {
     // SQLite doesn't preserve column-type declarations at the row
     // level; a column declared TIMESTAMP_NS still returns Integer.
     // Downstream callers that care about the semantic type consult
@@ -56,7 +57,7 @@ pub(super) fn sqlite_to_value(v: SqliteValue) -> Value {
 /// are advisory in SQLite (dynamic typing); we still declare them
 /// so `PRAGMA table_info` reads meaningfully and future strict-mode
 /// tables land cleanly.
-pub(super) fn column_type_sqlite(ct: ColumnType) -> &'static str {
+pub(crate) fn column_type_sqlite(ct: ColumnType) -> &'static str {
     match ct {
         ColumnType::Bool => "INTEGER",
         ColumnType::S32 => "INTEGER",
@@ -69,9 +70,9 @@ pub(super) fn column_type_sqlite(ct: ColumnType) -> &'static str {
     }
 }
 
-pub(super) fn build_create_table_sql(
+pub(crate) fn build_create_table_sql(
     qualified: &str,
-    columns: &[crate::projections::ColumnDefinition],
+    columns: &[wasmos_sql_types::projections::ColumnDefinition],
 ) -> String {
     let cols: Vec<String> = columns
         .iter()
@@ -88,7 +89,7 @@ pub(super) fn build_create_table_sql(
     format!("CREATE TABLE \"{qualified}\" ({})", cols.join(", "))
 }
 
-pub(super) fn build_insert_sql(qualified: &str, column_count: usize) -> String {
+pub(crate) fn build_insert_sql(qualified: &str, column_count: usize) -> String {
     let placeholders = std::iter::repeat_n("?", column_count)
         .collect::<Vec<_>>()
         .join(", ");
@@ -107,7 +108,7 @@ pub(super) fn build_insert_sql(qualified: &str, column_count: usize) -> String {
 /// https://sqlite.org/rescode.html) and the classifications
 /// downstream callers care about (NotFound vs Syntax vs Internal)
 /// map to distinct message prefixes.
-pub(super) fn map_sqlite_err(e: SqliteError) -> SqlError {
+pub(crate) fn map_sqlite_err(e: SqliteError) -> SqlError {
     let m = e.message;
     // Missing-table / missing-column → NotFound.
     if m.contains("no such table")

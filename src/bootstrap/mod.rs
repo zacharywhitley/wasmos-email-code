@@ -1521,6 +1521,15 @@ fn build_service_graph(
     // `with_extensions(...)?.with_audit(...)` chain still emitted the
     // `SqlService constructed with NullAuditSink` WARN inside
     // `Self::new` before the `.with_audit` swap-in landed.
+    // Phase 4.3.a: SqlService now holds `Vec<Arc<dyn
+    // SqlExtensionLifecycle>>` (wasmos-sql's portable trait). Each
+    // concrete `ExtensionInstance` gets Arc-wrapped here; the
+    // `impl SqlExtensionLifecycle for ExtensionInstance` block in
+    // `src/sql_extensions/instance.rs` supplies the coercion target.
+    let extensions: Vec<std::sync::Arc<dyn wasmos_sql::SqlExtensionLifecycle>> = extensions
+        .into_iter()
+        .map(|e| std::sync::Arc::new(e) as std::sync::Arc<dyn wasmos_sql::SqlExtensionLifecycle>)
+        .collect();
     let mut sql =
         SqlService::with_extensions_and_audit(extensions, sql_audit_sink)?;
     sql.register_provider(projections.clone());

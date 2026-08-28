@@ -412,6 +412,7 @@ wasmos-scheduler-compat      = { path = "crates/wasmos-scheduler-compat",      v
 wasmos-security              = { path = "crates/wasmos-security",              version = "0.1.0" }
 wasmos-size-report           = { path = "crates/wasmos-size-report",           version = "0.1.0" }
 wasmos-snapshot-cache        = { path = "crates/wasmos-snapshot-cache",        version = "0.1.0" }
+wasmos-sql                   = { path = "crates/wasmos-sql",                   version = "0.1.0" }
 wasmos-sql-types             = { path = "crates/wasmos-sql-types",             version = "0.1.0" }
 wasmos-time                  = { path = "crates/wasmos-time",                  version = "0.1.0" }
 wasmos-tvm-provider          = { path = "crates/wasmos-tvm-provider",          version = "0.1.0" }
@@ -575,6 +576,13 @@ wasmos-resolver = { workspace = true }
 # and `projections::Value` in this crate are now thin re-export
 # shims over `wasmos-sql-types`.
 wasmos-sql-types = { workspace = true }
+# ADR-0029 Phase 4.3.a — SqlService moved into its own crate so
+# downstream chronos/scheduler/capability-authority test suites can
+# depend on it without transitively pulling wasmtime through this
+# root crate. `src/sql.rs` here is a re-export shim over
+# `wasmos_sql::*` so every existing `wasmos_runtime::sql::…` import
+# in the workspace keeps compiling untouched.
+wasmos-sql = { workspace = true }
 # ADR-0011 Slice-S5 — bootstrap wires the capability authority as
 # both a ProcedureProvider (CALL surface: `wasmos.capabilities.*`)
 # and a ProjectionProvider (SELECT surface: `wasmos.principals`,

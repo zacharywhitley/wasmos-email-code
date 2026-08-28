@@ -8,12 +8,12 @@
 //! parser file directly.
 
 use super::SqlError;
-use crate::projections::Value;
+use wasmos_sql_types::Value;
 
 /// True iff the SQL text is a CALL statement. Case-insensitive
 /// prefix match on the trimmed input; adequate for slice 11 since
 /// callers feed the SqlService controlled text.
-pub(super) fn is_call_statement(sql: &str) -> bool {
+pub fn is_call_statement(sql: &str) -> bool {
     let trimmed = sql.trim_start();
     if trimmed.len() < 5 {
         return false;
@@ -41,7 +41,7 @@ pub(super) fn is_call_statement(sql: &str) -> bool {
 /// deliberately narrow — enough to route the CALL surface's controlled
 /// callers correctly, including scheduler triggers and capability
 /// constraint JSON literals whose payloads contain commas.
-pub(super) fn parse_call(sql: &str) -> Result<(String, String, Vec<Value>), SqlError> {
+pub fn parse_call(sql: &str) -> Result<(String, String, Vec<Value>), SqlError> {
     let trimmed = sql.trim().trim_end_matches(';').trim();
     // Strip the CALL keyword.
     if trimmed.len() < 4 || !trimmed[..4].eq_ignore_ascii_case("call") {
@@ -157,7 +157,7 @@ fn find_unquoted(s: &str, needle: u8) -> Option<usize> {
 /// * [`SqlError::Syntax`] — unterminated single-quoted string.
 /// * [`SqlError::InvalidArgument`] — a token that is neither a valid
 ///   string literal, integer, float, nor `NULL`.
-pub(super) fn parse_call_args(input: &str) -> Result<Vec<Value>, SqlError> {
+pub fn parse_call_args(input: &str) -> Result<Vec<Value>, SqlError> {
     let tokens = split_call_args(input)?;
     let mut args = Vec::with_capacity(tokens.len());
     for raw in tokens {
@@ -247,8 +247,8 @@ mod call_parser_tests {
     //! unterminated strings and malformed tokens surface the
     //! documented error taxonomy.
     use super::{parse_call, parse_call_args};
-    use crate::projections::Value;
-    use crate::sql::SqlError;
+    use wasmos_sql_types::Value;
+    use crate::SqlError;
 
     // ---- happy-path regressions (well-formed CALLs stay working) --
 

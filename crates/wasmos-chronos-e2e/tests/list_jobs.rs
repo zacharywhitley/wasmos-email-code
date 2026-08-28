@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use wasmos_chronos::procedures::ChronosProcedureProvider;
 use wasmos_chronos::store::{ChronosStore, InMemoryStore};
-use wasmos_runtime::sql::SqlService;
+use wasmos_sql::SqlService;
 use wasmos_sql_types::procedures::ProcedureProvider;
 use wasmos_time::{Clock, VirtualClock};
 

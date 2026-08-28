@@ -6,7 +6,8 @@
 
 use duckdb::types::Value as DuckValue;
 
-use crate::projections::{ColumnType, ProjectionError, Value};
+use wasmos_sql_types::projections::{ColumnType, ProjectionError};
+use wasmos_sql_types::Value;
 
 use super::types::SqlError;
 
@@ -16,7 +17,7 @@ use super::types::SqlError;
 /// primitive; downstream slices can migrate specific columns to
 /// DuckDB-native types (real TIMESTAMP for timestamp_ns, real
 /// JSON with dot-access) as the analytical workload demands.
-pub(super) fn column_type_duckdb(ct: ColumnType) -> &'static str {
+pub(crate) fn column_type_duckdb(ct: ColumnType) -> &'static str {
     match ct {
         ColumnType::Bool => "BOOLEAN",
         ColumnType::S32 => "INTEGER",
@@ -33,9 +34,9 @@ pub(super) fn column_type_duckdb(ct: ColumnType) -> &'static str {
     }
 }
 
-pub(super) fn build_create_table_sql_duckdb(
+pub(crate) fn build_create_table_sql_duckdb(
     qualified: &str,
-    columns: &[crate::projections::ColumnDefinition],
+    columns: &[wasmos_sql_types::projections::ColumnDefinition],
 ) -> String {
     let cols: Vec<String> = columns
         .iter()
@@ -52,7 +53,7 @@ pub(super) fn build_create_table_sql_duckdb(
     format!("CREATE TABLE \"{qualified}\" ({})", cols.join(", "))
 }
 
-pub(super) fn value_to_duckdb(v: Value) -> DuckValue {
+pub(crate) fn value_to_duckdb(v: Value) -> DuckValue {
     match v {
         Value::Null => DuckValue::Null,
         Value::Bool(b) => DuckValue::Boolean(b),
@@ -71,7 +72,7 @@ pub(super) fn value_to_duckdb(v: Value) -> DuckValue {
 /// variants into Bytes so callers see something reasonable rather
 /// than losing data. When we adopt DuckDB-native TIMESTAMP / JSON
 /// column declarations, the mapping here grows correspondingly.
-pub(super) fn duckdb_to_value(v: DuckValue) -> Value {
+pub(crate) fn duckdb_to_value(v: DuckValue) -> Value {
     match v {
         DuckValue::Null => Value::Null,
         DuckValue::Boolean(b) => Value::Bool(b),
@@ -97,7 +98,7 @@ pub(super) fn duckdb_to_value(v: DuckValue) -> Value {
     }
 }
 
-pub(super) fn map_duckdb_err(e: duckdb::Error) -> SqlError {
+pub(crate) fn map_duckdb_err(e: duckdb::Error) -> SqlError {
     let m = format!("{e}");
     if m.contains("does not exist")
         || m.contains("no such table")
@@ -121,7 +122,7 @@ pub(super) fn map_duckdb_err(e: duckdb::Error) -> SqlError {
     SqlError::Internal(format!("duckdb: {m}"))
 }
 
-pub(super) fn map_projection_err(e: ProjectionError) -> SqlError {
+pub(crate) fn map_projection_err(e: ProjectionError) -> SqlError {
     match e {
         ProjectionError::SchemaNotFound => {
             SqlError::NotFound("schema not found".into())

@@ -68,11 +68,12 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
 # The end-to-end integration test drives `CALL wasmos.scheduler.*`
-# through a real `SqlService::execute` pipeline. `wasmos-runtime`
-# is a dev-dep only — production consumers do the wiring the other
-# way (runtime → scheduler) once boot wiring lands, keeping the
-# crate itself cycle-free with the runtime.
-wasmos-runtime = { path = "../.." }
+# through a real `SqlService::execute` pipeline. ADR-0029 Phase
+# 4.3.a: migrated from `wasmos-runtime` (which transitively pulled
+# wasmtime through its production graph) to the extracted
+# `wasmos-sql` crate. Drains this entry from
+# `runtime/dep-check/src/policy.rs::MIGRATION_EXCEPTIONS`.
+wasmos-sql = { workspace = true }
 # UUIDv7 parsing in the tests. Kept out of the [dependencies]
 # `features` list on `uuid` to avoid pulling `parse` machinery into
 # the production build — Slice S1's crate code only needs `now_v7`.

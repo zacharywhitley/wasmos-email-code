@@ -1,5 +1,5 @@
 //! Integration test — drive the scheduler's eight procedures
-//! through a live `wasmos_runtime::sql::SqlService` `CALL` pipeline.
+//! through a live `wasmos_sql::SqlService` `CALL` pipeline.
 //!
 //! Slice-S1 goals:
 //!
@@ -42,7 +42,7 @@ use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
-use wasmos_runtime::sql::SqlService;
+use wasmos_sql::SqlService;
 use wasmos_scheduler::{
     install, Firing, InMemoryStore, SchedulerEngine, SchedulerStore,
 };
@@ -153,7 +153,7 @@ fn schedule_job(svc: &SqlService, name: &str) -> String {
     let out = svc.execute(&call).expect("schedule");
     assert_eq!(out.rows.len(), 1, "schedule returns one scalar row");
     match &out.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("expected string handle, got {other:?}"),
     }
 }
@@ -252,8 +252,8 @@ fn call_schedule_then_list_sees_fabricated_handle() {
         // `list` emits rows as `Value::Json`; the fallback string
         // arm exists so a future serializer change surfaces here
         // rather than silently panicking.
-        wasmos_runtime::projections::Value::String(s)
-        | wasmos_runtime::projections::Value::Json(s) => s.clone(),
+        wasmos_sql_types::Value::String(s)
+        | wasmos_sql_types::Value::Json(s) => s.clone(),
         other => panic!("expected string/json row, got {other:?}"),
     };
     assert!(
@@ -281,8 +281,8 @@ fn call_describe_returns_the_job_row() {
     // history is empty until Slice S2 arms triggers).
     assert_eq!(out.rows.len(), 1);
     let row_json = match &out.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s)
-        | wasmos_runtime::projections::Value::Json(s) => s.clone(),
+        wasmos_sql_types::Value::String(s)
+        | wasmos_sql_types::Value::Json(s) => s.clone(),
         other => panic!("expected json row, got {other:?}"),
     };
     assert!(row_json.contains(&handle));
@@ -333,7 +333,7 @@ async fn trigger_now_fires_via_dispatcher_and_records_firing() {
         )
         .expect("CALL schedule with cron trigger");
     let handle_str = match &out.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("string handle expected, got {other:?}"),
     };
     let id = uuid::Uuid::parse_str(&handle_str).expect("uuid parses");
@@ -352,7 +352,7 @@ async fn trigger_now_fires_via_dispatcher_and_records_firing() {
     assert_eq!(out.column_names, vec!["workflow_id"]);
     assert_eq!(out.rows.len(), 1);
     let wf = match &out.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("string workflow id expected, got {other:?}"),
     };
     assert!(
@@ -385,13 +385,13 @@ async fn trigger_now_fires_via_dispatcher_and_records_firing() {
             return None;
         }
         let job_row = match &out.rows[0][0] {
-            wasmos_runtime::projections::Value::String(s)
-            | wasmos_runtime::projections::Value::Json(s) => s.clone(),
+            wasmos_sql_types::Value::String(s)
+            | wasmos_sql_types::Value::Json(s) => s.clone(),
             _ => return None,
         };
         let firing_row = match &out.rows[1][0] {
-            wasmos_runtime::projections::Value::String(s)
-            | wasmos_runtime::projections::Value::Json(s) => s.clone(),
+            wasmos_sql_types::Value::String(s)
+            | wasmos_sql_types::Value::Json(s) => s.clone(),
             _ => return None,
         };
         Some((job_row, firing_row))
@@ -489,7 +489,7 @@ fn call_purge_history_returns_zero_scalar() {
     assert_eq!(out.rows.len(), 1);
     let cell = &out.rows[0][0];
     match cell {
-        wasmos_runtime::projections::Value::S64(n) => assert_eq!(*n, 0),
+        wasmos_sql_types::Value::S64(n) => assert_eq!(*n, 0),
         other => panic!("expected S64(0) scalar, got {other:?}"),
     }
 }
@@ -503,7 +503,7 @@ fn call_unknown_scheduler_procedure_returns_not_found() {
     // SqlService::execute_call wraps ProcedureError::NotFound as
     // SqlError::NotFound with the FQN preserved in the payload.
     assert!(
-        matches!(err, wasmos_runtime::sql::SqlError::NotFound(_)),
+        matches!(err, wasmos_sql::SqlError::NotFound(_)),
         "got {err:?}"
     );
 }
