@@ -1,0 +1,205 @@
+/// WIT for the browser Encrypted Media Extensions API — protected
+/// video / audio playback via a Content Decryption Module (Widevine,
+/// PlayReady, FairPlay).
+///
+/// Designed from https://www.w3.org/TR/encrypted-media/. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Scope
+///
+/// This surface covers the license-negotiation ceremony that a
+/// player runs alongside a `<video>` element: key-system access,
+/// MediaKeys creation, session lifecycle, license request →
+/// license response → license update, and session events.
+///
+/// The actual `<video>.setMediaKeys(mediaKeys)` binding step
+/// happens on the DOM side and is exposed via `bind-to-element`
+/// (element handle from `browser:dom`).
+package browser:eme;
+
+interface eme {
+    use browser:types/errors.{browser-error};
+    use browser:dom/nodes.{element-handle};
+
+    // ---------- Handles ----------
+
+    type key-system-access-handle = u64;
+    type media-keys-handle = u64;
+    type media-key-session-handle = u64;
+
+    // ---------- Configuration ----------
+
+    enum session-type {
+        temporary,
+        persistent-license,
+        persistent-usage-record,
+    }
+
+    enum media-keys-requirement {
+        required,
+        optional,
+        not-allowed,
+    }
+
+    enum init-data-type {
+        cenc,
+        keyids,
+        webm,
+    }
+
+    /// `MediaKeySystemMediaCapability`.
+    record media-capability {
+        content-type: string,
+        robustness: option<string>,
+        encryption-scheme: option<string>,
+    }
+
+    /// `MediaKeySystemConfiguration`.
+    record system-config {
+        label: option<string>,
+        init-data-types: option<list<init-data-type>>,
+        audio-capabilities: option<list<media-capability>>,
+        video-capabilities: option<list<media-capability>>,
+        distinctive-identifier: option<media-keys-requirement>,
+        persistent-state: option<media-keys-requirement>,
+        session-types: option<list<session-type>>,
+    }
+
+    /// Snapshot of the negotiated system configuration returned by
+    /// `get-configuration`.
+    record negotiated-config {
+        label: string,
+        init-data-types: list<init-data-type>,
+        audio-capabilities: list<media-capability>,
+        video-capabilities: list<media-capability>,
+        distinctive-identifier: media-keys-requirement,
+        persistent-state: media-keys-requirement,
+        session-types: list<session-type>,
+    }
+
+    // ---------- Session events ----------
+
+    /// `MediaKeySession.onmessage` — license request the CDM asks
+    /// the guest to relay to the license server.
+    record session-message {
+        /// Spec's `messageType` (e.g. `"license-request"`,
+        /// `"license-renewal"`, `"license-release"`,
+        /// `"individualization-request"`).
+        message-type: string,
+        message: list<u8>,
+    }
+
+    /// One `keystatuseschange` entry.
+    record key-status {
+        key-id: list<u8>,
+        /// Spec status string (`"usable"`, `"expired"`,
+        /// `"released"`, `"output-restricted"`,
+        /// `"output-downscaled"`, `"status-pending"`,
+        /// `"internal-error"`).
+        status: string,
+    }
+
+    /// Envelope for one session event surfaced by `read-events`.
+    variant session-event {
+        message(session-message),
+        key-statuses-change(list<key-status>),
+        closed,
+    }
+
+    record session-event-envelope {
+        session: media-key-session-handle,
+        event: session-event,
+        timestamp-ms: u64,
+    }
+
+    // ---------- Key-system access ----------
+
+    is-supported: func() -> bool;
+
+    /// `navigator.requestMediaKeySystemAccess(keySystem, configs)`.
+    /// Returns a handle to the highest-priority satisfied
+    /// configuration.
+    request-access: func(
+        key-system: string,
+        supported-configurations: list<system-config>,
+    ) -> result<key-system-access-handle, browser-error>;
+
+    /// The key-system string the browser matched.
+    get-key-system: func(handle: key-system-access-handle) -> result<string, browser-error>;
+
+    /// The concrete configuration the browser will use.
+    get-configuration: func(
+        handle: key-system-access-handle,
+    ) -> result<negotiated-config, browser-error>;
+
+    /// `MediaKeySystemAccess.createMediaKeys()`.
+    create-media-keys: func(
+        handle: key-system-access-handle,
+    ) -> result<media-keys-handle, browser-error>;
+
+    // ---------- MediaKeys + <video> binding ----------
+
+    /// `HTMLMediaElement.setMediaKeys(mediaKeys)`.
+    bind-to-element: func(
+        media-keys: media-keys-handle,
+        element: element-handle,
+    ) -> result<_, browser-error>;
+
+    /// Provide an optional server-certificate blob (Widevine + some
+    /// PlayReady flows). Returns `true` iff the CDM accepted it.
+    set-server-certificate: func(
+        media-keys: media-keys-handle,
+        certificate: list<u8>,
+    ) -> result<bool, browser-error>;
+
+    // ---------- Session lifecycle ----------
+
+    create-session: func(
+        media-keys: media-keys-handle,
+        %type: session-type,
+    ) -> result<media-key-session-handle, browser-error>;
+
+    /// Session id as generated by the CDM after `generate-request`.
+    /// Empty string before generation.
+    get-session-id: func(session: media-key-session-handle) -> result<string, browser-error>;
+
+    /// Time (Unix-epoch milliseconds) at which the CDM says the
+    /// session expires. `None` = no expiration.
+    get-expiration-ms: func(
+        session: media-key-session-handle,
+    ) -> result<option<u64>, browser-error>;
+
+    /// Kick off a license request. `init-data` typically comes from
+    /// the media element's `encrypted` event.
+    generate-request: func(
+        session: media-key-session-handle,
+        init-data-type: init-data-type,
+        init-data: list<u8>,
+    ) -> result<_, browser-error>;
+
+    /// Resume a persistent session.
+    load: func(
+        session: media-key-session-handle,
+        session-id: string,
+    ) -> result<bool, browser-error>;
+
+    /// Deliver a license response from the license server to the
+    /// CDM.
+    update: func(session: media-key-session-handle, response: list<u8>) -> result<_, browser-error>;
+
+    close-session:  func(session: media-key-session-handle) -> result<_, browser-error>;
+    remove-session: func(session: media-key-session-handle) -> result<_, browser-error>;
+
+    /// Drain queued session events for one session.
+    read-events: func(
+        session: media-key-session-handle,
+        max-count: option<u32>,
+    ) -> result<list<session-event-envelope>, browser-error>;
+
+    // ---------- Cleanup ----------
+
+    release-access:     func(handle: key-system-access-handle);
+    release-media-keys: func(handle: media-keys-handle);
+    release-session:    func(handle: media-key-session-handle);
+}

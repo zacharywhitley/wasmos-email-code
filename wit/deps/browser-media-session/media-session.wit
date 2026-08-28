@@ -1,0 +1,107 @@
+/// WIT for the browser MediaSession API — media metadata + hardware
+/// media-key handling (integrates with the OS's now-playing UI,
+/// lock-screen controls, headphone buttons).
+///
+/// Designed from https://w3c.github.io/mediasession/. No wasi-polyfill
+/// counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+package browser:media-session;
+
+interface media-session {
+    use browser:types/errors.{browser-error};
+
+    /// Playback state. Wire discriminants match the spec's
+    /// `MediaSessionPlaybackState`.
+    enum playback-state {
+        none,
+        paused,
+        playing,
+    }
+
+    /// Named media-key actions the OS may fire.
+    enum media-action {
+        play,
+        pause,
+        stop,
+        seek-backward,
+        seek-forward,
+        seek-to,
+        previous-track,
+        next-track,
+        skip-ad,
+        toggle-microphone,
+        toggle-camera,
+        hang-up,
+        previous-slide,
+        next-slide,
+        enter-picture-in-picture,
+    }
+
+    /// One artwork image attached to the session metadata.
+    record artwork {
+        /// Image URL (typically a same-origin data: or blob: URL).
+        src: string,
+        /// Sizes attribute, e.g. `"96x96"`.
+        sizes: option<string>,
+        /// MIME type, e.g. `"image/png"`.
+        %type: option<string>,
+    }
+
+    /// Metadata shown in the OS's now-playing UI.
+    record metadata {
+        title: string,
+        artist: option<string>,
+        album: option<string>,
+        artwork: option<list<artwork>>,
+    }
+
+    /// Position state — matches `setPositionState`.
+    record position-state {
+        duration-s: f64,
+        playback-rate: option<f64>,
+        position-s: option<f64>,
+    }
+
+    /// One action event delivered by the OS. `seek-to-detail` is
+    /// populated for `seek-to` actions; other actions leave it
+    /// `None`.
+    record action-event {
+        action: media-action,
+        seek-to-detail: option<seek-to-detail>,
+        /// Unix-epoch milliseconds.
+        timestamp-ms: u64,
+    }
+
+    record seek-to-detail {
+        /// Target position in seconds.
+        seek-time-s: f64,
+        /// Whether the seek is a fast-scrub (spec's
+        /// `fastSeek` flag).
+        fast-seek: bool,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Update the metadata shown by the OS. Passing `None` clears
+    /// the metadata.
+    set-metadata: func(metadata: option<metadata>) -> result<_, browser-error>;
+
+    /// Update the playback-state flag.
+    set-playback-state: func(state: playback-state) -> result<_, browser-error>;
+
+    /// Update the position (drives the OS's progress bar).
+    set-position-state: func(state: option<position-state>) -> result<_, browser-error>;
+
+    /// Register interest in an action. The browser lights up the
+    /// corresponding OS control (e.g. hardware media keys) only
+    /// for enabled actions. Guests then poll `read-actions`.
+    enable-action: func(action: media-action) -> result<_, browser-error>;
+
+    /// Disable a previously-enabled action. The OS drops the
+    /// control from its UI.
+    disable-action: func(action: media-action) -> result<_, browser-error>;
+
+    /// Drain queued action events. Polyfill caps queue at 50 by
+    /// default; oldest dropped on overflow.
+    read-actions: func(max-count: option<u32>) -> list<action-event>;
+}

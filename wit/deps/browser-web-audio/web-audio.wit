@@ -1,0 +1,265 @@
+/// WIT for the browser Web Audio API — audio graph construction,
+/// decoding, and playback.
+///
+/// Designed from https://www.w3.org/TR/webaudio/. No wasi-polyfill
+/// counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Scope
+///
+/// MVP covers the AudioContext + the common node graph
+/// (BufferSource, Oscillator, Gain, Analyser, StereoPanner,
+/// BiquadFilter, Delay, MediaStreamSource → destination). Custom
+/// AudioWorklets are deferred; a follow-on package can add them
+/// without touching this surface.
+package browser:web-audio;
+
+interface web-audio {
+    use browser:types/errors.{browser-error};
+
+    // ---------- Handles ----------
+
+    /// Handle for an `AudioContext` / `OfflineAudioContext`.
+    type context-handle = u64;
+    /// Handle for an `AudioBuffer` (decoded PCM).
+    type buffer-handle = u64;
+    /// Handle for any `AudioNode`. All node kinds share the
+    /// handle namespace; guests use `node-kind` on the info record
+    /// to disambiguate.
+    type node-handle = u64;
+
+    /// Latency profile hint passed to `create-context`.
+    enum latency-hint {
+        balanced,
+        interactive,
+        playback,
+    }
+
+    /// AudioContext state.
+    enum context-state {
+        suspended,
+        running,
+        closed,
+    }
+
+    /// Biquad filter type (`BiquadFilterNode.type`).
+    enum filter-type {
+        lowpass,
+        highpass,
+        bandpass,
+        lowshelf,
+        highshelf,
+        peaking,
+        notch,
+        allpass,
+    }
+
+    /// Oscillator waveform.
+    enum oscillator-type {
+        sine,
+        square,
+        sawtooth,
+        triangle,
+        /// Custom periodic wave — requires the caller to have
+        /// pre-supplied `real` / `imag` coefficients (not exposed
+        /// on this surface today; falls back to `sine` when set).
+        custom,
+    }
+
+    /// Automation ramp shapes for `AudioParam` scheduling.
+    enum ramp-kind {
+        instant,
+        linear,
+        exponential,
+    }
+
+    /// Snapshot of the shape of a decoded audio buffer.
+    record buffer-info {
+        length-frames: u32,
+        sample-rate: f64,
+        number-of-channels: u32,
+        /// Duration in seconds.
+        duration-s: f64,
+    }
+
+    /// Kind of node — enumerates every kind this MVP creates.
+    enum node-kind {
+        destination,
+        buffer-source,
+        oscillator,
+        gain,
+        analyser,
+        stereo-panner,
+        biquad-filter,
+        delay,
+        media-stream-source,
+    }
+
+    record node-info {
+        kind: node-kind,
+        /// Number of input channels the node accepts.
+        number-of-inputs: u32,
+        /// Number of output channels the node produces.
+        number-of-outputs: u32,
+    }
+
+    // ---------- Context lifecycle ----------
+
+    is-supported: func() -> bool;
+
+    /// Create an `AudioContext` (real-time). Fails with
+    /// `not-supported` outside a browser context.
+    create-context: func(
+        sample-rate: option<f64>,
+        latency-hint: option<latency-hint>,
+    ) -> result<context-handle, browser-error>;
+
+    /// Create an `OfflineAudioContext` — renders to a buffer
+    /// deterministically instead of playing live.
+    create-offline-context: func(
+        number-of-channels: u32,
+        length-frames: u32,
+        sample-rate: f64,
+    ) -> result<context-handle, browser-error>;
+
+    get-context-state: func(context: context-handle) -> result<context-state, browser-error>;
+
+    /// `AudioContext.currentTime` — seconds since context creation.
+    get-current-time: func(context: context-handle) -> result<f64, browser-error>;
+
+    resume-context:  func(context: context-handle) -> result<_, browser-error>;
+    suspend-context: func(context: context-handle) -> result<_, browser-error>;
+    close-context:   func(context: context-handle) -> result<_, browser-error>;
+
+    /// Render an OfflineAudioContext and return the rendered
+    /// buffer handle. Fails on a real-time context.
+    start-rendering: func(context: context-handle) -> result<buffer-handle, browser-error>;
+
+    // ---------- Buffer decode ----------
+
+    /// Decode encoded audio bytes (MP3 / AAC / Opus / etc.) into
+    /// a `buffer-handle`.
+    decode-audio-data: func(
+        context: context-handle,
+        data: list<u8>,
+    ) -> result<buffer-handle, browser-error>;
+
+    /// Allocate an empty buffer at the given shape. Guests fill
+    /// with `write-channel-data`.
+    create-buffer: func(
+        context: context-handle,
+        number-of-channels: u32,
+        length-frames: u32,
+        sample-rate: f64,
+    ) -> result<buffer-handle, browser-error>;
+
+    get-buffer-info: func(buffer: buffer-handle) -> result<buffer-info, browser-error>;
+
+    /// Read one channel's samples as f32 PCM.
+    read-channel-data: func(
+        buffer: buffer-handle,
+        channel: u32,
+    ) -> result<list<f32>, browser-error>;
+
+    /// Overwrite one channel's samples.
+    write-channel-data: func(
+        buffer: buffer-handle,
+        channel: u32,
+        data: list<f32>,
+    ) -> result<_, browser-error>;
+
+    release-buffer: func(handle: buffer-handle);
+
+    // ---------- Node construction ----------
+
+    /// Get the context's destination node (usually the speakers /
+    /// headphones).
+    get-destination: func(context: context-handle) -> result<node-handle, browser-error>;
+
+    create-buffer-source: func(context: context-handle) -> result<node-handle, browser-error>;
+    create-oscillator:   func(context: context-handle) -> result<node-handle, browser-error>;
+    create-gain:         func(context: context-handle) -> result<node-handle, browser-error>;
+    create-analyser:     func(context: context-handle) -> result<node-handle, browser-error>;
+    create-stereo-panner: func(context: context-handle) -> result<node-handle, browser-error>;
+    create-biquad-filter: func(context: context-handle) -> result<node-handle, browser-error>;
+    create-delay:        func(context: context-handle, max-delay-s: f64) -> result<node-handle, browser-error>;
+
+    /// Wrap a `browser:media` MediaStream in an audio source.
+    /// `stream-handle` is the u64 the media package returns.
+    create-media-stream-source: func(
+        context: context-handle,
+        stream-handle: u64,
+    ) -> result<node-handle, browser-error>;
+
+    get-node-info: func(node: node-handle) -> result<node-info, browser-error>;
+
+    // ---------- Node graph wiring ----------
+
+    /// Connect `source` output → `destination` input. Multiple
+    /// connections fan out.
+    connect: func(
+        source: node-handle,
+        destination: node-handle,
+        source-output: option<u32>,
+        destination-input: option<u32>,
+    ) -> result<_, browser-error>;
+
+    /// Disconnect all outputs of `source`.
+    disconnect: func(source: node-handle) -> result<_, browser-error>;
+
+    // ---------- Node-kind-specific setters ----------
+
+    /// `AudioBufferSourceNode.buffer = buffer`.
+    set-source-buffer: func(source: node-handle, buffer: buffer-handle) -> result<_, browser-error>;
+
+    /// Schedule playback. `when` = 0 plays immediately.
+    start-source: func(
+        source: node-handle,
+        when-s: option<f64>,
+        offset-s: option<f64>,
+        duration-s: option<f64>,
+    ) -> result<_, browser-error>;
+
+    /// Stop a scheduled source.
+    stop-source: func(source: node-handle, when-s: option<f64>) -> result<_, browser-error>;
+
+    /// `OscillatorNode.type = kind`.
+    set-oscillator-type: func(source: node-handle, kind: oscillator-type) -> result<_, browser-error>;
+
+    /// `BiquadFilterNode.type = kind`.
+    set-filter-type: func(filter: node-handle, kind: filter-type) -> result<_, browser-error>;
+
+    /// Set an `AudioParam` on a node. `param-name` is the JS
+    /// property name (`"gain"`, `"frequency"`, `"detune"`, `"Q"`,
+    /// `"pan"`, `"delayTime"`, …). `ramp` selects the automation
+    /// method (`instant` = `setValueAtTime`, `linear` =
+    /// `linearRampToValueAtTime`, `exponential` =
+    /// `exponentialRampToValueAtTime`); `when-s` is context time
+    /// in seconds.
+    set-param: func(
+        node: node-handle,
+        param-name: string,
+        value: f64,
+        when-s: f64,
+        ramp: ramp-kind,
+    ) -> result<_, browser-error>;
+
+    // ---------- Analyser ----------
+
+    /// Read the frequency-domain snapshot as u8 bytes (0..255).
+    /// Buffer length matches the analyser's `frequencyBinCount`
+    /// (usually `fftSize / 2`).
+    analyser-byte-frequency-data: func(analyser: node-handle) -> result<list<u8>, browser-error>;
+
+    /// Read the time-domain waveform as u8 bytes (128 = zero).
+    analyser-byte-time-data: func(analyser: node-handle) -> result<list<u8>, browser-error>;
+
+    /// Set the FFT window size. Must be a power of 2 in
+    /// `[32, 32768]`.
+    set-analyser-fft-size: func(analyser: node-handle, size: u32) -> result<_, browser-error>;
+
+    // ---------- Cleanup ----------
+
+    release-node:    func(handle: node-handle);
+    release-context: func(handle: context-handle);
+}

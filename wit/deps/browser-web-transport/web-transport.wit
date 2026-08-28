@@ -1,0 +1,166 @@
+/// WIT for the browser WebTransport API — HTTP/3 datagrams +
+/// uni/bi-directional streams, an alternative to WebSocket + WebRTC
+/// for low-latency network transport.
+///
+/// Designed from https://w3c.github.io/webtransport/. No wasi-polyfill
+/// counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Delivery model
+///
+/// - Streams are handle-based. Sending is `write-*` (raw bytes);
+///   receiving is `read-*` (buffered polling).
+/// - Datagrams are a per-session send/read pair; oldest-drop
+///   backpressure on the read side (browser controls).
+package browser:web-transport;
+
+interface web-transport {
+    use browser:types/errors.{browser-error};
+
+    type session-handle = u64;
+    /// Handle for a `SendStream` (uni) or the outbound half of a
+    /// `BidirectionalStream`.
+    type send-stream-handle = u64;
+    /// Handle for a `ReceiveStream` (uni) or the inbound half of
+    /// a `BidirectionalStream`.
+    type receive-stream-handle = u64;
+
+    /// Session state. Wire discriminants match the spec's
+    /// `WebTransportSessionState`.
+    enum session-state {
+        connecting,
+        connected,
+        closing,
+        closed,
+    }
+
+    record connect-options {
+        url: string,
+        /// Optional server-certificate hashes for
+        /// `serverCertificateHashes` (self-signed / trust-on-first-
+        /// use flows). Each pair is `(algorithm, hash-bytes)` —
+        /// `algorithm` is typically `"sha-256"`.
+        server-certificate-hashes: option<list<tuple<string, list<u8>>>>,
+        /// `allowPooling` per spec.
+        allow-pooling: option<bool>,
+        /// `requireUnreliable` — force datagrams-only when the
+        /// underlying HTTP/3 connection can't offer reliable
+        /// streams.
+        require-unreliable: option<bool>,
+    }
+
+    record session-info {
+        handle: session-handle,
+        url: string,
+        state: session-state,
+    }
+
+    /// One datagram received on the session's datagram-receive
+    /// stream.
+    record incoming-datagram {
+        data: list<u8>,
+        /// Unix-epoch milliseconds when the polyfill observed the
+        /// datagram.
+        timestamp-ms: u64,
+    }
+
+    /// One bidirectional or unidirectional stream that arrived
+    /// from the peer.
+    variant incoming-stream {
+        uni(receive-stream-handle),
+        bi(bidirectional-pair),
+    }
+
+    record bidirectional-pair {
+        send: send-stream-handle,
+        receive: receive-stream-handle,
+    }
+
+    /// Close-info structure passed to `close` (matches the spec's
+    /// `WebTransportCloseInfo`).
+    record close-info {
+        close-code: option<u32>,
+        reason: option<string>,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Open a WebTransport session. Handle is returned before the
+    /// underlying HTTP/3 handshake completes; use `wait-ready` to
+    /// synchronize on readiness.
+    connect: func(options: connect-options) -> result<session-handle, browser-error>;
+
+    /// Block until the session's `ready` promise resolves (or
+    /// the timeout elapses).
+    wait-ready: func(
+        session: session-handle,
+        timeout-ms: option<u32>,
+    ) -> result<_, browser-error>;
+
+    /// Close a session with an optional application close-code /
+    /// reason.
+    close: func(session: session-handle, info: option<close-info>) -> result<_, browser-error>;
+
+    /// Snapshot the session.
+    get-info: func(session: session-handle) -> result<option<session-info>, browser-error>;
+
+    // ---------- Datagrams ----------
+
+    /// Send one datagram. Fails with `resource-exhausted` when the
+    /// browser's send queue is full.
+    send-datagram: func(session: session-handle, data: list<u8>) -> result<_, browser-error>;
+
+    /// Drain queued datagrams. Polyfill caps the receive queue at
+    /// 256 by default; oldest are dropped on overflow (mirrors
+    /// browser behavior).
+    read-datagrams: func(
+        session: session-handle,
+        max-count: option<u32>,
+    ) -> result<list<incoming-datagram>, browser-error>;
+
+    // ---------- Streams ----------
+
+    /// Open a unidirectional stream (send-only from this side).
+    create-uni-stream: func(session: session-handle) -> result<send-stream-handle, browser-error>;
+
+    /// Open a bidirectional stream. Returns both halves.
+    create-bi-stream: func(session: session-handle) -> result<bidirectional-pair, browser-error>;
+
+    /// Drain queued incoming streams the peer created. Polyfill
+    /// caps queue at 64 by default.
+    read-incoming-streams: func(
+        session: session-handle,
+        max-count: option<u32>,
+    ) -> result<list<incoming-stream>, browser-error>;
+
+    // ---------- Send-stream ops ----------
+
+    /// Write bytes. Fails with `resource-exhausted` when the
+    /// stream's flow-control window is exhausted.
+    write: func(%stream: send-stream-handle, data: list<u8>) -> result<_, browser-error>;
+
+    /// Close the send side (peer sees the FIN on next `read`).
+    close-send: func(%stream: send-stream-handle) -> result<_, browser-error>;
+
+    /// Reset the send stream with an application error code.
+    reset-send: func(%stream: send-stream-handle, code: u32) -> result<_, browser-error>;
+
+    // ---------- Receive-stream ops ----------
+
+    /// Drain buffered bytes. Empty list = no data yet; guests
+    /// poll.
+    read: func(%stream: receive-stream-handle) -> result<list<u8>, browser-error>;
+
+    /// Whether the peer has closed / reset the send side. `true`
+    /// after all buffered data has been drained.
+    is-receive-closed: func(%stream: receive-stream-handle) -> bool;
+
+    /// Signal the peer to stop sending (STOP_SENDING frame).
+    stop-receiving: func(%stream: receive-stream-handle, code: u32) -> result<_, browser-error>;
+
+    // ---------- Cleanup ----------
+
+    release-session: func(session: session-handle);
+    release-send:    func(%stream: send-stream-handle);
+    release-receive: func(%stream: receive-stream-handle);
+}
