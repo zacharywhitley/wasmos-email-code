@@ -1,0 +1,340 @@
+/// WIT for the browser `crypto` + `crypto.subtle` surfaces —
+/// hashing, symmetric + asymmetric encryption, signing/verification,
+/// key generation/derivation/import/export, and cryptographically
+/// secure randomness.
+///
+/// Unlike the other `browser:*` packages, this one has no
+/// wasi-polyfill TypeScript counterpart today. Every field mirrors
+/// the W3C Web Crypto API spec directly:
+/// https://www.w3.org/TR/WebCryptoAPI/
+///
+/// Unversioned intentionally, per the note in
+/// `wit/deps/browser-console/console.wit` — a future polyfill that
+/// exposes these keys as `browser:crypto/random` and
+/// `browser:crypto/subtle` must remain unversioned to match jco's
+/// generated destructure.
+///
+/// # Design shape
+///
+/// - `random` — the small, sync surface (`getRandomValues`,
+///   `randomUUID`) suitable for hot-path use.
+/// - `subtle` — the async, key-holding surface. Keys are handles
+///   (u64) issued by the polyfill's registry; guests never see raw
+///   material for a non-`extractable` key. `export-key` on an
+///   `extractable` key returns raw / JWK / SPKI / PKCS8 bytes.
+/// - Algorithms carry an enum name plus an `algorithm-params`
+///   record of *optional* per-parameter-class fields. That keeps
+///   the WIT flat (no per-algo variants) while preserving every
+///   parameter the spec attaches to each named algorithm — the
+///   polyfill picks the fields relevant to the named algorithm at
+///   call time.
+package browser:crypto;
+
+/// The synchronous `crypto` surface — `getRandomValues` +
+/// `randomUUID`. Kept in its own interface so guests that only need
+/// randomness don't drag in the full subtle-crypto surface.
+interface random {
+    use browser:types/errors.{browser-error};
+
+    /// Fill `length` bytes with cryptographically-secure random
+    /// data. Wraps `crypto.getRandomValues`. Fails with
+    /// `invalid-argument` when `length` exceeds the browser cap
+    /// (65 536 bytes per spec).
+    get-random-values: func(length: u32) -> result<list<u8>, browser-error>;
+
+    /// RFC 9562 UUIDv4 string (36 chars, lowercase hex, with
+    /// hyphens). Wraps `crypto.randomUUID`.
+    random-uuid: func() -> result<string, browser-error>;
+}
+
+/// The full `crypto.subtle` surface — hashing, symmetric +
+/// asymmetric encryption, signing/verification, key
+/// generation/derivation/import/export.
+interface subtle {
+    use browser:types/errors.{browser-error};
+
+    /// Opaque handle for a key or key-pair-half held by the
+    /// polyfill's registry. Guests never see raw key material for
+    /// a non-`extractable` key.
+    type key-handle = u64;
+
+    /// Named algorithms the subtle interface accepts. Includes
+    /// hashes, symmetric primitives, asymmetric primitives, MAC,
+    /// KDF, and key-agreement algorithms. Wire discriminants match
+    /// the W3C algorithm-name strings 1:1 (lowercase-kebab).
+    enum algorithm-name {
+        // Digests
+        sha-1,
+        sha-256,
+        sha-384,
+        sha-512,
+        // Symmetric encryption
+        aes-cbc,
+        aes-ctr,
+        aes-gcm,
+        aes-kw,
+        // Asymmetric encryption
+        rsa-oaep,
+        // Signatures / MAC
+        hmac,
+        rsassa-pkcs1-v1-5,
+        rsa-pss,
+        ecdsa,
+        ed25519,
+        // Key derivation
+        hkdf,
+        pbkdf2,
+        // Key agreement
+        ecdh,
+        x25519,
+    }
+
+    /// Named elliptic curves accepted by ECDSA / ECDH.
+    enum named-curve {
+        p-256,
+        p-384,
+        p-521,
+    }
+
+    /// Key-usage flags. Wire discriminants match the spec's
+    /// `KeyUsage` strings.
+    enum key-usage {
+        encrypt,
+        decrypt,
+        sign,
+        verify,
+        derive-key,
+        derive-bits,
+        wrap-key,
+        unwrap-key,
+    }
+
+    /// Key export/import formats. `raw` for symmetric keys, `spki`
+    /// / `pkcs8` for asymmetric key material, `jwk` for either as
+    /// a JSON Web Key.
+    enum key-format {
+        raw,
+        pkcs8,
+        spki,
+        jwk,
+    }
+
+    /// Key-material classification returned by `get-key-info`.
+    enum key-type {
+        secret,
+        public,
+        private,
+    }
+
+    /// Parameter bag carried alongside an `algorithm-name`. Fields
+    /// are all optional; the polyfill picks the ones relevant to
+    /// the algorithm at call time (e.g. `iv` for AES-GCM, `hash`
+    /// for HMAC/HKDF, `iterations` for PBKDF2, `label` for
+    /// RSA-OAEP, `public` for ECDH).
+    ///
+    /// Unused fields are ignored — guests can pass a single record
+    /// shape everywhere.
+    record algorithm-params {
+        /// Initialization vector for AES-CBC / AES-CTR / AES-GCM.
+        iv: option<list<u8>>,
+
+        /// GCM additional-authenticated-data. AES-GCM only.
+        additional-data: option<list<u8>>,
+
+        /// GCM authentication-tag length in bits (default 128).
+        tag-length: option<u8>,
+
+        /// CTR counter block. AES-CTR only.
+        counter: option<list<u8>>,
+
+        /// AES-CTR counter length in bits.
+        counter-length: option<u8>,
+
+        /// Nested hash name for HMAC / HKDF / PBKDF2 / RSA-OAEP /
+        /// RSA-PSS / RSASSA-PKCS1-v1_5 / ECDSA. Restricted to the
+        /// digest arms of `algorithm-name`.
+        hash: option<algorithm-name>,
+
+        /// HKDF salt / PBKDF2 salt.
+        salt: option<list<u8>>,
+
+        /// HKDF `info` context/application parameter.
+        info: option<list<u8>>,
+
+        /// PBKDF2 iteration count.
+        iterations: option<u32>,
+
+        /// RSA-OAEP label.
+        label: option<list<u8>>,
+
+        /// Modulus length (bits) for RSA key generation.
+        modulus-length: option<u32>,
+
+        /// Public exponent for RSA key generation (typically
+        /// `[0x01, 0x00, 0x01]` — 65 537).
+        public-exponent: option<list<u8>>,
+
+        /// AES key length (bits) — 128, 192, or 256.
+        length: option<u32>,
+
+        /// RSA-PSS salt length (bytes).
+        salt-length: option<u32>,
+
+        /// Named curve for ECDSA / ECDH key generation.
+        named-curve: option<named-curve>,
+
+        /// ECDH / X25519 peer public key. Passed as the peer's
+        /// `key-handle` (imported into the polyfill's registry via
+        /// `import-key` first).
+        public: option<key-handle>,
+    }
+
+    /// Algorithm identifier — name plus optional parameter bag.
+    record algorithm {
+        name: algorithm-name,
+        params: option<algorithm-params>,
+    }
+
+    /// Metadata for a key handle (introspection). `extractable`
+    /// controls whether `export-key` returns bytes; `usages` is
+    /// the set of operations the key permits.
+    record key-info {
+        %type: key-type,
+        extractable: bool,
+        algorithm: algorithm,
+        usages: list<key-usage>,
+    }
+
+    /// A public + private key pair, as returned by
+    /// `generate-key` for asymmetric algorithms.
+    record key-pair {
+        public-key: key-handle,
+        private-key: key-handle,
+    }
+
+    /// `generate-key` yields either a single symmetric key or a
+    /// public/private pair depending on the algorithm.
+    variant generated-key {
+        single(key-handle),
+        %pair(key-pair),
+    }
+
+    // ---------- Digest ----------
+
+    /// Compute a hash over `data`. Same as `crypto.subtle.digest`.
+    /// Restricted to the `sha-*` arms of `algorithm-name`; other
+    /// arms return `invalid-argument`.
+    digest: func(algorithm: algorithm-name, data: list<u8>)
+        -> result<list<u8>, browser-error>;
+
+    // ---------- Symmetric + asymmetric encryption ----------
+
+    encrypt: func(
+        algorithm: algorithm,
+        key: key-handle,
+        data: list<u8>,
+    ) -> result<list<u8>, browser-error>;
+
+    decrypt: func(
+        algorithm: algorithm,
+        key: key-handle,
+        data: list<u8>,
+    ) -> result<list<u8>, browser-error>;
+
+    // ---------- Signing + verification ----------
+
+    sign: func(
+        algorithm: algorithm,
+        key: key-handle,
+        data: list<u8>,
+    ) -> result<list<u8>, browser-error>;
+
+    verify: func(
+        algorithm: algorithm,
+        key: key-handle,
+        signature: list<u8>,
+        data: list<u8>,
+    ) -> result<bool, browser-error>;
+
+    // ---------- Key generation ----------
+
+    generate-key: func(
+        algorithm: algorithm,
+        extractable: bool,
+        usages: list<key-usage>,
+    ) -> result<generated-key, browser-error>;
+
+    // ---------- Key derivation ----------
+
+    /// Derive a raw bit-string. Used with HKDF / PBKDF2 / ECDH.
+    /// `length` is bits.
+    derive-bits: func(
+        algorithm: algorithm,
+        base-key: key-handle,
+        length: u32,
+    ) -> result<list<u8>, browser-error>;
+
+    /// Derive a new key from an existing one. Same algorithms as
+    /// `derive-bits`; the derived key is described by
+    /// `derived-key-algorithm`.
+    derive-key: func(
+        algorithm: algorithm,
+        base-key: key-handle,
+        derived-key-algorithm: algorithm,
+        extractable: bool,
+        usages: list<key-usage>,
+    ) -> result<key-handle, browser-error>;
+
+    // ---------- Key import + export ----------
+
+    /// Import raw / PKCS8 / SPKI bytes as a key. For JWK format
+    /// pass the JWK JSON as UTF-8 bytes.
+    import-key: func(
+        format: key-format,
+        key-data: list<u8>,
+        algorithm: algorithm,
+        extractable: bool,
+        usages: list<key-usage>,
+    ) -> result<key-handle, browser-error>;
+
+    /// Export a key as raw / PKCS8 / SPKI bytes, or as the UTF-8
+    /// bytes of the JWK JSON. Fails with `denied` when the key
+    /// isn't extractable.
+    export-key: func(format: key-format, key: key-handle)
+        -> result<list<u8>, browser-error>;
+
+    // ---------- Key wrapping ----------
+
+    /// Encrypt an existing key with a wrapping key, using
+    /// `wrap-algorithm` for the enveloping. Returns the wrapped
+    /// bytes.
+    wrap-key: func(
+        format: key-format,
+        key: key-handle,
+        wrapping-key: key-handle,
+        wrap-algorithm: algorithm,
+    ) -> result<list<u8>, browser-error>;
+
+    /// Decrypt wrapped bytes into a key handle. The unwrapped key
+    /// is described by `unwrapped-key-algorithm`.
+    unwrap-key: func(
+        format: key-format,
+        wrapped-key: list<u8>,
+        unwrapping-key: key-handle,
+        unwrap-algorithm: algorithm,
+        unwrapped-key-algorithm: algorithm,
+        extractable: bool,
+        usages: list<key-usage>,
+    ) -> result<key-handle, browser-error>;
+
+    // ---------- Handle introspection + cleanup ----------
+
+    /// Snapshot a key's metadata. `None` when the handle is
+    /// unknown.
+    get-key-info: func(key: key-handle) -> option<key-info>;
+
+    /// Drop a key handle. Optional cleanup — the polyfill's
+    /// `WeakHandleRegistry` reclaims when the underlying
+    /// `CryptoKey` is garbage-collected.
+    release-key: func(key: key-handle);
+}

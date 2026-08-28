@@ -1,0 +1,92 @@
+/// Minimal vendored WIT for the `browser:history` surface —
+/// capability-scoped History API bindings (navigation + state).
+///
+/// Mirrors `wasi-polyfill/src/browser/history.ts` ::
+/// `getBrowserHistoryImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # State shape
+///
+/// The browser's `history.pushState` accepts any structured-clone-
+/// able value. WIT can't carry that, so `state.data` is a UTF-8
+/// string on this boundary (guests JSON-encode before push, decode
+/// after read) — matches the convention `browser:broadcast-channel`
+/// and `browser:service-worker` follow.
+package browser:history;
+
+interface history {
+    use browser:types/errors.{browser-error};
+
+    /// History state entry accepted by `push-state` / `replace-state`.
+    record history-state {
+        /// Serialized state payload (UTF-8, typically JSON). Empty
+        /// string is valid — matches `history.pushState(null, ...)`.
+        data: string,
+        /// Page title. Most browsers ignore it; the polyfill passes
+        /// it through unchanged.
+        title: option<string>,
+        /// URL to associate with the state. Must be same-origin —
+        /// cross-origin URLs return `browser-error-code::security`.
+        url: option<string>,
+    }
+
+    /// Snapshot returned by `get-current-entry`.
+    record navigation-entry {
+        /// Current state (`history.state`), serialized as above.
+        state: string,
+        /// Current `location.href`.
+        url: string,
+        /// `history.length`.
+        length: u32,
+    }
+
+    /// `popstate` event captured by the polyfill's internal queue.
+    record pop-state-event {
+        /// State associated with the new location.
+        state: string,
+        /// Unix-epoch milliseconds when the polyfill captured the
+        /// event.
+        timestamp-ms: u64,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Push a new state onto the history stack. Cross-origin `url`
+    /// returns `security`; other DOM errors surface as
+    /// `invalid-argument`.
+    push-state: func(state: history-state) -> result<_, browser-error>;
+
+    /// Replace the current state. Same failure modes as
+    /// `push-state`.
+    replace-state: func(state: history-state) -> result<_, browser-error>;
+
+    /// `history.back()`.
+    back: func() -> result<_, browser-error>;
+
+    /// `history.forward()`.
+    forward: func() -> result<_, browser-error>;
+
+    /// `history.go(delta)` — negative goes back, positive goes
+    /// forward, 0 reloads. Non-integer deltas return
+    /// `invalid-argument`.
+    go: func(delta: s32) -> result<_, browser-error>;
+
+    get-current-entry: func() -> result<navigation-entry, browser-error>;
+
+    /// `history.length`. Returns 0 when the History API isn't
+    /// exposed (worker context, etc.) rather than erroring —
+    /// matches the polyfill's fallback behavior.
+    get-length: func() -> u32;
+
+    /// Serialized `history.state`, or empty string when null /
+    /// unavailable.
+    get-state: func() -> string;
+
+    /// Drain up to `max-count` queued `popstate` events (or every
+    /// queued event when `max-count` is `None`). Polyfill caps the
+    /// queue at 50 by default; oldest are dropped on overflow.
+    read-popstate-events: func(max-count: option<u32>) -> list<pop-state-event>;
+
+    /// Depth of the popstate-event queue.
+    get-queued-event-count: func() -> u32;
+}

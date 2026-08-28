@@ -1,0 +1,224 @@
+/// Minimal vendored WIT for the `browser:worker` surface — Web
+/// Worker spawn + postMessage + shared-buffer + message-channel.
+///
+/// Mirrors `wasi-polyfill/src/browser/worker.ts` ::
+/// `getBrowserWorkerImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Not to be confused with `host:js/workers`
+///
+/// `host:js/workers` targets the *Cloudflare Workers* runtime
+/// (Workers Sites, Durable Objects, etc). This package targets the
+/// browser Web Worker API (`new Worker(url)`, `postMessage`,
+/// `SharedArrayBuffer`, `MessageChannel`) that runs guest code in
+/// a browser tab.
+///
+/// # Polyfill import-key note
+///
+/// The polyfill's `getBrowserWorkerImports` currently exports its
+/// bag under the bare key `"browser:worker"` (no interface segment
+/// like every other browser-* surface). jco resolves imports as
+/// `package:name/interface`, so the polyfill will need a small
+/// wrapper to expose these under `browser:worker/worker` once a
+/// wasmos guest actually imports this WIT.
+///
+/// # Message shape
+///
+/// Message payloads ride the WIT boundary as UTF-8 strings; the
+/// browser's structured-clone can't cross WIT. Guests JSON-encode
+/// (or otherwise serialize) before send.
+package browser:worker;
+
+interface worker {
+    use browser:types/errors.{browser-error};
+
+    type worker-handle = u64;
+    type shared-buffer-handle = u64;
+    type message-port-handle = u64;
+
+    /// Classic script or ES module. Wire form matches
+    /// `WorkerOptions.type`.
+    enum worker-type {
+        classic,
+        module,
+    }
+
+    /// Lifecycle state. Wire discriminants match the polyfill's
+    /// `WorkerState` string enum.
+    enum worker-state {
+        pending,
+        running,
+        terminated,
+        %error,
+    }
+
+    /// Credentials mode for module workers. Not applicable to
+    /// classic workers.
+    enum credentials-mode {
+        omit,
+        same-origin,
+        %include,
+    }
+
+    /// Descriptor for `spawn`. `type` defaults to the polyfill's
+    /// configured default (usually `module`); `credentials` only
+    /// applies when `type` is `module`.
+    record worker-descriptor {
+        /// Worker script URL. `blob:` and absolute URLs pass
+        /// through unchanged; relative URLs resolve against the
+        /// polyfill's `baseUrl`.
+        url: string,
+        %type: option<worker-type>,
+        /// Human-readable name (shown in devtools).
+        name: option<string>,
+        credentials: option<credentials-mode>,
+    }
+
+    record worker-info {
+        handle: worker-handle,
+        name: string,
+        state: worker-state,
+        %type: worker-type,
+        url: string,
+    }
+
+    /// One message received from a worker.
+    record worker-message {
+        worker: worker-handle,
+        data: string,
+        /// Unix-epoch milliseconds.
+        timestamp-ms: u64,
+    }
+
+    /// One error event from a worker. `filename` / `lineno` /
+    /// `colno` are optional because `onmessageerror` and
+    /// SecurityError paths surface only the message.
+    record worker-error-entry {
+        worker: worker-handle,
+        message: string,
+        filename: option<string>,
+        lineno: option<u32>,
+        colno: option<u32>,
+    }
+
+    record shared-buffer-descriptor {
+        /// Initial size in bytes.
+        byte-length: u64,
+        /// Optional max size for growable buffers (ES2024
+        /// `SharedArrayBuffer` with `{maxByteLength}`).
+        max-byte-length: option<u64>,
+    }
+
+    record shared-buffer-info {
+        handle: shared-buffer-handle,
+        byte-length: u64,
+        max-byte-length: option<u64>,
+        growable: bool,
+    }
+
+    record message-port-info {
+        handle: message-port-handle,
+        %open: bool,
+    }
+
+    // ---------- Feature detection ----------
+
+    supports-workers: func() -> bool;
+
+    /// True iff `SharedArrayBuffer` is exposed AND the polyfill was
+    /// constructed with `enableSharedMemory: true`. Requires
+    /// COOP/COEP headers to be enabled on the page.
+    supports-shared-memory: func() -> bool;
+
+    // ---------- Worker lifecycle ----------
+
+    /// Spawn a worker. Polyfill caps at 16 workers by default
+    /// (returns `busy` beyond that).
+    spawn: func(descriptor: worker-descriptor) -> result<worker-handle, browser-error>;
+
+    /// Spawn a worker from inline JS source. Internally wraps the
+    /// code in a `Blob` and creates a `blob:` URL.
+    spawn-inline: func(code: string, %type: worker-type)
+        -> result<worker-handle, browser-error>;
+
+    get-worker-info: func(handle: worker-handle) -> option<worker-info>;
+
+    /// List every worker in `pending` or `running` state.
+    get-active-workers: func() -> list<worker-info>;
+
+    /// Terminate a worker. Messages / errors from this worker are
+    /// dropped from the manager's queues.
+    terminate: func(handle: worker-handle) -> result<_, browser-error>;
+
+    /// Terminate every worker this manager owns.
+    terminate-all: func();
+
+    // ---------- Messaging ----------
+
+    /// Post a message to a worker. See the module note on
+    /// structured-clone.
+    post-message: func(handle: worker-handle, message: string) -> result<_, browser-error>;
+
+    /// Post a message alongside a `SharedArrayBuffer` transfer.
+    /// The polyfill attaches the raw buffer to the message envelope
+    /// as `{...message, sharedBuffer: <buf>}` so the worker sees
+    /// the shared memory without a copy.
+    post-message-with-buffer: func(
+        handle: worker-handle,
+        message: string,
+        buffer: shared-buffer-handle,
+    ) -> result<_, browser-error>;
+
+    /// Drain up to `max-count` pending messages (or all when
+    /// `max-count` is `None`).
+    read-messages: func(max-count: option<u32>) -> list<worker-message>;
+
+    has-messages: func() -> bool;
+
+    /// Drain up to `max-count` pending errors.
+    read-errors: func(max-count: option<u32>) -> list<worker-error-entry>;
+
+    has-errors: func() -> bool;
+
+    // ---------- Shared memory ----------
+
+    /// Allocate a `SharedArrayBuffer` under a handle. Fails with
+    /// `not-supported` when SharedArrayBuffer isn't exposed / not
+    /// enabled.
+    create-shared-buffer: func(
+        descriptor: shared-buffer-descriptor,
+    ) -> result<shared-buffer-handle, browser-error>;
+
+    get-shared-buffer-info: func(handle: shared-buffer-handle) -> option<shared-buffer-info>;
+
+    /// Read a byte range from the shared buffer. Reads through the
+    /// live `SharedArrayBuffer`, so concurrent writes from another
+    /// worker will race per the SAB memory model.
+    read-shared-buffer: func(
+        handle: shared-buffer-handle,
+        offset: u64,
+        length: u32,
+    ) -> result<list<u8>, browser-error>;
+
+    /// Overwrite a byte range in the shared buffer.
+    write-shared-buffer: func(
+        handle: shared-buffer-handle,
+        offset: u64,
+        data: list<u8>,
+    ) -> result<_, browser-error>;
+
+    /// Drop the shared buffer. Returns `true` iff it was known.
+    delete-shared-buffer: func(handle: shared-buffer-handle) -> bool;
+
+    // ---------- Message channels ----------
+
+    /// Create a `MessageChannel`; returns the two entangled
+    /// `MessagePort` handles as a tuple. Guests hand a port to a
+    /// worker via a follow-on host wiring (out of scope for this
+    /// WIT — the browser API needs port *transfer*, not a WIT
+    /// handle copy).
+    create-message-channel: func() -> result<tuple<message-port-handle, message-port-handle>, browser-error>;
+
+    /// Close a port. Idempotent.
+    close-message-port: func(handle: message-port-handle) -> result<_, browser-error>;
+}
