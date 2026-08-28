@@ -10,6 +10,7 @@
 
 pub mod boundary;
 pub mod capabilities;
+pub mod cargo_component_fixture;
 pub mod compilation;
 pub mod compile_cache;
 pub mod instantiation;

@@ -26,6 +26,15 @@ exclude = [
     # wit-bindgen expansion that only makes sense on wasm-guest ABIs.
     # Same isolation pattern as tests/e2e-wasm32/guest/.
     "crates/wasmos-audit-provider",
+    # ADR-0029 Phase 3b — positive-path conformance fixture. Built
+    # via `cargo component build -p wasmos-runtime-fixture-add
+    # --release` to produce a wasm32-wasip1 cdylib; the produced
+    # .wasm is loaded by
+    # `runtime/conformance/src/checks/fixtures.rs`. Excluded from
+    # the native workspace walk for the same reason as
+    # `crates/wasmos-audit-provider` — cargo-component expansion is
+    # not part of `cargo build --workspace`.
+    "runtime/fixtures",
     # Isolated workspace root — the wasmos-chronos-admin-client crate
     # is a native rlib wrapping `wasmtime::component::bindgen!` for
     # ADR-0015 §Rollout S3b. Its own `[workspace]` block plus this

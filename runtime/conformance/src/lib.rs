@@ -82,6 +82,7 @@ pub async fn run_conformance<R: Runtime>(runtime: &R) -> ConformanceReport {
     checks::invocation::run(runtime, &mut report).await;
     checks::limits::run(runtime, &mut report).await;
     checks::shared_memory::run(runtime, &mut report).await;
+    checks::cargo_component_fixture::run(runtime, &mut report).await;
     checks::boundary::run(runtime, &mut report).await;
 
     report

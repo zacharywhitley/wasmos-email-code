@@ -533,7 +533,20 @@ impl Runtime for WasmtimeV48Runtime {
                 engine_clone.increment_epoch();
             }))
         } else {
-            store.set_epoch_deadline(u64::MAX);
+            // Effectively-infinite delta so cross-store timer fires
+            // never trip this store's epoch check. `set_epoch_deadline`
+            // is a DELTA in wasmtime — internally it computes
+            // `current_epoch + delta`, so passing `u64::MAX` panics
+            // with "attempt to add with overflow" the moment any
+            // earlier timer has incremented the engine epoch (which
+            // Phase 6.2's initial code hit only latently — surfaced
+            // by the Phase 3b positive-path fixture check running
+            // after other checks had already fired epoch timers).
+            // `u64::MAX / 2` keeps the absolute deadline safely below
+            // `u64::MAX` for any plausible engine-epoch count (would
+            // require ~2^63 timer fires to reach), and never triggers
+            // the trap.
+            store.set_epoch_deadline(u64::MAX / 2);
             None
         };
 

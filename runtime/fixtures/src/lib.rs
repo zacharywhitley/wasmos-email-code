@@ -1,0 +1,55 @@
+//! ADR-0029 Phase 3b — positive-path conformance fixture.
+//!
+//! A minimal cargo-component-produced wasm guest exporting
+//! `add(a: s32, b: s32) -> s32`. The conformance suite locates the
+//! built `.wasm` at `target/wasm32-wasip1/release/wasmos_runtime_fixture_add.wasm`
+//! and drives it through `Instance::call_export` to prove the
+//! abstraction handles a real cargo-component artefact end-to-end.
+//!
+//! Build:
+//!
+//! ```sh
+//! cargo component build -p wasmos-runtime-fixture-add --release
+//! ```
+//!
+//! The conformance check skips gracefully if the built artefact is
+//! not on disk (same pattern the sandwich tests
+//! `tests/adapter_*_websocket_sandwich.rs` use). See
+//! `runtime/conformance/src/checks/fixtures.rs` for the check that
+//! consumes this fixture.
+
+// Cargo-component build produces `bindings.rs` in this crate's `src/`
+// tree at build time. Native builds do not run `cargo component
+// build`, so `bindings.rs` doesn't exist there — the whole surface
+// is gated on `target_family = "wasm"` to keep `cargo build
+// --workspace` happy on native hosts. Same shape every other
+// wasm-guest crate in this workspace uses (examples/guest-demo,
+// crates/adapter-{endive,js,wamr}).
+#[cfg(target_family = "wasm")]
+mod component {
+    #[allow(warnings)]
+    mod bindings {
+        // `include!` is relative to this source file (lib.rs), so it
+        // picks up `src/bindings.rs` even though we're nested inside
+        // `mod component`.
+        include!("bindings.rs");
+    }
+
+    use bindings::Guest;
+
+    /// The exported `add` implementation. `s32 + s32 -> s32` with
+    /// wrapping semantics — WIT `s32` maps to Rust `i32`, and
+    /// `i32::wrapping_add` is the natural fit (overflowing the
+    /// signed range must not panic; the guest returns the wrapped
+    /// value and the caller sees the standard two's-complement
+    /// result).
+    struct Component;
+
+    impl Guest for Component {
+        fn add(a: i32, b: i32) -> i32 {
+            a.wrapping_add(b)
+        }
+    }
+
+    bindings::export!(Component with_types_in bindings);
+}

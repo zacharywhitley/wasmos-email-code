@@ -612,6 +612,49 @@ skeleton is:
     subcommand's exit + stdout markers (4 tests, all pass).
     Truthful adapter output verified on both LTS and edge:
     31/31 conformance checks pass under both.
+  - **Phase 3b (2026-08-28): positive-path cargo-component
+    fixture landed.** Phase 3b was deferred from Phase 3a
+    pending cargo-component in toolchain; cargo-component 0.21.1
+    now available so the crate landed. New crate at
+    `runtime/fixtures/` (`wasmos-runtime-fixture-add`): a
+    minimal wasm-guest cdylib with a self-contained WIT
+    (`package wasmos:runtime-fixture-add; world adder { export
+    add: func(a: s32, b: s32) -> s32; }`) and a wasm-only src
+    (gated `#[cfg(target_family = "wasm")]` per the
+    `examples/guest-demo` pattern). Excluded from the root
+    workspace's native walk (has its own `[workspace]` block +
+    listed under root `[workspace].exclude`). Built via `cargo
+    component build -p wasmos-runtime-fixture-add --release` →
+    `runtime/fixtures/target/wasm32-wasip1/release/
+    wasmos_runtime_fixture_add.wasm`. New conformance check
+    module `cargo_component_fixture` with one check
+    (`cargo_component_fixture.add_component_produced_by_cargo_component_returns_s32_sum`)
+    that loads the built wasm via `ComponentSource::Bytes`,
+    instantiates it, and calls `add` via `Instance::call_export`
+    with two sub-cases: `(5, 7) → 12` (happy) and
+    `(i32::MAX, 1) → i32::MIN` (wrap-around, exercising the
+    guest's `i32::wrapping_add`). Skips cleanly when the wasm
+    isn't on disk — same gating pattern the Phase 4.6-relocated
+    sandwich tests use. **Conformance suite: 35 → 36 checks**
+    on both LTS and edge; differential equivalence maintained.
+    First cargo-component-produced positive-path check —
+    complements the handwritten-WAT fixtures in
+    `runtime/conformance/src/fixtures.rs` that exercise the
+    canonical-ABI happy path but bypass the cargo-component
+    bindgen pipeline entirely.
+
+    **Latent Phase 6.2 bug fixed alongside.** The Phase 3b
+    check running after other epoch-timer-firing checks
+    surfaced an overflow panic at
+    `wasmtime::Store::set_epoch_deadline` — the no-deadline
+    branch had been passing `u64::MAX` to a wasmtime API that
+    treats the argument as a DELTA (internally computed as
+    `current_epoch + delta`), so `current + u64::MAX` overflowed
+    the moment any earlier timer had incremented the engine
+    epoch. Fixed to `u64::MAX / 2` in both v48 + edge adapter
+    runtime.rs — still ~2^63 timer fires unreachable in
+    practice, and arithmetic-safe. Same site + fix in both
+    adapters.
   - **Phase 4.7.a (2026-08-28): tractable subset — test dev-dep
     hygiene.** Execution-time discovery: the Phase 4.7 design's
     Axis 1 provider/loader migration is **materially entangled

@@ -1,0 +1,32 @@
+/// ADR-0029 Phase 3b positive-path conformance fixture.
+///
+/// Deliberately self-contained: zero external WIT deps, no
+/// wasmos-owned imports, no wasi-p2. The whole point is to exercise
+/// the abstraction's `Instance::call_export` dynamic-invoke path
+/// against a cargo-component-produced artefact WITHOUT dragging any
+/// wasmos-specific WIT surface into the fixture. Every conformance
+/// runtime — LTS wasmtime, edge, future WAMR/browser adapters —
+/// should be able to instantiate + invoke this component with an
+/// empty host-imports set.
+///
+/// The single exported function `add(s32, s32) -> s32` is enough to
+/// cover:
+///
+///   - cargo-component's bindgen pipeline end-to-end (as opposed to
+///     the handwritten WAT fixtures in
+///     `runtime/conformance/src/fixtures.rs::add_component`).
+///   - Signed-integer round-tripping through the abstraction's
+///     [`Value::S32`] variant.
+///   - The WIT-level `func` binding — the guest side comes from
+///     bindgen-generated `impl Guest for Component`, not raw
+///     canonical-lift WAT.
+///
+/// Additional exports (records, variants, resources, options,
+/// results) land later phases as workloads justify — same
+/// grow-per-consumer discipline the `Runtime` trait itself follows.
+package wasmos:runtime-fixture-add;
+
+/// The fixture world. `add` is the only export.
+world adder {
+    export add: func(a: s32, b: s32) -> s32;
+}
