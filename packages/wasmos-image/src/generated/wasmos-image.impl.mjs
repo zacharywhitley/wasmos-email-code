@@ -277,13 +277,13 @@ function _lift_Normalization(m, p) {
     return {
         mean: _lift_anon5(m, p + 0),
         std: _lift_anon5(m, p + 8),
-        scaleBy255: (_readU8(m, p + 16) !== 0),
+        applyUint8Scale: (_readU8(m, p + 16) !== 0),
     };
 }
 function _lower_Normalization(m, r, p, v) {
     _lower_anon5(m, r, p + 0, v.mean);
     _lower_anon5(m, r, p + 8, v.std);
-    _writeU8(m, p + 16, (v.scaleBy255) ? 1 : 0);
+    _writeU8(m, p + 16, (v.applyUint8Scale) ? 1 : 0);
 }
 
 const _size_anon7 = 12;
@@ -600,7 +600,7 @@ export function createImportBag(impls = {}, memoryProvider) {
     _wasmImports["wasmos:image/image@0.1.0"]["[method]image.to-tensor"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
         const _self = _ht_wasmos_image_image_0_1_0__image.get(args[0]);
-        const _r = _self.toTensor({ targetLayout: _cases_PixelLayout[args[1]], tensorLayout: _cases_TensorLayout[args[2]], resize: ((args[3]) === 0 ? undefined : ([(args[4] >>> 0), (args[5] >>> 0), _cases_Filter[args[6]]])), normalization: { mean: _readList(_memory, args[7], args[8], _elemSize_anon5, _elemAlign_anon5, _readElem_anon5), std: _readList(_memory, args[9], args[10], _elemSize_anon5, _elemAlign_anon5, _readElem_anon5), scaleBy255: args[11] !== 0 }, outputDtype: _cases_PixelDtype[args[12]] });
+        const _r = _self.toTensor({ targetLayout: _cases_PixelLayout[args[1]], tensorLayout: _cases_TensorLayout[args[2]], resize: ((args[3]) === 0 ? undefined : ([(args[4] >>> 0), (args[5] >>> 0), _cases_Filter[args[6]]])), normalization: { mean: _readList(_memory, args[7], args[8], _elemSize_anon5, _elemAlign_anon5, _readElem_anon5), std: _readList(_memory, args[9], args[10], _elemSize_anon5, _elemAlign_anon5, _readElem_anon5), applyUint8Scale: args[11] !== 0 }, outputDtype: _cases_PixelDtype[args[12]] });
         _lower_anon29(_memory, _realloc, args[13], _r);
     };
     _wasmImports["wasmos:image/image@0.1.0"]["[method]image.width"] = (...args) => {

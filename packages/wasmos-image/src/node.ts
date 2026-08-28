@@ -254,7 +254,7 @@ class NodeImage implements ImageInstance {
     //   nchw: index = ch * numPixels + (y * w + x)
     // Source pixels are always nhwc-ordered (interleaved), matching
     // sharp's raw output.
-    const scale = spec.normalization.scaleBy255 ? 1 / 255 : 1;
+    const scale = spec.normalization.applyUint8Scale ? 1 / 255 : 1;
     const means = spec.normalization.mean;
     const stds = spec.normalization.std;
 

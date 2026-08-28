@@ -148,9 +148,9 @@ interface types {
     /// "just divide by 255" normalization; ImageNet uses
     /// `mean = [0.485, 0.456, 0.406]`, `std = [0.229, 0.224, 0.225]`
     /// (RGB order); no-normalization is `mean = [0, 0, 0]`,
-    /// `std = [1/255, 1/255, 1/255]` combined with a `scale-by-255`
+    /// `std = [1/255, 1/255, 1/255]` combined with a `apply-uint8-scale`
     /// escape hatch — actually simplest to just pre-multiply mean
-    /// and std by 255 for the ImageNet case and set `scale-by-255`
+    /// and std by 255 for the ImageNet case and set `apply-uint8-scale`
     /// to false.
     ///
     /// Length of `mean` and `std` MUST equal the channel count of
@@ -165,7 +165,7 @@ interface types {
         /// directly — appropriate for models trained on unscaled
         /// pixels or when `mean` / `std` already fold in the
         /// scaling factor.
-        scale-by-255: bool,
+        apply-uint8-scale: bool,
     }
 
     /// Full tensor-extraction spec. Passed to

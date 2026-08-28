@@ -15,7 +15,7 @@ export type TensorLayout = "nhwc" | "nchw";
 export interface Normalization {
     mean: number[];
     std: number[];
-    scaleBy255: boolean;
+    applyUint8Scale: boolean;
 }
 
 export interface TensorSpec {
