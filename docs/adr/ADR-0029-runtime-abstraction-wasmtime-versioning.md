@@ -612,6 +612,26 @@ skeleton is:
     subcommand's exit + stdout markers (4 tests, all pass).
     Truthful adapter output verified on both LTS and edge:
     31/31 conformance checks pass under both.
+  - **Phase 4.6 (2026-08-28): `adapter-{endive,js,wamr}` sandwich
+    tests relocated.** Each `adapter-*` crate carried a
+    `[dev-dependencies]` entry on `wasmtime` + `wasmos-runtime` +
+    `tokio` + `tokio-tungstenite` + `futures-util` purely to drive
+    a single websocket sandwich test at
+    `crates/adapter-{name}/tests/websocket_sandwich_{name}.rs`.
+    All three tests were relocated into `wasmos-runtime`'s own
+    `tests/` tree as `adapter_{name}_websocket_sandwich.rs` (same
+    disposition pattern as Phase 4.4's `network_connect_grant.rs`
+    move), and the five dev-deps were dropped from each adapter
+    Cargo.toml — the adapter crates now ship purely as wasm-guest
+    cdylibs with zero native-side test coupling. Path lookups
+    inside each test were simplified (`CARGO_MANIFEST_DIR` is now
+    the workspace root, so the two upward `.pop()` calls that
+    walked out of `crates/adapter-{name}/` were removed).
+    `adapter-wamr/tests/host_wamr_call_throughs.rs` stays in place
+    — it only walks the built wasm's imports statically, no
+    wasmtime or wasmos-runtime coupling. `MIGRATION_EXCEPTIONS`:
+    6 → 3. All three tests compile + pass in their new home;
+    workspace check clean.
   - **Phase 4.5 (2026-08-28): `wasmos-daemon` reclassified.**
     Same shape as Phase 4.1's native-satisfier reclassification
     and the Phase 9 CLI allowlist entry: the daemon is a

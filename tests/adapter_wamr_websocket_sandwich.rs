@@ -1,48 +1,62 @@
-//! End-to-end sandwich test for adapter-js's WebSocket capability
-//! stack (ADR-0007 §Rollout step 4/5 — browser + Cloudflare Workers
-//! lanes).
+//! End-to-end sandwich test for the WebSocket capability stack
+//! (ADR-0007) driven through the adapter-wamr component instead of
+//! adapter-wasm-cm.
 //!
-//! Structural mirror of root `tests/e2e_sandwich_websocket.rs` which
-//! drives adapter-wasm-cm; this variant drives the adapter-js
-//! component and proves the Layer-2 `WebsocketGuest` impl in
-//! `crates/adapter-js/src/lib.rs` forwards frame ops through
-//! `wasmos:host/websocket` correctly.
+//! Mirrors `tests/e2e_sandwich_websocket.rs` (commit fca107d) exactly
+//! in shape — same dynamic wasmtime Val API, same tokio-tungstenite
+//! echo server, same text + binary round-trip assertions — but points
+//! at `target/wasm32-unknown-unknown/release/adapter_wamr.component.wasm`.
 //!
-//! Composition chain executed by the test:
+//! The full sandwich under test:
 //!
 //! ```text
 //! wasmtime driver (dynamic Val API)
 //!   -> wasmos:runtime/websocket.connection.open / send / recv / close
-//!     -> adapter-js's WebsocketGuest impl (Layer 2, this crate)
+//!     -> adapter-wamr's WebsocketGuest impl (Layer 2 — Layer-3 perf
+//!                                            adapter over Layer-1
+//!                                            per ADR-0004)
 //!       -> wasmos:host/websocket (Layer 1)
-//!         -> wasmos-runtime's tungstenite-in-spawn_blocking impl
+//!         -> wasmos-runtime's tungstenite-inside-spawn_blocking impl
 //!           -> local tokio-tungstenite echo server on 127.0.0.1
 //! ```
 //!
-//! ## Why a wasmtime driver, not a JS host
+//! Why wasmtime as the driver and not host-wamr:
+//! - adapter-wamr.wasm is a `wasmos:runtime/*` frontend component; its
+//!   Layer-1 primitives (`wasmos:host/{http,websocket}`) are provided
+//!   by *any* wasmtime-compatible host that implements them. The
+//!   canonical native embedder is `host-wamr` (uses tungstenite too),
+//!   but for a middle-layer sandwich test we only need to prove
+//!   frames round-trip verbatim through the adapter's Layer-2 body.
+//!   Using wasmtime as the driver keeps the test out of WAMR-C-source
+//!   territory (no wamr feature required) while exercising exactly
+//!   the same adapter code path.
+//! - adapter-wamr additionally imports `host:wamr/*`. The websocket
+//!   path never touches those, so wasmtime's
+//!   `define_unknown_imports_as_traps` stubs them out. Any call that
+//!   inadvertently invoked a WAMR primitive would trap loudly.
 //!
-//! adapter-js is a WASM guest that IMPORTS from `host:js/*` (engine /
-//! store / component / features / workers) in production — those
-//! imports are satisfied by `@tegmentum/wasmos-host-js` at deploy
-//! time on browsers / Deno / Node / Workers. There is no offline
-//! Rust-side JS runtime in this repo, so a true "in-JS-host" sandwich
-//! can't run under `cargo test`. What we CAN do — and what this test
-//! does — is trap-stub the `host:js/*` imports (the WebSocket path
-//! never calls them) and satisfy `wasmos:host/websocket` from the
-//! same native `tungstenite` Layer-1 primitive the wasmtime backend
-//! uses. That exercises the exact adapter-js .wasm bytes that will
-//! ship, over the exact ABI JS hosts wire up, without needing a JS
-//! runtime.
+//! Two frames are exercised: a text frame (`"hello wamr sandwich"`)
+//! and a binary frame (`[0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x7F, 0xFF]`).
+//! Both must arrive back byte-for-byte with their type-tag preserved.
 //!
-//! ## Test runner
+//! Skipped if `adapter_wamr.component.wasm` isn't on disk. Build first
+//! with the two-step recipe (bare `cargo build` + `wasm-tools component
+//! new`) — same shape adapter-wasm-cm uses:
 //!
-//! Standard `cargo test -p adapter-js`. The wasm component must be
-//! pre-built (`cargo component build --release -p adapter-js`); the
-//! test auto-skips with a diagnostic if `adapter_js.wasm` is missing.
-//! `WASMOS_ADAPTER_JS` env var overrides the default lookup path.
+//! ```sh
+//! just build-adapter-wamr
+//! ```
 //!
-//! No network calls to real hosts — the echo server binds ephemeral
-//! `127.0.0.1:0`.
+//! Env override: `WASMOS_ADAPTER_WAMR` — absolute path to the
+//! componentized adapter.
+
+// Test file: this mirrors `tests/e2e_sandwich_websocket.rs` (commit
+// fca107d) verbatim in shape. That file was written for readability
+// against wasmtime's dynamic Val API, not clippy::pedantic, and the
+// same style choices are preserved here so a future reader can diff
+// the two side-by-side without noise. Bindings-only Layer-2 code in
+// `src/lib.rs` remains under strict clippy pedantic.
+#![allow(clippy::pedantic, clippy::nursery)]
 
 use std::path::{Path, PathBuf};
 
@@ -50,30 +64,40 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
-use wasmos_runtime::internal::HostState;
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
+use wasmos_runtime::internal::HostState;
 
-fn adapter_js_path() -> PathBuf {
-    if let Ok(v) = std::env::var("WASMOS_ADAPTER_JS") {
+/// Locate the built `adapter_wamr.component.wasm` component. Since
+/// commit 841f7b8 the adapter-wamr build recipe (`just
+/// build-adapter-wamr`) uses bare `cargo build` + `wasm-tools
+/// component new` — same shape adapter-wasm-cm uses — so the raw
+/// `adapter_wamr.wasm` on disk is a bare core module and the
+/// componentized artefact lives at `adapter_wamr.component.wasm`.
+fn adapter_wamr_path() -> PathBuf {
+    if let Ok(v) = std::env::var("WASMOS_ADAPTER_WAMR") {
         return PathBuf::from(v);
     }
-    // `cargo component build --release -p adapter-js` writes the
-    // componentized artefact under wasm32-wasip1 (cargo-component
-    // 0.21.1 uses wasip1 as its build target). CARGO_MANIFEST_DIR
-    // points at `crates/adapter-js/`; the built artefact lives at the
-    // workspace `target/`, so walk up two directories.
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop(); // crates/
-    p.pop(); // workspace root
-    p.push("target/wasm32-wasip1/release/adapter_js.wasm");
-    p
+    // ADR-0029 Phase 4.6 (2026-08-28): this test was relocated from
+    // `crates/adapter-wamr/tests/` into wasmos-runtime's own tests
+    // tree to drain adapter-wamr's dev-dep on wasmtime +
+    // wasmos-runtime. `CARGO_MANIFEST_DIR` now points at the
+    // workspace root directly — no pops needed. Recipe builds
+    // under `[profile.wasm-release]`; `release/` covers stale
+    // pre-profile builds.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let wasm_release =
+        root.join("target/wasm32-unknown-unknown/wasm-release/adapter_wamr.component.wasm");
+    if wasm_release.exists() {
+        return wasm_release;
+    }
+    root.join("target/wasm32-unknown-unknown/release/adapter_wamr.component.wasm")
 }
 
 fn skip_if_missing(path: &Path) -> bool {
     if !path.exists() {
         eprintln!(
-            "SKIP: adapter_js.wasm not found at {}\n    build with: cargo component build --release -p adapter-js",
+            "SKIP: adapter_wamr.component.wasm not found at {}\n    build with: just build-adapter-wamr",
             path.display()
         );
         return true;
@@ -82,9 +106,9 @@ fn skip_if_missing(path: &Path) -> bool {
 }
 
 /// Spin up a `tokio-tungstenite`-backed WebSocket echo server on an
-/// ephemeral 127.0.0.1 port. Each incoming data frame is echoed back
-/// verbatim; a client-initiated close is mirrored and terminates the
-/// connection. Returns the socket address the client should target
+/// ephemeral 127.0.0.1 port. Each data frame (Text / Binary) is echoed
+/// back verbatim; a client-initiated close is mirrored and terminates
+/// the connection. Returns the socket address the client should target
 /// with `ws://<addr>/`.
 async fn spawn_ws_echo() -> std::net::SocketAddr {
     let listener = TcpListener::bind(("127.0.0.1", 0))
@@ -118,7 +142,7 @@ async fn spawn_ws_echo() -> std::net::SocketAddr {
                             let _ = w.send(Message::Close(cf)).await;
                             return;
                         }
-                        _ => {} // ignore ping / pong / raw frame
+                        _ => {}
                     }
                 }
             });
@@ -127,19 +151,21 @@ async fn spawn_ws_echo() -> std::net::SocketAddr {
     addr
 }
 
+/// Positional arg list for
+/// `wasmos:runtime/websocket.connection.open(url, subprotocols, headers)`
+/// as dynamic component `Val`s. Both option-typed args are passed as
+/// `none` because the test doesn't need subprotocol negotiation or
+/// extra headers to reach the echo server.
 fn build_open_args(url: &str) -> Vec<Val> {
     vec![
         Val::String(url.to_string()),
-        Val::Option(None), // subprotocols
-        Val::Option(None), // headers
+        Val::Option(None),
+        Val::Option(None),
     ]
 }
 
 fn text_frame(s: &str) -> Val {
-    Val::Variant(
-        "text".to_string(),
-        Some(Box::new(Val::String(s.to_string()))),
-    )
+    Val::Variant("text".to_string(), Some(Box::new(Val::String(s.to_string()))))
 }
 
 fn binary_frame(bytes: &[u8]) -> Val {
@@ -151,6 +177,9 @@ fn binary_frame(bytes: &[u8]) -> Val {
     )
 }
 
+/// Unwrap a `result<T, error>` returned from a dynamic component call
+/// and hand back `T`. Panics with a diagnostic if the call surfaced
+/// an `err` variant.
 fn unwrap_result_value(v: &Val, ctx: &str) -> Val {
     let Val::Result(inner) = v else {
         panic!("{ctx}: expected Val::Result, got {v:?}");
@@ -164,8 +193,8 @@ fn unwrap_result_value(v: &Val, ctx: &str) -> Val {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn adapter_js_websocket_sandwich_roundtrips_text_and_binary_frames() {
-    let adapter = adapter_js_path();
+async fn websocket_sandwich_roundtrips_text_and_binary_frames_through_adapter_wamr() {
+    let adapter = adapter_wamr_path();
     if skip_if_missing(&adapter) {
         return;
     }
@@ -174,18 +203,14 @@ async fn adapter_js_websocket_sandwich_roundtrips_text_and_binary_frames() {
     let url = format!("ws://{addr}/");
 
     let engine = Engine::default();
-    let component = Component::from_file(&engine, &adapter).expect("load adapter-js");
+    let component =
+        Component::from_file(&engine, &adapter).expect("load adapter_wamr.component.wasm");
 
-    // Same linker recipe as the wasm-cm sandwich test:
-    //   1. baseline: trap-stub every unknown import — that turns the
-    //      adapter's `host:js/*` imports into runtime traps if hit
-    //      (they aren't, along the WebSocket path);
-    //   2. layer the real `wasmos:host/*` (http + websocket + timers +
-    //      host:wasmtime GC hooks) impls from wasmos-runtime on top,
-    //      shadowing the trap stubs for those specific import ids;
-    //   3. wasi:cli / wasi:filesystem etc. via caps::wasi_p2 — same
-    //      pattern; adapter-js doesn't actually import them today but
-    //      the recipe stays uniform.
+    // Same linker recipe as the adapter-wasm-cm sandwich test:
+    // trap-stub every import baseline (in adapter-wamr's case that
+    // catches all `host:wamr/*` imports the websocket path doesn't
+    // touch), then layer real `wasmos:host/*` impls on top with
+    // `allow_shadowing(true)` so the shadowing beats the trap-stub.
     let mut linker: Linker<HostState> = Linker::new(&engine);
     linker.allow_shadowing(true);
     linker
@@ -193,7 +218,6 @@ async fn adapter_js_websocket_sandwich_roundtrips_text_and_binary_frames() {
         .expect("trap-stub imports (baseline)");
     wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
         .expect("wire host:wasmtime + wasmos:host/*");
-    let _ = wasmos_runtime::internal::caps::wasi_p2(&mut linker);
 
     let state = HostState::new().with_engine(engine.clone());
     let mut store = Store::new(&engine, state);
@@ -201,10 +225,10 @@ async fn adapter_js_websocket_sandwich_roundtrips_text_and_binary_frames() {
     let instance = linker
         .instantiate_async(&mut store, &component)
         .await
-        .expect("instantiate adapter-js");
+        .expect("instantiate adapter-wamr");
 
     // Look up the wasmos:runtime/websocket instance export and its
-    // resource functions via the dynamic component API.
+    // resource functions by their canonical CM names.
     let ws_iface_idx = instance
         .get_export_index(&mut store, None, "wasmos:runtime/websocket@0.3.0")
         .expect("find wasmos:runtime/websocket@0.3.0 export");
@@ -248,7 +272,7 @@ async fn adapter_js_websocket_sandwich_roundtrips_text_and_binary_frames() {
     let mut out = vec![Val::Bool(false)];
     send.call_async(
         &mut store,
-        &[conn.clone(), text_frame("hello adapter-js")],
+        &[conn.clone(), text_frame("hello wamr sandwich")],
         &mut out,
     )
     .await
@@ -269,10 +293,13 @@ async fn adapter_js_websocket_sandwich_roundtrips_text_and_binary_frames() {
     let Val::String(s) = payload.as_ref() else {
         panic!("text payload must be string; got {payload:?}");
     };
-    assert_eq!(s, "hello adapter-js", "text frame must round-trip verbatim");
+    assert_eq!(
+        s, "hello wamr sandwich",
+        "text frame must round-trip verbatim through adapter-wamr"
+    );
 
     // -- send binary --------------------------------------------------
-    let bin_payload: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF];
+    let bin_payload: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x7F, 0xFF];
     let mut out = vec![Val::Bool(false)];
     send.call_async(
         &mut store,
@@ -306,7 +333,7 @@ async fn adapter_js_websocket_sandwich_roundtrips_text_and_binary_frames() {
         .collect();
     assert_eq!(
         echoed, bin_payload,
-        "binary frame must round-trip byte-for-byte"
+        "binary frame must round-trip byte-for-byte through adapter-wamr"
     );
 
     // -- close --------------------------------------------------------

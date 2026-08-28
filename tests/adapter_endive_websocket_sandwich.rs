@@ -1,61 +1,70 @@
 //! End-to-end sandwich test for the WebSocket capability stack
-//! (ADR-0007) driven through the adapter-wamr component instead of
-//! adapter-wasm-cm.
+//! (ADR-0007) driven through the adapter-endive component.
 //!
-//! Mirrors `tests/e2e_sandwich_websocket.rs` (commit fca107d) exactly
-//! in shape — same dynamic wasmtime Val API, same tokio-tungstenite
-//! echo server, same text + binary round-trip assertions — but points
-//! at `target/wasm32-unknown-unknown/release/adapter_wamr.component.wasm`.
+//! Mirrors `crates/adapter-wamr/tests/websocket_sandwich_wamr.rs`
+//! (commit b66de6c) exactly in shape — same dynamic wasmtime Val API,
+//! same tokio-tungstenite echo server, same text + binary round-trip
+//! assertions — but points at
+//! `target/wasm32-unknown-unknown/release/adapter_endive.component.wasm`.
 //!
 //! The full sandwich under test:
 //!
 //! ```text
 //! wasmtime driver (dynamic Val API)
 //!   -> wasmos:runtime/websocket.connection.open / send / recv / close
-//!     -> adapter-wamr's WebsocketGuest impl (Layer 2 — Layer-3 perf
-//!                                            adapter over Layer-1
-//!                                            per ADR-0004)
+//!     -> adapter-endive's WebsocketGuest impl (Layer 2 — same shape as
+//!                                              adapter-wasm-cm's
+//!                                              canonical Layer-2 per
+//!                                              ADR-0004)
 //!       -> wasmos:host/websocket (Layer 1)
 //!         -> wasmos-runtime's tungstenite-inside-spawn_blocking impl
 //!           -> local tokio-tungstenite echo server on 127.0.0.1
 //! ```
 //!
-//! Why wasmtime as the driver and not host-wamr:
-//! - adapter-wamr.wasm is a `wasmos:runtime/*` frontend component; its
-//!   Layer-1 primitives (`wasmos:host/{http,websocket}`) are provided
-//!   by *any* wasmtime-compatible host that implements them. The
-//!   canonical native embedder is `host-wamr` (uses tungstenite too),
-//!   but for a middle-layer sandwich test we only need to prove
-//!   frames round-trip verbatim through the adapter's Layer-2 body.
-//!   Using wasmtime as the driver keeps the test out of WAMR-C-source
-//!   territory (no wamr feature required) while exercising exactly
-//!   the same adapter code path.
-//! - adapter-wamr additionally imports `host:wamr/*`. The websocket
-//!   path never touches those, so wasmtime's
-//!   `define_unknown_imports_as_traps` stubs them out. Any call that
-//!   inadvertently invoked a WAMR primitive would trap loudly.
+//! Why wasmtime as the driver and not an actual Endive/JVM host:
 //!
-//! Two frames are exercised: a text frame (`"hello wamr sandwich"`)
+//! - adapter-endive.wasm is a `wasmos:runtime/websocket` frontend
+//!   component; its Layer-1 primitive (`wasmos:host/websocket`) is
+//!   provided by *any* wasmtime-compatible host that implements it.
+//!   The canonical native embedder in this repo is `wasmos-runtime`
+//!   (uses tungstenite); the canonical Endive embedder is
+//!   webassembly4j's `endive4j-provider` on the JVM (uses
+//!   `java.net.http.HttpClient.newWebSocketBuilder()`). For a
+//!   middle-layer sandwich test we only need to prove frames
+//!   round-trip verbatim through the adapter's Layer-2 body — using
+//!   wasmtime as the driver keeps the test out of JVM/Endive
+//!   territory (no `java` or `mvn` required on the CI path) while
+//!   exercising exactly the same adapter code path Endive would.
+//!   Endive-side sandwich coverage lives in the webassembly4j repo
+//!   under its endive4j-provider integration tests.
+//!
+//! - adapter-endive imports ONLY `wasmos:host/websocket@0.1.0`
+//!   (see `wit/world.wit`), so there are no Endive-specific primitives
+//!   to trap-stub — `define_unknown_imports_as_traps` is left as a
+//!   belt-and-suspenders baseline in case a future world grows a
+//!   primitive that the test doesn't exercise.
+//!
+//! Two frames are exercised: a text frame (`"hello endive sandwich"`)
 //! and a binary frame (`[0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x7F, 0xFF]`).
 //! Both must arrive back byte-for-byte with their type-tag preserved.
 //!
-//! Skipped if `adapter_wamr.component.wasm` isn't on disk. Build first
+//! Skipped if `adapter_endive.component.wasm` isn't on disk. Build first
 //! with the two-step recipe (bare `cargo build` + `wasm-tools component
 //! new`) — same shape adapter-wasm-cm uses:
 //!
 //! ```sh
-//! just build-adapter-wamr
+//! just build-adapter-endive
 //! ```
 //!
-//! Env override: `WASMOS_ADAPTER_WAMR` — absolute path to the
+//! Env override: `WASMOS_ADAPTER_ENDIVE` — absolute path to the
 //! componentized adapter.
 
-// Test file: this mirrors `tests/e2e_sandwich_websocket.rs` (commit
-// fca107d) verbatim in shape. That file was written for readability
-// against wasmtime's dynamic Val API, not clippy::pedantic, and the
-// same style choices are preserved here so a future reader can diff
-// the two side-by-side without noise. Bindings-only Layer-2 code in
-// `src/lib.rs` remains under strict clippy pedantic.
+// Test file: this mirrors `crates/adapter-wamr/tests/websocket_sandwich_wamr.rs`
+// (commit b66de6c) verbatim in shape. That file was written for
+// readability against wasmtime's dynamic Val API, not clippy::pedantic,
+// and the same style choices are preserved here so a future reader can
+// diff the two side-by-side without noise. Bindings-only Layer-2 code
+// in `src/lib.rs` remains under strict clippy pedantic.
 #![allow(clippy::pedantic, clippy::nursery)]
 
 use std::path::{Path, PathBuf};
@@ -68,35 +77,38 @@ use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
 use wasmos_runtime::internal::HostState;
 
-/// Locate the built `adapter_wamr.component.wasm` component. Since
-/// commit 841f7b8 the adapter-wamr build recipe (`just
-/// build-adapter-wamr`) uses bare `cargo build` + `wasm-tools
+/// Locate the built `adapter_endive.component.wasm` component. Since
+/// commit 841f7b8 the adapter-endive build recipe (`just
+/// build-adapter-endive`) uses bare `cargo build` + `wasm-tools
 /// component new` — same shape adapter-wasm-cm uses — so the raw
-/// `adapter_wamr.wasm` on disk is a bare core module and the
-/// componentized artefact lives at `adapter_wamr.component.wasm`.
-fn adapter_wamr_path() -> PathBuf {
-    if let Ok(v) = std::env::var("WASMOS_ADAPTER_WAMR") {
+/// `adapter_endive.wasm` on disk is a bare core module and the
+/// componentized artefact lives at `adapter_endive.component.wasm`.
+fn adapter_endive_path() -> PathBuf {
+    if let Ok(v) = std::env::var("WASMOS_ADAPTER_ENDIVE") {
         return PathBuf::from(v);
     }
-    // Two paths up from the crate manifest lands on the workspace
-    // root; the recipe builds under `[profile.wasm-release]` so
-    // `wasm-release/` is the canonical output dir. The `release/`
-    // fallback covers users with a stale pre-profile build.
-    let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    root.pop(); // crates/
-    root.pop(); // workspace root
-    let wasm_release =
-        root.join("target/wasm32-unknown-unknown/wasm-release/adapter_wamr.component.wasm");
+    // ADR-0029 Phase 4.6 (2026-08-28): this test was relocated from
+    // `crates/adapter-endive/tests/` into wasmos-runtime's own tests
+    // tree to drain adapter-endive's dev-dep on wasmtime +
+    // wasmos-runtime. `CARGO_MANIFEST_DIR` now points at the
+    // workspace root directly — no pops needed. The recipe builds
+    // under `[profile.wasm-release]` so `wasm-release/` is the
+    // canonical output dir; the `release/` fallback covers users
+    // with a stale pre-profile build.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let wasm_release = root.join(
+        "target/wasm32-unknown-unknown/wasm-release/adapter_endive.component.wasm",
+    );
     if wasm_release.exists() {
         return wasm_release;
     }
-    root.join("target/wasm32-unknown-unknown/release/adapter_wamr.component.wasm")
+    root.join("target/wasm32-unknown-unknown/release/adapter_endive.component.wasm")
 }
 
 fn skip_if_missing(path: &Path) -> bool {
     if !path.exists() {
         eprintln!(
-            "SKIP: adapter_wamr.component.wasm not found at {}\n    build with: just build-adapter-wamr",
+            "SKIP: adapter_endive.component.wasm not found at {}\n    build with: just build-adapter-endive",
             path.display()
         );
         return true;
@@ -192,8 +204,8 @@ fn unwrap_result_value(v: &Val, ctx: &str) -> Val {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn websocket_sandwich_roundtrips_text_and_binary_frames_through_adapter_wamr() {
-    let adapter = adapter_wamr_path();
+async fn websocket_sandwich_roundtrips_text_and_binary_frames_through_adapter_endive() {
+    let adapter = adapter_endive_path();
     if skip_if_missing(&adapter) {
         return;
     }
@@ -203,13 +215,15 @@ async fn websocket_sandwich_roundtrips_text_and_binary_frames_through_adapter_wa
 
     let engine = Engine::default();
     let component =
-        Component::from_file(&engine, &adapter).expect("load adapter_wamr.component.wasm");
+        Component::from_file(&engine, &adapter).expect("load adapter_endive.component.wasm");
 
-    // Same linker recipe as the adapter-wasm-cm sandwich test:
-    // trap-stub every import baseline (in adapter-wamr's case that
-    // catches all `host:wamr/*` imports the websocket path doesn't
-    // touch), then layer real `wasmos:host/*` impls on top with
-    // `allow_shadowing(true)` so the shadowing beats the trap-stub.
+    // Same linker recipe as the adapter-wasm-cm / adapter-wamr sandwich
+    // tests: trap-stub every import baseline (belt-and-suspenders — the
+    // adapter-endive world only imports `wasmos:host/websocket@0.1.0`
+    // today, so there are no other imports for the trap-stub to catch;
+    // kept in case a future world grows one), then layer real
+    // `wasmos:host/*` impls on top with `allow_shadowing(true)` so the
+    // shadowing beats the trap-stub.
     let mut linker: Linker<HostState> = Linker::new(&engine);
     linker.allow_shadowing(true);
     linker
@@ -224,7 +238,7 @@ async fn websocket_sandwich_roundtrips_text_and_binary_frames_through_adapter_wa
     let instance = linker
         .instantiate_async(&mut store, &component)
         .await
-        .expect("instantiate adapter-wamr");
+        .expect("instantiate adapter-endive");
 
     // Look up the wasmos:runtime/websocket instance export and its
     // resource functions by their canonical CM names.
@@ -271,7 +285,7 @@ async fn websocket_sandwich_roundtrips_text_and_binary_frames_through_adapter_wa
     let mut out = vec![Val::Bool(false)];
     send.call_async(
         &mut store,
-        &[conn.clone(), text_frame("hello wamr sandwich")],
+        &[conn.clone(), text_frame("hello endive sandwich")],
         &mut out,
     )
     .await
@@ -293,8 +307,8 @@ async fn websocket_sandwich_roundtrips_text_and_binary_frames_through_adapter_wa
         panic!("text payload must be string; got {payload:?}");
     };
     assert_eq!(
-        s, "hello wamr sandwich",
-        "text frame must round-trip verbatim through adapter-wamr"
+        s, "hello endive sandwich",
+        "text frame must round-trip verbatim through adapter-endive"
     );
 
     // -- send binary --------------------------------------------------
@@ -332,7 +346,7 @@ async fn websocket_sandwich_roundtrips_text_and_binary_frames_through_adapter_wa
         .collect();
     assert_eq!(
         echoed, bin_payload,
-        "binary frame must round-trip byte-for-byte through adapter-wamr"
+        "binary frame must round-trip byte-for-byte through adapter-endive"
     );
 
     // -- close --------------------------------------------------------

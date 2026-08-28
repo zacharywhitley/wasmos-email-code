@@ -7,31 +7,14 @@ description = "Endive backend adapter — Layer-2 `wasmos:runtime/websocket` re-
 [dependencies]
 wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
 
-# Dev-deps drive the sandwich test in `tests/websocket_sandwich_endive.rs`.
-# All are gated to test builds and never leak into the produced .wasm
-# component. wasmos-runtime is pulled as a path dep for its
-# `wasmos:host/websocket` Host-trait wiring on wasmtime — the test only
-# needs a working Layer-1 primitive under wasmtime to prove the adapter's
-# Layer-2 field-forward is byte-for-byte, so we reuse the wasmtime-backed
-# Host impl rather than standing up a JVM engine in a Rust test binary
-# (Endive lives in webassembly4j on the JVM; that lane has its own
-# integration tests outside this repo).
-[dev-dependencies]
-wasmos-runtime = { path = "../.." }
-# Must match the wasmtime version wasmos-runtime pulls (47.0.2 at the
-# workspace root, with `component-model-bytes`) so the test and the
-# host-trait linker registration share ONE `wasmtime::Engine` type —
-# otherwise wasmtime's public API resolves to different structs across
-# the two crates and even simple `HostState::new().with_engine(engine)`
-# won't type-check. Same pinning discipline as adapter-wamr's
-# websocket sandwich test (commit b66de6c).
-wasmtime = { workspace = true, features = ["component-model-bytes"] }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net"] }
-# tokio-tungstenite version matches the wasmos-runtime dev-dep set from
-# the root Cargo.toml (94a10dd); using the same version keeps the
-# tungstenite transport across host + test uniform.
-tokio-tungstenite = { workspace = true }
-futures-util = { workspace = true }
+# ADR-0029 Phase 4.6 (2026-08-28): the websocket sandwich test
+# that drove the historical `[dev-dependencies]` on wasmtime +
+# wasmos-runtime + tokio + tokio-tungstenite + futures-util was
+# relocated into `wasmos-runtime`'s own `tests/` tree
+# (tests/adapter_endive_websocket_sandwich.rs at the workspace
+# root). The adapter crate itself is a wasm-guest cdylib — no
+# native-side dev-deps needed after the relocation. Drains
+# `adapter-endive` from `runtime/dep-check/src/policy.rs::MIGRATION_EXCEPTIONS`.
 
 [lib]
 # `rlib` is added alongside `cdylib` so `cargo test -p adapter-endive`

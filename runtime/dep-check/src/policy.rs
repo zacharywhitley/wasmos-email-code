@@ -144,12 +144,19 @@ pub const MIGRATION_EXCEPTIONS: &[&str] = &[
     // simple leaf crates first, complex hosts later.
     //
     // Direct wasmtime consumers (`wasmtime` in their own Cargo.toml):
-    "adapter-endive",
-    "adapter-js",
-    "adapter-wamr",
-    // `host-wamr` and `wasmos-artifact-service-host` MOVED to
-    // ADAPTER_ALLOWLIST at Phase 4.1 (2026-08-27) — see the
-    // adjacent block above for the native-satisfier rationale.
+    //
+    // Phase 4.6 (2026-08-28): `adapter-endive`, `adapter-js`, and
+    // `adapter-wamr` DRAINED — each had a `[dev-dependencies]`
+    // entry on wasmtime + wasmos-runtime for a single websocket
+    // sandwich test that lived in `crates/adapter-{name}/tests/`.
+    // The three tests were relocated into `wasmos-runtime`'s own
+    // `tests/` tree as `adapter_{name}_websocket_sandwich.rs`
+    // (same disposition pattern as Phase 4.4's `network_connect_grant.rs`);
+    // the adapter crates now have zero native-side dev-deps and
+    // ship purely as wasm-guest cdylibs. `host-wamr` and
+    // `wasmos-artifact-service-host` MOVED to ADAPTER_ALLOWLIST
+    // at Phase 4.1 (2026-08-27); `wasmos-daemon` MOVED at Phase
+    // 4.5.
     "wasmos-component-manager",
     "wasmos-runtime", // the root crate (`.`); Phase 4 top-of-list
     //
