@@ -610,64 +610,73 @@ export function bindRuntimeGuest(driver, instanceHandle) {
  * Returns an object mapping interface namespace -> provider handle,
  * so the caller can build the `instantiateWithImports` binding list.
  */
-export function registerHostProviders(driver, impls = {}) {
+export function registerHostProviders(driver, impls = {}, opts = {}) {
     if (!driver || typeof driver.registerHostProvider !== "function" || typeof driver.registerRouter !== "function") {
         throw new TypeError("registerHostProviders: driver must have .registerHostProvider(name, funcCount) and .registerRouter(handle, cb)");
     }
     const _handles = {};
+    const _resolveFuncNames = opts && typeof opts.resolveFuncNames === "function" ? opts.resolveFuncNames : null;
     {
         const _iface = "local:demo/store";
         const _providerHandle = driver.registerHostProvider(_iface, 6);
         const _impl = impls[_iface] ?? impls["local:demo/store"] ?? {};
+        const _handlers = {};
+        _handlers["version"] = (_vals) => {
+            if (typeof _impl["version"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "version");
+            const _r = _impl["version"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encU32(_v)])); }
+            return encodeFrame([_encU32(_r)]);
+        };
+        _handlers["reset"] = (_vals) => {
+            if (typeof _impl["reset"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "reset");
+            const _r = _impl["reset"]();
+            if (_r && typeof _r.then === "function") { return _r.then(() => encodeFrame([])); }
+            void _r;
+            return encodeFrame([]);
+        };
+        _handlers["[constructor]bucket"] = (_vals) => {
+            const _arg0 = _asString(_vals[0]);
+            if (typeof _impl["[constructor]bucket"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[constructor]bucket");
+            const _r = _impl["[constructor]bucket"](_arg0);
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encOwn((_v) && (_v).__handle != null ? (_v).__handle : (_v))])); }
+            return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
+        };
+        _handlers["[method]bucket.put"] = (_vals) => {
+            const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+            const _arg1 = _asString(_vals[1]);
+            const _arg2 = _asList(_vals[2]).map(((_v) => (_asU8(_v))));
+            if (typeof _impl["[method]bucket.put"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]bucket.put");
+            const _r = _impl["[method]bucket.put"](_arg0, _arg1, _arg2);
+            if (_r && typeof _r.then === "function") { return _r.then(() => encodeFrame([])); }
+            void _r;
+            return encodeFrame([]);
+        };
+        _handlers["[method]bucket.get"] = (_vals) => {
+            const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
+            const _arg1 = _asString(_vals[1]);
+            if (typeof _impl["[method]bucket.get"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]bucket.get");
+            const _r = _impl["[method]bucket.get"](_arg0, _arg1);
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => ({ tag: "list", items: (_x) instanceof Uint8Array ? (_x) : ((_x) instanceof ArrayBuffer ? new Uint8Array(_x) : Uint8Array.from(_x)) })))(_x) })(_v)])); }
+            return encodeFrame([((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => ({ tag: "list", items: (_x) instanceof Uint8Array ? (_x) : ((_x) instanceof ArrayBuffer ? new Uint8Array(_x) : Uint8Array.from(_x)) })))(_x) })(_r)]);
+        };
+        _handlers["[static]bucket.stat"] = (_vals) => {
+            if (typeof _impl["[static]bucket.stat"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[static]bucket.stat");
+            const _r = _impl["[static]bucket.stat"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encU32(_v)])); }
+            return encodeFrame([_encU32(_r)]);
+        };
+        const _positional = ["version", "reset", "[constructor]bucket", "[method]bucket.put", "[method]bucket.get", "[static]bucket.stat"];
+        let _funcNames = null;
         driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
             const _vals = decodeFrame(argsFrame);
-            switch (funcIdx) {
-                case 0: {
-                    if (typeof _impl["version"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "version");
-                    const _r = _impl["version"]();
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encU32(_v)])); }
-                    return encodeFrame([_encU32(_r)]);
-                }
-                case 1: {
-                    if (typeof _impl["reset"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "reset");
-                    const _r = _impl["reset"]();
-                    if (_r && typeof _r.then === "function") { return _r.then(() => encodeFrame([])); }
-                    void _r;
-                    return encodeFrame([]);
-                }
-                case 2: {
-                    const _arg0 = _asString(_vals[0]);
-                    if (typeof _impl["[constructor]bucket"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[constructor]bucket");
-                    const _r = _impl["[constructor]bucket"](_arg0);
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encOwn((_v) && (_v).__handle != null ? (_v).__handle : (_v))])); }
-                    return encodeFrame([_encOwn((_r) && (_r).__handle != null ? (_r).__handle : (_r))]);
-                }
-                case 3: {
-                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    const _arg1 = _asString(_vals[1]);
-                    const _arg2 = _asList(_vals[2]).map(((_v) => (_asU8(_v))));
-                    if (typeof _impl["[method]bucket.put"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]bucket.put");
-                    const _r = _impl["[method]bucket.put"](_arg0, _arg1, _arg2);
-                    if (_r && typeof _r.then === "function") { return _r.then(() => encodeFrame([])); }
-                    void _r;
-                    return encodeFrame([]);
-                }
-                case 4: {
-                    const _arg0 = ((_vals[0]).tag === "own" ? (_vals[0]).handle : _asBorrow(_vals[0]));
-                    const _arg1 = _asString(_vals[1]);
-                    if (typeof _impl["[method]bucket.get"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[method]bucket.get");
-                    const _r = _impl["[method]bucket.get"](_arg0, _arg1);
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => ({ tag: "list", items: (_x) instanceof Uint8Array ? (_x) : ((_x) instanceof ArrayBuffer ? new Uint8Array(_x) : Uint8Array.from(_x)) })))(_x) })(_v)])); }
-                    return encodeFrame([((_x) => (_x === undefined || _x === null) ? { tag: "option", value: null } : { tag: "option", value: (((_x) => ({ tag: "list", items: (_x) instanceof Uint8Array ? (_x) : ((_x) instanceof ArrayBuffer ? new Uint8Array(_x) : Uint8Array.from(_x)) })))(_x) })(_r)]);
-                }
-                case 5: {
-                    if (typeof _impl["[static]bucket.stat"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "[static]bucket.stat");
-                    const _r = _impl["[static]bucket.stat"]();
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encU32(_v)])); }
-                    return encodeFrame([_encU32(_r)]);
-                }
-                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+            if (_funcNames === null) {
+                _funcNames = (_resolveFuncNames && _resolveFuncNames(_iface)) || _positional;
             }
+            const _name = _funcNames[funcIdx];
+            if (_name === undefined) throw new _JsError("registerHostProviders(" + _iface + "): funcIdx " + funcIdx + " out of range (funcNames.length=" + _funcNames.length + ")");
+            const _h = _handlers[_name];
+            if (_h === undefined) throw new _JsError("registerHostProviders(" + _iface + "): no handler for name " + _name + " at funcIdx " + funcIdx);
+            return _h(_vals);
         });
         _handles[_iface] = _providerHandle;
     }

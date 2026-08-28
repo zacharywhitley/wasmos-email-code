@@ -688,33 +688,42 @@ export function bindRuntimeGuest(driver, instanceHandle) {
  * Returns an object mapping interface namespace -> provider handle,
  * so the caller can build the `instantiateWithImports` binding list.
  */
-export function registerHostProviders(driver, impls = {}) {
+export function registerHostProviders(driver, impls = {}, opts = {}) {
     if (!driver || typeof driver.registerHostProvider !== "function" || typeof driver.registerRouter !== "function") {
         throw new TypeError("registerHostProviders: driver must have .registerHostProvider(name, funcCount) and .registerRouter(handle, cb)");
     }
     const _handles = {};
+    const _resolveFuncNames = opts && typeof opts.resolveFuncNames === "function" ? opts.resolveFuncNames : null;
     {
         const _iface = "local:demo/cb";
         const _providerHandle = driver.registerHostProvider(_iface, 2);
         const _impl = impls[_iface] ?? impls["local:demo/cb"] ?? {};
+        const _handlers = {};
+        _handlers["now"] = (_vals) => {
+            if (typeof _impl["now"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "now");
+            const _r = _impl["now"]();
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encU64(_v)])); }
+            return encodeFrame([_encU64(_r)]);
+        };
+        _handlers["read-random"] = (_vals) => {
+            const _arg0 = _asU32(_vals[0]);
+            if (typeof _impl["readRandom"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "readRandom");
+            const _r = _impl["readRandom"](_arg0);
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: (_v) instanceof Uint8Array ? (_v) : ((_v) instanceof ArrayBuffer ? new Uint8Array(_v) : Uint8Array.from(_v)) }])); }
+            return encodeFrame([{ tag: "list", items: (_r) instanceof Uint8Array ? (_r) : ((_r) instanceof ArrayBuffer ? new Uint8Array(_r) : Uint8Array.from(_r)) }]);
+        };
+        const _positional = ["now", "read-random"];
+        let _funcNames = null;
         driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
             const _vals = decodeFrame(argsFrame);
-            switch (funcIdx) {
-                case 0: {
-                    if (typeof _impl["now"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "now");
-                    const _r = _impl["now"]();
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encU64(_v)])); }
-                    return encodeFrame([_encU64(_r)]);
-                }
-                case 1: {
-                    const _arg0 = _asU32(_vals[0]);
-                    if (typeof _impl["readRandom"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "readRandom");
-                    const _r = _impl["readRandom"](_arg0);
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([{ tag: "list", items: (_v) instanceof Uint8Array ? (_v) : ((_v) instanceof ArrayBuffer ? new Uint8Array(_v) : Uint8Array.from(_v)) }])); }
-                    return encodeFrame([{ tag: "list", items: (_r) instanceof Uint8Array ? (_r) : ((_r) instanceof ArrayBuffer ? new Uint8Array(_r) : Uint8Array.from(_r)) }]);
-                }
-                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+            if (_funcNames === null) {
+                _funcNames = (_resolveFuncNames && _resolveFuncNames(_iface)) || _positional;
             }
+            const _name = _funcNames[funcIdx];
+            if (_name === undefined) throw new _JsError("registerHostProviders(" + _iface + "): funcIdx " + funcIdx + " out of range (funcNames.length=" + _funcNames.length + ")");
+            const _h = _handlers[_name];
+            if (_h === undefined) throw new _JsError("registerHostProviders(" + _iface + "): no handler for name " + _name + " at funcIdx " + funcIdx);
+            return _h(_vals);
         });
         _handles[_iface] = _providerHandle;
     }

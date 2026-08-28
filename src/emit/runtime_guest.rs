@@ -1944,7 +1944,7 @@ fn emit_register_host_providers(
     writeln!(out, " */")?;
     writeln!(
         out,
-        "export function registerHostProviders(driver, impls = {{}}) {{"
+        "export function registerHostProviders(driver, impls = {{}}, opts = {{}}) {{"
     )?;
     writeln!(
         out,
@@ -1956,6 +1956,20 @@ fn emit_register_host_providers(
     )?;
     writeln!(out, "    }}")?;
     writeln!(out, "    const _handles = {{}};")?;
+    // Name-keyed router dispatch (bytecodealliance/wasm-tools#2618).
+    // `opts.resolveFuncNames(iface) -> string[] | undefined | null`
+    // maps `funcIdx -> function-name` for the given interface. When
+    // provided (e.g. built from `driver.introspect()` via the
+    // runtime-guest-bridge's `buildResolveFuncNamesFromIntrospect`),
+    // dispatch is authoritative-by-name. When absent or when the
+    // resolver returns undefined for an interface, dispatch falls back
+    // to the emitter's positional walk of `iface.functions` (matches
+    // pre-fix behavior for older runtimes that don't publish
+    // `functions[]` in introspect JSON).
+    writeln!(
+        out,
+        "    const _resolveFuncNames = opts && typeof opts.resolveFuncNames === \"function\" ? opts.resolveFuncNames : null;"
+    )?;
 
     // World-level freestanding imports go under `$root`.
     if !world_funcs.is_empty() {
@@ -2195,93 +2209,105 @@ fn emit_provider_block(
         "        const _impl = impls[_iface] ?? impls[{}] ?? {{}};",
         js_string(iface_ns)
     )?;
-    writeln!(
-        out,
-        "        driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {{"
-    )?;
-    writeln!(out, "            const _vals = decodeFrame(argsFrame);")?;
-    writeln!(out, "            switch (funcIdx) {{")?;
-    for (idx, rf) in funcs.iter().enumerate() {
+    // Name-keyed handler table (bytecodealliance/wasm-tools#2618). Each
+    // entry is a `(vals) -> resultFrame` closure keyed by the wit-parser
+    // function name (e.g. `method-c`, `[method]input-stream.read`).
+    // Dispatch resolves `funcIdx -> name` through either the runtime's
+    // introspect JSON (`_resolveFuncNames`, authoritative) or the
+    // emitter's positional walk (`_positional`, fallback for older
+    // runtimes without introspect `functions[]`).
+    writeln!(out, "        const _handlers = {{}};")?;
+    for rf in funcs.iter() {
         let f = rf.func;
-        writeln!(out, "                case {idx}: {{")?;
-        // Decode each arg. Handle-typed args (Own/Borrow) already
-        // decode to a raw u32 handle through `decode_expr`
-        // (`(v.tag === "own" ? v.handle : _asBorrow(v))` for the
-        // permissive path). Method-first args on the wire are
-        // `borrow<self>`; static / constructor have no self.
+        writeln!(
+            out,
+            "        _handlers[{}] = (_vals) => {{",
+            js_string(&rf.key)
+        )?;
         let mut arg_names: Vec<String> = Vec::new();
         for (i, p) in f.params.iter().enumerate() {
             let arg_local = format!("_arg{i}");
             let dec = decode_expr(ctx, &p.ty, &format!("_vals[{i}]"))?;
-            writeln!(out, "                    const {arg_local} = {dec};")?;
+            writeln!(out, "            const {arg_local} = {dec};")?;
             arg_names.push(arg_local);
         }
         let impl_access = format!("_impl[{}]", js_string(&rf.impl_key));
         writeln!(
             out,
-            "                    if (typeof {impl_access} !== \"function\") throw new _JsError(\"registerHostProviders(\" + _iface + \"): missing impl for \" + {});",
+            "            if (typeof {impl_access} !== \"function\") throw new _JsError(\"registerHostProviders(\" + _iface + \"): missing impl for \" + {});",
             js_string(&rf.impl_key)
         )?;
         writeln!(
             out,
-            "                    const _r = {impl_access}({});",
+            "            const _r = {impl_access}({});",
             arg_names.join(", ")
         )?;
         match &f.result {
             None => {
-                // Empty-return path also needs the async unwrap: the
-                // polyfill's `async` impls (e.g.
-                // `wasi:io/streams#[method]output-stream.blocking-write-
-                // and-flush`) return `Promise<void>` on success. Without
-                // this the router returns a synthesised `encodeFrame([])`
-                // immediately, but `hostCallV2Async` `await`s the router
-                // return before writing the guest-side result frame — so
-                // an unawaited router return of a bare `void _r` fires
-                // the write BEFORE the polyfill's promise settled, which
-                // means any subsequent guest read of the result observes
-                // the pre-flush state.
                 writeln!(
                     out,
-                    "                    if (_r && typeof _r.then === \"function\") {{ return _r.then(() => encodeFrame([])); }}"
+                    "            if (_r && typeof _r.then === \"function\") {{ return _r.then(() => encodeFrame([])); }}"
                 )?;
-                writeln!(out, "                    void _r;")?;
-                writeln!(out, "                    return encodeFrame([]);")?;
+                writeln!(out, "            void _r;")?;
+                writeln!(out, "            return encodeFrame([]);")?;
             }
             Some(ty) => {
-                // Constructor returns desugar to `Type::Id ->
-                // Handle::Own` in wit-parser, so `encode_expr` produces
-                // `_encOwn(...)` with a `.__handle`-fallback wrapper —
-                // the impl can return either a raw u32 handle or a
-                // wrapper instance whose `.__handle` field is the
-                // handle. Value returns pass through the general
-                // encoder unchanged.
                 let enc = encode_expr(ctx, ty, "_r")?;
-                // Async-impl unwrap: several wasi-polyfill methods are
-                // `async` (streams' blocking-*, filesystem's read/write,
-                // etc.). The router callback runs sync inside `cb.hostCall`;
-                // the outer `hostCallV2Async` awaits the router return.
-                // If `_r` is a Promise the sync encode below would try
-                // to read `.tag` / `.val` off the Promise object itself
-                // — for a `result<_, E>` return this crashes with a JS
-                // `TypeError: Cannot read properties of undefined
-                // (reading 'tag')` inside `_encode_<E>(_r.val)` because
-                // `Promise.val` is `undefined`. Defer to the resolved
-                // value before encoding.
                 let enc_resolved = encode_expr(ctx, ty, "_v")?;
                 writeln!(
                     out,
-                    "                    if (_r && typeof _r.then === \"function\") {{ return _r.then((_v) => encodeFrame([{enc_resolved}])); }}"
+                    "            if (_r && typeof _r.then === \"function\") {{ return _r.then((_v) => encodeFrame([{enc_resolved}])); }}"
                 )?;
-                writeln!(out, "                    return encodeFrame([{enc}]);")?;
+                writeln!(out, "            return encodeFrame([{enc}]);")?;
             }
         }
-        writeln!(out, "                }}")?;
+        writeln!(out, "        }};")?;
     }
+    // Positional fallback: emitter's walk of `iface.functions` in
+    // wit-parser IndexMap iteration order. Used only when
+    // `_resolveFuncNames` is absent or the resolver returns no
+    // mapping for this interface (older wasm-cm runtimes that don't
+    // publish `functions[]` in introspect JSON).
+    write!(out, "        const _positional = [")?;
+    for (i, rf) in funcs.iter().enumerate() {
+        if i > 0 {
+            write!(out, ", ")?;
+        }
+        write!(out, "{}", js_string(&rf.key))?;
+    }
+    writeln!(out, "];")?;
+    // Lazily resolve `funcIdx -> name` on first dispatch, not at
+    // `registerHostProviders` time. Callers who thread a
+    // `resolveFuncNames` closure typically only get real data
+    // *after* `instantiateWithImports` returns the instance handle
+    // (`driver.introspect(instanceHandle)`), so a resolve-at-boot
+    // strategy would always see `undefined` and fall back to
+    // positional. Deferring lets the caller populate the resolver
+    // between `registerHostProviders` and the first host callback,
+    // which is exactly the window the introspect result lands in.
+    writeln!(out, "        let _funcNames = null;")?;
     writeln!(
         out,
-        "                default: throw new _JsError(\"registerHostProviders(\" + _iface + \"): unknown funcIdx \" + funcIdx);"
+        "        driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {{"
+    )?;
+    writeln!(out, "            const _vals = decodeFrame(argsFrame);")?;
+    writeln!(out, "            if (_funcNames === null) {{")?;
+    writeln!(
+        out,
+        "                _funcNames = (_resolveFuncNames && _resolveFuncNames(_iface)) || _positional;"
     )?;
     writeln!(out, "            }}")?;
+    writeln!(out, "            const _name = _funcNames[funcIdx];")?;
+    writeln!(
+        out,
+        "            if (_name === undefined) throw new _JsError(\"registerHostProviders(\" + _iface + \"): funcIdx \" + funcIdx + \" out of range (funcNames.length=\" + _funcNames.length + \")\");"
+    )?;
+    writeln!(out, "            const _h = _handlers[_name];")?;
+    writeln!(
+        out,
+        "            if (_h === undefined) throw new _JsError(\"registerHostProviders(\" + _iface + \"): no handler for name \" + _name + \" at funcIdx \" + funcIdx);"
+    )?;
+    writeln!(out, "            return _h(_vals);")?;
     writeln!(out, "        }});")?;
     writeln!(out, "        _handles[_iface] = _providerHandle;")?;
     writeln!(out, "    }}")?;
@@ -2623,7 +2649,49 @@ fn emit_ts_register_signature(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     writeln!(out)?;
     writeln!(
         out,
-        "export function registerHostProviders(driver: RuntimeGuestDriver, impls?: {}Imports): Record<string, number>;",
+        "export interface RegisterHostProvidersOpts {{"
+    )?;
+    writeln!(
+        out,
+        "    /**"
+    )?;
+    writeln!(
+        out,
+        "     * funcIdx -> name resolver, built from the runtime driver's"
+    )?;
+    writeln!(
+        out,
+        "     * introspect JSON (`functions[]` per import). When present,"
+    )?;
+    writeln!(
+        out,
+        "     * router dispatch is authoritative-by-name (bytecodealliance/"
+    )?;
+    writeln!(
+        out,
+        "     * wasm-tools#2618 fix). When absent, dispatch falls back to"
+    )?;
+    writeln!(
+        out,
+        "     * emitter-positional order — safe for runtimes / driver builds"
+    )?;
+    writeln!(
+        out,
+        "     * that don't yet publish `functions[]`."
+    )?;
+    writeln!(
+        out,
+        "     */"
+    )?;
+    writeln!(
+        out,
+        "    resolveFuncNames?: (iface: string) => string[] | undefined | null;"
+    )?;
+    writeln!(out, "}}")?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "export function registerHostProviders(driver: RuntimeGuestDriver, impls?: {}Imports, opts?: RegisterHostProvidersOpts): Record<string, number>;",
         pascal(&ctx.world_ref().name)
     )?;
     writeln!(out)?;

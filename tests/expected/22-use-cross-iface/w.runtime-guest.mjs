@@ -536,29 +536,38 @@ export function bindRuntimeGuest(driver, instanceHandle) {
  * Returns an object mapping interface namespace -> provider handle,
  * so the caller can build the `instantiateWithImports` binding list.
  */
-export function registerHostProviders(driver, impls = {}) {
+export function registerHostProviders(driver, impls = {}, opts = {}) {
     if (!driver || typeof driver.registerHostProvider !== "function" || typeof driver.registerRouter !== "function") {
         throw new TypeError("registerHostProviders: driver must have .registerHostProvider(name, funcCount) and .registerRouter(handle, cb)");
     }
     const _handles = {};
+    const _resolveFuncNames = opts && typeof opts.resolveFuncNames === "function" ? opts.resolveFuncNames : null;
     {
         const _iface = "local:demo/geometry";
         const _providerHandle = driver.registerHostProvider(_iface, 1);
         const _impl = impls[_iface] ?? impls["local:demo/geometry"] ?? {};
+        const _handlers = {};
+        _handlers["translate"] = (_vals) => {
+            const _arg0 = _decode_point(_vals[0]);
+            const _arg1 = _asF32(_vals[1]);
+            const _arg2 = _asF32(_vals[2]);
+            if (typeof _impl["translate"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "translate");
+            const _r = _impl["translate"](_arg0, _arg1, _arg2);
+            if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encode_point(_v)])); }
+            return encodeFrame([_encode_point(_r)]);
+        };
+        const _positional = ["translate"];
+        let _funcNames = null;
         driver.registerRouter(_providerHandle, (funcIdx, argsFrame) => {
             const _vals = decodeFrame(argsFrame);
-            switch (funcIdx) {
-                case 0: {
-                    const _arg0 = _decode_point(_vals[0]);
-                    const _arg1 = _asF32(_vals[1]);
-                    const _arg2 = _asF32(_vals[2]);
-                    if (typeof _impl["translate"] !== "function") throw new _JsError("registerHostProviders(" + _iface + "): missing impl for " + "translate");
-                    const _r = _impl["translate"](_arg0, _arg1, _arg2);
-                    if (_r && typeof _r.then === "function") { return _r.then((_v) => encodeFrame([_encode_point(_v)])); }
-                    return encodeFrame([_encode_point(_r)]);
-                }
-                default: throw new _JsError("registerHostProviders(" + _iface + "): unknown funcIdx " + funcIdx);
+            if (_funcNames === null) {
+                _funcNames = (_resolveFuncNames && _resolveFuncNames(_iface)) || _positional;
             }
+            const _name = _funcNames[funcIdx];
+            if (_name === undefined) throw new _JsError("registerHostProviders(" + _iface + "): funcIdx " + funcIdx + " out of range (funcNames.length=" + _funcNames.length + ")");
+            const _h = _handlers[_name];
+            if (_h === undefined) throw new _JsError("registerHostProviders(" + _iface + "): no handler for name " + _name + " at funcIdx " + funcIdx);
+            return _h(_vals);
         });
         _handles[_iface] = _providerHandle;
     }
