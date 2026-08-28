@@ -59,6 +59,15 @@ pub const ADAPTER_ALLOWLIST: &[&str] = &[
     // dev-deps to exercise them; permanent allowlist entry —
     // architectural infrastructure, not migration debt.
     "wasmos-runtime-differential",
+    // Phase 9 operator CLI (2026-08-27): the `wasmos-runtime` binary
+    // that dumps metadata / runs a component / drives the conformance
+    // suite (ADR §38). Pulls wasmtime transitively via
+    // wasmos-runtime-select's active adapter feature; permanent
+    // allowlist entry — architectural infrastructure, not migration
+    // debt. The whole point of the CLI is to surface the selected
+    // adapter's identity, which necessarily means it links against
+    // that adapter.
+    "wasmos-runtime-cli",
     // Future entries:
     // - "wasmos-runtime-wasmtime-edge"    at Phase 6
     // - "wasmos-runtime-wasmtime-native"  when ADR §17 escape hatch lands
