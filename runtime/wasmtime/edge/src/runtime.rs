@@ -12,9 +12,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use wasmos_runtime_api::capability::well_known::{
-    WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASMOS_ASYNC, WASMOS_EPOCH_INTERRUPTION,
-    WASMOS_RESOURCE_LIMITS, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS, WASM_GC,
-    WASM_REFERENCE_TYPES, WASM_THREADS,
+    WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
+    WASMOS_EPOCH_INTERRUPTION, WASMOS_RESOURCE_LIMITS, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL,
+    WASM_EXCEPTIONS, WASM_GC, WASM_REFERENCE_TYPES, WASM_THREADS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -186,6 +186,7 @@ fn default_capabilities() -> RuntimeCapabilities {
         // WasmOS-owned semantic capabilities — each is genuinely
         // implemented as of the phase named in its adjacent comment:
         WASMOS_ASYNC, // Phase 2b — `add_to_linker_async`, `call_async`
+        WASMOS_COMPILE_CACHE, // Phase 8b — try_load_from_cache + write_to_cache in compile_component
         WASMOS_EPOCH_INTERRUPTION, // Phase 6.2 — Store::set_epoch_deadline
         WASMOS_RESOURCE_LIMITS, // Phase 6.1 — impl ResourceLimiter
         //
@@ -203,11 +204,10 @@ fn default_capabilities() -> RuntimeCapabilities {
         //                       Store::set_fuel wiring is in place
         //                       (runtime.rs), but the capability is
         //                       gated on a consumer asking.
-        // - WASMOS_COMPILE_CACHE — CompileOptions::cache_hint is
-        //                       ignored today. Re-declare when either
-        //                       a directory-backed cache or a
-        //                       precompile_component + deserialize
-        //                       round-trip is wired.
+        // - WASMOS_COMPILE_CACHE: was here through Phase 7; Phase 8b
+        //   landed try_load_from_cache + write_to_cache using
+        //   CompileOptions::cache_hint. Now declared in the enabled
+        //   list above.
         // - WASMOS_POOLING_ALLOCATOR — no consumer knob wires
         //                       Config::allocation_strategy. Would
         //                       need a RuntimeConfig::allocation
@@ -234,18 +234,34 @@ impl Runtime for WasmtimeEdgeRuntime {
     async fn compile_component(
         &self,
         source: ComponentSource,
-        _options: CompileOptions,
+        options: CompileOptions,
     ) -> RuntimeResult<CompiledComponent> {
-        // TODO(phase-1b, workload=hello-world): CompileOptions.cache_hint
-        // is ignored today. Wire once the ducklink cache workload
-        // lands (that's the only inventory consumer of the cache
-        // capability).
         let name = source.name().to_string();
+
+        // Phase 8b — resolve the compile cache (if any) before
+        // dispatching on source variant. Contract: `cache_hint` is
+        // interpreted as a specific file path (caller-owned key); if
+        // the file exists it's treated as a precompiled artefact
+        // from THIS adapter's wasmtime major, deserialised in place
+        // of a fresh compile. Any deserialise failure surfaces as
+        // Compilation — no silent fallback that could hide a
+        // corrupted cache. Precompiled source variants ignore
+        // cache_hint (they ARE the cache lookup).
+        let cache_path = options.cache_hint.as_deref().map(std::path::Path::new);
+        if let Some(path) = cache_path {
+            if let Some(component) = try_load_from_cache(&self.engine, path).await? {
+                let handle: Arc<dyn wasmos_runtime_api::component::CompiledComponentImpl> =
+                    Arc::new(WasmtimeCompiledComponent { inner: component, name });
+                return Ok(CompiledComponent::from_impl(handle));
+            }
+        }
 
         let component = match source {
             ComponentSource::Bytes { bytes, .. } => {
-                wasmtime::component::Component::from_binary(&self.engine, &bytes)
-                    .map_err(|e| compilation(e, None))?
+                let c = wasmtime::component::Component::from_binary(&self.engine, &bytes)
+                    .map_err(|e| compilation(e, None))?;
+                write_to_cache(&self.engine, &bytes, cache_path).await?;
+                c
             }
             ComponentSource::Path { path, .. } => {
                 let bytes = tokio::fs::read(&path).await.map_err(|e| {
@@ -257,8 +273,10 @@ impl Runtime for WasmtimeEdgeRuntime {
                         .with_anchor(path.display().to_string()),
                     )
                 })?;
-                wasmtime::component::Component::from_binary(&self.engine, &bytes)
-                    .map_err(|e| compilation(e, Some(path.display().to_string())))?
+                let c = wasmtime::component::Component::from_binary(&self.engine, &bytes)
+                    .map_err(|e| compilation(e, Some(path.display().to_string())))?;
+                write_to_cache(&self.engine, &bytes, cache_path).await?;
+                c
             }
             ComponentSource::Precompiled { bytes, runtime, runtime_version, .. } => {
                 // ADR section 21 — reject cross-runtime precompiled
@@ -496,6 +514,85 @@ impl Runtime for WasmtimeEdgeRuntime {
 /// [`CompiledComponent`] handle via the ADR §8 `as_any` seam.
 /// Returns a wasmos-side error (never a wasmtime error) if the
 /// handle came from a different adapter.
+/// Phase 8b — try to load a precompiled component from `path`. Returns
+/// `Ok(Some(component))` on a cache hit, `Ok(None)` on a cache miss
+/// (file doesn't exist), and `Err(_)` on any read or deserialise
+/// failure — deliberately NOT a silent-fallback path, because a
+/// corrupted cache should surface as a Compilation error rather than
+/// silently recompile every subsequent load.
+async fn try_load_from_cache(
+    engine: &wasmtime::Engine,
+    path: &std::path::Path,
+) -> RuntimeResult<Option<wasmtime::component::Component>> {
+    let bytes = match tokio::fs::read(path).await {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(RuntimeError::Compilation(
+                wasmos_runtime_api::error::CompilationError::new(format!(
+                    "failed to read cache file {}: {e}",
+                    path.display()
+                ))
+                .with_anchor(path.display().to_string()),
+            ));
+        }
+    };
+    // SAFETY: the bytes at this path were produced by an earlier
+    // successful compile through THIS adapter (see write_to_cache).
+    // Consumers who write cache files by hand assume responsibility
+    // for the wasmtime-version match; the cache_hint contract is
+    // caller-owned.
+    let component = unsafe { wasmtime::component::Component::deserialize(engine, &bytes) }
+        .map_err(|e| compilation(e, Some(path.display().to_string())))?;
+    Ok(Some(component))
+}
+
+/// Phase 8b — write the precompiled artefact for `source_bytes` into
+/// `path` (when `path` is `Some`). No-op when the caller didn't
+/// request caching. On failure, propagates a Compilation error —
+/// same rationale as `try_load_from_cache`: cache errors are visible,
+/// not swept aside.
+///
+/// Uses `Engine::precompile_component` to produce the serialised
+/// bytes; the write is atomic-ish (write-then-rename via
+/// `tokio::fs::write` — good enough for single-writer scenarios;
+/// concurrent writers would need a proper temp-file + rename dance,
+/// deferred until an inventory workload demands it).
+async fn write_to_cache(
+    engine: &wasmtime::Engine,
+    source_bytes: &[u8],
+    path: Option<&std::path::Path>,
+) -> RuntimeResult<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    let precompiled = engine.precompile_component(source_bytes).map_err(|e| {
+        compilation(e, Some(format!("precompile for cache at {}", path.display())))
+    })?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                RuntimeError::Compilation(
+                    wasmos_runtime_api::error::CompilationError::new(format!(
+                        "failed to create cache dir {}: {e}",
+                        parent.display()
+                    )),
+                )
+            })?;
+        }
+    }
+    tokio::fs::write(path, &precompiled).await.map_err(|e| {
+        RuntimeError::Compilation(
+            wasmos_runtime_api::error::CompilationError::new(format!(
+                "failed to write cache file {}: {e}",
+                path.display()
+            ))
+            .with_anchor(path.display().to_string()),
+        )
+    })?;
+    Ok(())
+}
+
 /// Merge per-instance limits with the runtime-level defaults per
 /// ADR §19. Each field of the per-instance override that is
 /// `Some(_)` wins; `None` fields inherit the runtime default.

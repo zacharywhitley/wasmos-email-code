@@ -11,6 +11,7 @@
 pub mod boundary;
 pub mod capabilities;
 pub mod compilation;
+pub mod compile_cache;
 pub mod instantiation;
 pub mod invocation;
 pub mod limits;

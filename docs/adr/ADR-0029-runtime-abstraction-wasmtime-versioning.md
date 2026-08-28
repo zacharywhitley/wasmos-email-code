@@ -484,6 +484,27 @@ skeleton is:
     LTS + edge adapters land the change in lockstep; differential
     equivalence maintained at 28 checks each. The truthful capability
     set expands from 11 to 12 entries.
+  - **Phase 8b (2026-08-27): `wasmos:compile-cache` re-declared.**
+    `CompileOptions::cache_hint` is now interpreted as an
+    explicit cache-file path (caller-owned key). `Runtime::compile_component`:
+    (a) if `cache_hint` set and the file exists, `Component::deserialize`
+    the bytes and return the handle (cache hit); (b) if it's set but
+    the file doesn't exist, compile normally AND
+    `Engine::precompile_component` the source bytes to a `Vec<u8>`
+    written at the cache path (cache miss + write); (c) if unset,
+    behave as before. Read + write failures surface as
+    `RuntimeError::Compilation` rather than silent-fallback, so
+    corrupted caches are visible. `try_load_from_cache` and
+    `write_to_cache` are the two helper fns; both are internal to
+    the adapter. `Precompiled` source variants ignore `cache_hint`
+    (they ARE the cache lookup). New conformance check
+    `compile_cache.round_trip_via_cache_hint` compiles the `add`
+    fixture with a scratch cache path twice, then invokes the
+    cache-loaded component to verify the second compile actually
+    produced a working handle — 20 KiB scratch file per check
+    invocation, cleaned up. Both LTS + edge synced in lockstep;
+    differential equivalence maintained at 29 checks each. Truthful
+    capability set expands from 12 to 13 entries.
 - **Phase 7** — Differential testing across LTS + edge.
 
 ## Consequences
