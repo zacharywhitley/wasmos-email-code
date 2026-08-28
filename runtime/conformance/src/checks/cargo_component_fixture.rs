@@ -34,6 +34,7 @@ use crate::report::{ConformanceReport, Outcome};
 /// Run every cargo-component-fixture check.
 pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     add_component_produced_by_cargo_component_returns_s32_sum(runtime, report).await;
+    sum_list_round_trips_a_list_of_s32_through_value_marshalling(runtime, report).await;
 }
 
 /// Locate the built fixture wasm. `None` when the wasm hasn't been
@@ -176,5 +177,128 @@ async fn add_component_produced_by_cargo_component_returns_s32_sum<R: Runtime>(
     report.record(
         "cargo_component_fixture.add_component_produced_by_cargo_component_returns_s32_sum",
         outcome,
+    );
+}
+
+/// Exercises the abstraction's [`Value::List`] marshalling by
+/// passing a `list<s32>` to the fixture's `sum-list` export.
+/// Complements the sibling `add` check by covering a compound WIT
+/// type on the argument side — the guest folds via
+/// `i32::wrapping_add`, so overflow-safe under any input.
+async fn sum_list_round_trips_a_list_of_s32_through_value_marshalling<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let Some(path) = fixture_wasm_path() else {
+        report.record(
+            "cargo_component_fixture.sum_list_round_trips_a_list_of_s32_through_value_marshalling",
+            Outcome::Skipped(
+                "fixture wasm not on disk. Build it with: `cargo component build -p \
+                 wasmos-runtime-fixture-add --release`."
+                    .to_string(),
+            ),
+        );
+        return;
+    };
+
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => Bytes::from(b),
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.sum_list_round_trips_a_list_of_s32_through_value_marshalling",
+                Outcome::Failed(format!(
+                    "failed to read fixture wasm at {}: {e}",
+                    path.display(),
+                )),
+            );
+            return;
+        }
+    };
+
+    let compiled = match runtime
+        .compile_component(
+            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            CompileOptions::default(),
+        )
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.sum_list_round_trips_a_list_of_s32_through_value_marshalling",
+                Outcome::Failed(format!("compile_component failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    let mut instance = match runtime
+        .instantiate(&compiled, ExecutionContext::new())
+        .await
+    {
+        Ok(i) => i,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.sum_list_round_trips_a_list_of_s32_through_value_marshalling",
+                Outcome::Failed(format!("instantiate failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    // Three sub-cases in one instantiation — cheap coverage of the
+    // interesting boundary conditions on the list<s32> path:
+    //
+    //   []                     -> 0             (empty-list identity)
+    //   [1, 2, 3, 4, 5]        -> 15            (happy-path fold)
+    //   [i32::MAX, i32::MAX]   -> -2            (wrap-around)
+    let cases: &[(&[i32], i32)] = &[
+        (&[], 0),
+        (&[1, 2, 3, 4, 5], 15),
+        (&[i32::MAX, i32::MAX], -2),
+    ];
+
+    for (items, expected) in cases {
+        let arg = Value::List(items.iter().copied().map(Value::S32).collect());
+        // The export's WIT name is `sum-list` (hyphenated); wasmtime
+        // and the abstraction accept the same wire name at
+        // call_export.
+        match instance.call_export("sum-list", &[arg]).await {
+            Ok(vals) => match vals.as_slice() {
+                [Value::S32(got)] if got == expected => continue,
+                [Value::S32(got)] => {
+                    report.record(
+                        "cargo_component_fixture.sum_list_round_trips_a_list_of_s32_through_value_marshalling",
+                        Outcome::Failed(format!(
+                            "sum-list({items:?}) returned {got}, expected {expected}"
+                        )),
+                    );
+                    return;
+                }
+                other => {
+                    report.record(
+                        "cargo_component_fixture.sum_list_round_trips_a_list_of_s32_through_value_marshalling",
+                        Outcome::Failed(format!(
+                            "sum-list({items:?}) returned unexpected shape: {other:?} — \
+                             expected [Value::S32({expected})]"
+                        )),
+                    );
+                    return;
+                }
+            },
+            Err(e) => {
+                report.record(
+                    "cargo_component_fixture.sum_list_round_trips_a_list_of_s32_through_value_marshalling",
+                    Outcome::Failed(format!(
+                        "call_export('sum-list', {items:?}) failed: {e}"
+                    )),
+                );
+                return;
+            }
+        }
+    }
+    report.record(
+        "cargo_component_fixture.sum_list_round_trips_a_list_of_s32_through_value_marshalling",
+        Outcome::Passed,
     );
 }

@@ -643,6 +643,19 @@ skeleton is:
     canonical-ABI happy path but bypass the cargo-component
     bindgen pipeline entirely.
 
+    **Phase 3b follow-up (same day): list<s32> round-trip.** Grew
+    the `adder` world with a second export
+    `sum-list: func(items: list<s32>) -> s32`; guest impl folds
+    via `i32::wrapping_add`. New conformance check
+    `cargo_component_fixture.sum_list_round_trips_a_list_of_s32_through_value_marshalling`
+    exercises three sub-cases in one instantiation: empty list
+    → 0 (identity), `[1..5]` → 15 (happy fold), `[i32::MAX,
+    i32::MAX]` → -2 (wrap-around). First positive-path check
+    that covers a compound WIT type on the argument side — the
+    abstraction's [`Value::List(Vec<Value>)`] marshalling
+    round-trip. Conformance suite: 36 → 37 checks on both LTS
+    and edge; differential maintained.
+
     **Latent Phase 6.2 bug fixed alongside.** The Phase 3b
     check running after other epoch-timer-firing checks
     surfaced an overflow panic at

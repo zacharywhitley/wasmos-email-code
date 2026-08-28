@@ -49,6 +49,16 @@ mod component {
         fn add(a: i32, b: i32) -> i32 {
             a.wrapping_add(b)
         }
+
+        /// Wrap-around sum of every element in `items`. Uses
+        /// `i32::wrapping_add` on the fold so an input list whose
+        /// values would overflow signed-i32 addition doesn't panic
+        /// — the caller sees the standard two's-complement result.
+        /// Empty list returns 0. Same overflow-tolerance choice as
+        /// [`Self::add`].
+        fn sum_list(items: Vec<i32>) -> i32 {
+            items.into_iter().fold(0i32, i32::wrapping_add)
+        }
     }
 
     bindings::export!(Component with_types_in bindings);
