@@ -7,20 +7,14 @@
 ///
 /// # Element handles
 ///
-/// The polyfill's `NodeHandle` (from `browser/dom.ts`) is not yet
-/// packaged separately — this file declares a local `node-handle = u64`
-/// alias with the same shape. When `wit/deps/browser-dom/` lands, this
-/// alias becomes `use browser:dom/nodes.{node-handle};` (the wire
-/// shape stays u64 either way, so guests won't break).
+/// Uses `browser:dom/nodes.{node-handle}` — the canonical handle
+/// vocabulary shared by every `browser:*` package. Wire shape is
+/// `u64`.
 package browser:fullscreen;
 
 interface fullscreen {
     use browser:types/errors.{browser-error};
-
-    /// Element handle the polyfill's DOM registry hands out. See the
-    /// module-level note on migration to `browser:dom` when that
-    /// package lands.
-    type node-handle = u64;
+    use browser:dom/nodes.{node-handle};
 
     enum navigation-ui {
         auto,

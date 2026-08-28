@@ -1,0 +1,123 @@
+/// Minimal vendored WIT for the `browser:service-worker` surface —
+/// capability-scoped Service Worker registration + control.
+///
+/// Mirrors `wasi-polyfill/src/browser/service-worker.ts` ::
+/// `getBrowserServiceWorkerImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Requires secure context (HTTPS).
+/// - Requires main thread (workers cannot register siblings).
+/// - `insecure-context` / `wrong-thread` / `not-supported` returned
+///   as `browser-error` codes when the environment isn't a fit.
+///
+/// # Message shape
+///
+/// `post-message` accepts a UTF-8 string; the browser's native
+/// structured-clone can't cross the WIT boundary. Guests
+/// JSON-encode (or otherwise serialize) before send. Matches the
+/// convention `browser:broadcast-channel` follows.
+package browser:service-worker;
+
+interface service-worker {
+    use browser:types/errors.{browser-error};
+
+    type registration-handle = u64;
+    type worker-handle = u64;
+
+    /// Service-worker lifecycle state. Wire discriminants match the
+    /// `ServiceWorker.state` string values 1:1.
+    enum service-worker-state {
+        parsed,
+        installing,
+        installed,
+        activating,
+        activated,
+        redundant,
+    }
+
+    /// `updateViaCache` value from the registration options.
+    enum update-via-cache {
+        imports,
+        all,
+        none,
+    }
+
+    /// Script type — `classic` or `module`.
+    enum script-type {
+        classic,
+        module,
+    }
+
+    record registration-options {
+        scope: option<string>,
+        %type: option<script-type>,
+        update-via-cache: option<update-via-cache>,
+    }
+
+    record service-worker-info {
+        script-url: string,
+        state: service-worker-state,
+    }
+
+    record registration-info {
+        scope: string,
+        update-via-cache: update-via-cache,
+        installing: option<service-worker-info>,
+        waiting: option<service-worker-info>,
+        active: option<service-worker-info>,
+    }
+
+    /// Register a service worker. `script-url` is resolved against
+    /// the polyfill's `baseUrl` (defaults to `location.href`).
+    register: func(
+        script-url: string,
+        options: option<registration-options>,
+    ) -> result<registration-handle, browser-error>;
+
+    /// List every registration this origin has.
+    get-registrations: func() -> result<list<registration-handle>, browser-error>;
+
+    /// Await the ready registration (browser resolves this once one
+    /// registration has an active worker).
+    get-ready: func() -> result<registration-handle, browser-error>;
+
+    /// Snapshot a registration. `None` when the handle is unknown.
+    get-registration-info: func(handle: registration-handle)
+        -> result<option<registration-info>, browser-error>;
+
+    /// Force the browser to check for an updated script.
+    update: func(handle: registration-handle) -> result<_, browser-error>;
+
+    /// Unregister. Returns `true` iff the registration existed and
+    /// was actually removed (matches the browser API's boolean).
+    unregister: func(handle: registration-handle) -> result<bool, browser-error>;
+
+    /// The active service worker controlling this page, if any.
+    get-controller: func() -> result<option<worker-handle>, browser-error>;
+
+    /// Snapshot a worker. `None` when the handle is unknown.
+    get-worker-info: func(handle: worker-handle) -> result<option<service-worker-info>, browser-error>;
+
+    /// Send a message to a specific worker. Message body is a
+    /// UTF-8 string; see the module note on structured-clone.
+    post-message: func(handle: worker-handle, message: string) -> result<_, browser-error>;
+
+    // ---------- Registration-worker accessors ----------
+
+    get-installing: func(handle: registration-handle) -> result<option<worker-handle>, browser-error>;
+    get-waiting:    func(handle: registration-handle) -> result<option<worker-handle>, browser-error>;
+    get-active:     func(handle: registration-handle) -> result<option<worker-handle>, browser-error>;
+
+    // ---------- Handle cleanup ----------
+
+    /// Explicitly drop a registration handle. Optional — the
+    /// polyfill's `WeakHandleRegistry` reclaims when the underlying
+    /// object is garbage-collected.
+    release-registration: func(handle: registration-handle);
+
+    /// Explicitly drop a worker handle. Same cleanup semantics as
+    /// `release-registration`.
+    release-worker: func(handle: worker-handle);
+}

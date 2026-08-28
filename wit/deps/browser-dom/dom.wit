@@ -1,0 +1,171 @@
+/// Minimal vendored WIT for the `browser:dom` surface —
+/// capability-scoped DOM manipulation via opaque node handles.
+///
+/// Mirrors `wasi-polyfill/src/browser/dom.ts` ::
+/// `getBrowserDomImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Main-thread only (worker contexts return `wrong-thread`).
+/// - `<script>` creation refused unless the polyfill was
+///   constructed with `allowScripts: true`.
+/// - Optional per-instance tag allowlist further narrows
+///   `create-element`.
+/// - Event-handler attributes and `javascript:` / `data:` URLs are
+///   refused (`unsafeAttributeReason` on the polyfill side).
+///
+/// # Handles are shared with sibling packages
+///
+/// The `node-handle` / `element-handle` / `document-handle` types
+/// declared here are the *canonical* handles the entire `browser:*`
+/// tree uses; other packages (`browser:fullscreen`,
+/// `browser:events`, `browser:media`, ...) reference these via
+/// `use browser:dom/nodes.{...}`. Wire shape is `u64`.
+package browser:dom;
+
+/// Shared handle vocabulary. Kept in its own interface so packages
+/// that only need the handle types don't drag in the full
+/// document / element / tree surface.
+interface nodes {
+    /// Opaque handle to any DOM node.
+    type node-handle = u64;
+
+    /// Opaque handle to a DOM element (`Element` subtype of `Node`).
+    /// The polyfill's registry issues element handles in the same
+    /// number-space as node handles — the distinct type name here
+    /// is documentation-only.
+    type element-handle = u64;
+
+    /// Opaque handle to the document. The polyfill always issues
+    /// handle `0` for the document.
+    type document-handle = u64;
+}
+
+/// Full DOM manipulation surface.
+interface dom {
+    use browser:types/errors.{browser-error};
+    use nodes.{document-handle, element-handle, node-handle};
+
+    /// Node-type discriminants matching the DOM Level-2 `nodeType`
+    /// integer values. Only the classes the polyfill's registry
+    /// hands out are enumerated; unknown types (processing
+    /// instructions, DOCTYPE, etc.) surface as `unknown`.
+    enum node-type {
+        element,
+        text,
+        comment,
+        document,
+        document-fragment,
+        %unknown,
+    }
+
+    /// Snapshot returned by `get-element-info`.
+    record element-info {
+        /// Lowercased tag name.
+        tag-name: string,
+        /// The element's `id` attribute (empty string when absent).
+        id: string,
+        /// Every class the element carries.
+        class-list: list<string>,
+        /// Number of child *nodes* (not just element children).
+        child-count: u32,
+    }
+
+    // ---------- Document ----------
+
+    /// Handle for the document. Always `0` in the polyfill.
+    get-document: func() -> result<document-handle, browser-error>;
+
+    /// `document.querySelector(selector)` — returns `None` when the
+    /// selector matches nothing.
+    query-selector: func(selector: string) -> result<option<element-handle>, browser-error>;
+
+    /// `document.querySelectorAll(selector)`.
+    query-selector-all: func(selector: string) -> result<list<element-handle>, browser-error>;
+
+    /// `document.getElementById(id)` — returns `None` when no match.
+    get-element-by-id: func(id: string) -> result<option<element-handle>, browser-error>;
+
+    /// Create a new element. Fails with `denied` when the tag is
+    /// blocked (default: `<script>` unless the polyfill was set up
+    /// with `allowScripts: true`; also fails when an explicit
+    /// allow-list rejects the tag).
+    create-element: func(tag-name: string) -> result<element-handle, browser-error>;
+
+    /// Create a text node.
+    create-text-node: func(text: string) -> result<node-handle, browser-error>;
+
+    // ---------- Element ----------
+
+    /// Snapshot the element's tag / id / classes / child count.
+    /// `None` when the handle is unknown.
+    get-element-info: func(handle: element-handle) -> result<option<element-info>, browser-error>;
+
+    get-attribute: func(handle: element-handle, name: string) -> result<option<string>, browser-error>;
+
+    /// Set an attribute. Fails with `denied` for event-handler
+    /// attributes and `javascript:` / `data:` URL values on
+    /// URL-bearing attributes.
+    set-attribute: func(handle: element-handle, name: string, value: string) -> result<_, browser-error>;
+
+    remove-attribute: func(handle: element-handle, name: string) -> result<_, browser-error>;
+
+    has-attribute: func(handle: element-handle, name: string) -> result<bool, browser-error>;
+
+    get-text-content: func(handle: node-handle) -> result<option<string>, browser-error>;
+
+    set-text-content: func(handle: node-handle, text: string) -> result<_, browser-error>;
+
+    // ---------- Tree ----------
+
+    append-child: func(parent: element-handle, child: node-handle) -> result<_, browser-error>;
+
+    /// Insert `new-node` before `reference` under `parent`. When
+    /// `reference` is `None` the new node is appended.
+    insert-before: func(
+        parent: element-handle,
+        new-node: node-handle,
+        reference: option<node-handle>,
+    ) -> result<_, browser-error>;
+
+    remove-child: func(parent: element-handle, child: node-handle) -> result<_, browser-error>;
+
+    replace-child: func(
+        parent: element-handle,
+        new-child: node-handle,
+        old-child: node-handle,
+    ) -> result<_, browser-error>;
+
+    clone-node: func(handle: node-handle, deep: bool) -> result<node-handle, browser-error>;
+
+    get-parent-element: func(handle: node-handle) -> result<option<element-handle>, browser-error>;
+
+    get-child-nodes: func(handle: element-handle) -> result<list<node-handle>, browser-error>;
+
+    get-children: func(handle: element-handle) -> result<list<element-handle>, browser-error>;
+
+    // ---------- classList ----------
+
+    add-class: func(handle: element-handle, class-name: string) -> result<_, browser-error>;
+
+    remove-class: func(handle: element-handle, class-name: string) -> result<_, browser-error>;
+
+    /// Toggle a class. `force = Some(true)` always adds; `force =
+    /// Some(false)` always removes; `force = None` flips. Returns
+    /// the resulting membership state (as the browser API does).
+    toggle-class: func(
+        handle: element-handle,
+        class-name: string,
+        force: option<bool>,
+    ) -> result<bool, browser-error>;
+
+    has-class: func(handle: element-handle, class-name: string) -> result<bool, browser-error>;
+
+    // ---------- Cleanup ----------
+
+    /// Explicitly drop a handle. Optional — the polyfill's
+    /// `WeakHandleRegistry` reclaims handles automatically when
+    /// the underlying node is garbage-collected.
+    release-handle: func(handle: node-handle);
+}

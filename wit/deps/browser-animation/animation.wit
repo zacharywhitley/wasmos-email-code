@@ -1,0 +1,93 @@
+/// Minimal vendored WIT for the `browser:animation` surface —
+/// capability-scoped `requestAnimationFrame` + `requestIdleCallback`
+/// wrappers.
+///
+/// Mirrors `wasi-polyfill/src/browser/animation.ts` ::
+/// `getBrowserAnimationImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Poll-based delivery
+///
+/// The browser's rAF / rIC APIs are callback-driven; WIT can't
+/// carry callbacks across the boundary. The polyfill stages results
+/// in an internal queue; guests drain with `read-completed-frames` /
+/// `read-completed-idle-callbacks`, typically once per tick.
+package browser:animation;
+
+interface animation {
+    use browser:types/errors.{browser-error};
+
+    type animation-frame-handle = u64;
+    type idle-callback-handle = u64;
+
+    /// One completed animation frame.
+    record animation-frame-data {
+        handle: animation-frame-handle,
+        /// High-resolution timestamp (ms since `time-origin`) at
+        /// which the browser invoked the frame callback.
+        timestamp: f64,
+        /// Milliseconds since the previous completed frame; `0` for
+        /// the first frame this manager has seen.
+        delta-time-ms: f64,
+    }
+
+    record idle-deadline {
+        /// Milliseconds remaining in the idle period.
+        time-remaining-ms: f64,
+        /// True when the callback fired because the caller-supplied
+        /// timeout elapsed rather than because idle time was found.
+        did-timeout: bool,
+    }
+
+    record idle-callback-data {
+        handle: idle-callback-handle,
+        deadline: idle-deadline,
+        /// High-resolution timestamp (ms) at which the callback
+        /// fired.
+        timestamp: f64,
+    }
+
+    record idle-callback-options {
+        /// Maximum wait before forcing the callback (ms). Passed
+        /// through to the browser's `requestIdleCallback`.
+        timeout-ms: option<u32>,
+    }
+
+    is-animation-frame-supported: func() -> bool;
+    is-idle-callback-supported: func() -> bool;
+
+    /// Request an animation frame. Returns a handle; guests drain
+    /// the completed result via `read-completed-frames`. Polyfill
+    /// caps outstanding requests at 100 by default (returns `busy`
+    /// beyond that).
+    request-animation-frame: func() -> result<animation-frame-handle, browser-error>;
+
+    cancel-animation-frame: func(handle: animation-frame-handle) -> result<_, browser-error>;
+
+    /// Drain up to `max-count` completed frames (or every completed
+    /// frame when `max-count` is `None`).
+    read-completed-frames: func(max-count: option<u32>) -> list<animation-frame-data>;
+
+    is-frame-pending: func(handle: animation-frame-handle) -> bool;
+
+    get-pending-frame-count: func() -> u32;
+
+    /// High-resolution `performance.now()` fallback to `Date.now()`
+    /// when `performance` isn't exposed. Milliseconds since
+    /// `time-origin`.
+    get-frame-time: func() -> f64;
+
+    /// Request an idle callback. Same queue semantics as
+    /// `request-animation-frame`; polyfill caps outstanding
+    /// requests at 50 by default.
+    request-idle-callback: func(options: option<idle-callback-options>)
+        -> result<idle-callback-handle, browser-error>;
+
+    cancel-idle-callback: func(handle: idle-callback-handle) -> result<_, browser-error>;
+
+    read-completed-idle-callbacks: func(max-count: option<u32>) -> list<idle-callback-data>;
+
+    is-idle-pending: func(handle: idle-callback-handle) -> bool;
+
+    get-pending-idle-count: func() -> u32;
+}

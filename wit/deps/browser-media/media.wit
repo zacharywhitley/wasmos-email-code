@@ -1,0 +1,180 @@
+/// Minimal vendored WIT for the `browser:media` surface —
+/// capability-scoped `getUserMedia` / `getDisplayMedia` +
+/// enumerateDevices + basic track control.
+///
+/// Mirrors `wasi-polyfill/src/browser/media.ts` ::
+/// `getBrowserMediaImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Secure context (HTTPS) required.
+/// - `getDisplayMedia` requires the main thread (browser
+///   invariant).
+/// - Permission queries return the standard
+///   `permission-state` vocabulary.
+package browser:media;
+
+interface media {
+    use browser:types/errors.{browser-error};
+    use browser:types/permissions.{permission-state};
+    use browser:dom/nodes.{element-handle};
+
+    type media-stream-handle = u64;
+    type track-handle = u64;
+
+    enum media-track-kind {
+        audio,
+        video,
+    }
+
+    enum media-track-state {
+        live,
+        ended,
+    }
+
+    enum media-device-kind {
+        audio-input,
+        audio-output,
+        video-input,
+    }
+
+    /// A constraint on a numeric video parameter — either a fixed
+    /// value or a `{min, max, ideal}` range (matches the DOM's
+    /// `ConstrainULong` / `ConstrainDouble`).
+    variant constrain-number {
+        exact(f64),
+        range(number-range),
+    }
+
+    record number-range {
+        min: option<f64>,
+        max: option<f64>,
+        ideal: option<f64>,
+    }
+
+    /// Facing-mode preference for `video.facingMode`. `Ideal` /
+    /// `Exact` map to the browser's two constraint modes.
+    variant facing-mode {
+        ideal(facing-direction),
+        exact(facing-direction),
+    }
+
+    enum facing-direction {
+        user,
+        environment,
+    }
+
+    /// Audio constraints. Every field is optional — `None` on all
+    /// yields the browser's default profile.
+    record audio-constraints {
+        device-id: option<string>,
+        echo-cancellation: option<bool>,
+        noise-suppression: option<bool>,
+        auto-gain-control: option<bool>,
+        sample-rate: option<u32>,
+        channel-count: option<u32>,
+    }
+
+    record video-constraints {
+        device-id: option<string>,
+        width: option<constrain-number>,
+        height: option<constrain-number>,
+        frame-rate: option<constrain-number>,
+        facing: option<facing-mode>,
+        aspect-ratio: option<constrain-number>,
+    }
+
+    /// Media-request preference. Each arm carries either a boolean
+    /// (`true` = ask for defaults, `false` = disable) or a detailed
+    /// constraints record.
+    variant audio-request {
+        enabled(bool),
+        detailed(audio-constraints),
+    }
+
+    variant video-request {
+        enabled(bool),
+        detailed(video-constraints),
+    }
+
+    record media-constraints {
+        audio: option<audio-request>,
+        video: option<video-request>,
+    }
+
+    record track-info {
+        id: string,
+        kind: media-track-kind,
+        /// Device label; may be empty when the user hasn't granted
+        /// microphone/camera permission.
+        label: string,
+        enabled: bool,
+        muted: bool,
+        ready-state: media-track-state,
+    }
+
+    record stream-info {
+        id: string,
+        active: bool,
+        audio-track-count: u32,
+        video-track-count: u32,
+    }
+
+    record device-info {
+        device-id: string,
+        kind: media-device-kind,
+        label: string,
+        group-id: string,
+    }
+
+    // ---------- Permissions ----------
+
+    query-camera-permission:     func() -> result<permission-state, browser-error>;
+    query-microphone-permission: func() -> result<permission-state, browser-error>;
+
+    // ---------- Enumeration ----------
+
+    enumerate-devices: func() -> result<list<device-info>, browser-error>;
+
+    // ---------- Stream acquisition ----------
+
+    /// Request access to the camera / microphone. Prompts the user
+    /// on first call; permission caches per-origin thereafter.
+    get-user-media: func(constraints: media-constraints)
+        -> result<media-stream-handle, browser-error>;
+
+    /// Screen-capture. Requires main thread (browser invariant).
+    /// `None` constraints defaults to `{video: enabled(true)}`.
+    get-display-media: func(constraints: option<media-constraints>)
+        -> result<media-stream-handle, browser-error>;
+
+    // ---------- Stream + track queries ----------
+
+    get-stream-info:   func(handle: media-stream-handle) -> result<option<stream-info>, browser-error>;
+    get-audio-tracks:  func(handle: media-stream-handle) -> result<list<track-handle>, browser-error>;
+    get-video-tracks:  func(handle: media-stream-handle) -> result<list<track-handle>, browser-error>;
+    get-tracks:        func(handle: media-stream-handle) -> result<list<track-handle>, browser-error>;
+
+    get-track-info:    func(handle: track-handle) -> result<option<track-info>, browser-error>;
+    set-track-enabled: func(handle: track-handle, enabled: bool) -> result<_, browser-error>;
+    stop-track:        func(handle: track-handle) -> result<_, browser-error>;
+    stop-stream:       func(handle: media-stream-handle) -> result<_, browser-error>;
+
+    // ---------- Video-element attachment ----------
+
+    /// Attach a stream to a `<video>` element (via handle from
+    /// `browser:dom`). Fails with `invalid-argument` when the
+    /// element isn't a video element.
+    attach-stream-to-video: func(
+        %stream: media-stream-handle,
+        element: element-handle,
+    ) -> result<_, browser-error>;
+
+    detach-stream-from-video: func(element: element-handle) -> result<_, browser-error>;
+
+    // ---------- Cleanup ----------
+
+    release-stream: func(handle: media-stream-handle);
+    release-track:  func(handle: track-handle);
+}

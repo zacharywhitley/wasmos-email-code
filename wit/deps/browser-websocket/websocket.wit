@@ -1,0 +1,135 @@
+/// Minimal vendored WIT for the `browser:websocket` surface —
+/// capability-scoped browser WebSocket client (distinct from the
+/// server-side `wasmos:host/websocket` used by native runtimes).
+///
+/// Mirrors `wasi-polyfill/src/browser/websocket.ts` ::
+/// `getBrowserWebSocketImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+package browser:websocket;
+
+interface websocket {
+    use browser:types/errors.{browser-error};
+
+    type websocket-handle = u64;
+
+    /// Ready-state values. Wire discriminants correspond to
+    /// `WebSocket.CONNECTING/OPEN/CLOSING/CLOSED` (0..3).
+    enum websocket-state {
+        connecting,
+        open,
+        closing,
+        closed,
+    }
+
+    /// A received message. Text arm carries a UTF-8 string; binary
+    /// carries opaque bytes (the polyfill forces `binaryType =
+    /// 'arraybuffer'`).
+    variant websocket-message {
+        text(string),
+        binary(list<u8>),
+    }
+
+    /// Timestamped message envelope surfaced by `read-messages`.
+    record websocket-message-envelope {
+        message: websocket-message,
+        /// Unix-epoch milliseconds when the browser delivered the
+        /// message to the polyfill.
+        timestamp-ms: u64,
+    }
+
+    /// Async error entry surfaced on the `error` DOM event. The
+    /// browser API doesn't expose a numeric code on `error` events,
+    /// so `code` is always `None` in practice — reserved for future
+    /// polyfills that decorate errors with server-side hints.
+    record websocket-error-entry {
+        code: option<u16>,
+        message: string,
+        timestamp-ms: u64,
+    }
+
+    record websocket-close-event {
+        /// RFC 6455 close code.
+        code: u16,
+        reason: string,
+        was-clean: bool,
+        timestamp-ms: u64,
+    }
+
+    record websocket-info {
+        handle: websocket-handle,
+        url: string,
+        state: websocket-state,
+        /// Negotiated subprotocol; empty string when none.
+        protocol: string,
+        /// Bytes queued for transmission by the browser.
+        buffered-amount: u64,
+    }
+
+    /// Options passed to `connect`.
+    record websocket-connect-options {
+        /// `ws://` or `wss://` URL.
+        url: string,
+        /// Optional subprotocols to negotiate; passed straight to
+        /// `new WebSocket(url, protocols)`.
+        protocols: option<list<string>>,
+        /// Per-connection connect-timeout override in ms.
+        timeout-ms: option<u32>,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Open a connection. Returns a handle immediately; the
+    /// connection continues asynchronously — use `wait-for-open` to
+    /// synchronize on readiness, or check `get-state` /
+    /// `read-errors` as you send.
+    connect: func(options: websocket-connect-options) -> result<websocket-handle, browser-error>;
+
+    /// Block until the underlying socket reaches `open`, or the
+    /// per-connection timeout elapses (default 30 000 ms).
+    wait-for-open: func(
+        handle: websocket-handle,
+        timeout-ms: option<u32>,
+    ) -> result<_, browser-error>;
+
+    /// Close the socket. `code` defaults to 1000, `reason` to empty.
+    close: func(
+        handle: websocket-handle,
+        code: option<u16>,
+        reason: option<string>,
+    ) -> result<_, browser-error>;
+
+    /// Close and remove the handle. Idempotent — closing an already-
+    /// closed socket is a no-op.
+    drop-connection: func(handle: websocket-handle) -> result<_, browser-error>;
+
+    /// Send a message. Fails with `invalid-argument` when the
+    /// socket isn't in `open` state.
+    send: func(handle: websocket-handle, message: websocket-message) -> result<_, browser-error>;
+
+    /// Convenience — `send({message: text(...)})`.
+    send-text: func(handle: websocket-handle, text: string) -> result<_, browser-error>;
+
+    /// Convenience — `send({message: binary(...)})`.
+    send-binary: func(handle: websocket-handle, data: list<u8>) -> result<_, browser-error>;
+
+    /// Drain up to `max-count` received messages. Polyfill caps
+    /// per-connection queue at 1000 by default; oldest are dropped
+    /// on overflow.
+    read-messages: func(
+        handle: websocket-handle,
+        max-count: option<u32>,
+    ) -> result<list<websocket-message-envelope>, browser-error>;
+
+    /// Drain any accumulated async errors.
+    read-errors: func(handle: websocket-handle) -> result<list<websocket-error-entry>, browser-error>;
+
+    get-state: func(handle: websocket-handle) -> result<websocket-state, browser-error>;
+    get-info:  func(handle: websocket-handle) -> result<websocket-info, browser-error>;
+
+    /// The close event, if the connection has closed. `None` while
+    /// still `connecting` / `open` / `closing`.
+    get-close-event: func(handle: websocket-handle) -> result<option<websocket-close-event>, browser-error>;
+
+    get-connections:      func() -> list<websocket-handle>;
+    get-connection-count: func() -> u32;
+}

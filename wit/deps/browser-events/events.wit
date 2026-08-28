@@ -1,0 +1,189 @@
+/// Minimal vendored WIT for the `browser:events` surface —
+/// capability-scoped DOM event subscription with pull-based
+/// backpressure.
+///
+/// Mirrors `wasi-polyfill/src/browser/events.ts` ::
+/// `getBrowserEventsImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Delivery model
+///
+/// Guests subscribe to a `target × event-type` pair and receive a
+/// subscription handle. Two drain modes:
+/// - `read`  — awaits at least one event (or subscription end).
+/// - `poll`  — returns pending events without blocking.
+///
+/// Each subscription owns a bounded queue (default 100). When full,
+/// oldest events are dropped and the next delivered event carries
+/// its non-zero `dropped-count` so guests notice the loss.
+package browser:events;
+
+interface events {
+    use browser:types/errors.{browser-error};
+    use browser:dom/nodes.{element-handle};
+
+    type subscription-handle = u64;
+
+    /// Options accepted by the polyfill's subscribe helpers.
+    /// Mirrors the DOM `AddEventListenerOptions` shape.
+    record subscribe-options {
+        /// Use the capture phase (default `false`).
+        capture: option<bool>,
+        /// Auto-unsubscribe after the first event (default `false`).
+        once: option<bool>,
+        /// Passive listener. Defaults to `true` for scroll / wheel
+        /// / touchstart / touchmove; `false` otherwise.
+        passive: option<bool>,
+        /// Per-subscription queue cap (default 100).
+        max-queue-size: option<u32>,
+    }
+
+    /// Common fields every event carries. `dropped-count` is
+    /// non-zero when the polyfill dropped earlier events off the
+    /// queue while this one waited to be delivered.
+    record browser-event-base {
+        %type: string,
+        /// Milliseconds — matches `Event.timeStamp`.
+        time-stamp: f64,
+        bubbles: bool,
+        cancelable: bool,
+        dropped-count: u32,
+    }
+
+    /// Modifier-key bitset present on mouse / keyboard / touch
+    /// events. Broken out so the three event kinds can share it.
+    record modifier-keys {
+        alt: bool,
+        ctrl: bool,
+        meta: bool,
+        shift: bool,
+    }
+
+    record mouse-event-data {
+        base: browser-event-base,
+        client-x: f64,
+        client-y: f64,
+        page-x: f64,
+        page-y: f64,
+        /// 0 = left, 1 = middle, 2 = right.
+        button: u16,
+        /// Bitmask of currently-pressed buttons.
+        buttons: u16,
+        modifiers: modifier-keys,
+    }
+
+    record keyboard-event-data {
+        base: browser-event-base,
+        /// The key value (e.g. `"a"`, `"Enter"`, `"ArrowUp"`).
+        key: string,
+        /// Physical key code (e.g. `"KeyA"`).
+        code: string,
+        /// True when the key is auto-repeating.
+        repeat: bool,
+        modifiers: modifier-keys,
+    }
+
+    record touch-point {
+        identifier: s32,
+        client-x: f64,
+        client-y: f64,
+        page-x: f64,
+        page-y: f64,
+        radius-x: f64,
+        radius-y: f64,
+        force: f64,
+    }
+
+    record touch-event-data {
+        base: browser-event-base,
+        touches: list<touch-point>,
+        target-touches: list<touch-point>,
+        changed-touches: list<touch-point>,
+        modifiers: modifier-keys,
+    }
+
+    record wheel-event-data {
+        base: browser-event-base,
+        delta-x: f64,
+        delta-y: f64,
+        delta-z: f64,
+        /// DOM `WheelEvent.deltaMode` (0 = pixel, 1 = line,
+        /// 2 = page).
+        delta-mode: u32,
+    }
+
+    record focus-event-data {
+        base: browser-event-base,
+        related-target: option<element-handle>,
+    }
+
+    record input-event-data {
+        base: browser-event-base,
+        data: option<string>,
+        input-type: string,
+        is-composing: bool,
+    }
+
+    /// Discriminated event payload. `generic` carries only the base
+    /// fields — the polyfill emits this arm for events it doesn't
+    /// specialize (e.g. `load`, `resize`, custom events).
+    variant event-payload {
+        generic(browser-event-base),
+        mouse(mouse-event-data),
+        keyboard(keyboard-event-data),
+        touch(touch-event-data),
+        wheel(wheel-event-data),
+        focus(focus-event-data),
+        %input(input-event-data),
+    }
+
+    /// Result of a `read` call.
+    variant event-stream-result {
+        events(list<event-payload>),
+        end,
+        %error(browser-error),
+    }
+
+    record subscription-info {
+        event-type: string,
+        queue-size: u32,
+        closed: bool,
+    }
+
+    /// Subscribe to events on the document.
+    subscribe-document: func(
+        event-type: string,
+        options: option<subscribe-options>,
+    ) -> result<subscription-handle, browser-error>;
+
+    /// Subscribe to events on the window.
+    subscribe-window: func(
+        event-type: string,
+        options: option<subscribe-options>,
+    ) -> result<subscription-handle, browser-error>;
+
+    /// Subscribe to events on an element referenced by handle.
+    subscribe-element: func(
+        element: element-handle,
+        event-type: string,
+        options: option<subscribe-options>,
+    ) -> result<subscription-handle, browser-error>;
+
+    /// Drain pending events; block on the polyfill side until at
+    /// least one arrives or the subscription ends.
+    read: func(handle: subscription-handle) -> event-stream-result;
+
+    /// Drain pending events without blocking.
+    poll: func(handle: subscription-handle) -> result<list<event-payload>, browser-error>;
+
+    /// Remove a subscription. Any pending `read` calls resolve with
+    /// `end`.
+    unsubscribe: func(handle: subscription-handle) -> result<_, browser-error>;
+
+    /// Unsubscribe every open subscription this component owns.
+    unsubscribe-all: func();
+
+    /// Snapshot a subscription's state. `None` on unknown handle.
+    get-subscription-info: func(handle: subscription-handle)
+        -> result<option<subscription-info>, browser-error>;
+}
