@@ -1,0 +1,230 @@
+package browser:canvas@0.1.0;
+
+/// The minimum browser Canvas / 2D-graphics surface — the piece
+/// `browser:webgpu` deferred (see `browser:webgpu.canvas` coupling
+/// note) plus the minimal `HTMLCanvasElement` + 2D-context primitives
+/// non-WebGPU consumers need. Enough to satisfy Emscripten-compiled
+/// wasm modules that assume browser DOM globals at load time — the
+/// concrete driver was `@mediapipe/tasks-vision` failing at
+/// `ReferenceError: document is not defined` in Node.
+///
+/// Intentionally *not* a translation of the full HTML Living
+/// Standard `HTMLCanvasElement` + `CanvasRenderingContext2D` surface
+/// — grows only as real callers hit gaps, matching the
+/// `browser:webgpu` / `browser:fetch` / `browser:crypto` growth
+/// discipline.
+///
+/// # What v0.1.0 covers (the "MediaPipe path")
+///
+///   * `document` resource with `create-element` (only the
+///     `"canvas"` tag is meaningful today; other tags reserved for
+///     future `browser:html` growth).
+///   * `canvas` resource — `HTMLCanvasElement` shape:
+///     `width` / `height` getters + setters, `get-context-2d`
+///     (returns a `context-2d`), `to-blob` for image serialization.
+///   * `context-2d` resource — `CanvasRenderingContext2D` shape:
+///     `get-image-data` (rect → `image-data`), `put-image-data`
+///     (`image-data` → rect), and the two draw-image variants
+///     Emscripten's canvas polyfill probes at initialization
+///     (`draw-image-canvas` — canvas-to-canvas blit).
+///   * `image-data` record — a `Uint8ClampedArray`-shaped payload
+///     with declared `width` / `height`. Value type (not resource)
+///     since callers routinely construct one from raw bytes.
+///
+/// # What v0.1.0 does NOT cover
+///
+///   * WebGL / WebGL2 contexts (`get-context('webgl')`). Use
+///     `browser:webgpu` for GPU compute + rendering; the WebGL
+///     surface would be a v0.2+ addition if a caller needs both
+///     backends.
+///   * `HTMLImageElement`, `HTMLVideoElement`, `ImageBitmap` —
+///     each of those is its own resource type with distinct
+///     load-lifecycle semantics; deferred to `browser:html-image` /
+///     `browser:html-video` / `browser:image-bitmap` when a real
+///     caller shows up.
+///   * Font measurement (`measure-text`), text drawing, path
+///     operations (`begin-path` / `arc` / `bezier-curve-to`),
+///     transforms, gradients, patterns, shadows. All are 2D-context
+///     surface a browser-first library CAN probe; we add each
+///     arm when it becomes required by a real consumer.
+///   * Event handlers (`addEventListener`, `onclick`, …). Canvas
+///     interactivity is out-of-scope for the initial "make
+///     Emscripten wasm loadable in Node" driver.
+///   * Layout / DOM tree operations (`appendChild`,
+///     `getBoundingClientRect`, offset dimensions). The v0.1
+///     `canvas` resource is a standalone off-screen surface; a
+///     full DOM tree lives in `browser:dom` if that lands.
+///
+/// # Backend expectations
+///
+/// The intended browser-side implementation is a thin JS shim that
+/// forwards each call to real DOM (`document.createElement('canvas')`,
+/// `canvas.getContext('2d')`, …). The intended Node-side implementation
+/// is a lightweight polyfill in `@wasmos/browser` that either:
+///   (a) delegates to `@napi-rs/canvas` for real 2D rendering, or
+///   (b) provides a minimal in-memory pixel-buffer emulator sufficient
+///       for the "wasm module probes `document` at load and never
+///       actually renders anything" case.
+///
+/// The WIT contract itself is backend-agnostic — the guest sees the
+/// same interface regardless of runtime.
+interface types {
+    /// A pixel buffer + declared dimensions. Mirrors the browser's
+    /// `ImageData` primitive:
+    ///   * `data` — `Uint8ClampedArray` (RGBA order, 4 bytes/pixel).
+    ///   * `width` / `height` — pixel dimensions (unsigned; a zero
+    ///     dimension is validation-error in the WHATWG spec, matched
+    ///     here by refusing zero at construction).
+    ///
+    /// Value type on the wire (not a resource) so callers can build
+    /// one from raw bytes without a host round-trip. `data.len()`
+    /// MUST equal `4 * width * height` — otherwise `put-image-data`
+    /// surfaces `error::invalid-image-data`.
+    record image-data {
+        data: list<u8>,
+        width: u32,
+        height: u32,
+    }
+
+    /// Rectangular region within a canvas coordinate space. All
+    /// four fields are signed to match the WHATWG spec's
+    /// integer-coordinate contract (negative offsets legal for
+    /// clipping) — the concrete implementation clamps to the
+    /// canvas's `width` / `height` at draw time.
+    record rect {
+        x: s32,
+        y: s32,
+        width: u32,
+        height: u32,
+    }
+
+    /// v0.1 error surface — matches the browser's spec error names
+    /// where meaningful. Non-exhaustive on purpose; growth
+    /// additive under semver.
+    variant canvas-error {
+        /// The caller passed an unrecognised HTML tag to
+        /// `document.create-element`. v0.1 recognises only
+        /// `"canvas"`; growth in `browser:html-*` will move other
+        /// tags to their own resources.
+        unsupported-tag(string),
+        /// The caller asked for a 2D context on a canvas whose
+        /// dimensions haven't been set, or which the backend
+        /// couldn't materialise a rendering surface for.
+        context-unavailable(string),
+        /// `image-data.data.len()` did not equal
+        /// `4 * width * height`, or another structural
+        /// precondition on `image-data` was violated.
+        invalid-image-data(string),
+        /// Some other backend-side failure — the JS shim surfaced
+        /// an exception, the Node polyfill's off-screen buffer
+        /// couldn't be allocated, etc. The string is the raw
+        /// diagnostic and is intentionally unstructured.
+        backend-error(string),
+    }
+}
+
+interface canvas {
+    use types.{image-data, rect, canvas-error};
+
+    /// The browser's `Document` object — v0.1 exposes only
+    /// `create-element('canvas')`. Getting the document instance
+    /// is a plain function (not a resource-constructor) so guests
+    /// don't have to juggle drop semantics for a singleton the
+    /// backend owns anyway. Returns a resource so the same
+    /// document instance can be re-borrowed in later calls
+    /// without paying for a fresh backend lookup.
+    ///
+    /// In the browser backend this returns `globalThis.document`
+    /// (there is exactly one). In the Node polyfill backend it
+    /// returns the shim's document instance. Either way the
+    /// resource's lifetime is tied to the caller — dropping it
+    /// signals "no more document access needed" and lets the
+    /// polyfill reclaim any lazy state.
+    get-document: func() -> document;
+
+    /// The browser's `Document`. v0.1 exposes only the surface
+    /// Emscripten wasm modules probe at load.
+    resource document {
+        /// `document.createElement(tag)`. v0.1 accepts only
+        /// `"canvas"` (case-insensitive per WHATWG); other tags
+        /// surface `canvas-error::unsupported-tag(tag)`. The
+        /// caller is expected to check the tag at build time
+        /// against v0.1's supported set; runtime errors here are
+        /// a programming bug.
+        ///
+        /// Zero-width / zero-height canvas is legal at creation
+        /// (matches browser defaults: 300x150 for HTML5); use the
+        /// setters to resize.
+        create-element: func(tag: string) -> result<canvas, canvas-error>;
+    }
+
+    /// `HTMLCanvasElement`. Represents an off-screen or on-screen
+    /// canvas depending on the backend's DOM-attach state (v0.1 does
+    /// not expose attach — canvases are always logically off-screen).
+    resource canvas {
+        /// `canvas.width`. Setting resizes the rendering surface,
+        /// which clears its contents per WHATWG spec.
+        width: func() -> u32;
+        set-width: func(w: u32);
+
+        /// `canvas.height`. Sibling of `width`. Setting resizes +
+        /// clears.
+        height: func() -> u32;
+        set-height: func(h: u32);
+
+        /// `canvas.getContext('2d')`. v0.1 supports only the 2D
+        /// context; WebGL / WebGPU contexts live in their own
+        /// packages (`browser:webgpu` already ships).
+        ///
+        /// Returns a fresh `context-2d` resource per call in the
+        /// browser spec, but implementations may return a cached
+        /// singleton per canvas — either behaviour is
+        /// spec-compliant since the context IS canvas-attached.
+        get-context-2d: func() -> result<context-2d, canvas-error>;
+
+        /// `canvas.toBlob(callback, 'image/png')` — synchronous
+        /// PNG serialization to a `list<u8>`. v0.1 supports only
+        /// PNG; JPEG and WebP grow additively when a real caller
+        /// needs them.
+        to-blob-png: func() -> result<list<u8>, canvas-error>;
+    }
+
+    /// `CanvasRenderingContext2D`. v0.1 is a pixel-buffer surface
+    /// — no path drawing / text / transforms. Grows to cover more
+    /// of the spec when callers need it.
+    resource context-2d {
+        /// `context.getImageData(x, y, width, height)`. Returns a
+        /// `image-data` snapshot of the requested rectangle. The
+        /// snapshot is a copy — mutating it does not affect the
+        /// canvas.
+        ///
+        /// Negative `x`/`y` are legal (matches spec); out-of-bounds
+        /// pixels are transparent-black per the WHATWG default.
+        get-image-data: func(region: rect) -> result<image-data, canvas-error>;
+
+        /// `context.putImageData(image-data, dst-x, dst-y)`. Writes
+        /// `image-data.data` at the given canvas coordinates.
+        /// `image-data` must satisfy `data.len() == 4 * width * height`
+        /// or the call surfaces `canvas-error::invalid-image-data`.
+        put-image-data: func(
+            image: image-data,
+            dst-x: s32,
+            dst-y: s32,
+        ) -> result<_, canvas-error>;
+
+        /// `context.drawImage(sourceCanvas, dx, dy)` — canvas-to-
+        /// canvas blit. The most common draw-image variant
+        /// Emscripten's canvas polyfill probes at initialization.
+        /// Other overloads (image, video, rect-clip) join here
+        /// when needed.
+        draw-image-canvas: func(
+            source: borrow<canvas>,
+            dst-x: s32,
+            dst-y: s32,
+        ) -> result<_, canvas-error>;
+    }
+}
+
+world browser-canvas {
+    import canvas;
+}
