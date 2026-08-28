@@ -612,6 +612,26 @@ skeleton is:
     subcommand's exit + stdout markers (4 tests, all pass).
     Truthful adapter output verified on both LTS and edge:
     31/31 conformance checks pass under both.
+  - **Phase 4.2 (2026-08-27): transitive-consumer coupling
+    inventory.** Companion audit to Phase 0 focused on the 7
+    transitive consumers on `MIGRATION_EXCEPTIONS`. Per-consumer
+    coupling shape recorded at
+    `docs/design/runtime-abstraction/inventory-phase-4-transitive-consumers.md`.
+    Key finding: **`wasmos_runtime::sql::SqlService` dominates** —
+    3 of 7 transitive consumers pull `wasmos-runtime` only for
+    SqlService (and its accompanying `projections::Value`). Only
+    one consumer (`wasmos-daemon`) has a production `[dependencies]`
+    entry on `wasmos-runtime`; five are dev-dep-only test fixtures,
+    two are cascade tails. Report ranks extraction levers by drain
+    impact: SqlService extraction → 2 immediate drains;
+    SqlService + resolving `network_connect_grant.rs` → 5 drains
+    (capability-authority + its 2 transitive tails); +audit-boot
+    extraction → 6; +girder-runtime peer-repo migration → 7/7.
+    Recommended Phase 4 execution order: 4.3 `wasmos-sql`
+    extraction (biggest single lever, ~3000 lines) → 4.4
+    network-connect test disposition → 4.5 audit-subsystem
+    extraction → 4.6 girder-runtime migration. Zero code changes
+    in this phase — the plan Phase 4.3+ executes.
   - **Phase 4.1 (2026-08-27): native-satisfier reclassification.**
     Two crates that had been listed as Phase 4 migration debt in
     `runtime/dep-check/src/policy.rs::MIGRATION_EXCEPTIONS` were
