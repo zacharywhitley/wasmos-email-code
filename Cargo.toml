@@ -10,6 +10,7 @@ members = [
     # `runtime/fixtures` (Phase 3b for positive-path cargo-component
     # test guests).
     "runtime/api",
+    "runtime/cli",
     "runtime/conformance",
     "runtime/dep-check",
     "runtime/differential",

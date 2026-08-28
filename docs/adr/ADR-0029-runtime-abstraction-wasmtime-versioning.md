@@ -550,6 +550,35 @@ skeleton is:
     Truthful capability set expands 14 → 15. Adapters now run 22
     tests each (was 19). Differential equivalence maintained at
     31 conformance checks.
+  - **Phase 9 (2026-08-27): `wasmos-runtime` operator CLI landed
+    per §38.** New crate `runtime/cli` publishes a
+    `wasmos-runtime-cli` package with a single binary named
+    `wasmos-runtime`. Three subcommands:
+      - `info` — construct the selected runtime with defaults, dump
+        the `RuntimeMetadata` in the §38 format (API version,
+        channel, implementation, version, adapter crate name +
+        version, sorted capability list). Consumed by
+        diagnostics, telemetry, bug-report templates.
+      - `run --component <path> [--inherit-stdio] [--allow-network]`
+        — read the file, compile through `Runtime::compile_component`,
+        assemble a `WasiEnvironment` from the flags
+        (`sandboxed`/`inherit_stdio` + optional `with_network`),
+        instantiate, invoke `call_wasi_command`. Exits 0 on
+        `Ok(Ok(()))`, non-zero on either a runtime error or a
+        guest `Err(())` — the two failure modes stay distinguishable
+        in stderr.
+      - `conform` — run `wasmos_runtime_conformance::run_conformance`
+        against the selected adapter, print the report, exit non-zero
+        if any check didn't pass.
+    Depends only on the abstraction (`wasmos-runtime-select`,
+    `wasmos-runtime-api`, `wasmos-runtime-conformance`) plus clap /
+    tokio / bytes / anyhow — never names a specific adapter in
+    source. Build-time adapter choice via the selector feature.
+    Smoke tests at `runtime/cli/tests/cli_smoke.rs` exec the built
+    binary via `CARGO_BIN_EXE_wasmos-runtime` and assert each
+    subcommand's exit + stdout markers (4 tests, all pass).
+    Truthful adapter output verified on both LTS and edge:
+    31/31 conformance checks pass under both.
 - **Phase 7** — Differential testing across LTS + edge.
 
 ## Consequences
