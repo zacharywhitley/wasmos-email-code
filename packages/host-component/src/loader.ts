@@ -968,6 +968,7 @@ async function loadPortableRuntimeGuestHostComponent(
     wireDropDispatchers,
     buildResolveTypeIdxFromIntrospect,
     buildResolveFuncNamesFromIntrospect,
+    buildIsResourceImportedFromIntrospect,
   } = await import("@wasmos/runtime-guest-bridge");
   serializeDriverCallExport(driver);
 
@@ -986,11 +987,13 @@ async function loadPortableRuntimeGuestHostComponent(
   // vs the no1 baseline, and the seam is still installed.
   try {
     let resolveTypeIdx: (iface: string, resource: string) => number | undefined;
+    let isResourceImported: ((iface: string, resource: string) => boolean) | undefined;
     if (typeof (driver as { introspect?: unknown }).introspect === "function") {
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const manifest2 = (driver as any).introspect(instanceHandle);
         resolveTypeIdx = buildResolveTypeIdxFromIntrospect(manifest2);
+        isResourceImported = buildIsResourceImportedFromIntrospect(manifest2);
         // Populate the late-bound `resolveFuncNames` seam registered
         // pre-instantiate (bytecodealliance/wasm-tools#2618). The
         // emitter's router callback resolves `_funcNames` on first
@@ -1016,7 +1019,7 @@ async function loadPortableRuntimeGuestHostComponent(
       driver,
       instanceHandle,
       dropDispatchers,
-      { resolveTypeIdx },
+      { resolveTypeIdx, isResourceImported },
     );
     if (wireResult.unresolved.length > 0) {
       // eslint-disable-next-line no-console

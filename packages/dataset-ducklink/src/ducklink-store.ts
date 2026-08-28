@@ -527,10 +527,12 @@ export async function createDuckLinkDataset(
     dispatchers: unknown,
     options: {
       resolveTypeIdx: (iface: string, resource: string) => number | undefined;
+      isResourceImported?: (iface: string, resource: string) => boolean;
     },
   ) => {
     dispose: () => void;
     unresolved: Array<{ interfaceName: string; resourceName: string }>;
+    notImported: Array<{ interfaceName: string; resourceName: string }>;
     wired: number;
   };
   // FU-1 (2026-08-15) — resolver built from `driver.introspect()`'s
@@ -541,6 +543,17 @@ export async function createDuckLinkDataset(
     .buildResolveTypeIdxFromIntrospect as (
     introspect: { imports: unknown } | null | undefined,
   ) => (iface: string, resource: string) => number | undefined;
+  // Companion predicate: distinguishes a walker gap ("imported, but no
+  // typeIdx" — warn-worthy) from a componentize-js subtype ("not
+  // imported at all" — silent no-op). Without this, every polyfill
+  // drop dispatcher for a resource the compiled component doesn't use
+  // would land in `unresolved` and produce a false-positive leak
+  // warning.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const buildIsResourceImportedFromIntrospect = (bridgeMod as any)
+    .buildIsResourceImportedFromIntrospect as (
+    introspect: { imports: unknown } | null | undefined,
+  ) => (iface: string, resource: string) => boolean;
   // bytecodealliance/wasm-tools#2618 companion — builds the sister
   // `funcIdx -> name` resolver off the same introspect JSON, so
   // the router keys dispatch off names instead of positions.
@@ -790,11 +803,13 @@ export async function createDuckLinkDataset(
   let dropDispatchersDispose: (() => void) | null = null;
   try {
     let resolveTypeIdx: (iface: string, resource: string) => number | undefined;
+    let isResourceImported: ((iface: string, resource: string) => boolean) | undefined;
     if (typeof (driver as { introspect?: unknown }).introspect === "function") {
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const manifest = (driver as any).introspect(instanceHandle);
         resolveTypeIdx = buildResolveTypeIdxFromIntrospect(manifest);
+        isResourceImported = buildIsResourceImportedFromIntrospect(manifest);
         // Populate the late-bound `resolveFuncNames` seam registered
         // pre-instantiate (bytecodealliance/wasm-tools#2618). Router
         // callbacks resolve `_funcNames` on first dispatch, so
@@ -821,7 +836,7 @@ export async function createDuckLinkDataset(
       driver,
       instanceHandle,
       dropDispatchers,
-      { resolveTypeIdx },
+      { resolveTypeIdx, isResourceImported },
     );
     dropDispatchersDispose = wireResult.dispose;
     if (wireResult.unresolved.length > 0) {

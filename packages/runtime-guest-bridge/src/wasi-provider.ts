@@ -415,6 +415,33 @@ export interface WireDropDispatchersOptions {
     interfaceName: string,
     resourceName: string,
   ) => number | undefined;
+  /**
+   * Optional predicate: does the compiled component actually import
+   * `(interfaceName, resourceName)`? Distinguishes two categories of
+   * `resolveTypeIdx() === undefined`:
+   *
+   *   * **`isResourceImported` absent or returns `true`** — the pair is
+   *     imported but the resolver couldn't produce a typeIdx (walker
+   *     gap, malformed manifest). Lands in
+   *     {@link WireDropDispatchersResult.unresolved} and is warn-worthy —
+   *     the guest may drop this resource at runtime and no polyfill
+   *     cleanup will fire.
+   *   * **`isResourceImported` returns `false`** — the compiled
+   *     component does not import this resource type at all. This is
+   *     the componentize-js subtype case (e.g. SpiderMonkey imports
+   *     `wasi:filesystem/types.descriptor` for stdio but omits
+   *     `.directory-entry-stream`). The polyfill's drop dispatcher for
+   *     that resource is unreachable — no observer needed. Lands in
+   *     {@link WireDropDispatchersResult.notImported} and is silent by
+   *     contract.
+   *
+   * Callers that build both from the same introspect JSON should pair
+   * this with {@link buildIsResourceImportedFromIntrospect}.
+   */
+  isResourceImported?: (
+    interfaceName: string,
+    resourceName: string,
+  ) => boolean;
 }
 
 /**
@@ -433,11 +460,27 @@ export interface WireDropDispatchersResult {
   dispose: () => void;
   /**
    * `(iface, resource)` pairs whose `resolveTypeIdx` returned
-   * `undefined` — the observer was NOT registered for these. Same
-   * shape as {@link DropDispatchers} keys so a caller can cross-check
-   * against `dispatchers` if they expect full coverage.
+   * `undefined` AND which
+   * {@link WireDropDispatchersOptions.isResourceImported} classified
+   * as imported (or where the predicate was not supplied — every
+   * undefined lands here in that legacy case). The observer was NOT
+   * registered for these; a guest drop on the resource will bypass
+   * the polyfill's cleanup. Warn-worthy.
    */
   unresolved: Array<{ interfaceName: string; resourceName: string }>;
+  /**
+   * `(iface, resource)` pairs whose
+   * {@link WireDropDispatchersOptions.isResourceImported} returned
+   * `false` — the compiled component doesn't import this resource
+   * type, so no observer is needed. Silent by contract; surfaced here
+   * for diagnostic completeness (a caller can log at debug level to
+   * confirm the subtype filter fired as expected).
+   *
+   * When `isResourceImported` is not supplied this array is always
+   * empty (the legacy behaviour before the componentize-js subtype
+   * fix: every undefined lands in `unresolved`).
+   */
+  notImported: Array<{ interfaceName: string; resourceName: string }>;
   /**
    * Count of observers this call actually registered against the
    * driver (i.e. entries in `dispatchers` whose `resolveTypeIdx`
@@ -531,13 +574,19 @@ export function wireDropDispatchers(
 
   const registered: Array<{ typeIdx: number }> = [];
   const unresolved: Array<{ interfaceName: string; resourceName: string }> = [];
+  const notImported: Array<{ interfaceName: string; resourceName: string }> = [];
+  const isResourceImported = options.isResourceImported;
   let wired = 0;
 
   for (const [interfaceName, perIface] of Object.entries(dispatchers)) {
     for (const [resourceName, dropFn] of Object.entries(perIface)) {
       const typeIdx = options.resolveTypeIdx(interfaceName, resourceName);
       if (typeIdx === undefined) {
-        unresolved.push({ interfaceName, resourceName });
+        if (isResourceImported && !isResourceImported(interfaceName, resourceName)) {
+          notImported.push({ interfaceName, resourceName });
+        } else {
+          unresolved.push({ interfaceName, resourceName });
+        }
         continue;
       }
       const idx = typeIdx >>> 0;
@@ -577,7 +626,64 @@ export function wireDropDispatchers(
     }
   };
 
-  return { dispose, unresolved, wired };
+  return { dispose, unresolved, notImported, wired };
+}
+
+/**
+ * Build an `isResourceImported: (iface, res) => boolean` predicate
+ * from the same manifest {@link buildResolveTypeIdxFromIntrospect}
+ * consumes. Returns `true` iff the manifest's imports include an
+ * `instance` entry named `iface` whose `resources[]` names `res`.
+ *
+ * Pair with {@link WireDropDispatchersOptions.isResourceImported} to
+ * filter out {@link DropDispatchers} entries the compiled component
+ * simply doesn't import (typical when componentize-js emits a subtype
+ * of a WASI interface — e.g. SpiderMonkey imports
+ * `wasi:filesystem/types.descriptor` for stdio without pulling in
+ * `directory-entry-stream`). Without the filter, every unused polyfill
+ * drop dispatcher would land in
+ * {@link WireDropDispatchersResult.unresolved} and produce a
+ * false-positive "polyfill state may leak" warning.
+ *
+ * A `null` / `undefined` / non-object `introspect` argument produces a
+ * predicate that returns `true` for every lookup — the caller then
+ * falls back to the legacy behaviour where every undefined typeIdx
+ * lands in `unresolved`. This preserves warn coverage when introspect
+ * is unavailable rather than silently swallowing everything.
+ */
+export function buildIsResourceImportedFromIntrospect(
+  introspect: IntrospectManifestForResolver | null | undefined,
+): (interfaceName: string, resourceName: string) => boolean {
+  const table = new Map<string, Set<string>>();
+  const introspectPresent =
+    !!introspect &&
+    typeof introspect === "object" &&
+    Array.isArray(introspect.imports);
+  if (introspectPresent) {
+    for (const imp of introspect!.imports) {
+      if (!imp || typeof imp !== "object") continue;
+      if (imp.kind !== undefined && imp.kind !== "instance") continue;
+      const ifaceName = imp.name;
+      if (typeof ifaceName !== "string" || ifaceName.length === 0) continue;
+      const resources = imp.resources;
+      if (!Array.isArray(resources) || resources.length === 0) continue;
+      let perIface = table.get(ifaceName);
+      for (const res of resources) {
+        if (!res || typeof res !== "object") continue;
+        const resName = (res as { name?: unknown }).name;
+        if (typeof resName !== "string" || resName.length === 0) continue;
+        if (!perIface) {
+          perIface = new Set<string>();
+          table.set(ifaceName, perIface);
+        }
+        perIface.add(resName);
+      }
+    }
+  }
+  return (interfaceName: string, resourceName: string): boolean => {
+    if (!introspectPresent) return true;
+    return table.get(interfaceName)?.has(resourceName) === true;
+  };
 }
 
 /**

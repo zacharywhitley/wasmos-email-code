@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Polyfill } from "@wasmos/wasi-plugins";
 import type { RuntimeGuestDriver } from "../driver-types.js";
 import {
+  buildIsResourceImportedFromIntrospect,
   buildResolveFuncNamesFromIntrospect,
   buildResolveTypeIdxFromIntrospect,
   buildWasiImpls,
@@ -419,6 +420,75 @@ describe("wireDropDispatchers", () => {
     expect(driver.observerCalls[0]!.typeIdx).toBe(4);
   });
 
+  it("routes undefined typeIdx to notImported when isResourceImported returns false; unresolved otherwise", () => {
+    // Componentize-js subtype scenario: the compiled component imports
+    // `descriptor` from `wasi:filesystem/types` (SpiderMonkey stdio)
+    // but not `directory-entry-stream` (no dir enumeration). The
+    // polyfill's dispatcher map covers both; the subtype filter
+    // silences the latter and warn-reports the former as a real
+    // walker gap.
+    const fsDrop = vi.fn();
+    const dirDrop = vi.fn();
+    const gapDrop = vi.fn();
+    const dispatchers: DropDispatchers = {
+      "wasi:filesystem/types@0.2.10": {
+        descriptor: fsDrop,
+        "directory-entry-stream": dirDrop,
+      },
+      "wasi:io/streams@0.2.10": { "input-stream": gapDrop },
+    };
+    const driver = makeRecordingDriver();
+    const result = wireDropDispatchers(driver, 1234, dispatchers, {
+      resolveTypeIdx: (iface, res) =>
+        iface === "wasi:filesystem/types@0.2.10" && res === "descriptor"
+          ? 26
+          : undefined,
+      isResourceImported: (iface, res) => {
+        if (iface === "wasi:filesystem/types@0.2.10") return res === "descriptor";
+        // `input-stream` IS imported by the component but the resolver
+        // couldn't produce a typeIdx — that's a real walker gap and
+        // must land in `unresolved`.
+        if (iface === "wasi:io/streams@0.2.10") return res === "input-stream";
+        return false;
+      },
+    });
+
+    expect(result.wired).toBe(1);
+    expect(result.unresolved).toEqual([
+      { interfaceName: "wasi:io/streams@0.2.10", resourceName: "input-stream" },
+    ]);
+    expect(result.notImported).toEqual([
+      {
+        interfaceName: "wasi:filesystem/types@0.2.10",
+        resourceName: "directory-entry-stream",
+      },
+    ]);
+    expect(driver.observerCalls).toHaveLength(1);
+    expect(driver.observerCalls[0]!.typeIdx).toBe(26);
+  });
+
+  it("preserves legacy unresolved-bucket behaviour when isResourceImported is not supplied", () => {
+    const dispatchers: DropDispatchers = {
+      "wasi:filesystem/types@0.2.10": {
+        descriptor: vi.fn(),
+        "directory-entry-stream": vi.fn(),
+      },
+    };
+    const driver = makeRecordingDriver();
+    const result = wireDropDispatchers(driver, 1, dispatchers, {
+      resolveTypeIdx: (_iface, res) => (res === "descriptor" ? 7 : undefined),
+    });
+
+    expect(result.wired).toBe(1);
+    expect(result.unresolved).toEqual([
+      {
+        interfaceName: "wasi:filesystem/types@0.2.10",
+        resourceName: "directory-entry-stream",
+      },
+    ]);
+    expect(result.notImported).toEqual([]);
+  });
+
   it("swallows errors from the polyfill drop fn — observer is fire-and-forget", () => {
     const failing = vi.fn(() => {
       throw new Error("plugin drop failed");
@@ -629,6 +699,77 @@ describe("buildResolveTypeIdxFromIntrospect", () => {
       { imports: "not an array" } as unknown as IntrospectManifestForResolver,
     );
     expect(resolve("any", "thing")).toBeUndefined();
+  });
+});
+
+describe("buildIsResourceImportedFromIntrospect", () => {
+  it("returns true for (iface, res) present in the manifest, false otherwise", () => {
+    const manifest: IntrospectManifestForResolver = {
+      imports: [
+        {
+          name: "wasi:filesystem/types@0.2.10",
+          kind: "instance",
+          // Componentize-js subtype: SpiderMonkey uses `descriptor` for
+          // stdio but does not enumerate directories, so it omits
+          // `directory-entry-stream`.
+          resources: [{ name: "descriptor", typeIdx: 26 }],
+        },
+        {
+          name: "wasi:io/streams@0.2.10",
+          kind: "instance",
+          resources: [
+            { name: "input-stream", typeIdx: 41 },
+            { name: "output-stream", typeIdx: 42 },
+          ],
+        },
+      ],
+    };
+    const has = buildIsResourceImportedFromIntrospect(manifest);
+    expect(has("wasi:filesystem/types@0.2.10", "descriptor")).toBe(true);
+    expect(has("wasi:filesystem/types@0.2.10", "directory-entry-stream")).toBe(false);
+    expect(has("wasi:io/streams@0.2.10", "input-stream")).toBe(true);
+    expect(has("wasi:io/streams@0.2.10", "output-stream")).toBe(true);
+    // Unknown interface.
+    expect(has("wasi:sockets/tcp@0.2.10", "tcp-socket")).toBe(false);
+  });
+
+  it("null / undefined manifest yields a permissive predicate (returns true) so legacy warn coverage is preserved", () => {
+    // When introspect is unavailable the caller falls back to the
+    // pre-FU-1 stub resolver (all undefined). If this predicate also
+    // returned `false` in that state, every dispatcher would land in
+    // `notImported` and no warn would fire — silently swallowing what
+    // is genuinely a "polyfill state may leak" situation. Returning
+    // `true` keeps every unresolved dispatcher on the warn path.
+    for (const bad of [null, undefined]) {
+      const has = buildIsResourceImportedFromIntrospect(bad);
+      expect(has("any", "thing")).toBe(true);
+    }
+  });
+
+  it("defensively skips imports that are non-instance kind or shape-corrupted (matches sibling resolver)", () => {
+    const manifest = {
+      imports: [
+        {
+          name: "some-func-import",
+          kind: "func",
+          resources: [{ name: "should-be-ignored", typeIdx: 100 }],
+        },
+        { name: "wasi:cli/exit@0.2.10", kind: "instance", resources: [] },
+        {
+          name: "wasi:io/streams@0.2.10",
+          kind: "instance",
+          resources: [
+            { typeIdx: 3 }, // missing name
+            { name: "input-stream", typeIdx: 41 },
+            null,
+          ],
+        },
+      ],
+    } as unknown as IntrospectManifestForResolver;
+    const has = buildIsResourceImportedFromIntrospect(manifest);
+    expect(has("some-func-import", "should-be-ignored")).toBe(false);
+    expect(has("wasi:cli/exit@0.2.10", "anything")).toBe(false);
+    expect(has("wasi:io/streams@0.2.10", "input-stream")).toBe(true);
   });
 });
 
