@@ -1,0 +1,258 @@
+/// WIT for the browser IndexedDB API — full transactional
+/// object-store persistence with indexes + cursors.
+///
+/// Distinct from `browser:storage` (which is a KV façade layered
+/// on top of IndexedDB). Guests that need indexes, range queries,
+/// cursors, or multi-store transactions use this surface directly.
+///
+/// Designed from https://www.w3.org/TR/IndexedDB-3/. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Value shape
+///
+/// IndexedDB stores structured-clone values. WIT can't carry that,
+/// so this surface treats values + keys as UTF-8 strings (guests
+/// JSON-encode). A future v2 could grow a binary variant if a
+/// real workload needs it.
+package browser:indexeddb;
+
+interface indexeddb {
+    use browser:types/errors.{browser-error};
+
+    type database-handle = u64;
+    type transaction-handle = u64;
+    type object-store-handle = u64;
+    type index-handle = u64;
+    type cursor-handle = u64;
+
+    enum transaction-mode {
+        readonly,
+        readwrite,
+        versionchange,
+    }
+
+    /// Cursor traversal direction.
+    enum cursor-direction {
+        next,
+        next-unique,
+        prev,
+        prev-unique,
+    }
+
+    /// One key-path segment. Compound key-paths are lists of these.
+    /// Wire form is UTF-8 (guests supply JSON-property paths like
+    /// `"user.name"`).
+    type key-path = string;
+
+    /// Object-store creation parameters passed at upgrade time.
+    record object-store-params {
+        name: string,
+        /// Optional key-path; when `None`, the store uses out-of-
+        /// line keys (guest supplies key on every put).
+        key-path: option<list<key-path>>,
+        auto-increment: option<bool>,
+    }
+
+    /// Index creation parameters.
+    record index-params {
+        name: string,
+        key-path: list<key-path>,
+        unique: option<bool>,
+        multi-entry: option<bool>,
+    }
+
+    /// Key range for `get-all` / `open-cursor`. Every field
+    /// optional; leaving all `None` opens over the whole key
+    /// domain.
+    record key-range {
+        lower: option<string>,
+        upper: option<string>,
+        lower-open: option<bool>,
+        upper-open: option<bool>,
+    }
+
+    /// Cursor snapshot from `advance-cursor` / `open-cursor`.
+    record cursor-snapshot {
+        key: string,
+        primary-key: string,
+        /// Value at the cursor. Encoded per the module note.
+        value: string,
+        /// Direction the cursor was opened with.
+        direction: cursor-direction,
+        /// True once the cursor walked past its range.
+        done: bool,
+    }
+
+    /// Upgrade delta the caller applies during a versionchange
+    /// transaction. Kept as a bag of typed steps so the caller
+    /// doesn't need to run inline JS callbacks.
+    variant upgrade-step {
+        create-object-store(object-store-params),
+        delete-object-store(string),
+        create-index(create-index-detail),
+        delete-index(delete-index-detail),
+    }
+
+    record create-index-detail {
+        object-store: string,
+        index: index-params,
+    }
+
+    record delete-index-detail {
+        object-store: string,
+        index-name: string,
+    }
+
+    // ---------- Database lifecycle ----------
+
+    is-supported: func() -> bool;
+
+    /// Open a database. `steps` runs at upgrade time (when the
+    /// stored version is less than `version`). Return
+    /// `database-handle` on success.
+    %open: func(
+        name: string,
+        version: u32,
+        upgrade-steps: option<list<upgrade-step>>,
+    ) -> result<database-handle, browser-error>;
+
+    /// `indexedDB.deleteDatabase(name)`.
+    delete-database: func(name: string) -> result<_, browser-error>;
+
+    /// `indexedDB.databases()`. Returns `(name, version)` pairs.
+    list-databases: func() -> result<list<tuple<string, u32>>, browser-error>;
+
+    close-database: func(handle: database-handle) -> result<_, browser-error>;
+
+    /// Enumerate object stores.
+    list-object-stores: func(handle: database-handle) -> result<list<string>, browser-error>;
+
+    // ---------- Transactions ----------
+
+    /// Open a transaction over one or more object stores.
+    begin-transaction: func(
+        handle: database-handle,
+        stores: list<string>,
+        mode: transaction-mode,
+    ) -> result<transaction-handle, browser-error>;
+
+    /// Commit a transaction. Returns after every pending request
+    /// has resolved.
+    commit-transaction: func(tx: transaction-handle) -> result<_, browser-error>;
+
+    /// Abort a transaction. Discards every pending change.
+    abort-transaction: func(tx: transaction-handle) -> result<_, browser-error>;
+
+    /// Get a store handle within a transaction.
+    get-object-store: func(
+        tx: transaction-handle,
+        name: string,
+    ) -> result<object-store-handle, browser-error>;
+
+    // ---------- Object-store ops ----------
+
+    /// `store.get(key)`. `None` when absent.
+    store-get: func(
+        store: object-store-handle,
+        key: string,
+    ) -> result<option<string>, browser-error>;
+
+    /// `store.getAll(range?, count?)`.
+    store-get-all: func(
+        store: object-store-handle,
+        range: option<key-range>,
+        count: option<u32>,
+    ) -> result<list<string>, browser-error>;
+
+    /// `store.getAllKeys(range?, count?)`.
+    store-get-all-keys: func(
+        store: object-store-handle,
+        range: option<key-range>,
+        count: option<u32>,
+    ) -> result<list<string>, browser-error>;
+
+    /// `store.put(value, key?)`. Returns the generated / supplied
+    /// key.
+    store-put: func(
+        store: object-store-handle,
+        value: string,
+        key: option<string>,
+    ) -> result<string, browser-error>;
+
+    /// `store.add(value, key?)`. Fails if the key already exists.
+    store-add: func(
+        store: object-store-handle,
+        value: string,
+        key: option<string>,
+    ) -> result<string, browser-error>;
+
+    /// `store.delete(range)`.
+    store-delete: func(
+        store: object-store-handle,
+        range: key-range,
+    ) -> result<_, browser-error>;
+
+    store-clear: func(store: object-store-handle) -> result<_, browser-error>;
+
+    store-count: func(
+        store: object-store-handle,
+        range: option<key-range>,
+    ) -> result<u32, browser-error>;
+
+    // ---------- Indexes ----------
+
+    get-index: func(
+        store: object-store-handle,
+        name: string,
+    ) -> result<index-handle, browser-error>;
+
+    index-get: func(
+        index: index-handle,
+        key: string,
+    ) -> result<option<string>, browser-error>;
+
+    index-get-all: func(
+        index: index-handle,
+        range: option<key-range>,
+        count: option<u32>,
+    ) -> result<list<string>, browser-error>;
+
+    // ---------- Cursors ----------
+
+    open-cursor: func(
+        store: object-store-handle,
+        range: option<key-range>,
+        direction: option<cursor-direction>,
+    ) -> result<cursor-handle, browser-error>;
+
+    open-index-cursor: func(
+        index: index-handle,
+        range: option<key-range>,
+        direction: option<cursor-direction>,
+    ) -> result<cursor-handle, browser-error>;
+
+    /// Read the current snapshot.
+    read-cursor: func(handle: cursor-handle) -> result<option<cursor-snapshot>, browser-error>;
+
+    /// Advance the cursor by `count` positions.
+    advance-cursor: func(handle: cursor-handle, count: u32) -> result<_, browser-error>;
+
+    /// Move the cursor to `key` (or the next key ≥ `key`).
+    continue-cursor: func(handle: cursor-handle, key: option<string>) -> result<_, browser-error>;
+
+    /// `cursor.update(value)` — replace the current value.
+    /// Requires `readwrite` mode.
+    cursor-update: func(handle: cursor-handle, value: string) -> result<_, browser-error>;
+
+    /// `cursor.delete()` — remove the current record.
+    cursor-delete: func(handle: cursor-handle) -> result<_, browser-error>;
+
+    // ---------- Cleanup ----------
+
+    release-database:     func(handle: database-handle);
+    release-transaction:  func(handle: transaction-handle);
+    release-object-store: func(handle: object-store-handle);
+    release-index:        func(handle: index-handle);
+    release-cursor:       func(handle: cursor-handle);
+}

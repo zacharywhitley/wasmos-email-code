@@ -1,0 +1,131 @@
+/// WIT for the browser Payment Handler API — a webapp exposing
+/// itself as a payment method that other origins can invoke via
+/// `browser:payment`.
+///
+/// Distinct from `browser:payment` (consumer side). This surface
+/// is the *provider* side — the app runs a service worker,
+/// registers as a payment handler, and receives `PaymentRequest`
+/// events.
+///
+/// Designed from https://w3c.github.io/payment-handler/. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Secure context (HTTPS) required.
+/// - Requires an active service-worker registration
+///   (browser:service-worker).
+/// - Requires user permission (browsers usually prompt on the
+///   first payment request rather than at registration time).
+package browser:payment-handler;
+
+interface payment-handler {
+    use browser:types/errors.{browser-error};
+    use browser:service-worker/service-worker.{registration-handle};
+
+    /// Opaque handle for a registered payment-handler
+    /// `PaymentInstruments` collection (one per SW registration).
+    type instruments-handle = u64;
+    /// Handle for one incoming `PaymentRequestEvent` — resolved
+    /// with `respond-to-request`.
+    type request-event-handle = u64;
+
+    /// Icon descriptor — matches the spec's `ImageObject`.
+    record icon {
+        src: string,
+        sizes: option<string>,
+        %type: option<string>,
+    }
+
+    /// Payment-instrument descriptor. Registered via
+    /// `set-instrument`.
+    record instrument {
+        name: string,
+        icons: option<list<icon>>,
+        method: string,
+        /// Method-specific capabilities blob (opaque JSON string;
+        /// spec's `capabilities` is method-defined).
+        capabilities-json: option<string>,
+    }
+
+    /// Snapshot of one incoming payment-request event.
+    record request-event-info {
+        handle: request-event-handle,
+        /// Merchant-side request id.
+        payment-request-id: string,
+        top-origin: string,
+        payment-request-origin: string,
+        method-name: string,
+        /// Merchant's payment details as JSON string (mirrors the
+        /// `browser:payment` structure).
+        details-json: string,
+        /// Method-specific data blob.
+        method-data-json: string,
+    }
+
+    /// Response the handler sends back to the merchant.
+    record request-response {
+        method-name: string,
+        details-json: string,
+        payer-name: option<string>,
+        payer-email: option<string>,
+        payer-phone: option<string>,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Fetch the payment-instruments collection attached to a
+    /// service-worker registration.
+    get-instruments: func(
+        registration: registration-handle,
+    ) -> result<instruments-handle, browser-error>;
+
+    /// Enumerate registered instruments.
+    list-instruments: func(
+        handle: instruments-handle,
+    ) -> result<list<string>, browser-error>;
+
+    /// Register an instrument. Overwrites any prior instrument
+    /// with the same `key`.
+    set-instrument: func(
+        handle: instruments-handle,
+        key: string,
+        instrument: instrument,
+    ) -> result<_, browser-error>;
+
+    /// Delete a registered instrument.
+    delete-instrument: func(handle: instruments-handle, key: string) -> result<bool, browser-error>;
+
+    clear-instruments: func(handle: instruments-handle) -> result<_, browser-error>;
+
+    // ---------- Incoming payment requests ----------
+
+    /// Drain queued incoming payment-request events. Polyfill
+    /// caps queue at 50 by default.
+    read-requests: func(
+        registration: registration-handle,
+        max-count: option<u32>,
+    ) -> result<list<request-event-info>, browser-error>;
+
+    /// Ask the browser to open a payment-handler window (matches
+    /// spec's `openWindow`). URL must be same-origin as the SW.
+    open-window: func(
+        %event: request-event-handle,
+        url: string,
+    ) -> result<_, browser-error>;
+
+    /// Resolve a payment-request event with a response.
+    respond-to-request: func(
+        %event: request-event-handle,
+        response: request-response,
+    ) -> result<_, browser-error>;
+
+    /// Cancel a pending payment-request event.
+    cancel-request: func(%event: request-event-handle) -> result<_, browser-error>;
+
+    // ---------- Cleanup ----------
+
+    release-instruments: func(handle: instruments-handle);
+    release-request:     func(handle: request-event-handle);
+}

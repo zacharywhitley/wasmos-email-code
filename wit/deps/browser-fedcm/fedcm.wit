@@ -1,0 +1,75 @@
+/// WIT for the browser Federated Credential Management API — the
+/// browser-mediated federation flow that replaces third-party
+/// cookies for identity providers.
+///
+/// Designed from https://fedidcg.github.io/FedCM/. No wasi-polyfill
+/// counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Secure context (HTTPS) required.
+/// - Every `get` prompts the browser to fetch the IdP config +
+///   accounts endpoints and show an account chooser to the user.
+/// - Chromium-only today; Safari + Firefox are in
+///   implementation. Guests must handle `not-supported`.
+package browser:fedcm;
+
+interface fedcm {
+    use browser:types/errors.{browser-error};
+
+    /// Mediation requirement — same shape as the credential-
+    /// management enum.
+    enum mediation {
+        silent,
+        optional,
+        conditional,
+        required,
+    }
+
+    /// A single identity provider config.
+    record identity-provider {
+        /// Well-known config URL — e.g.
+        /// `"https://idp.example/.well-known/web-identity"`.
+        config-url: string,
+        /// OAuth-style client id.
+        client-id: string,
+        /// `nonce` value the RP wants the IdP to echo in the
+        /// signed token.
+        nonce: option<string>,
+        /// Login hint — `"user@example.com"` — helps the IdP
+        /// preselect the account.
+        login-hint: option<string>,
+        /// Optional additional parameters the IdP config
+        /// documents.
+        params: option<list<tuple<string, string>>>,
+    }
+
+    record get-options {
+        providers: list<identity-provider>,
+        mediation: option<mediation>,
+    }
+
+    /// Credential returned by `get`. `token` is the IdP-issued
+    /// bearer token / JWT the RP verifies.
+    record identity-credential {
+        id: string,
+        provider: string,
+        token: string,
+    }
+
+    is-supported: func() -> bool;
+
+    /// `navigator.credentials.get({identity: {...}})`. Prompts the
+    /// user to pick an account.
+    get: func(options: get-options) -> result<identity-credential, browser-error>;
+
+    /// `IdentityProvider.close()` — dismiss the FedCM UI (rare,
+    /// for cases where the RP times out its own login flow).
+    dismiss: func() -> result<_, browser-error>;
+
+    /// `IdentityCredential.disconnect(provider)` — request the
+    /// browser to disassociate this origin from the identity
+    /// provider. Returns after the browser confirms.
+    disconnect: func(provider: string, client-id: string) -> result<_, browser-error>;
+}
