@@ -7,11 +7,23 @@
 //! here is an ADR-visible architectural decision — the whole point
 //! of the runtime abstraction is that this list is small.
 //!
-//! Adding a crate here requires:
+//! Adding a crate here requires ONE of:
 //! - The crate is a runtime *adapter* (translates
-//!   `wasmos-runtime-api` to a specific wasm runtime), OR
-//! - The crate is the ADR §17 native escape hatch
-//!   (`wasmos-runtime-wasmtime-native`, when it lands).
+//!   `wasmos-runtime-api` to a specific wasm runtime — the LTS,
+//!   edge, or future native/WAMR/browser adapters).
+//! - The crate is *architectural infrastructure* built on the
+//!   adapter layer (`wasmos-runtime-select`, `-differential`,
+//!   `-cli`) — its purpose is to compose or drive the abstraction,
+//!   so a transitive wasmtime pull is intrinsic.
+//! - The crate is a *native wasmtime satisfier* for a specific WIT
+//!   host interface (ADR §17 escape hatch pattern). These crates
+//!   use `wasmtime::component::bindgen!` + a `wasmtime::component::Linker`
+//!   registration to satisfy a `host:*` WIT interface at
+//!   wasmtime-linker-installation time. They can't migrate off
+//!   wasmtime without ceasing to be what they are; a consumer
+//!   wanting the same host interface through the abstraction
+//!   registers it via `wasmos_runtime_api::HostImports` +
+//!   `HostCall` instead. Both paths coexist.
 //!
 //! Adding for any other reason is an architectural regression the
 //! CI check EXISTS to catch.
@@ -68,8 +80,30 @@ pub const ADAPTER_ALLOWLIST: &[&str] = &[
     // adapter's identity, which necessarily means it links against
     // that adapter.
     "wasmos-runtime-cli",
+    // Phase 4.1 native wasmtime satisfiers (2026-08-27):
+    // WIT-bindgen-based host satisfiers that register on a
+    // `wasmtime::component::Linker<T>` at install time. Their whole
+    // purpose is to be wasmtime-native; migrating them off wasmtime
+    // would mean ceasing to satisfy their WIT interface via
+    // wasmtime's host-trait machinery. Same ADR §17 escape-hatch
+    // architectural role as the adapter crates themselves. A
+    // consumer wanting the same host interface via the abstraction
+    // registers it through `wasmos_runtime_api::HostImports` +
+    // `HostCall` instead (Phase 4-unblocker); both paths coexist.
+    //
+    // - `wasmos-artifact-service-host` satisfies
+    //   `host:artifact-service@0.2.0` (ADR-0028) via
+    //   `wasmtime::component::bindgen!` + `HostArtifactServiceCtx`.
+    // - `host-wamr` satisfies `host:wamr/runtime@0.1.0` via
+    //   `wasmtime::component::bindgen!` + `HostWamrRuntimeCtx`.
+    //
+    // Distinguishing these from Phase 4 migration targets makes
+    // MIGRATION_EXCEPTIONS accurately trend to zero (a native
+    // satisfier can never migrate; keeping it on the list would
+    // stall the drain metric forever).
+    "wasmos-artifact-service-host",
+    "host-wamr",
     // Future entries:
-    // - "wasmos-runtime-wasmtime-edge"    at Phase 6
     // - "wasmos-runtime-wasmtime-native"  when ADR §17 escape hatch lands
 ];
 
@@ -95,8 +129,9 @@ pub const MIGRATION_EXCEPTIONS: &[&str] = &[
     "adapter-endive",
     "adapter-js",
     "adapter-wamr",
-    "host-wamr",
-    "wasmos-artifact-service-host",
+    // `host-wamr` and `wasmos-artifact-service-host` MOVED to
+    // ADAPTER_ALLOWLIST at Phase 4.1 (2026-08-27) — see the
+    // adjacent block above for the native-satisfier rationale.
     "wasmos-component-manager",
     "wasmos-runtime", // the root crate (`.`); Phase 4 top-of-list
     //

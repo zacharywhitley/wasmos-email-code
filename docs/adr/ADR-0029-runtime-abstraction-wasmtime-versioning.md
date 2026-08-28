@@ -612,6 +612,31 @@ skeleton is:
     subcommand's exit + stdout markers (4 tests, all pass).
     Truthful adapter output verified on both LTS and edge:
     31/31 conformance checks pass under both.
+  - **Phase 4.1 (2026-08-27): native-satisfier reclassification.**
+    Two crates that had been listed as Phase 4 migration debt in
+    `runtime/dep-check/src/policy.rs::MIGRATION_EXCEPTIONS` were
+    reclassified as `ADAPTER_ALLOWLIST` entries under an expanded
+    ADR §17 native-escape-hatch reading:
+      - `wasmos-artifact-service-host` — native wasmtime satisfier
+        for `host:artifact-service@0.2.0` (ADR-0028). Uses
+        `wasmtime::component::bindgen!` to generate host trait
+        impls that register on a `wasmtime::component::Linker<T>`
+        at install time. Migrating it off wasmtime would mean
+        ceasing to satisfy the WIT interface through wasmtime's
+        host-trait machinery.
+      - `host-wamr` — same shape for `host:wamr/runtime@0.1.0`.
+    A consumer wanting the same host interface *through* the
+    abstraction registers it via `HostImports` + `HostCall`
+    (Phase 4-unblocker); both paths coexist. The
+    ADAPTER_ALLOWLIST module docs grew a third bullet
+    ("native wasmtime satisfier") to codify the pattern so
+    future WIT-bindgen-based host satisfiers land there directly
+    rather than getting flagged as migration debt. This makes
+    `MIGRATION_EXCEPTIONS` accurately trend to zero — a native
+    satisfier that can never migrate would otherwise stall the
+    drain metric forever. `MIGRATION_EXCEPTIONS` count: 14 → 12.
+    ADAPTER_ALLOWLIST count: 5 → 7. dep-check test still passes
+    22/22. First move of Phase 4.
 - **Phase 7** — Differential testing across LTS + edge.
 
 ## Consequences
