@@ -1,0 +1,24 @@
+{
+  "name": "@tegmentum/wasmos-browser-canvas",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "JS implementation of browser:canvas@0.1.0 — the WIT interface landed in wasmos wit/deps/browser-canvas. Provides a browser backend (delegates to real DOM) and a Node polyfill (in-memory pixel-buffer emulator + globalThis.document / HTMLCanvasElement shim for Emscripten wasm modules that probe the DOM at load time).",
+  "license": "MIT OR Apache-2.0",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./browser": "./src/browser.ts",
+    "./node": "./src/node.ts",
+    "./node-globals": "./src/node-globals.ts",
+    "./generated": "./src/generated/browser-canvas.impl.mjs"
+  },
+  "scripts": {
+    "regenerate": "bash scripts/regenerate-bindings.sh",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  }
+}
