@@ -612,6 +612,31 @@ skeleton is:
     subcommand's exit + stdout markers (4 tests, all pass).
     Truthful adapter output verified on both LTS and edge:
     31/31 conformance checks pass under both.
+  - **Phase 4.3 (2026-08-27, design landed; execution as Phase
+    4.3.a): `SqlService` extraction design.** Full design note at
+    `docs/design/runtime-abstraction/phase-4-3-sql-service-extraction.md`.
+    Two key findings: (1) `projections` + `procedures` are ALREADY
+    extracted to `wasmos-sql-types` (the wasmos-runtime `projections.rs`
+    + `procedures.rs` files are re-export shims added by earlier
+    slice work); (2) the true blocker is `SqlService.extensions:
+    Vec<Arc<ExtensionInstance>>` — `ExtensionInstance` holds
+    `Mutex<wasmtime::Store<SqlHostServices>>` and `SqlHostServices`
+    impls `ducklink_runtime::extension::ExtensionServices`, both
+    real wasmtime consumers. **Decision:** trait-inject
+    `ExtensionInstance` behind a new `SqlExtensionLifecycle` trait
+    in the extracted `wasmos-sql` crate; concrete
+    `ExtensionInstance` stays in `wasmos-runtime` alongside its
+    wasmtime + ducklink deps and gets a
+    `impl SqlExtensionLifecycle for ExtensionInstance` block.
+    SqlService's `Vec<Arc<ExtensionInstance>>` becomes
+    `Vec<Arc<dyn SqlExtensionLifecycle>>` — every existing
+    `register_extension(concrete)` call site continues to work via
+    the `Arc<T>: Arc<dyn Trait>` coercion. Scope for 4.3.a:
+    ~2200 lines moved (7 files in `src/sql/`); no wasmtime
+    references leave `wasmos-runtime`. Drain effect: 2 exceptions
+    (`wasmos-chronos-e2e`, `wasmos-scheduler`) removed
+    immediately; `wasmos-capability-authority` waits on Phase
+    4.4 (`network_connect_grant.rs` disposition).
   - **Phase 4.2 (2026-08-27): transitive-consumer coupling
     inventory.** Companion audit to Phase 0 focused on the 7
     transitive consumers on `MIGRATION_EXCEPTIONS`. Per-consumer
