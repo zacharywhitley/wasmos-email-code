@@ -24,6 +24,13 @@
 //!   wanting the same host interface through the abstraction
 //!   registers it via `wasmos_runtime_api::HostImports` +
 //!   `HostCall` instead. Both paths coexist.
+//! - The crate is a *runtime host* — a binary whose main entry
+//!   point instantiates `wasmos-runtime` and exposes a control
+//!   surface on top (`wasmos-daemon` today; future long-running
+//!   or embed-in-existing-process hosts). Same shape as the
+//!   `-cli`: architecturally identical to "drives the runtime."
+//!   Can't migrate off wasmos-runtime without ceasing to be a
+//!   wasmos-runtime host.
 //!
 //! Adding for any other reason is an architectural regression the
 //! CI check EXISTS to catch.
@@ -103,6 +110,17 @@ pub const ADAPTER_ALLOWLIST: &[&str] = &[
     // stall the drain metric forever).
     "wasmos-artifact-service-host",
     "host-wamr",
+    // Phase 4.5 runtime host (2026-08-28): the wasmos-daemon binary
+    // is a runtime host — its `main.rs` boots wasmos-runtime via
+    // `wasmos_runtime::bootstrap::init` and exposes an
+    // HTTP-over-Unix-socket procedure surface for operator commands.
+    // Same architectural role as `wasmos-runtime-cli`
+    // (Phase 9): a binary that INSTANTIATES the runtime. The daemon
+    // can't migrate off wasmos-runtime without ceasing to be a
+    // wasmos-runtime daemon; consumers who want a different runtime
+    // build one against the abstraction (Phase 4-unblocker), not
+    // by refactoring the daemon.
+    "wasmos-daemon",
     // Future entries:
     // - "wasmos-runtime-wasmtime-native"  when ADR §17 escape hatch lands
 ];
@@ -144,6 +162,9 @@ pub const MIGRATION_EXCEPTIONS: &[&str] = &[
     // to `wasmos-runtime`'s own `tests/` tree because it uses
     // wasmos-runtime internals (`HostState`, `host_invocation`,
     // `host_network`) that have no portable equivalent yet.
+    // Phase 4.5 (2026-08-28): `wasmos-daemon` RECLASSIFIED to
+    // ADAPTER_ALLOWLIST above as a runtime host — see the
+    // "Phase 4.5 runtime host" block for the rationale.
     // Phase 4.3.a (2026-08-28): the following drains landed
     // simultaneously:
     //   * `wasmos-chronos-e2e` and `wasmos-scheduler` — both
@@ -159,6 +180,5 @@ pub const MIGRATION_EXCEPTIONS: &[&str] = &[
     //     counts. `cargo build -p wasmos-chronos` never built
     //     wasmtime anyway; the previous scan was over-eager.
     //   See `docs/design/runtime-abstraction/phase-4-3-sql-service-extraction.md`.
-    "wasmos-daemon",
     "wasmos-girder-continuity",
 ];

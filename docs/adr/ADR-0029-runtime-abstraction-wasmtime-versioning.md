@@ -612,6 +612,32 @@ skeleton is:
     subcommand's exit + stdout markers (4 tests, all pass).
     Truthful adapter output verified on both LTS and edge:
     31/31 conformance checks pass under both.
+  - **Phase 4.5 (2026-08-28): `wasmos-daemon` reclassified.**
+    Same shape as Phase 4.1's native-satisfier reclassification
+    and the Phase 9 CLI allowlist entry: the daemon is a
+    *runtime host*. Its `main.rs` boots wasmos-runtime via
+    `wasmos_runtime::bootstrap::init` and exposes an
+    HTTP-over-Unix-socket procedure surface for operator
+    commands. It can't migrate off wasmos-runtime without
+    ceasing to be a wasmos-runtime daemon; consumers who want a
+    different runtime build one against the abstraction (Phase
+    4-unblocker), not by refactoring the daemon. Investigation
+    ruled out audit-subsystem extraction as the drain lever
+    because `bootstrap::init`, `System`, and `SystemState` are
+    the daemon's real coupling — extracting audit_boot alone
+    would only decouple the daemon's audit path, not drop its
+    wasmos-runtime dep. Instead moved to `ADAPTER_ALLOWLIST`
+    with a fourth eligibility bullet added to the policy
+    module-header docs: "runtime host" now stands alongside
+    runtime adapter / architectural infrastructure / native
+    wasmtime satisfier. `MIGRATION_EXCEPTIONS`: 7 → 6. Only
+    remaining transitive: `wasmos-girder-continuity` (external
+    via girder-runtime, Phase 4.6). Observed wasmtime consumers
+    per the scan: 14 (unchanged — the crate is still a
+    consumer, just now an allowlisted one). Every direct
+    consumer left on the list is a genuine per-crate migration
+    target: `adapter-{endive,js,wamr}`, `wasmos-component-manager`,
+    and `wasmos-runtime` (the root).
   - **Phase 4.4 (2026-08-28): `wasmos-capability-authority`
     drained.** Three integration tests dealt with:
       - `tests/capability_authority_projections.rs`,
