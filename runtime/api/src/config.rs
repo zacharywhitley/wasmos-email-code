@@ -55,6 +55,53 @@ pub struct RuntimeConfig {
     /// Default is [`ProfilingStrategy::None`] which produces no
     /// profiling output.
     pub profiling: ProfilingStrategy,
+
+    /// Instance-allocation strategy. Runtimes that declare the
+    /// [`crate::capability::well_known::WASMOS_POOLING_ALLOCATOR`]
+    /// capability honour a `Pooling(_)` value; the default is
+    /// [`AllocationStrategy::OnDemand`] which every runtime supports.
+    pub allocation_strategy: AllocationStrategy,
+}
+
+/// Portable instance-allocation strategy — mirrors wasmtime's
+/// `InstanceAllocationStrategy` semantically. The default is
+/// [`AllocationStrategy::OnDemand`] which every runtime supports.
+/// `Pooling(_)` requires the runtime declare
+/// [`crate::capability::well_known::WASMOS_POOLING_ALLOCATOR`];
+/// runtimes that don't may honour it as OnDemand or reject at
+/// construction — the ADR §12 pattern applies.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum AllocationStrategy {
+    /// On-demand allocator — each Store creates and drops memories,
+    /// tables, and stacks as needed. Best for infrequent
+    /// instantiations. Adapter default; no configuration required.
+    #[default]
+    OnDemand,
+    /// Pre-allocated pool — better for high-throughput scenarios
+    /// where many instances are created and dropped. Caller supplies
+    /// pool caps.
+    Pooling(PoolingConfig),
+}
+
+/// Portable pooling-allocator caps. Every field is `Option<_>` —
+/// unset fields inherit the runtime's default. Only a subset of
+/// wasmtime's `PoolingAllocationConfig` knobs is modelled here (the
+/// three most inventory-motivated per Phase 0 — girder configures
+/// all three); tuning that needs additional knobs drops through to
+/// the ADR §17 native escape hatch until a workload asks for
+/// more.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PoolingConfig {
+    /// Maximum concurrent component instances the pool holds. Maps
+    /// to wasmtime's `total_component_instances`.
+    pub max_component_instances: Option<u32>,
+    /// Maximum linear memories the pool holds. Maps to wasmtime's
+    /// `total_memories`.
+    pub max_memories: Option<u32>,
+    /// Per-memory size cap in bytes. Maps to wasmtime's
+    /// `max_memory_size`.
+    pub max_memory_bytes: Option<u64>,
 }
 
 /// Portable profiling strategy — mirrors wasmtime's

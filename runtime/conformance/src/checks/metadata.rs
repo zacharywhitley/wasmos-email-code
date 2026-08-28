@@ -15,6 +15,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     reports_wasi_p2_capability(runtime, report);
     reports_wasi_http_capability(runtime, report);
     reports_profiling_capability(runtime, report);
+    reports_pooling_allocator_capability(runtime, report);
 }
 
 fn reports_nonzero_api_version<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
@@ -106,6 +107,25 @@ fn reports_profiling_capability<R: Runtime>(runtime: &R, report: &mut Conformanc
         )
     };
     report.record("metadata.reports_profiling_capability", outcome);
+}
+
+fn reports_pooling_allocator_capability<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    // wasmos:pooling-allocator is optional. Runtimes that don't
+    // build the pooling-allocator feature (or have no equivalent
+    // pooling story) omit it; consumers who want pooling test
+    // upfront and pick a supported adapter.
+    let cap = wasmos_runtime_api::capability::well_known::WASMOS_POOLING_ALLOCATOR;
+    let outcome = if runtime.metadata().capabilities().contains(&cap) {
+        Outcome::Passed
+    } else {
+        Outcome::Skipped(
+            "runtime does not declare wasmos:pooling-allocator — permitted (optional)".to_string(),
+        )
+    };
+    report.record("metadata.reports_pooling_allocator_capability", outcome);
 }
 
 fn reports_wasi_p2_capability<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {

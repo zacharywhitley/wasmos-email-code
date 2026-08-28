@@ -49,6 +49,7 @@ wasmtime = { workspace = true, features = [
     "runtime",
     "gc",
     "gc-drc",
+    "pooling-allocator", # Phase 8d — backs wasmos:pooling-allocator
 ] }
 wasmtime-wasi = { workspace = true }
 # Phase 8a — wasi:http capability backing. Same pattern as the LTS

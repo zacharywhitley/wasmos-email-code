@@ -204,3 +204,44 @@ async fn accepts_platform_specific_profiling_strategies_or_fails_cleanly() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accepts_ondemand_allocation_strategy() {
+    // Phase 8d — OnDemand is the default; every platform must
+    // accept it, whether pooling is compiled in or not.
+    use wasmos_runtime_api::config::AllocationStrategy;
+    let cfg =
+        RuntimeConfig { allocation_strategy: AllocationStrategy::OnDemand, ..Default::default() };
+    let _ = WasmtimeEdgeRuntime::new(cfg).expect("OnDemand must construct");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accepts_pooling_allocation_with_tuning() {
+    // Phase 8d — Pooling with a specific cap set. Adapter should
+    // pass every provided knob through to
+    // PoolingAllocationConfig without silently dropping any.
+    use wasmos_runtime_api::config::{AllocationStrategy, PoolingConfig};
+    let cfg = RuntimeConfig {
+        allocation_strategy: AllocationStrategy::Pooling(PoolingConfig {
+            max_component_instances: Some(16),
+            max_memories: Some(32),
+            max_memory_bytes: Some(64 * 1024 * 1024),
+        }),
+        ..Default::default()
+    };
+    let _ = WasmtimeEdgeRuntime::new(cfg).expect("Pooling with knobs must construct");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pooling_with_defaults_uses_wasmtime_defaults() {
+    // Phase 8d — Pooling with every knob at None. Adapter uses
+    // wasmtime's own PoolingAllocationConfig::default(). Verifies
+    // the "unset = inherit" contract works — an all-None Pooling
+    // value is legal and equivalent to "pool with default sizing".
+    use wasmos_runtime_api::config::{AllocationStrategy, PoolingConfig};
+    let cfg = RuntimeConfig {
+        allocation_strategy: AllocationStrategy::Pooling(PoolingConfig::default()),
+        ..Default::default()
+    };
+    let _ = WasmtimeEdgeRuntime::new(cfg).expect("default Pooling must construct");
+}

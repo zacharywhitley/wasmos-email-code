@@ -13,8 +13,9 @@ use async_trait::async_trait;
 
 use wasmos_runtime_api::capability::well_known::{
     WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
-    WASMOS_EPOCH_INTERRUPTION, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASM_BULK_MEMORY,
-    WASM_COMPONENT_MODEL, WASM_EXCEPTIONS, WASM_GC, WASM_REFERENCE_TYPES, WASM_THREADS,
+    WASMOS_EPOCH_INTERRUPTION, WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS,
+    WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS, WASM_GC, WASM_REFERENCE_TYPES,
+    WASM_THREADS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -152,6 +153,32 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
     cfg.wasm_reference_types(true);
     cfg.wasm_gc(true);
 
+    // Phase 8d — instance-allocation strategy. Portable
+    // `wasmos_runtime_api::AllocationStrategy` maps to wasmtime's
+    // native `InstanceAllocationStrategy` here; every knob on the
+    // portable `PoolingConfig` maps to a specific wasmtime
+    // `PoolingAllocationConfig` setter. Unset (`None`) fields
+    // inherit wasmtime's default.
+    let alloc_strategy = match &config.allocation_strategy {
+        wasmos_runtime_api::config::AllocationStrategy::OnDemand => {
+            wasmtime::InstanceAllocationStrategy::OnDemand
+        }
+        wasmos_runtime_api::config::AllocationStrategy::Pooling(pc) => {
+            let mut pool = wasmtime::PoolingAllocationConfig::default();
+            if let Some(n) = pc.max_component_instances {
+                pool.total_component_instances(n);
+            }
+            if let Some(n) = pc.max_memories {
+                pool.total_memories(n);
+            }
+            if let Some(n) = pc.max_memory_bytes {
+                pool.max_memory_size(n as usize);
+            }
+            wasmtime::InstanceAllocationStrategy::Pooling(pool)
+        }
+    };
+    cfg.allocation_strategy(alloc_strategy);
+
     // Phase 8c — profiling strategy. Portable
     // `wasmos_runtime_api::ProfilingStrategy` maps to the wasmtime
     // native enum here; this is the one place wasmtime's own
@@ -210,6 +237,7 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_ASYNC, // Phase 2b — `add_to_linker_async`, `call_async`
         WASMOS_COMPILE_CACHE, // Phase 8b — try_load_from_cache + write_to_cache in compile_component
         WASMOS_EPOCH_INTERRUPTION, // Phase 6.2 — Store::set_epoch_deadline
+        WASMOS_POOLING_ALLOCATOR, // Phase 8d — Config::allocation_strategy from portable AllocationStrategy + PoolingConfig
         WASMOS_PROFILING, // Phase 8c — Config::profiler mapping from portable ProfilingStrategy
         WASMOS_RESOURCE_LIMITS, // Phase 6.1 — impl ResourceLimiter
         //
@@ -231,11 +259,10 @@ fn default_capabilities() -> RuntimeCapabilities {
         //   landed try_load_from_cache + write_to_cache using
         //   CompileOptions::cache_hint. Now declared in the enabled
         //   list above.
-        // - WASMOS_POOLING_ALLOCATOR — no consumer knob wires
-        //                       Config::allocation_strategy. Would
-        //                       need a RuntimeConfig::allocation
-        //                       field + adapter mapping.
-        //                       Re-declare when wired.
+        // - WASMOS_POOLING_ALLOCATOR: was here through Phase 7;
+        //   Phase 8d landed a portable AllocationStrategy enum in
+        //   the api crate + Config::allocation_strategy mapping in
+        //   build_engine. Now declared in the enabled list above.
         // - WASMOS_PROFILING: was here through Phase 7; Phase 8c
         //   landed a portable ProfilingStrategy enum in the api
         //   crate + Config::profiler mapping in build_engine. Now

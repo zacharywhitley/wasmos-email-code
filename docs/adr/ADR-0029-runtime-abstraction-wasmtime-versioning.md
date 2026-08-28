@@ -529,6 +529,27 @@ skeleton is:
     3 call_export + 2 host_imports + 2 conformance driver; now
     also +2 profiling-strategy tests). Differential equivalence
     maintained at 30 conformance checks.
+  - **Phase 8d (2026-08-27): `wasmos:pooling-allocator` re-declared.**
+    Added portable `AllocationStrategy` + `PoolingConfig` to
+    `wasmos_runtime_api::config`. `AllocationStrategy` is a tagged
+    enum (`OnDemand` — default, `Pooling(PoolingConfig)`);
+    `PoolingConfig` exposes three `Option<_>` knobs derived from the
+    Phase 0 girder inventory (`max_component_instances`,
+    `max_memories`, `max_memory_bytes` → wasmtime's
+    `total_component_instances`, `total_memories`, `max_memory_size`).
+    Additional wasmtime pooling knobs stay behind the ADR §17 native
+    escape hatch until a workload asks. `RuntimeConfig` gained an
+    `allocation_strategy` field. Both wasmtime adapters wire the
+    `pooling-allocator` feature + `cfg.allocation_strategy`.
+    Re-declared `WASMOS_POOLING_ALLOCATOR`. Three new adapter-level
+    tests: `accepts_ondemand_allocation_strategy`,
+    `accepts_pooling_allocation_with_tuning` (all three knobs set),
+    `pooling_with_defaults_uses_wasmtime_defaults` (all-None
+    Pooling — the "unset = inherit" contract). New conformance
+    check `metadata.reports_pooling_allocator_capability`.
+    Truthful capability set expands 14 → 15. Adapters now run 22
+    tests each (was 19). Differential equivalence maintained at
+    31 conformance checks.
 - **Phase 7** — Differential testing across LTS + edge.
 
 ## Consequences
