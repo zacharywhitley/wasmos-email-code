@@ -35,6 +35,7 @@ use crate::report::{ConformanceReport, Outcome};
 pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     add_component_produced_by_cargo_component_returns_s32_sum(runtime, report).await;
     sum_list_round_trips_a_list_of_s32_through_value_marshalling(runtime, report).await;
+    divide_round_trips_result_ok_and_err_arms(runtime, report).await;
 }
 
 /// Locate the built fixture wasm. `None` when the wasm hasn't been
@@ -300,5 +301,136 @@ async fn sum_list_round_trips_a_list_of_s32_through_value_marshalling<R: Runtime
     report.record(
         "cargo_component_fixture.sum_list_round_trips_a_list_of_s32_through_value_marshalling",
         Outcome::Passed,
+    );
+}
+
+/// Exercises the abstraction's [`Value::Result`] marshalling on the
+/// return side by driving the fixture's `divide(s32, s32) ->
+/// result<s32, string>` export through two sub-cases in one
+/// instantiation: an Ok arm and an Err arm. First positive-path
+/// check to touch a tagged-return type (option/result/variant) —
+/// complements `sum-list` which covered a compound *argument* type.
+async fn divide_round_trips_result_ok_and_err_arms<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let Some(path) = fixture_wasm_path() else {
+        report.record(
+            "cargo_component_fixture.divide_round_trips_result_ok_and_err_arms",
+            Outcome::Skipped(
+                "fixture wasm not on disk. Build it with: `cargo component build -p \
+                 wasmos-runtime-fixture-add --release`."
+                    .to_string(),
+            ),
+        );
+        return;
+    };
+
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => Bytes::from(b),
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.divide_round_trips_result_ok_and_err_arms",
+                Outcome::Failed(format!(
+                    "failed to read fixture wasm at {}: {e}",
+                    path.display(),
+                )),
+            );
+            return;
+        }
+    };
+
+    let compiled = match runtime
+        .compile_component(
+            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            CompileOptions::default(),
+        )
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.divide_round_trips_result_ok_and_err_arms",
+                Outcome::Failed(format!("compile_component failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    let mut instance = match runtime
+        .instantiate(&compiled, ExecutionContext::new())
+        .await
+    {
+        Ok(i) => i,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.divide_round_trips_result_ok_and_err_arms",
+                Outcome::Failed(format!("instantiate failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    // Sub-case 1 — happy divide. `20 / 4 = 5` returned as the Ok
+    // arm of the `result<s32, string>`. The abstraction encodes
+    // this as `Value::Result(Ok(Some(Box::new(Value::S32(5)))))` —
+    // Ok payload is `Some(_)` because the WIT declares a non-unit
+    // ok type; a bare `result` (unit both arms) would be
+    // `Ok(None)` / `Err(None)`.
+    let outcome_ok = match instance
+        .call_export("divide", &[Value::S32(20), Value::S32(4)])
+        .await
+    {
+        Ok(vals) => match vals.as_slice() {
+            [Value::Result(Ok(Some(inner)))] => match inner.as_ref() {
+                Value::S32(5) => None, // pass
+                other => Some(format!(
+                    "divide(20, 4) Ok payload = {other:?}, expected Value::S32(5)"
+                )),
+            },
+            [other] => Some(format!(
+                "divide(20, 4) returned {other:?}, expected Value::Result(Ok(Some(Value::S32(5))))"
+            )),
+            other => Some(format!("divide(20, 4) returned {other:?} — unexpected shape")),
+        },
+        Err(e) => Some(format!("call_export('divide', [20, 4]) failed: {e}")),
+    };
+    if let Some(msg) = outcome_ok {
+        report.record(
+            "cargo_component_fixture.divide_round_trips_result_ok_and_err_arms",
+            Outcome::Failed(msg),
+        );
+        return;
+    }
+
+    // Sub-case 2 — divide-by-zero. Err arm with the guest's fixed
+    // "division by zero" message. Encodes as
+    // `Value::Result(Err(Some(Box::new(Value::String("division by zero")))))`
+    // for the same reason as sub-case 1: Err type is non-unit
+    // (`string`), so the payload is `Some(_)`.
+    let outcome_err = match instance
+        .call_export("divide", &[Value::S32(7), Value::S32(0)])
+        .await
+    {
+        Ok(vals) => match vals.as_slice() {
+            [Value::Result(Err(Some(inner)))] => match inner.as_ref() {
+                Value::String(s) if s == "division by zero" => Outcome::Passed,
+                Value::String(other) => Outcome::Failed(format!(
+                    "divide(7, 0) Err message = {other:?}, expected \"division by zero\""
+                )),
+                other => Outcome::Failed(format!(
+                    "divide(7, 0) Err payload = {other:?}, expected Value::String(\"division by zero\")"
+                )),
+            },
+            [other] => Outcome::Failed(format!(
+                "divide(7, 0) returned {other:?}, expected Value::Result(Err(Some(Value::String(\"...\"))))"
+            )),
+            other => Outcome::Failed(format!("divide(7, 0) returned {other:?} — unexpected shape")),
+        },
+        Err(e) => Outcome::Failed(format!("call_export('divide', [7, 0]) failed: {e}")),
+    };
+    report.record(
+        "cargo_component_fixture.divide_round_trips_result_ok_and_err_arms",
+        outcome_err,
     );
 }

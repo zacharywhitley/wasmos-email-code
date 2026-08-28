@@ -21,14 +21,20 @@
 ///     [`Value::List`] with `Value::S32` elements. Wrap-around
 ///     summation (guest uses `iter().fold(0i32, i32::wrapping_add)`)
 ///     so overflow-safe under any input.
+///   - `divide(a: s32, b: s32) -> result<s32, string>` — division
+///     that surfaces divide-by-zero as `err("division by zero")`.
+///     Exercises [`Value::Result`] on the return side (both Ok and
+///     Err arms in the same check) plus [`Value::String`] via the
+///     Err payload. First fixture to touch a tagged-return type.
 ///
-/// Additional exports (records, variants, options, results,
-/// resources) land later phases as workloads justify — same
-/// grow-per-consumer discipline the `Runtime` trait itself follows.
+/// Additional exports (records, variants, options, resources) land
+/// later phases as workloads justify — same grow-per-consumer
+/// discipline the `Runtime` trait itself follows.
 package wasmos:runtime-fixture-add;
 
 /// The fixture world.
 world adder {
     export add: func(a: s32, b: s32) -> s32;
     export sum-list: func(items: list<s32>) -> s32;
+    export divide: func(a: s32, b: s32) -> result<s32, string>;
 }

@@ -59,6 +59,20 @@ mod component {
         fn sum_list(items: Vec<i32>) -> i32 {
             items.into_iter().fold(0i32, i32::wrapping_add)
         }
+
+        /// Integer division surfacing divide-by-zero as an `Err`
+        /// with a stable message string. `i32::MIN / -1` is the
+        /// other classic overflow case; `wrapping_div` produces
+        /// `i32::MIN` there (two's-complement wrap-around) rather
+        /// than panicking, matching the wrapping-arithmetic
+        /// discipline used elsewhere in this fixture.
+        fn divide(a: i32, b: i32) -> Result<i32, String> {
+            if b == 0 {
+                Err("division by zero".to_string())
+            } else {
+                Ok(a.wrapping_div(b))
+            }
+        }
     }
 
     bindings::export!(Component with_types_in bindings);

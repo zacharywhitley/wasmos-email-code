@@ -656,6 +656,21 @@ skeleton is:
     round-trip. Conformance suite: 36 → 37 checks on both LTS
     and edge; differential maintained.
 
+    **Phase 3b follow-up (same day): result<s32, string>
+    round-trip.** Grew the `adder` world with a third export
+    `divide: func(a: s32, b: s32) -> result<s32, string>`;
+    guest returns `Ok(a.wrapping_div(b))` for `b != 0`, else
+    `Err("division by zero")`. New conformance check
+    `cargo_component_fixture.divide_round_trips_result_ok_and_err_arms`
+    exercises both arms in one instantiation:
+    `divide(20, 4) = Value::Result(Ok(Some(Value::S32(5))))`
+    and `divide(7, 0) = Value::Result(Err(Some(Value::String(
+    "division by zero"))))`. First positive-path check to
+    cover a tagged-return type — exercises both `Value::Result`
+    arms and `Value::String` payload marshalling in one check.
+    Conformance suite: 37 → 38 checks on both LTS and edge;
+    differential maintained.
+
     **Latent Phase 6.2 bug fixed alongside.** The Phase 3b
     check running after other epoch-timer-firing checks
     surfaced an overflow panic at
