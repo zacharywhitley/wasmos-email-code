@@ -1,0 +1,94 @@
+/// Minimal vendored WIT for the `browser:screen` surface —
+/// capability-scoped display information + orientation control.
+///
+/// Mirrors `wasi-polyfill/src/browser/screen.ts` ::
+/// `getBrowserScreenImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+package browser:screen;
+
+interface screen {
+    use browser:types/errors.{browser-error};
+
+    /// Current orientation type reported by
+    /// `screen.orientation.type`. Wire discriminants match the
+    /// Screen Orientation API's `OrientationType`.
+    enum orientation-type {
+        portrait-primary,
+        portrait-secondary,
+        landscape-primary,
+        landscape-secondary,
+    }
+
+    /// Orientation values accepted by `lock-orientation`. Superset of
+    /// `orientation-type` — includes the generic `any`, `natural`,
+    /// `landscape`, `portrait` locks the spec's
+    /// `ScreenOrientation.lock` accepts.
+    enum orientation-lock-type {
+        %any,
+        natural,
+        landscape,
+        portrait,
+        portrait-primary,
+        portrait-secondary,
+        landscape-primary,
+        landscape-secondary,
+    }
+
+    record screen-info {
+        /// Full screen width in CSS pixels.
+        width: u32,
+        /// Full screen height in CSS pixels.
+        height: u32,
+        /// Available width (excluding OS chrome).
+        avail-width: u32,
+        /// Available height (excluding OS chrome).
+        avail-height: u32,
+        /// Color depth in bits per pixel.
+        color-depth: u32,
+        /// Pixel depth in bits per pixel.
+        pixel-depth: u32,
+        /// `window.devicePixelRatio`.
+        device-pixel-ratio: f64,
+        /// Current orientation type. Defaults to `landscape-primary`
+        /// on hosts that don't expose `screen.orientation`.
+        orientation: orientation-type,
+        /// Current orientation angle in degrees.
+        orientation-angle: u32,
+    }
+
+    /// Orientation-change event surfaced by the polyfill's internal
+    /// queue.
+    record orientation-change-event {
+        %type: orientation-type,
+        angle: u32,
+        /// Unix-epoch milliseconds when the change was recorded.
+        timestamp-ms: u64,
+    }
+
+    /// Whether the host exposes `screen` at all.
+    is-supported: func() -> bool;
+
+    /// Whether the host exposes `screen.orientation`.
+    is-orientation-supported: func() -> bool;
+
+    /// Snapshot the current screen info.
+    get-info: func() -> result<screen-info, browser-error>;
+
+    /// Read the current orientation type + angle.
+    get-orientation: func() -> result<orientation-change-event, browser-error>;
+
+    /// Lock the screen orientation. Typically requires fullscreen.
+    lock-orientation: func(orientation: orientation-lock-type) -> result<_, browser-error>;
+
+    /// Release any active orientation lock.
+    unlock-orientation: func() -> result<_, browser-error>;
+
+    /// Drain up to `max-count` queued orientation-change events
+    /// (or every queued event when `max-count` is `None`). The
+    /// polyfill caps the queue at 20 events by default; oldest are
+    /// dropped when the cap is hit.
+    read-orientation-events: func(max-count: option<u32>) -> list<orientation-change-event>;
+
+    /// Report the current depth of the internal event queue.
+    get-queued-event-count: func() -> u32;
+}

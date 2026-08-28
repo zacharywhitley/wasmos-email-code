@@ -1,0 +1,80 @@
+/// Minimal vendored WIT for the `browser:broadcast-channel` surface —
+/// capability-scoped BroadcastChannel API bindings for cross-tab /
+/// cross-window messaging.
+///
+/// Mirrors `wasi-polyfill/src/browser/broadcast-channel.ts` ::
+/// `getBrowserBroadcastChannelImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Message shape
+///
+/// The browser's native `BroadcastChannel.postMessage` accepts any
+/// structured-clone-able value. WIT can't carry that, so this
+/// surface encodes messages as opaque UTF-8 strings — guests
+/// JSON-encode (or otherwise serialize) before `post-message`, and
+/// decode after `read-messages`. A future `browser:broadcast-channel`
+/// v2 could grow a byte variant if binary throughput becomes a
+/// bottleneck; today's guest workloads are dominated by JSON.
+package browser:broadcast-channel;
+
+interface broadcast-channel {
+    use browser:types/errors.{browser-error};
+
+    /// Opaque handle the polyfill returns from `create`. Not a
+    /// resource — the surface exposes no methods on the handle
+    /// beyond the free functions here.
+    type channel-handle = u64;
+
+    /// One message delivered to a channel. `origin` is the sender's
+    /// origin (same-origin only per BroadcastChannel's security
+    /// model); `timestamp-ms` is Unix-epoch milliseconds.
+    record broadcast-message {
+        data: string,
+        timestamp-ms: u64,
+        origin: string,
+    }
+
+    record channel-info {
+        handle: channel-handle,
+        name: string,
+        queued-messages: u32,
+    }
+
+    /// Whether the host exposes `BroadcastChannel`.
+    is-supported: func() -> bool;
+
+    /// Open a channel by name. Multiple `create` calls with the same
+    /// name yield distinct handles (matching the browser API); each
+    /// handle has its own receive queue.
+    ///
+    /// Polyfill caps at 20 channels by default (returns `busy`
+    /// beyond that) and optionally enforces an allow-list on channel
+    /// names (returns `denied` on mismatch).
+    create: func(name: string) -> result<channel-handle, browser-error>;
+
+    /// Close a channel and drop its queue. No-op on unknown handles.
+    close: func(handle: channel-handle) -> result<_, browser-error>;
+
+    /// Send a message on the channel. Delivered to every other
+    /// same-origin BroadcastChannel with the same name (including
+    /// other handles on this component, following the browser's
+    /// standard fan-out).
+    post-message: func(handle: channel-handle, message: string) -> result<_, browser-error>;
+
+    /// Drain up to `max-count` queued messages (or every queued
+    /// message when `max-count` is `None`). Queue is bounded at 100
+    /// by default; oldest are dropped when the cap is hit.
+    read-messages: func(
+        handle: channel-handle,
+        max-count: option<u32>,
+    ) -> result<list<broadcast-message>, browser-error>;
+
+    /// Snapshot a channel's name + queue depth.
+    get-info: func(handle: channel-handle) -> result<channel-info, browser-error>;
+
+    /// List every open handle.
+    get-channels: func() -> list<channel-handle>;
+
+    /// Count of open channels.
+    get-channel-count: func() -> u32;
+}

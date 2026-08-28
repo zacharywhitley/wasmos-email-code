@@ -1,0 +1,60 @@
+/// Minimal vendored WIT for the `browser:storage` surface —
+/// capability-scoped key-value storage backed by IndexedDB.
+///
+/// Mirrors `wasi-polyfill/src/browser/storage.ts` ::
+/// `getBrowserStorageImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Semantics
+///
+/// - Keys are UTF-8 strings; values are opaque bytes (the polyfill
+///   layers `set-string` / `get-string` on top for text keys).
+/// - Each `set` may carry an optional TTL (milliseconds); on `get`
+///   an expired entry is deleted server-side and reported as absent.
+/// - The polyfill enforces a per-value size cap (default 10 MiB);
+///   oversized writes return `invalid-argument`.
+package browser:storage;
+
+interface storage {
+    use browser:types/errors.{browser-error};
+
+    /// Summary returned by `size`.
+    record storage-size {
+        /// Number of live entries.
+        count: u64,
+        /// Total value bytes across live entries.
+        bytes: u64,
+    }
+
+    /// Fetch a value by key. `None` means the key is absent (either
+    /// never set, deleted, or TTL-expired).
+    get: func(key: string) -> result<option<list<u8>>, browser-error>;
+
+    /// Fetch a value and decode it as UTF-8. Absent → `None`.
+    get-string: func(key: string) -> result<option<string>, browser-error>;
+
+    /// Store bytes under `key`. `ttl-ms` is optional; when set, the
+    /// entry auto-expires after that many milliseconds.
+    set: func(key: string, value: list<u8>, ttl-ms: option<u64>) -> result<_, browser-error>;
+
+    /// Store a UTF-8 string under `key`. Same TTL contract as `set`.
+    set-string: func(key: string, value: string, ttl-ms: option<u64>) -> result<_, browser-error>;
+
+    /// Delete a key. Returns `true` iff the key existed (matches the
+    /// polyfill's boolean return); `false` for absent keys.
+    /// Named `remove` because `delete` is a reserved word in
+    /// Rust and several other bindgen targets.
+    remove: func(key: string) -> result<bool, browser-error>;
+
+    /// Check whether a key exists (and hasn't TTL-expired).
+    has: func(key: string) -> result<bool, browser-error>;
+
+    /// Enumerate every key. Ordering follows IndexedDB's key order.
+    keys: func() -> result<list<string>, browser-error>;
+
+    /// Delete every entry in the store.
+    clear: func() -> result<_, browser-error>;
+
+    /// Report entry count + total bytes.
+    size: func() -> result<storage-size, browser-error>;
+}

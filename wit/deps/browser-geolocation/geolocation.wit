@@ -1,0 +1,96 @@
+/// Minimal vendored WIT for the `browser:geolocation` surface —
+/// capability-scoped Geolocation API bindings.
+///
+/// Mirrors `wasi-polyfill/src/browser/geolocation.ts` ::
+/// `getBrowserGeolocationImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// The polyfill enforces:
+/// - Secure context (HTTPS) required.
+/// - Native geolocation-permission prompt handled by the browser.
+/// - `PERMISSION_DENIED` / `POSITION_UNAVAILABLE` / `TIMEOUT` from
+///   the browser API are mapped into `browser-error` codes.
+package browser:geolocation;
+
+interface geolocation {
+    use browser:types/errors.{browser-error};
+    use browser:types/permissions.{permission-state};
+
+    /// Geographic coordinates. Optional-typed fields carry the
+    /// `null` values the native `GeolocationCoordinates` returns
+    /// when the underlying sensor doesn't produce them.
+    record geolocation-coordinates {
+        latitude: f64,
+        longitude: f64,
+        /// Meters above WGS-84 ellipsoid, or `None` when unavailable.
+        altitude: option<f64>,
+        /// Meters, 95% confidence radius.
+        accuracy: f64,
+        /// Meters of vertical accuracy, or `None`.
+        altitude-accuracy: option<f64>,
+        /// Degrees from true north, or `None`.
+        heading: option<f64>,
+        /// Meters per second, or `None`.
+        speed: option<f64>,
+    }
+
+    /// One position sample.
+    record geolocation-position {
+        coords: geolocation-coordinates,
+        /// Unix-epoch milliseconds when the sample was taken.
+        timestamp-ms: u64,
+    }
+
+    /// Options for `get-current-position` / `watch-position`. Mirror
+    /// the browser's `PositionOptions`.
+    record position-options {
+        enable-high-accuracy: option<bool>,
+        /// Maximum age of a cached position in milliseconds. `None`
+        /// disables caching (each request re-samples).
+        maximum-age-ms: option<u64>,
+        /// Timeout in milliseconds.
+        timeout-ms: option<u64>,
+    }
+
+    /// Opaque handle returned by `watch-position`.
+    type watch-handle = u64;
+
+    /// Event delivered to a watch handle. `position` on sensor
+    /// success, `error` on the browser's asynchronous error path.
+    variant position-event {
+        position(geolocation-position),
+        %error(browser-error),
+    }
+
+    /// Query the permission state without prompting.
+    query-permission: func() -> result<permission-state, browser-error>;
+
+    /// One-shot position fetch.
+    get-current-position: func(
+        options: option<position-options>,
+    ) -> result<geolocation-position, browser-error>;
+
+    /// Start watching. Returns a handle; use `read-watch` /
+    /// `poll-watch` to drain events, `clear-watch` to stop.
+    watch-position: func(
+        options: option<position-options>,
+    ) -> result<watch-handle, browser-error>;
+
+    /// Drain pending events, blocking on the polyfill side until at
+    /// least one arrives (or the watch is cleared). Empty list on
+    /// unknown or already-cleared handles.
+    read-watch: func(handle: watch-handle) -> list<position-event>;
+
+    /// Drain pending events without blocking. `not-found` on
+    /// unknown handles.
+    poll-watch: func(handle: watch-handle) -> result<list<position-event>, browser-error>;
+
+    /// Stop watching. Any pending `read-watch` calls resolve with
+    /// an empty list.
+    clear-watch: func(handle: watch-handle) -> result<_, browser-error>;
+
+    /// Stop every watch this component owns.
+    clear-all-watches: func();
+}
