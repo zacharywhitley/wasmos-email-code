@@ -1,0 +1,120 @@
+/// WIT for the browser Presentation API — show content on a
+/// second screen (Chromecast, AirPlay, wired display).
+///
+/// Designed from https://www.w3.org/TR/presentation-api/. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+package browser:presentation;
+
+interface presentation {
+    use browser:types/errors.{browser-error};
+
+    type request-handle = u64;
+    type connection-handle = u64;
+    type availability-handle = u64;
+
+    enum connection-state {
+        connecting,
+        connected,
+        closed,
+        terminated,
+    }
+
+    /// Close reason for `on-close`.
+    enum close-reason {
+        error,
+        closed,
+        wentaway,
+    }
+
+    /// Message body — text or binary (matches `PresentationConnection.send`).
+    variant presentation-message {
+        text(string),
+        binary(list<u8>),
+    }
+
+    record message-envelope {
+        message: presentation-message,
+        timestamp-ms: u64,
+    }
+
+    variant connection-event {
+        state-change(connection-state),
+        message(presentation-message),
+        close(close-reason-detail),
+    }
+
+    record close-reason-detail {
+        reason: close-reason,
+        message: string,
+    }
+
+    record connection-event-envelope {
+        connection: connection-handle,
+        event: connection-event,
+        timestamp-ms: u64,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Construct a `PresentationRequest` targeting one or more
+    /// URLs. The browser picks a display and loads the URL.
+    create-request: func(urls: list<string>) -> result<request-handle, browser-error>;
+
+    /// Ask the browser to prompt the user for a display + start a
+    /// connection. Returns the connection when the display is
+    /// picked. Requires a user gesture.
+    start: func(handle: request-handle) -> result<connection-handle, browser-error>;
+
+    /// Rejoin an existing presentation. `presentation-id` was
+    /// returned by an earlier `start`.
+    reconnect: func(
+        handle: request-handle,
+        presentation-id: string,
+    ) -> result<connection-handle, browser-error>;
+
+    /// Subscribe to display availability. The browser fires
+    /// `availability-change` events without needing `start`; guests
+    /// use these to hide / show the "cast" button.
+    get-availability: func(handle: request-handle) -> result<availability-handle, browser-error>;
+
+    /// Snapshot the current availability value.
+    is-available: func(handle: availability-handle) -> result<bool, browser-error>;
+
+    /// Drain queued availability-change events. Polyfill caps queue
+    /// at 50 by default.
+    read-availability-events: func(
+        handle: availability-handle,
+        max-count: option<u32>,
+    ) -> result<list<bool>, browser-error>;
+
+    /// Send a message on the connection.
+    send: func(
+        connection: connection-handle,
+        message: presentation-message,
+    ) -> result<_, browser-error>;
+
+    /// Close the connection (peer can `reconnect`).
+    close: func(connection: connection-handle) -> result<_, browser-error>;
+
+    /// Terminate the presentation (peer cannot reconnect;
+    /// display returns to idle).
+    terminate: func(connection: connection-handle) -> result<_, browser-error>;
+
+    get-connection-state: func(
+        connection: connection-handle,
+    ) -> result<connection-state, browser-error>;
+
+    /// Drain queued connection events (state change, message,
+    /// close). Polyfill caps queue at 200 by default.
+    read-events: func(
+        connection: connection-handle,
+        max-count: option<u32>,
+    ) -> result<list<connection-event-envelope>, browser-error>;
+
+    // ---------- Cleanup ----------
+
+    release-request:      func(handle: request-handle);
+    release-connection:   func(handle: connection-handle);
+    release-availability: func(handle: availability-handle);
+}

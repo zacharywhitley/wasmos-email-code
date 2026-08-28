@@ -1,0 +1,291 @@
+/// WIT for the browser WebRTC API — peer-to-peer connections,
+/// media tracks, and data channels.
+///
+/// Designed from https://www.w3.org/TR/webrtc/. No wasi-polyfill
+/// counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Scope
+///
+/// MVP covers the peer-connection lifecycle (offer / answer / ICE
+/// negotiation), track add/remove (media handles from `browser:media`),
+/// and data channels (create + send/receive + close). Advanced
+/// transceiver / RtpSender knob-tuning + stats + trickle-ICE
+/// restart are deferred; a follow-on `browser:webrtc-advanced`
+/// package can add them without touching this surface.
+package browser:webrtc;
+
+interface webrtc {
+    use browser:types/errors.{browser-error};
+
+    // ---------- Handles ----------
+
+    type peer-connection-handle = u64;
+    type data-channel-handle = u64;
+    type rtc-track-handle = u64;
+
+    // ---------- Enumerations ----------
+
+    /// SDP description type. `answer` includes the
+    /// `pranswer` provisional variant per the spec.
+    enum sdp-type {
+        offer,
+        pranswer,
+        answer,
+        rollback,
+    }
+
+    enum connection-state {
+        %new,
+        connecting,
+        connected,
+        disconnected,
+        failed,
+        closed,
+    }
+
+    enum ice-connection-state {
+        %new,
+        checking,
+        connected,
+        completed,
+        failed,
+        disconnected,
+        closed,
+    }
+
+    enum ice-gathering-state {
+        %new,
+        gathering,
+        complete,
+    }
+
+    enum signaling-state {
+        stable,
+        have-local-offer,
+        have-remote-offer,
+        have-local-pranswer,
+        have-remote-pranswer,
+        closed,
+    }
+
+    enum bundle-policy {
+        balanced,
+        max-compat,
+        max-bundle,
+    }
+
+    enum ice-transport-policy {
+        all,
+        relay,
+    }
+
+    enum data-channel-state {
+        connecting,
+        %open,
+        closing,
+        closed,
+    }
+
+    // ---------- Records ----------
+
+    /// TURN / STUN server descriptor.
+    record ice-server {
+        urls: list<string>,
+        username: option<string>,
+        credential: option<string>,
+    }
+
+    /// `RTCConfiguration`.
+    record configuration {
+        ice-servers: list<ice-server>,
+        bundle-policy: option<bundle-policy>,
+        ice-transport-policy: option<ice-transport-policy>,
+        /// ICE candidate-pool size (spec's `iceCandidatePoolSize`).
+        ice-candidate-pool-size: option<u16>,
+    }
+
+    /// Session description (SDP blob).
+    record session-description {
+        %type: sdp-type,
+        sdp: string,
+    }
+
+    /// One ICE candidate for `add-ice-candidate` /
+    /// `on-ice-candidate` events. `candidate = ""` signals
+    /// end-of-candidates.
+    record ice-candidate {
+        candidate: string,
+        sdp-mid: option<string>,
+        sdp-m-line-index: option<u32>,
+        username-fragment: option<string>,
+    }
+
+    /// Options for `create-offer` / `create-answer`.
+    record offer-answer-options {
+        ice-restart: option<bool>,
+        /// Voice activity detection.
+        voice-activity-detection: option<bool>,
+    }
+
+    /// Options for `create-data-channel`.
+    record data-channel-options {
+        ordered: option<bool>,
+        max-packet-life-time-ms: option<u32>,
+        max-retransmits: option<u32>,
+        protocol: option<string>,
+        negotiated: option<bool>,
+        id: option<u16>,
+    }
+
+    /// Snapshot of a peer connection's state.
+    record peer-info {
+        handle: peer-connection-handle,
+        signaling: signaling-state,
+        connection: connection-state,
+        ice-connection: ice-connection-state,
+        ice-gathering: ice-gathering-state,
+    }
+
+    /// One data-channel message. `binary` for `ArrayBuffer` data,
+    /// `text` for string data (browser distinguishes based on
+    /// `send` overload).
+    variant data-message {
+        text(string),
+        binary(list<u8>),
+    }
+
+    record data-message-envelope {
+        message: data-message,
+        timestamp-ms: u64,
+    }
+
+    /// One peer-connection event.
+    variant peer-event {
+        /// New local ICE candidate. Guests relay to the peer.
+        ice-candidate(ice-candidate),
+        /// Signaling state changed.
+        signaling-state-change(signaling-state),
+        /// Aggregate connection state changed.
+        connection-state-change(connection-state),
+        /// ICE-specific connection state.
+        ice-connection-state-change(ice-connection-state),
+        /// ICE-gathering state.
+        ice-gathering-state-change(ice-gathering-state),
+        /// A track from the remote side has been added; handle is
+        /// registered in the RTC track registry.
+        track(rtc-track-handle),
+        /// The peer opened a data channel.
+        data-channel(data-channel-handle),
+        /// The peer requests re-negotiation.
+        negotiation-needed,
+    }
+
+    record peer-event-envelope {
+        peer: peer-connection-handle,
+        event: peer-event,
+        timestamp-ms: u64,
+    }
+
+    // ---------- Feature detection ----------
+
+    is-supported: func() -> bool;
+
+    // ---------- Peer-connection lifecycle ----------
+
+    create-peer-connection: func(
+        config: option<configuration>,
+    ) -> result<peer-connection-handle, browser-error>;
+
+    close: func(peer: peer-connection-handle) -> result<_, browser-error>;
+
+    get-info: func(peer: peer-connection-handle) -> result<option<peer-info>, browser-error>;
+
+    // ---------- Offer / answer / ICE ----------
+
+    create-offer: func(
+        peer: peer-connection-handle,
+        options: option<offer-answer-options>,
+    ) -> result<session-description, browser-error>;
+
+    create-answer: func(
+        peer: peer-connection-handle,
+        options: option<offer-answer-options>,
+    ) -> result<session-description, browser-error>;
+
+    set-local-description: func(
+        peer: peer-connection-handle,
+        description: session-description,
+    ) -> result<_, browser-error>;
+
+    set-remote-description: func(
+        peer: peer-connection-handle,
+        description: session-description,
+    ) -> result<_, browser-error>;
+
+    /// `None` candidate signals end-of-candidates (matches spec's
+    /// `addIceCandidate(undefined)`).
+    add-ice-candidate: func(
+        peer: peer-connection-handle,
+        candidate: option<ice-candidate>,
+    ) -> result<_, browser-error>;
+
+    // ---------- Tracks (from browser:media) ----------
+
+    /// Add a media track from a `browser:media` MediaStream. Pass
+    /// the track's u64 handle. `stream-ids` associate the track
+    /// with logical streams (spec allows a track to belong to
+    /// multiple streams).
+    add-track: func(
+        peer: peer-connection-handle,
+        track: u64,
+        stream-ids: list<string>,
+    ) -> result<_, browser-error>;
+
+    remove-track: func(peer: peer-connection-handle, track: u64) -> result<_, browser-error>;
+
+    // ---------- Data channels ----------
+
+    create-data-channel: func(
+        peer: peer-connection-handle,
+        label: string,
+        options: option<data-channel-options>,
+    ) -> result<data-channel-handle, browser-error>;
+
+    get-data-channel-state: func(
+        channel: data-channel-handle,
+    ) -> result<data-channel-state, browser-error>;
+
+    /// Get the channel label + protocol + id metadata as a tuple:
+    /// `(label, protocol, id)`. `id` is `None` until the channel
+    /// completes negotiation.
+    get-data-channel-info: func(
+        channel: data-channel-handle,
+    ) -> result<tuple<string, string, option<u16>>, browser-error>;
+
+    /// Send bytes or text.
+    send-data: func(channel: data-channel-handle, message: data-message) -> result<_, browser-error>;
+
+    close-data-channel: func(channel: data-channel-handle) -> result<_, browser-error>;
+
+    /// Drain queued messages on a channel. Polyfill caps queue at
+    /// 1024 by default; oldest dropped on overflow.
+    read-data-messages: func(
+        channel: data-channel-handle,
+        max-count: option<u32>,
+    ) -> result<list<data-message-envelope>, browser-error>;
+
+    // ---------- Peer events ----------
+
+    /// Drain queued events for a peer connection.
+    read-events: func(
+        peer: peer-connection-handle,
+        max-count: option<u32>,
+    ) -> result<list<peer-event-envelope>, browser-error>;
+
+    // ---------- Cleanup ----------
+
+    release-peer:         func(handle: peer-connection-handle);
+    release-data-channel: func(handle: data-channel-handle);
+    release-track:        func(handle: rtc-track-handle);
+}

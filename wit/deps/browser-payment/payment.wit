@@ -1,0 +1,147 @@
+/// WIT for the browser Payment Request API — cross-processor
+/// payment ceremony (Apple Pay / Google Pay / basic-card / custom
+/// payment handlers).
+///
+/// Designed from https://www.w3.org/TR/payment-request/. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Scope
+///
+/// This surface covers the consumer side (`PaymentRequest.show`).
+/// The Payment Handler side (a webapp exposing itself AS a payment
+/// method via a service worker) is a separate, larger surface —
+/// deferred to a follow-on `browser:payment-handler` package.
+///
+/// # Trust model
+///
+/// - Requires a secure context (HTTPS).
+/// - `show` requires a user gesture.
+package browser:payment;
+
+interface payment {
+    use browser:types/errors.{browser-error};
+
+    /// Opaque handle for a live `PaymentRequest` (before `show`
+    /// resolves) or `PaymentResponse` (after).
+    type request-handle = u64;
+    type response-handle = u64;
+
+    /// Completion status passed to `complete`. Wire discriminants
+    /// match the spec's `PaymentComplete`.
+    enum payment-complete-status {
+        success,
+        fail,
+        %unknown,
+    }
+
+    /// One accepted payment method — `supported-methods` is a URL
+    /// identifier (`"https://apple.com/apple-pay"`,
+    /// `"https://google.com/pay"`, `"basic-card"`); `data` is a
+    /// method-specific JSON blob the browser hands to the handler.
+    record payment-method {
+        supported-methods: string,
+        data: option<string>,
+    }
+
+    /// Currency + value pair.
+    record payment-amount {
+        currency: string,
+        /// Decimal string, e.g. `"12.99"`.
+        value: string,
+    }
+
+    record payment-item {
+        label: string,
+        amount: payment-amount,
+        pending: option<bool>,
+    }
+
+    /// Shipping option a merchant offers.
+    record shipping-option {
+        id: string,
+        label: string,
+        amount: payment-amount,
+        selected: option<bool>,
+    }
+
+    /// Merchant-supplied payment details.
+    record payment-details {
+        total: payment-item,
+        display-items: option<list<payment-item>>,
+        shipping-options: option<list<shipping-option>>,
+        /// Free-form modifiers the browser matches by
+        /// method-identifier. Modeled as opaque JSON strings.
+        modifiers-json: option<string>,
+    }
+
+    /// Merchant options controlling what to collect.
+    record payment-options {
+        request-payer-name: option<bool>,
+        request-payer-email: option<bool>,
+        request-payer-phone: option<bool>,
+        request-shipping: option<bool>,
+        /// `"shipping"` / `"delivery"` / `"pickup"` — the browser
+        /// uses this to label the shipping section.
+        shipping-type: option<string>,
+    }
+
+    /// Address block returned in a payment response.
+    record contact-address {
+        country: string,
+        address-line: list<string>,
+        region: string,
+        city: string,
+        dependent-locality: string,
+        postal-code: string,
+        sorting-code: string,
+        organization: string,
+        recipient: string,
+        phone: string,
+    }
+
+    /// Response returned by `show`.
+    record payment-response {
+        handle: response-handle,
+        request-id: string,
+        method-name: string,
+        /// Method-specific response payload (JSON string).
+        details-json: string,
+        shipping-address: option<contact-address>,
+        shipping-option: option<string>,
+        payer-name: option<string>,
+        payer-email: option<string>,
+        payer-phone: option<string>,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Construct a `PaymentRequest`. Does not open UI — call
+    /// `show` to prompt.
+    create-request: func(
+        methods: list<payment-method>,
+        details: payment-details,
+        options: option<payment-options>,
+    ) -> result<request-handle, browser-error>;
+
+    /// True iff the browser thinks it can satisfy at least one of
+    /// the request's methods. Cheap; doesn't touch UI.
+    can-make-payment: func(handle: request-handle) -> result<bool, browser-error>;
+
+    /// Show the payment sheet and await the user's choice.
+    show: func(handle: request-handle) -> result<payment-response, browser-error>;
+
+    /// Abort a request the caller is showing. Fails if the sheet
+    /// is no longer visible.
+    abort: func(handle: request-handle) -> result<_, browser-error>;
+
+    /// Signal the outcome to the browser (which closes the sheet).
+    /// Must be called on every response.
+    complete: func(
+        response: response-handle,
+        status: payment-complete-status,
+    ) -> result<_, browser-error>;
+
+    release-request:  func(handle: request-handle);
+    release-response: func(handle: response-handle);
+}

@@ -1,0 +1,73 @@
+/// WIT for the browser Contact Picker API — user-picked address
+/// book access.
+///
+/// Designed from https://wicg.github.io/contact-api/. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Availability
+///
+/// Chromium on Android exposes this today; desktop and Firefox /
+/// Safari do not. Guests must handle `not-supported`.
+///
+/// # Trust model
+///
+/// Every call to `select` prompts the user with an OS-native
+/// contact picker; no persistent access. Requires a user gesture.
+package browser:contacts;
+
+interface contacts {
+    use browser:types/errors.{browser-error};
+
+    /// Contact property. Wire discriminants match the spec's
+    /// `ContactProperty` string enum.
+    enum contact-property {
+        name,
+        email,
+        tel,
+        address,
+        icon,
+    }
+
+    record contact-address {
+        country: option<string>,
+        address-line: list<string>,
+        region: option<string>,
+        city: option<string>,
+        dependent-locality: option<string>,
+        postal-code: option<string>,
+        sorting-code: option<string>,
+        organization: option<string>,
+        recipient: option<string>,
+        phone: option<string>,
+    }
+
+    /// One picked contact. Every field is optional — the browser
+    /// only fills the ones the caller requested via `properties`.
+    record contact-info {
+        name:    option<list<string>>,
+        email:   option<list<string>>,
+        tel:     option<list<string>>,
+        address: option<list<contact-address>>,
+        /// Icon bytes as returned by the browser. Optional.
+        icon:    option<list<list<u8>>>,
+    }
+
+    record select-options {
+        multiple: option<bool>,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Enumerate contact properties this browser knows about (a
+    /// subset of the spec's `contact-property` values may be
+    /// supported).
+    get-properties: func() -> result<list<contact-property>, browser-error>;
+
+    /// Show the picker. Requires a user gesture; returns the
+    /// picked contacts (empty list when the user cancelled).
+    select: func(
+        properties: list<contact-property>,
+        options: option<select-options>,
+    ) -> result<list<contact-info>, browser-error>;
+}
