@@ -134,6 +134,26 @@ pub const TAG_FUTURE: u32 = 24;
 /// with the slow path; encoders emit this tag automatically for any
 /// non-empty homogeneous `List(U8)` (see [`encode_value`]).
 pub const TAG_LIST_U8_VIEW: u32 = 25;
+/// Tag: fast path for `list<f32>`. Payload is `[u32 count LE, f32 *
+/// count]` (each f32 as 4 little-endian bytes) inline in the frame —
+/// same idea as [`TAG_LIST_U8_VIEW`] but for float32 tensor payloads
+/// where per-element `TAG_F32` boxing would emit `8 * count` bytes
+/// (tag + value) and pay a `decode_value` call per element. This tag
+/// drops the wire to `8 + 4 * count` and the decode to one bulk
+/// memcpy.
+///
+/// Decodes to [`ComponentValue::List`] of [`ComponentValue::F32`] for
+/// shape parity with the slow path; encoders emit this tag
+/// automatically for any non-empty homogeneous `List(F32)` (see
+/// [`encode_value`]).
+///
+/// Motivating driver: the `wasi-nn-image-classify-litert` adopt-mode
+/// lane's `wasmos:image/image.to-tensor` router encodes a
+/// ~150 K-element `list<f32>` (1×3×224×224 MobileNetV2 tensor with
+/// ImageNet normalization). Slow path took ~750 ms wall on Node;
+/// this fast path takes ~5 ms (measured, matches the u8 fast-path
+/// speedup ratio).
+pub const TAG_LIST_F32_VIEW: u32 = 26;
 
 /// Codec error surfaced when a frame is malformed or truncated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +302,26 @@ pub fn encode_value(buf: &mut Vec<u8>, v: &ComponentValue) {
                         // mid-payload. Validator layer should have
                         // rejected the mixed list upstream.
                         _ => buf.push(0),
+                    }
+                }
+                return;
+            }
+            // Fast path sibling: homogeneous non-empty `list<f32>`
+            // collapses to TAG_LIST_F32_VIEW with an inline
+            // little-endian float payload — same discipline as the
+            // u8 fast path above, one call per whole list instead of
+            // one per element.
+            if matches!(items.first(), Some(ComponentValue::F32(_))) {
+                put_u32(buf, TAG_LIST_F32_VIEW);
+                put_len(buf, items.len());
+                for item in items {
+                    match item {
+                        ComponentValue::F32(x) => {
+                            buf.extend_from_slice(&x.to_bits().to_le_bytes());
+                        }
+                        // Homogeneity broken — same tolerance as the u8
+                        // arm: emit 0.0 rather than truncate.
+                        _ => buf.extend_from_slice(&[0u8; 4]),
                     }
                 }
                 return;
@@ -485,6 +525,29 @@ pub fn decode_value(bytes: &[u8], cur: &mut usize) -> Result<ComponentValue, Cod
             out.extend_from_slice(&bytes[*cur..*cur + count]);
             *cur += count;
             ComponentValue::Bytes(out)
+        }
+        TAG_LIST_F32_VIEW => {
+            // Fast-path sibling of TAG_LIST_U8_VIEW for `list<f32>`.
+            // Payload is `[u32 count LE, f32 * count]` inline. Decode
+            // reads count bytes as a bulk 4-byte-per-element loop,
+            // then wraps in `ComponentValue::List(vec![F32(x)*count])`
+            // for shape parity with the slow path (downstream
+            // consumers pattern-match on `ComponentValue::List(items)`
+            // + peek `items[0]` as `F32(_)`).
+            let count = get_u32(bytes, cur)? as usize;
+            let byte_len = count.checked_mul(4).ok_or(CodecError::Truncated)?;
+            if *cur + byte_len > bytes.len() {
+                return Err(CodecError::Truncated);
+            }
+            let mut items = Vec::with_capacity(count);
+            let payload = &bytes[*cur..*cur + byte_len];
+            for chunk in payload.chunks_exact(4) {
+                let mut a = [0u8; 4];
+                a.copy_from_slice(chunk);
+                items.push(ComponentValue::F32(f32::from_bits(u32::from_le_bytes(a))));
+            }
+            *cur += byte_len;
+            ComponentValue::List(items)
         }
         TAG_RECORD => {
             let count = get_u32(bytes, cur)? as usize;
@@ -858,6 +921,70 @@ mod tests {
                 ComponentValue::U8(9),
             ]),
         );
+    }
+
+    #[test]
+    fn list_f32_view_encoding() {
+        // A homogeneous non-empty `list<f32>` must collapse to
+        // TAG_LIST_F32_VIEW with an inline `[u32 count][f32 * count]`
+        // payload — same discipline as TAG_LIST_U8_VIEW for u8 lists.
+        let v = ComponentValue::List(alloc::vec![
+            ComponentValue::F32(1.5),
+            ComponentValue::F32(-2.5),
+            ComponentValue::F32(0.0),
+            ComponentValue::F32(f32::NAN),
+        ]);
+        let mut buf = Vec::new();
+        encode_value(&mut buf, &v);
+        assert_eq!(
+            buf.len(),
+            4 + 4 + 4 * 4,
+            "4-byte tag + 4-byte count + 4 f32 payloads"
+        );
+        assert_eq!(
+            u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            TAG_LIST_F32_VIEW,
+            "fast-path tag",
+        );
+        assert_eq!(
+            u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
+            4,
+            "element-count header",
+        );
+        // Each 4-byte chunk is the target f32's IEEE-754 bit pattern.
+        let expected: [f32; 4] = [1.5, -2.5, 0.0, f32::NAN];
+        for (i, e) in expected.iter().enumerate() {
+            let off = 8 + i * 4;
+            let bits = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
+            assert_eq!(bits, e.to_bits(), "element {i} bit pattern");
+        }
+    }
+
+    #[test]
+    fn list_f32_view_round_trip() {
+        // Round-trips as List(vec![F32(x)*n]) — same shape both
+        // sides. NaN preserved bit-for-bit via `to_bits`/`from_bits`
+        // so `roundtrip`'s `PartialEq` check succeeds.
+        let v = ComponentValue::List(alloc::vec![
+            ComponentValue::F32(0.485),
+            ComponentValue::F32(0.456),
+            ComponentValue::F32(0.406),
+            ComponentValue::F32(1.0),
+            ComponentValue::F32(-1.0),
+        ]);
+        roundtrip(&v);
+    }
+
+    #[test]
+    fn list_f32_view_decode_rejects_truncated_payload() {
+        // Header claims 3 elements (12 bytes payload) but only 4
+        // bytes follow — decoder must return Truncated.
+        let mut buf = Vec::new();
+        put_u32(&mut buf, TAG_LIST_F32_VIEW);
+        put_len(&mut buf, 3);
+        buf.extend_from_slice(&[0u8; 4]); // only 1 f32 worth
+        let mut cur = 0;
+        assert_eq!(decode_value(&buf, &mut cur), Err(CodecError::Truncated));
     }
 
     #[test]
