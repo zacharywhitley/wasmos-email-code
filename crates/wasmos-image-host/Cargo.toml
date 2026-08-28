@@ -1,0 +1,57 @@
+[package]
+name = "wasmos-image-host"
+version = "0.1.0"
+edition = "2021"
+description = "Native wasmtime satisfier for wasmos:image@0.1.0 — pure-Rust image decode/resize/normalize/tensor-extract for guests running under wasmos or a bare wasmtime host binary."
+
+# WIT docstrings surfaced through `bindgen!` may contain code-adjacent
+# snippets (mathematical formulae, pseudo-code) that aren't Rust and
+# don't want to be compiled as doctests. Disable doctest discovery
+# rather than fence every WIT comment.
+[lib]
+doctest = false
+
+# ── Positioning ──────────────────────────────────────────────────────
+#
+# Layer-1 native host for the WIT at `wit/deps/wasmos-image/image.wit`.
+# The sibling JS satisfier in `packages/wasmos-image/` backs the same
+# surface with libvips (via sharp) in Node and canvas 2D in browsers;
+# this crate is what native wasmtime host binaries link against so
+# guests get the same primitive without a Node satisfier in-loop.
+#
+# ## Motivating driver
+#
+# `crates/executorch-native-host/` (and future ORT/TVM/LiteRT native
+# host binaries) loads composed wasi-nn artifacts. Once the composed
+# artifact imports wasmos:image/*, the host binary either registers
+# this crate on its wasmtime Linker or the artifact fails to
+# instantiate. First real caller is the wasi-nn-image-classify-*
+# family produced by `scripts/compose-wasi-nn-image-classify-*.sh`.
+#
+# ## Backend
+#
+# v0.1 uses the `image` crate (pure-Rust decode) + `image::imageops`
+# (pure-Rust resize). No system dependency, license-clean, portable
+# to any target the workspace already builds for.
+#
+# libvips FFI variant is a future feature flag — parity with the
+# Node/sharp backend for pixel-exact tests. Deferred until a caller
+# hits a divergence.
+
+[dependencies]
+wasmtime = { workspace = true, features = ["component-model", "runtime"] }
+anyhow = { workspace = true }
+
+# Pure-Rust image decode + resize. 0.25 is the current major line and
+# is already transitively in the workspace tree via downstream
+# consumers, so no new lock churn.
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "webp",
+    "bmp",
+    "tiff",
+] }
+
+[dev-dependencies]
+tempfile = "3"
