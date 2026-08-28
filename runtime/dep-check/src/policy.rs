@@ -136,8 +136,14 @@ pub const MIGRATION_EXCEPTIONS: &[&str] = &[
     "wasmos-runtime", // the root crate (`.`); Phase 4 top-of-list
     //
     // Transitive consumers (reach wasmtime through wasmos-runtime or
-    // girder-runtime). These auto-drain when their upstream migrates:
-    "wasmos-capability-authority",
+    // girder-runtime). These auto-drain when their upstream migrates.
+    // Phase 4.4 (2026-08-28): `wasmos-capability-authority` DRAINED
+    // here — the two `sql`-flavoured integration tests migrated to
+    // `wasmos-sql` (same dev-dep swap as Phase 4.3.a's scheduler
+    // + chronos-e2e); the `network_connect_grant.rs` test relocated
+    // to `wasmos-runtime`'s own `tests/` tree because it uses
+    // wasmos-runtime internals (`HostState`, `host_invocation`,
+    // `host_network`) that have no portable equivalent yet.
     // Phase 4.3.a (2026-08-28): the following drains landed
     // simultaneously:
     //   * `wasmos-chronos-e2e` and `wasmos-scheduler` — both

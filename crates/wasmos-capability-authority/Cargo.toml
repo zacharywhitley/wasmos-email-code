@@ -83,12 +83,20 @@ wit-bindgen = { workspace = true }
 wit-bindgen-rt = { workspace = true }
 
 [dev-dependencies]
-# Integration test drives `CALL wasmos.capabilities.*` through a
-# real SqlService::execute pipeline — same pattern as
-# `wasmos-component-manager`'s tests. Kept as a dev-dep only so
-# production consumers wire the other way (runtime → authority) once
-# boot wiring lands.
-wasmos-runtime = { path = "../.." }
+# Integration tests drive `CALL wasmos.capabilities.*` through a
+# real SqlService pipeline. ADR-0029 Phase 4.4 (2026-08-28):
+# migrated from `wasmos-runtime` (which transitively pulled
+# wasmtime through its production graph) to the extracted
+# `wasmos-sql` crate. Drains this crate's own MIGRATION_EXCEPTIONS
+# entry — its only wasmtime path was through this dev-dep, and
+# with the dev-dep-aware BFS from Phase 4.3.a, dev-deps of the
+# starting workspace member still count as reaching wasmtime.
+# The former `network_connect_grant.rs` test that used
+# `wasmos_runtime::internal::HostState` + `host_network::*` was
+# relocated to `wasmos-runtime`'s own `tests/` tree in the same
+# Phase 4.4 landing (those APIs are wasmos-runtime internals with
+# no portable equivalent yet).
+wasmos-sql = { workspace = true }
 # ADR-0025 S3 integration test observes the audit-record shape the
 # runtime-side `wasmos:host/network.connect` wiring emits. Only used
 # in tests — the crate's own `authority::CapabilityAuthority` already

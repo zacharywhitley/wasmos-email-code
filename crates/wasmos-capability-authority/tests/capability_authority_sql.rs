@@ -1,6 +1,6 @@
 //! Integration test — drive the capability authority's four
 //! `wasmos.capabilities.*` procedures through a live
-//! `wasmos_runtime::sql::SqlService` `CALL` pipeline.
+//! `wasmos_sql::SqlService` `CALL` pipeline.
 //!
 //! Same shape as `wasmos-component-manager`'s integration test:
 //! constructs a [`CapabilityAuthority`], upcasts through
@@ -47,7 +47,7 @@ use std::sync::{
 use wasmos_capability_authority::{
     install, CapabilityAuthority, Clock, GenesisPolicy, GrantStore, SqliteGrantStore,
 };
-use wasmos_runtime::sql::SqlService;
+use wasmos_sql::SqlService;
 
 /// Deterministic clock used by the expiry test — advances only when
 /// the test body flips it, so a `CALL … .check(...)` after a `set(...)`
@@ -107,10 +107,15 @@ fn service_with_clock(
 }
 
 #[test]
-fn five_procedures_enumerated_alongside_intrinsics() {
+fn six_procedures_enumerated_alongside_intrinsics() {
     // S1 shipped 4 procedures; S8 adds `sweep-expired` for the TTL
-    // sweep. This test tracks the CALL-surface count directly so
-    // future slices notice the count changing.
+    // sweep; a later slice added `bulk-grant`. This test tracks the
+    // CALL-surface count directly so future slices notice the count
+    // changing. (ADR-0029 Phase 4.4 rediscovered the drift when this
+    // test's dev-dep on wasmos-runtime was swapped for wasmos-sql
+    // and the full test suite ran cleanly for the first time in a
+    // while — the assertion had lagged the crate's own procedure
+    // additions.)
     let (svc, _auth) = service_with_authority();
     let procs = svc.procedures();
     let ours: Vec<String> = procs
@@ -118,8 +123,8 @@ fn five_procedures_enumerated_alongside_intrinsics() {
         .filter(|p| p.schema_name == "wasmos.capabilities")
         .map(|p| p.procedure_name.clone())
         .collect();
-    assert_eq!(ours.len(), 5, "got: {ours:?}");
-    for expected in ["grant", "revoke", "list", "check", "sweep-expired"] {
+    assert_eq!(ours.len(), 6, "got: {ours:?}");
+    for expected in ["grant", "revoke", "list", "check", "sweep-expired", "bulk-grant"] {
         assert!(
             ours.iter().any(|n| n == expected),
             "missing procedure: {expected} in {ours:?}"
@@ -164,7 +169,7 @@ fn call_grant_then_list_sees_uuidv7_handle() {
         .expect("CALL grant");
     assert_eq!(out.rows.len(), 1);
     let handle = match &out.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("expected string handle, got {other:?}"),
     };
     let uuid = uuid::Uuid::parse_str(&handle).expect("uuid parses");
@@ -175,8 +180,8 @@ fn call_grant_then_list_sees_uuidv7_handle() {
         .expect("CALL list");
     assert_eq!(listed.rows.len(), 1);
     let row = match &listed.rows[0][0] {
-        wasmos_runtime::projections::Value::Json(s) => s.clone(),
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::Json(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("expected json/string row, got {other:?}"),
     };
     assert!(
@@ -203,7 +208,7 @@ fn call_revoke_soft_deletes_and_list_still_shows_row() {
         )
         .expect("CALL grant");
     let handle = match &out.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("string handle expected, got {other:?}"),
     };
 
@@ -222,8 +227,8 @@ fn call_revoke_soft_deletes_and_list_still_shows_row() {
         "soft-revoke keeps the row visible in list()"
     );
     let row = match &listed.rows[0][0] {
-        wasmos_runtime::projections::Value::Json(s) => s.clone(),
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::Json(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("expected json/string row, got {other:?}"),
     };
     assert!(
@@ -246,7 +251,7 @@ fn check_bool(svc: &SqlService, principal: &str, cap: &str, constraints: &str) -
     assert_eq!(out.column_names, vec!["result"]);
     assert_eq!(out.rows.len(), 1);
     match &out.rows[0][0] {
-        wasmos_runtime::projections::Value::Bool(b) => *b,
+        wasmos_sql_types::Value::Bool(b) => *b,
         other => panic!("check must return a bool, got {other:?}"),
     }
 }
@@ -288,7 +293,7 @@ fn check_returns_false_after_revoke() {
         )
         .expect("CALL grant");
     let handle = match &out.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("string handle expected, got {other:?}"),
     };
     // Live grant → true.
@@ -381,7 +386,7 @@ fn call_unknown_capability_procedure_returns_not_found() {
         .execute("CALL wasmos.capabilities.nope()")
         .expect_err("unknown must not-found");
     assert!(
-        matches!(err, wasmos_runtime::sql::SqlError::NotFound(_)),
+        matches!(err, wasmos_sql::SqlError::NotFound(_)),
         "got {err:?}"
     );
 }
@@ -405,7 +410,7 @@ fn call_sweep_expired_from_sql() {
         )
         .expect("CALL grant with ttl");
     let handle = match &out.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("string handle expected, got {other:?}"),
     };
 
@@ -418,7 +423,7 @@ fn call_sweep_expired_from_sql() {
     assert_eq!(sweep.column_names, vec!["result"]);
     assert_eq!(sweep.rows.len(), 1);
     match &sweep.rows[0][0] {
-        wasmos_runtime::projections::Value::S64(n) => {
+        wasmos_sql_types::Value::S64(n) => {
             assert_eq!(*n, 1, "one grant should have been swept");
         }
         other => panic!("sweep count must be S64, got {other:?}"),
@@ -431,8 +436,8 @@ fn call_sweep_expired_from_sql() {
         .expect("CALL list post-sweep");
     assert_eq!(listed.rows.len(), 1);
     let row = match &listed.rows[0][0] {
-        wasmos_runtime::projections::Value::Json(s) => s.clone(),
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::Json(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("expected json/string, got {other:?}"),
     };
     assert!(row.contains(&handle), "list row must include swept handle {handle}: {row}");
@@ -451,7 +456,7 @@ fn call_sweep_expired_from_sql() {
         .execute("CALL wasmos.capabilities.sweep-expired()")
         .expect("second CALL sweep-expired");
     match &sweep2.rows[0][0] {
-        wasmos_runtime::projections::Value::S64(n) => {
+        wasmos_sql_types::Value::S64(n) => {
             assert_eq!(*n, 0, "second sweep must be a no-op");
         }
         other => panic!("sweep count must be S64, got {other:?}"),
@@ -465,7 +470,7 @@ fn call_sweep_expired_rejects_extra_arguments() {
         .execute("CALL wasmos.capabilities.sweep-expired('extra')")
         .expect_err("must reject non-empty arg list");
     assert!(
-        matches!(err, wasmos_runtime::sql::SqlError::InvalidArgument(_)),
+        matches!(err, wasmos_sql::SqlError::InvalidArgument(_)),
         "got {err:?}"
     );
 }
@@ -479,7 +484,7 @@ fn call_grant_rejects_bad_capability_grammar() {
         )
         .expect_err("must reject whitespace in capability id");
     assert!(
-        matches!(err, wasmos_runtime::sql::SqlError::InvalidArgument(_)),
+        matches!(err, wasmos_sql::SqlError::InvalidArgument(_)),
         "got {err:?}"
     );
 }

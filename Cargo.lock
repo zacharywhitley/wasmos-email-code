@@ -5469,7 +5469,7 @@ dependencies = [
  "wasmos-audit",
  "wasmos-capability",
  "wasmos-metrics",
- "wasmos-runtime",
+ "wasmos-sql",
  "wasmos-sql-types",
  "wasmos-workflow",
  "wit-bindgen 0.44.0",

@@ -612,6 +612,36 @@ skeleton is:
     subcommand's exit + stdout markers (4 tests, all pass).
     Truthful adapter output verified on both LTS and edge:
     31/31 conformance checks pass under both.
+  - **Phase 4.4 (2026-08-28): `wasmos-capability-authority`
+    drained.** Three integration tests dealt with:
+      - `tests/capability_authority_projections.rs`,
+        `tests/capability_authority_sql.rs` — imports migrated
+        from `wasmos_runtime::sql::*` +
+        `wasmos_runtime::projections::Value` to `wasmos_sql::*`
+        + `wasmos_sql_types::Value` (same pattern as Phase 4.3.a's
+        scheduler + chronos-e2e migrations).
+      - `tests/network_connect_grant.rs` — **relocated** from
+        `crates/wasmos-capability-authority/tests/` into
+        `wasmos-runtime`'s own `tests/` tree. The test uses
+        `wasmos_runtime::internal::HostState`,
+        `wasmos_runtime::host_invocation::InvocationScope`, and
+        `wasmos_runtime::host_network::*` — all wasmos-runtime
+        internals with no portable equivalent today (rewriting
+        it against `HostImports::register` + a portable
+        `HostCall` for `wasmos:host/network` was ruled a bigger
+        surgery than the disposition justified; Phase 4.2's
+        design note anticipated both options and this landing
+        picks the smaller). Zero import changes on the move —
+        external integration tests already use `wasmos_runtime::`
+        paths.
+    `wasmos-capability-authority`'s `[dev-dependencies]` swaps
+    `wasmos-runtime = { path = "../.." }` for
+    `wasmos-sql = { workspace = true }`. `MIGRATION_EXCEPTIONS`:
+    8 → 7. Observed wasmtime consumers per the scan: 15 → 14.
+    Remaining transitive consumers: `wasmos-daemon`
+    (production coupling to audit_boot + audit_secure_log +
+    bootstrap::init — Phase 4.5) and `wasmos-girder-continuity`
+    (external via girder-runtime — Phase 4.6).
   - **Phase 4.3.a (2026-08-28): `SqlService` extraction executed.**
     New crate `crates/wasmos-sql/` with 8 source files (~2200
     lines) moved verbatim from `src/sql/`: lib.rs (module wiring +
