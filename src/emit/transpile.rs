@@ -1571,9 +1571,11 @@ fn extract_wiring(bytes: &[u8]) -> Result<Wiring> {
                         // Each variant mints one new core func into
                         // this scope's core-func space. We record the
                         // freshly-allocated core-func index alongside
-                        // the intrinsic kind so future C3+ consumers
-                        // can dispatch. TODO(C3+): wire AsyncIntrinsic
-                        // emission.
+                        // the intrinsic kind so downstream consumers
+                        // can dispatch — wired at C6b via the
+                        // `CoreFuncProv::AsyncIntrinsic` arm of
+                        // `resolve_core_func_ref`, which delegates to
+                        // `emit_async_intrinsic_dispatch`.
                         entry @ (CanonicalFunction::BackpressureInc
                         | CanonicalFunction::BackpressureDec
                         | CanonicalFunction::TaskReturn { .. }
@@ -3256,8 +3258,9 @@ fn valtype_to_u8(v: wasmparser::ValType) -> u8 {
 /// Phase C — map a wasmparser `CanonicalFunction` async-intrinsic
 /// variant to the emitter-local `AsyncIntrinsicKind` + `CanonOptions`.
 /// Only the P3 intrinsic set is handled here; the caller filters other
-/// variants (Lift/Lower/Resource*/thread.*/…). The mapping is inert at
-/// C2 — no consumer yet. TODO(C3+): wire AsyncIntrinsic emission.
+/// variants (Lift/Lower/Resource*/thread.*/…). Consumed by C6b's
+/// `CoreFuncProv::AsyncIntrinsic` recording site (`resolve_core_func_ref`),
+/// which delegates to `emit_async_intrinsic_dispatch` at emit time.
 fn map_async_intrinsic(
     entry: CanonicalFunction,
 ) -> (AsyncIntrinsicKind, CanonOptions) {
