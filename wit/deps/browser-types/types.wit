@@ -1,0 +1,70 @@
+/// Shared taxonomy for the `browser:*` polyfill interfaces.
+///
+/// Mirrors the wasi-polyfill TypeScript surfaces
+/// (`wasi-polyfill/src/browser/types.ts`) so the WIT contract lines
+/// up 1:1 with what the polyfill emits. Every `browser:*` interface
+/// in this tree reuses these types instead of restating them, to
+/// keep the wire shape uniform across surfaces (fetch, clipboard,
+/// notifications, …).
+///
+/// Unversioned intentionally: wasi-polyfill emits import bundles
+/// keyed as `browser:<package>/<interface>` with no `@x.y.z`
+/// suffix, so downstream `browser:*` packages that `use` these
+/// types must also stay unversioned for jco's generated destructure
+/// to line up with the polyfill's output. See the note in
+/// `wit/deps/browser-console/console.wit`.
+package browser:types;
+
+/// Error taxonomy the polyfill's `BrowserError` shape carries. Wire
+/// format: kebab-case string labels — the polyfill's
+/// `BrowserErrorCode` enum uses the same lowercase-kebab discriminant
+/// strings, so the two ends line up without a translation layer.
+interface errors {
+    enum browser-error-code {
+        /// Permission or policy denial.
+        denied,
+        /// API not available in this environment.
+        not-supported,
+        /// Invalid argument provided.
+        invalid-argument,
+        /// Requested resource not found.
+        not-found,
+        /// Operation timed out.
+        timeout,
+        /// Operation was aborted.
+        aborted,
+        /// Network error occurred.
+        network,
+        /// Security violation (CSP, mixed content, cross-origin).
+        security,
+        /// Resource is busy or locked.
+        busy,
+        /// Operation requires main thread.
+        wrong-thread,
+        /// Operation requires secure context (HTTPS).
+        insecure-context,
+        /// Operation requires user gesture.
+        no-user-gesture,
+        /// Unknown error.
+        unknown,
+    }
+
+    /// Structured error carried across the polyfill boundary. `details`
+    /// is a JSON-encoded string when the polyfill produces one; guests
+    /// that need typed details layer their own decoding.
+    record browser-error {
+        code: browser-error-code,
+        message: string,
+        details: option<string>,
+    }
+}
+
+/// Permissions API vocabulary — mirrors the JS-side
+/// `PermissionState` shape (`granted` / `denied` / `prompt`).
+interface permissions {
+    enum permission-state {
+        granted,
+        denied,
+        prompt,
+    }
+}

@@ -1,0 +1,105 @@
+/// Minimal vendored WIT for the `browser:notifications` surface —
+/// capability-scoped system-notification display.
+///
+/// Mirrors `wasi-polyfill/src/browser/notifications.ts` ::
+/// `getBrowserNotificationsImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// The polyfill enforces:
+/// - Secure context (HTTPS) required.
+/// - `Notification.permission == 'granted'` before `show` succeeds.
+/// - The event-queue for each notification is bounded (256 events;
+///   oldest are dropped when a reader isn't draining).
+package browser:notifications;
+
+interface notifications {
+    use browser:types/errors.{browser-error};
+    use browser:types/permissions.{permission-state};
+
+    /// Opaque handle the polyfill hands out on `show`; guests pass
+    /// it back into `read-events` / `poll-events` / `close`. Not a
+    /// resource because the polyfill exposes no methods on the
+    /// handle beyond those four functions — a u64 keeps the wire
+    /// shape flat.
+    type notification-handle = u64;
+
+    enum notification-direction {
+        auto,
+        ltr,
+        rtl,
+    }
+
+    /// One action button attached to a notification.
+    record notification-action {
+        action: string,
+        title: string,
+        icon: option<string>,
+    }
+
+    record notification-options {
+        body: option<string>,
+        icon: option<string>,
+        badge: option<string>,
+        image: option<string>,
+        /// Tag for grouping / replacing prior notifications with the
+        /// same tag.
+        tag: option<string>,
+        /// Arbitrary caller-defined string carried by the browser
+        /// notification's `data` field. Guests that need structured
+        /// data JSON-encode it before passing.
+        data: option<string>,
+        dir: option<notification-direction>,
+        lang: option<string>,
+        /// Optional per-notification vibration pattern (ms) on
+        /// mobile.
+        vibrate: option<list<u32>>,
+        renotify: option<bool>,
+        require-interaction: option<bool>,
+        silent: option<bool>,
+        /// Optional shown-time (Unix-epoch milliseconds).
+        timestamp-ms: option<u64>,
+        actions: option<list<notification-action>>,
+    }
+
+    /// Events surfaced by an open notification. `error` carries the
+    /// standard browser-error taxonomy so callers can react
+    /// programmatically without parsing strings.
+    variant notification-event {
+        click,
+        close,
+        error(browser-error),
+        show,
+    }
+
+    /// Read the current permission state without prompting.
+    get-permission: func() -> result<permission-state, browser-error>;
+
+    /// Request permission from the user. Returns the resulting
+    /// state (`granted`, `denied`, or `prompt` if the user
+    /// dismissed).
+    request-permission: func() -> result<permission-state, browser-error>;
+
+    /// Show a notification. Requires `permission == granted`; returns
+    /// `denied` when the permission is missing. On success returns
+    /// a handle for subsequent event / close calls.
+    show: func(title: string, options: option<notification-options>)
+        -> result<notification-handle, browser-error>;
+
+    /// Read pending events, blocking on the polyfill side until at
+    /// least one arrives (or the notification closes). Returns an
+    /// empty list when the handle is unknown or already closed.
+    read-events: func(handle: notification-handle) -> list<notification-event>;
+
+    /// Read pending events without blocking. Returns
+    /// `not-found` for unknown handles.
+    poll-events: func(handle: notification-handle) -> result<list<notification-event>, browser-error>;
+
+    /// Close a notification and remove its handle. Any pending
+    /// `read-events` calls resolve with an empty list.
+    close: func(handle: notification-handle) -> result<_, browser-error>;
+
+    /// Close every notification this component has opened.
+    close-all: func();
+}

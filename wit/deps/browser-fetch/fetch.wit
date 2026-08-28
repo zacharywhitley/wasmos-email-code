@@ -1,0 +1,108 @@
+/// Minimal vendored WIT for the `browser:fetch` surface —
+/// capability-scoped HTTP client backed by the browser Fetch API.
+///
+/// Mirrors the polyfill entrypoint at
+/// `wasi-polyfill/src/browser/fetch.ts` :: `getBrowserFetchImports`.
+/// Unversioned per the note in `wit/deps/browser-console/console.wit`.
+package browser:fetch;
+
+/// One HTTP request → one response. Streaming bodies are deliberately
+/// out of scope; the polyfill buffers the full body server-side and
+/// returns it to the guest as bytes. Guests that need streaming will
+/// use a future `browser:fetch-streaming` surface.
+interface fetch {
+    use browser:types/errors.{browser-error};
+
+    /// HTTP method. Wire form matches the polyfill's `HttpMethod` union.
+    enum http-method {
+        get,
+        post,
+        put,
+        delete,
+        patch,
+        head,
+        options,
+    }
+
+    /// Credentials-mode enum. Same three-arm shape the Fetch spec
+    /// uses. `%include` uses the WIT keyword-escape prefix so the
+    /// wire discriminant stays `"include"` (matching the polyfill's
+    /// `credentials: 'include'` shape).
+    enum credentials-mode {
+        omit,
+        same-origin,
+        %include,
+    }
+
+    /// Cache-mode enum. Same shape the Fetch spec uses. `%default`
+    /// keeps the wire discriminant as the Fetch spec's `"default"`.
+    enum cache-mode {
+        %default,
+        no-store,
+        reload,
+        no-cache,
+        force-cache,
+    }
+
+    /// Redirect-mode enum. Same shape the Fetch spec uses. `%error`
+    /// keeps the wire discriminant as `"error"`.
+    enum redirect-mode {
+        follow,
+        %error,
+        manual,
+    }
+
+    /// Header list — ordered list of `(name, value)` pairs. Header
+    /// merging semantics stay on the polyfill side (native `Headers`
+    /// object treats duplicate names per spec).
+    type headers = list<tuple<string, string>>;
+
+    record fetch-request {
+        url: string,
+        method: option<http-method>,
+        headers: option<headers>,
+        body: option<list<u8>>,
+        /// Timeout in milliseconds. `None` uses the polyfill default
+        /// (30 000 ms).
+        timeout-ms: option<u32>,
+        credentials: option<credentials-mode>,
+        cache: option<cache-mode>,
+        redirect: option<redirect-mode>,
+        /// Referrer policy as the raw browser spec string (e.g.
+        /// `"strict-origin-when-cross-origin"`). Left unenumerated
+        /// here because the spec grows the vocabulary faster than
+        /// wire-shape churn is worth.
+        referrer-policy: option<string>,
+    }
+
+    record fetch-response {
+        status: u16,
+        status-text: string,
+        headers: headers,
+        /// Final URL after redirect follow.
+        url: string,
+        redirected: bool,
+        /// True iff `status` is in `[200, 300)`.
+        ok: bool,
+        body: list<u8>,
+    }
+
+    /// Perform an HTTP request. See the polyfill's `BrowserFetch.fetch`
+    /// for enforcement details (origin allow-list, response-size cap,
+    /// timeout).
+    fetch: func(request: fetch-request) -> result<fetch-response, browser-error>;
+
+    /// Convenience — `fetch({url, method: get, headers})`.
+    get: func(url: string, headers: option<headers>) -> result<fetch-response, browser-error>;
+
+    /// Convenience — `fetch({url, method: post, body, headers})`.
+    post: func(url: string, body: list<u8>, headers: option<headers>) -> result<fetch-response, browser-error>;
+
+    /// Convenience — `fetch({url, method: put, body, headers})`.
+    put: func(url: string, body: list<u8>, headers: option<headers>) -> result<fetch-response, browser-error>;
+
+    /// Convenience — `fetch({url, method: delete, headers})`. Named
+    /// `delete-request` because `delete` is a reserved word in Rust
+    /// and several other bindgen targets.
+    delete-request: func(url: string, headers: option<headers>) -> result<fetch-response, browser-error>;
+}

@@ -1,0 +1,58 @@
+/// Minimal vendored WIT for the `browser:clipboard` surface —
+/// capability-scoped clipboard read/write.
+///
+/// Mirrors `wasi-polyfill/src/browser/clipboard.ts` ::
+/// `getBrowserClipboardImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// The polyfill enforces:
+/// - Secure context (HTTPS) required.
+/// - Recent user-gesture required (unless the deployment set
+///   `requireUserGesture: false`).
+/// - Permission query available via `query-*-permission`.
+package browser:clipboard;
+
+interface clipboard {
+    use browser:types/errors.{browser-error};
+    use browser:types/permissions.{permission-state};
+
+    /// Supported MIME types for structured clipboard items. Matches
+    /// the polyfill's `ClipboardItemType` union.
+    enum clipboard-item-type {
+        text-plain,
+        text-html,
+        image-png,
+    }
+
+    /// One clipboard item. Text arms carry a UTF-8 string; the
+    /// image arm carries raw bytes.
+    variant clipboard-item {
+        text-plain(string),
+        text-html(string),
+        image-png(list<u8>),
+    }
+
+    /// Query the read permission (does not read the clipboard).
+    query-read-permission: func() -> result<permission-state, browser-error>;
+
+    /// Query the write permission (does not write the clipboard).
+    query-write-permission: func() -> result<permission-state, browser-error>;
+
+    /// Read the clipboard as plain text. Convenience for the
+    /// dominant case.
+    read-text: func() -> result<string, browser-error>;
+
+    /// Write plain text to the clipboard.
+    write-text: func(text: string) -> result<_, browser-error>;
+
+    /// Read structured items from the clipboard (text/plain,
+    /// text/html, image/png). Types the polyfill doesn't recognise
+    /// are dropped.
+    read: func() -> result<list<clipboard-item>, browser-error>;
+
+    /// Write structured items to the clipboard. One `ClipboardItem`
+    /// is created per element with the item's own MIME type.
+    write: func(items: list<clipboard-item>) -> result<_, browser-error>;
+}

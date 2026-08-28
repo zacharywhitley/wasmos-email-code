@@ -1,0 +1,43 @@
+/// Minimal vendored WIT for the `browser:vibration` surface —
+/// capability-scoped haptic feedback (Vibration API).
+///
+/// Mirrors `wasi-polyfill/src/browser/vibration.ts` ::
+/// `getBrowserVibrationImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+package browser:vibration;
+
+interface vibration {
+    use browser:types/errors.{browser-error};
+
+    /// Whether the host environment exposes `navigator.vibrate`.
+    is-supported: func() -> bool;
+
+    /// Trigger a vibration pattern. Element `i` at even index is a
+    /// vibration duration (ms); element at odd index is a pause
+    /// (ms). Returns `true` iff the platform accepted the request
+    /// (matches the browser API's boolean return).
+    ///
+    /// Polyfill enforces max single-duration, total-duration, and
+    /// pattern-length limits (defaults 10 s / 30 s / 100 elements);
+    /// oversized patterns return `invalid-argument`.
+    vibrate: func(pattern: list<u32>) -> result<bool, browser-error>;
+
+    /// Convenience for a single vibration.
+    vibrate-once: func(duration-ms: u32) -> result<bool, browser-error>;
+
+    /// Cancel any ongoing vibration (equivalent to `vibrate([0])`).
+    cancel: func() -> result<_, browser-error>;
+
+    /// Build a pulse pattern of `count` vibrations of `on-duration-ms`
+    /// each, separated by `off-duration-ms` pauses.
+    create-pulse-pattern: func(count: u32, on-duration-ms: u32, off-duration-ms: u32) -> list<u32>;
+
+    /// Build a standard SOS pattern (three short, three long, three
+    /// short — dot 100 ms, dash 300 ms).
+    create-sos-pattern: func() -> list<u32>;
+
+    /// Build a heartbeat pattern of `beats` double-pulses. Defaults
+    /// to 2 in the polyfill; callers wanting a different count pass
+    /// `Some(n)`.
+    create-heartbeat-pattern: func(beats: option<u32>) -> list<u32>;
+}

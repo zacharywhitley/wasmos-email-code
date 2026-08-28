@@ -1,0 +1,91 @@
+/// Minimal vendored WIT for the `browser:performance` surface —
+/// capability-scoped high-resolution timing + Performance API
+/// marks / measures / memory / navigation / resource entries.
+///
+/// Mirrors `wasi-polyfill/src/browser/performance.ts` ::
+/// `getBrowserPerformanceImports`. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+package browser:performance;
+
+interface performance {
+    use browser:types/errors.{browser-error};
+
+    /// One `performance.mark()` entry. `detail` is a JSON-encoded
+    /// string on the polyfill boundary (the browser API allows
+    /// arbitrary structured-clone data — WIT flattens to a string
+    /// so the wire shape stays stable).
+    record performance-mark {
+        name: string,
+        /// Milliseconds since `time-origin`.
+        start-time: f64,
+        detail: option<string>,
+    }
+
+    /// One `performance.measure()` entry.
+    record performance-measure {
+        name: string,
+        /// Milliseconds since `time-origin`.
+        start-time: f64,
+        duration-ms: f64,
+        detail: option<string>,
+    }
+
+    /// Chrome-only JS heap accounting. Every field is optional
+    /// because Firefox / Safari expose `performance.memory` as a
+    /// no-op. `None` on all three fields means "not exposed".
+    record memory-info {
+        used-js-heap-size: option<u64>,
+        total-js-heap-size: option<u64>,
+        js-heap-size-limit: option<u64>,
+    }
+
+    /// High-resolution timestamp — milliseconds since `time-origin`.
+    now: func() -> f64;
+
+    /// The page's time origin as Unix-epoch milliseconds.
+    time-origin: func() -> f64;
+
+    mark: func(name: string, detail: option<string>) -> result<performance-mark, browser-error>;
+
+    /// Fetch marks. `None` returns every mark; `Some(name)` filters
+    /// to marks with that name.
+    get-marks: func(name: option<string>) -> list<performance-mark>;
+
+    /// Clear marks. `None` clears every mark; `Some(name)` clears
+    /// only marks with that name.
+    clear-marks: func(name: option<string>);
+
+    /// Create a measure. `start-mark` / `end-mark` are mark names;
+    /// leaving both `None` measures from `time-origin` to `now()`.
+    measure: func(
+        name: string,
+        start-mark: option<string>,
+        end-mark: option<string>,
+        detail: option<string>,
+    ) -> result<performance-measure, browser-error>;
+
+    /// Fetch measures — same filter semantics as `get-marks`.
+    get-measures: func(name: option<string>) -> list<performance-measure>;
+
+    /// Clear measures — same filter semantics as `clear-marks`.
+    clear-measures: func(name: option<string>);
+
+    /// Return the Chrome-only JS memory snapshot, or `None` when the
+    /// host doesn't expose it.
+    get-memory-info: func() -> result<option<memory-info>, browser-error>;
+
+    /// Return the page's navigation-timing JSON blob, or `None` when
+    /// the host doesn't expose any navigation entry. JSON-encoded
+    /// because `PerformanceNavigationTiming` grows fields faster than
+    /// this WIT should churn.
+    get-navigation-timing: func() -> result<option<string>, browser-error>;
+
+    /// Return the resource-timing JSON blob for entries matching
+    /// `name` (or every entry when `None`). JSON-encoded for the
+    /// same forward-compat reason as `get-navigation-timing`.
+    get-resource-timing: func(name: option<string>) -> list<string>;
+
+    clear-resource-timings: func();
+
+    set-resource-timing-buffer-size: func(size: u32) -> result<_, browser-error>;
+}
