@@ -41,6 +41,37 @@
  * — calling twice is a no-op. Refuses to clobber an existing
  * `document` (returns `false` and leaves globalThis unchanged).
  *
+ * # What gets installed
+ *
+ * Verified against `@mediapipe/tasks-vision` v0.10 as the driver.
+ * MediaPipe boots successfully through
+ * `ImageClassifier.createFromOptions()` after this shim runs:
+ *
+ * - `document`, `window`, `self`, `location` — browser-runtime globals
+ * - `HTMLCanvasElement`, `OffscreenCanvas`, `ImageData`,
+ *   `CanvasRenderingContext2D`, `OffscreenCanvasRenderingContext2D`
+ * - `WebGLRenderingContext`, `WebGL2RenderingContext` — stub classes;
+ *   canvas.getContext('webgl') / ('webgl2') returns null so the
+ *   Emscripten runtime falls back cleanly to its non-GL codepath
+ * - `require` — CJS shim via `node:module.createRequire` so
+ *   Emscripten-glued CJS-style requires resolve against the current
+ *   package tree
+ * - `<script>` injection — `document.body.appendChild(script)` reads
+ *   the file at `script.src`, indirect-evals it in global scope,
+ *   then fires a `load` event. Sets `__dirname` + `__filename` in
+ *   the process before eval so Emscripten's dirname-relative wasm
+ *   locator works.
+ *
+ * # What isn't covered
+ *
+ * `MediaPipe.classify()` fails at
+ * `_emscripten_glActiveTexture: Cannot read properties of undefined`
+ * — MediaPipe uses WebGL for image PREPROCESSING even with a CPU
+ * inference delegate. Full unblock needs a real WebGL polyfill
+ * (`gl`/`headless-gl` from npm). That's out of scope of the pure-JS
+ * shim here; document it as a follow-on for callers who need to run
+ * classify() end-to-end.
+ *
  * @returns `true` on install, `false` if a `document` already
  *          existed and the shim was declined.
  */
@@ -51,13 +82,43 @@ export function installBrowserDomShim(): boolean {
     return false;
   }
 
+  // Canvas + 2D context + ImageData.
   g.HTMLCanvasElement = ShimCanvas as unknown as typeof HTMLCanvasElement;
   g.OffscreenCanvas = ShimCanvas as unknown as typeof OffscreenCanvas;
   g.ImageData = ShimImageData as unknown as typeof ImageData;
   g.CanvasRenderingContext2D = ShimContext2D as unknown as typeof CanvasRenderingContext2D;
   g.OffscreenCanvasRenderingContext2D =
     ShimContext2D as unknown as typeof OffscreenCanvasRenderingContext2D;
+
+  // WebGL stubs — canvas.getContext returns null for WebGL, but the
+  // GLOBAL classes must exist so `instanceof WebGLRenderingContext`
+  // checks in Emscripten's glue don't throw ReferenceError.
+  class ShimWebGLRenderingContext {}
+  class ShimWebGL2RenderingContext {}
+  g.WebGLRenderingContext = ShimWebGLRenderingContext;
+  g.WebGL2RenderingContext = ShimWebGL2RenderingContext;
+
+  // Browser-runtime globals.
   g.document = new ShimDocument() as unknown as Document;
+  g.window ??= globalThis;
+  g.self ??= globalThis;
+  g.location ??= { href: 'file:///', origin: 'file://' };
+
+  // CJS `require` — Emscripten-glued modules that get eval'd via the
+  // script-injection hook use `require()` for their sibling module
+  // resolution.
+  if (typeof g.require === 'undefined') {
+    // Lazy-require createRequire so this file stays ESM-loadable in
+    // environments without node:module.
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { createRequire } = require('node:module');
+      g.require = createRequire(import.meta.url);
+    } catch {
+      // best-effort; leave undefined if not in Node.
+    }
+  }
+
   g.__wasmosBrowserCanvasShimInstalled = true;
   return true;
 }
@@ -205,6 +266,121 @@ class ShimContext2D {
   }
 }
 
+/**
+ * `<script>` (and other) element shim. The load / error listener +
+ * `src`-setter combo mimics browser dynamic-script-injection loading.
+ * `document.body.appendChild(script)` triggers a file read + eval +
+ * synchronous `load` event.
+ */
+class ShimElement {
+  tagName: string;
+  style: Record<string, string> = {};
+  private _listeners: Record<string, Array<(evt: unknown) => void>> = {
+    load: [],
+    error: [],
+  };
+  private _attrs: Record<string, string> = {};
+  private _src: string | null = null;
+
+  constructor(tag: string) {
+    this.tagName = tag.toUpperCase();
+  }
+
+  addEventListener(ev: string, fn: (evt: unknown) => void): void {
+    if (!this._listeners[ev]) this._listeners[ev] = [];
+    this._listeners[ev].push(fn);
+  }
+
+  removeEventListener(ev: string, fn: (evt: unknown) => void): void {
+    if (this._listeners[ev]) {
+      this._listeners[ev] = this._listeners[ev].filter((f) => f !== fn);
+    }
+  }
+
+  appendChild<T>(c: T): T {
+    return c;
+  }
+
+  removeChild<T>(c: T): T {
+    return c;
+  }
+
+  setAttribute(k: string, v: string): void {
+    this._attrs[k] = v;
+    if (k === 'src' && this.tagName === 'SCRIPT') this._src = v;
+  }
+
+  getAttribute(k: string): string | null {
+    return this._attrs[k] ?? null;
+  }
+
+  set src(v: string) {
+    this._src = v;
+  }
+
+  get src(): string | null {
+    return this._src;
+  }
+
+  dispatchEvent(evt: { type: string; target?: unknown }): boolean {
+    const listeners = this._listeners[evt.type] || [];
+    for (const l of listeners) {
+      try {
+        l(evt);
+      } catch {
+        /* swallow */
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Read the file at `_src`, indirect-eval it in global scope so
+   * its top-level declarations become globals (matching browser
+   * `<script>` semantics), then fire `load`. Errors fire `error`.
+   */
+  async _fireLoadFromSrc(): Promise<void> {
+    try {
+      if (!this._src) {
+        this.dispatchEvent({ type: 'error', target: this });
+        return;
+      }
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const nodeFs = require('node:fs') as typeof import('node:fs');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const nodeUrl = require('node:url') as typeof import('node:url');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const nodePath = require('node:path') as typeof import('node:path');
+
+      let filePath: string;
+      const src = this._src;
+      if (src.startsWith('file://')) {
+        filePath = nodeUrl.fileURLToPath(src);
+      } else if (src.startsWith('/')) {
+        filePath = src;
+      } else {
+        const g = globalThis as unknown as { location?: { href?: string } };
+        const base = g.location?.href || 'file:///';
+        filePath = nodeUrl.fileURLToPath(new nodeUrl.URL(src, base));
+      }
+
+      const code = nodeFs.readFileSync(filePath, 'utf8');
+      // Set __dirname / __filename before eval so scripts that use
+      // them for sibling-module resolution succeed.
+      const g = globalThis as unknown as Record<string, unknown>;
+      g.__dirname = nodePath.dirname(filePath);
+      g.__filename = filePath;
+      // Indirect eval — runs in global scope, matching browser
+      // <script> execution semantics.
+      const globalEval = eval;
+      globalEval(code);
+      this.dispatchEvent({ type: 'load', target: this });
+    } catch (e) {
+      this.dispatchEvent({ type: 'error', target: this, message: (e as Error).message });
+    }
+  }
+}
+
 class ShimCanvas {
   private _width = 300;
   private _height = 150;
@@ -268,30 +444,40 @@ class ShimDocument {
   head: unknown;
 
   constructor() {
-    // Emscripten sometimes probes documentElement / body — hand
-    // back stub objects with the properties it looks at.
-    const stubEl = { style: {}, appendChild: () => {}, removeChild: () => {} };
-    this.documentElement = stubEl;
-    this.body = stubEl;
-    this.head = stubEl;
+    // Emscripten's dynamic-module loader does
+    //   const s = document.createElement('script');
+    //   s.src = 'xxx.js'; s.addEventListener('load', ...);
+    //   document.body.appendChild(s);
+    // We simulate the fetch+eval that a browser's script tag would
+    // perform: on appendChild for a SCRIPT element, we read the
+    // file at `s.src`, indirect-eval it in global scope, then fire
+    // the `load` event.
+    const attachedEl = {
+      style: {},
+      appendChild<T>(c: T): T {
+        const el = c as unknown as ShimElement;
+        if (el && el.tagName === 'SCRIPT') {
+          // Fire on next tick — matches browser semantics where
+          // `load` never fires synchronously with appendChild.
+          setImmediate(() => {
+            void el._fireLoadFromSrc();
+          });
+        }
+        return c;
+      },
+      removeChild<T>(c: T): T {
+        return c;
+      },
+    };
+    this.documentElement = attachedEl;
+    this.body = attachedEl;
+    this.head = attachedEl;
   }
 
   createElement(tag: string): unknown {
     const t = tag.toLowerCase();
     if (t === 'canvas') return new ShimCanvas();
-    // Return a generic element stub for anything else — MediaPipe
-    // creates <video> / <img> probes at boot but doesn't
-    // actually attach media in Node without extra work anyway.
-    return {
-      tagName: t.toUpperCase(),
-      style: {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      appendChild: () => {},
-      removeChild: () => {},
-      setAttribute: () => {},
-      getAttribute: () => null,
-    };
+    return new ShimElement(tag);
   }
 
   createElementNS(_ns: string, tag: string): unknown {
