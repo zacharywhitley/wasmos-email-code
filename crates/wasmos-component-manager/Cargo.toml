@@ -77,12 +77,17 @@ log = { workspace = true }
 tokio = { version = "1", default-features = false, features = ["macros", "time", "rt", "sync"] }
 
 [dev-dependencies]
-# The end-to-end integration test drives `CALL wasmos.components.*`
-# through a real `SqlService::execute` pipeline. `wasmos-runtime`
-# is a dev-dep only — production consumers do the wiring the other
-# way (runtime → component-manager) once boot wiring lands, keeping
-# the crate itself cycle-free with the runtime.
-wasmos-runtime = { path = "../.." }
+# Integration tests drive `CALL wasmos.components.*` through a
+# real SqlService pipeline. ADR-0029 Phase 4.7.a (2026-08-28):
+# migrated from `wasmos-runtime` (which transitively pulled
+# wasmtime through its production graph) to the extracted
+# `wasmos-sql` crate — same pattern as Phases 4.3.a + 4.4 dev-dep
+# migrations. Does NOT drain this crate from MIGRATION_EXCEPTIONS;
+# the crate's own production `wasmtime` dep for the ADR-0022
+# `LinkerBuilder<S>` public trait keeps it on the list. See
+# `docs/design/runtime-abstraction/phase-4-7-component-manager-migration.md`
+# for the joint Axis 1 + Axis 2 deferred to Phase 4.7.b.
+wasmos-sql = { workspace = true }
 # UUIDv7 parsing in the tests. Kept out of the [dependencies]
 # `features` list on `uuid` to avoid pulling `parse` machinery into
 # the production build — crate code only needs `now_v7`.

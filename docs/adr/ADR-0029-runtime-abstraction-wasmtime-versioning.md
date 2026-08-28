@@ -612,6 +612,39 @@ skeleton is:
     subcommand's exit + stdout markers (4 tests, all pass).
     Truthful adapter output verified on both LTS and edge:
     31/31 conformance checks pass under both.
+  - **Phase 4.7.a (2026-08-28): tractable subset — test dev-dep
+    hygiene.** Execution-time discovery: the Phase 4.7 design's
+    Axis 1 provider/loader migration is **materially entangled
+    with Axis 2** — `instantiate_component(engine: &Engine,
+    compiled: &Component, builder: &dyn LinkerBuilder<S>)`
+    can't swap Engine for `SelectedRuntime` because
+    `LinkerBuilder::add_to_linker` needs a
+    `wasmtime::component::Linker<S>` to write into, which needs
+    a `wasmtime::Engine` to construct. So the entangled surfaces
+    (provider.rs Engine field, loader.rs public
+    `instantiate_component`, registry.rs Component/Store fields)
+    wait on Axis 2 to decide the fate of `LinkerBuilder<S>`.
+    Design note updated with an "Execution-time discovery"
+    preamble that revises Phase 4.7 phasing: 4.7.a = test
+    dev-dep hygiene only (this landing), 4.7.b = joint
+    Axis 1 + Axis 2 execution.
+    What actually landed: `crates/wasmos-component-manager`'s
+    `[dev-dependencies]` swapped `wasmos-runtime = { path = "../.." }`
+    for `wasmos-sql = { workspace = true }`; two integration
+    tests' imports migrated from `wasmos_runtime::sql::*` +
+    `wasmos_runtime::projections::Value` to `wasmos_sql::*` +
+    `wasmos_sql_types::Value`. Same pattern as Phase 4.4's
+    cap-authority migration. One stale test assertion also
+    fixed: `call_start_returns_workflow_id_column` was parsing
+    the returned workflow_id as a bare UUID, but the crate's
+    own `procedures/start.rs::workflow_id_result` grew a
+    `"cm:"` prefix since the test was last built (same
+    dev-only-test-suite-drift class as the two Phase 4.4
+    fixes). 114 CM tests pass. Does NOT drain
+    `wasmos-component-manager` from
+    `MIGRATION_EXCEPTIONS` — its own production wasmtime dep
+    for the ADR-0022 `LinkerBuilder<S>` public trait keeps it
+    on the list until Phase 4.7.b lands.
   - **Phase 4.7 (2026-08-28, design landed; execution as Phase
     4.7.a / 4.7.b): `wasmos-component-manager` migration
     design.** Docs-only landing at

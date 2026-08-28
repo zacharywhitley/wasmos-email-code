@@ -1,12 +1,12 @@
 //! Integration test — drive the component manager's Slice-E
-//! projection surface through a live `wasmos_runtime::sql::SqlService`
+//! projection surface through a live `wasmos_sql::SqlService`
 //! `SELECT` pipeline.
 //!
 //! Sibling to the `component_manager_sql.rs` CALL-surface integration
 //! test: constructs a [`ComponentManager`], upcasts through
 //! [`install_projections`], registers alongside the CALL-side
 //! [`install`] on the same `SqlService`, materializes the catalog via
-//! [`wasmos_runtime::sql::SqlService::refresh`], and drives
+//! [`wasmos_sql::SqlService::refresh`], and drives
 //! `SELECT * FROM "wasmos.<name>.<name>"` against the projected
 //! tables to assert the projected rows track registry state as the
 //! CALL surface mutates it.
@@ -26,8 +26,8 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use wasmos_component_manager::{install, install_projections, ComponentManager};
-use wasmos_runtime::projections::Value;
-use wasmos_runtime::sql::SqlService;
+use wasmos_sql_types::Value;
+use wasmos_sql::SqlService;
 
 /// Minimum viable component bytes — the same hermetic 10-byte
 /// `wat::parse_str("(component)")` fixture the sibling CALL-surface
@@ -304,7 +304,7 @@ fn multiple_loads_produce_deterministic_row_order() {
         )
         .expect("SELECT #2");
     assert_eq!(first.rows.len(), 3);
-    let ids = |rs: &wasmos_runtime::sql::QueryResult| -> Vec<String> {
+    let ids = |rs: &wasmos_sql::QueryResult| -> Vec<String> {
         rs.rows
             .iter()
             .map(|r| match &r[0] {

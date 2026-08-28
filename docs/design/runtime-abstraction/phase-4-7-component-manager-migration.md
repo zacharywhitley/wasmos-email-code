@@ -65,7 +65,47 @@ The abstraction's equivalent is `HostImports::register(iface_name: &str, handler
 - Handler is an object, not a fn pointer against a mutable linker.
 - Scoping (`add_to_linker_scoped`'s `allowed_caps` filter) is not directly modelled.
 
-## Design decision — Axis 1 first, Axis 2 as a follow-up
+## Execution-time discovery — Axis 1 is entangled with Axis 2
+
+The design section below (written on 2026-08-28 before execution) treats Axis 1 as a mechanical internal refactor. Attempting execution the same day found that not to be true for the loader/provider surfaces:
+
+```rust
+// crates/wasmos-component-manager/src/loader.rs (public API):
+pub fn instantiate_component<S: Send + 'static>(
+    engine: &Engine,                     // <-- wasmtime::Engine
+    compiled: &Component,                // <-- wasmtime::component::Component
+    builder: &dyn LinkerBuilder<S>,
+) -> Result<InstantiateResult<S>, LoaderError> {
+    let mut linker: Linker<S> = Linker::new(engine);           // needs Engine
+    builder.add_to_linker(&mut linker)?;                       // Axis 2 trait
+    let mut store = Store::new(engine, …);                     // needs Engine
+    let instance = linker.instantiate(&mut store, compiled)?;  // needs Linker + Store
+    …
+}
+```
+
+The `wasmtime::Engine` isn't just an internal type on the manager — it's what constructs the `wasmtime::component::Linker<S>` the Axis 2 trait writes into. Every call site of `LinkerBuilder::add_to_linker` needs a wasmtime Linker, which needs a wasmtime Engine. Swapping the internal Engine for `SelectedRuntime` breaks that pathway.
+
+**Consequence:** Axis 1's provider.rs + loader.rs surfaces cannot migrate without Axis 2. Only the truly-independent Axis 1 subsets remain in Phase 4.7.a:
+
+- **Test dev-dep hygiene** (Cargo.toml `wasmos-runtime` dev-dep → `wasmos-sql` for the two `component_manager_{projections,sql}.rs` tests). Same shape as Phase 4.4 cap-authority migration. Independent of Axis 2.
+- **Doc-comment cleanup** in registry.rs Debug prints (`"<wasmtime::component::Component>"` → cleaner labels). Cosmetic.
+
+Everything else in Axis 1 — the Engine field on `ComponentManager`, the internal Component/Store storage on registry, the loader's `instantiate_component` public fn — waits on Axis 2 to decide the fate of `LinkerBuilder<S>`. Only after Axis 2 lands can Axis 1 execute meaningfully; the two are one decision now, not two.
+
+**Revised phasing:**
+
+- **Phase 4.7.a (tractable, this landing)** — test dev-dep hygiene + doc-comment cleanup only.
+- **Phase 4.7.b (deferred)** — the joint Axis 1 + Axis 2 landing. Pick between:
+    1. **Rewrite `LinkerBuilder<S>` against `HostImports`.** Simultaneously replaces Engine/Linker/Store internals with abstraction equivalents (since the new trait no longer needs a wasmtime Linker to write into). Drains the crate from `MIGRATION_EXCEPTIONS`.
+    2. **Additive portable trait**. Adds a `PortableLinkerBuilder` (against `HostImports`) alongside the wasmtime one. `ComponentManager` accepts either at builder-time. Wasmtime path stays wasmtime-typed internally; portable path stays abstraction-typed. Doesn't drain (wasmtime path still there).
+    3. **Reclassify** the crate as a wasmtime-native component manager (ADR §17 escape hatch pattern). Moves to `ADAPTER_ALLOWLIST`. Drains.
+
+Option 3 is the smallest, drains immediately, and is architecturally honest given ADR-0022 §Decision. Option 1 is the biggest architectural win but the largest cross-repo coordination burden. Option 2 is a middle-ground compromise. ADR-0022 §Decision co-visit still needs to pick.
+
+---
+
+## Original design (pre-execution) — Axis 1 first, Axis 2 as a follow-up
 
 **Phase 4.7.a executes Axis 1 only.** Migrate every internal use of `wasmtime::*` in registry.rs, provider.rs, loader.rs internals, procedures/*.rs, and tests.rs to the abstraction. Leave the `LinkerBuilder<S>` public trait's wasmtime signature in place for now — it stays a public API surface that consumers coordinate on out-of-band with the abstraction.
 

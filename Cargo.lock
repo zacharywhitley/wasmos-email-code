@@ -5535,7 +5535,7 @@ dependencies = [
  "wasmos-audit",
  "wasmos-capability",
  "wasmos-metrics",
- "wasmos-runtime",
+ "wasmos-sql",
  "wasmos-sql-types",
  "wasmos-workflow",
  "wasmtime",
