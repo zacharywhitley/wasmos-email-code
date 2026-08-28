@@ -1,0 +1,73 @@
+/// WIT for the browser Idle Detection API — surface user + screen
+/// idle state.
+///
+/// Designed from https://wicg.github.io/idle-detection/. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Requires a secure context (HTTPS).
+/// - Requires user permission (`request-permission`).
+/// - Chromium-only today; guests must handle `not-supported`.
+package browser:idle-detection;
+
+interface idle-detection {
+    use browser:types/errors.{browser-error};
+    use browser:types/permissions.{permission-state};
+
+    /// Opaque handle for a live `IdleDetector.start()` session.
+    /// Drop with `stop` when done.
+    type detector-handle = u64;
+
+    /// User idle state — active means keyboard / mouse / touch
+    /// input observed within the configured threshold.
+    enum user-state {
+        active,
+        idle,
+    }
+
+    /// Screen idle state — locked means the OS has locked the
+    /// screen (screensaver, lock screen).
+    enum screen-state {
+        locked,
+        unlocked,
+    }
+
+    /// One state-change event captured by the polyfill's internal
+    /// queue.
+    record change-event {
+        handle: detector-handle,
+        user: user-state,
+        screen: screen-state,
+        /// Unix-epoch milliseconds.
+        timestamp-ms: u64,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Query the API's permission state without starting a detector.
+    query-permission: func() -> result<permission-state, browser-error>;
+
+    /// Prompt the user for permission. Returns the resulting state.
+    request-permission: func() -> result<permission-state, browser-error>;
+
+    /// Start observing. `threshold-ms` must be ≥ 60 000 (spec
+    /// minimum); shorter thresholds return `invalid-argument`.
+    start: func(threshold-ms: u32) -> result<detector-handle, browser-error>;
+
+    /// Snapshot the current state without waiting for a change.
+    /// `None` when the handle is unknown.
+    get-current: func(handle: detector-handle) -> option<change-event>;
+
+    /// Drain queued change events. Polyfill caps queue at 50 by
+    /// default; oldest dropped on overflow.
+    read-events: func(
+        handle: detector-handle,
+        max-count: option<u32>,
+    ) -> result<list<change-event>, browser-error>;
+
+    /// Stop the detector and drop the handle. Any pending events
+    /// are dropped.
+    stop: func(handle: detector-handle) -> result<_, browser-error>;
+}

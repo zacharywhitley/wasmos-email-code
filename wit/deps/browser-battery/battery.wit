@@ -1,0 +1,50 @@
+/// WIT for the browser Battery Status API — battery-level +
+/// charging state (device power).
+///
+/// Designed from https://www.w3.org/TR/battery-status/. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Availability
+///
+/// Firefox and Safari removed the API for privacy reasons; only
+/// Chromium exposes it today (and requires an origin trial in some
+/// contexts). Guests must handle `not-supported`.
+package browser:battery;
+
+interface battery {
+    use browser:types/errors.{browser-error};
+
+    /// Snapshot of `BatteryManager`.
+    record battery-info {
+        /// Whether the device is charging (plugged in).
+        charging: bool,
+        /// Seconds until fully charged. `None` when unknown or
+        /// already full.
+        charging-time-s: option<u32>,
+        /// Seconds until battery is drained. `None` when unknown
+        /// or charging.
+        discharging-time-s: option<u32>,
+        /// 0.0 – 1.0.
+        level: f64,
+    }
+
+    /// One battery-state event captured by the polyfill's internal
+    /// queue.
+    record battery-event {
+        info: battery-info,
+        timestamp-ms: u64,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Fetch the current state. Async because `navigator.getBattery`
+    /// returns a promise.
+    get-info: func() -> result<battery-info, browser-error>;
+
+    /// Drain queued state-change events (charging /
+    /// chargingtimechange / dischargingtimechange / levelchange).
+    /// Polyfill caps queue at 50 by default; oldest dropped on
+    /// overflow.
+    read-events: func(max-count: option<u32>) -> list<battery-event>;
+}

@@ -1,0 +1,90 @@
+/// WIT for the browser Push API — server-initiated push subscriptions
+/// hanging off a service-worker registration.
+///
+/// Pairs with `browser:notifications` (the display side) and
+/// `browser:service-worker` (the registration handle this API
+/// attaches to). No wasi-polyfill counterpart; designed from
+/// https://www.w3.org/TR/push-api/. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Requires a secure context (HTTPS) and an active
+///   service-worker registration.
+/// - `subscribe` prompts the user on first call; permission caches
+///   per-origin thereafter.
+/// - `user-visible-only = true` is effectively mandatory in Chrome
+///   / Edge / Firefox — subscriptions without it are refused. The
+///   field is exposed for spec-completeness but should be `true`
+///   for any real workload.
+package browser:push;
+
+interface push {
+    use browser:types/errors.{browser-error};
+    use browser:types/permissions.{permission-state};
+    use browser:service-worker/service-worker.{registration-handle};
+
+    /// Opaque handle the polyfill hands out for a `PushSubscription`.
+    type subscription-handle = u64;
+
+    /// Options passed to `subscribe`. `application-server-key` is
+    /// the VAPID public key (raw uncompressed EC P-256, 65 bytes)
+    /// the push server signs against.
+    record subscription-options {
+        user-visible-only: bool,
+        application-server-key: option<list<u8>>,
+    }
+
+    /// The two named keys the push encryption layer needs. `p256dh`
+    /// is the subscriber's ECDH public key; `auth` is the shared
+    /// secret used by the aes128gcm envelope (RFC 8291).
+    record subscription-keys {
+        p256dh: list<u8>,
+        auth: list<u8>,
+    }
+
+    /// Snapshot of a PushSubscription. `endpoint` is the URL the
+    /// push server posts to. `expiration-time-ms` is Unix-epoch
+    /// milliseconds or `None` (spec allows the browser to omit).
+    record subscription-info {
+        handle: subscription-handle,
+        endpoint: string,
+        expiration-time-ms: option<u64>,
+        keys: subscription-keys,
+        options: subscription-options,
+    }
+
+    /// Query the push permission state without subscribing.
+    /// Named `get-permission-state` (not the spec's bare
+    /// `permissionState`) because a function can't share a name
+    /// with the imported `permission-state` type.
+    get-permission-state: func(
+        registration: registration-handle,
+        options: subscription-options,
+    ) -> result<permission-state, browser-error>;
+
+    /// Create a new push subscription. Prompts the user on first
+    /// call.
+    subscribe: func(
+        registration: registration-handle,
+        options: subscription-options,
+    ) -> result<subscription-handle, browser-error>;
+
+    /// The active subscription for this registration, or `None`
+    /// when the SW has never been subscribed.
+    get-subscription: func(
+        registration: registration-handle,
+    ) -> result<option<subscription-handle>, browser-error>;
+
+    get-subscription-info: func(
+        handle: subscription-handle,
+    ) -> result<option<subscription-info>, browser-error>;
+
+    /// Unsubscribe. Returns `true` iff the subscription existed
+    /// (matches `PushSubscription.unsubscribe`'s boolean).
+    unsubscribe: func(
+        handle: subscription-handle,
+    ) -> result<bool, browser-error>;
+
+    release-subscription: func(handle: subscription-handle);
+}

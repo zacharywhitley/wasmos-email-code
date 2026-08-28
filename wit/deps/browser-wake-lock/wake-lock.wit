@@ -1,0 +1,53 @@
+/// WIT for the browser Screen Wake Lock API — prevent the device
+/// from dimming / sleeping while a workload is active.
+///
+/// Designed from https://www.w3.org/TR/screen-wake-lock/. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+package browser:wake-lock;
+
+interface wake-lock {
+    use browser:types/errors.{browser-error};
+
+    /// Opaque handle for a live `WakeLockSentinel`. Guests hold the
+    /// handle for as long as they want to prevent sleep; call
+    /// `release` (or drop the handle registration) to let the
+    /// device sleep again.
+    type sentinel-handle = u64;
+
+    /// The spec exposes only `"screen"` today. Modeled as an enum
+    /// so a future `"system"` addition slots in without breaking
+    /// existing guests.
+    enum lock-type {
+        screen,
+    }
+
+    /// One release event surfaced when the browser drops the lock
+    /// (user backgrounds the tab, battery-saver activates, etc.).
+    record release-event {
+        handle: sentinel-handle,
+        /// Unix-epoch milliseconds when the polyfill observed the
+        /// release.
+        timestamp-ms: u64,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Request a wake lock. The browser may deny (secure-context
+    /// failure, low battery, background tab) — surfaces as
+    /// `denied` / `not-supported`.
+    request: func(%type: lock-type) -> result<sentinel-handle, browser-error>;
+
+    /// Whether the lock is still held. Returns `false` after
+    /// browser-initiated release, even before the guest sees the
+    /// event.
+    is-active: func(handle: sentinel-handle) -> bool;
+
+    /// Explicitly release the lock. Idempotent — releasing an
+    /// already-released handle returns success.
+    release: func(handle: sentinel-handle) -> result<_, browser-error>;
+
+    /// Drain browser-initiated release events. Polyfill caps queue
+    /// at 20 by default.
+    read-release-events: func(max-count: option<u32>) -> list<release-event>;
+}

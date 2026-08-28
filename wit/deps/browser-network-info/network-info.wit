@@ -1,0 +1,70 @@
+/// WIT for the browser Network Information API — connection type,
+/// effective network class, downlink estimate, round-trip time,
+/// save-data preference.
+///
+/// Designed from https://wicg.github.io/netinfo/. No wasi-polyfill
+/// counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Availability
+///
+/// Chromium ships this at `navigator.connection`; Safari + Firefox
+/// don't. Guests must handle `not-supported`.
+package browser:network-info;
+
+interface network-info {
+    use browser:types/errors.{browser-error};
+
+    /// Connection type. `unknown` covers WICG additions the
+    /// polyfill doesn't yet recognize.
+    enum connection-type {
+        bluetooth,
+        cellular,
+        ethernet,
+        mixed,
+        none,
+        other,
+        %unknown,
+        wifi,
+        wimax,
+    }
+
+    /// Effective connection type — the browser's cross-network
+    /// classification. Reflects real throughput, not the physical
+    /// link type. Modeled as a `string` rather than an enum because
+    /// the spec values (`"slow-2g"`, `"2g"`, `"3g"`, `"4g"`) begin
+    /// with digits and can't be WIT enum discriminants directly.
+    /// Guests compare against the constant strings below.
+    ///
+    /// Spec strings:
+    /// - `"slow-2g"` — approx <50 kbps.
+    /// - `"2g"` — approx 50–70 kbps.
+    /// - `"3g"` — approx 70 kbps – 700 kbps.
+    /// - `"4g"` — approx >700 kbps.
+    type effective-connection-type = string;
+
+    /// Snapshot of `navigator.connection`.
+    record connection-info {
+        %type: connection-type,
+        effective-type: effective-connection-type,
+        /// Downlink estimate in Mbps.
+        downlink-mbps: f64,
+        /// Round-trip time in ms.
+        rtt-ms: u32,
+        /// Whether the user opted into data-saver mode.
+        save-data: bool,
+    }
+
+    record connection-change-event {
+        info: connection-info,
+        timestamp-ms: u64,
+    }
+
+    is-supported: func() -> bool;
+
+    get-info: func() -> result<connection-info, browser-error>;
+
+    /// Drain queued `change` events. Polyfill caps queue at 50 by
+    /// default; oldest dropped on overflow.
+    read-events: func(max-count: option<u32>) -> list<connection-change-event>;
+}

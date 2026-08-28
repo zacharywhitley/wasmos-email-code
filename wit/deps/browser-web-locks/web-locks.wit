@@ -1,0 +1,77 @@
+/// WIT for the browser Web Locks API — cross-tab / cross-worker
+/// mutual exclusion by named lock.
+///
+/// Designed from https://w3c.github.io/web-locks/. No wasi-polyfill
+/// counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Delivery model
+///
+/// The native `navigator.locks.request(name, callback)` awaits the
+/// callback before releasing. WIT can't carry callbacks, so this
+/// surface splits the request into `acquire` (returns a handle) +
+/// `release` (drops the lock). Guests wrap their critical section
+/// between the two.
+package browser:web-locks;
+
+interface web-locks {
+    use browser:types/errors.{browser-error};
+
+    /// Opaque handle for a held lock.
+    type lock-handle = u64;
+
+    /// Requested mode. `exclusive` blocks every other request for
+    /// the same name; `shared` allows multiple concurrent shared
+    /// holders but blocks any `exclusive`.
+    enum lock-mode {
+        exclusive,
+        shared,
+    }
+
+    /// Acquire behavior. `default` waits for the lock; `if-available`
+    /// returns immediately with `None` when the lock is held.
+    enum acquire-mode {
+        %default,
+        if-available,
+    }
+
+    record acquire-options {
+        mode: option<lock-mode>,
+        /// Whether to steal the lock from a prior holder. Spec
+        /// requires this to be paired with `exclusive`.
+        steal: option<bool>,
+        acquire: option<acquire-mode>,
+    }
+
+    /// One held or pending lock from `query`.
+    record lock-info {
+        name: string,
+        mode: lock-mode,
+        /// Optional client-supplied id (browsers may return `None`).
+        client-id: option<string>,
+    }
+
+    /// Snapshot returned by `query` — every lock the manager knows
+    /// about, split into held + pending queues.
+    record manager-snapshot {
+        held: list<lock-info>,
+        pending: list<lock-info>,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Acquire a lock. Blocks on the polyfill side until the lock
+    /// is granted (or `if-available` returns `None` for a
+    /// contended lock). Held until `release` is called.
+    acquire: func(
+        name: string,
+        options: option<acquire-options>,
+    ) -> result<option<lock-handle>, browser-error>;
+
+    /// Release a held lock. Idempotent.
+    release: func(handle: lock-handle) -> result<_, browser-error>;
+
+    /// Snapshot every lock this manager sees. Cheap; the browser
+    /// exposes it for debugging + diagnostics.
+    query: func() -> result<manager-snapshot, browser-error>;
+}
