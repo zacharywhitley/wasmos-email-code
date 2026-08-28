@@ -76,6 +76,7 @@ export {
   type WasiImpls,
   type WireDropDispatchersOptions,
   type WireDropDispatchersResult,
+  buildResolveFuncNamesFromIntrospect,
   buildResolveTypeIdxFromIntrospect,
   buildWasiImpls,
   createStandardPolyfill,

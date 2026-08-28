@@ -541,6 +541,14 @@ export async function createDuckLinkDataset(
     .buildResolveTypeIdxFromIntrospect as (
     introspect: { imports: unknown } | null | undefined,
   ) => (iface: string, resource: string) => number | undefined;
+  // bytecodealliance/wasm-tools#2618 companion — builds the sister
+  // `funcIdx -> name` resolver off the same introspect JSON, so
+  // the router keys dispatch off names instead of positions.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const buildResolveFuncNamesFromIntrospect = (bridgeMod as any)
+    .buildResolveFuncNamesFromIntrospect as (
+    introspect: { imports: unknown } | null | undefined,
+  ) => (iface: string) => string[] | undefined;
 
   // Wasi interface set the built `ducklink_core.wasm` currently
   // imports. Tagged @0.2.9 to match the ducklink build; the
@@ -711,6 +719,9 @@ export async function createDuckLinkDataset(
   const registerHostProviders = (bindingsMod as any).registerHostProviders as (
     driver: RuntimeGuestDriver,
     impls: Record<string, unknown>,
+    opts?: {
+      resolveFuncNames?: (iface: string) => string[] | undefined;
+    },
   ) => Record<string, number>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const bindRuntimeGuest = (bindingsMod as any).bindRuntimeGuest as (
@@ -718,11 +729,28 @@ export async function createDuckLinkDataset(
     instanceHandle: number,
   ) => Record<string, unknown>;
 
+  // Late-bound name-keyed router resolver
+  // (bytecodealliance/wasm-tools#2618). Populated after
+  // instantiate below when the driver's `introspect(instanceHandle)`
+  // becomes callable. The emitter's router callbacks resolve
+  // `_funcNames` on first dispatch, so this window (post-instantiate,
+  // pre-first-host-callback) is the natural place to bind. Left
+  // `undefined` here means the router falls back to the emitter's
+  // positional array — correct when the WIT source order and the
+  // compiled component's canonical order agree.
+  let boundResolveFuncNames:
+    | ((iface: string) => string[] | undefined)
+    | undefined;
+  const lazyResolveFuncNames = (iface: string): string[] | undefined =>
+    boundResolveFuncNames?.(iface);
+
   let componentHandle: number;
   let instanceHandle: number;
   try {
     componentHandle = driver.parseComponent(componentBytes);
-    const providerHandles = registerHostProviders(driver, impls);
+    const providerHandles = registerHostProviders(driver, impls, {
+      resolveFuncNames: lazyResolveFuncNames,
+    });
     const imports = Object.entries(providerHandles).map(([interfaceName, providerHandle]) => ({
       interfaceName,
       providerHandle,
@@ -767,6 +795,12 @@ export async function createDuckLinkDataset(
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const manifest = (driver as any).introspect(instanceHandle);
         resolveTypeIdx = buildResolveTypeIdxFromIntrospect(manifest);
+        // Populate the late-bound `resolveFuncNames` seam registered
+        // pre-instantiate (bytecodealliance/wasm-tools#2618). Router
+        // callbacks resolve `_funcNames` on first dispatch, so
+        // binding here — before any host callback fires — flips the
+        // routers from positional fallback to authoritative-by-name.
+        boundResolveFuncNames = buildResolveFuncNamesFromIntrospect(manifest);
       } catch (err) {
         // eslint-disable-next-line no-console
         console.warn(

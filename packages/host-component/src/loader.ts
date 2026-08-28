@@ -71,6 +71,18 @@ export interface PortableWasmBindingsModule {
   registerHostProviders(
     driver: PortableWasmDriver,
     impls: Record<string, Record<string, unknown>>,
+    opts?: {
+      /**
+       * Late-bound `funcIdx -> name` resolver
+       * (bytecodealliance/wasm-tools#2618). The emitter's router
+       * callbacks resolve `_funcNames` on first dispatch, so a
+       * caller that populates the resolver after `instantiate`
+       * (once `driver.introspect(instanceHandle)` becomes callable)
+       * flips every subsequent dispatch from positional fallback
+       * to authoritative-by-name.
+       */
+      resolveFuncNames?: (iface: string) => string[] | undefined;
+    },
   ): Record<string, number>;
   bindRuntimeGuest(
     driver: PortableWasmDriver,
@@ -831,9 +843,25 @@ async function loadPortableRuntimeGuestHostComponent(
 
   // ---------- 5. parseComponent → registerHostProviders → instantiate ----------
   let instanceHandle: number;
+  // Late-bound name-keyed router resolver (bytecodealliance/wasm-tools#2618).
+  // Introspect wants the post-instantiate `instanceHandle`, but the
+  // router callbacks close over `_resolveFuncNames` at
+  // `registerHostProviders` time. Threading a lazy closure lets the
+  // resolver be populated *after* instantiate — the emitter resolves
+  // `_funcNames` on first dispatch, by which time this local has
+  // been set. Left `undefined` when the driver has no introspect FFI
+  // or the manifest is empty; the emitter's positional array is the
+  // correct fallback for those cases.
+  let boundResolveFuncNames:
+    | ((iface: string) => string[] | undefined)
+    | undefined;
+  const lazyResolveFuncNames = (iface: string): string[] | undefined =>
+    boundResolveFuncNames?.(iface);
   try {
     const componentHandle = driver.parseComponent(componentBytes);
-    const providerHandles = bindingsModule.registerHostProviders(driver, impls);
+    const providerHandles = bindingsModule.registerHostProviders(driver, impls, {
+      resolveFuncNames: lazyResolveFuncNames,
+    });
     // The bindings' `registerHostProviders` skips typedef-only
     // interfaces (interfaces with no functions — `wasi:io/error`,
     // `wasi:cli/terminal-input`, etc. carry only resource typedefs).
@@ -939,6 +967,7 @@ async function loadPortableRuntimeGuestHostComponent(
     serializeDriverCallExport,
     wireDropDispatchers,
     buildResolveTypeIdxFromIntrospect,
+    buildResolveFuncNamesFromIntrospect,
   } = await import("@wasmos/runtime-guest-bridge");
   serializeDriverCallExport(driver);
 
@@ -962,6 +991,14 @@ async function loadPortableRuntimeGuestHostComponent(
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const manifest2 = (driver as any).introspect(instanceHandle);
         resolveTypeIdx = buildResolveTypeIdxFromIntrospect(manifest2);
+        // Populate the late-bound `resolveFuncNames` seam registered
+        // pre-instantiate (bytecodealliance/wasm-tools#2618). The
+        // emitter's router callback resolves `_funcNames` on first
+        // dispatch, so setting this before the first host callback
+        // fires is sufficient. `boundResolveFuncNames` was declared
+        // in the pre-instantiate block above; assigning it here
+        // means every subsequent router dispatch keys off names.
+        boundResolveFuncNames = buildResolveFuncNamesFromIntrospect(manifest2);
       } catch (err) {
         // eslint-disable-next-line no-console
         console.warn(

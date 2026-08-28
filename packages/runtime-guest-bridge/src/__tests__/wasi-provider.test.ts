@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Polyfill } from "@wasmos/wasi-plugins";
 import type { RuntimeGuestDriver } from "../driver-types.js";
 import {
+  buildResolveFuncNamesFromIntrospect,
   buildResolveTypeIdxFromIntrospect,
   buildWasiImpls,
   disposeAllImportedResources,
@@ -628,5 +629,68 @@ describe("buildResolveTypeIdxFromIntrospect", () => {
       { imports: "not an array" } as unknown as IntrospectManifestForResolver,
     );
     expect(resolve("any", "thing")).toBeUndefined();
+  });
+});
+
+describe("buildResolveFuncNamesFromIntrospect", () => {
+  it("returns wire-order func names for instance imports that publish `functions`", () => {
+    // bytecodealliance/wasm-tools#2618 fixture: an interface whose
+    // wire order interleaves resource-typed exports with freestanding
+    // functions. `functions[]` MUST reflect the compiled component's
+    // canonical order, not WIT-source-file order.
+    const manifest: IntrospectManifestForResolver = {
+      imports: [
+        {
+          name: "poc:demo/ordering@1",
+          kind: "instance",
+          functions: ["method-c", "method-a", "method-b"],
+        },
+      ],
+    };
+    const resolve = buildResolveFuncNamesFromIntrospect(manifest);
+    expect(resolve("poc:demo/ordering@1")).toEqual([
+      "method-c",
+      "method-a",
+      "method-b",
+    ]);
+  });
+
+  it("returns undefined for interfaces the manifest does not name", () => {
+    const manifest: IntrospectManifestForResolver = {
+      imports: [
+        { name: "seen:iface@1", kind: "instance", functions: ["a"] },
+      ],
+    };
+    const resolve = buildResolveFuncNamesFromIntrospect(manifest);
+    expect(resolve("unseen:iface@1")).toBeUndefined();
+  });
+
+  it("skips non-instance imports and empty function arrays", () => {
+    const manifest: IntrospectManifestForResolver = {
+      imports: [
+        { name: "bare-func", kind: "func" },
+        { name: "empty:iface", kind: "instance", functions: [] },
+        { name: "types-only:iface", kind: "instance" },
+        { name: "good:iface", kind: "instance", functions: ["m1"] },
+      ],
+    };
+    const resolve = buildResolveFuncNamesFromIntrospect(manifest);
+    expect(resolve("bare-func")).toBeUndefined();
+    expect(resolve("empty:iface")).toBeUndefined();
+    expect(resolve("types-only:iface")).toBeUndefined();
+    expect(resolve("good:iface")).toEqual(["m1"]);
+  });
+
+  it("returns an always-undefined resolver for null / undefined / non-object manifests", () => {
+    for (const bad of [null, undefined, 42, "manifest", true]) {
+      const resolve = buildResolveFuncNamesFromIntrospect(
+        bad as unknown as IntrospectManifestForResolver,
+      );
+      expect(resolve("any:iface")).toBeUndefined();
+    }
+    const resolve = buildResolveFuncNamesFromIntrospect(
+      { imports: "not an array" } as unknown as IntrospectManifestForResolver,
+    );
+    expect(resolve("any:iface")).toBeUndefined();
   });
 });

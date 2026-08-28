@@ -601,6 +601,14 @@ export interface IntrospectManifestForResolver {
       readonly name: string;
       readonly typeIdx: number;
     }>;
+    /**
+     * Function-export names in the runtime's wire order — the same
+     * order `resolve_interface_func_slot` uses to derive `funcIdx`.
+     * Emitted by wasm-cm as of the name-keyed router fix
+     * (bytecodealliance/wasm-tools#2618 companion landing).
+     * Absent on older runtimes; callers must tolerate `undefined`.
+     */
+    readonly functions?: ReadonlyArray<string>;
   }>;
 }
 
@@ -693,6 +701,68 @@ export function buildResolveTypeIdxFromIntrospect(
   }
   return (interfaceName: string, resourceName: string): number | undefined => {
     return table.get(interfaceName)?.get(resourceName);
+  };
+}
+
+/**
+ * Build a `resolveFuncNames: (iface) => string[] | undefined` function
+ * from a manifest returned by `driver.introspect(instanceHandle)`.
+ *
+ * bytecodealliance/wasm-tools#2618 companion landing. The emitter-
+ * generated `registerHostProviders(driver, impls, { resolveFuncNames })`
+ * calls this at boot to map each interface's `funcIdx` to a wit-parser
+ * function name, so router dispatch keys off names instead of positions.
+ * The reason this is not the emitter's positional walk of
+ * `iface.functions` — which the router already carries as a fallback —
+ * is that `wasm-tools component wit` can lose the interleave between
+ * resources and freestanding functions inside an interface: re-parsed
+ * WIT then reports a different position for each function than the
+ * compiled component's canonical section holds. The runtime derives
+ * `funcIdx` from that canonical section, and the introspect JSON
+ * mirrors it verbatim under `imports[i].functions[]`.
+ *
+ * Behaviour:
+ *
+ *   * Ignores imports whose `kind` is not `"instance"` — the field is
+ *     only emitted for instance-kind imports.
+ *   * Ignores imports whose `functions` array is missing / empty
+ *     (types-only interfaces, or older runtimes that don't publish
+ *     the field). The caller's router falls back to the emitter's
+ *     positional array in that case.
+ *   * First-write-wins on duplicate `iface` entries. Shouldn't happen
+ *     in wasm-cm output but keeps hand-authored fixtures stable.
+ *   * Returns `undefined` for unknown ifaces — the emitter's router
+ *     falls back to positional order for those.
+ *   * A `null` / `undefined` / non-object `introspect` argument
+ *     produces a resolver that returns `undefined` for every lookup
+ *     — matches pre-fix behaviour so a bridge running against an
+ *     older runtime keeps compiling.
+ */
+export function buildResolveFuncNamesFromIntrospect(
+  introspect: IntrospectManifestForResolver | null | undefined,
+): (interfaceName: string) => string[] | undefined {
+  const table = new Map<string, string[]>();
+  if (introspect && typeof introspect === "object" && Array.isArray(introspect.imports)) {
+    for (const imp of introspect.imports) {
+      if (!imp || typeof imp !== "object") continue;
+      if (imp.kind !== undefined && imp.kind !== "instance") continue;
+      const ifaceName = imp.name;
+      if (typeof ifaceName !== "string" || ifaceName.length === 0) continue;
+      const functions = imp.functions;
+      if (!Array.isArray(functions) || functions.length === 0) continue;
+      if (table.has(ifaceName)) continue;
+      const names: string[] = [];
+      for (const fn of functions) {
+        if (typeof fn !== "string" || fn.length === 0) continue;
+        names.push(fn);
+      }
+      if (names.length > 0) {
+        table.set(ifaceName, names);
+      }
+    }
+  }
+  return (interfaceName: string): string[] | undefined => {
+    return table.get(interfaceName);
   };
 }
 
