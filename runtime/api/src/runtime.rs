@@ -6,8 +6,9 @@ use async_trait::async_trait;
 use crate::component::{CompiledComponent, CompiledModule, ComponentSource};
 use crate::config::CompileOptions;
 use crate::context::ExecutionContext;
-use crate::error::RuntimeResult;
+use crate::error::{CapabilityError, RuntimeError, RuntimeResult};
 use crate::metadata::RuntimeMetadata;
+use crate::shared_memory::{SharedMemory, SharedMemoryDescriptor};
 use crate::value::Value;
 
 /// The wasmos runtime. One instance per adapter build; consumers
@@ -64,6 +65,29 @@ pub trait Runtime: Send + Sync + 'static {
         component: &CompiledComponent,
         context: ExecutionContext,
     ) -> RuntimeResult<Instance>;
+
+    /// Allocate a shared-memory region owned by this runtime (Phase
+    /// 8e / ADR §12 `wasmos:shared-memory`).
+    ///
+    /// Backs girder's TVM shared-region path and wasmos's
+    /// host-invocation shared-memory import. Returns an opaque
+    /// [`SharedMemory`] handle; consumers pass it to guests via a
+    /// linker or hold multiple handles across regions.
+    ///
+    /// Adapters that do not implement shared memory return
+    /// [`RuntimeError::CapabilityUnavailable`] naming
+    /// `wasmos:shared-memory` — the default body below does exactly
+    /// that, so an adapter that omits the capability only has to
+    /// omit implementing this method.
+    async fn create_shared_memory(
+        &self,
+        _descriptor: SharedMemoryDescriptor,
+    ) -> RuntimeResult<SharedMemory> {
+        Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
+            crate::capability::well_known::WASMOS_SHARED_MEMORY,
+            self.metadata().capabilities.iter().cloned().collect(),
+        )))
+    }
 
     // TODO(phase-3, workload=ducklink): add `register_host_interface`
     //   — the ADR §9 note that the abstraction should expose "an

@@ -245,3 +245,64 @@ async fn pooling_with_defaults_uses_wasmtime_defaults() {
     };
     let _ = WasmtimeV48Runtime::new(cfg).expect("default Pooling must construct");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_shared_memory_returns_a_handle_with_expected_size() {
+    // Phase 8e — allocate a shared memory of (2, 4) pages, verify
+    // the handle reports the initial size correctly. Zero `use
+    // wasmtime::...` in this test file — the whole point is that a
+    // consumer creating shared memory never names wasmtime types.
+    use wasmos_runtime_api::shared_memory::{SharedMemoryDescriptor, WASM_PAGE_SIZE};
+    let runtime =
+        WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+    let handle = runtime
+        .create_shared_memory(SharedMemoryDescriptor::new(2, 4))
+        .await
+        .expect("create_shared_memory");
+    assert_eq!(handle.size_pages(), 2, "initial size must equal min_pages");
+    assert_eq!(
+        handle.data_size_bytes(),
+        2 * WASM_PAGE_SIZE,
+        "byte count must be min_pages * WASM_PAGE_SIZE",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_shared_memory_rejects_max_below_min() {
+    // Phase 8e — descriptor validation happens adapter-side (the
+    // api crate deliberately defers). max_pages < min_pages must
+    // surface as a portable RuntimeError::Internal, not blow up
+    // inside wasmtime with a stray error.
+    use wasmos_runtime_api::shared_memory::SharedMemoryDescriptor;
+    let runtime =
+        WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+    let err = runtime
+        .create_shared_memory(SharedMemoryDescriptor::new(4, 2))
+        .await
+        .expect_err("max_pages < min_pages must be rejected");
+    let msg = err.to_string();
+    assert!(msg.contains("max_pages"), "error should name max_pages: {msg}");
+    assert!(msg.contains("min_pages"), "error should name min_pages: {msg}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_memory_handle_can_be_cloned_and_shares_the_backing() {
+    // Phase 8e — the opaque handle's Arc backing means multiple
+    // owners share the same allocation. Girder's TVM shared-region
+    // path holds one handle per guest imported into the region; the
+    // clone must not deep-copy or reallocate.
+    use wasmos_runtime_api::shared_memory::SharedMemoryDescriptor;
+    let runtime =
+        WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+    let h1 = runtime
+        .create_shared_memory(SharedMemoryDescriptor::new(1, 2))
+        .await
+        .expect("create_shared_memory");
+    let h2 = h1.clone_handle();
+    assert_eq!(h1.size_pages(), h2.size_pages());
+    // The two handles point at the same trait object (same pointer
+    // address behind the Arc).
+    let p1 = h1.as_any() as *const _ as *const ();
+    let p2 = h2.as_any() as *const _ as *const ();
+    assert_eq!(p1, p2, "cloning must share the backing, not deep-copy");
+}

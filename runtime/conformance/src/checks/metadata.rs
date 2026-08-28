@@ -16,6 +16,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     reports_wasi_http_capability(runtime, report);
     reports_profiling_capability(runtime, report);
     reports_pooling_allocator_capability(runtime, report);
+    reports_shared_memory_capability(runtime, report);
 }
 
 fn reports_nonzero_api_version<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
@@ -126,6 +127,25 @@ fn reports_pooling_allocator_capability<R: Runtime>(
         )
     };
     report.record("metadata.reports_pooling_allocator_capability", outcome);
+}
+
+fn reports_shared_memory_capability<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    // wasmos:shared-memory is optional. Runtimes that don't build
+    // the `threads` feature (or don't ship a shared-memory story)
+    // omit it. Girder's TVM shared-region and wasmos's
+    // host-invocation are the Phase 0 consumers; a runtime that
+    // omits this capability cannot host either.
+    let cap = wasmos_runtime_api::capability::well_known::WASMOS_SHARED_MEMORY;
+    let outcome = if runtime.metadata().capabilities().contains(&cap) {
+        Outcome::Passed
+    } else {
+        Outcome::Skipped(
+            "runtime does not declare wasmos:shared-memory — permitted (optional; girder + wasmos \
+             are the Phase 0 consumers)"
+                .to_string(),
+        )
+    };
+    report.record("metadata.reports_shared_memory_capability", outcome);
 }
 
 fn reports_wasi_p2_capability<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {

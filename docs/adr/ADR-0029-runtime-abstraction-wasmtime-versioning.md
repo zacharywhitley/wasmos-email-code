@@ -550,6 +550,39 @@ skeleton is:
     Truthful capability set expands 14 → 15. Adapters now run 22
     tests each (was 19). Differential equivalence maintained at
     31 conformance checks.
+  - **Phase 8e (2026-08-27): `wasmos:shared-memory` re-declared.**
+    Added portable `SharedMemoryDescriptor { min_pages, max_pages }`
+    + `SharedMemory` opaque handle + `SharedMemoryImpl` adapter
+    trait in `wasmos_runtime_api::shared_memory`. Runtime trait
+    grew `create_shared_memory(descriptor) -> RuntimeResult<SharedMemory>`
+    with a default body that returns
+    `RuntimeError::CapabilityUnavailable` (so an adapter that
+    omits the capability only has to omit implementing the method).
+    Both wasmtime adapters enable the `threads` cargo feature +
+    `cfg.wasm_threads(true) + cfg.shared_memory(true)` in
+    `build_engine`, and translate the portable descriptor to
+    `MemoryType::shared(min, max)` + `SharedMemory::new(&engine,
+    ty)`. Wraps the wasmtime handle in a `WasmtimeSharedMemory`
+    behind the opaque `SharedMemory`. `wasmtime::MemoryType` is
+    named only inside `shared_memory.rs` + `create_shared_memory`
+    — never crosses the boundary. Re-declared
+    `WASMOS_SHARED_MEMORY`. Three new adapter-level tests each on
+    v48 + edge: `create_shared_memory_returns_a_handle_with_expected_size`,
+    `create_shared_memory_rejects_max_below_min`,
+    `shared_memory_handle_can_be_cloned_and_shares_the_backing`.
+    New conformance check module `shared_memory` with three
+    portable checks
+    (`shared_memory.create_and_query_shared_memory`,
+    `shared_memory.clone_handle_shares_the_backing`,
+    `shared_memory.invalid_descriptor_is_rejected`) + a fourth
+    metadata check `metadata.reports_shared_memory_capability`.
+    Adapters now run 25 tests each (was 22, +3 shared-memory
+    e2e). Differential equivalence maintained at 35 conformance
+    checks (was 31, +4 new: 3 shared-memory + 1 metadata).
+    Truthful capability set expands 15 → 16 — the girder TVM
+    shared-region + wasmos host-invocation Phase 0 consumers now
+    have a portable API waiting for them at Phase 4 migration.
+    First API surface growth in the shared-memory space.
   - **Phase 9 (2026-08-27): `wasmos-runtime` operator CLI landed
     per §38.** New crate `runtime/cli` publishes a
     `wasmos-runtime-cli` package with a single binary named

@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use wasmos_runtime_api::capability::well_known::{
     WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
     WASMOS_EPOCH_INTERRUPTION, WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS,
-    WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS, WASM_GC, WASM_REFERENCE_TYPES,
-    WASM_THREADS,
+    WASMOS_SHARED_MEMORY, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS, WASM_GC,
+    WASM_REFERENCE_TYPES, WASM_THREADS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -23,6 +23,9 @@ use wasmos_runtime_api::context::ExecutionContext;
 use wasmos_runtime_api::error::CapabilityError;
 use wasmos_runtime_api::metadata::RuntimeChannel;
 use wasmos_runtime_api::runtime::{Instance, Runtime};
+use wasmos_runtime_api::shared_memory::{
+    SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl,
+};
 use wasmos_runtime_api::{
     API_VERSION, RuntimeCapabilities, RuntimeError, RuntimeMetadata, RuntimeResult,
 };
@@ -32,6 +35,7 @@ use crate::error::{compilation, instantiation, internal, map_internal};
 use crate::host_imports::wire_host_imports;
 use crate::host_state::AdapterHostState;
 use crate::instance::WasmtimeInstance;
+use crate::shared_memory::WasmtimeSharedMemory;
 use crate::{ADAPTER_IDENTITY, WASMTIME_VERSION};
 
 /// The wasmtime 48 LTS runtime implementation.
@@ -153,6 +157,16 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
     cfg.wasm_reference_types(true);
     cfg.wasm_gc(true);
 
+    // Phase 8e — shared memory. `wasmtime::SharedMemory::new` refuses
+    // to construct unless the engine's config has shared_memory
+    // enabled. Girder + wasmos both consume this; declaring the
+    // `wasmos:shared-memory` capability without enabling it would be
+    // an ADR §12 capability-honesty violation. The `threads` cargo
+    // feature (Cargo.toml) unlocks the setter and the
+    // wasm-threads proposal validation on component load.
+    cfg.wasm_threads(true);
+    cfg.shared_memory(true);
+
     // Phase 8d — instance-allocation strategy. Portable
     // `wasmos_runtime_api::AllocationStrategy` maps to wasmtime's
     // native `InstanceAllocationStrategy` here; every knob on the
@@ -240,6 +254,7 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_POOLING_ALLOCATOR, // Phase 8d — Config::allocation_strategy from portable AllocationStrategy + PoolingConfig
         WASMOS_PROFILING, // Phase 8c — Config::profiler mapping from portable ProfilingStrategy
         WASMOS_RESOURCE_LIMITS, // Phase 6.1 — impl ResourceLimiter
+        WASMOS_SHARED_MEMORY, // Phase 8e — SharedMemory::new via create_shared_memory
         //
         // Deliberately NOT declared (Phase 7 capability-honesty
         // cleanup, ADR §12):
@@ -267,10 +282,13 @@ fn default_capabilities() -> RuntimeCapabilities {
         //   landed a portable ProfilingStrategy enum in the api
         //   crate + Config::profiler mapping in build_engine. Now
         //   declared in the enabled list above.
-        // - WASMOS_SHARED_MEMORY — no api for host-side SharedMemory
-        //                       creation. Would need a
-        //                       SharedMemoryHandle in the api crate.
-        //                       Re-declare when wired.
+        // - WASMOS_SHARED_MEMORY: was here through Phase 8d; Phase 8e
+        //   landed portable SharedMemoryDescriptor + SharedMemory
+        //   opaque handle in the api crate + Runtime::create_shared_memory
+        //   implementation below (SharedMemory::new(&engine,
+        //   MemoryType::shared(...))). Requires the `threads` feature
+        //   on wasmtime — added in Cargo.toml. Now declared in the
+        //   enabled list above.
     ])
 }
 
@@ -556,6 +574,40 @@ impl Runtime for WasmtimeEdgeRuntime {
             command,
             deadline_timer,
         })))
+    }
+
+    /// Phase 8e — `wasmos:shared-memory`. Backs girder's TVM
+    /// shared-region path + wasmos's host-invocation shared-memory
+    /// import. Maps `SharedMemoryDescriptor { min_pages, max_pages }`
+    /// to `MemoryType::shared(min, max)` + `SharedMemory::new(&engine,
+    /// ty)`. The `threads` cargo feature on wasmtime unlocks
+    /// `MemoryType::shared`.
+    async fn create_shared_memory(
+        &self,
+        descriptor: SharedMemoryDescriptor,
+    ) -> RuntimeResult<SharedMemory> {
+        // Validate — the api crate deliberately does not check at
+        // descriptor construction time (see the note on
+        // SharedMemoryDescriptor::new), so we check here and surface
+        // as Internal. `max < min` is a portable-side error, not a
+        // wasmtime error.
+        if descriptor.max_pages < descriptor.min_pages {
+            return Err(RuntimeError::msg(format!(
+                "SharedMemoryDescriptor: max_pages ({}) < min_pages ({})",
+                descriptor.max_pages, descriptor.min_pages,
+            )));
+        }
+
+        // `MemoryType::shared` takes `u32` bounds — same width as the
+        // portable descriptor, so no truncation. Only place in this
+        // adapter that names `wasmtime::MemoryType` outside of
+        // shared_memory.rs.
+        let ty = wasmtime::MemoryType::shared(descriptor.min_pages, descriptor.max_pages);
+        let inner = wasmtime::SharedMemory::new(&self.engine, ty)
+            .map_err(|e| internal(e, Some("SharedMemory::new")))?;
+
+        let handle: Arc<dyn SharedMemoryImpl> = Arc::new(WasmtimeSharedMemory { inner });
+        Ok(SharedMemory::from_impl(handle))
     }
 }
 

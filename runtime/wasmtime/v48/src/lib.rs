@@ -45,6 +45,7 @@ mod host_imports;
 mod host_state;
 mod instance;
 mod runtime;
+mod shared_memory;
 mod value;
 
 pub use runtime::WasmtimeV48Runtime;

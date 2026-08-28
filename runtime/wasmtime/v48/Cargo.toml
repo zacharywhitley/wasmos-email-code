@@ -46,6 +46,7 @@ wasmtime = { workspace = true, features = [
     "gc",
     "gc-drc",
     "pooling-allocator", # Phase 8d — backs wasmos:pooling-allocator
+    "threads", # Phase 8e — backs wasmos:shared-memory (SharedMemory::new, MemoryType::shared)
 ] }
 
 # `wasmtime-wasi` — the wasip2 host trait impls + `Command` binding.

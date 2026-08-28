@@ -16,3 +16,4 @@ pub mod instantiation;
 pub mod invocation;
 pub mod limits;
 pub mod metadata;
+pub mod shared_memory;
