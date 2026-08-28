@@ -1,0 +1,156 @@
+/// WIT for the browser WebUSB API — user-picked USB device
+/// access, configuration selection, and control / bulk / interrupt
+/// transfers.
+///
+/// Designed from https://wicg.github.io/webusb/. No wasi-polyfill
+/// counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Secure context (HTTPS) required.
+/// - Every `request-device` prompts the user.
+/// - Not on iOS Safari; Firefox doesn't ship. Guests must handle
+///   `not-supported`.
+package browser:usb;
+
+interface usb {
+    use browser:types/errors.{browser-error};
+
+    type device-handle = u64;
+
+    /// Device filter (matches spec's `USBDeviceFilter`). Every
+    /// field is optional; a filter matches when every set field
+    /// applies.
+    record device-filter {
+        vendor-id: option<u16>,
+        product-id: option<u16>,
+        class-code: option<u8>,
+        subclass-code: option<u8>,
+        protocol-code: option<u8>,
+        serial-number: option<string>,
+    }
+
+    record request-options {
+        filters: list<device-filter>,
+    }
+
+    /// Control-transfer setup packet.
+    record control-transfer-setup {
+        /// `"standard"` / `"class"` / `"vendor"`.
+        request-type: string,
+        /// `"device"` / `"interface"` / `"endpoint"` / `"other"`.
+        recipient: string,
+        /// bRequest.
+        request: u8,
+        value: u16,
+        %index: u16,
+    }
+
+    /// `USBTransferStatus` — spec's `"ok"` / `"stall"` / `"babble"`.
+    enum transfer-status {
+        ok,
+        stall,
+        babble,
+    }
+
+    record transfer-result-in {
+        status: transfer-status,
+        data: list<u8>,
+    }
+
+    record transfer-result-out {
+        status: transfer-status,
+        bytes-written: u32,
+    }
+
+    /// Device metadata surfaced by `get-info`.
+    record device-info {
+        handle: device-handle,
+        usb-version-major: u8,
+        usb-version-minor: u8,
+        usb-version-subminor: u8,
+        device-class: u8,
+        device-subclass: u8,
+        device-protocol: u8,
+        vendor-id: u16,
+        product-id: u16,
+        device-version-major: u8,
+        device-version-minor: u8,
+        device-version-subminor: u8,
+        manufacturer-name: option<string>,
+        product-name: option<string>,
+        serial-number: option<string>,
+        opened: bool,
+        configuration-value: option<u8>,
+    }
+
+    is-supported: func() -> bool;
+
+    request-device: func(options: request-options) -> result<device-handle, browser-error>;
+
+    /// Enumerate every device this origin has been granted.
+    get-devices: func() -> result<list<device-handle>, browser-error>;
+
+    get-info: func(handle: device-handle) -> result<option<device-info>, browser-error>;
+
+    // ---------- Lifecycle ----------
+
+    %open: func(handle: device-handle) -> result<_, browser-error>;
+    close: func(handle: device-handle) -> result<_, browser-error>;
+
+    /// `device.selectConfiguration(bConfigurationValue)`.
+    select-configuration: func(
+        handle: device-handle,
+        configuration-value: u8,
+    ) -> result<_, browser-error>;
+
+    claim-interface: func(handle: device-handle, interface-number: u8) -> result<_, browser-error>;
+    release-interface: func(handle: device-handle, interface-number: u8) -> result<_, browser-error>;
+
+    select-alternate-interface: func(
+        handle: device-handle,
+        interface-number: u8,
+        alternate-setting: u8,
+    ) -> result<_, browser-error>;
+
+    reset: func(handle: device-handle) -> result<_, browser-error>;
+
+    /// Clear a halt condition on an endpoint. `direction` is
+    /// `"in"` or `"out"`.
+    clear-halt: func(
+        handle: device-handle,
+        direction: string,
+        endpoint-number: u8,
+    ) -> result<_, browser-error>;
+
+    forget: func(handle: device-handle) -> result<_, browser-error>;
+
+    // ---------- Transfers ----------
+
+    control-transfer-in: func(
+        handle: device-handle,
+        setup: control-transfer-setup,
+        length: u16,
+    ) -> result<transfer-result-in, browser-error>;
+
+    control-transfer-out: func(
+        handle: device-handle,
+        setup: control-transfer-setup,
+        data: option<list<u8>>,
+    ) -> result<transfer-result-out, browser-error>;
+
+    transfer-in: func(
+        handle: device-handle,
+        endpoint-number: u8,
+        length: u32,
+    ) -> result<transfer-result-in, browser-error>;
+
+    transfer-out: func(
+        handle: device-handle,
+        endpoint-number: u8,
+        data: list<u8>,
+    ) -> result<transfer-result-out, browser-error>;
+
+    release-device: func(handle: device-handle);
+}

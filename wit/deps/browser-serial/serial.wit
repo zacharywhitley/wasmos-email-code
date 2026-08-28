@@ -1,0 +1,111 @@
+/// WIT for the browser Web Serial API — user-picked serial-port
+/// access with configurable baud / parity / stop bits + read/write.
+///
+/// Designed from https://wicg.github.io/serial/. No wasi-polyfill
+/// counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Secure context (HTTPS) required.
+/// - Every `request-port` prompts the user.
+/// - Chromium-only today. Firefox + Safari don't ship.
+package browser:serial;
+
+interface serial {
+    use browser:types/errors.{browser-error};
+
+    type port-handle = u64;
+
+    /// Filter for `request-port` — matches by USB vendor/product
+    /// or Bluetooth service UUID (spec allows both).
+    record port-filter {
+        usb-vendor-id: option<u16>,
+        usb-product-id: option<u16>,
+        bluetooth-service-class-id: option<string>,
+    }
+
+    record request-options {
+        filters: option<list<port-filter>>,
+        allowed-bluetooth-service-class-ids: option<list<string>>,
+    }
+
+    /// Parity mode. Wire discriminants match the spec's
+    /// `ParityType`.
+    enum parity {
+        none,
+        even,
+        odd,
+    }
+
+    /// Serial-line flow control.
+    enum flow-control {
+        none,
+        hardware,
+    }
+
+    record open-options {
+        baud-rate: u32,
+        /// 7 or 8 in practice.
+        data-bits: option<u8>,
+        /// 1 or 2.
+        stop-bits: option<u8>,
+        parity: option<parity>,
+        buffer-size: option<u32>,
+        flow-control: option<flow-control>,
+    }
+
+    /// Port metadata.
+    record port-info {
+        handle: port-handle,
+        usb-vendor-id: option<u16>,
+        usb-product-id: option<u16>,
+        bluetooth-service-class-id: option<string>,
+        opened: bool,
+    }
+
+    /// Modem-line output signals (host → device).
+    record output-signals {
+        data-terminal-ready: option<bool>,
+        request-to-send: option<bool>,
+        %break: option<bool>,
+    }
+
+    /// Modem-line input signals (device → host).
+    record input-signals {
+        data-carrier-detect: bool,
+        clear-to-send: bool,
+        ring-indicator: bool,
+        data-set-ready: bool,
+    }
+
+    is-supported: func() -> bool;
+
+    request-port: func(options: option<request-options>) -> result<port-handle, browser-error>;
+
+    /// Enumerate every port this origin has been granted.
+    get-ports: func() -> result<list<port-handle>, browser-error>;
+
+    get-info: func(handle: port-handle) -> result<option<port-info>, browser-error>;
+
+    %open: func(handle: port-handle, options: open-options) -> result<_, browser-error>;
+    close: func(handle: port-handle) -> result<_, browser-error>;
+
+    /// Drop the user's grant.
+    forget: func(handle: port-handle) -> result<_, browser-error>;
+
+    /// Read up to `max-length` bytes from the port. Empty list =
+    /// no data yet; guests poll.
+    read: func(handle: port-handle, max-length: u32) -> result<list<u8>, browser-error>;
+
+    /// Write bytes.
+    write: func(handle: port-handle, data: list<u8>) -> result<_, browser-error>;
+
+    /// Set modem-line output signals.
+    set-signals: func(handle: port-handle, signals: output-signals) -> result<_, browser-error>;
+
+    /// Read modem-line input signals.
+    get-signals: func(handle: port-handle) -> result<input-signals, browser-error>;
+
+    release-port: func(handle: port-handle);
+}

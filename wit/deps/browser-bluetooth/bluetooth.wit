@@ -1,0 +1,137 @@
+/// WIT for the browser Web Bluetooth API — user-picked BLE
+/// device access + GATT service/characteristic read/write/notify.
+///
+/// Designed from https://webbluetoothcg.github.io/web-bluetooth/.
+/// No wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Secure context (HTTPS) required.
+/// - Every `request-device` prompts the user; access is
+///   per-device, per-session (no persistent scanning).
+/// - Chromium-only today (with flags on Linux). Safari + Firefox
+///   don't ship; guests must handle `not-supported`.
+package browser:bluetooth;
+
+interface bluetooth {
+    use browser:types/errors.{browser-error};
+
+    type device-handle = u64;
+    type gatt-server-handle = u64;
+    type service-handle = u64;
+    type characteristic-handle = u64;
+
+    /// One filter clause in `request-device`. Fields combine
+    /// as AND (a device matches when every set field applies).
+    record request-filter {
+        services: option<list<string>>,
+        name: option<string>,
+        name-prefix: option<string>,
+    }
+
+    record request-options {
+        filters: option<list<request-filter>>,
+        /// Additional service UUIDs the caller wants access to,
+        /// beyond those the filter matched on.
+        optional-services: option<list<string>>,
+        /// `acceptAllDevices` per spec. Ignored when `filters` is
+        /// non-empty.
+        accept-all-devices: option<bool>,
+    }
+
+    record device-info {
+        handle: device-handle,
+        id: string,
+        name: option<string>,
+        /// `gatt.connected`.
+        gatt-connected: bool,
+    }
+
+    /// One characteristic-value notification.
+    record notification {
+        characteristic: characteristic-handle,
+        value: list<u8>,
+        timestamp-ms: u64,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Prompt the user to pick a Bluetooth device. Requires a user
+    /// gesture; returns the chosen device.
+    request-device: func(options: request-options) -> result<device-handle, browser-error>;
+
+    /// `navigator.bluetooth.getDevices()` — enumerate every device
+    /// this origin has previously been granted access to.
+    /// Chromium ≥ 96; other browsers may return `not-supported`.
+    get-devices: func() -> result<list<device-handle>, browser-error>;
+
+    get-device-info: func(handle: device-handle) -> result<option<device-info>, browser-error>;
+
+    // ---------- GATT ----------
+
+    /// `device.gatt.connect()`.
+    connect-gatt: func(device: device-handle) -> result<gatt-server-handle, browser-error>;
+
+    /// `server.disconnect()`. Idempotent.
+    disconnect-gatt: func(server: gatt-server-handle) -> result<_, browser-error>;
+
+    /// `server.getPrimaryService(uuid)`.
+    get-service: func(
+        server: gatt-server-handle,
+        uuid: string,
+    ) -> result<service-handle, browser-error>;
+
+    /// `server.getPrimaryServices([uuid])`. Pass `None` to
+    /// enumerate every service.
+    get-services: func(
+        server: gatt-server-handle,
+        uuid: option<string>,
+    ) -> result<list<service-handle>, browser-error>;
+
+    // ---------- Characteristic ops ----------
+
+    get-characteristic: func(
+        service: service-handle,
+        uuid: string,
+    ) -> result<characteristic-handle, browser-error>;
+
+    get-characteristics: func(
+        service: service-handle,
+        uuid: option<string>,
+    ) -> result<list<characteristic-handle>, browser-error>;
+
+    read-value: func(
+        characteristic: characteristic-handle,
+    ) -> result<list<u8>, browser-error>;
+
+    write-value: func(
+        characteristic: characteristic-handle,
+        value: list<u8>,
+        with-response: bool,
+    ) -> result<_, browser-error>;
+
+    /// Enable notifications for a characteristic. Guests then
+    /// drain via `read-notifications`.
+    start-notifications: func(
+        characteristic: characteristic-handle,
+    ) -> result<_, browser-error>;
+
+    stop-notifications: func(
+        characteristic: characteristic-handle,
+    ) -> result<_, browser-error>;
+
+    /// Drain queued notifications. Polyfill caps queue at 256 by
+    /// default; oldest dropped on overflow.
+    read-notifications: func(
+        characteristic: characteristic-handle,
+        max-count: option<u32>,
+    ) -> list<notification>;
+
+    // ---------- Cleanup ----------
+
+    release-device:         func(handle: device-handle);
+    release-server:         func(handle: gatt-server-handle);
+    release-service:        func(handle: service-handle);
+    release-characteristic: func(handle: characteristic-handle);
+}

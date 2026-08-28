@@ -1,0 +1,98 @@
+/// WIT for the browser Generic Sensor API — polling-based access
+/// to device sensors (accelerometer, gyroscope, magnetometer,
+/// ambient-light, orientation, gravity).
+///
+/// Designed from https://www.w3.org/TR/generic-sensor/ + the
+/// individual sensor specs. No wasi-polyfill counterpart.
+/// Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Secure context (HTTPS) required.
+/// - Motion / orientation sensors require permission on iOS.
+/// - Ambient-light is behind a flag in most browsers.
+package browser:sensor;
+
+interface sensor {
+    use browser:types/errors.{browser-error};
+    use browser:types/permissions.{permission-state};
+
+    /// Opaque handle for a live sensor session (one `Sensor`
+    /// subclass instance).
+    type sensor-handle = u64;
+
+    /// Which sensor to instantiate. Wire discriminants match the
+    /// spec constructor names (`Accelerometer`,
+    /// `LinearAccelerationSensor`, etc.) folded to kebab-case.
+    enum sensor-kind {
+        accelerometer,
+        linear-acceleration,
+        gravity,
+        gyroscope,
+        magnetometer,
+        ambient-light,
+        absolute-orientation,
+        relative-orientation,
+    }
+
+    record sensor-options {
+        /// Requested reading frequency in Hz. Browser caps to its
+        /// per-sensor maximum.
+        frequency-hz: option<f64>,
+        /// Whether to use the `screen` reference frame instead of
+        /// `device` — orientation sensors only.
+        reference-frame-screen: option<bool>,
+    }
+
+    /// One reading. Not every field applies to every sensor kind
+    /// — the polyfill fills the relevant subset:
+    /// - accelerometer / linear-acceleration / gravity / gyroscope:
+    ///   `x` `y` `z`
+    /// - magnetometer: `x` `y` `z` (in μT)
+    /// - ambient-light: `illuminance`
+    /// - absolute-orientation / relative-orientation: `quaternion`
+    ///   (`x` `y` `z` `w` — unit quaternion)
+    record sensor-reading {
+        sensor: sensor-handle,
+        /// High-resolution timestamp in ms.
+        timestamp: f64,
+        x: option<f64>,
+        y: option<f64>,
+        z: option<f64>,
+        w: option<f64>,
+        illuminance: option<f64>,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Query permission for a sensor kind. Wraps the corresponding
+    /// `PermissionName` (`accelerometer`, `gyroscope`,
+    /// `magnetometer`, `ambient-light-sensor`).
+    query-permission: func(kind: sensor-kind) -> result<permission-state, browser-error>;
+
+    /// Prompt for permission (iOS motion / orientation).
+    request-permission: func(kind: sensor-kind) -> result<permission-state, browser-error>;
+
+    /// Create a new sensor session (does not start it).
+    create: func(
+        kind: sensor-kind,
+        options: option<sensor-options>,
+    ) -> result<sensor-handle, browser-error>;
+
+    start: func(handle: sensor-handle) -> result<_, browser-error>;
+    stop:  func(handle: sensor-handle) -> result<_, browser-error>;
+
+    /// Read the latest reading, if any. `None` until the browser
+    /// has produced at least one reading.
+    get-latest: func(handle: sensor-handle) -> result<option<sensor-reading>, browser-error>;
+
+    /// Drain queued readings. Polyfill caps queue at 256 by
+    /// default; oldest dropped on overflow.
+    read-readings: func(
+        handle: sensor-handle,
+        max-count: option<u32>,
+    ) -> result<list<sensor-reading>, browser-error>;
+
+    release: func(handle: sensor-handle);
+}

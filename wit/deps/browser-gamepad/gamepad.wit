@@ -1,0 +1,92 @@
+/// WIT for the browser Gamepad API — polling-based access to
+/// connected game controllers.
+///
+/// Designed from https://w3c.github.io/gamepad/. No wasi-polyfill
+/// counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Delivery model
+///
+/// The browser's `navigator.getGamepads()` is polled per frame.
+/// This surface preserves that model — guests call `get-state`
+/// each frame + drain queued connect/disconnect events.
+package browser:gamepad;
+
+interface gamepad {
+    use browser:types/errors.{browser-error};
+
+    /// Gamepad slot index (0..3 typically). Not a resource — the
+    /// browser owns the slot; guests reference by index.
+    type gamepad-index = u8;
+
+    /// Button snapshot for one poll.
+    record button-state {
+        pressed: bool,
+        touched: bool,
+        /// Analog value 0.0 – 1.0.
+        value: f64,
+    }
+
+    /// Full gamepad snapshot from one poll.
+    record gamepad-state {
+        %index: gamepad-index,
+        id: string,
+        connected: bool,
+        /// High-resolution timestamp (ms).
+        timestamp: f64,
+        /// `"standard"` (spec's `"standard"` mapping — d-pad + 4
+        /// face buttons + shoulders + triggers + sticks + start/
+        /// select + guide) or empty for non-standard controllers.
+        mapping: string,
+        buttons: list<button-state>,
+        axes: list<f64>,
+    }
+
+    /// Snapshot event surfaced when a gamepad connects or
+    /// disconnects.
+    record connection-event {
+        %index: gamepad-index,
+        id: string,
+        connected: bool,
+        timestamp-ms: u64,
+    }
+
+    /// Vibration actuator effect. Wire discriminants match the
+    /// spec's `GamepadHapticEffectType`. `dual-rumble` is the
+    /// common variant.
+    enum haptic-effect-type {
+        dual-rumble,
+        trigger-rumble,
+    }
+
+    record haptic-effect {
+        %type: haptic-effect-type,
+        duration-ms: u32,
+        start-delay-ms: option<u32>,
+        strong-magnitude: option<f64>,
+        weak-magnitude: option<f64>,
+        left-trigger: option<f64>,
+        right-trigger: option<f64>,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Snapshot every connected gamepad. Returns up to 4 slots.
+    /// Slots with no controller return an entry with `connected =
+    /// false` and empty buttons/axes.
+    get-state: func() -> result<list<gamepad-state>, browser-error>;
+
+    /// Drain queued connect/disconnect events. Polyfill caps queue
+    /// at 20 by default.
+    read-connection-events: func(max-count: option<u32>) -> list<connection-event>;
+
+    /// Fire a haptic effect. Returns after the browser accepts the
+    /// effect (not after the duration).
+    play-effect: func(
+        %index: gamepad-index,
+        effect: haptic-effect,
+    ) -> result<_, browser-error>;
+
+    /// Cancel any playing effect.
+    reset-effect: func(%index: gamepad-index) -> result<_, browser-error>;
+}

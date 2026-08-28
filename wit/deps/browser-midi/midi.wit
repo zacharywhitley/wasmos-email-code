@@ -1,0 +1,86 @@
+/// WIT for the browser Web MIDI API — MIDI input / output access.
+///
+/// Designed from https://webaudio.github.io/web-midi-api/. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Requires user permission (`request-access` prompts).
+/// - `sysex: true` requires additional permission on top of
+///   basic MIDI access.
+package browser:midi;
+
+interface midi {
+    use browser:types/errors.{browser-error};
+    use browser:types/permissions.{permission-state};
+
+    type input-handle = u64;
+    type output-handle = u64;
+
+    record access-options {
+        /// Whether the caller wants access to SysEx (system-
+        /// exclusive) messages.
+        sysex: option<bool>,
+        /// Whether to prompt the user to select a software
+        /// synthesizer.
+        software: option<bool>,
+    }
+
+    /// Snapshot returned by `get-inputs` / `get-outputs`.
+    record port-info {
+        id: string,
+        manufacturer: string,
+        name: string,
+        version: string,
+        /// `"connected"` / `"disconnected"`.
+        state: string,
+        /// `"open"` / `"closed"`.
+        connection: string,
+    }
+
+    /// One MIDI message from `read-messages`. `data` is the raw
+    /// MIDI bytes (status + data bytes; status is `data[0]`).
+    record midi-message {
+        input: input-handle,
+        data: list<u8>,
+        /// High-resolution timestamp in milliseconds — matches
+        /// `MIDIMessageEvent.timeStamp`.
+        time-stamp: f64,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Request access; prompts the user on first call.
+    request-access: func(options: option<access-options>) -> result<permission-state, browser-error>;
+
+    /// Enumerate input ports. Only valid after `request-access`.
+    get-inputs: func() -> result<list<input-handle>, browser-error>;
+
+    /// Enumerate output ports.
+    get-outputs: func() -> result<list<output-handle>, browser-error>;
+
+    get-input-info:  func(handle: input-handle)  -> result<option<port-info>, browser-error>;
+    get-output-info: func(handle: output-handle) -> result<option<port-info>, browser-error>;
+
+    /// Drain queued messages for one input port. Polyfill caps
+    /// queue at 1024 by default (MIDI can be dense).
+    read-messages: func(
+        input: input-handle,
+        max-count: option<u32>,
+    ) -> result<list<midi-message>, browser-error>;
+
+    /// Send a MIDI message on an output port. `timestamp-ms` = 0
+    /// sends immediately; a future timestamp schedules the send.
+    send: func(
+        output: output-handle,
+        data: list<u8>,
+        timestamp-ms: option<f64>,
+    ) -> result<_, browser-error>;
+
+    /// Cancel pending scheduled messages on an output port.
+    clear: func(output: output-handle) -> result<_, browser-error>;
+
+    release-input:  func(handle: input-handle);
+    release-output: func(handle: output-handle);
+}

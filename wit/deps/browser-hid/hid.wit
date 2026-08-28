@@ -1,0 +1,87 @@
+/// WIT for the browser WebHID API — user-picked HID device access
+/// (game controllers, keyboards, custom device dongles).
+///
+/// Designed from https://wicg.github.io/webhid/. No wasi-polyfill
+/// counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+package browser:hid;
+
+interface hid {
+    use browser:types/errors.{browser-error};
+
+    type device-handle = u64;
+
+    /// Filter for `request-device`.
+    record device-filter {
+        vendor-id: option<u16>,
+        product-id: option<u16>,
+        usage-page: option<u16>,
+        usage: option<u16>,
+    }
+
+    record request-options {
+        filters: list<device-filter>,
+    }
+
+    record device-info {
+        handle: device-handle,
+        vendor-id: u16,
+        product-id: u16,
+        product-name: string,
+        opened: bool,
+        /// HID collections the device reports. Full parsing of the
+        /// report descriptor is out of scope; guests wanting typed
+        /// reports should use their own descriptor parser.
+        collections-count: u32,
+    }
+
+    /// One input report from `read-reports`.
+    record input-report {
+        report-id: u8,
+        data: list<u8>,
+        timestamp-ms: u64,
+    }
+
+    is-supported: func() -> bool;
+
+    request-device: func(options: request-options) -> result<list<device-handle>, browser-error>;
+
+    /// Enumerate every device this origin has been granted.
+    get-devices: func() -> result<list<device-handle>, browser-error>;
+
+    get-info: func(handle: device-handle) -> result<option<device-info>, browser-error>;
+
+    %open: func(handle: device-handle) -> result<_, browser-error>;
+    close: func(handle: device-handle) -> result<_, browser-error>;
+    forget: func(handle: device-handle) -> result<_, browser-error>;
+
+    /// Send an output report. `report-id = 0` is valid when the
+    /// device uses report-id-less reports.
+    send-report: func(
+        handle: device-handle,
+        report-id: u8,
+        data: list<u8>,
+    ) -> result<_, browser-error>;
+
+    /// Send a feature report.
+    send-feature-report: func(
+        handle: device-handle,
+        report-id: u8,
+        data: list<u8>,
+    ) -> result<_, browser-error>;
+
+    /// Read a feature report.
+    receive-feature-report: func(
+        handle: device-handle,
+        report-id: u8,
+    ) -> result<list<u8>, browser-error>;
+
+    /// Drain queued input reports. Polyfill caps queue at 256 by
+    /// default; oldest dropped on overflow.
+    read-reports: func(
+        handle: device-handle,
+        max-count: option<u32>,
+    ) -> result<list<input-report>, browser-error>;
+
+    release-device: func(handle: device-handle);
+}
