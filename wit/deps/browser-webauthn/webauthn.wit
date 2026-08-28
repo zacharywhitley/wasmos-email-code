@@ -1,0 +1,237 @@
+/// WIT for the browser `navigator.credentials` WebAuthn surface —
+/// passkey registration (`create`) + assertion (`get`) + capability
+/// probes.
+///
+/// No wasi-polyfill counterpart today; designed from the W3C
+/// spec: https://www.w3.org/TR/webauthn-3/. Unversioned per the
+/// note in `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Requires a secure context (HTTPS).
+/// - Requires a recent user gesture on desktop; mobile allows some
+///   conditional-UI flows without one.
+/// - RP id must be a registrable-domain suffix of the current
+///   origin (browser enforces).
+///
+/// # Not covered by MVP
+///
+/// - Client extensions (`extensions` input, `getClientExtensionResults`).
+///   Deployments that need CredProps / hmac-secret etc. can add a
+///   `browser:webauthn-extensions` follow-on without touching this
+///   package.
+package browser:webauthn;
+
+interface webauthn {
+    use browser:types/errors.{browser-error};
+
+    // ---------- Enumerations ----------
+
+    /// Attachment preference. Wire discriminants match the spec's
+    /// `AuthenticatorAttachment` (`"platform"` / `"cross-platform"`).
+    enum authenticator-attachment {
+        platform,
+        cross-platform,
+    }
+
+    /// Discoverable-credential preference. Spec's
+    /// `ResidentKeyRequirement`.
+    enum resident-key-requirement {
+        discouraged,
+        preferred,
+        required,
+    }
+
+    /// User-verification preference. Spec's
+    /// `UserVerificationRequirement`.
+    enum user-verification-requirement {
+        discouraged,
+        preferred,
+        required,
+    }
+
+    /// Attestation-conveyance preference. Spec's
+    /// `AttestationConveyancePreference`.
+    enum attestation-conveyance {
+        none,
+        indirect,
+        direct,
+        enterprise,
+    }
+
+    /// Authenticator transport. Spec's `AuthenticatorTransport`;
+    /// `smart-card` was added in WebAuthn L3.
+    enum authenticator-transport {
+        usb,
+        nfc,
+        ble,
+        %hybrid,
+        internal,
+        smart-card,
+    }
+
+    // ---------- Records: RP + user ----------
+
+    /// Relying-party info. `id` defaults to the current origin's
+    /// effective domain when `None`.
+    record relying-party {
+        id: option<string>,
+        name: string,
+    }
+
+    /// User info. `id` is opaque bytes the RP assigns (≤ 64 bytes
+    /// per spec).
+    record user-info {
+        id: list<u8>,
+        name: string,
+        display-name: string,
+    }
+
+    // ---------- Records: credential descriptors ----------
+
+    /// A specific credential the RP knows about — passed via
+    /// `exclude-credentials` (registration) or `allow-credentials`
+    /// (assertion).
+    record credential-descriptor {
+        id: list<u8>,
+        transports: option<list<authenticator-transport>>,
+    }
+
+    /// COSE algorithm identifier + credential kind for the RP's
+    /// preferred key algorithm. Common values: `-7` (ES256), `-8`
+    /// (EdDSA), `-257` (RS256).
+    record pub-key-cred-param {
+        alg: s32,
+    }
+
+    /// Authenticator selection criteria. Every field is optional —
+    /// leaving all `None` yields the browser's default profile.
+    record authenticator-selection {
+        attachment: option<authenticator-attachment>,
+        resident-key: option<resident-key-requirement>,
+        require-resident-key: option<bool>,
+        user-verification: option<user-verification-requirement>,
+    }
+
+    // ---------- Registration ----------
+
+    /// Options for `create-credential` — mirrors
+    /// `PublicKeyCredentialCreationOptions`.
+    record credential-creation-options {
+        challenge: list<u8>,
+        rp: relying-party,
+        user: user-info,
+        pub-key-cred-params: list<pub-key-cred-param>,
+        timeout-ms: option<u32>,
+        exclude-credentials: option<list<credential-descriptor>>,
+        authenticator-selection: option<authenticator-selection>,
+        attestation: option<attestation-conveyance>,
+    }
+
+    /// Attestation response from `create-credential`. `attestation-object`
+    /// is the CBOR-encoded blob the RP verifies; `public-key` is
+    /// the SPKI-encoded key when the authenticator supplied one
+    /// (browsers derive it from the attestation object where
+    /// possible).
+    record attestation-response {
+        /// `PublicKeyCredential.id` (base64url of `raw-id`).
+        id: string,
+        raw-id: list<u8>,
+        /// `AuthenticatorAttestationResponse.clientDataJSON`.
+        client-data-json: list<u8>,
+        /// `AuthenticatorAttestationResponse.attestationObject`
+        /// (CBOR).
+        attestation-object: list<u8>,
+        /// `authenticatorData` extracted from the attestation
+        /// object.
+        authenticator-data: list<u8>,
+        /// SPKI-encoded public key. `None` when the authenticator
+        /// doesn't emit one this browser can derive (rare).
+        public-key: option<list<u8>>,
+        /// COSE algorithm identifier for the returned public key.
+        public-key-algorithm: s32,
+        /// Transport hints the authenticator advertises. Empty list
+        /// when unavailable.
+        transports: list<authenticator-transport>,
+        /// The `authenticatorAttachment` the browser actually used.
+        /// `None` when not exposed by the platform.
+        attachment: option<authenticator-attachment>,
+    }
+
+    // ---------- Assertion ----------
+
+    /// Options for `get-credential` — mirrors
+    /// `PublicKeyCredentialRequestOptions`.
+    record credential-request-options {
+        challenge: list<u8>,
+        timeout-ms: option<u32>,
+        rp-id: option<string>,
+        allow-credentials: option<list<credential-descriptor>>,
+        user-verification: option<user-verification-requirement>,
+    }
+
+    /// Assertion response from `get-credential`.
+    record assertion-response {
+        id: string,
+        raw-id: list<u8>,
+        /// `AuthenticatorAssertionResponse.clientDataJSON`.
+        client-data-json: list<u8>,
+        /// `AuthenticatorAssertionResponse.authenticatorData`.
+        authenticator-data: list<u8>,
+        /// `AuthenticatorAssertionResponse.signature` — the value
+        /// the RP verifies against the stored public key.
+        signature: list<u8>,
+        /// Handle the RP assigned at registration; typically
+        /// present for discoverable-credential (passkey) flows.
+        user-handle: option<list<u8>>,
+        /// The `authenticatorAttachment` used. Same nullability
+        /// rules as `attestation-response.attachment`.
+        attachment: option<authenticator-attachment>,
+    }
+
+    // ---------- Methods ----------
+
+    /// `navigator.credentials.create({publicKey: options})` — start
+    /// a passkey registration ceremony. Returns the browser's
+    /// `PublicKeyCredential` shaped as `attestation-response`.
+    ///
+    /// Failure modes surface as `browser-error`:
+    /// - `denied` — user cancelled the ceremony
+    /// - `not-supported` — WebAuthn not available in this context
+    /// - `security` — RP id / origin mismatch, requires secure
+    ///   context, etc.
+    /// - `timeout` — user did not respond before `timeout-ms`
+    /// - `invalid-argument` — malformed options
+    create-credential: func(
+        options: credential-creation-options,
+    ) -> result<attestation-response, browser-error>;
+
+    /// `navigator.credentials.get({publicKey: options})` — start
+    /// an assertion ceremony. Returns the browser's
+    /// `PublicKeyCredential` shaped as `assertion-response`.
+    /// Same failure taxonomy as `create-credential`.
+    get-credential: func(
+        options: credential-request-options,
+    ) -> result<assertion-response, browser-error>;
+
+    /// `navigator.credentials.preventSilentAccess()` — a hint to
+    /// the credential store that the next `get-credential` should
+    /// require an explicit user gesture. Returns success once the
+    /// browser acknowledges.
+    prevent-silent-access: func() -> result<_, browser-error>;
+
+    // ---------- Capability probes ----------
+
+    /// `PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()`
+    /// — true when the device exposes a platform authenticator
+    /// (Face ID / Touch ID / Windows Hello / Chrome OS) capable of
+    /// user verification.
+    is-user-verifying-platform-authenticator-available:
+        func() -> result<bool, browser-error>;
+
+    /// `PublicKeyCredential.isConditionalMediationAvailable()` —
+    /// true when the browser supports the passkey autofill flow
+    /// (`get-credential` with a conditional UI).
+    is-conditional-mediation-available:
+        func() -> result<bool, browser-error>;
+}
