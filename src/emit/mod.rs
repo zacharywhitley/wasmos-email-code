@@ -1309,6 +1309,12 @@ mod tests {
             "_scheduler.futureNewFromPromise(";
         pub const SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX: &str =
             "_scheduler.streamNewFromAsyncIterable(";
+        // Batch 43 — closes Cluster F triple (residual 2 landing).
+        // Symmetric with the two prefixes above; emitted at
+        // `src/emit/js.rs:1931-1942` under the `async_surface_seen`
+        // gate for imports of shape `async func() -> error-context`.
+        pub const SCHEDULER_ERROR_CONTEXT_FROM_VALUE_PREFIX: &str =
+            "_scheduler.errorContextFromValue(";
 
         // ── Cluster G: Scheduler bridge-method prelude-signature
         //    presence (batch 33 — hoisted via catalog_common at cluster
@@ -1356,6 +1362,7 @@ mod tests {
             SCHEDULER_CALL_ASYNC_EXPORT_DO_WORK,
             SCHEDULER_FUTURE_NEW_FROM_PROMISE_PREFIX,
             SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX,
+            SCHEDULER_ERROR_CONTEXT_FROM_VALUE_PREFIX,
             // G — batch 33 scheduler-bridge prelude-signature presence
             //     (via catalog_common re-export).
             FUTURE_NEW_FROM_PROMISE_SIG,
@@ -1405,6 +1412,8 @@ mod tests {
         "p3_c6b_option_b_invariant_preserved_wrap_site_text_unchanged",
         // Batch 33 — Cluster G scheduler-bridge prelude signatures.
         "p3_c5b_scheduler_bridge_methods_defined_in_prelude_for_fixture_40",
+        // Batch 43 — Cluster F closure (residual 2 landing).
+        "p3_c5b_import_wrapper_uses_scheduler_error_context_bridge",
     ];
 
     #[test]
@@ -2190,6 +2199,39 @@ mod tests {
         assert!(
             !js.contains("return _lowerStream("),
             "top-level stream import must not call _lowerStream, got:\n{js}"
+        );
+    }
+
+    #[test]
+    fn p3_c5b_import_wrapper_uses_scheduler_error_context_bridge() {
+        // No existing fixture imports `error-context` from the JS host at
+        // top-level; construct a synthetic minimal WIT to exercise the
+        // C5b Type::ErrorContext arm at `src/emit/js.rs:1931-1942`.
+        // Batch 43 — closes Cluster F triple (residual 2 landing per
+        // docs/design-async-phase-c-residual-2-fixture-scoping.md §3);
+        // needle sourced from async_present_catalog Cluster F.
+        use async_present_catalog::SCHEDULER_ERROR_CONTEXT_FROM_VALUE_PREFIX;
+        let js = emit_js(
+            r#"
+                package local:demo;
+                world w {
+                    import make-error: async func() -> error-context;
+                }
+            "#,
+            "w",
+        );
+        assert!(
+            js.contains(SCHEDULER_ERROR_CONTEXT_FROM_VALUE_PREFIX),
+            "expected scheduler-side error-context bridge `{SCHEDULER_ERROR_CONTEXT_FROM_VALUE_PREFIX}` in import wrapper, got:\n{js}"
+        );
+        // As with future/stream: the JS_RUNTIME `_lowerErrorContext`
+        // helper stays live for aggregate positions; assert on the
+        // wrapper's return-statement form to isolate the top-level call
+        // site and guard the C5b async gate at
+        // `src/emit/js.rs:1931-1942` (async_surface_seen == true).
+        assert!(
+            !js.contains("return _lowerErrorContext("),
+            "top-level error-context import must not call _lowerErrorContext, got:\n{js}"
         );
     }
 
@@ -8930,7 +8972,7 @@ mod tests {
     /// Expected size of `async_present_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 26;
+    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 27;
 
     #[test]
     fn p3_async_present_catalog_meta_witness() {
@@ -8992,6 +9034,8 @@ mod tests {
             cat::FUTURE_NEW_FROM_PROMISE_SIG,
             cat::STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
             cat::ERROR_CONTEXT_FROM_VALUE_SIG,
+            // Batch 43 — Cluster F closure (residual 2 landing).
+            cat::SCHEDULER_ERROR_CONTEXT_FROM_VALUE_PREFIX,
         ] {
             assert!(
                 cat::ALL.contains(&c),
@@ -9106,7 +9150,7 @@ mod tests {
     /// any documented cross-catalog pair addition — this is the
     /// compile-time-ish gate that flags an unintentional table-row
     /// drop.
-    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 32;
+    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 33;
 
     /// The complete canonical table of cross-catalog relations.
     /// Grouped by underlying identifier (documentation order); the
@@ -9337,6 +9381,19 @@ mod tests {
             sync_value: sync_invariant_catalog::STREAM_NEW_FROM_ASYNC_ITERABLE,
             async_const_name: "SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX",
             async_value: async_present_catalog::SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        // ── `errorContextFromValue` (1 row: 1 SYNC_IN_ASYNC) ──────
+        //    Batch 43 — sync-side Cluster F′ bare method-name paired
+        //    with async-side Cluster F dispatch-site prefix; closes
+        //    Cluster F triple (residual 2 landing per docs/design-
+        //    async-phase-c-residual-2-fixture-scoping.md §5).
+        CrossCatalogPair {
+            identifier: "errorContextFromValue",
+            sync_const_name: "ERROR_CONTEXT_FROM_VALUE",
+            sync_value: sync_invariant_catalog::ERROR_CONTEXT_FROM_VALUE,
+            async_const_name: "SCHEDULER_ERROR_CONTEXT_FROM_VALUE_PREFIX",
+            async_value: async_present_catalog::SCHEDULER_ERROR_CONTEXT_FROM_VALUE_PREFIX,
             relation: CrossCatalogRelation::SyncInAsync,
         },
         // ── Cluster G (batch 33): 6 rows — 3 EQUAL (SIG↔SIG via
@@ -9605,6 +9662,11 @@ mod tests {
             (
                 "SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX",
                 async_present_catalog::SCHEDULER_STREAM_NEW_FROM_ASYNC_ITERABLE_PREFIX,
+            ),
+            // Batch 43 — Cluster F closure (residual 2 landing).
+            (
+                "SCHEDULER_ERROR_CONTEXT_FROM_VALUE_PREFIX",
+                async_present_catalog::SCHEDULER_ERROR_CONTEXT_FROM_VALUE_PREFIX,
             ),
             // Batch 33 — Cluster G (via catalog_common re-export).
             (
