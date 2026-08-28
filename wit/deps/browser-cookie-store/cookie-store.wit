@@ -1,0 +1,90 @@
+/// WIT for the Cookie Store API — async cookie read/write with
+/// change notifications, replacing `document.cookie`.
+///
+/// Designed from https://wicg.github.io/cookie-store/. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Availability
+///
+/// Chromium ships this at `cookieStore` today; Firefox + Safari
+/// don't (yet). Guests must handle `not-supported`.
+package browser:cookie-store;
+
+interface cookie-store {
+    use browser:types/errors.{browser-error};
+
+    /// `SameSite` values. Wire discriminants match the spec.
+    enum same-site {
+        strict,
+        lax,
+        none,
+    }
+
+    /// One cookie as returned by `get` / `get-all`.
+    record cookie {
+        name: string,
+        value: string,
+        /// Domain scope; empty string for host-only.
+        domain: string,
+        path: string,
+        /// Expiration as Unix-epoch milliseconds. `None` = session
+        /// cookie.
+        expires-ms: option<u64>,
+        secure: bool,
+        same-site: same-site,
+    }
+
+    /// Options for `set` — mirrors `CookieInit`. Every field is
+    /// optional except `name` + `value`.
+    record cookie-init {
+        name: string,
+        value: string,
+        expires-ms: option<u64>,
+        domain: option<string>,
+        path: option<string>,
+        same-site: option<same-site>,
+    }
+
+    /// Options for `delete` — mirrors `CookieStoreDeleteOptions`.
+    record cookie-delete-options {
+        name: string,
+        domain: option<string>,
+        path: option<string>,
+    }
+
+    /// One cookie-change event (subscribe → `read-changes`).
+    /// `changed` lists newly-set or replaced cookies; `deleted`
+    /// lists removed ones. Reflects one browser-level event.
+    record change-event {
+        changed: list<cookie>,
+        deleted: list<cookie>,
+        /// Unix-epoch milliseconds when the polyfill observed the
+        /// change.
+        timestamp-ms: u64,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Fetch a single cookie by name. `None` when absent.
+    get: func(name: string) -> result<option<cookie>, browser-error>;
+
+    /// Fetch every cookie visible to this document. `name` filter
+    /// mirrors the spec's `get-all(name?)` overload — pass `None`
+    /// for the full list.
+    get-all: func(name: option<string>) -> result<list<cookie>, browser-error>;
+
+    /// Set a cookie. Overwrites any existing cookie with the same
+    /// name + domain + path.
+    set: func(options: cookie-init) -> result<_, browser-error>;
+
+    /// Delete a cookie.
+    delete: func(options: cookie-delete-options) -> result<_, browser-error>;
+
+    /// Drain queued change events. Polyfill caps queue at 100 by
+    /// default; oldest dropped on overflow.
+    read-changes: func(max-count: option<u32>) -> list<change-event>;
+
+    /// Count of queued change events.
+    queued-change-count: func() -> u32;
+}

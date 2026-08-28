@@ -1,0 +1,207 @@
+/// WIT for the File System Access API — origin-private file system
+/// (OPFS) + user-picker file / directory handles + read/write.
+///
+/// Designed from https://wicg.github.io/file-system-access/. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Trust model
+///
+/// - Picker methods (`show-*-picker`) require a user gesture.
+/// - Write operations on user-picked handles require the user to
+///   have granted the read-write permission (browser prompts).
+/// - OPFS handles from `get-origin-private-directory` need no
+///   user gesture and are private to the origin.
+///
+/// # Handle vocabulary
+///
+/// Directory + file handles are distinct types (matches the
+/// spec's `FileSystemDirectoryHandle` / `FileSystemFileHandle`
+/// split). Both share the underlying handle-registry space in the
+/// polyfill but the API surfaces are non-overlapping.
+package browser:file-system;
+
+interface file-system {
+    use browser:types/errors.{browser-error};
+    use browser:types/permissions.{permission-state};
+
+    type file-handle = u64;
+    type directory-handle = u64;
+    /// Handle for a `FileSystemWritableFileStream` — a live writer.
+    /// Callers must `close-writer` to flush; dropping the handle
+    /// without close discards buffered writes.
+    type writer-handle = u64;
+
+    /// File-picker allowed-type entry.
+    record picker-type {
+        description: string,
+        /// MIME-type-to-extension-list mapping. E.g.
+        /// `("image/png", ["png"])`.
+        accept: list<tuple<string, list<string>>>,
+    }
+
+    record open-picker-options {
+        multiple: option<bool>,
+        exclude-accept-all: option<bool>,
+        types: option<list<picker-type>>,
+        /// Well-known starting directory. Spec strings:
+        /// `"desktop"`, `"documents"`, `"downloads"`, `"music"`,
+        /// `"pictures"`, `"videos"`. Left as `string` because the
+        /// spec vocabulary is extensible.
+        start-in: option<string>,
+        id: option<string>,
+    }
+
+    record save-picker-options {
+        exclude-accept-all: option<bool>,
+        types: option<list<picker-type>>,
+        suggested-name: option<string>,
+        start-in: option<string>,
+        id: option<string>,
+    }
+
+    record directory-picker-options {
+        /// `"read"` or `"readwrite"` — matches the spec's `mode`
+        /// enum; kept as a `string` for forward-compat.
+        mode: option<string>,
+        start-in: option<string>,
+        id: option<string>,
+    }
+
+    /// One directory-entry record from `list-entries`.
+    variant directory-entry {
+        %file(directory-entry-info),
+        directory(directory-entry-info),
+    }
+
+    record directory-entry-info {
+        name: string,
+    }
+
+    /// Snapshot of a file's metadata (as returned by
+    /// `FileSystemFileHandle.getFile` → `File`).
+    record file-info {
+        name: string,
+        size: u64,
+        /// Last-modified time as Unix-epoch milliseconds.
+        last-modified-ms: u64,
+        /// MIME type (may be empty).
+        %type: string,
+    }
+
+    // ---------- Pickers (require user gesture) ----------
+
+    /// `window.showOpenFilePicker(options)`. Returns 1..N file
+    /// handles depending on `multiple`.
+    show-open-file-picker: func(
+        options: option<open-picker-options>,
+    ) -> result<list<file-handle>, browser-error>;
+
+    /// `window.showSaveFilePicker(options)`.
+    show-save-file-picker: func(
+        options: option<save-picker-options>,
+    ) -> result<file-handle, browser-error>;
+
+    /// `window.showDirectoryPicker(options)`.
+    show-directory-picker: func(
+        options: option<directory-picker-options>,
+    ) -> result<directory-handle, browser-error>;
+
+    // ---------- Origin-private file system ----------
+
+    /// `navigator.storage.getDirectory()` — returns the OPFS root.
+    /// No user gesture required; contents are private to the
+    /// origin.
+    get-origin-private-directory: func() -> result<directory-handle, browser-error>;
+
+    // ---------- Directory operations ----------
+
+    /// Enumerate directory entries. Non-recursive.
+    list-entries: func(dir: directory-handle) -> result<list<directory-entry>, browser-error>;
+
+    /// Resolve a child file by name. `create` = true fires the
+    /// browser's create-if-absent path.
+    get-file-handle: func(
+        dir: directory-handle,
+        name: string,
+        create: bool,
+    ) -> result<file-handle, browser-error>;
+
+    /// Resolve a child directory by name. Same `create` semantics
+    /// as `get-file-handle`.
+    get-directory-handle: func(
+        dir: directory-handle,
+        name: string,
+        create: bool,
+    ) -> result<directory-handle, browser-error>;
+
+    /// Remove an entry. `recursive` = true removes non-empty
+    /// directories.
+    remove-entry: func(
+        dir: directory-handle,
+        name: string,
+        recursive: bool,
+    ) -> result<_, browser-error>;
+
+    // ---------- File operations ----------
+
+    get-file-info: func(handle: file-handle) -> result<file-info, browser-error>;
+
+    /// Read the entire file. Fails with `resource-exhausted` when
+    /// the polyfill's per-read cap is exceeded — guests reading
+    /// large files should use `read-range`.
+    read: func(handle: file-handle) -> result<list<u8>, browser-error>;
+
+    /// Read a byte range.
+    read-range: func(
+        handle: file-handle,
+        offset: u64,
+        length: u64,
+    ) -> result<list<u8>, browser-error>;
+
+    /// Open a writable stream. Guests write with `write-chunk` /
+    /// `write-range` / `truncate-writer`, then `close-writer` to
+    /// flush and commit. `keep-existing-data` corresponds to the
+    /// `keepExistingData` option — when `false` the file is
+    /// truncated on open.
+    open-writer: func(
+        handle: file-handle,
+        keep-existing-data: bool,
+    ) -> result<writer-handle, browser-error>;
+
+    /// Append bytes at the writer's cursor.
+    write-chunk: func(writer: writer-handle, data: list<u8>) -> result<_, browser-error>;
+
+    /// Overwrite bytes at a specific offset.
+    write-range: func(writer: writer-handle, offset: u64, data: list<u8>) -> result<_, browser-error>;
+
+    /// Truncate the file to `size` bytes.
+    truncate-writer: func(writer: writer-handle, size: u64) -> result<_, browser-error>;
+
+    /// Flush buffered writes and commit. Consumes the handle;
+    /// subsequent operations on it fail with `not-found`.
+    close-writer: func(writer: writer-handle) -> result<_, browser-error>;
+
+    /// Abort the writer without committing.
+    abort-writer: func(writer: writer-handle) -> result<_, browser-error>;
+
+    // ---------- Permissions ----------
+
+    /// Query read (or read-write when `read-write` = true)
+    /// permission for a handle.
+    query-permission: func(
+        handle: file-handle,
+        read-write: bool,
+    ) -> result<permission-state, browser-error>;
+
+    /// Prompt the user for permission.
+    request-permission: func(
+        handle: file-handle,
+        read-write: bool,
+    ) -> result<permission-state, browser-error>;
+
+    // ---------- Cleanup ----------
+
+    release-file:      func(handle: file-handle);
+    release-directory: func(handle: directory-handle);
+}

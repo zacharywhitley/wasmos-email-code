@@ -1,0 +1,122 @@
+/// WIT for the browser SpeechSynthesis API — text-to-speech using
+/// the platform's voices.
+///
+/// Designed from https://wicg.github.io/speech-api/. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+package browser:speech-synthesis;
+
+interface speech-synthesis {
+    use browser:types/errors.{browser-error};
+
+    /// Opaque handle for a queued or active utterance. Guests use
+    /// the handle to correlate returned events with their own
+    /// call sites.
+    type utterance-handle = u64;
+
+    /// Snapshot of a `SpeechSynthesisVoice`.
+    record voice-info {
+        /// Human-readable voice name.
+        name: string,
+        /// BCP-47 language tag (e.g. `"en-US"`).
+        lang: string,
+        /// Whether the browser considers this the default voice
+        /// for the current locale.
+        %default: bool,
+        /// Whether the voice runs on the device (as opposed to
+        /// a network TTS service).
+        local-service: bool,
+        /// Voice URI — stable across sessions for the same voice.
+        voice-uri: string,
+    }
+
+    /// Options for `speak`. Defaults match the browser's own
+    /// defaults (pitch 1, rate 1, volume 1). `voice-uri` selects
+    /// a specific voice from `get-voices` output; `None` lets the
+    /// browser pick per `lang`.
+    record utterance-options {
+        text: string,
+        lang: option<string>,
+        voice-uri: option<string>,
+        /// 0.0 – 2.0. Higher = higher pitch.
+        pitch: option<f64>,
+        /// 0.1 – 10.0. Higher = faster.
+        rate: option<f64>,
+        /// 0.0 – 1.0.
+        volume: option<f64>,
+    }
+
+    /// One event from a queued utterance.
+    variant utterance-event {
+        start,
+        end,
+        %pause,
+        resume,
+        /// Boundary crossed during synthesis. `boundary-type` is
+        /// `"word"` or `"sentence"`; `char-index` is the offset
+        /// into the utterance text; `char-length` is the length
+        /// of the boundary token.
+        boundary(boundary-info),
+        /// Author-inserted mark passed via `<mark>` in SSML.
+        mark(mark-info),
+        %error(error-info),
+    }
+
+    record boundary-info {
+        boundary-type: string,
+        char-index: u32,
+        char-length: u32,
+        /// Milliseconds elapsed since the utterance started.
+        elapsed-time-ms: f64,
+    }
+
+    record mark-info {
+        name: string,
+        elapsed-time-ms: f64,
+    }
+
+    record error-info {
+        /// Spec's `SpeechSynthesisErrorCode` string
+        /// (e.g. `"interrupted"`, `"audio-busy"`).
+        code: string,
+        elapsed-time-ms: f64,
+    }
+
+    /// Event envelope surfaced by `read-events`.
+    record utterance-event-envelope {
+        utterance: utterance-handle,
+        event: utterance-event,
+        timestamp-ms: u64,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Enumerate installed voices. Empty list when the voice list
+    /// hasn't finished loading (spec quirk); guests can retry.
+    get-voices: func() -> result<list<voice-info>, browser-error>;
+
+    /// Queue an utterance to be spoken. Returns immediately with a
+    /// handle; playback happens asynchronously.
+    speak: func(options: utterance-options) -> result<utterance-handle, browser-error>;
+
+    /// Cancel every queued and active utterance.
+    cancel: func() -> result<_, browser-error>;
+
+    pause:  func() -> result<_, browser-error>;
+    resume: func() -> result<_, browser-error>;
+
+    /// Whether the queue currently has utterances.
+    pending: func() -> bool;
+
+    /// Whether an utterance is currently being spoken.
+    speaking: func() -> bool;
+
+    /// Whether playback is paused.
+    paused: func() -> bool;
+
+    /// Drain queued utterance events. Polyfill caps queue at 200
+    /// by default; oldest dropped on overflow.
+    read-events: func(max-count: option<u32>) -> list<utterance-event-envelope>;
+
+    release-utterance: func(handle: utterance-handle);
+}

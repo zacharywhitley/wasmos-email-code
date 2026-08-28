@@ -1,0 +1,123 @@
+/// WIT for the browser Cache API — service-worker-adjacent
+/// request/response cache addressed by name.
+///
+/// Designed from https://www.w3.org/TR/service-workers/#cache and
+/// https://developer.mozilla.org/en-US/docs/Web/API/Cache. No
+/// wasi-polyfill counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Request / response shape
+///
+/// The browser's native `Request` / `Response` types don't cross
+/// WIT. This surface models them as flat records with
+/// (method, url, headers, body) — sufficient for the caching
+/// operations. Guests that need streaming bodies should use
+/// `browser:fetch` directly.
+package browser:cache;
+
+interface cache {
+    use browser:types/errors.{browser-error};
+
+    /// Opaque handle for a named cache.
+    type cache-handle = u64;
+
+    /// Header list — `(name, value)` pairs, same shape as
+    /// `browser:fetch`.
+    type headers = list<tuple<string, string>>;
+
+    /// Cached request key. `body` is optional because most cached
+    /// requests are GETs.
+    record cached-request {
+        method: string,
+        url: string,
+        headers: headers,
+        body: option<list<u8>>,
+    }
+
+    record cached-response {
+        status: u16,
+        status-text: string,
+        headers: headers,
+        url: string,
+        body: list<u8>,
+    }
+
+    /// Match options — mirror `CacheQueryOptions`.
+    record match-options {
+        ignore-search: option<bool>,
+        ignore-method: option<bool>,
+        ignore-vary: option<bool>,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Enumerate cache names known to `caches`.
+    keys: func() -> result<list<string>, browser-error>;
+
+    /// `caches.has(name)`.
+    has: func(name: string) -> result<bool, browser-error>;
+
+    /// `caches.open(name)` — creates the cache if it doesn't
+    /// exist.
+    %open: func(name: string) -> result<cache-handle, browser-error>;
+
+    /// `caches.delete(name)` — returns `true` iff the cache
+    /// existed.
+    delete-cache: func(name: string) -> result<bool, browser-error>;
+
+    /// `caches.match(request, options)` — search across every
+    /// cache. `None` when no cache holds a match.
+    match-any: func(
+        request: cached-request,
+        options: option<match-options>,
+    ) -> result<option<cached-response>, browser-error>;
+
+    // ---------- Per-cache operations ----------
+
+    /// `Cache.match(request, options)`.
+    match: func(
+        cache: cache-handle,
+        request: cached-request,
+        options: option<match-options>,
+    ) -> result<option<cached-response>, browser-error>;
+
+    /// `Cache.matchAll(request?, options)`. `None` request returns
+    /// every cached response in insertion order.
+    match-all: func(
+        cache: cache-handle,
+        request: option<cached-request>,
+        options: option<match-options>,
+    ) -> result<list<cached-response>, browser-error>;
+
+    /// `Cache.put(request, response)` — insert or overwrite.
+    put: func(
+        cache: cache-handle,
+        request: cached-request,
+        response: cached-response,
+    ) -> result<_, browser-error>;
+
+    /// `Cache.add(request)` — fetch the URL and store the
+    /// response. Fails on non-2xx.
+    add: func(cache: cache-handle, request: cached-request) -> result<_, browser-error>;
+
+    /// `Cache.addAll(requests)` — atomic bulk-fetch-and-store.
+    add-all: func(cache: cache-handle, requests: list<cached-request>) -> result<_, browser-error>;
+
+    /// `Cache.delete(request, options)`. Returns `true` iff a
+    /// matching entry was removed.
+    delete: func(
+        cache: cache-handle,
+        request: cached-request,
+        options: option<match-options>,
+    ) -> result<bool, browser-error>;
+
+    /// `Cache.keys(request?, options)` — list keys in the cache.
+    /// `None` request returns every key.
+    cache-keys: func(
+        cache: cache-handle,
+        request: option<cached-request>,
+        options: option<match-options>,
+    ) -> result<list<cached-request>, browser-error>;
+
+    release-cache: func(handle: cache-handle);
+}

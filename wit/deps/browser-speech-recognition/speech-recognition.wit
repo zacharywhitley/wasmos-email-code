@@ -1,0 +1,109 @@
+/// WIT for the browser SpeechRecognition API — speech-to-text via
+/// the platform's (or the browser's cloud) recognizer.
+///
+/// Designed from https://wicg.github.io/speech-api/. No wasi-polyfill
+/// counterpart. Unversioned per the note in
+/// `wit/deps/browser-console/console.wit`.
+///
+/// # Availability
+///
+/// Chromium exposes `webkitSpeechRecognition`; Safari on iOS
+/// exposes `SpeechRecognition`; Firefox doesn't. Guests must
+/// handle `not-supported`.
+package browser:speech-recognition;
+
+interface speech-recognition {
+    use browser:types/errors.{browser-error};
+
+    /// Opaque handle for a live recognizer session.
+    type recognizer-handle = u64;
+
+    record recognition-options {
+        /// BCP-47 language tag. Empty = browser default.
+        lang: option<string>,
+        /// Keep listening across pauses (returns multiple results
+        /// per session).
+        continuous: option<bool>,
+        /// Return interim (unstable) hypotheses as they arrive.
+        interim-results: option<bool>,
+        /// Maximum alternatives per final result. Default 1.
+        max-alternatives: option<u32>,
+    }
+
+    /// One transcript alternative.
+    record recognition-alternative {
+        transcript: string,
+        /// 0.0 – 1.0.
+        confidence: f64,
+    }
+
+    /// One result set from the recognizer. `is-final` = true means
+    /// the recognizer committed the transcript; `false` marks it
+    /// interim (arrives when `interim-results` is enabled).
+    record recognition-result {
+        alternatives: list<recognition-alternative>,
+        is-final: bool,
+        /// Zero-based index into the result stream for the current
+        /// session — matches `resultIndex` in the browser event.
+        result-index: u32,
+    }
+
+    /// One event surfaced by the recognizer.
+    variant recognition-event {
+        start,
+        /// Audio input begins.
+        audio-start,
+        /// Recognizer began analyzing audio.
+        sound-start,
+        /// Recognizer detected speech.
+        speech-start,
+        /// Recognizer stopped detecting speech.
+        speech-end,
+        sound-end,
+        audio-end,
+        %result(recognition-result),
+        /// Recognizer emitted a no-match — audio input didn't
+        /// resolve to a candidate transcript.
+        no-match,
+        %error(error-info),
+        end,
+    }
+
+    record error-info {
+        /// Spec's `SpeechRecognitionErrorCode` string
+        /// (e.g. `"no-speech"`, `"aborted"`, `"audio-capture"`).
+        code: string,
+        message: string,
+    }
+
+    /// Event envelope surfaced by `read-events`.
+    record recognition-event-envelope {
+        recognizer: recognizer-handle,
+        event: recognition-event,
+        timestamp-ms: u64,
+    }
+
+    is-supported: func() -> bool;
+
+    /// Create a recognizer (does not start it).
+    create: func(options: recognition-options) -> result<recognizer-handle, browser-error>;
+
+    /// Start listening. Returns immediately; recognizer runs
+    /// asynchronously.
+    start: func(handle: recognizer-handle) -> result<_, browser-error>;
+
+    /// Stop listening; recognizer finalizes any interim results.
+    stop: func(handle: recognizer-handle) -> result<_, browser-error>;
+
+    /// Stop listening and discard interim results.
+    abort: func(handle: recognizer-handle) -> result<_, browser-error>;
+
+    /// Drain queued recognizer events. Polyfill caps queue at 200
+    /// by default; oldest dropped on overflow.
+    read-events: func(
+        handle: recognizer-handle,
+        max-count: option<u32>,
+    ) -> result<list<recognition-event-envelope>, browser-error>;
+
+    release-recognizer: func(handle: recognizer-handle);
+}
