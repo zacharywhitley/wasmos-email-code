@@ -226,6 +226,48 @@ pub fn imported_instance_resources(c: &Component, import_ord: u32) -> Vec<(Strin
     out
 }
 
+/// Enumerate an imported instance's function-export names in the
+/// exact wire order the runtime's `resolve_interface_func_slot` uses
+/// to derive `funcIdx` — the 0-based position of each
+/// `InstanceTypeDecl::Export { ty: Func(_) }` walked in declaration
+/// order over `inst_body.decls`. Non-Func exports (types, resources)
+/// and non-Export decls (Type, Alias) are skipped.
+///
+/// Returns an empty vec when the import ordinal is out of range,
+/// the import is not an instance, or the instance body carries no
+/// function exports.
+///
+/// This is the sister to [`imported_instance_resources`] — same
+/// import-walk, different export-kind filter. Consumers use the
+/// returned vec to build a `funcIdx → name` map so the JS-side
+/// router can key dispatch off names instead of positions
+/// (bytecodealliance/wasm-tools#2618 — WIT text round-trip does not
+/// preserve interleaved function order, so position-keyed dispatch
+/// is fragile once a `component wit` step is anywhere in the chain).
+#[must_use]
+pub fn imported_instance_functions(c: &Component, import_ord: u32) -> Vec<String> {
+    let Some(import) = c.imports.get(import_ord as usize) else {
+        return Vec::new();
+    };
+    let ExternType::Instance(inst_ty_idx) = import.ty else {
+        return Vec::new();
+    };
+    let Some(inst_body) = resolve_instance_body(c, inst_ty_idx) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for decl in inst_body.decls.iter() {
+        if let InstanceTypeDecl::Export { name, ty } = decl {
+            if let ComponentTypeExtern::Func(_) = ty {
+                if let Some(name_str) = c.strings.get(*name) {
+                    out.push(String::from(name_str));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Format an extern-name for the top-level `import <..>` / `export
 /// <..>` keyword position. If it already looks like a qualified WIT
 /// interface name (`ns:pkg/iface@ver`), pass it through verbatim;

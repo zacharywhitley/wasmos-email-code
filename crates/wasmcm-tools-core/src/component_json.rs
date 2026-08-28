@@ -17,8 +17,8 @@
 use wasmcm_ir::{Component, Export, ExternType, Import};
 
 use crate::ir_helpers::{
-    emit_func_sig, emit_instance_body, extern_name_ref, imported_instance_resources, resolve_func,
-    resolve_instance_body,
+    emit_func_sig, emit_instance_body, extern_name_ref, imported_instance_functions,
+    imported_instance_resources, resolve_func, resolve_instance_body,
 };
 use crate::{DEFAULT_WORLD_NAME, PLACEHOLDER_PACKAGE};
 
@@ -87,6 +87,14 @@ pub fn emit_json(world_name: &str, c: &Component) -> String {
 /// `wasmcm_set_imported_resource_drop_observer` per-resource
 /// observer registration. Export-side entries never carry
 /// `resources` — the runtime's observer surface is import-scoped.
+///
+/// Name-keyed router (2026-08-27, bytecodealliance/wasm-tools#2618):
+/// imports of instance-kind ALSO carry a `functions` list of names
+/// in the exact wire order the runtime's
+/// `resolve_interface_func_slot` uses to derive `funcIdx`. The JS
+/// bindings side reads `functions[funcIdx]` at boot to build a
+/// name-keyed dispatch table, so a WIT text round-trip that reorders
+/// resource/freestanding interleaving does not desync the router.
 struct ExternEntry {
     name: String,
     kind: &'static str,
@@ -94,28 +102,42 @@ struct ExternEntry {
     /// Empty for non-instance imports and for every export. See the
     /// struct-level doc for the shape.
     resources: Vec<(String, u32)>,
+    /// Empty for non-instance imports and for every export. Names
+    /// are in wire order (matches runtime `funcIdx`).
+    functions: Vec<String>,
 }
 
 fn entry_to_json(e: &ExternEntry) -> serde_json::Value {
-    if e.resources.is_empty() {
-        serde_json::json!({
-            "name": e.name,
-            "kind": e.kind,
-            "signature": e.signature,
-        })
-    } else {
+    let mut obj = serde_json::Map::new();
+    obj.insert("name".into(), serde_json::Value::String(e.name.clone()));
+    obj.insert(
+        "kind".into(),
+        serde_json::Value::String(String::from(e.kind)),
+    );
+    obj.insert(
+        "signature".into(),
+        serde_json::Value::String(e.signature.clone()),
+    );
+    if !e.resources.is_empty() {
         let resources: Vec<serde_json::Value> = e
             .resources
             .iter()
             .map(|(name, typeidx)| serde_json::json!({ "name": name, "typeIdx": typeidx }))
             .collect();
-        serde_json::json!({
-            "name": e.name,
-            "kind": e.kind,
-            "signature": e.signature,
-            "resources": resources,
-        })
+        obj.insert("resources".into(), serde_json::Value::Array(resources));
     }
+    if !e.functions.is_empty() {
+        obj.insert(
+            "functions".into(),
+            serde_json::Value::Array(
+                e.functions
+                    .iter()
+                    .map(|n| serde_json::Value::String(n.clone()))
+                    .collect(),
+            ),
+        );
+    }
+    serde_json::Value::Object(obj)
 }
 
 fn classify_import(c: &Component, import_ord: u32, imp: &Import) -> ExternEntry {
@@ -133,11 +155,13 @@ fn classify_import(c: &Component, import_ord: u32, imp: &Import) -> ExternEntry 
                 None => String::from("interface {}"),
             };
             let resources = imported_instance_resources(c, import_ord);
+            let functions = imported_instance_functions(c, import_ord);
             ExternEntry {
                 name,
                 kind: "instance",
                 signature,
                 resources,
+                functions,
             }
         }
         ExternType::Func(idx) => {
@@ -154,6 +178,7 @@ fn classify_import(c: &Component, import_ord: u32, imp: &Import) -> ExternEntry 
                 kind: "func",
                 signature,
                 resources: Vec::new(),
+                functions: Vec::new(),
             }
         }
         ExternType::Type(_) => ExternEntry {
@@ -161,24 +186,28 @@ fn classify_import(c: &Component, import_ord: u32, imp: &Import) -> ExternEntry 
             kind: "type",
             signature: String::from("type"),
             resources: Vec::new(),
+            functions: Vec::new(),
         },
         ExternType::Component(_) => ExternEntry {
             name,
             kind: "component",
             signature: String::from("component"),
             resources: Vec::new(),
+            functions: Vec::new(),
         },
         ExternType::CoreModule(_) => ExternEntry {
             name,
             kind: "core-module",
             signature: String::from("core-module"),
             resources: Vec::new(),
+            functions: Vec::new(),
         },
         ExternType::Value(_) => ExternEntry {
             name,
             kind: "value",
             signature: String::from("value"),
             resources: Vec::new(),
+            functions: Vec::new(),
         },
     }
 }
@@ -202,6 +231,7 @@ fn classify_export(c: &Component, exp: &Export) -> ExternEntry {
                 kind: "instance",
                 signature,
                 resources: Vec::new(),
+                functions: Vec::new(),
             }
         }
         Some(ExternType::Func(idx)) => {
@@ -218,6 +248,7 @@ fn classify_export(c: &Component, exp: &Export) -> ExternEntry {
                 kind: "func",
                 signature,
                 resources: Vec::new(),
+                functions: Vec::new(),
             }
         }
         Some(ExternType::Type(_)) => ExternEntry {
@@ -225,30 +256,35 @@ fn classify_export(c: &Component, exp: &Export) -> ExternEntry {
             kind: "type",
             signature: String::from("type"),
             resources: Vec::new(),
+            functions: Vec::new(),
         },
         Some(ExternType::Component(_)) => ExternEntry {
             name,
             kind: "component",
             signature: String::from("component"),
             resources: Vec::new(),
+            functions: Vec::new(),
         },
         Some(ExternType::CoreModule(_)) => ExternEntry {
             name,
             kind: "core-module",
             signature: String::from("core-module"),
             resources: Vec::new(),
+            functions: Vec::new(),
         },
         Some(ExternType::Value(_)) => ExternEntry {
             name,
             kind: "value",
             signature: String::from("value"),
             resources: Vec::new(),
+            functions: Vec::new(),
         },
         None => ExternEntry {
             name,
             kind: "unknown",
             signature: String::new(),
             resources: Vec::new(),
+            functions: Vec::new(),
         },
     }
 }
@@ -405,6 +441,99 @@ mod tests {
         assert_eq!(resources[1]["typeIdx"], 2);
     }
 
+    /// bytecodealliance/wasm-tools#2618: emit per-import `functions:
+    /// [name0, name1, ...]` in wire order — the exact order the
+    /// runtime's `resolve_interface_func_slot` uses to derive
+    /// `funcIdx`. Fixture models the specific footgun the issue
+    /// calls out: an interface with resource declarations
+    /// interleaved *between* freestanding functions in the compiled
+    /// component's canonical order. WIT text round-trip through
+    /// `wasm-tools component wit` prints the freestanding names in
+    /// `Interface.functions` IndexMap iteration order (which loses
+    /// the interleave), but this walker MUST reflect the compiled
+    /// component's actual decl order so the JS-side resolver can
+    /// key dispatch off names.
+    #[test]
+    fn imported_instance_emits_functions_array_in_wire_order() {
+        let mut c = Component::empty(0);
+        let iface_name = c.strings.intern("poc:demo/ordering@1");
+        let method_c = c.strings.intern("method-c");
+        let method_a = c.strings.intern("method-a");
+        let method_b = c.strings.intern("method-b");
+        let some_resource = c.strings.intern("handle");
+
+        // Interleaved fixture: method-c, then a resource type export,
+        // then method-a, method-b. Wire order for router `funcIdx`
+        // is method-c=0, method-a=1, method-b=2 (Func-typed exports
+        // only; type exports are skipped by the walker).
+        //
+        // Type space (local): we need a Func type to reference from
+        // each Export. Reuse a single unit-returning FuncType.
+        let unit_func = wasmcm_ir::FuncType {
+            params: Box::from([]),
+            result: None,
+            is_async: false,
+        };
+        let body = InstanceTypeBody {
+            decls: Box::from([
+                // Local type 0: a shared func-type body.
+                InstanceTypeDecl::Type(Box::new(TypeDef::Func(unit_func.clone()))),
+                // funcIdx=0 — method-c (declared first)
+                InstanceTypeDecl::Export {
+                    name: method_c,
+                    ty: ComponentTypeExtern::Func(TypeIdx(0)),
+                },
+                // A resource type export sitting in the middle.
+                // MUST be skipped by the function walker.
+                InstanceTypeDecl::Export {
+                    name: some_resource,
+                    ty: ComponentTypeExtern::Type(TypeBound::SubResource),
+                },
+                // funcIdx=1 — method-a (declared after the resource)
+                InstanceTypeDecl::Export {
+                    name: method_a,
+                    ty: ComponentTypeExtern::Func(TypeIdx(0)),
+                },
+                // funcIdx=2 — method-b
+                InstanceTypeDecl::Export {
+                    name: method_b,
+                    ty: ComponentTypeExtern::Func(TypeIdx(0)),
+                },
+            ]),
+        };
+        c.types.push(TypeDef::Instance(body));
+        c.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(0)));
+
+        let _ = iface_name;
+        c.imports.push(Import {
+            name: ExternName {
+                name: Box::from("poc:demo/ordering@1"),
+                attrs: Box::from([]),
+            },
+            ty: ExternType::Instance(TypeIdx(0)),
+        });
+        c.instances_by_idx.push(ResolvedRef::new(Origin::Import(0)));
+
+        let out = emit_json("root", &c);
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        let imports = parsed["imports"].as_array().expect("imports array");
+        assert_eq!(imports.len(), 1);
+        let functions = imports[0]["functions"]
+            .as_array()
+            .expect("functions array present");
+        assert_eq!(
+            functions.len(),
+            3,
+            "want three function exports (resource skipped): {functions:?}"
+        );
+        // Wire order — matches compiled component's canonical
+        // order, NOT alphabetical, NOT WIT-source-file order.
+        assert_eq!(functions[0], "method-c");
+        assert_eq!(functions[1], "method-a");
+        assert_eq!(functions[2], "method-b");
+    }
+
     /// A non-instance import (e.g. a bare func import) MUST NOT
     /// carry a `resources` field — the field is instance-scoped.
     #[test]
@@ -435,6 +564,10 @@ mod tests {
         assert!(
             imports[0].get("resources").is_none(),
             "func imports MUST NOT carry a `resources` field: {imports:?}"
+        );
+        assert!(
+            imports[0].get("functions").is_none(),
+            "func imports MUST NOT carry a `functions` field: {imports:?}"
         );
     }
 }
