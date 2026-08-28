@@ -656,6 +656,22 @@ skeleton is:
     round-trip. Conformance suite: 36 → 37 checks on both LTS
     and edge; differential maintained.
 
+    **Phase 3b follow-up (same day): option<u32> round-trip.**
+    Grew the `adder` world with a fourth export
+    `find: func(needle: s32, items: list<s32>) -> option<u32>`;
+    guest does linear search via `iter().position(…)`. New
+    conformance check
+    `cargo_component_fixture.find_round_trips_option_some_and_none_arms`
+    exercises both arms in one instantiation: `find(30, [10,
+    20, 30, 40]) = Value::Option(Some(Value::U32(2)))` and
+    `find(99, [1, 2, 3]) = Value::Option(None)`. First check
+    to cover `Value::Option` marshalling AND the first to
+    touch `Value::U32` (every earlier export used s32).
+    Completes the "scalar + list + result + option" quartet of
+    the WIT-level primitive containers. Conformance suite:
+    38 → 39 checks on both LTS and edge; differential
+    maintained.
+
     **Phase 3b follow-up (same day): result<s32, string>
     round-trip.** Grew the `adder` world with a third export
     `divide: func(a: s32, b: s32) -> result<s32, string>`;

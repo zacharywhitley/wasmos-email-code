@@ -36,6 +36,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     add_component_produced_by_cargo_component_returns_s32_sum(runtime, report).await;
     sum_list_round_trips_a_list_of_s32_through_value_marshalling(runtime, report).await;
     divide_round_trips_result_ok_and_err_arms(runtime, report).await;
+    find_round_trips_option_some_and_none_arms(runtime, report).await;
 }
 
 /// Locate the built fixture wasm. `None` when the wasm hasn't been
@@ -432,5 +433,130 @@ async fn divide_round_trips_result_ok_and_err_arms<R: Runtime>(
     report.record(
         "cargo_component_fixture.divide_round_trips_result_ok_and_err_arms",
         outcome_err,
+    );
+}
+
+/// Exercises the abstraction's [`Value::Option`] marshalling on the
+/// return side by driving the fixture's `find(s32, list<s32>) ->
+/// option<u32>` export through both arms in one instantiation.
+/// Complements `divide` (result<>) by covering the sibling optional
+/// container. Also the first check to touch `Value::U32` — every
+/// earlier fixture export used s32.
+async fn find_round_trips_option_some_and_none_arms<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let Some(path) = fixture_wasm_path() else {
+        report.record(
+            "cargo_component_fixture.find_round_trips_option_some_and_none_arms",
+            Outcome::Skipped(
+                "fixture wasm not on disk. Build it with: `cargo component build -p \
+                 wasmos-runtime-fixture-add --release`."
+                    .to_string(),
+            ),
+        );
+        return;
+    };
+
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => Bytes::from(b),
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.find_round_trips_option_some_and_none_arms",
+                Outcome::Failed(format!(
+                    "failed to read fixture wasm at {}: {e}",
+                    path.display(),
+                )),
+            );
+            return;
+        }
+    };
+
+    let compiled = match runtime
+        .compile_component(
+            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            CompileOptions::default(),
+        )
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.find_round_trips_option_some_and_none_arms",
+                Outcome::Failed(format!("compile_component failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    let mut instance = match runtime
+        .instantiate(&compiled, ExecutionContext::new())
+        .await
+    {
+        Ok(i) => i,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.find_round_trips_option_some_and_none_arms",
+                Outcome::Failed(format!("instantiate failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    // Sub-case 1 — Some arm. Search for 30 in [10, 20, 30, 40] →
+    // Some(2). Encodes as
+    // `Value::Option(Some(Box::new(Value::U32(2))))`.
+    let list_arg = Value::List(vec![
+        Value::S32(10),
+        Value::S32(20),
+        Value::S32(30),
+        Value::S32(40),
+    ]);
+    let outcome_some = match instance
+        .call_export("find", &[Value::S32(30), list_arg])
+        .await
+    {
+        Ok(vals) => match vals.as_slice() {
+            [Value::Option(Some(inner))] => match inner.as_ref() {
+                Value::U32(2) => None, // pass
+                other => Some(format!(
+                    "find(30, [10, 20, 30, 40]) Some payload = {other:?}, expected Value::U32(2)"
+                )),
+            },
+            [other] => Some(format!(
+                "find(30, [10, 20, 30, 40]) returned {other:?}, expected \
+                 Value::Option(Some(Value::U32(2)))"
+            )),
+            other => Some(format!("find returned {other:?} — unexpected shape")),
+        },
+        Err(e) => Some(format!("call_export('find', [30, list]) failed: {e}")),
+    };
+    if let Some(msg) = outcome_some {
+        report.record(
+            "cargo_component_fixture.find_round_trips_option_some_and_none_arms",
+            Outcome::Failed(msg),
+        );
+        return;
+    }
+
+    // Sub-case 2 — None arm. Search for a needle NOT in the list.
+    // Encodes as `Value::Option(None)`.
+    let list_arg = Value::List(vec![Value::S32(1), Value::S32(2), Value::S32(3)]);
+    let outcome_none = match instance
+        .call_export("find", &[Value::S32(99), list_arg])
+        .await
+    {
+        Ok(vals) => match vals.as_slice() {
+            [Value::Option(None)] => Outcome::Passed,
+            [other] => Outcome::Failed(format!(
+                "find(99, [1, 2, 3]) returned {other:?}, expected Value::Option(None)"
+            )),
+            other => Outcome::Failed(format!("find returned {other:?} — unexpected shape")),
+        },
+        Err(e) => Outcome::Failed(format!("call_export('find', [99, list]) failed: {e}")),
+    };
+    report.record(
+        "cargo_component_fixture.find_round_trips_option_some_and_none_arms",
+        outcome_none,
     );
 }

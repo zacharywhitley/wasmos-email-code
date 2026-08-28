@@ -26,10 +26,16 @@
 ///     Exercises [`Value::Result`] on the return side (both Ok and
 ///     Err arms in the same check) plus [`Value::String`] via the
 ///     Err payload. First fixture to touch a tagged-return type.
+///   - `find(needle: s32, items: list<s32>) -> option<u32>` —
+///     linear search returning `some(idx)` or `none`. Exercises
+///     [`Value::Option`] on the return side (both Some and None
+///     arms in the same check) plus a `u32` index payload — the
+///     first `Value::U32` round-trip in the fixture (add + sum-list
+///     + divide all use s32).
 ///
-/// Additional exports (records, variants, options, resources) land
-/// later phases as workloads justify — same grow-per-consumer
-/// discipline the `Runtime` trait itself follows.
+/// Additional exports (records, variants, resources) land later
+/// phases as workloads justify — same grow-per-consumer discipline
+/// the `Runtime` trait itself follows.
 package wasmos:runtime-fixture-add;
 
 /// The fixture world.
@@ -37,4 +43,5 @@ world adder {
     export add: func(a: s32, b: s32) -> s32;
     export sum-list: func(items: list<s32>) -> s32;
     export divide: func(a: s32, b: s32) -> result<s32, string>;
+    export find: func(needle: s32, items: list<s32>) -> option<u32>;
 }

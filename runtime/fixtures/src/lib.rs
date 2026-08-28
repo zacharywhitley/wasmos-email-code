@@ -73,6 +73,18 @@ mod component {
                 Ok(a.wrapping_div(b))
             }
         }
+
+        /// Linear search returning the first index of `needle` in
+        /// `items`, or `None` when the needle is not present. The
+        /// return type's `u32` index is the natural width — WIT
+        /// `list<T>` length maxes at 2^32-1 by canonical-ABI, so an
+        /// index that fits in the list also fits in `u32`.
+        fn find(needle: i32, items: Vec<i32>) -> Option<u32> {
+            items
+                .iter()
+                .position(|&v| v == needle)
+                .map(|p| p as u32)
+        }
     }
 
     bindings::export!(Component with_types_in bindings);
