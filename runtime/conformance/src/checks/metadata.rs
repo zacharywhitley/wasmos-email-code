@@ -14,6 +14,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     reports_component_model_capability(runtime, report);
     reports_wasi_p2_capability(runtime, report);
     reports_wasi_http_capability(runtime, report);
+    reports_profiling_capability(runtime, report);
 }
 
 fn reports_nonzero_api_version<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
@@ -87,6 +88,24 @@ fn reports_wasi_http_capability<R: Runtime>(runtime: &R, report: &mut Conformanc
         )
     };
     report.record("metadata.reports_wasi_http_capability", outcome);
+}
+
+fn reports_profiling_capability<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    // wasmos:profiling is optional. Runtimes that don't ship a
+    // profiler surface (bare-metal, browser, etc.) omit it. Adapter-
+    // level implementations that DO honour ProfilingStrategy but
+    // treat all variants as no-op MAY declare it — the semantic
+    // contract is "the caller-provided ProfilingStrategy reached
+    // the adapter's config path", not "profiler output is produced".
+    let cap = wasmos_runtime_api::capability::well_known::WASMOS_PROFILING;
+    let outcome = if runtime.metadata().capabilities().contains(&cap) {
+        Outcome::Passed
+    } else {
+        Outcome::Skipped(
+            "runtime does not declare wasmos:profiling — permitted (optional)".to_string(),
+        )
+    };
+    report.record("metadata.reports_profiling_capability", outcome);
 }
 
 fn reports_wasi_p2_capability<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {

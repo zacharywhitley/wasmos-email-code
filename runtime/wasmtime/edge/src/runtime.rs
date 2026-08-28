@@ -13,8 +13,8 @@ use async_trait::async_trait;
 
 use wasmos_runtime_api::capability::well_known::{
     WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
-    WASMOS_EPOCH_INTERRUPTION, WASMOS_RESOURCE_LIMITS, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL,
-    WASM_EXCEPTIONS, WASM_GC, WASM_REFERENCE_TYPES, WASM_THREADS,
+    WASMOS_EPOCH_INTERRUPTION, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASM_BULK_MEMORY,
+    WASM_COMPONENT_MODEL, WASM_EXCEPTIONS, WASM_GC, WASM_REFERENCE_TYPES, WASM_THREADS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -152,6 +152,28 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
     cfg.wasm_reference_types(true);
     cfg.wasm_gc(true);
 
+    // Phase 8c — profiling strategy. Portable
+    // `wasmos_runtime_api::ProfilingStrategy` maps to the wasmtime
+    // native enum here; this is the one place wasmtime's own
+    // `ProfilingStrategy` name is used in the adapter (kept
+    // wrapped so the capability declaration stays truthful without
+    // exposing the wasmtime type upward).
+    let wt_strategy = match config.profiling {
+        wasmos_runtime_api::config::ProfilingStrategy::None => {
+            wasmtime::ProfilingStrategy::None
+        }
+        wasmos_runtime_api::config::ProfilingStrategy::PerfMap => {
+            wasmtime::ProfilingStrategy::PerfMap
+        }
+        wasmos_runtime_api::config::ProfilingStrategy::JitDump => {
+            wasmtime::ProfilingStrategy::JitDump
+        }
+        wasmos_runtime_api::config::ProfilingStrategy::VTune => {
+            wasmtime::ProfilingStrategy::VTune
+        }
+    };
+    cfg.profiler(wt_strategy);
+
     map_internal(wasmtime::Engine::new(&cfg), "engine-construction")
 }
 
@@ -188,6 +210,7 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_ASYNC, // Phase 2b — `add_to_linker_async`, `call_async`
         WASMOS_COMPILE_CACHE, // Phase 8b — try_load_from_cache + write_to_cache in compile_component
         WASMOS_EPOCH_INTERRUPTION, // Phase 6.2 — Store::set_epoch_deadline
+        WASMOS_PROFILING, // Phase 8c — Config::profiler mapping from portable ProfilingStrategy
         WASMOS_RESOURCE_LIMITS, // Phase 6.1 — impl ResourceLimiter
         //
         // Deliberately NOT declared (Phase 7 capability-honesty
@@ -213,11 +236,10 @@ fn default_capabilities() -> RuntimeCapabilities {
         //                       need a RuntimeConfig::allocation
         //                       field + adapter mapping.
         //                       Re-declare when wired.
-        // - WASMOS_PROFILING  — no consumer surface exposes
-        //                       Config::profiler(ProfilingStrategy).
-        //                       Would need a portable
-        //                       ProfilingStrategy enum. Re-declare
-        //                       when the api crate models it.
+        // - WASMOS_PROFILING: was here through Phase 7; Phase 8c
+        //   landed a portable ProfilingStrategy enum in the api
+        //   crate + Config::profiler mapping in build_engine. Now
+        //   declared in the enabled list above.
         // - WASMOS_SHARED_MEMORY — no api for host-side SharedMemory
         //                       creation. Would need a
         //                       SharedMemoryHandle in the api crate.

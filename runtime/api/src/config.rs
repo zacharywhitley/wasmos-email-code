@@ -48,6 +48,37 @@ pub struct RuntimeConfig {
     /// tests via [`crate::RuntimeCapabilities::contains`] at use
     /// sites.
     pub required_capabilities: Option<RuntimeCapabilities>,
+
+    /// Runtime profiling strategy. Runtimes that declare the
+    /// [`crate::capability::well_known::WASMOS_PROFILING`] capability
+    /// honour this — no-profiler runtimes silently accept but ignore.
+    /// Default is [`ProfilingStrategy::None`] which produces no
+    /// profiling output.
+    pub profiling: ProfilingStrategy,
+}
+
+/// Portable profiling strategy — mirrors wasmtime's
+/// `ProfilingStrategy` semantically but stays wasmos-owned. Runtimes
+/// that don't support a specific strategy MUST accept it as a
+/// build-time no-op (returning silently) rather than failing —
+/// operator diagnostics rely on being able to request profiling
+/// without knowing exactly which adapter is running.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfilingStrategy {
+    /// No profiling. Adapter default; produces no profiler output.
+    #[default]
+    None,
+    /// Collect function-name info in the Linux `perf` "perf map" file
+    /// format. Runtimes that use `perf` for CPU profiling read the
+    /// map to attribute samples to Wasm function names.
+    PerfMap,
+    /// Collect profiling info in the Linux `perf` `jitdump` format,
+    /// which carries more detail than `PerfMap` (line-level, not just
+    /// function-level).
+    JitDump,
+    /// Emit ittapi hooks for VTune. Consumed by Intel VTune Profiler.
+    VTune,
 }
 
 /// Compile-time optimisation preference. Adapters map to their native

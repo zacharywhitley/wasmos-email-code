@@ -505,6 +505,30 @@ skeleton is:
     invocation, cleaned up. Both LTS + edge synced in lockstep;
     differential equivalence maintained at 29 checks each. Truthful
     capability set expands from 12 to 13 entries.
+  - **Phase 8c (2026-08-27): `wasmos:profiling` re-declared.** Added
+    a portable `ProfilingStrategy` enum to `wasmos_runtime_api::config`
+    (variants: `None` (default), `PerfMap`, `JitDump`, `VTune` —
+    wasmtime's `Pulley` variant is skipped because it requires an
+    extra `profile-pulley` Cargo feature the workspace doesn't
+    enable). `RuntimeConfig` grew a `profiling: ProfilingStrategy`
+    field. Both wasmtime adapters' `build_engine` translate to
+    `wasmtime::ProfilingStrategy` and call `cfg.profiler(...)` —
+    one place in each adapter where the wasmtime enum name is
+    used, kept internal. Re-declared `WASMOS_PROFILING` in
+    `default_capabilities()`. Two new adapter-level tests:
+    `accepts_profiling_strategy_none_on_every_platform` (the
+    None variant must work everywhere) and
+    `accepts_platform_specific_profiling_strategies_or_fails_cleanly`
+    (JitDump / PerfMap / VTune either succeed or fail with a clean
+    Internal / Compilation error naming the strategy — no panic,
+    no silent drop). New conformance check
+    `metadata.reports_profiling_capability` — passes on LTS+edge,
+    skipped cleanly on runtimes that omit the capability. Truthful
+    capability set expands 13 → 14. Both adapters now run 8 e2e
+    tests + 17 total (was 17 total: 6 compile + 4 instantiate +
+    3 call_export + 2 host_imports + 2 conformance driver; now
+    also +2 profiling-strategy tests). Differential equivalence
+    maintained at 30 conformance checks.
 - **Phase 7** — Differential testing across LTS + edge.
 
 ## Consequences

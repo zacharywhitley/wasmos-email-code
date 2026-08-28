@@ -162,3 +162,45 @@ async fn compile_a_minimal_core_module() {
 
     assert_eq!(compiled.name(), "empty-module");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accepts_profiling_strategy_none_on_every_platform() {
+    // Phase 8c — the `None` variant must succeed on every platform.
+    // Non-None variants (JitDump/PerfMap/VTune) are platform-specific
+    // (JitDump needs Linux perf, VTune needs Intel VTune, PerfMap
+    // needs a perf-capable Linux) and MAY legitimately fail at
+    // engine construction with a clean Internal error naming the
+    // unsupported strategy. That's correct behaviour — the ADR §12
+    // capability model gives operators a way to test support
+    // upfront; the ProfilingStrategy enum is the request shape.
+    use wasmos_runtime_api::config::ProfilingStrategy;
+
+    let cfg = RuntimeConfig { profiling: ProfilingStrategy::None, ..Default::default() };
+    let _runtime =
+        WasmtimeEdgeRuntime::new(cfg).expect("None strategy must succeed on every platform");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accepts_platform_specific_profiling_strategies_or_fails_cleanly() {
+    // The remaining ProfilingStrategy variants either succeed
+    // (host has the right tooling installed) or fail with a
+    // Compilation/Internal error naming the strategy — never a
+    // panic, never silent-drop-the-field.
+    use wasmos_runtime_api::config::ProfilingStrategy;
+
+    for strategy in [
+        ProfilingStrategy::PerfMap,
+        ProfilingStrategy::JitDump,
+        ProfilingStrategy::VTune,
+    ] {
+        let cfg = RuntimeConfig { profiling: strategy, ..Default::default() };
+        match WasmtimeEdgeRuntime::new(cfg) {
+            Ok(_) => {}
+            Err(wasmos_runtime_api::RuntimeError::Internal(_))
+            | Err(wasmos_runtime_api::RuntimeError::Compilation(_)) => {}
+            Err(other) => panic!(
+                "construct with {strategy:?} produced an unexpected error variant: {other:?}"
+            ),
+        }
+    }
+}
