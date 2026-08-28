@@ -612,6 +612,41 @@ skeleton is:
     subcommand's exit + stdout markers (4 tests, all pass).
     Truthful adapter output verified on both LTS and edge:
     31/31 conformance checks pass under both.
+  - **Phase 4.7 (2026-08-28, design landed; execution as Phase
+    4.7.a / 4.7.b): `wasmos-component-manager` migration
+    design.** Docs-only landing at
+    `docs/design/runtime-abstraction/phase-4-7-component-manager-migration.md`.
+    Same shape as the Phase 4.3 design → 4.3.a execution split:
+    a substantial refactor is scoped up-front before code moves.
+    Key findings: (1) the 54 wasmtime references split cleanly
+    across two axes — Axis 1 = internal storage + engine
+    lifecycle (registry, provider, loader internals, procedures,
+    tests; ~45 refs), Axis 2 = the public `LinkerBuilder<S>`
+    trait's `&mut Linker<S>` signature (loader.rs public API;
+    ~9 refs). (2) Axis 1 maps 1:1 to the existing abstraction:
+    `wasmtime::Engine` → `SelectedRuntime`,
+    `wasmtime::component::Component` →
+    `wasmos_runtime_api::CompiledComponent`, `Store` +
+    `Linker::instantiate` → `Runtime::instantiate`,
+    `wasmtime::component::Val` → `wasmos_runtime_api::Value`
+    (Phase 4-preflight). Zero API growth needed. (3) Axis 2 is
+    genuinely different — the abstraction's per-WIT-interface
+    `HostImports::register(Arc<dyn HostCall>)` doesn't have the
+    same shape as `add_to_linker(&mut Linker<S>)`, and migrating
+    downstream `LinkerBuilder<S>` impls is an API-breaking
+    coordinated cross-repo move. Design decision: **execute
+    Axis 1 as Phase 4.7.a, defer Axis 2 to Phase 4.7.b** —
+    where Axis 2 has three unranked options (rewrite the trait
+    against `HostImports`; add a portable trait additively;
+    reclassify the crate to `ADAPTER_ALLOWLIST` as a
+    wasmtime-native component manager). ADR-0022 §Decision needs
+    a co-visit before choosing. Neither Phase 4.7.a nor Axis 2's
+    "additive"/"rewrite" alone drains
+    `wasmos-component-manager` from `MIGRATION_EXCEPTIONS`; the
+    "reclassify" arm would (3 → 2). Test-dev-dep hygiene
+    sub-step (swap `wasmos-runtime` → `wasmos-sql` for the two
+    SqlService-flavoured integration tests, same shape as
+    Phase 4.4) folds into 4.7.a.
   - **Phase 4.6 (2026-08-28): `adapter-{endive,js,wamr}` sandwich
     tests relocated.** Each `adapter-*` crate carried a
     `[dev-dependencies]` entry on `wasmtime` + `wasmos-runtime` +
