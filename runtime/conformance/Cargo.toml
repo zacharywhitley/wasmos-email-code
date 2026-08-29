@@ -2,8 +2,13 @@
 name        = "wasmos-runtime-conformance"
 version     = "0.1.0"
 edition     = "2024"
-description = "ADR-0029 section 6.4 — runtime-independent conformance suite for wasmos-runtime-api. Every adapter (wasmtime-v48 LTS, wasmtime-edge, future WAMR) MUST pass this suite; failure is the primary gate for accepting a new adapter and for validating a wasmtime upgrade (ADR section 33-35 upgrade workflows). Serves as the executable specification of the runtime contract (ADR section 29-30). Depends only on wasmos-runtime-api — no wasmtime, no adapter-specific types."
-publish     = false
+rust-version = "1.85"
+description = "Runtime-independent conformance suite for wasmos-runtime-api. Every WasmOS runtime adapter (wasmtime-v48 LTS, wasmtime-edge, future WAMR/browser) MUST pass this suite; failure is the primary gate for accepting a new adapter and for validating a wasmtime major upgrade. Serves as the executable specification of the runtime contract."
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/tegmentum/wasmos"
+homepage    = "https://github.com/tegmentum/wasmos"
+keywords    = ["wasm", "webassembly", "component-model", "runtime", "conformance"]
+categories  = ["wasm", "development-tools::testing"]
 
 [lib]
 name       = "wasmos_runtime_conformance"

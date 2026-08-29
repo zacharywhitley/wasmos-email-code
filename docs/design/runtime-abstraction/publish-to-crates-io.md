@@ -1,0 +1,117 @@
+# Publishing the wasmos runtime crates to crates.io
+
+**Status:** prep complete for all five publish-candidate crates, 2026-08-29.
+**Actual publish:** requires operator crates.io credentials + a
+decision on the `wasmos-*` crate namespace ownership (see below).
+
+## Rationale
+
+Every consumer migration in ADR-0029 Phase 6 has hit a git-rev pinning
+coordination issue at some point:
+
+- Phase 6.1b `[patch]` cascade — silently broke wasmos main until
+  discovered during Phase 6.2.b work.
+- Phase 6.2.b.2 dep mismatch — two different wasmos rev pins in the
+  same downstream dep graph.
+- Phase 6.2.d.1 dep mismatch — datalink-dynlink-wasmos vs ducklink-host
+  git-rev sync required a coordinated 3-repo push.
+
+Publishing to crates.io eliminates the whole class of issue: downstream
+consumers switch from `git = "...", rev = "..."` to `version = "0.1"`.
+Every future primitive addition on the wasmos side is a single
+version bump for consumers who want it; no cross-repo rev coordination.
+
+## Publish-candidate crates
+
+Five wasmos-runtime-* crates carry the metadata needed for
+crates.io. Publish in this dep-order:
+
+| Order | Crate | Depends on (crates.io) |
+|---|---|---|
+| 1 | `wasmos-runtime-api` | (leaf — bytes, serde, thiserror, async-trait only) |
+| 2 | `wasmos-runtime-conformance` | wasmos-runtime-api |
+| 3 | `wasmos-runtime-wasmtime-v48` | wasmos-runtime-api |
+| 4 | `wasmos-runtime-wasmtime-edge` | wasmos-runtime-api |
+| 5 | `wasmos-runtime-select` | wasmos-runtime-api + wasmos-runtime-wasmtime-{v48, edge} |
+| — | `wasmos-runtime-differential` | wasmos-runtime-api + conformance (publishable last, or skip) |
+
+All five carry: `license = "MIT OR Apache-2.0"`, `repository`, `homepage`,
+`keywords`, `categories`, `rust-version = "1.85"`, no `publish = false`.
+
+## Not publishing (correctly)
+
+- `wasmos-runtime-cli` — operator binary; publishable but low
+  external-consumer value; skip until asked.
+- `wasmos-runtime-dep-check` — wasmos-internal CI dev tool. Not for
+  external use.
+- `wasmos-runtime-fixture-add` — cargo-component fixture crate for
+  internal tests. Not for external use.
+
+These stay `publish = false`.
+
+## Verification
+
+- `cargo publish -p wasmos-runtime-api --dry-run --allow-dirty` —
+  **succeeded**. Packaged 19 files, 120.9KiB, verified compile against
+  fresh crates.io resolution.
+- Downstream dry-runs (`wasmos-runtime-conformance` etc.) fail with
+  `no matching package named wasmos-runtime-api` — expected until api
+  is published first.
+
+## Operator publish steps
+
+Assuming crates.io account has (or acquires) the `wasmos-*` namespace:
+
+```bash
+# 1. Login (once)
+cargo login <token>
+
+# 2. Publish in dep order
+cargo publish -p wasmos-runtime-api
+cargo publish -p wasmos-runtime-conformance
+cargo publish -p wasmos-runtime-wasmtime-v48
+cargo publish -p wasmos-runtime-wasmtime-edge
+cargo publish -p wasmos-runtime-select
+# Optional:
+cargo publish -p wasmos-runtime-differential
+```
+
+Rate limits apply (crates.io serialises new-crate creation);
+in practice publish each within ~30s of the previous.
+
+## Namespace ownership question
+
+The `wasmos-*` crate names may or may not already be pre-reserved.
+Cargo publish creates the name under the account of the first
+publisher; if a different account holds one, ownership transfer is
+needed first. Recommend:
+
+- Check availability: `cargo search wasmos-runtime-api` (returns
+  nothing if the name is free) and the crates.io UI at
+  <https://crates.io/crates/wasmos-runtime-api>.
+- If pre-reserved by a different tegmentum-org account, transfer or
+  add owner: `cargo owner --add <team> wasmos-runtime-api`.
+
+## Post-publish consumer migration
+
+Once published, existing consumers switch from git-rev pins to
+version constraints:
+
+**datalink-dynlink-wasmos** (`~/git/datalink/crates/datalink-dynlink-wasmos/Cargo.toml`):
+
+```diff
+- wasmos-runtime-api = { git = "https://github.com/tegmentum/wasmos.git", rev = "cf60e256..." }
++ wasmos-runtime-api = "0.1"
+```
+
+**ducklink-host** (`~/git/ducklink/crates/ducklink-host/Cargo.toml`):
+
+```diff
+- wasmos-runtime-api = { git = "https://github.com/tegmentum/wasmos.git", rev = "cf60e256..." }
+- wasmos-runtime-select = { git = "https://github.com/tegmentum/wasmos.git", rev = "cf60e256...", features = ["wasmtime-lts"] }
++ wasmos-runtime-api = "0.1"
++ wasmos-runtime-select = { version = "0.1", features = ["wasmtime-lts"] }
+```
+
+Same shape for future consumers. No more three-repo coordinated
+rev pushes.

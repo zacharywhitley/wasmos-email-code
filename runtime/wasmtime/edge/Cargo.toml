@@ -2,8 +2,13 @@
 name        = "wasmos-runtime-wasmtime-edge"
 version     = "0.1.0"
 edition     = "2024"
-description = "ADR-0029 section 10.2 — edge wasmtime adapter. Tracks the latest wasmtime major that wasmos has validated. Today (2026-08-27) points at wasmtime 48.0.x (same as the LTS adapter) because wasmtime 49 has not yet dropped. When it does, THIS crate's wasmtime pin bumps FIRST; the LTS crate stays on 48.x until the section 35 LTS transition workflow moves it. Consumers select via `wasmos-runtime-select = { features = [\"wasmtime-edge\"] }`; source unchanged."
-publish     = false
+rust-version = "1.85"
+description = "Edge (latest-major) wasmtime adapter for wasmos-runtime-api. Tracks the newest wasmtime major that wasmos has validated. When wasmtime N+1 drops, this crate's pin bumps FIRST; the LTS adapter stays on N until the LTS transition workflow moves it. Consumers select via wasmos-runtime-select = { features = [\"wasmtime-edge\"] }; source unchanged."
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/tegmentum/wasmos"
+homepage    = "https://github.com/tegmentum/wasmos"
+keywords    = ["wasm", "webassembly", "wasmtime", "runtime", "component-model"]
+categories  = ["wasm"]
 
 # ADR section 10.2 — the edge channel:
 #   * allows adoption of new WebAssembly proposals + component-model

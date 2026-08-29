@@ -2,8 +2,13 @@
 name        = "wasmos-runtime-wasmtime-v48"
 version     = "0.1.0"
 edition     = "2024"
-description = "ADR-0029 section 6.2 — LTS wasmtime 48.x adapter for wasmos-runtime-api. Translates wasmos-runtime-api operations into wasmtime 48 operations; owns Engine, Store, Linker, Component/Module storage; translates wasmtime errors into RuntimeError. No wasmtime type may appear in this crate's public API surface — that would defeat the purpose of the runtime abstraction."
-publish     = false
+rust-version = "1.85"
+description = "LTS wasmtime 48.x adapter for wasmos-runtime-api. Translates wasmos-runtime-api operations into wasmtime 48 operations; owns Engine, Store, Linker, Component/Module storage; translates wasmtime errors into RuntimeError. No wasmtime type appears in this crate's public API. The crate name pins to the wasmtime major (v48) intentionally: this crate will never come to mean wasmtime 60 — a fresh wasmos-runtime-wasmtime-v60 crate ships alongside when the next LTS lands."
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/tegmentum/wasmos"
+homepage    = "https://github.com/tegmentum/wasmos"
+keywords    = ["wasm", "webassembly", "wasmtime", "runtime", "component-model"]
+categories  = ["wasm"]
 
 # ADR section 6.2 — the crate name embeds the wasmtime major deliberately:
 #   `wasmos-runtime-wasmtime-v48` MUST NEVER come to mean wasmtime 60.

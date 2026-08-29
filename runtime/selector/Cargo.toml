@@ -2,8 +2,13 @@
 name        = "wasmos-runtime-select"
 version     = "0.1.0"
 edition     = "2024"
-description = "ADR-0029 section 6.5 — the runtime selector/facade crate. Feature-gated re-exports of one specific adapter (wasmtime LTS, wasmtime edge, WAMR, browser JS, ...) selected at build time. Consumers depend on `wasmos-runtime = { features = [\"wasmtime-lts\"] }` and program against wasmos-runtime-api; the adapter choice is a build-time decision and does not affect consumer source code. Multi-runtime story per ADR section 53."
-publish     = false
+rust-version = "1.85"
+description = "Runtime selector/facade for wasmos-runtime-api. Feature-gated re-exports of one adapter (wasmtime LTS, wasmtime edge, future WAMR/browser) selected at build time. Consumers depend on wasmos-runtime-select and program against wasmos-runtime-api; the adapter choice is a build-time decision that doesn't affect consumer source. Default feature is wasmtime-lts."
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/tegmentum/wasmos"
+homepage    = "https://github.com/tegmentum/wasmos"
+keywords    = ["wasm", "webassembly", "wasmtime", "runtime", "abstraction"]
+categories  = ["wasm"]
 
 # ADR section 24 — the standard wasmos distribution ships ONE adapter,
 # not several simultaneously. This avoids feature-union blowup, keeps
