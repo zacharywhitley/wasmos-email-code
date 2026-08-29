@@ -154,6 +154,16 @@ pub const ADAPTER_ALLOWLIST: &[&str] = &[
     // stall the drain metric forever).
     "wasmos-artifact-service-host",
     "host-wamr",
+    // Phase 4.1 native wasmtime satisfier landed alongside the
+    // merge of runtime-abstraction-adr-0029 into main (2026-08-28):
+    // `wasmos-image-host` is the native wasmtime satisfier for
+    // `wasmos:image@0.1.0` — same pattern as the two Phase 4.1
+    // originals (`wasmtime::component::bindgen!` + `Linker<T>`
+    // registration + `Resource`/`ResourceTable`), added to main
+    // just before the merge landed. Same architectural role, same
+    // allowlist eligibility bullet ("native wasmtime satisfier
+    // for a specific WIT host interface").
+    "wasmos-image-host",
     // Phase 4.8 wasmtime distribution (2026-08-28): the
     // wasmos-runtime root crate — the pre-configured wasmtime
     // instantiation of the wasmos platform. Reclassified after
