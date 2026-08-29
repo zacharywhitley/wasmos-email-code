@@ -37,6 +37,7 @@
 //!   determinism-focused workload asks.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +83,32 @@ pub struct WasiEnvironment {
     /// Whether to permit `wasi:sockets/ip-name-lookup`. Defaults to
     /// `false`.
     pub allow_ip_name_lookup: bool,
+
+    /// If Some, the guest's stdout writes accumulate here instead
+    /// of inheriting to the host. The `Arc<Mutex<Vec<u8>>>` shape
+    /// lets callers keep a clone of the Arc, read the captured
+    /// bytes during or after execution, and share the buffer
+    /// across the test-instantiate boundary.
+    ///
+    /// Mutually incompatible with [`Self::inherit_stdout`] — if
+    /// both are set, the adapter is free to choose (capture wins
+    /// in the current wasmtime adapter).
+    ///
+    /// Landed at ADR-0029 Phase 6.2.b.4 to serve the ducklink
+    /// compose_dynlink_dlopen integration test's `"HELLO FROM
+    /// DLOPEN"` stdout assertion during the Phase 6.2.d.1 DynState
+    /// migration.
+    ///
+    /// `#[serde(skip, default)]` because runtime capture state
+    /// doesn't round-trip through serde — a deserialized
+    /// WasiEnvironment starts with no capture buffers, and any
+    /// serialization drops what was there.
+    #[serde(skip, default)]
+    pub capture_stdout: Option<Arc<Mutex<Vec<u8>>>>,
+
+    /// Same as [`Self::capture_stdout`] but for stderr.
+    #[serde(skip, default)]
+    pub capture_stderr: Option<Arc<Mutex<Vec<u8>>>>,
 }
 
 impl WasiEnvironment {
@@ -137,6 +164,29 @@ impl WasiEnvironment {
         self.allow_network = true;
         self.allow_ip_name_lookup = true;
         self
+    }
+
+    /// Attach a fresh stdout capture buffer, returning both self and
+    /// a clone of the shared `Arc<Mutex<Vec<u8>>>` the caller reads
+    /// after execution. Convenience over manual
+    /// `Arc::new(Mutex::new(Vec::new()))` construction.
+    ///
+    /// ```rust,ignore
+    /// let (env, stdout) = WasiEnvironment::sandboxed().with_stdout_capture();
+    /// // ... instantiate + run ...
+    /// let bytes = stdout.lock().unwrap().clone();
+    /// ```
+    pub fn with_stdout_capture(mut self) -> (Self, Arc<Mutex<Vec<u8>>>) {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        self.capture_stdout = Some(Arc::clone(&buf));
+        (self, buf)
+    }
+
+    /// Same as [`Self::with_stdout_capture`] but for stderr.
+    pub fn with_stderr_capture(mut self) -> (Self, Arc<Mutex<Vec<u8>>>) {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        self.capture_stderr = Some(Arc::clone(&buf));
+        (self, buf)
     }
 }
 

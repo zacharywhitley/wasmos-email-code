@@ -317,6 +317,18 @@ fn build_wasi_ctx(env: &WasiEnvironment) -> RuntimeResult<WasiCtx> {
         builder.inherit_stderr();
     }
 
+    // Phase 6.2.b.4 — stdout/stderr capture. If capture buffers are
+    // provided on the portable env, install adapter-owned
+    // OutputStream shims that push guest writes into the shared
+    // Arc<Mutex<Vec<u8>>>. Precedence over inherit_stdout /
+    // inherit_stderr: capture wins.
+    if let Some(buf) = env.capture_stdout.as_ref() {
+        builder.stdout(SharedBufStdout { buffer: std::sync::Arc::clone(buf) });
+    }
+    if let Some(buf) = env.capture_stderr.as_ref() {
+        builder.stderr(SharedBufStdout { buffer: std::sync::Arc::clone(buf) });
+    }
+
     // Preopens. Read/write mode maps to the collapsed FsPerms
     // (which was introduced in wasmtime-wasi 48 — see
     // docs/design/runtime-abstraction/inventory-datalink.md for the
@@ -348,5 +360,84 @@ fn build_wasi_ctx(env: &WasiEnvironment) -> RuntimeResult<WasiCtx> {
 /// can attach generated Host impls that borrow from `&mut AdapterHostState`.
 impl wasmtime::component::HasData for AdapterHostState {
     type Data<'a> = &'a mut AdapterHostState;
+}
+
+/// Phase 6.2.b.4 — adapter-owned OutputStream + AsyncWrite +
+/// StdoutStream that pushes guest writes into the portable api's
+/// `Arc<Mutex<Vec<u8>>>` capture buffer.
+///
+/// Wasmtime-wasi expects `impl StdoutStream` (from the `cli` module)
+/// for [`WasiCtxBuilder::stdout`] / `.stderr`. StdoutStream requires
+/// `p2_stream() -> Box<dyn OutputStream>` (the sync-facing wasi-p2
+/// write path) and `async_stream() -> Box<dyn AsyncWrite + Send +
+/// Sync>` (the tokio-facing async write path). Both delegate to
+/// this type's OutputStream / AsyncWrite impls; we clone the Arc so
+/// the shared buffer stays reachable across both variants.
+#[derive(Clone)]
+struct SharedBufStdout {
+    buffer: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+#[async_trait::async_trait]
+impl wasmtime_wasi::p2::OutputStream for SharedBufStdout {
+    fn write(&mut self, bytes: bytes::Bytes) -> Result<(), wasmtime_wasi::p2::StreamError> {
+        self.buffer.lock().unwrap().extend_from_slice(bytes.as_ref());
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), wasmtime_wasi::p2::StreamError> {
+        // No backing io; always flushed.
+        Ok(())
+    }
+    fn check_write(&mut self) -> Result<usize, wasmtime_wasi::p2::StreamError> {
+        // Unbounded — the wasi::Poll gives us a large "space
+        // available" so the guest keeps writing.
+        Ok(usize::MAX)
+    }
+}
+
+#[async_trait::async_trait]
+impl wasmtime_wasi::p2::Pollable for SharedBufStdout {
+    async fn ready(&mut self) {
+        // Always ready — no blocking, no io.
+    }
+}
+
+impl tokio::io::AsyncWrite for SharedBufStdout {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.buffer.lock().unwrap().extend_from_slice(buf);
+        std::task::Poll::Ready(Ok(buf.len()))
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+impl wasmtime_wasi::cli::IsTerminal for SharedBufStdout {
+    fn is_terminal(&self) -> bool {
+        // A captured pipe is never a terminal.
+        false
+    }
+}
+
+impl wasmtime_wasi::cli::StdoutStream for SharedBufStdout {
+    fn p2_stream(&self) -> Box<dyn wasmtime_wasi::p2::OutputStream> {
+        Box::new(self.clone())
+    }
+    fn async_stream(&self) -> Box<dyn tokio::io::AsyncWrite + Send + Sync> {
+        Box::new(self.clone())
+    }
 }
 
