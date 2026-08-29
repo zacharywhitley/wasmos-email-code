@@ -53,5 +53,33 @@ image = { version = "0.25", default-features = false, features = [
     "tiff",
 ] }
 
+# ── Optional libvips backend ─────────────────────────────────────────
+#
+# The `image` crate's lanczos resize kernel differs at pixel level from
+# libvips's (the sharp/JS side of the wasmos:image seam uses libvips).
+# For cross-lane numeric-correctness comparison (adopt vs native lanes
+# producing byte-identical output on the same input), a caller can
+# opt into a libvips-FFI-backed backend via the `libvips` feature.
+#
+# v0.1: FLAG-ONLY scaffold. When the feature is enabled the backend
+# selector routes to a `libvips` module that returns
+# `ImageError::Unsupported("libvips backend selected but not yet
+# wired — enable via the `libvips` feature and implement the
+# LibvipsBackend impl in src/libvips.rs")` for every op. Actual
+# libvips bindings land as a follow-on when a caller needs pixel
+# parity.
+#
+# System dep: libvips 8.x installed on the host (macOS: `brew install
+# vips`; Debian: `apt install libvips-dev`). Not required unless the
+# feature is enabled.
+libvips = { version = "2.3", optional = true }
+
+[features]
+default = []
+# Opt into the libvips backend. Requires libvips 8.x on the host at
+# link time. Off by default — the pure-Rust `image` crate backend is
+# the shipping path.
+libvips = ["dep:libvips"]
+
 [dev-dependencies]
 tempfile = "3"

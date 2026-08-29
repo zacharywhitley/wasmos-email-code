@@ -140,7 +140,7 @@ impl wasmos::image::image::Host for HostImageCtx {
         bytes: Vec<u8>,
         format: ImageFormat,
     ) -> Result<Resource<ImageRes>, ImageError> {
-        let decoded = decode_impl(&bytes, format)?;
+        let decoded = backend::decode(&bytes, format)?;
         self.table
             .push(decoded)
             .map_err(|e| ImageError::BackendError(format!("resource push: {e}")))
@@ -186,7 +186,7 @@ impl wasmos::image::image::HostImage for HostImageCtx {
             .get(&h)
             .map_err(|e| ImageError::BackendError(format!("resource get: {e}")))?
             .clone();
-        let resized = resize_impl(&src, w, new_h, filter)?;
+        let resized = backend::resize(&src, w, new_h, filter)?;
         self.table
             .push(resized)
             .map_err(|e| ImageError::BackendError(format!("resource push: {e}")))
@@ -202,7 +202,7 @@ impl wasmos::image::image::HostImage for HostImageCtx {
             .get(&h)
             .map_err(|e| ImageError::BackendError(format!("resource get: {e}")))?
             .clone();
-        let converted = convert_impl(&src, target)?;
+        let converted = backend::convert(&src, target)?;
         self.table
             .push(converted)
             .map_err(|e| ImageError::BackendError(format!("resource push: {e}")))
@@ -226,7 +226,7 @@ impl wasmos::image::image::HostImage for HostImageCtx {
             .get(&h)
             .map_err(|e| ImageError::BackendError(format!("resource get: {e}")))?
             .clone();
-        to_tensor_impl(&src, spec)
+        backend::to_tensor(&src, spec)
     }
 
     fn drop(&mut self, h: Resource<ImageRes>) -> wasmtime::Result<()> {
@@ -238,9 +238,77 @@ impl wasmos::image::image::HostImage for HostImageCtx {
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// Backend impl (pure-Rust `image` crate)
+// Backend selector
 // ─────────────────────────────────────────────────────────────────────
+//
+// v0.1 ships two backends:
+//   * `image` crate (default) — pure-Rust, no system dep. See the
+//     four `*_impl` fns below.
+//   * `libvips` FFI (behind the `libvips` feature) — pixel-parity
+//     with the sharp/JS side of wasmos:image; system-dep on libvips 8.
+//     v0.1 scaffold: every op returns Unsupported. See
+//     Cargo.toml [features].libvips for the rationale.
+//
+// The selector fires at compile time — enabling `libvips` swaps the
+// default backend wholesale (no per-call routing). A future dual-mode
+// escape hatch could add a runtime spec field on TensorSpec, but v0.1
+// keeps it feature-gated.
 
+#[cfg(feature = "libvips")]
+mod libvips_backend {
+    use super::*;
+    pub fn decode(_bytes: &[u8], _format: ImageFormat) -> Result<ImageRes, ImageError> {
+        Err(ImageError::Unsupported(
+            "libvips backend selected but not yet wired — implement in \
+             crates/wasmos-image-host/src/libvips.rs or disable the \
+             `libvips` feature to fall back to the `image` crate backend"
+                .into(),
+        ))
+    }
+    pub fn resize(_src: &ImageRes, _w: u32, _h: u32, _f: Filter) -> Result<ImageRes, ImageError> {
+        Err(ImageError::Unsupported("libvips backend not wired".into()))
+    }
+    pub fn convert(_src: &ImageRes, _target: PixelLayout) -> Result<ImageRes, ImageError> {
+        Err(ImageError::Unsupported("libvips backend not wired".into()))
+    }
+    pub fn to_tensor(_src: &ImageRes, _spec: TensorSpec) -> Result<TensorPayload, ImageError> {
+        Err(ImageError::Unsupported("libvips backend not wired".into()))
+    }
+}
+
+#[cfg(feature = "libvips")]
+use libvips_backend as backend;
+
+#[cfg(not(feature = "libvips"))]
+mod image_backend {
+    use super::*;
+    pub fn decode(bytes: &[u8], format: ImageFormat) -> Result<ImageRes, ImageError> {
+        decode_impl(bytes, format)
+    }
+    pub fn resize(src: &ImageRes, w: u32, h: u32, f: Filter) -> Result<ImageRes, ImageError> {
+        resize_impl(src, w, h, f)
+    }
+    pub fn convert(src: &ImageRes, target: PixelLayout) -> Result<ImageRes, ImageError> {
+        convert_impl(src, target)
+    }
+    pub fn to_tensor(src: &ImageRes, spec: TensorSpec) -> Result<TensorPayload, ImageError> {
+        to_tensor_impl(src, spec)
+    }
+}
+
+#[cfg(not(feature = "libvips"))]
+use image_backend as backend;
+
+// ─────────────────────────────────────────────────────────────────────
+// Backend impl (pure-Rust `image` crate) — default backend
+// ─────────────────────────────────────────────────────────────────────
+//
+// Gated off when the libvips feature is on — nothing calls into these
+// under libvips mode. Kept out of tests too (the tests below verify
+// the pure-Rust path; running them under `--features libvips` would
+// only check the stub's "Unsupported" arm which is table-stakes).
+
+#[cfg(not(feature = "libvips"))]
 fn decode_impl(bytes: &[u8], format: ImageFormat) -> Result<ImageRes, ImageError> {
     let img = match format {
         ImageFormat::Auto => image::load_from_memory(bytes),
@@ -279,6 +347,7 @@ fn decode_impl(bytes: &[u8], format: ImageFormat) -> Result<ImageRes, ImageError
     })
 }
 
+#[cfg(not(feature = "libvips"))]
 fn resize_impl(
     src: &ImageRes,
     w: u32,
@@ -318,6 +387,7 @@ fn resize_impl(
     Ok(out)
 }
 
+#[cfg(not(feature = "libvips"))]
 fn convert_impl(src: &ImageRes, target: PixelLayout) -> Result<ImageRes, ImageError> {
     if src.layout == target {
         return Ok(src.clone());
@@ -354,6 +424,7 @@ fn convert_impl(src: &ImageRes, target: PixelLayout) -> Result<ImageRes, ImageEr
     })
 }
 
+#[cfg(not(feature = "libvips"))]
 fn to_rgba_image(src: &ImageRes) -> Result<image::RgbaImage, ImageError> {
     let (w, h) = (src.width, src.height);
     let expected = (w * h * src.channels() * dtype_bytes(src.dtype)) as usize;
@@ -390,6 +461,7 @@ fn to_rgba_image(src: &ImageRes) -> Result<image::RgbaImage, ImageError> {
     Ok(out)
 }
 
+#[cfg(not(feature = "libvips"))]
 fn to_tensor_impl(src: &ImageRes, spec: TensorSpec) -> Result<TensorPayload, ImageError> {
     // 1. Optional resize.
     let after_resize: ImageRes = if let Some((w, h, f)) = spec.resize {
@@ -476,7 +548,7 @@ fn to_tensor_impl(src: &ImageRes, spec: TensorSpec) -> Result<TensorPayload, Ima
 // Tests
 // ─────────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "libvips")))]
 mod tests {
     use super::*;
 
