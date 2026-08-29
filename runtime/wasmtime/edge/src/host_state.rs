@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wasmos_runtime_api::RuntimeResult;
 use wasmos_runtime_api::config::ExecutionLimits;
 use wasmos_runtime_api::wasi::WasiEnvironment;
-use wasmtime::component::ResourceAny;
+use wasmtime::component::{ResourceAny, Val};
 use wasmtime_wasi::{FsPerms, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
@@ -74,6 +74,19 @@ pub(crate) struct AdapterHostState {
     /// Monotonic per-store counter feeding fresh `handle_id`s for
     /// entries pushed into `resources`.
     pub(crate) next_handle_id: u64,
+
+    // Deferred-item tables — same id-mediated indirection as
+    // `resources` above, one per opaque wasmtime Val flavour.
+    // Storage type is `Val` (not the underlying `ErrorContextAny`
+    // / `FutureAny` / `StreamAny`) because wasmtime keeps those
+    // inner types behind a `mod values` boundary — the concrete
+    // type name is unreachable from outside the wasmtime crate,
+    // but the whole `Val` is public. Round-tripping through `Val`
+    // storage is functionally equivalent: the marshal path
+    // pattern-matches the outer variant on take/register.
+    pub(crate) error_contexts: HashMap<u64, Val>,
+    pub(crate) futures: HashMap<u64, Val>,
+    pub(crate) streams: HashMap<u64, Val>,
 }
 
 impl AdapterHostState {
@@ -97,6 +110,9 @@ impl AdapterHostState {
             store_id: NEXT_STORE_ID.fetch_add(1, Ordering::Relaxed),
             resources: HashMap::new(),
             next_handle_id: 0,
+            error_contexts: HashMap::new(),
+            futures: HashMap::new(),
+            streams: HashMap::new(),
         })
     }
 
@@ -122,6 +138,62 @@ impl AdapterHostState {
             return None;
         }
         self.resources.remove(&handle_id)
+    }
+
+    // ── ErrorContext / Future / Stream ─────────────────────────────
+    //
+    // Each opaque handle is stored as a whole `Val` (see the field
+    // comment above for the reason wasmtime's inner type name is
+    // unreachable). The register fns take a full `Val` — the caller
+    // is responsible for handing in the right variant. The take fns
+    // return `Option<Val>` — cross-store or double-consume returns
+    // None, marshal-path caller translates to a clean
+    // RuntimeError::msg.
+
+    pub(crate) fn register_error_context(&mut self, ec: Val) -> (u64, u64) {
+        let id = self.next_handle_id;
+        self.next_handle_id += 1;
+        self.error_contexts.insert(id, ec);
+        (self.store_id, id)
+    }
+
+    pub(crate) fn take_error_context(
+        &mut self,
+        store_id: u64,
+        handle_id: u64,
+    ) -> Option<Val> {
+        if store_id != self.store_id {
+            return None;
+        }
+        self.error_contexts.remove(&handle_id)
+    }
+
+    pub(crate) fn register_future(&mut self, f: Val) -> (u64, u64) {
+        let id = self.next_handle_id;
+        self.next_handle_id += 1;
+        self.futures.insert(id, f);
+        (self.store_id, id)
+    }
+
+    pub(crate) fn take_future(&mut self, store_id: u64, handle_id: u64) -> Option<Val> {
+        if store_id != self.store_id {
+            return None;
+        }
+        self.futures.remove(&handle_id)
+    }
+
+    pub(crate) fn register_stream(&mut self, s: Val) -> (u64, u64) {
+        let id = self.next_handle_id;
+        self.next_handle_id += 1;
+        self.streams.insert(id, s);
+        (self.store_id, id)
+    }
+
+    pub(crate) fn take_stream(&mut self, store_id: u64, handle_id: u64) -> Option<Val> {
+        if store_id != self.store_id {
+            return None;
+        }
+        self.streams.remove(&handle_id)
     }
 }
 

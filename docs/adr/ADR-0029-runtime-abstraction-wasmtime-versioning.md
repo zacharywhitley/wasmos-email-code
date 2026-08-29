@@ -856,6 +856,83 @@ skeleton is:
     gaps in the Value enum are the deferred preview3 surfaces
     (Map, Future, Stream, ErrorContext, FixedLengthList) that
     both adapters still reject with `unmodelled`.
+  - **Phase 5.3 (2026-08-29): preview3-adjacent Val flavours
+    modelled end-to-end (executed).** The last five `unmodelled`
+    sites in `runtime/wasmtime/{v48,edge}/src/value.rs` — Map,
+    FixedLengthList, ErrorContext, Future, Stream — now marshal
+    real values rather than rejecting. Zero `unmodelled` sites
+    remain; the whole `wasmtime::component::Val` surface is
+    modelled by `wasmos_runtime_api::Value`.
+
+    `runtime/api/src/value.rs` gained five variants:
+
+        Value::Map(Vec<(Value, Value)>)
+        Value::FixedLengthList(Vec<Value>)
+        Value::ErrorContext { store_id, handle_id }
+        Value::Future        { store_id, handle_id }
+        Value::Stream        { store_id, handle_id }
+
+    All five are Clone-safe (structural or (u64, u64)), no
+    wasmtime types leak. `Value::kind()` gained matching arms.
+
+    Adapter (v48 + edge, kept in sync):
+      - `host_state.rs` — three more per-store tables
+        `error_contexts` / `futures` / `streams`, each keyed by
+        the same monotonic `next_handle_id` as `resources`.
+        Storage type is the whole `wasmtime::component::Val`
+        rather than the inner `*Any` types — wasmtime keeps
+        `ErrorContextAny` / `FutureAny` / `StreamAny` behind a
+        `mod values` visibility boundary (the concrete type name
+        is unreachable from outside the wasmtime crate), but
+        `Val` itself is public and `Clone`, so Val-storage is
+        functionally equivalent for the marshal round-trip. Six
+        new methods on `AdapterHostState`:
+        `register_error_context` / `take_error_context`,
+        `register_future` / `take_future`, `register_stream` /
+        `take_stream`. Same store-id guard + single-consume
+        semantics as `register_resource` / `take_resource`.
+      - `value.rs` — `unmodelled` fn deleted; both marshal fns
+        gained six new match arms. Map + FixedLengthList are
+        structural (elements marshalled recursively). The three
+        opaque handles use the same id-mediated indirection as
+        `Value::Resource`: lift registers a fresh handle-id and
+        emits `Value::ErrorContext { store_id, handle_id }` (or
+        Future / Stream); lower single-consumes and returns
+        `RuntimeError::msg` on cross-store or double-consume.
+
+    Adapter unit tests (`value::tests` module, both adapters, 6
+    tests each):
+      - Map round-trip: `Val::Map(vec![(String, U32) × 2])` →
+        `Value::Map(...)` → `Val::Map(...)` — structural
+        equality on all fields.
+      - FixedLengthList round-trip: `Val::FixedLengthList(vec![
+        S32 × 3])` → `Value::FixedLengthList(...)` →
+        `Val::FixedLengthList(...)`.
+      - Three "missing-id" tests, one per opaque handle:
+        construct a synthetic `Value::ErrorContext` / `Future` /
+        `Stream` carrying the store's real `store_id` but a
+        never-registered `handle_id`, marshal it, expect a
+        clean `"not registered"` error naming the handle kind.
+      - Cross-store rejection: construct
+        `Value::ErrorContext { store_id: real + 1, ... }`,
+        marshal it, expect a `"cross-store"` error.
+
+    Fixture-level exercise deferred — cargo-component's
+    wit-parser doesn't yet accept the preview3 WIT surface
+    (`map<K, V>`, `list<T, N>`, `future<T>`, `stream<T>`,
+    `error-context`), so a live guest-driven check would need
+    pipeline work outside this phase's scope. The unit tests
+    exercise the marshal paths directly (Map + FixedLengthList
+    fully round-trip; the three opaque handles cover the guard
+    branches — construct + take from within the same store
+    requires a real guest producing a `Val::ErrorContext` etc.,
+    which the current cargo-component fixture pipeline can't
+    yet emit).
+
+    Conformance suite: **44 → 44** (no fixture-level check
+    added this phase); unit-test count on both v48 + edge:
+    **0 → 6** in `value::tests`. Workspace-wide
+    `cargo check` clean; differential harness green.
   - **Phase 5.1 (2026-08-29): audit subsystem extracted
     (executed).** Executes the Phase 5.1 design as one landing
     (5.1a + 5.1b together). Two new crates:

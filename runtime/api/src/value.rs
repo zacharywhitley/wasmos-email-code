@@ -112,6 +112,49 @@ pub enum Value {
     /// for diff stability.
     Flags(Vec<String>),
 
+    /// WIT `map<K, V>`. Ordered list of `(key, value)` pairs;
+    /// key uniqueness is a WIT-type-check concern, not enforced
+    /// at the value level. Wasmtime's [`wasmtime::component::Val::Map`]
+    /// shape is `Vec<(Val, Val)>`; this variant mirrors it.
+    Map(Vec<(Value, Value)>),
+
+    /// WIT `list<T, N>` — a compile-time-fixed-length list. The
+    /// arity check happens at the WIT type layer; here we only
+    /// carry the elements. Distinct from [`Value::List`] because
+    /// the wasmtime marshal is a different Val variant.
+    FixedLengthList(Vec<Value>),
+
+    /// WIT `error-context`. Opaque handle over an
+    /// `wasmtime::component::ErrorContextAny`. Same id-mediated
+    /// indirection as [`Value::Resource`] — see the
+    /// module-header doc for the R2 rationale.
+    ErrorContext {
+        /// Which adapter+store owns this handle.
+        store_id: u64,
+        /// The adapter-side table entry id.
+        handle_id: u64,
+    },
+
+    /// WIT `future<T>`. Opaque handle over a
+    /// `wasmtime::component::FutureAny`. Same id-mediated
+    /// indirection as [`Value::Resource`].
+    Future {
+        /// Which adapter+store owns this handle.
+        store_id: u64,
+        /// The adapter-side table entry id.
+        handle_id: u64,
+    },
+
+    /// WIT `stream<T>`. Opaque handle over a
+    /// `wasmtime::component::StreamAny`. Same id-mediated
+    /// indirection as [`Value::Resource`].
+    Stream {
+        /// Which adapter+store owns this handle.
+        store_id: u64,
+        /// The adapter-side table entry id.
+        handle_id: u64,
+    },
+
     /// WIT `resource`. Opaque handle that pairs an adapter-owned
     /// per-store `store_id` (from a per-adapter atomic counter) with
     /// a `handle_id` looked up in the adapter's per-store
@@ -181,6 +224,11 @@ impl Value {
             Value::Option(_) => "option",
             Value::Result(_) => "result",
             Value::Flags(_) => "flags",
+            Value::Map(_) => "map",
+            Value::FixedLengthList(_) => "fixed-length-list",
+            Value::ErrorContext { .. } => "error-context",
+            Value::Future { .. } => "future",
+            Value::Stream { .. } => "stream",
             Value::Resource { .. } => "resource",
         }
     }

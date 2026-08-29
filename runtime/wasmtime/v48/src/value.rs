@@ -14,7 +14,6 @@
 //! `api::Value::List` translates element-by-element without a
 //! same-variant check.
 
-use wasmos_runtime_api::error::CompilationError;
 use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value};
 use wasmtime::component::Val;
 
@@ -105,6 +104,50 @@ pub(crate) fn value_to_wasmtime(
             })?;
             Val::Resource(ra)
         }
+        // Phase 5.3 — the preview3-adjacent Val flavours the
+        // adapter used to reject with `unmodelled`. Map +
+        // FixedLengthList are structural (no handle state); the
+        // three opaque handles (ErrorContext, Future, Stream)
+        // use the same id-mediated indirection as Value::Resource
+        // above.
+        Value::Map(entries) => {
+            let mut out = Vec::with_capacity(entries.len());
+            for (k, v) in entries {
+                out.push((value_to_wasmtime(k, state)?, value_to_wasmtime(v, state)?));
+            }
+            Val::Map(out)
+        }
+        Value::FixedLengthList(elems) => {
+            let mut out = Vec::with_capacity(elems.len());
+            for v in elems {
+                out.push(value_to_wasmtime(v, state)?);
+            }
+            Val::FixedLengthList(out)
+        }
+        Value::ErrorContext { store_id, handle_id } => state
+            .take_error_context(*store_id, *handle_id)
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "Value::ErrorContext {{ store_id: {store_id}, handle_id: {handle_id} }} \
+                     not registered in this store — cross-store misuse or double-consume"
+                ))
+            })?,
+        Value::Future { store_id, handle_id } => {
+            state.take_future(*store_id, *handle_id).ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "Value::Future {{ store_id: {store_id}, handle_id: {handle_id} }} \
+                     not registered in this store — cross-store misuse or double-consume"
+                ))
+            })?
+        }
+        Value::Stream { store_id, handle_id } => {
+            state.take_stream(*store_id, *handle_id).ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "Value::Stream {{ store_id: {store_id}, handle_id: {handle_id} }} \
+                     not registered in this store — cross-store misuse or double-consume"
+                ))
+            })?
+        }
     })
 }
 
@@ -183,30 +226,170 @@ pub(crate) fn wasmtime_to_value(
             let (store_id, handle_id) = state.register_resource(*ra);
             Value::Resource { store_id, handle_id }
         }
-        // Wasmtime 48 exposes additional Val variants for
-        // preview3-adjacent surfaces (map, future, stream,
-        // error-context, fixed-length-list). None are modelled in
-        // wasmos-runtime-api yet — Phase 0 inventory found no
-        // production consumers. Reject explicitly rather than
-        // silently drop; wire in variant-by-variant when a workload
-        // asks.
-        Val::Map(_) => return Err(unmodelled("Val::Map (WIT map<K, V>)")),
-        Val::Future(_) => return Err(unmodelled("Val::Future (component-model async future)")),
-        Val::Stream(_) => return Err(unmodelled("Val::Stream (component-model async stream)")),
-        Val::ErrorContext(_) => return Err(unmodelled("Val::ErrorContext (WIT error-context)")),
-        Val::FixedLengthList(_) => {
-            return Err(unmodelled("Val::FixedLengthList (WIT fixed-length list)"));
+        // Phase 5.3 — preview3-adjacent Val flavours. Two are
+        // structural (Map + FixedLengthList); three are opaque
+        // handles that use the same id-mediated indirection as
+        // Value::Resource (register_* in the lift half, take_* in
+        // the lower half).
+        Val::Map(entries) => {
+            let mut out = Vec::with_capacity(entries.len());
+            for (k, v) in entries {
+                out.push((wasmtime_to_value(k, state)?, wasmtime_to_value(v, state)?));
+            }
+            Value::Map(out)
+        }
+        Val::FixedLengthList(elems) => {
+            let mut out = Vec::with_capacity(elems.len());
+            for v in elems {
+                out.push(wasmtime_to_value(v, state)?);
+            }
+            Value::FixedLengthList(out)
+        }
+        Val::ErrorContext(_) => {
+            // Store the whole `Val` (see host_state.rs field comment
+            // for why the inner `ErrorContextAny` type is unnameable
+            // outside wasmtime).
+            let (store_id, handle_id) = state.register_error_context(val.clone());
+            Value::ErrorContext { store_id, handle_id }
+        }
+        Val::Future(_) => {
+            let (store_id, handle_id) = state.register_future(val.clone());
+            Value::Future { store_id, handle_id }
+        }
+        Val::Stream(_) => {
+            let (store_id, handle_id) = state.register_stream(val.clone());
+            Value::Stream { store_id, handle_id }
         }
     })
 }
 
-/// Uniform reject: build a Compilation error for a wasmtime `Val`
-/// variant that [`wasmos_runtime_api::Value`] doesn't model. Every
-/// message names the WIT concept so a future reader can find the
-/// missing `Value` variant to add.
-fn unmodelled(what: &'static str) -> RuntimeError {
-    RuntimeError::Compilation(CompilationError::new(format!(
-        "{what} not modelled in wasmos-runtime-api::Value; see runtime/api/src/value.rs \
-         to add the corresponding variant when a workload asks."
-    )))
+// (formerly `fn unmodelled(...)` — removed in Phase 5.3 when every
+// wasmtime `Val` flavour became reachable via the marshal path.
+// Historical `unmodelled` sites: Map, FixedLengthList, ErrorContext,
+// Future, Stream — now all handled above.)
+
+#[cfg(test)]
+mod tests {
+    //! Phase 5.3 — direct marshal coverage for the preview3-adjacent
+    //! `Val` flavours. Two of the five are structural (Map +
+    //! FixedLengthList) and get a full round-trip check here without
+    //! needing a running guest — cargo-component's wit-parser doesn't
+    //! yet accept preview3 WIT surface, so a fixture-level test would
+    //! require pipeline plumbing that's out of scope for this phase.
+    //! The three opaque handles (ErrorContext, Future, Stream) cannot
+    //! be constructed from outside the wasmtime crate (their inner
+    //! `*Any` types live behind `mod values`); we cover the
+    //! store-id-guard rejection path — a synthetic
+    //! `Value::{ErrorContext,Future,Stream}` marshalled into an empty
+    //! store must return a clean "not registered" error, proving the
+    //! take_* wiring is reachable and the guard fires.
+    use super::*;
+    use crate::host_state::AdapterHostState;
+    use wasmos_runtime_api::config::ExecutionLimits;
+    use wasmtime::component::Val;
+
+    fn state() -> AdapterHostState {
+        AdapterHostState::build(None, ExecutionLimits::default())
+            .expect("empty-env AdapterHostState builds")
+    }
+
+    #[test]
+    fn map_round_trip() {
+        // Val::Map(Vec<(Val, Val)>) — a two-entry (string -> u32)
+        // shape, mirroring what a WIT `map<string, u32>` return
+        // would carry.
+        let orig = Val::Map(vec![
+            (Val::String("alpha".into()), Val::U32(1)),
+            (Val::String("beta".into()), Val::U32(2)),
+        ]);
+        let mut s = state();
+        let lifted = wasmtime_to_value(&orig, &mut s).expect("lift ok");
+        // Portable shape matches.
+        assert_eq!(
+            lifted,
+            Value::Map(vec![
+                (Value::String("alpha".into()), Value::U32(1)),
+                (Value::String("beta".into()), Value::U32(2)),
+            ])
+        );
+        // Round trip back into wasmtime.
+        let lowered = value_to_wasmtime(&lifted, &mut s).expect("lower ok");
+        // Byte-for-byte equal to the input Val::Map.
+        match lowered {
+            Val::Map(entries) => {
+                assert_eq!(entries.len(), 2);
+                assert!(matches!(&entries[0].0, Val::String(k) if k == "alpha"));
+                assert!(matches!(&entries[0].1, Val::U32(1)));
+                assert!(matches!(&entries[1].0, Val::String(k) if k == "beta"));
+                assert!(matches!(&entries[1].1, Val::U32(2)));
+            }
+            other => panic!("expected Val::Map, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fixed_length_list_round_trip() {
+        // Distinct from Val::List — same element shape, but the
+        // wasmtime variant is different because the WIT canonical
+        // ABI treats compile-time-fixed-length lists as their own
+        // layout family.
+        let orig = Val::FixedLengthList(vec![Val::S32(10), Val::S32(20), Val::S32(30)]);
+        let mut s = state();
+        let lifted = wasmtime_to_value(&orig, &mut s).expect("lift ok");
+        assert_eq!(
+            lifted,
+            Value::FixedLengthList(vec![Value::S32(10), Value::S32(20), Value::S32(30)])
+        );
+        let lowered = value_to_wasmtime(&lifted, &mut s).expect("lower ok");
+        match lowered {
+            Val::FixedLengthList(elems) => {
+                assert_eq!(elems.len(), 3);
+                assert!(matches!(elems[0], Val::S32(10)));
+                assert!(matches!(elems[1], Val::S32(20)));
+                assert!(matches!(elems[2], Val::S32(30)));
+            }
+            other => panic!("expected Val::FixedLengthList, got {other:?}"),
+        }
+    }
+
+    // ── Store-id-guard rejection for the three opaque handles ─────
+
+    #[test]
+    fn error_context_missing_id_rejected_cleanly() {
+        let mut s = state();
+        // Synthetic handle no register ever produced. Even if
+        // store_id happens to match, the handle_id lookup misses.
+        let bogus = Value::ErrorContext { store_id: s.store_id, handle_id: 999 };
+        let err = value_to_wasmtime(&bogus, &mut s).unwrap_err();
+        assert!(err.to_string().contains("not registered"), "err was: {err}");
+        assert!(err.to_string().contains("ErrorContext"), "err was: {err}");
+    }
+
+    #[test]
+    fn future_missing_id_rejected_cleanly() {
+        let mut s = state();
+        let bogus = Value::Future { store_id: s.store_id, handle_id: 999 };
+        let err = value_to_wasmtime(&bogus, &mut s).unwrap_err();
+        assert!(err.to_string().contains("not registered"), "err was: {err}");
+        assert!(err.to_string().contains("Future"), "err was: {err}");
+    }
+
+    #[test]
+    fn stream_missing_id_rejected_cleanly() {
+        let mut s = state();
+        let bogus = Value::Stream { store_id: s.store_id, handle_id: 999 };
+        let err = value_to_wasmtime(&bogus, &mut s).unwrap_err();
+        assert!(err.to_string().contains("not registered"), "err was: {err}");
+        assert!(err.to_string().contains("Stream"), "err was: {err}");
+    }
+
+    #[test]
+    fn cross_store_error_context_rejected() {
+        let mut s = state();
+        // store_id + 1 — guaranteed to belong to a different (or
+        // future) store, so the store-id guard trips first.
+        let bogus = Value::ErrorContext { store_id: s.store_id.wrapping_add(1), handle_id: 0 };
+        let err = value_to_wasmtime(&bogus, &mut s).unwrap_err();
+        assert!(err.to_string().contains("cross-store"), "err was: {err}");
+    }
 }
