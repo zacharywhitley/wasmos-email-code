@@ -1415,7 +1415,7 @@ name = "datalink-contract"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "wasmos-runtime-api",
+ "wasmos-runtime-api 0.1.0 (git+https://github.com/tegmentum/wasmos.git?rev=2406cc7075dcf1d9c98f054c408f062ebed3c0b0)",
 ]
 
 [[package]]
@@ -1539,7 +1539,7 @@ dependencies = [
  "hex",
  "sha2",
  "strum 0.26.3",
- "wasmos-runtime-api",
+ "wasmos-runtime-api 0.1.0 (git+https://github.com/tegmentum/wasmos.git?rev=2406cc7075dcf1d9c98f054c408f062ebed3c0b0)",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
@@ -6029,6 +6029,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-runtime-api"
+version = "0.1.0"
+source = "git+https://github.com/tegmentum/wasmos.git?rev=2406cc7075dcf1d9c98f054c408f062ebed3c0b0#2406cc7075dcf1d9c98f054c408f062ebed3c0b0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "serde",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "wasmos-runtime-cli"
 version = "0.1.0"
 dependencies = [
@@ -6036,7 +6047,7 @@ dependencies = [
  "bytes",
  "clap",
  "tokio",
- "wasmos-runtime-api",
+ "wasmos-runtime-api 0.1.0",
  "wasmos-runtime-conformance",
  "wasmos-runtime-select",
 ]
@@ -6048,7 +6059,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "tokio",
- "wasmos-runtime-api",
+ "wasmos-runtime-api 0.1.0",
  "wat",
 ]
 
@@ -6067,7 +6078,7 @@ name = "wasmos-runtime-differential"
 version = "0.1.0"
 dependencies = [
  "tokio",
- "wasmos-runtime-api",
+ "wasmos-runtime-api 0.1.0",
  "wasmos-runtime-conformance",
  "wasmos-runtime-wasmtime-edge",
  "wasmos-runtime-wasmtime-v48",
@@ -6089,7 +6100,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "tokio",
- "wasmos-runtime-api",
+ "wasmos-runtime-api 0.1.0",
  "wasmos-runtime-conformance",
  "wasmos-runtime-wasmtime-edge",
  "wasmos-runtime-wasmtime-v48",
@@ -6104,7 +6115,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "tokio",
- "wasmos-runtime-api",
+ "wasmos-runtime-api 0.1.0",
  "wasmos-runtime-conformance",
  "wasmtime",
  "wasmtime-wasi",
@@ -6120,7 +6131,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "tokio",
- "wasmos-runtime-api",
+ "wasmos-runtime-api 0.1.0",
  "wasmos-runtime-conformance",
  "wasmtime",
  "wasmtime-wasi",

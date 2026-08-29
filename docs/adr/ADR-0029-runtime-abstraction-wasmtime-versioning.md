@@ -856,6 +856,63 @@ skeleton is:
     gaps in the Value enum are the deferred preview3 surfaces
     (Map, Future, Stream, ErrorContext, FixedLengthList) that
     both adapters still reject with `unmodelled`.
+  - **Phase 6.2.b (2026-08-29): Value::Bytes byte-payload variant
+    (executed).** First abstraction growth for the Phase 6.2 workstream
+    (datalink-dynlink migration to wasmos-runtime-api under the
+    wasmos-only interface commitment). Adds a byte-payload
+    specialisation of the WIT `list<u8>` shape so hot-path callers
+    (compose:dynlink/linker.invoke, future serialised RPC surfaces)
+    avoid the per-byte `Value::U8` allocation of the
+    `Value::List(Vec<Value>)` route.
+
+        Value::Bytes(bytes::Bytes)
+
+    `Value::kind()` gained the "bytes" arm; workspace `bytes` dep
+    gained the `serde` feature. Both adapters (v48 + edge) marshal
+    identically: lower → `Val::List(Vec<Val::U8>)`; lift canonicalises
+    `Val::List` of all-`Val::U8` to `Value::Bytes`. Round-trip
+    caveat documented on the variant: `list<u8>` always canonicalises
+    to `Value::Bytes` on lift; consumers match `Value::Bytes` as the
+    canonical shape. Unit-test count: 6 → 11 per adapter (five new:
+    down-direction, up-direction, non-u8-list-stays-list,
+    empty-bytes, round-trip-via-list).
+
+    ## Phase 6.1b follow-up landed alongside (dep-path fix)
+
+    Phase 6.1b's original datalink-contract Cargo.toml used a `path`
+    dep to `../../../wasmos/runtime/api` — which resolved in the
+    local dev environment but broke external consumers fetching the
+    crate by git rev (the path resolves inside the cargo git cache,
+    not to a sibling checkout). Fixed in datalink commit 9b48e59
+    (branch runtime-abstraction-adr-0029-contract-git-dep, merged
+    + pushed): switched to a git dep pinned to wasmos main rev
+    2406cc7 (this Phase 6.2.b landing).
+
+    ## Ducklink-side consumer landing (datalink commit 48e5bef)
+
+    Ducklink-runtime bridges its legacy `(&Engine, &Component)`-taking
+    contract-guard wrappers to the new
+    `(&CompiledComponent, &str)`-taking datalink-contract API via a
+    local `CompiledComponentImpl` bridge (see
+    ducklink `crates/ducklink-runtime/src/contract_guard_bridge.rs`).
+    Public API surface unchanged — 500+ caller sites in ducklink +
+    downstream consumers stay on the old sigs. Bridge retires when
+    the compile-side of ducklink migrates to
+    wasmos-runtime-api::Runtime::compile_component (Phase 6+
+    follow-up).
+
+    ## The [patch]-cascade incoherence bug this fixed
+
+    The dep-path issue silently broke wasmos's own build (main branch)
+    for anyone with a ducklink checkout: wasmos's `[patch]` block on
+    datalink redirected to local, which pulled the migrated
+    datalink-contract, which required a wasmos-runtime-api that
+    resolved through git-cache-relative paths and failed. Root cause:
+    Phase 6.1b landed without a `cargo check --workspace` after
+    merging the datalink migration — that check would have caught the
+    incoherence. Discipline follow-up: any cross-repo migration that
+    touches wasmos's `[patch]` block target MUST end with a
+    `cargo check --workspace` on wasmos.
   - **Phase 6.1 (2026-08-29): component-metadata introspection
     surface + design (executed 6.1a).** Opens the consumer-migration
     workstream. Design at
