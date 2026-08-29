@@ -65,8 +65,6 @@ use crate::host_imports as h;
 /// Size in bytes of the error-out slot allocated for every fallible
 /// primitive.
 const ERR_OUT_LEN: usize = 16;
-/// Alignment of the error-out slot (u32 fields).
-const ERR_OUT_ALIGN: usize = 4;
 
 /// Handles the wire protocol between the guest runtime's Rust API and
 /// the host's numeric extern-C imports.
@@ -162,46 +160,62 @@ impl HostEngineWasm {
 
 // ---------- error-slot helpers ----------
 
-/// Guard that owns a dispatch-stack scratch region for the duration of
-/// a single host-primitive call. Popping on drop keeps the LIFO
-/// invariant explicit.
+/// Fixed 16-byte error slot backed by an inline `[u8; 16]` buffer.
+///
+/// # Why not dispatch-scratch backing
+///
+/// A prior revision allocated the slot via `dispatch_alloc(16, 4)` on
+/// the per-fiber `HeapScratch { buf: Vec<u8> }`. That backing is
+/// growable — any later `dispatch_alloc` in the same region that
+/// pushes `buf.reserve(...)` past capacity reallocates the `Vec`,
+/// freeing the old backing chunk to dlmalloc. A subsequent Rust or
+/// wit-bindgen allocation reuses that freed chunk, and the `ErrSlot`'s
+/// stashed pointer now aliases arbitrary bytes. The extern is called
+/// with the stale (freed) address, its write lands in whatever now
+/// owns those bytes, and `read_tag()` afterwards returns garbage —
+/// symptom observed as `tag=0x1019e640` from the WebGPU-provider
+/// instantiate flow, decoded by `decode_err`'s `_ =>` catch-all as
+/// "host returned unknown error".
+///
+/// Backing the slot with a stack-inline `[u8; 16]` sidesteps the
+/// problem entirely: the wasm stack frame is stable for the caller's
+/// scope, doesn't move under `Vec::reserve`, and doesn't need a
+/// paired `dispatch_free`.
+///
+/// # Layout
+///
+/// `u32 tag | u32 payload_len | u32 payload_ptr | u32 trap_subtag`.
+/// `#[repr(C, align(4))]` guarantees the u32 alignment host writes
+/// assume — belt-and-braces on wasm32 where linear memory has no
+/// alignment penalty either way.
+#[repr(C, align(4))]
 struct ErrSlot {
-    ptr: *mut u8,
+    bytes: [u8; ERR_OUT_LEN],
 }
 
 impl ErrSlot {
     fn new() -> Self {
-        // SAFETY: dispatch_alloc obeys the LIFO discipline; we release
-        // the region in Drop before any surrounding allocation is popped.
-        let ptr = unsafe { dispatch_alloc(ERR_OUT_LEN, ERR_OUT_ALIGN) };
-        // Zero the tag so a host that never writes returns HOST_OK.
-        if !ptr.is_null() {
-            // SAFETY: we just allocated ERR_OUT_LEN bytes.
-            unsafe { core::ptr::write_bytes(ptr, 0, ERR_OUT_LEN) };
-        }
-        Self { ptr }
+        // Zero so a host that never writes reads back as HOST_OK.
+        Self { bytes: [0; ERR_OUT_LEN] }
     }
 
     fn ptr(&self) -> u32 {
-        self.ptr as u32
+        self.bytes.as_ptr() as u32
     }
 
     fn read_tag(&self) -> u32 {
-        // SAFETY: We wrote 0 at construction and the host will overwrite
-        // with a value in [0, 9]. Aligned u32 read.
-        unsafe { core::ptr::read_unaligned(self.ptr.cast::<u32>()) }
+        unsafe { core::ptr::read_unaligned(self.bytes.as_ptr().cast::<u32>()) }
     }
 
     fn read_trap_subtag(&self) -> u32 {
-        // SAFETY: bytes [12..16) of the slot per the layout comment.
-        unsafe { core::ptr::read_unaligned(self.ptr.add(12).cast::<u32>()) }
+        unsafe { core::ptr::read_unaligned(self.bytes.as_ptr().add(12).cast::<u32>()) }
     }
 
     fn read_payload(&self) -> Option<String> {
-        // SAFETY: payload_ptr / payload_len are host-populated on any
-        // string-carrying error arm. If len is zero, no payload.
-        let payload_len = unsafe { core::ptr::read_unaligned(self.ptr.add(4).cast::<u32>()) };
-        let payload_ptr = unsafe { core::ptr::read_unaligned(self.ptr.add(8).cast::<u32>()) };
+        let payload_len =
+            unsafe { core::ptr::read_unaligned(self.bytes.as_ptr().add(4).cast::<u32>()) };
+        let payload_ptr =
+            unsafe { core::ptr::read_unaligned(self.bytes.as_ptr().add(8).cast::<u32>()) };
         if payload_len == 0 || payload_ptr == 0 {
             return None;
         }
@@ -212,14 +226,6 @@ impl ErrSlot {
             core::slice::from_raw_parts(payload_ptr as *const u8, payload_len as usize)
         };
         Some(String::from_utf8_lossy(bytes).into_owned())
-    }
-}
-
-impl Drop for ErrSlot {
-    fn drop(&mut self) {
-        // SAFETY: paired 1:1 with dispatch_alloc in `new`; drop order
-        // gives LIFO across nested calls.
-        unsafe { dispatch_free(self.ptr, ERR_OUT_LEN) };
     }
 }
 
@@ -236,9 +242,9 @@ fn decode_err(slot: &ErrSlot) -> Error {
         h::HOST_ERR_UNSUPPORTED => Error::UnsupportedFeature(msg),
         h::HOST_ERR_INVALID_HANDLE => Error::InvalidHandle,
         h::HOST_ERR_IO => Error::Io(msg),
-        // Host wrote an unknown tag: treat as an Io error rather than
-        // crashing the guest.
-        _ => Error::Io(alloc::format!("host returned unknown error tag {tag}")),
+        _ => Error::Io(alloc::format!(
+            "host returned unknown error tag {tag} payload_msg={msg:?}"
+        )),
     }
 }
 
