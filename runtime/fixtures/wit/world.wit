@@ -57,6 +57,13 @@
 ///     elements) — none of which any prior fixture export
 ///     touched. First `enum` (payloadless variant) in the
 ///     fixture.
+///   - `mix-numeric(a: s8, b: s16, c: s64, d: u16, e: u64, f:
+///     f32) -> tuple<s64, f32>` — a numeric mash-up that
+///     touches every remaining primitive integer/float width
+///     in one call. Returns `(sum-as-s64, f * 2.0)` — the
+///     sum widens to s64 to avoid signed overflow on typical
+///     inputs. Covers `Value::{S8, S16, S64, U16, U64, F32}`
+///     — the last uncovered primitive Value variants.
 ///
 /// Additional exports (resources) land later phases as workloads
 /// justify — same grow-per-consumer discipline the `Runtime`
@@ -97,4 +104,5 @@ world adder {
     export translate: func(p: point, dx: s32, dy: s32) -> point;
     export area: func(s: shape) -> f64;
     export describe-day: func(day: weekday) -> tuple<u8, char, bool>;
+    export mix-numeric: func(a: s8, b: s16, c: s64, d: u16, e: u64, f: f32) -> tuple<s64, f32>;
 }

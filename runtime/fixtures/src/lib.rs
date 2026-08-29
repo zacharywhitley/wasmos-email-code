@@ -129,6 +129,25 @@ mod component {
             let weekend = matches!(day, Sat | Sun);
             (n, initial, weekend)
         }
+
+        /// Numeric mash-up touching every remaining primitive
+        /// integer/float width. Widening to i64 before summing
+        /// keeps the return value well-defined against typical
+        /// inputs (avoids signed overflow when the caller picks
+        /// max-ish s8/s16 values); the u16/u64 arms cast
+        /// losslessly. The f32 result is `f * 2.0` — a
+        /// bit-exact multiplication for any finite `f` whose
+        /// doubled value stays in-range, so the check can
+        /// assert exact equality.
+        #[allow(clippy::too_many_arguments)]
+        fn mix_numeric(a: i8, b: i16, c: i64, d: u16, e: u64, f: f32) -> (i64, f32) {
+            let sum = (a as i64)
+                .wrapping_add(b as i64)
+                .wrapping_add(c)
+                .wrapping_add(d as i64)
+                .wrapping_add(e as i64);
+            (sum, f * 2.0)
+        }
     }
 
     bindings::export!(Component with_types_in bindings);

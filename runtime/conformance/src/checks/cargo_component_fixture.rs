@@ -40,6 +40,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     translate_round_trips_a_two_field_record_both_directions(runtime, report).await;
     area_round_trips_variant_arms_with_scalar_and_tuple_payloads(runtime, report).await;
     describe_day_round_trips_enum_char_u8_and_bool_primitives(runtime, report).await;
+    mix_numeric_round_trips_remaining_integer_and_float_widths(runtime, report).await;
 }
 
 /// Locate the built fixture wasm. `None` when the wasm hasn't been
@@ -1047,5 +1048,147 @@ async fn describe_day_round_trips_enum_char_u8_and_bool_primitives<R: Runtime>(
     report.record(
         "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
         Outcome::Passed,
+    );
+}
+
+/// Exercises the last remaining primitive integer/float `Value`
+/// widths in one check by driving the fixture's `mix-numeric(a:
+/// s8, b: s16, c: s64, d: u16, e: u64, f: f32) -> tuple<s64,
+/// f32>` export. First check to touch:
+///
+///   - `Value::S8`   (a)
+///   - `Value::S16`  (b)
+///   - `Value::S64`  (c + return.0)
+///   - `Value::U16`  (d)
+///   - `Value::U64`  (e)
+///   - `Value::F32`  (f + return.1)
+///
+/// The guest returns `(sum-as-s64, f * 2.0)` — sum widened to
+/// i64 (arm-wide wrapping-add) before returning; the f32 result
+/// is a bit-exact doubling so the check asserts exact equality.
+/// One representative sub-case is enough — the value discipline
+/// is exercised by construction (every arg width appears exactly
+/// once).
+async fn mix_numeric_round_trips_remaining_integer_and_float_widths<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let Some(path) = fixture_wasm_path() else {
+        report.record(
+            "cargo_component_fixture.mix_numeric_round_trips_remaining_integer_and_float_widths",
+            Outcome::Skipped(
+                "fixture wasm not on disk. Build it with: `cargo component build -p \
+                 wasmos-runtime-fixture-add --release`."
+                    .to_string(),
+            ),
+        );
+        return;
+    };
+
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => Bytes::from(b),
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.mix_numeric_round_trips_remaining_integer_and_float_widths",
+                Outcome::Failed(format!(
+                    "failed to read fixture wasm at {}: {e}",
+                    path.display(),
+                )),
+            );
+            return;
+        }
+    };
+
+    let compiled = match runtime
+        .compile_component(
+            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            CompileOptions::default(),
+        )
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.mix_numeric_round_trips_remaining_integer_and_float_widths",
+                Outcome::Failed(format!("compile_component failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    let mut instance = match runtime
+        .instantiate(&compiled, ExecutionContext::new())
+        .await
+    {
+        Ok(i) => i,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.mix_numeric_round_trips_remaining_integer_and_float_widths",
+                Outcome::Failed(format!("instantiate failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    // Args chosen so:
+    //   - Each width has a NON-trivial value (not 0/1) — so a
+    //     mistaken width truncation would produce a wrong sum.
+    //   - No arm hits its width's max, so no overflow-in-source
+    //     concerns muddy the diagnostic.
+    //   - sum = -100 + 300 + 4_000_000_000 + 65535 + 1 + …
+    //     computed in-line below.
+    let a: i8 = -100;
+    let b: i16 = 300;
+    let c: i64 = 4_000_000_000;
+    let d: u16 = 65535;
+    let e: u64 = 1;
+    let f: f32 = 1.5;
+    let expected_sum: i64 = (a as i64)
+        .wrapping_add(b as i64)
+        .wrapping_add(c)
+        .wrapping_add(d as i64)
+        .wrapping_add(e as i64);
+    let expected_f: f32 = f * 2.0;
+
+    let outcome = match instance
+        .call_export(
+            "mix-numeric",
+            &[
+                Value::S8(a),
+                Value::S16(b),
+                Value::S64(c),
+                Value::U16(d),
+                Value::U64(e),
+                Value::F32(f),
+            ],
+        )
+        .await
+    {
+        Ok(vals) => match vals.as_slice() {
+            [Value::Tuple(fields)] => match fields.as_slice() {
+                [Value::S64(got_sum), Value::F32(got_f)]
+                    if *got_sum == expected_sum && got_f.to_bits() == expected_f.to_bits() =>
+                {
+                    Outcome::Passed
+                }
+                [Value::S64(got_sum), Value::F32(got_f)] => Outcome::Failed(format!(
+                    "mix-numeric returned ({got_sum}, {got_f}), expected ({expected_sum}, {expected_f})"
+                )),
+                other => Outcome::Failed(format!(
+                    "mix-numeric tuple has unexpected shape {other:?}, expected [S64, F32]"
+                )),
+            },
+            [other] => Outcome::Failed(format!(
+                "mix-numeric returned {other:?}, expected Value::Tuple(_)"
+            )),
+            other => {
+                Outcome::Failed(format!("mix-numeric returned {other:?} — unexpected shape"))
+            }
+        },
+        Err(e) => Outcome::Failed(format!("call_export('mix-numeric', …) failed: {e}")),
+    };
+    report.record(
+        "cargo_component_fixture.mix_numeric_round_trips_remaining_integer_and_float_widths",
+        outcome,
     );
 }

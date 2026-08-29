@@ -656,8 +656,23 @@ skeleton is:
     round-trip. Conformance suite: 36 → 37 checks on both LTS
     and edge; differential maintained.
 
-    **Phase 3b follow-up (same day): enum + char + u8 + bool
-    primitive round-trip.** Grew the `adder` world with a
+    **Phase 3b follow-up (same day): remaining primitive
+    integer + f32 widths.** Grew the `adder` world with
+    `mix-numeric: func(a: s8, b: s16, c: s64, d: u16, e: u64,
+    f: f32) -> tuple<s64, f32>`; guest returns
+    `(sum-as-s64, f * 2.0)`. New conformance check
+    `cargo_component_fixture.mix_numeric_round_trips_remaining_integer_and_float_widths`
+    exercises `Value::{S8, S16, S64, U16, U64, F32}` all in
+    one call (each width appears in a distinct argument
+    position). Args picked to non-zero non-max values so
+    width-truncation bugs would produce wrong sums. f32
+    equality asserted via `to_bits()` for exact-bit round-trip.
+    Conformance suite: 42 → 43 checks on both LTS and edge;
+    differential maintained. **Primitive coverage is now
+    complete for every WIT numeric + boolean + char + enum +
+    string type.** `Resource<T>` (handle machinery + method
+    dispatch + ResourceTable) remains as the last uncovered
+    Value variant. Grew the `adder` world with a
     payloadless `enum weekday { mon, tue, wed, thu, fri, sat,
     sun }` and export `describe-day: func(day: weekday) ->
     tuple<u8, char, bool>`; guest returns `(day-number,
