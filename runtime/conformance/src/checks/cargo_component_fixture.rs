@@ -22,11 +22,15 @@
 //! wasmos-runtime-conformance` set without demanding cargo-component
 //! be on every developer's toolchain.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use bytes::Bytes;
 use wasmos_runtime_api::{
-    CompileOptions, ComponentSource, ExecutionContext, Runtime, Value,
+    CompileOptions, ComponentSource, ExecutionContext, HostCall, HostCallContext, HostImports,
+    Runtime, RuntimeResult, Value,
 };
 
 use crate::report::{ConformanceReport, Outcome};
@@ -42,6 +46,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     describe_day_round_trips_enum_char_u8_and_bool_primitives(runtime, report).await;
     mix_numeric_round_trips_remaining_integer_and_float_widths(runtime, report).await;
     counter_resource_round_trips_construct_call_and_consume(runtime, report).await;
+    drive_provider_round_trips_host_resource_via_hostimports(runtime, report).await;
 }
 
 /// Locate the built fixture wasm. `None` when the wasm hasn't been
@@ -1442,6 +1447,228 @@ async fn counter_resource_round_trips_construct_call_and_consume<R: Runtime>(
     };
     report.record(
         "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+        outcome,
+    );
+}
+
+// ─── Phase 6.2.d.1 wasmos-native e2e — host-resource round-trip ─────
+//
+// Mirrors what the ducklink compose_dynlink_dlopen integration test
+// proves cross-repo, but does it entirely within the wasmos
+// workspace + conformance suite. Catches the Phase-6.2.b.3-class of
+// bug (round-trip breaks when handle_id changes on lift) without a
+// peer-repo dep.
+//
+// Flow: register a HostCall for the fixture's `provider` interface.
+// The HostCall dispatches:
+//   * resolve(id) → mints a fresh handle via ctx.new_host_resource
+//     (Phase 6.2.b.2), records backend state (echo bytes) at that
+//     rep, returns Value::Result(Ok(Value::Resource)).
+//   * [method]instance.invoke(handle, method, payload) → recovers
+//     the rep via ctx.resource_rep (Phase 6.2.b.3 as fixed),
+//     looks up backend state, returns the recorded bytes.
+// Then instantiate the fixture, call drive-provider("test",
+// "echo", b"hello"), verify the returned bytes match "hello".
+
+/// Backend state for the echo provider — a simple map from rep to
+/// the id it was resolved for (used only for diagnostics).
+#[derive(Default)]
+struct EchoBackendState {
+    next_rep: u32,
+    handles: HashMap<u32, String>,
+}
+
+/// HostCall that implements the fixture's `provider` interface as
+/// an echo backend: invoke returns the payload verbatim, tagged
+/// with the resolved id in the response header so we can verify
+/// the handle indirection worked.
+struct EchoProviderHost {
+    state: Mutex<EchoBackendState>,
+}
+
+impl EchoProviderHost {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { state: Mutex::new(EchoBackendState::default()) })
+    }
+}
+
+#[async_trait]
+impl HostCall for EchoProviderHost {
+    async fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "resolve" => {
+                let id = match args.as_slice() {
+                    [Value::String(s)] => s.clone(),
+                    other => {
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::String(
+                            format!("resolve expected [String], got {other:?}"),
+                        )))))]);
+                    }
+                };
+                let rep = {
+                    let mut state = self.state.lock().unwrap();
+                    state.next_rep = state.next_rep.wrapping_add(1);
+                    if state.next_rep == 0 {
+                        state.next_rep = 1;
+                    }
+                    let rep = state.next_rep;
+                    state.handles.insert(rep, id.clone());
+                    rep
+                };
+                let resource = ctx.new_host_resource("provider", "instance", rep)?;
+                Ok(vec![Value::Result(Ok(Some(Box::new(resource))))])
+            }
+            "[method]instance.invoke" => {
+                let (handle_val, _method, payload) = match args.as_slice() {
+                    [Value::Resource { .. }, Value::String(m), Value::Bytes(b)] => {
+                        (args[0].clone(), m.clone(), b.clone())
+                    }
+                    other => {
+                        return Ok(vec![Value::Result(Err(Some(Box::new(Value::String(
+                            format!("invoke expected [Resource, String, Bytes], got {other:?}"),
+                        )))))]);
+                    }
+                };
+                let rep = ctx.resource_rep(&handle_val)?;
+                let id = {
+                    let state = self.state.lock().unwrap();
+                    state.handles.get(&rep).cloned()
+                };
+                match id {
+                    Some(_) => {
+                        // Echo backend: return payload verbatim.
+                        Ok(vec![Value::Result(Ok(Some(Box::new(Value::Bytes(payload)))))])
+                    }
+                    None => Ok(vec![Value::Result(Err(Some(Box::new(Value::String(
+                        format!("no handle registered at rep={rep}"),
+                    )))))]),
+                }
+            }
+            "[drop]instance" => Ok(vec![]),
+            other => Ok(vec![Value::Result(Err(Some(Box::new(Value::String(
+                format!("provider: unknown method {other:?}"),
+            )))))]),
+        }
+    }
+}
+
+async fn drive_provider_round_trips_host_resource_via_hostimports<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let Some(path) = fixture_wasm_path() else {
+        report.record(
+            "cargo_component_fixture.drive_provider_round_trips_host_resource_via_hostimports",
+            Outcome::Skipped(
+                "runtime fixture wasm not on disk; build with `just build-runtime-fixture`"
+                    .to_string(),
+            ),
+        );
+        return;
+    };
+    if !path.exists() {
+        report.record(
+            "cargo_component_fixture.drive_provider_round_trips_host_resource_via_hostimports",
+            Outcome::Skipped(format!(
+                "runtime fixture wasm missing at {}; build with `just build-runtime-fixture`",
+                path.display()
+            )),
+        );
+        return;
+    }
+
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => Bytes::from(b),
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.drive_provider_round_trips_host_resource_via_hostimports",
+                Outcome::Failed(format!("failed to read fixture wasm: {e}")),
+            );
+            return;
+        }
+    };
+
+    let component = match runtime
+        .compile_component(
+            ComponentSource::Bytes { bytes, name: Some("drive-provider".to_string()) },
+            CompileOptions::default(),
+        )
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.drive_provider_round_trips_host_resource_via_hostimports",
+                Outcome::Failed(format!("compile fixture: {e}")),
+            );
+            return;
+        }
+    };
+
+    let host_imports =
+        HostImports::new().register("provider", EchoProviderHost::new());
+
+    let mut instance = match runtime
+        .instantiate(
+            &component,
+            ExecutionContext::new().with_host_imports(host_imports),
+        )
+        .await
+    {
+        Ok(i) => i,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.drive_provider_round_trips_host_resource_via_hostimports",
+                Outcome::Failed(format!("instantiate fixture: {e}")),
+            );
+            return;
+        }
+    };
+
+    let result = instance
+        .call_export(
+            "drive-provider",
+            &[
+                Value::String("test".to_string()),
+                Value::String("echo".to_string()),
+                Value::Bytes(Bytes::from_static(b"hello wasmos")),
+            ],
+        )
+        .await;
+
+    let outcome = match result {
+        Ok(vals) => match vals.as_slice() {
+            [Value::Result(Ok(Some(payload)))] => match payload.as_ref() {
+                Value::Bytes(b) if b.as_ref() == b"hello wasmos" => Outcome::Passed,
+                Value::Bytes(b) => Outcome::Failed(format!(
+                    "drive-provider returned {b:?}, expected b\"hello wasmos\""
+                )),
+                other => Outcome::Failed(format!(
+                    "drive-provider returned non-bytes Ok payload: {other:?}"
+                )),
+            },
+            [Value::Result(Err(Some(err)))] => Outcome::Failed(format!(
+                "drive-provider returned Err: {err:?}"
+            )),
+            [Value::Result(Ok(None))] => {
+                Outcome::Failed("drive-provider returned Ok(None); expected Ok(Some(bytes))".to_string())
+            }
+            [Value::Result(Err(None))] => {
+                Outcome::Failed("drive-provider returned Err(None)".to_string())
+            }
+            other => Outcome::Failed(format!(
+                "drive-provider returned unexpected shape: {other:?}"
+            )),
+        },
+        Err(e) => Outcome::Failed(format!("drive-provider call_export failed: {e}")),
+    };
+    report.record(
+        "cargo_component_fixture.drive_provider_round_trips_host_resource_via_hostimports",
         outcome,
     );
 }

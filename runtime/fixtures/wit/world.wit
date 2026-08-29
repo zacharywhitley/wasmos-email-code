@@ -128,4 +128,34 @@ world adder {
         make-counter: func(initial: s32) -> counter;
         sum-counters: func(a: counter, b: counter) -> s32;
     }
+
+    /// Phase 6.2.d.1 wasmos-native e2e surface — mirrors the
+    /// compose:dynlink/linker shape (resource + resolve + invoke)
+    /// so the conformance suite can exercise the full host-
+    /// resource round-trip that Phase 6.2.d.1 proved via ducklink.
+    /// The IMPORT direction here is what matters — the host
+    /// provides the resource type + methods (via HostImports +
+    /// ctx.new_host_resource + ctx.resource_rep); the guest holds
+    /// the returned handles and calls invoke through them.
+    ///
+    /// Without this fixture, the wasmos conformance suite can't
+    /// catch regressions in the round-trip like the Phase 6.2.b.3
+    /// rep-recovery bug that only surfaced when a real guest
+    /// exercised the emit/receive-back cycle in ducklink.
+    import provider: interface {
+        resource instance {
+            /// Send a payload to the resolved provider, get bytes
+            /// back or a string error. Matches the shape
+            /// compose:dynlink/endpoint.handle uses upstream.
+            invoke: func(method: string, payload: list<u8>) -> result<list<u8>, string>;
+        }
+        /// Resolve a provider by id + return an instance handle.
+        resolve: func(id: string) -> result<instance, string>;
+    }
+
+    /// Guest driver — a single free fn that runs the resolve →
+    /// invoke chain against the host-provided provider interface,
+    /// so a conformance check can call this exported fn once and
+    /// observe end-to-end whether resource_rep survives round-trip.
+    export drive-provider: func(id: string, method: string, payload: list<u8>) -> result<list<u8>, string>;
 }

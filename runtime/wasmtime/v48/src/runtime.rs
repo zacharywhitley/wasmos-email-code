@@ -481,6 +481,24 @@ impl Runtime for WasmtimeV48Runtime {
             &mut host_state.host_resource_types,
         )?;
 
+        // Phase 6.2.d.1 wasmos-native e2e — treat any remaining
+        // undefined imports as runtime traps rather than instantiate-
+        // time failures. Callers that expect strict-mode behavior
+        // (fail early on missing imports) can add a post-instantiate
+        // check via HostImports::get; the abstraction defaults to
+        // permissive so a fixture with imports the caller doesn't
+        // exercise doesn't force them to stub-register every
+        // interface.
+        //
+        // Motivation: added `import provider: interface { ... }` to
+        // the runtime/fixtures WIT so a wasmos-native conformance
+        // check can exercise the host-resource round-trip
+        // (previously proven only cross-repo via ducklink). Existing
+        // conformance checks that don't touch drive-provider
+        // shouldn't have to register a stub provider host import to
+        // keep instantiating.
+        linker.define_unknown_imports_as_traps(wt_component).map_err(instantiation)?;
+
         // Store::new; the async-configured engine (default for this
         // adapter) makes this a Store<AdapterHostState> whose calls
         // can .await.

@@ -481,6 +481,12 @@ impl Runtime for WasmtimeEdgeRuntime {
             &mut host_state.host_resource_types,
         )?;
 
+        // Phase 6.2.d.1 wasmos-native e2e — treat any remaining
+        // undefined imports as runtime traps rather than instantiate-
+        // time failures. See v48 runtime.rs for the full rationale;
+        // adapter kept in sync with LTS.
+        linker.define_unknown_imports_as_traps(wt_component).map_err(instantiation)?;
+
         // Store::new; the async-configured engine (default for this
         // adapter) makes this a Store<AdapterHostState> whose calls
         // can .await.

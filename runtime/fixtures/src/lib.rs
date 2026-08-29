@@ -148,6 +148,23 @@ mod component {
                 .wrapping_add(e as i64);
             (sum, f * 2.0)
         }
+
+        // Phase 6.2.d.1 wasmos-native e2e — guest driver over the
+        // host-imported `provider` interface. Resolves an instance
+        // by id, calls invoke on the returned resource handle,
+        // threads the payload bytes through. Exercises the full
+        // host-resource round-trip on the guest side: receives a
+        // Resource<Instance> from resolve(), passes it back to
+        // invoke() where the host's HostCall dispatches
+        // [method]instance.invoke.
+        fn drive_provider(
+            id: String,
+            method: String,
+            payload: Vec<u8>,
+        ) -> Result<Vec<u8>, String> {
+            let inst = bindings::provider::resolve(&id)?;
+            inst.invoke(&method, &payload)
+        }
     }
 
     // Phase 5.2 — guest-side impl of the `counters` interface's
