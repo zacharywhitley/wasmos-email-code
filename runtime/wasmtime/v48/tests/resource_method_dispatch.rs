@@ -68,7 +68,12 @@ struct StubBackend;
 
 #[async_trait]
 impl HostCall for StubBackend {
-    async fn call(&self, method: &str, args: Vec<Value>) -> RuntimeResult<Vec<Value>> {
+    async fn call(
+        &self,
+        _ctx: &mut wasmos_runtime_api::HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
         // Log the method name + args shape — we want to see what
         // wasmtime's linker dispatches through here. This will fire
         // per guest call at runtime; at instantiate time we don't

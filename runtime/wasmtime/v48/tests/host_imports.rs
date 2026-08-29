@@ -55,7 +55,12 @@ struct BumpHandler {
 
 #[async_trait]
 impl HostCall for BumpHandler {
-    async fn call(&self, method: &str, args: Vec<Value>) -> RuntimeResult<Vec<Value>> {
+    async fn call(
+        &self,
+        _ctx: &mut wasmos_runtime_api::HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         assert_eq!(method, "bump");
         let arg = match args.as_slice() {

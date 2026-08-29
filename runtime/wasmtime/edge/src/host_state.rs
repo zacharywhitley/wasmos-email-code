@@ -87,6 +87,18 @@ pub(crate) struct AdapterHostState {
     pub(crate) error_contexts: HashMap<u64, Val>,
     pub(crate) futures: HashMap<u64, Val>,
     pub(crate) streams: HashMap<u64, Val>,
+
+    /// Phase 6.2.b.2 — map from (interface, resource_name) to the
+    /// discriminant assigned to that resource type at
+    /// `wire_host_imports` time. Populated once per instantiate
+    /// (before Store::new), consulted by
+    /// [`HostCallCtxAdapter::new_host_resource`] to allocate fresh
+    /// wasmtime `ResourceAny`s against the correct type identity.
+    ///
+    /// Bounded — one entry per (interface, resource_name) pair the
+    /// component's HostImports-registered interfaces declare. Not a
+    /// hot path.
+    pub(crate) host_resource_types: HashMap<(String, String), u32>,
 }
 
 impl AdapterHostState {
@@ -113,6 +125,7 @@ impl AdapterHostState {
             error_contexts: HashMap::new(),
             futures: HashMap::new(),
             streams: HashMap::new(),
+            host_resource_types: HashMap::new(),
         })
     }
 

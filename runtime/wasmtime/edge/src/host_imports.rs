@@ -13,18 +13,77 @@
 //! is spelled out — every `linker.func_new_async` call in the whole
 //! adapter lives here.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use wasmos_runtime_api::error::MissingImportError;
-use wasmos_runtime_api::host_imports::HostImports;
+use wasmos_runtime_api::host_imports::{HostCallContext, HostCallCtxImpl, HostImports};
 use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value};
 use wasmtime::component::types::ComponentItem;
-use wasmtime::component::{Component, Linker, ResourceType, Val};
+use wasmtime::component::{Component, Linker, ResourceDynamic, ResourceType, Val};
 
 use crate::error::instantiation;
 use crate::host_state::AdapterHostState;
 use crate::value::{value_to_wasmtime, wasmtime_to_value};
+
+/// Phase 6.2.b.2 — adapter implementation of
+/// [`HostCallCtxImpl`]. Constructed per host-call invocation
+/// wrapping the store's mutable context; enables the HostCall to
+/// allocate fresh host-owned resource handles via
+/// [`HostCallContext::new_host_resource`].
+///
+/// Lifetime: exists only for the duration of one
+/// [`wasmos_runtime_api::HostCall::call`] dispatch. Not stored across
+/// calls; the underlying store outlives it.
+struct HostCallCtxAdapter<'a> {
+    /// Store context — needed for
+    /// `ResourceDynamic::try_into_resource_any(store)`.
+    store: wasmtime::StoreContextMut<'a, AdapterHostState>,
+}
+
+impl<'a> HostCallCtxAdapter<'a> {
+    fn new(store: wasmtime::StoreContextMut<'a, AdapterHostState>) -> Self {
+        Self { store }
+    }
+}
+
+impl<'a> HostCallCtxImpl for HostCallCtxAdapter<'a> {
+    fn new_host_resource(
+        &mut self,
+        interface: &str,
+        resource_name: &str,
+        rep: u32,
+    ) -> RuntimeResult<Value> {
+        // Look up the discriminant assigned to this (interface,
+        // resource_name) pair at wire_host_imports time.
+        let key = (interface.to_string(), resource_name.to_string());
+        let discriminant = *self
+            .store
+            .data()
+            .host_resource_types
+            .get(&key)
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "new_host_resource: no resource type registered for \
+                     interface={interface:?} resource_name={resource_name:?} — \
+                     the guest component either doesn't import this interface \
+                     with a `resource {resource_name}` declaration, or the \
+                     interface isn't in the current HostImports"
+                ))
+            })?;
+        // Allocate a fresh ResourceDynamic (owned) and convert to
+        // the untyped ResourceAny wasmtime's Val::Resource expects.
+        let rd = ResourceDynamic::new_own(rep, discriminant);
+        let ra = rd.try_into_resource_any(&mut self.store).map_err(|e| {
+            RuntimeError::msg(format!("try_into_resource_any: {e}"))
+        })?;
+        // Register in the store's handle table so the standard
+        // Value::Resource marshal path on return picks it up.
+        let (store_id, handle_id) = self.store.data_mut().register_resource(ra);
+        Ok(Value::Resource { store_id, handle_id })
+    }
+}
 
 /// Per-adapter monotonic counter assigning a unique 32-bit discriminant
 /// to every host-declared resource type registered through
@@ -57,6 +116,11 @@ pub(crate) fn wire_host_imports(
     linker: &mut Linker<AdapterHostState>,
     component: &Component,
     imports: &HostImports,
+    // Phase 6.2.b.2 — the (interface, resource_name) → discriminant
+    // map on the AdapterHostState that will back the Store. Filled
+    // here at wire time so the HostCallCtxAdapter can look up the
+    // discriminant when allocating fresh host-owned resources.
+    host_resource_types: &mut HashMap<(String, String), u32>,
 ) -> RuntimeResult<()> {
     if imports.is_empty() {
         return Ok(());
@@ -118,6 +182,14 @@ pub(crate) fn wire_host_imports(
                         Box::new(async move { Ok(()) })
                     })
                     .map_err(instantiation)?;
+                // Phase 6.2.b.2 — remember the discriminant so
+                // HostCallCtxAdapter::new_host_resource can look it up
+                // when the HostCall allocates a fresh handle against
+                // this (interface, resource_name) pair.
+                host_resource_types.insert(
+                    (iface_name.to_string(), method.to_string()),
+                    discriminant,
+                );
                 continue;
             }
 
@@ -154,11 +226,24 @@ pub(crate) fn wire_host_imports(
                             let args = lifted.map_err(|e| {
                                 wasmtime::Error::msg(format!("host arg marshalling failed: {e}"))
                             })?;
-                            let out = handler.call(&method, args).await.map_err(|e| {
-                                wasmtime::Error::msg(format!(
-                                    "host handler for `{method}` failed: {e}"
-                                ))
-                            })?;
+                            // Phase 6.2.b.2 — construct the HostCallContext
+                            // wrapping this store, so the HostCall can allocate
+                            // fresh host-owned resource handles inline via
+                            // ctx.new_host_resource(...).
+                            let out = {
+                                use wasmtime::AsContextMut;
+                                let mut adapter_ctx =
+                                    HostCallCtxAdapter::new(store.as_context_mut());
+                                let mut ctx = HostCallContext::new(&mut adapter_ctx);
+                                handler.call(&mut ctx, &method, args).await.map_err(|e| {
+                                    wasmtime::Error::msg(format!(
+                                        "host handler for `{method}` failed: {e}"
+                                    ))
+                                })?
+                                // adapter_ctx + ctx drop here — store's mutable
+                                // borrow is released, so the return-value marshal
+                                // below can call store.data_mut() again.
+                            };
 
                             if out.len() != wt_results.len() {
                                 return Err(wasmtime::Error::msg(format!(

@@ -455,7 +455,7 @@ impl Runtime for WasmtimeEdgeRuntime {
 
         // Build per-instance host state from the portable WASI
         // description + effective limits.
-        let host_state =
+        let mut host_state =
             AdapterHostState::build(context.wasi.as_ref(), effective_limits.clone())?;
 
         // Build a per-instance linker. Wire wasi:cli / filesystem /
@@ -473,7 +473,13 @@ impl Runtime for WasmtimeEdgeRuntime {
         // together give the full wasi p2 + http surface without
         // double-adding any interface.
         wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).map_err(instantiation)?;
-        wire_host_imports(&self.engine, &mut linker, wt_component, &context.host_imports)?;
+        wire_host_imports(
+            &self.engine,
+            &mut linker,
+            wt_component,
+            &context.host_imports,
+            &mut host_state.host_resource_types,
+        )?;
 
         // Store::new; the async-configured engine (default for this
         // adapter) makes this a Store<AdapterHostState> whose calls

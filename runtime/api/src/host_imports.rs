@@ -38,6 +38,89 @@ use async_trait::async_trait;
 use crate::error::RuntimeResult;
 use crate::value::Value;
 
+/// Adapter-facing trait exposing per-call services a
+/// [`HostCall`] implementation may reach for during dispatch.
+///
+/// **Not for consumer use.** Consumers only see the opaque
+/// [`HostCallContext`] wrapper. Each runtime adapter provides an
+/// implementation that bridges to its native store/resource
+/// machinery.
+///
+/// Landed at ADR-0029 Phase 6.2.b.2 to close the fresh-host-resource
+/// gap in [`Value::Resource`] (see the design doc at
+/// `docs/design/runtime-abstraction/phase-6-2-b-2-fresh-host-resource.md`).
+/// Only method today is [`Self::new_host_resource`]; the trait is
+/// deliberately extensible for future adapter → HostCall context
+/// needs (WASI ctx access, cancellation tokens, tracing spans).
+pub trait HostCallCtxImpl {
+    /// Allocate a fresh host-owned resource handle bound to `rep`,
+    /// returning a [`Value::Resource`] the HostCall can include in
+    /// its return vec. The adapter allocates the underlying native
+    /// resource (`wasmtime::component::ResourceAny` on the wasmtime
+    /// adapters), registers it in its per-store handle table, and
+    /// hands back a Value::Resource carrying the store_id + fresh
+    /// handle_id.
+    ///
+    /// `interface` + `resource_name` MUST match a resource type
+    /// declared by the guest component on a currently-instantiating
+    /// HostImports-covered interface. Returns [`crate::RuntimeError`]
+    /// if no such type is registered with the adapter (interface not
+    /// in HostImports, or resource name not among the interface's
+    /// WIT exports).
+    ///
+    /// `rep` is a host-defined 32-bit tag. Meaningful only to the
+    /// emitting [`HostCall`] — the abstraction passes it through
+    /// opaquely; the adapter uses it as the wasmtime resource's
+    /// internal representation.
+    fn new_host_resource(
+        &mut self,
+        interface: &str,
+        resource_name: &str,
+        rep: u32,
+    ) -> RuntimeResult<Value>;
+}
+
+/// The per-call context threaded through [`HostCall::call`]. Exposes
+/// adapter services the HostCall may need during dispatch.
+///
+/// Constructed by the adapter for each host-call invocation and
+/// dropped when the call returns. HostCalls that don't need any of
+/// the exposed services can ignore the parameter; those that do
+/// call methods like [`Self::new_host_resource`] inline.
+///
+/// See [`HostCallCtxImpl`] for the underlying adapter trait; this
+/// wrapper hides the adapter's concrete type from consumers.
+pub struct HostCallContext<'a> {
+    inner: &'a mut (dyn HostCallCtxImpl + Send),
+}
+
+impl<'a> HostCallContext<'a> {
+    /// **Adapter-facing.** Wrap an adapter's [`HostCallCtxImpl`] for
+    /// passing into a [`HostCall::call`] invocation. Consumers
+    /// receive contexts via HostCall — never construct one directly.
+    ///
+    /// The `Send` bound lets the wrapping HostCall future stay Send,
+    /// which wasmtime's async host-call surface requires.
+    pub fn new(inner: &'a mut (dyn HostCallCtxImpl + Send)) -> Self {
+        Self { inner }
+    }
+
+    /// Allocate a fresh host-owned resource handle. See
+    /// [`HostCallCtxImpl::new_host_resource`] for semantics.
+    ///
+    /// The returned [`Value::Resource`] can be included in the
+    /// HostCall's return vec; the standard Value::Resource marshal
+    /// path handles the guest-facing side.
+    pub fn new_host_resource(
+        &mut self,
+        interface: &str,
+        resource_name: &str,
+        rep: u32,
+    ) -> RuntimeResult<Value> {
+        self.inner.new_host_resource(interface, resource_name, rep)
+    }
+}
+
 /// A callback that implements one WIT interface's methods.
 ///
 /// Registered against a WIT interface name (e.g. `"wasmos:host/websocket"`),
@@ -62,10 +145,31 @@ use crate::value::Value;
 pub trait HostCall: Send + Sync + 'static {
     /// Handle one guest-to-host call on the registered interface.
     ///
+    /// `ctx` exposes per-call adapter services — today just fresh-
+    /// host-resource allocation via
+    /// [`HostCallContext::new_host_resource`]. HostCalls that don't
+    /// need these services ignore the parameter.
+    ///
     /// `method` is the WIT method name; `args` are the guest's
     /// arguments already lifted to [`Value`]; return value gets
     /// lowered back to the guest.
-    async fn call(&self, method: &str, args: Vec<Value>) -> RuntimeResult<Vec<Value>>;
+    ///
+    /// ## Migration note (ADR-0029 Phase 6.2.b.2)
+    ///
+    /// This signature gained a `ctx: &mut HostCallContext<'_>`
+    /// parameter at Phase 6.2.b.2. The context lets HostCalls that
+    /// need to RETURN fresh host-owned resource handles to the guest
+    /// (e.g. `compose:dynlink/linker.resolve-by-id` handing back a
+    /// new `instance` handle) allocate them inline; without it, the
+    /// abstraction had no way to serve host-created resource handles
+    /// to guests. Consumers unaffected — HostCalls that don't
+    /// allocate resources ignore the arg.
+    async fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>>;
 }
 
 /// The set of host interfaces a caller is registering for a specific
