@@ -159,6 +159,41 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
+  runtime-abstraction:
+    # ADR-0029 §Phase-3b/6.2 — dedicated CI job for the runtime
+    # abstraction. Builds the Phase 3b cargo-component fixture (so
+    # the fixture-backed conformance checks actually RUN vs skip
+    # cleanly) and then runs the LTS + edge conformance suites +
+    # the differential harness. Overlaps with the `test` job's
+    # `cargo test --workspace` for the non-fixture checks, but the
+    # named CI status matters — a red `runtime-abstraction` job is
+    # unambiguous about which subsystem broke.
+    name: runtime-abstraction (fixture + conformance + differential)
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable) with wasm32-wasip1
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: runtime-abstraction
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install cargo-component
+        run: cargo binstall --no-confirm --force cargo-component@0.21.1
+      - name: Build the Phase-3b fixture
+        run: cargo component build --release --manifest-path runtime/fixtures/Cargo.toml
+      - name: Conformance — LTS wasmtime (v48)
+        run: cargo test -p wasmos-runtime-wasmtime-v48 --test conformance
+      - name: Conformance — edge wasmtime
+        run: cargo test -p wasmos-runtime-wasmtime-edge --test conformance
+      - name: Differential (LTS vs edge)
+        run: cargo test -p wasmos-runtime-differential
+
   build-guests:
     name: build-guests (${{ matrix.crate }})
     if: ${{ github.event.repository.private != true }}
