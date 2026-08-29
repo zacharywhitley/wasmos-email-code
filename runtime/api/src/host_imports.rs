@@ -78,6 +78,33 @@ pub trait HostCallCtxImpl {
         resource_name: &str,
         rep: u32,
     ) -> RuntimeResult<Value>;
+
+    /// Recover the wasmtime `rep` a HostCall previously supplied to
+    /// [`Self::new_host_resource`] from a [`Value::Resource`] the
+    /// guest passed back.
+    ///
+    /// The rep is the host-defined 32-bit tag identifying a
+    /// backend-owned handle; the abstraction's `Value::Resource`
+    /// `handle_id` is a SEPARATE adapter-internal counter that
+    /// changes per-lift (guest → host resource marshalling registers
+    /// a fresh handle_id even for a resource the host previously
+    /// emitted). Consumers that need to look up backend state by rep
+    /// call this to bridge back.
+    ///
+    /// Landed at ADR-0029 Phase 6.2.b.3 for datalink-dynlink's
+    /// `invoke` dispatch: the host mints a fresh handle in
+    /// `resolve-by-id` (supplying rep=N + storing backend state at
+    /// key N), guest calls invoke(handle, ...); the abstraction
+    /// hands the host a Value::Resource with a fresh handle_id;
+    /// resource_rep recovers N so the backend can look up its
+    /// state.
+    ///
+    /// Returns [`crate::RuntimeError`] if the value isn't a
+    /// [`Value::Resource`] or if no rep was recorded for the
+    /// resource's `(store_id, handle_id)` — the latter happens for
+    /// resources the guest created (never went through
+    /// `new_host_resource`) or resources from a different store.
+    fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32>;
 }
 
 /// The per-call context threaded through [`HostCall::call`]. Exposes
@@ -118,6 +145,12 @@ impl<'a> HostCallContext<'a> {
         rep: u32,
     ) -> RuntimeResult<Value> {
         self.inner.new_host_resource(interface, resource_name, rep)
+    }
+
+    /// Recover a host-supplied `rep` from a [`Value::Resource`]. See
+    /// [`HostCallCtxImpl::resource_rep`] for semantics.
+    pub fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
+        self.inner.resource_rep(value)
     }
 }
 
