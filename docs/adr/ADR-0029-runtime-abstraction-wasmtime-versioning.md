@@ -856,6 +856,53 @@ skeleton is:
     gaps in the Value enum are the deferred preview3 surfaces
     (Map, Future, Stream, ErrorContext, FixedLengthList) that
     both adapters still reject with `unmodelled`.
+  - **Phase 6.2.d.1 (2026-08-29): ducklink DynState migration
+    (executed).** First site-by-site consumer landing under the
+    Phase 6.2.c D2 coexistence pattern. Ducklink commits `c804531`
+    (branch) + `f45838d7` (merge to main), pushed to origin.
+    Migrated ducklink's compose:dynlink dlopen test path from
+    datalink-dynlink v0.1.x + DynState + `impl_compose_dynlink_host!`
+    macro to datalink-dynlink-wasmos v0.1.x +
+    `install_host_imports` + `WasiEnvironment::with_stdout_capture`
+    (Phase 6.2.b.4).
+
+    Deleted in ducklink:
+      - `ducklink_runtime::compose_dynlink::DynState` struct +
+        WasiView impl + macro expansion.
+      - `ducklink_host::compose_dynlink_test_support` module.
+
+    Rewrote `crates/ducklink-host/tests/compose_dynlink_dlopen.rs`
+    against the wasmos abstraction end-to-end: SelectedRuntime,
+    Instance::call_wasi_command, WasiEnvironment stdout capture.
+    Same assertion semantics ("HELLO FROM DLOPEN"), same
+    shared-copy property.
+
+    ExtensionStoreState + DotcmdState (ducklink's production
+    paths) unchanged — continue consuming datalink-dynlink v0.1.x.
+    They migrate in Phase 6.2.d.2 + 6.2.d.3.
+
+    Wasmos build unaffected. This confirms D2 coexistence works:
+    a consumer can migrate site-by-site without touching other
+    sites of the same crate.
+  - **Phase 6.2.b.4 (2026-08-29): WasiEnvironment stdout/stderr
+    capture (executed).** WasiEnvironment gained
+    `capture_stdout: Option<Arc<Mutex<Vec<u8>>>>` and
+    `capture_stderr`, plus `with_stdout_capture()` /
+    `with_stderr_capture()` builder helpers. Adapter (v48 + edge)
+    installs a `SharedBufStdout` type implementing wasmtime-wasi's
+    `OutputStream + AsyncWrite + StdoutStream + IsTerminal` that
+    pushes guest writes into the shared `Arc<Mutex<Vec<u8>>>`
+    directly. Capture takes precedence over inherit_stdout /
+    inherit_stderr. Serde-skip on the capture fields (runtime
+    state doesn't round-trip through serialization).
+
+    Wasmos commit `cf60e25`. New tests
+    `tests/stdout_capture.rs` on both adapters (2 tests each).
+    Full suite green (10 test-result-ok lines per adapter);
+    differential green.
+
+    Unblocks Phase 6.2.d.1 (ducklink DynState migration test's
+    "HELLO FROM DLOPEN" stdout assertion).
   - **Phase 6.2.c coexistence landing (2026-08-29): datalink-
     dynlink-wasmos v0.1.0 shipped on datalink main (D2 disposition).**
     Per the Phase 6.2.d recon
