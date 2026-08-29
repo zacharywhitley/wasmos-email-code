@@ -856,6 +856,66 @@ skeleton is:
     gaps in the Value enum are the deferred preview3 surfaces
     (Map, Future, Stream, ErrorContext, FixedLengthList) that
     both adapters still reject with `unmodelled`.
+  - **Phase 6.2.d.1 end-to-end proof (2026-08-29): dlopen guest runs
+    through the full abstraction, prints HELLO FROM DLOPEN.** After
+    the initial Phase 6.2.d.1 landing built + tested at the API
+    surface (skipped when fixtures were absent), this session built
+    the `webassembly-component-orchestration` example components
+    (`dynlink-dlopen-guest`, `dynlink-echo-provider`), ran the
+    integration test end-to-end, and hit a real bug in the Phase
+    6.2.b.3 rep-recovery design.
+
+    ## Bug: Phase 6.2.b.3 parallel-map design broken on round-trip
+
+    `host_resource_reps: HashMap<u64, u32>` was keyed by
+    `handle_id`, but `register_resource` assigns a FRESH handle_id
+    per lift. When the guest returns a handle to the host via a
+    method call, its handle_id ≠ the handle_id we emitted. The
+    parallel map lookup fails; the host can't recover the rep;
+    invoke traps with "no host-supplied rep known".
+
+    ## Fix (wasmos commit 571220d)
+
+    `resource_rep` now recovers the rep from the ResourceAny
+    directly via `wasmtime::component::ResourceAny::try_into_resource_dynamic`.
+    ResourceAny is `Copy`, so we lift a copy out of `state.resources`,
+    convert to `ResourceDynamic`, read `.rep()`. The original
+    ResourceAny stays in the map for continued round-tripping.
+    Removed the parallel host_resource_reps map + its population.
+    Guest-created resources cleanly fail the conversion, returning
+    a well-named error.
+
+    ## Round-trip verified end-to-end
+
+    Datalink main bumped datalink-dynlink-wasmos's wasmos rev to
+    include the fix (`00fd3e7`); ducklink-host bumped its
+    datalink-dynlink-wasmos + wasmos-runtime-api + wasmos-runtime-select
+    revs (`d352ce9`); the migrated
+    `crates/ducklink-host/tests/compose_dynlink_dlopen.rs`
+    integration test now PASSES:
+
+        [test] dlopen migration proof: 2 guest runs, both printed
+               via shared provider
+
+    ## Wasmos primitives exercised end-to-end (all landed this
+    workstream)
+
+    - `SelectedRuntime::new` + `compile_component` + `instantiate`
+    - `Instance::call_wasi_command`
+    - `HostImports` + `HostCall` + `HostCallContext`
+    - `HostCallContext::new_host_resource` (Phase 6.2.b.2)
+    - `HostCallContext::resource_rep` (Phase 6.2.b.3 as fixed)
+    - `Value::Resource` (Phase 5.2) + `Value::Bytes` (Phase 6.2.b) + Value::String
+    - `WasiEnvironment::with_stdout_capture` (Phase 6.2.b.4)
+    - Auto-registered resource types on HostImports interfaces (Phase 6.2.b)
+    - `imported_instance_names` (Phase 6.1a)
+
+    **The wasmos abstraction is proven end-to-end against a real
+    consumer workload.** The dlopen test-path migration (Phase
+    6.2.d.1) is complete and validated. Remaining ducklink work
+    (Phase 6.2.d.2 ExtensionStoreState + Phase 6.2.d.3 DotcmdState)
+    is production-path refactoring — separate multi-session
+    workstreams gated on ducklink's own priorities.
   - **Phase 6.2.d.1 (2026-08-29): ducklink DynState migration
     (executed).** First site-by-site consumer landing under the
     Phase 6.2.c D2 coexistence pattern. Ducklink commits `c804531`
