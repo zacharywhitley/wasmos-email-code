@@ -31,6 +31,27 @@
 //!   `-cli`: architecturally identical to "drives the runtime."
 //!   Can't migrate off wasmos-runtime without ceasing to be a
 //!   wasmos-runtime host.
+//! - The crate is a *component manager built on the wasmtime
+//!   `Linker<T>`/`Store<T>` model* per ADR-0022 §Decision
+//!   Option C. ADR-0022 chose a `LinkerBuilder<S>` trait that
+//!   pins `ComponentManager<S>` to whatever store-data type an
+//!   embedder picks, precisely because wasmtime's own
+//!   `Linker<T>` and `Store<T>` share `T` at instantiate.
+//!   Migrating that trait off wasmtime requires either
+//!   restructuring per-instance state into the abstraction's
+//!   `Arc<dyn HostCall>` model (loses the cross-interface
+//!   shared-state coherence ADR-0022 chose) or shipping a
+//!   parallel wiring surface (doubles the CM's public API).
+//!   ADR-0022's own "Open questions" §Option B remains-on-
+//!   the-table note frames this as a follow-up to defer until
+//!   there is a concrete non-wasmtime CM consumer to justify
+//!   the surgery. Absent one, `wasmos-component-manager` is
+//!   architecturally identical to the other allowlist crates:
+//!   wasmtime-native by design. Escape-hatch trigger for a
+//!   future Phase 4.7.c (rewrite or additive-trait migration):
+//!   a concrete embedder — WAMR, browser, out-of-repo — that
+//!   wants a component manager against `wasmos-runtime-api`.
+//!   Until that trigger fires, this stays here.
 //!
 //! Adding for any other reason is an architectural regression the
 //! CI check EXISTS to catch.
@@ -110,6 +131,27 @@ pub const ADAPTER_ALLOWLIST: &[&str] = &[
     // stall the drain metric forever).
     "wasmos-artifact-service-host",
     "host-wamr",
+    // Phase 4.7.b component manager (2026-08-28): the
+    // wasmos-component-manager crate is a wasmtime-native
+    // component manager per ADR-0022 §Decision Option C — its
+    // public `LinkerBuilder<S>` trait pins `ComponentManager<S>`
+    // to whatever store-data type an embedder picks precisely
+    // because wasmtime's `Linker<T>` + `Store<T>` share `T` at
+    // instantiate. Migrating the trait off wasmtime requires
+    // either restructuring per-instance state into
+    // `Arc<dyn HostCall>` (loses cross-interface shared-state
+    // coherence) or shipping a parallel wiring surface (doubles
+    // the CM's public API). ADR-0022's own §Open questions
+    // "Option B remains on the table" note frames this as a
+    // follow-up to defer until there is a concrete non-wasmtime
+    // CM consumer to justify the surgery. Absent one, the CM is
+    // architecturally identical to the other allowlist crates:
+    // wasmtime-native by design. Escape hatch: a future Phase
+    // 4.7.c triggered by a real embedder (WAMR / browser /
+    // out-of-repo) that wants a component manager against
+    // `wasmos-runtime-api`. See the module-header docs for the
+    // full rationale.
+    "wasmos-component-manager",
     // Phase 4.5 runtime host (2026-08-28): the wasmos-daemon binary
     // is a runtime host — its `main.rs` boots wasmos-runtime via
     // `wasmos_runtime::bootstrap::init` and exposes an
@@ -156,8 +198,7 @@ pub const MIGRATION_EXCEPTIONS: &[&str] = &[
     // ship purely as wasm-guest cdylibs. `host-wamr` and
     // `wasmos-artifact-service-host` MOVED to ADAPTER_ALLOWLIST
     // at Phase 4.1 (2026-08-27); `wasmos-daemon` MOVED at Phase
-    // 4.5.
-    "wasmos-component-manager",
+    // 4.5; `wasmos-component-manager` MOVED at Phase 4.7.b.
     "wasmos-runtime", // the root crate (`.`); Phase 4 top-of-list
     //
     // Transitive consumers (reach wasmtime through wasmos-runtime or

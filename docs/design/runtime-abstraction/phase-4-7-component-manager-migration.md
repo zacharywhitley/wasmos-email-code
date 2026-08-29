@@ -1,5 +1,46 @@
 # Phase 4.7 — `wasmos-component-manager` migration: design
 
+## Landed 2026-08-28 — Phase 4.7.b picked Option 3 (reclassify)
+
+After the design co-visit with ADR-0022 §Decision, the three
+options in this note were re-evaluated in light of two findings
+the original design draft undersold:
+
+1. **ADR-0022's Option C is a wasmtime-specific commitment** —
+   the `LinkerBuilder<S>` trait exists precisely because wasmtime's
+   `Linker<T>` and `Store<T>` share `T` at instantiate. It is not
+   incidental coupling; it is the ADR's central design decision.
+2. **The abstraction's `HostImports`/`HostCall` shape is
+   fundamentally different** — state lives inside the
+   `Arc<dyn HostCall>` (closed over), not inside a `Store<S>`
+   (projected via `&mut S`). Rewriting to `HostCall` loses the
+   cross-interface shared-state coherence ADR-0022 chose.
+
+**Decision:** Option 3 (reclassify to `ADAPTER_ALLOWLIST`) as
+Phase 4.7.b's landing. Options 1 (rewrite) and 2 (additive) are
+now formally deferred to a hypothetical Phase 4.7.c gated on a
+concrete non-wasmtime CM consumer.
+
+**Escape hatch trigger:** a real embedder — WAMR, browser,
+out-of-repo — that wants to run `wasmos-component-manager`
+against `wasmos-runtime-api` rather than wasmtime directly. Until
+that trigger fires, the CM stays wasmtime-native by design, same
+shape as the other four `ADAPTER_ALLOWLIST` eligibility
+categories (adapter, architectural infrastructure, native
+satisfier, runtime host). ADR-0022's own §Open questions
+"Option B remains on the table" note frames the follow-up as
+gated on measured pain, not hypothesized — which is what
+Phase 4.7.b honours.
+
+Sections below preserved unchanged as the original design
+narrative + as reference for Phase 4.7.c should the trigger
+fire. The two axes / three options analysis remains a valid
+starting point.
+
+---
+
+
+
 **Status:** design landed 2026-08-28; execution deferred to Phase 4.7.a with the decisions below already made.
 **Preceded by:** [Phase 4.3 SqlService extraction design](./phase-4-3-sql-service-extraction.md), [Phase 4.2 transitive-consumer inventory](./inventory-phase-4-transitive-consumers.md).
 

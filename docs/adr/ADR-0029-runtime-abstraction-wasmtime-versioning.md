@@ -786,6 +786,44 @@ skeleton is:
     runtime.rs — still ~2^63 timer fires unreachable in
     practice, and arithmetic-safe. Same site + fix in both
     adapters.
+  - **Phase 4.7.b (2026-08-28): `wasmos-component-manager`
+    reclassified.** After a design co-visit with ADR-0022
+    §Decision, the crate moves from `MIGRATION_EXCEPTIONS` to
+    `ADAPTER_ALLOWLIST` as a wasmtime-native component manager.
+    The choice: ADR-0022 §Decision Option C committed to a
+    `LinkerBuilder<S>` trait shape that pins `ComponentManager<S>`
+    to whatever store-data type an embedder picks precisely
+    because wasmtime's own `Linker<T>`+`Store<T>` share `T` at
+    instantiate. Rewriting to the abstraction's `Arc<dyn
+    HostCall>` model would lose the cross-interface shared-state
+    coherence the ADR-0022 chose; adding a parallel wiring
+    surface would double the CM's public API. ADR-0022's own
+    §Open questions "Option B remains on the table" note frames
+    a follow-up as gated on measured pain, not hypothesized. No
+    concrete non-wasmtime CM consumer exists today, so the
+    reclassification is architecturally honest: the CM is
+    wasmtime-native by design, same shape as the ADAPTER_ALLOWLIST's
+    other four eligibility categories (adapter / architectural
+    infrastructure / native satisfier / runtime host).
+
+    Policy docs grew a fifth eligibility bullet — "component
+    manager built on the wasmtime `Linker<T>`/`Store<T>` model"
+    — naming the ADR-0022 §Decision commitment and the
+    escape-hatch trigger (a real embedder — WAMR, browser,
+    out-of-repo — that wants a component manager against
+    `wasmos-runtime-api`). Absent that trigger, the crate stays
+    on the allowlist; if the trigger fires, Phase 4.7.c would
+    execute either the rewrite or the additive-trait migration
+    laid out in the Phase 4.7 design note.
+
+    `MIGRATION_EXCEPTIONS`: 3 → 2. `ADAPTER_ALLOWLIST`: 8 → 9.
+    Observed wasmtime consumers per the scan: 10 → 9 (the
+    crate itself + no transitive drainers; it had no transitive
+    consumers). Only remaining `MIGRATION_EXCEPTIONS` entries:
+    `wasmos-runtime` (the root) and `wasmos-girder-continuity`
+    (external via girder-runtime peer repo). Every remaining
+    entry is either the abstraction's actual migration target
+    or is architecturally external to this workspace.
   - **Phase 4.7.a (2026-08-28): tractable subset — test dev-dep
     hygiene.** Execution-time discovery: the Phase 4.7 design's
     Axis 1 provider/loader migration is **materially entangled
