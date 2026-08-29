@@ -85,6 +85,17 @@ mod component {
                 .position(|&v| v == needle)
                 .map(|p| p as u32)
         }
+
+        /// Translate `p` by `(dx, dy)` with wrapping arithmetic on
+        /// each axis — same overflow discipline as the sibling
+        /// scalar exports. Returns a fresh `Point` (records are
+        /// value types in WIT; no aliasing/identity concerns).
+        fn translate(p: bindings::Point, dx: i32, dy: i32) -> bindings::Point {
+            bindings::Point {
+                x: p.x.wrapping_add(dx),
+                y: p.y.wrapping_add(dy),
+            }
+        }
     }
 
     bindings::export!(Component with_types_in bindings);

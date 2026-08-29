@@ -32,16 +32,31 @@
 ///     arms in the same check) plus a `u32` index payload — the
 ///     first `Value::U32` round-trip in the fixture (add + sum-list
 ///     + divide all use s32).
+///   - `translate(p: point, dx: s32, dy: s32) -> point` — 2D
+///     translation over a two-field `point` record. Exercises
+///     [`Value::Record`] on BOTH the argument and return sides
+///     (first compound-type round-trip in both directions),
+///     plus field-name + field-order preservation across the
+///     canonical-ABI marshalling boundary. First fixture to
+///     declare a user WIT type.
 ///
-/// Additional exports (records, variants, resources) land later
-/// phases as workloads justify — same grow-per-consumer discipline
-/// the `Runtime` trait itself follows.
+/// Additional exports (variants, resources) land later phases as
+/// workloads justify — same grow-per-consumer discipline the
+/// `Runtime` trait itself follows.
 package wasmos:runtime-fixture-add;
 
 /// The fixture world.
 world adder {
+    /// A 2D point. Two `s32` fields; field order matches source
+    /// order for canonical-ABI marshalling stability.
+    record point {
+        x: s32,
+        y: s32,
+    }
+
     export add: func(a: s32, b: s32) -> s32;
     export sum-list: func(items: list<s32>) -> s32;
     export divide: func(a: s32, b: s32) -> result<s32, string>;
     export find: func(needle: s32, items: list<s32>) -> option<u32>;
+    export translate: func(p: point, dx: s32, dy: s32) -> point;
 }

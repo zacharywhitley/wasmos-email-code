@@ -37,6 +37,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     sum_list_round_trips_a_list_of_s32_through_value_marshalling(runtime, report).await;
     divide_round_trips_result_ok_and_err_arms(runtime, report).await;
     find_round_trips_option_some_and_none_arms(runtime, report).await;
+    translate_round_trips_a_two_field_record_both_directions(runtime, report).await;
 }
 
 /// Locate the built fixture wasm. `None` when the wasm hasn't been
@@ -559,4 +560,179 @@ async fn find_round_trips_option_some_and_none_arms<R: Runtime>(
         "cargo_component_fixture.find_round_trips_option_some_and_none_arms",
         outcome_none,
     );
+}
+
+/// Exercises the abstraction's [`Value::Record`] marshalling in
+/// BOTH directions by driving the fixture's `translate(p: point,
+/// dx: s32, dy: s32) -> point` export. First check to touch a
+/// user-declared WIT type and the first compound-type round-trip
+/// on both argument and return sides.
+///
+/// The WIT `point` has two `s32` fields `x` and `y`. The
+/// abstraction encodes it as
+/// `Value::Record(vec![("x".to_string(), Value::S32(_)),
+///                     ("y".to_string(), Value::S32(_))])` —
+/// field name preserving. Wasmtime's canonical-ABI marshal
+/// ignores field-order-in-input when hydrating a typed record
+/// (it looks up by name), but this check builds the arg in
+/// source order to keep the wire format explicit.
+async fn translate_round_trips_a_two_field_record_both_directions<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let Some(path) = fixture_wasm_path() else {
+        report.record(
+            "cargo_component_fixture.translate_round_trips_a_two_field_record_both_directions",
+            Outcome::Skipped(
+                "fixture wasm not on disk. Build it with: `cargo component build -p \
+                 wasmos-runtime-fixture-add --release`."
+                    .to_string(),
+            ),
+        );
+        return;
+    };
+
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => Bytes::from(b),
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.translate_round_trips_a_two_field_record_both_directions",
+                Outcome::Failed(format!(
+                    "failed to read fixture wasm at {}: {e}",
+                    path.display(),
+                )),
+            );
+            return;
+        }
+    };
+
+    let compiled = match runtime
+        .compile_component(
+            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            CompileOptions::default(),
+        )
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.translate_round_trips_a_two_field_record_both_directions",
+                Outcome::Failed(format!("compile_component failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    let mut instance = match runtime
+        .instantiate(&compiled, ExecutionContext::new())
+        .await
+    {
+        Ok(i) => i,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.translate_round_trips_a_two_field_record_both_directions",
+                Outcome::Failed(format!("instantiate failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    // Sub-case 1 — happy translation. p=(3, 4), dx=10, dy=20 →
+    // (13, 24). Verifies field-name preservation on the return
+    // record and correct per-axis arithmetic.
+    let point_in = Value::Record(vec![
+        ("x".to_string(), Value::S32(3)),
+        ("y".to_string(), Value::S32(4)),
+    ]);
+    let outcome_happy = match instance
+        .call_export("translate", &[point_in, Value::S32(10), Value::S32(20)])
+        .await
+    {
+        Ok(vals) => match vals.as_slice() {
+            [Value::Record(fields)] => check_point(fields, 13, 24)
+                .err()
+                .map(|e| format!("translate((3, 4), 10, 20): {e}")),
+            [other] => Some(format!(
+                "translate((3, 4), 10, 20) returned {other:?}, expected Value::Record(…)"
+            )),
+            other => Some(format!("translate returned {other:?} — unexpected shape")),
+        },
+        Err(e) => Some(format!("call_export('translate', [(3,4), 10, 20]) failed: {e}")),
+    };
+    if let Some(msg) = outcome_happy {
+        report.record(
+            "cargo_component_fixture.translate_round_trips_a_two_field_record_both_directions",
+            Outcome::Failed(msg),
+        );
+        return;
+    }
+
+    // Sub-case 2 — wrap-around on both axes. p=(i32::MAX, i32::MIN),
+    // dx=1, dy=-1 → (i32::MIN, i32::MAX). Exercises the guest's
+    // per-axis `wrapping_add`; validates that a record whose fields
+    // hit i32 extreme values still marshals cleanly.
+    let point_in = Value::Record(vec![
+        ("x".to_string(), Value::S32(i32::MAX)),
+        ("y".to_string(), Value::S32(i32::MIN)),
+    ]);
+    let outcome_wrap = match instance
+        .call_export("translate", &[point_in, Value::S32(1), Value::S32(-1)])
+        .await
+    {
+        Ok(vals) => match vals.as_slice() {
+            [Value::Record(fields)] => match check_point(fields, i32::MIN, i32::MAX) {
+                Ok(()) => Outcome::Passed,
+                Err(e) => Outcome::Failed(format!(
+                    "translate((i32::MAX, i32::MIN), 1, -1): {e}"
+                )),
+            },
+            [other] => Outcome::Failed(format!(
+                "translate(…) returned {other:?}, expected Value::Record(…)"
+            )),
+            other => Outcome::Failed(format!("translate returned {other:?} — unexpected shape")),
+        },
+        Err(e) => Outcome::Failed(format!("call_export('translate', wrap-case) failed: {e}")),
+    };
+    report.record(
+        "cargo_component_fixture.translate_round_trips_a_two_field_record_both_directions",
+        outcome_wrap,
+    );
+}
+
+/// Verify a returned `point` record has exactly the two fields
+/// `x` and `y` (in source order per WIT `point { x: s32, y: s32
+/// }`) with the expected values. Field-order enforcement matches
+/// the canonical-ABI marshal shape wasmtime produces; a
+/// permutation would signal a real regression in the adapter's
+/// Value round-trip.
+fn check_point(
+    fields: &[(String, Value)],
+    expected_x: i32,
+    expected_y: i32,
+) -> Result<(), String> {
+    if fields.len() != 2 {
+        return Err(format!("expected 2 fields, got {}", fields.len()));
+    }
+    let (name0, val0) = &fields[0];
+    let (name1, val1) = &fields[1];
+    if name0 != "x" {
+        return Err(format!("field 0 name = {name0:?}, expected \"x\""));
+    }
+    if name1 != "y" {
+        return Err(format!("field 1 name = {name1:?}, expected \"y\""));
+    }
+    match (val0, val1) {
+        (Value::S32(x), Value::S32(y)) => {
+            if *x == expected_x && *y == expected_y {
+                Ok(())
+            } else {
+                Err(format!(
+                    "x={x} y={y}, expected x={expected_x} y={expected_y}"
+                ))
+            }
+        }
+        (v0, v1) => Err(format!(
+            "field values = ({v0:?}, {v1:?}), expected (Value::S32, Value::S32)"
+        )),
+    }
 }

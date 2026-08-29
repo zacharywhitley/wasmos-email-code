@@ -656,6 +656,23 @@ skeleton is:
     round-trip. Conformance suite: 36 → 37 checks on both LTS
     and edge; differential maintained.
 
+    **Phase 3b follow-up (same day): record round-trip both
+    directions.** Grew the `adder` world with a fifth export
+    `translate: func(p: point, dx: s32, dy: s32) -> point` and
+    a `record point { x: s32, y: s32 }` type. First
+    user-declared WIT type in the fixture. Guest translates
+    with per-axis `wrapping_add`. New conformance check
+    `cargo_component_fixture.translate_round_trips_a_two_field_record_both_directions`
+    exercises two sub-cases in one instantiation:
+    `translate((3, 4), 10, 20) = (13, 24)` (happy) and
+    `translate((i32::MAX, i32::MIN), 1, -1) = (i32::MIN,
+    i32::MAX)` (wrap-around on both axes). Field-name +
+    field-order preservation validated on both arg and return
+    sides via a `check_point(fields, x, y)` helper. First check
+    to exercise `Value::Record(Vec<(String, Value)>)` in EITHER
+    direction, let alone both. Conformance suite: 39 → 40 checks
+    on both LTS and edge; differential maintained.
+
     **Phase 3b follow-up (same day): option<u32> round-trip.**
     Grew the `adder` world with a fourth export
     `find: func(needle: s32, items: list<s32>) -> option<u32>`;
