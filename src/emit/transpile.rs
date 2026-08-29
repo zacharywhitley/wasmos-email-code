@@ -1382,6 +1382,19 @@ struct CanonOptions {
     /// assumes UTF-8; recording the discipline keeps a future UTF-16
     /// lane possible without another sweep.
     string_encoding: StringEncoding,
+    /// Canonical option tag 0x08 — CoreType hint referencing a core-func
+    /// type index. Currently captured but not consumed downstream —
+    /// reserved for a future emit-side consumer per batch 49 scope memo
+    /// (`docs/design-async-phase-c-coretype-gc-canon-option-scope.md`).
+    /// Populated by the `CanonicalOption::CoreType(type_idx)` arm inside
+    /// `read_canon_options` (see arm below).
+    ///
+    /// NOTE: dead-code by C6b discipline; `#[allow(dead_code)]` at struct
+    /// level already suppresses the unused-field warning. The redundant
+    /// field-level attribute is retained per batch 57 user directive as
+    /// an explicit local marker of forward-preparation intent.
+    #[allow(dead_code)]
+    core_type: Option<u32>,
 }
 
 /// Canonical string encoding recorded on a lift/lower. Only observed at
@@ -3383,10 +3396,19 @@ fn read_canon_options(opts: &[CanonicalOption]) -> CanonOptions {
             CanonicalOption::UTF16 => co.string_encoding = StringEncoding::Utf16,
             CanonicalOption::CompactUTF16 => co.string_encoding = StringEncoding::CompactUtf16,
             // wasmparser 0.254 also carries `CoreType(_)` and `Gc`;
-            // these are intentionally unwired at C2 — the emitter has
-            // no consumer for them yet. TODO(C3+): revisit when the
-            // downstream lanes need them.
-            CanonicalOption::CoreType(_) | CanonicalOption::Gc => {}
+            // `CoreType(_)` is CAPTURED into `CanonOptions.core_type` by
+            // batch 57 (dead-code, forward preparation — no downstream
+            // reader today). `Gc` remains unwired — its consumer requires
+            // a parallel GC-aware ABI lane (see batch 49 scope memo, own
+            // multi-batch arc).
+            CanonicalOption::CoreType(type_idx) => {
+                co.core_type = Some(*type_idx);
+            }
+            CanonicalOption::Gc => {
+                // Gc canonical option — no consumer today; drops silently
+                // per batch 49 scope memo (Gc lane requires parallel ABI
+                // implementation, own multi-batch arc).
+            }
         }
     }
     co
