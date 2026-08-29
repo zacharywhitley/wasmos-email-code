@@ -728,6 +728,27 @@ impl Runtime for WasmtimeEdgeRuntime {
             }
         }
 
+        // Phase 6.5.b — install every registered shared-memory
+        // import as an Extern on the linker. See v48 runtime.rs for
+        // the full rationale + safety notes; adapter kept in sync
+        // with LTS.
+        if !context.shared_memory_imports.is_empty() {
+            for ((mod_name, mem_name), mem) in context.shared_memory_imports.iter() {
+                let wt_mem = mem
+                    .as_any()
+                    .downcast_ref::<crate::shared_memory::WasmtimeSharedMemory>()
+                    .ok_or_else(|| {
+                        RuntimeError::msg(format!(
+                            "shared_memory_imports entry ({mod_name}, {mem_name}): \
+                             SharedMemory handle did not come from this adapter"
+                        ))
+                    })?;
+                linker
+                    .define(&store, mod_name, mem_name, wt_mem.inner.clone())
+                    .map_err(instantiation)?;
+            }
+        }
+
         linker.define_unknown_imports_as_traps(&wt_module.inner).map_err(instantiation)?;
 
         let instance = linker

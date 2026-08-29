@@ -760,6 +760,38 @@ impl Runtime for WasmtimeV48Runtime {
             }
         }
 
+        // Phase 6.5.b — install every registered shared-memory
+        // import as an Extern on the linker. Downcasts each portable
+        // `SharedMemory` handle to this adapter's concrete
+        // `WasmtimeSharedMemory` via the ADR §8 as_any seam; a
+        // handle from a different adapter surfaces as
+        // `RuntimeError::msg` at this call, not a silent no-op. The
+        // memory is `.clone()`d (wasmtime::SharedMemory is Arc-
+        // backed — cheap; the underlying region is genuinely
+        // shared).
+        //
+        // Registrations whose (module, name) don't appear as an
+        // imported memory in the module are still installed — the
+        // linker holds them until instantiate; if unused they're
+        // simply dropped. This matches core_imports semantics for
+        // symmetry (over-registration is not an error).
+        if !context.shared_memory_imports.is_empty() {
+            for ((mod_name, mem_name), mem) in context.shared_memory_imports.iter() {
+                let wt_mem = mem
+                    .as_any()
+                    .downcast_ref::<crate::shared_memory::WasmtimeSharedMemory>()
+                    .ok_or_else(|| {
+                        RuntimeError::msg(format!(
+                            "shared_memory_imports entry ({mod_name}, {mem_name}): \
+                             SharedMemory handle did not come from this adapter"
+                        ))
+                    })?;
+                linker
+                    .define(&store, mod_name, mem_name, wt_mem.inner.clone())
+                    .map_err(instantiation)?;
+            }
+        }
+
         // Trap-stub any remaining unbound imports (matches the
         // component-model instantiate path's post-Phase-6.2.d.1
         // permissive-import policy).

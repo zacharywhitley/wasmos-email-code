@@ -63,6 +63,36 @@ pub fn add_module() -> Bytes {
     Bytes::from(wat::parse_str(wat).expect("wat::parse_str on add core module"))
 }
 
+/// A core-Wasm module that IMPORTS a shared memory + exports byte
+/// load/store fns against it. Used by the Phase 6.5.b shared-memory-
+/// import conformance check to prove the abstraction wires a
+/// consumer-created [`wasmos_runtime_api::SharedMemory`] into the
+/// module's linker as an imported memory that both host and guest
+/// can observe.
+///
+/// Shape: `import "env" "mem" (memory 1 1 shared)` + two exports:
+///   * `load(offset: i32) -> i32` — returns the unsigned byte at
+///     `offset`.
+///   * `store(offset: i32, value: i32)` — writes the low byte of
+///     `value` at `offset`.
+///
+/// Wasm-threads validation requires a shared memory to declare an
+/// explicit max, hence `1 1 shared` rather than `1 shared`.
+pub fn shared_memory_import_module() -> Bytes {
+    let wat = r#"
+        (module
+          (import "env" "mem" (memory 1 1 shared))
+          (func (export "load") (param $offset i32) (result i32)
+            local.get $offset
+            i32.load8_u)
+          (func (export "store") (param $offset i32) (param $value i32)
+            local.get $offset
+            local.get $value
+            i32.store8))
+    "#;
+    Bytes::from(wat::parse_str(wat).expect("wat::parse_str on shared-memory-import module"))
+}
+
 /// Deliberately malformed bytes — not a WebAssembly binary at all.
 /// Compilation MUST reject with [`wasmos_runtime_api::RuntimeError::Compilation`],
 /// not a panic and not any other variant.

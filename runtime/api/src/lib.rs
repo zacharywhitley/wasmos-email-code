@@ -54,6 +54,7 @@ pub mod metadata;
 pub mod resource;
 pub mod runtime;
 pub mod shared_memory;
+pub mod shared_memory_imports;
 pub mod value;
 pub mod wasi;
 
@@ -72,6 +73,7 @@ pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 pub use resource::{Resource, ResourceAny, ResourceTable};
 pub use runtime::{Instance, InstanceImpl, ModuleInstance, ModuleInstanceImpl, Runtime};
 pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, WASM_PAGE_SIZE};
+pub use shared_memory_imports::SharedMemoryImports;
 pub use value::{CoreValue, Value};
 pub use wasi::{Preopen, WasiEnvironment};
 

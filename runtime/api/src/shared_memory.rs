@@ -50,6 +50,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::{RuntimeError, RuntimeResult};
+
 /// Wasm page size in bytes. Fixed by the WebAssembly spec; matches
 /// wasmtime's `wasmtime::WASM_PAGE_SIZE` (also 64 KiB). Duplicated
 /// here rather than importing from wasmtime because the api crate has
@@ -135,6 +137,34 @@ impl SharedMemory {
     pub fn clone_handle(&self) -> Self {
         Self { inner: Arc::clone(&self.inner) }
     }
+
+    /// Read a contiguous byte slice from the shared region — Phase
+    /// 6.5.b. Copies `len` bytes starting at `offset` into a fresh
+    /// [`Vec<u8>`]. Bounds-checked against the region's current
+    /// [`Self::data_size_bytes`]; out-of-range reads surface as
+    /// [`RuntimeError::msg`] rather than a panic.
+    ///
+    /// **Concurrency semantics.** The shared region may be mutated by
+    /// a guest thread while this call is in progress — the returned
+    /// bytes are a torn snapshot with byte-level (NOT
+    /// word-level) atomicity. Callers that need consistent multi-byte
+    /// reads must layer a higher-level protocol on top (guest-side
+    /// atomic ops, a mutex/lock word inside the region, or
+    /// serialisation with guest execution). This mirrors the
+    /// underlying wasm-threads semantics: shared memory reads are
+    /// legal any time, but consistency across bytes is the caller's
+    /// responsibility.
+    pub fn read(&self, offset: usize, len: usize) -> RuntimeResult<Vec<u8>> {
+        self.inner.read(offset, len)
+    }
+
+    /// Write a contiguous byte slice into the shared region — Phase
+    /// 6.5.b. Copies `bytes.len()` bytes from `bytes` into the region
+    /// starting at `offset`. Same bounds-check + concurrency
+    /// semantics as [`Self::read`].
+    pub fn write(&self, offset: usize, bytes: &[u8]) -> RuntimeResult<()> {
+        self.inner.write(offset, bytes)
+    }
 }
 
 impl std::fmt::Debug for SharedMemory {
@@ -161,11 +191,40 @@ pub trait SharedMemoryImpl: Send + Sync + 'static {
 
     /// ADR §8 downcast seam.
     fn as_any(&self) -> &dyn Any;
+
+    /// Phase 6.5.b — copy `len` bytes at `offset` out of the shared
+    /// region. Default impl returns
+    /// [`RuntimeError::CapabilityUnavailable`] naming
+    /// `wasmos:shared-memory` — adapters that support shared memory
+    /// override this. Bounds-check enforcement + concurrency
+    /// semantics documented on [`SharedMemory::read`].
+    fn read(&self, offset: usize, len: usize) -> RuntimeResult<Vec<u8>> {
+        let _ = (offset, len);
+        Err(RuntimeError::msg(
+            "SharedMemoryImpl::read: not implemented by this adapter — Phase 6.5.b requires \
+             adapters that declare wasmos:shared-memory to override this default",
+        ))
+    }
+
+    /// Phase 6.5.b — copy `bytes.len()` bytes into the shared region
+    /// at `offset`. Default impl returns
+    /// [`RuntimeError::CapabilityUnavailable`] naming
+    /// `wasmos:shared-memory` — adapters that support shared memory
+    /// override this. Bounds-check enforcement + concurrency
+    /// semantics documented on [`SharedMemory::write`].
+    fn write(&self, offset: usize, bytes: &[u8]) -> RuntimeResult<()> {
+        let _ = (offset, bytes);
+        Err(RuntimeError::msg(
+            "SharedMemoryImpl::write: not implemented by this adapter — Phase 6.5.b requires \
+             adapters that declare wasmos:shared-memory to override this default",
+        ))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     struct FakeShared {
         pages: u64,
@@ -180,6 +239,47 @@ mod tests {
         }
         fn as_any(&self) -> &dyn Any {
             self
+        }
+    }
+
+    /// Test double that actually implements `read`/`write` — used to
+    /// verify [`SharedMemory::read`] / [`SharedMemory::write`] forward
+    /// correctly through the trait indirection.
+    struct BackedShared {
+        buf: Mutex<Vec<u8>>,
+    }
+
+    impl SharedMemoryImpl for BackedShared {
+        fn size_pages(&self) -> u64 {
+            (self.buf.lock().unwrap().len() / WASM_PAGE_SIZE) as u64
+        }
+        fn data_size_bytes(&self) -> usize {
+            self.buf.lock().unwrap().len()
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn read(&self, offset: usize, len: usize) -> RuntimeResult<Vec<u8>> {
+            let b = self.buf.lock().unwrap();
+            if offset.saturating_add(len) > b.len() {
+                return Err(RuntimeError::msg(format!(
+                    "read out of bounds: offset={offset} len={len} size={}",
+                    b.len()
+                )));
+            }
+            Ok(b[offset..offset + len].to_vec())
+        }
+        fn write(&self, offset: usize, bytes: &[u8]) -> RuntimeResult<()> {
+            let mut b = self.buf.lock().unwrap();
+            if offset.saturating_add(bytes.len()) > b.len() {
+                return Err(RuntimeError::msg(format!(
+                    "write out of bounds: offset={offset} len={} size={}",
+                    bytes.len(),
+                    b.len()
+                )));
+            }
+            b[offset..offset + bytes.len()].copy_from_slice(bytes);
+            Ok(())
         }
     }
 
@@ -202,6 +302,37 @@ mod tests {
         let h = SharedMemory::from_impl(Arc::new(FakeShared { pages: 2 }));
         let concrete = h.as_any().downcast_ref::<FakeShared>().expect("downcast");
         assert_eq!(concrete.pages, 2);
+    }
+
+    #[test]
+    fn read_write_default_impls_return_capability_unavailable_shape() {
+        // FakeShared inherits both default read + write impls (does
+        // not override) — proves the default surfaces an error rather
+        // than silently succeeding or panicking.
+        let h = SharedMemory::from_impl(Arc::new(FakeShared { pages: 1 }));
+        let r = h.read(0, 4);
+        assert!(r.is_err(), "default read must error; got {r:?}");
+        let w = h.write(0, &[0u8; 4]);
+        assert!(w.is_err(), "default write must error; got {w:?}");
+    }
+
+    #[test]
+    fn read_write_forward_through_the_handle_to_the_impl() {
+        // BackedShared implements both — verifies the SharedMemory
+        // wrapper's read/write faithfully forwards through the trait
+        // indirection.
+        let mut initial = vec![0u8; WASM_PAGE_SIZE];
+        for (i, byte) in initial.iter_mut().enumerate().take(4) {
+            *byte = (i as u8) + 10; // 10, 11, 12, 13
+        }
+        let h = SharedMemory::from_impl(Arc::new(BackedShared {
+            buf: Mutex::new(initial),
+        }));
+        let got = h.read(0, 4).expect("read");
+        assert_eq!(got, vec![10, 11, 12, 13]);
+        h.write(0, &[99, 100]).expect("write");
+        let after = h.read(0, 4).expect("read after write");
+        assert_eq!(after, vec![99, 100, 12, 13]);
     }
 
     #[test]

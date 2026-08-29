@@ -8,6 +8,8 @@
 use crate::config::ExecutionLimits;
 use crate::core_imports::CoreImports;
 use crate::host_imports::HostImports;
+use crate::shared_memory::SharedMemory;
+use crate::shared_memory_imports::SharedMemoryImports;
 use crate::wasi::WasiEnvironment;
 
 /// The per-instantiation execution context passed to
@@ -49,6 +51,17 @@ pub struct ExecutionContext {
     /// `("env", "log")`) to a [`crate::CoreImportFn`] callback the
     /// adapter installs on the module's linker.
     pub core_imports: CoreImports,
+
+    /// Shared-memory imports for core-module instantiation (ADR-0029
+    /// Phase 6.5.b). Applies only to
+    /// [`crate::Runtime::instantiate_module`] — the component-model
+    /// path ignores this field. Each entry maps a `(module_name,
+    /// memory_name)` pair (e.g. `("env", "memory")`) to a
+    /// [`crate::SharedMemory`] handle the adapter installs on the
+    /// module's linker as an imported memory. The caller may retain
+    /// a separate handle (via [`crate::SharedMemory::clone_handle`])
+    /// for host-side reads/writes after the guest starts.
+    pub shared_memory_imports: SharedMemoryImports,
 
     // TODO(phase-3, workload=ducklink): add host-state slot. This is
     //   the ExtensionServices-shaped path — probably a
@@ -102,6 +115,31 @@ impl ExecutionContext {
     /// component-model instantiate path.
     pub fn with_core_imports(mut self, imports: CoreImports) -> Self {
         self.core_imports = imports;
+        self
+    }
+
+    /// Attach an aggregate set of shared-memory imports. Consumed by
+    /// [`crate::Runtime::instantiate_module`]; ignored on the
+    /// component-model instantiate path.
+    pub fn with_shared_memory_imports(mut self, imports: SharedMemoryImports) -> Self {
+        self.shared_memory_imports = imports;
+        self
+    }
+
+    /// Register one `(module, name)` → memory shared-memory import.
+    /// Convenience wrapper that appends onto the existing
+    /// [`Self::shared_memory_imports`]; equivalent to calling
+    /// [`SharedMemoryImports::register`] then
+    /// [`Self::with_shared_memory_imports`]. Consumed by
+    /// [`crate::Runtime::instantiate_module`]; ignored on the
+    /// component-model instantiate path.
+    pub fn with_shared_memory_import(
+        mut self,
+        module: impl Into<String>,
+        name: impl Into<String>,
+        memory: SharedMemory,
+    ) -> Self {
+        self.shared_memory_imports.memories.insert((module.into(), name.into()), memory);
         self
     }
 }

@@ -10,6 +10,7 @@
 use std::any::Any;
 
 use wasmos_runtime_api::shared_memory::{SharedMemoryImpl, WASM_PAGE_SIZE};
+use wasmos_runtime_api::{RuntimeError, RuntimeResult};
 
 /// Adapter-side impl of the portable shared-memory handle. Owns the
 /// underlying wasmtime `SharedMemory` for its lifetime; drop releases
@@ -37,6 +38,51 @@ impl SharedMemoryImpl for WasmtimeSharedMemory {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    /// Phase 6.5.b — host-side byte read. See v48 shared_memory.rs
+    /// for the concurrency + safety rationale; kept in lockstep.
+    fn read(&self, offset: usize, len: usize) -> RuntimeResult<Vec<u8>> {
+        let data = self.inner.data();
+        let size = data.len();
+        if offset.saturating_add(len) > size {
+            return Err(RuntimeError::msg(format!(
+                "shared memory read out of bounds: offset={offset} len={len} \
+                 data_size_bytes={size}"
+            )));
+        }
+        let mut out = vec![0u8; len];
+        if len == 0 {
+            return Ok(out);
+        }
+        // SAFETY: see v48 shared_memory.rs::read.
+        unsafe {
+            let src = (data.as_ptr() as *const u8).add(offset);
+            std::ptr::copy_nonoverlapping(src, out.as_mut_ptr(), len);
+        }
+        Ok(out)
+    }
+
+    /// Phase 6.5.b — host-side byte write. See v48 for rationale.
+    fn write(&self, offset: usize, bytes: &[u8]) -> RuntimeResult<()> {
+        let data = self.inner.data();
+        let size = data.len();
+        if offset.saturating_add(bytes.len()) > size {
+            return Err(RuntimeError::msg(format!(
+                "shared memory write out of bounds: offset={offset} len={} \
+                 data_size_bytes={size}",
+                bytes.len()
+            )));
+        }
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        // SAFETY: see v48 shared_memory.rs::write.
+        unsafe {
+            let dst = (data.as_ptr() as *mut u8).add(offset);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+        }
+        Ok(())
     }
 }
 

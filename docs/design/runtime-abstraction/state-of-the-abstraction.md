@@ -1,6 +1,6 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-08-29.** Consolidation of where the wasmos runtime
+**As of 2026-08-29** (Phase 6.5.b landed). Consolidation of where the wasmos runtime
 abstraction stands, what's proven, what's known-gap, and what the
 next work items are — so a future session can pick up without
 re-reading the whole Phase 6 landing chain.
@@ -40,6 +40,10 @@ wasmos's own conformance suite.
 | Shared memory via `SharedMemoryDescriptor` | 8e | wasm:threads primitives |
 | Pooling allocator + profiling + cache | 8b-d | Advanced wasmtime knobs |
 | Preview3-adjacent Val flavours (Map, Future, Stream, etc.) | 5.3 | Zero unmodelled `Val` variants |
+| `HostCallBuilder` + `method_handler!` macro | 6.4 | Ergonomic per-method registration |
+| `CoreValue` + `ModuleInstance::call_function` | 6.5 | Core-module TypedFunc-style direct call |
+| `CoreImports` + `CoreImportFn` | 6.5.a | Core-module host-provided fn imports |
+| `SharedMemoryImports` + `SharedMemory::read`/`write` | 6.5.b | Shared-memory into core-module linker + host byte access |
 
 ### Architectural infrastructure
 
@@ -47,7 +51,7 @@ wasmos's own conformance suite.
 - `wasmos-runtime-wasmtime-v48` — LTS adapter (wasmtime 48.0.1)
 - `wasmos-runtime-wasmtime-edge` — edge adapter (currently at v48 too; bumps first when 49 ships)
 - `wasmos-runtime-select` — feature-gated one-adapter-at-a-time selector
-- `wasmos-runtime-conformance` — 47 checks; runs against every adapter
+- `wasmos-runtime-conformance` — 53 checks; runs against every adapter
 - `wasmos-runtime-differential` — asserts LTS + edge agree check-by-check
 - `wasmos-runtime-dep-check` — CI enforcement of the runtime-abstraction dep graph
 - `wasmos-runtime-cli` — operator binary (info / run / conform)
@@ -71,7 +75,7 @@ Three layers of proof:
 1. **Adapter unit tests** — Val ↔ Value marshal, cross-store guards,
    resource creation/rep-recovery. Run under `cargo test -p
    wasmos-runtime-wasmtime-v48`.
-2. **Wasmos-native conformance** (47 checks) — cargo-component
+2. **Wasmos-native conformance** (53 checks) — cargo-component
    fixture drives real guests through the abstraction. New:
    `drive_provider_round_trips_host_resource_via_hostimports`
    exercises the full compose-style host-resource round-trip
@@ -142,15 +146,22 @@ class Phase 6.2.b.3 caught (round-trip parallel-map broken by
 per-lift handle_id changes) has both a fix and standing coverage.
 No open primitive requests.
 
-### Core-module consumers (Girder-specific)
+### Core-module consumers (Girder-specific) — CLOSED
 
-Girder's shared-region TVM path uses `wasmtime::Module` + `wasmtime::
-TypedFunc<(i64,i64), i64>` for direct core-module calls. Wasmos has
-`Runtime::compile_module` returning `CompiledModule`, but the
-Instance surface is component-model-focused (`call_export` marshals
-via `Value`). Missing: **core-module TypedFunc-style direct call
-primitive** — e.g. `Instance::call_typed_i64(name, i64, i64) -> i64`
-or a generic strongly-typed dispatch primitive.
+All three primitive gaps that blocked girder migration have landed:
+
+1. **Phase 6.5** — `ModuleInstance::call_function(name, &[CoreValue])`
+   for direct core-module calls (the TypedFunc-shaped primitive).
+2. **Phase 6.5.a** — `CoreImports` + `CoreImportFn` for host-provided
+   fn imports on core modules.
+3. **Phase 6.5.b** — `SharedMemoryImports` + `SharedMemory::read` /
+   `SharedMemory::write` for feeding a shared region into a core
+   module's `(import "env" "mem" (memory ... shared))` + reading/
+   writing bytes on it from the host side.
+
+Together these give girder every primitive its wasmtime path uses.
+Consumer-side refactor (per Phase 4.6.a G2 disposition + the girder
+team's schedule) is the remaining work — not blocked by wasmos.
 
 ### Consumer-ergonomics (nice-to-have)
 
@@ -231,10 +242,15 @@ Ordered by user-visible value / bounded-ness:
 3. **Phase 6.2.d.2** — ducklink ExtensionStoreState migration. 6-9
    sessions of focused work; own workstream.
 4. **Phase 6.2.e** — sqlink async migration. Similar scope.
-5. **HostCall builder / macro** — abstraction ergonomics. Would
-   reduce 6.2.d.2 cost. 1-2 sessions.
-6. **Core-module TypedFunc primitive** — unblocks girder migration.
-   1-2 sessions.
+5. **HostImports proc-macro** — a `#[wasmos::host_iface]` that
+   generates a HostCall impl from a Rust trait, similar to wit-
+   bindgen but for the abstraction. Would dramatically reduce
+   6.2.d.2 migration cost (24 interfaces × N methods). 1-2 sessions.
+   HostCall builder + macro landed at 6.4; only the proc-macro
+   layer remains.
+6. **Girder consumer-side migration** — all wasmos-side primitives
+   landed (6.5, 6.5.a, 6.5.b). The migration is now the girder
+   team's schedule per Phase 4.6.a G2 disposition.
 7. **WAMR adapter** — different runtime validation. Weeks of work;
    own workstream.
 
