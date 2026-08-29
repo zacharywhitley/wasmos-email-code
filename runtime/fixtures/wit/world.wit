@@ -65,9 +65,14 @@
 ///     inputs. Covers `Value::{S8, S16, S64, U16, U64, F32}`
 ///     — the last uncovered primitive Value variants.
 ///
-/// Additional exports (resources) land later phases as workloads
-/// justify — same grow-per-consumer discipline the `Runtime`
-/// trait itself follows.
+///   - `resource counter` + `make-counter(initial: s32) ->
+///     counter`, `counter.value() -> s32`, `counter.increment()
+///     -> s32`, and `sum-counters(a: counter, b: counter) ->
+///     s32` (single-consume; each arg is dropped after read).
+///     Exercises [`Value::Resource`] on both argument and return
+///     sides through `Instance::call_export` — the ADR-0029
+///     Phase 5.2 API growth that completed the primitive+compound
+///     Value coverage.
 package wasmos:runtime-fixture-add;
 
 /// The fixture world.
@@ -105,4 +110,22 @@ world adder {
     export area: func(s: shape) -> f64;
     export describe-day: func(day: weekday) -> tuple<u8, char, bool>;
     export mix-numeric: func(a: s8, b: s16, c: s64, d: u16, e: u64, f: f32) -> tuple<s64, f32>;
+
+    /// Phase 5.2 resource surface. Exported as an interface so the
+    /// resource is GUEST-exported (host receives handles), not
+    /// guest-imported. `make-counter` returns a
+    /// `resource counter` handle; `sum-counters` consumes two
+    /// (single-shot per the WIT resource-passing convention).
+    /// See docs/design/runtime-abstraction/phase-5-2-resource-value-and-fixture.md
+    /// for the R2 store-id + handle-id round-trip on the host
+    /// side.
+    export counters: interface {
+        resource counter {
+            constructor(initial: s32);
+            value: func() -> s32;
+            increment: func() -> s32;
+        }
+        make-counter: func(initial: s32) -> counter;
+        sum-counters: func(a: counter, b: counter) -> s32;
+    }
 }

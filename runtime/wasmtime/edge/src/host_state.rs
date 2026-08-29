@@ -7,13 +7,30 @@
 //!
 //! This type is `pub(crate)` — it never leaves the adapter.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use wasmos_runtime_api::RuntimeResult;
 use wasmos_runtime_api::config::ExecutionLimits;
 use wasmos_runtime_api::wasi::WasiEnvironment;
+use wasmtime::component::ResourceAny;
 use wasmtime_wasi::{FsPerms, ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::error::internal;
+
+/// Per-adapter atomic counter used to assign a fresh `store_id` to
+/// each `AdapterHostState`. Ensures cross-store collision safety
+/// for `Value::Resource { store_id, handle_id }` marshalling — a
+/// resource handle carrying `store_id = N` marshalled into a
+/// different store's call gets a clean store-id mismatch rather
+/// than a use-after-free.
+///
+/// Starts at 0; the first store gets `store_id = 0`. Wraparound is
+/// astronomical (2^64 stores per process); the counter is intentionally
+/// not persisted across process restarts since a resource handle
+/// crossing a process boundary is a bug anyway.
+static NEXT_STORE_ID: AtomicU64 = AtomicU64::new(0);
 
 /// The `T` in `wasmtime::Store<T>` for every instance this adapter
 /// creates. Carries the WASI context + resource table + the
@@ -37,6 +54,26 @@ pub(crate) struct AdapterHostState {
     pub(crate) http: WasiHttpCtx,
     pub(crate) table: ResourceTable,
     pub(crate) limits: ExecutionLimits,
+
+    // Phase 5.2 — resource-value round-trip state.
+    /// Unique per-store identity, assigned from a monotonic atomic
+    /// counter at build time. Every `Value::Resource { store_id,
+    /// handle_id }` emitted by this store's marshal path carries
+    /// this id; a `Value::Resource` marshalled INTO the store with
+    /// a different `store_id` is rejected as a cross-store misuse.
+    pub(crate) store_id: u64,
+    /// Adapter-owned lookup for host-visible resources. Populated
+    /// when a `wasmtime::component::Val::Resource(ResourceAny)` gets
+    /// lifted to a portable `Value::Resource` in the marshal path;
+    /// consumed (single-shot) when a `Value::Resource` is lowered
+    /// back to a `Val::Resource`. Consuming removes the entry;
+    /// re-consumption returns the missing-id error, giving
+    /// clones-of-a-consumed-Value a clean rejection instead of a
+    /// use-after-free.
+    pub(crate) resources: HashMap<u64, ResourceAny>,
+    /// Monotonic per-store counter feeding fresh `handle_id`s for
+    /// entries pushed into `resources`.
+    pub(crate) next_handle_id: u64,
 }
 
 impl AdapterHostState {
@@ -57,7 +94,34 @@ impl AdapterHostState {
             http: WasiHttpCtx::new(),
             table: ResourceTable::new(),
             limits,
+            store_id: NEXT_STORE_ID.fetch_add(1, Ordering::Relaxed),
+            resources: HashMap::new(),
+            next_handle_id: 0,
         })
+    }
+
+    /// Phase 5.2 — register a wasmtime resource handle in the
+    /// per-store table and return the `(store_id, handle_id)` pair
+    /// the marshal path emits as `Value::Resource`. Fresh id from
+    /// the monotonic counter each call — no reuse until wraparound
+    /// (2^64 handles per store lifetime, i.e. never in practice).
+    pub(crate) fn register_resource(&mut self, ra: ResourceAny) -> (u64, u64) {
+        let id = self.next_handle_id;
+        self.next_handle_id += 1;
+        self.resources.insert(id, ra);
+        (self.store_id, id)
+    }
+
+    /// Phase 5.2 — single-consume take of a resource by (store_id,
+    /// handle_id). Returns `None` on either store-id mismatch or
+    /// missing handle-id — the caller translates this into a clean
+    /// `RuntimeError::Internal` naming the cross-store or double-
+    /// consume error, not a UAF.
+    pub(crate) fn take_resource(&mut self, store_id: u64, handle_id: u64) -> Option<ResourceAny> {
+        if store_id != self.store_id {
+            return None;
+        }
+        self.resources.remove(&handle_id)
     }
 }
 

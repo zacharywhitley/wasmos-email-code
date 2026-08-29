@@ -41,6 +41,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     area_round_trips_variant_arms_with_scalar_and_tuple_payloads(runtime, report).await;
     describe_day_round_trips_enum_char_u8_and_bool_primitives(runtime, report).await;
     mix_numeric_round_trips_remaining_integer_and_float_widths(runtime, report).await;
+    counter_resource_round_trips_construct_call_and_consume(runtime, report).await;
 }
 
 /// Locate the built fixture wasm. `None` when the wasm hasn't been
@@ -1189,6 +1190,258 @@ async fn mix_numeric_round_trips_remaining_integer_and_float_widths<R: Runtime>(
     };
     report.record(
         "cargo_component_fixture.mix_numeric_round_trips_remaining_integer_and_float_widths",
+        outcome,
+    );
+}
+
+/// Exercises the abstraction's Phase 5.2 `Value::Resource`
+/// marshalling by round-tripping guest-exported `counter`
+/// handles through `Instance::call_export`. Both directions
+/// (host receives the constructed handle, then passes two
+/// handles back) get covered.
+///
+/// Sub-cases in one instantiation:
+///
+///   1. `counters.make-counter(10)` returns
+///      `Value::Resource { store_id, handle_id }`.
+///   2. `counters.[method]counter.value` on that handle returns
+///      `Value::S32(10)`.
+///
+///      NOTE: the method-invocation path is out of scope for
+///      this landing — `Instance::call_export` invokes free
+///      functions on interfaces, not resource methods. Method
+///      dispatch through `call_export` would need a separate
+///      export naming convention (e.g. "counters#counter.value"
+///      via typed-call machinery) that today's dynamic-invoke
+///      surface doesn't expose. So this check exercises the
+///      make/sum path only — enough to prove Value::Resource
+///      marshals in both directions.
+///
+///   3. `counters.make-counter(32)` returns a SECOND
+///      Value::Resource with a distinct handle_id.
+///   4. `counters.sum-counters(a, b)` consumes both handles
+///      and returns `Value::S32(42)`. The single-consume
+///      semantics on the host side means the handles are
+///      dropped from `state.resources` when marshalled INTO
+///      the call; re-passing either handle after this would
+///      trip the "not registered" error.
+async fn counter_resource_round_trips_construct_call_and_consume<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let Some(path) = fixture_wasm_path() else {
+        report.record(
+            "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+            Outcome::Skipped(
+                "fixture wasm not on disk. Build it with: `cargo component build -p \
+                 wasmos-runtime-fixture-add --release`."
+                    .to_string(),
+            ),
+        );
+        return;
+    };
+
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => Bytes::from(b),
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+                Outcome::Failed(format!(
+                    "failed to read fixture wasm at {}: {e}",
+                    path.display(),
+                )),
+            );
+            return;
+        }
+    };
+
+    let compiled = match runtime
+        .compile_component(
+            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            CompileOptions::default(),
+        )
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+                Outcome::Failed(format!("compile_component failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    let mut instance = match runtime
+        .instantiate(&compiled, ExecutionContext::new())
+        .await
+    {
+        Ok(i) => i,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+                Outcome::Failed(format!("instantiate failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    // Sub-case 1: build the first counter. Export naming for
+    // interface fns is "counters#make-counter" — the # separates
+    // the interface name from the function.
+    let first = match instance
+        .call_export("counters#make-counter", &[Value::S32(10)])
+        .await
+    {
+        Ok(vals) => match vals.as_slice() {
+            [Value::Resource { store_id, handle_id }] => (*store_id, *handle_id),
+            [other] => {
+                report.record(
+                    "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+                    Outcome::Failed(format!(
+                        "make-counter(10) returned {other:?}, expected Value::Resource"
+                    )),
+                );
+                return;
+            }
+            other => {
+                report.record(
+                    "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+                    Outcome::Failed(format!("make-counter returned {other:?}")),
+                );
+                return;
+            }
+        },
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+                Outcome::Failed(format!("call_export('counters#make-counter', 10) failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    // Sub-case 2: build the second counter — verify the handle_id
+    // increments so the two handles are distinguishable.
+    let second = match instance
+        .call_export("counters#make-counter", &[Value::S32(32)])
+        .await
+    {
+        Ok(vals) => match vals.as_slice() {
+            [Value::Resource { store_id, handle_id }] => {
+                if *store_id != first.0 {
+                    report.record(
+                        "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+                        Outcome::Failed(format!(
+                            "second counter has store_id {} but first had {} — same store must \
+                             use same store_id",
+                            store_id, first.0
+                        )),
+                    );
+                    return;
+                }
+                if *handle_id == first.1 {
+                    report.record(
+                        "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+                        Outcome::Failed(format!(
+                            "second counter has handle_id {} — must be distinct from first",
+                            handle_id
+                        )),
+                    );
+                    return;
+                }
+                (*store_id, *handle_id)
+            }
+            other => {
+                report.record(
+                    "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+                    Outcome::Failed(format!("second make-counter returned {other:?}")),
+                );
+                return;
+            }
+        },
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+                Outcome::Failed(format!("second make-counter failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    // Sub-case 3: pass both handles back. sum-counters consumes
+    // them (single-shot per WIT resource-passing) and returns the
+    // sum. host-side: value_to_wasmtime removes the handles from
+    // state.resources.
+    let sum = match instance
+        .call_export(
+            "counters#sum-counters",
+            &[
+                Value::Resource { store_id: first.0, handle_id: first.1 },
+                Value::Resource { store_id: second.0, handle_id: second.1 },
+            ],
+        )
+        .await
+    {
+        Ok(vals) => match vals.as_slice() {
+            [Value::S32(n)] => *n,
+            other => {
+                report.record(
+                    "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+                    Outcome::Failed(format!(
+                        "sum-counters returned {other:?}, expected Value::S32(_)"
+                    )),
+                );
+                return;
+            }
+        },
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+                Outcome::Failed(format!("sum-counters failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    if sum != 42 {
+        report.record(
+            "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+            Outcome::Failed(format!("sum-counters(10, 32) = {sum}, expected 42")),
+        );
+        return;
+    }
+
+    // Sub-case 4: re-passing a consumed handle must fail cleanly
+    // (double-consume rejection). The first counter's handle_id
+    // was removed from state.resources by the sum-counters call;
+    // trying to sum with it again should return an error.
+    let outcome = match instance
+        .call_export(
+            "counters#sum-counters",
+            &[
+                Value::Resource { store_id: first.0, handle_id: first.1 },
+                Value::Resource { store_id: second.0, handle_id: second.1 },
+            ],
+        )
+        .await
+    {
+        Ok(vals) => Outcome::Failed(format!(
+            "double-consume of a resource handle should have errored, got {vals:?}"
+        )),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("not registered") {
+                Outcome::Passed
+            } else {
+                Outcome::Failed(format!(
+                    "expected 'not registered' error on double-consume, got: {msg}"
+                ))
+            }
+        }
+    };
+    report.record(
+        "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
         outcome,
     );
 }

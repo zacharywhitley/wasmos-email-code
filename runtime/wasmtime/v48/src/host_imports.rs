@@ -74,14 +74,20 @@ pub(crate) fn wire_host_imports(
             linker_iface
                 .func_new_async(
                     &method.clone(),
-                    move |_store, _ty, wt_args: &[Val], wt_results: &mut [Val]| {
+                    move |mut store, _ty, wt_args: &[Val], wt_results: &mut [Val]| {
                         let handler = Arc::clone(&handler);
                         let method = method.clone();
 
                         // Lift args synchronously so a marshalling
                         // failure surfaces without needing to await.
-                        let lifted: Result<Vec<Value>, RuntimeError> =
-                            wt_args.iter().map(wasmtime_to_value).collect();
+                        // Phase 5.2 — the marshal fns now need
+                        // &mut AdapterHostState (for Value::Resource
+                        // registration). store.data_mut() gives us
+                        // that; non-resource args ignore it.
+                        let lifted: Result<Vec<Value>, RuntimeError> = wt_args
+                            .iter()
+                            .map(|v| wasmtime_to_value(v, store.data_mut()))
+                            .collect();
 
                         Box::new(async move {
                             let args = lifted.map_err(|e| {
@@ -102,7 +108,7 @@ pub(crate) fn wire_host_imports(
                                 )));
                             }
                             for (i, v) in out.into_iter().enumerate() {
-                                let wt = value_to_wasmtime(&v).map_err(|e| {
+                                let wt = value_to_wasmtime(&v, store.data_mut()).map_err(|e| {
                                     wasmtime::Error::msg(format!(
                                         "host return marshalling failed: {e}"
                                     ))

@@ -150,5 +150,48 @@ mod component {
         }
     }
 
+    // Phase 5.2 — guest-side impl of the `counters` interface's
+    // exported resource. Wasm is single-threaded per instance, so
+    // Cell<i32> is enough for the shared-mutable-state contract
+    // methods have (`&self` receivers + increment mutates).
+    pub struct CounterImpl {
+        value: std::cell::Cell<i32>,
+    }
+
+    impl bindings::exports::counters::GuestCounter for CounterImpl {
+        fn new(initial: i32) -> Self {
+            CounterImpl { value: std::cell::Cell::new(initial) }
+        }
+
+        fn value(&self) -> i32 {
+            self.value.get()
+        }
+
+        fn increment(&self) -> i32 {
+            let v = self.value.get().wrapping_add(1);
+            self.value.set(v);
+            v
+        }
+    }
+
+    impl bindings::exports::counters::Guest for Component {
+        type Counter = CounterImpl;
+
+        fn make_counter(initial: i32) -> bindings::exports::counters::Counter {
+            bindings::exports::counters::Counter::new(CounterImpl {
+                value: std::cell::Cell::new(initial),
+            })
+        }
+
+        fn sum_counters(
+            a: bindings::exports::counters::Counter,
+            b: bindings::exports::counters::Counter,
+        ) -> i32 {
+            let av = a.get::<CounterImpl>().value.get();
+            let bv = b.get::<CounterImpl>().value.get();
+            av.wrapping_add(bv)
+        }
+    }
+
     bindings::export!(Component with_types_in bindings);
 }

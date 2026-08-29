@@ -9,13 +9,15 @@
 //! ## Scope
 //!
 //! Phase 1c models the scalar + collection variants that appear in
-//! Phase 0 inventory sites. Resource values ([`crate::Resource`],
-//! [`crate::ResourceAny`]) are represented as their own separate
-//! types; a resource-carrying [`Value`] variant is deferred until a
-//! workload actually needs it end-to-end through
-//! [`crate::Instance::call_export`]. Flags-as-bitset optimisation
-//! (wasmtime uses `Vec<String>` too) is intentional — the wire
-//! shape is stable across adapters.
+//! Phase 0 inventory sites. Resource values landed at Phase 5.2 as
+//! [`Value::Resource { store_id, handle_id }`] — id-mediated
+//! indirection, per the R2 design at
+//! `docs/design/runtime-abstraction/phase-5-2-resource-value-and-fixture.md`.
+//! [`crate::Resource<T>`] and [`crate::ResourceAny`] remain as
+//! standalone types for typed handle work outside the call_export
+//! marshal path. Flags-as-bitset optimisation (wasmtime uses
+//! `Vec<String>` too) is intentional — the wire shape is stable
+//! across adapters.
 //!
 //! ## Numeric widening
 //!
@@ -109,6 +111,47 @@ pub enum Value {
     /// significant, but adapters preserve list order on round-trip
     /// for diff stability.
     Flags(Vec<String>),
+
+    /// WIT `resource`. Opaque handle that pairs an adapter-owned
+    /// per-store `store_id` (from a per-adapter atomic counter) with
+    /// a `handle_id` looked up in the adapter's per-store
+    /// `resource_table: HashMap<u64, ResourceAny>`.
+    ///
+    /// ## Semantics
+    ///
+    /// - **Single-consume.** A `Value::Resource` marshalled INTO a
+    ///   guest call becomes the guest's handle; the adapter removes
+    ///   it from the table. Subsequent uses on the host side see the
+    ///   `handle_id` no longer registered and return
+    ///   `RuntimeError::Internal` naming the double-consume — no
+    ///   use-after-free.
+    /// - **Cross-store rejection.** Handles carry the `store_id` of
+    ///   the adapter that produced them. If a `Value::Resource` is
+    ///   passed to a different adapter (or the same adapter's
+    ///   different instantiation), the store-id check fails cleanly
+    ///   at marshal-back time with a `RuntimeError::Internal`.
+    /// - **Clone-safety.** The variant carries only `u64` fields
+    ///   so `Value` stays `Clone`. Cloning the `Value::Resource`
+    ///   does NOT clone the underlying handle — the store-owned
+    ///   entry stays singular. Two clones can co-exist as long as
+    ///   only one is consumed; the other becomes a stale handle
+    ///   that trips the double-consume rejection on next use.
+    ///
+    /// See ADR-0029 Phase 5.2 design note for the R2 (id-mediated
+    /// indirection) rationale: adapter marshalling stays wasmtime-
+    /// specific inside the adapter, the abstraction's contract is
+    /// primitive-typed, and cross-store misuse is a clean error
+    /// rather than UAF.
+    Resource {
+        /// Which adapter+store owns this handle. Sourced from a
+        /// per-adapter atomic counter incremented at adapter
+        /// construction; cross-process reuse is fine (each process
+        /// starts from a fresh counter).
+        store_id: u64,
+        /// The adapter-side table entry id. Meaningless outside the
+        /// originating adapter's per-store table.
+        handle_id: u64,
+    },
 }
 
 impl Value {
@@ -138,6 +181,7 @@ impl Value {
             Value::Option(_) => "option",
             Value::Result(_) => "result",
             Value::Flags(_) => "flags",
+            Value::Resource { .. } => "resource",
         }
     }
 }

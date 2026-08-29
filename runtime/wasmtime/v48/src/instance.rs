@@ -78,16 +78,46 @@ impl InstanceImpl for WasmtimeInstance {
         name: &str,
         args: &[Value],
     ) -> RuntimeResult<Vec<Value>> {
-        // Look up the export by name. `get_func` returns Option —
-        // None means the export doesn't exist. Surface as
-        // MissingImport per the trait's contract.
-        let func = self.raw.get_func(&mut self.store, name).ok_or_else(|| {
-            RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
-        })?;
+        // Look up the export by name. Two shapes today:
+        //   * "foo"          — a root-level exported function
+        //   * "iface#method" — the `#`-delimited path to a method
+        //                      of an exported interface (Phase 5.2:
+        //                      the `counters#make-counter` shape the
+        //                      resource fixture uses; also the
+        //                      wit-bindgen convention for exports
+        //                      inside interfaces).
+        // `get_func` returns Option — None means the export doesn't
+        // exist. Surface as MissingImport per the trait's contract.
+        let func = if let Some((iface, method)) = name.split_once('#') {
+            let iface_idx = self
+                .raw
+                .get_export_index(&mut self.store, None, iface)
+                .ok_or_else(|| {
+                    RuntimeError::MissingImport(MissingImportError::interface(iface.to_string()))
+                })?;
+            let method_idx = self
+                .raw
+                .get_export_index(&mut self.store, Some(&iface_idx), method)
+                .ok_or_else(|| {
+                    RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
+                })?;
+            self.raw.get_func(&mut self.store, &method_idx).ok_or_else(|| {
+                RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
+            })?
+        } else {
+            self.raw.get_func(&mut self.store, name).ok_or_else(|| {
+                RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
+            })?
+        };
 
         // Lower the Value args into wasmtime component Vals.
-        let wt_args: Vec<wasmtime::component::Val> =
-            args.iter().map(value_to_wasmtime).collect::<Result<Vec<_>, _>>()?;
+        // Phase 5.2 — pass &mut store.data_mut() through so
+        // `Value::Resource { store_id, handle_id }` can single-
+        // consume its entry from the per-store resource table.
+        let mut wt_args: Vec<wasmtime::component::Val> = Vec::with_capacity(args.len());
+        for v in args {
+            wt_args.push(value_to_wasmtime(v, self.store.data_mut())?);
+        }
 
         // Discover the results shape. The dynamic call requires a
         // pre-sized results buffer; use the func's declared return
@@ -105,7 +135,14 @@ impl InstanceImpl for WasmtimeInstance {
         // in Wasmtime's API are now noops and will be removed in the
         // future." Deliberately not called.
 
-        // Lift results back into portable Values.
-        wt_results.iter().map(wasmtime_to_value).collect()
+        // Lift results back into portable Values. Same &mut state
+        // threading — every `Val::Resource(ra)` result registers a
+        // fresh (store_id, handle_id) in the table so the caller
+        // can pass it back later.
+        let mut out = Vec::with_capacity(wt_results.len());
+        for v in &wt_results {
+            out.push(wasmtime_to_value(v, self.store.data_mut())?);
+        }
+        Ok(out)
     }
 }

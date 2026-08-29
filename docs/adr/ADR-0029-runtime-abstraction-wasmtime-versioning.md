@@ -786,6 +786,103 @@ skeleton is:
     runtime.rs — still ~2^63 timer fires unreachable in
     practice, and arithmetic-safe. Same site + fix in both
     adapters.
+  - **Phase 5.2 (2026-08-29): `Value::Resource` API growth +
+    guest-exported resource fixture (executed).** Executes the
+    Phase 5.2 design's R2 (id-mediated) plan.
+
+    `runtime/api/src/value.rs` gained `Value::Resource {
+    store_id, handle_id }` — Clone-safe (two u64 fields), no
+    wasmtime types leak into the API. `Value::kind()` gained the
+    `"resource"` arm. Module doc updated to say the variant
+    landed.
+
+    Adapter (v48 + edge, kept in sync):
+      - `host_state.rs` — `AdapterHostState` gained a
+        per-store `store_id` (from a per-adapter atomic
+        counter), a `resources: HashMap<u64, ResourceAny>`, and
+        `next_handle_id: u64`. Plus `register_resource(ra)` +
+        `take_resource(store_id, handle_id)` methods; the
+        take is single-consume (removes on read).
+      - `value.rs` — `value_to_wasmtime` and `wasmtime_to_value`
+        gained a `&mut AdapterHostState` parameter so nested
+        `Value::Resource` marshals cleanly. `Val::Resource(ra)`
+        → `Value::Resource { store_id, handle_id }` (lift
+        registers in the map); `Value::Resource { … }` →
+        `Val::Resource(ra)` (lower single-consumes, returning
+        `RuntimeError::msg` naming the cross-store or
+        double-consume error on failure).
+      - `instance.rs` — `Instance::call_export` now supports
+        `"iface#method"` syntax alongside `"root_export"`,
+        two-step lookup via `get_export_index(store, Some(iface_idx),
+        method)`. Needed for the fixture's counters#make-counter
+        + counters#sum-counters calls; also matches wit-bindgen's
+        naming convention for exports inside interfaces.
+      - `host_imports.rs` — HostCall marshalling on the
+        registration path uses `store.data_mut()` for the same
+        &mut state threading.
+
+    Fixture:
+      - `runtime/fixtures/wit/world.wit` gained `export
+        counters: interface { resource counter { constructor,
+        value, increment }; make-counter; sum-counters; }`. The
+        interface wrapping was necessary — a `resource` inside
+        a world's top level is IMPORTED (guest calls host);
+        putting it inside an exported interface makes it
+        exported (host receives handles).
+      - `runtime/fixtures/src/lib.rs` — `CounterImpl` with
+        `Cell<i32>` interior mutability; impls of both
+        `exports::counters::GuestCounter` and
+        `exports::counters::Guest for Component`.
+
+    Conformance:
+      - New check
+        `cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume`
+        exercises FOUR sub-cases in one instantiation:
+          1. `counters#make-counter(10)` → `Value::Resource {
+             store_id, handle_id }` — the lift half.
+          2. `counters#make-counter(32)` — second handle,
+             same store_id, distinct handle_id.
+          3. `counters#sum-counters(a, b)` = `Value::S32(42)` —
+             the lower half; both handles single-consumed.
+          4. Re-pass the (now-consumed) handles to
+             sum-counters again — expect
+             `RuntimeError::msg("not registered")`, proving
+             the double-consume guard fires cleanly rather
+             than trapping via UAF.
+
+    Conformance suite: **43 → 44** on both LTS and edge;
+    differential green. **Value-variant coverage is now complete
+    for every WIT type modelled today** — the only remaining
+    gaps in the Value enum are the deferred preview3 surfaces
+    (Map, Future, Stream, ErrorContext, FixedLengthList) that
+    both adapters still reject with `unmodelled`.
+  - **Phase 5.1 (2026-08-29): audit subsystem extracted
+    (executed).** Executes the Phase 5.1 design as one landing
+    (5.1a + 5.1b together). Two new crates:
+    `crates/wasmos-audit-secure-log/` (verbatim move from
+    `src/audit_secure_log.rs`; zero `crate::*` imports at the
+    source) and `crates/wasmos-audit-boot/` (moved from
+    `src/audit_boot.rs` with the public API refactored per the
+    design note — the three SystemConfiguration-taking fns
+    replaced by primitive-taking `resolve_audit_storage_path(body,
+    content_type)`, `resolve_audit_tenant(body, content_type)`,
+    `build_audit_wiring_from_parts(tenant, storage_path)`).
+    Wasmos-runtime keeps the historical `wasmos_runtime::audit_boot`
+    + `wasmos_runtime::audit_secure_log` re-export shims (same
+    pattern as `src/sql.rs`, `src/procedures.rs`,
+    `src/projections.rs`); the SystemConfiguration-taking
+    wrappers stay in the shim as one-line convenience adapters
+    over the extracted primitive-taking API — so
+    `src/bootstrap/mod.rs`'s two `build_audit_wiring(&cfg)` call
+    sites continue to work without touch-up. `wasmos-daemon`
+    migrated to depend on the extracted crates directly (both
+    src and tests) — the actual point of the extraction. No
+    drain effect (wasmos-daemon is already allowlisted per
+    Phase 4.5); the wins are compile-time and reuse for future
+    embedders (audit-only sinks, out-of-repo runtime
+    distributions, CI tools that want SecureLog without booting
+    a runtime). Trigger: user asked to execute the deferred
+    Phase 5+ items after Phase 4.6.a's mechanical-drain close.
   - **Phase 4.6.a (2026-08-28): `wasmos-girder-continuity`
     reclassified — the ADR-0029 mechanical drain is complete.**
     Follows Phase 4.6's external migration plan, picking the G2
