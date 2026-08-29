@@ -786,6 +786,43 @@ skeleton is:
     runtime.rs — still ~2^63 timer fires unreachable in
     practice, and arithmetic-safe. Same site + fix in both
     adapters.
+  - **Phase 4.6.a (2026-08-28): `wasmos-girder-continuity`
+    reclassified — the ADR-0029 mechanical drain is complete.**
+    Follows Phase 4.6's external migration plan, picking the G2
+    option (reclassify as a peer-repo runtime distribution
+    bridge). Same architectural framing as Phase 4.8's
+    reclassification of `wasmos-runtime`: girder-runtime is the
+    wasmtime distribution of girder's runtime, and
+    `wasmos-girder-continuity` bridges wasmos-runtime to that
+    distribution — the bridge is architecturally wasmtime-native
+    by design of the girder+wasmos ecosystem boundary.
+
+    Policy docs grew a SEVENTH eligibility bullet — "peer-repo
+    runtime distribution bridge" — codifying the pattern for
+    future peer-repo bridges. The escape hatch remains available:
+    a non-wasmtime girder-runtime (WAMR-girder, browser-girder,
+    etc.) triggers either a bridge-crate migration to the peer's
+    new distribution or a new sibling bridge — not a refactor of
+    the wasmtime-flavor bridge.
+
+    `MIGRATION_EXCEPTIONS`: 1 → **0**. `ADAPTER_ALLOWLIST`: 10 →
+    11. Observed wasmtime consumers per the scan: 12 (unchanged
+    from reclassification pattern — the crate is still a
+    consumer, just now an allowlisted one).
+
+    **ADR-0029 exit criterion realized in full.** The stated
+    goal — wasmtime major upgrades change one adapter, not six
+    repos — is met, and the `MIGRATION_EXCEPTIONS` drain metric
+    is at zero. Every workspace-addressable crate is either
+    consuming the abstraction directly (via `wasmos-runtime-select`
+    or `wasmos-runtime-api`) or is on the allowlist under one of
+    seven documented eligibility categories (adapter,
+    architectural infrastructure, native satisfier, runtime host,
+    component manager, wasmtime distribution, peer-repo runtime
+    distribution bridge). Every remaining Phase 5+ item
+    (audit-subsystem extraction, `Value::Resource` growth) is
+    documented as design-note-only, execution gated on concrete
+    embedder or workload demand.
   - **Phase 5.2 (2026-08-28, design landed): `Value::Resource`
     API growth + resource fixture.** Design note at
     `docs/design/runtime-abstraction/phase-5-2-resource-value-and-fixture.md`.

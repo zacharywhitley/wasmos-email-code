@@ -75,6 +75,25 @@
 //!   a concrete embedder — WAMR, browser, out-of-repo — that
 //!   wants a component manager against `wasmos-runtime-api`.
 //!   Until that trigger fires, this stays here.
+//! - The crate is a *peer-repo runtime distribution bridge* —
+//!   a workspace crate whose sole purpose is to hand off between
+//!   the wasmos runtime distribution and a peer-repo runtime
+//!   distribution (girder, in the only case today). It pulls
+//!   wasmtime transitively through the peer's runtime crate by
+//!   design — the peer team owns the wasmtime commitment for
+//!   their side, and the bridge crate exists precisely to
+//!   bridge our runtime to theirs. Same reclassification
+//!   framing as Phase 4.7.b + 4.8 at the ecosystem-boundary
+//!   scale: if the peer treats their runtime crate as its
+//!   wasmtime distribution (as girder does per Phase 4.6's
+//!   design-note co-visit), the bridge is architecturally
+//!   identical to the other allowlist entries — wasmtime-
+//!   native by design of the ecosystem. Escape hatch: if a
+//!   future non-wasmtime version of the peer's runtime lands
+//!   (WAMR-girder, browser-girder, etc.), the bridge migrates
+//!   to that runtime distribution's abstraction or a peer
+//!   bridge crate is added — not a refactor of the
+//!   wasmtime-flavor bridge.
 //!
 //! Adding for any other reason is an architectural regression the
 //! CI check EXISTS to catch.
@@ -223,6 +242,28 @@ pub const ADAPTER_ALLOWLIST: &[&str] = &[
     // build one against the abstraction (Phase 4-unblocker), not
     // by refactoring the daemon.
     "wasmos-daemon",
+    // Phase 4.6.a peer-repo runtime distribution bridge
+    // (2026-08-28): the wasmos-girder-continuity crate bridges
+    // Chronos's execution lifecycle to girder-runtime's substrate
+    // driver (~700 lines at `crates/wasmos-girder-continuity/`).
+    // Pulls wasmtime transitively via a path dep into a peer-repo
+    // girder-runtime checkout (`../../../girder/crates/girder-runtime`).
+    // Per Phase 4.6's design-note co-visit
+    // (`docs/design/runtime-abstraction/phase-4-6-girder-continuity-migration.md`)
+    // the girder team's Option G2 is the operative framing:
+    // girder-runtime is the wasmtime distribution of girder's
+    // runtime (analogous to Phase 4.8's reclassification of
+    // wasmos-runtime), and the bridge is architecturally
+    // wasmtime-native by design of the girder + wasmos ecosystem
+    // boundary. Same allowlist-eligibility framing as the
+    // other reclassify entries; new module-header bullet
+    // ("peer-repo runtime distribution bridge") added to codify
+    // the pattern for future peer-repo bridges. Escape hatch:
+    // a non-wasmtime girder-runtime (WAMR-girder etc.) triggers
+    // either a bridge-crate migration to the peer's new
+    // distribution or a new sibling bridge — not a refactor
+    // of the wasmtime-flavor bridge.
+    "wasmos-girder-continuity",
     // Future entries:
     // - "wasmos-runtime-wasmtime-native"  when ADR §17 escape hatch lands
 ];
@@ -288,5 +329,11 @@ pub const MIGRATION_EXCEPTIONS: &[&str] = &[
     //     counts. `cargo build -p wasmos-chronos` never built
     //     wasmtime anyway; the previous scan was over-eager.
     //   See `docs/design/runtime-abstraction/phase-4-3-sql-service-extraction.md`.
-    "wasmos-girder-continuity",
+    //
+    // Phase 4.6.a (2026-08-28): `wasmos-girder-continuity` MOVED to
+    // ADAPTER_ALLOWLIST as a peer-repo runtime distribution bridge —
+    // see the adjacent block above for the ecosystem-boundary
+    // rationale + design-note co-visit reference. This entry list
+    // is now EMPTY of workspace-addressable exceptions; every
+    // ADR-0029 exit-criterion drain is complete.
 ];

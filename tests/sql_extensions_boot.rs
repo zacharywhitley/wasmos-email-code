@@ -120,7 +120,12 @@ fn boot_with_one_placeholder_extension_tracks_it() {
     let ext_path = write_stub_wasm("wasmos-9c2a-boot-one.wasm");
     let inst = ExtensionInstance::load(&ext_path, ExtensionConfig::default())
         .expect("load placeholder");
-    let svc = SqlService::with_extensions(vec![inst]).expect("open sql service");
+    // Phase 4.3.a: SqlService now holds `Vec<Arc<dyn SqlExtensionLifecycle>>`
+    // (wasmos-sql's portable trait); ExtensionInstance impls it.
+    let svc = SqlService::with_extensions(vec![
+        std::sync::Arc::new(inst) as std::sync::Arc<dyn wasmos_sql::SqlExtensionLifecycle>,
+    ])
+    .expect("open sql service");
     let _ = std::fs::remove_file(&ext_path);
 
     assert_eq!(svc.extensions_len(), 1);
@@ -143,7 +148,10 @@ fn register_extension_and_install_lands_the_same_way() {
     let inst = ExtensionInstance::load(&ext_path, ExtensionConfig::default())
         .expect("load placeholder");
     let mut svc = SqlService::new().expect("open sql service");
-    svc.register_extension(inst);
+    // Phase 4.3.a: register_extension takes Arc<dyn SqlExtensionLifecycle>.
+    svc.register_extension(
+        std::sync::Arc::new(inst) as std::sync::Arc<dyn wasmos_sql::SqlExtensionLifecycle>,
+    );
     assert_eq!(svc.extensions_len(), 1);
     svc.install_extensions().expect("install stub");
     let _ = std::fs::remove_file(&ext_path);
