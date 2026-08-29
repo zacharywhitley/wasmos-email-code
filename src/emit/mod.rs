@@ -1219,8 +1219,23 @@ mod tests {
         pub const BEGIN_HOST_IMPORT_SUBTASK: &str = "beginHostImportSubtask";
 
         // ── Cluster D: Scheduler intrinsic methods (async-only) ──────
+        //    Batch 52 (Cluster J) extends the four batch-27 originals
+        //    with the four remaining waitable-set method surface bare
+        //    identifiers. Together with `INTRINSIC_WAITABLE_SET_NEW`
+        //    (batch 27), the five Cluster-J bare needles cover the full
+        //    `waitableSet*` / `waitableJoin` method surface asserted
+        //    absent on the sync-only fixture-03 shape by witness B
+        //    (`p3_c6b_scheduler_intrinsic_methods_absent_for_sync_fixture_shape`).
+        //    Naming per batch-27 Cluster D convention: `INTRINSIC_*` for
+        //    bare method identifiers (SIG counterparts live in
+        //    `async_present_catalog` Cluster J).
+        //    See docs/design-async-phase-c-cluster-j-waitable-set-methods.md.
         pub const INTRINSIC_TASK_RETURN: &str = "taskReturn(...values)";
         pub const INTRINSIC_WAITABLE_SET_NEW: &str = "waitableSetNew";
+        pub const INTRINSIC_WAITABLE_SET_DROP: &str = "waitableSetDrop";
+        pub const INTRINSIC_WAITABLE_JOIN: &str = "waitableJoin";
+        pub const INTRINSIC_WAITABLE_SET_WAIT: &str = "waitableSetWait";
+        pub const INTRINSIC_WAITABLE_SET_POLL: &str = "waitableSetPoll";
         pub const INTRINSIC_SUBTASK_DROP: &str = "subtaskDrop";
         pub const INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY: &str = "errorContextNewFromMemory";
 
@@ -1311,9 +1326,14 @@ mod tests {
             CLASS_SCHEDULER,
             PACK_SUBTASK_RESULT,
             BEGIN_HOST_IMPORT_SUBTASK,
-            // D
+            // D — batch 27 originals + batch 52 (Cluster J) waitable-set
+            //     method surface completion (bare identifiers).
             INTRINSIC_TASK_RETURN,
             INTRINSIC_WAITABLE_SET_NEW,
+            INTRINSIC_WAITABLE_SET_DROP,
+            INTRINSIC_WAITABLE_JOIN,
+            INTRINSIC_WAITABLE_SET_WAIT,
+            INTRINSIC_WAITABLE_SET_POLL,
             INTRINSIC_SUBTASK_DROP,
             INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
             // E
@@ -1556,6 +1576,31 @@ mod tests {
             MAKE_WRITABLE_STREAM, WAITABLES_BANNER_TEXT,
         };
 
+        // ── Cluster J (batch 52) — Waitable-set method surface
+        //    signatures. Five prelude-inlined SIG forms that
+        //    `p3_c6b_scheduler_intrinsic_methods_defined_in_prelude_for
+        //    _async_shape` (witness A) asserts PRESENT on async-shape
+        //    preludes. Paren-form naming per `INTRINSIC_TASK_RETURN`
+        //    precedent (batch 27) — the SIG constant carries the exact
+        //    method signature as emitted in `src/marshal.rs`
+        //    `JS_P3_SCHEDULER` (`:2434-2460`). The sync counterparts
+        //    are the five Cluster-D `INTRINSIC_WAITABLE_*` bare needles;
+        //    each bare ⊂ its SIG yields five SYNC_IN_ASYNC cross-cat
+        //    rows (see CROSS_CATALOG_PAIRS Cluster-J block). Witness A
+        //    stays UNENROLLED in `ASYNC_PRESENT_WITNESS_NAMES` — this
+        //    cluster lands as a catalog-birth SIG drift-anchor per the
+        //    batch-33 Cluster G precedent; enrollment defers to a
+        //    hypothetical Cluster N per scout §10 Q6.
+        //    See docs/design-async-phase-c-cluster-j-waitable-set-methods.md.
+        pub const INTRINSIC_WAITABLE_SET_NEW_SIG: &str = "waitableSetNew()";
+        pub const INTRINSIC_WAITABLE_SET_DROP_SIG: &str = "waitableSetDrop(setHandle)";
+        pub const INTRINSIC_WAITABLE_JOIN_SIG: &str =
+            "waitableJoin(setHandle, waitableHandle)";
+        pub const INTRINSIC_WAITABLE_SET_WAIT_SIG: &str =
+            "async waitableSetWait(setHandle, dstPtr, cancellable)";
+        pub const INTRINSIC_WAITABLE_SET_POLL_SIG: &str =
+            "waitableSetPoll(setHandle, dstPtr, cancellable)";
+
         /// The complete canonical catalog. Any new async-present-
         /// required string must land here before any witness may assert
         /// against it. Order is groupwise (A→H) but not load-bearing.
@@ -1621,6 +1666,15 @@ mod tests {
             MAKE_READABLE_STREAM,
             MAKE_WRITABLE_STREAM,
             WAITABLES_BANNER_TEXT,
+            // J — batch 52 waitable-set method surface signatures.
+            //     Five SIG-form prelude inlines asserted PRESENT by
+            //     witness A (currently unenrolled — SIG drift-anchor
+            //     per batch-33 Cluster G precedent).
+            INTRINSIC_WAITABLE_SET_NEW_SIG,
+            INTRINSIC_WAITABLE_SET_DROP_SIG,
+            INTRINSIC_WAITABLE_JOIN_SIG,
+            INTRINSIC_WAITABLE_SET_WAIT_SIG,
+            INTRINSIC_WAITABLE_SET_POLL_SIG,
         ];
     }
 
@@ -2783,6 +2837,23 @@ mod tests {
 
     #[test]
     fn p3_c6b_scheduler_intrinsic_methods_defined_in_prelude_for_async_shape() {
+        // Batch 52 (Cluster J) — voluntary swap of the five
+        // waitable-set SIG inlines to the Cluster-J catalog constants
+        // (scout §10 Q3). This witness stays UNENROLLED in
+        // `ASYNC_PRESENT_WITNESS_NAMES` per Q6 — the swap is a
+        // drift-anchor pre-stage rather than a rule-4 enforcement
+        // gate. The 11 remaining sibling C6b intrinsic inlines
+        // (`taskReturn`, `taskCancel`, `contextGet`/`contextSet`,
+        // `threadYield`, `subtaskDrop`/`Cancel`, `future*Cancel*`, and
+        // the `errorContext*` pair) belong to a hypothetical future
+        // consolidation cluster (scout §3A + §10 Q1) — out of Cluster
+        // J scope. See docs/design-async-phase-c-cluster-j-waitable
+        // -set-methods.md §6 Group D + §10 Q3.
+        use async_present_catalog::{
+            INTRINSIC_WAITABLE_JOIN_SIG, INTRINSIC_WAITABLE_SET_DROP_SIG,
+            INTRINSIC_WAITABLE_SET_NEW_SIG, INTRINSIC_WAITABLE_SET_POLL_SIG,
+            INTRINSIC_WAITABLE_SET_WAIT_SIG,
+        };
         let js = emit_js(P3_C6B_ASYNC_FIXTURE_WIT, "w");
         for needle in [
             "taskReturn(...values)",
@@ -2790,11 +2861,11 @@ mod tests {
             "contextGet(slot)",
             "contextSet(slot, val)",
             "async threadYield(cancellable)",
-            "waitableSetNew()",
-            "waitableSetDrop(setHandle)",
-            "waitableJoin(setHandle, waitableHandle)",
-            "async waitableSetWait(setHandle, dstPtr, cancellable)",
-            "waitableSetPoll(setHandle, dstPtr, cancellable)",
+            INTRINSIC_WAITABLE_SET_NEW_SIG,
+            INTRINSIC_WAITABLE_SET_DROP_SIG,
+            INTRINSIC_WAITABLE_JOIN_SIG,
+            INTRINSIC_WAITABLE_SET_WAIT_SIG,
+            INTRINSIC_WAITABLE_SET_POLL_SIG,
             "subtaskDrop(handle)",
             "subtaskCancel(handle, async_)",
             "futureCancelRead(readHandle, async_)",
@@ -2813,14 +2884,28 @@ mod tests {
     fn p3_c6b_scheduler_intrinsic_methods_absent_for_sync_fixture_shape() {
         // Batch 27 — needles sourced from sync_invariant_catalog to
         // participate in canonical-drift meta-witness enforcement.
+        // Batch 52 — Cluster J extends the panel from a 4-needle set
+        // (one of five waitable-set methods + three sibling C6b
+        // intrinsics) to an 8-needle set (all five waitable-set methods
+        // + the same three sibling C6b intrinsics), mirroring witness
+        // A's five SIG inlines on the async side. The three sibling
+        // intrinsics (`INTRINSIC_TASK_RETURN`, `INTRINSIC_SUBTASK_DROP`,
+        // `INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY`) stay per scout
+        // §10 Q5 (no sync-side sibling extension beyond Cluster J).
         use sync_invariant_catalog::{
             INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY, INTRINSIC_SUBTASK_DROP,
-            INTRINSIC_TASK_RETURN, INTRINSIC_WAITABLE_SET_NEW,
+            INTRINSIC_TASK_RETURN, INTRINSIC_WAITABLE_JOIN,
+            INTRINSIC_WAITABLE_SET_DROP, INTRINSIC_WAITABLE_SET_NEW,
+            INTRINSIC_WAITABLE_SET_POLL, INTRINSIC_WAITABLE_SET_WAIT,
         };
         let js = emit_js(P3_C6B_SYNC_FIXTURE_WIT, "w");
         for needle in [
             INTRINSIC_TASK_RETURN,
             INTRINSIC_WAITABLE_SET_NEW,
+            INTRINSIC_WAITABLE_SET_DROP,
+            INTRINSIC_WAITABLE_JOIN,
+            INTRINSIC_WAITABLE_SET_WAIT,
+            INTRINSIC_WAITABLE_SET_POLL,
             INTRINSIC_SUBTASK_DROP,
             INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
         ] {
@@ -9159,7 +9244,7 @@ mod tests {
     /// Expected size of `sync_invariant_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_CATALOG_LEN: usize = 36;
+    const EXPECTED_CATALOG_LEN: usize = 40;
 
     #[test]
     fn p3_sync_only_invariant_catalog_meta_witness() {
@@ -9203,6 +9288,11 @@ mod tests {
             cat::BEGIN_HOST_IMPORT_SUBTASK,
             cat::INTRINSIC_TASK_RETURN,
             cat::INTRINSIC_WAITABLE_SET_NEW,
+            // Batch 52 — Cluster J bare identifiers extend batch-27 Cluster D.
+            cat::INTRINSIC_WAITABLE_SET_DROP,
+            cat::INTRINSIC_WAITABLE_JOIN,
+            cat::INTRINSIC_WAITABLE_SET_WAIT,
+            cat::INTRINSIC_WAITABLE_SET_POLL,
             cat::INTRINSIC_SUBTASK_DROP,
             cat::INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
             cat::ERROR_CONTEXT_NEW_MSG,
@@ -9313,7 +9403,7 @@ mod tests {
     /// Expected size of `async_present_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 42;
+    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 47;
 
     #[test]
     fn p3_async_present_catalog_meta_witness() {
@@ -9401,6 +9491,12 @@ mod tests {
             cat::MAKE_READABLE_STREAM,
             cat::MAKE_WRITABLE_STREAM,
             cat::WAITABLES_BANNER_TEXT,
+            // Batch 52 — Cluster J waitable-set method surface SIGs.
+            cat::INTRINSIC_WAITABLE_SET_NEW_SIG,
+            cat::INTRINSIC_WAITABLE_SET_DROP_SIG,
+            cat::INTRINSIC_WAITABLE_JOIN_SIG,
+            cat::INTRINSIC_WAITABLE_SET_WAIT_SIG,
+            cat::INTRINSIC_WAITABLE_SET_POLL_SIG,
         ] {
             assert!(
                 cat::ALL.contains(&c),
@@ -9515,7 +9611,7 @@ mod tests {
     /// any documented cross-catalog pair addition — this is the
     /// compile-time-ish gate that flags an unintentional table-row
     /// drop.
-    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 48;
+    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 53;
 
     /// The complete canonical table of cross-catalog relations.
     /// Grouped by underlying identifier (documentation order); the
@@ -9999,6 +10095,57 @@ mod tests {
             async_value: async_present_catalog::WAITABLES_BANNER_TEXT,
             relation: CrossCatalogRelation::Equal,
         },
+        // ── Cluster J (batch 52): 5 rows — all SYNC_IN_ASYNC. Each of
+        //    the five Cluster-D bare identifiers (`INTRINSIC_WAITABLE_*`)
+        //    is a proper substring of its Cluster-J SIG counterpart
+        //    (`INTRINSIC_WAITABLE_*_SIG`). Scout §5 intra-cluster
+        //    substring pre-scan (bare×bare, SIG×SIG, bare×SIG) surfaced
+        //    exactly these 5 relations — 0 EQUAL, 0 ASYNC_IN_SYNC.
+        //    Cross-cluster pre-scan against every existing sync × async
+        //    needle likewise clean (`waitable` prefix appears only in
+        //    the class/WK decls whose `W` is uppercase — no case-
+        //    sensitive substring hit). See
+        //    docs/design-async-phase-c-cluster-j-waitable-set-methods.md §5.
+        CrossCatalogPair {
+            identifier: "waitableSetNew",
+            sync_const_name: "INTRINSIC_WAITABLE_SET_NEW",
+            sync_value: sync_invariant_catalog::INTRINSIC_WAITABLE_SET_NEW,
+            async_const_name: "INTRINSIC_WAITABLE_SET_NEW_SIG",
+            async_value: async_present_catalog::INTRINSIC_WAITABLE_SET_NEW_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "waitableSetDrop",
+            sync_const_name: "INTRINSIC_WAITABLE_SET_DROP",
+            sync_value: sync_invariant_catalog::INTRINSIC_WAITABLE_SET_DROP,
+            async_const_name: "INTRINSIC_WAITABLE_SET_DROP_SIG",
+            async_value: async_present_catalog::INTRINSIC_WAITABLE_SET_DROP_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "waitableJoin",
+            sync_const_name: "INTRINSIC_WAITABLE_JOIN",
+            sync_value: sync_invariant_catalog::INTRINSIC_WAITABLE_JOIN,
+            async_const_name: "INTRINSIC_WAITABLE_JOIN_SIG",
+            async_value: async_present_catalog::INTRINSIC_WAITABLE_JOIN_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "waitableSetWait",
+            sync_const_name: "INTRINSIC_WAITABLE_SET_WAIT",
+            sync_value: sync_invariant_catalog::INTRINSIC_WAITABLE_SET_WAIT,
+            async_const_name: "INTRINSIC_WAITABLE_SET_WAIT_SIG",
+            async_value: async_present_catalog::INTRINSIC_WAITABLE_SET_WAIT_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "waitableSetPoll",
+            sync_const_name: "INTRINSIC_WAITABLE_SET_POLL",
+            sync_value: sync_invariant_catalog::INTRINSIC_WAITABLE_SET_POLL,
+            async_const_name: "INTRINSIC_WAITABLE_SET_POLL_SIG",
+            async_value: async_present_catalog::INTRINSIC_WAITABLE_SET_POLL_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
     ];
 
     #[test]
@@ -10106,6 +10253,11 @@ mod tests {
             ("BEGIN_HOST_IMPORT_SUBTASK", sync_invariant_catalog::BEGIN_HOST_IMPORT_SUBTASK),
             ("INTRINSIC_TASK_RETURN", sync_invariant_catalog::INTRINSIC_TASK_RETURN),
             ("INTRINSIC_WAITABLE_SET_NEW", sync_invariant_catalog::INTRINSIC_WAITABLE_SET_NEW),
+            // Batch 52 — Cluster J bare identifiers.
+            ("INTRINSIC_WAITABLE_SET_DROP", sync_invariant_catalog::INTRINSIC_WAITABLE_SET_DROP),
+            ("INTRINSIC_WAITABLE_JOIN", sync_invariant_catalog::INTRINSIC_WAITABLE_JOIN),
+            ("INTRINSIC_WAITABLE_SET_WAIT", sync_invariant_catalog::INTRINSIC_WAITABLE_SET_WAIT),
+            ("INTRINSIC_WAITABLE_SET_POLL", sync_invariant_catalog::INTRINSIC_WAITABLE_SET_POLL),
             ("INTRINSIC_SUBTASK_DROP", sync_invariant_catalog::INTRINSIC_SUBTASK_DROP),
             (
                 "INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY",
@@ -10263,6 +10415,27 @@ mod tests {
             ("MAKE_READABLE_STREAM", async_present_catalog::MAKE_READABLE_STREAM),
             ("MAKE_WRITABLE_STREAM", async_present_catalog::MAKE_WRITABLE_STREAM),
             ("WAITABLES_BANNER_TEXT", async_present_catalog::WAITABLES_BANNER_TEXT),
+            // Batch 52 — Cluster J waitable-set method surface SIGs.
+            (
+                "INTRINSIC_WAITABLE_SET_NEW_SIG",
+                async_present_catalog::INTRINSIC_WAITABLE_SET_NEW_SIG,
+            ),
+            (
+                "INTRINSIC_WAITABLE_SET_DROP_SIG",
+                async_present_catalog::INTRINSIC_WAITABLE_SET_DROP_SIG,
+            ),
+            (
+                "INTRINSIC_WAITABLE_JOIN_SIG",
+                async_present_catalog::INTRINSIC_WAITABLE_JOIN_SIG,
+            ),
+            (
+                "INTRINSIC_WAITABLE_SET_WAIT_SIG",
+                async_present_catalog::INTRINSIC_WAITABLE_SET_WAIT_SIG,
+            ),
+            (
+                "INTRINSIC_WAITABLE_SET_POLL_SIG",
+                async_present_catalog::INTRINSIC_WAITABLE_SET_POLL_SIG,
+            ),
         ];
 
         // Sanity-check that the reverse-map enumerations match each
