@@ -1186,6 +1186,34 @@ mod tests {
         pub const MAKE_READABLE_STREAM: &str = "_makeReadableStream";
         pub const MAKE_WRITABLE_STREAM: &str = "_makeWritableStream";
         pub const WAITABLES_BANNER_TEXT: &str = "Phase C P3 waitables";
+
+        // ── Cluster K (batch 53) — Error-context payload helpers. The
+        //    three JS_P3_WAITABLES-scoped payload-marshaling helpers
+        //    (`_bridgeErrorContext`, `_copyListOfErrorContext`,
+        //    `_liftListOfErrorContext`) live in the same const as the
+        //    Cluster I accessors but at a different call-site scope —
+        //    they are the payload-marshaling helpers, not the endpoint
+        //    accessor stubs. Sync catalog asserts ABSENCE on sync-only
+        //    fixture-03-shape (via the batch-48 Cluster I
+        //    `p3_waitables_prelude_absent_for_fixture_03_shape` witness,
+        //    extended this same commit per scout §10 Q3); async catalog
+        //    asserts PRESENCE via witnesses A (already enrolled at
+        //    ASYNC_PRESENT_WITNESS_NAMES) + B (newly enrolled) +
+        //    E (newly enrolled) per scout §10 Q4.
+        //
+        //    All three are byte-identical between the two lanes —
+        //    hoisted here per the batch-30 hoist-at-birth discipline,
+        //    yielding THREE STRUCTURAL EQUAL cross-catalog pairs by
+        //    re-export identity (parallel to the Cluster I five EQUAL
+        //    rows). Scout §5 pre-scan surfaced 0 intra-cluster substring
+        //    pairs (5-char `_copy` vs `_lift` prefixes distinct even
+        //    with shared `ListOfErrorContext` suffix) and 0 cross-cluster
+        //    substring surprises against every existing sync/async needle.
+        //
+        //    See docs/design-async-phase-c-cluster-k-error-context-payload.md.
+        pub const BRIDGE_ERROR_CONTEXT: &str = "_bridgeErrorContext";
+        pub const COPY_LIST_OF_ERROR_CONTEXT: &str = "_copyListOfErrorContext";
+        pub const LIFT_LIST_OF_ERROR_CONTEXT: &str = "_liftListOfErrorContext";
     }
 
     pub(super) mod sync_invariant_catalog {
@@ -1310,6 +1338,21 @@ mod tests {
             MAKE_WRITABLE_STREAM, WAITABLES_BANNER_TEXT,
         };
 
+        // ── Cluster K (batch 53) — Error-context payload helpers. The
+        //    sync-side asserts ABSENCE of the three payload-marshaling
+        //    helpers on sync-only fixture-03-shape via the batch-48
+        //    Cluster I `p3_waitables_prelude_absent_for_fixture_03_shape`
+        //    witness (needle list extended this same commit per scout
+        //    §10 Q3 — EXTEND rather than SPLIT). All three are hoisted
+        //    via `catalog_common` per the batch-30 pattern; the async
+        //    catalog re-exports the same three under the same names —
+        //    THREE STRUCTURAL EQUAL cross-catalog pairs by re-export
+        //    identity.
+        //    See docs/design-async-phase-c-cluster-k-error-context-payload.md.
+        pub use super::catalog_common::{
+            BRIDGE_ERROR_CONTEXT, COPY_LIST_OF_ERROR_CONTEXT, LIFT_LIST_OF_ERROR_CONTEXT,
+        };
+
         /// The complete canonical catalog. Any new sync-forbidden
         /// string must land here before any witness may assert against
         /// it. Order is groupwise (A→H) but not load-bearing.
@@ -1376,6 +1419,13 @@ mod tests {
             MAKE_READABLE_STREAM,
             MAKE_WRITABLE_STREAM,
             WAITABLES_BANNER_TEXT,
+            // K — batch 53 error-context payload helpers (via
+            //     catalog_common re-export; the sync counterpart to the
+            //     extended Cluster I fixture-03-shape absence witness).
+            //     All three are EQUAL both catalogs.
+            BRIDGE_ERROR_CONTEXT,
+            COPY_LIST_OF_ERROR_CONTEXT,
+            LIFT_LIST_OF_ERROR_CONTEXT,
         ];
     }
 
@@ -1601,6 +1651,22 @@ mod tests {
         pub const INTRINSIC_WAITABLE_SET_POLL_SIG: &str =
             "waitableSetPoll(setHandle, dstPtr, cancellable)";
 
+        // ── Cluster K (batch 53) — Error-context payload helpers. The
+        //    async-side asserts PRESENCE of the three payload-marshaling
+        //    helpers on fixture-49-shape via witness A (already enrolled
+        //    at batch 6h; rule-4 refactor forced this same commit),
+        //    witness B (newly enrolled — factory-output on ErrorContext
+        //    arm), and witness E (newly enrolled — factory-output on
+        //    ListOfErrorContext arm). All three are hoisted via
+        //    `catalog_common` per the batch-30 pattern; the sync catalog
+        //    re-exports the same three for its ABSENCE counterpart
+        //    witness — THREE STRUCTURAL EQUAL cross-catalog pairs by
+        //    re-export identity.
+        //    See docs/design-async-phase-c-cluster-k-error-context-payload.md.
+        pub use super::catalog_common::{
+            BRIDGE_ERROR_CONTEXT, COPY_LIST_OF_ERROR_CONTEXT, LIFT_LIST_OF_ERROR_CONTEXT,
+        };
+
         /// The complete canonical catalog. Any new async-present-
         /// required string must land here before any witness may assert
         /// against it. Order is groupwise (A→H) but not load-bearing.
@@ -1675,6 +1741,13 @@ mod tests {
             INTRINSIC_WAITABLE_JOIN_SIG,
             INTRINSIC_WAITABLE_SET_WAIT_SIG,
             INTRINSIC_WAITABLE_SET_POLL_SIG,
+            // K — batch 53 error-context payload helpers (via
+            //     catalog_common re-export). All three are EQUAL both
+            //     catalogs; witnesses A (already enrolled), B, and E
+            //     enrolled/refactored this same commit.
+            BRIDGE_ERROR_CONTEXT,
+            COPY_LIST_OF_ERROR_CONTEXT,
+            LIFT_LIST_OF_ERROR_CONTEXT,
         ];
     }
 
@@ -1723,6 +1796,15 @@ mod tests {
         "p3_c5b_import_wrapper_uses_scheduler_error_context_bridge",
         // Batch 45 — Cluster H scheduler-surface scaffolding presence.
         "p3_scheduler_prelude_emitted_for_fixture_40_shape",
+        // Batch 53 — Cluster K error-context payload helpers. Witness B
+        // (factory-output on ErrorContext arm) + witness E (factory-
+        // output on ListOfErrorContext arm) per scout §10 Q4 minimum
+        // enrollment (B for BRIDGE_ERROR_CONTEXT parity, E for
+        // LIFT_LIST_OF_ERROR_CONTEXT parity). Witness A was already
+        // enrolled at batch 6h — its body needle-refactor lands this
+        // same commit per scout §12 rule-4 compliance requirement.
+        "p3_c6h_element_descriptor_pair_for_prim_error_context_emits_bridge",
+        "p3_c8_runtime_fixup_10_elem_desc_loec_deserialize_replaces_stub",
     ];
 
     #[test]
@@ -2140,8 +2222,18 @@ mod tests {
         // §10 Q6. The pre-existing `_bridgeEndpoint` inline is also
         // routed through `sync_invariant_catalog::BRIDGE_ENDPOINT`
         // per scout §10 Q2 (rule 4 fires on enrollment).
+        //
+        // Batch 53 — Cluster K error-context payload helpers extend
+        // the absence needle list per scout §10 Q3 (EXTEND over SPLIT):
+        // both cluster families assert the same negative-presence over
+        // the same fixture-03 shape, so a dedicated payload-helper
+        // absence witness would carry no independent regression signal.
+        // The three payload-helper needles flow through the shared
+        // `catalog_common` re-exports (BRIDGE_ERROR_CONTEXT /
+        // COPY_LIST_OF_ERROR_CONTEXT / LIFT_LIST_OF_ERROR_CONTEXT).
         use sync_invariant_catalog::{
-            BRIDGE_ENDPOINT, MAKE_READABLE_FUTURE, MAKE_READABLE_STREAM,
+            BRIDGE_ENDPOINT, BRIDGE_ERROR_CONTEXT, COPY_LIST_OF_ERROR_CONTEXT,
+            LIFT_LIST_OF_ERROR_CONTEXT, MAKE_READABLE_FUTURE, MAKE_READABLE_STREAM,
             MAKE_WRITABLE_FUTURE, MAKE_WRITABLE_STREAM, WAITABLES_BANNER_TEXT,
         };
         // Same WIT shape as tests/fixtures/03-string-in.wit.
@@ -2164,6 +2256,10 @@ mod tests {
             MAKE_WRITABLE_STREAM,
             BRIDGE_ENDPOINT,
             WAITABLES_BANNER_TEXT,
+            // Batch 53 — Cluster K payload-helper needles.
+            BRIDGE_ERROR_CONTEXT,
+            COPY_LIST_OF_ERROR_CONTEXT,
+            LIFT_LIST_OF_ERROR_CONTEXT,
         ] {
             assert!(
                 !js.contains(needle),
@@ -5904,13 +6000,22 @@ mod tests {
     /// assertion remains a source-text grep.
     #[test]
     fn p3_c8_runtime_fixup_10_elem_desc_loec_deserialize_replaces_stub() {
+        // Batch 53 (Cluster K) — enrolled in `ASYNC_PRESENT_WITNESS_NAMES`
+        // as the canonical positive-presence anchor for
+        // LIFT_LIST_OF_ERROR_CONTEXT from the factory-output angle per
+        // scout §10 Q4 LOEC-parity enrollment. The identifier flows
+        // through `async_present_catalog::LIFT_LIST_OF_ERROR_CONTEXT`.
+        use async_present_catalog::LIFT_LIST_OF_ERROR_CONTEXT;
         use crate::emit::transpile::{element_descriptor_pair_for_prim, WitPrimType};
         let src = include_str!("transpile.rs");
         let arm = element_descriptor_pair_for_prim(&WitPrimType::ListOfErrorContext);
+        let deserialize_arm = format!(
+            "deserialize: (m, ptr) => {LIFT_LIST_OF_ERROR_CONTEXT}(m, ptr)"
+        );
         assert!(
-            arm.contains("deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr)"),
+            arm.contains(&deserialize_arm),
             "C8-runtime-fixup-10 regressed: LOEC arm must emit \
-             `deserialize: (m, ptr) => _liftListOfErrorContext(m, ptr)` — got: {arm}"
+             `{deserialize_arm}` — got: {arm}"
         );
         assert!(
             !src.contains("unhandled ListOfErrorContext at fixup-8"),
@@ -8398,13 +8503,21 @@ mod tests {
     ///    when either peer drops).
     #[test]
     fn p3_c6h_element_descriptor_pair_for_prim_error_context_emits_bridge() {
+        // Batch 53 (Cluster K) — enrolled in `ASYNC_PRESENT_WITNESS_NAMES`
+        // as the canonical positive-presence anchor for BRIDGE_ERROR_CONTEXT
+        // from the factory-output angle (companion to witness A which
+        // covers the snapshot-shape angle). The `_bridgeErrorContext`
+        // identifier flows through `async_present_catalog::BRIDGE_ERROR_CONTEXT`
+        // per scout §10 Q4 minimum enrollment.
+        use async_present_catalog::BRIDGE_ERROR_CONTEXT;
         let pair = crate::emit::transpile::element_descriptor_pair_for_prim(
             &crate::emit::transpile::WitPrimType::ErrorContext,
         );
         assert!(pair.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc)"),
                 "ErrorContext must emit copyCross with 6-arg cross-memory signature — got: {pair}");
-        assert!(pair.contains("_bridgeErrorContext(srcMem, srcOff, dstMem, dstOff)"),
-                "ErrorContext must dispatch copyCross to _bridgeErrorContext — got: {pair}");
+        let dispatch = format!("{BRIDGE_ERROR_CONTEXT}(srcMem, srcOff, dstMem, dstOff)");
+        assert!(pair.contains(&dispatch),
+                "ErrorContext must dispatch copyCross to {BRIDGE_ERROR_CONTEXT} — got: {pair}");
         assert!(pair.contains("copy: (m, src, dst) => _writeU32(m, dst, _readU32(m, src))"),
                 "ErrorContext must retain same-memory u32 memcpy — got: {pair}");
         assert!(pair.contains("size: 4, align: 4"),
@@ -8447,17 +8560,29 @@ mod tests {
     fn p3_c6h_composed_async_fixture_49_snapshot_emits_error_context_bridge_site() {
         // Batch 28 — bridge-call needle sourced from
         // async_present_catalog.
-        use async_present_catalog::BRIDGE_ENDPOINT_CALL_PREFIX;
+        //
+        // Batch 53 (Cluster K) — the `_bridgeErrorContext` identifier
+        // now flows through `async_present_catalog::BRIDGE_ERROR_CONTEXT`
+        // per scout §12 unexpected-finding (rule-4 compliance for the
+        // already-enrolled witness post-cataloging). The surrounding
+        // closure signature + prelude-helper signature stay inline as
+        // shape anchors; only the payload-helper identifier itself
+        // resolves through the catalog constant.
+        use async_present_catalog::{BRIDGE_ENDPOINT_CALL_PREFIX, BRIDGE_ERROR_CONTEXT};
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/49-composed-async-error-context/root.mjs"),
         ).expect("fixture 49 snapshot missing (bless via BLESS=1 cargo test --test snapshots composed_async_error_context)");
         assert!(snap.contains(BRIDGE_ENDPOINT_CALL_PREFIX),
                 "fixture 49 must emit a live `{BRIDGE_ENDPOINT_CALL_PREFIX}...` call site — got snap of {} bytes", snap.len());
-        assert!(snap.contains("copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff)"),
-                "fixture 49 must emit copyCross closure invoking _bridgeErrorContext — got snap of {} bytes", snap.len());
-        assert!(snap.contains("function _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff)"),
-                "fixture 49 must include _bridgeErrorContext prelude helper — got snap of {} bytes", snap.len());
+        let copy_cross_closure = format!(
+            "copyCross: (srcMem, srcOff, dstMem, dstOff, srcRealloc, dstRealloc) => {BRIDGE_ERROR_CONTEXT}(srcMem, srcOff, dstMem, dstOff)"
+        );
+        assert!(snap.contains(&copy_cross_closure),
+                "fixture 49 must emit copyCross closure invoking {BRIDGE_ERROR_CONTEXT} — got snap of {} bytes", snap.len());
+        let prelude_sig = format!("function {BRIDGE_ERROR_CONTEXT}(srcMem, srcOff, dstMem, dstOff)");
+        assert!(snap.contains(&prelude_sig),
+                "fixture 49 must include {BRIDGE_ERROR_CONTEXT} prelude helper — got snap of {} bytes", snap.len());
         assert!(snap.contains("size: 4, align: 4"),
                 "fixture 49 must emit size:4/align:4 on the ErrorContext elemDesc literal — got snap of {} bytes", snap.len());
         assert!(!snap.contains("copy: () => {}, serialize: () => {}"),
@@ -9244,7 +9369,7 @@ mod tests {
     /// Expected size of `sync_invariant_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_CATALOG_LEN: usize = 40;
+    const EXPECTED_CATALOG_LEN: usize = 43;
 
     #[test]
     fn p3_sync_only_invariant_catalog_meta_witness() {
@@ -9328,6 +9453,11 @@ mod tests {
             cat::MAKE_READABLE_STREAM,
             cat::MAKE_WRITABLE_STREAM,
             cat::WAITABLES_BANNER_TEXT,
+            // Batch 53 — Cluster K error-context payload helpers (via
+            //  catalog_common re-export).
+            cat::BRIDGE_ERROR_CONTEXT,
+            cat::COPY_LIST_OF_ERROR_CONTEXT,
+            cat::LIFT_LIST_OF_ERROR_CONTEXT,
         ] {
             assert!(
                 cat::ALL.contains(&c),
@@ -9403,7 +9533,7 @@ mod tests {
     /// Expected size of `async_present_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 47;
+    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 50;
 
     #[test]
     fn p3_async_present_catalog_meta_witness() {
@@ -9497,6 +9627,11 @@ mod tests {
             cat::INTRINSIC_WAITABLE_JOIN_SIG,
             cat::INTRINSIC_WAITABLE_SET_WAIT_SIG,
             cat::INTRINSIC_WAITABLE_SET_POLL_SIG,
+            // Batch 53 — Cluster K error-context payload helpers (via
+            //  catalog_common re-export).
+            cat::BRIDGE_ERROR_CONTEXT,
+            cat::COPY_LIST_OF_ERROR_CONTEXT,
+            cat::LIFT_LIST_OF_ERROR_CONTEXT,
         ] {
             assert!(
                 cat::ALL.contains(&c),
@@ -9611,7 +9746,7 @@ mod tests {
     /// any documented cross-catalog pair addition — this is the
     /// compile-time-ish gate that flags an unintentional table-row
     /// drop.
-    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 53;
+    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 56;
 
     /// The complete canonical table of cross-catalog relations.
     /// Grouped by underlying identifier (documentation order); the
@@ -10146,6 +10281,44 @@ mod tests {
             async_value: async_present_catalog::INTRINSIC_WAITABLE_SET_POLL_SIG,
             relation: CrossCatalogRelation::SyncInAsync,
         },
+        // ── Cluster K (batch 53): 3 EQUAL rows — error-context payload
+        //    helpers hoisted via catalog_common re-export identity
+        //    (mechanically identical to the six Cluster H rows and the
+        //    five Cluster I rows). Scout §5 pre-scan verified 0
+        //    intra-cluster substring pairs (distinct `_bridge` / `_copy`
+        //    / `_lift` prefixes; the shared 17-char `ListOfErrorContext`
+        //    suffix does not extend into either 5-char prefix) and 0
+        //    cross-cluster substring surprises against every existing
+        //    sync × async needle (e.g. `_bridgeEndpoint` shares only the
+        //    7-char `_bridge` prefix with `_bridgeErrorContext`; neither
+        //    is a substring of the other; the batch-27 scheduler-owned
+        //    `errorContext*` methods use no `_` prefix and are
+        //    camelCase-distinct from `_bridgeErrorContext` &c.).
+        //    See docs/design-async-phase-c-cluster-k-error-context-payload.md §5.
+        CrossCatalogPair {
+            identifier: "_bridgeErrorContext",
+            sync_const_name: "BRIDGE_ERROR_CONTEXT",
+            sync_value: sync_invariant_catalog::BRIDGE_ERROR_CONTEXT,
+            async_const_name: "BRIDGE_ERROR_CONTEXT",
+            async_value: async_present_catalog::BRIDGE_ERROR_CONTEXT,
+            relation: CrossCatalogRelation::Equal,
+        },
+        CrossCatalogPair {
+            identifier: "_copyListOfErrorContext",
+            sync_const_name: "COPY_LIST_OF_ERROR_CONTEXT",
+            sync_value: sync_invariant_catalog::COPY_LIST_OF_ERROR_CONTEXT,
+            async_const_name: "COPY_LIST_OF_ERROR_CONTEXT",
+            async_value: async_present_catalog::COPY_LIST_OF_ERROR_CONTEXT,
+            relation: CrossCatalogRelation::Equal,
+        },
+        CrossCatalogPair {
+            identifier: "_liftListOfErrorContext",
+            sync_const_name: "LIFT_LIST_OF_ERROR_CONTEXT",
+            sync_value: sync_invariant_catalog::LIFT_LIST_OF_ERROR_CONTEXT,
+            async_const_name: "LIFT_LIST_OF_ERROR_CONTEXT",
+            async_value: async_present_catalog::LIFT_LIST_OF_ERROR_CONTEXT,
+            relation: CrossCatalogRelation::Equal,
+        },
     ];
 
     #[test]
@@ -10306,6 +10479,16 @@ mod tests {
             ("MAKE_READABLE_STREAM", sync_invariant_catalog::MAKE_READABLE_STREAM),
             ("MAKE_WRITABLE_STREAM", sync_invariant_catalog::MAKE_WRITABLE_STREAM),
             ("WAITABLES_BANNER_TEXT", sync_invariant_catalog::WAITABLES_BANNER_TEXT),
+            // Batch 53 — Cluster K (via catalog_common re-export).
+            ("BRIDGE_ERROR_CONTEXT", sync_invariant_catalog::BRIDGE_ERROR_CONTEXT),
+            (
+                "COPY_LIST_OF_ERROR_CONTEXT",
+                sync_invariant_catalog::COPY_LIST_OF_ERROR_CONTEXT,
+            ),
+            (
+                "LIFT_LIST_OF_ERROR_CONTEXT",
+                sync_invariant_catalog::LIFT_LIST_OF_ERROR_CONTEXT,
+            ),
         ];
         let async_named: &[(&str, &str)] = &[
             ("BRIDGE_ENDPOINT_TOKEN", async_present_catalog::BRIDGE_ENDPOINT_TOKEN),
@@ -10435,6 +10618,16 @@ mod tests {
             (
                 "INTRINSIC_WAITABLE_SET_POLL_SIG",
                 async_present_catalog::INTRINSIC_WAITABLE_SET_POLL_SIG,
+            ),
+            // Batch 53 — Cluster K (via catalog_common re-export).
+            ("BRIDGE_ERROR_CONTEXT", async_present_catalog::BRIDGE_ERROR_CONTEXT),
+            (
+                "COPY_LIST_OF_ERROR_CONTEXT",
+                async_present_catalog::COPY_LIST_OF_ERROR_CONTEXT,
+            ),
+            (
+                "LIFT_LIST_OF_ERROR_CONTEXT",
+                async_present_catalog::LIFT_LIST_OF_ERROR_CONTEXT,
             ),
         ];
 
