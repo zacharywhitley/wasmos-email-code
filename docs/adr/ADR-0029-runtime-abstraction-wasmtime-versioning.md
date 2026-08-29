@@ -856,6 +856,52 @@ skeleton is:
     gaps in the Value enum are the deferred preview3 surfaces
     (Map, Future, Stream, ErrorContext, FixedLengthList) that
     both adapters still reject with `unmodelled`.
+  - **Phase 6.2.c coexistence landing (2026-08-29): datalink-
+    dynlink-wasmos v0.1.0 shipped on datalink main (D2 disposition).**
+    Per the Phase 6.2.d recon
+    (`docs/design/runtime-abstraction/phase-6-2-d-ducklink-migration.md`),
+    option D2 was picked over D1 (all-or-nothing consumer migration)
+    and D3 (defer completely): the datalink-dynlink v0.2.0 rewrite
+    from Phase 6.2.c was renamed to `datalink-dynlink-wasmos`
+    v0.1.0 and shipped as a NEW sibling crate on datalink main
+    (commit `6fbb890`), coexisting with the unchanged
+    `datalink-dynlink` v0.1.x.
+
+    ## Coexistence semantics
+
+    Two crates ship side-by-side:
+      - `datalink-dynlink` v0.1.x — wasmtime-linker installer,
+        consumed by ducklink + sqlink today. Continues indefinitely,
+        deprecated for NEW uses but not scheduled for removal.
+      - `datalink-dynlink-wasmos` v0.1.x — wasmos-abstraction
+        implementation, consumed by new abstraction-aware hosts +
+        consumers migrating piecewise.
+
+    ## Why D2 unblocks Phase 6.2.d/e
+
+    Before D2, the v0.2.0 rewrite on branch blocked ducklink migration
+    because any consumer that adopted it forced ALL consumer sites
+    (DynState + ExtensionStoreState + DotcmdState) to migrate at
+    once. Under D2, ducklink can migrate site-by-site: e.g.
+    DynState first (its own compose_dynlink test path), then
+    ExtensionStoreState (production loader), then DotcmdState (dot-
+    command runner) — each landing independently against
+    datalink-dynlink-wasmos while the other sites keep consuming
+    datalink-dynlink v0.1.x.
+
+    Same shape for sqlink: migrate the async paths incrementally.
+
+    ## Wasmos-side implication
+
+    None immediately. Wasmos's `[patch]` block continues to point at
+    the local datalink checkout; since datalink-dynlink is unchanged,
+    the wasmos build is unaffected. The new datalink-dynlink-wasmos
+    crate has zero wasmos consumers today (no source-code use in
+    wasmos workspace).
+
+    Long-term: as consumers migrate to datalink-dynlink-wasmos, the
+    old datalink-dynlink crate loses consumers. Once ducklink +
+    sqlink are fully migrated, datalink-dynlink can be archived.
   - **Phase 6.2.b.3 (2026-08-29): HostCallContext::resource_rep
     (executed).** Closes the handle-id vs rep mismatch flagged as
     a TODO in the Phase 6.2.c datalink-dynlink rewrite. Value::Resource
