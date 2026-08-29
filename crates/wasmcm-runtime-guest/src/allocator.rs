@@ -314,12 +314,24 @@ pub unsafe fn dispatch_free(ptr: *mut u8, size: usize) {
                 let base = region.buf.as_ptr() as usize;
                 if addr >= base && addr < base + region.buf.len() {
                     region.cursor = addr - base;
-                    // DIAG: temporarily disable auto-drop-on-empty to see
-                    // whether the region-lifecycle logic is causing the
-                    // instantiate_template regression. Regions retired by
-                    // scratch_exit_call will accumulate as slots with
-                    // cursor==0 + retired==true; not free-ing them costs
-                    // heap memory but shouldn't corrupt anything.
+                    // Auto-drop retired regions once their cursor rewinds
+                    // to zero. `scratch_exit_call` sets `retired = true`
+                    // whenever a fiber exits while it still holds live
+                    // dispatch allocations (return-frame the host reads +
+                    // frees via `wasmcm_free` after the wasm returns).
+                    // Once that final `wasmcm_free` empties the region we
+                    // can release the backing `Vec<u8>` — otherwise every
+                    // callExport leaks its 4 MiB `HeapScratch` for the
+                    // rest of the runtime-guest's lifetime, and a
+                    // long-running consumer (browser demo doing a
+                    // per-frame snapshot readback) grows guest memory
+                    // ~4 MiB per call until it hits the wasm32 4 GiB
+                    // ceiling and traps with `unreachable`. Verified
+                    // against the graph-web demo — memory growth flatlines
+                    // after this drop and ticks run indefinitely.
+                    if region.retired && region.cursor == 0 {
+                        slot.take();
+                    }
                     let _ = i;
                     let _ = size;
                     return;
