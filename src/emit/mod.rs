@@ -1130,6 +1130,34 @@ mod tests {
         pub const CLASS_WAITABLE_SET: &str = "class WaitableSet";
         pub const SCHEDULER_BANNER_TEXT: &str = "Phase C P3 scheduler";
         pub const CALLBACK_EXIT_DECL: &str = "const CALLBACK_EXIT";
+
+        // ── Cluster H′ (batch 46) — scheduler-surface extras deferred
+        //    at batch-45 (Cluster H scout §2a). Two disposition strands
+        //    land here:
+        //
+        //    (a) `WK_WAITABLE_SET_DECL` — EQUAL both catalogs (byte-
+        //        identical assertion: async fixture-40-shape witness
+        //        asserts PRESENCE, sync fixture-03-shape witness asserts
+        //        ABSENCE). Follows `CALLBACK_EXIT_DECL` naming (const-
+        //        decl prefix + `_DECL` suffix per batch-44 scout §4).
+        //
+        //    (b) `PACK_SUBTASK_RESULT` — full hoist from
+        //        `sync_invariant_catalog` (Cluster C, batch 27, was at
+        //        L1155) to `catalog_common`. Elevates the batch-45 Q4
+        //        workaround (`pub use super::sync_invariant_catalog::…`
+        //        in the async catalog) to a proper `catalog_common`
+        //        symbol referenced from both catalogs. Mechanically
+        //        identical to batch-45's `CLASS_SCHEDULER` hoist (batch-
+        //        27 Cluster C origin → batch-45 catalog_common landing).
+        //
+        //    The async-only extra `EVENT_NONE_DECL` lands directly in
+        //    `async_present_catalog` (no sync-side signal — the
+        //    fixture-03 absence witness deliberately omits it per
+        //    batch-44 scout §3b) and therefore does NOT belong here.
+        //
+        //    See docs/design-async-phase-c-cluster-h-prime-extras.md §3.
+        pub const WK_WAITABLE_SET_DECL: &str = "const WK_WAITABLE_SET";
+        pub const PACK_SUBTASK_RESULT: &str = "_packSubtaskResult";
     }
 
     pub(super) mod sync_invariant_catalog {
@@ -1151,8 +1179,15 @@ mod tests {
         //    retroactively to a Cluster-C needle. The `pub use` keeps
         //    every caller (witnesses, meta-witness enumerations, cross-
         //    catalog reverse-maps) spelling-stable.
-        pub use super::catalog_common::CLASS_SCHEDULER;
-        pub const PACK_SUBTASK_RESULT: &str = "_packSubtaskResult";
+        //
+        //    `PACK_SUBTASK_RESULT` was likewise defined here at batch 27
+        //    and elevated to `catalog_common` at batch 46 (Cluster H′
+        //    extras arc) — the same mechanical retro-hoist as
+        //    CLASS_SCHEDULER, motivated by the batch-45 Q4 workaround
+        //    (`async_present_catalog::PACK_SUBTASK_RESULT` was a `pub use`
+        //    from THIS catalog; batch 46 replaces both re-exports with
+        //    the canonical `catalog_common` symbol).
+        pub use super::catalog_common::{CLASS_SCHEDULER, PACK_SUBTASK_RESULT};
         pub const BEGIN_HOST_IMPORT_SUBTASK: &str = "beginHostImportSubtask";
 
         // ── Cluster D: Scheduler intrinsic methods (async-only) ──────
@@ -1208,6 +1243,15 @@ mod tests {
             SCHEDULER_BANNER_TEXT,
         };
 
+        // ── Cluster H′ (batch 46) — Cluster H extras follow-up. The
+        //    sync-side asserts ABSENCE of `const WK_WAITABLE_SET`
+        //    (batch-44 scout §2a extras row 2). Hoisted via
+        //    `catalog_common` (EQUAL both catalogs). The scout §2a
+        //    `EVENT_NONE` extra is async-only (no sync-side signal), so
+        //    it does NOT appear here.
+        //    See docs/design-async-phase-c-cluster-h-prime-extras.md.
+        pub use super::catalog_common::WK_WAITABLE_SET_DECL;
+
         /// The complete canonical catalog. Any new sync-forbidden
         /// string must land here before any witness may assert against
         /// it. Order is groupwise (A→H) but not load-bearing.
@@ -1254,6 +1298,12 @@ mod tests {
             CLASS_WAITABLE_SET,
             SCHEDULER_BANNER_TEXT,
             CALLBACK_EXIT_DECL,
+            // H′ — batch 46 Cluster H extras (via catalog_common).
+            //     `PACK_SUBTASK_RESULT` stays in Cluster C where it
+            //     originated (batch 27; catalog_common hoist at batch 46).
+            //     `EVENT_NONE_DECL` is async-only — absent from this
+            //     catalog per the batch-44 scout §2a disposition.
+            WK_WAITABLE_SET_DECL,
         ];
     }
 
@@ -1412,18 +1462,24 @@ mod tests {
         /// it from its absence array (scout §3b + §2a).
         pub const UNPACK_CALLBACK: &str = "_unpackCallback";
 
-        /// Cluster H Q4 workaround — same-arc re-export of the sync
-        /// catalog's `PACK_SUBTASK_RESULT` so the async fixture-40-
-        /// shape witness (which needs to check for `_packSubtaskResult`
-        /// presence) can flow the needle through a catalog constant and
-        /// satisfy batch-28 rule 4 without inlining a raw literal. The
-        /// full `catalog_common` hoist is deferred to the §2a extras
-        /// arc (Cluster H′) per batch-44 scout §10 Q4. The re-export
-        /// creates one STRUCTURAL EQUAL cross-catalog row
-        /// (PACK_SUBTASK_RESULT ↔ PACK_SUBTASK_RESULT) alongside the
-        /// existing PACK_SUBTASK_RESULT ⊂ SYNC_ARROW_PRODUCE_PACK
-        /// SYNC_IN_ASYNC row.
-        pub use super::sync_invariant_catalog::PACK_SUBTASK_RESULT;
+        // ── Cluster H′ (batch 46) — Cluster H extras follow-up.
+        //    Elevates the batch-45 Q4 workaround (a same-arc
+        //    `pub use super::sync_invariant_catalog::PACK_SUBTASK_RESULT`)
+        //    to the proper `catalog_common` hoist. Also lifts the two
+        //    scout-§2a extras:
+        //      • `WK_WAITABLE_SET_DECL` — EQUAL both catalogs (via
+        //        catalog_common; the sync catalog re-exports the same
+        //        symbol for its ABSENCE witness).
+        //      • `EVENT_NONE_DECL` — async-only (async fixture-40-shape
+        //        witness asserts PRESENCE; the sync witness deliberately
+        //        omits it from its absence array — batch-44 scout §3b).
+        //    See docs/design-async-phase-c-cluster-h-prime-extras.md.
+        pub use super::catalog_common::{PACK_SUBTASK_RESULT, WK_WAITABLE_SET_DECL};
+
+        /// Cluster H′ async-only — matches `UNPACK_CALLBACK`'s posture:
+        /// asserted PRESENT by the fixture-40-shape witness with no
+        /// sync-side ABSENCE counterpart (scout §2a + §3b).
+        pub const EVENT_NONE_DECL: &str = "const EVENT_NONE";
 
         /// The complete canonical catalog. Any new async-present-
         /// required string must land here before any witness may assert
@@ -1465,8 +1521,7 @@ mod tests {
             STREAM_NEW_FROM_ASYNC_ITERABLE_SIG,
             ERROR_CONTEXT_FROM_VALUE_SIG,
             // H — batch 45 scheduler-surface scaffolding presence
-            //     (via catalog_common re-export + one async-only +
-            //     the Q4 workaround PACK_SUBTASK_RESULT re-export).
+            //     (via catalog_common re-export + one async-only).
             CLASS_SCHEDULER,
             CLASS_TASK,
             CLASS_WAITABLE,
@@ -1474,7 +1529,14 @@ mod tests {
             SCHEDULER_BANNER_TEXT,
             CALLBACK_EXIT_DECL,
             UNPACK_CALLBACK,
+            // H′ — batch 46 Cluster H extras + Q4 workaround retirement.
+            //     PACK_SUBTASK_RESULT now via catalog_common (was via
+            //     sync_invariant_catalog re-export at batch 45).
+            //     WK_WAITABLE_SET_DECL is EQUAL both catalogs.
+            //     EVENT_NONE_DECL is async-only.
             PACK_SUBTASK_RESULT,
+            WK_WAITABLE_SET_DECL,
+            EVENT_NONE_DECL,
         ];
     }
 
@@ -1957,14 +2019,19 @@ mod tests {
         // Batch 45 — Cluster H scheduler-surface scaffolding needles
         // sourced from async_present_catalog to participate in the
         // batch-28 canonical-drift meta-witness enforcement (rule 3
-        // catalog reference + rule 4 no-inline). The two extras
-        // `const EVENT_NONE` and `const WK_WAITABLE_SET` stay inline
-        // pending Cluster H′ per batch-44 scout §2a; they are not
-        // catalog needles so rule 4 does not apply.
+        // catalog reference + rule 4 no-inline).
+        //
+        // Batch 46 (Cluster H′) closed the two remaining extras
+        // (`const EVENT_NONE`, `const WK_WAITABLE_SET`) previously
+        // inlined here — both now flow through catalog constants
+        // (`EVENT_NONE_DECL` async-only + `WK_WAITABLE_SET_DECL` via
+        // catalog_common). The batch-45 Q4 workaround for
+        // `PACK_SUBTASK_RESULT` is likewise retired: the symbol now
+        // resolves through `catalog_common` on both catalogs.
         use async_present_catalog::{
             CALLBACK_EXIT_DECL, CLASS_SCHEDULER, CLASS_TASK, CLASS_WAITABLE,
-            CLASS_WAITABLE_SET, PACK_SUBTASK_RESULT, SCHEDULER_BANNER_TEXT,
-            UNPACK_CALLBACK,
+            CLASS_WAITABLE_SET, EVENT_NONE_DECL, PACK_SUBTASK_RESULT,
+            SCHEDULER_BANNER_TEXT, UNPACK_CALLBACK, WK_WAITABLE_SET_DECL,
         };
         // Same WIT shape as tests/fixtures/40-future-scalar.wit.
         let js = emit_js(
@@ -1986,9 +2053,9 @@ mod tests {
             CLASS_TASK,
             CLASS_WAITABLE,
             CLASS_WAITABLE_SET,
-            "const EVENT_NONE",
+            EVENT_NONE_DECL,
             CALLBACK_EXIT_DECL,
-            "const WK_WAITABLE_SET",
+            WK_WAITABLE_SET_DECL,
             UNPACK_CALLBACK,
             PACK_SUBTASK_RESULT,
             SCHEDULER_BANNER_TEXT,
@@ -2019,12 +2086,15 @@ mod tests {
         // Batch 45 — Cluster H scheduler-surface scaffolding needles
         // sourced from sync_invariant_catalog to participate in the
         // batch-27 canonical-drift meta-witness enforcement (rule 3
-        // catalog reference + rule 4 no-inline). `const WK_WAITABLE_SET`
-        // stays inline pending Cluster H′ per batch-44 scout §2a — not
-        // a catalog needle so rule 4 does not apply.
+        // catalog reference + rule 4 no-inline).
+        //
+        // Batch 46 (Cluster H′) closed the remaining `const WK_WAITABLE_SET`
+        // inline — now flowed through `WK_WAITABLE_SET_DECL` via
+        // catalog_common. The scout §2a `EVENT_NONE` extra is async-
+        // only and correctly stays absent from this witness's array.
         use sync_invariant_catalog::{
             CALLBACK_EXIT_DECL, CLASS_SCHEDULER, CLASS_TASK, CLASS_WAITABLE,
-            CLASS_WAITABLE_SET, SCHEDULER_BANNER_TEXT,
+            CLASS_WAITABLE_SET, SCHEDULER_BANNER_TEXT, WK_WAITABLE_SET_DECL,
         };
         // Same WIT shape as tests/fixtures/03-string-in.wit.
         let js = emit_js(
@@ -2046,7 +2116,7 @@ mod tests {
             CLASS_WAITABLE_SET,
             SCHEDULER_BANNER_TEXT,
             CALLBACK_EXIT_DECL,
-            "const WK_WAITABLE_SET",
+            WK_WAITABLE_SET_DECL,
         ] {
             assert!(
                 !js.contains(needle),
@@ -8970,7 +9040,7 @@ mod tests {
     /// Expected size of `sync_invariant_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_CATALOG_LEN: usize = 30;
+    const EXPECTED_CATALOG_LEN: usize = 31;
 
     #[test]
     fn p3_sync_only_invariant_catalog_meta_witness() {
@@ -9037,6 +9107,11 @@ mod tests {
             cat::CLASS_WAITABLE_SET,
             cat::SCHEDULER_BANNER_TEXT,
             cat::CALLBACK_EXIT_DECL,
+            // Batch 46 — Cluster H′ (via catalog_common re-export).
+            //  PACK_SUBTASK_RESULT already enumerated above under
+            //  Cluster C (batch-27 origin; catalog_common hoist at
+            //  batch 46 preserves its identity in this list).
+            cat::WK_WAITABLE_SET_DECL,
         ] {
             assert!(
                 cat::ALL.contains(&c),
@@ -9112,7 +9187,7 @@ mod tests {
     /// Expected size of `async_present_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 35;
+    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 37;
 
     #[test]
     fn p3_async_present_catalog_meta_witness() {
@@ -9177,7 +9252,7 @@ mod tests {
             // Batch 43 — Cluster F closure (residual 2 landing).
             cat::SCHEDULER_ERROR_CONTEXT_FROM_VALUE_PREFIX,
             // Batch 45 — Cluster H (via catalog_common re-export +
-            //   one async-only + PACK_SUBTASK_RESULT Q4 workaround).
+            //   one async-only).
             cat::CLASS_SCHEDULER,
             cat::CLASS_TASK,
             cat::CLASS_WAITABLE,
@@ -9185,7 +9260,14 @@ mod tests {
             cat::SCHEDULER_BANNER_TEXT,
             cat::CALLBACK_EXIT_DECL,
             cat::UNPACK_CALLBACK,
+            // Batch 46 — Cluster H′ (via catalog_common re-export +
+            //   Q4 workaround retirement + one async-only).
+            //   PACK_SUBTASK_RESULT was previously a pub use from
+            //   sync_invariant_catalog (batch-45 Q4); now via
+            //   catalog_common (identity preserved).
             cat::PACK_SUBTASK_RESULT,
+            cat::WK_WAITABLE_SET_DECL,
+            cat::EVENT_NONE_DECL,
         ] {
             assert!(
                 cat::ALL.contains(&c),
@@ -9300,7 +9382,7 @@ mod tests {
     /// any documented cross-catalog pair addition — this is the
     /// compile-time-ish gate that flags an unintentional table-row
     /// drop.
-    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 42;
+    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 43;
 
     /// The complete canonical table of cross-catalog relations.
     /// Grouped by underlying identifier (documentation order); the
@@ -9697,19 +9779,40 @@ mod tests {
             async_value: async_present_catalog::CLASS_WAITABLE,
             relation: CrossCatalogRelation::AsyncInSync,
         },
-        // Cluster H EQUAL — Q4 workaround: async catalog re-exports
-        // sync `PACK_SUBTASK_RESULT` under the same name so the
-        // fixture-40-shape witness can flow the `_packSubtaskResult`
-        // needle through a catalog constant. The pre-existing
-        // PACK_SUBTASK_RESULT ⊂ SYNC_ARROW_PRODUCE_PACK SYNC_IN_ASYNC
-        // row stays. Full `catalog_common` hoist is deferred to the
-        // §2a extras arc (Cluster H′). See batch-44 scout §10 Q4.
+        // Cluster H EQUAL — `_packSubtaskResult`. Originally landed at
+        // batch 45 as a Q4 workaround (async catalog `pub use` from the
+        // sync catalog). Batch 46 (Cluster H′ extras arc) elevated the
+        // symbol to `catalog_common`; both catalogs now re-export it,
+        // so the EQUAL row remains as STRUCTURAL EQUAL by re-export
+        // identity — identical mechanics to the six Cluster H rows
+        // above. The pre-existing PACK_SUBTASK_RESULT ⊂
+        // SYNC_ARROW_PRODUCE_PACK SYNC_IN_ASYNC row also stays (both
+        // operands still exist under the same names + values).
         CrossCatalogPair {
-            identifier: "_packSubtaskResult (Q4 workaround)",
+            identifier: "_packSubtaskResult",
             sync_const_name: "PACK_SUBTASK_RESULT",
             sync_value: sync_invariant_catalog::PACK_SUBTASK_RESULT,
             async_const_name: "PACK_SUBTASK_RESULT",
             async_value: async_present_catalog::PACK_SUBTASK_RESULT,
+            relation: CrossCatalogRelation::Equal,
+        },
+        // ── Cluster H′ (batch 46): 1 EQUAL row — `WK_WAITABLE_SET_DECL`
+        //    is EQUAL both catalogs via catalog_common re-export
+        //    identity. The two additional needles landed this arc are
+        //    strictly single-sided and contribute no cross-cat row:
+        //      • `EVENT_NONE_DECL` is async-only (no sync counterpart).
+        //      • The `PACK_SUBTASK_RESULT` full hoist elevates the row
+        //        immediately above; it does not add a new row.
+        //    Batch-46 pre-scan against every existing sync × async
+        //    needle confirmed no substring overlap beyond this one
+        //    direct-identity row (see memo §4).
+        //    See docs/design-async-phase-c-cluster-h-prime-extras.md §4.
+        CrossCatalogPair {
+            identifier: "const WK_WAITABLE_SET",
+            sync_const_name: "WK_WAITABLE_SET_DECL",
+            sync_value: sync_invariant_catalog::WK_WAITABLE_SET_DECL,
+            async_const_name: "WK_WAITABLE_SET_DECL",
+            async_value: async_present_catalog::WK_WAITABLE_SET_DECL,
             relation: CrossCatalogRelation::Equal,
         },
     ];
@@ -9857,6 +9960,10 @@ mod tests {
             ("CLASS_WAITABLE_SET", sync_invariant_catalog::CLASS_WAITABLE_SET),
             ("SCHEDULER_BANNER_TEXT", sync_invariant_catalog::SCHEDULER_BANNER_TEXT),
             ("CALLBACK_EXIT_DECL", sync_invariant_catalog::CALLBACK_EXIT_DECL),
+            // Batch 46 — Cluster H′ (via catalog_common re-export).
+            //   PACK_SUBTASK_RESULT already enumerated above (Cluster C
+            //   origin at batch 27; catalog_common hoist at batch 46).
+            ("WK_WAITABLE_SET_DECL", sync_invariant_catalog::WK_WAITABLE_SET_DECL),
         ];
         let async_named: &[(&str, &str)] = &[
             ("BRIDGE_ENDPOINT_TOKEN", async_present_catalog::BRIDGE_ENDPOINT_TOKEN),
@@ -9947,7 +10054,7 @@ mod tests {
                 async_present_catalog::ERROR_CONTEXT_FROM_VALUE_SIG,
             ),
             // Batch 45 — Cluster H (via catalog_common re-export +
-            //   one async-only + PACK_SUBTASK_RESULT Q4 workaround).
+            //   one async-only).
             ("CLASS_SCHEDULER", async_present_catalog::CLASS_SCHEDULER),
             ("CLASS_TASK", async_present_catalog::CLASS_TASK),
             ("CLASS_WAITABLE", async_present_catalog::CLASS_WAITABLE),
@@ -9955,7 +10062,11 @@ mod tests {
             ("SCHEDULER_BANNER_TEXT", async_present_catalog::SCHEDULER_BANNER_TEXT),
             ("CALLBACK_EXIT_DECL", async_present_catalog::CALLBACK_EXIT_DECL),
             ("UNPACK_CALLBACK", async_present_catalog::UNPACK_CALLBACK),
+            // Batch 46 — Cluster H′ (via catalog_common re-export +
+            //   Q4 workaround retirement + one async-only).
             ("PACK_SUBTASK_RESULT", async_present_catalog::PACK_SUBTASK_RESULT),
+            ("WK_WAITABLE_SET_DECL", async_present_catalog::WK_WAITABLE_SET_DECL),
+            ("EVENT_NONE_DECL", async_present_catalog::EVENT_NONE_DECL),
         ];
 
         // Sanity-check that the reverse-map enumerations match each
