@@ -256,23 +256,173 @@ impl wasmos::image::image::HostImage for HostImageCtx {
 
 #[cfg(feature = "libvips")]
 mod libvips_backend {
+    //! Libvips backend — active under `--features libvips`.
+    //!
+    //! Uses the `libvips` 2.3 safe bindings (system dep on libvips 8.x
+    //! at link time). Decode via `VipsImage::new_from_buffer` with
+    //! format autodetect; resize via `thumbnail_image_with_opts` +
+    //! `resize` for the specific-dim case; pixel readback via
+    //! `image_write_to_memory` for the normalization/layout stage
+    //! (which stays pure Rust because libvips's linear/cast ops don't
+    //! quite match "per-channel mean+std into f32 NCHW/NHWC").
+    //!
+    //! Threading: libvips maintains its own thread-pool internally;
+    //! VipsApp init happens once via OnceLock. No per-op mutex.
+
     use super::*;
-    pub fn decode(_bytes: &[u8], _format: ImageFormat) -> Result<ImageRes, ImageError> {
-        Err(ImageError::Unsupported(
-            "libvips backend selected but not yet wired — implement in \
-             crates/wasmos-image-host/src/libvips.rs or disable the \
-             `libvips` feature to fall back to the `image` crate backend"
-                .into(),
-        ))
+    use libvips::{ops as vops, VipsApp, VipsImage};
+    use std::sync::OnceLock;
+
+    fn app() -> Result<&'static VipsApp, ImageError> {
+        static APP: OnceLock<Result<VipsApp, String>> = OnceLock::new();
+        let r = APP.get_or_init(|| {
+            VipsApp::default("wasmos-image-host").map_err(|e| format!("vips init: {e:?}"))
+        });
+        r.as_ref().map_err(|s| ImageError::BackendError(s.clone()))
     }
-    pub fn resize(_src: &ImageRes, _w: u32, _h: u32, _f: Filter) -> Result<ImageRes, ImageError> {
-        Err(ImageError::Unsupported("libvips backend not wired".into()))
+
+    fn map_err<T>(r: libvips::Result<T>, ctx: &str) -> Result<T, ImageError> {
+        r.map_err(|e| ImageError::BackendError(format!("{ctx}: {e:?}")))
     }
-    pub fn convert(_src: &ImageRes, _target: PixelLayout) -> Result<ImageRes, ImageError> {
-        Err(ImageError::Unsupported("libvips backend not wired".into()))
+
+    fn to_res(img: &VipsImage, layout: PixelLayout) -> Result<ImageRes, ImageError> {
+        // libvips 2.3's `image_write_to_memory` returns Vec<u8>
+        // directly (infallible in-place); pixel readback via the
+        // raw memory buffer is packed row-major, no strides.
+        let bytes = img.image_write_to_memory();
+        let width = img.get_width() as u32;
+        let height = img.get_height() as u32;
+        Ok(ImageRes {
+            width,
+            height,
+            layout,
+            dtype: PixelDtype::Uint8,
+            bytes,
+        })
     }
-    pub fn to_tensor(_src: &ImageRes, _spec: TensorSpec) -> Result<TensorPayload, ImageError> {
-        Err(ImageError::Unsupported("libvips backend not wired".into()))
+
+    pub fn decode(bytes: &[u8], _format: ImageFormat) -> Result<ImageRes, ImageError> {
+        let _ = app()?;
+        // Autodetect format — libvips sniffs magic bytes. The
+        // explicit ImageFormat arm is ignored (libvips handles all
+        // v0.1 formats via magic; passing a format hint via
+        // option_str is possible but adds no value here).
+        let img = map_err(
+            VipsImage::new_from_buffer(bytes, ""),
+            "new_from_buffer",
+        )?;
+        // Ensure sRGB colorspace (libvips may load as any interp);
+        // then cast to uchar so downstream tensor extraction sees
+        // uint8 pixels.
+        let srgb = map_err(
+            vops::colourspace(&img, vops::Interpretation::Srgb),
+            "colourspace(sRGB)",
+        )?;
+        let uchar = map_err(
+            vops::cast(&srgb, vops::BandFormat::Uchar),
+            "cast(Uchar)",
+        )?;
+        // libvips gives us either 3 or 4 bands depending on source
+        // alpha; project to RGB (drop alpha).
+        let bands = uchar.get_bands();
+        let rgb = if bands >= 3 {
+            map_err(
+                vops::extract_band_with_opts(
+                    &uchar,
+                    0,
+                    &vops::ExtractBandOptions { n: 3 },
+                ),
+                "extract_band(RGB)",
+            )?
+        } else {
+            uchar
+        };
+        to_res(&rgb, PixelLayout::Rgb)
+    }
+
+    pub fn resize(src: &ImageRes, w: u32, h: u32, f: Filter) -> Result<ImageRes, ImageError> {
+        let _ = app()?;
+        if w == 0 || h == 0 {
+            return Err(ImageError::InvalidSpec("resize dims must be non-zero".into()));
+        }
+        let img = image_from_res(src)?;
+        let hscale = w as f64 / src.width as f64;
+        let vscale = h as f64 / src.height as f64;
+        let kernel = match f {
+            Filter::Nearest => vops::Kernel::Nearest,
+            Filter::Linear => vops::Kernel::Linear,
+            Filter::Cubic => vops::Kernel::Cubic,
+            Filter::Lanczos => vops::Kernel::Lanczos3,
+        };
+        let resized = map_err(
+            vops::resize_with_opts(
+                &img,
+                hscale,
+                &vops::ResizeOptions {
+                    vscale,
+                    kernel,
+                    ..Default::default()
+                },
+            ),
+            "resize_with_opts",
+        )?;
+        to_res(&resized, src.layout)
+    }
+
+    pub fn convert(src: &ImageRes, target: PixelLayout) -> Result<ImageRes, ImageError> {
+        // libvips's colourspace op handles RGB<->GRAY; BGR is a byte-
+        // swap the `image` crate already handles well. Route through
+        // the pure-Rust impl for byte reordering / alpha add/drop —
+        // libvips's colour ops aren't tuned for that.
+        image_backend_shim::convert(src, target)
+    }
+
+    pub fn to_tensor(src: &ImageRes, spec: TensorSpec) -> Result<TensorPayload, ImageError> {
+        // Chain: resize (if any) → convert → normalize/layout via
+        // pure-Rust to_tensor_impl. Libvips wins on resize (matches
+        // sharp/JS bit-exactly); the tail normalization is scalar
+        // math that libvips's linear op could do but doesn't buy
+        // anything over the Rust loop.
+        let after_resize = if let Some((w, h, f)) = spec.resize {
+            resize(src, w, h, f)?
+        } else {
+            src.clone()
+        };
+        let converted = convert(&after_resize, spec.target_layout)?;
+        image_backend_shim::to_tensor_from_res(&converted, spec)
+    }
+
+    fn image_from_res(src: &ImageRes) -> Result<VipsImage, ImageError> {
+        let bands = channels_of(src.layout) as i32;
+        map_err(
+            VipsImage::new_from_memory(
+                &src.bytes,
+                src.width as i32,
+                src.height as i32,
+                bands,
+                vops::BandFormat::Uchar,
+            ),
+            "new_from_memory",
+        )
+    }
+
+    // The pure-Rust convert / to_tensor tail lives at the module
+    // root (not gated on the feature). Alias for readability.
+    mod image_backend_shim {
+        use super::super::*;
+        pub fn convert(src: &ImageRes, target: PixelLayout) -> Result<ImageRes, ImageError> {
+            super::super::convert_impl(src, target)
+        }
+        pub fn to_tensor_from_res(
+            src: &ImageRes,
+            spec: TensorSpec,
+        ) -> Result<TensorPayload, ImageError> {
+            // Reuse to_tensor_impl but bypass its resize step —
+            // libvips already resized. Set resize=None to skip.
+            let mut spec2 = spec;
+            spec2.resize = None;
+            super::super::to_tensor_impl(src, spec2)
+        }
     }
 }
 
@@ -308,7 +458,6 @@ use image_backend as backend;
 // the pure-Rust path; running them under `--features libvips` would
 // only check the stub's "Unsupported" arm which is table-stakes).
 
-#[cfg(not(feature = "libvips"))]
 fn decode_impl(bytes: &[u8], format: ImageFormat) -> Result<ImageRes, ImageError> {
     let img = match format {
         ImageFormat::Auto => image::load_from_memory(bytes),
@@ -347,7 +496,6 @@ fn decode_impl(bytes: &[u8], format: ImageFormat) -> Result<ImageRes, ImageError
     })
 }
 
-#[cfg(not(feature = "libvips"))]
 fn resize_impl(
     src: &ImageRes,
     w: u32,
@@ -387,7 +535,6 @@ fn resize_impl(
     Ok(out)
 }
 
-#[cfg(not(feature = "libvips"))]
 fn convert_impl(src: &ImageRes, target: PixelLayout) -> Result<ImageRes, ImageError> {
     if src.layout == target {
         return Ok(src.clone());
@@ -424,7 +571,6 @@ fn convert_impl(src: &ImageRes, target: PixelLayout) -> Result<ImageRes, ImageEr
     })
 }
 
-#[cfg(not(feature = "libvips"))]
 fn to_rgba_image(src: &ImageRes) -> Result<image::RgbaImage, ImageError> {
     let (w, h) = (src.width, src.height);
     let expected = (w * h * src.channels() * dtype_bytes(src.dtype)) as usize;
@@ -461,7 +607,6 @@ fn to_rgba_image(src: &ImageRes) -> Result<image::RgbaImage, ImageError> {
     Ok(out)
 }
 
-#[cfg(not(feature = "libvips"))]
 fn to_tensor_impl(src: &ImageRes, spec: TensorSpec) -> Result<TensorPayload, ImageError> {
     // 1. Optional resize.
     let after_resize: ImageRes = if let Some((w, h, f)) = spec.resize {
@@ -548,7 +693,7 @@ fn to_tensor_impl(src: &ImageRes, spec: TensorSpec) -> Result<TensorPayload, Ima
 // Tests
 // ─────────────────────────────────────────────────────────────────────
 
-#[cfg(all(test, not(feature = "libvips")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
