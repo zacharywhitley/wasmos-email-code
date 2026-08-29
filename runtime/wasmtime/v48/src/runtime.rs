@@ -658,19 +658,18 @@ impl Runtime for WasmtimeV48Runtime {
     async fn instantiate_module(
         &self,
         module: &wasmos_runtime_api::CompiledModule,
-        _context: wasmos_runtime_api::ExecutionContext,
+        context: wasmos_runtime_api::ExecutionContext,
     ) -> RuntimeResult<wasmos_runtime_api::ModuleInstance> {
-        // Phase 6.5 — core-module direct-call primitive. This first
-        // slice supports IMPORT-FREE modules only. Instantiation
-        // uses a fresh wasmtime::Store<()> (no host state) + an
-        // empty wasmtime::Linker; consumers wanting module imports
-        // wait for a follow-up primitive (Phase 6.5.x when a
-        // workload asks).
+        // Phase 6.5 + 6.5.a — core-module direct-call primitive with
+        // host import wiring. Instantiation uses a fresh
+        // wasmtime::Store<()> (no host state); the linker installs
+        // any callbacks the caller registered on
+        // `context.core_imports` via
+        // `linker.func_new_async(module, name, FuncType, closure)`.
         //
-        // ExecutionContext.wasi is IGNORED for now — core-Wasm
-        // modules don't have wasi-p2 host imports; consumers that
-        // need to feed inputs use the follow-up module-imports
-        // primitive.
+        // ExecutionContext.wasi is IGNORED for core modules —
+        // wasi-p2 is a component-model concept. Fuel + deadline are
+        // deferred until a core-module workload asks.
         let wt_module = module
             .as_any()
             .downcast_ref::<crate::compiled::WasmtimeCompiledModule>()
@@ -681,14 +680,91 @@ impl Runtime for WasmtimeV48Runtime {
         let mut store = wasmtime::Store::new(&self.engine, ());
         // The engine has epoch_interruption(true); a store's default
         // deadline is 0, so any code that checks the epoch trips
-        // immediately. Set a very-far-future deadline (u64::MAX/2 to
-        // avoid arithmetic overflow in the +delta computation, per
-        // Phase 6.2 latent bug) so an import-free core module can
-        // execute without an epoch trap. Future core-module workloads
-        // that need real deadlines land with a matching
-        // ExecutionContext.limits.execution_deadline consumer.
+        // immediately. u64::MAX/2 avoids arithmetic overflow in the
+        // +delta computation (Phase 6.2 latent bug).
         store.set_epoch_deadline(u64::MAX / 2);
-        let linker = wasmtime::Linker::<()>::new(&self.engine);
+
+        let mut linker = wasmtime::Linker::<()>::new(&self.engine);
+
+        // Phase 6.5.a — install every registered core import as a
+        // func_new_async on the linker. We walk the caller's
+        // registrations and derive the FuncType from the module's
+        // matching import declaration; any registration whose
+        // (module, name) doesn't appear in the module's imports is
+        // silently unused (matches HostImports semantics).
+        if !context.core_imports.is_empty() {
+            let module_imports: std::collections::BTreeMap<
+                (String, String),
+                wasmtime::FuncType,
+            > = wt_module
+                .inner
+                .imports()
+                .filter_map(|imp| match imp.ty() {
+                    wasmtime::ExternType::Func(ft) => Some((
+                        (imp.module().to_string(), imp.name().to_string()),
+                        ft,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            for ((mod_name, fn_name), handler) in context.core_imports.iter() {
+                let Some(ft) = module_imports.get(&(mod_name.clone(), fn_name.clone())) else {
+                    continue;
+                };
+                let handler = std::sync::Arc::clone(handler);
+                let mod_name_owned = mod_name.clone();
+                let fn_name_owned = fn_name.clone();
+                linker
+                    .func_new_async(
+                        mod_name,
+                        fn_name,
+                        ft.clone(),
+                        move |_caller, wt_args: &[wasmtime::Val], wt_results: &mut [wasmtime::Val]| {
+                            let handler = std::sync::Arc::clone(&handler);
+                            let mod_name = mod_name_owned.clone();
+                            let fn_name = fn_name_owned.clone();
+                            // Lift args synchronously.
+                            let lifted: Result<
+                                Vec<wasmos_runtime_api::CoreValue>,
+                                wasmtime::Error,
+                            > = wt_args
+                                .iter()
+                                .map(crate::instance::wasmtime_val_to_core)
+                                .collect::<Result<Vec<_>, wasmos_runtime_api::RuntimeError>>()
+                                .map_err(|e| wasmtime::Error::msg(format!(
+                                    "core import ({mod_name}, {fn_name}) arg lift: {e}"
+                                )));
+                            Box::new(async move {
+                                let args = lifted?;
+                                let out = handler.call(args).await.map_err(|e| {
+                                    wasmtime::Error::msg(format!(
+                                        "core import ({mod_name}, {fn_name}) failed: {e}"
+                                    ))
+                                })?;
+                                if out.len() != wt_results.len() {
+                                    return Err(wasmtime::Error::msg(format!(
+                                        "core import ({mod_name}, {fn_name}) returned {} values, \
+                                         module expects {}",
+                                        out.len(),
+                                        wt_results.len(),
+                                    )));
+                                }
+                                for (i, v) in out.iter().enumerate() {
+                                    wt_results[i] = crate::instance::core_value_to_wasmtime(v);
+                                }
+                                Ok(())
+                            })
+                        },
+                    )
+                    .map_err(instantiation)?;
+            }
+        }
+
+        // Trap-stub any remaining unbound imports (matches the
+        // component-model instantiate path's post-Phase-6.2.d.1
+        // permissive-import policy).
+        linker.define_unknown_imports_as_traps(&wt_module.inner).map_err(instantiation)?;
+
         let instance = linker
             .instantiate_async(&mut store, &wt_module.inner)
             .await

@@ -644,7 +644,7 @@ impl Runtime for WasmtimeEdgeRuntime {
     async fn instantiate_module(
         &self,
         module: &wasmos_runtime_api::CompiledModule,
-        _context: wasmos_runtime_api::ExecutionContext,
+        context: wasmos_runtime_api::ExecutionContext,
     ) -> RuntimeResult<wasmos_runtime_api::ModuleInstance> {
         // See v48 runtime.rs::instantiate_module for the full
         // rationale; adapter kept in sync with LTS.
@@ -656,10 +656,80 @@ impl Runtime for WasmtimeEdgeRuntime {
             ))?;
 
         let mut store = wasmtime::Store::new(&self.engine, ());
-        // See v48 runtime.rs::instantiate_module for the epoch-deadline
-        // rationale; adapter kept in sync with LTS.
         store.set_epoch_deadline(u64::MAX / 2);
-        let linker = wasmtime::Linker::<()>::new(&self.engine);
+
+        let mut linker = wasmtime::Linker::<()>::new(&self.engine);
+
+        // Phase 6.5.a — install registered core imports.
+        if !context.core_imports.is_empty() {
+            let module_imports: std::collections::BTreeMap<
+                (String, String),
+                wasmtime::FuncType,
+            > = wt_module
+                .inner
+                .imports()
+                .filter_map(|imp| match imp.ty() {
+                    wasmtime::ExternType::Func(ft) => Some((
+                        (imp.module().to_string(), imp.name().to_string()),
+                        ft,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            for ((mod_name, fn_name), handler) in context.core_imports.iter() {
+                let Some(ft) = module_imports.get(&(mod_name.clone(), fn_name.clone())) else {
+                    continue;
+                };
+                let handler = std::sync::Arc::clone(handler);
+                let mod_name_owned = mod_name.clone();
+                let fn_name_owned = fn_name.clone();
+                linker
+                    .func_new_async(
+                        mod_name,
+                        fn_name,
+                        ft.clone(),
+                        move |_caller, wt_args: &[wasmtime::Val], wt_results: &mut [wasmtime::Val]| {
+                            let handler = std::sync::Arc::clone(&handler);
+                            let mod_name = mod_name_owned.clone();
+                            let fn_name = fn_name_owned.clone();
+                            let lifted: Result<
+                                Vec<wasmos_runtime_api::CoreValue>,
+                                wasmtime::Error,
+                            > = wt_args
+                                .iter()
+                                .map(crate::instance::wasmtime_val_to_core)
+                                .collect::<Result<Vec<_>, wasmos_runtime_api::RuntimeError>>()
+                                .map_err(|e| wasmtime::Error::msg(format!(
+                                    "core import ({mod_name}, {fn_name}) arg lift: {e}"
+                                )));
+                            Box::new(async move {
+                                let args = lifted?;
+                                let out = handler.call(args).await.map_err(|e| {
+                                    wasmtime::Error::msg(format!(
+                                        "core import ({mod_name}, {fn_name}) failed: {e}"
+                                    ))
+                                })?;
+                                if out.len() != wt_results.len() {
+                                    return Err(wasmtime::Error::msg(format!(
+                                        "core import ({mod_name}, {fn_name}) returned {} values, \
+                                         module expects {}",
+                                        out.len(),
+                                        wt_results.len(),
+                                    )));
+                                }
+                                for (i, v) in out.iter().enumerate() {
+                                    wt_results[i] = crate::instance::core_value_to_wasmtime(v);
+                                }
+                                Ok(())
+                            })
+                        },
+                    )
+                    .map_err(instantiation)?;
+            }
+        }
+
+        linker.define_unknown_imports_as_traps(&wt_module.inner).map_err(instantiation)?;
+
         let instance = linker
             .instantiate_async(&mut store, &wt_module.inner)
             .await

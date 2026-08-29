@@ -6,6 +6,7 @@
 //! for the ExtensionServices-shaped ducklink path.
 
 use crate::config::ExecutionLimits;
+use crate::core_imports::CoreImports;
 use crate::host_imports::HostImports;
 use crate::wasi::WasiEnvironment;
 
@@ -40,6 +41,15 @@ pub struct ExecutionContext {
     /// interfaces. Register via `.with_host_imports(HostImports::new()
     /// .register("wasmos:host/websocket", handler))`.
     pub host_imports: HostImports,
+
+    /// Core-module import registrations (ADR-0029 Phase 6.5.a).
+    /// Applies only to [`crate::Runtime::instantiate_module`] — the
+    /// component-model instantiate path ignores this field. Each
+    /// entry maps a `(module_name, function_name)` pair (e.g.
+    /// `("env", "log")`) to a [`crate::CoreImportFn`] callback the
+    /// adapter installs on the module's linker.
+    pub core_imports: CoreImports,
+
     // TODO(phase-3, workload=ducklink): add host-state slot. This is
     //   the ExtensionServices-shaped path — probably a
     //   `Box<dyn Any + Send + 'static>` with an adapter-side downcast
@@ -84,6 +94,14 @@ impl ExecutionContext {
     /// time and wires every registered interface's methods.
     pub fn with_host_imports(mut self, imports: HostImports) -> Self {
         self.host_imports = imports;
+        self
+    }
+
+    /// Attach a set of core-module import registrations. Consumed
+    /// by [`crate::Runtime::instantiate_module`]; ignored on the
+    /// component-model instantiate path.
+    pub fn with_core_imports(mut self, imports: CoreImports) -> Self {
+        self.core_imports = imports;
         self
     }
 }

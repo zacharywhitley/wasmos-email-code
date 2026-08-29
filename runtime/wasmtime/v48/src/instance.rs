@@ -204,7 +204,7 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
     }
 }
 
-fn core_value_to_wasmtime(v: &CoreValue) -> wasmtime::Val {
+pub(crate) fn core_value_to_wasmtime(v: &CoreValue) -> wasmtime::Val {
     match v {
         CoreValue::I32(x) => wasmtime::Val::I32(*x),
         CoreValue::I64(x) => wasmtime::Val::I64(*x),
@@ -213,7 +213,7 @@ fn core_value_to_wasmtime(v: &CoreValue) -> wasmtime::Val {
     }
 }
 
-fn wasmtime_val_to_core(v: &wasmtime::Val) -> RuntimeResult<CoreValue> {
+pub(crate) fn wasmtime_val_to_core(v: &wasmtime::Val) -> RuntimeResult<CoreValue> {
     match v {
         wasmtime::Val::I32(x) => Ok(CoreValue::I32(*x)),
         wasmtime::Val::I64(x) => Ok(CoreValue::I64(*x)),

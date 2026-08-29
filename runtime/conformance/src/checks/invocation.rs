@@ -3,9 +3,13 @@
 //! `MissingImport`); positive-path checks land at Phase 3b once the
 //! fixture crate builds real cargo-component guests.
 
+use std::sync::Arc;
+
+use async_trait::async_trait;
 use wasmos_runtime_api::wasi::WasiEnvironment;
 use wasmos_runtime_api::{
-    ComponentSource, CoreValue, ExecutionContext, Runtime, RuntimeError, Value,
+    ComponentSource, CoreImportFn, CoreImports, CoreValue, ExecutionContext, Runtime,
+    RuntimeError, RuntimeResult, Value,
 };
 
 use crate::fixtures;
@@ -20,6 +24,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     call_function_round_trips_core_module_i32(runtime, report).await;
     call_function_round_trips_core_module_i64(runtime, report).await;
     call_function_missing_name_yields_missing_import(runtime, report).await;
+    core_imports_dispatch_to_registered_host_fn(runtime, report).await;
 }
 
 async fn call_wasi_command_on_empty_guest_missing_import<R: Runtime>(
@@ -361,6 +366,90 @@ async fn call_function_missing_name_yields_missing_import<R: Runtime>(
     };
     report.record(
         "invocation.call_function_missing_name_yields_missing_import",
+        outcome,
+    );
+}
+
+/// Phase 6.5.a — a core module IMPORTS a host fn, calls it during
+/// execution; the abstraction wires `CoreImports` handlers into the
+/// module linker. Exercises the full lift+dispatch+lower round-trip
+/// on the host-imports side of `instantiate_module`.
+async fn core_imports_dispatch_to_registered_host_fn<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    struct DoubleFn;
+    #[async_trait]
+    impl CoreImportFn for DoubleFn {
+        async fn call(&self, args: Vec<CoreValue>) -> RuntimeResult<Vec<CoreValue>> {
+            match args.as_slice() {
+                [CoreValue::I32(x)] => Ok(vec![CoreValue::I32(x.wrapping_mul(2))]),
+                other => Err(RuntimeError::msg(format!(
+                    "double: expected [I32(_)], got {other:?}"
+                ))),
+            }
+        }
+    }
+
+    let source = ComponentSource::Bytes {
+        bytes: fixtures::calls_import_module(),
+        name: Some("calls-import".into()),
+    };
+    let module = match runtime.compile_module(source, Default::default()).await {
+        Ok(m) => m,
+        Err(RuntimeError::CapabilityUnavailable(_)) => {
+            report.record(
+                "invocation.core_imports_dispatch_to_registered_host_fn",
+                Outcome::Skipped("no core-module support".to_string()),
+            );
+            return;
+        }
+        Err(e) => {
+            report.record(
+                "invocation.core_imports_dispatch_to_registered_host_fn",
+                Outcome::Failed(format!("compile: {e}")),
+            );
+            return;
+        }
+    };
+
+    let imports = CoreImports::new().register("env", "double", Arc::new(DoubleFn));
+
+    let mut instance = match runtime
+        .instantiate_module(&module, ExecutionContext::new().with_core_imports(imports))
+        .await
+    {
+        Ok(i) => i,
+        Err(RuntimeError::CapabilityUnavailable(_)) => {
+            report.record(
+                "invocation.core_imports_dispatch_to_registered_host_fn",
+                Outcome::Skipped("no instantiate_module".to_string()),
+            );
+            return;
+        }
+        Err(e) => {
+            report.record(
+                "invocation.core_imports_dispatch_to_registered_host_fn",
+                Outcome::Failed(format!("instantiate: {e}")),
+            );
+            return;
+        }
+    };
+
+    let outcome = match instance
+        .call_function("call-double", &[CoreValue::I32(21)])
+        .await
+    {
+        Ok(results) => match results.as_slice() {
+            [CoreValue::I32(42)] => Outcome::Passed,
+            other => Outcome::Failed(format!(
+                "call-double(21) expected [I32(42)], got {other:?}"
+            )),
+        },
+        Err(e) => Outcome::Failed(format!("call-double failed: {e}")),
+    };
+    report.record(
+        "invocation.core_imports_dispatch_to_registered_host_fn",
         outcome,
     );
 }

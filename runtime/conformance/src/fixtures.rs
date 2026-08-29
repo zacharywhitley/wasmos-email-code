@@ -24,6 +24,25 @@ pub fn empty_module() -> Bytes {
     Bytes::from(wat::parse_str("(module)").expect("wat::parse_str on empty module"))
 }
 
+/// A core-Wasm module that IMPORTS a host fn + exports a fn that
+/// calls the import. Used by the Phase 6.5.a core-module-imports
+/// conformance check to prove the abstraction wires
+/// `CoreImports` handlers into the module's linker correctly.
+///
+/// Shape: `import "env" "double" (func (param i32) (result i32))`
+/// + `export "call-double" (func (param i32) (result i32))` that
+/// calls the imported `double`.
+pub fn calls_import_module() -> Bytes {
+    let wat = r#"
+        (module
+          (import "env" "double" (func $double (param i32) (result i32)))
+          (func (export "call-double") (param i32) (result i32)
+            local.get 0
+            call $double))
+    "#;
+    Bytes::from(wat::parse_str(wat).expect("wat::parse_str on calls-import module"))
+}
+
 /// A core-Wasm module with an exported `add(i32, i32) -> i32` and
 /// `mul(i64, i64) -> i64`. Used by the Phase 6.5 core-module
 /// direct-call primitive conformance check — a genuine TypedFunc-
