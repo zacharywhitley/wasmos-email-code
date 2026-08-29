@@ -33,6 +33,12 @@ pub(crate) struct WasmtimeCompiledComponent {
     /// [`wasmos_runtime_api::ComponentSource`]. Rendered in
     /// diagnostics.
     pub(crate) name: String,
+    /// Engine ref kept for imports/exports introspection — Phase 6.1
+    /// (component-metadata surface). `Component::component_type()
+    /// .imports(engine)` requires the Engine to resolve type
+    /// descriptors; wasmtime's Engine is `Arc<Inner>` internally so
+    /// the clone stored here is a refcount bump, not a real copy.
+    pub(crate) engine: wasmtime::Engine,
 }
 
 impl CompiledComponentImpl for WasmtimeCompiledComponent {
@@ -41,6 +47,17 @@ impl CompiledComponentImpl for WasmtimeCompiledComponent {
     }
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn imported_instance_names(&self) -> Vec<String> {
+        // Phase 6.1 — enumerate the component's imported instance
+        // names for the datalink-contract-style contract-major guard
+        // pattern. Discards the ComponentItem type payload; callers
+        // that want type detail can request a richer method later.
+        self.inner
+            .component_type()
+            .imports(&self.engine)
+            .map(|(name, _)| name.to_string())
+            .collect()
     }
 }
 

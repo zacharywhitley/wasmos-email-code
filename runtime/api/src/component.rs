@@ -129,6 +129,15 @@ impl CompiledComponent {
     pub fn as_any(&self) -> &dyn Any {
         self.inner.as_any()
     }
+
+    /// The WIT instance names this component imports.
+    ///
+    /// Passthrough to
+    /// [`CompiledComponentImpl::imported_instance_names`]; see that
+    /// method's doc for grammar + intended use.
+    pub fn imported_instance_names(&self) -> Vec<String> {
+        self.inner.imported_instance_names()
+    }
 }
 
 impl std::fmt::Debug for CompiledComponent {
@@ -158,6 +167,34 @@ pub trait CompiledComponentImpl: Send + Sync + 'static {
     /// **Not for consumer use.** Idiomatic body: `fn as_any(&self)
     /// -> &dyn Any { self }`.
     fn as_any(&self) -> &dyn Any;
+
+    /// The WIT instance names this component imports — one string per
+    /// imported instance, in the order the underlying runtime returns
+    /// them.
+    ///
+    /// Names follow the WIT canonical grammar:
+    /// `<namespace>:<package>/<interface>[@<version>]`, e.g.
+    /// `duckdb:extension/runtime@2.1.0` or the unversioned legacy form
+    /// `wasi:io/streams`. Parsing is left to callers — different
+    /// consumers extract different fields (package major, full
+    /// (major, minor), namespace, etc.), and baking a parse into the
+    /// API would commit us to one grammar.
+    ///
+    /// Returns an empty `Vec` for components with no imports (rare
+    /// but legal — a self-contained component).
+    ///
+    /// **Not for hot paths.** Consumers call this once at load time
+    /// (contract-version guard, extension registration, etc.), never
+    /// in a per-invocation loop. Allocation is a fresh `Vec` per
+    /// call; the underlying adapter implementation may internally
+    /// consult a cached type descriptor if the runtime provides one.
+    ///
+    /// Landed at ADR-0029 Phase 6.1 to serve `datalink-contract` — the
+    /// first external peer-repo consumer migrating off a direct
+    /// wasmtime dep. See
+    /// `docs/design/runtime-abstraction/phase-6-1-component-metadata-introspection.md`
+    /// for the design.
+    fn imported_instance_names(&self) -> Vec<String>;
 }
 
 /// Opaque compiled core-Wasm module handle. Same pattern as

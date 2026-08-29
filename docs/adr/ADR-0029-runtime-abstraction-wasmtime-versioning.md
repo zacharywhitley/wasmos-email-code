@@ -856,6 +856,69 @@ skeleton is:
     gaps in the Value enum are the deferred preview3 surfaces
     (Map, Future, Stream, ErrorContext, FixedLengthList) that
     both adapters still reject with `unmodelled`.
+  - **Phase 6.1 (2026-08-29): component-metadata introspection
+    surface + design (executed 6.1a).** Opens the consumer-migration
+    workstream. Design at
+    `docs/design/runtime-abstraction/phase-6-1-component-metadata-introspection.md`;
+    motivating consumer is `datalink-contract` (external peer repo,
+    83 wasmtime sites, only 2 pub fns leak wasmtime types).
+
+    API growth in `runtime/api/src/component.rs`: one method on
+    `CompiledComponentImpl` + passthrough on the opaque
+    `CompiledComponent`:
+
+        fn imported_instance_names(&self) -> Vec<String>;
+
+    Returns one string per imported instance in WIT canonical form
+    (`<namespace>:<package>/<interface>[@<version>]`). The
+    `ComponentItem` type payload is deliberately dropped at the
+    adapter boundary — callers that want type detail get a targeted
+    method later. Options considered + rejected: iterator return
+    (marginal ergonomic delta, lifetime plumbing at adapter
+    boundary), targeted `find_imported_package_version` (commits
+    api to one WIT identifier grammar), full `ComponentType`
+    handle (overreach, no inventory demand).
+
+    Adapter (v48 + edge, kept in sync):
+      - `compiled.rs` — `WasmtimeCompiledComponent` gained a
+        `engine: wasmtime::Engine` field (Arc-shaped internally, so
+        clone is a refcount bump). The `imported_instance_names`
+        impl is a one-line body calling
+        `.component_type().imports(&engine).map(|(n,_)| n.to_string()).collect()`.
+      - `runtime.rs` — both `compile_component` construction sites
+        pass `engine: self.engine.clone()` alongside the existing
+        fields.
+
+    Conformance suite: one new `component_metadata.*` category
+    (new `runtime/conformance/src/checks/component_metadata.rs`)
+    with two checks —
+    `imported_instance_names_of_a_no_imports_component_is_empty`
+    (over the existing `add_component` WAT fixture, which has no
+    imports) and
+    `imported_instance_names_returns_wit_canonical_names` (over a
+    new `imports_example_host_component` WAT fixture that imports
+    `example:host/echo`). Suite goes 44 → 46 on both adapters;
+    differential green (`lts_and_edge_agree_on_every_conformance_check`).
+
+    Fixture-crate note: the new
+    `fixtures::imports_example_host_component` WAT is a lift of
+    the inline CALLER_COMPONENT_WAT already used by both adapters'
+    `tests/host_imports.rs` (Phase 4-unblocker). Sharing lets the
+    two paths agree on the imports-shape source of truth.
+
+    Adapter-level unit-test scope decision: the two conformance
+    checks already exercise the adapter surface end-to-end
+    per-runtime (they run under both v48 and edge test suites via
+    `run_conformance`), so separate unit tests in
+    `compiled.rs::tests` would duplicate coverage without new
+    signal. The conformance suite IS the adapter's test surface
+    for this API — that's the architectural intent.
+
+    Phase 6.1b (`datalink-contract` migration) is deferred as a
+    separate landing in the peer repo — swap two fn signatures,
+    drop `wasmtime` + `wasmtime-wasi` deps, verify
+    `cargo tree | grep -c wasmtime` returns 0. The wasmos-side
+    work (this landing) is safe to ship regardless.
   - **Phase 5.3 (2026-08-29): preview3-adjacent Val flavours
     modelled end-to-end (executed).** The last five `unmodelled`
     sites in `runtime/wasmtime/{v48,edge}/src/value.rs` — Map,

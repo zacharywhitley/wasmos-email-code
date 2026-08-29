@@ -103,3 +103,35 @@ pub fn memory_grow_component() -> Bytes {
     "#;
     Bytes::from(wat::parse_str(wat).expect("wat::parse_str on memory-grow component"))
 }
+
+/// A component that imports a single interface — `example:host/echo`
+/// with one method `bump(v: u32) -> u32`. Used by the Phase 6.1
+/// component-metadata conformance check to verify
+/// `CompiledComponent::imported_instance_names()` returns one entry
+/// whose namespace matches `"example:host"`.
+///
+/// Shape matches the WAT fixture from
+/// `runtime/wasmtime/{v48,edge}/tests/host_imports.rs`. Kept in
+/// fixtures.rs so both the imports-metadata and Phase-4-unblocker
+/// paths can share the source of truth; the tests-side copy predates
+/// this fixture crate's growth.
+pub fn imports_example_host_component() -> Bytes {
+    let wat = r#"
+        (component
+          (import "example:host/echo"
+            (instance $host
+              (export "bump" (func (param "v" u32) (result u32)))))
+          (core module $shim
+            (import "" "bump" (func $bump (param i32) (result i32)))
+            (func (export "run") (param i32) (result i32)
+              local.get 0
+              call $bump))
+          (core func $bump (canon lower (func $host "bump")))
+          (core instance $inst (instantiate $shim
+            (with "" (instance
+              (export "bump" (func $bump))))))
+          (func (export "run") (param "v" u32) (result u32)
+            (canon lift (core func $inst "run"))))
+    "#;
+    Bytes::from(wat::parse_str(wat).expect("wat::parse_str on imports-example-host component"))
+}

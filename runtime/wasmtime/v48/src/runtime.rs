@@ -318,7 +318,11 @@ impl Runtime for WasmtimeV48Runtime {
         if let Some(path) = cache_path {
             if let Some(component) = try_load_from_cache(&self.engine, path).await? {
                 let handle: Arc<dyn wasmos_runtime_api::component::CompiledComponentImpl> =
-                    Arc::new(WasmtimeCompiledComponent { inner: component, name });
+                    Arc::new(WasmtimeCompiledComponent {
+                        inner: component,
+                        name,
+                        engine: self.engine.clone(),
+                    });
                 return Ok(CompiledComponent::from_impl(handle));
             }
         }
@@ -372,7 +376,11 @@ impl Runtime for WasmtimeV48Runtime {
         };
 
         let handle: Arc<dyn wasmos_runtime_api::component::CompiledComponentImpl> =
-            Arc::new(WasmtimeCompiledComponent { inner: component, name });
+            Arc::new(WasmtimeCompiledComponent {
+                        inner: component,
+                        name,
+                        engine: self.engine.clone(),
+                    });
         Ok(CompiledComponent::from_impl(handle))
     }
 
