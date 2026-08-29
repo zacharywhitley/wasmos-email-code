@@ -279,3 +279,274 @@ impl std::fmt::Debug for HostImports {
             .finish()
     }
 }
+
+// ─── HostCallBuilder — consumer ergonomics (Phase 6.4) ─────────────
+//
+// A consumer HostCall impl today is boilerplate:
+//
+//     struct MyBackend { ... }
+//     #[async_trait]
+//     impl HostCall for MyBackend {
+//         async fn call(
+//             &self,
+//             ctx: &mut HostCallContext<'_>,
+//             method: &str,
+//             args: Vec<Value>,
+//         ) -> RuntimeResult<Vec<Value>> {
+//             match method {
+//                 "foo" => { ... }
+//                 "bar" => { ... }
+//                 other => Err(RuntimeError::msg(format!(
+//                     "unknown method: {other}"))),
+//             }
+//         }
+//     }
+//
+// HostCallBuilder collapses the ceremony into per-method
+// registration:
+//
+//     use wasmos_runtime_api::{HostCallBuilder, MethodFuture};
+//
+//     let backend = HostCallBuilder::new()
+//         .method("foo", |ctx, args| Box::pin(async move {
+//             // ctx, args in scope; return Vec<Value>
+//             Ok(vec![])
+//         }))
+//         .method("bar", |ctx, args| Box::pin(async move { ... }))
+//         .build();
+//
+// Zero behavior change compared to the trait-impl form — the built
+// HostCall matches on method name and dispatches to the registered
+// closure. Unregistered method dispatches yield a clean
+// `RuntimeError::msg` naming the missing method.
+//
+// Motivating benefit: reduces the Phase 6.2.d.2 ducklink migration
+// cost (24 duckdb:extension host-import interfaces, each with N
+// methods, would need one HostCall impl per interface; the builder
+// halves the ceremony per interface).
+
+use std::future::Future;
+use std::pin::Pin;
+
+/// Future returned by a method handler registered on
+/// [`HostCallBuilder`]. `Send` because wasmtime's async host-call
+/// surface requires the returned future to be Send.
+pub type MethodFuture<'a> =
+    Pin<Box<dyn Future<Output = RuntimeResult<Vec<Value>>> + Send + 'a>>;
+
+/// A single method's dispatch handler. Consumers usually register
+/// closures; a blanket impl below covers that shape.
+///
+/// Two lifetimes on `dispatch`: `'a` is the outer borrow of `self`
+/// + the mutable ctx borrow — the returned future is bound by this;
+/// `'b` is the inner ctx lifetime (the underlying `dyn HostCallCtxImpl`
+/// ref) which just has to outlive `'a`. Splitting them lets async_trait's
+/// expansion of [`HostCall::call`] hand us the ctx with independent
+/// outer/inner lifetimes without triggering a "must outlive" error.
+pub trait MethodHandler: Send + Sync + 'static {
+    /// Dispatch one method call. See [`HostCallBuilder`] docs for
+    /// the registration pattern.
+    fn dispatch<'a, 'b: 'a>(
+        &'a self,
+        ctx: &'a mut HostCallContext<'b>,
+        args: Vec<Value>,
+    ) -> MethodFuture<'a>;
+}
+
+/// Ergonomic wrapper: build a [`MethodHandler`] from an async block
+/// without hand-writing the trait impl. Consumers do:
+///
+/// ```rust,ignore
+/// use wasmos_runtime_api::method_handler;
+///
+/// let h = method_handler!(|ctx, args| async move {
+///     // ctx: &mut HostCallContext<'_>, args: Vec<Value>
+///     Ok(args)
+/// });
+/// ```
+///
+/// The macro expands to a private struct + `impl MethodHandler`
+/// block, avoiding the closure-with-HRTB inference problem that
+/// Rust's stable-2024 solver can't discharge cleanly.
+#[macro_export]
+macro_rules! method_handler {
+    // The body must be an async-block expression (e.g. `async move
+    // { ... }`); the macro pins it via Box::pin. Callers write
+    // `method_handler!(|ctx, args| async move { ... })`.
+    (|$ctx:ident, $args:ident| $body:expr) => {{
+        struct __Handler;
+        impl $crate::MethodHandler for __Handler {
+            fn dispatch<'a, 'b: 'a>(
+                &'a self,
+                $ctx: &'a mut $crate::HostCallContext<'b>,
+                $args: ::std::vec::Vec<$crate::Value>,
+            ) -> $crate::MethodFuture<'a> {
+                ::std::boxed::Box::pin($body)
+            }
+        }
+        __Handler
+    }};
+}
+
+/// Builder that assembles per-method handlers into a single
+/// [`HostCall`] implementation. See the module-level docs for the
+/// motivating pattern.
+#[derive(Default)]
+pub struct HostCallBuilder {
+    methods: BTreeMap<String, Arc<dyn MethodHandler>>,
+}
+
+impl HostCallBuilder {
+    /// Construct an empty builder.
+    pub fn new() -> Self {
+        Self { methods: BTreeMap::new() }
+    }
+
+    /// Register a handler for `name`. Registering the same name
+    /// twice keeps the LAST registration (silent override — matches
+    /// [`HostImports::register`]).
+    pub fn method<H: MethodHandler>(mut self, name: impl Into<String>, handler: H) -> Self {
+        self.methods.insert(name.into(), Arc::new(handler));
+        self
+    }
+
+    /// Finalise into an `Arc<dyn HostCall>` ready to register on
+    /// [`HostImports`].
+    pub fn build(self) -> Arc<dyn HostCall> {
+        Arc::new(BuiltHostCall { methods: self.methods })
+    }
+}
+
+/// The runtime type produced by [`HostCallBuilder::build`]. Not
+/// public — consumers see it via `Arc<dyn HostCall>`.
+struct BuiltHostCall {
+    methods: BTreeMap<String, Arc<dyn MethodHandler>>,
+}
+
+#[async_trait]
+impl HostCall for BuiltHostCall {
+    async fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match self.methods.get(method) {
+            Some(handler) => handler.dispatch(ctx, args).await,
+            None => Err(crate::RuntimeError::msg(format!(
+                "HostCallBuilder: no handler registered for method {method:?}. \
+                 Registered methods: {:?}",
+                self.methods.keys().collect::<Vec<_>>()
+            ))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod builder_tests {
+    //! Phase 6.4 — verify HostCallBuilder shape works end-to-end
+    //! at the api layer. Doesn't need a running adapter — we exercise
+    //! the built HostCall via a fake HostCallCtxImpl that records
+    //! what the handlers see.
+
+    use super::*;
+
+    /// A HostCallCtxImpl that never gets asked for resources —
+    /// enough to satisfy the HostCallContext contract for a handler
+    /// that doesn't touch `ctx`.
+    struct StubCtx;
+    impl HostCallCtxImpl for StubCtx {
+        fn new_host_resource(
+            &mut self,
+            _iface: &str,
+            _res: &str,
+            _rep: u32,
+        ) -> RuntimeResult<Value> {
+            unreachable!("test handler shouldn't allocate host resources")
+        }
+        fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
+            unreachable!("test handler shouldn't recover rep")
+        }
+    }
+
+    #[tokio::test]
+    async fn builder_dispatches_registered_method() {
+        let host_call = HostCallBuilder::new()
+            .method("echo", crate::method_handler!(|_ctx, args| async move { Ok(args) }))
+            .method(
+                "count",
+                crate::method_handler!(|_ctx, args| async move {
+                    Ok(vec![Value::U32(args.len() as u32)])
+                }),
+            )
+            .build();
+
+        let mut stub = StubCtx;
+        let mut ctx = HostCallContext::new(&mut stub);
+
+        let out = host_call
+            .call(&mut ctx, "echo", vec![Value::String("hi".into())])
+            .await
+            .expect("echo dispatch");
+        assert_eq!(out, vec![Value::String("hi".into())]);
+
+        let out = host_call
+            .call(
+                &mut ctx,
+                "count",
+                vec![Value::U32(1), Value::U32(2), Value::U32(3)],
+            )
+            .await
+            .expect("count dispatch");
+        assert_eq!(out, vec![Value::U32(3)]);
+    }
+
+    #[tokio::test]
+    async fn builder_returns_clean_error_for_unregistered_method() {
+        let host_call = HostCallBuilder::new()
+            .method(
+                "known",
+                crate::method_handler!(|_ctx, _args| async move { Ok(vec![]) }),
+            )
+            .build();
+
+        let mut stub = StubCtx;
+        let mut ctx = HostCallContext::new(&mut stub);
+
+        let err = host_call
+            .call(&mut ctx, "unknown", vec![])
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("unknown"), "err = {msg}");
+        assert!(
+            msg.contains("known"),
+            "err should list registered methods; got {msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn builder_last_registration_wins() {
+        // Same registration key twice — LAST handler wins. Mirrors
+        // HostImports::register's silent-override contract.
+        let host_call = HostCallBuilder::new()
+            .method(
+                "dup",
+                crate::method_handler!(|_ctx, _args| async move {
+                    Ok(vec![Value::String("first".into())])
+                }),
+            )
+            .method(
+                "dup",
+                crate::method_handler!(|_ctx, _args| async move {
+                    Ok(vec![Value::String("second".into())])
+                }),
+            )
+            .build();
+
+        let mut stub = StubCtx;
+        let mut ctx = HostCallContext::new(&mut stub);
+        let out = host_call.call(&mut ctx, "dup", vec![]).await.unwrap();
+        assert_eq!(out, vec![Value::String("second".into())]);
+    }
+}

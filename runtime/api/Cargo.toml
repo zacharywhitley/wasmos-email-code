@@ -47,5 +47,11 @@ async-trait = "0.1"
 # feature policy.
 bytes = { workspace = true }
 
+[dev-dependencies]
+# Phase 6.4 — for the HostCallBuilder unit tests (they exercise
+# the built HostCall via .await). `macros` for #[tokio::test] and
+# `rt` + `rt-multi-thread` for the test executor.
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+
 [lints]
 workspace = true

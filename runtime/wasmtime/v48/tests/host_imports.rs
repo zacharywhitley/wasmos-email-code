@@ -111,6 +111,14 @@ async fn host_import_handler_receives_guest_call() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn missing_host_import_registration_traps_at_call_time() {
+    // Since Phase 6.2.d.1 (the wasmos-native e2e conformance check
+    // needed permissive-instantiate to coexist with the fixture's
+    // new provider import surface), the adapter installs undefined
+    // imports as runtime-trap stubs via
+    // `linker.define_unknown_imports_as_traps`. Instantiate now
+    // SUCCEEDS with any component; the missing-import trap fires
+    // only when the guest actually calls the unbound import — which
+    // is what this test's name has claimed all along.
     let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
     let bytes = Bytes::from(wat::parse_str(CALLER_COMPONENT_WAT).expect("wat parse"));
     let component = runtime
@@ -121,20 +129,29 @@ async fn missing_host_import_registration_traps_at_call_time() {
         .await
         .expect("compile");
 
-    // Deliberately do NOT register example:host/echo. The instantiate
-    // succeeds (wasmtime's linker fails at instantiate-time if the
-    // component's imports aren't resolved). This test's purpose is to
-    // document that behaviour — instantiate fails.
-    let err = runtime
+    // Instantiate succeeds without the example:host/echo import
+    // registered (adapter installs a trap-stub in its place).
+    let mut instance = runtime
         .instantiate(
             &component,
             ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()),
         )
         .await
-        .expect_err("instantiate should fail without the host import");
+        .expect("instantiate should succeed under the permissive-import policy");
 
-    match err {
-        wasmos_runtime_api::RuntimeError::Instantiation(_) => {}
-        other => panic!("expected Instantiation error, got {other:?}"),
-    }
+    // Guest's `run(v)` calls the (unbound) host `bump(v)`; wasmtime's
+    // auto-installed trap-stub fires and returns an error.
+    let err = instance
+        .call_export("run", &[Value::U32(42)])
+        .await
+        .expect_err("guest run() should trap on the unbound import");
+    let msg = err.to_string();
+    // Trap fired — wasmtime surfaces this as "error while executing
+    // at wasm backtrace" (the trap-stub raises via the import call).
+    assert!(
+        msg.contains("wasm backtrace")
+            || msg.contains("unknown import")
+            || msg.contains("trap"),
+        "expected a wasm-trap error on the unbound import call; got {msg}"
+    );
 }

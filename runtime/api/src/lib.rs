@@ -62,7 +62,10 @@ pub use component::{CompiledComponent, CompiledModule, ComponentSource};
 pub use config::{CompileOptions, ExecutionLimits, RuntimeConfig};
 pub use context::ExecutionContext;
 pub use error::{CapabilityError, RuntimeError, RuntimeResult};
-pub use host_imports::{HostCall, HostCallContext, HostCallCtxImpl, HostImports};
+pub use host_imports::{
+    HostCall, HostCallBuilder, HostCallContext, HostCallCtxImpl, HostImports, MethodFuture,
+    MethodHandler,
+};
 pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 pub use resource::{Resource, ResourceAny, ResourceTable};
 pub use runtime::{Instance, InstanceImpl, Runtime};
