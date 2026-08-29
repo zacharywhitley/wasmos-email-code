@@ -2882,4 +2882,87 @@ class RuntimeGuestDriver {
       }
     }
   }
+
+  /**
+   * Introspect a parsed component BEFORE instantiate. Sister to
+   * {@link introspect} but keyed by a component handle from
+   * {@link parseComponent}. Same JSON body shape.
+   *
+   * Consumers use this to build a `funcIdx → name` map to pass as
+   * `resolveFuncNames` to `registerHostProviders` — the runtime's
+   * import walk order does not match wit-js-bindgen's `_positional`
+   * fallback for components that have been through a
+   * wit-bindgen emit + re-parse round-trip (see the export's JSDoc in
+   * wasm-cm and bytecodealliance/wasm-tools#2618). Wiring the resolver
+   * to this manifest keeps host callback dispatch correct without
+   * requiring an already-instantiated instance handle.
+   *
+   * Throws if the runtime-guest wasm lacks `wasmcm_component_introspect`
+   * (older wasm-cm builds).
+   *
+   * @param {number} componentHandle
+   * @returns {object} parsed manifest JSON — same schema as {@link introspect}.
+   */
+  introspectComponent(componentHandle) {
+    if (typeof this.ex.wasmcm_component_introspect !== "function") {
+      throw new Error(
+        "RuntimeGuestDriver.introspectComponent: runtime-guest is missing " +
+          "the `wasmcm_component_introspect` export — rebuild the runtime-guest " +
+          "wasm against a wasm-cm build that ships the component-level introspect FFI.",
+      );
+    }
+    const handle = componentHandle >>> 0;
+    const needed = this.ex.wasmcm_component_introspect(handle, 0, 0) >>> 0;
+    if (needed === 0) {
+      throw new Error(
+        `RuntimeGuestDriver.introspectComponent: unknown component handle ${handle}`,
+      );
+    }
+    let bufPtr = this.ex.wasmcm_alloc(needed, 1) >>> 0;
+    let usedCabiRealloc = false;
+    if (bufPtr === 0) {
+      const cabiRealloc = this.ex.cabi_realloc;
+      if (typeof cabiRealloc !== "function") {
+        throw new Error(
+          `RuntimeGuestDriver.introspectComponent: manifest is ${needed} B ` +
+            "which exceeds the runtime-guest dispatch-scratch cap (64 KiB), " +
+            "and the runtime-guest exposes no cabi_realloc export to fall back on",
+        );
+      }
+      bufPtr = cabiRealloc(0, 0, 1, needed) >>> 0;
+      if (bufPtr === 0) {
+        throw new Error(
+          `RuntimeGuestDriver.introspectComponent: cabi_realloc failed to allocate ${needed} B`,
+        );
+      }
+      usedCabiRealloc = true;
+    }
+    try {
+      const written = this.ex.wasmcm_component_introspect(handle, bufPtr, needed) >>> 0;
+      if (written !== needed) {
+        throw new Error(
+          `RuntimeGuestDriver.introspectComponent: short write — wanted ${needed} B, got ${written} B`,
+        );
+      }
+      const text = this.mem.readString(bufPtr, needed);
+      try {
+        return JSON.parse(text);
+      } catch (parseErr) {
+        const wrapped = new Error(
+          `RuntimeGuestDriver.introspectComponent: JSON.parse failed for ` +
+            `wasmcm_component_introspect output (${needed} bytes): ` +
+            String(parseErr && parseErr.message ? parseErr.message : parseErr),
+        );
+        wrapped.cause = parseErr;
+        wrapped.rawText = text;
+        throw wrapped;
+      }
+    } finally {
+      if (usedCabiRealloc) {
+        this.ex.cabi_realloc(bufPtr, needed, 1, 0);
+      } else {
+        this.free(bufPtr, needed);
+      }
+    }
+  }
 }

@@ -216,6 +216,14 @@ const TAG_FUTURE = 24;
 // when `.items` is a Uint8Array; decoder unpacks it back into a
 // Uint8Array. Mirrors wasm-cm/wasmcm-runtime-guest/src/codec.rs tag 25.
 const TAG_LIST_U8_VIEW = 25;
+// Fast path for `list<f32>` — wire is `[u32 tag][u32 count][count * 4
+// bytes LE]`. Same discipline as TAG_LIST_U8_VIEW for float32 tensor
+// payloads. Mirrors wasm-cm tag 26.
+const TAG_LIST_F32_VIEW = 26;
+// Fast path for `list<s64>` — wire is `[u32 tag][u32 count][count * 8
+// bytes LE]`. Same discipline for int64 tensor payloads. Mirrors
+// wasm-cm tag 27.
+const TAG_LIST_S64_VIEW = 27;
 
 const _te = new TextEncoder();
 const _td = new TextDecoder("utf-8", { fatal: true });
@@ -481,6 +489,30 @@ function _decodeValue(bytes, dv, pos) {
                 items[i] = { tag: "u8", val: bytes[pos + i] };
             }
             return { value: { tag: "list", items }, next: pos + len };
+        }
+        case TAG_LIST_F32_VIEW: {
+            const count = dv.getUint32(pos, true); pos += 4;
+            const need = count * 4;
+            if (pos + need > bytes.length) {
+                throw new RangeError("runtime-guest codec: TAG_LIST_F32_VIEW truncated");
+            }
+            const items = new Array(count);
+            for (let i = 0; i < count; i++) {
+                items[i] = { tag: "f32", val: dv.getFloat32(pos + i * 4, true) };
+            }
+            return { value: { tag: "list", items }, next: pos + need };
+        }
+        case TAG_LIST_S64_VIEW: {
+            const count = dv.getUint32(pos, true); pos += 4;
+            const need = count * 8;
+            if (pos + need > bytes.length) {
+                throw new RangeError("runtime-guest codec: TAG_LIST_S64_VIEW truncated");
+            }
+            const items = new Array(count);
+            for (let i = 0; i < count; i++) {
+                items[i] = { tag: "s64", val: dv.getBigInt64(pos + i * 8, true) };
+            }
+            return { value: { tag: "list", items }, next: pos + need };
         }
         case TAG_RECORD: {
             const count = dv.getUint32(pos, true); pos += 4;
