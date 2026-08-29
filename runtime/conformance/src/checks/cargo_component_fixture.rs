@@ -39,6 +39,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     find_round_trips_option_some_and_none_arms(runtime, report).await;
     translate_round_trips_a_two_field_record_both_directions(runtime, report).await;
     area_round_trips_variant_arms_with_scalar_and_tuple_payloads(runtime, report).await;
+    describe_day_round_trips_enum_char_u8_and_bool_primitives(runtime, report).await;
 }
 
 /// Locate the built fixture wasm. `None` when the wasm hasn't been
@@ -897,6 +898,154 @@ async fn area_round_trips_variant_arms_with_scalar_and_tuple_payloads<R: Runtime
     }
     report.record(
         "cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads",
+        Outcome::Passed,
+    );
+}
+
+/// Exercises four primitive `Value` variants in one check by
+/// driving the fixture's `describe-day(day: weekday) -> tuple<u8,
+/// char, bool>` export. First check to touch `Value::Enum`
+/// (payloadless WIT variant), `Value::U8`, `Value::Char`, and
+/// `Value::Bool` — none of these were exercised by earlier
+/// fixture exports (add/sum-list/divide/find used s32/u32/string;
+/// translate used s32; area used f64/tuple/variant-with-payload).
+///
+/// Three sub-cases picked to cover the interesting axes: a
+/// weekday (Mon → (1, 'M', false)), a duplicate-initial day
+/// (Thu → (4, 'T', false); Tue also has 'T' but Thu proves the
+/// number/day mapping isn't index-off-by-one), and a weekend
+/// day (Sat → (6, 'S', true)) so the `bool` return actually
+/// flips.
+async fn describe_day_round_trips_enum_char_u8_and_bool_primitives<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let Some(path) = fixture_wasm_path() else {
+        report.record(
+            "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
+            Outcome::Skipped(
+                "fixture wasm not on disk. Build it with: `cargo component build -p \
+                 wasmos-runtime-fixture-add --release`."
+                    .to_string(),
+            ),
+        );
+        return;
+    };
+
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => Bytes::from(b),
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
+                Outcome::Failed(format!(
+                    "failed to read fixture wasm at {}: {e}",
+                    path.display(),
+                )),
+            );
+            return;
+        }
+    };
+
+    let compiled = match runtime
+        .compile_component(
+            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            CompileOptions::default(),
+        )
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
+                Outcome::Failed(format!("compile_component failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    let mut instance = match runtime
+        .instantiate(&compiled, ExecutionContext::new())
+        .await
+    {
+        Ok(i) => i,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
+                Outcome::Failed(format!("instantiate failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    // (enum-case-name, expected-num, expected-initial,
+    // expected-weekend).
+    let cases: &[(&str, u8, char, bool)] = &[
+        ("mon", 1, 'M', false),
+        ("thu", 4, 'T', false),
+        ("sat", 6, 'S', true),
+    ];
+
+    for &(day, n, ini, weekend) in cases {
+        let arg = Value::Enum(day.to_string());
+        match instance.call_export("describe-day", &[arg]).await {
+            Ok(vals) => match vals.as_slice() {
+                [Value::Tuple(fields)] => match fields.as_slice() {
+                    [Value::U8(got_n), Value::Char(got_ini), Value::Bool(got_weekend)]
+                        if *got_n == n && *got_ini == ini && *got_weekend == weekend =>
+                    {
+                        continue;
+                    }
+                    [Value::U8(got_n), Value::Char(got_ini), Value::Bool(got_weekend)] => {
+                        report.record(
+                            "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
+                            Outcome::Failed(format!(
+                                "describe-day({day}) = ({got_n}, {got_ini:?}, {got_weekend}), \
+                                 expected ({n}, {ini:?}, {weekend})"
+                            )),
+                        );
+                        return;
+                    }
+                    other => {
+                        report.record(
+                            "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
+                            Outcome::Failed(format!(
+                                "describe-day({day}) tuple has unexpected shape {other:?}, \
+                                 expected [U8, Char, Bool]"
+                            )),
+                        );
+                        return;
+                    }
+                },
+                [other] => {
+                    report.record(
+                        "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
+                        Outcome::Failed(format!(
+                            "describe-day({day}) returned {other:?}, expected Value::Tuple(_)"
+                        )),
+                    );
+                    return;
+                }
+                other => {
+                    report.record(
+                        "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
+                        Outcome::Failed(format!(
+                            "describe-day({day}) returned {other:?} — unexpected shape"
+                        )),
+                    );
+                    return;
+                }
+            },
+            Err(e) => {
+                report.record(
+                    "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
+                    Outcome::Failed(format!("call_export('describe-day', {day}) failed: {e}")),
+                );
+                return;
+            }
+        }
+    }
+    report.record(
+        "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
         Outcome::Passed,
     );
 }

@@ -110,6 +110,25 @@ mod component {
                 bindings::Shape::Rectangle((w, h)) => w * h,
             }
         }
+
+        /// Return `(day-number, initial-letter, is-weekend)` for
+        /// `day`. Day numbers are 1-based (Mon = 1). Initials are
+        /// the day's ASCII first letter (Tue + Thu share `T`;
+        /// Sat + Sun share `S` — deliberate; the goal is to
+        /// exercise `Value::Char`, not distinguish days).
+        fn describe_day(day: bindings::Weekday) -> (u8, char, bool) {
+            use bindings::Weekday::*;
+            let n: u8 = match day {
+                Mon => 1, Tue => 2, Wed => 3, Thu => 4,
+                Fri => 5, Sat => 6, Sun => 7,
+            };
+            let initial: char = match day {
+                Mon => 'M', Tue => 'T', Wed => 'W', Thu => 'T',
+                Fri => 'F', Sat => 'S', Sun => 'S',
+            };
+            let weekend = matches!(day, Sat | Sun);
+            (n, initial, weekend)
+        }
     }
 
     bindings::export!(Component with_types_in bindings);

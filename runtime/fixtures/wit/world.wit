@@ -47,10 +47,20 @@
 ///     f64>)`), and returns [`Value::F64`] — the first float
 ///     round-trip in the fixture, and the first
 ///     [`Value::Tuple`] usage inside a variant payload.
+///   - `describe-day(day: weekday) -> tuple<u8, char, bool>`
+///     over the payloadless [`weekday`] enum. Returns a
+///     tuple carrying the day number (1-7), initial letter
+///     ('M', 'T', 'W', …), and weekend flag. Exercises four
+///     primitive Value variants in one check:
+///     [`Value::Enum`] (the arg), [`Value::U8`],
+///     [`Value::Char`], [`Value::Bool`] (all three tuple
+///     elements) — none of which any prior fixture export
+///     touched. First `enum` (payloadless variant) in the
+///     fixture.
 ///
-/// Additional exports (enum, resources) land later phases as
-/// workloads justify — same grow-per-consumer discipline the
-/// `Runtime` trait itself follows.
+/// Additional exports (resources) land later phases as workloads
+/// justify — same grow-per-consumer discipline the `Runtime`
+/// trait itself follows.
 package wasmos:runtime-fixture-add;
 
 /// The fixture world.
@@ -72,10 +82,19 @@ world adder {
         rectangle(tuple<f64, f64>),
     }
 
+    /// A payloadless variant — WIT `enum` — the seven days of
+    /// the week. Order-sensitive per canonical-ABI enum
+    /// numbering; kept in source order across the fixture +
+    /// check so the discriminant strings line up unambiguously.
+    enum weekday {
+        mon, tue, wed, thu, fri, sat, sun,
+    }
+
     export add: func(a: s32, b: s32) -> s32;
     export sum-list: func(items: list<s32>) -> s32;
     export divide: func(a: s32, b: s32) -> result<s32, string>;
     export find: func(needle: s32, items: list<s32>) -> option<u32>;
     export translate: func(p: point, dx: s32, dy: s32) -> point;
     export area: func(s: shape) -> f64;
+    export describe-day: func(day: weekday) -> tuple<u8, char, bool>;
 }

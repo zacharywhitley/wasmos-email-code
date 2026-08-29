@@ -656,6 +656,25 @@ skeleton is:
     round-trip. Conformance suite: 36 → 37 checks on both LTS
     and edge; differential maintained.
 
+    **Phase 3b follow-up (same day): enum + char + u8 + bool
+    primitive round-trip.** Grew the `adder` world with a
+    payloadless `enum weekday { mon, tue, wed, thu, fri, sat,
+    sun }` and export `describe-day: func(day: weekday) ->
+    tuple<u8, char, bool>`; guest returns `(day-number,
+    initial-letter, is-weekend)`. New conformance check
+    `cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives`
+    exercises three sub-cases in one instantiation: `mon` →
+    `(1, 'M', false)`, `thu` → `(4, 'T', false)`, `sat` →
+    `(6, 'S', true)`. First check to touch `Value::Enum`
+    (payloadless WIT variant), `Value::U8`, `Value::Char`, and
+    `Value::Bool` — four primitive Value variants in one
+    landing. Conformance suite: 41 → 42 checks on both LTS and
+    edge; differential maintained. Primitive-container coverage
+    is now complete for every commonly-used WIT type; the
+    remaining uncovered `Value::{F32, U16, U64, S8, S16, S64}`
+    are trivial-to-add variations if a workload asks.
+    `Resource<T>` remains as the last uncovered compound type.
+
     **Phase 3b follow-up (same day): variant + tuple + f64
     round-trip.** Grew the `adder` world with `variant shape {
     circle(f64), square(f64), rectangle(tuple<f64, f64>) }`
