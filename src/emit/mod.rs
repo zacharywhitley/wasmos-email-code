@@ -1158,6 +1158,34 @@ mod tests {
         //    See docs/design-async-phase-c-cluster-h-prime-extras.md §3.
         pub const WK_WAITABLE_SET_DECL: &str = "const WK_WAITABLE_SET";
         pub const PACK_SUBTASK_RESULT: &str = "_packSubtaskResult";
+
+        // ── Cluster I (batch 48) — Waitables-scaffolding endpoint
+        //    accessors + prelude banner. Sync catalog asserts ABSENCE
+        //    on sync-only fixture-03-shape (via the newly-enrolled
+        //    `p3_waitables_prelude_absent_for_fixture_03_shape`
+        //    witness); async catalog asserts PRESENCE on the fixture-
+        //    40-shape witness. All five needles are byte-identical
+        //    between the two lanes — hoisted here per the batch-30
+        //    hoist-at-birth discipline, yielding FIVE STRUCTURAL EQUAL
+        //    cross-catalog pairs by re-export identity (parallel to
+        //    the Cluster H six EQUAL rows).
+        //
+        //    The banner uses the SHORT form (parallel to batch-45's
+        //    `SCHEDULER_BANNER_TEXT = "Phase C P3 scheduler"`); the
+        //    fixture-40 witness previously asserted the longer
+        //    "(Option A split" suffix, which is dropped per scout §10
+        //    Q1 to keep both witnesses on the same canonical anchor.
+        //
+        //    Values are drift-tolerant substrings of the actual
+        //    emitted lines, matching the batch-47 scout §2 audit
+        //    against src/marshal.rs (banner at :1061, accessors at
+        //    :1076/:1079/:1082/:1085).
+        //    See docs/design-async-phase-c-cluster-i-waitables-scaffolding.md.
+        pub const MAKE_READABLE_FUTURE: &str = "_makeReadableFuture";
+        pub const MAKE_WRITABLE_FUTURE: &str = "_makeWritableFuture";
+        pub const MAKE_READABLE_STREAM: &str = "_makeReadableStream";
+        pub const MAKE_WRITABLE_STREAM: &str = "_makeWritableStream";
+        pub const WAITABLES_BANNER_TEXT: &str = "Phase C P3 waitables";
     }
 
     pub(super) mod sync_invariant_catalog {
@@ -1252,6 +1280,21 @@ mod tests {
         //    See docs/design-async-phase-c-cluster-h-prime-extras.md.
         pub use super::catalog_common::WK_WAITABLE_SET_DECL;
 
+        // ── Cluster I (batch 48) — Waitables-scaffolding endpoint
+        //    accessors + prelude banner. The sync-side asserts
+        //    ABSENCE of five needles on sync-only fixture-03-shape
+        //    (`p3_waitables_prelude_absent_for_fixture_03_shape`,
+        //    newly enrolled in `SYNC_INVARIANT_WITNESS_NAMES` this
+        //    same commit). All five are hoisted via `catalog_common`
+        //    per the batch-30 pattern; the async catalog re-exports
+        //    the same five under the same names — FIVE STRUCTURAL
+        //    EQUAL cross-catalog pairs by re-export identity.
+        //    See docs/design-async-phase-c-cluster-i-waitables-scaffolding.md.
+        pub use super::catalog_common::{
+            MAKE_READABLE_FUTURE, MAKE_READABLE_STREAM, MAKE_WRITABLE_FUTURE,
+            MAKE_WRITABLE_STREAM, WAITABLES_BANNER_TEXT,
+        };
+
         /// The complete canonical catalog. Any new sync-forbidden
         /// string must land here before any witness may assert against
         /// it. Order is groupwise (A→H) but not load-bearing.
@@ -1304,6 +1347,15 @@ mod tests {
             //     `EVENT_NONE_DECL` is async-only — absent from this
             //     catalog per the batch-44 scout §2a disposition.
             WK_WAITABLE_SET_DECL,
+            // I — batch 48 waitables-scaffolding absence (via
+            //     catalog_common re-export; the sync counterpart to the
+            //     newly-enrolled fixture-03-shape waitables-prelude
+            //     absence witness). All five are EQUAL both catalogs.
+            MAKE_READABLE_FUTURE,
+            MAKE_WRITABLE_FUTURE,
+            MAKE_READABLE_STREAM,
+            MAKE_WRITABLE_STREAM,
+            WAITABLES_BANNER_TEXT,
         ];
     }
 
@@ -1322,6 +1374,8 @@ mod tests {
         "p3_c5b_scheduler_bridge_methods_absent_for_fixture_03_shape",
         // Batch 45 — Cluster H scheduler-surface scaffolding absence.
         "p3_scheduler_prelude_absent_for_fixture_03_shape",
+        // Batch 48 — Cluster I waitables-scaffolding absence.
+        "p3_waitables_prelude_absent_for_fixture_03_shape",
     ];
 
     // ─────────────────────────────────────────────────────────────────
@@ -1481,6 +1535,27 @@ mod tests {
         /// sync-side ABSENCE counterpart (scout §2a + §3b).
         pub const EVENT_NONE_DECL: &str = "const EVENT_NONE";
 
+        // ── Cluster I (batch 48) — Waitables-scaffolding endpoint
+        //    accessors + prelude banner. The async-side asserts
+        //    PRESENCE of five needles on fixture-40-shape
+        //    (`p3_waitables_prelude_emitted_for_fixture_40_shape`,
+        //    already enrolled in `ASYNC_PRESENT_WITNESS_NAMES`). All
+        //    five are hoisted via `catalog_common` per the batch-30
+        //    pattern; the sync catalog re-exports the same five for
+        //    its ABSENCE counterpart witness — FIVE STRUCTURAL EQUAL
+        //    cross-catalog pairs by re-export identity.
+        //
+        //    Retires the batch-44 Q6 "keep inline" exception for
+        //    `_makeReadableFuture` in
+        //    `p3_scheduler_prelude_emitted_for_fixture_40_shape`
+        //    (witness C in the scout memo) — that ordering-lock
+        //    anchor now flows through `MAKE_READABLE_FUTURE`.
+        //    See docs/design-async-phase-c-cluster-i-waitables-scaffolding.md.
+        pub use super::catalog_common::{
+            MAKE_READABLE_FUTURE, MAKE_READABLE_STREAM, MAKE_WRITABLE_FUTURE,
+            MAKE_WRITABLE_STREAM, WAITABLES_BANNER_TEXT,
+        };
+
         /// The complete canonical catalog. Any new async-present-
         /// required string must land here before any witness may assert
         /// against it. Order is groupwise (A→H) but not load-bearing.
@@ -1537,6 +1612,15 @@ mod tests {
             PACK_SUBTASK_RESULT,
             WK_WAITABLE_SET_DECL,
             EVENT_NONE_DECL,
+            // I — batch 48 waitables-scaffolding presence (via
+            //     catalog_common re-export). All five are EQUAL both
+            //     catalogs; the sync counterpart witness enrolls this
+            //     same commit.
+            MAKE_READABLE_FUTURE,
+            MAKE_WRITABLE_FUTURE,
+            MAKE_READABLE_STREAM,
+            MAKE_WRITABLE_STREAM,
+            WAITABLES_BANNER_TEXT,
         ];
     }
 
@@ -1950,7 +2034,17 @@ mod tests {
         // Batch 28 — bridge-endpoint needle sourced from
         // async_present_catalog to participate in canonical-drift
         // meta-witness enforcement.
-        use async_present_catalog::BRIDGE_ENDPOINT_TOKEN;
+        //
+        // Batch 48 — Cluster I waitables-scaffolding needles sourced
+        // from async_present_catalog. The four `_make*` endpoint
+        // accessors + short-form banner all flow through
+        // `catalog_common` re-exports. Per scout §10 Q4 the assertion
+        // set extends from the two Future accessors to include both
+        // Stream accessors, mirroring the sync-side witness B.
+        use async_present_catalog::{
+            BRIDGE_ENDPOINT_TOKEN, MAKE_READABLE_FUTURE, MAKE_READABLE_STREAM,
+            MAKE_WRITABLE_FUTURE, MAKE_WRITABLE_STREAM, WAITABLES_BANNER_TEXT,
+        };
         let js = emit_js(
             r#"
                 package local:demo;
@@ -1961,22 +2055,41 @@ mod tests {
             "#,
             "w",
         );
-        assert!(
-            js.contains("_makeReadableFuture") && js.contains("_makeWritableFuture"),
-            "fixture-40-shape emit must contain the P3 endpoint accessors"
-        );
+        for needle in [
+            MAKE_READABLE_FUTURE,
+            MAKE_WRITABLE_FUTURE,
+            MAKE_READABLE_STREAM,
+            MAKE_WRITABLE_STREAM,
+        ] {
+            assert!(
+                js.contains(needle),
+                "fixture-40-shape emit must contain the P3 endpoint accessor `{needle}`"
+            );
+        }
         assert!(
             js.contains(BRIDGE_ENDPOINT_TOKEN),
             "fixture-40-shape emit must contain the cross-scope bridge stub `{BRIDGE_ENDPOINT_TOKEN}`"
         );
         assert!(
-            js.contains("Phase C P3 waitables (Option A split"),
-            "fixture-40-shape emit must contain the gated-prelude banner"
+            js.contains(WAITABLES_BANNER_TEXT),
+            "fixture-40-shape emit must contain the gated-prelude banner `{WAITABLES_BANNER_TEXT}`"
         );
     }
 
     #[test]
     fn p3_waitables_prelude_absent_for_fixture_03_shape() {
+        // Batch 48 — Cluster I waitables-scaffolding needles sourced
+        // from sync_invariant_catalog to participate in the batch-27
+        // canonical-drift meta-witness enforcement (rule 3 catalog
+        // reference + rule 4 no-inline). Enrolled in
+        // `SYNC_INVARIANT_WITNESS_NAMES` this same commit per scout
+        // §10 Q6. The pre-existing `_bridgeEndpoint` inline is also
+        // routed through `sync_invariant_catalog::BRIDGE_ENDPOINT`
+        // per scout §10 Q2 (rule 4 fires on enrollment).
+        use sync_invariant_catalog::{
+            BRIDGE_ENDPOINT, MAKE_READABLE_FUTURE, MAKE_READABLE_STREAM,
+            MAKE_WRITABLE_FUTURE, MAKE_WRITABLE_STREAM, WAITABLES_BANNER_TEXT,
+        };
         // Same WIT shape as tests/fixtures/03-string-in.wit.
         let js = emit_js(
             r#"
@@ -1991,12 +2104,12 @@ mod tests {
         // the sync-only invariant. If any of these leak, the sync
         // snapshot suite would mass re-bless.
         for needle in [
-            "_makeReadableFuture",
-            "_makeWritableFuture",
-            "_makeReadableStream",
-            "_makeWritableStream",
-            "_bridgeEndpoint",
-            "Phase C P3 waitables",
+            MAKE_READABLE_FUTURE,
+            MAKE_WRITABLE_FUTURE,
+            MAKE_READABLE_STREAM,
+            MAKE_WRITABLE_STREAM,
+            BRIDGE_ENDPOINT,
+            WAITABLES_BANNER_TEXT,
         ] {
             assert!(
                 !js.contains(needle),
@@ -2028,10 +2141,16 @@ mod tests {
         // catalog_common). The batch-45 Q4 workaround for
         // `PACK_SUBTASK_RESULT` is likewise retired: the symbol now
         // resolves through `catalog_common` on both catalogs.
+        //
+        // Batch 48 (Cluster I) retires the batch-44 scout §10 Q6
+        // "keep inline" exception for `_makeReadableFuture` — the
+        // ordering-lock anchor now flows through `MAKE_READABLE_FUTURE`
+        // via `catalog_common` re-export.
         use async_present_catalog::{
             CALLBACK_EXIT_DECL, CLASS_SCHEDULER, CLASS_TASK, CLASS_WAITABLE,
-            CLASS_WAITABLE_SET, EVENT_NONE_DECL, PACK_SUBTASK_RESULT,
-            SCHEDULER_BANNER_TEXT, UNPACK_CALLBACK, WK_WAITABLE_SET_DECL,
+            CLASS_WAITABLE_SET, EVENT_NONE_DECL, MAKE_READABLE_FUTURE,
+            PACK_SUBTASK_RESULT, SCHEDULER_BANNER_TEXT, UNPACK_CALLBACK,
+            WK_WAITABLE_SET_DECL,
         };
         // Same WIT shape as tests/fixtures/40-future-scalar.wit.
         let js = emit_js(
@@ -2068,11 +2187,11 @@ mod tests {
         // Order-load-bearing: scheduler must be emitted AFTER waitables
         // so scheduler references to `_makeReadableFuture` &c. resolve
         // (the C1 helpers live in JS_P3_WAITABLES). Anchor on
-        // `_makeReadableFuture` (waitables) vs. `CLASS_SCHEDULER`
+        // `MAKE_READABLE_FUTURE` (waitables) vs. `CLASS_SCHEDULER`
         // (scheduler) — both are unique substrings of their block.
-        // `_makeReadableFuture` stays inline per batch-44 scout Q6 —
-        // it belongs to hypothetical Cluster I (waitables scaffolding).
-        let waitables_pos = js.find("_makeReadableFuture").expect("waitables emitted");
+        // Batch-48 Cluster I landed the waitables-scaffolding
+        // catalogue, retiring the batch-44 Q6 keep-inline exception.
+        let waitables_pos = js.find(MAKE_READABLE_FUTURE).expect("waitables emitted");
         let scheduler_pos = js.find(CLASS_SCHEDULER).expect("scheduler emitted");
         assert!(
             scheduler_pos > waitables_pos,
@@ -9040,7 +9159,7 @@ mod tests {
     /// Expected size of `sync_invariant_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_CATALOG_LEN: usize = 31;
+    const EXPECTED_CATALOG_LEN: usize = 36;
 
     #[test]
     fn p3_sync_only_invariant_catalog_meta_witness() {
@@ -9112,6 +9231,13 @@ mod tests {
             //  Cluster C (batch-27 origin; catalog_common hoist at
             //  batch 46 preserves its identity in this list).
             cat::WK_WAITABLE_SET_DECL,
+            // Batch 48 — Cluster I waitables-scaffolding (via
+            //  catalog_common re-export).
+            cat::MAKE_READABLE_FUTURE,
+            cat::MAKE_WRITABLE_FUTURE,
+            cat::MAKE_READABLE_STREAM,
+            cat::MAKE_WRITABLE_STREAM,
+            cat::WAITABLES_BANNER_TEXT,
         ] {
             assert!(
                 cat::ALL.contains(&c),
@@ -9187,7 +9313,7 @@ mod tests {
     /// Expected size of `async_present_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 37;
+    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 42;
 
     #[test]
     fn p3_async_present_catalog_meta_witness() {
@@ -9268,6 +9394,13 @@ mod tests {
             cat::PACK_SUBTASK_RESULT,
             cat::WK_WAITABLE_SET_DECL,
             cat::EVENT_NONE_DECL,
+            // Batch 48 — Cluster I waitables-scaffolding (via
+            //   catalog_common re-export).
+            cat::MAKE_READABLE_FUTURE,
+            cat::MAKE_WRITABLE_FUTURE,
+            cat::MAKE_READABLE_STREAM,
+            cat::MAKE_WRITABLE_STREAM,
+            cat::WAITABLES_BANNER_TEXT,
         ] {
             assert!(
                 cat::ALL.contains(&c),
@@ -9382,7 +9515,7 @@ mod tests {
     /// any documented cross-catalog pair addition — this is the
     /// compile-time-ish gate that flags an unintentional table-row
     /// drop.
-    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 43;
+    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 48;
 
     /// The complete canonical table of cross-catalog relations.
     /// Grouped by underlying identifier (documentation order); the
@@ -9815,6 +9948,57 @@ mod tests {
             async_value: async_present_catalog::WK_WAITABLE_SET_DECL,
             relation: CrossCatalogRelation::Equal,
         },
+        // ── Cluster I (batch 48): 5 EQUAL rows — waitables-scaffolding
+        //    endpoint accessors + short-form banner. All five are byte-
+        //    identical between the two catalogs via catalog_common re-
+        //    export identity (mechanically identical to the six
+        //    Cluster H rows). Scout §5 pre-scan verified 0 SYNC_IN_ASYNC
+        //    and 0 ASYNC_IN_SYNC cross-cat overlaps vs. every existing
+        //    needle (`_makeScheduler` ⊄ `_makeReadableFuture` etc.;
+        //    banner shares only the 11-char "Phase C P3 " prefix with
+        //    `SCHEDULER_BANNER_TEXT` — neither is a substring of the
+        //    other). Intra-cluster 5×5 substring audit likewise clean.
+        //    See docs/design-async-phase-c-cluster-i-waitables-scaffolding.md §5.
+        CrossCatalogPair {
+            identifier: "_makeReadableFuture",
+            sync_const_name: "MAKE_READABLE_FUTURE",
+            sync_value: sync_invariant_catalog::MAKE_READABLE_FUTURE,
+            async_const_name: "MAKE_READABLE_FUTURE",
+            async_value: async_present_catalog::MAKE_READABLE_FUTURE,
+            relation: CrossCatalogRelation::Equal,
+        },
+        CrossCatalogPair {
+            identifier: "_makeWritableFuture",
+            sync_const_name: "MAKE_WRITABLE_FUTURE",
+            sync_value: sync_invariant_catalog::MAKE_WRITABLE_FUTURE,
+            async_const_name: "MAKE_WRITABLE_FUTURE",
+            async_value: async_present_catalog::MAKE_WRITABLE_FUTURE,
+            relation: CrossCatalogRelation::Equal,
+        },
+        CrossCatalogPair {
+            identifier: "_makeReadableStream",
+            sync_const_name: "MAKE_READABLE_STREAM",
+            sync_value: sync_invariant_catalog::MAKE_READABLE_STREAM,
+            async_const_name: "MAKE_READABLE_STREAM",
+            async_value: async_present_catalog::MAKE_READABLE_STREAM,
+            relation: CrossCatalogRelation::Equal,
+        },
+        CrossCatalogPair {
+            identifier: "_makeWritableStream",
+            sync_const_name: "MAKE_WRITABLE_STREAM",
+            sync_value: sync_invariant_catalog::MAKE_WRITABLE_STREAM,
+            async_const_name: "MAKE_WRITABLE_STREAM",
+            async_value: async_present_catalog::MAKE_WRITABLE_STREAM,
+            relation: CrossCatalogRelation::Equal,
+        },
+        CrossCatalogPair {
+            identifier: "Phase C P3 waitables",
+            sync_const_name: "WAITABLES_BANNER_TEXT",
+            sync_value: sync_invariant_catalog::WAITABLES_BANNER_TEXT,
+            async_const_name: "WAITABLES_BANNER_TEXT",
+            async_value: async_present_catalog::WAITABLES_BANNER_TEXT,
+            relation: CrossCatalogRelation::Equal,
+        },
     ];
 
     #[test]
@@ -9964,6 +10148,12 @@ mod tests {
             //   PACK_SUBTASK_RESULT already enumerated above (Cluster C
             //   origin at batch 27; catalog_common hoist at batch 46).
             ("WK_WAITABLE_SET_DECL", sync_invariant_catalog::WK_WAITABLE_SET_DECL),
+            // Batch 48 — Cluster I (via catalog_common re-export).
+            ("MAKE_READABLE_FUTURE", sync_invariant_catalog::MAKE_READABLE_FUTURE),
+            ("MAKE_WRITABLE_FUTURE", sync_invariant_catalog::MAKE_WRITABLE_FUTURE),
+            ("MAKE_READABLE_STREAM", sync_invariant_catalog::MAKE_READABLE_STREAM),
+            ("MAKE_WRITABLE_STREAM", sync_invariant_catalog::MAKE_WRITABLE_STREAM),
+            ("WAITABLES_BANNER_TEXT", sync_invariant_catalog::WAITABLES_BANNER_TEXT),
         ];
         let async_named: &[(&str, &str)] = &[
             ("BRIDGE_ENDPOINT_TOKEN", async_present_catalog::BRIDGE_ENDPOINT_TOKEN),
@@ -10067,6 +10257,12 @@ mod tests {
             ("PACK_SUBTASK_RESULT", async_present_catalog::PACK_SUBTASK_RESULT),
             ("WK_WAITABLE_SET_DECL", async_present_catalog::WK_WAITABLE_SET_DECL),
             ("EVENT_NONE_DECL", async_present_catalog::EVENT_NONE_DECL),
+            // Batch 48 — Cluster I (via catalog_common re-export).
+            ("MAKE_READABLE_FUTURE", async_present_catalog::MAKE_READABLE_FUTURE),
+            ("MAKE_WRITABLE_FUTURE", async_present_catalog::MAKE_WRITABLE_FUTURE),
+            ("MAKE_READABLE_STREAM", async_present_catalog::MAKE_READABLE_STREAM),
+            ("MAKE_WRITABLE_STREAM", async_present_catalog::MAKE_WRITABLE_STREAM),
+            ("WAITABLES_BANNER_TEXT", async_present_catalog::WAITABLES_BANNER_TEXT),
         ];
 
         // Sanity-check that the reverse-map enumerations match each
