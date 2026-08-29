@@ -656,6 +656,26 @@ skeleton is:
     round-trip. Conformance suite: 36 → 37 checks on both LTS
     and edge; differential maintained.
 
+    **Phase 3b tooling: `just` recipes for reproducible
+    fixture builds + full conformance runs.** Added two
+    recipes to the workspace `justfile`:
+      - `just build-runtime-fixture` — invokes `cargo
+        component build --release --manifest-path
+        runtime/fixtures/Cargo.toml` (fixture has its own
+        `[workspace]` block so `-p` from the root doesn't
+        work; the manifest-path form is the honest
+        cargo-component invocation). Produces the wasm the
+        conformance checks look up.
+      - `just conform-runtime-abstraction` — depends on
+        `build-runtime-fixture`; runs the full conformance
+        sweep against both LTS + edge adapters, then the
+        differential harness. End-state: 43/43 on each
+        adapter, differential green. Meant for local
+        pre-PR verification + CI integration.
+    Both recipes tested; the sequence produces the exact
+    43-check pass without any per-developer knowledge of
+    the fixture crate's isolated-workspace shape.
+
     **Phase 3b follow-up (same day): remaining primitive
     integer + f32 widths.** Grew the `adder` world with
     `mix-numeric: func(a: s8, b: s16, c: s64, d: u16, e: u64,
