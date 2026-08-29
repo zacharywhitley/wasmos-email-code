@@ -155,6 +155,19 @@ pub const TAG_LIST_U8_VIEW: u32 = 25;
 /// speedup ratio).
 pub const TAG_LIST_F32_VIEW: u32 = 26;
 
+/// Fast path for `list<s64>` (WIT int64 lists). Same discipline as
+/// [`TAG_LIST_U8_VIEW`] + [`TAG_LIST_F32_VIEW`] but for int64
+/// tensor payloads — token IDs, attention masks, token type IDs
+/// that wasi:nn::compute crosses for BERT/LLM-shape workloads.
+///
+/// Wire: `[TAG_LIST_S64_VIEW: u32] [count: u32] [count × 8 bytes]`
+/// little-endian.
+///
+/// Decoder-side symmetry: TAG_LIST_S64_VIEW round-trips as
+/// `ComponentValue::List(vec![S64(x); count])` for shape parity
+/// with the slow-path `list<s64>` producer.
+pub const TAG_LIST_S64_VIEW: u32 = 27;
+
 /// Codec error surfaced when a frame is malformed or truncated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodecError {
@@ -322,6 +335,26 @@ pub fn encode_value(buf: &mut Vec<u8>, v: &ComponentValue) {
                         // Homogeneity broken — same tolerance as the u8
                         // arm: emit 0.0 rather than truncate.
                         _ => buf.extend_from_slice(&[0u8; 4]),
+                    }
+                }
+                return;
+            }
+            // Fast path sibling: homogeneous non-empty `list<s64>`
+            // collapses to TAG_LIST_S64_VIEW with an inline
+            // little-endian int64 payload. Landed for LLM/BERT-shape
+            // workloads that cross large int64 token-ID + attention-
+            // mask + token-type-ID tensors as wasi:nn::compute
+            // inputs. Savings scale with sequence length — sub-ms at
+            // 128 tokens, meaningful at 4K+.
+            if matches!(items.first(), Some(ComponentValue::S64(_))) {
+                put_u32(buf, TAG_LIST_S64_VIEW);
+                put_len(buf, items.len());
+                for item in items {
+                    match item {
+                        ComponentValue::S64(x) => {
+                            buf.extend_from_slice(&x.to_le_bytes());
+                        }
+                        _ => buf.extend_from_slice(&[0u8; 8]),
                     }
                 }
                 return;
@@ -545,6 +578,27 @@ pub fn decode_value(bytes: &[u8], cur: &mut usize) -> Result<ComponentValue, Cod
                 let mut a = [0u8; 4];
                 a.copy_from_slice(chunk);
                 items.push(ComponentValue::F32(f32::from_bits(u32::from_le_bytes(a))));
+            }
+            *cur += byte_len;
+            ComponentValue::List(items)
+        }
+        TAG_LIST_S64_VIEW => {
+            // Fast-path sibling of TAG_LIST_F32_VIEW for `list<s64>`.
+            // Payload is `[u32 count LE, s64 * count]` inline. See the
+            // TAG_LIST_S64_VIEW constant doc for the motivating driver
+            // (BERT/LLM int64 tensor crossings). Shape parity: wrap in
+            // `ComponentValue::List(vec![S64(x); count])`.
+            let count = get_u32(bytes, cur)? as usize;
+            let byte_len = count.checked_mul(8).ok_or(CodecError::Truncated)?;
+            if *cur + byte_len > bytes.len() {
+                return Err(CodecError::Truncated);
+            }
+            let mut items = Vec::with_capacity(count);
+            let payload = &bytes[*cur..*cur + byte_len];
+            for chunk in payload.chunks_exact(8) {
+                let mut a = [0u8; 8];
+                a.copy_from_slice(chunk);
+                items.push(ComponentValue::S64(i64::from_le_bytes(a)));
             }
             *cur += byte_len;
             ComponentValue::List(items)
