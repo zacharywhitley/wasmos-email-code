@@ -191,6 +191,10 @@ class GuestMemory {
     this.writeBytes(ptr, src);
     return ptr;
   }
+  /** Current guest linear-memory size in bytes. */
+  byteLength() {
+    return this.memory.buffer.byteLength;
+  }
 }
 
 // -----------------------------------------------------------------
