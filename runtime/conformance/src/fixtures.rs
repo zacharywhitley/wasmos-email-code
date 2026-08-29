@@ -93,6 +93,50 @@ pub fn shared_memory_import_module() -> Bytes {
     Bytes::from(wat::parse_str(wat).expect("wat::parse_str on shared-memory-import module"))
 }
 
+/// A core-Wasm module that imports BOTH a shared memory AND a host
+/// function — the composite girder-shape (Phase 6.5.c). Used by the
+/// composite conformance check to prove Phase 6.5 (call_function),
+/// Phase 6.5.a (core-fn imports), and Phase 6.5.b (shared-memory
+/// imports) all wire up together on one instantiation.
+///
+/// Shape:
+///   * `import "env" "mem" (memory 1 1 shared)`
+///   * `import "env" "notify" (func (param i32 i32))` — the host
+///     service call (offset, len)
+///   * `export "process" (param i32) (result i32)` — writes `val`
+///     as a byte at offset 0, calls `env.notify(0, 1)` so the host
+///     can observe, returns `val * 2`.
+///
+/// Girder maps this shape onto its real workload: the shared memory
+/// is the TVM data region; the imported host fn is a host service
+/// (logging, allocation, callbacks); the exported entry point is
+/// the guest job. If a real workload's mix regressed the fixture
+/// would fail this check first before the sibling girder repo felt
+/// any pain.
+pub fn girder_shape_composite_module() -> Bytes {
+    let wat = r#"
+        (module
+          (import "env" "mem" (memory 1 1 shared))
+          (import "env" "notify" (func $notify (param i32) (param i32)))
+          (func (export "process") (param $val i32) (result i32)
+            ;; store the low byte of $val at offset 0
+            i32.const 0
+            local.get $val
+            i32.store8
+            ;; call env.notify(offset=0, len=1) so the host can
+            ;; observe the guest wrote something
+            i32.const 0
+            i32.const 1
+            call $notify
+            ;; return $val * 2 so the caller can also validate the
+            ;; direct-call return path
+            local.get $val
+            i32.const 2
+            i32.mul))
+    "#;
+    Bytes::from(wat::parse_str(wat).expect("wat::parse_str on girder-shape composite module"))
+}
+
 /// Deliberately malformed bytes — not a WebAssembly binary at all.
 /// Compilation MUST reject with [`wasmos_runtime_api::RuntimeError::Compilation`],
 /// not a panic and not any other variant.

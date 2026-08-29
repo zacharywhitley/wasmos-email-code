@@ -20,10 +20,16 @@
 //!
 //! [`SharedMemory`]: wasmos_runtime_api::shared_memory::SharedMemory
 
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+
 use wasmos_runtime_api::capability::well_known::WASMOS_SHARED_MEMORY;
 use wasmos_runtime_api::component::ComponentSource;
 use wasmos_runtime_api::shared_memory::{SharedMemoryDescriptor, WASM_PAGE_SIZE};
-use wasmos_runtime_api::{CoreValue, ExecutionContext, Runtime, RuntimeError};
+use wasmos_runtime_api::{
+    CoreImportFn, CoreImports, CoreValue, ExecutionContext, Runtime, RuntimeError, RuntimeResult,
+};
 
 use crate::fixtures;
 use crate::report::{ConformanceReport, Outcome};
@@ -35,6 +41,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     invalid_descriptor_is_rejected(runtime, report).await;
     host_read_write_round_trip(runtime, report).await;
     shared_memory_import_backs_module_memory(runtime, report).await;
+    girder_shape_composite_end_to_end(runtime, report).await;
 }
 
 /// The primary positive-path check: create a 2..4-page shared memory
@@ -437,6 +444,199 @@ async fn shared_memory_import_backs_module_memory<R: Runtime>(
     let _ = WASM_PAGE_SIZE; // silence the unused-import warning if we ever drop the reference below
     report.record(
         "shared_memory.shared_memory_import_backs_module_memory",
+        Outcome::Passed,
+    );
+}
+
+/// Phase 6.5.c — the composite girder-shape check. Exercises Phase
+/// 6.5 (core-module direct call), Phase 6.5.a (host-fn imports), and
+/// Phase 6.5.b (shared-memory imports) TOGETHER on a single
+/// instantiation to catch regressions where each primitive works in
+/// isolation but they interact badly.
+///
+/// Girder's real workload maps onto this shape:
+///   * shared memory = TVM data region
+///   * imported host fn = host service call (log, allocation, callback)
+///   * exported entry point = the guest job
+///
+/// The fixture module ([`fixtures::girder_shape_composite_module`])
+/// exports `process(val: i32) -> i32` that:
+///
+///   1. Writes the low byte of `val` at shared-memory offset 0.
+///   2. Calls `env.notify(0, 1)` — the host-fn import.
+///   3. Returns `val * 2` — the direct-call return path.
+///
+/// The check verifies all three primitive paths after one call:
+///   (a) `process(21)` returned `[I32(42)]` — direct call worked.
+///   (b) Host read shared-memory offset 0 → sees `21` — guest wrote
+///       into the same shared region the host holds a handle to.
+///   (c) The `env.notify` capture recorded exactly one `(0, 1)` call
+///       — the host fn was really invoked by the guest during the
+///       same call frame that wrote to shared memory.
+///
+/// A regression that broke ANY of the three primitives (or their
+/// interaction — e.g. the linker installing the shared memory
+/// clobbers the func import) would fail this check.
+async fn girder_shape_composite_end_to_end<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    if !runtime.metadata().capabilities().contains(&WASMOS_SHARED_MEMORY) {
+        report.record(
+            "shared_memory.girder_shape_composite_end_to_end",
+            Outcome::Skipped(
+                "runtime does not declare wasmos:shared-memory — composite check requires \
+                 the shared-memory primitive".to_string(),
+            ),
+        );
+        return;
+    }
+
+    // Capture-side of the env.notify import: every call appends
+    // (offset, len) into a Vec so the check can inspect the log
+    // after the guest returns.
+    #[derive(Clone, Default)]
+    struct NotifyCapture {
+        calls: Arc<Mutex<Vec<(i32, i32)>>>,
+    }
+    #[async_trait]
+    impl CoreImportFn for NotifyCapture {
+        async fn call(&self, args: Vec<CoreValue>) -> RuntimeResult<Vec<CoreValue>> {
+            match args.as_slice() {
+                [CoreValue::I32(offset), CoreValue::I32(len)] => {
+                    self.calls.lock().unwrap().push((*offset, *len));
+                    Ok(vec![])
+                }
+                other => Err(RuntimeError::msg(format!(
+                    "notify: expected [I32(_), I32(_)], got {other:?}"
+                ))),
+            }
+        }
+    }
+
+    let mem = match runtime.create_shared_memory(SharedMemoryDescriptor::new(1, 1)).await {
+        Ok(m) => m,
+        Err(e) => {
+            report.record(
+                "shared_memory.girder_shape_composite_end_to_end",
+                Outcome::Failed(format!("create_shared_memory: {e}")),
+            );
+            return;
+        }
+    };
+
+    let source = ComponentSource::Bytes {
+        bytes: fixtures::girder_shape_composite_module(),
+        name: Some("girder-shape-composite".into()),
+    };
+    let module = match runtime.compile_module(source, Default::default()).await {
+        Ok(m) => m,
+        Err(RuntimeError::CapabilityUnavailable(_)) => {
+            report.record(
+                "shared_memory.girder_shape_composite_end_to_end",
+                Outcome::Skipped("no core-module support".to_string()),
+            );
+            return;
+        }
+        Err(e) => {
+            report.record(
+                "shared_memory.girder_shape_composite_end_to_end",
+                Outcome::Failed(format!("compile_module: {e}")),
+            );
+            return;
+        }
+    };
+
+    let capture = NotifyCapture::default();
+    let capture_view = capture.clone(); // for post-run inspection
+    let host_view = mem.clone_handle();  // for post-run byte read
+
+    let ctx = ExecutionContext::new()
+        .with_shared_memory_import("env", "mem", mem)
+        .with_core_imports(CoreImports::new().register("env", "notify", Arc::new(capture)));
+    let mut instance = match runtime.instantiate_module(&module, ctx).await {
+        Ok(i) => i,
+        Err(RuntimeError::CapabilityUnavailable(_)) => {
+            report.record(
+                "shared_memory.girder_shape_composite_end_to_end",
+                Outcome::Skipped("no instantiate_module".to_string()),
+            );
+            return;
+        }
+        Err(e) => {
+            report.record(
+                "shared_memory.girder_shape_composite_end_to_end",
+                Outcome::Failed(format!("instantiate_module: {e}")),
+            );
+            return;
+        }
+    };
+
+    // (a) direct-call return path.
+    let ret = match instance.call_function("process", &[CoreValue::I32(21)]).await {
+        Ok(v) => v,
+        Err(e) => {
+            report.record(
+                "shared_memory.girder_shape_composite_end_to_end",
+                Outcome::Failed(format!("process(21) failed: {e}")),
+            );
+            return;
+        }
+    };
+    match ret.as_slice() {
+        [CoreValue::I32(42)] => {}
+        other => {
+            report.record(
+                "shared_memory.girder_shape_composite_end_to_end",
+                Outcome::Failed(format!(
+                    "process(21) expected [I32(42)] (val * 2), got {other:?} — direct call \
+                     return path regressed"
+                )),
+            );
+            return;
+        }
+    }
+
+    // (b) shared-memory guest→host visibility. Guest wrote low byte
+    // of 21 at offset 0; host must observe.
+    match host_view.read(0, 1) {
+        Ok(v) if v == vec![21] => {}
+        Ok(other) => {
+            report.record(
+                "shared_memory.girder_shape_composite_end_to_end",
+                Outcome::Failed(format!(
+                    "host read at offset 0: expected [21], got {other:?} — shared-memory \
+                     import did not back the module's memory, OR the direct-call path \
+                     did not execute the guest's i32.store8"
+                )),
+            );
+            return;
+        }
+        Err(e) => {
+            report.record(
+                "shared_memory.girder_shape_composite_end_to_end",
+                Outcome::Failed(format!("host read after process: {e}")),
+            );
+            return;
+        }
+    }
+
+    // (c) host-fn import invocation record.
+    let calls = capture_view.calls.lock().unwrap().clone();
+    if calls != vec![(0i32, 1i32)] {
+        report.record(
+            "shared_memory.girder_shape_composite_end_to_end",
+            Outcome::Failed(format!(
+                "env.notify call log: expected [(0, 1)] (one call from guest with \
+                 offset=0, len=1), got {calls:?} — the core-fn import was NOT invoked \
+                 by the guest during the composite call"
+            )),
+        );
+        return;
+    }
+
+    report.record(
+        "shared_memory.girder_shape_composite_end_to_end",
         Outcome::Passed,
     );
 }

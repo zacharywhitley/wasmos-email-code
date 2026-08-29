@@ -1,6 +1,6 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-08-29** (Phase 6.5.b landed). Consolidation of where the wasmos runtime
+**As of 2026-08-29** (Phase 6.5.c landed). Consolidation of where the wasmos runtime
 abstraction stands, what's proven, what's known-gap, and what the
 next work items are — so a future session can pick up without
 re-reading the whole Phase 6 landing chain.
@@ -44,6 +44,7 @@ wasmos's own conformance suite.
 | `CoreValue` + `ModuleInstance::call_function` | 6.5 | Core-module TypedFunc-style direct call |
 | `CoreImports` + `CoreImportFn` | 6.5.a | Core-module host-provided fn imports |
 | `SharedMemoryImports` + `SharedMemory::read`/`write` | 6.5.b | Shared-memory into core-module linker + host byte access |
+| Girder-shape composite conformance check + migration guide | 6.5.c | Composition proof + wasmtime→wasmos playbook |
 
 ### Architectural infrastructure
 
@@ -51,7 +52,7 @@ wasmos's own conformance suite.
 - `wasmos-runtime-wasmtime-v48` — LTS adapter (wasmtime 48.0.1)
 - `wasmos-runtime-wasmtime-edge` — edge adapter (currently at v48 too; bumps first when 49 ships)
 - `wasmos-runtime-select` — feature-gated one-adapter-at-a-time selector
-- `wasmos-runtime-conformance` — 53 checks; runs against every adapter
+- `wasmos-runtime-conformance` — 54 checks; runs against every adapter
 - `wasmos-runtime-differential` — asserts LTS + edge agree check-by-check
 - `wasmos-runtime-dep-check` — CI enforcement of the runtime-abstraction dep graph
 - `wasmos-runtime-cli` — operator binary (info / run / conform)
@@ -75,7 +76,7 @@ Three layers of proof:
 1. **Adapter unit tests** — Val ↔ Value marshal, cross-store guards,
    resource creation/rep-recovery. Run under `cargo test -p
    wasmos-runtime-wasmtime-v48`.
-2. **Wasmos-native conformance** (53 checks) — cargo-component
+2. **Wasmos-native conformance** (54 checks) — cargo-component
    fixture drives real guests through the abstraction. New:
    `drive_provider_round_trips_host_resource_via_hostimports`
    exercises the full compose-style host-resource round-trip
@@ -148,7 +149,8 @@ No open primitive requests.
 
 ### Core-module consumers (Girder-specific) — CLOSED
 
-All three primitive gaps that blocked girder migration have landed:
+All three primitive gaps that blocked girder migration have landed,
+plus a composite proof + migration playbook (Phase 6.5.c):
 
 1. **Phase 6.5** — `ModuleInstance::call_function(name, &[CoreValue])`
    for direct core-module calls (the TypedFunc-shaped primitive).
@@ -158,10 +160,18 @@ All three primitive gaps that blocked girder migration have landed:
    `SharedMemory::write` for feeding a shared region into a core
    module's `(import "env" "mem" (memory ... shared))` + reading/
    writing bytes on it from the host side.
+4. **Phase 6.5.c** — composite conformance check
+   `shared_memory.girder_shape_composite_end_to_end` proves the
+   three primitives compose on one instantiation (a real girder-
+   shape workload) + migration guide
+   `phase-6-5-girder-migration-guide.md` maps every wasmtime API
+   girder uses today to its wasmos replacement with code snippets.
 
-Together these give girder every primitive its wasmtime path uses.
-Consumer-side refactor (per Phase 4.6.a G2 disposition + the girder
-team's schedule) is the remaining work — not blocked by wasmos.
+Together these give girder every primitive its wasmtime path uses,
+prove they compose end-to-end, and hand the girder team a
+one-doc playbook for the consumer refactor. Consumer-side migration
+(per Phase 4.6.a G2 disposition + the girder team's schedule) is
+the remaining work — not blocked by wasmos.
 
 ### Consumer-ergonomics (nice-to-have)
 
@@ -279,4 +289,6 @@ Any session extending this workstream must:
 - `phase-6-2-b-2-fresh-host-resource.md` — 6.2.b.2 design + F1 pick
 - `phase-6-2-d-ducklink-migration.md` — ducklink migration scoping
 - `publish-to-crates-io.md` — publish order + operator steps
+- `phase-6-5-girder-migration-guide.md` — wasmtime → wasmos primitive
+  mapping playbook for the girder consumer refactor
 - Phase 0 inventory docs (`inventory-*.md`) — per-repo wasmtime coupling maps
