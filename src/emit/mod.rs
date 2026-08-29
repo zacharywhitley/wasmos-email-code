@@ -1947,6 +1947,16 @@ mod tests {
         // same commit per scout §12 rule-4 compliance requirement.
         "p3_c6h_element_descriptor_pair_for_prim_error_context_emits_bridge",
         "p3_c8_runtime_fixup_10_elem_desc_loec_deserialize_replaces_stub",
+        // Batch 56 — Cluster K optional enrollments C+D per scout §10 Q4
+        // (accepted asymmetry closure). Witness C (snapshot-body angle
+        // for BRIDGE_ERROR_CONTEXT — fixture 49 refcount-bump prelude)
+        // + witness D (runtime-const-shape angle for
+        // LIFT_LIST_OF_ERROR_CONTEXT — JS_P3_WAITABLES helper
+        // declaration). Both were explicitly deferred at batch 53 as
+        // accepted asymmetric non-enrollment; this arc closes that
+        // asymmetry per batch 51 §3 A-G witness table.
+        "p3_c6h_bridge_error_context_prelude_bumps_refcount",
+        "p3_c8_runtime_fixup_10_marshal_has_lift_loec_helper",
         // Batch 55 — Cluster N C6b sibling intrinsic SIG surface closure.
         // Witness A enrollment closes the batch-52 Q6 deferred plan:
         // post-Cluster-N all 16 witness-A SIG inlines (5 Cluster-J +
@@ -6219,14 +6229,26 @@ mod tests {
     /// helpers themselves stay put.
     #[test]
     fn p3_c8_runtime_fixup_10_marshal_has_lift_loec_helper() {
+        // Batch 56 (Cluster K C+D enrollments) — enrolled in
+        // `ASYNC_PRESENT_WITNESS_NAMES` per scout §10 Q4 optional
+        // (runtime-const-shape angle for LIFT_LIST_OF_ERROR_CONTEXT,
+        // complementing witness E's factory-output angle already
+        // enrolled at batch 53). The `_liftListOfErrorContext`
+        // identifier flows through
+        // `async_present_catalog::LIFT_LIST_OF_ERROR_CONTEXT`. The
+        // second assertion's `_liftErrorContext` is the JS_RUNTIME
+        // always-emitted helper (Cluster K §2a rejection) and stays
+        // inline — it is not a catalog needle.
+        use async_present_catalog::LIFT_LIST_OF_ERROR_CONTEXT;
         let rt = crate::marshal::JS_P3_WAITABLES;
+        let helper_sig = format!("function {LIFT_LIST_OF_ERROR_CONTEXT}(m, ptr) {{");
         assert!(
-            rt.contains("function _liftListOfErrorContext(m, ptr) {"),
-            "C8-runtime-fixup-10 regressed: JS_P3_WAITABLES must define `function _liftListOfErrorContext(m, ptr) {{`"
+            rt.contains(&helper_sig),
+            "C8-runtime-fixup-10 regressed: JS_P3_WAITABLES must define `{helper_sig}`"
         );
         assert!(
             rt.contains("out[i] = _liftErrorContext(_readU32(m, listPtr + i * 4));"),
-            "C8-runtime-fixup-10 regressed: `_liftListOfErrorContext` per-element walk shape drifted"
+            "C8-runtime-fixup-10 regressed: {LIFT_LIST_OF_ERROR_CONTEXT} per-element walk shape drifted"
         );
     }
 
@@ -8779,14 +8801,23 @@ mod tests {
     /// `_errCtxTable.get(`. Semantics preserved.
     #[test]
     fn p3_c6h_bridge_error_context_prelude_bumps_refcount() {
+        // Batch 56 (Cluster K C+D enrollments) — enrolled in
+        // `ASYNC_PRESENT_WITNESS_NAMES` per scout §10 Q4 optional
+        // (snapshot-body angle for BRIDGE_ERROR_CONTEXT,
+        // complementing witness A's snapshot-shape angle and
+        // witness B's factory-output angle already enrolled at
+        // batch 53). The `_bridgeErrorContext` identifier flows
+        // through `async_present_catalog::BRIDGE_ERROR_CONTEXT`.
+        use async_present_catalog::BRIDGE_ERROR_CONTEXT;
         let snap = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/expected/49-composed-async-error-context/root.mjs"),
         ).expect("fixture 49 snapshot missing");
         // The helper body must read the handle, guard on null, bump
         // refcount, then write. Assert on characteristic substrings.
-        assert!(snap.contains("function _bridgeErrorContext(srcMem, srcOff, dstMem, dstOff)"),
-                "helper signature must match copyCross 4-arg contract — got snap of {} bytes", snap.len());
+        let prelude_sig = format!("function {BRIDGE_ERROR_CONTEXT}(srcMem, srcOff, dstMem, dstOff)");
+        assert!(snap.contains(&prelude_sig),
+                "helper signature must match copyCross 4-arg contract for {BRIDGE_ERROR_CONTEXT} — got snap of {} bytes", snap.len());
         assert!(snap.contains("_readU32(srcMem, srcOff)"),
                 "helper must read the handle from srcMem — got snap of {} bytes", snap.len());
         assert!(snap.contains("_errCtxTable.get("),
