@@ -77,6 +77,14 @@ pub use shared_memory_imports::SharedMemoryImports;
 pub use value::{CoreValue, Value};
 pub use wasi::{Preopen, WasiEnvironment};
 
+// ADR-0029 §Phase 6.6 — proc-macro re-export. `#[host_iface]` on
+// an inherent-impl block generates an `impl HostCall for Type`
+// dispatching by kebab-cased method name. Consumers `use
+// wasmos_runtime_api::host_iface;` — the split into a separate
+// proc-macro crate is a cargo-mechanics detail, not a namespace
+// consumers should feel.
+pub use wasmos_runtime_api_macros::host_iface;
+
 /// The runtime API version this crate implements. Applications declare
 /// their required minimum in a manifest as `wasmos-runtime-api: ">=1"`
 /// (ADR §11.1, §13, §56).

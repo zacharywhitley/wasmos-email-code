@@ -47,6 +47,13 @@ async-trait = "0.1"
 # feature policy.
 bytes = { workspace = true }
 
+# ADR-0029 §Phase 6.6 — proc-macros companion (the #[host_iface]
+# attribute macro). Separate crate because cargo's rules require
+# proc-macros in their own crate; re-exported below via
+# `pub use wasmos_runtime_api_macros::host_iface`. No wasmtime dep in
+# the macro crate either — the invariant holds transitively.
+wasmos-runtime-api-macros = { workspace = true }
+
 [dev-dependencies]
 # Phase 6.4 — for the HostCallBuilder unit tests (they exercise
 # the built HostCall via .await). `macros` for #[tokio::test] and

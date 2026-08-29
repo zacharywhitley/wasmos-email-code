@@ -6027,6 +6027,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.20",
  "tokio",
+ "wasmos-runtime-api-macros",
 ]
 
 [[package]]
@@ -6038,6 +6039,15 @@ dependencies = [
  "bytes",
  "serde",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "wasmos-runtime-api-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

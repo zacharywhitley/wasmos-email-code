@@ -1,6 +1,7 @@
 # Publishing the wasmos runtime crates to crates.io
 
-**Status:** prep complete for all five publish-candidate crates, 2026-08-29.
+**Status:** prep complete for all six publish-candidate crates as of
+2026-08-29 (Phase 6.6 added the proc-macro companion).
 **Actual publish:** requires operator crates.io credentials + a
 decision on the `wasmos-*` crate namespace ownership (see below).
 
@@ -23,20 +24,27 @@ version bump for consumers who want it; no cross-repo rev coordination.
 
 ## Publish-candidate crates
 
-Five wasmos-runtime-* crates carry the metadata needed for
+Six wasmos-runtime-* crates carry the metadata needed for
 crates.io. Publish in this dep-order:
 
 | Order | Crate | Depends on (crates.io) |
 |---|---|---|
-| 1 | `wasmos-runtime-api` | (leaf — bytes, serde, thiserror, async-trait only) |
-| 2 | `wasmos-runtime-conformance` | wasmos-runtime-api |
-| 3 | `wasmos-runtime-wasmtime-v48` | wasmos-runtime-api |
-| 4 | `wasmos-runtime-wasmtime-edge` | wasmos-runtime-api |
-| 5 | `wasmos-runtime-select` | wasmos-runtime-api + wasmos-runtime-wasmtime-{v48, edge} |
+| 1 | `wasmos-runtime-api-macros` | (leaf — syn, quote, proc-macro2 only) |
+| 2 | `wasmos-runtime-api` | wasmos-runtime-api-macros (Phase 6.6 re-export) + bytes, serde, thiserror, async-trait |
+| 3 | `wasmos-runtime-conformance` | wasmos-runtime-api |
+| 4 | `wasmos-runtime-wasmtime-v48` | wasmos-runtime-api |
+| 5 | `wasmos-runtime-wasmtime-edge` | wasmos-runtime-api |
+| 6 | `wasmos-runtime-select` | wasmos-runtime-api + wasmos-runtime-wasmtime-{v48, edge} |
 | — | `wasmos-runtime-differential` | wasmos-runtime-api + conformance (publishable last, or skip) |
 
-All five carry: `license = "MIT OR Apache-2.0"`, `repository`, `homepage`,
+All carry: `license = "MIT OR Apache-2.0"`, `repository`, `homepage`,
 `keywords`, `categories`, `rust-version = "1.85"`, no `publish = false`.
+
+**Ordering note.** `wasmos-runtime-api-macros` MUST publish before
+`wasmos-runtime-api` because the api crate depends on it (for the
+`#[host_iface]` re-export). This is the standard proc-macro
+companion pattern — cargo requires proc-macros in their own crate,
+so we ship two crates that always version-bump together.
 
 ## Not publishing (correctly)
 

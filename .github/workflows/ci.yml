@@ -193,6 +193,19 @@ jobs:
         run: cargo test -p wasmos-runtime-wasmtime-edge --test conformance
       - name: Differential (LTS vs edge)
         run: cargo test -p wasmos-runtime-differential
+      - name: Runnable girder-shape example — LTS wasmtime (v48)
+        # Phase 6.5.d — consumer-facing composite pattern demo. The
+        # conformance suite exercises the abstraction from INSIDE
+        # wasmos crates; this example reaches ONLY through the public
+        # re-exports a girder-team consumer would use. Catches
+        # missing re-exports + import-path clumsiness the internal
+        # check misses by construction. Exits non-zero on any
+        # per-primitive verification failure.
+        run: cargo run -p wasmos-runtime-wasmtime-v48 --example girder_shape
+      - name: Runnable girder-shape example — edge wasmtime
+        # Same source as the v48 example (byte-for-byte); asserts the
+        # public API is stable across adapters.
+        run: cargo run -p wasmos-runtime-wasmtime-edge --example girder_shape
 
   build-guests:
     name: build-guests (${{ matrix.crate }})

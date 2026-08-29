@@ -1,0 +1,28 @@
+[package]
+name         = "wasmos-runtime-api-macros"
+version      = "0.1.0"
+edition      = "2024"
+rust-version = "1.85"
+description  = "Proc-macros companion for wasmos-runtime-api. Ships the #[host_iface] attribute macro (ADR-0029 Phase 6.6) that generates a HostCall impl from a Rust impl block — the next-step ergonomics beyond HostCallBuilder + method_handler! (Phase 6.4). Consumers use the re-export from wasmos-runtime-api; this crate exists as a separate publishable unit because proc-macro crates cannot live in the same crate as their consumers by cargo's rules."
+license      = "MIT OR Apache-2.0"
+repository   = "https://github.com/tegmentum/wasmos"
+homepage     = "https://github.com/tegmentum/wasmos"
+keywords     = ["wasm", "webassembly", "wasmos", "component-model", "proc-macro"]
+categories   = ["wasm"]
+readme       = "README.md"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+# `syn` for parsing the impl-block AST. Feature-flags match the
+# dep-check crate's usage so cargo unifies the version resolution.
+syn = { version = "2", features = ["full"] }
+# `quote` for constructing the generated TokenStream.
+quote = "1"
+# `proc-macro2` for TokenStream manipulation. Bridges the compiler-
+# owned proc_macro::TokenStream and syn/quote's TokenStream.
+proc-macro2 = "1"
+
+[lints]
+workspace = true

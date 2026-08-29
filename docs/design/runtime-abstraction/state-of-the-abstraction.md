@@ -1,6 +1,6 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-08-29** (Phase 6.5.d landed). Consolidation of where the wasmos runtime
+**As of 2026-08-29** (Phase 6.6 landed). Consolidation of where the wasmos runtime
 abstraction stands, what's proven, what's known-gap, and what the
 next work items are — so a future session can pick up without
 re-reading the whole Phase 6 landing chain.
@@ -46,10 +46,12 @@ wasmos's own conformance suite.
 | `SharedMemoryImports` + `SharedMemory::read`/`write` | 6.5.b | Shared-memory into core-module linker + host byte access |
 | Girder-shape composite conformance check + migration guide | 6.5.c | Composition proof + wasmtime→wasmos playbook |
 | Runnable `girder_shape` example on v48 + edge | 6.5.d | Executable public-API surface check; consumer reference |
+| `#[host_iface]` proc-macro (MVP) | 6.6 | Generate `impl HostCall` from an inherent-impl block; dispatch by kebab-cased fn name + `#[method("...")]` override for wit-bindgen resource shapes |
 
 ### Architectural infrastructure
 
 - `wasmos-runtime-api` — zero wasmtime dep; api_scan mechanically enforces
+- `wasmos-runtime-api-macros` — proc-macro companion, ships `#[host_iface]` (Phase 6.6). Zero wasmtime dep.
 - `wasmos-runtime-wasmtime-v48` — LTS adapter (wasmtime 48.0.1)
 - `wasmos-runtime-wasmtime-edge` — edge adapter (currently at v48 too; bumps first when 49 ships)
 - `wasmos-runtime-select` — feature-gated one-adapter-at-a-time selector
@@ -67,8 +69,9 @@ Actual publish waits on operator credentials + namespace ownership
 resolution.
 
 Publish order documented at `phase-6-to-crates-io.md`:
-`wasmos-runtime-api` → `-conformance` → `-wasmtime-v48` → `-wasmtime-edge` →
-`-select` → `-differential`.
+`wasmos-runtime-api-macros` → `wasmos-runtime-api` → `-conformance` → `-wasmtime-v48` →
+`-wasmtime-edge` → `-select` → `-differential`. The macros crate publishes
+first because `wasmos-runtime-api` depends on it (Phase 6.6).
 
 ### End-to-end verification
 
@@ -255,12 +258,12 @@ Ordered by user-visible value / bounded-ness:
 3. **Phase 6.2.d.2** — ducklink ExtensionStoreState migration. 6-9
    sessions of focused work; own workstream.
 4. **Phase 6.2.e** — sqlink async migration. Similar scope.
-5. **HostImports proc-macro** — a `#[wasmos::host_iface]` that
-   generates a HostCall impl from a Rust trait, similar to wit-
-   bindgen but for the abstraction. Would dramatically reduce
-   6.2.d.2 migration cost (24 interfaces × N methods). 1-2 sessions.
-   HostCall builder + macro landed at 6.4; only the proc-macro
-   layer remains.
+5. **`#[host_iface]` proc-macro type-marshalling (Phase 6.7)** —
+   MVP landed at 6.6 (dispatch-by-name only, args stay as
+   `Vec<Value>`). Follow-up: per-arg typed lifting so signatures
+   like `async fn resolve(&self, id: u32) -> RuntimeResult<String>`
+   are legal. Would further reduce 6.2.d.2 migration cost. 2-3
+   sessions.
 6. **Girder consumer-side migration** — all wasmos-side primitives
    landed (6.5, 6.5.a, 6.5.b). The migration is now the girder
    team's schedule per Phase 4.6.a G2 disposition.

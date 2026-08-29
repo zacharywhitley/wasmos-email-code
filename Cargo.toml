@@ -10,6 +10,7 @@ members = [
     # `runtime/fixtures` (Phase 3b for positive-path cargo-component
     # test guests).
     "runtime/api",
+    "runtime/api-macros",
     "runtime/cli",
     "runtime/conformance",
     "runtime/dep-check",
@@ -396,6 +397,10 @@ wasmos-resolver              = { path = "crates/resolver",                     v
 # `wasmtime` directly. Adapters (wasmtime-v48 LTS, wasmtime-edge) are
 # the only crates permitted a `wasmtime` dep after Phase 5.
 wasmos-runtime-api           = { path = "runtime/api",                         version = "0.1.0" }
+# ADR-0029 §Phase 6.6 — proc-macros companion. Re-exported through
+# wasmos-runtime-api so consumers see one namespace; separate crate
+# because cargo's rules require proc-macros in their own crate.
+wasmos-runtime-api-macros    = { path = "runtime/api-macros",                  version = "0.1.0" }
 # ADR-0029 §6.4 — the runtime-independent executable specification.
 # Every adapter build takes a dev-dep on this and runs it against
 # its Runtime impl; failure is the primary gate for accepting the
