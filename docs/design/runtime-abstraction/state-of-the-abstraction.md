@@ -1,6 +1,6 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-08-29** (Phase 6.5.c landed). Consolidation of where the wasmos runtime
+**As of 2026-08-29** (Phase 6.5.d landed). Consolidation of where the wasmos runtime
 abstraction stands, what's proven, what's known-gap, and what the
 next work items are — so a future session can pick up without
 re-reading the whole Phase 6 landing chain.
@@ -45,6 +45,7 @@ wasmos's own conformance suite.
 | `CoreImports` + `CoreImportFn` | 6.5.a | Core-module host-provided fn imports |
 | `SharedMemoryImports` + `SharedMemory::read`/`write` | 6.5.b | Shared-memory into core-module linker + host byte access |
 | Girder-shape composite conformance check + migration guide | 6.5.c | Composition proof + wasmtime→wasmos playbook |
+| Runnable `girder_shape` example on v48 + edge | 6.5.d | Executable public-API surface check; consumer reference |
 
 ### Architectural infrastructure
 
@@ -237,6 +238,8 @@ in the ADR discipline note.
   (needs sibling checkouts of ducklink + webassembly-component-orchestration)
 - `just conform-runtime-abstraction-all` — the load-bearing recipe;
   workspace check + local conformance + e2e
+- `just girder-shape-example` — runnable composite girder-shape
+  example on both LTS + edge adapters (Phase 6.5.d)
 
 ## Ready-to-execute next sessions
 

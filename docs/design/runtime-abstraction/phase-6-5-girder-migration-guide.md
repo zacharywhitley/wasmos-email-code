@@ -211,6 +211,28 @@ at the call: an arity or type mismatch surfaces as
 `RuntimeError::Instantiation` (from wasmtime) or
 `RuntimeError::msg` (from the adapter's own upfront check).
 
+## Runnable examples
+
+Both adapters ship an executable form of the composite pattern
+below — same source in both, so a consumer validates against LTS
+and edge in one recipe:
+
+```
+just girder-shape-example
+```
+
+Or per-adapter:
+
+```
+cargo run -p wasmos-runtime-wasmtime-v48   --example girder_shape
+cargo run -p wasmos-runtime-wasmtime-edge  --example girder_shape
+```
+
+Sources at
+`runtime/wasmtime/v48/examples/girder_shape.rs` +
+`runtime/wasmtime/edge/examples/girder_shape.rs` — kept byte-for-byte
+identical so an edge-side regression is immediate.
+
 ## Composite pattern — the full girder shape
 
 The three imports (shared memory + host fn) plus the TypedFunc call

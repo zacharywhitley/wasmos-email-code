@@ -240,6 +240,19 @@ conform-runtime-abstraction-all: conform-runtime-abstraction conform-runtime-abs
     cargo check --workspace
     @echo "==> All runtime-abstraction verification passed"
 
+# ADR-0029 Phase 6.5.d — runnable girder-shape example. Executable
+# demonstration of the composite pattern (shared memory + host fn
+# import + direct call), one binary per adapter, byte-for-byte
+# identical source. If either fails, the abstraction has a leak the
+# conformance suite missed (e.g. a public re-export the internal
+# check reaches directly but examples can't).
+girder-shape-example:
+    @echo "==> girder-shape example on LTS (wasmtime v48)"
+    cargo run -p wasmos-runtime-wasmtime-v48 --example girder_shape
+    @echo "==> girder-shape example on edge"
+    cargo run -p wasmos-runtime-wasmtime-edge --example girder_shape
+    @echo "==> girder-shape example: both adapters PASSED"
+
 # Clean the adapter's build artefacts only (leaves the rest of the
 # workspace's target dir alone).
 clean-adapter-wasm-cm:
