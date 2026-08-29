@@ -1,0 +1,71 @@
+[package]
+name        = "wasmos-runtime-wasmtime-edge"
+version     = "0.1.0"
+edition     = "2024"
+description = "ADR-0029 section 10.2 — edge wasmtime adapter. Tracks the latest wasmtime major that wasmos has validated. Today (2026-08-27) points at wasmtime 48.0.x (same as the LTS adapter) because wasmtime 49 has not yet dropped. When it does, THIS crate's wasmtime pin bumps FIRST; the LTS crate stays on 48.x until the section 35 LTS transition workflow moves it. Consumers select via `wasmos-runtime-select = { features = [\"wasmtime-edge\"] }`; source unchanged."
+publish     = false
+
+# ADR section 10.2 — the edge channel:
+#   * allows adoption of new WebAssembly proposals + component-model
+#     functionality + WASI functionality as wasmtime ships them;
+#   * used by developers who want early access;
+#   * validates future wasmos runtime compatibility.
+#
+# ADR section 25 crate-name immutability: this crate name always means
+# "the current edge wasmtime major, whatever that is right now". It
+# is deliberately NOT a `-v49` / `-v50` crate — those get created if
+# and when we ship a version-specific adapter. The `-edge` crate
+# tracks whatever wasmtime major we currently call "edge".
+#
+# This is a departure from `wasmos-runtime-wasmtime-v48`'s naming
+# convention (where the crate name is version-specific and
+# immutable). Both patterns are legitimate: `-v48` is the stable
+# "this crate means wasmtime 48.x forever" contract; `-edge` is the
+# moving "this crate tracks the latest validated major" contract.
+# See ADR-0029 section 10 for the channel model.
+
+[lib]
+name       = "wasmos_runtime_wasmtime_edge"
+path       = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+# The runtime-independent execution contract.
+wasmos-runtime-api = { workspace = true }
+
+# Wasmtime. Same pin as the LTS adapter today (2026-08-27) because
+# wasmtime 49 has not shipped. The moment 49.x is released and
+# validated by the wasmos team, THIS pin bumps here — v48 stays put.
+# That's the whole point of the LTS + edge channel separation.
+#
+# Feature set matches v48 today; if a future wasmtime major exposes
+# a new feature we want to opt in to early, it lands here first
+# (again, the point of edge).
+wasmtime = { workspace = true, features = [
+    "component-model",
+    "async",
+    "component-model-bytes",
+    "cranelift",
+    "runtime",
+    "gc",
+    "gc-drc",
+    "pooling-allocator", # Phase 8d — backs wasmos:pooling-allocator
+    "threads", # Phase 8e — backs wasmos:shared-memory
+] }
+wasmtime-wasi = { workspace = true }
+# Phase 8a — wasi:http capability backing. Same pattern as the LTS
+# adapter (see runtime/wasmtime/v48/Cargo.toml).
+wasmtime-wasi-http = "48.0.1"
+
+anyhow = { workspace = true }
+bytes = { workspace = true }
+tokio = { workspace = true, features = ["fs"] }
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+wat = { workspace = true }
+wasmos-runtime-conformance = { workspace = true }
+
+[lints]
+workspace = true

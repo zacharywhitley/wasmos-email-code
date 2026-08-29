@@ -1,0 +1,105 @@
+//! Inline component/module fixtures the conformance suite generates
+//! on demand.
+//!
+//! Deliberately does NOT depend on `runtime/fixtures/` — that crate
+//! (Phase 3b) builds real cargo-component guests. Here we only use
+//! WAT that `wat::parse_str` can render at runtime, so the
+//! conformance crate compiles in a stock Rust environment without
+//! cargo-component installed.
+//!
+//! Every fixture is a plain `Bytes` blob — the conformance checks
+//! wrap it in [`wasmos_runtime_api::ComponentSource::Bytes`] with a
+//! descriptive name.
+
+use bytes::Bytes;
+
+/// The smallest legal component — no imports, no exports. Serves as
+/// the "control" input for compile + instantiate path tests.
+pub fn empty_component() -> Bytes {
+    Bytes::from(wat::parse_str("(component)").expect("wat::parse_str on empty component"))
+}
+
+/// The smallest legal core module — no imports, no exports.
+pub fn empty_module() -> Bytes {
+    Bytes::from(wat::parse_str("(module)").expect("wat::parse_str on empty module"))
+}
+
+/// Deliberately malformed bytes — not a WebAssembly binary at all.
+/// Compilation MUST reject with [`wasmos_runtime_api::RuntimeError::Compilation`],
+/// not a panic and not any other variant.
+pub fn malformed_bytes() -> Bytes {
+    Bytes::from_static(b"this is definitely not wasm")
+}
+
+/// Precompiled-artefact stub carrying a `runtime = "wasmer"` tag.
+/// Even before the deserialise attempt, the LTS adapter MUST reject
+/// this at the (runtime name, version) triple check because it did
+/// not produce the bytes. Payload bytes are irrelevant — they're
+/// never read.
+pub fn precompiled_from_wrong_runtime() -> (Bytes, &'static str, &'static str) {
+    (Bytes::from_static(b"pretend-precompiled-bytes"), "wasmer", "6.0.0")
+}
+
+/// A minimal component that exports `add(u32, u32) -> u32` via a
+/// canonical lift over an inline core module. Used by the
+/// `invocation.call_export_*` conformance checks — the smallest
+/// possible component that exercises the dynamic-invoke Value
+/// marshalling path end-to-end.
+pub fn add_component() -> Bytes {
+    let wat = r#"
+        (component
+          (core module $m
+            (func (export "add") (param i32 i32) (result i32)
+              local.get 0
+              local.get 1
+              i32.add))
+          (core instance $i (instantiate $m))
+          (func (export "add") (param "a" u32) (param "b" u32) (result u32)
+            (canon lift (core func $i "add"))))
+    "#;
+    Bytes::from(wat::parse_str(wat).expect("wat::parse_str on add component"))
+}
+
+/// A component whose exported `spin()` runs an infinite core-Wasm
+/// loop — used to verify the `wasmos:epoch-interruption` capability
+/// actually enforces
+/// [`wasmos_runtime_api::ExecutionLimits::execution_deadline`]. A
+/// runtime that honours the deadline traps the guest during the
+/// spin, surfacing to the caller as an error rather than hanging.
+pub fn infinite_spin_component() -> Bytes {
+    let wat = r#"
+        (component
+          (core module $m
+            (func (export "spin")
+              (loop $l br $l)))
+          (core instance $i (instantiate $m))
+          (func (export "spin")
+            (canon lift (core func $i "spin"))))
+    "#;
+    Bytes::from(wat::parse_str(wat).expect("wat::parse_str on infinite-spin component"))
+}
+
+/// A component whose core module tries to grow linear memory by
+/// `pages` (each page is 64 KiB) — the guest-visible export
+/// `grow(u32) -> s32` returns the previous page count on success or
+/// `-1` on failure. Used by `limits.memory_growth_is_bounded` to
+/// verify that a runtime declaring `WASMOS_RESOURCE_LIMITS` actually
+/// enforces [`wasmos_runtime_api::ExecutionLimits::memory_bytes`].
+///
+/// The guest starts with a 1-page memory and can grow to a much
+/// larger size if the host permits. With a low memory-bytes cap in
+/// [`wasmos_runtime_api::ExecutionContext`], the grow call fails.
+pub fn memory_grow_component() -> Bytes {
+    let wat = r#"
+        (component
+          (core module $m
+            (memory (export "mem") 1)
+            (func (export "grow") (param i32) (result i32)
+              local.get 0
+              memory.grow))
+          (core instance $i (instantiate $m))
+          (func (export "grow") (param "pages" u32) (result s32)
+            (canon lift (core func $i "grow"))))
+    "#;
+    Bytes::from(wat::parse_str(wat).expect("wat::parse_str on memory-grow component"))
+}

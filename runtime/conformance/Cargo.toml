@@ -1,0 +1,36 @@
+[package]
+name        = "wasmos-runtime-conformance"
+version     = "0.1.0"
+edition     = "2024"
+description = "ADR-0029 section 6.4 — runtime-independent conformance suite for wasmos-runtime-api. Every adapter (wasmtime-v48 LTS, wasmtime-edge, future WAMR) MUST pass this suite; failure is the primary gate for accepting a new adapter and for validating a wasmtime upgrade (ADR section 33-35 upgrade workflows). Serves as the executable specification of the runtime contract (ADR section 29-30). Depends only on wasmos-runtime-api — no wasmtime, no adapter-specific types."
+publish     = false
+
+[lib]
+name       = "wasmos_runtime_conformance"
+path       = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+# The runtime-independent contract we're conforming to.
+wasmos-runtime-api = { workspace = true }
+
+# `wat` for inline component-fixture generation. The conformance suite
+# ships its own minimal fixtures (empty component, malformed component,
+# empty core module) so it doesn't depend on cargo-component being
+# installed. Positive-path fixtures that need a real WIT-exporting
+# guest come from the future runtime/fixtures crate.
+wat = { workspace = true }
+
+# `bytes` because ComponentSource::Bytes takes it.
+bytes = { workspace = true }
+
+# `async-trait` because we call async Runtime trait methods.
+async-trait = "0.1"
+
+# `tokio::time::timeout` bounds the execution_deadline check so a
+# broken adapter fails loudly rather than hanging CI on an infinite
+# loop. Feature footprint minimised — the check needs `time` only.
+tokio = { workspace = true, features = ["time"] }
+
+[lints]
+workspace = true

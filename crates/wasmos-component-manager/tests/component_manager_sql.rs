@@ -1,5 +1,5 @@
 //! Integration test — drive the component manager's seven
-//! procedures through a live `wasmos_runtime::sql::SqlService`
+//! procedures through a live `wasmos_sql::SqlService`
 //! `CALL` pipeline.
 //!
 //! Slice-C goals (Slice-A / Slice-B goals still enforced):
@@ -44,7 +44,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use wasmos_component_manager::{install, ComponentManager};
-use wasmos_runtime::sql::SqlService;
+use wasmos_sql::SqlService;
 
 /// Minimum viable component bytes — the same 10-byte
 /// `wat::parse_str("(component)")` fixture the loader unit tests
@@ -154,7 +154,7 @@ fn call_load_then_list_sees_fabricated_handle() {
     // never materializes to SQLite — so we get back the raw
     // Value::String we produced.
     let handle = match cell {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("expected string handle, got {other:?}"),
     };
     // UUIDv7 sanity: parse + version-7 tag.
@@ -168,8 +168,8 @@ fn call_load_then_list_sees_fabricated_handle() {
     assert_eq!(out.rows.len(), 1);
     let row_cell = &out.rows[0][0];
     let row_json = match row_cell {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
-        wasmos_runtime::projections::Value::Json(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::Json(s) => s.clone(),
         other => panic!("expected string/json row, got {other:?}"),
     };
     assert!(
@@ -193,7 +193,7 @@ fn call_load_then_instantiate_then_instances_shows_row() {
         format!("CALL wasmos.components.load('c1', '{}', '{{}}')", tiny_component_b64());
     let load = svc.execute(&load_sql).expect("load");
     let component_id = match &load.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("string handle expected, got {other:?}"),
     };
 
@@ -205,7 +205,7 @@ fn call_load_then_instantiate_then_instances_shows_row() {
     let inst = svc.execute(&inst_sql).expect("instantiate");
     assert_eq!(inst.rows.len(), 1);
     let instance_id = match &inst.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("string handle expected, got {other:?}"),
     };
     let inst_uuid = uuid::Uuid::parse_str(&instance_id).expect("uuid parses");
@@ -216,8 +216,8 @@ fn call_load_then_instantiate_then_instances_shows_row() {
         .expect("instances");
     assert_eq!(listed.rows.len(), 1);
     let row = match &listed.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
-        wasmos_runtime::projections::Value::Json(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::Json(s) => s.clone(),
         other => panic!("string/json expected, got {other:?}"),
     };
     assert!(
@@ -245,10 +245,16 @@ fn call_start_returns_workflow_id_column() {
     assert_eq!(out.column_names, vec!["workflow_id"]);
     assert_eq!(out.rows.len(), 1);
     let wf = match &out.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("string workflow id expected, got {other:?}"),
     };
-    let wf_uuid = uuid::Uuid::parse_str(&wf).expect("workflow uuid parses");
+    // The workflow_id has grown a `cm:` prefix in
+    // `procedures/start.rs::workflow_id_result` since this test was
+    // last built (ADR-0029 Phase 4.7.a surfaced the drift when the
+    // test's dev-dep on wasmos-runtime was swapped for wasmos-sql).
+    // Strip the prefix before parsing.
+    let bare = wf.strip_prefix("cm:").expect("workflow_id has cm: prefix");
+    let wf_uuid = uuid::Uuid::parse_str(bare).expect("workflow uuid parses");
     assert_eq!(wf_uuid.get_version_num(), 7);
 }
 
@@ -263,7 +269,7 @@ fn call_unknown_component_procedure_returns_not_found() {
     assert!(
         matches!(
             err,
-            wasmos_runtime::sql::SqlError::NotFound(_)
+            wasmos_sql::SqlError::NotFound(_)
         ),
         "got {err:?}"
     );
@@ -281,7 +287,7 @@ fn load_real_component_populates_sha256_and_size() {
     let load_sql = format!("CALL wasmos.components.load('real', '{b64}', '{{}}')");
     let load = svc.execute(&load_sql).expect("load real component");
     let handle = match &load.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("string handle expected, got {other:?}"),
     };
 
@@ -290,8 +296,8 @@ fn load_real_component_populates_sha256_and_size() {
         .expect("list post-real-load");
     assert_eq!(listed.rows.len(), 1);
     let row_json = match &listed.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
-        wasmos_runtime::projections::Value::Json(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::Json(s) => s.clone(),
         other => panic!("string/json expected, got {other:?}"),
     };
     // Row contains the fabricated handle.
@@ -337,7 +343,7 @@ fn instantiate_real_component_returns_instance_id() {
     );
     let load = svc.execute(&load_sql).expect("load real component");
     let component_id = match &load.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("string handle expected, got {other:?}"),
     };
 
@@ -347,7 +353,7 @@ fn instantiate_real_component_returns_instance_id() {
     let inst = svc.execute(&inst_sql).expect("instantiate");
     assert_eq!(inst.rows.len(), 1, "instantiate returns one scalar row");
     let instance_id = match &inst.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("string handle expected, got {other:?}"),
     };
     let parsed = uuid::Uuid::parse_str(&instance_id).expect("uuid parses");
@@ -371,7 +377,7 @@ fn stop_removes_instance_from_registry() {
     );
     let load = svc.execute(&load_sql).expect("load");
     let component_id = match &load.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("{other:?}"),
     };
     let inst_sql = format!(
@@ -379,7 +385,7 @@ fn stop_removes_instance_from_registry() {
     );
     let inst = svc.execute(&inst_sql).expect("instantiate");
     let instance_id = match &inst.rows[0][0] {
-        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("{other:?}"),
     };
 
@@ -426,7 +432,7 @@ fn instantiate_missing_component_returns_not_found() {
         ))
         .expect_err("missing component must not-found");
     assert!(
-        matches!(err, wasmos_runtime::sql::SqlError::NotFound(_)),
+        matches!(err, wasmos_sql::SqlError::NotFound(_)),
         "expected SqlError::NotFound, got {err:?}"
     );
 }
@@ -444,7 +450,7 @@ fn load_invalid_bytes_returns_invalid_argument() {
     let sql = format!("CALL wasmos.components.load('bad', '{garbage_b64}', '{{}}')");
     let err = svc.execute(&sql).expect_err("garbage must not compile");
     assert!(
-        matches!(err, wasmos_runtime::sql::SqlError::InvalidArgument(_)),
+        matches!(err, wasmos_sql::SqlError::InvalidArgument(_)),
         "got {err:?}"
     );
 

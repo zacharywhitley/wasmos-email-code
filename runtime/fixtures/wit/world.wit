@@ -1,0 +1,108 @@
+/// ADR-0029 Phase 3b positive-path conformance fixture.
+///
+/// Deliberately self-contained: zero external WIT deps, no
+/// wasmos-owned imports, no wasi-p2. The whole point is to exercise
+/// the abstraction's `Instance::call_export` dynamic-invoke path
+/// against a cargo-component-produced artefact WITHOUT dragging any
+/// wasmos-specific WIT surface into the fixture. Every conformance
+/// runtime — LTS wasmtime, edge, future WAMR/browser adapters —
+/// should be able to instantiate + invoke this component with an
+/// empty host-imports set.
+///
+/// Exports:
+///
+///   - `add(a: s32, b: s32) -> s32` — signed-integer round-tripping
+///     through the abstraction's [`Value::S32`] variant. Also covers
+///     cargo-component's bindgen pipeline end-to-end (as opposed to
+///     the handwritten-WAT fixture at
+///     `runtime/conformance/src/fixtures.rs::add_component`).
+///   - `sum-list(items: list<s32>) -> s32` — list marshalling
+///     round-trip on the arg side + s32 sum on the return. Exercises
+///     [`Value::List`] with `Value::S32` elements. Wrap-around
+///     summation (guest uses `iter().fold(0i32, i32::wrapping_add)`)
+///     so overflow-safe under any input.
+///   - `divide(a: s32, b: s32) -> result<s32, string>` — division
+///     that surfaces divide-by-zero as `err("division by zero")`.
+///     Exercises [`Value::Result`] on the return side (both Ok and
+///     Err arms in the same check) plus [`Value::String`] via the
+///     Err payload. First fixture to touch a tagged-return type.
+///   - `find(needle: s32, items: list<s32>) -> option<u32>` —
+///     linear search returning `some(idx)` or `none`. Exercises
+///     [`Value::Option`] on the return side (both Some and None
+///     arms in the same check) plus a `u32` index payload — the
+///     first `Value::U32` round-trip in the fixture (add + sum-list
+///     + divide all use s32).
+///   - `translate(p: point, dx: s32, dy: s32) -> point` — 2D
+///     translation over a two-field `point` record. Exercises
+///     [`Value::Record`] on BOTH the argument and return sides
+///     (first compound-type round-trip in both directions),
+///     plus field-name + field-order preservation across the
+///     canonical-ABI marshalling boundary. First fixture to
+///     declare a user WIT type.
+///   - `area(s: shape) -> f64` over the tagged-union
+///     `shape` type (circle / square / rectangle). Exercises
+///     [`Value::Variant`] on the argument side across all
+///     three case shapes — a scalar payload (`circle(f64)`,
+///     `square(f64)`), a tuple payload (`rectangle(tuple<f64,
+///     f64>)`), and returns [`Value::F64`] — the first float
+///     round-trip in the fixture, and the first
+///     [`Value::Tuple`] usage inside a variant payload.
+///   - `describe-day(day: weekday) -> tuple<u8, char, bool>`
+///     over the payloadless [`weekday`] enum. Returns a
+///     tuple carrying the day number (1-7), initial letter
+///     ('M', 'T', 'W', …), and weekend flag. Exercises four
+///     primitive Value variants in one check:
+///     [`Value::Enum`] (the arg), [`Value::U8`],
+///     [`Value::Char`], [`Value::Bool`] (all three tuple
+///     elements) — none of which any prior fixture export
+///     touched. First `enum` (payloadless variant) in the
+///     fixture.
+///   - `mix-numeric(a: s8, b: s16, c: s64, d: u16, e: u64, f:
+///     f32) -> tuple<s64, f32>` — a numeric mash-up that
+///     touches every remaining primitive integer/float width
+///     in one call. Returns `(sum-as-s64, f * 2.0)` — the
+///     sum widens to s64 to avoid signed overflow on typical
+///     inputs. Covers `Value::{S8, S16, S64, U16, U64, F32}`
+///     — the last uncovered primitive Value variants.
+///
+/// Additional exports (resources) land later phases as workloads
+/// justify — same grow-per-consumer discipline the `Runtime`
+/// trait itself follows.
+package wasmos:runtime-fixture-add;
+
+/// The fixture world.
+world adder {
+    /// A 2D point. Two `s32` fields; field order matches source
+    /// order for canonical-ABI marshalling stability.
+    record point {
+        x: s32,
+        y: s32,
+    }
+
+    /// A tagged-union shape. Three cases with distinct payload
+    /// shapes — a scalar (`circle`, `square`), and a tuple
+    /// (`rectangle`) — so the `area` check covers the three
+    /// interesting variant-payload marshalling paths.
+    variant shape {
+        circle(f64),
+        square(f64),
+        rectangle(tuple<f64, f64>),
+    }
+
+    /// A payloadless variant — WIT `enum` — the seven days of
+    /// the week. Order-sensitive per canonical-ABI enum
+    /// numbering; kept in source order across the fixture +
+    /// check so the discriminant strings line up unambiguously.
+    enum weekday {
+        mon, tue, wed, thu, fri, sat, sun,
+    }
+
+    export add: func(a: s32, b: s32) -> s32;
+    export sum-list: func(items: list<s32>) -> s32;
+    export divide: func(a: s32, b: s32) -> result<s32, string>;
+    export find: func(needle: s32, items: list<s32>) -> option<u32>;
+    export translate: func(p: point, dx: s32, dy: s32) -> point;
+    export area: func(s: shape) -> f64;
+    export describe-day: func(day: weekday) -> tuple<u8, char, bool>;
+    export mix-numeric: func(a: s8, b: s16, c: s64, d: u16, e: u64, f: f32) -> tuple<s64, f32>;
+}

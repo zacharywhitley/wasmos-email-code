@@ -1,13 +1,13 @@
 //! Integration test — drive the capability authority's Slice-S4
 //! projection surface through a live
-//! `wasmos_runtime::sql::SqlService` `SELECT` pipeline.
+//! `wasmos_sql::SqlService` `SELECT` pipeline.
 //!
 //! Same shape as the sibling
 //! `capability_authority_sql.rs` CALL-surface integration test:
 //! constructs a [`CapabilityAuthority`], upcasts through
 //! [`install_projections`], registers with the SqlService,
 //! materializes the catalog via
-//! [`wasmos_runtime::sql::SqlService::refresh`], and drives
+//! [`wasmos_sql::SqlService::refresh`], and drives
 //! `SELECT * FROM "wasmos.<name>.<name>"` against the projected
 //! tables to assert the projected rows track authority state.
 //!
@@ -23,8 +23,8 @@ use wasmos_capability_authority::{
     install, install_projections, CapabilityAuthority, GenesisPolicy, GrantStore,
     SqliteGrantStore,
 };
-use wasmos_runtime::projections::Value;
-use wasmos_runtime::sql::SqlService;
+use wasmos_sql_types::Value;
+use wasmos_sql::SqlService;
 
 /// Build an `SqlService` with both the CALL-side authority provider
 /// AND its Slice-S4 projection sibling registered. Refresh materializes
@@ -249,7 +249,13 @@ fn three_projection_relations_register_alongside_procedure_surface() {
         .filter(|p| p.schema_name == "wasmos.capabilities")
         .map(|p| p.procedure_name.as_str())
         .collect();
-    assert_eq!(cap_procs.len(), 5, "CALL surface must still expose 5 procs");
+    // Six CALLs: the original four §17 procs (grant, revoke, list,
+    // check) plus the two later additions (sweep-expired, bulk-grant)
+    // in `src/authority/definitions.rs`. The old assertion of 5 was
+    // stale; caught during ADR-0029 Phase 4.4 when this test's
+    // dev-dep on wasmos-runtime was swapped for wasmos-sql and the
+    // full test suite ran cleanly for the first time in a while.
+    assert_eq!(cap_procs.len(), 6, "CALL surface must expose all 6 wasmos.capabilities.* procs");
 
     // Relations visible via SELECT.
     for (schema, relation) in [

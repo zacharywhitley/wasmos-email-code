@@ -7,22 +7,14 @@ description = "WASM adapter — implements wasmos:runtime on top of host:js"
 [dependencies]
 wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
 
-# Integration-test-only deps for `tests/websocket_sandwich.rs`. The
-# adapter-js.wasm produced by `cargo component build -p adapter-js` is
-# loaded into a native wasmtime linker, its `host:js/*` imports are
-# trap-stubbed via `define_unknown_imports_as_traps` (the WebSocket
-# path never touches them), and `wasmos:host/websocket` is satisfied
-# by `wasmos-runtime`'s real `tungstenite`-backed Layer-1 primitive.
-# Same sandwich shape as root `tests/e2e_sandwich_websocket.rs` for
-# adapter-wasm-cm — see the test's module doc for the composition
-# diagram. Pinned to the same wasmtime / tokio / tungstenite versions
-# as the root crate so the workspace resolves a single copy.
-[dev-dependencies]
-wasmtime = { workspace = true, features = ["component-model-bytes"] }
-wasmos-runtime = { path = "../.." }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }
-tokio-tungstenite = { workspace = true }
-futures-util = { workspace = true, default-features = false, features = ["std"] }
+# ADR-0029 Phase 4.6 (2026-08-28): the websocket sandwich test
+# that drove the historical `[dev-dependencies]` on wasmtime +
+# wasmos-runtime + tokio + tokio-tungstenite + futures-util was
+# relocated into `wasmos-runtime`'s own `tests/` tree
+# (tests/adapter_js_websocket_sandwich.rs at the workspace
+# root). The adapter crate itself is a wasm-guest cdylib — no
+# native-side dev-deps needed after the relocation. Drains
+# `adapter-js` from `runtime/dep-check/src/policy.rs::MIGRATION_EXCEPTIONS`.
 
 [lib]
 # `rlib` is added alongside `cdylib` so `cargo test -p adapter-js` can

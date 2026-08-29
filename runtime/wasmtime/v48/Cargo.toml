@@ -1,0 +1,95 @@
+[package]
+name        = "wasmos-runtime-wasmtime-v48"
+version     = "0.1.0"
+edition     = "2024"
+description = "ADR-0029 section 6.2 — LTS wasmtime 48.x adapter for wasmos-runtime-api. Translates wasmos-runtime-api operations into wasmtime 48 operations; owns Engine, Store, Linker, Component/Module storage; translates wasmtime errors into RuntimeError. No wasmtime type may appear in this crate's public API surface — that would defeat the purpose of the runtime abstraction."
+publish     = false
+
+# ADR section 6.2 — the crate name embeds the wasmtime major deliberately:
+#   `wasmos-runtime-wasmtime-v48` MUST NEVER come to mean wasmtime 60.
+# When wasmtime 60 becomes the next LTS, a new crate
+# `wasmos-runtime-wasmtime-v60` is created alongside; existing wasmos
+# releases can continue referring to v48. See ADR section 25.
+
+[lib]
+name       = "wasmos_runtime_wasmtime_v48"
+path       = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+# The runtime-independent execution contract. This crate exists to
+# translate wasmos-runtime-api operations into wasmtime operations.
+wasmos-runtime-api = { workspace = true }
+
+# The one crate in the workspace (alongside the future
+# wasmos-runtime-wasmtime-edge + wasmos-runtime-wasmtime-native) that
+# is authorised to depend on wasmtime directly. The CI dependency-
+# graph check (ADR section 26) allowlist grants this crate an
+# exemption; every other wasmos crate that currently imports wasmtime
+# migrates to wasmos-runtime-api during Phase 4.
+#
+# `component-model` is universal in the inventory.
+# `async` is required because the Runtime trait's methods are async.
+# `component-model-bytes` mirrors the root wasmos-runtime crate's
+#   opt-in (it enables impl WriteBuffer<u8> for bytes::Bytes so the
+#   ComponentSource::Bytes zero-copy path works end-to-end).
+# `cranelift` + `runtime` cover the actual execution path.
+# `gc` + `gc-drc` enable WasmGC (used by wasmos itself — see
+#   docs/design/runtime-abstraction/inventory-wasmos.md the WasmGC
+#   category).
+wasmtime = { workspace = true, features = [
+    "component-model",
+    "async",
+    "component-model-bytes",
+    "cranelift",
+    "runtime",
+    "gc",
+    "gc-drc",
+    "pooling-allocator", # Phase 8d — backs wasmos:pooling-allocator
+    "threads", # Phase 8e — backs wasmos:shared-memory (SharedMemory::new, MemoryType::shared)
+] }
+
+# `wasmtime-wasi` — the wasip2 host trait impls + `Command` binding.
+# Same major as `wasmtime` (workspace-pinned 48.0.0). Default features
+# — the adapter needs the full wasip2 surface (cli / clocks / random
+# / filesystem / sockets / io) so the ExecutionContext.wasi
+# declaration is meaningful.
+wasmtime-wasi = { workspace = true }
+
+# `wasmtime-wasi-http` — Phase 8a: backs the `wasi:http` capability
+# declaration. Ducklink is the inventory-motivated consumer per
+# Phase 0. Async wiring (add_only_http_to_linker_async) at instantiate
+# time. Not a workspace dep (only this adapter needs it directly);
+# pinned to the same wasmtime 48 major as everything else so cargo's
+# resolver picks the matching version.
+wasmtime-wasi-http = "48.0.1"
+
+# Error propagation. `anyhow` for the internal error-mapping path
+# only; NEVER surfaced through the public API (all fallible methods
+# return wasmos_runtime_api::RuntimeResult<T>).
+anyhow    = { workspace = true }
+
+# `bytes` for the ComponentSource::Bytes handoff. Shared workspace
+# pin so this crate resolves to the same `Bytes` type as the api
+# crate.
+bytes = { workspace = true }
+
+# `tokio` for the async fs::read in the ComponentSource::Path arm.
+# Default features so `fs` is available.
+tokio = { workspace = true, features = ["fs"] }
+
+# `async-trait` because the Runtime trait uses it.
+async-trait = "0.1"
+
+[dev-dependencies]
+# Multi-thread flavor for the async smoke test.
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+# wat for constructing minimal component fixtures inline in tests.
+wat = { workspace = true }
+# The runtime-independent executable specification (ADR-0029 §6.4).
+# Any adapter that claims wasmos-runtime-api conformance MUST pass
+# this suite; the adapter's own test binary runs it.
+wasmos-runtime-conformance = { workspace = true }
+
+[lints]
+workspace = true

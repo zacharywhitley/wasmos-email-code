@@ -1,0 +1,45 @@
+[package]
+name        = "wasmos-runtime-api"
+version     = "0.1.0"
+edition     = "2024"
+description = "ADR-0029 §6.1 — the wasmtime-independent WasmOS execution contract. Runtime, RuntimeConfig, RuntimeCapabilities, ExecutionContext, CompiledComponent, Instance, RuntimeError. Consumed by every WasmOS service; implemented by wasmos-runtime-wasmtime-v48 (LTS) and wasmos-runtime-wasmtime-edge (latest). MUST NOT depend on wasmtime — the architectural invariant is that no wasmtime-owned type crosses the runtime-adapter boundary."
+publish     = false
+
+# ADR §6.1 architectural invariant, mechanically enforced by Cargo:
+#   this crate has NO dep on `wasmtime`, `wasmtime-wasi`, `wasmtime-wasi-http`.
+# If a future edit adds one, the CI dependency-graph check (ADR §26) will
+# fail even before source-level review. Keep this crate lean — types +
+# trait definitions + the error taxonomy, nothing that has to know how
+# Wasm is executed.
+
+[lib]
+name       = "wasmos_runtime_api"
+path       = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+# `thiserror` for the RuntimeError taxonomy (matches the rest of the
+# workspace's error-derive convention). No `anyhow` — the api crate MUST
+# NOT force `anyhow::Result` on consumers; they can layer that atop
+# `RuntimeResult<T>` themselves if they want.
+thiserror = { workspace = true }
+
+# `serde` for RuntimeMetadata + RuntimeCapabilities serialisation (ADR
+# §38 — runtime identity in telemetry, deployment manifests, crash
+# reports). `derive` only — the api crate does not depend on serde_json;
+# consumers pick their transport.
+serde = { workspace = true, features = ["derive"] }
+
+# `async-trait` for the Runtime trait's async methods (ADR §18 —
+# async is a first-class API concept). This is a proc-macro dep, not
+# a runtime dep — it doesn't pull tokio, doesn't pull wasmtime.
+async-trait = "0.1"
+
+# `bytes` for the ComponentSource::Bytes variant — allows a zero-copy
+# handoff from any HTTP/artifact-service producer that already speaks
+# `bytes::Bytes`. Matches wasmos-runtime's own `component-model-bytes`
+# feature policy.
+bytes = { workspace = true }
+
+[lints]
+workspace = true

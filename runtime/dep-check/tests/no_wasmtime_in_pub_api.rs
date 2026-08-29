@@ -1,0 +1,131 @@
+//! The ADR-0029 §27 gate: every allowlisted crate must have zero
+//! wasmtime types in its public API surface.
+//!
+//! The dep-graph check (Phase 5a) permits the LTS adapter to depend
+//! on wasmtime — that's the whole point of the adapter. But if the
+//! adapter's public API leaks a wasmtime type (e.g.
+//! `pub fn engine() -> &wasmtime::Engine`), every downstream consumer
+//! that uses that API inherits the wasmtime version pin, defeating
+//! the abstraction.
+//!
+//! This test walks the LTS adapter's `src/` with the syn-based
+//! [`api_scan`] and asserts zero violations. If an intentional
+//! escape hatch is ever added, the assertion is where it gets
+//! documented — an explicit exception with ADR justification.
+
+use std::path::PathBuf;
+
+use wasmos_runtime_dep_check::api_scan::scan_pub_wasmtime_types;
+
+fn adapter_src() -> PathBuf {
+    // From runtime/dep-check/ to runtime/wasmtime/v48/src/
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../wasmtime/v48/src")
+}
+
+/// The edge adapter's src/ — same shape as v48's.
+fn edge_adapter_src() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../wasmtime/edge/src")
+}
+
+#[test]
+fn v48_adapter_pub_api_has_zero_wasmtime_types() {
+    let src = adapter_src();
+    assert!(src.exists(), "adapter src not found at {}", src.display());
+
+    let violations =
+        scan_pub_wasmtime_types(&src).expect("scan runtime/wasmtime/v48/src");
+
+    if !violations.is_empty() {
+        let mut msg = String::from(
+            "ADR-0029 §27: wasmos-runtime-wasmtime-v48 leaks wasmtime types in its public API:\n\n",
+        );
+        for v in &violations {
+            msg.push_str("  ");
+            msg.push_str(&format!("{v}"));
+            msg.push('\n');
+        }
+        msg.push_str(
+            "\n\
+             Adapter crates are the one place a wasmtime dep is permitted, but\n\
+             their PUBLIC API must not expose wasmtime types — every downstream\n\
+             consumer that touches such an API would inherit the wasmtime version\n\
+             pin, defeating the abstraction. Fix by (a) making the leaking item\n\
+             `pub(crate)`, (b) wrapping the wasmtime type in a wasmos-owned\n\
+             opaque handle, or (c) reshaping the API to hand out an\n\
+             abstraction-owned type instead. If a genuine escape hatch is\n\
+             needed, document it in ADR-0029 §17 (`wasmos-runtime-wasmtime-native`).",
+        );
+        panic!("{msg}");
+    }
+}
+
+/// Also scan the two invariant-holding crates as a defence-in-depth
+/// check. They should have zero wasmtime types in their sources at
+/// all (no dep = no compilable type reference), so this test is
+/// paranoid — but the paranoia is warranted for the crates that
+/// define the contract.
+#[test]
+fn runtime_api_pub_api_has_zero_wasmtime_types() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../api/src");
+    let violations = scan_pub_wasmtime_types(&src).expect("scan runtime/api/src");
+    assert!(
+        violations.is_empty(),
+        "wasmos-runtime-api has wasmtime types in public API: {violations:?}"
+    );
+}
+
+#[test]
+fn runtime_conformance_pub_api_has_zero_wasmtime_types() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../conformance/src");
+    let violations = scan_pub_wasmtime_types(&src).expect("scan runtime/conformance/src");
+    assert!(
+        violations.is_empty(),
+        "wasmos-runtime-conformance has wasmtime types in public API: {violations:?}"
+    );
+}
+
+#[test]
+fn edge_adapter_pub_api_has_zero_wasmtime_types() {
+    let src = edge_adapter_src();
+    assert!(src.exists(), "edge adapter src not found at {}", src.display());
+
+    let violations = scan_pub_wasmtime_types(&src).expect("scan runtime/wasmtime/edge/src");
+
+    if !violations.is_empty() {
+        let mut msg = String::from(
+            "ADR-0029 §27: wasmos-runtime-wasmtime-edge leaks wasmtime types in its public API:\n\n",
+        );
+        for v in &violations {
+            msg.push_str("  ");
+            msg.push_str(&format!("{v}"));
+            msg.push('\n');
+        }
+        panic!("{msg}");
+    }
+}
+
+#[test]
+fn runtime_differential_pub_api_has_zero_wasmtime_types() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../differential/src");
+    let violations = scan_pub_wasmtime_types(&src).expect("scan runtime/differential/src");
+    assert!(
+        violations.is_empty(),
+        "wasmos-runtime-differential has wasmtime types in public API: {violations:?}"
+    );
+}
+
+#[test]
+fn runtime_select_pub_api_has_zero_wasmtime_types() {
+    // The selector re-exports adapter types via a type alias, but
+    // the type alias itself resolves to a wasmos-runtime-api handle
+    // (`SelectedRuntime`), not a wasmtime type. So the source should
+    // scan clean even though the selector transitively pulls
+    // wasmtime through the LTS adapter (that's what
+    // ADAPTER_ALLOWLIST covers via the dep-graph check).
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../selector/src");
+    let violations = scan_pub_wasmtime_types(&src).expect("scan runtime/selector/src");
+    assert!(
+        violations.is_empty(),
+        "wasmos-runtime-select has wasmtime types in public API: {violations:?}"
+    );
+}

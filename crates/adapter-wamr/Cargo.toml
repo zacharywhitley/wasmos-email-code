@@ -7,31 +7,15 @@ description = "Stub WAMR backend adapter — implements wasmos:runtime with hone
 [dependencies]
 wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
 
-# Dev-deps drive the sandwich test in `tests/websocket_sandwich_wamr.rs`.
-# All are gated to test builds and never leak into the produced .wasm
-# component. wasmos-runtime is pulled as a path dep for its
-# `wasmos:host/websocket` (+ friends) Host-trait wiring on wasmtime,
-# reused verbatim from the wasmtime-backend commit (94a10dd) — the test
-# only needs a working Layer-1 primitive under wasmtime, and this is
-# already there. `wasmos-runtime` builds with `default-features` here
-# because the test doesn't need the optional `wamr` feature (that would
-# pull WAMR C sources); `wasmos:host/websocket` is pure Rust /
-# tungstenite and lives outside the wamr feature gate.
-[dev-dependencies]
-wasmos-runtime = { path = "../.." }
-# Must match the wasmtime version wasmos-runtime pulls (47.0.2 at the
-# workspace root, with `component-model-bytes`) so the test and the
-# host-trait linker registration share ONE `wasmtime::Engine` type —
-# otherwise wasmtime's public API resolves to different structs across
-# the two crates and even simple `HostState::new().with_engine(engine)`
-# won't type-check.
-wasmtime = { workspace = true, features = ["component-model-bytes"] }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net"] }
-# tokio-tungstenite version matches the wasmos-runtime dev-dep set from
-# the root Cargo.toml (94a10dd); using the same version keeps the
-# tungstenite transport across host + test uniform.
-tokio-tungstenite = { workspace = true }
-futures-util = { workspace = true }
+# ADR-0029 Phase 4.6 (2026-08-28): the websocket sandwich test
+# that drove the historical `[dev-dependencies]` on wasmtime +
+# wasmos-runtime + tokio + tokio-tungstenite + futures-util was
+# relocated into `wasmos-runtime`'s own `tests/` tree
+# (tests/adapter_wamr_websocket_sandwich.rs at the workspace
+# root). `host_wamr_call_throughs.rs` stays here — it only walks
+# the built wasm's imports (`use std::path::*` and byte-slice
+# scanning), no wasmtime or wasmos-runtime dep needed. Drains
+# `adapter-wamr` from `runtime/dep-check/src/policy.rs::MIGRATION_EXCEPTIONS`.
 
 [lib]
 crate-type = ["cdylib", "rlib"]

@@ -1,0 +1,23 @@
+[package]
+name        = "wasmos-runtime-differential"
+version     = "0.1.0"
+edition     = "2024"
+description = "ADR-0029 section 30 — differential-testing harness. Runs the conformance suite against TWO adapter implementations and diffs their results check-by-check. Failure surfaces the specific check where the two adapters disagree, which is exactly the signal needed when validating a wasmtime upgrade (section 34) or promoting the edge adapter (section 6.3)."
+publish     = false
+
+[lib]
+name       = "wasmos_runtime_differential"
+path       = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-runtime-api        = { workspace = true }
+wasmos-runtime-conformance = { workspace = true }
+
+[dev-dependencies]
+tokio                          = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+wasmos-runtime-wasmtime-v48    = { workspace = true }
+wasmos-runtime-wasmtime-edge   = { workspace = true }
+
+[lints]
+workspace = true

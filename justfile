@@ -174,6 +174,32 @@ build-adapter-js:
 build-all-adapters: build-adapter-wasm-cm build-adapter-wamr build-adapter-endive build-adapter-js
     cargo test --test adapter_cross_backend_smoke
 
+# ADR-0029 Phase 3b — build the positive-path cargo-component
+# conformance fixture (`runtime/fixtures/wasmos-runtime-fixture-add`).
+# Produces `runtime/fixtures/target/wasm32-wasip1/release/wasmos_runtime_fixture_add.wasm`,
+# which `runtime/conformance/src/checks/cargo_component_fixture.rs`
+# looks up. Independent of {{WASM_TARGET}} / {{TARGET_DIR}} above
+# because the fixture crate has its own `[workspace]` block (per
+# `runtime/fixtures/Cargo.toml`), so cargo puts its target under
+# the crate's own directory. Skipped from the workspace's native
+# `check` because the fixture is a wasm32-wasip1 cdylib.
+build-runtime-fixture:
+    cargo component build --release --manifest-path runtime/fixtures/Cargo.toml
+    @echo "runtime-abstraction Phase 3b fixture built:"
+    @ls -la runtime/fixtures/target/wasm32-wasip1/release/wasmos_runtime_fixture_add.wasm
+
+# ADR-0029 §Phase-3a/Phase-3b — full conformance run. Builds the
+# Phase 3b fixture first (so the cargo-component checks run
+# instead of skipping), then walks the conformance suite against
+# both the LTS (v48) and edge wasmtime adapters, then runs the
+# differential harness that asserts they agree check-by-check.
+# End-state: 43 checks pass on each adapter, differential green.
+# Meant for local pre-PR verification + CI integration.
+conform-runtime-abstraction: build-runtime-fixture
+    cargo test -p wasmos-runtime-wasmtime-v48 --test conformance
+    cargo test -p wasmos-runtime-wasmtime-edge --test conformance
+    cargo test -p wasmos-runtime-differential
+
 # Clean the adapter's build artefacts only (leaves the rest of the
 # workspace's target dir alone).
 clean-adapter-wasm-cm:

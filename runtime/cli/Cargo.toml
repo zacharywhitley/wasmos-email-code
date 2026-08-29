@@ -1,0 +1,36 @@
+[package]
+name        = "wasmos-runtime-cli"
+version     = "0.1.0"
+edition     = "2024"
+description = "ADR-0029 section 38 operator CLI. Ships a `wasmos-runtime` binary with three subcommands: `info` (dump runtime metadata per section 38 format), `run` (execute a wasip2 Command component through the selected adapter), and `conform` (run the executable specification suite against the selected adapter and print the structured report). Uses the wasmos-runtime-select facade so build-time adapter choice is a Cargo feature."
+publish     = false
+
+[[bin]]
+name = "wasmos-runtime"
+path = "src/main.rs"
+
+[dependencies]
+# The selector facade — build-time adapter choice via feature flag.
+# Consumers who want to build the CLI against the edge adapter set
+# --no-default-features + --features wasmtime-edge on this crate.
+wasmos-runtime-select = { workspace = true }
+wasmos-runtime-api = { workspace = true }
+# The executable specification for the `conform` subcommand.
+wasmos-runtime-conformance = { workspace = true }
+# Async runtime for the `run` subcommand's call_wasi_command +
+# call_export paths. `rt-multi-thread` because a Command component
+# may spawn work internally.
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+# CLI parser. `derive` for the subcommand + arg definitions. Not a
+# workspace dep today; the sibling wasmosctl pins its own 4.x
+# version so we do the same shape.
+clap = { version = "4", features = ["derive"] }
+# `bytes::Bytes` for `ComponentSource::Bytes` construction when
+# `--component` is passed as a file path we've already read.
+bytes = { workspace = true }
+# For anyhow-shaped error propagation at the main-fn boundary. Only
+# the binary uses this — never enters the abstraction's public API.
+anyhow = { workspace = true }
+
+[lints]
+workspace = true

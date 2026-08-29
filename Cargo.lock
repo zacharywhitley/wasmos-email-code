@@ -6,11 +6,6 @@ version = 4
 name = "adapter-endive"
 version = "0.1.0"
 dependencies = [
- "futures-util",
- "tokio",
- "tokio-tungstenite",
- "wasmos-runtime",
- "wasmtime",
  "wit-bindgen-rt",
 ]
 
@@ -18,11 +13,6 @@ dependencies = [
 name = "adapter-js"
 version = "0.1.0"
 dependencies = [
- "futures-util",
- "tokio",
- "tokio-tungstenite",
- "wasmos-runtime",
- "wasmtime",
  "wit-bindgen-rt",
 ]
 
@@ -30,11 +20,6 @@ dependencies = [
 name = "adapter-wamr"
 version = "0.1.0"
 dependencies = [
- "futures-util",
- "tokio",
- "tokio-tungstenite",
- "wasmos-runtime",
- "wasmtime",
  "wit-bindgen-rt",
 ]
 
@@ -775,6 +760,20 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "cargo_metadata"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd5eb614ed4c27c5d706420e4320fbe3216ab31fa1c33cd8246ac36dae4479ba"
+dependencies = [
+ "camino",
+ "cargo-platform",
+ "semver",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -1657,7 +1656,7 @@ dependencies = [
  "anyhow",
  "bindgen 0.63.0",
  "build-time",
- "cargo_metadata",
+ "cargo_metadata 0.18.1",
  "const_format",
  "embuild",
  "envy",
@@ -5558,7 +5557,7 @@ dependencies = [
  "wasmos-audit",
  "wasmos-capability",
  "wasmos-metrics",
- "wasmos-runtime",
+ "wasmos-sql",
  "wasmos-sql-types",
  "wasmos-workflow",
  "wit-bindgen 0.44.0",
@@ -5597,7 +5596,7 @@ version = "0.1.0"
 dependencies = [
  "tokio",
  "wasmos-chronos",
- "wasmos-runtime",
+ "wasmos-sql",
  "wasmos-sql-types",
  "wasmos-time",
 ]
@@ -5639,7 +5638,7 @@ dependencies = [
  "wasmos-audit",
  "wasmos-capability",
  "wasmos-metrics",
- "wasmos-runtime",
+ "wasmos-sql",
  "wasmos-sql-types",
  "wasmos-workflow",
  "wasmtime",
@@ -5957,6 +5956,7 @@ dependencies = [
  "wasmos-metrics",
  "wasmos-resolver",
  "wasmos-scheduler",
+ "wasmos-sql",
  "wasmos-sql-types",
  "wasmos-time",
  "wasmos-workflow",
@@ -5968,6 +5968,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-runtime-api"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "serde",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "wasmos-runtime-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "clap",
+ "tokio",
+ "wasmos-runtime-api",
+ "wasmos-runtime-conformance",
+ "wasmos-runtime-select",
+]
+
+[[package]]
+name = "wasmos-runtime-conformance"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "tokio",
+ "wasmos-runtime-api",
+ "wat",
+]
+
+[[package]]
+name = "wasmos-runtime-dep-check"
+version = "0.1.0"
+dependencies = [
+ "cargo_metadata 0.19.2",
+ "serde",
+ "syn 2.0.119",
+ "tempfile",
+]
+
+[[package]]
+name = "wasmos-runtime-differential"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "wasmos-runtime-api",
+ "wasmos-runtime-conformance",
+ "wasmos-runtime-wasmtime-edge",
+ "wasmos-runtime-wasmtime-v48",
+]
+
+[[package]]
 name = "wasmos-runtime-provider"
 version = "0.1.0"
 dependencies = [
@@ -5975,6 +6030,51 @@ dependencies = [
  "wasmos-bootstrap-log",
  "wasmos-machine",
  "wasmtime",
+]
+
+[[package]]
+name = "wasmos-runtime-select"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "tokio",
+ "wasmos-runtime-api",
+ "wasmos-runtime-conformance",
+ "wasmos-runtime-wasmtime-edge",
+ "wasmos-runtime-wasmtime-v48",
+ "wat",
+]
+
+[[package]]
+name = "wasmos-runtime-wasmtime-edge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "tokio",
+ "wasmos-runtime-api",
+ "wasmos-runtime-conformance",
+ "wasmtime",
+ "wasmtime-wasi",
+ "wasmtime-wasi-http",
+ "wat",
+]
+
+[[package]]
+name = "wasmos-runtime-wasmtime-v48"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "tokio",
+ "wasmos-runtime-api",
+ "wasmos-runtime-conformance",
+ "wasmtime",
+ "wasmtime-wasi",
+ "wasmtime-wasi-http",
+ "wat",
 ]
 
 [[package]]
@@ -5992,7 +6092,7 @@ dependencies = [
  "uuid",
  "wasm-continuity-kv-backend",
  "wasmos-capability",
- "wasmos-runtime",
+ "wasmos-sql",
  "wasmos-sql-types",
  "wasmos-workflow",
 ]
@@ -6041,6 +6141,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "wasmos-sql"
+version = "0.1.0"
+dependencies = [
+ "duckdb",
+ "log",
+ "regex",
+ "sqlite-component-core",
+ "wasmos-audit",
+ "wasmos-capability-authority",
+ "wasmos-sql-types",
 ]
 
 [[package]]
