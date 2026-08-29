@@ -341,7 +341,7 @@ hex = "0.4"
 sha2 = "0.10"
 getrandom = "0.3"
 # --- misc utilities ----------------------------------------------------
-bytes = "1"
+bytes = { version = "1", features = ["serde"] }
 regex = "1"
 tempfile = "3"
 uuid = "1"

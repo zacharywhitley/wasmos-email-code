@@ -55,6 +55,16 @@ pub(crate) fn value_to_wasmtime(
             }
             Val::List(out)
         }
+        Value::Bytes(bytes) => {
+            // Phase 6.2.b — byte-payload specialisation. Wasmtime
+            // has no byte-optimized Val variant (wasmtime itself
+            // uses `Val::List(Vec<Val>)` for `list<u8>`); we still
+            // pay the per-element allocation on the wasmtime side
+            // but callers avoid it in the wasmos-runtime-api layer,
+            // which is where large payloads (compose:dynlink invoke,
+            // future serialised RPC) actually flow.
+            Val::List(bytes.iter().map(|b| Val::U8(*b)).collect())
+        }
         Value::Record(fields) => {
             let mut out = Vec::with_capacity(fields.len());
             for (name, val) in fields {
@@ -176,11 +186,27 @@ pub(crate) fn wasmtime_to_value(
         Val::Char(c) => Value::Char(*c),
         Val::String(s) => Value::String(s.clone()),
         Val::List(elems) => {
-            let mut out = Vec::with_capacity(elems.len());
-            for v in elems {
-                out.push(wasmtime_to_value(v, state)?);
+            // Phase 6.2.b — detect the `list<u8>` shape and gather
+            // to `Value::Bytes` in preference to
+            // `Value::List(Vec<Value::U8>)`. The check is O(n) but
+            // covers a fast path that all-U8 lists take; mixed lists
+            // fall through to per-element lift. Empty lists go the
+            // Value::Bytes route too (empty payloads are legal).
+            if elems.iter().all(|v| matches!(v, Val::U8(_))) {
+                let mut buf = Vec::with_capacity(elems.len());
+                for v in elems {
+                    if let Val::U8(b) = v {
+                        buf.push(*b);
+                    }
+                }
+                Value::Bytes(buf.into())
+            } else {
+                let mut out = Vec::with_capacity(elems.len());
+                for v in elems {
+                    out.push(wasmtime_to_value(v, state)?);
+                }
+                Value::List(out)
             }
-            Value::List(out)
         }
         Val::Record(fields) => {
             let mut out = Vec::with_capacity(fields.len());
@@ -381,6 +407,91 @@ mod tests {
         let err = value_to_wasmtime(&bogus, &mut s).unwrap_err();
         assert!(err.to_string().contains("not registered"), "err was: {err}");
         assert!(err.to_string().contains("Stream"), "err was: {err}");
+    }
+
+    // ── Phase 6.2.b — Value::Bytes marshal ────────────────────────
+
+    #[test]
+    fn bytes_lowers_to_val_list_of_u8() {
+        // Down direction: Value::Bytes → Val::List(Vec<Val::U8>).
+        // Wasmtime has no byte-optimized Val variant; the adapter's
+        // job is to shape-preserve `list<u8>` on the wire.
+        use bytes::Bytes;
+        let orig = Value::Bytes(Bytes::from_static(b"hello world"));
+        let mut s = state();
+        let lowered = value_to_wasmtime(&orig, &mut s).expect("lower ok");
+        match lowered {
+            Val::List(elems) => {
+                assert_eq!(elems.len(), 11);
+                for (got, expected) in elems.iter().zip(b"hello world".iter()) {
+                    assert!(matches!(got, Val::U8(b) if b == expected));
+                }
+            }
+            other => panic!("expected Val::List, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn list_of_u8_lifts_to_value_bytes() {
+        // Up direction: Val::List(Vec<Val::U8>) → Value::Bytes.
+        // The adapter canonicalises list<u8> on lift so hot-path
+        // callers (compose:dynlink/linker.invoke) get a Bytes handle
+        // without walking element-by-element to build Vec<u8>.
+        let orig = Val::List(vec![Val::U8(1), Val::U8(2), Val::U8(3), Val::U8(255)]);
+        let mut s = state();
+        let lifted = wasmtime_to_value(&orig, &mut s).expect("lift ok");
+        match lifted {
+            Value::Bytes(b) => {
+                assert_eq!(b.as_ref(), &[1u8, 2, 3, 255]);
+            }
+            other => panic!("expected Value::Bytes, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn non_u8_list_stays_value_list() {
+        // The gather-to-Bytes heuristic MUST only fire on all-U8
+        // lists — a Val::List of any other type (or mixed) stays
+        // Value::List with element-wise lift.
+        let orig = Val::List(vec![Val::S32(1), Val::S32(2)]);
+        let mut s = state();
+        let lifted = wasmtime_to_value(&orig, &mut s).expect("lift ok");
+        match lifted {
+            Value::List(elems) => {
+                assert_eq!(elems.len(), 2);
+                assert!(matches!(elems[0], Value::S32(1)));
+                assert!(matches!(elems[1], Value::S32(2)));
+            }
+            other => panic!("expected Value::List (not Bytes), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_bytes_lifts_from_empty_list() {
+        // Corner case: an empty `list<u8>` is still legally
+        // interpreted as Value::Bytes(empty) — the heuristic
+        // `all(matches!(_, U8))` is vacuously true on empty lists.
+        let orig = Val::List(vec![]);
+        let mut s = state();
+        let lifted = wasmtime_to_value(&orig, &mut s).expect("lift ok");
+        match lifted {
+            Value::Bytes(b) => assert!(b.is_empty()),
+            other => panic!("expected Value::Bytes(empty), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bytes_round_trip_via_value_list_is_canonical() {
+        // Value::List(vec![Value::U8(_), ...]) lowers to the same
+        // wire shape as Value::Bytes — and on the way back up,
+        // canonicalises to Value::Bytes. This is the documented
+        // round-trip behaviour (see Value::Bytes doc comment).
+        use bytes::Bytes;
+        let list_form = Value::List(vec![Value::U8(0x42), Value::U8(0x00), Value::U8(0xff)]);
+        let mut s = state();
+        let lowered = value_to_wasmtime(&list_form, &mut s).expect("lower ok");
+        let lifted = wasmtime_to_value(&lowered, &mut s).expect("lift ok");
+        assert_eq!(lifted, Value::Bytes(Bytes::from_static(&[0x42, 0x00, 0xff])));
     }
 
     #[test]

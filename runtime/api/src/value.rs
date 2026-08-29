@@ -26,6 +26,7 @@
 //! `s32`, `u64`, `s64`. Wasmtime's `Val` combines them differently
 //! at the runtime level; the adapter translates.
 
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 /// A component-model value.
@@ -78,6 +79,38 @@ pub enum Value {
     /// not enforce homogeneity — enforcement happens at the WIT
     /// type-checking layer, not here).
     List(Vec<Value>),
+
+    /// WIT `list<u8>` — byte-payload specialisation. Structurally
+    /// equivalent to [`Value::List`] carrying only [`Value::U8`]
+    /// elements; carried separately so adapters can round-trip
+    /// binary payloads (arbitrary-sized: compressed data, provider
+    /// bytes, serialised messages) without a per-byte allocation.
+    ///
+    /// **Marshal convention.** On the *lower* side (host → guest),
+    /// adapters translate `Value::Bytes(b)` to
+    /// `wasmtime::component::Val::List(b.iter().map(Val::U8).collect())`
+    /// — i.e. the wasmtime representation stays plain `list<u8>`;
+    /// `Value::List(vec![Value::U8(_), ...])` lowers identically.
+    /// On the *lift* side (guest → host), adapters detect a
+    /// `Val::List` whose elements are all `Val::U8` and gather to
+    /// `Value::Bytes` in preference to `Value::List(Vec<Value::U8>)`.
+    ///
+    /// **Round-trip caveat.** `list<u8>` always lifts to
+    /// `Value::Bytes` — the abstraction canonicalises the byte-string
+    /// representation on lift. A host that returns
+    /// `Value::List(vec![Value::U8(1)])` and immediately re-consumes
+    /// the same shape (via a guest that passes it back) will see
+    /// `Value::Bytes(vec![1])` on the second observation. Consumers
+    /// treating `list<u8>` semantically should match on `Value::Bytes`
+    /// as the canonical shape; the `Value::List(Vec<Value::U8>)` form
+    /// is legal at the type level but not produced by lift.
+    ///
+    /// Landed at ADR-0029 Phase 6.2.b for the datalink-dynlink
+    /// migration: `compose:dynlink/linker.invoke` takes and returns
+    /// `payload: list<u8>` which may be arbitrarily large; the
+    /// per-byte `Value::U8` allocation of the list route is
+    /// unacceptable for that path.
+    Bytes(Bytes),
 
     /// WIT `record`. Field order matches the WIT type declaration.
     /// Adapters preserve order on serialise/deserialise.
@@ -217,6 +250,7 @@ impl Value {
             Value::Char(_) => "char",
             Value::String(_) => "string",
             Value::List(_) => "list",
+            Value::Bytes(_) => "bytes",
             Value::Record(_) => "record",
             Value::Tuple(_) => "tuple",
             Value::Variant { .. } => "variant",
