@@ -145,6 +145,51 @@ pub extern "C" fn wasmcm_instance_introspect(
     }
 }
 
+/// Introspect a parsed-but-not-yet-instantiated component. Same probe /
+/// copy contract and JSON body shape as [`wasmcm_instance_introspect`];
+/// the only difference is the handle keys into `state.components`
+/// rather than `state.instances`. Callers wire this before
+/// `wasmcm_instantiate_with_imports_v2` so a JS-side driver can build a
+/// `funcIdx → name` map that matches the runtime's import-walk order
+/// (the wit-parser IndexMap order the wit-js-bindgen `_positional`
+/// fallback uses does NOT match the componentized order once the
+/// component has been through a wit-bindgen emit + re-parse round-trip,
+/// so position-keyed dispatch is fragile without a runtime-authoritative
+/// resolver — see bytecodealliance/wasm-tools#2618).
+///
+/// Zero return means "unknown component handle".
+///
+/// # Safety
+///
+/// `out_ptr..out_ptr+out_cap` must be a valid range in guest memory
+/// when both are non-zero.
+#[no_mangle]
+pub extern "C" fn wasmcm_component_introspect(
+    component_handle: u32,
+    out_ptr: u32,
+    out_cap: u32,
+) -> u32 {
+    use crate::runtime_state::ComponentHandle;
+    use wasmcm_tools_core::component_json::emit_json;
+    use wasmcm_tools_core::DEFAULT_WORLD_NAME;
+    // SAFETY: leaf export.
+    unsafe {
+        with_state(|state| {
+            let Some(component) = state.component(ComponentHandle(component_handle)) else {
+                return 0;
+            };
+            let json = emit_json(DEFAULT_WORLD_NAME, component);
+            let bytes = json.as_bytes();
+            #[allow(clippy::cast_possible_truncation)]
+            let needed = bytes.len() as u32;
+            if out_ptr != 0 && out_cap >= needed {
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr as *mut u8, bytes.len());
+            }
+            needed
+        })
+    }
+}
+
 /// Verify the instantiated component's declared world structurally
 /// satisfies `expected_wit` (WIT-source text at `(expected_wit_ptr,
 /// expected_wit_len)`).
