@@ -1,0 +1,18 @@
+# nektos/act local runner config.
+# See docs/local-ci.md for usage.
+
+# Use catthehacker's `act-latest` Ubuntu image as the default
+# ubuntu-latest runner. It ships with node, python, docker-in-docker,
+# curl, git, and a broad tool set that most `actions/*` marketplace
+# actions expect. Alternatives:
+#   * `medium` (smaller, faster start, missing some tools)
+#   * `micro` (bare, expect to install everything by hand)
+#
+# The `-latest` tag tracks the ghcr.io image's `main` — deterministic
+# enough for local iteration; pin to a digest for reproducibility.
+-P ubuntu-latest=catthehacker/ubuntu:act-latest
+
+# Default to workflow_dispatch semantics for interactive runs. Override
+# with `act push` or `act pull_request` when reproducing PR-triggered
+# behavior.
+--container-architecture linux/amd64
