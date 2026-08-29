@@ -856,6 +856,36 @@ skeleton is:
     gaps in the Value enum are the deferred preview3 surfaces
     (Map, Future, Stream, ErrorContext, FixedLengthList) that
     both adapters still reject with `unmodelled`.
+  - **Phase 6.2.b.3 (2026-08-29): HostCallContext::resource_rep
+    (executed).** Closes the handle-id vs rep mismatch flagged as
+    a TODO in the Phase 6.2.c datalink-dynlink rewrite. Value::Resource
+    received from the guest carries an adapter-assigned `handle_id`
+    (assigned freshly per-lift via `state.register_resource`), NOT
+    the wasmtime `rep` the host originally supplied to
+    `new_host_resource`. HostCalls that store backend state indexed
+    by rep couldn't recover it — placeholder was `handle_id as u32`.
+
+    API growth: new method on `HostCallCtxImpl` (+ passthrough on
+    `HostCallContext`):
+
+        fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32>;
+
+    Returns clean errors for: value not being `Value::Resource`,
+    cross-store resource (store_id mismatch), no rep recorded
+    (resource wasn't host-created via `new_host_resource` — e.g.
+    guest-created).
+
+    Adapter (v48 + edge, kept in sync): `AdapterHostState` gained
+    `host_resource_reps: HashMap<u64, u32>` — parallel to
+    `resources`, only populated for host-created resources.
+    `new_host_resource` inserts `(handle_id, rep)` after registering
+    the ResourceAny. `resource_rep` consults the map with the
+    store-id guard.
+
+    Datalink-dynlink v0.2.0 consumed the primitive on branch
+    (datalink commit 1082f3e): `DynLinkBridge::dispatch_invoke`
+    replaced `(handle_id as u32)` placeholder with
+    `ctx.resource_rep(&handle_value)?`. Wasmos commit 0eb1ad1.
   - **Phase 6.2.c (2026-08-29): datalink-dynlink v0.2.0 rewrite
     (executed, branch not merged).** External peer-repo landing on
     branch `runtime-abstraction-adr-0029-dynlink-rewrite` in the
