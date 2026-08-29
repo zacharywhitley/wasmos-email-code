@@ -79,35 +79,58 @@ impl<'a> HostCallCtxImpl for HostCallCtxAdapter<'a> {
             RuntimeError::msg(format!("try_into_resource_any: {e}"))
         })?;
         // Register in the store's handle table so the standard
-        // Value::Resource marshal path on return picks it up.
+        // Value::Resource marshal path on return picks it up. The
+        // rep is carried inside the ResourceAny (via ResourceDynamic
+        // — see resource_rep below for recovery); we don't need a
+        // parallel map. Phase 6.2.b.3 originally added one but
+        // discovered on round-trip that handle_ids change per-lift
+        // and a handle_id-keyed map can't survive.
         let (store_id, handle_id) = self.store.data_mut().register_resource(ra);
-        // Phase 6.2.b.3 — remember (handle_id → rep) so a later
-        // resource_rep() lookup can recover the rep the HostCall
-        // originally supplied.
-        self.store.data_mut().host_resource_reps.insert(handle_id, rep);
         Ok(Value::Resource { store_id, handle_id })
     }
 
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
         match value {
             Value::Resource { store_id, handle_id } => {
-                let state = self.store.data();
-                // Cross-store guard: only recover reps for resources
-                // this store minted.
-                if *store_id != state.store_id {
+                // Phase 6.2.b.3 revision — recover rep from the
+                // ResourceAny directly rather than a parallel map.
+                //
+                // The original parallel-map design broke on round-trip:
+                // register_resource assigns a FRESH handle_id per
+                // lift, so the handle_id emitted at new_host_resource
+                // time is not the handle_id received when the guest
+                // passes the resource back through a method call. A
+                // map keyed by handle_id can't survive that.
+                //
+                // Instead: look up the ResourceAny in state.resources,
+                // convert to ResourceDynamic (which carries the rep
+                // the host supplied via
+                // ResourceDynamic::new_own(rep, discriminant)), and
+                // read the rep off. ResourceAny is Copy, so we can
+                // clone it out of the map without moving.
+                let expected_store_id = self.store.data().store_id;
+                if *store_id != expected_store_id {
                     return Err(RuntimeError::msg(format!(
                         "resource_rep: cross-store resource — value's store_id {store_id} \
-                         doesn't match this store's {}",
-                        state.store_id
+                         doesn't match this store's {expected_store_id}"
                     )));
                 }
-                state.host_resource_reps.get(handle_id).copied().ok_or_else(|| {
+                let ra = self.store.data().resources.get(handle_id).copied().ok_or_else(|| {
                     RuntimeError::msg(format!(
-                        "resource_rep: no host-supplied rep known for handle_id={handle_id} — \
-                         either the resource was guest-created (never went through \
-                         new_host_resource) or a different code path allocated it"
+                        "resource_rep: no ResourceAny registered for handle_id={handle_id} \
+                         — either it was consumed (double-take) or never registered"
                     ))
-                })
+                })?;
+                // Convert to ResourceDynamic to extract the rep.
+                // Consumes the copy but leaves the original in
+                // state.resources for continued round-tripping.
+                let rd = ra.try_into_resource_dynamic(&mut self.store).map_err(|e| {
+                    RuntimeError::msg(format!(
+                        "resource_rep: ResourceAny is not a ResourceDynamic (likely a \
+                         guest-created resource, not a host-minted one): {e}"
+                    ))
+                })?;
+                Ok(rd.rep())
             }
             other => Err(RuntimeError::msg(format!(
                 "resource_rep: expected Value::Resource, got {other:?}"

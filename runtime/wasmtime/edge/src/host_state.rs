@@ -99,19 +99,6 @@ pub(crate) struct AdapterHostState {
     /// component's HostImports-registered interfaces declare. Not a
     /// hot path.
     pub(crate) host_resource_types: HashMap<(String, String), u32>,
-
-    /// Phase 6.2.b.3 — the reverse mapping of `resources` for
-    /// host-supplied reps: when a HostCall calls
-    /// [`HostCallCtxAdapter::new_host_resource`], the adapter records
-    /// `(handle_id → rep)` here so a later
-    /// [`HostCallCtxAdapter::resource_rep`] call can recover the
-    /// original rep the HostCall supplied.
-    ///
-    /// Only populated for host-created resources — guest-created
-    /// resources (received via lift) have no entry here, and a
-    /// `resource_rep` call on one returns a clean "no rep known"
-    /// error naming the semantic distinction.
-    pub(crate) host_resource_reps: HashMap<u64, u32>,
 }
 
 impl AdapterHostState {
@@ -139,7 +126,6 @@ impl AdapterHostState {
             futures: HashMap::new(),
             streams: HashMap::new(),
             host_resource_types: HashMap::new(),
-            host_resource_reps: HashMap::new(),
         })
     }
 
