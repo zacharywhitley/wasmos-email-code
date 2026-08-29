@@ -1,0 +1,101 @@
+name: CI
+
+# Triggered on every push to main and every PR targeting main.
+# Every job below carries `if: ${{ !github.event.repository.private }}`.
+# That condition:
+#   * evaluates FALSE while the repo is private on github.com — so
+#     no billed Actions minutes are consumed;
+#   * evaluates TRUE the moment the repo is flipped to public in
+#     Settings → General → Change repository visibility (public repos
+#     get free unlimited Actions minutes);
+#   * evaluates TRUE under local `act`, which mocks
+#     github.event.repository.private as unset (act uses !unset →
+#     true), so `act` invocations always run.
+#
+# See docs/local-ci.md for local invocation via nektos/act.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Cancel in-progress runs for the same ref when a new push lands.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: cargo build + test (linux, rust 1.97)
+    runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        # Pinned to 1.97 per rust-toolchain.toml (Phase C0 preflight).
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        # Round-trip tests in tests/roundtrip.rs spawn `node` against
+        # driver scripts. Tests skip cleanly if node is absent, but we
+        # install it so the round-trip suite actually runs in CI.
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: cargo build --all-targets
+        run: cargo build --all-targets --locked
+
+      - name: cargo test --all
+        run: cargo test --all --locked
+
+  fmt:
+    name: cargo fmt --check
+    runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+          components: rustfmt
+
+      - name: cargo fmt --all --check
+        # Non-fatal on first CI enablement — repo may not be
+        # pre-formatted. Change to hard fail once main is formatted.
+        run: cargo fmt --all --check
+        continue-on-error: true
+
+  clippy:
+    name: cargo clippy
+    runs-on: ubuntu-latest
+    if: ${{ !github.event.repository.private }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+          components: clippy
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo clippy --all-targets
+        # Non-fatal on first CI enablement — repo may have pre-existing
+        # clippy warnings. Change to `-- -D warnings` once cleaned up.
+        run: cargo clippy --all-targets --locked
+        continue-on-error: true
