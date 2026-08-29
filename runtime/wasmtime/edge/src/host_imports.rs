@@ -14,16 +14,37 @@
 //! adapter lives here.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use wasmos_runtime_api::error::MissingImportError;
 use wasmos_runtime_api::host_imports::HostImports;
 use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value};
 use wasmtime::component::types::ComponentItem;
-use wasmtime::component::{Component, Linker, Val};
+use wasmtime::component::{Component, Linker, ResourceType, Val};
 
 use crate::error::instantiation;
 use crate::host_state::AdapterHostState;
 use crate::value::{value_to_wasmtime, wasmtime_to_value};
+
+/// Per-adapter monotonic counter assigning a unique 32-bit discriminant
+/// to every host-declared resource type registered through
+/// [`wire_host_imports`]. Each `(interface, resource_name)` pair gets a
+/// fresh discriminant so `ResourceType::host_dynamic(discriminant)`
+/// gives wasmtime a nominally-distinct type identity per registration
+/// — otherwise all host resources would collapse to the same
+/// `TypeId::of::<()>` and the guest's type check would silently
+/// accept cross-typed handles.
+///
+/// Wraparound is astronomical (2^32 host-resource registrations per
+/// process lifetime — never in practice). Zero is a legal discriminant
+/// (nothing special about the starting value).
+///
+/// Landed at Phase 6.2.b to unblock the datalink-dynlink migration
+/// (compose:dynlink/linker imports one resource `instance`; without
+/// resource-type registration the guest fails to instantiate with
+/// `component imports instance ...but a matching implementation was
+/// not found in the linker`).
+static NEXT_RESOURCE_DISCRIMINANT: AtomicU32 = AtomicU32::new(0);
 
 /// Iterate `component`'s imports, and for every interface the caller
 /// registered a handler for, install a `func_new_async` closure that
@@ -61,10 +82,50 @@ pub(crate) fn wire_host_imports(
         let mut linker_iface = linker.instance(iface_name).map_err(instantiation)?;
 
         for (method, method_extern) in iface.exports(engine) {
+            // Phase 6.2.b — resource declarations get auto-registered
+            // alongside the interface's methods. Without this, an
+            // interface like compose:dynlink/linker (one `resource
+            // instance` + free fns + resource-methods) fails to
+            // instantiate with `matching implementation was not found
+            // in the linker` because wasmtime's linker match on the
+            // whole instance requires the resource type to be defined
+            // AND every method wired.
+            //
+            // Type identity: each resource gets a unique 32-bit
+            // discriminant from a per-adapter monotonic counter so
+            // `ResourceType::host_dynamic(N)` produces a nominally
+            // distinct type per registration. Wasmtime's cross-type
+            // handle rejection then works — a `Resource<InstanceA>`
+            // handle cannot be passed where `Resource<InstanceB>` is
+            // expected across different host-registered interfaces.
+            //
+            // Destructor: a no-op that returns `Ok(())`. HostCall
+            // does NOT receive a drop notification in this phase —
+            // consumers wanting drop semantics register their own
+            // handle-table cleanup at the point they issue the
+            // handle (typically the same `HostCall::call` that
+            // returns the fresh `Value::Resource` in the first
+            // place). Future phase adds a HostCall::on_drop_resource
+            // hook if a workload asks.
+            if matches!(method_extern.ty, ComponentItem::Resource(_)) {
+                let discriminant = NEXT_RESOURCE_DISCRIMINANT.fetch_add(1, Ordering::Relaxed);
+                let ty = ResourceType::host_dynamic(discriminant);
+                linker_iface
+                    .resource_async(method, ty, move |_store, _rep| {
+                        // No-op destructor. `Box::new(async { Ok(()) })`
+                        // matches the signature wasmtime wants: a
+                        // future producing `wasmtime::Result<()>`.
+                        Box::new(async move { Ok(()) })
+                    })
+                    .map_err(instantiation)?;
+                continue;
+            }
+
             let ComponentItem::ComponentFunc(_) = method_extern.ty else {
-                // A method-shaped import that isn't a function
-                // (a resource type, a nested instance). Skip —
-                // the guest doesn't invoke it via HostCall.
+                // A method-shaped import that is neither a function
+                // nor a resource type (a nested instance, a Type
+                // alias). Skip — the guest doesn't invoke it via
+                // HostCall.
                 continue;
             };
 
