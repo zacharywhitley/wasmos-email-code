@@ -856,6 +856,52 @@ skeleton is:
     gaps in the Value enum are the deferred preview3 surfaces
     (Map, Future, Stream, ErrorContext, FixedLengthList) that
     both adapters still reject with `unmodelled`.
+  - **Phase 6.2.c (2026-08-29): datalink-dynlink v0.2.0 rewrite
+    (executed, branch not merged).** External peer-repo landing on
+    branch `runtime-abstraction-adr-0029-dynlink-rewrite` in the
+    datalink repo (commit `0d0cb41`, pushed to origin, NOT merged
+    to datalink main). Rewrites `datalink-dynlink` entirely to
+    consume `wasmos-runtime-api` primitives:
+
+    - `wasmos-runtime-api` (only dep; NO wasmos-runtime-select —
+      the crate takes `Arc<dyn Runtime>` aliased as `RuntimeArc` so
+      it's runtime-agnostic).
+    - Consumes Phase 6.1a `imported_instance_names`, Phase 5.2
+      `Value::Resource`, Phase 6.2.b `Value::Bytes` + auto-registered
+      resource types, Phase 6.2.b.2 `HostCallContext::new_host_resource`.
+
+    Public API shape changed BREAKING:
+    - OLD: `impl_datalink_dynlink_host!` macro expansion generating
+      wasmtime bindgen Host + HostInstance impls on consumer store
+      types.
+    - NEW: `install_host_imports(HostImports, Arc<B>)` where B
+      implements `ProviderBackend`. One-liner at consumer sites,
+      no macro hygiene, no wasmtime types leak into consumer code.
+
+    Deleted: `src/reentrant.rs` (789 lines) + integration test —
+    used only by the crate's own tests, no external consumers. Port
+    to new API deferred until a workload asks.
+
+    Drain verified:
+    `cargo tree -p datalink-dynlink | grep -c wasmtime` returns **0**.
+    Datalink-dynlink is now genuinely wasmtime-free at the resolved
+    dep level — the first shared-machinery crate in the wasmos
+    ecosystem to reach that state.
+
+    **Not merged to datalink main.** Merging would break ducklink's
+    local dev builds via wasmos's `[patch]` override (ducklink's
+    compose_dynlink module + ExtensionStoreState + DotcmdState all
+    use the old `impl_datalink_dynlink_host!` pattern). Merge only
+    after Phase 6.2.d (ducklink migration) is coordinated.
+
+    Known TODO — Phase 6.2.b.3 (handle-id vs rep mismatch): the
+    DynLinkBridge's `dispatch_invoke` uses `handle_id as u32` as a
+    placeholder rep-lookup key. Real rep recovery requires either a
+    `HostCallContext::resolve_host_resource(&Value)` helper on the
+    api side OR extending `Value::Resource` with an optional `rep`
+    field for host-owned handles. Bounded design work; will surface
+    once ducklink or sqlink drives an end-to-end guest → host
+    invoke call.
   - **Phase 6.2.b.2 (2026-08-29): HostCallContext for fresh-host-
     resource allocation (executed).** Third Phase 6.2.b landing.
     Design at
