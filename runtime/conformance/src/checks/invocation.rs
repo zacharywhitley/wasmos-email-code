@@ -4,7 +4,9 @@
 //! fixture crate builds real cargo-component guests.
 
 use wasmos_runtime_api::wasi::WasiEnvironment;
-use wasmos_runtime_api::{ComponentSource, ExecutionContext, Runtime, RuntimeError, Value};
+use wasmos_runtime_api::{
+    ComponentSource, CoreValue, ExecutionContext, Runtime, RuntimeError, Value,
+};
 
 use crate::fixtures;
 use crate::report::{ConformanceReport, Outcome};
@@ -15,6 +17,9 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     call_export_returns_expected_result(runtime, report).await;
     call_export_missing_name_yields_missing_import(runtime, report).await;
     call_export_round_trips_scalar_argument(runtime, report).await;
+    call_function_round_trips_core_module_i32(runtime, report).await;
+    call_function_round_trips_core_module_i64(runtime, report).await;
+    call_function_missing_name_yields_missing_import(runtime, report).await;
 }
 
 async fn call_wasi_command_on_empty_guest_missing_import<R: Runtime>(
@@ -179,4 +184,183 @@ async fn call_add(
         }
         Err(e) => Outcome::Failed(format!("add({a}, {b}) failed: {e}")),
     }
+}
+
+// ─── Phase 6.5 — core-module direct-call primitive checks ──────────
+
+async fn call_function_round_trips_core_module_i32<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let source = ComponentSource::Bytes {
+        bytes: fixtures::add_module(),
+        name: Some("add-module".into()),
+    };
+    let module = match runtime.compile_module(source, Default::default()).await {
+        Ok(m) => m,
+        Err(RuntimeError::CapabilityUnavailable(_)) => {
+            report.record(
+                "invocation.call_function_round_trips_core_module_i32",
+                Outcome::Skipped(
+                    "runtime does not support core modules; skipping".to_string(),
+                ),
+            );
+            return;
+        }
+        Err(e) => {
+            report.record(
+                "invocation.call_function_round_trips_core_module_i32",
+                Outcome::Failed(format!("compile add_module: {e}")),
+            );
+            return;
+        }
+    };
+
+    let mut instance = match runtime
+        .instantiate_module(&module, ExecutionContext::new())
+        .await
+    {
+        Ok(i) => i,
+        Err(RuntimeError::CapabilityUnavailable(_)) => {
+            report.record(
+                "invocation.call_function_round_trips_core_module_i32",
+                Outcome::Skipped(
+                    "runtime supports compile_module but not instantiate_module".to_string(),
+                ),
+            );
+            return;
+        }
+        Err(e) => {
+            report.record(
+                "invocation.call_function_round_trips_core_module_i32",
+                Outcome::Failed(format!("instantiate add_module: {e}")),
+            );
+            return;
+        }
+    };
+
+    let outcome = match instance
+        .call_function("add", &[CoreValue::I32(2), CoreValue::I32(5)])
+        .await
+    {
+        Ok(results) => match results.as_slice() {
+            [CoreValue::I32(7)] => Outcome::Passed,
+            other => Outcome::Failed(format!(
+                "add(2, 5) expected [I32(7)], got {other:?}"
+            )),
+        },
+        Err(e) => Outcome::Failed(format!("call_function add: {e}")),
+    };
+    report.record("invocation.call_function_round_trips_core_module_i32", outcome);
+}
+
+async fn call_function_round_trips_core_module_i64<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let source = ComponentSource::Bytes {
+        bytes: fixtures::add_module(),
+        name: Some("add-module-mul".into()),
+    };
+    let module = match runtime.compile_module(source, Default::default()).await {
+        Ok(m) => m,
+        Err(RuntimeError::CapabilityUnavailable(_)) => {
+            report.record(
+                "invocation.call_function_round_trips_core_module_i64",
+                Outcome::Skipped("no core-module support".to_string()),
+            );
+            return;
+        }
+        Err(e) => {
+            report.record(
+                "invocation.call_function_round_trips_core_module_i64",
+                Outcome::Failed(format!("compile: {e}")),
+            );
+            return;
+        }
+    };
+    let mut instance = match runtime.instantiate_module(&module, ExecutionContext::new()).await {
+        Ok(i) => i,
+        Err(RuntimeError::CapabilityUnavailable(_)) => {
+            report.record(
+                "invocation.call_function_round_trips_core_module_i64",
+                Outcome::Skipped("no instantiate_module".to_string()),
+            );
+            return;
+        }
+        Err(e) => {
+            report.record(
+                "invocation.call_function_round_trips_core_module_i64",
+                Outcome::Failed(format!("instantiate: {e}")),
+            );
+            return;
+        }
+    };
+    // Big enough to require i64 (would overflow i32).
+    let outcome = match instance
+        .call_function("mul", &[CoreValue::I64(1_000_000), CoreValue::I64(1_000_000)])
+        .await
+    {
+        Ok(results) => match results.as_slice() {
+            [CoreValue::I64(1_000_000_000_000)] => Outcome::Passed,
+            other => Outcome::Failed(format!("mul expected [I64(1e12)], got {other:?}")),
+        },
+        Err(e) => Outcome::Failed(format!("call_function mul: {e}")),
+    };
+    report.record("invocation.call_function_round_trips_core_module_i64", outcome);
+}
+
+async fn call_function_missing_name_yields_missing_import<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let source = ComponentSource::Bytes {
+        bytes: fixtures::add_module(),
+        name: Some("add-module-missing".into()),
+    };
+    let module = match runtime.compile_module(source, Default::default()).await {
+        Ok(m) => m,
+        Err(RuntimeError::CapabilityUnavailable(_)) => {
+            report.record(
+                "invocation.call_function_missing_name_yields_missing_import",
+                Outcome::Skipped("no core-module support".to_string()),
+            );
+            return;
+        }
+        Err(e) => {
+            report.record(
+                "invocation.call_function_missing_name_yields_missing_import",
+                Outcome::Failed(format!("compile: {e}")),
+            );
+            return;
+        }
+    };
+    let mut instance = match runtime.instantiate_module(&module, ExecutionContext::new()).await {
+        Ok(i) => i,
+        Err(RuntimeError::CapabilityUnavailable(_)) => {
+            report.record(
+                "invocation.call_function_missing_name_yields_missing_import",
+                Outcome::Skipped("no instantiate_module".to_string()),
+            );
+            return;
+        }
+        Err(e) => {
+            report.record(
+                "invocation.call_function_missing_name_yields_missing_import",
+                Outcome::Failed(format!("instantiate: {e}")),
+            );
+            return;
+        }
+    };
+    let outcome = match instance.call_function("nonexistent", &[]).await {
+        Err(RuntimeError::MissingImport(_)) => Outcome::Passed,
+        Err(e) => Outcome::Failed(format!(
+            "expected MissingImport, got {e:?}"
+        )),
+        Ok(vals) => Outcome::Failed(format!("expected error, got Ok({vals:?})")),
+    };
+    report.record(
+        "invocation.call_function_missing_name_yields_missing_import",
+        outcome,
+    );
 }

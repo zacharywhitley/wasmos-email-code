@@ -9,7 +9,7 @@ use crate::context::ExecutionContext;
 use crate::error::{CapabilityError, RuntimeError, RuntimeResult};
 use crate::metadata::RuntimeMetadata;
 use crate::shared_memory::{SharedMemory, SharedMemoryDescriptor};
-use crate::value::Value;
+use crate::value::{CoreValue, Value};
 
 /// The wasmos runtime. One instance per adapter build; consumers
 /// hold it behind an `Arc` and share it across tasks.
@@ -65,6 +65,26 @@ pub trait Runtime: Send + Sync + 'static {
         component: &CompiledComponent,
         context: ExecutionContext,
     ) -> RuntimeResult<Instance>;
+
+    /// Instantiate a compiled core-Wasm module. Returns an opaque
+    /// [`ModuleInstance`] handle whose functions can be called via
+    /// [`ModuleInstance::call_function`].
+    ///
+    /// Landed at ADR-0029 Phase 6.5 as the smallest primitive
+    /// unblocking girder-runtime's SharedMemory TVM path (direct
+    /// `TypedFunc<(i64,i64), i64>`-style calls). This first slice
+    /// supports import-free modules only — core-module import
+    /// wiring (linker.func_wrap-style, memory imports) is a
+    /// follow-up primitive that lands with a concrete workload.
+    ///
+    /// Adapters that don't support core modules return
+    /// [`RuntimeError::CapabilityUnavailable`] — same shape as
+    /// `compile_module`.
+    async fn instantiate_module(
+        &self,
+        module: &CompiledModule,
+        context: ExecutionContext,
+    ) -> RuntimeResult<ModuleInstance>;
 
     /// Allocate a shared-memory region owned by this runtime (Phase
     /// 8e / ADR §12 `wasmos:shared-memory`).
@@ -202,4 +222,79 @@ pub trait InstanceImpl: Send + 'static {
     /// [`Instance::call_export`].
     async fn call_export(&mut self, name: &str, args: &[Value])
         -> RuntimeResult<Vec<Value>>;
+}
+
+/// Opaque per-instantiation handle for a core-Wasm module. Analogous
+/// to [`Instance`] but for the core-Wasm (non-component-model)
+/// execution path.
+///
+/// Landed at ADR-0029 Phase 6.5 to unblock girder-runtime's
+/// SharedMemory TVM path (direct `TypedFunc`-style calls into a
+/// core module). This first slice supports import-free modules
+/// only; core-module import wiring is a follow-up primitive.
+pub struct ModuleInstance {
+    inner: Box<dyn ModuleInstanceImpl>,
+}
+
+impl ModuleInstance {
+    /// **Adapter-facing.** Wrap an adapter's impl. Consumers get
+    /// instances from [`Runtime::instantiate_module`].
+    pub fn from_impl(inner: Box<dyn ModuleInstanceImpl>) -> Self {
+        Self { inner }
+    }
+
+    /// Human-readable name from the [`CompiledModule`] this
+    /// instance was made from. Diagnostics only.
+    pub fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    /// Call an exported core-Wasm function by name with
+    /// [`CoreValue`] arguments.
+    ///
+    /// The abstraction analogue of wasmtime's
+    /// `TypedFunc::call(store, params)` on the core-Wasm side —
+    /// consumers pass the module's declared param types via
+    /// `CoreValue`; adapters marshal to the runtime's native
+    /// function-call primitive.
+    ///
+    /// ## Errors
+    ///
+    /// - `RuntimeError::MissingImport` when no export by `name`
+    ///   exists on the module instance. (Same taxonomy as
+    ///   [`Instance::call_export`] — the "wire-time cannot resolve
+    ///   a name" error.)
+    /// - `RuntimeError::Internal` when the call surface is
+    ///   otherwise mismatched (arg count wrong, arg type wrong,
+    ///   runtime-side marshalling failure).
+    /// - `RuntimeError::Trap` when the guest traps during
+    ///   execution.
+    pub async fn call_function(
+        &mut self,
+        name: &str,
+        args: &[CoreValue],
+    ) -> RuntimeResult<Vec<CoreValue>> {
+        self.inner.call_function(name, args).await
+    }
+}
+
+impl std::fmt::Debug for ModuleInstance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModuleInstance").field("name", &self.name()).finish_non_exhaustive()
+    }
+}
+
+/// Adapter-facing trait — implemented by each adapter for its
+/// core-module per-instantiation handle. Not consumer-visible.
+#[async_trait]
+pub trait ModuleInstanceImpl: Send + 'static {
+    /// Human-readable name.
+    fn name(&self) -> &str;
+
+    /// Dynamically call an exported core-Wasm function.
+    async fn call_function(
+        &mut self,
+        name: &str,
+        args: &[CoreValue],
+    ) -> RuntimeResult<Vec<CoreValue>>;
 }

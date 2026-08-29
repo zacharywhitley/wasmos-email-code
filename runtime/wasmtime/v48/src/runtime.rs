@@ -654,6 +654,53 @@ impl Runtime for WasmtimeV48Runtime {
         let handle: Arc<dyn SharedMemoryImpl> = Arc::new(WasmtimeSharedMemory { inner });
         Ok(SharedMemory::from_impl(handle))
     }
+
+    async fn instantiate_module(
+        &self,
+        module: &wasmos_runtime_api::CompiledModule,
+        _context: wasmos_runtime_api::ExecutionContext,
+    ) -> RuntimeResult<wasmos_runtime_api::ModuleInstance> {
+        // Phase 6.5 — core-module direct-call primitive. This first
+        // slice supports IMPORT-FREE modules only. Instantiation
+        // uses a fresh wasmtime::Store<()> (no host state) + an
+        // empty wasmtime::Linker; consumers wanting module imports
+        // wait for a follow-up primitive (Phase 6.5.x when a
+        // workload asks).
+        //
+        // ExecutionContext.wasi is IGNORED for now — core-Wasm
+        // modules don't have wasi-p2 host imports; consumers that
+        // need to feed inputs use the follow-up module-imports
+        // primitive.
+        let wt_module = module
+            .as_any()
+            .downcast_ref::<crate::compiled::WasmtimeCompiledModule>()
+            .ok_or_else(|| RuntimeError::msg(
+                "instantiate_module: CompiledModule did not come from this adapter",
+            ))?;
+
+        let mut store = wasmtime::Store::new(&self.engine, ());
+        // The engine has epoch_interruption(true); a store's default
+        // deadline is 0, so any code that checks the epoch trips
+        // immediately. Set a very-far-future deadline (u64::MAX/2 to
+        // avoid arithmetic overflow in the +delta computation, per
+        // Phase 6.2 latent bug) so an import-free core module can
+        // execute without an epoch trap. Future core-module workloads
+        // that need real deadlines land with a matching
+        // ExecutionContext.limits.execution_deadline consumer.
+        store.set_epoch_deadline(u64::MAX / 2);
+        let linker = wasmtime::Linker::<()>::new(&self.engine);
+        let instance = linker
+            .instantiate_async(&mut store, &wt_module.inner)
+            .await
+            .map_err(instantiation)?;
+        let handle: Box<dyn wasmos_runtime_api::ModuleInstanceImpl> =
+            Box::new(crate::instance::WasmtimeModuleInstance {
+                name: module.name().to_string(),
+                store,
+                instance,
+            });
+        Ok(wasmos_runtime_api::ModuleInstance::from_impl(handle))
+    }
 }
 
 /// Recover the wasmtime `Component` behind the opaque

@@ -24,6 +24,26 @@ pub fn empty_module() -> Bytes {
     Bytes::from(wat::parse_str("(module)").expect("wat::parse_str on empty module"))
 }
 
+/// A core-Wasm module with an exported `add(i32, i32) -> i32` and
+/// `mul(i64, i64) -> i64`. Used by the Phase 6.5 core-module
+/// direct-call primitive conformance check — a genuine TypedFunc-
+/// style call round-trip through the abstraction's
+/// `ModuleInstance::call_function` + `CoreValue`.
+pub fn add_module() -> Bytes {
+    let wat = r#"
+        (module
+          (func (export "add") (param i32 i32) (result i32)
+            local.get 0
+            local.get 1
+            i32.add)
+          (func (export "mul") (param i64 i64) (result i64)
+            local.get 0
+            local.get 1
+            i64.mul))
+    "#;
+    Bytes::from(wat::parse_str(wat).expect("wat::parse_str on add core module"))
+}
+
 /// Deliberately malformed bytes — not a WebAssembly binary at all.
 /// Compilation MUST reject with [`wasmos_runtime_api::RuntimeError::Compilation`],
 /// not a panic and not any other variant.

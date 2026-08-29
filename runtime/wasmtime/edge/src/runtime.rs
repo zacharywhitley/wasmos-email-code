@@ -640,6 +640,38 @@ impl Runtime for WasmtimeEdgeRuntime {
         let handle: Arc<dyn SharedMemoryImpl> = Arc::new(WasmtimeSharedMemory { inner });
         Ok(SharedMemory::from_impl(handle))
     }
+
+    async fn instantiate_module(
+        &self,
+        module: &wasmos_runtime_api::CompiledModule,
+        _context: wasmos_runtime_api::ExecutionContext,
+    ) -> RuntimeResult<wasmos_runtime_api::ModuleInstance> {
+        // See v48 runtime.rs::instantiate_module for the full
+        // rationale; adapter kept in sync with LTS.
+        let wt_module = module
+            .as_any()
+            .downcast_ref::<crate::compiled::WasmtimeCompiledModule>()
+            .ok_or_else(|| RuntimeError::msg(
+                "instantiate_module: CompiledModule did not come from this adapter",
+            ))?;
+
+        let mut store = wasmtime::Store::new(&self.engine, ());
+        // See v48 runtime.rs::instantiate_module for the epoch-deadline
+        // rationale; adapter kept in sync with LTS.
+        store.set_epoch_deadline(u64::MAX / 2);
+        let linker = wasmtime::Linker::<()>::new(&self.engine);
+        let instance = linker
+            .instantiate_async(&mut store, &wt_module.inner)
+            .await
+            .map_err(instantiation)?;
+        let handle: Box<dyn wasmos_runtime_api::ModuleInstanceImpl> =
+            Box::new(crate::instance::WasmtimeModuleInstance {
+                name: module.name().to_string(),
+                store,
+                instance,
+            });
+        Ok(wasmos_runtime_api::ModuleInstance::from_impl(handle))
+    }
 }
 
 /// Recover the wasmtime `Component` behind the opaque

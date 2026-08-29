@@ -29,6 +29,44 @@
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
+/// A core-Wasm value — narrower than [`Value`], which models the
+/// component-model value space. Core-Wasm has just the four number
+/// types + optional reference types; [`Value`] would over-model
+/// (its Signed vs Unsigned integer distinction is a component-model
+/// canonical-ABI concept core-Wasm doesn't have).
+///
+/// Landed at ADR-0029 Phase 6.5 for the core-module direct-call
+/// primitive that girder-runtime's SharedMemory TVM path needs
+/// (`TypedFunc<(i64,i64), i64>`-style call shapes).
+///
+/// Reference types (`funcref`, `externref`), SIMD (`v128`), and
+/// `nullref`/`nullfuncref` from GC-proposal aren't modelled yet —
+/// consumers needing them can drive the API growth per Phase
+/// 4-preflight discipline.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CoreValue {
+    /// Core-Wasm `i32`. Sign interpretation is caller-side.
+    I32(i32),
+    /// Core-Wasm `i64`. Sign interpretation is caller-side.
+    I64(i64),
+    /// Core-Wasm `f32`.
+    F32(f32),
+    /// Core-Wasm `f64`.
+    F64(f64),
+}
+
+impl CoreValue {
+    /// Short, non-recursive category name — mirrors [`Value::kind`].
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::I32(_) => "i32",
+            Self::I64(_) => "i64",
+            Self::F32(_) => "f32",
+            Self::F64(_) => "f64",
+        }
+    }
+}
+
 /// A component-model value.
 ///
 /// Matches the WIT type system's shape at a value level. Every WIT

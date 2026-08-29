@@ -5,8 +5,8 @@
 use async_trait::async_trait;
 
 use wasmos_runtime_api::error::MissingImportError;
-use wasmos_runtime_api::runtime::InstanceImpl;
-use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value};
+use wasmos_runtime_api::runtime::{InstanceImpl, ModuleInstanceImpl};
+use wasmos_runtime_api::{CoreValue, RuntimeError, RuntimeResult, Value};
 use wasmtime::Store;
 use wasmtime::component::Instance;
 use wasmtime_wasi::p2::bindings::Command;
@@ -144,5 +144,98 @@ impl InstanceImpl for WasmtimeInstance {
             out.push(wasmtime_to_value(v, self.store.data_mut())?);
         }
         Ok(out)
+    }
+}
+
+/// Phase 6.5 — core-module direct-call instance. Analogous to the
+/// component `WasmtimeInstance` above but for the core-Wasm path;
+/// no AdapterHostState, no ResourceTable, no WASI. Store data is
+/// `()` — the first slice supports import-free modules only.
+///
+/// Consumer entry via [`wasmos_runtime_api::Runtime::instantiate_module`]
+/// → returns [`wasmos_runtime_api::ModuleInstance`] wrapping this
+/// type behind the opaque handle.
+pub(crate) struct WasmtimeModuleInstance {
+    pub(crate) name: String,
+    pub(crate) store: Store<()>,
+    pub(crate) instance: wasmtime::Instance,
+}
+
+#[async_trait]
+impl ModuleInstanceImpl for WasmtimeModuleInstance {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    async fn call_function(
+        &mut self,
+        name: &str,
+        args: &[CoreValue],
+    ) -> RuntimeResult<Vec<CoreValue>> {
+        let func = self.instance.get_func(&mut self.store, name).ok_or_else(|| {
+            RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
+        })?;
+        let ty = func.ty(&self.store);
+
+        // Marshal args CoreValue → wasmtime::Val.
+        let params: Vec<wasmtime::Val> = args.iter().map(core_value_to_wasmtime).collect();
+        // Validate arg-count matches signature; wasmtime's call_async
+        // will also validate, but a clean up-front error is friendlier.
+        if params.len() != ty.params().len() {
+            return Err(RuntimeError::msg(format!(
+                "core function {name:?} expects {} args, got {}",
+                ty.params().len(),
+                params.len()
+            )));
+        }
+
+        // Prepare results buffer sized per signature.
+        let mut results: Vec<wasmtime::Val> = ty
+            .results()
+            .map(|vt| default_val_for(vt))
+            .collect();
+
+        func.call_async(&mut self.store, &params, &mut results)
+            .await
+            .map_err(|e| internal(e, Some("call_function")))?;
+
+        // Marshal results back.
+        results.iter().map(wasmtime_val_to_core).collect()
+    }
+}
+
+fn core_value_to_wasmtime(v: &CoreValue) -> wasmtime::Val {
+    match v {
+        CoreValue::I32(x) => wasmtime::Val::I32(*x),
+        CoreValue::I64(x) => wasmtime::Val::I64(*x),
+        CoreValue::F32(x) => wasmtime::Val::F32(x.to_bits()),
+        CoreValue::F64(x) => wasmtime::Val::F64(x.to_bits()),
+    }
+}
+
+fn wasmtime_val_to_core(v: &wasmtime::Val) -> RuntimeResult<CoreValue> {
+    match v {
+        wasmtime::Val::I32(x) => Ok(CoreValue::I32(*x)),
+        wasmtime::Val::I64(x) => Ok(CoreValue::I64(*x)),
+        wasmtime::Val::F32(bits) => Ok(CoreValue::F32(f32::from_bits(*bits))),
+        wasmtime::Val::F64(bits) => Ok(CoreValue::F64(f64::from_bits(*bits))),
+        other => Err(RuntimeError::msg(format!(
+            "core function returned unsupported wasmtime::Val variant: {other:?} \
+             (Phase 6.5 supports I32/I64/F32/F64 only — reference types + V128 land \
+             with a workload asking)"
+        ))),
+    }
+}
+
+fn default_val_for(vt: wasmtime::ValType) -> wasmtime::Val {
+    match vt {
+        wasmtime::ValType::I32 => wasmtime::Val::I32(0),
+        wasmtime::ValType::I64 => wasmtime::Val::I64(0),
+        wasmtime::ValType::F32 => wasmtime::Val::F32(0),
+        wasmtime::ValType::F64 => wasmtime::Val::F64(0),
+        // For unsupported types, use i32 zero as a placeholder; the
+        // actual result is discarded via wasmtime_val_to_core's
+        // error path.
+        _ => wasmtime::Val::I32(0),
     }
 }

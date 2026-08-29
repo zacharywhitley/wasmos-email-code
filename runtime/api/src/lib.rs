@@ -68,9 +68,9 @@ pub use host_imports::{
 };
 pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 pub use resource::{Resource, ResourceAny, ResourceTable};
-pub use runtime::{Instance, InstanceImpl, Runtime};
+pub use runtime::{Instance, InstanceImpl, ModuleInstance, ModuleInstanceImpl, Runtime};
 pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, WASM_PAGE_SIZE};
-pub use value::Value;
+pub use value::{CoreValue, Value};
 pub use wasi::{Preopen, WasiEnvironment};
 
 /// The runtime API version this crate implements. Applications declare
