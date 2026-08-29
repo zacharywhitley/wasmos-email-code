@@ -5249,6 +5249,43 @@ mod tests {
         );
     }
 
+    /// Phase C batch-57 Layer-1 witness — CoreType canon-option capture.
+    ///
+    /// Batch 49 scope memo (`docs/design-async-phase-c-coretype-gc-
+    /// canon-option-scope.md`) identified two elective residuals on the
+    /// fused `CanonicalOption::CoreType(_) | CanonicalOption::Gc => {}`
+    /// arm inside `read_canon_options`. Batch 57 (user directive)
+    /// authorized the CoreType-only, no-fixture path: split the fused
+    /// arm and capture the `CoreType(type_idx)` payload into
+    /// `CanonOptions.core_type` as dead-code forward preparation for a
+    /// future consumer arc. `Gc` is intentionally left unwired here — it
+    /// needs its own multi-batch parallel-ABI arc.
+    ///
+    /// This witness locks the capture path in place so a future consumer
+    /// arc can read the field without a fresh discovery pass. It also
+    /// locks in the Gc arm's explicit "no consumer today" documentation
+    /// so a naive refactor cannot silently re-fuse the arms and lose the
+    /// captured payload.
+    #[test]
+    fn p3_c_batch57_read_canon_options_captures_core_type_arm() {
+        let src = include_str!("transpile.rs");
+        assert!(
+            src.contains("CanonicalOption::CoreType(type_idx)")
+                && src.contains("co.core_type = Some(*type_idx);"),
+            "expected transpile.rs to capture CoreType arm into \
+             CanonOptions.core_type field via \
+             `co.core_type = Some(*type_idx);` — batch 57 capture arm \
+             regressed or was refactored away"
+        );
+        assert!(
+            src.contains("CanonicalOption::Gc =>") && src.contains("no consumer today"),
+            "expected transpile.rs Gc arm to explicitly document \
+             unwired-by-design status via `no consumer today` — a \
+             refactor may have silently re-fused the CoreType and Gc \
+             arms, dropping the batch-57 capture"
+        );
+    }
+
     /// Phase C C8-runtime-fixup-6 Test 1 — sig-form emit shape.
     /// Locks Fence #RF6-1 + RF6-3.
     #[test]
