@@ -39,8 +39,16 @@
 ///     plus field-name + field-order preservation across the
 ///     canonical-ABI marshalling boundary. First fixture to
 ///     declare a user WIT type.
+///   - `area(s: shape) -> f64` over the tagged-union
+///     `shape` type (circle / square / rectangle). Exercises
+///     [`Value::Variant`] on the argument side across all
+///     three case shapes — a scalar payload (`circle(f64)`,
+///     `square(f64)`), a tuple payload (`rectangle(tuple<f64,
+///     f64>)`), and returns [`Value::F64`] — the first float
+///     round-trip in the fixture, and the first
+///     [`Value::Tuple`] usage inside a variant payload.
 ///
-/// Additional exports (variants, resources) land later phases as
+/// Additional exports (enum, resources) land later phases as
 /// workloads justify — same grow-per-consumer discipline the
 /// `Runtime` trait itself follows.
 package wasmos:runtime-fixture-add;
@@ -54,9 +62,20 @@ world adder {
         y: s32,
     }
 
+    /// A tagged-union shape. Three cases with distinct payload
+    /// shapes — a scalar (`circle`, `square`), and a tuple
+    /// (`rectangle`) — so the `area` check covers the three
+    /// interesting variant-payload marshalling paths.
+    variant shape {
+        circle(f64),
+        square(f64),
+        rectangle(tuple<f64, f64>),
+    }
+
     export add: func(a: s32, b: s32) -> s32;
     export sum-list: func(items: list<s32>) -> s32;
     export divide: func(a: s32, b: s32) -> result<s32, string>;
     export find: func(needle: s32, items: list<s32>) -> option<u32>;
     export translate: func(p: point, dx: s32, dy: s32) -> point;
+    export area: func(s: shape) -> f64;
 }

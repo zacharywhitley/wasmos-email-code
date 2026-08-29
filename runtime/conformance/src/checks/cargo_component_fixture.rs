@@ -38,6 +38,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     divide_round_trips_result_ok_and_err_arms(runtime, report).await;
     find_round_trips_option_some_and_none_arms(runtime, report).await;
     translate_round_trips_a_two_field_record_both_directions(runtime, report).await;
+    area_round_trips_variant_arms_with_scalar_and_tuple_payloads(runtime, report).await;
 }
 
 /// Locate the built fixture wasm. `None` when the wasm hasn't been
@@ -735,4 +736,167 @@ fn check_point(
             "field values = ({v0:?}, {v1:?}), expected (Value::S32, Value::S32)"
         )),
     }
+}
+
+/// Exercises the abstraction's [`Value::Variant`] marshalling on
+/// the argument side by driving the fixture's `area(s: shape) ->
+/// f64` export across all three variant cases: `circle(f64)`,
+/// `square(f64)`, `rectangle(tuple<f64, f64>)`. First check to
+/// cover:
+///
+///   - `Value::Variant { discriminant, payload }` construction
+///     with a per-case payload.
+///   - `Value::F64` — the first float variant used in the fixture.
+///   - `Value::Tuple(Vec<Value>)` — as the `rectangle` case's
+///     variant payload.
+///
+/// Floating-point equality is asserted via a small epsilon since
+/// π-based arithmetic on the circle case cannot round-trip
+/// bit-exact through the guest-side computation.
+async fn area_round_trips_variant_arms_with_scalar_and_tuple_payloads<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let Some(path) = fixture_wasm_path() else {
+        report.record(
+            "cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads",
+            Outcome::Skipped(
+                "fixture wasm not on disk. Build it with: `cargo component build -p \
+                 wasmos-runtime-fixture-add --release`."
+                    .to_string(),
+            ),
+        );
+        return;
+    };
+
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => Bytes::from(b),
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads",
+                Outcome::Failed(format!(
+                    "failed to read fixture wasm at {}: {e}",
+                    path.display(),
+                )),
+            );
+            return;
+        }
+    };
+
+    let compiled = match runtime
+        .compile_component(
+            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            CompileOptions::default(),
+        )
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads",
+                Outcome::Failed(format!("compile_component failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    let mut instance = match runtime
+        .instantiate(&compiled, ExecutionContext::new())
+        .await
+    {
+        Ok(i) => i,
+        Err(e) => {
+            report.record(
+                "cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads",
+                Outcome::Failed(format!("instantiate failed: {e}")),
+            );
+            return;
+        }
+    };
+
+    // Each case: (constructor-name, payload, expected-area,
+    // absolute-tolerance). Circle uses a bigger tolerance because
+    // its expected value carries a full π-multiplication; the
+    // square + rectangle expected values are exact.
+    struct Case {
+        discriminant: &'static str,
+        payload: Value,
+        expected: f64,
+        tol: f64,
+    }
+    let cases = [
+        Case {
+            discriminant: "circle",
+            payload: Value::F64(2.0),
+            expected: std::f64::consts::PI * 4.0,
+            tol: 1e-12,
+        },
+        Case {
+            discriminant: "square",
+            payload: Value::F64(3.0),
+            expected: 9.0,
+            tol: 0.0,
+        },
+        Case {
+            discriminant: "rectangle",
+            payload: Value::Tuple(vec![Value::F64(4.0), Value::F64(5.0)]),
+            expected: 20.0,
+            tol: 0.0,
+        },
+    ];
+
+    for case in &cases {
+        let arg = Value::Variant {
+            discriminant: case.discriminant.to_string(),
+            payload: Some(Box::new(case.payload.clone())),
+        };
+        match instance.call_export("area", &[arg]).await {
+            Ok(vals) => match vals.as_slice() {
+                [Value::F64(got)] => {
+                    let diff = (got - case.expected).abs();
+                    if diff > case.tol {
+                        report.record(
+                            "cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads",
+                            Outcome::Failed(format!(
+                                "area({}(…)) returned {got}, expected {} (tol {}); diff {}",
+                                case.discriminant, case.expected, case.tol, diff
+                            )),
+                        );
+                        return;
+                    }
+                }
+                [other] => {
+                    report.record(
+                        "cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads",
+                        Outcome::Failed(format!(
+                            "area({}(…)) returned {other:?}, expected Value::F64(_)",
+                            case.discriminant
+                        )),
+                    );
+                    return;
+                }
+                other => {
+                    report.record(
+                        "cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads",
+                        Outcome::Failed(format!(
+                            "area({}(…)) returned {other:?} — unexpected shape",
+                            case.discriminant
+                        )),
+                    );
+                    return;
+                }
+            },
+            Err(e) => {
+                report.record(
+                    "cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads",
+                    Outcome::Failed(format!("call_export('area', {}(…)) failed: {e}", case.discriminant)),
+                );
+                return;
+            }
+        }
+    }
+    report.record(
+        "cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads",
+        Outcome::Passed,
+    );
 }

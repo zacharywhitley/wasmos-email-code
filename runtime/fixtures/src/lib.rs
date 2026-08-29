@@ -96,6 +96,20 @@ mod component {
                 y: p.y.wrapping_add(dy),
             }
         }
+
+        /// Geometric area over the tagged-union `shape`. Each case
+        /// exercises a distinct variant-payload marshalling path:
+        ///
+        ///   - `Circle(r)`         — scalar `f64` payload; πr².
+        ///   - `Square(side)`      — scalar `f64` payload; side².
+        ///   - `Rectangle((w, h))` — 2-tuple `f64` payload; w * h.
+        fn area(s: bindings::Shape) -> f64 {
+            match s {
+                bindings::Shape::Circle(r) => std::f64::consts::PI * r * r,
+                bindings::Shape::Square(side) => side * side,
+                bindings::Shape::Rectangle((w, h)) => w * h,
+            }
+        }
     }
 
     bindings::export!(Component with_types_in bindings);

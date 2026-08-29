@@ -656,6 +656,22 @@ skeleton is:
     round-trip. Conformance suite: 36 → 37 checks on both LTS
     and edge; differential maintained.
 
+    **Phase 3b follow-up (same day): variant + tuple + f64
+    round-trip.** Grew the `adder` world with `variant shape {
+    circle(f64), square(f64), rectangle(tuple<f64, f64>) }`
+    and export `area: func(s: shape) -> f64`; guest matches on
+    the case and computes area. New conformance check
+    `cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads`
+    exercises all three variant arms in one instantiation with
+    per-case payload types: scalar-f64 (circle, square) and
+    tuple-of-f64 (rectangle). First check to touch
+    `Value::Variant { discriminant, payload }`, `Value::F64`,
+    AND `Value::Tuple` — all three in one landing. Circle uses
+    an ε-tolerance (1e-12) for π-based arithmetic; square +
+    rectangle assert exact-bit equality. Conformance suite:
+    40 → 41 checks on both LTS and edge; differential
+    maintained.
+
     **Phase 3b follow-up (same day): record round-trip both
     directions.** Grew the `adder` world with a fifth export
     `translate: func(p: point, dx: s32, dy: s32) -> point` and
