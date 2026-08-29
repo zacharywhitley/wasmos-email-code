@@ -786,6 +786,76 @@ skeleton is:
     runtime.rs — still ~2^63 timer fires unreachable in
     practice, and arithmetic-safe. Same site + fix in both
     adapters.
+  - **Phase 5.2 (2026-08-28, design landed): `Value::Resource`
+    API growth + resource fixture.** Design note at
+    `docs/design/runtime-abstraction/phase-5-2-resource-value-and-fixture.md`.
+    Post-Phase-3b, the fixture covers all Value variants EXCEPT
+    `Value::Resource` — `runtime/api/src/value.rs` explicitly
+    defers it "until a workload asks", and both adapter
+    `value.rs` files reject `Val::Resource(_)` with an
+    "unmodelled" error. Design note evaluates three paths for
+    the growth: R1 `Arc<Mutex<ResourceAny>>` inline in the
+    variant (Clone-safe but adds locking overhead + lifetime
+    footgun); R2 id-mediated indirection with a
+    `Value::Resource { store_id, handle_id }` variant plus a
+    per-store `HashMap<u64, ResourceAny>` on the adapter (smallest
+    surgery, clean cross-store misuse rejection); R3 bifurcate
+    into `OwnedValue` + `Value` (type-system-enforced lifetime,
+    but breaks the single call_export surface). Recommended: R2
+    with a store-id guard that catches cross-store misuse at
+    marshal-back time. Execution deferred until a concrete
+    workload trigger (ducklink migration, wasmos-daemon
+    workflow, or self-generated conformance-completeness push).
+    Full scope estimated at 4-6 hours of adapter work + fixture
+    + check — multi-turn. Conformance suite target on execution:
+    43 → 44 checks.
+  - **Phase 5.1 (2026-08-28, design landed): audit subsystem
+    extraction (`wasmos-audit-boot` + `wasmos-audit-secure-log`).**
+    Design note at
+    `docs/design/runtime-abstraction/phase-5-1-audit-subsystem-extraction.md`.
+    First named Phase 5+ QoL follow-up under Phase 4.8's escape
+    hatch. Blocker identified: `audit_boot`'s public API takes
+    `&SystemConfiguration`, and `SystemConfiguration` is deeply
+    wasmtime-coupled (imports `wasmtime::component::{Component,
+    Linker, ResourceTable}` + `wasmtime::{Engine, Store}` +
+    `wasmtime_wasi::WasiCtx` at its top). Extracting audit_boot
+    with current signatures would just move the wasmtime dep to
+    the new crate. Design decision: refactor audit_boot's
+    public API to take primitives (`body: &[u8]`, `content_type:
+    &str`, `storage_path: Option<&str>`, `tenant: &str`) instead
+    of `&SystemConfiguration`; retain the
+    `SystemConfiguration`-taking wrappers in wasmos-runtime as
+    convenience one-liners. Split into Phase 5.1a
+    (`wasmos-audit-secure-log`, no coupling refactor needed) +
+    Phase 5.1b (`wasmos-audit-boot`, API refactor first).
+    Neither drains — wasmos-daemon is already allowlisted per
+    Phase 4.5. Both are engineering hygiene (compile-time win +
+    reuse for future embedders). Execution deferred until a
+    concrete embedder-demand trigger: an audit-only sink, an
+    out-of-repo runtime distribution, or a CI tool that wants
+    the SecureLog surface without booting wasmos-runtime.
+  - **Phase 4.6 (2026-08-28, external migration plan landed):**
+    peer-repo migration plan for `wasmos-girder-continuity`.
+    Design note at
+    `docs/design/runtime-abstraction/phase-4-6-girder-continuity-migration.md`.
+    Only remaining `MIGRATION_EXCEPTIONS` entry (external via
+    `girder-runtime` peer-repo path dep). Plan lays out three
+    girder-side options: G1 girder-runtime adopts
+    `wasmos-runtime-api` (portable but large — needs abstraction
+    API growth for pooling-allocator/ResourceLimiter/SharedMemory
+    coverage girder uses); G2 girder-runtime reclassifies its
+    own wasmtime coupling as its wasmtime distribution
+    (analogous to Phase 4.8 — wasmos-side adds an "peer-repo
+    runtime distribution bridges" eligibility bullet to the
+    allowlist); G3 girder-runtime hides wasmtime behind a Cargo
+    feature (analogous to wasmos-runtime-provider precedent per
+    Phase 0 inventory finding #5). Recommended default: G2 with
+    girder team ack. wasmos-side landing after their decision
+    is a ~30-line policy commit (G2) or an entry removal after
+    scan-verified drain (G1/G3). Either path closes
+    `MIGRATION_EXCEPTIONS` at 0. No wasmos-side blocking
+    pressure — dep-check keeps passing through the current
+    allowlist union until the girder-side decision lands.
   - **Phase 4.8 (2026-08-28): `wasmos-runtime` (root) reclassified
     — the wasmtime distribution.** After a design co-visit
     (docs/design/runtime-abstraction/phase-4-8-wasmos-runtime-root.md
