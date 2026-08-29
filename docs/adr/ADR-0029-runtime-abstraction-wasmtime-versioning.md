@@ -856,6 +856,66 @@ skeleton is:
     gaps in the Value enum are the deferred preview3 surfaces
     (Map, Future, Stream, ErrorContext, FixedLengthList) that
     both adapters still reject with `unmodelled`.
+  - **Phase 6.2.b.2 (2026-08-29): HostCallContext for fresh-host-
+    resource allocation (executed).** Third Phase 6.2.b landing.
+    Design at
+    `docs/design/runtime-abstraction/phase-6-2-b-2-fresh-host-resource.md`.
+
+    Closes the fresh-host-resource-creation gap in `Value::Resource`
+    that blocked Phase 6.2.c. Discovered while writing the
+    datalink-dynlink rewrite: `Value::Resource` supports guest-
+    created + host-received handles (Phase 5.2's counter fixture)
+    but NOT host-created + guest-received. Datalink-dynlink's
+    `resolve-by-id` returns a fresh `Resource<Instance>` the host
+    mints on the fly — exactly the missing direction.
+
+    Four options evaluated (F1 HostCallContext param, F2
+    store_id=0 sentinel, F3 new Value::HostResource variant, F4
+    per-interface method-response marshalling hook). F1 selected
+    after implementation-sketch investigation revealed F3's marshal-
+    plumbing complications outweigh F1's one-consumer trait-sig
+    change.
+
+    API growth (`runtime/api/src/host_imports.rs`):
+
+        pub trait HostCallCtxImpl {
+            fn new_host_resource(&mut self, interface: &str, resource_name: &str, rep: u32) -> RuntimeResult<Value>;
+        }
+        pub struct HostCallContext<'a> { inner: &'a mut (dyn HostCallCtxImpl + Send) }
+
+    `HostCall::call` sig gained one arg:
+    `ctx: &mut HostCallContext<'_>`. Breaking; migrated one
+    consumer (the internal echo test's `BumpHandler`) with a
+    one-line addition.
+
+    Adapter (v48 + edge, kept in sync):
+      - `host_state.rs` — `AdapterHostState` gained
+        `host_resource_types: HashMap<(String, String), u32>`
+        populated at wire_host_imports time.
+      - `host_imports.rs` — new `HostCallCtxAdapter<'a>` struct
+        wrapping `StoreContextMut` + implementing
+        `HostCallCtxImpl` over `ResourceDynamic::new_own` +
+        `.try_into_resource_any`. Registers the fresh
+        `ResourceAny` in `state.resources` so the standard
+        Value::Resource marshal handles the return path
+        trivially. wire_host_imports gained the map out-param;
+        dispatch closure builds HostCallCtxAdapter + wraps in
+        HostCallContext per-call.
+      - `runtime.rs` — `let mut host_state` (was immutable) so
+        wire can populate host_resource_types before Store::new.
+
+    New adapter integration tests
+    (`tests/host_resource_creation.rs`, both adapters, 2 tests
+    each) exercise ctx.new_host_resource against deep-harness.wasm.
+
+    Conformance suite unchanged (no new fixture-level check —
+    end-to-end guest-driven verification comes with Phase 6.2.c
+    when datalink-dynlink actually exercises the primitive
+    end-to-end). Differential green.
+
+    Phase 6.2.c now unblocked; retry with
+    `ctx.new_host_resource(LINKER_INTERFACE, "instance", rep)` in
+    the datalink-dynlink resolve fns.
   - **Phase 6.2.b (2026-08-29): Value::Bytes byte-payload variant
     (executed).** First abstraction growth for the Phase 6.2 workstream
     (datalink-dynlink migration to wasmos-runtime-api under the
