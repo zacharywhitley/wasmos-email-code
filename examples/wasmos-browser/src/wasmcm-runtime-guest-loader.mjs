@@ -158,26 +158,36 @@ class GuestMemory {
     return new Uint8Array(this.memory.buffer);
   }
   readBytes(ptr, len) {
-    return this.u8().slice(ptr, ptr + len);
+    const p = ptr >>> 0;
+    return this.u8().slice(p, p + (len >>> 0));
   }
   readString(ptr, len) {
-    if (len === 0) return "";
-    return new TextDecoder("utf-8").decode(this.u8().subarray(ptr, ptr + len));
+    const n = len >>> 0;
+    if (n === 0) return "";
+    const p = ptr >>> 0;
+    return new TextDecoder("utf-8").decode(this.u8().subarray(p, p + n));
   }
   writeBytes(ptr, src) {
-    this.u8().set(src, ptr);
+    // `>>> 0` coerces to u32 — wasm returns i32 pointers, and once
+    // guest memory grows past 2 GiB the pointer values wrap to negative
+    // in JS. `Uint8Array.set(src, offset)` rejects negative offsets
+    // with `RangeError: offset is out of bounds`, which surfaces
+    // through the CM dispatch pipeline as `engine: io error: offset
+    // is out of bounds` — the exact symptom the graph-web demo hit
+    // once its per-tick readback allocations pushed memory past 2 GiB.
+    this.u8().set(src, ptr >>> 0);
   }
   writeString(str) {
     const bytes = new TextEncoder().encode(str);
     if (bytes.length === 0) return [0, 0];
-    const ptr = this.realloc(0, 0, 1, bytes.length);
+    const ptr = this.realloc(0, 0, 1, bytes.length) >>> 0;
     this.writeBytes(ptr, bytes);
     return [ptr, bytes.length];
   }
   /** Allocate `len` bytes inside the guest and copy `src` in. Returns ptr. */
   copyIntoGuest(src, align = 1) {
     if (src.length === 0) return 0;
-    const ptr = this.realloc(0, 0, align, src.length);
+    const ptr = this.realloc(0, 0, align, src.length) >>> 0;
     this.writeBytes(ptr, src);
     return ptr;
   }
