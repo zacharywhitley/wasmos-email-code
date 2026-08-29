@@ -786,6 +786,75 @@ skeleton is:
     runtime.rs — still ~2^63 timer fires unreachable in
     practice, and arithmetic-safe. Same site + fix in both
     adapters.
+  - **Phase 4.8 (2026-08-28): `wasmos-runtime` (root) reclassified
+    — the wasmtime distribution.** After a design co-visit
+    (docs/design/runtime-abstraction/phase-4-8-wasmos-runtime-root.md
+    scoping written into the ADR summary here; see also the
+    Phase 0 inventory at
+    docs/design/runtime-abstraction/inventory-wasmos.md) the
+    root crate moves from `MIGRATION_EXCEPTIONS` to
+    `ADAPTER_ALLOWLIST` as *the wasmtime distribution of the
+    wasmos runtime*. Same reclassification shape as Phase 4.1
+    (native satisfiers), Phase 4.5 (daemon), Phase 4.7.b
+    (component manager), and Phase 9-followup (CLI).
+
+    The choice: `wasmos-runtime` today is a 22k-line composed
+    system where the wasmtime coupling is distributed across
+    ~30 modules, 456 direct `wasmtime::` uses, 5 `pub mod`
+    bindgen! blocks in `lib.rs`, and a `bootstrap::init` that
+    spins up a `wasmtime::Engine`. The `host_wasmtime_*` +
+    `wasip2_host` + `conversions.rs` subsystems are wasmtime-
+    native by design (they implement the `host:wasmtime/*` WIT
+    interfaces that let guests drive wasmtime from inside a
+    component); `internal::HostState` + `add_to_linker` are the
+    wasmtime-linker composition layer; `bootstrap::init` is
+    what wasmos-daemon calls to start the runtime. A `wasmos-
+    runtime` that doesn't spin up wasmtime is an empty box —
+    that would be a *framework*, not a distribution.
+
+    ADR-0029's stated exit criterion is that wasmtime major
+    upgrades change one adapter, not six repos — met by the
+    `wasmos-runtime-api` + `-select` + adapter + conformance
+    stack that has been in place since Phase 6. That criterion
+    doesn't require `wasmos-runtime` itself to become portable;
+    it requires the abstraction to be *available* for
+    consumers who need it. Reclassifying `wasmos-runtime` as
+    the wasmtime distribution is architecturally honest with
+    the design that's actually shipped. A future
+    `wasmos-runtime-wamr` / `-browser` / other-non-wasmtime
+    distribution would be a peer crate composed from the
+    abstraction primitives, not a refactor of this one.
+
+    Policy docs grew a SIXTH eligibility bullet — "the
+    wasmtime distribution of the wasmos runtime" — naming
+    the design commitment and the escape hatch: individual
+    subsystem extractions (e.g. `wasmos-audit-boot` for
+    embedders who want the audit subsystem without booting the
+    full runtime, per Phase 4.2's inventory finding for
+    wasmos-daemon) land as ADR-0029 Phase 5+ quality-of-life
+    follow-ups gated on concrete embedder demand — same
+    trigger discipline as ADR-0022 §Option B and Phase 4.7.b.
+
+    `MIGRATION_EXCEPTIONS`: 2 → 1. `ADAPTER_ALLOWLIST`: 9 →
+    10. Observed wasmtime consumers per the scan: 11
+    (unchanged from the reclassify — the crate is still a
+    consumer, just now an allowlisted one). Only remaining
+    `MIGRATION_EXCEPTIONS` entry: `wasmos-girder-continuity`
+    (external via girder-runtime peer repo, not addressable
+    from this workspace — Phase 4.6 waits on the girder team's
+    own runtime-abstraction adoption).
+
+    **Workspace-addressable ADR-0029 mechanical drain is
+    now complete.** Every crate whose migration status was
+    addressable inside this workspace has been either drained
+    (7 crates) or reclassified (7 crates). What remains
+    (`wasmos-girder-continuity`) is external work. The
+    abstraction (`wasmos-runtime-api` + `-select` + 2
+    adapters + 43-check conformance + differential harness +
+    dev-dep-aware CI enforcement + operator CLI + Phase 3b
+    positive-path fixtures) is in place and honored by every
+    workspace crate that isn't intrinsically wasmtime-native
+    by design.
   - **Phase 4.7.b (2026-08-28): `wasmos-component-manager`
     reclassified.** After a design co-visit with ADR-0022
     §Decision, the crate moves from `MIGRATION_EXCEPTIONS` to

@@ -31,6 +31,29 @@
 //!   `-cli`: architecturally identical to "drives the runtime."
 //!   Can't migrate off wasmos-runtime without ceasing to be a
 //!   wasmos-runtime host.
+//! - The crate is *the wasmtime distribution of the wasmos
+//!   runtime* (`wasmos-runtime` — the root crate). ADR-0029's
+//!   exit criterion is that consumers who need portability
+//!   have the abstraction available (`wasmos-runtime-api` +
+//!   `wasmos-runtime-select` + adapters + conformance) —
+//!   which they do. Whether the wasmos-runtime *distribution*
+//!   itself is portable is a separate question: today it is
+//!   the pre-configured wasmtime instantiation of the wasmos
+//!   platform, weighing 22k lines and composing dozens of
+//!   subsystems (`host_wasmtime_{core,component,misc}` +
+//!   `wasip2_host` + `conversions.rs` are wasmtime-native by
+//!   design; `internal::HostState + add_to_linker` is
+//!   wasmtime-linker-composition; `bootstrap::init` spins up
+//!   a `wasmtime::Engine`). A future WAMR- or browser-based
+//!   wasmos-runtime distribution would be a peer crate
+//!   composed from the abstraction primitives, not a refactor
+//!   of this one. Escape hatch for individual subsystem
+//!   extractions (e.g. `wasmos-audit-boot` for embedders who
+//!   want the audit subsystem without booting the full
+//!   runtime, per Phase 4.2's inventory finding for
+//!   wasmos-daemon): those land as separate ADR-0029 Phase 5
+//!   quality-of-life follow-ups gated on concrete embedder
+//!   demand — same trigger discipline as ADR-0022 §Option B.
 //! - The crate is a *component manager built on the wasmtime
 //!   `Linker<T>`/`Store<T>` model* per ADR-0022 §Decision
 //!   Option C. ADR-0022 chose a `LinkerBuilder<S>` trait that
@@ -131,6 +154,33 @@ pub const ADAPTER_ALLOWLIST: &[&str] = &[
     // stall the drain metric forever).
     "wasmos-artifact-service-host",
     "host-wamr",
+    // Phase 4.8 wasmtime distribution (2026-08-28): the
+    // wasmos-runtime root crate — the pre-configured wasmtime
+    // instantiation of the wasmos platform. Reclassified after
+    // the Phase 4 arc drained every other transitive consumer
+    // (chronos, scheduler, chronos-e2e, cap-authority, and the
+    // adapter sandwich tests) and reclassified every crate whose
+    // wasmtime-nativeness was architectural (native satisfiers,
+    // component manager, daemon, cli). The remaining root-crate
+    // wasmtime coupling — 22k lines, 456 wasmtime uses across
+    // ~30 modules, 5 pub-mod bindgen! blocks in lib.rs, and a
+    // bootstrap::init that spins up a wasmtime::Engine — is the
+    // wasmtime distribution's design surface, not migration
+    // debt. ADR-0029's actual exit criterion (portable
+    // abstraction available for consumers who need it) is met
+    // by the `wasmos-runtime-api` + `-select` + adapter +
+    // conformance stack. A future WAMR- / browser- / other-
+    // non-wasmtime wasmos-runtime distribution would be a peer
+    // crate composed from the abstraction primitives, not a
+    // refactor of this one. Escape hatches for individual
+    // subsystem extractions (`wasmos-audit-boot`,
+    // `wasmos-host-network`, etc.) remain available as Phase 5+
+    // quality-of-life follow-ups gated on concrete embedder
+    // demand — same trigger discipline as ADR-0022 §Option B
+    // and Phase 4.7.b. See the module-header docs "the
+    // wasmtime distribution of the wasmos runtime" bullet
+    // for the full rationale.
+    "wasmos-runtime",
     // Phase 4.7.b component manager (2026-08-28): the
     // wasmos-component-manager crate is a wasmtime-native
     // component manager per ADR-0022 §Decision Option C — its
@@ -198,8 +248,8 @@ pub const MIGRATION_EXCEPTIONS: &[&str] = &[
     // ship purely as wasm-guest cdylibs. `host-wamr` and
     // `wasmos-artifact-service-host` MOVED to ADAPTER_ALLOWLIST
     // at Phase 4.1 (2026-08-27); `wasmos-daemon` MOVED at Phase
-    // 4.5; `wasmos-component-manager` MOVED at Phase 4.7.b.
-    "wasmos-runtime", // the root crate (`.`); Phase 4 top-of-list
+    // 4.5; `wasmos-component-manager` MOVED at Phase 4.7.b;
+    // `wasmos-runtime` (root) MOVED at Phase 4.8.
     //
     // Transitive consumers (reach wasmtime through wasmos-runtime or
     // girder-runtime). These auto-drain when their upstream migrates.
