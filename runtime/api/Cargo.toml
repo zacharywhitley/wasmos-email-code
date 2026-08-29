@@ -2,8 +2,14 @@
 name        = "wasmos-runtime-api"
 version     = "0.1.0"
 edition     = "2024"
-description = "ADR-0029 §6.1 — the wasmtime-independent WasmOS execution contract. Runtime, RuntimeConfig, RuntimeCapabilities, ExecutionContext, CompiledComponent, Instance, RuntimeError. Consumed by every WasmOS service; implemented by wasmos-runtime-wasmtime-v48 (LTS) and wasmos-runtime-wasmtime-edge (latest). MUST NOT depend on wasmtime — the architectural invariant is that no wasmtime-owned type crosses the runtime-adapter boundary."
-publish     = false
+rust-version = "1.85"  # Edition 2024 needs 1.85+.
+description = "The wasmtime-independent WasmOS execution contract. Runtime, RuntimeConfig, RuntimeCapabilities, ExecutionContext, CompiledComponent, Instance, RuntimeError. The architectural invariant is that no wasmtime-owned type crosses the runtime-adapter boundary — this crate has zero wasmtime dependency and is what portable WasmOS consumers program against, with adapter crates (wasmos-runtime-wasmtime-v48, edge) implementing the Runtime trait behind the scenes. Semver: 0.x is unstable, expect breaking changes on minor bumps until 1.0."
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/tegmentum/wasmos"
+readme      = "README.md"
+homepage    = "https://github.com/tegmentum/wasmos"
+keywords    = ["wasm", "webassembly", "component-model", "runtime", "wasmtime"]
+categories  = ["wasm", "api-bindings"]
 
 # ADR §6.1 architectural invariant, mechanically enforced by Cargo:
 #   this crate has NO dep on `wasmtime`, `wasmtime-wasi`, `wasmtime-wasi-http`.
