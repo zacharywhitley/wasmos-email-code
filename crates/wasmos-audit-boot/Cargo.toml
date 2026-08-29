@@ -1,0 +1,28 @@
+[package]
+name = "wasmos-audit-boot"
+version = "0.1.0"
+edition = "2021"
+description = "Audit-wiring boot helpers extracted from wasmos-runtime at ADR-0029 Phase 5.1b. Ships the primitive-taking API (`parse_*_from_body`/`_env`, `build_audit_wiring_from_parts`, `stream_id`, component-id constants, `AuditWiring`, `AuditSinkSource`, `scoped_sink`); wasmos-runtime keeps `SystemConfiguration`-taking wrapper convenience one-liners around them. Zero wasmtime coupling — the `SystemConfiguration` type stays behind in the runtime crate where the wasmtime dep is intrinsic. Downstream embedders (wasmos-daemon, out-of-repo audit-only sinks, CI tools that want SecureLog without booting a runtime) can depend on this crate directly."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Audit sink trait + SecureLog composition surface.
+wasmos-audit = { workspace = true }
+# Sibling extraction from Phase 5.1a — the SecureLogAdapter that
+# `build_audit_wiring_from_parts` calls into when a storage path
+# is configured.
+wasmos-audit-secure-log = { workspace = true }
+# Rebuild the JSON body parser without pulling wasmos-runtime.
+serde_json = { workspace = true }
+# For log::info!/warn! emissions during build_audit_wiring_from_parts.
+log = { workspace = true }
+
+[dev-dependencies]
+# Test-only scratchdir for the SecureLog round-trip cases.
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

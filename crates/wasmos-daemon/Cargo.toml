@@ -67,6 +67,17 @@ base64 = { workspace = true }
 # daemon-side record lands in the same file the runtime's per-
 # consumer sinks target.
 wasmos-audit = { workspace = true }
+# ADR-0029 Phase 5.1a — SecureLog adapter is now its own crate;
+# the daemon depends directly rather than via
+# `wasmos_runtime::audit_secure_log`, per the design-note
+# recommendation ("consumers who want the SecureLog wiring without
+# booting the full wasmos-runtime pull it directly"). Wasmos-runtime
+# still ships a re-export shim so existing consumers keep working.
+wasmos-audit-secure-log = { workspace = true }
+# ADR-0029 Phase 5.1b — audit-boot machinery extracted; daemon
+# depends directly rather than via `wasmos_runtime::audit_boot`.
+# Same rationale as the wasmos-audit-secure-log dep above.
+wasmos-audit-boot = { workspace = true }
 # G4 — sha256 of the request `args` JSON so the recorded envelope
 # does not leak the argument bytes themselves (per ADR-0016 §Payload
 # hygiene — sensitive values must be hashed at the emission site).

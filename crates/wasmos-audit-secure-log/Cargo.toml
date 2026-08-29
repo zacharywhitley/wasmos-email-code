@@ -1,0 +1,32 @@
+[package]
+name = "wasmos-audit-secure-log"
+version = "0.1.0"
+edition = "2021"
+description = "Adapter from `~/git/secure-log/` (SecureLog / NativeSecureLog / SqliteSecureLogStore) to `wasmos_audit::SecureLogBackend`. Extracted from wasmos-runtime at ADR-0029 Phase 5.1a. Zero wasmtime coupling — the source module had no crate::* imports, so the move is verbatim + shim. Downstream consumers (wasmos-daemon, wasmos-runtime's audit_boot subsystem) get compile-time and reuse wins from depending directly on this crate rather than dragging in the full wasmos-runtime bootstrap for a SecureLog wiring."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# wasmos_audit exposes the `SecureLogBackend` + `SecureLogSink` traits
+# this crate implements. Independent of wasmtime.
+wasmos-audit = { workspace = true }
+
+# The secure-log family — peer-repo path deps mirrored from the
+# root Cargo.toml pin. `secure_log` provides SecureLog +
+# NativeSecureLog + Severity + entry/checkpoint fields;
+# `secure_log_sqlite` provides the SqliteSecureLogStore backend the
+# adapter wires by default.
+secure-log = { path = "../../../secure-log/crates/secure-log" }
+secure-log-sqlite = { path = "../../../secure-log/crates/secure-log-sqlite" }
+
+# The source module surfaces `anyhow::Error` values through
+# SecureLogBackend responses (native SecureLog returns anyhow;
+# the wasmos_audit trait method has its own error type but the
+# error-message threading path in this crate reads anyhow into a
+# string). Matches the workspace pin.
+anyhow = { workspace = true }
+
+[lints]
+workspace = true

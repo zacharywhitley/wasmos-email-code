@@ -81,8 +81,8 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 use wasmos_audit::{AuditEvent, AuditId, AuditSink, Outcome, SecureLogSink};
-use wasmos_runtime::audit_boot::{DEFAULT_AUDIT_TENANT, stream_id, AUDIT_STORAGE_PATH_ENV_VAR};
-use wasmos_runtime::audit_secure_log::SecureLogAdapter;
+use wasmos_audit_boot::{DEFAULT_AUDIT_TENANT, stream_id, AUDIT_STORAGE_PATH_ENV_VAR};
+use wasmos_audit_secure_log::SecureLogAdapter;
 
 /// Component-id ADR-0016 §Runtime-attested context reserves for the
 /// daemon's HTTP surface. Distinct from the runtime-side identifiers

@@ -5555,6 +5555,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-audit-boot"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde_json",
+ "tempfile",
+ "wasmos-audit",
+ "wasmos-audit-secure-log",
+]
+
+[[package]]
+name = "wasmos-audit-secure-log"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "secure-log",
+ "secure-log-sqlite",
+ "wasmos-audit",
+]
+
+[[package]]
 name = "wasmos-bootstrap-log"
 version = "0.1.0"
 
@@ -5713,6 +5734,8 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "wasmos-audit",
+ "wasmos-audit-boot",
+ "wasmos-audit-secure-log",
  "wasmos-capability",
  "wasmos-capability-authority",
  "wasmos-platform-cloudflare",
@@ -5971,6 +5994,8 @@ dependencies = [
  "wasmcm-cm-host-rust",
  "wasmcm-host-rust",
  "wasmos-audit",
+ "wasmos-audit-boot",
+ "wasmos-audit-secure-log",
  "wasmos-capability",
  "wasmos-capability-authority",
  "wasmos-chronos",

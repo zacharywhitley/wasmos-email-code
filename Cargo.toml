@@ -421,6 +421,8 @@ wasmos-scheduler-compat      = { path = "crates/wasmos-scheduler-compat",      v
 wasmos-security              = { path = "crates/wasmos-security",              version = "0.1.0" }
 wasmos-size-report           = { path = "crates/wasmos-size-report",           version = "0.1.0" }
 wasmos-snapshot-cache        = { path = "crates/wasmos-snapshot-cache",        version = "0.1.0" }
+wasmos-audit-boot            = { path = "crates/wasmos-audit-boot",            version = "0.1.0" }
+wasmos-audit-secure-log      = { path = "crates/wasmos-audit-secure-log",      version = "0.1.0" }
 wasmos-sql                   = { path = "crates/wasmos-sql",                   version = "0.1.0" }
 wasmos-sql-types             = { path = "crates/wasmos-sql-types",             version = "0.1.0" }
 wasmos-time                  = { path = "crates/wasmos-time",                  version = "0.1.0" }
@@ -592,6 +594,18 @@ wasmos-sql-types = { workspace = true }
 # `wasmos_sql::*` so every existing `wasmos_runtime::sql::…` import
 # in the workspace keeps compiling untouched.
 wasmos-sql = { workspace = true }
+# ADR-0029 Phase 5.1a — SecureLog adapter extracted into its own
+# crate so wasmos-daemon (and future audit-only embedders) can
+# reach `SecureLogAdapter` without dragging wasmos-runtime's full
+# bootstrap. `src/audit_secure_log.rs` here is a re-export shim.
+wasmos-audit-secure-log = { workspace = true }
+# ADR-0029 Phase 5.1b — audit-boot machinery extracted so
+# audit-only embedders can reach the wiring without dragging in
+# the full wasmos-runtime crate. `src/audit_boot.rs` here is a
+# thin shim: `pub use wasmos_audit_boot::*` + three
+# SystemConfiguration-taking convenience wrappers that stay in
+# this crate because SystemConfiguration is wasmtime-coupled.
+wasmos-audit-boot = { workspace = true }
 # ADR-0011 Slice-S5 — bootstrap wires the capability authority as
 # both a ProcedureProvider (CALL surface: `wasmos.capabilities.*`)
 # and a ProjectionProvider (SELECT surface: `wasmos.principals`,

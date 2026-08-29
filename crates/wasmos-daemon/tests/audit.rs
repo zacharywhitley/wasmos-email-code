@@ -33,7 +33,7 @@ use wasmos_daemon::audit::{
 };
 use wasmos_daemon::procedures::call_procedure;
 use wasmos_daemon::server::AppState;
-use wasmos_runtime::audit_boot::stream_id;
+use wasmos_audit_boot::stream_id;
 use wasmos_runtime::bootstrap;
 use wasmos_sql_types::procedures::{InvocationContext, ProcedureResult};
 use wasmos_sql_types::Value;
@@ -313,7 +313,7 @@ fn resolve_audit_path_precedence_env_over_cli() {
 #[test]
 fn null_sink_warning_from_audit_boot_goes_quiet_when_audit_path_is_set() {
     use tempfile::tempdir;
-    use wasmos_runtime::audit_boot::{
+    use wasmos_audit_boot::{
         build_audit_wiring, AuditSinkSource, AUDIT_STORAGE_PATH_ENV_VAR,
     };
     use wasmos_runtime::configuration::SystemConfiguration;
