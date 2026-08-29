@@ -1214,6 +1214,25 @@ mod tests {
         pub const BRIDGE_ERROR_CONTEXT: &str = "_bridgeErrorContext";
         pub const COPY_LIST_OF_ERROR_CONTEXT: &str = "_copyListOfErrorContext";
         pub const LIFT_LIST_OF_ERROR_CONTEXT: &str = "_liftListOfErrorContext";
+
+        // ── Cluster N (batch 55) — INTRINSIC_TASK_RETURN_SIG retro-hoist.
+        //    The batch-27 sync catalog defined
+        //    `INTRINSIC_TASK_RETURN = "taskReturn(...values)"` (bare
+        //    identifier NAME + SIG-shaped VALUE — a naming anomaly noted
+        //    in the Cluster J scout §3B as `INTRINSIC_TASK_RETURN (paren)`).
+        //    Cluster N (batch 54 scout §4 Shape B′ recommendation)
+        //    normalizes the anomaly by retro-hoisting the SIG-shaped value
+        //    here under the proper `_SIG` suffix (Cluster J naming
+        //    convention), and re-shaping the sync catalog's
+        //    `INTRINSIC_TASK_RETURN` to hold the bare value `"taskReturn"`.
+        //    Both catalogs re-export this symbol under the same name —
+        //    ONE STRUCTURAL EQUAL cross-catalog pair by re-export
+        //    identity (mirrors the batch-45 CLASS_SCHEDULER and batch-46
+        //    PACK_SUBTASK_RESULT retro-hoist precedents).
+        //
+        //    See docs/design-async-phase-c-cluster-n-c6b-intrinsics.md
+        //    §4 Q4 + §6 Group A.
+        pub const INTRINSIC_TASK_RETURN_SIG: &str = "taskReturn(...values)";
     }
 
     pub(super) mod sync_invariant_catalog {
@@ -1247,25 +1266,69 @@ mod tests {
         pub const BEGIN_HOST_IMPORT_SUBTASK: &str = "beginHostImportSubtask";
 
         // ── Cluster D: Scheduler intrinsic methods (async-only) ──────
-        //    Batch 52 (Cluster J) extends the four batch-27 originals
+        //    Batch 52 (Cluster J) extended the four batch-27 originals
         //    with the four remaining waitable-set method surface bare
-        //    identifiers. Together with `INTRINSIC_WAITABLE_SET_NEW`
-        //    (batch 27), the five Cluster-J bare needles cover the full
-        //    `waitableSet*` / `waitableJoin` method surface asserted
-        //    absent on the sync-only fixture-03 shape by witness B
-        //    (`p3_c6b_scheduler_intrinsic_methods_absent_for_sync_fixture_shape`).
+        //    identifiers. Batch 55 (Cluster N) closes the C6b sibling
+        //    intrinsic surface by adding the 8 remaining bare identifiers
+        //    (`taskCancel`, `contextGet`/`Set`, `threadYield`,
+        //    `subtaskCancel`, `future*Cancel*`, `errorContext*ToMemory`)
+        //    that witness A (`p3_c6b_scheduler_intrinsic_methods_defined
+        //    _in_prelude_for_async_shape`) inlined as SIG-form literals
+        //    prior to Cluster N. Together with the pre-existing 8 batch-27
+        //    + Cluster J bare needles, the sync catalog now covers all
+        //    11 sibling intrinsic methods absent from the sync-only
+        //    fixture-03 shape (witness B
+        //    `p3_c6b_scheduler_intrinsic_methods_absent_for_sync_fixture_shape`
+        //    — panel extended this same commit per scout §6 Group E).
+        //
+        //    Batch 55 Q4 normalization: the batch-27 anomaly
+        //    `INTRINSIC_TASK_RETURN = "taskReturn(...values)"` (bare
+        //    NAME + SIG VALUE) is retro-hoisted this same commit. The
+        //    SIG-shaped value moves to `catalog_common::INTRINSIC_TASK_RETURN_SIG`
+        //    (re-exported here as the anchor for the async prelude
+        //    inline); the sync const `INTRINSIC_TASK_RETURN` is re-shaped
+        //    to hold the proper bare value `"taskReturn"`. Mirrors the
+        //    batch-45 CLASS_SCHEDULER and batch-46 PACK_SUBTASK_RESULT
+        //    retro-hoist precedents (batch-27 Cluster C origins elevated
+        //    to catalog_common when a new cluster surfaced an EQUAL
+        //    cross-catalog relation with an async-catalog re-export).
+        //
         //    Naming per batch-27 Cluster D convention: `INTRINSIC_*` for
-        //    bare method identifiers (SIG counterparts live in
-        //    `async_present_catalog` Cluster J).
-        //    See docs/design-async-phase-c-cluster-j-waitable-set-methods.md.
-        pub const INTRINSIC_TASK_RETURN: &str = "taskReturn(...values)";
+        //    bare method identifiers; SIG counterparts live in
+        //    `async_present_catalog` Cluster J (batch 52) + Cluster N
+        //    (batch 55). Intra-cluster substring note (scout §5.1 +
+        //    §10 Q10): the sync-side pair `INTRINSIC_TASK_CANCEL`
+        //    ("taskCancel") ⊂ `INTRINSIC_SUBTASK_CANCEL` ("subtaskCancel")
+        //    is a novel intra-catalog `sync × sync` substring — the
+        //    first of its kind in this catalog. The batch-27 sync
+        //    meta-witness does NOT enforce intra-catalog substring
+        //    uniqueness (rule 1 checks value-dedup only), so the pair
+        //    is documented here rather than in CROSS_CATALOG_PAIRS;
+        //    however the corresponding cross-catalog row
+        //    `INTRINSIC_TASK_CANCEL` ⊂ `INTRINSIC_SUBTASK_CANCEL_SIG`
+        //    IS a documented CROSS_CATALOG_PAIRS entry (batch-29
+        //    rule 3 full-scan).
+        //
+        //    See docs/design-async-phase-c-cluster-j-waitable-set-methods.md
+        //    and docs/design-async-phase-c-cluster-n-c6b-intrinsics.md.
+        pub use super::catalog_common::INTRINSIC_TASK_RETURN_SIG;
+        pub const INTRINSIC_TASK_RETURN: &str = "taskReturn";
+        pub const INTRINSIC_TASK_CANCEL: &str = "taskCancel";
+        pub const INTRINSIC_CONTEXT_GET: &str = "contextGet";
+        pub const INTRINSIC_CONTEXT_SET: &str = "contextSet";
+        pub const INTRINSIC_THREAD_YIELD: &str = "threadYield";
         pub const INTRINSIC_WAITABLE_SET_NEW: &str = "waitableSetNew";
         pub const INTRINSIC_WAITABLE_SET_DROP: &str = "waitableSetDrop";
         pub const INTRINSIC_WAITABLE_JOIN: &str = "waitableJoin";
         pub const INTRINSIC_WAITABLE_SET_WAIT: &str = "waitableSetWait";
         pub const INTRINSIC_WAITABLE_SET_POLL: &str = "waitableSetPoll";
         pub const INTRINSIC_SUBTASK_DROP: &str = "subtaskDrop";
+        pub const INTRINSIC_SUBTASK_CANCEL: &str = "subtaskCancel";
+        pub const INTRINSIC_FUTURE_CANCEL_READ: &str = "futureCancelRead";
+        pub const INTRINSIC_FUTURE_CANCEL_WRITE: &str = "futureCancelWrite";
         pub const INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY: &str = "errorContextNewFromMemory";
+        pub const INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY: &str =
+            "errorContextDebugMessageToMemory";
 
         // ── Cluster E: Scheduler-owned error-context helpers ─────────
         //    (dual-table-migration invariant — see batch 20 test 6).
@@ -1370,15 +1433,28 @@ mod tests {
             PACK_SUBTASK_RESULT,
             BEGIN_HOST_IMPORT_SUBTASK,
             // D — batch 27 originals + batch 52 (Cluster J) waitable-set
-            //     method surface completion (bare identifiers).
+            //     method surface completion + batch 55 (Cluster N) full
+            //     C6b sibling intrinsic surface closure. INTRINSIC_TASK_RETURN
+            //     value re-shaped from SIG-form to bare per batch-55 Q4
+            //     normalization; INTRINSIC_TASK_RETURN_SIG re-exported from
+            //     catalog_common (Cluster N retro-hoist, EQUAL cross-cat row).
             INTRINSIC_TASK_RETURN,
+            INTRINSIC_TASK_RETURN_SIG,
+            INTRINSIC_TASK_CANCEL,
+            INTRINSIC_CONTEXT_GET,
+            INTRINSIC_CONTEXT_SET,
+            INTRINSIC_THREAD_YIELD,
             INTRINSIC_WAITABLE_SET_NEW,
             INTRINSIC_WAITABLE_SET_DROP,
             INTRINSIC_WAITABLE_JOIN,
             INTRINSIC_WAITABLE_SET_WAIT,
             INTRINSIC_WAITABLE_SET_POLL,
             INTRINSIC_SUBTASK_DROP,
+            INTRINSIC_SUBTASK_CANCEL,
+            INTRINSIC_FUTURE_CANCEL_READ,
+            INTRINSIC_FUTURE_CANCEL_WRITE,
             INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
+            INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY,
             // E
             ERROR_CONTEXT_NEW_MSG,
             ERROR_CONTEXT_DEBUG_MESSAGE,
@@ -1667,6 +1743,55 @@ mod tests {
             BRIDGE_ERROR_CONTEXT, COPY_LIST_OF_ERROR_CONTEXT, LIFT_LIST_OF_ERROR_CONTEXT,
         };
 
+        // ── Cluster N (batch 55) — Remaining C6b sibling intrinsic
+        //    signatures. Ten prelude-inlined SIG forms + one
+        //    catalog_common re-export (`INTRINSIC_TASK_RETURN_SIG`,
+        //    retro-hoisted this same commit per Q4 normalization) that
+        //    witness A (`p3_c6b_scheduler_intrinsic_methods_defined_in
+        //    _prelude_for_async_shape`) asserts PRESENT on async-shape
+        //    preludes. Witness A is ENROLLED in
+        //    `ASYNC_PRESENT_WITNESS_NAMES` this same commit per
+        //    scout §10 Q2 — the batch-52 Q6 deferred plan closes here.
+        //    Paren-form naming per `INTRINSIC_TASK_RETURN_SIG` +
+        //    Cluster J precedent — each SIG constant carries the
+        //    exact method signature as emitted in `src/marshal.rs`
+        //    `JS_P3_SCHEDULER` (`:2399/2408/2419/2420/2424/2471/2487/
+        //    2511/2519/2565/2571`). The sync counterparts are the
+        //    11 Cluster-D `INTRINSIC_*` bare needles; each bare ⊂ its
+        //    SIG yields 11 SYNC_IN_ASYNC cross-cat self-rows plus 1
+        //    extra intra-cluster row (`INTRINSIC_TASK_CANCEL`
+        //    "taskCancel" ⊂ `INTRINSIC_SUBTASK_CANCEL_SIG`
+        //    "subtaskCancel(handle, async_)") plus 2 cross-cluster
+        //    rows (`INTRINSIC_TASK_RETURN` "taskReturn" ⊂ Cluster C
+        //    `LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE` and `_IDX0`) and 1
+        //    EQUAL row (`INTRINSIC_TASK_RETURN_SIG` catalog_common
+        //    re-export identity) — 15 rows total per scout §5.3.
+        //
+        //    NB: `INTRINSIC_THREAD_YIELD_SIG` starts with the `async `
+        //    keyword prefix — this matches the sole `async` method in
+        //    the sibling set (`async threadYield(cancellable)`) and is
+        //    verbatim from marshal.rs. The `async_` suffix on
+        //    `subtaskCancel`/`futureCancel*` signatures is the JS-
+        //    language convention for the underscored param name
+        //    (avoiding the `async` reserved-word clash) and is
+        //    likewise verbatim from marshal.rs.
+        //    See docs/design-async-phase-c-cluster-n-c6b-intrinsics.md.
+        pub use super::catalog_common::INTRINSIC_TASK_RETURN_SIG;
+        pub const INTRINSIC_TASK_CANCEL_SIG: &str = "taskCancel()";
+        pub const INTRINSIC_CONTEXT_GET_SIG: &str = "contextGet(slot)";
+        pub const INTRINSIC_CONTEXT_SET_SIG: &str = "contextSet(slot, val)";
+        pub const INTRINSIC_THREAD_YIELD_SIG: &str = "async threadYield(cancellable)";
+        pub const INTRINSIC_SUBTASK_DROP_SIG: &str = "subtaskDrop(handle)";
+        pub const INTRINSIC_SUBTASK_CANCEL_SIG: &str = "subtaskCancel(handle, async_)";
+        pub const INTRINSIC_FUTURE_CANCEL_READ_SIG: &str =
+            "futureCancelRead(readHandle, async_)";
+        pub const INTRINSIC_FUTURE_CANCEL_WRITE_SIG: &str =
+            "futureCancelWrite(writeHandle, async_)";
+        pub const INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY_SIG: &str =
+            "errorContextNewFromMemory(msgPtr, msgLen)";
+        pub const INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY_SIG: &str =
+            "errorContextDebugMessageToMemory(handle, dstPtr)";
+
         /// The complete canonical catalog. Any new async-present-
         /// required string must land here before any witness may assert
         /// against it. Order is groupwise (A→H) but not load-bearing.
@@ -1748,6 +1873,23 @@ mod tests {
             BRIDGE_ERROR_CONTEXT,
             COPY_LIST_OF_ERROR_CONTEXT,
             LIFT_LIST_OF_ERROR_CONTEXT,
+            // N — batch 55 remaining C6b sibling intrinsic signatures
+            //     (10 async-only SIG forms + INTRINSIC_TASK_RETURN_SIG
+            //     via catalog_common re-export from the Q4 retro-hoist).
+            //     Witness A ENROLLED in ASYNC_PRESENT_WITNESS_NAMES
+            //     this same commit; all 11 SIG inlines swap to
+            //     catalog references (batch-52 Q6 deferred plan closes).
+            INTRINSIC_TASK_RETURN_SIG,
+            INTRINSIC_TASK_CANCEL_SIG,
+            INTRINSIC_CONTEXT_GET_SIG,
+            INTRINSIC_CONTEXT_SET_SIG,
+            INTRINSIC_THREAD_YIELD_SIG,
+            INTRINSIC_SUBTASK_DROP_SIG,
+            INTRINSIC_SUBTASK_CANCEL_SIG,
+            INTRINSIC_FUTURE_CANCEL_READ_SIG,
+            INTRINSIC_FUTURE_CANCEL_WRITE_SIG,
+            INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY_SIG,
+            INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY_SIG,
         ];
     }
 
@@ -1805,6 +1947,12 @@ mod tests {
         // same commit per scout §12 rule-4 compliance requirement.
         "p3_c6h_element_descriptor_pair_for_prim_error_context_emits_bridge",
         "p3_c8_runtime_fixup_10_elem_desc_loec_deserialize_replaces_stub",
+        // Batch 55 — Cluster N C6b sibling intrinsic SIG surface closure.
+        // Witness A enrollment closes the batch-52 Q6 deferred plan:
+        // post-Cluster-N all 16 witness-A SIG inlines (5 Cluster-J +
+        // 11 Cluster-N) flow through catalog references; the rule-4
+        // gate now enforces sourcing on every needle.
+        "p3_c6b_scheduler_intrinsic_methods_defined_in_prelude_for_async_shape",
     ];
 
     #[test]
@@ -2933,41 +3081,46 @@ mod tests {
 
     #[test]
     fn p3_c6b_scheduler_intrinsic_methods_defined_in_prelude_for_async_shape() {
-        // Batch 52 (Cluster J) — voluntary swap of the five
-        // waitable-set SIG inlines to the Cluster-J catalog constants
-        // (scout §10 Q3). This witness stays UNENROLLED in
-        // `ASYNC_PRESENT_WITNESS_NAMES` per Q6 — the swap is a
-        // drift-anchor pre-stage rather than a rule-4 enforcement
-        // gate. The 11 remaining sibling C6b intrinsic inlines
-        // (`taskReturn`, `taskCancel`, `contextGet`/`contextSet`,
-        // `threadYield`, `subtaskDrop`/`Cancel`, `future*Cancel*`, and
-        // the `errorContext*` pair) belong to a hypothetical future
-        // consolidation cluster (scout §3A + §10 Q1) — out of Cluster
-        // J scope. See docs/design-async-phase-c-cluster-j-waitable
-        // -set-methods.md §6 Group D + §10 Q3.
+        // Batch 55 (Cluster N) — closes the batch-52 Q6 deferred plan.
+        // All 11 remaining sibling C6b intrinsic SIG inlines swap to
+        // the new Cluster-N catalog constants (`INTRINSIC_TASK_RETURN_SIG`
+        // via catalog_common re-export from the Q4 retro-hoist; the
+        // other 10 SIGs land directly in `async_present_catalog`
+        // Cluster N). Witness A is ENROLLED in
+        // `ASYNC_PRESENT_WITNESS_NAMES` this same commit — the rule-4
+        // gate now enforces catalog sourcing for all 16 SIG needles
+        // (5 Cluster J + 11 Cluster N). See
+        // docs/design-async-phase-c-cluster-n-c6b-intrinsics.md
+        // §6 Group D + §10 Q2.
         use async_present_catalog::{
-            INTRINSIC_WAITABLE_JOIN_SIG, INTRINSIC_WAITABLE_SET_DROP_SIG,
-            INTRINSIC_WAITABLE_SET_NEW_SIG, INTRINSIC_WAITABLE_SET_POLL_SIG,
-            INTRINSIC_WAITABLE_SET_WAIT_SIG,
+            INTRINSIC_CONTEXT_GET_SIG, INTRINSIC_CONTEXT_SET_SIG,
+            INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY_SIG,
+            INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY_SIG,
+            INTRINSIC_FUTURE_CANCEL_READ_SIG, INTRINSIC_FUTURE_CANCEL_WRITE_SIG,
+            INTRINSIC_SUBTASK_CANCEL_SIG, INTRINSIC_SUBTASK_DROP_SIG,
+            INTRINSIC_TASK_CANCEL_SIG, INTRINSIC_TASK_RETURN_SIG,
+            INTRINSIC_THREAD_YIELD_SIG, INTRINSIC_WAITABLE_JOIN_SIG,
+            INTRINSIC_WAITABLE_SET_DROP_SIG, INTRINSIC_WAITABLE_SET_NEW_SIG,
+            INTRINSIC_WAITABLE_SET_POLL_SIG, INTRINSIC_WAITABLE_SET_WAIT_SIG,
         };
         let js = emit_js(P3_C6B_ASYNC_FIXTURE_WIT, "w");
         for needle in [
-            "taskReturn(...values)",
-            "taskCancel()",
-            "contextGet(slot)",
-            "contextSet(slot, val)",
-            "async threadYield(cancellable)",
+            INTRINSIC_TASK_RETURN_SIG,
+            INTRINSIC_TASK_CANCEL_SIG,
+            INTRINSIC_CONTEXT_GET_SIG,
+            INTRINSIC_CONTEXT_SET_SIG,
+            INTRINSIC_THREAD_YIELD_SIG,
             INTRINSIC_WAITABLE_SET_NEW_SIG,
             INTRINSIC_WAITABLE_SET_DROP_SIG,
             INTRINSIC_WAITABLE_JOIN_SIG,
             INTRINSIC_WAITABLE_SET_WAIT_SIG,
             INTRINSIC_WAITABLE_SET_POLL_SIG,
-            "subtaskDrop(handle)",
-            "subtaskCancel(handle, async_)",
-            "futureCancelRead(readHandle, async_)",
-            "futureCancelWrite(writeHandle, async_)",
-            "errorContextNewFromMemory(msgPtr, msgLen)",
-            "errorContextDebugMessageToMemory(handle, dstPtr)",
+            INTRINSIC_SUBTASK_DROP_SIG,
+            INTRINSIC_SUBTASK_CANCEL_SIG,
+            INTRINSIC_FUTURE_CANCEL_READ_SIG,
+            INTRINSIC_FUTURE_CANCEL_WRITE_SIG,
+            INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY_SIG,
+            INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY_SIG,
         ] {
             assert!(
                 js.contains(needle),
@@ -2981,29 +3134,53 @@ mod tests {
         // Batch 27 — needles sourced from sync_invariant_catalog to
         // participate in canonical-drift meta-witness enforcement.
         // Batch 52 — Cluster J extends the panel from a 4-needle set
-        // (one of five waitable-set methods + three sibling C6b
-        // intrinsics) to an 8-needle set (all five waitable-set methods
-        // + the same three sibling C6b intrinsics), mirroring witness
-        // A's five SIG inlines on the async side. The three sibling
-        // intrinsics (`INTRINSIC_TASK_RETURN`, `INTRINSIC_SUBTASK_DROP`,
-        // `INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY`) stay per scout
-        // §10 Q5 (no sync-side sibling extension beyond Cluster J).
+        // to an 8-needle set (all five waitable-set methods + three
+        // sibling C6b intrinsics).
+        // Batch 55 — Cluster N extends the panel from 8 to 17 needles:
+        // the 8 new sibling bare identifiers (`INTRINSIC_TASK_CANCEL`,
+        // `INTRINSIC_CONTEXT_GET`/`SET`, `INTRINSIC_THREAD_YIELD`,
+        // `INTRINSIC_SUBTASK_CANCEL`, `INTRINSIC_FUTURE_CANCEL_READ`/
+        // `WRITE`, `INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY`)
+        // plus `INTRINSIC_TASK_RETURN_SIG` (via catalog_common re-export
+        // from the Q4 retro-hoist). The pre-existing
+        // `INTRINSIC_TASK_RETURN` needle's VALUE re-shapes from SIG-form
+        // taskReturn(...values) to bare taskReturn per Q4 normalization
+        // — the bare-form absence assertion is strictly stronger than
+        // the SIG-form absence it replaces (bare form is a proper
+        // substring of the SIG form).
+        // See docs/design-async-phase-c-cluster-n-c6b-intrinsics.md
+        // §6 Group E + §10 Q4.
         use sync_invariant_catalog::{
-            INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY, INTRINSIC_SUBTASK_DROP,
-            INTRINSIC_TASK_RETURN, INTRINSIC_WAITABLE_JOIN,
-            INTRINSIC_WAITABLE_SET_DROP, INTRINSIC_WAITABLE_SET_NEW,
-            INTRINSIC_WAITABLE_SET_POLL, INTRINSIC_WAITABLE_SET_WAIT,
+            INTRINSIC_CONTEXT_GET, INTRINSIC_CONTEXT_SET,
+            INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY,
+            INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
+            INTRINSIC_FUTURE_CANCEL_READ, INTRINSIC_FUTURE_CANCEL_WRITE,
+            INTRINSIC_SUBTASK_CANCEL, INTRINSIC_SUBTASK_DROP,
+            INTRINSIC_TASK_CANCEL, INTRINSIC_TASK_RETURN,
+            INTRINSIC_TASK_RETURN_SIG, INTRINSIC_THREAD_YIELD,
+            INTRINSIC_WAITABLE_JOIN, INTRINSIC_WAITABLE_SET_DROP,
+            INTRINSIC_WAITABLE_SET_NEW, INTRINSIC_WAITABLE_SET_POLL,
+            INTRINSIC_WAITABLE_SET_WAIT,
         };
         let js = emit_js(P3_C6B_SYNC_FIXTURE_WIT, "w");
         for needle in [
             INTRINSIC_TASK_RETURN,
+            INTRINSIC_TASK_RETURN_SIG,
+            INTRINSIC_TASK_CANCEL,
+            INTRINSIC_CONTEXT_GET,
+            INTRINSIC_CONTEXT_SET,
+            INTRINSIC_THREAD_YIELD,
             INTRINSIC_WAITABLE_SET_NEW,
             INTRINSIC_WAITABLE_SET_DROP,
             INTRINSIC_WAITABLE_JOIN,
             INTRINSIC_WAITABLE_SET_WAIT,
             INTRINSIC_WAITABLE_SET_POLL,
             INTRINSIC_SUBTASK_DROP,
+            INTRINSIC_SUBTASK_CANCEL,
+            INTRINSIC_FUTURE_CANCEL_READ,
+            INTRINSIC_FUTURE_CANCEL_WRITE,
             INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
+            INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY,
         ] {
             assert!(
                 !js.contains(needle),
@@ -9369,7 +9546,7 @@ mod tests {
     /// Expected size of `sync_invariant_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_CATALOG_LEN: usize = 43;
+    const EXPECTED_CATALOG_LEN: usize = 52;
 
     #[test]
     fn p3_sync_only_invariant_catalog_meta_witness() {
@@ -9412,6 +9589,9 @@ mod tests {
             cat::PACK_SUBTASK_RESULT,
             cat::BEGIN_HOST_IMPORT_SUBTASK,
             cat::INTRINSIC_TASK_RETURN,
+            // Batch 55 — Cluster N retro-hoist: INTRINSIC_TASK_RETURN_SIG
+            //  re-exported from catalog_common (batch-27 anomaly normalized).
+            cat::INTRINSIC_TASK_RETURN_SIG,
             cat::INTRINSIC_WAITABLE_SET_NEW,
             // Batch 52 — Cluster J bare identifiers extend batch-27 Cluster D.
             cat::INTRINSIC_WAITABLE_SET_DROP,
@@ -9420,6 +9600,17 @@ mod tests {
             cat::INTRINSIC_WAITABLE_SET_POLL,
             cat::INTRINSIC_SUBTASK_DROP,
             cat::INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
+            // Batch 55 — Cluster N remaining C6b sibling bare identifiers
+            //  (closes the C6b intrinsic surface: task/context/thread/
+            //  subtask-cancel/future-cancel/error-context-debug).
+            cat::INTRINSIC_TASK_CANCEL,
+            cat::INTRINSIC_CONTEXT_GET,
+            cat::INTRINSIC_CONTEXT_SET,
+            cat::INTRINSIC_THREAD_YIELD,
+            cat::INTRINSIC_SUBTASK_CANCEL,
+            cat::INTRINSIC_FUTURE_CANCEL_READ,
+            cat::INTRINSIC_FUTURE_CANCEL_WRITE,
+            cat::INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY,
             cat::ERROR_CONTEXT_NEW_MSG,
             cat::ERROR_CONTEXT_DEBUG_MESSAGE,
             cat::ERROR_CONTEXT_DROP,
@@ -9533,7 +9724,7 @@ mod tests {
     /// Expected size of `async_present_catalog::ALL`. Bump in lockstep
     /// with any catalog addition — this is the compile-time-ish gate
     /// that flags an unintentional drop.
-    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 50;
+    const EXPECTED_ASYNC_PRESENT_CATALOG_LEN: usize = 61;
 
     #[test]
     fn p3_async_present_catalog_meta_witness() {
@@ -9632,6 +9823,20 @@ mod tests {
             cat::BRIDGE_ERROR_CONTEXT,
             cat::COPY_LIST_OF_ERROR_CONTEXT,
             cat::LIFT_LIST_OF_ERROR_CONTEXT,
+            // Batch 55 — Cluster N remaining C6b sibling intrinsic SIGs
+            //  (10 async-only SIG constants + INTRINSIC_TASK_RETURN_SIG
+            //  via catalog_common re-export from the Q4 retro-hoist).
+            cat::INTRINSIC_TASK_RETURN_SIG,
+            cat::INTRINSIC_TASK_CANCEL_SIG,
+            cat::INTRINSIC_CONTEXT_GET_SIG,
+            cat::INTRINSIC_CONTEXT_SET_SIG,
+            cat::INTRINSIC_THREAD_YIELD_SIG,
+            cat::INTRINSIC_SUBTASK_DROP_SIG,
+            cat::INTRINSIC_SUBTASK_CANCEL_SIG,
+            cat::INTRINSIC_FUTURE_CANCEL_READ_SIG,
+            cat::INTRINSIC_FUTURE_CANCEL_WRITE_SIG,
+            cat::INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY_SIG,
+            cat::INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY_SIG,
         ] {
             assert!(
                 cat::ALL.contains(&c),
@@ -9746,7 +9951,7 @@ mod tests {
     /// any documented cross-catalog pair addition — this is the
     /// compile-time-ish gate that flags an unintentional table-row
     /// drop.
-    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 56;
+    const EXPECTED_CROSS_CATALOG_PAIRS: usize = 71;
 
     /// The complete canonical table of cross-catalog relations.
     /// Grouped by underlying identifier (documentation order); the
@@ -10319,6 +10524,160 @@ mod tests {
             async_value: async_present_catalog::LIFT_LIST_OF_ERROR_CONTEXT,
             relation: CrossCatalogRelation::Equal,
         },
+        // ── Cluster N (batch 55): 15 rows — 11 SYNC_IN_ASYNC self-pairs
+        //    (each Cluster-D bare identifier ⊂ its Cluster-N SIG
+        //    counterpart) + 1 SYNC_IN_ASYNC extra intra-cluster
+        //    (`INTRINSIC_TASK_CANCEL` "taskCancel" ⊂
+        //    `INTRINSIC_SUBTASK_CANCEL_SIG` "subtaskCancel(handle,
+        //    async_)" — the sub+taskCancel prefix collision surfaced
+        //    by the scout §5.1 pre-scan) + 2 SYNC_IN_ASYNC cross-cluster
+        //    (`INTRINSIC_TASK_RETURN` "taskReturn" ⊂ Cluster C
+        //    `LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE` and `_IDX0`
+        //    — the Q4 normalization surfaces this new sync-bare inside
+        //    the pre-existing async-compound dispatch anchors) + 1 EQUAL
+        //    (`INTRINSIC_TASK_RETURN_SIG` catalog_common re-export
+        //    identity — the Q4 retro-hoist EQUAL row mirrors the
+        //    batch-45 CLASS_SCHEDULER and batch-46 PACK_SUBTASK_RESULT
+        //    retro-hoist precedents).
+        //    Scout §5.3 exact math: 14 SYNC_IN_ASYNC + 1 EQUAL = 15.
+        //    See docs/design-async-phase-c-cluster-n-c6b-intrinsics.md §5.
+        //
+        // Cluster N SYNC_IN_ASYNC — self-pairs (bare ⊂ SIG).
+        CrossCatalogPair {
+            identifier: "taskReturn",
+            sync_const_name: "INTRINSIC_TASK_RETURN",
+            sync_value: sync_invariant_catalog::INTRINSIC_TASK_RETURN,
+            async_const_name: "INTRINSIC_TASK_RETURN_SIG",
+            async_value: async_present_catalog::INTRINSIC_TASK_RETURN_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "taskCancel",
+            sync_const_name: "INTRINSIC_TASK_CANCEL",
+            sync_value: sync_invariant_catalog::INTRINSIC_TASK_CANCEL,
+            async_const_name: "INTRINSIC_TASK_CANCEL_SIG",
+            async_value: async_present_catalog::INTRINSIC_TASK_CANCEL_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "contextGet",
+            sync_const_name: "INTRINSIC_CONTEXT_GET",
+            sync_value: sync_invariant_catalog::INTRINSIC_CONTEXT_GET,
+            async_const_name: "INTRINSIC_CONTEXT_GET_SIG",
+            async_value: async_present_catalog::INTRINSIC_CONTEXT_GET_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "contextSet",
+            sync_const_name: "INTRINSIC_CONTEXT_SET",
+            sync_value: sync_invariant_catalog::INTRINSIC_CONTEXT_SET,
+            async_const_name: "INTRINSIC_CONTEXT_SET_SIG",
+            async_value: async_present_catalog::INTRINSIC_CONTEXT_SET_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "threadYield",
+            sync_const_name: "INTRINSIC_THREAD_YIELD",
+            sync_value: sync_invariant_catalog::INTRINSIC_THREAD_YIELD,
+            async_const_name: "INTRINSIC_THREAD_YIELD_SIG",
+            async_value: async_present_catalog::INTRINSIC_THREAD_YIELD_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "subtaskDrop",
+            sync_const_name: "INTRINSIC_SUBTASK_DROP",
+            sync_value: sync_invariant_catalog::INTRINSIC_SUBTASK_DROP,
+            async_const_name: "INTRINSIC_SUBTASK_DROP_SIG",
+            async_value: async_present_catalog::INTRINSIC_SUBTASK_DROP_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "subtaskCancel",
+            sync_const_name: "INTRINSIC_SUBTASK_CANCEL",
+            sync_value: sync_invariant_catalog::INTRINSIC_SUBTASK_CANCEL,
+            async_const_name: "INTRINSIC_SUBTASK_CANCEL_SIG",
+            async_value: async_present_catalog::INTRINSIC_SUBTASK_CANCEL_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "futureCancelRead",
+            sync_const_name: "INTRINSIC_FUTURE_CANCEL_READ",
+            sync_value: sync_invariant_catalog::INTRINSIC_FUTURE_CANCEL_READ,
+            async_const_name: "INTRINSIC_FUTURE_CANCEL_READ_SIG",
+            async_value: async_present_catalog::INTRINSIC_FUTURE_CANCEL_READ_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "futureCancelWrite",
+            sync_const_name: "INTRINSIC_FUTURE_CANCEL_WRITE",
+            sync_value: sync_invariant_catalog::INTRINSIC_FUTURE_CANCEL_WRITE,
+            async_const_name: "INTRINSIC_FUTURE_CANCEL_WRITE_SIG",
+            async_value: async_present_catalog::INTRINSIC_FUTURE_CANCEL_WRITE_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "errorContextNewFromMemory",
+            sync_const_name: "INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY",
+            sync_value: sync_invariant_catalog::INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
+            async_const_name: "INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY_SIG",
+            async_value: async_present_catalog::INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "errorContextDebugMessageToMemory",
+            sync_const_name: "INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY",
+            sync_value: sync_invariant_catalog::INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY,
+            async_const_name: "INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY_SIG",
+            async_value: async_present_catalog::INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        // Cluster N SYNC_IN_ASYNC — extra intra-cluster: taskCancel ⊂
+        // subtaskCancel(handle, async_). Scout §5.1 substring pre-scan
+        // surfaced this the-first-of-its-kind intra-catalog `sync × sync`
+        // substring pair; the cross-catalog manifestation is here
+        // (sync-side bare `taskCancel` inside async-side compound SIG
+        // `subtaskCancel(handle, async_)`). See §5.3 row 12.
+        CrossCatalogPair {
+            identifier: "taskCancel (⊂ subtaskCancel(handle, async_))",
+            sync_const_name: "INTRINSIC_TASK_CANCEL",
+            sync_value: sync_invariant_catalog::INTRINSIC_TASK_CANCEL,
+            async_const_name: "INTRINSIC_SUBTASK_CANCEL_SIG",
+            async_value: async_present_catalog::INTRINSIC_SUBTASK_CANCEL_SIG,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        // Cluster N SYNC_IN_ASYNC — cross-cluster: the newly-bare
+        // INTRINSIC_TASK_RETURN ("taskReturn") is a proper substring of
+        // the pre-existing Cluster-C dispatch anchors. Surfaced by the
+        // batch-29 rule-3 full-scan because the Q4 normalization added
+        // the bare-form to the sync catalog for the first time.
+        CrossCatalogPair {
+            identifier: "taskReturn (⊂ _lookupScheduler dispatch template)",
+            sync_const_name: "INTRINSIC_TASK_RETURN",
+            sync_value: sync_invariant_catalog::INTRINSIC_TASK_RETURN,
+            async_const_name: "LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE",
+            async_value: async_present_catalog::LOOKUP_TASK_RETURN_DISPATCH_TEMPLATE,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        CrossCatalogPair {
+            identifier: "taskReturn (⊂ _lookupScheduler dispatch idx0)",
+            sync_const_name: "INTRINSIC_TASK_RETURN",
+            sync_value: sync_invariant_catalog::INTRINSIC_TASK_RETURN,
+            async_const_name: "LOOKUP_TASK_RETURN_DISPATCH_IDX0",
+            async_value: async_present_catalog::LOOKUP_TASK_RETURN_DISPATCH_IDX0,
+            relation: CrossCatalogRelation::SyncInAsync,
+        },
+        // Cluster N EQUAL — INTRINSIC_TASK_RETURN_SIG retro-hoist via
+        // catalog_common re-export identity. Q4 normalization mechanics
+        // mirror the batch-45 CLASS_SCHEDULER and batch-46
+        // PACK_SUBTASK_RESULT retro-hoist precedents.
+        CrossCatalogPair {
+            identifier: "taskReturn(...values)",
+            sync_const_name: "INTRINSIC_TASK_RETURN_SIG",
+            sync_value: sync_invariant_catalog::INTRINSIC_TASK_RETURN_SIG,
+            async_const_name: "INTRINSIC_TASK_RETURN_SIG",
+            async_value: async_present_catalog::INTRINSIC_TASK_RETURN_SIG,
+            relation: CrossCatalogRelation::Equal,
+        },
     ];
 
     #[test]
@@ -10425,6 +10784,11 @@ mod tests {
             ("PACK_SUBTASK_RESULT", sync_invariant_catalog::PACK_SUBTASK_RESULT),
             ("BEGIN_HOST_IMPORT_SUBTASK", sync_invariant_catalog::BEGIN_HOST_IMPORT_SUBTASK),
             ("INTRINSIC_TASK_RETURN", sync_invariant_catalog::INTRINSIC_TASK_RETURN),
+            // Batch 55 — Cluster N retro-hoist: INTRINSIC_TASK_RETURN_SIG.
+            (
+                "INTRINSIC_TASK_RETURN_SIG",
+                sync_invariant_catalog::INTRINSIC_TASK_RETURN_SIG,
+            ),
             ("INTRINSIC_WAITABLE_SET_NEW", sync_invariant_catalog::INTRINSIC_WAITABLE_SET_NEW),
             // Batch 52 — Cluster J bare identifiers.
             ("INTRINSIC_WAITABLE_SET_DROP", sync_invariant_catalog::INTRINSIC_WAITABLE_SET_DROP),
@@ -10435,6 +10799,24 @@ mod tests {
             (
                 "INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY",
                 sync_invariant_catalog::INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY,
+            ),
+            // Batch 55 — Cluster N remaining C6b sibling bare identifiers.
+            ("INTRINSIC_TASK_CANCEL", sync_invariant_catalog::INTRINSIC_TASK_CANCEL),
+            ("INTRINSIC_CONTEXT_GET", sync_invariant_catalog::INTRINSIC_CONTEXT_GET),
+            ("INTRINSIC_CONTEXT_SET", sync_invariant_catalog::INTRINSIC_CONTEXT_SET),
+            ("INTRINSIC_THREAD_YIELD", sync_invariant_catalog::INTRINSIC_THREAD_YIELD),
+            ("INTRINSIC_SUBTASK_CANCEL", sync_invariant_catalog::INTRINSIC_SUBTASK_CANCEL),
+            (
+                "INTRINSIC_FUTURE_CANCEL_READ",
+                sync_invariant_catalog::INTRINSIC_FUTURE_CANCEL_READ,
+            ),
+            (
+                "INTRINSIC_FUTURE_CANCEL_WRITE",
+                sync_invariant_catalog::INTRINSIC_FUTURE_CANCEL_WRITE,
+            ),
+            (
+                "INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY",
+                sync_invariant_catalog::INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY,
             ),
             ("ERROR_CONTEXT_NEW_MSG", sync_invariant_catalog::ERROR_CONTEXT_NEW_MSG),
             ("ERROR_CONTEXT_DEBUG_MESSAGE", sync_invariant_catalog::ERROR_CONTEXT_DEBUG_MESSAGE),
@@ -10628,6 +11010,53 @@ mod tests {
             (
                 "LIFT_LIST_OF_ERROR_CONTEXT",
                 async_present_catalog::LIFT_LIST_OF_ERROR_CONTEXT,
+            ),
+            // Batch 55 — Cluster N remaining C6b sibling intrinsic SIGs
+            //  (10 async-only SIG constants + INTRINSIC_TASK_RETURN_SIG
+            //  via catalog_common re-export from the Q4 retro-hoist).
+            (
+                "INTRINSIC_TASK_RETURN_SIG",
+                async_present_catalog::INTRINSIC_TASK_RETURN_SIG,
+            ),
+            (
+                "INTRINSIC_TASK_CANCEL_SIG",
+                async_present_catalog::INTRINSIC_TASK_CANCEL_SIG,
+            ),
+            (
+                "INTRINSIC_CONTEXT_GET_SIG",
+                async_present_catalog::INTRINSIC_CONTEXT_GET_SIG,
+            ),
+            (
+                "INTRINSIC_CONTEXT_SET_SIG",
+                async_present_catalog::INTRINSIC_CONTEXT_SET_SIG,
+            ),
+            (
+                "INTRINSIC_THREAD_YIELD_SIG",
+                async_present_catalog::INTRINSIC_THREAD_YIELD_SIG,
+            ),
+            (
+                "INTRINSIC_SUBTASK_DROP_SIG",
+                async_present_catalog::INTRINSIC_SUBTASK_DROP_SIG,
+            ),
+            (
+                "INTRINSIC_SUBTASK_CANCEL_SIG",
+                async_present_catalog::INTRINSIC_SUBTASK_CANCEL_SIG,
+            ),
+            (
+                "INTRINSIC_FUTURE_CANCEL_READ_SIG",
+                async_present_catalog::INTRINSIC_FUTURE_CANCEL_READ_SIG,
+            ),
+            (
+                "INTRINSIC_FUTURE_CANCEL_WRITE_SIG",
+                async_present_catalog::INTRINSIC_FUTURE_CANCEL_WRITE_SIG,
+            ),
+            (
+                "INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY_SIG",
+                async_present_catalog::INTRINSIC_ERROR_CONTEXT_NEW_FROM_MEMORY_SIG,
+            ),
+            (
+                "INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY_SIG",
+                async_present_catalog::INTRINSIC_ERROR_CONTEXT_DEBUG_MESSAGE_TO_MEMORY_SIG,
             ),
         ];
 
