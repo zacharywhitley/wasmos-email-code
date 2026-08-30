@@ -24,7 +24,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
-use wasmos_runtime_api::capability::well_known::WASMOS_SHARED_MEMORY;
+use wasmos_runtime_api::capability::well_known::{
+    WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS,
+};
 use wasmos_runtime_api::component::ComponentSource;
 use wasmos_runtime_api::shared_memory::{SharedMemoryDescriptor, WASM_PAGE_SIZE};
 use wasmos_runtime_api::{
@@ -285,11 +287,20 @@ async fn shared_memory_import_backs_module_memory<R: Runtime>(
     runtime: &R,
     report: &mut ConformanceReport,
 ) {
-    if !runtime.metadata().capabilities().contains(&WASMOS_SHARED_MEMORY) {
+    // Gates on the finer WASMOS_SHARED_MEMORY_IMPORTS capability
+    // (Session 4 split): this check passes a host-allocated shared
+    // memory to the guest as an imported memory at instantiate
+    // time. Adapters that support host-side allocation +
+    // read/write but not the wire-as-guest-import path (WAMR)
+    // declare WASMOS_SHARED_MEMORY without the -imports variant
+    // and skip here.
+    if !runtime.metadata().capabilities().contains(&WASMOS_SHARED_MEMORY_IMPORTS) {
         report.record(
             "shared_memory.shared_memory_import_backs_module_memory",
             Outcome::Skipped(
-                "runtime does not declare wasmos:shared-memory".to_string(),
+                "runtime does not declare wasmos:shared-memory-imports — the check passes a \
+                 host-allocated SharedMemory to a guest at instantiate time"
+                    .to_string(),
             ),
         );
         return;
@@ -481,12 +492,16 @@ async fn girder_shape_composite_end_to_end<R: Runtime>(
     runtime: &R,
     report: &mut ConformanceReport,
 ) {
-    if !runtime.metadata().capabilities().contains(&WASMOS_SHARED_MEMORY) {
+    // Same gate as `shared_memory_import_backs_module_memory` —
+    // this composite check depends on the wire-as-guest-import
+    // half of the shared-memory primitive.
+    if !runtime.metadata().capabilities().contains(&WASMOS_SHARED_MEMORY_IMPORTS) {
         report.record(
             "shared_memory.girder_shape_composite_end_to_end",
             Outcome::Skipped(
-                "runtime does not declare wasmos:shared-memory — composite check requires \
-                 the shared-memory primitive".to_string(),
+                "runtime does not declare wasmos:shared-memory-imports — the composite check \
+                 passes a host-allocated shared memory to the guest as an import"
+                    .to_string(),
             ),
         );
         return;

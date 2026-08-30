@@ -29,6 +29,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 
+use std::any::Any;
 use std::collections::HashMap;
 
 use async_trait::async_trait;
@@ -38,6 +39,9 @@ use wamrx::{Engine, FuncType, Linker, Module, Val, ValType};
 use wasmos_runtime_api::component::{CompiledModuleImpl, ComponentSource};
 use wasmos_runtime_api::core_imports::{CoreImportFn, CoreImports};
 use wasmos_runtime_api::runtime::ModuleInstanceImpl;
+use wasmos_runtime_api::shared_memory::{
+    SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl,
+};
 use wasmos_runtime_api::{CoreValue, RuntimeError, RuntimeResult};
 
 /// Monotonic id space shared between Modules and Instances.
@@ -80,6 +84,44 @@ enum Command {
     },
     DropModule(Id),
     DropInstance(Id),
+    /// Session 4: allocate a shared memory of the given descriptor.
+    /// WAMR has no host-side `create_memory` API — the adapter
+    /// instantiates a tiny bootstrap module
+    /// `(module (memory (export "mem") <min> <max> shared))`
+    /// so WAMR allocates the memory during instantiate; the worker
+    /// keeps that instance alive as long as the wasmos-side
+    /// `SharedMemory` handle lives, and reads/writes reach the raw
+    /// bytes via wamrx-sys FFI on the container's default memory.
+    CreateSharedMemory {
+        descriptor: SharedMemoryDescriptor,
+        /// Response carries both the container id AND the initial
+        /// (min-pages-worth-of) byte size, so the wasmos-side
+        /// handle can answer `size_pages` / `data_size_bytes`
+        /// without a thread hop.
+        resp: oneshot::Sender<Result<(Id, u64, usize), wamrx::Error>>,
+    },
+    /// Session 4: copy `len` bytes from `offset` inside the shared-
+    /// memory container's default memory into a fresh Vec. Uses
+    /// `sync_channel(0)` for the response because the wasmos
+    /// `SharedMemoryImpl::read` is sync (no await point).
+    ReadSharedMemory {
+        id: Id,
+        offset: usize,
+        len: usize,
+        resp: std::sync::mpsc::SyncSender<Result<Vec<u8>, RuntimeError>>,
+    },
+    /// Session 4: copy `bytes` into the shared-memory container's
+    /// default memory at `offset`. Same sync-channel rationale as
+    /// ReadSharedMemory.
+    WriteSharedMemory {
+        id: Id,
+        offset: usize,
+        bytes: Vec<u8>,
+        resp: std::sync::mpsc::SyncSender<Result<(), RuntimeError>>,
+    },
+    /// Session 4: drop the container instance backing a shared
+    /// memory. Fire-and-forget — sent by `WamrSharedMemory::drop`.
+    DropSharedMemory(Id),
     /// Explicit shutdown — the worker exits cleanly on receipt.
     /// Sent by `WorkerHandle::Drop`.
     Shutdown,
@@ -179,12 +221,19 @@ impl Drop for WorkerHandleInner {
 fn worker_loop(engine: Engine, rx: mpsc::Receiver<Command>) {
     let mut modules: BTreeMap<Id, Vec<u8>> = BTreeMap::new();
     let mut instances: BTreeMap<Id, wamrx::Instance> = BTreeMap::new();
+    // Session 4: shared-memory container instances live in their own
+    // map (distinct id space from `instances` — semantically these
+    // aren't user-callable modules, they're host-side allocations
+    // dressed up as instances because that's the only way WAMR
+    // allocates memory).
+    let mut shared_memories: BTreeMap<Id, wamrx::Instance> = BTreeMap::new();
     // Worker-side id counter for both maps. The caller-side
     // `WorkerHandle::next_id` is used to name the returned
     // wasmos-side handle so it doesn't need a round-trip;
     // internally the worker doesn't rely on that value.
     let mut next_module_id: Id = 1;
     let mut next_instance_id: Id = 1;
+    let mut next_shared_memory_id: Id = 1;
 
     while let Ok(cmd) = rx.recv() {
         match cmd {
@@ -237,6 +286,43 @@ fn worker_loop(engine: Engine, rx: mpsc::Receiver<Command>) {
             }
             Command::DropInstance(id) => {
                 instances.remove(&id);
+            }
+            Command::CreateSharedMemory { descriptor, resp } => {
+                let out = create_shared_memory_container(&engine, &descriptor).map(
+                    |inst| {
+                        // Read the initial byte size (min pages *
+                        // WASM_PAGE_SIZE) via wamrx's safe Memory
+                        // API so the wasmos-side handle can
+                        // answer `data_size_bytes` cheaply.
+                        let byte_size = shared_memory_byte_size(&inst);
+                        let id = next_shared_memory_id;
+                        next_shared_memory_id += 1;
+                        shared_memories.insert(id, inst);
+                        (id, descriptor.min_pages as u64, byte_size)
+                    },
+                );
+                let _ = resp.send(out);
+            }
+            Command::ReadSharedMemory { id, offset, len, resp } => {
+                let out = match shared_memories.get(&id) {
+                    Some(inst) => shared_memory_read(inst, offset, len),
+                    None => Err(RuntimeError::msg(format!(
+                        "wamr shared memory read: no such shared-memory id: {id}"
+                    ))),
+                };
+                let _ = resp.send(out);
+            }
+            Command::WriteSharedMemory { id, offset, bytes, resp } => {
+                let out = match shared_memories.get(&id) {
+                    Some(inst) => shared_memory_write(inst, offset, &bytes),
+                    None => Err(RuntimeError::msg(format!(
+                        "wamr shared memory write: no such shared-memory id: {id}"
+                    ))),
+                };
+                let _ = resp.send(out);
+            }
+            Command::DropSharedMemory(id) => {
+                shared_memories.remove(&id);
             }
             Command::Shutdown => return,
         }
@@ -751,4 +837,262 @@ impl Drop for WamrModuleInstance {
     fn drop(&mut self) {
         let _ = self.worker.inner.tx.send(Command::DropInstance(self.id));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Session 4 — shared memory via wamrx bootstrap module
+// ---------------------------------------------------------------------------
+//
+// WAMR has no host-side `wasm_runtime_create_memory` API. The
+// recon assumed reaching this required dropping to wamrx-sys FFI
+// (path b from the Session-4 blocker discussion). Execution
+// found that wamrx already exposes what we need for the
+// read/write half — `Instance::get_memory(name)` returns a
+// `wamrx::Memory<'_>` with safe `data()` / `data_mut()`
+// slice accessors. So Session 4 needs zero unsafe code; the
+// only gap is the allocate half, which we bridge with:
+//
+//   1. A tiny bootstrap module the adapter builds itself:
+//        (module (memory (export "mem") <min> <max> shared))
+//      During instantiate WAMR allocates the shared memory
+//      backing the declared export. This is the only workable
+//      pattern through WAMR's C API given its guest-declares
+//      semantics.
+//
+//   2. `Instance::get_memory("mem")` on the container — wamrx's
+//      safe Memory handle — every subsequent `SharedMemoryImpl::
+//      read` / `write` obtains a fresh handle, checks bounds
+//      against the reported byte length, and copies bytes.
+//
+// This does NOT support `SharedMemoryImports` (Phase 6.5.b's
+// pattern of passing a host-allocated shared memory to a guest at
+// instantiate time). WAMR's C API has no `register_memory`
+// equivalent to `wasm_runtime_register_natives_raw`; a guest that
+// wants to share memory with the host must DECLARE its own
+// (memory ... shared) export, and the host inspects afterwards.
+// The adapter's `Runtime::instantiate_module` therefore ignores
+// any registered `SharedMemoryImports` on the context — a real
+// limitation this adapter documents in `WamrRuntime::instantiate_module`.
+
+/// Bootstrap module bytes: `(module (memory (export "mem")
+/// <min> <max> shared))`. Constructed via `wat::parse_str` — wat
+/// is small and already a workspace dep transitively via
+/// wasmtime.
+fn shared_memory_bootstrap_bytes(
+    descriptor: &SharedMemoryDescriptor,
+) -> Result<Vec<u8>, wamrx::Error> {
+    let src = format!(
+        "(module (memory (export \"mem\") {min} {max} shared))",
+        min = descriptor.min_pages,
+        max = descriptor.max_pages,
+    );
+    wat::parse_str(&src).map_err(|e| {
+        wamrx::Error::ModuleLoad(format!(
+            "wamr shared-memory bootstrap module (min={}, max={}) failed to compile from WAT: {e}",
+            descriptor.min_pages, descriptor.max_pages,
+        ))
+    })
+}
+
+/// Compile + instantiate the bootstrap module so WAMR allocates
+/// the shared memory. Returns the container instance whose default
+/// memory IS the shared-memory allocation.
+fn create_shared_memory_container(
+    engine: &Engine,
+    descriptor: &SharedMemoryDescriptor,
+) -> Result<wamrx::Instance, wamrx::Error> {
+    if descriptor.max_pages < descriptor.min_pages {
+        return Err(wamrx::Error::ModuleLoad(format!(
+            "wamr shared memory: max_pages ({}) < min_pages ({})",
+            descriptor.max_pages, descriptor.min_pages,
+        )));
+    }
+    let bytes = shared_memory_bootstrap_bytes(descriptor)?;
+    let linker = Linker::new(engine);
+    let module = Module::new(engine, &bytes)?;
+    linker.instantiate(module)
+}
+
+/// Read the container's shared-memory byte size via wamrx's safe
+/// `Memory` API. Cached on the wasmos-side handle at creation time
+/// — this value only grows when a guest calls `memory.grow`, and
+/// Session 4's containers have no guest code so it never grows.
+fn shared_memory_byte_size(inst: &wamrx::Instance) -> usize {
+    match inst.get_memory("mem") {
+        Ok(mem) => mem.data().len(),
+        // Genuinely unreachable in practice: we just instantiated
+        // a container whose export we control. If WAMR returns an
+        // error here, something has gone very wrong upstream —
+        // the size query yields 0 so the caller's bounds checks
+        // reject all read/writes.
+        Err(_) => 0,
+    }
+}
+
+/// Copy `len` bytes at `offset` out of the container's shared
+/// memory. Bounds-checked against the memory's current size;
+/// out-of-range returns `RuntimeError::msg` per the
+/// `SharedMemoryImpl::read` contract.
+fn shared_memory_read(
+    inst: &wamrx::Instance,
+    offset: usize,
+    len: usize,
+) -> Result<Vec<u8>, RuntimeError> {
+    let mem = inst.get_memory("mem").map_err(|e| {
+        RuntimeError::msg(format!(
+            "wamr shared memory read: container has no \"mem\" export: {e}"
+        ))
+    })?;
+    let bytes = mem.data();
+    let end = offset.checked_add(len).ok_or_else(|| {
+        RuntimeError::msg(format!(
+            "wamr shared memory read: offset+len overflows: offset={offset} len={len}"
+        ))
+    })?;
+    if end > bytes.len() {
+        return Err(RuntimeError::msg(format!(
+            "wamr shared memory read out of bounds: offset={offset} len={len} size={}",
+            bytes.len()
+        )));
+    }
+    // Byte-level torn-read semantics per the
+    // `SharedMemory::read` docstring — no atomicity beyond
+    // individual byte copies; consumers layer a higher-level
+    // protocol if they need consistency.
+    Ok(bytes[offset..end].to_vec())
+}
+
+/// Copy `bytes` into the container's shared memory at `offset`.
+/// Same bounds-check + concurrency semantics as
+/// `shared_memory_read`.
+fn shared_memory_write(
+    inst: &wamrx::Instance,
+    offset: usize,
+    bytes: &[u8],
+) -> Result<(), RuntimeError> {
+    // `data_mut` needs `&mut Memory`, which needs a fresh `get_memory`
+    // (Memory is a per-call handle). wamrx's Memory<'_> borrows the
+    // instance mutably only for data_mut — we can't just re-borrow
+    // `inst` mutably from an `&wamrx::Instance` param. wamrx exposes
+    // `get_memory` as `&self`, so obtaining a fresh handle, then
+    // calling `data_mut` on it needs the handle itself to be `mut`.
+    let mut mem = inst.get_memory("mem").map_err(|e| {
+        RuntimeError::msg(format!(
+            "wamr shared memory write: container has no \"mem\" export: {e}"
+        ))
+    })?;
+    let end = offset.checked_add(bytes.len()).ok_or_else(|| {
+        RuntimeError::msg(format!(
+            "wamr shared memory write: offset+len overflows: offset={offset} len={}",
+            bytes.len()
+        ))
+    })?;
+    let backing = mem.data_mut();
+    if end > backing.len() {
+        return Err(RuntimeError::msg(format!(
+            "wamr shared memory write out of bounds: offset={offset} len={} size={}",
+            bytes.len(),
+            backing.len()
+        )));
+    }
+    backing[offset..end].copy_from_slice(bytes);
+    Ok(())
+}
+
+/// Session-4 wasmos-side handle for a WAMR shared memory.
+///
+/// Send + Sync — carries an id + cached size fields + a
+/// `WorkerHandle` for read/write routing. The real
+/// `wamrx::Instance` container lives on the worker thread; this
+/// handle sends `DropSharedMemory` on its own Drop so the
+/// container is released when the last wasmos handle goes.
+///
+/// Reads/writes are synchronous by trait contract; they hop the
+/// worker via `std::sync::mpsc::sync_channel(0)` so
+/// `SharedMemoryImpl::read` / `write` remain sync-callable from
+/// callers that aren't on a tokio runtime.
+struct WamrSharedMemory {
+    id: Id,
+    size_pages: u64,
+    size_bytes: usize,
+    worker: WorkerHandle,
+}
+
+impl SharedMemoryImpl for WamrSharedMemory {
+    fn size_pages(&self) -> u64 {
+        // Cached — the bootstrap container has no guest code so
+        // `memory.grow` cannot fire. If a future refactor makes
+        // this dynamic, replace with a sync-channel query hop.
+        self.size_pages
+    }
+
+    fn data_size_bytes(&self) -> usize {
+        self.size_bytes
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn read(&self, offset: usize, len: usize) -> RuntimeResult<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<u8>, RuntimeError>>(1);
+        self.worker
+            .send(Command::ReadSharedMemory { id: self.id, offset, len, resp: tx })?;
+        match rx.recv() {
+            Ok(res) => res,
+            Err(_) => Err(RuntimeError::msg(
+                "wamr shared memory read: worker dropped the response channel",
+            )),
+        }
+    }
+
+    fn write(&self, offset: usize, bytes: &[u8]) -> RuntimeResult<()> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(), RuntimeError>>(1);
+        self.worker.send(Command::WriteSharedMemory {
+            id: self.id,
+            offset,
+            bytes: bytes.to_vec(),
+            resp: tx,
+        })?;
+        match rx.recv() {
+            Ok(res) => res,
+            Err(_) => Err(RuntimeError::msg(
+                "wamr shared memory write: worker dropped the response channel",
+            )),
+        }
+    }
+}
+
+impl Drop for WamrSharedMemory {
+    fn drop(&mut self) {
+        let _ = self
+            .worker
+            .inner
+            .tx
+            .send(Command::DropSharedMemory(self.id));
+    }
+}
+
+/// Public entry point invoked from
+/// [`super::WamrRuntime::create_shared_memory`] when the
+/// `wamr-sdk` feature is on.
+pub(crate) async fn wamr_create_shared_memory(
+    worker: &WorkerHandle,
+    descriptor: SharedMemoryDescriptor,
+) -> RuntimeResult<SharedMemory> {
+    let (tx, rx) = oneshot::channel();
+    worker.send(Command::CreateSharedMemory { descriptor, resp: tx })?;
+    let (id, pages, bytes) = rx
+        .await
+        .map_err(|_| {
+            RuntimeError::msg("wamr worker dropped the create-shared-memory response channel")
+        })?
+        .map_err(map_wamrx_err)?;
+    let inner: std::sync::Arc<dyn SharedMemoryImpl> = std::sync::Arc::new(WamrSharedMemory {
+        id,
+        size_pages: pages,
+        size_bytes: bytes,
+        worker: worker.clone(),
+    });
+    Ok(SharedMemory::from_impl(inner))
 }

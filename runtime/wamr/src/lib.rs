@@ -69,7 +69,9 @@ use wasmos_runtime_api::capability::well_known::{
     WASMOS_ASYNC, WASMOS_SHARED_MEMORY, WASM_COMPONENT_MODEL,
 };
 #[cfg(feature = "wamr-sdk")]
-use wasmos_runtime_api::capability::well_known::{WASM_BULK_MEMORY, WASM_REFERENCE_TYPES};
+use wasmos_runtime_api::capability::well_known::{
+    WASM_BULK_MEMORY, WASM_REFERENCE_TYPES, WASM_THREADS,
+};
 use wasmos_runtime_api::{
     CapabilityId, CompileOptions, CompiledComponent, CompiledModule, ComponentSource,
     ExecutionContext, Instance, ModuleInstance, Runtime, RuntimeApiVersion,
@@ -183,6 +185,14 @@ impl WamrRuntime {
         caps.insert(CapabilityId::from("wasm:core-wasm"));
         caps.insert(WASM_REFERENCE_TYPES);
         caps.insert(WASM_BULK_MEMORY);
+        // Session 4: wamrx-sys is built with the `shared-memory`
+        // feature via the `wamr-sdk` feature; both `wasm:threads`
+        // (the underlying Wasm proposal) and
+        // `wasmos:shared-memory` (the wasmos semantic capability)
+        // are honestly satisfiable via the bootstrap-module
+        // pattern in `sdk.rs`.
+        caps.insert(WASM_THREADS);
+        caps.insert(WASMOS_SHARED_MEMORY);
         RuntimeMetadata {
             api_version: RuntimeApiVersion::new(1),
             implementation: Cow::Borrowed("wamr"),
@@ -296,15 +306,25 @@ impl Runtime for WamrRuntime {
 
     async fn create_shared_memory(
         &self,
-        _descriptor: SharedMemoryDescriptor,
+        descriptor: SharedMemoryDescriptor,
     ) -> RuntimeResult<SharedMemory> {
-        // Session 4 wires this to WAMR's wasm-threads shared-memory
-        // API. Until then this returns unavailable through the trait
-        // default (which cites WASMOS_SHARED_MEMORY); we override
-        // only to point at the same well-known capability id
-        // explicitly, so the diagnostic message stays stable when
-        // Session 4 adds a real impl.
-        Err(self.unavailable(WASMOS_SHARED_MEMORY))
+        #[cfg(feature = "wamr-sdk")]
+        {
+            // Session 4: allocate a shared memory by instantiating
+            // a tiny bootstrap module that declares one. WAMR has
+            // no host-side `create_memory` API — see the recon's
+            // Session 4 section for the workaround. `SharedMemory
+            // Imports` (passing a host-allocated memory to a guest
+            // at instantiate time) is NOT supportable through
+            // WAMR's C API today — that limitation is documented
+            // on `instantiate_module`'s SDK path in `sdk.rs`.
+            sdk::wamr_create_shared_memory(&self.worker, descriptor).await
+        }
+        #[cfg(not(feature = "wamr-sdk"))]
+        {
+            let _ = descriptor;
+            Err(self.unavailable(WASMOS_SHARED_MEMORY))
+        }
     }
 }
 
@@ -336,20 +356,24 @@ mod tests {
         assert_eq!(caps.len(), 1, "skeleton should claim exactly one cap; got: {caps:?}");
     }
 
-    /// With `wamr-sdk` ON: also claims `wasm:core-wasm` +
-    /// `wasm:reference-types` + `wasm:bulk-memory` (wamrx
-    /// defaults); still no CM, no shared-memory.
+    /// With `wamr-sdk` ON: claims the four capabilities Session
+    /// 2 lit up (`wasm:core-wasm` + `wasm:reference-types` +
+    /// `wasm:bulk-memory` + `wasmos:async`) plus the two Session
+    /// 4 added (`wasm:threads` + `wasmos:shared-memory`). Still
+    /// no component-model — that's Path B of the recon, out of
+    /// MVP scope.
     #[cfg(feature = "wamr-sdk")]
     #[test]
-    fn sdk_capability_set_declares_core_wasm() {
+    fn sdk_capability_set_declares_core_wasm_and_shared_memory() {
         let rt = WamrRuntime::new();
         let caps = rt.metadata().capabilities();
         assert!(caps.contains(&WASMOS_ASYNC));
         assert!(caps.contains(&CapabilityId::from("wasm:core-wasm")));
         assert!(caps.contains(&WASM_REFERENCE_TYPES));
         assert!(caps.contains(&WASM_BULK_MEMORY));
+        assert!(caps.contains(&WASM_THREADS));
+        assert!(caps.contains(&WASMOS_SHARED_MEMORY));
         assert!(!caps.contains(&WASM_COMPONENT_MODEL));
-        assert!(!caps.contains(&WASMOS_SHARED_MEMORY));
     }
 
     #[tokio::test]
@@ -586,19 +610,69 @@ mod tests {
         }
     }
 
+    /// With `wamr-sdk` OFF: create_shared_memory unavailable.
+    #[cfg(not(feature = "wamr-sdk"))]
     #[tokio::test]
-    async fn create_shared_memory_reports_missing_cap() {
+    async fn skeleton_create_shared_memory_reports_missing_cap() {
         let rt = WamrRuntime::new();
         let err = rt
             .create_shared_memory(SharedMemoryDescriptor::new(1, 1))
             .await
-            .expect_err("create_shared_memory should always fail on wamr");
+            .expect_err("skeleton create_shared_memory should always fail");
         match err {
             RuntimeError::CapabilityUnavailable(ce) => {
                 assert_eq!(ce.required, WASMOS_SHARED_MEMORY);
             }
             other => panic!("expected CapabilityUnavailable; got {other:?}"),
         }
+    }
+
+    /// Session 4: with `wamr-sdk` ON, create + read + write a
+    /// shared memory end-to-end via the bootstrap-module + FFI
+    /// path. Real WAMR allocation; host-side bytes round-trip
+    /// through the shared region.
+    #[cfg(feature = "wamr-sdk")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sdk_shared_memory_round_trip() {
+        use wasmos_runtime_api::shared_memory::WASM_PAGE_SIZE;
+
+        let rt = WamrRuntime::new();
+        let sm = rt
+            .create_shared_memory(SharedMemoryDescriptor::new(1, 2))
+            .await
+            .expect("create_shared_memory");
+        // WAMR allocated min_pages worth of bytes at creation.
+        assert_eq!(sm.size_pages(), 1);
+        assert_eq!(sm.data_size_bytes(), WASM_PAGE_SIZE);
+        // Zero-initialised on creation.
+        let head = sm.read(0, 8).expect("read 8 bytes at offset 0");
+        assert_eq!(head, vec![0u8; 8]);
+        // Round-trip a byte pattern.
+        sm.write(0, &[10, 20, 30, 40, 50, 60, 70, 80])
+            .expect("write 8 bytes at offset 0");
+        let echoed = sm.read(0, 8).expect("read 8 bytes after write");
+        assert_eq!(echoed, vec![10, 20, 30, 40, 50, 60, 70, 80]);
+        // Bounds check: reading past the end returns an error,
+        // not a panic (per SharedMemoryImpl::read contract).
+        let out = sm.read(WASM_PAGE_SIZE - 4, 16);
+        assert!(out.is_err(), "read past end should error; got {out:?}");
+    }
+
+    /// Session 4: shared-memory clone_handle shares the backing
+    /// container — writes through one handle are visible through
+    /// the other.
+    #[cfg(feature = "wamr-sdk")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sdk_shared_memory_clone_handles_share_backing() {
+        let rt = WamrRuntime::new();
+        let sm = rt
+            .create_shared_memory(SharedMemoryDescriptor::new(1, 1))
+            .await
+            .expect("create");
+        let sm2 = sm.clone_handle();
+        sm.write(16, &[0xAB, 0xCD]).expect("write via sm");
+        let via_sm2 = sm2.read(16, 2).expect("read via sm2");
+        assert_eq!(via_sm2, vec![0xAB, 0xCD]);
     }
 
     /// Tiny helper: some `ComponentSource::Bytes` value for

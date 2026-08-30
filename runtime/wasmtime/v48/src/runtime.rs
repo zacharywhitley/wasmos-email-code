@@ -14,7 +14,8 @@ use async_trait::async_trait;
 use wasmos_runtime_api::capability::well_known::{
     WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
     WASMOS_EPOCH_INTERRUPTION, WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS,
-    WASMOS_SHARED_MEMORY, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS, WASM_GC,
+    WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL,
+    WASM_EXCEPTIONS, WASM_GC,
     WASM_REFERENCE_TYPES, WASM_THREADS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
@@ -255,6 +256,7 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_PROFILING, // Phase 8c — Config::profiler mapping from portable ProfilingStrategy
         WASMOS_RESOURCE_LIMITS, // Phase 6.1 — impl ResourceLimiter
         WASMOS_SHARED_MEMORY, // Phase 8e — SharedMemory::new via create_shared_memory
+        WASMOS_SHARED_MEMORY_IMPORTS, // Phase 6.11 Session 4 — wire host-allocated SharedMemory to guest via Linker::define
         //
         // Deliberately NOT declared (Phase 7 capability-honesty
         // cleanup, ADR §12):

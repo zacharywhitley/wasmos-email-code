@@ -5,8 +5,8 @@ wasmos-side follow-ups the recon flagged (the "sync adapter
 behind async trait" section in `ADAPTER_GUIDE.md`, and the
 generalisation of the pub-API scanner in `runtime/dep-check/`)
 have LANDED — a WAMR MVP requires zero further wasmos-side
-changes. **Sessions 1 + 2 + 3 + 5 of the MVP execution have
-LANDED** as the `runtime/wamr/` crate + differential
+changes. **Sessions 1 + 2 + 3 + 4 + 5 of the MVP execution
+have LANDED** as the `runtime/wamr/` crate + differential
 extension (2026-08-30):
 * Session 1 — skeleton (`WamrRuntime` + `CapabilityUnavailable`
   from every gated method); see "Session 1: skeleton crate —
@@ -19,6 +19,12 @@ extension (2026-08-30):
   define_func` + wasmparser signature discovery +
   `Handle::block_on` async-to-sync bridge; see "Session 3:
   `CoreImports` binding — LANDED" below.
+* Session 4 — `create_shared_memory` + `SharedMemory::read`
+  / `write` via a bootstrap-module pattern + wamrx's safe
+  `Instance::get_memory` API. NO unsafe, NO wamrx-sys FFI
+  dep — the recon's Session-4 blocker analysis was wrong,
+  which execution surfaced. See "Session 4: shared memory
+  — LANDED" below.
 * Session 5 — differential-testing extended with
   `DiffMode::IntersectionOnly` + `tests/v48_vs_wamr.rs`
   cross-runtime integration test; surfaced + fixed 5 real
@@ -28,19 +34,27 @@ extension (2026-08-30):
   a WAMR error-taxonomy mismatch). See "Session 5:
   differential extended for cross-runtime — LANDED" below.
 
-Execution surfaced three real corrections to the recon
+Execution surfaced four real corrections to the recon
 (documented in the section for each session): the SDK
 crate name (Session 2), the Gap 2 `!Send` threading
-assumption (Session 2), and WAMR's load-time (not
-instantiate-time) import resolution (Session 3). Session 5
-surfaced five conformance-suite + adapter bugs the
-wasmtime-only inventory had missed.
+assumption (Session 2), WAMR's load-time (not instantiate-
+time) import resolution (Session 3), and the Session-4
+"blocked on wamrx API surface" analysis itself (wamrx
+does expose the read/write half via `Instance::get_memory`;
+the recon missed it). Session 5 additionally surfaced
+five conformance-suite + adapter bugs the wasmtime-only
+inventory had missed. Session 4 also introduced a
+finer-grained capability split (`WASMOS_SHARED_MEMORY`
+vs new `WASMOS_SHARED_MEMORY_IMPORTS`) so the two
+guest-import-of-shared-memory conformance checks skip
+cleanly on WAMR.
 
-Session 4 (shared memory) is **BLOCKED on wamrx API
-surface** — wamrx exposes no shared-memory create /
-lookup / read / write. Session 6 (polish) is PENDING with
-no known work items — triggered by a specific consumer
-surfacing a gap.
+Session 6 (polish) is PENDING with no known work items —
+triggered by a specific consumer surfacing a gap. The MVP
+arc from the recon is otherwise complete: cross-runtime
+differential agrees on every check both adapters can
+honestly run (20 compared, 35 inapplicable-to-one-side,
+0 disagreements across 55 total conformance checks).
 
 Related:
 - `ADR-0029-runtime-abstraction-wasmtime-versioning.md` §7.1 —
@@ -338,39 +352,66 @@ wasmtime-shaped intuition doesn't warn against.
   registration for a `(module, name)` the module doesn't
   declare is skipped (silent-unused semantics).
 
-**Session 4: shared memory — BLOCKED on wamrx API surface.**
-The recon planned "wire against WAMR's memory API." Session 3
-landing surfaced that **wamrx has no shared-memory API
-surface at all** — `wamrx-sys` bundles the WAMR C shared-
-memory code (behind a `shared-memory` feature) but the
-safe wamrx wrapper doesn't expose create / lookup / read /
-write for shared memories. Even with an FFI path added,
-there's a shape mismatch: wasmos's
-`Runtime::create_shared_memory(descriptor)` allocates a
-shared memory host-side; WAMR's model is that the guest
-MODULE declares shared memory (`(memory 1 1 shared)`)
-and the host inspects the declaration. Session 4 is
-genuinely blocked; two workable paths:
+**Session 4: shared memory — LANDED 2026-08-30.** The
+previous Session-4 write-up called this blocked on wamrx
+API surface. **Session 4 execution surfaced a recon
+mistake** — wamrx (as of 0.3) exposes what's needed for
+the read/write half via `Instance::get_memory(name)`
+returning a safe `wamrx::Memory<'_>` with `data()` /
+`data_mut()` slice accessors. The recon read of wamrx's
+public surface missed this. So Session 4 needed zero
+unsafe code + zero FFI + no wamrx-sys dep at all.
 
-* (a) Upstream a `SharedMemory` API to wamrx wrapping the
-  wamrx-sys FFI. Multi-week external contribution.
-* (b) Drop directly to wamrx-sys FFI inside the wamr
-  adapter's `sdk.rs`. Adds unsafe code + owns a
-  shared-memory lifetime carefully; feasible but a full
-  session of its own.
+The allocate half — wasmos's
+`Runtime::create_shared_memory(descriptor)` — is bridged
+via a bootstrap-module pattern: the worker builds a tiny
+WAT module at each `create_shared_memory` call:
 
-Either path additionally requires deciding how to bridge
-wasmos's host-allocation model to WAMR's
-guest-declaration model. The wasmos `SharedMemoryImports`
-primitive (Phase 6.5.b) is a closer fit — it passes an
-existing shared memory to the guest at instantiate time,
-which maps to WAMR's `SharedMemoryImports::add` on the
-Linker. But wamrx doesn't expose that either.
+    (module (memory (export "mem") <min> <max> shared))
 
-Deferring Session 4 until either wamrx grows the surface
-or an FFI-based path is landed in the adapter. The wasmos-
-side abstraction is fine as-is — the blocker is purely on
-the WAMR-Rust-binding side.
+and compiles + instantiates it via `wamrx`. WAMR
+allocates the shared memory as part of its normal
+instantiate path (this is the only workable pattern
+given WAMR's guest-declares-then-host-inspects
+semantics). The worker keeps the container instance alive
+in a per-runtime map; on the wasmos side the returned
+`SharedMemory` handle carries the container id + a
+`WorkerHandle` for read/write routing and sends
+`DropSharedMemory` on its own Drop. Reads/writes hop the
+worker via `std::sync::mpsc::sync_channel(0)` because
+`SharedMemoryImpl::read` / `write` are sync-trait methods
+(no await point).
+
+**Session-4 test coverage adds:**
+* `sdk_shared_memory_round_trip` — allocate a 1..2-page
+  shared memory, verify size, write 8 bytes, read back,
+  bounds-check a past-end read.
+* `sdk_shared_memory_clone_handles_share_backing` —
+  `clone_handle` shares the container instance so writes
+  through one handle are visible through the other.
+
+**Capability split — recon correction 4.** Landing
+Session 4 surfaced that `WASMOS_SHARED_MEMORY` was
+conflating two capabilities: (a) allocate + host-side
+read/write, and (b) wire a host-allocated shared memory
+into a guest as an imported memory at instantiate time.
+Wasmtime supports both via `Linker::define(...
+ExternType::SharedMemory)`; WAMR supports only (a) —
+WAMR's C API has no `register_memory` counterpart to
+`wasm_runtime_register_natives_raw`. New well-known
+capability `WASMOS_SHARED_MEMORY_IMPORTS` covers (b);
+wasmtime adapters (LTS + edge) declare both; WAMR
+declares only `WASMOS_SHARED_MEMORY`. The two
+conformance checks that pass a host-allocated memory as a
+guest import (`shared_memory_import_backs_module_memory`,
+`girder_shape_composite_end_to_end`) gate on
+`WASMOS_SHARED_MEMORY_IMPORTS` instead of the coarser
+`WASMOS_SHARED_MEMORY`.
+
+The result: cross-runtime differential now compares 20
+checks (up from 15 in Session 5's initial pass) — every
+check both adapters can honestly run agrees. Zero
+disagreements.
 
 **Session 5: differential extended for cross-runtime —
 LANDED 2026-08-30.** `wasmos-runtime-differential` now

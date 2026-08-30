@@ -248,6 +248,35 @@ pub mod well_known {
 
     /// Shared memory (`SharedMemory`, `MemoryType::shared`). Consumed
     /// by girder (TVM shared-region) and wasmos (host-invocation).
+    ///
+    /// This capability covers HOST-SIDE shared-memory operations:
+    /// [`crate::Runtime::create_shared_memory`] + `SharedMemory::
+    /// read` / `write`. It does NOT cover passing a shared memory
+    /// to a guest as an imported memory at instantiate time — that
+    /// operation lives on [`WASMOS_SHARED_MEMORY_IMPORTS`] below,
+    /// separated at Phase 6.11 Session 4 because WAMR can allocate
+    /// + let the host access a shared memory but has no
+    /// `register_memory` C API for the wire-as-import path.
+    /// Wasmtime adapters declare both; WAMR declares only this
+    /// one.
     pub const WASMOS_SHARED_MEMORY: CapabilityId =
         CapabilityId(Cow::Borrowed("wasmos:shared-memory"));
+
+    /// Wire a host-allocated [`crate::SharedMemory`] into a guest
+    /// as an imported memory at instantiate time. See
+    /// [`WASMOS_SHARED_MEMORY`] above for how this splits from the
+    /// pure allocate + host-access capability.
+    ///
+    /// Landed at Phase 6.11 Session 4 (2026-08-30). Wasmtime
+    /// adapters (LTS + edge) declare it because
+    /// `wasmtime::Linker::instance` accepts a `wasmtime::SharedMemory`
+    /// via `linker.define(..., ExternType::SharedMemory(...))`.
+    /// The WAMR adapter does NOT declare it because WAMR's C API
+    /// has no `register_memory` counterpart to
+    /// `wasm_runtime_register_natives_raw`. The two shared-memory
+    /// conformance checks that pass a host-allocated memory as a
+    /// guest import gate on this capability instead of
+    /// `WASMOS_SHARED_MEMORY`.
+    pub const WASMOS_SHARED_MEMORY_IMPORTS: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:shared-memory-imports"));
 }

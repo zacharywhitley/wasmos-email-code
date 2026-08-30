@@ -42,7 +42,7 @@ default = []
 # uses `wamrx` for the same reason the wasmtime adapters use
 # published wasmtime crates: workspace-consumable + version-
 # pinnable + no git-submodule dance. Recon amended accordingly.
-wamr-sdk = ["dep:wamrx", "dep:tokio", "dep:wasmparser"]
+wamr-sdk = ["dep:wamrx", "wamrx?/shared-memory", "dep:tokio", "dep:wasmparser", "dep:wat"]
 
 [dependencies]
 # The runtime-independent execution contract. WAMR adapter translates
@@ -85,6 +85,15 @@ tokio = { workspace = true, features = ["sync", "rt"], optional = true }
 # dep at v0.253 (transitive through wasmtime). Gated behind
 # `wamr-sdk` because the Session-1 skeleton has no calls to make.
 wasmparser = { workspace = true, optional = true }
+
+# Session 4: the shared-memory bootstrap module is constructed at
+# adapter runtime — a tiny WAT `(module (memory (export "mem")
+# <min> <max> shared))` compiled from a formatted string. The
+# adapter compiles and instantiates this bootstrap so WAMR
+# allocates the shared memory during its normal instantiate path
+# (WAMR has no host-side `create_memory` API — see the recon).
+# wat is small + already a workspace dep transitively via wasmtime.
+wat = { workspace = true, optional = true }
 
 [dev-dependencies]
 # `rt-multi-thread` for the Session-3 host-import tests, which
