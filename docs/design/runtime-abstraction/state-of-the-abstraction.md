@@ -1,6 +1,6 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-08-29** (Phase 6.7.b landed). Consolidation of where the wasmos runtime
+**As of 2026-08-29** (Phase 6.2.d.2 recon landed). Consolidation of where the wasmos runtime
 abstraction stands, what's proven, what's known-gap, and what the
 next work items are — so a future session can pick up without
 re-reading the whole Phase 6 landing chain.
@@ -197,6 +197,13 @@ the remaining work — not blocked by wasmos.
   6.2.d.2 migration cost (24 interfaces × N methods).
 - **Stdin capture** — analog of stdout capture (6.2.b.4). Some
   consumer flows need to feed stdin bytes to guests programmatically.
+- **Container type marshalling for `#[host_iface]`** — currently
+  the macro supports primitives + `Value`. Phase 6.2.d.2 recon
+  surfaced enums, records, and `Vec<primitive>` as the shapes
+  the ducklink migration would benefit from most. Manual fallback
+  via `Vec<Value>` passthrough works today. See
+  `phase-6-2-d-2-recon.md` for the impact analysis. Deferred to
+  Phase 6.7.c+.
 
 ### Runtime alternatives — not blocked but not exercised
 
@@ -257,15 +264,28 @@ Ordered by user-visible value / bounded-ness:
    (`-conformance`, `-wasmtime-v48`, `-wasmtime-edge`, `-select`)
    in dep order. Each is one `cargo publish -p ...` after api
    lands.
-3. **Phase 6.2.d.2** — ducklink ExtensionStoreState migration. 6-9
-   sessions of focused work; own workstream.
+3. **Phase 6.2.d.2 — ducklink ExtensionStoreState migration.**
+   Recon landed at `phase-6-2-d-2-recon.md`: mapping of all 27
+   Host trait impls to `#[host_iface]` under the current wasmos
+   surface. 5-7 sessions under today's macros; drops to 3-4 if
+   Phase 6.7.c-e (container/record/resource marshalling) land
+   first. Runs on ducklink's schedule per Phase 4.6.a D3
+   disposition.
 4. **Phase 6.2.e** — sqlink async migration. Similar scope.
-5. **`#[host_iface]` container-type support (Phase 6.7.c, optional)** —
-   Both directions of typed marshalling landed (6.7.a + 6.7.b).
-   Follow-up if a consumer asks: lift/wrap for `Option<T>`,
-   `Vec<T>` for T ≠ Value, record types, resource-typed args.
-   Not blocked; deferred until a real workload asks. The current
-   surface handles primitives + Value comprehensively.
+5. **`#[host_iface]` container-type + record + resource support
+   (Phase 6.7.c-e)** — Both directions of primitive marshalling
+   landed (6.7.a + 6.7.b); ducklink recon
+   (`phase-6-2-d-2-recon.md`) shows enums, records, and
+   `Resource<T>` are the shapes ducklink migration would benefit
+   from most. Split into:
+   - **6.7.c** — `Option<T>`, `Vec<T>`, `Vec<u8>`. 1-2 sessions.
+   - **6.7.d** — record + enum + variant via `#[derive(FromValue,
+     ToValue)]`. 2-3 sessions.
+   - **6.7.e** — `Resource<T>` arg + return via ctx bridge. 1-2
+     sessions.
+   Landing all three drops ducklink 6.2.d.2 cost from 5-7
+   sessions to 3-4. Not blocked; consumer-side works today with
+   `Vec<Value>` manual fallback.
 6. **Girder consumer-side migration** — all wasmos-side primitives
    landed (6.5, 6.5.a, 6.5.b). The migration is now the girder
    team's schedule per Phase 4.6.a G2 disposition.
@@ -299,4 +319,8 @@ Any session extending this workstream must:
 - `publish-to-crates-io.md` — publish order + operator steps
 - `phase-6-5-girder-migration-guide.md` — wasmtime → wasmos primitive
   mapping playbook for the girder consumer refactor
+- `phase-6-2-d-2-recon.md` — ducklink ExtensionStoreState migration
+  mapping (27 interfaces bucketed A/B/C by macro readiness);
+  surfaces the wasmos-side follow-ups (Phase 6.7.c-e) that would
+  reduce migration cost
 - Phase 0 inventory docs (`inventory-*.md`) — per-repo wasmtime coupling maps
