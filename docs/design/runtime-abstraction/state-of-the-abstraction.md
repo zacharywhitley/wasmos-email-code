@@ -328,6 +328,11 @@ Documented in the ADR discipline note.
   recipe; workspace check + local conformance + e2e.
 - `just girder-shape-example` — runnable composite girder-shape
   example on both LTS + edge adapters (Phase 6.5.d).
+- `just publish-check` — dev-time pre-publish sanity: `cargo
+  package --no-verify` on the leaf crate + metadata scan on the
+  other 5 publish-candidate crates. Catches missing publish
+  fields + accidental `publish = false` before the operator's
+  actual `cargo publish`.
 
 ## Ready-to-execute next sessions
 

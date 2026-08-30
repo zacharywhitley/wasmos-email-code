@@ -59,28 +59,73 @@ These stay `publish = false`.
 
 ## Verification
 
-- `cargo publish -p wasmos-runtime-api --dry-run --allow-dirty` —
-  **succeeded**. Packaged 19 files, 120.9KiB, verified compile against
-  fresh crates.io resolution.
-- Downstream dry-runs (`wasmos-runtime-conformance` etc.) fail with
-  `no matching package named wasmos-runtime-api` — expected until api
-  is published first.
+Two dev-time gates + one operator-time gate:
+
+### Dev-time gate — `just publish-check`
+
+Runs on any change to a publish-candidate Cargo.toml. Two layers
+in one recipe (5s total):
+
+1. `cargo package --allow-dirty --no-verify -p
+   wasmos-runtime-api-macros` — the leaf crate has no wasmos path
+   deps, so cargo can build the .crate tarball end-to-end today.
+2. `scripts/publish-metadata-scan.sh <5 non-leaf Cargo.tomls>` —
+   greps each manifest for the required publish-ready fields
+   (license, repository, description, keywords, categories) and
+   rejects `publish = false`. Fails-fast on the first bad manifest.
+
+The metadata scan is what catches regressions at dev time; a full
+`cargo package` on the downstream crates needs the upstream wasmos
+crates to actually be on crates.io first (cargo's path-dep
+resolution constraint). The scan is 100% network-free.
+
+### Operator-time gate — `cargo publish --dry-run` per crate
+
+Right before each actual publish (after the previous upstream is
+on crates.io), the operator runs `cargo publish -p <crate>
+--dry-run --allow-dirty`. This does the full round-trip: package,
+verify against fresh crates.io resolution, confirm build. It's
+the last chance to catch anything the metadata scan missed
+(dep-version drift, license-check regressions, etc.).
+
+Historical dry-run for the leaf:
+`cargo publish -p wasmos-runtime-api --dry-run --allow-dirty`
+succeeded early in Phase 6.3 with 19 files packaged, 120.9KiB.
 
 ## Operator publish steps
 
 Assuming crates.io account has (or acquires) the `wasmos-*` namespace:
 
 ```bash
+# 0. Dev-time sanity — every candidate manifest is publish-ready.
+just publish-check
+
 # 1. Login (once)
 cargo login <token>
 
-# 2. Publish in dep order
+# 2. Publish in dep order. Between each publish, cargo needs
+#    ~30s for the crates.io index to update before the next
+#    dry-run can resolve.
+cargo publish -p wasmos-runtime-api-macros --dry-run
+cargo publish -p wasmos-runtime-api-macros
+
+cargo publish -p wasmos-runtime-api --dry-run
 cargo publish -p wasmos-runtime-api
+
+cargo publish -p wasmos-runtime-conformance --dry-run
 cargo publish -p wasmos-runtime-conformance
+
+cargo publish -p wasmos-runtime-wasmtime-v48 --dry-run
 cargo publish -p wasmos-runtime-wasmtime-v48
+
+cargo publish -p wasmos-runtime-wasmtime-edge --dry-run
 cargo publish -p wasmos-runtime-wasmtime-edge
+
+cargo publish -p wasmos-runtime-select --dry-run
 cargo publish -p wasmos-runtime-select
+
 # Optional:
+cargo publish -p wasmos-runtime-differential --dry-run
 cargo publish -p wasmos-runtime-differential
 ```
 

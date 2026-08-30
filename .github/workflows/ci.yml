@@ -185,6 +185,11 @@ jobs:
         uses: cargo-bins/cargo-binstall@main
       - name: Install cargo-component
         run: cargo binstall --no-confirm --force cargo-component@0.21.1
+      - name: Install just
+        # Used by the `Publish-metadata pre-flight` step below —
+        # keeps CI DRY with the local `just publish-check` a dev
+        # runs before pushing.
+        uses: taiki-e/install-action@just
       - name: Build the Phase-3b fixture
         run: cargo component build --release --manifest-path runtime/fixtures/Cargo.toml
       - name: Conformance — LTS wasmtime (v48)
@@ -206,6 +211,12 @@ jobs:
         # Same source as the v48 example (byte-for-byte); asserts the
         # public API is stable across adapters.
         run: cargo run -p wasmos-runtime-wasmtime-edge --example girder_shape
+      - name: Publish-metadata pre-flight
+        # Catches accidental `publish = false` on a publish-candidate
+        # + missing license/repository/description/keywords/categories
+        # BEFORE the operator runs a real `cargo publish`. See
+        # `docs/design/runtime-abstraction/publish-to-crates-io.md`.
+        run: just publish-check
 
   build-guests:
     name: build-guests (${{ matrix.crate }})

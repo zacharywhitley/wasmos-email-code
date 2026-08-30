@@ -253,6 +253,39 @@ girder-shape-example:
     cargo run -p wasmos-runtime-wasmtime-edge --example girder_shape
     @echo "==> girder-shape example: both adapters PASSED"
 
+# Pre-publish sanity check for the ADR-0029 §6.3 runtime crates.
+# Catches metadata regressions BEFORE the operator runs
+# `cargo publish -p <crate>` for real. Two layers:
+#
+#   1. `cargo package --allow-dirty --no-verify -p wasmos-runtime-api-macros`
+#      — the leaf crate has no wasmos path deps, so cargo can build
+#      the .crate tarball end-to-end today.
+#   2. Metadata scan for the other 5 crates — greps each Cargo.toml
+#      for the required publish-ready fields (license, repository,
+#      description, keywords, categories, no `publish = false`).
+#      A full cargo package on these needs upstream wasmos crates
+#      to actually be on crates.io first (path-dep resolution
+#      constraint), so the scan is what catches regressions at
+#      dev time; the real cargo package runs at publish time
+#      per-crate as the operator advances the dep chain.
+#
+# Runs in seconds; safe to invoke on every PR touching a
+# publish-candidate Cargo.toml. Zero network calls in the metadata
+# scan; the leaf cargo package hits crates.io index once.
+publish-check:
+    @echo "==> Layer 1: cargo package on the leaf (api-macros)"
+    cargo package --allow-dirty --no-verify -p wasmos-runtime-api-macros
+    @echo ""
+    @echo "==> Layer 2: publish-metadata scan on the other 5 crates"
+    @scripts/publish-metadata-scan.sh \
+        runtime/api/Cargo.toml \
+        runtime/conformance/Cargo.toml \
+        runtime/wasmtime/v48/Cargo.toml \
+        runtime/wasmtime/edge/Cargo.toml \
+        runtime/selector/Cargo.toml
+    @echo ""
+    @echo "==> publish-check: all 6 publish-candidate crates PASSED"
+
 # Clean the adapter's build artefacts only (leaves the rest of the
 # workspace's target dir alone).
 clean-adapter-wasm-cm:
