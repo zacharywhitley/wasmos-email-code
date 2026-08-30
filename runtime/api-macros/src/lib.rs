@@ -15,8 +15,8 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::spanned::Spanned;
 use syn::{
-    parse_macro_input, Attribute, Expr, ExprLit, GenericArgument, ImplItem, ItemImpl, Lit, LitStr,
-    Meta, PathArguments, ReturnType, Type,
+    parse_macro_input, Attribute, Data, DeriveInput, Expr, ExprLit, Fields, GenericArgument,
+    ImplItem, ItemImpl, Lit, LitStr, Meta, PathArguments, ReturnType, Type,
 };
 
 /// `#[host_iface]` — attribute macro on an `impl Foo { ... }` block
@@ -120,12 +120,57 @@ use syn::{
 ///     emitting a clean arity-mismatch or variant-mismatch error
 ///     if the guest calls with wrong shape.
 ///
-/// Supported arg types: same set as returns above — `Value`,
+/// Supported arg types (Phase 6.7.b + 6.7.c + 6.7.d.1): `Value`,
 /// primitives (`bool`, `i8`-`i64`, `u8`-`u64`, `f32`, `f64`, `char`,
 /// `String`), `Option<T>` for the same T, `Vec<u8>` (from
-/// `Value::Bytes`), `Vec<primitive>` (from `Value::List`). Nested
-/// containers and custom types are compile errors naming the
-/// offending type.
+/// `Value::Bytes`), `Vec<primitive>` (from `Value::List`), and any
+/// **custom type that implements
+/// [`WitEnum`](wasmos_runtime_api::WitEnum)** — usually via
+/// `#[derive(WitEnum)]`.
+///
+/// ## Custom types via `WitEnum` (Phase 6.7.d.1)
+///
+/// The classifier's fallback for an unknown type name is to assume
+/// it implements `WitEnum`. The generated code emits
+/// `<T as WitEnum>::from_value(v)?` for args and
+/// `<T as WitEnum>::to_value(&v)` for returns. If the type does
+/// NOT implement WitEnum, rustc surfaces a clean "trait bound not
+/// satisfied" at the generated call site (serde-per-field style —
+/// the diagnostic lives at the type name, not deep in generated
+/// tokens).
+///
+/// Consumers who want a Rust `enum` to lift/lower cleanly:
+///
+/// ```rust,ignore
+/// use wasmos_runtime_api::{host_iface, WitEnum};
+///
+/// #[derive(WitEnum)]
+/// pub enum Loglevel {
+///     Debug,   // WIT name "debug" (auto-kebab from Rust)
+///     Info,
+///     Warn,
+///     Error,
+///     #[wit_variant("panic")]  // explicit override
+///     Fatal,
+/// }
+///
+/// #[host_iface]
+/// impl LoggingHost {
+///     async fn log(
+///         &self,
+///         _ctx: &mut HostCallContext<'_>,
+///         level: Loglevel,       // ← macro emits WitEnum lift
+///         message: String,
+///     ) -> RuntimeResult<()> {
+///         // ...
+///         Ok(())
+///     }
+/// }
+/// ```
+///
+/// Nested containers (`Option<Vec<T>>` etc.) remain out of scope
+/// and error cleanly at the classifier — nesting doesn't reach the
+/// WitEnum fallback.
 ///
 /// Example:
 ///
@@ -349,8 +394,13 @@ fn extract_method_override(attrs: &[Attribute]) -> syn::Result<Option<String>> {
 
 /// Categorised shape of a method's declared return type. Phase 6.7.a
 /// added primitive + unit + Value; Phase 6.7.c adds one-level
-/// containers (Option, Vec, Vec<u8>=Bytes).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// containers (Option, Vec, Vec<u8>=Bytes). Phase 6.7.d.1 adds
+/// Custom for types that implement [`wasmos_runtime_api::WitEnum`].
+///
+/// Not `PartialEq` because `Custom` carries a full syn::Type token
+/// stream. Unit tests use pattern matching + helper predicates
+/// (`is_primitive_named(...)`, etc.) instead of `assert_eq!`.
+#[derive(Debug, Clone)]
 enum ReturnShape {
     /// `Vec<Value>` — passthrough, no wrapping. Matches HostCall's
     /// native return type.
@@ -374,6 +424,14 @@ enum ReturnShape {
     /// `Vec<Value>` is [`ReturnShape::Passthrough`] instead (matches
     /// HostCall's native return type; see the pre-6.7.c behavior).
     VecOfPrimitive(&'static str),
+    /// A custom (unknown-to-classifier) return type — assumed to
+    /// implement [`wasmos_runtime_api::WitEnum`]. Emits
+    /// `<T as WitEnum>::to_value(&v)`. Phase 6.7.d.1. If the type
+    /// does NOT implement WitEnum, rustc surfaces a clean
+    /// "trait bound not satisfied" at the generated call site.
+    /// The stored `TokenStream2` is the full type path so
+    /// `mod::Foo` returns lower correctly.
+    Custom(TokenStream2),
 }
 
 /// Produce the wrapping expression that turns a
@@ -435,6 +493,15 @@ fn wrap_expr_for_return(output: &ReturnType) -> Result<TokenStream2, String> {
                 ])
             }
         }
+        // Phase 6.7.d.1 — custom type via WitEnum bridge. Emits a
+        // trait-qualified call so a non-WitEnum type surfaces as a
+        // clean "trait bound not satisfied" from rustc rather than
+        // a mysterious method-not-found.
+        ReturnShape::Custom(ty) => quote! {
+            __result.map(|__v| ::std::vec![
+                <#ty as ::wasmos_runtime_api::WitEnum>::to_value(&__v)
+            ])
+        },
     })
 }
 
@@ -553,13 +620,11 @@ fn classify_ok_type(ty: &Type) -> Result<ReturnShape, String> {
         return Ok(ReturnShape::Primitive(v));
     }
 
-    Err(format!(
-        "#[host_iface]: return type `RuntimeResult<{name}>` is not auto-wrappable. \
-         Supported shapes: Vec<Value> (passthrough), (), Value, primitives \
-         (bool, i8-i64, u8-u64, f32, f64, char, String), Option<T> for the same \
-         T set, Vec<u8> (→ Bytes), and Vec<primitive> (→ List). Wrap manually \
-         into Vec<Value> for other types."
-    ))
+    // Phase 6.7.d.1 — fall through to Custom, assuming the type
+    // impls WitEnum. rustc surfaces a "WitEnum not implemented for
+    // T" error at the generated call site if the assumption is
+    // wrong (serde-style per-field trait-bound feedback).
+    Ok(ReturnShape::Custom(quote! { #ty }))
 }
 
 /// Classify `Vec<T>` in return position. Three cases:
@@ -672,12 +737,14 @@ fn classify_primitive_name(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Categorised shape of a fn arg (Phase 6.7.b + 6.7.c).
+/// Categorised shape of a fn arg (Phase 6.7.b + 6.7.c + 6.7.d.1).
 /// Note: the legacy `Vec<Value>` passthrough is short-circuited
 /// before this enum is consulted (see [`build_arg_lifts`]) — a
 /// `Vec<Value>` arg in the wrong position is caught by
 /// [`classify_arg_type`] as an error.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Not `PartialEq` — see the note on [`ReturnShape`].
+#[derive(Debug, Clone)]
 enum ArgShape {
     /// `Value` — one positional Value moved out of `args`.
     Value,
@@ -696,6 +763,13 @@ enum ArgShape {
     /// `Value::List(vs)` → `Vec<T>`, each element expected to be the
     /// matching Value variant.
     VecOfPrimitive(&'static str),
+    /// A custom (unknown-to-classifier) arg type — assumed to
+    /// implement [`wasmos_runtime_api::WitEnum`]. Emits
+    /// `<T as WitEnum>::from_value(v)?`. Phase 6.7.d.1. If the
+    /// type does NOT implement WitEnum, rustc surfaces a clean
+    /// "trait bound not satisfied" at the generated call site.
+    /// Stored `TokenStream2` is the full type path.
+    Custom(TokenStream2),
 }
 
 /// Build the arg-lifting preamble + call-args expression for one
@@ -873,13 +947,10 @@ fn classify_arg_type(ty: &Type) -> Result<ArgShape, String> {
     if let Some(v) = classify_primitive_name(&name) {
         return Ok(ArgShape::Primitive(v));
     }
-    Err(format!(
-        "#[host_iface]: arg type `{name}` is not auto-liftable. Supported: Value, \
-         primitives (bool, i8-i64, u8-u64, f32, f64, char, String), Option<T> for \
-         the same T set, Vec<u8> (from Value::Bytes), and Vec<primitive> (from \
-         Value::List). Fall back to a single `Vec<Value>` arg for shapes not \
-         yet auto-lifted."
-    ))
+    // Phase 6.7.d.1 — fall through to Custom, assuming the type
+    // impls WitEnum. See ReturnShape::Custom for the failure-mode
+    // rationale.
+    Ok(ArgShape::Custom(quote! { #ty }))
 }
 
 /// Classify `Vec<T>` in arg position.
@@ -1111,6 +1182,21 @@ fn arg_lift_expr(
                 };
             }
         }
+        // Phase 6.7.d.1 — custom type via WitEnum bridge. The
+        // WitEnum::from_value implementation is responsible for
+        // producing a diagnostic naming its type + the variant it
+        // couldn't lift; we propagate that error via `?`. Any
+        // arg-position context (index + method) is not added here
+        // because WitEnum::from_value's own message already tells
+        // the story clearly; wrapping would duplicate the type
+        // name uselessly.
+        ArgShape::Custom(ty) => {
+            quote! {
+                let #bind_ident = <#ty as ::wasmos_runtime_api::WitEnum>::from_value(
+                    __iter.next().expect("arity"),
+                )?;
+            }
+        }
     }
 }
 
@@ -1122,6 +1208,222 @@ fn arg_lift_expr(
 /// `#[method("...")]` overrides.
 fn kebab_case(snake: &str) -> String {
     snake.replace('_', "-")
+}
+
+/// Convert a Rust `PascalCase` variant name to `kebab-case` for WIT
+/// enum-variant naming (`DebugInfo` → `"debug-info"`). Phase 6.7.d.1.
+///
+/// The convention matches wit-bindgen's variant-naming rule: split
+/// on uppercase-boundary + digit-boundary, lower-case each token,
+/// join with `-`. Consecutive uppercase (e.g. `HTTPServer`) collapse
+/// to a single token boundary. Override per-variant via
+/// `#[wit_variant("...")]` when the WIT name doesn't follow this
+/// convention.
+fn pascal_to_kebab(pascal: &str) -> String {
+    let mut out = String::with_capacity(pascal.len() + 4);
+    let chars: Vec<char> = pascal.chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
+        if i > 0 && ch.is_uppercase() {
+            let prev = chars[i - 1];
+            let next = chars.get(i + 1).copied();
+            // Boundary if: prev was lowercase (or digit), OR prev
+            // was uppercase but next is lowercase (end of an
+            // acronym; `HTTPServer` → `http-server`).
+            let prev_lower_or_digit = prev.is_lowercase() || prev.is_ascii_digit();
+            let end_of_acronym = prev.is_uppercase() && next.is_some_and(|c| c.is_lowercase());
+            if prev_lower_or_digit || end_of_acronym {
+                out.push('-');
+            }
+        }
+        out.extend(ch.to_lowercase());
+    }
+    out
+}
+
+/// `#[derive(WitEnum)]` — proc-macro derive that implements
+/// [`wasmos_runtime_api::WitEnum`] for a Rust `enum` whose variants
+/// are all unit variants (no data). Phase 6.7.d.1.
+///
+/// The generated `to_value` maps each variant to `Value::Enum(name)`
+/// where `name` is the variant's kebab-cased Rust name; override
+/// per variant with `#[wit_variant("...")]`. The generated
+/// `from_value` accepts `Value::Enum(name)` and dispatches by string
+/// match; wrong `Value` variant or unknown enum name surface as
+/// clean `RuntimeError::msg` messages naming the offending value +
+/// the expected set.
+///
+/// ## Example
+///
+/// ```rust,ignore
+/// use wasmos_runtime_api::{Value, WitEnum};
+///
+/// #[derive(Debug, PartialEq, WitEnum)]
+/// pub enum Loglevel {
+///     Debug,
+///     Info,
+///     Warn,
+///     Error,
+///     #[wit_variant("panic")]                 // override for a WIT
+///     Fatal,                                   // name that doesn't
+/// }                                            // kebab from Rust name
+///
+/// assert_eq!(Loglevel::Info.to_value(), Value::Enum("info".to_string()));
+/// assert_eq!(
+///     Loglevel::from_value(Value::Enum("panic".into())).unwrap(),
+///     Loglevel::Fatal,
+/// );
+/// ```
+///
+/// ## Rejections
+///
+/// The derive is only valid on `enum` types whose variants are all
+/// unit variants. Applying it to a struct, or an enum with a
+/// tuple-/struct-shaped variant, produces a clean compile error
+/// naming what's unsupported.
+#[proc_macro_derive(WitEnum, attributes(wit_variant))]
+pub fn derive_wit_enum(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match expand_wit_enum(input) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+fn expand_wit_enum(input: DeriveInput) -> syn::Result<TokenStream2> {
+    let type_ident = &input.ident;
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    let Data::Enum(data_enum) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            &input,
+            "#[derive(WitEnum)] is only valid on `enum` types — WIT `enum` \
+             maps 1:1 to a Rust enum with unit-only variants.",
+        ));
+    };
+
+    // Walk variants: collect (Ident, wit_name) pairs. Reject any
+    // variant with a tuple- or struct-shaped payload.
+    let mut arms: Vec<(syn::Ident, String)> = Vec::with_capacity(data_enum.variants.len());
+    for variant in &data_enum.variants {
+        if !matches!(variant.fields, Fields::Unit) {
+            return Err(syn::Error::new_spanned(
+                &variant.ident,
+                "#[derive(WitEnum)] requires every variant to be a unit variant — \
+                 WIT `enum` variants carry no data. Use `#[derive(WitVariant)]` \
+                 (Phase 6.7.d.2, not yet landed) for a WIT `variant` type with \
+                 typed payloads.",
+            ));
+        }
+        let wit_name = match extract_wit_variant_override(&variant.attrs)? {
+            Some(explicit) => explicit,
+            None => pascal_to_kebab(&variant.ident.to_string()),
+        };
+        arms.push((variant.ident.clone(), wit_name));
+    }
+
+    if arms.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "#[derive(WitEnum)] on an empty enum has no valid `from_value` \
+             implementation (nothing to lift into) — either add variants or \
+             drop the derive.",
+        ));
+    }
+
+    // Build the two match arms + the expected-set slice.
+    let to_value_arms = arms.iter().map(|(ident, wit)| {
+        quote! {
+            Self::#ident => ::wasmos_runtime_api::Value::Enum(
+                ::std::string::String::from(#wit)
+            ),
+        }
+    });
+    let from_value_arms = arms.iter().map(|(ident, wit)| {
+        quote! {
+            #wit => ::std::result::Result::Ok(Self::#ident),
+        }
+    });
+    let expected_names: Vec<&str> = arms.iter().map(|(_, wit)| wit.as_str()).collect();
+    let type_name_lit = type_ident.to_string();
+
+    let expanded = quote! {
+        impl #impl_generics ::wasmos_runtime_api::WitEnum for #type_ident #ty_generics
+        #where_clause
+        {
+            fn from_value(
+                __value: ::wasmos_runtime_api::Value,
+            ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
+                let ::wasmos_runtime_api::Value::Enum(__name) = __value else {
+                    return ::std::result::Result::Err(
+                        ::wasmos_runtime_api::wit_enum::wit_enum_not_enum(
+                            #type_name_lit,
+                            &__value,
+                        )
+                    );
+                };
+                match __name.as_str() {
+                    #(#from_value_arms)*
+                    __other => ::std::result::Result::Err(
+                        ::wasmos_runtime_api::wit_enum::wit_enum_unknown_variant(
+                            #type_name_lit,
+                            __other,
+                            &[#(#expected_names),*],
+                        )
+                    ),
+                }
+            }
+
+            fn to_value(&self) -> ::wasmos_runtime_api::Value {
+                match self {
+                    #(#to_value_arms)*
+                }
+            }
+        }
+    };
+    Ok(expanded)
+}
+
+/// Extract the `#[wit_variant("...")]` override on an enum variant,
+/// if present. Symmetric to `extract_method_override` for `#[method]`.
+fn extract_wit_variant_override(attrs: &[Attribute]) -> syn::Result<Option<String>> {
+    let mut found: Option<String> = None;
+    for attr in attrs {
+        if !attr.path().is_ident("wit_variant") {
+            continue;
+        }
+        if found.is_some() {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "#[wit_variant(\"...\")] specified more than once on the same variant",
+            ));
+        }
+        let name: LitStr = match &attr.meta {
+            Meta::List(list) => syn::parse2(list.tokens.clone()).map_err(|e| {
+                syn::Error::new(
+                    list.span(),
+                    format!("#[wit_variant(...)] expected a string literal: {e}"),
+                )
+            })?,
+            Meta::NameValue(nv) => match &nv.value {
+                Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => s.clone(),
+                _ => {
+                    return Err(syn::Error::new_spanned(
+                        &nv.value,
+                        "#[wit_variant = \"...\"] expected a string literal",
+                    ));
+                }
+            },
+            Meta::Path(_) => {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "#[wit_variant] requires a value: use \
+                     #[wit_variant(\"name\")] or #[wit_variant = \"name\"]",
+                ));
+            }
+        };
+        found = Some(name.value());
+    }
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -1149,38 +1451,77 @@ mod tests {
         assert_eq!(kebab_case("_foo"), "-foo");
     }
 
+    // Phase 6.7.d.1 — pascal-to-kebab for WitEnum variant naming.
+
+    #[test]
+    fn pascal_kebab_single_word() {
+        assert_eq!(pascal_to_kebab("Debug"), "debug");
+    }
+
+    #[test]
+    fn pascal_kebab_two_words() {
+        assert_eq!(pascal_to_kebab("DebugInfo"), "debug-info");
+    }
+
+    #[test]
+    fn pascal_kebab_three_words() {
+        assert_eq!(pascal_to_kebab("ThreeWordVariant"), "three-word-variant");
+    }
+
+    #[test]
+    fn pascal_kebab_leading_uppercase_run_treated_as_acronym() {
+        // Common WIT-side rendering: `HTTPServer` → `http-server`
+        // (acronym boundary detected by "prev upper + next lower").
+        assert_eq!(pascal_to_kebab("HTTPServer"), "http-server");
+    }
+
+    #[test]
+    fn pascal_kebab_lower_upper_digit_boundary() {
+        assert_eq!(pascal_to_kebab("V2Endpoint"), "v2-endpoint");
+    }
+
     fn classify_from_str(rust_output: &str) -> Result<ReturnShape, String> {
         let output: syn::ReturnType = syn::parse_str(rust_output)
             .unwrap_or_else(|e| panic!("test wrote invalid return type {rust_output:?}: {e}"));
         classify_return(&output)
     }
 
+    fn assert_matches(shape: &ReturnShape, predicate: impl Fn(&ReturnShape) -> bool, label: &str) {
+        assert!(
+            predicate(shape),
+            "expected {label}, got {shape:?}"
+        );
+    }
+
     #[test]
     fn classify_passthrough_vec_value() {
-        assert_eq!(
-            classify_from_str("-> RuntimeResult<Vec<Value>>").unwrap(),
-            ReturnShape::Passthrough
+        assert_matches(
+            &classify_from_str("-> RuntimeResult<Vec<Value>>").unwrap(),
+            |s| matches!(s, ReturnShape::Passthrough),
+            "Passthrough",
         );
-        // Path-qualified form is also OK.
-        assert_eq!(
-            classify_from_str("-> Result<Vec<Value>, RuntimeError>").unwrap(),
-            ReturnShape::Passthrough
+        assert_matches(
+            &classify_from_str("-> Result<Vec<Value>, RuntimeError>").unwrap(),
+            |s| matches!(s, ReturnShape::Passthrough),
+            "Passthrough (path-qualified)",
         );
     }
 
     #[test]
     fn classify_unit() {
-        assert_eq!(
-            classify_from_str("-> RuntimeResult<()>").unwrap(),
-            ReturnShape::Unit
+        assert_matches(
+            &classify_from_str("-> RuntimeResult<()>").unwrap(),
+            |s| matches!(s, ReturnShape::Unit),
+            "Unit",
         );
     }
 
     #[test]
     fn classify_value() {
-        assert_eq!(
-            classify_from_str("-> RuntimeResult<Value>").unwrap(),
-            ReturnShape::Value
+        assert_matches(
+            &classify_from_str("-> RuntimeResult<Value>").unwrap(),
+            |s| matches!(s, ReturnShape::Value),
+            "Value",
         );
     }
 
@@ -1202,10 +1543,10 @@ mod tests {
             ("String", "String"),
         ] {
             let source = format!("-> RuntimeResult<{rust_ty}>");
-            assert_eq!(
-                classify_from_str(&source).unwrap(),
-                ReturnShape::Primitive(variant),
-                "primitive {rust_ty:?} did not map to Value::{variant}"
+            let shape = classify_from_str(&source).unwrap();
+            assert!(
+                matches!(&shape, ReturnShape::Primitive(v) if *v == variant),
+                "primitive {rust_ty:?} did not map to Value::{variant}, got {shape:?}"
             );
         }
     }
@@ -1224,10 +1565,9 @@ mod tests {
 
     #[test]
     fn classify_vec_of_non_primitive_rejected() {
-        // Phase 6.7.a rejected Vec<u32> outright; Phase 6.7.c accepts
-        // it as VecOfPrimitive(U32). This test guards against a
-        // truly-unsupported Vec<T> — a custom type with no primitive
-        // mapping.
+        // Vec<T> for a custom T (not primitive, not Value, not u8)
+        // still errors — Custom fallback only applies to bare types,
+        // not Vec<CustomType>.
         let err = classify_from_str("-> RuntimeResult<Vec<MyType>>").unwrap_err();
         assert!(
             err.contains("MyType") || err.contains("not supported"),
@@ -1236,9 +1576,16 @@ mod tests {
     }
 
     #[test]
-    fn classify_unknown_primitive_rejected() {
-        let err = classify_from_str("-> RuntimeResult<MyCustomType>").unwrap_err();
-        assert!(err.contains("MyCustomType"), "err: {err}");
+    fn classify_unknown_type_falls_through_to_custom_wit_enum() {
+        // Phase 6.7.d.1 — an unknown type name is treated as
+        // `Custom(TokenStream)` and the codegen emits a WitEnum
+        // trait-qualified call; failure to impl WitEnum is a
+        // rustc-side error at the generated call site.
+        let shape = classify_from_str("-> RuntimeResult<MyCustomType>").unwrap();
+        assert!(
+            matches!(shape, ReturnShape::Custom(_)),
+            "expected Custom for unknown type, got {shape:?}"
+        );
     }
 
     #[test]
@@ -1251,9 +1598,10 @@ mod tests {
 
     #[test]
     fn classify_option_value() {
-        assert_eq!(
-            classify_from_str("-> RuntimeResult<Option<Value>>").unwrap(),
-            ReturnShape::OptionValue
+        assert_matches(
+            &classify_from_str("-> RuntimeResult<Option<Value>>").unwrap(),
+            |s| matches!(s, ReturnShape::OptionValue),
+            "OptionValue",
         );
     }
 
@@ -1266,20 +1614,20 @@ mod tests {
             ("String", "String"),
         ] {
             let source = format!("-> RuntimeResult<Option<{rust_ty}>>");
-            assert_eq!(
-                classify_from_str(&source).unwrap(),
-                ReturnShape::OptionPrimitive(variant),
-                "Option<{rust_ty}> did not map to OptionPrimitive({variant})"
+            let shape = classify_from_str(&source).unwrap();
+            assert!(
+                matches!(&shape, ReturnShape::OptionPrimitive(v) if *v == variant),
+                "Option<{rust_ty}> did not map to OptionPrimitive({variant}), got {shape:?}"
             );
         }
     }
 
     #[test]
     fn classify_vec_u8_is_bytes_not_list() {
-        assert_eq!(
-            classify_from_str("-> RuntimeResult<Vec<u8>>").unwrap(),
-            ReturnShape::Bytes,
-            "Vec<u8> must short-circuit to Bytes, not fall through to VecOfPrimitive(U8)"
+        assert_matches(
+            &classify_from_str("-> RuntimeResult<Vec<u8>>").unwrap(),
+            |s| matches!(s, ReturnShape::Bytes),
+            "Bytes (Vec<u8> must short-circuit, not fall through to VecOfPrimitive(U8))",
         );
     }
 
@@ -1292,21 +1640,20 @@ mod tests {
             ("bool", "Bool"),
         ] {
             let source = format!("-> RuntimeResult<Vec<{rust_ty}>>");
-            assert_eq!(
-                classify_from_str(&source).unwrap(),
-                ReturnShape::VecOfPrimitive(variant),
-                "Vec<{rust_ty}> did not map to VecOfPrimitive({variant})"
+            let shape = classify_from_str(&source).unwrap();
+            assert!(
+                matches!(&shape, ReturnShape::VecOfPrimitive(v) if *v == variant),
+                "Vec<{rust_ty}> did not map to VecOfPrimitive({variant}), got {shape:?}"
             );
         }
     }
 
     #[test]
     fn classify_vec_value_still_passthrough() {
-        // Backward-compat: Phase 6.7.a's Vec<Value> passthrough
-        // must survive the 6.7.c container additions.
-        assert_eq!(
-            classify_from_str("-> RuntimeResult<Vec<Value>>").unwrap(),
-            ReturnShape::Passthrough
+        assert_matches(
+            &classify_from_str("-> RuntimeResult<Vec<Value>>").unwrap(),
+            |s| matches!(s, ReturnShape::Passthrough),
+            "Passthrough (Phase 6.7.a Vec<Value> compat)",
         );
     }
 
@@ -1322,7 +1669,11 @@ mod tests {
     }
 
     #[test]
-    fn classify_option_of_unknown_rejected() {
+    fn classify_option_of_unknown_still_rejected_at_inner() {
+        // Option<T> for unknown T is still rejected at the inner
+        // classifier — Option only accepts primitives or Value at
+        // the T slot. Custom types must appear at top level (not
+        // nested) to reach the WitEnum fallback.
         let err = classify_from_str("-> RuntimeResult<Option<MyType>>").unwrap_err();
         assert!(err.contains("MyType"), "err: {err}");
     }
