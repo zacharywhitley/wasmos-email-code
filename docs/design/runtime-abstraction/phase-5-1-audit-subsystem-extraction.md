@@ -1,7 +1,7 @@
 # Phase 5.1 — audit subsystem extraction (`wasmos-audit-boot`, `wasmos-audit-secure-log`)
 
 **Status:** design landed 2026-08-28. Execution deferred to a concrete embedder-demand trigger (per Phase 4.8's escape-hatch discipline).
-**Preceded by:** [Phase 4.2 transitive-consumer coupling inventory](./inventory-phase-4-transitive-consumers.md), [Phase 4.3 SqlService extraction](./phase-4-3-sql-service-extraction.md), [Phase 4.5 wasmos-daemon reclassification](../adr/ADR-0029-runtime-abstraction-wasmtime-versioning.md).
+**Preceded by:** [Phase 4.2 transitive-consumer coupling inventory](./inventory-phase-4-transitive-consumers.md), [Phase 4.3 SqlService extraction](./phase-4-3-sql-service-extraction.md), [Phase 4.5 wasmos-daemon reclassification](../../adr/ADR-0029-runtime-abstraction-wasmtime-versioning.md).
 
 ## Why this is a Phase 5 not a Phase 4
 

@@ -287,6 +287,21 @@ doc:
 doc-open: doc
     cargo doc --no-deps -p wasmos-runtime-api --open
 
+# Markdown link-check for the runtime-abstraction design docs +
+# ADR-0029. Verifies every `[text](path.md)` reference resolves
+# to an existing file (anchor part stripped before the test).
+# External URLs skipped (network-flaky); reference-style links
+# not supported (the runtime-abstraction docs use only inline
+# links). Fails-fast on the first broken link.
+#
+# Prior manual check missed two `../adr/...` links that resolved
+# to `docs/design/adr/` (which doesn't exist) instead of
+# `docs/adr/` — this recipe catches the class.
+doc-md-check:
+    scripts/md-link-check.sh \
+        docs/design/runtime-abstraction/*.md \
+        docs/adr/ADR-0029-*.md
+
 # Pre-publish sanity check for the ADR-0029 §6.3 runtime crates.
 # Catches metadata regressions BEFORE the operator runs
 # `cargo publish -p <crate>` for real. Two layers:

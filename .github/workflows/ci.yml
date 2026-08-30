@@ -232,6 +232,14 @@ jobs:
         # (see `just doc`). Catches silent doc rot from renamed /
         # removed types before consumers see it.
         run: just doc
+      - name: Markdown link-check — runtime-abstraction docs
+        # Verifies `[text](path.md)` cross-references in the
+        # runtime-abstraction design docs + ADR-0029 all
+        # resolve to real files. Caught two `../adr/…` links at
+        # the wrong `..` depth on landing (paths that resolved to
+        # docs/design/adr/ instead of docs/adr/); the CI gate
+        # keeps the class from recurring.
+        run: just doc-md-check
 
   build-guests:
     name: build-guests (${{ matrix.crate }})

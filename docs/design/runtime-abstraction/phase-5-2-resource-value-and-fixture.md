@@ -1,7 +1,7 @@
 # Phase 5.2 — `Value::Resource` API growth + resource fixture
 
 **Status:** design landed 2026-08-28. Execution deferred to a concrete workload trigger (per Phase 4-preflight's "resource-carrying Value variant is deferred until a workload asks" discipline).
-**Preceded by:** [Phase 3b positive-path fixture landing](../adr/ADR-0029-runtime-abstraction-wasmtime-versioning.md) — Phase 3b closed primitive + compound Value coverage; only `Value::Resource` remains uncovered.
+**Preceded by:** [Phase 3b positive-path fixture landing](../../adr/ADR-0029-runtime-abstraction-wasmtime-versioning.md) — Phase 3b closed primitive + compound Value coverage; only `Value::Resource` remains uncovered.
 
 ## The gap
 

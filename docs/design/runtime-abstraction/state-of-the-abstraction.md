@@ -348,6 +348,10 @@ Documented in the ADR discipline note.
   `[SomeType]` intra-doc links that silently rot.
 - `just doc-open` — same, then opens the api crate's rustdoc
   index in the local browser.
+- `just doc-md-check` — markdown link-check for the
+  runtime-abstraction design docs + ADR-0029. Verifies every
+  inline `[text]` `(path.md)` reference resolves to a real
+  file. CI-gated.
 
 ## Ready-to-execute next sessions
 
