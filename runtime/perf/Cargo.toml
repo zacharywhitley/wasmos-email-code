@@ -12,11 +12,22 @@ publish      = false
 name = "perf-report"
 path = "src/main.rs"
 
+[features]
+# When enabled, `perf-report` also times the conformance suite
+# through the WAMR adapter (with its `wamr-sdk` feature on) and
+# adds a wasmtime-vs-WAMR cross-runtime delta section. Off by
+# default because building the WAMR C library needs CMake +
+# clang — same rationale as the equivalent `wamr` feature on the
+# differential crate.
+wamr = ["dep:wasmos-runtime-wamr", "wasmos-runtime-wamr/wamr-sdk"]
+
 [dependencies]
 wasmos-runtime-api          = { workspace = true }
 wasmos-runtime-conformance  = { workspace = true }
 wasmos-runtime-wasmtime-v48 = { workspace = true }
 wasmos-runtime-wasmtime-edge = { workspace = true }
+# Optional cross-runtime dep behind the `wamr` feature — see above.
+wasmos-runtime-wamr         = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 
 [lints]

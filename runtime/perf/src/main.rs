@@ -1,9 +1,11 @@
 //! Cross-adapter perf harness for the wasmos-runtime abstraction.
 //!
 //! Runs `wasmos_runtime_conformance::run_conformance` through each
-//! adapter (LTS wasmtime v48 + edge) N times, measures wall-clock
-//! per run via `std::time::Instant`, prints a comparison table
-//! with mean / min / max per adapter and the LTS-vs-edge delta.
+//! adapter (LTS wasmtime v48 + edge; also WAMR when the `wamr`
+//! feature is on) N times, measures wall-clock per run via
+//! `std::time::Instant`, prints a comparison table with mean /
+//! min / max per adapter and the LTS-vs-edge delta (plus a
+//! LTS-vs-WAMR cross-runtime delta with the WAMR feature on).
 //!
 //! ## Scope
 //!
@@ -17,7 +19,10 @@
 //! Not on every push (adds ~10-20s per adapter × N runs). Manual
 //! trigger via `just perf-report` before merging a change that
 //! touches the marshalling layer, the WitBridge blankets, or
-//! either adapter's instance/import machinery.
+//! either adapter's instance/import machinery. `cargo run
+//! --release -p wasmos-runtime-perf --features wamr` for the
+//! cross-runtime comparison — that adds ~30s of WAMR C-library
+//! build time on the first build.
 //!
 //! ## Motivating context
 //!
@@ -27,6 +32,18 @@
 //! the measurement machinery for that class of question — if the
 //! tvm-wasm migration surfaces a >10% regression, the numbers
 //! come from here.
+//!
+//! ## WAMR row (feature-gated)
+//!
+//! With `--features wamr`, the harness also runs the conformance
+//! suite through the WAMR adapter. WAMR is a partial-capability
+//! adapter (no CM, no wasi:p2, no `SharedMemoryImports`) — about
+//! 35 of the 55 checks skip cleanly with an "adapter doesn't
+//! declare the capability" message. This DOES mean WAMR's total
+//! suite time is not directly comparable to wasmtime's (WAMR does
+//! less work), so the harness reports the WAMR row separately
+//! and prints only the per-module deltas for modules where both
+//! adapters actually ran checks.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -35,6 +52,8 @@ use wasmos_runtime_api::RuntimeConfig;
 use wasmos_runtime_conformance::run_conformance_timed;
 use wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+#[cfg(feature = "wamr")]
+use wasmos_runtime_wamr::WamrRuntime;
 
 /// How many times to run the suite per adapter. 5 is enough for a
 /// stable mean without making the CLI feel slow; override via env
@@ -64,11 +83,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     print!("warm-up ...");
     time_v48_suite().await?;
     time_edge_suite().await?;
+    #[cfg(feature = "wamr")]
+    time_wamr_suite().await?;
     println!(" done");
     println!();
 
     let v48_runs = measure_adapter("wasmtime v48 (LTS)", runs, time_v48_suite).await?;
     let edge_runs = measure_adapter("wasmtime edge",       runs, time_edge_suite).await?;
+    #[cfg(feature = "wamr")]
+    let wamr_runs = measure_adapter("wamr",                runs, time_wamr_suite).await?;
 
     let v48_total: Vec<Duration> = v48_runs.iter().map(|r| r.total).collect();
     let edge_total: Vec<Duration> = edge_runs.iter().map(|r| r.total).collect();
@@ -78,6 +101,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // post-total-timing (see `run_conformance_timed` in
     // wasmos-runtime-conformance).
     print_module_summary(&v48_runs, &edge_runs);
+
+    // Cross-runtime section (WAMR): only when the feature is on.
+    #[cfg(feature = "wamr")]
+    {
+        let wamr_total: Vec<Duration> = wamr_runs.iter().map(|r| r.total).collect();
+        print_cross_runtime_summary(&v48_total, &wamr_total);
+        print_cross_runtime_module_summary(&v48_runs, &wamr_runs);
+    }
     Ok(())
 }
 
@@ -140,6 +171,26 @@ async fn time_edge_suite() -> Result<RunTiming, Box<dyn std::error::Error>> {
     assert!(
         report.all_passed(),
         "edge conformance suite has failures — fix those first ({} failed / {} skipped)",
+        report.failed_count(),
+        report.skipped_count(),
+    );
+    Ok(RunTiming { total, modules })
+}
+
+/// WAMR variant. Assertion is weaker than v48/edge: WAMR is a
+/// partial-capability adapter so ~35 of the 55 checks legitimately
+/// Skip (no CM, no wasi:p2, no `SharedMemoryImports`). We require
+/// zero FAILURES; skips are expected.
+#[cfg(feature = "wamr")]
+async fn time_wamr_suite() -> Result<RunTiming, Box<dyn std::error::Error>> {
+    let runtime = WamrRuntime::try_new()?;
+    let start = Instant::now();
+    let (report, modules) = run_conformance_timed(&runtime).await;
+    let total = start.elapsed();
+    assert_eq!(
+        report.failed_count(),
+        0,
+        "wamr conformance suite has failures — fix those first ({} failed / {} skipped)",
         report.failed_count(),
         report.skipped_count(),
     );
@@ -288,4 +339,108 @@ fn format_duration(d: Duration) -> String {
     } else {
         format!("{ms:.2}ms")
     }
+}
+
+// ---------------------------------------------------------------------------
+// Cross-runtime section — WAMR vs wasmtime v48 (feature-gated)
+// ---------------------------------------------------------------------------
+
+/// WAMR-vs-v48 total-time comparison. Framed as "cross-runtime"
+/// rather than "delta%" because the two adapters do materially
+/// different work — WAMR skips ~35 of the 55 conformance checks
+/// (no CM, no wasi:p2, no shared-memory imports), so raw
+/// total-time comparison compares apples to oranges. The report
+/// still shows both totals so a maintainer can see the shape.
+#[cfg(feature = "wamr")]
+fn print_cross_runtime_summary(v48: &[Duration], wamr: &[Duration]) {
+    println!();
+    println!("=========================================================");
+    println!("Cross-runtime — wasmtime v48 vs WAMR");
+    println!("{:<12}  {:>10}  {:>10}  {:>10}", "adapter", "min", "mean", "max");
+    println!("{}", "-".repeat(57));
+    print_row("v48 (LTS)", v48);
+    print_row("wamr",      wamr);
+    println!("{}", "-".repeat(57));
+    println!(
+        "NOTE: WAMR is a partial-capability adapter — ~35 of the 55 conformance\n\
+         checks Skip cleanly on WAMR (no CM, no wasi:p2, no shared-memory\n\
+         imports). Total-time comparison across adapters is therefore only\n\
+         directionally meaningful; the per-module table below only compares\n\
+         modules where WAMR actually ran checks."
+    );
+    println!();
+}
+
+/// Per-module cross-runtime table — filters to only the modules
+/// where WAMR actually ran (i.e. where WAMR's mean is
+/// non-trivial). Modules that WAMR skipped entirely wouldn't be
+/// on WAMR's side of the map; modules where WAMR ran a tiny
+/// fraction of the checks are still shown but flagged.
+#[cfg(feature = "wamr")]
+fn print_cross_runtime_module_summary(v48: &[RunTiming], wamr: &[RunTiming]) {
+    println!();
+    println!("=========================================================");
+    println!("Per-module means — WAMR vs v48 (only modules WAMR ran)");
+    println!("{:<28}  {:>10}  {:>10}  {:>10}", "module", "v48 mean", "wamr mean", "delta%");
+    println!("{}", "-".repeat(64));
+
+    let v48_means = aggregate_module_means(v48);
+    let wamr_means = aggregate_module_means(wamr);
+
+    // Only show modules where BOTH adapters spent time — filters
+    // out entirely-skipped modules on the WAMR side. A "trivial"
+    // WAMR timing (< 1ms) means WAMR ran the module but every
+    // check inside skipped, so the number is measurement noise;
+    // we still show it but mark those rows with `~` for
+    // "meaningless comparison."
+    let mut rows: Vec<(&'static str, Duration, Duration, f64, bool)> = wamr_means
+        .iter()
+        .filter_map(|(name, wamr_mean)| {
+            v48_means.get(name).map(|v48_mean| {
+                let delta_pct = if v48_mean.as_nanos() > 0 {
+                    ((wamr_mean.as_nanos() as f64 - v48_mean.as_nanos() as f64)
+                        / v48_mean.as_nanos() as f64)
+                        * 100.0
+                } else {
+                    0.0
+                };
+                let trivial = *wamr_mean < Duration::from_millis(1);
+                (*name, *v48_mean, *wamr_mean, delta_pct, trivial)
+            })
+        })
+        .collect();
+    // Sort by |delta_pct| desc (same convention as the LTS-vs-edge
+    // table) so the biggest surprise is at the top.
+    rows.sort_by(|a, b| {
+        b.3.abs().partial_cmp(&a.3.abs()).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    for (name, v48_m, wamr_m, delta_pct, trivial) in rows {
+        let sign = if delta_pct >= 0.0 { "+" } else { "" };
+        let marker = if trivial {
+            "~ "
+        } else if delta_pct.abs() > 100.0 && v48_m > Duration::from_millis(10) {
+            // WAMR being 2x+ slower (or faster!) on a substantive
+            // module is worth calling out — the interpreter is
+            // typically slower than wasmtime's JIT, but a huge
+            // divergence in one specific module suggests something
+            // pathological in the adapter or the check itself.
+            "!!"
+        } else {
+            "  "
+        };
+        println!(
+            "{marker} {:<25}  {:>10}  {:>10}  {:>9}",
+            name,
+            format_duration(v48_m),
+            format_duration(wamr_m),
+            format!("{sign}{:.1}%", delta_pct),
+        );
+    }
+    println!();
+    println!("~  marks modules where WAMR ran but every check skipped —");
+    println!("   the WAMR timing is just per-check-skip overhead, not real work.");
+    println!("!! marks substantive modules (>10ms v48 baseline) where WAMR");
+    println!("   diverges >100% from wasmtime — usually expected (interpreter");
+    println!("   vs JIT) but a huge outlier warrants a look.");
 }

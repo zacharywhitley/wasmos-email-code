@@ -402,35 +402,15 @@ Nice-to-have (not blocking, no consumer asking):
   ducklink's scale, but a dedicated `SyncHostCall` trait would
   eliminate the wrapper if a workload asked.
 
-## Runtime alternatives — designed for, not exercised
+## Non-wasmtime adapters
 
-- **WAMR adapter** — recon landed at
-  `phase-6-11-wamr-adapter-recon.md`. Three fundamental gaps
-  (no CM, no async, smaller Val taxonomy); recommends a
-  scoped core-Wasm-only MVP (~4-6 sessions) using the
-  capability-negotiation contract to declare "no CM" cleanly.
-  Zero wasmos-side changes needed for MVP. Both wasmos-side
-  doc / infra follow-ups the recon flagged have LANDED:
-  `ADAPTER_GUIDE.md` "sync adapter behind async trait"
-  section, and the dep-check pub-API scanner generalisation
-  (`scan_pub_leaks(crate_src, &[forbidden_prefixes])`, LANDED
-  2026-08-30 — see `wasmos-runtime-dep-check` entry above).
-  **Sessions 1 + 2 + 3 + 4 + 5 of the execution have LANDED**
-  as the `wasmos-runtime-wamr` crate + differential extension
-  (2026-08-30). Execution surfaced four real recon
-  corrections (SDK crate name; Gap 2 `!Send` architecture;
-  WAMR's load-time import resolution; the Session-4
-  "blocked on wamrx" analysis itself — wamrx does expose the
-  read/write half via `Instance::get_memory`, which the
-  recon missed — so Session 4 needed no unsafe + no FFI).
-  Session 5 additionally surfaced + fixed 5 real
-  conformance-suite + adapter bugs the wasmtime-only
-  inventory had missed. Session 4 also introduced a
-  finer-grained capability split (`WASMOS_SHARED_MEMORY`
-  vs new `WASMOS_SHARED_MEMORY_IMPORTS`) for the
-  wire-as-guest-import half WAMR can't provide. Session 6
-  (polish) has no known work items. See the crate entry
-  in "Runtime crates" above for the current shape.
+- **WAMR adapter** — LANDED 2026-08-30 as `wasmos-runtime-wamr`.
+  See the crate entry under "Runtime crates" for the shape +
+  `phase-6-11-wamr-adapter-recon.md` for the design + per-
+  session execution notes. Execution surfaced four real recon
+  corrections; the cross-runtime differential harness surfaced
+  + fixed 5 conformance-suite / adapter bugs the wasmtime-only
+  inventory had missed. Session 6 (polish) has no known work.
 - **Browser adapter** — a browser adapter (compile to wasm +
   shim) would validate the abstraction at a very different
   runtime surface. Speculative — no recon yet.
@@ -516,103 +496,91 @@ Documented in the ADR discipline note.
   inline `[text]` `(path.md)` reference resolves to a real
   file. CI-gated.
 - `just perf-report` — cross-adapter perf harness. Runs the
-  conformance suite through both adapters N times (default 5,
-  override via `WASMOS_PERF_RUNS`), prints mean/min/max +
-  LTS-vs-edge delta. Release build; ~10-20s per run × N × 2
-  adapters. Not CI-gated; manual trigger before merging
-  changes touching marshalling / WitBridge / import machinery.
+  conformance suite through both wasmtime adapters N times
+  (default 5, override via `WASMOS_PERF_RUNS`), prints
+  mean/min/max + LTS-vs-edge delta + per-module comparison.
+  Release build; ~10-20s per run × N × 2 adapters. Not
+  CI-gated; manual trigger before merging changes touching
+  marshalling / WitBridge / import machinery.
+- `cargo run --release -p wasmos-runtime-perf --features wamr`
+  — same harness with the WAMR adapter added as a third row.
+  Reports a WAMR-vs-v48 cross-runtime comparison section
+  (both a total-time note that flags the partial-capability
+  caveat, and a per-module table restricted to modules WAMR
+  actually ran). Adds ~30s of WAMR C-library build time on
+  the first build. Manual trigger; typically after a change
+  to the WAMR adapter or to the `CoreImports` / `SharedMemory`
+  path that affects both adapter families.
 
 ## Ready-to-execute next sessions
 
 Grouped by category. Within each, ordered by bounded-ness first.
 
-### Blocked on operator (publish)
+### Blocked on operator
 
-1. **Publish the runtime crates to crates.io** — six
-   `cargo publish -p ...` commands in dep order (see
-   `publish-to-crates-io.md`). Requires operator credentials +
-   namespace-ownership decision. Unblocks version-pinning for
-   every consumer. Dev + CI gates all in place
-   (`publish-check`, `quickstart-example`, `doc`, `doc-md-check`).
+- **Publish the runtime crates to crates.io** — six
+  `cargo publish -p ...` commands in dep order (see
+  `publish-to-crates-io.md`). Requires operator credentials +
+  namespace-ownership decision. Unblocks version-pinning for
+  every consumer. Dev + CI gates all in place
+  (`publish-check`, `quickstart-example`, `doc`, `doc-md-check`).
 
 ### Consumer-side migrations (peer-team schedules)
 
-2. **Phase 6.2.d.2 execution** — ducklink `ExtensionStoreState`
-   migration. Wasmos-side primitives + macros complete;
-   estimated 2-3 sessions of consumer-side refactor. See
-   `phase-6-2-d-2-recon.md`.
-3. **Phase 6.2.d.3** — ducklink `DotcmdState` migration
-   (similar shape to 6.2.d.2).
-4. **Phase 6.2.e** — sqlink async migration.
-5. **Girder consumer-side migration** — per
-   `phase-6-5-girder-migration-guide.md`.
-6. **Phase 6.8 execution** — wasm-cm D1 wasmos-backed
-   provider. See `phase-6-8-wasm-cm-recon.md`; 7-9 sessions
-   on wasm-cm side, no wasmos-side work required.
-7. **Phase 6.9 execution** — tvm-wasm D2 in-place rewrite.
-   See `phase-6-9-tvm-wasm-recon.md`; 6-8 sessions on
-   tvm-wasm side + 2-3 on girder-side pickup, no wasmos-side
-   work required. Perf-sensitive; consider landing the
-   cross-adapter perf harness (session-sized pickup below)
-   first.
+Every migration below has a landed recon + concrete plan; each
+runs on its respective team's schedule. Zero wasmos-side work
+remaining for any of them.
+
+- **Ducklink** — Phases 6.2.d.2 (`ExtensionStoreState`), 6.2.d.3
+  (`DotcmdState`), 6.2.e (sqlink async). 2-3 sessions each on
+  the ducklink team. See `phase-6-2-d-2-recon.md`.
+- **Girder consumer migration** — per
+  `phase-6-5-girder-migration-guide.md`.
+- **wasm-cm D1 wasmos-backed provider** — 7-9 sessions on the
+  wasm-cm team. See `phase-6-8-wasm-cm-recon.md`.
+- **tvm-wasm D2 in-place rewrite** — 6-8 sessions on tvm-wasm
+  side + 2-3 on girder-side pickup. See
+  `phase-6-9-tvm-wasm-recon.md`. Perf-sensitive; run
+  `just perf-report` (Recipes) before/after to catch
+  regressions.
+- **wasm-continuity** — recon recommends D3 (defer as
+  wasmtime-native peer per Phase 4.6.a G2). If the team asks
+  for D1 (wasmos-backed preemption primitive), see
+  `phase-6-10-wasm-continuity-recon.md` — the primitive is
+  designed but not yet built wasmos-side.
 
 ### Session-sized wasmos pickups (no blockers)
 
-7. **Cross-adapter perf harness** — LANDED as `just
-   perf-report`. Runs conformance through both adapters N
-   times, prints mean/min/max + delta. See Recipes section.
-8. **WAMR adapter recon** — LANDED at
-   `phase-6-11-wamr-adapter-recon.md`. **Execution Sessions
-   1 + 2 + 3 + 4 + 5 LANDED 2026-08-30** as `runtime/wamr/`
-   + differential extension. Session 1 skeleton. Session 2
-   real `wamrx` + `compile_module` + `instantiate_module`
-   + `call_function` end-to-end via a worker thread
-   (wamrx types are `!Send`). Session 3 `CoreImports`
-   binding — wasmparser-driven per-import signature
-   discovery + `Handle::block_on` async-to-sync bridge;
-   `square_plus_one(7) = 50` runs through a real
-   host-import dispatch. Session 4 `create_shared_memory`
-   + host-side `read`/`write` via a bootstrap-module
-   pattern; wamrx's safe `Instance::get_memory` API turned
-   out sufficient — no unsafe + no FFI dep, contrary to
-   the recon's Session-4 analysis. Session 4 also
-   introduced a finer-grained `WASMOS_SHARED_MEMORY_IMPORTS`
-   capability for the wire-as-guest-import half WAMR
-   can't provide. Session 5 differential extended with
-   `DiffMode::IntersectionOnly` +
-   `tests/v48_vs_wamr.rs` cross-runtime integration test;
-   surfaced + fixed 5 real conformance-suite + adapter
-   bugs the wasmtime-only inventory had missed. Execution
-   surfaced four real corrections to the recon (SDK
-   crate name, Gap 2 `!Send`, load-time import
-   resolution, "blocked on wamrx" analysis). Current
-   differential state: 20 checks compared strictly, 35
-   inapplicable-to-one-side, 0 disagreements across 55
-   total. Session 6 (polish) is PENDING with no known
-   work items (triggered by a specific consumer
-   surfacing a gap).
-9. **tvm-wasm migration recon** — LANDED at
-   `phase-6-9-tvm-wasm-recon.md`. See consumer-migrations
-   list for the execution follow-up.
-10. **dep-check pub-API scanner generalisation** — LANDED
-    2026-08-30. The Phase 6.11 WAMR recon flagged the
-    scanner as one of two adapter-independence follow-ups
-    the WAMR MVP would need. `api_scan` now exposes
-    `scan_pub_leaks(crate_src, &[forbidden_prefixes])` with
-    the pre-existing `scan_pub_wasmtime_types` as a thin
-    backward-compat wrapper. A future WAMR adapter registers
-    a parallel `no wamr_rust_sdk type in a pub API` scan by
-    passing its own prefix list. 3 new self-tests + 1
-    doctest exercise the generalisation.
-11. **Runtime metadata additions** — e.g.
-    `Runtime::supported_wit_shapes()`, `RuntimeMetadata::features()`.
+- **Runtime metadata additions** — e.g.
+  `Runtime::supported_wit_shapes()`, `RuntimeMetadata::features()`.
+  Additive; no concrete driver yet.
+- **Optional WitBridge shapes** — `FixedLengthList`,
+  `ErrorContext`, `Future`, `Stream`. Manual `impl WitBridge`
+  today; land blankets if / when a workload asks (recon
+  discipline: don't speculate).
 
-### Follow-ups the recon docs flagged
+### Recently landed (this arc)
 
-11. **Optional WitBridge shapes not yet needed by any
-    consumer** — `FixedLengthList`, `ErrorContext`, `Future`,
-    `Stream`. Manual `impl WitBridge` today; land blankets
-    if / when a workload asks.
+Compressed history — full detail lives in the recon docs
+referenced by each bullet.
+
+- **WAMR adapter** (Sessions 1-5, 2026-08-30) — first
+  non-wasmtime adapter under ADR-0029 §7.1. See
+  `phase-6-11-wamr-adapter-recon.md`.
+- **Cross-adapter differential + intersection-only mode**
+  (2026-08-30) — `DiffMode::IntersectionOnly` +
+  `tests/v48_vs_wamr.rs`. Surfaced 5 conformance-suite/adapter
+  bugs.
+- **Cross-adapter perf harness** — LANDED as `just
+  perf-report`; extended 2026-08-30 with a `wamr` feature +
+  cross-runtime WAMR-vs-v48 delta section. See Recipes.
+- **dep-check pub-API scanner generalisation** (2026-08-30) —
+  parametric `scan_pub_leaks(crate_src, forbidden_prefixes)`
+  in `runtime/dep-check/src/api_scan.rs`.
+- **`ADAPTER_GUIDE.md` sync-adapter + partial-capability
+  sections** — WAMR-recon follow-ups.
+- **Every peer-repo recon** — ducklink, wasm-cm, tvm-wasm,
+  wasm-continuity, WAMR. See related-docs list below.
 
 ## Session-boundary hygiene
 
