@@ -1660,6 +1660,342 @@ fn extract_wit_field_override(attrs: &[Attribute]) -> syn::Result<Option<String>
     Ok(found)
 }
 
+/// `#[derive(WitVariant)]` — proc-macro derive that implements
+/// [`wasmos_runtime_api::WitBridge`] +
+/// [`wasmos_runtime_api::WitVariant`] for a Rust `enum` whose
+/// variants carry payloads (Phase 6.7.d.3). Maps to
+/// `Value::Variant { discriminant, payload }`.
+///
+/// ## Supported variant shapes
+///
+///   * **Unit variant** (`Shutdown`) — no payload; lifts/lowers
+///     against `Value::Variant { discriminant, payload: None }`.
+///   * **Single-field tuple variant** (`RegisterOption(SettingType)`) —
+///     the payload IS the field. Lifts/lowers against
+///     `payload: Some(Box::new(field.to_value()))`.
+///   * **Named-field ("struct") variant** (`LogFields { level,
+///     message }`) — the payload is a `Value::Record` with each
+///     field lifted via `WitBridge`.
+///
+/// ## Unsupported
+///
+///   * Multi-field tuple variants (`Foo(A, B, C)`) — WIT variant
+///     cases hold a single payload; wrap in a named-field
+///     variant. Rejected with a clean compile error naming the
+///     offending variant.
+///   * Empty enums — no `from_value` implementation possible.
+///
+/// ## Case naming
+///
+/// Rust `PascalCase` variant name → WIT `kebab-case` case name
+/// (`LogFields` → `"log-fields"`). Override per-case with
+/// `#[wit_case("...")]`.
+///
+/// ## Example
+///
+/// ```rust,ignore
+/// use wasmos_runtime_api::{WitBridge, WitEnum, WitVariant};
+///
+/// #[derive(WitEnum)]
+/// pub enum Loglevel { Debug, Info, Warn, Error }
+///
+/// #[derive(WitVariant)]
+/// pub enum ExtensionRequest {
+///     Shutdown,                                  // unit case
+///     Log(Loglevel),                             // single-field tuple case
+///     LogFields { level: Loglevel, message: String }, // named-field case
+///     #[wit_case("open-connection")]
+///     OpenConn(String),                          // explicit case-name override
+/// }
+/// ```
+///
+/// Nested WitBridge composition works: a variant case can carry
+/// primitives, WitEnum, WitRecord, WitVariant, or any of the
+/// container blanket impls (Option<T>, Vec<T>, Bytes).
+#[proc_macro_derive(WitVariant, attributes(wit_case))]
+pub fn derive_wit_variant(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match expand_wit_variant(input) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+fn expand_wit_variant(input: DeriveInput) -> syn::Result<TokenStream2> {
+    let type_ident = &input.ident;
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    let Data::Enum(data_enum) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            &input,
+            "#[derive(WitVariant)] is only valid on `enum` types — WIT `variant` \
+             maps 1:1 to a Rust enum with payloaded (or unit) cases. Use \
+             `#[derive(WitEnum)]` for unit-only enums, or `#[derive(WitRecord)]` \
+             for structs.",
+        ));
+    };
+    if data_enum.variants.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "#[derive(WitVariant)] on an empty enum has no cases to bridge — \
+             drop the derive or add variants.",
+        ));
+    }
+
+    // Categorise every variant so we can generate both to_value and
+    // from_value arms.
+    enum CaseShape<'a> {
+        Unit,
+        Single(&'a syn::Type),
+        Struct(Vec<(&'a syn::Ident, String, &'a syn::Type)>),
+    }
+    struct Case<'a> {
+        ident: syn::Ident,
+        wit_name: String,
+        shape: CaseShape<'a>,
+    }
+
+    let mut cases: Vec<Case<'_>> = Vec::with_capacity(data_enum.variants.len());
+    for variant in &data_enum.variants {
+        let wit_name = match extract_wit_case_override(&variant.attrs)? {
+            Some(explicit) => explicit,
+            None => pascal_to_kebab(&variant.ident.to_string()),
+        };
+        let shape = match &variant.fields {
+            Fields::Unit => CaseShape::Unit,
+            Fields::Unnamed(unnamed) => {
+                if unnamed.unnamed.len() != 1 {
+                    return Err(syn::Error::new_spanned(
+                        &variant.fields,
+                        "#[derive(WitVariant)] does not support multi-field tuple \
+                         variants — WIT `variant` case holds a single payload type. \
+                         Convert to a named-field (`Case { a, b, ... }`) variant so \
+                         the payload becomes a Value::Record.",
+                    ));
+                }
+                let ty = &unnamed.unnamed.first().unwrap().ty;
+                CaseShape::Single(ty)
+            }
+            Fields::Named(named) => {
+                let mut fields: Vec<(&syn::Ident, String, &syn::Type)> =
+                    Vec::with_capacity(named.named.len());
+                for field in &named.named {
+                    let ident = field.ident.as_ref().expect("named field has ident");
+                    let wit = match extract_wit_field_override(&field.attrs)? {
+                        Some(explicit) => explicit,
+                        None => kebab_case(&ident.to_string()),
+                    };
+                    fields.push((ident, wit, &field.ty));
+                }
+                CaseShape::Struct(fields)
+            }
+        };
+        cases.push(Case { ident: variant.ident.clone(), wit_name, shape });
+    }
+
+    // Build the to_value match arms.
+    let to_value_arms = cases.iter().map(|c| {
+        let case_ident = &c.ident;
+        let wit_name = &c.wit_name;
+        match &c.shape {
+            CaseShape::Unit => quote! {
+                Self::#case_ident => ::wasmos_runtime_api::Value::Variant {
+                    discriminant: ::std::string::String::from(#wit_name),
+                    payload: ::std::option::Option::None,
+                },
+            },
+            CaseShape::Single(ty) => quote! {
+                Self::#case_ident(__inner) => ::wasmos_runtime_api::Value::Variant {
+                    discriminant: ::std::string::String::from(#wit_name),
+                    payload: ::std::option::Option::Some(::std::boxed::Box::new(
+                        <#ty as ::wasmos_runtime_api::WitBridge>::to_value(__inner)
+                    )),
+                },
+            },
+            CaseShape::Struct(fields) => {
+                let field_binds = fields.iter().map(|(id, _, _)| quote! { #id });
+                let record_pairs = fields.iter().map(|(id, wit, ty)| quote! {
+                    (
+                        ::std::string::String::from(#wit),
+                        <#ty as ::wasmos_runtime_api::WitBridge>::to_value(#id),
+                    ),
+                });
+                quote! {
+                    Self::#case_ident { #(#field_binds),* } =>
+                        ::wasmos_runtime_api::Value::Variant {
+                            discriminant: ::std::string::String::from(#wit_name),
+                            payload: ::std::option::Option::Some(::std::boxed::Box::new(
+                                ::wasmos_runtime_api::Value::Record(::std::vec![
+                                    #(#record_pairs)*
+                                ])
+                            )),
+                        },
+                }
+            }
+        }
+    });
+
+    // Build the from_value discriminant → case arms.
+    let type_name_lit = type_ident.to_string();
+    let from_value_arms = cases.iter().map(|c| {
+        let case_ident = &c.ident;
+        let wit_name = &c.wit_name;
+        let case_lit = wit_name.clone();
+        match &c.shape {
+            CaseShape::Unit => quote! {
+                #wit_name => {
+                    if let ::std::option::Option::Some(__p) = __payload {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::wit_enum::wit_variant_unexpected_payload(
+                                #type_name_lit, #case_lit, &*__p,
+                            )
+                        );
+                    }
+                    ::std::result::Result::Ok(Self::#case_ident)
+                }
+            },
+            CaseShape::Single(ty) => quote! {
+                #wit_name => {
+                    let __p = __payload.ok_or_else(||
+                        ::wasmos_runtime_api::wit_enum::wit_variant_missing_payload(
+                            #type_name_lit, #case_lit,
+                        )
+                    )?;
+                    ::std::result::Result::Ok(Self::#case_ident(
+                        <#ty as ::wasmos_runtime_api::WitBridge>::from_value(*__p)?
+                    ))
+                }
+            },
+            CaseShape::Struct(fields) => {
+                let field_lifts = fields.iter().map(|(id, wit, ty)| {
+                    quote! {
+                        let #id: #ty = {
+                            let __v = __pairs.iter()
+                                .find(|(__n, _)| __n == #wit)
+                                .map(|(_, __vref)| __vref);
+                            let ::std::option::Option::Some(__vref) = __v else {
+                                return ::std::result::Result::Err(
+                                    ::wasmos_runtime_api::wit_enum::wit_record_missing_field(
+                                        #type_name_lit, #wit,
+                                    )
+                                );
+                            };
+                            <#ty as ::wasmos_runtime_api::WitBridge>::from_value(__vref.clone())?
+                        };
+                    }
+                });
+                let field_idents = fields.iter().map(|(id, _, _)| *id);
+                quote! {
+                    #wit_name => {
+                        let __p = __payload.ok_or_else(||
+                            ::wasmos_runtime_api::wit_enum::wit_variant_missing_payload(
+                                #type_name_lit, #case_lit,
+                            )
+                        )?;
+                        let ::wasmos_runtime_api::Value::Record(__pairs) = *__p else {
+                            return ::std::result::Result::Err(
+                                ::wasmos_runtime_api::RuntimeError::msg(::std::format!(
+                                    "WitVariant::from_value for {}: case {:?} expected a \
+                                     Value::Record payload for named-field variant",
+                                    #type_name_lit, #case_lit,
+                                ))
+                            );
+                        };
+                        #(#field_lifts)*
+                        ::std::result::Result::Ok(Self::#case_ident { #(#field_idents),* })
+                    }
+                }
+            }
+        }
+    });
+    let expected_names: Vec<&str> = cases.iter().map(|c| c.wit_name.as_str()).collect();
+
+    let expanded = quote! {
+        impl #impl_generics ::wasmos_runtime_api::WitBridge for #type_ident #ty_generics
+        #where_clause
+        {
+            fn from_value(
+                __value: ::wasmos_runtime_api::Value,
+            ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
+                let ::wasmos_runtime_api::Value::Variant { discriminant: __disc, payload: __payload } = __value else {
+                    return ::std::result::Result::Err(
+                        ::wasmos_runtime_api::wit_enum::wit_variant_not_variant(
+                            #type_name_lit,
+                            &__value,
+                        )
+                    );
+                };
+                match __disc.as_str() {
+                    #(#from_value_arms)*
+                    __other => ::std::result::Result::Err(
+                        ::wasmos_runtime_api::wit_enum::wit_variant_unknown_case(
+                            #type_name_lit,
+                            __other,
+                            &[#(#expected_names),*],
+                        )
+                    ),
+                }
+            }
+
+            fn to_value(&self) -> ::wasmos_runtime_api::Value {
+                match self {
+                    #(#to_value_arms)*
+                }
+            }
+        }
+
+        impl #impl_generics ::wasmos_runtime_api::WitVariant for #type_ident #ty_generics
+        #where_clause
+        {}
+    };
+    Ok(expanded)
+}
+
+/// Extract the `#[wit_case("...")]` override on a variant. Symmetric
+/// to `extract_wit_variant_override` (used by WitEnum) — a distinct
+/// attribute name keeps enum-variant + variant-case renames
+/// visually separable on inspection.
+fn extract_wit_case_override(attrs: &[Attribute]) -> syn::Result<Option<String>> {
+    let mut found: Option<String> = None;
+    for attr in attrs {
+        if !attr.path().is_ident("wit_case") {
+            continue;
+        }
+        if found.is_some() {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "#[wit_case(\"...\")] specified more than once on the same variant",
+            ));
+        }
+        let name: LitStr = match &attr.meta {
+            Meta::List(list) => syn::parse2(list.tokens.clone()).map_err(|e| {
+                syn::Error::new(
+                    list.span(),
+                    format!("#[wit_case(...)] expected a string literal: {e}"),
+                )
+            })?,
+            Meta::NameValue(nv) => match &nv.value {
+                Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => s.clone(),
+                _ => {
+                    return Err(syn::Error::new_spanned(
+                        &nv.value,
+                        "#[wit_case = \"...\"] expected a string literal",
+                    ));
+                }
+            },
+            Meta::Path(_) => {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "#[wit_case] requires a value: use \
+                     #[wit_case(\"name\")] or #[wit_case = \"name\"]",
+                ));
+            }
+        };
+        found = Some(name.value());
+    }
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

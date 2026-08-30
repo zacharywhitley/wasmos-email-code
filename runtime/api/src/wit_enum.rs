@@ -72,6 +72,15 @@ pub trait WitEnum: WitBridge {}
 /// record-shaped bridges, not enums or variants.
 pub trait WitRecord: WitBridge {}
 
+/// Marker supertrait for Rust enums with payloaded cases bridged
+/// via `#[derive(WitVariant)]` (Phase 6.7.d.3). Carries no methods
+/// of its own — the conversion logic lives on [`WitBridge`]. Use
+/// as a bound (`T: WitVariant`) when you want to accept only
+/// tagged-variant bridges. WIT `variant` type maps here; WIT `enum`
+/// (unit-only variants) maps to [`WitEnum`] via `Value::Enum`
+/// instead.
+pub trait WitVariant: WitBridge {}
+
 /// Helper for derive-generated code to produce a clean
 /// "value was not a Value::Enum" error naming the actual value's
 /// variant. Not part of the public consumer surface; the derive
@@ -110,6 +119,51 @@ pub fn wit_record_not_record(type_name: &str, got: &Value) -> RuntimeError {
 pub fn wit_record_missing_field(type_name: &str, field: &str) -> RuntimeError {
     RuntimeError::msg(format!(
         "WitRecord::from_value for {type_name}: missing required field {field:?}"
+    ))
+}
+
+/// Helper for derive-generated code — "the input Value was not a
+/// Value::Variant" error naming the type. Phase 6.7.d.3.
+#[doc(hidden)]
+pub fn wit_variant_not_variant(type_name: &str, got: &Value) -> RuntimeError {
+    RuntimeError::msg(format!(
+        "WitVariant::from_value for {type_name}: expected Value::Variant, got {got:?}"
+    ))
+}
+
+/// Helper for derive-generated code — "the variant discriminant
+/// isn't one this enum recognises" error naming the type + case
+/// + expected set. Phase 6.7.d.3.
+#[doc(hidden)]
+pub fn wit_variant_unknown_case(type_name: &str, got: &str, expected: &[&str]) -> RuntimeError {
+    RuntimeError::msg(format!(
+        "WitVariant::from_value for {type_name}: unknown case {got:?} — expected \
+         one of {expected:?}"
+    ))
+}
+
+/// Helper for derive-generated code — "case expected a payload but
+/// the Value::Variant didn't carry one" error. Phase 6.7.d.3.
+#[doc(hidden)]
+pub fn wit_variant_missing_payload(type_name: &str, case: &str) -> RuntimeError {
+    RuntimeError::msg(format!(
+        "WitVariant::from_value for {type_name}: case {case:?} expected a payload but \
+         Value::Variant.payload was None"
+    ))
+}
+
+/// Helper for derive-generated code — "case is unit-shaped but the
+/// Value::Variant carried an unexpected payload" error.
+/// Phase 6.7.d.3.
+#[doc(hidden)]
+pub fn wit_variant_unexpected_payload(
+    type_name: &str,
+    case: &str,
+    got: &Value,
+) -> RuntimeError {
+    RuntimeError::msg(format!(
+        "WitVariant::from_value for {type_name}: case {case:?} is a unit case but \
+         Value::Variant.payload = Some({got:?}) — expected None"
     ))
 }
 
