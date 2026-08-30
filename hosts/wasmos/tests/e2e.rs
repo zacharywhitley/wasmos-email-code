@@ -132,19 +132,64 @@ fn call_export_by_name_round_trips_a_u32_return() {
 }
 
 #[test]
-fn get_export_stubs_to_unsupported() {
+fn get_export_returns_a_func_handle_and_call_invokes_it() {
+    // Session 2a: get_export + call are the primary path.
+    // Verify the round-trip works end-to-end via the trait
+    // methods directly (no call_export_by_name).
     let mut provider = make_provider();
     let wasm = wat::parse_str(answer_component_wat()).expect("wat");
     let comp = provider.compile(&wasm).expect("compile");
     let inst = provider.instantiate(&comp, &ImportBag::new()).expect("instantiate");
 
-    let err = provider.get_export(&inst, "answer").expect_err("Session 1 stub");
-    match err {
-        WasmosError::Unsupported(msg) => {
-            assert!(msg.contains("Session-2"), "message should point at Session-2: {msg}");
-        }
-        other => panic!("expected Unsupported; got {other:?}"),
+    let handle = provider.get_export(&inst, "answer").expect("get_export");
+    let out = provider.call(&handle, &[]).expect("call");
+    assert_eq!(out.len(), 1);
+    match &out[0] {
+        ComponentValue::U32(42) => {}
+        other => panic!("expected U32(42); got {other:?}"),
     }
+}
+
+#[test]
+fn get_export_returns_a_missing_export_error_for_unknown_name() {
+    let mut provider = make_provider();
+    let wasm = wat::parse_str(answer_component_wat()).expect("wat");
+    let comp = provider.compile(&wasm).expect("compile");
+    let inst = provider.instantiate(&comp, &ImportBag::new()).expect("instantiate");
+
+    // wasmos-side get_export surfaces MissingImport via
+    // RuntimeError; the provider maps it to Instantiate
+    // (semantic: instance can't produce this export handle).
+    // Either way, `provider.get_export` returns Err.
+    let err = provider.get_export(&inst, "does-not-exist").expect_err("unknown");
+    // The specific WasmosError variant is documented via the
+    // instantiate mapping; assertion just verifies the message
+    // names the missing export.
+    let msg = err.to_string();
+    assert!(
+        msg.contains("does-not-exist") || msg.contains("get_export"),
+        "message should identify the missing export; got: {msg}"
+    );
+}
+
+#[test]
+fn get_export_cache_returns_same_handle_shape_across_calls() {
+    // Sanity: two get_export calls on the same instance +
+    // name resolve to something usable (cache hit doesn't
+    // break the handle). Can't compare handle identity
+    // because ExportHandle is Arc-wrapped and doesn't expose
+    // its inner ptr; we prove usability by calling both.
+    let mut provider = make_provider();
+    let wasm = wat::parse_str(answer_component_wat()).expect("wat");
+    let comp = provider.compile(&wasm).expect("compile");
+    let inst = provider.instantiate(&comp, &ImportBag::new()).expect("instantiate");
+
+    let h1 = provider.get_export(&inst, "answer").expect("first get_export");
+    let h2 = provider.get_export(&inst, "answer").expect("second get_export");
+    // Both call successfully with the same return value.
+    let out1 = provider.call(&h1, &[]).expect("call h1");
+    let out2 = provider.call(&h2, &[]).expect("call h2");
+    assert_eq!(out1, out2);
 }
 
 #[test]

@@ -27,29 +27,48 @@
 //!   CM primitive backs the same wasm-cm consumers
 //!   unchanged.
 //!
-//! ## Session 1 scope (Phase 6.8.a)
+//! ## Sessions landed
+//!
+//! **Session 1 (Phase 6.8.a):**
 //!
 //! * [`ComponentRuntime::compile`] — full pass-through to
 //!   [`wasmos_runtime_api::Runtime::compile_component`].
 //! * [`ComponentRuntime::instantiate`] — empty [`ImportBag`]
 //!   supported (linker-satisfied instantiation). Non-empty
-//!   `ImportBag` returns [`WasmosError::Unsupported`] with a
-//!   diagnostic naming Session-2 as the wiring target.
-//!   Matches the `wasmtime-native` provider's Session-1
-//!   shape.
-//! * [`ComponentRuntime::get_export`] — pass-through to
-//!   [`wasmos_runtime_api::Instance::get_export`], carries the
-//!   opaque [`wasmos_runtime_api::ExportHandle`] on the
-//!   FuncHandle.
-//! * [`ComponentRuntime::call`] — pass-through to
-//!   [`wasmos_runtime_api::Instance::call_export_handle`].
-//!   Scalar + aggregate ComponentValue marshalling (bool,
+//!   `ImportBag` returns [`WasmosError::Unsupported`] —
+//!   Session-2b's wiring target (see below).
+//! * ComponentValue marshalling — scalar + aggregate (bool,
 //!   ints, floats, char, string, list, record, tuple,
-//!   variant, enum, option, result, flags) via the
-//!   `api_to_wasmos` / `wasmos_to_api` helpers. Resource
-//!   handles (`own` / `borrow`) refuse — same rationale as
-//!   the `wasmtime-native` provider (a caller cannot mint a
-//!   resource handle across the trait boundary today).
+//!   variant, enum, option, result, flags) via
+//!   `api_to_wasmos` / `wasmos_to_api`. Resource handles
+//!   (`own`/`borrow`) refuse — same rationale as the
+//!   `wasmtime-native` provider.
+//!
+//! **Session 2a (Phase 6.8.a follow-up, LANDED 2026-08-30):**
+//!
+//! * [`ComponentRuntime::get_export`] + [`ComponentRuntime::call`]
+//!   fully wired. Per-instance [`Mutex<InstanceCell>`] holds
+//!   the [`Instance`] + a `HashMap<String, ExportHandle>`
+//!   cache; `get_export(&self)` locks + calls
+//!   [`wasmos_runtime_api::Instance::get_export`] on cache
+//!   miss + returns the cached handle on hit;
+//!   `call(&mut, &f, args)` looks up the cell + calls
+//!   [`wasmos_runtime_api::Instance::call_export_handle`].
+//!   The Session-1 escape hatch `call_export_by_name`
+//!   remains as a convenience but the trait's own methods
+//!   are now the primary path.
+//!
+//! **Session 2b (deferred to a separate landing):**
+//!
+//! * `ImportBag` → wasmos `HostImports` / `ExecutionContext`
+//!   translation. Value-typed imports (component-level
+//!   `import "foo": u32`) don't have a wasmos-side model
+//!   yet; HostCallback-typed instance imports need a
+//!   `(func_idx → method_name)` mapping that lives in the
+//!   caller's WIT bindings; RuntimeInstance-typed imports
+//!   need cross-provider instance-linking. Each carries
+//!   its own design question; splitting keeps Session 2a
+//!   landable without waiting on any of them.
 //!
 //! ## Sync-over-async bridging
 //!
@@ -63,6 +82,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use tokio::runtime::{Handle, Runtime as TokioRuntime};
@@ -74,7 +94,7 @@ use wasmcm_runtime_api::{
 
 use wasmos_runtime_api::{
     Bytes, CompileOptions, CompiledComponent, ComponentSource, ExecutionContext, ExportHandle,
-    Instance, Runtime, RuntimeConfig, Value,
+    Instance, Runtime, Value,
 };
 
 // ---------------------------------------------------------------------------
@@ -100,9 +120,31 @@ pub struct WasmosComponentRuntime {
     /// [`ComponentRuntime::compile`] takes `&self`.
     components: Mutex<Vec<CompiledComponent>>,
     /// Instantiated instances addressed by
-    /// [`WasmosInstanceHandle`] index. `Vec` because
-    /// `instantiate` takes `&mut self`.
-    instances: Vec<Instance>,
+    /// [`WasmosInstanceHandle`] index. Each behind its own
+    /// [`Mutex`] because [`ComponentRuntime::get_export`]
+    /// takes `&self` — the &self / &mut split needs the
+    /// mutex to reach through to the underlying
+    /// [`Instance`]'s mutable methods.
+    instances: Vec<Mutex<InstanceCell>>,
+}
+
+/// Per-instance state: the wasmos [`Instance`] plus a cache
+/// of resolved [`ExportHandle`]s keyed by export name. The
+/// cache is populated by [`ComponentRuntime::get_export`] on
+/// its first call for a given name; subsequent calls return
+/// the cached handle without a wasmos round-trip.
+///
+/// The cell lives inside a [`Mutex`] on the provider so
+/// [`ComponentRuntime::get_export`]'s `&self` signature can
+/// reach through to the wasmos Instance's `&mut self`
+/// methods.
+struct InstanceCell {
+    instance: Instance,
+    /// Cached export handles. First `get_export` for a name
+    /// resolves through wasmos; subsequent calls return the
+    /// cached handle without another round-trip. Handles are
+    /// Arc-backed on the wasmos side — the clone is cheap.
+    exports: HashMap<String, ExportHandle>,
 }
 
 /// tokio-handle source — an owned fresh runtime vs a
@@ -233,12 +275,16 @@ impl WasmosComponentRuntime {
     pub fn new(runtime: Arc<dyn Runtime>) -> Result<Self, WasmosError> {
         let tokio = TokioRuntime::new()
             .map_err(|e| WasmosError::Setup(format!("tokio runtime: {e}")))?;
-        Ok(Self {
+        Ok(Self::with_tokio(runtime, TokioProvider::Owned(tokio)))
+    }
+
+    fn with_tokio(runtime: Arc<dyn Runtime>, tokio: TokioProvider) -> Self {
+        Self {
             runtime,
-            tokio: TokioProvider::Owned(tokio),
+            tokio,
             components: Mutex::new(Vec::new()),
             instances: Vec::new(),
-        })
+        }
     }
 
     /// Construct a provider that uses the caller's tokio
@@ -247,12 +293,7 @@ impl WasmosComponentRuntime {
     /// runtime" hazard [`Self::new`] would otherwise raise
     /// on the caller's next `block_on`.
     pub fn with_runtime(runtime: Arc<dyn Runtime>, tokio: Handle) -> Self {
-        Self {
-            runtime,
-            tokio: TokioProvider::Borrowed(tokio),
-            components: Mutex::new(Vec::new()),
-            instances: Vec::new(),
-        }
+        Self::with_tokio(runtime, TokioProvider::Borrowed(tokio))
     }
 
     /// Convenience: construct a wasmos provider from ANY
@@ -294,28 +335,40 @@ impl WasmosComponentRuntime {
         &self.runtime
     }
 
-    /// Look up the raw wasmos [`Instance`] behind a handle
-    /// (mutable). Provided for callers that want to reach
-    /// through to wasmos-specific instance methods (e.g.
+    /// Access the wasmos [`Instance`] behind a handle
+    /// through a locked [`std::sync::MutexGuard`]. Provided
+    /// for callers that want to reach through to
+    /// wasmos-specific instance methods (e.g.
     /// `call_wasi_command`, `install_preemption_handler`)
     /// while composing with the standard ComponentRuntime
     /// surface.
+    ///
+    /// The guard blocks any concurrent `get_export` / `call`
+    /// on the same instance — release it promptly.
     ///
     /// # Errors
     ///
     /// [`WasmosError::InvalidHandle`] if the handle does
     /// not index into this provider's instance storage.
-    pub fn instance_mut(
-        &mut self,
+    /// [`WasmosError::LockPoisoned`] if a previous panic
+    /// poisoned the per-instance mutex.
+    pub fn with_instance<F, R>(
+        &self,
         handle: &WasmosInstanceHandle,
-    ) -> Result<&mut Instance, WasmosError> {
-        self.instances.get_mut(handle.0).ok_or_else(|| {
+        f: F,
+    ) -> Result<R, WasmosError>
+    where
+        F: FnOnce(&mut Instance) -> R,
+    {
+        let cell = self.instances.get(handle.0).ok_or_else(|| {
             WasmosError::InvalidHandle(format!(
                 "instance handle {} is not present in this provider — did it \
                  come from a different WasmosComponentRuntime?",
                 handle.0
             ))
-        })
+        })?;
+        let mut guard = cell.lock().map_err(|_| WasmosError::LockPoisoned("instance"))?;
+        Ok(f(&mut guard.instance))
     }
 }
 
@@ -400,83 +453,69 @@ impl ComponentRuntime for WasmosComponentRuntime {
             .handle()
             .block_on(self.runtime.instantiate(&compiled, ExecutionContext::new()))
             .map_err(|e| WasmosError::Instantiate(e.to_string()))?;
-        self.instances.push(instance);
+        self.instances.push(Mutex::new(InstanceCell {
+            instance,
+            exports: HashMap::new(),
+        }));
         Ok(WasmosInstanceHandle(self.instances.len() - 1))
     }
 
     fn get_export(
         &self,
-        _instance: &Self::InstanceHandle,
-        _name: &str,
+        instance: &Self::InstanceHandle,
+        name: &str,
     ) -> Result<Self::FuncHandle, Self::Error> {
-        // wasmos's Instance::get_export takes &mut self but
-        // this trait method is &self. Session-1 refuses;
-        // callers currently use `call` directly (which
-        // resolves-and-calls) via `get_export_then_call`
-        // helpers. Session-2 introduces a shape that lets
-        // us cache export handles under a Mutex; deferred
-        // until the ImportBag wiring lands so the two
-        // shape changes land together.
-        Err(WasmosError::Unsupported(
-            "ComponentRuntime::get_export on wasmos requires &mut self access to the \
-             underlying wasmos::Instance; the trait's &self shape means Session-1 \
-             defers this to Session-2 alongside the ImportBag → HostImports wiring \
-             (per docs/design/runtime-abstraction/phase-6-8-wasm-cm-recon.md)"
-                .to_string(),
-        ))
+        // Session 2a: lock the per-instance cell, check the
+        // export cache, on miss call wasmos-side + cache the
+        // returned handle. Both cache hit and miss return
+        // the same shape — a `WasmosFuncHandle` carrying the
+        // instance-idx (for diagnostics) + the cloned
+        // ExportHandle (Arc-backed on the wasmos side, cheap
+        // clone).
+        let cell = self.instances.get(instance.0).ok_or_else(|| {
+            WasmosError::InvalidHandle(format!(
+                "instance handle {} is not present in this provider — did it \
+                 come from a different WasmosComponentRuntime?",
+                instance.0
+            ))
+        })?;
+        let mut guard = cell.lock().map_err(|_| WasmosError::LockPoisoned("instance"))?;
+        // Split-borrow: manual entry lookup + insert so we
+        // hold only one borrow of the cell at a time. The
+        // Entry API would also work but the split-borrow
+        // shape is clearer about the cache-miss round-trip.
+        if let Some(cached) = guard.exports.get(name) {
+            return Ok(WasmosFuncHandle {
+                instance_idx: instance.0,
+                handle: cached.clone(),
+            });
+        }
+        let handle = self
+            .tokio
+            .handle()
+            .block_on(guard.instance.get_export(name))
+            .map_err(|e| {
+                WasmosError::Instantiate(format!(
+                    "get_export({name:?}) on instance {}: {e}",
+                    instance.0
+                ))
+            })?;
+        guard.exports.insert(name.to_string(), handle.clone());
+        Ok(WasmosFuncHandle {
+            instance_idx: instance.0,
+            handle,
+        })
     }
 
     fn call(
         &mut self,
-        _f: &Self::FuncHandle,
-        _args: &[ComponentValue],
-    ) -> Result<Vec<ComponentValue>, Self::Error> {
-        // Same Session-1 stub as get_export — the caller
-        // path today is `call_export_by_name` (helper
-        // method below) which resolves + calls in one
-        // &mut-self step. The trait's `call(&f, args)`
-        // shape assumes a separately-obtained FuncHandle,
-        // which requires the get_export shape to land
-        // first.
-        Err(WasmosError::Unsupported(
-            "ComponentRuntime::call on wasmos is Session-2 alongside get_export; \
-             callers should use WasmosComponentRuntime::call_export_by_name(&mut, \
-             instance, name, args) as the Session-1 escape hatch"
-                .to_string(),
-        ))
-    }
-}
-
-impl WasmosComponentRuntime {
-    /// Session-1 escape hatch — resolve an export by name +
-    /// call it in one `&mut self` step. Wraps
-    /// [`wasmos_runtime_api::Instance::call_export`].
-    ///
-    /// The trait's [`get_export`](ComponentRuntime::get_export) +
-    /// [`call`](ComponentRuntime::call) methods stub to
-    /// Session-2 because their `&self` / `&f` split needs a
-    /// separately-cachable FuncHandle behind a Mutex —
-    /// deferred to land alongside the ImportBag → HostImports
-    /// wiring. Consumers that want to call exports today
-    /// use this method.
-    ///
-    /// # Errors
-    ///
-    /// * [`WasmosError::InvalidHandle`] if `instance` isn't
-    ///   ours.
-    /// * [`WasmosError::Call`] on any wasmos-side call
-    ///   failure (missing export, guest trap, value
-    ///   marshalling).
-    /// * [`WasmosError::Unsupported`] on a `ComponentValue`
-    ///   arm that doesn't have a wasmos equivalent
-    ///   (resource handles today).
-    pub fn call_export_by_name(
-        &mut self,
-        instance: &WasmosInstanceHandle,
-        name: &str,
+        f: &Self::FuncHandle,
         args: &[ComponentValue],
-    ) -> Result<Vec<ComponentValue>, WasmosError> {
-        // Lower args.
+    ) -> Result<Vec<ComponentValue>, Self::Error> {
+        // Session 2a: lift args, look up the cell by
+        // f.instance_idx, call wasmos-side
+        // `call_export_handle` with the cached handle,
+        // lower results.
         let mut wasmos_args: Vec<Value> = Vec::with_capacity(args.len());
         for (idx, arg) in args.iter().enumerate() {
             wasmos_args.push(api_to_wasmos(arg).map_err(|why| {
@@ -488,16 +527,20 @@ impl WasmosComponentRuntime {
             })?);
         }
 
-        // Access the instance mutably.
+        let cell = self.instances.get(f.instance_idx).ok_or_else(|| {
+            WasmosError::InvalidHandle(format!(
+                "func handle names instance {} which is not present in this \
+                 provider — was the handle produced by a different provider?",
+                f.instance_idx
+            ))
+        })?;
         let handle = self.tokio.handle();
-        let inst = self.instance_mut(instance)?;
-
-        // Invoke.
+        let mut guard = cell.lock().map_err(|_| WasmosError::LockPoisoned("instance"))?;
         let results = handle
-            .block_on(inst.call_export(name, &wasmos_args))
+            .block_on(guard.instance.call_export_handle(&f.handle, &wasmos_args))
             .map_err(|e| WasmosError::Call(e.to_string()))?;
+        drop(guard);
 
-        // Lift results.
         let mut out = Vec::with_capacity(results.len());
         for (idx, r) in results.iter().enumerate() {
             out.push(wasmos_to_api(r).map_err(|why| {
@@ -508,6 +551,38 @@ impl WasmosComponentRuntime {
             })?);
         }
         Ok(out)
+    }
+}
+
+impl WasmosComponentRuntime {
+    /// Convenience — resolve an export by name + call it in
+    /// one step. Session 2a's [`ComponentRuntime::get_export`]
+    /// + [`ComponentRuntime::call`] are the primary path (they
+    /// cache the export handle for repeated calls); this
+    /// method is a wrapper for callers who don't need to hold
+    /// on to the handle. Behaviourally equivalent to
+    /// [`ComponentRuntime::get_export`] + [`ComponentRuntime::call`]
+    /// back-to-back but hides the intermediate handle.
+    ///
+    /// # Errors
+    ///
+    /// Same as the trait methods above:
+    /// [`WasmosError::InvalidHandle`] on wrong-provider
+    /// handle; [`WasmosError::Call`] on wasmos-side failure;
+    /// [`WasmosError::Unsupported`] on unlowerable
+    /// `ComponentValue` arms (resource handles).
+    pub fn call_export_by_name(
+        &mut self,
+        instance: &WasmosInstanceHandle,
+        name: &str,
+        args: &[ComponentValue],
+    ) -> Result<Vec<ComponentValue>, WasmosError> {
+        // Delegates to the trait methods — the cache in
+        // get_export means a caller that call_export_by_name's
+        // the same name repeatedly still pays only one wasmos-
+        // side get_export round-trip.
+        let handle = self.get_export(instance, name)?;
+        self.call(&handle, args)
     }
 }
 
