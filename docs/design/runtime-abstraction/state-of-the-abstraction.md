@@ -227,8 +227,15 @@ dedicated job catches fixture-only regressions.
 
 ### Not yet actively considered
 
-`wasm-cm` (459 sites), `tvm-wasm` (670+ sites),
-`wasm-continuity` — no migration underway.
+- **`wasm-cm`** (459 sites) — recon landed at
+  `phase-6-8-wasm-cm-recon.md`. wasm-cm has its own
+  `wasmcm-runtime-api::ComponentRuntime` trait
+  (ADR-014 provider taxonomy); the recon recommends D1
+  (bridge — add a wasmos-backed provider alongside the
+  existing wasmtime + wamr providers). No wasmos-side gap;
+  estimated 7-9 sessions on the wasm-cm side. Runs on the
+  wasm-cm team's schedule.
+- `tvm-wasm` (670+ sites), `wasm-continuity` — no recon yet.
 
 ## Known gaps
 
@@ -403,6 +410,9 @@ Any session extending this workstream must:
   migration scoping.
 - `phase-6-2-d-2-recon.md` — ducklink `ExtensionStoreState`
   per-interface migration mapping.
+- `phase-6-8-wasm-cm-recon.md` — wasm-cm migration recon:
+  the ADR-014 provider-taxonomy question (bridge vs merge vs
+  coexist) + per-crate mapping under D1.
 - `phase-6-5-girder-migration-guide.md` — wasmtime → wasmos
   primitive mapping playbook for the girder consumer refactor.
 - `publish-to-crates-io.md` — publish order + operator steps.

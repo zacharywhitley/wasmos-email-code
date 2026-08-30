@@ -1,0 +1,231 @@
+# Phase 6.8 recon — wasm-cm migration
+
+**Status:** recon complete on wasmos side 2026-08-30. Docs-only
+landing; no wasm-cm code changed. Reads wasm-cm's ~459 wasmtime
+call sites (Phase 0 inventory) + its independent
+`wasmcm-runtime-api` abstraction, maps to wasmos primitives, and
+recommends a migration sequencing.
+
+Related:
+- `inventory-wasm-cm.md` — Phase 0 wasmtime-coupling inventory
+  (459 hits, 48 files, 9 crates)
+- `phase-6-2-d-2-recon.md` — the ducklink analogue
+- `phase-6-5-girder-migration-guide.md` — girder's playbook
+  (core-Wasm consumer path)
+- `state-of-the-abstraction.md` — current wasmos surface
+
+## The distinctive twist: wasm-cm has its own abstraction
+
+Unlike ducklink (which consumes wasmtime directly through raw
+`Engine/Store/Linker` calls), wasm-cm ALREADY has its own
+runtime-independent trait: `wasmcm-runtime-api::ComponentRuntime`
++ `wasmcm-host-api::HostEngine`, structured as an ADR-014
+"provider taxonomy" — multiple `ComponentRuntime` impls (native
+wasmtime, portable wasmcm-runtime, WAMR, etc.) fan out from a
+single trait.
+
+This means the migration question isn't "how do we route wasm-cm
+through wasmos-runtime-api" but "how do wasm-cm's own trait and
+wasmos-runtime-api relate?"
+
+Three dispositions:
+
+**D1. Bridge.** New wasm-cm provider (`wasmcm-wasmos-provider`)
+implements `ComponentRuntime` by delegating to a
+`wasmos_runtime_api::Runtime`. wasm-cm's own trait stays;
+wasmos becomes one more provider alongside the existing
+wasmtime-native + portable ones. Zero consumer-visible change
+to wasm-cm.
+
+**D2. Merge.** wasm-cm deprecates `wasmcm-runtime-api` +
+`wasmcm-host-api`, adopts `wasmos-runtime-api` directly.
+`ComponentRuntime` methods become methods on
+`wasmos_runtime_api::Runtime`. Consumers migrate. Abstraction
+ownership shifts to wasmos.
+
+**D3. Coexist.** No bridge, both continue independently. Status
+quo.
+
+**Recommendation: D1 (bridge).** wasm-cm's ADR-014 provider
+taxonomy was designed EXACTLY for this — multiple backends
+implementing one trait. Adding a wasmos-backed provider is a
+natural extension, not a refactor. D2 is the theoretically-clean
+long-term unification but would require wasm-cm consumers to
+migrate + wasm-cm's abstraction ownership to shift, which is
+much larger scope. D3 loses the opportunity to have wasm-cm
+consumers benefit from wasmos's Tier 2 ergonomics.
+
+The rest of this recon focuses on D1's mechanics.
+
+## Wasmos surface satisfies wasm-cm's needs
+
+Per the Phase 0 inventory's category rollup:
+
+| wasm-cm need | wasmos primitive |
+|---|---|
+| `Engine` / `Config` (~30 rows) | `Runtime` + `RuntimeConfig` |
+| Compilation (~24 rows) | `Runtime::compile_component` + `compile_module` |
+| Instantiation (~35 rows) | `Runtime::instantiate` |
+| Linking (~55 rows) | `HostImports::register` / `CoreImports::register` |
+| Core-modules (~90 rows) | `Runtime::instantiate_module`, `ModuleInstance::call_function` (Phase 6.5) |
+| Types (~35 rows) | `Value` (26 variants) / `CoreValue` |
+| Error handling (~65 rows — LARGEST leak) | `RuntimeError` / `RuntimeResult` (built-in taxonomy) |
+| Resources (~14 rows) | `Resource<T>` + `HostResourceType` (Phase 6.7.e) |
+| Component-model bindgen (~1 site) | `#[host_iface]` + `#[derive(WitEnum/WitRecord/WitVariant)]` (Phase 6.6-6.7.d) |
+| WASI / async / fuel / epochs / … | 0 rows in inventory; wasmos provides but unused |
+
+**Zero wasmos-side gaps.** Every wasm-cm need is served by a
+landed wasmos primitive. This is because the Phase 0 inventory
+found wasm-cm uses only a narrow subset of wasmtime — no advanced-
+runtime features. All 459 rows fall into categories wasmos has
+first-class support for.
+
+## Per-crate migration mapping
+
+Split by wasm-cm's own `wasmtime-as-engine` vs `wasmtime-as-type-shim`
+distinction from the Phase 0 inventory.
+
+### Engine consumers (need a `wasmos-backed` provider)
+
+| wasm-cm crate | hits | Under D1 |
+|---|---:|---|
+| `adapters/wasmtime-core` | 39 | Becomes `adapters/wasmos-core` — new adapter, `HostEngine` impl backed by wasmos-runtime-api's core-module surface (Phase 6.5.a-b). Existing adapter kept for wasmtime-native fallback per ADR-014 provider taxonomy. |
+| `hosts/rust` (`wasmcm-host`, core-Wasm) | ~50 | Migrates to `Runtime::instantiate_module` + `CoreImports` + `ModuleInstance::call_function`. `TypedFunc` calls → `call_function(name, &[CoreValue])`. |
+| `hosts/rust-cm` (`wasmcm-cm-host`, CM) | 67 | The heaviest lift. Owns the sole `wasmtime::component::bindgen!` (line 61). Bindgen replaced by `#[host_iface]` on each generated `Host*` trait, `#[derive(WitBridge)]` on the value types. `Store<HostState>` → wasmos `ExecutionContext` with the state slot. |
+| `hosts/wasmtime-core` | 12 | Thin core-Wasm wrapper — retire or replicate as `hosts/wasmos-core`. |
+| `hosts/wasmtime-native` | 17 | Reference "replace-me" native CM baseline. Retire once the wasmos-backed provider is on parity. |
+
+### Type-shim consumers (interop with rust-cm bindgen output)
+
+| wasm-cm crate | hits | Under D1 |
+|---|---:|---|
+| `hosts/wasmcm-tools-guest` | test-scope | `tests/parity.rs` — swap the wasmtime CM oracle for the wasmos CM path. Test-only change. |
+| `tests/differential` | 46 | Whole crate exists to diff wasmtime-native vs wasmcm-portable. Under D1, gains a third oracle: the wasmos-backed provider. Existing tests unchanged; new ones cross-check wasmos against the other two. |
+
+### Test-scope (no runtime code)
+
+| wasm-cm crate | hits | Under D1 |
+|---|---:|---|
+| `crates/wasmcm-adapter-gen` (tests only) | 78 | `tests/roundtrip.rs` — the wasmtime-native harness for adapter-gen tests. Add a parallel wasmos-backed harness; both remain (parallel oracles). |
+| `crates/wasmcm-transpile` (tests only) | 78 | Same — `tests/smoke.rs` gains a wasmos oracle alongside. |
+
+## Migration buckets under D1
+
+Analogous to the Phase 6.2.d.2 recon's A/B/C classification:
+
+- **A trivial** (~10 files, ~30 hits): leaf-type references
+  (`Val`, `ValType`, `FuncType`, `Extern`, `Mutability`). Direct
+  substitution to `wasmos_runtime_api::{CoreValue, Value}` types
+  + adapter-owned helpers. No signature rewrite.
+- **B moderate** (~15 files, ~120 hits): `Engine`/`Store`/`Linker`
+  + host-fn registration (`Func::new`, `Func::wrap`, `Caller`).
+  Migrates to `Runtime` + `CoreImports` / `HostImports`.
+  Requires per-fn signature rewrite; the Tier 2 macros
+  (`#[host_iface]` + `CoreImportFn`) collapse most boilerplate.
+- **C heavy** (~5 files, ~130 hits): the bindgen site (`rust-cm/src/lib.rs`,
+  67 hits) + `adapters/wasmtime-core/src/engine.rs` (39 hits) +
+  `crates/wasmcm-adapter-gen/tests/roundtrip.rs` (78 hits, test).
+  These are the "replace-me" targets that the wasmos-backed
+  provider would parallel. Bindgen replacement is the largest
+  single conceptual move; the WitBridge derive suite (WitEnum +
+  WitRecord + WitVariant + HostResourceType) covers every type
+  shape bindgen would generate.
+
+## Estimated effort
+
+Under D1 (add a wasmos-backed provider, keep everything else):
+
+- Phase 6.8.a — new `adapters/wasmos-core` crate + basic
+  `ComponentRuntime` impl backed by `wasmos_runtime_api::Runtime`.
+  ~2 sessions.
+- Phase 6.8.b — new CM host `hosts/wasmos-cm` that replaces
+  the bindgen! site with `#[host_iface]` + WitBridge derives
+  per Host* trait. ~3-4 sessions (this is the meat).
+- Phase 6.8.c — parallel `wasmos-backed` oracle in
+  `tests/differential` + adapter-gen roundtrip. ~1-2 sessions.
+- Phase 6.8.d — CI integration, differential green across all
+  three providers (wasmtime-native + wasmcm-portable +
+  wasmos-backed). ~1 session.
+
+**Total D1: 7-9 sessions on the wasm-cm side.** Runs on the
+wasm-cm team's schedule; zero wasmos-side work required (per
+this recon).
+
+Under D2 (merge abstractions): 15+ sessions minimum — much
+larger scope, breaks wasm-cm consumers, requires ownership
+negotiation. Not recommended.
+
+Under D3 (status quo): 0 sessions. No wasmos-adopted footprint
+in wasm-cm.
+
+## Loader-side + WIT-side notes
+
+Two shape details that would surface during D1 execution:
+
+1. **`ComponentRuntime` handle types are opaque associated types.**
+   The wasmos-backed provider defines:
+   ```rust
+   impl ComponentRuntime for WasmosProvider {
+       type ComponentHandle = wasmos_runtime_api::CompiledComponent;
+       type InstanceHandle = wasmos_runtime_api::Instance;
+       type FuncHandle = FuncRef; // provider-local shape
+       type Error = wasmos_runtime_api::RuntimeError;
+       // ... trait methods delegate ...
+   }
+   ```
+   The `FuncHandle` (get_export result) doesn't have a direct
+   wasmos analogue — wasmos does dynamic export dispatch via
+   `Instance::call_export(name, args)`. The provider synthesises
+   `FuncHandle = (instance_ref, name)` and looks up per-call.
+
+2. **`ComponentValue` (23 arms) vs wasmos `Value` (26 variants).**
+   The trait `call` method takes `&[ComponentValue]`; the wasmos
+   provider must marshal each `ComponentValue` → `Value` at the
+   boundary. Arm-for-arm mapping is straightforward (both are
+   canonical-ABI values), but a one-time `From<ComponentValue>
+   for Value` + inverse conversion lives in the provider crate.
+
+## Wasmos-side follow-ups
+
+The recon reveals a couple of small opportunities that would
+smooth D1 execution but aren't blockers:
+
+1. **`Runtime::get_export` primitive.** Currently wasmos does
+   dynamic export dispatch inside `Instance::call_export`. A
+   `Runtime::get_export(instance, name) -> ExportHandle` would
+   let the wasmos-backed provider's `FuncHandle` be a real handle
+   instead of a `(instance, name)` synthetic pair. Small
+   addition; land it if the D1 workstream asks. Not blocking —
+   the synthetic pair works today.
+
+2. **`RuntimeError: std::error::Error` bound.** wasmos's
+   `RuntimeError` already implements it via thiserror derive.
+   The wasm-cm provider's `type Error: Display` bound is
+   satisfied trivially. Recorded for completeness.
+
+Both are optional accelerators. Neither justifies delaying D1
+sequencing.
+
+## Decision
+
+No D-choice imposed by wasmos — the wasm-cm team decides. This
+recon documents D1 as the pragmatic starting point + provides
+the mapping needed to execute it. If D2 or D3 is chosen instead,
+the wasmos side changes nothing.
+
+## Sequencing recommendation
+
+If the wasm-cm team is ready to start:
+
+1. **Phase 6.8.a first** (adapter skeleton, ~2 sessions).
+   Establishes the `wasmos-backed` provider as a real ADR-014
+   provider entry.
+2. **Phase 6.8.b next** (CM host with bindgen replacement,
+   3-4 sessions). Biggest conceptual move; use the girder
+   migration guide + the ducklink 6.2.d.2 recon as parallel
+   playbooks.
+3. **Phase 6.8.c and .d in parallel** (differential + CI).
+
+Total 7-9 sessions on the wasm-cm side, zero wasmos-side work.
+Runs on the wasm-cm team's schedule per ADR-0029 Phase-4-forward
+D3 disposition.
