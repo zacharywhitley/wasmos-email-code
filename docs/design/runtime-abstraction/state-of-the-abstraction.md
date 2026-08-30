@@ -295,7 +295,16 @@ dedicated job catches fixture-only regressions.
   existing wasmtime + wamr providers). No wasmos-side gap;
   estimated 7-9 sessions on the wasm-cm side. Runs on the
   wasm-cm team's schedule.
-- `tvm-wasm` (670+ sites), `wasm-continuity` — no recon yet.
+- **`tvm-wasm`** (~670 sites) — recon landed at
+  `phase-6-9-tvm-wasm-recon.md`. Distinctive shape: the
+  `tvm-wasmtime` crate deliberately exposes a wasmtime-shaped
+  public API (`TvmBuilder::build` returns
+  `(Engine, Store, Linker)`) — not accidental coupling. Recon
+  recommends D2 (in-place rewrite) with a perf concern
+  flagged around `raw_linker.rs`'s 104 `func_wrap` closures.
+  Estimated 6-8 sessions on tvm-wasm side + 2-3 on girder.
+  Runs on the tvm-wasm team's schedule.
+- `wasm-continuity` — no recon yet.
 
 ## Known gaps
 
@@ -447,6 +456,12 @@ Grouped by category. Within each, ordered by bounded-ness first.
 6. **Phase 6.8 execution** — wasm-cm D1 wasmos-backed
    provider. See `phase-6-8-wasm-cm-recon.md`; 7-9 sessions
    on wasm-cm side, no wasmos-side work required.
+7. **Phase 6.9 execution** — tvm-wasm D2 in-place rewrite.
+   See `phase-6-9-tvm-wasm-recon.md`; 6-8 sessions on
+   tvm-wasm side + 2-3 on girder-side pickup, no wasmos-side
+   work required. Perf-sensitive; consider landing the
+   cross-adapter perf harness (session-sized pickup below)
+   first.
 
 ### Session-sized wasmos pickups (no blockers)
 
@@ -455,8 +470,9 @@ Grouped by category. Within each, ordered by bounded-ness first.
    differential harness (correctness-only) doesn't.
 8. **WAMR adapter recon + skeleton** — cross-runtime
    validation. Recon is one session; full impl is weeks.
-9. **tvm-wasm migration recon** — third peer-repo recon;
-   docs-only, similar shape to wasm-cm's.
+9. **tvm-wasm migration recon** — LANDED at
+   `phase-6-9-tvm-wasm-recon.md`. See consumer-migrations
+   list for the execution follow-up.
 10. **Runtime metadata additions** — e.g.
     `Runtime::supported_wit_shapes()`, `RuntimeMetadata::features()`.
 
@@ -499,6 +515,10 @@ Any session extending this workstream must:
 - `phase-6-8-wasm-cm-recon.md` — wasm-cm migration recon:
   the ADR-014 provider-taxonomy question (bridge vs merge vs
   coexist) + per-crate mapping under D1.
+- `phase-6-9-tvm-wasm-recon.md` — tvm-wasm migration recon:
+  the wasmtime-shaped-public-API question + perf concern on
+  the `raw_linker.rs` hot path + D1-D4 dispositions with D2
+  (in-place rewrite) recommended.
 - `phase-6-5-girder-migration-guide.md` — wasmtime → wasmos
   primitive mapping playbook for the girder consumer refactor.
 - `publish-to-crates-io.md` — publish order + operator steps.

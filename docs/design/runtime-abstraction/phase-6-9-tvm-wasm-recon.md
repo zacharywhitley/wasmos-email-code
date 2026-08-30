@@ -1,0 +1,282 @@
+# Phase 6.9 recon — tvm-wasm migration
+
+**Status:** recon complete on wasmos side 2026-08-30. Docs-only;
+no tvm-wasm code changed. Reads tvm-wasm's Phase 0 inventory
+(~670 wasmtime hits across 24 files), maps to wasmos primitives
+per crate, presents migration-disposition options, flags one
+perf concern the migration would need to measure.
+
+Related:
+- `inventory-tvm-wasm.md` — Phase 0 tvm-wasm coupling map
+- `phase-6-2-d-2-recon.md` — ducklink analogue
+- `phase-6-8-wasm-cm-recon.md` — wasm-cm analogue (closest
+  in shape; provider-taxonomy pattern)
+- `state-of-the-abstraction.md` — current wasmos surface
+
+## Distinctive shape — the whole crate IS the wasmtime API
+
+Unlike ducklink (which consumes wasmtime through raw calls)
+and wasm-cm (which has its own runtime-independent trait), the
+`tvm-wasmtime` crate deliberately exposes a wasmtime-parameterised
+public API:
+
+- `TvmBuilder::build` → `-> wasmtime::Result<(Engine, Store<TvmHost>, Linker<TvmHost>)>`
+- `ImportedSetup<T>` type alias baking in `Engine, Store, Linker`
+- `RuntimeMemoryRegion<wasmtime::Store<T>>` trait impl
+- `add_raw_imports` accepting `&mut Linker<T>` with 52+
+  `linker.func_wrap` closures using `Caller<'_, T>` + `Extern`
+  + `Memory`
+
+This is NOT accidental coupling; it's the design. `tvm-wasmtime`
+is one of two crates the Phase 0 inventory found where "wasmtime
+is the API surface, not the implementation detail" (the other
+being girder-runtime, Phase 4.6.a G2-classified).
+
+Downstream, this leaks into:
+- `girder-runtime` (via `girder-wasmtime`) — the sole upstream
+  consumer + the version-pin propagation path
+- Internal tests + benchmarks
+
+Other tvm-wasm crates (`tvm-guest-mm`, `tvm-guest-mm-link`,
+`tvm-tests`, `tvm-guest-rt`) are wasmtime-clean at the API
+level (dev-deps only or no wasmtime at all). All the coupling
+concentrates in ONE crate.
+
+## Wasmos surface satisfies tvm-wasm's needs
+
+Per the Phase 0 inventory's category rollup, tvm-wasm uses
+only a narrow subset of wasmtime — no advanced-runtime
+features (no fuel, no epochs, no WASI, no async, no resources,
+no cache):
+
+| tvm-wasm category | wasmos primitive |
+|---|---|
+| linking (168 hits) | `HostImports::register` (CM) / `CoreImports::register` (core) |
+| instantiation (158 hits) | `Runtime::instantiate` / `instantiate_module` |
+| core-modules (137 hits — `Memory`, `Extern`, `Caller`, `Global*`) | `Runtime::instantiate_module`, `ModuleInstance::call_function` (Phase 6.5); shared-memory via `SharedMemoryImports` (Phase 6.5.b) |
+| engine (108 hits — `Engine`, `Config`) | `Runtime` + `RuntimeConfig` |
+| compilation (60 hits) | `Runtime::compile_module` / `compile_component` |
+| error (20 hits — `wasmtime::Result` returns) | `RuntimeResult` type alias |
+| component-model bindgen (2 sites — 1 prod, 1 test) | `#[host_iface]` + WitBridge derives (Tier 2) |
+| types (4 hits) | `Value` / `CoreValue` |
+| wasi / async / resources / fuel / epochs / … (0 hits) | wasmos provides but tvm-wasm doesn't use |
+
+**Zero wasmos-side gaps.** All 670 hits fall into categories
+wasmos serves. tvm-wasm's needs are a genuine subset of
+wasm-cm's; the Tier 1 + Tier 3 surface is more than enough.
+
+## Two shapes not obvious from the wasm-cm parallel
+
+Two aspects of tvm-wasm need attention beyond a wasm-cm-style
+mapping.
+
+### 1. `RuntimeMemoryRegion<wasmtime::Store<T>>` — the leakiest surface
+
+`memory_factory.rs:53-90` defines an impl of a trait
+parameterised on `wasmtime::Store<T>`. It's the "region memory
+backed by a runtime store" abstraction consumers reach for.
+
+Under wasmos, the analogous shape is:
+- `SharedMemory` (opaque wasmos handle, Phase 6.5.b) —
+  represents a shared-memory region
+- `SharedMemory::read` / `SharedMemory::write` — host-side byte
+  access
+- `SharedMemoryImports::register("env", "mem", handle)` —
+  attach as a module import
+
+A `RuntimeMemoryRegion<wasmos_runtime_api::SharedMemory>` impl
+would replace the wasmtime-parameterised one. The trait
+definition stays generic in `Cx` (it already is); only the impl
+site swaps.
+
+### 2. ~104 `linker.func_wrap` closures — the perf-hot path
+
+`raw_linker.rs` alone has 52 sync closures for
+`add_raw_imports*` + 52 more for `add_raw_shared*`. Each
+closure uses `Caller<'_, T>` + `Extern::Memory` + `Memory::data`.
+This is the biggest single "host-import registration" body in
+the whole inventory (bigger than wasm-cm's 55 linking hits,
+bigger than ducklink's 24 interfaces × N methods).
+
+**Perf concern flagged.** Wasmos's `CoreImports::register`
+accepts `Arc<dyn CoreImportFn>` — trait-object dispatch per
+guest→host call. Wasmtime's `linker.func_wrap` monomorphises
+the closure per registration; no vtable indirection at call
+time.
+
+For 104 registrations on a TVM hot path, the vtable overhead
+COULD show up in benchmarks. This is a real question that the
+migration would need to measure before landing. Two paths if
+it matters:
+
+- **A**: Add a monomorphised path to `CoreImports` — a
+  `register_static<F: CoreImportFn>` method that stores a
+  concrete-typed handler in a heterogeneous collection. More
+  complex Rust, avoids vtable per call.
+- **B**: Accept the vtable overhead. TVM is invoked at
+  request-time, not tight-loop; per-call vtable dispatch is
+  probably lost in the WIT marshalling noise. Measure before
+  optimising.
+
+Recommendation: **B is the pragmatic default**, but the
+migration should benchmark before/after to know for sure.
+The cross-adapter perf harness (item 1 on the state-of-the-
+abstraction ready-to-execute list) would land the machinery
+for this measurement.
+
+## Migration disposition options
+
+Four dispositions, analogous to wasm-cm's D1-D3:
+
+**D1. Bridge — add a parallel `tvm-wasmos` crate.** Duplicates
+the `tvm-wasmtime` surface (~15 pub items) with a wasmos
+backend. `tvm-wasmtime` stays for pre-existing consumers.
+Downside: two-crate maintenance burden; consumers pick which
+to depend on. Advantage: zero breakage to existing callers.
+
+**D2. Merge — refactor `tvm-wasmtime` in-place.** Rewrite
+public API to use wasmos types instead of wasmtime. Consumers
+migrate (`girder-runtime` is the primary one; internal
+tests/benches follow). Advantage: single crate, single API.
+Downside: breaking change; downstream consumers all move at
+once.
+
+**D3. Coexist / defer.** tvm-wasm stays wasmtime-native.
+Girder integration point (tvm-wasmtime → girder-wasmtime)
+propagates the pin as it does today. Fine as long as the
+girder team accepts the coupling. Status quo.
+
+**D4. Split-and-bridge.** Split `tvm-wasmtime` into (a) a
+runtime-agnostic core (`tvm-core`) with trait definitions +
+pure logic and (b) a wasmtime adapter (`tvm-wasmtime`)
+implementing the traits with wasmtime types. A hypothetical
+`tvm-wasmos` adapter would be a peer. Consumers depend on
+`tvm-core` + one adapter. This is what wasm-cm did (ADR-014
+provider taxonomy). Advantage: clean separation, room for
+multiple runtimes. Downside: biggest refactor of the four
+options.
+
+**Recommendation: D2** (merge/refactor in-place). Rationale:
+
+- The perf concern is real but bounded — the migration
+  needs benchmarks either way, whether via D2 or a bridge.
+- tvm-wasm's ONLY external consumer (via `tvm-wasmtime` →
+  `girder-wasmtime` → girder-runtime) is already listed as
+  "consumer-side migration on peer-team schedule" in the
+  state-of-abstraction ready-to-execute list. That team's
+  work already touches this path; folding the tvm-wasmtime
+  swap into their schedule minimises coordination overhead.
+- D1 (bridge) adds a 15-item public API surface to maintain
+  in parallel; not a small tax.
+- D4 (split-and-bridge) is the "correct" long-term shape but
+  is 2× the effort of D2 and doesn't buy anything until a
+  second runtime adapter exists (which is speculative today).
+
+Falls back to **D3 (defer)** if the girder team isn't ready.
+D1 remains an option if downstream breakage is the primary
+concern.
+
+## Per-crate migration mapping (D2 shape)
+
+| tvm-wasm crate | wasmtime hits | Under D2 |
+|---|---:|---|
+| `tvm-wasmtime` | ~495 (the vast majority) | Full rewrite of public API — see per-file table below |
+| `bench-framework/runner` | ~50 | Binary crate; internal — rewrite to use wasmos entry points (`Runtime` + `Instance` + `HostImports`) |
+| `crates/tvm-guest-mm` (tests/benches) | ~120 | Test/bench-scope only; migrate to `WasmtimeV48Runtime` (via `wasmos-runtime-select`) |
+| `crates/tvm-guest-mm-link` (tests) | ~18 | Same |
+| `crates/tvm-tests` | ~0 | No wasmtime dep in Cargo.toml; only uses `tvm_wasmtime::TvmHost` — trivial rename |
+
+### `tvm-wasmtime` per-file (D2)
+
+Files sorted by hit count.
+
+| file | hits | Under D2 |
+|---|---:|---|
+| `src/raw_linker.rs` | ~125 | Rewrite `add_raw_imports*` to use `CoreImports::register` with `#[async_trait]` handlers. Each of the 52 closures becomes an `impl CoreImportFn`. Perf-sensitive; benchmark before/after. |
+| `src/host.rs` | ~50 | `TvmHost::register_imported` signature change: `wasmtime::StoreContextMut / Linker / Result` → wasmos analogues. `CachedGuestMemory::memory` field type: `Memory` → `SharedMemory`. |
+| `src/imported.rs` | ~50 | `ImportedSetup<T>` alias becomes `(Arc<dyn Runtime>, ExecutionContext, HostImports)`. `ImportedRegion` methods take `&mut Instance` instead of `&mut Store`. `build_imported_setup*` returns the new tuple. |
+| `src/builder.rs` | ~15 | `TvmBuilder::build` returns `(Arc<dyn Runtime>, ExecutionContext, CoreImports)`; `build_component` same but with `HostImports`. |
+| `src/linker.rs` | ~12 | `add_to_linker*` fns become `add_to_host_imports*` returning `HostImports` or extending an existing one. |
+| `src/memory_factory.rs` | ~12 | `WasmtimeMemoryRegion` becomes `WasmosMemoryRegion` backed by `SharedMemory`. The `impl RuntimeMemoryRegion<wasmtime::Store<T>>` becomes `impl RuntimeMemoryRegion<Instance>` or similar. |
+| `src/engine_config.rs` | ~8 | `wasmtime::Config` → `RuntimeConfig` builder. Pooling-allocator config already exists on the wasmos side (Phase 8d). |
+| `src/bindings.rs` | ~5 | Replace `wasmtime::component::bindgen!` with `#[host_iface]` + `#[derive(WitEnum/WitRecord/…)]` on the `Host` traits. Concentrated in one file — high leverage. |
+| `src/runtime_persist.rs` | ~5 | `spill_runtime_region` / `load_runtime_region` — swap `Cx = wasmtime::Store<T>` for `Cx = Instance`. |
+| `src/lib.rs` + `src/prelude.rs` | ~10 | Re-export updates — the `prelude::*` gets a different set of names. |
+
+## Estimated effort
+
+Under D2 (in-place rewrite of `tvm-wasmtime`):
+
+- **Phase 6.9.a** — `tvm-wasmtime` public-API rewrite. Perf-
+  sensitive files first (raw_linker + host + imported), then
+  the smaller ones. Includes migrating the 2 bindgen sites to
+  `#[host_iface]` + WitBridge derives. **4-5 sessions.**
+- **Phase 6.9.b** — perf validation. Run tvm-wasm's existing
+  bench suite (`crates/tvm-guest-mm/benches/*`) before + after;
+  investigate any regression >10% (likely `raw_linker.rs`).
+  **1-2 sessions.**
+- **Phase 6.9.c** — bench-framework/runner migration.
+  **1 session.**
+- **Phase 6.9.d** — girder-side pickup — update `girder-wasmtime`
+  to consume the new tvm-wasm API. Runs on girder team's
+  schedule per ADR §Phase-4-forward D3 disposition. **2-3
+  sessions on girder side.**
+
+**Total D2: 6-8 sessions on tvm-wasm side + 2-3 on girder
+side.** Runs on respective teams' schedules; zero wasmos-side
+work required (per this recon — no gaps).
+
+Under D1 (bridge): similar total effort but split across two
+crates and requires maintaining both indefinitely.
+
+Under D4 (split-and-bridge): ~2× D2's effort. Not
+justified until a second runtime adapter exists.
+
+Under D3 (defer): 0 effort. Status quo maintained.
+
+## Wasmos-side follow-ups the recon revealed
+
+Two optional accelerators, neither blocking:
+
+1. **Monomorphised core-import registration path.** As above:
+   `CoreImports::register_static<F: CoreImportFn>` avoids the
+   vtable dispatch per call. Only worth landing if the D2
+   benchmarks show measurable regression on tvm-wasm's hot
+   path. Decision comes from Phase 6.9.b, not from this recon.
+2. **`Runtime::get_memory_region` primitive.** Currently
+   `SharedMemory::read` / `write` covers the host-side byte
+   access + `SharedMemoryImports::register` covers the guest-
+   side import wiring. A `Runtime::get_memory_region(instance,
+   name)` for reading a guest-exported memory (as opposed to
+   an imported shared memory) would round out the memory
+   surface. Not blocking — tvm-wasm's pattern is
+   host-provides-memory, not guest-exports-memory.
+
+Both are P2 follow-ups; land if a workload asks.
+
+## Decision
+
+No D-choice imposed by wasmos — the tvm-wasm team decides.
+D2 is the recommended default; D3 stays viable if the girder
+team's schedule is the driver. If either D1 or D2 kicks off,
+the wasmos side changes nothing.
+
+## Sequencing recommendation
+
+If the tvm-wasm team is ready to start D2:
+
+1. **Phase 6.9.a** first (the rewrite, 4-5 sessions). Land
+   the biggest file (`raw_linker.rs`) FIRST so the perf
+   concern surfaces early — better to know at session 1 than
+   session 4.
+2. **Phase 6.9.b** immediately after (benchmarks). If
+   regression >10% and the workload's SLA depends on that
+   path, land Phase 6.7.something-monomorphised in wasmos.
+3. **Phase 6.9.c** (bench-framework runner) — smaller, self-
+   contained; can slot in whenever convenient.
+4. **Phase 6.9.d** (girder pickup) is the girder team's
+   schedule — probably interleaves with their own Phase 6.5
+   consumer refactor.
+
+Total tvm-wasm-side effort: 6-8 sessions. Zero wasmos-side
+work per this recon.
