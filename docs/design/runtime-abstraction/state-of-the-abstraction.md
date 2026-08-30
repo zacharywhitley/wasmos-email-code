@@ -600,6 +600,9 @@ Any session extending this workstream must:
 
 ## Related docs
 
+- `coordination-messages/` — drafted messages to each peer-repo
+  team + the operator, ready-to-send once you're ready to
+  coordinate the migration handoffs + crates.io publish.
 - `ADR-0029-runtime-abstraction-wasmtime-versioning.md` — the
   authoritative design + phase log.
 - `phase-6-1-component-metadata-introspection.md` — 6.1a design.

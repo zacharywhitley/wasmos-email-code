@@ -339,6 +339,7 @@ perf-report:
 doc-md-check:
     scripts/md-link-check.sh \
         docs/design/runtime-abstraction/*.md \
+        docs/design/runtime-abstraction/coordination-messages/*.md \
         docs/adr/ADR-0029-*.md
 
 # Pre-publish sanity check for the ADR-0029 §6.3 runtime crates.
