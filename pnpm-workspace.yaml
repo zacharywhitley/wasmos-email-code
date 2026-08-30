@@ -1,0 +1,3 @@
+packages:
+  - packages/runtime-guest-bridge
+  - packages/wasi-plugins
