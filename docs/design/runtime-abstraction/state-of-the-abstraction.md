@@ -355,14 +355,17 @@ Nice-to-have (not blocking, no consumer asking):
 
 ## Runtime alternatives — designed for, not exercised
 
-- **WAMR adapter** — the abstraction was designed to serve
-  non-wasmtime runtimes; only wasmtime adapters exist today.
-  A WAMR adapter would validate the abstraction against a
-  genuinely different implementation and catch wasmtime-specific
-  assumptions that leaked in. Estimated: weeks of focused work.
-- **Browser adapter** — similarly, a browser adapter (compile to
-  wasm + shim) would validate the abstraction at a very
-  different runtime surface. Speculative.
+- **WAMR adapter** — recon landed at
+  `phase-6-11-wamr-adapter-recon.md`. Three fundamental gaps
+  (no CM, no async, smaller Val taxonomy); recommends a
+  scoped core-Wasm-only MVP (~4-6 sessions) using the
+  capability-negotiation contract to declare "no CM" cleanly.
+  Zero wasmos-side changes needed for MVP; one doc addition
+  (`ADAPTER_GUIDE.md` "sync adapter behind async trait"
+  section) + one optional dep-check extension.
+- **Browser adapter** — a browser adapter (compile to wasm +
+  shim) would validate the abstraction at a very different
+  runtime surface. Speculative — no recon yet.
 
 ## Publishing
 
@@ -490,8 +493,9 @@ Grouped by category. Within each, ordered by bounded-ness first.
 7. **Cross-adapter perf harness** — LANDED as `just
    perf-report`. Runs conformance through both adapters N
    times, prints mean/min/max + delta. See Recipes section.
-8. **WAMR adapter recon + skeleton** — cross-runtime
-   validation. Recon is one session; full impl is weeks.
+8. **WAMR adapter recon** — LANDED at
+   `phase-6-11-wamr-adapter-recon.md`. Execution is a
+   distinct 4-6 session workstream.
 9. **tvm-wasm migration recon** — LANDED at
    `phase-6-9-tvm-wasm-recon.md`. See consumer-migrations
    list for the execution follow-up.
@@ -546,6 +550,11 @@ Any session extending this workstream must:
   designed wasmos preemption primitive + D1-D4 dispositions
   with D3 (defer — keep `-preemption-wasmtime` wasmtime-
   native) recommended.
+- `phase-6-11-wamr-adapter-recon.md` — WAMR adapter recon:
+  the three fundamental gaps (no CM, no async, smaller Val
+  taxonomy) + scoped 4-6 session core-only MVP + validation
+  the adapter would buy for the abstraction's
+  runtime-independence claim.
 - `inventory-wasm-continuity.md` — Phase 0 wasmtime-coupling
   inventory (79 hits, 16 files, 5 crates) — the first peer-
   repo inventory to show cooperative-preemption API usage.

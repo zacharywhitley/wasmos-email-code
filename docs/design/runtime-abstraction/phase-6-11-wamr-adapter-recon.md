@@ -1,0 +1,285 @@
+# Phase 6.11 recon — WAMR adapter
+
+**Status:** recon complete on wasmos side 2026-08-30. Docs-only;
+no adapter code landed. Designs what a `wasmos-runtime-wamr`
+adapter would need, identifies wasmos-side assumptions that
+leaked in from having only wasmtime adapters, presents a
+scoped MVP + estimated effort.
+
+Related:
+- `ADR-0029-runtime-abstraction-wasmtime-versioning.md` §7.1 —
+  the design principle: "the abstraction serves non-wasmtime
+  runtimes"
+- `ADAPTER_GUIDE.md` — the recipe for implementing a new
+  adapter
+- `state-of-the-abstraction.md` — current wasmos surface
+- `phase-6-2-d-2-recon.md` — precedent for a per-source recon
+- `phase-6-8-wasm-cm-recon.md` — precedent for provider-taxonomy
+  disposition
+
+## Why now
+
+Four peer-repo recons have landed with clean "wasmos surface
+satisfies the migration" conclusions. All four came from
+consumers that either already used wasmtime OR had a
+wasmtime-shaped abstraction of their own. A cross-runtime
+adapter (WAMR) is what actually EXERCISES the runtime-
+independence claim in ADR-0029 §7.1.
+
+The recon exists to identify what wasmos-side changes a WAMR
+adapter would need, before someone commits to weeks of impl
+work only to discover blockers late.
+
+## About WAMR
+
+**WAMR** (WebAssembly Micro Runtime) is the Bytecode Alliance's
+lightweight embedded Wasm runtime. Positioning:
+
+- C library (LGPL v2 for the runtime + Apache 2 for SDKs)
+- Two execution modes: interpreter + AOT (pre-compiled to
+  native)
+- **Core-Wasm only** — no native Component Model support
+- **Sync-only** — no async execution model
+- Supports partial wasip1 (wasip2 is early WIP)
+- Rust SDK at `wamr-rust-sdk` — thinner than wasmtime's
+  (no dynamic Val marshalling, no bindgen)
+
+The natural WAMR use case is embedded / resource-constrained
+environments (IoT, containers with tight memory budgets)
+where wasmtime's per-guest overhead is too much.
+
+## Three fundamental gaps between WAMR and wasmos-runtime-api
+
+Not "the abstraction is broken" gaps — expected divergences
+between two runtimes with different design centres. Each is a
+design question the adapter has to answer.
+
+### Gap 1: Component Model
+
+Wasmos-runtime-api is Component-Model-first:
+
+- `Runtime::compile_component` returns `CompiledComponent`
+- `Runtime::instantiate` takes a component + returns an
+  `Instance` bound to the CM linker
+- `Value` enum has 26 variants covering the full canonical ABI
+  (variants, records, resources, lists, streams…)
+- `HostImports::register` targets a WIT interface name
+
+WAMR does not support the Component Model natively. Two paths:
+
+**A. WAMR-core-only adapter.** The `wasmos-runtime-wamr` crate
+implements only the CORE-Wasm surface — `compile_module` /
+`instantiate_module` (Phase 6.5) + `CoreValue` + `CoreImports`.
+Component-model methods (`compile_component`, `instantiate`,
+`Value`, `HostImports`) return
+`RuntimeError::CapabilityUnavailable`, cleanly indicating the
+adapter doesn't support the CM capability.
+
+This is the ADR §13 "capability negotiation" contract's
+intended flow: consumers who care about CM guard on
+`runtime.metadata().capabilities().contains(&WASM_COMPONENT_MODEL)`
++ fail fast when a runtime that doesn't provide it is chosen.
+
+**B. Layered CM on top of WAMR.** Wrap WAMR's core-Wasm surface
+with a Component-Model interpreter (the same way wasm-cm's
+`wasmcm-runtime` implements the CM on top of the trait
+`HostEngine`). Wasmos-runtime-api's `Runtime::instantiate`
+becomes "instantiate this component through the layered
+interpreter, which under the hood makes many WAMR core-Wasm
+calls."
+
+**Recommendation: A (core-only).** Rationale:
+- Layering CM on WAMR is a project measured in months, not
+  weeks. It's what `wasmcm-portable` already does; wasmos
+  shouldn't re-invent it.
+- The capability negotiation contract exists precisely for this
+  situation — a partial-capability adapter is a first-class
+  citizen.
+- Girder-shape consumers (Phase 6.5.x — core-Wasm + shared
+  memory + host-fn imports) can use a WAMR adapter directly.
+  Component-model consumers can't.
+
+### Gap 2: Async
+
+Wasmos-runtime-api is async-first:
+
+- Every `Runtime` trait method returns a future
+- `HostCall::call` is `async`
+- `CoreImportFn::call` is `async`
+
+WAMR is synchronous. Its Rust SDK doesn't have async variants;
+there's no async guest suspension model.
+
+**Adapter shape**: wrap sync WAMR calls in
+`tokio::task::spawn_blocking` at the async trait boundary.
+Consumers see the async trait; the adapter parks a blocking
+call on a threadpool worker. No wasmos-side change.
+
+Downsides:
+- Every guest invocation involves a thread hop (spawn_blocking
+  overhead ~few microseconds).
+- Host imports running inside a WAMR guest can't easily be
+  async themselves — they'd need to `Handle::block_on` back into
+  the tokio runtime, which risks deadlock if the runtime is
+  single-threaded.
+
+For wasmos: **document the "async trait, sync adapter" pattern
+in ADAPTER_GUIDE.md** so future non-async runtimes (WAMR,
+browser JS) have a stable recipe. Not a wasmos-code change;
+just a doc.
+
+### Gap 3: Value taxonomy
+
+Wasmos `Value` has 26 variants (Phase 5.3 preview3-adjacent
+flavours: Map, Future, Stream, ErrorContext + all the
+component-model shapes). WAMR's core-Wasm `wasm_val` covers
+only I32/I64/F32/F64 + one ref-type; the extended CM types
+have no wire path.
+
+Under path A (core-only WAMR), only `CoreValue` (4 variants:
+I32/I64/F32/F64) matters. `Value` is inaccessible from a WAMR
+guest because there's no CM binding path. No adapter-side
+value-marshalling for Value is needed.
+
+Under path B (layered CM), the layered interpreter handles
+Value marshalling; the WAMR adapter itself only sees
+CoreValue.
+
+Either way: **no wasmos-side Value-taxonomy changes.**
+
+## Wasmos-side changes the adapter would need
+
+Answered per gap above. Summary:
+
+- **No trait-shape changes.** The `Runtime` / `Instance` /
+  `HostImports` / `CoreImports` traits already support
+  partial-capability adapters via the capability-negotiation
+  contract.
+- **No new primitive.** Path A's core-only WAMR uses only
+  Phase 6.5.x + Phase 8e primitives, all landed.
+- **One doc addition**: `ADAPTER_GUIDE.md` gains a "sync
+  adapter behind async trait" section (a `spawn_blocking`
+  boilerplate + host-import-reentrancy warning).
+- **One optional dep-check exception.** Currently the
+  workspace `no wasmtime type in a pub API` scan
+  (Phase 5b) targets the LTS + edge adapters + differential.
+  A WAMR adapter would need a parallel "no WAMR type in a
+  pub API" scan — extend `runtime/dep-check/` to accept an
+  adapter-registration list rather than hard-coding wasmtime.
+  ~1 session; not blocking a WAMR MVP.
+
+## Scoped MVP (~4-6 sessions)
+
+An MVP `wasmos-runtime-wamr` adapter under path A (core-only):
+
+**Session 1: skeleton crate.** New `runtime/wasmtime/wamr/`
+(or `runtime/wamr/`) with:
+- `Cargo.toml` declaring `wamr-rust-sdk` as the dep
+- `src/lib.rs` with a `WamrRuntime` struct + skeleton
+  `impl Runtime for WamrRuntime` where every method returns
+  `RuntimeError::CapabilityUnavailable("wamr adapter MVP")`
+- `RuntimeMetadata::capabilities` = the intersection: just
+  the core-Wasm ones + WASMOS_ASYNC (satisfied via
+  spawn_blocking).
+
+**Session 2: core-Wasm compilation + instantiation.**
+Implement `compile_module` +
+`instantiate_module` for the core-Wasm path. Guest export
+lookup + `call_function` with `CoreValue` marshalling. All the
+Phase 6.5 conformance checks for core modules should pass.
+
+**Session 3: `CoreImports` binding.** Wire the Phase 6.5.a
+core-import primitive into WAMR's host-import registration
+API. Guest calls to imported functions dispatch back to
+Rust-side `CoreImportFn::call` handlers via spawn_blocking.
+Phase 6.5.a conformance checks pass.
+
+**Session 4: shared memory.** WAMR supports shared-memory
+imports (wasm-threads); wire Phase 6.5.b's `SharedMemoryImports`
++ `SharedMemory::read`/`write` against WAMR's memory API.
+Phase 6.5.b conformance checks + the girder-shape composite
+check pass.
+
+**Session 5-6: differential + polish.**
+Extend `wasmos-runtime-differential` to include the WAMR
+adapter — LTS + edge + WAMR agree on every core-Wasm
+conformance check. Component-model checks skip on WAMR (per
+the capability-declaration contract).
+
+Total: 4-6 focused sessions for a core-Wasm-only MVP.
+
+Explicitly out of scope for MVP:
+- Component Model support (path B — months, deferred until a
+  workload asks)
+- WASI (WAMR's wasip1 support is workable but partial; wire
+  when a consumer asks)
+- Fuel + epoch interruption (WAMR's own timeout mechanism is
+  different from wasmtime's epoch; would need custom design)
+- Precompiled AOT artefact caching (WAMR's `.aot` artefact
+  format is distinct from wasmtime's `.cwasm`)
+
+## Skeleton crate — deferred to Session 1 of execution
+
+The recon deliberately does NOT land a stub `runtime/wamr/`
+crate. Rationale:
+
+- Adding a workspace member that doesn't build cleanly
+  (no `wamr-rust-sdk` dep resolution attempted) risks
+  breaking the CI job.
+- The skeleton is a Session-1 execution deliverable, not a
+  recon deliverable.
+- Recon has done its job by mapping the surface + identifying
+  gaps + naming a scoped MVP.
+
+The recon is enough to hand to whoever executes: they'll
+know what compiles vs what returns
+`CapabilityUnavailable`, what wasmos-side changes are needed
+(none for MVP), and what's out of scope.
+
+## Cross-runtime validation the WAMR adapter buys us
+
+Even a core-only WAMR MVP is a genuinely useful "the abstraction
+is runtime-independent" signal:
+
+- **Prove the ExportHandle primitive doesn't leak wasmtime
+  assumptions.** ExportHandle (post-6.7.e landing) is
+  adapter-opaque; a WAMR adapter would confirm its shape
+  works against a different function-handle model.
+- **Prove core-imports vtable dispatch works without wasmtime
+  monomorphisation.** The Phase 6.9 tvm-wasm recon flagged
+  the vtable concern; a WAMR adapter answers "does anyone
+  else's runtime give us monomorphisation for free?" (Spoiler:
+  no; WAMR does the same trait-object dance for host imports.)
+- **Prove SharedMemory's opaque handle survives cross-runtime
+  translation.** WAMR's shared-memory model differs from
+  wasmtime's; if `SharedMemoryDescriptor` translates cleanly,
+  the abstraction is confirmed portable.
+- **Prove the conformance suite is what we say it is** — an
+  executable specification, not a wasmtime-shaped test.
+
+## Decision
+
+No adapter code lands in this recon — that's a Session 1+
+deliverable. This recon is enough to unblock an execution
+session by naming:
+- The 3 fundamental gaps
+- The core-only MVP scope
+- The 4-6 session estimate
+- The "no wasmos-side change needed" conclusion
+
+## Sequencing recommendation
+
+Whoever picks up the workstream:
+
+1. **Read this recon + `ADAPTER_GUIDE.md`.**
+2. **Sessions 1-4** as scoped above. Land core-Wasm + host
+   imports + shared memory sequentially. Each session
+   green-lights the next by passing conformance checks.
+3. **Sessions 5-6** on differential + polish. WAMR ships as a
+   real alternative adapter alongside v48 + edge.
+4. **Follow-up: extend `dep-check` to accept an
+   adapter-registration list.** ~1 session.
+
+Beyond the MVP, layered-CM on WAMR is the natural next
+workstream if a consumer wants CM support against WAMR. That's
+weeks-to-months; unrelated to the MVP.
