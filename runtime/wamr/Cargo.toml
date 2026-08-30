@@ -1,0 +1,48 @@
+[package]
+name        = "wasmos-runtime-wamr"
+version     = "0.1.0"
+edition     = "2024"
+rust-version = "1.85"
+description = "WAMR (WebAssembly Micro Runtime) adapter for wasmos-runtime-api. Session-1 skeleton: implements the Runtime trait's shape with every capability-gated method returning RuntimeError::CapabilityUnavailable. The intersection capability set is declared honestly — only wasmos:async (satisfied via spawn_blocking at the async trait boundary once the SDK is wired). Session 2 wires wamr-rust-sdk against the compile_module / instantiate_module surface; Session 3 wires CoreImports; Session 4 wires shared memory. See docs/design/runtime-abstraction/phase-6-11-wamr-adapter-recon.md."
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/tegmentum/wasmos"
+homepage    = "https://github.com/tegmentum/wasmos"
+keywords    = ["wasm", "webassembly", "wamr", "runtime"]
+categories  = ["wasm"]
+publish     = false
+
+# ADR-0029 §7.1 — the abstraction serves non-wasmtime runtimes. WAMR
+# (Bytecode Alliance's lightweight embedded Wasm runtime) is the first
+# such adapter. Deliberately positioned OUTSIDE runtime/wasmtime/*: the
+# WAMR adapter is architecturally peer to wasmtime, not a wasmtime
+# variant. See ADR-0029 phase-6-11 recon for the four-to-six-session
+# execution plan; this crate lands Session 1 (skeleton).
+
+[lib]
+name       = "wasmos_runtime_wamr"
+path       = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+# The runtime-independent execution contract. WAMR adapter translates
+# wasmos-runtime-api operations into WAMR operations (in Session 2+).
+wasmos-runtime-api = { workspace = true }
+
+# `async-trait` because the Runtime trait uses it. Session 2+ will
+# add `tokio` (for spawn_blocking wrapping sync WAMR calls) once the
+# adapter starts making WAMR calls; a skeleton whose every method
+# returns CapabilityUnavailable does not need tokio yet.
+async-trait = "0.1"
+
+# Session 1 explicitly does NOT depend on `wamr-rust-sdk`. The recon
+# (phase-6-11-wamr-adapter-recon.md) flagged that adding a workspace
+# member that fails to build cleanly (no wamr-rust-sdk resolution
+# attempted, no C-side WAMR install path validated) risks breaking
+# CI. Session 2 introduces the SDK dep behind a feature flag once
+# the compile_module + instantiate_module wiring is ready.
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[lints]
+workspace = true

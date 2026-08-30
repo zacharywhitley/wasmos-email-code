@@ -17,6 +17,7 @@ members = [
     "runtime/dep-check",
     "runtime/differential",
     "runtime/selector",
+    "runtime/wamr",
     "runtime/wasmtime/edge",
     "runtime/wasmtime/v48",
 ]
@@ -417,6 +418,12 @@ wasmos-runtime-wasmtime-v48  = { path = "runtime/wasmtime/v48",                 
 # wasmtime major. Same wasmtime version as v48 today (2026-08-27,
 # wasmtime 48.0.1); bumps first when wasmtime 49+ ships.
 wasmos-runtime-wasmtime-edge = { path = "runtime/wasmtime/edge",                version = "0.1.0" }
+# ADR-0029 §7.1 first non-wasmtime adapter — WAMR (Bytecode
+# Alliance's lightweight embedded Wasm runtime). Session-1 skeleton
+# landed 2026-08-30 per phase-6-11-wamr-adapter-recon.md; no
+# `wamr-rust-sdk` dep yet (deferred to Session 2), so this crate
+# builds cleanly on any workstation.
+wasmos-runtime-wamr          = { path = "runtime/wamr",                          version = "0.1.0" }
 # ADR-0029 §6.5 selector/facade — feature-gated pick between adapters
 # at build time. Consumers depend on this crate + program against
 # wasmos-runtime-api; the adapter choice is a Cargo feature flag.

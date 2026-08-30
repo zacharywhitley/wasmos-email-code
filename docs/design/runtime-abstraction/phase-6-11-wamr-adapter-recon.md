@@ -1,15 +1,14 @@
 # Phase 6.11 recon — WAMR adapter
 
-**Status:** recon complete on wasmos side 2026-08-30. Docs-only;
-no adapter code landed. Designs what a `wasmos-runtime-wamr`
-adapter would need, identifies wasmos-side assumptions that
-leaked in from having only wasmtime adapters, presents a
-scoped MVP + estimated effort. Both wasmos-side follow-ups
-the recon flagged have since LANDED — the "sync adapter
+**Status:** recon complete on wasmos side 2026-08-30. Both
+wasmos-side follow-ups the recon flagged (the "sync adapter
 behind async trait" section in `ADAPTER_GUIDE.md`, and the
-generalisation of the pub-API scanner in
-`runtime/dep-check/`; a WAMR MVP now requires zero wasmos-
-side changes.
+generalisation of the pub-API scanner in `runtime/dep-check/`)
+have LANDED — a WAMR MVP requires zero further wasmos-side
+changes. **Session 1 of the MVP execution has LANDED** as the
+`runtime/wamr/` skeleton crate (2026-08-30) — see the
+"Session 1: skeleton crate — LANDED" section below.
+Sessions 2-6 remain the pending execution workstream.
 
 Related:
 - `ADR-0029-runtime-abstraction-wasmtime-versioning.md` §7.1 —
@@ -184,15 +183,34 @@ Answered per gap above. Summary:
 
 An MVP `wasmos-runtime-wamr` adapter under path A (core-only):
 
-**Session 1: skeleton crate.** New `runtime/wasmtime/wamr/`
-(or `runtime/wamr/`) with:
-- `Cargo.toml` declaring `wamr-rust-sdk` as the dep
-- `src/lib.rs` with a `WamrRuntime` struct + skeleton
-  `impl Runtime for WamrRuntime` where every method returns
-  `RuntimeError::CapabilityUnavailable("wamr adapter MVP")`
-- `RuntimeMetadata::capabilities` = the intersection: just
-  the core-Wasm ones + WASMOS_ASYNC (satisfied via
-  spawn_blocking).
+**Session 1: skeleton crate — LANDED 2026-08-30.** Realised as
+`runtime/wamr/` (chosen over `runtime/wasmtime/wamr/` because
+the WAMR adapter is architecturally peer to wasmtime, not a
+wasmtime variant) with:
+- `Cargo.toml` — deliberately does NOT depend on
+  `wamr-rust-sdk` (Session 2 introduces it once real WAMR
+  calls exist to wrap). Keeps the workspace building cleanly
+  on any workstation.
+- `src/lib.rs` — `WamrRuntime` struct + skeleton
+  `impl Runtime for WamrRuntime` where every capability-gated
+  method returns `RuntimeError::CapabilityUnavailable` naming
+  the specific well-known capability that would need to light
+  up. `compile_component` / `instantiate` cite
+  `WASM_COMPONENT_MODEL`; `compile_module` /
+  `instantiate_module` cite `wasm:core-wasm`;
+  `create_shared_memory` cites `WASMOS_SHARED_MEMORY`.
+- `RuntimeMetadata::capabilities` = only `WASMOS_ASYNC`.
+  Every other capability is deliberately absent for Session 1
+  — Sessions 2/3/4 declare `wasm:core-wasm` /
+  `WASMOS_SHARED_MEMORY` as they light up.
+- 5 unit tests locking down identity + capability set +
+  every error path.
+- Plus 2 new tests in `runtime/dep-check/tests/
+  no_wasmtime_in_pub_api.rs`: `no wasmtime types in pub API`
+  (vacuously clean today, tightens as the crate grows) +
+  `no wamr_rust_sdk types in pub API` — the first live use
+  of the parametric `scan_pub_leaks` from the recon's
+  dep-check follow-up.
 
 **Session 2: core-Wasm compilation + instantiation.**
 Implement `compile_module` +
@@ -230,23 +248,21 @@ Explicitly out of scope for MVP:
 - Precompiled AOT artefact caching (WAMR's `.aot` artefact
   format is distinct from wasmtime's `.cwasm`)
 
-## Skeleton crate — deferred to Session 1 of execution
+## Skeleton crate — LANDED 2026-08-30
 
-The recon deliberately does NOT land a stub `runtime/wamr/`
-crate. Rationale:
+Recon originally deferred the stub `runtime/wamr/` crate to
+Session 1 execution to avoid CI-break risk from a
+`wamr-rust-sdk` resolution that might fail on some
+workstations. Session 1 landed the skeleton by inverting
+that risk trade-off — the crate ships with **no external
+runtime dep at all**. Every capability-gated method returns
+`RuntimeError::CapabilityUnavailable`; there is no WAMR
+code path to fail. The workspace builds cleanly on any
+workstation regardless of whether WAMR is installed.
 
-- Adding a workspace member that doesn't build cleanly
-  (no `wamr-rust-sdk` dep resolution attempted) risks
-  breaking the CI job.
-- The skeleton is a Session-1 execution deliverable, not a
-  recon deliverable.
-- Recon has done its job by mapping the surface + identifying
-  gaps + naming a scoped MVP.
-
-The recon is enough to hand to whoever executes: they'll
-know what compiles vs what returns
-`CapabilityUnavailable`, what wasmos-side changes are needed
-(none for MVP), and what's out of scope.
+Session 2 introduces the `wamr-rust-sdk` dep once real WAMR
+calls exist to wrap. That's the point where the operator's
+WAMR install path first matters.
 
 ## Cross-runtime validation the WAMR adapter buys us
 

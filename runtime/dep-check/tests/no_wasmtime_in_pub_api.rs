@@ -15,7 +15,7 @@
 
 use std::path::PathBuf;
 
-use wasmos_runtime_dep_check::api_scan::scan_pub_wasmtime_types;
+use wasmos_runtime_dep_check::api_scan::{scan_pub_leaks, scan_pub_wasmtime_types};
 
 fn adapter_src() -> PathBuf {
     // From runtime/dep-check/ to runtime/wasmtime/v48/src/
@@ -111,6 +111,44 @@ fn runtime_differential_pub_api_has_zero_wasmtime_types() {
     assert!(
         violations.is_empty(),
         "wasmos-runtime-differential has wasmtime types in public API: {violations:?}"
+    );
+}
+
+#[test]
+fn wamr_adapter_pub_api_has_zero_wasmtime_types() {
+    // The WAMR adapter deliberately has no wasmtime dep at all —
+    // it's the first non-wasmtime adapter under ADR-0029 §7.1. This
+    // scan asserts the pub API surface honours that: zero wasmtime
+    // types. Currently a Session-1 skeleton (no `wamr-rust-sdk` dep
+    // yet either); the assertion tightens naturally as Sessions
+    // 2-4 wire real WAMR calls.
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../wamr/src");
+    assert!(src.exists(), "wamr adapter src not found at {}", src.display());
+    let violations = scan_pub_wasmtime_types(&src).expect("scan runtime/wamr/src");
+    assert!(
+        violations.is_empty(),
+        "wasmos-runtime-wamr has wasmtime types in public API: {violations:?}"
+    );
+}
+
+#[test]
+fn wamr_adapter_pub_api_has_zero_wamr_rust_sdk_types() {
+    // The parametric scan the Phase 6.11 recon flagged. WAMR
+    // adapters must not leak `wamr_rust_sdk` types through their
+    // public API for the same reason the LTS/edge adapters must not
+    // leak wasmtime types (ADR-0029 §27) — a leak makes every
+    // downstream consumer inherit the WAMR SDK version pin,
+    // defeating the abstraction.
+    //
+    // Session 1 has no wamr-rust-sdk dep, so this is vacuously
+    // clean. The test lands now so Sessions 2-4, which will
+    // introduce the SDK dep, land against a live guard.
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../wamr/src");
+    let violations =
+        scan_pub_leaks(&src, &["wamr_rust_sdk"]).expect("scan runtime/wamr/src for wamr_rust_sdk");
+    assert!(
+        violations.is_empty(),
+        "wasmos-runtime-wamr leaks wamr_rust_sdk types in public API: {violations:?}"
     );
 }
 

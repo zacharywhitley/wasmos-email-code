@@ -6130,6 +6130,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-runtime-wamr"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "tokio",
+ "wasmos-runtime-api 0.1.0",
+]
+
+[[package]]
 name = "wasmos-runtime-wasmtime-edge"
 version = "0.1.0"
 dependencies = [

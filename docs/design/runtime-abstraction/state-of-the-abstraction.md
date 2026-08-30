@@ -229,6 +229,17 @@ calls). Distinct code path from the component-model tier.
 - **`wasmos-runtime-perf`** — cross-adapter perf harness
   binary (`just perf-report`). Not published; internal
   diagnostic. Post-Phase-6.9 landing.
+- **`wasmos-runtime-wamr`** — WAMR (Bytecode Alliance
+  micro-runtime) adapter, first non-wasmtime adapter under
+  ADR-0029 §7.1. Session 1 skeleton (this landing, 2026-08-30):
+  `WamrRuntime` struct + `Runtime` trait impl where every
+  capability-gated method returns
+  `RuntimeError::CapabilityUnavailable`; intersection capability
+  set is `wasmos:async` only. Deliberately does NOT depend on
+  `wamr-rust-sdk` in Session 1 to keep the workspace building
+  cleanly on any workstation. Sessions 2-4 wire the SDK for
+  core-Wasm + host imports + shared memory (see
+  `phase-6-11-wamr-adapter-recon.md`).
 
 ## End-to-end verification
 
@@ -366,12 +377,16 @@ Nice-to-have (not blocking, no consumer asking):
   (no CM, no async, smaller Val taxonomy); recommends a
   scoped core-Wasm-only MVP (~4-6 sessions) using the
   capability-negotiation contract to declare "no CM" cleanly.
-  Zero wasmos-side changes needed for MVP; one doc addition
-  (`ADAPTER_GUIDE.md` "sync adapter behind async trait"
-  section, LANDED) + one optional dep-check extension
-  (dep-check pub-API scanner generalised to
-  `scan_pub_leaks(crate_src, &[forbidden_prefixes])`, LANDED
+  Zero wasmos-side changes needed for MVP. Both wasmos-side
+  doc / infra follow-ups the recon flagged have LANDED:
+  `ADAPTER_GUIDE.md` "sync adapter behind async trait"
+  section, and the dep-check pub-API scanner generalisation
+  (`scan_pub_leaks(crate_src, &[forbidden_prefixes])`, LANDED
   2026-08-30 — see `wasmos-runtime-dep-check` entry above).
+  **Session 1 execution has LANDED** as the
+  `wasmos-runtime-wamr` skeleton crate (2026-08-30) — see
+  the crate entry in "Runtime crates" above and the
+  ready-to-execute list below for Session 2's scope.
 - **Browser adapter** — a browser adapter (compile to wasm +
   shim) would validate the abstraction at a very different
   runtime surface. Speculative — no recon yet.
@@ -503,8 +518,17 @@ Grouped by category. Within each, ordered by bounded-ness first.
    perf-report`. Runs conformance through both adapters N
    times, prints mean/min/max + delta. See Recipes section.
 8. **WAMR adapter recon** — LANDED at
-   `phase-6-11-wamr-adapter-recon.md`. Execution is a
-   distinct 4-6 session workstream.
+   `phase-6-11-wamr-adapter-recon.md`. **Execution
+   Session 1 (skeleton crate) LANDED 2026-08-30** as
+   `runtime/wamr/` — `WamrRuntime` stub returning
+   `CapabilityUnavailable` from every capability-gated
+   method + 5 unit tests + 2 dep-check tests (both the
+   `no wasmtime types in pub API` scan and the parametric
+   `no wamr_rust_sdk types in pub API` scan). Sessions 2-4
+   are the remaining execution workstream — Session 2
+   wires `wamr-rust-sdk` for `compile_module` /
+   `instantiate_module`, Session 3 wires `CoreImports`,
+   Session 4 wires shared memory.
 9. **tvm-wasm migration recon** — LANDED at
    `phase-6-9-tvm-wasm-recon.md`. See consumer-migrations
    list for the execution follow-up.
