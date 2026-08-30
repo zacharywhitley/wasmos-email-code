@@ -127,8 +127,15 @@ them, we can address in Sessions 2/3.
     `runtime/conformance/src/checks/preemption.rs`;
     v48 + edge conformance now 59/59 (100% of the suite,
     0 skipped).
-  * Peer-side `-preemption-wasmos` crate (Session 4) —
-    UNBLOCKED; your schedule.
+  * ~~Peer-side `-preemption-wasmos` crate (Session 4)~~ —
+    DONE 2026-08-30. `wasm-continuity-preemption-wasmos`
+    ships alongside `-preemption-wasmtime` with
+    `preemption_slot()` +
+    `install_yield_handler(instance, handler)` +
+    `PreemptibleRunner` + 4 e2e tests against the wasmos
+    v48 adapter. The `SubstrateHandlerAdapter` newtype
+    translates `SubstrateYieldHandler` to the wasmos
+    `PreemptionHandler` primitive.
   * Non-preemption ~69 wasmtime hits — migrate at your
     pace; the wasmos abstraction already covers all of
     them per the recon's per-crate mapping table.

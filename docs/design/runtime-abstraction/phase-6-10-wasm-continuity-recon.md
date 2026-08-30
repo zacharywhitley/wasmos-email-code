@@ -395,11 +395,51 @@ Current conformance counts:
   identical; v48-vs-WAMR intersection: 20 compared,
   39 inapplicable, 0 disagreements).
 
-**Session 4 (remaining):** wasm-continuity ships
-`-preemption-wasmos` alongside the existing
-`-preemption-wasmtime` (~2-3 sessions on their side). The
-primitive is fully ready to build against — API + wasmtime
-adapter impls + conformance validation all in place.
+**Session 4 (2026-08-30) — LANDED peer-side.** The
+wasm-continuity team's new
+`wasm-continuity-preemption-wasmos` crate ships alongside
+the existing `-preemption-wasmtime`:
+
+* `preemption_slot()` — returns the wasm-continuity
+  yield-import naming convention (`"wasm-continuity:
+  preemption/substrate"`, `"yield"`).
+* `install_yield_handler(instance, handler)` — installs
+  a `SubstrateYieldHandler` on a wasmos `Instance` via
+  the wasmos primitive's
+  `Instance::install_preemption_handler`. Wraps the
+  substrate handler in a `SubstrateHandlerAdapter` newtype
+  that translates `wasm_continuity_driver::YieldDecision`
+  ↔ `wasmos_runtime_api::preemption::YieldDecision`.
+* `PreemptibleRunner` — mirrors the shape of
+  `-preemption-wasmtime`'s runner but drives
+  `Instance::call_export_preemptible` instead of
+  `wasmtime::Func::call` + `err.downcast_ref`. Trap-
+  classification lives in the wasmos primitive; the
+  runner just classifies the `PreemptionOutcome` variant
+  + drives `Substrate::begin_freeze` /
+  `commit_fence`/`abort_freeze` on `Preempted`.
+* Freeze-pipeline machinery (`drive_freeze_cycle`,
+  `ResumePolicy`, `TerminationCause`, `RunOutcome`,
+  `SnapshotFn`) duplicated verbatim from
+  `-preemption-wasmtime` — same "no wasmtime dep in this
+  crate" discipline. A follow-up refactor could extract
+  the shared types to `wasm-continuity-preemption` so
+  both adapters use one impl; deferred to keep Session 4
+  scope tight.
+
+Integration tests (4) validate the full pipeline against
+the real wasmos v48 adapter: `NoOpYieldHandler` →
+`NormalReturn` with guest return value + no envelopes;
+`FreezeAtCall(4)` on a 10-iter guest → `Preempted` + 1
+envelope + fence transitions to `Fenced`;
+`unreachable`-trapping guest →
+`TerminationCause::Trap(err)` + no envelopes;
+`install_yield_handler` without a preemption slot →
+`CapabilityUnavailable`.
+
+**D1 arc complete.** Consumers pick per-workload:
+wasmtime-native for tightest coupling, wasmos-bridged for
+runtime-swappable substrate integration.
 
 ## Wasmos-side follow-ups this recon flags
 
