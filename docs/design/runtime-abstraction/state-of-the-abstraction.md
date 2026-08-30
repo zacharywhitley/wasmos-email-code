@@ -1,6 +1,6 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-08-29** (Phase 6.2.d.2 recon landed). Consolidation of where the wasmos runtime
+**As of 2026-08-29** (Phase 6.7.c landed). Consolidation of where the wasmos runtime
 abstraction stands, what's proven, what's known-gap, and what the
 next work items are — so a future session can pick up without
 re-reading the whole Phase 6 landing chain.
@@ -49,6 +49,7 @@ wasmos's own conformance suite.
 | `#[host_iface]` proc-macro (MVP) | 6.6 | Generate `impl HostCall` from an inherent-impl block; dispatch by kebab-cased fn name + `#[method("...")]` override for wit-bindgen resource shapes |
 | `#[host_iface]` typed-return support | 6.7.a | Auto-wrap `RuntimeResult<T>` for T ∈ {`Vec<Value>`, `()`, `Value`, primitives (bool/int/float/char/String)}; error on unsupported |
 | `#[host_iface]` typed-arg support | 6.7.b | Per-position lift from `Vec<Value>` args; arity + variant-mismatch errors name method/index/expected/actual. Legacy `Vec<Value>` passthrough still works alongside typed methods on the same impl. |
+| `#[host_iface]` one-level containers | 6.7.c | Both directions: `Option<T>`, `Vec<u8>` (→ Bytes), `Vec<primitive>` (→ List). Unblocks the ducklink bucket-B interfaces (`extension_settings`, `extension_logging`, `extension_secret`, `extension_compression`) per Phase 6.2.d.2 recon. |
 
 ### Architectural infrastructure
 
@@ -272,20 +273,18 @@ Ordered by user-visible value / bounded-ness:
    first. Runs on ducklink's schedule per Phase 4.6.a D3
    disposition.
 4. **Phase 6.2.e** — sqlink async migration. Similar scope.
-5. **`#[host_iface]` container-type + record + resource support
-   (Phase 6.7.c-e)** — Both directions of primitive marshalling
-   landed (6.7.a + 6.7.b); ducklink recon
-   (`phase-6-2-d-2-recon.md`) shows enums, records, and
-   `Resource<T>` are the shapes ducklink migration would benefit
-   from most. Split into:
-   - **6.7.c** — `Option<T>`, `Vec<T>`, `Vec<u8>`. 1-2 sessions.
-   - **6.7.d** — record + enum + variant via `#[derive(FromValue,
-     ToValue)]`. 2-3 sessions.
+5. **`#[host_iface]` record + resource support (Phase 6.7.d + 6.7.e)** —
+   Container types landed at 6.7.c; enums, records, variants, and
+   `wasmtime::component::Resource<T>` remain. Ducklink recon
+   (`phase-6-2-d-2-recon.md`) shows these unblock bucket C
+   (~16 interfaces). Split into:
+   - **6.7.d** — record + enum + variant via
+     `#[derive(FromValue, ToValue)]`. 2-3 sessions.
    - **6.7.e** — `Resource<T>` arg + return via ctx bridge. 1-2
      sessions.
-   Landing all three drops ducklink 6.2.d.2 cost from 5-7
-   sessions to 3-4. Not blocked; consumer-side works today with
-   `Vec<Value>` manual fallback.
+   Landing both drops ducklink 6.2.d.2 cost from 5-7 sessions to
+   3-4. Not blocked; consumer-side works today with `Vec<Value>`
+   manual fallback for bucket C methods.
 6. **Girder consumer-side migration** — all wasmos-side primitives
    landed (6.5, 6.5.a, 6.5.b). The migration is now the girder
    team's schedule per Phase 4.6.a G2 disposition.

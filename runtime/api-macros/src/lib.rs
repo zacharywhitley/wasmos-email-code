@@ -82,7 +82,7 @@ use syn::{
 /// }
 /// ```
 ///
-/// ## Supported return types (Phase 6.7.a)
+/// ## Supported return types (Phase 6.7.a + 6.7.c)
 ///
 /// The macro inspects each fn's declared return type and generates
 /// the right wrapping automatically. All returns must be of the
@@ -95,10 +95,15 @@ use syn::{
 /// | `()` | `Ok(vec![])` |
 /// | `Value` | `Ok(vec![v])` |
 /// | `bool` / `i8`-`i64` / `u8`-`u64` / `f32` / `f64` / `char` / `String` | wrap in matching `Value` variant |
+/// | `Option<Value>` | `Value::Option(v.map(Box::new))` |
+/// | `Option<primitive>` | `Value::Option(v.map(|x| Box::new(Value::V(x))))` |
+/// | `Vec<u8>` | `Value::Bytes(Bytes::from(v))` |
+/// | `Vec<primitive>` (T ≠ u8) | `Value::List(v.into_iter().map(Value::V).collect())` |
 ///
-/// Anything else (custom types, tuples, references) surfaces as a
-/// clean compile error naming the offending type. Fall back to
-/// `RuntimeResult<Vec<Value>>` for shapes not yet auto-wrappable.
+/// Nested containers (`Option<Vec<T>>`, `Vec<Option<T>>`) are out
+/// of scope; construct manually via a `Value` return. Custom types,
+/// tuples, references also surface as clean compile errors naming
+/// the offending type.
 ///
 /// ## Args (Phase 6.7.b)
 ///
@@ -115,10 +120,12 @@ use syn::{
 ///     emitting a clean arity-mismatch or variant-mismatch error
 ///     if the guest calls with wrong shape.
 ///
-/// Supported arg types: `Value` and primitives (`bool`, `i8`-`i64`,
-/// `u8`-`u64`, `f32`, `f64`, `char`, `String`). Anything else
-/// (references, custom types, `Vec<T>` in a multi-arg sig) is
-/// a compile error naming the offending type.
+/// Supported arg types: same set as returns above — `Value`,
+/// primitives (`bool`, `i8`-`i64`, `u8`-`u64`, `f32`, `f64`, `char`,
+/// `String`), `Option<T>` for the same T, `Vec<u8>` (from
+/// `Value::Bytes`), `Vec<primitive>` (from `Value::List`). Nested
+/// containers and custom types are compile errors naming the
+/// offending type.
 ///
 /// Example:
 ///
@@ -341,9 +348,8 @@ fn extract_method_override(attrs: &[Attribute]) -> syn::Result<Option<String>> {
 }
 
 /// Categorised shape of a method's declared return type. Phase 6.7.a
-/// only inspects the T inside `RuntimeResult<T>` (equivalently
-/// `Result<T, RuntimeError>`); anything more elaborate (nested
-/// containers, custom types) is out of scope until Phase 6.7.b.
+/// added primitive + unit + Value; Phase 6.7.c adds one-level
+/// containers (Option, Vec, Vec<u8>=Bytes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ReturnShape {
     /// `Vec<Value>` — passthrough, no wrapping. Matches HostCall's
@@ -356,6 +362,18 @@ enum ReturnShape {
     /// A primitive that maps 1:1 to a `Value` variant. The associated
     /// string is the variant name (e.g. `"U32"`, `"S64"`, `"String"`).
     Primitive(&'static str),
+    /// `Option<Value>` — wrap as `Value::Option(r.map(Box::new))`.
+    OptionValue,
+    /// `Option<primitive>` — wrap as `Value::Option(r.map(|v|
+    /// Box::new(Value::V(v))))`.
+    OptionPrimitive(&'static str),
+    /// `Vec<u8>` — special-cased to `Value::Bytes(Bytes::from(r))`.
+    Bytes,
+    /// `Vec<primitive>` for primitive T ≠ u8 — wrap as
+    /// `Value::List(r.into_iter().map(|v| Value::V(v)).collect())`.
+    /// `Vec<Value>` is [`ReturnShape::Passthrough`] instead (matches
+    /// HostCall's native return type; see the pre-6.7.c behavior).
+    VecOfPrimitive(&'static str),
 }
 
 /// Produce the wrapping expression that turns a
@@ -376,6 +394,45 @@ fn wrap_expr_for_return(output: &ReturnType) -> Result<TokenStream2, String> {
             let variant_ident = syn::Ident::new(variant, proc_macro2::Span::call_site());
             quote! {
                 __result.map(|__v| ::std::vec![::wasmos_runtime_api::Value::#variant_ident(__v)])
+            }
+        }
+        // Phase 6.7.c — one-level containers.
+        ReturnShape::OptionValue => quote! {
+            __result.map(|__opt| ::std::vec![
+                ::wasmos_runtime_api::Value::Option(
+                    __opt.map(::std::boxed::Box::new)
+                )
+            ])
+        },
+        ReturnShape::OptionPrimitive(variant) => {
+            let variant_ident = syn::Ident::new(variant, proc_macro2::Span::call_site());
+            quote! {
+                __result.map(|__opt| ::std::vec![
+                    ::wasmos_runtime_api::Value::Option(
+                        __opt.map(|__v| ::std::boxed::Box::new(
+                            ::wasmos_runtime_api::Value::#variant_ident(__v)
+                        ))
+                    )
+                ])
+            }
+        }
+        ReturnShape::Bytes => quote! {
+            __result.map(|__v| ::std::vec![
+                ::wasmos_runtime_api::Value::Bytes(
+                    ::wasmos_runtime_api::Bytes::from(__v)
+                )
+            ])
+        },
+        ReturnShape::VecOfPrimitive(variant) => {
+            let variant_ident = syn::Ident::new(variant, proc_macro2::Span::call_site());
+            quote! {
+                __result.map(|__v| ::std::vec![
+                    ::wasmos_runtime_api::Value::List(
+                        __v.into_iter()
+                            .map(|__e| ::wasmos_runtime_api::Value::#variant_ident(__e))
+                            .collect()
+                    )
+                ])
             }
         }
     })
@@ -473,27 +530,17 @@ fn classify_ok_type(ty: &Type) -> Result<ReturnShape, String> {
         .ok_or_else(|| "#[host_iface]: empty return-type path".to_string())?;
     let name = last.ident.to_string();
 
-    // `Vec<Value>` — passthrough.
+    // `Vec<...>` — three cases: `Vec<Value>` (passthrough),
+    // `Vec<u8>` (Bytes special case), `Vec<primitive>` (List of
+    // that primitive). Anything else errors.
     if name == "Vec" {
-        if let PathArguments::AngleBracketed(a) = &last.arguments {
-            if let Some(GenericArgument::Type(Type::Path(inner))) = a.args.first() {
-                if inner
-                    .path
-                    .segments
-                    .last()
-                    .map(|s| s.ident == "Value")
-                    .unwrap_or(false)
-                {
-                    return Ok(ReturnShape::Passthrough);
-                }
-            }
-        }
-        return Err(
-            "#[host_iface]: `Vec<T>` return with T != `Value` is not supported. Return \
-             `Vec<Value>` for multi-value results, or a single `Value` / primitive for \
-             single-value results"
-                .to_string(),
-        );
+        return classify_vec_return(&last.arguments);
+    }
+    // `Option<...>` — Phase 6.7.c. `Option<Value>` or
+    // `Option<primitive>`; nested containers (Option<Vec<T>> etc.)
+    // are out of scope.
+    if name == "Option" {
+        return classify_option_return(&last.arguments);
     }
 
     // `Value` — single-result wrap.
@@ -502,7 +549,112 @@ fn classify_ok_type(ty: &Type) -> Result<ReturnShape, String> {
     }
 
     // Primitives that map 1:1 to a Value variant.
-    let variant = match name.as_str() {
+    if let Some(v) = classify_primitive_name(&name) {
+        return Ok(ReturnShape::Primitive(v));
+    }
+
+    Err(format!(
+        "#[host_iface]: return type `RuntimeResult<{name}>` is not auto-wrappable. \
+         Supported shapes: Vec<Value> (passthrough), (), Value, primitives \
+         (bool, i8-i64, u8-u64, f32, f64, char, String), Option<T> for the same \
+         T set, Vec<u8> (→ Bytes), and Vec<primitive> (→ List). Wrap manually \
+         into Vec<Value> for other types."
+    ))
+}
+
+/// Classify `Vec<T>` in return position. Three cases:
+///   * `Vec<Value>` → [`ReturnShape::Passthrough`]
+///   * `Vec<u8>` → [`ReturnShape::Bytes`]
+///   * `Vec<primitive>` → [`ReturnShape::VecOfPrimitive`]
+fn classify_vec_return(args: &PathArguments) -> Result<ReturnShape, String> {
+    let PathArguments::AngleBracketed(a) = args else {
+        return Err(
+            "#[host_iface]: `Vec` return type expected an angle-bracketed generic \
+             argument"
+                .to_string(),
+        );
+    };
+    let inner_path = match a.args.first() {
+        Some(GenericArgument::Type(Type::Path(inner))) => inner,
+        _ => {
+            return Err(
+                "#[host_iface]: `Vec<T>` return supports only Value + primitive T; \
+                 non-path inner types (e.g. references, tuples) are not supported"
+                    .to_string(),
+            );
+        }
+    };
+    let inner_name = inner_path
+        .path
+        .segments
+        .last()
+        .ok_or_else(|| "#[host_iface]: empty inner path in Vec<T>".to_string())?
+        .ident
+        .to_string();
+    if inner_name == "Value" {
+        return Ok(ReturnShape::Passthrough);
+    }
+    // Vec<u8> → Bytes short-circuit. Must precede the general
+    // primitive lookup because u8 also matches classify_primitive_name.
+    if inner_name == "u8" {
+        return Ok(ReturnShape::Bytes);
+    }
+    if let Some(v) = classify_primitive_name(&inner_name) {
+        return Ok(ReturnShape::VecOfPrimitive(v));
+    }
+    Err(format!(
+        "#[host_iface]: `Vec<{inner_name}>` return is not supported. Supported: \
+         Vec<Value> (passthrough), Vec<u8> (→ Bytes), and Vec<primitive> for \
+         primitive ∈ {{bool, i8-i64, u16-u64, f32, f64, char, String}}."
+    ))
+}
+
+/// Classify `Option<T>` in return position. Supports `Option<Value>`
+/// and `Option<primitive>`; nested containers rejected.
+fn classify_option_return(args: &PathArguments) -> Result<ReturnShape, String> {
+    let PathArguments::AngleBracketed(a) = args else {
+        return Err(
+            "#[host_iface]: `Option` return type expected an angle-bracketed generic \
+             argument"
+                .to_string(),
+        );
+    };
+    let inner_path = match a.args.first() {
+        Some(GenericArgument::Type(Type::Path(inner))) => inner,
+        _ => {
+            return Err(
+                "#[host_iface]: `Option<T>` return supports only Value + primitive T; \
+                 non-path inner types (e.g. references, tuples) are not supported"
+                    .to_string(),
+            );
+        }
+    };
+    let inner_name = inner_path
+        .path
+        .segments
+        .last()
+        .ok_or_else(|| "#[host_iface]: empty inner path in Option<T>".to_string())?
+        .ident
+        .to_string();
+    if inner_name == "Value" {
+        return Ok(ReturnShape::OptionValue);
+    }
+    if let Some(v) = classify_primitive_name(&inner_name) {
+        return Ok(ReturnShape::OptionPrimitive(v));
+    }
+    Err(format!(
+        "#[host_iface]: `Option<{inner_name}>` return is not supported. Nested \
+         containers (Option<Vec<T>>, Option<Option<T>>) are out of scope; use a \
+         single `Value` return and construct manually."
+    ))
+}
+
+/// Map a Rust primitive type name to the matching `Value` variant
+/// name. Returns `None` for anything else. Shared between return
+/// classification (Phase 6.7.a + 6.7.c) and arg classification
+/// (Phase 6.7.b + 6.7.c).
+fn classify_primitive_name(name: &str) -> Option<&'static str> {
+    match name {
         "bool" => Some("Bool"),
         "i8" => Some("S8"),
         "i16" => Some("S16"),
@@ -517,32 +669,33 @@ fn classify_ok_type(ty: &Type) -> Result<ReturnShape, String> {
         "char" => Some("Char"),
         "String" => Some("String"),
         _ => None,
-    };
-    if let Some(v) = variant {
-        return Ok(ReturnShape::Primitive(v));
     }
-
-    Err(format!(
-        "#[host_iface]: return type `RuntimeResult<{name}>` is not auto-wrappable. \
-         Supported shapes: Vec<Value> (passthrough), (), Value, and primitives \
-         (bool, i8-i64, u8-u64, f32, f64, char, String). Wrap manually into \
-         Vec<Value> for other types until Phase 6.7.b lands typed marshalling."
-    ))
 }
 
-/// Categorised shape of a fn arg (Phase 6.7.b). Analogous to
-/// [`ReturnShape`] but for the input direction. Note: the legacy
-/// `Vec<Value>` passthrough is short-circuited before this enum is
-/// consulted (see [`build_arg_lifts`]) — a `Vec<Value>` arg in the
-/// wrong position is caught by [`classify_arg_type`] as an error.
+/// Categorised shape of a fn arg (Phase 6.7.b + 6.7.c).
+/// Note: the legacy `Vec<Value>` passthrough is short-circuited
+/// before this enum is consulted (see [`build_arg_lifts`]) — a
+/// `Vec<Value>` arg in the wrong position is caught by
+/// [`classify_arg_type`] as an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ArgShape {
     /// `Value` — one positional Value moved out of `args`.
     Value,
-    /// A primitive mapped to a `Value` variant (same set as
-    /// [`ReturnShape::Primitive`]). The associated string is the
-    /// variant name.
+    /// A primitive mapped to a `Value` variant. The associated
+    /// string is the variant name.
     Primitive(&'static str),
+    /// `Option<Value>` — lift from `Value::Option`; missing value
+    /// or wrong variant surfaces as a clean error.
+    OptionValue,
+    /// `Option<primitive>` — lift from `Value::Option(Some(box
+    /// Value::V(v)))` → `Some(v)`.
+    OptionPrimitive(&'static str),
+    /// `Vec<u8>` — lift from `Value::Bytes(b)` → `b.to_vec()`.
+    Bytes,
+    /// `Vec<primitive>` for primitive T ≠ u8 — lift from
+    /// `Value::List(vs)` → `Vec<T>`, each element expected to be the
+    /// matching Value variant.
+    VecOfPrimitive(&'static str),
 }
 
 /// Build the arg-lifting preamble + call-args expression for one
@@ -700,44 +853,117 @@ fn classify_arg_type(ty: &Type) -> Result<ArgShape, String> {
         .ok_or_else(|| "#[host_iface]: empty arg-type path".to_string())?;
     let name = last.ident.to_string();
 
+    // `Vec<...>` — three cases mirroring the return classifier:
+    //   * Vec<Value> in multi-arg sig is an error (the SOLE-arg
+    //     passthrough is short-circuited in build_arg_lifts).
+    //   * Vec<u8> → Bytes lift.
+    //   * Vec<primitive> → List lift.
     if name == "Vec" {
-        // A Vec arg in a multi-arg sig is not passthrough (that's
-        // handled earlier) and there is no typed-lift for
-        // Vec<T> yet.
-        return Err(
-            "#[host_iface]: `Vec<T>` args are only supported as the SOLE arg (Phase 6.6 \
-             passthrough shape). Split into individual positional args for typed lifting."
-                .to_string(),
-        );
+        return classify_vec_arg(&last.arguments);
+    }
+    // `Option<...>` — Phase 6.7.c.
+    if name == "Option" {
+        return classify_option_arg(&last.arguments);
     }
 
     if name == "Value" {
         return Ok(ArgShape::Value);
     }
 
-    let variant = match name.as_str() {
-        "bool" => Some("Bool"),
-        "i8" => Some("S8"),
-        "i16" => Some("S16"),
-        "i32" => Some("S32"),
-        "i64" => Some("S64"),
-        "u8" => Some("U8"),
-        "u16" => Some("U16"),
-        "u32" => Some("U32"),
-        "u64" => Some("U64"),
-        "f32" => Some("F32"),
-        "f64" => Some("F64"),
-        "char" => Some("Char"),
-        "String" => Some("String"),
-        _ => None,
-    };
-    if let Some(v) = variant {
+    if let Some(v) = classify_primitive_name(&name) {
         return Ok(ArgShape::Primitive(v));
     }
     Err(format!(
-        "#[host_iface]: arg type `{name}` is not auto-liftable. Supported: Value and \
-         primitives (bool, i8-i64, u8-u64, f32, f64, char, String). Fall back to a \
-         single `Vec<Value>` arg for shapes not yet auto-lifted."
+        "#[host_iface]: arg type `{name}` is not auto-liftable. Supported: Value, \
+         primitives (bool, i8-i64, u8-u64, f32, f64, char, String), Option<T> for \
+         the same T set, Vec<u8> (from Value::Bytes), and Vec<primitive> (from \
+         Value::List). Fall back to a single `Vec<Value>` arg for shapes not \
+         yet auto-lifted."
+    ))
+}
+
+/// Classify `Vec<T>` in arg position.
+fn classify_vec_arg(args: &PathArguments) -> Result<ArgShape, String> {
+    let PathArguments::AngleBracketed(a) = args else {
+        return Err(
+            "#[host_iface]: `Vec` arg type expected an angle-bracketed generic argument"
+                .to_string(),
+        );
+    };
+    let inner_path = match a.args.first() {
+        Some(GenericArgument::Type(Type::Path(inner))) => inner,
+        _ => {
+            return Err(
+                "#[host_iface]: `Vec<T>` arg supports only Value + primitive T; non-path \
+                 inner types are not supported"
+                    .to_string(),
+            );
+        }
+    };
+    let inner_name = inner_path
+        .path
+        .segments
+        .last()
+        .ok_or_else(|| "#[host_iface]: empty inner path in Vec<T> arg".to_string())?
+        .ident
+        .to_string();
+    if inner_name == "Value" {
+        // A Vec<Value> in a multi-arg sig — legacy passthrough is
+        // only valid as the SOLE arg. Surface as an error naming the
+        // fix.
+        return Err(
+            "#[host_iface]: `Vec<Value>` arg is only supported as the SOLE arg after ctx \
+             (Phase 6.6 passthrough shape). Split into individual typed args."
+                .to_string(),
+        );
+    }
+    if inner_name == "u8" {
+        return Ok(ArgShape::Bytes);
+    }
+    if let Some(v) = classify_primitive_name(&inner_name) {
+        return Ok(ArgShape::VecOfPrimitive(v));
+    }
+    Err(format!(
+        "#[host_iface]: `Vec<{inner_name}>` arg is not supported. Supported: \
+         Vec<u8> (from Value::Bytes), Vec<primitive> (from Value::List), or the \
+         sole-arg Vec<Value> passthrough."
+    ))
+}
+
+/// Classify `Option<T>` in arg position.
+fn classify_option_arg(args: &PathArguments) -> Result<ArgShape, String> {
+    let PathArguments::AngleBracketed(a) = args else {
+        return Err(
+            "#[host_iface]: `Option` arg type expected an angle-bracketed generic argument"
+                .to_string(),
+        );
+    };
+    let inner_path = match a.args.first() {
+        Some(GenericArgument::Type(Type::Path(inner))) => inner,
+        _ => {
+            return Err(
+                "#[host_iface]: `Option<T>` arg supports only Value + primitive T"
+                    .to_string(),
+            );
+        }
+    };
+    let inner_name = inner_path
+        .path
+        .segments
+        .last()
+        .ok_or_else(|| "#[host_iface]: empty inner path in Option<T> arg".to_string())?
+        .ident
+        .to_string();
+    if inner_name == "Value" {
+        return Ok(ArgShape::OptionValue);
+    }
+    if let Some(v) = classify_primitive_name(&inner_name) {
+        return Ok(ArgShape::OptionPrimitive(v));
+    }
+    Err(format!(
+        "#[host_iface]: `Option<{inner_name}>` arg is not supported. Nested containers \
+         (Option<Vec<T>>, Option<Option<T>>) are out of scope; take a `Value` arg and \
+         destructure manually."
     ))
 }
 
@@ -768,6 +994,117 @@ fn arg_lift_expr(
                         return ::std::result::Result::Err(
                             ::wasmos_runtime_api::RuntimeError::msg(
                                 ::std::format!(concat!(#mismatch_msg, "{:?}"), __other)
+                            )
+                        );
+                    }
+                };
+            }
+        }
+        // Phase 6.7.c — Option arg lifts.
+        ArgShape::OptionValue => {
+            let mismatch_msg = format!(
+                "method \"{method_name}\" arg {index}: expected Value::Option, got "
+            );
+            quote! {
+                let #bind_ident: ::std::option::Option<::wasmos_runtime_api::Value> =
+                    match __iter.next().expect("arity") {
+                        ::wasmos_runtime_api::Value::Option(__inner) => {
+                            __inner.map(|__b| *__b)
+                        }
+                        __other => {
+                            return ::std::result::Result::Err(
+                                ::wasmos_runtime_api::RuntimeError::msg(
+                                    ::std::format!(concat!(#mismatch_msg, "{:?}"), __other)
+                                )
+                            );
+                        }
+                    };
+            }
+        }
+        ArgShape::OptionPrimitive(variant) => {
+            let variant_ident = syn::Ident::new(variant, proc_macro2::Span::call_site());
+            let outer_mismatch = format!(
+                "method \"{method_name}\" arg {index}: expected Value::Option, got "
+            );
+            let inner_mismatch = format!(
+                "method \"{method_name}\" arg {index}: Option payload expected Value::{variant}, got "
+            );
+            quote! {
+                let #bind_ident = match __iter.next().expect("arity") {
+                    ::wasmos_runtime_api::Value::Option(__inner) => {
+                        match __inner {
+                            ::std::option::Option::None => ::std::option::Option::None,
+                            ::std::option::Option::Some(__box) => match *__box {
+                                ::wasmos_runtime_api::Value::#variant_ident(__v) => {
+                                    ::std::option::Option::Some(__v)
+                                }
+                                __other => {
+                                    return ::std::result::Result::Err(
+                                        ::wasmos_runtime_api::RuntimeError::msg(
+                                            ::std::format!(concat!(#inner_mismatch, "{:?}"), __other)
+                                        )
+                                    );
+                                }
+                            },
+                        }
+                    }
+                    __other => {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::RuntimeError::msg(
+                                ::std::format!(concat!(#outer_mismatch, "{:?}"), __other)
+                            )
+                        );
+                    }
+                };
+            }
+        }
+        ArgShape::Bytes => {
+            let mismatch_msg = format!(
+                "method \"{method_name}\" arg {index}: expected Value::Bytes, got "
+            );
+            quote! {
+                let #bind_ident: ::std::vec::Vec<u8> = match __iter.next().expect("arity") {
+                    ::wasmos_runtime_api::Value::Bytes(__b) => __b.to_vec(),
+                    __other => {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::RuntimeError::msg(
+                                ::std::format!(concat!(#mismatch_msg, "{:?}"), __other)
+                            )
+                        );
+                    }
+                };
+            }
+        }
+        ArgShape::VecOfPrimitive(variant) => {
+            let variant_ident = syn::Ident::new(variant, proc_macro2::Span::call_site());
+            let outer_mismatch = format!(
+                "method \"{method_name}\" arg {index}: expected Value::List, got "
+            );
+            let inner_mismatch = format!(
+                "method \"{method_name}\" arg {index}: List element expected Value::{variant}, got "
+            );
+            quote! {
+                let #bind_ident = match __iter.next().expect("arity") {
+                    ::wasmos_runtime_api::Value::List(__list) => {
+                        let mut __out = ::std::vec::Vec::with_capacity(__list.len());
+                        for __e in __list {
+                            match __e {
+                                ::wasmos_runtime_api::Value::#variant_ident(__v) => __out.push(__v),
+                                __other => {
+                                    return ::std::result::Result::Err(
+                                        ::wasmos_runtime_api::RuntimeError::msg(
+                                            ::std::format!(concat!(#inner_mismatch, "{:?}"), __other)
+                                        )
+                                    );
+                                }
+                            }
+                        }
+                        __out
+                    }
+                    __other => {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::RuntimeError::msg(
+                                ::std::format!(concat!(#outer_mismatch, "{:?}"), __other)
                             )
                         );
                     }
@@ -886,9 +1223,16 @@ mod tests {
     }
 
     #[test]
-    fn classify_vec_of_non_value_rejected() {
-        let err = classify_from_str("-> RuntimeResult<Vec<u32>>").unwrap_err();
-        assert!(err.contains("Vec<T>") || err.contains("Vec<Value>"), "err: {err}");
+    fn classify_vec_of_non_primitive_rejected() {
+        // Phase 6.7.a rejected Vec<u32> outright; Phase 6.7.c accepts
+        // it as VecOfPrimitive(U32). This test guards against a
+        // truly-unsupported Vec<T> — a custom type with no primitive
+        // mapping.
+        let err = classify_from_str("-> RuntimeResult<Vec<MyType>>").unwrap_err();
+        assert!(
+            err.contains("MyType") || err.contains("not supported"),
+            "err: {err}"
+        );
     }
 
     #[test]
@@ -901,5 +1245,85 @@ mod tests {
     fn classify_non_empty_tuple_rejected() {
         let err = classify_from_str("-> RuntimeResult<(u32, u32)>").unwrap_err();
         assert!(err.contains("tuple") || err.contains("Vec<Value>"), "err: {err}");
+    }
+
+    // Phase 6.7.c — container classifier tests.
+
+    #[test]
+    fn classify_option_value() {
+        assert_eq!(
+            classify_from_str("-> RuntimeResult<Option<Value>>").unwrap(),
+            ReturnShape::OptionValue
+        );
+    }
+
+    #[test]
+    fn classify_option_primitives_all_supported() {
+        for (rust_ty, variant) in [
+            ("bool", "Bool"),
+            ("u32", "U32"),
+            ("i64", "S64"),
+            ("String", "String"),
+        ] {
+            let source = format!("-> RuntimeResult<Option<{rust_ty}>>");
+            assert_eq!(
+                classify_from_str(&source).unwrap(),
+                ReturnShape::OptionPrimitive(variant),
+                "Option<{rust_ty}> did not map to OptionPrimitive({variant})"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_vec_u8_is_bytes_not_list() {
+        assert_eq!(
+            classify_from_str("-> RuntimeResult<Vec<u8>>").unwrap(),
+            ReturnShape::Bytes,
+            "Vec<u8> must short-circuit to Bytes, not fall through to VecOfPrimitive(U8)"
+        );
+    }
+
+    #[test]
+    fn classify_vec_of_primitive_variants() {
+        for (rust_ty, variant) in [
+            ("u32", "U32"),
+            ("i64", "S64"),
+            ("String", "String"),
+            ("bool", "Bool"),
+        ] {
+            let source = format!("-> RuntimeResult<Vec<{rust_ty}>>");
+            assert_eq!(
+                classify_from_str(&source).unwrap(),
+                ReturnShape::VecOfPrimitive(variant),
+                "Vec<{rust_ty}> did not map to VecOfPrimitive({variant})"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_vec_value_still_passthrough() {
+        // Backward-compat: Phase 6.7.a's Vec<Value> passthrough
+        // must survive the 6.7.c container additions.
+        assert_eq!(
+            classify_from_str("-> RuntimeResult<Vec<Value>>").unwrap(),
+            ReturnShape::Passthrough
+        );
+    }
+
+    #[test]
+    fn classify_nested_container_option_of_vec_rejected() {
+        // Nested containers are out of 6.7.c scope; must error
+        // cleanly rather than silently mis-classify.
+        let err = classify_from_str("-> RuntimeResult<Option<Vec<u32>>>").unwrap_err();
+        assert!(
+            err.contains("Nested") || err.contains("Vec"),
+            "err should mention nesting or Vec: {err}"
+        );
+    }
+
+    #[test]
+    fn classify_option_of_unknown_rejected() {
+        let err = classify_from_str("-> RuntimeResult<Option<MyType>>").unwrap_err();
+        assert!(err.contains("MyType"), "err: {err}");
     }
 }
