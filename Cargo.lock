@@ -6096,6 +6096,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-runtime-perf"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "wasmos-runtime-api 0.1.0",
+ "wasmos-runtime-conformance",
+ "wasmos-runtime-wasmtime-edge",
+ "wasmos-runtime-wasmtime-v48",
+]
+
+[[package]]
 name = "wasmos-runtime-provider"
 version = "0.1.0"
 dependencies = [

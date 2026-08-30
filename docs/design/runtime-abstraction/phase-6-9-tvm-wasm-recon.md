@@ -120,9 +120,12 @@ it matters:
 
 Recommendation: **B is the pragmatic default**, but the
 migration should benchmark before/after to know for sure.
-The cross-adapter perf harness (item 1 on the state-of-the-
-abstraction ready-to-execute list) would land the machinery
-for this measurement.
+The cross-adapter perf harness landed post-recon at
+`just perf-report` — measures total-suite time per adapter
+across N runs. For the tvm-wasm-specific concern, a
+per-import micro-benchmark within `raw_linker.rs`'s test
+suite would give tighter numbers than the total-suite
+harness alone.
 
 ## Migration disposition options
 

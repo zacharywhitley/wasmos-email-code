@@ -287,6 +287,26 @@ doc:
 doc-open: doc
     cargo doc --no-deps -p wasmos-runtime-api --open
 
+# Cross-adapter perf harness — runs the conformance suite through
+# both adapters (LTS wasmtime v48 + edge) N times, prints
+# mean/min/max + LTS-vs-edge delta. Not CI-gated (release builds of
+# wasmtime take minutes; runtime is ~10-20s per run × N × 2
+# adapters). Manual trigger before merging a change that touches
+# marshalling, WitBridge blankets, or the instance / import
+# machinery on either adapter. Runs `--release` so numbers are
+# representative (a debug build inflates by 5-20x).
+#
+# Override run count via env: `WASMOS_PERF_RUNS=20 just perf-report`.
+# Default 5 is enough for a stable mean; higher N reduces the
+# LTS-vs-edge noise floor for tighter comparisons.
+#
+# Motivating context: Phase 6.9 tvm-wasm recon flagged a potential
+# CoreImports vtable-vs-monomorphised perf question on
+# `raw_linker.rs`'s 104 func_wrap closures — this recipe is what
+# would answer it.
+perf-report:
+    cargo run --release -p wasmos-runtime-perf --bin perf-report
+
 # Markdown link-check for the runtime-abstraction design docs +
 # ADR-0029. Verifies every `[text](path.md)` reference resolves
 # to an existing file (anchor part stripped before the test).

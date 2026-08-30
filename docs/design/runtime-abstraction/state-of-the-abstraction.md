@@ -220,6 +220,9 @@ calls). Distinct code path from the component-model tier.
   scan across every publish-candidate crate.
 - **`wasmos-runtime-cli`** — operator binary (`info` / `run` /
   `conform`).
+- **`wasmos-runtime-perf`** — cross-adapter perf harness
+  binary (`just perf-report`). Not published; internal
+  diagnostic. Post-Phase-6.9 landing.
 
 ## End-to-end verification
 
@@ -428,6 +431,12 @@ Documented in the ADR discipline note.
   runtime-abstraction design docs + ADR-0029. Verifies every
   inline `[text]` `(path.md)` reference resolves to a real
   file. CI-gated.
+- `just perf-report` — cross-adapter perf harness. Runs the
+  conformance suite through both adapters N times (default 5,
+  override via `WASMOS_PERF_RUNS`), prints mean/min/max +
+  LTS-vs-edge delta. Release build; ~10-20s per run × N × 2
+  adapters. Not CI-gated; manual trigger before merging
+  changes touching marshalling / WitBridge / import machinery.
 
 ## Ready-to-execute next sessions
 
@@ -465,9 +474,9 @@ Grouped by category. Within each, ordered by bounded-ness first.
 
 ### Session-sized wasmos pickups (no blockers)
 
-7. **Cross-adapter perf harness** — measure LTS vs edge on
-   the conformance suite. Catches perf regressions the
-   differential harness (correctness-only) doesn't.
+7. **Cross-adapter perf harness** — LANDED as `just
+   perf-report`. Runs conformance through both adapters N
+   times, prints mean/min/max + delta. See Recipes section.
 8. **WAMR adapter recon + skeleton** — cross-runtime
    validation. Recon is one session; full impl is weeks.
 9. **tvm-wasm migration recon** — LANDED at

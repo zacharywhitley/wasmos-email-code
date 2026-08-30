@@ -1,0 +1,23 @@
+[package]
+name         = "wasmos-runtime-perf"
+version      = "0.1.0"
+edition      = "2024"
+rust-version = "1.85"
+description  = "Cross-adapter perf harness for the wasmos-runtime abstraction. Runs the conformance suite through each adapter N times, prints mean/min/max + delta. Not published to crates.io; internal-CI diagnostic only. See docs/design/runtime-abstraction/phase-6-9-tvm-wasm-recon.md for the motivating perf concern this addresses."
+license      = "MIT OR Apache-2.0"
+repository   = "https://github.com/tegmentum/repository"
+publish      = false
+
+[[bin]]
+name = "perf-report"
+path = "src/main.rs"
+
+[dependencies]
+wasmos-runtime-api          = { workspace = true }
+wasmos-runtime-conformance  = { workspace = true }
+wasmos-runtime-wasmtime-v48 = { workspace = true }
+wasmos-runtime-wasmtime-edge = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true
