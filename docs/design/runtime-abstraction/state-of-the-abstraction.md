@@ -307,7 +307,17 @@ dedicated job catches fixture-only regressions.
   flagged around `raw_linker.rs`'s 104 `func_wrap` closures.
   Estimated 6-8 sessions on tvm-wasm side + 2-3 on girder.
   Runs on the tvm-wasm team's schedule.
-- `wasm-continuity` — no recon yet.
+- **`wasm-continuity`** (~79 wasmtime hits, 16 files) —
+  Phase 0 inventory landed at `inventory-wasm-continuity.md`.
+  Distinctive twist: uses wasmtime's cooperative-preemption
+  API (`PreemptibleRunner`, `UpdateDeadline::YieldCustom`) —
+  the FIRST peer-repo inventory to show advanced-runtime
+  feature usage wasmos doesn't currently model. Also pins
+  wasmtime `47` (not `48`). Recon would decide: extend
+  wasmos with a preemption primitive OR keep
+  `-preemption-wasmtime` as a wasmtime-only adapter. Recon
+  itself: 1 session; deferred until wasm-continuity team
+  raises it.
 
 ## Known gaps
 
