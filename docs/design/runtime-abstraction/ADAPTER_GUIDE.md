@@ -3,7 +3,9 @@
 How to implement a new [`wasmos_runtime_api::Runtime`] backend against a
 specific WebAssembly runtime (WAMR, Endive, browser JS, wasmtime edge,
 a hypothetical Wasmer adapter, …). Companion to
-[ADR-0029 §6.2](../../adr/ADR-0029-runtime-abstraction-wasmtime-versioning.md#62-wasmos-runtime-wasmtime-v48).
+[ADR-0029](../../adr/ADR-0029-runtime-abstraction-wasmtime-versioning.md)
+(see the "Crate topology" section for the adapter-crate layout that
+this guide walks through).
 
 Following this guide, an adapter becomes a `wasmos-runtime-<name>` crate
 that:
