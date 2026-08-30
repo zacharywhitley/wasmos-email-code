@@ -80,7 +80,7 @@ pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, 
 pub use shared_memory_imports::SharedMemoryImports;
 pub use value::{CoreValue, Value};
 pub use wasi::{Preopen, WasiEnvironment};
-pub use wit_enum::{WitBridge, WitEnum, WitRecord, WitVariant};
+pub use wit_enum::{WitBridge, WitEnum, WitFlags, WitRecord, WitVariant};
 
 // `bytes::Bytes` re-export — surfaces the type at
 // `wasmos_runtime_api::Bytes` so consumers using `Value::Bytes`
@@ -96,7 +96,9 @@ pub use bytes::Bytes;
 // wasmos_runtime_api::host_iface;` — the split into a separate
 // proc-macro crate is a cargo-mechanics detail, not a namespace
 // consumers should feel.
-pub use wasmos_runtime_api_macros::{host_iface, HostResourceType, WitEnum, WitRecord, WitVariant};
+pub use wasmos_runtime_api_macros::{
+    host_iface, HostResourceType, WitEnum, WitFlags, WitRecord, WitVariant,
+};
 
 /// The runtime API version this crate implements. Applications declare
 /// their required minimum in a manifest as `wasmos-runtime-api: ">=1"`

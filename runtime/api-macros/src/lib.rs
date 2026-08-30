@@ -2231,6 +2231,262 @@ fn extract_wit_resource_attr(attrs: &[Attribute]) -> syn::Result<Option<(String,
     Ok(Some((iface, name)))
 }
 
+/// `#[derive(WitFlags)]` — proc-macro derive that implements
+/// [`wasmos_runtime_api::WitBridge`] +
+/// [`wasmos_runtime_api::WitFlags`] for a Rust `struct` whose
+/// every field is `bool`. Maps to `Value::Flags(Vec<String>)`
+/// — the strings are the WIT flag names of the fields that are
+/// currently `true`.
+///
+/// ## Supported shape
+///
+/// Only named-field structs with all-bool fields. Reject:
+///
+///   * Tuple structs / unit structs — WIT flags have named
+///     entries.
+///   * Non-`bool` fields — WIT flags carry no payload; every
+///     entry is on-or-off.
+///   * Empty structs — no flags to bridge; drop the derive.
+///   * Non-struct types.
+///
+/// ## Field naming
+///
+/// Rust `snake_case` field name → WIT `kebab-case`
+/// (`can_write` → `"can-write"`). Override per-field with
+/// `#[wit_flag("...")]`.
+///
+/// ## Example
+///
+/// ```rust,ignore
+/// use wasmos_runtime_api::{Value, WitBridge, WitFlags};
+///
+/// #[derive(Debug, Default, PartialEq, WitFlags)]
+/// pub struct FileMode {
+///     pub read: bool,
+///     pub write: bool,
+///     pub execute: bool,
+///     #[wit_flag("shared-lock")]
+///     pub shared: bool,
+/// }
+///
+/// let m = FileMode { read: true, write: false, execute: true, shared: true };
+/// assert_eq!(
+///     m.to_value(),
+///     Value::Flags(vec![
+///         "read".into(),
+///         "execute".into(),
+///         "shared-lock".into(),
+///     ])
+/// );
+/// ```
+///
+/// ## Wire semantics
+///
+/// The order of flags in `Value::Flags` is the struct's field
+/// declaration order (not the order the wire sent them). This
+/// matches the WIT spec ("order is not semantically significant")
+/// + gives diff-stable output for tests. Consumers who need
+/// a specific wire order sort at the boundary.
+///
+/// Wire input containing a flag the Rust type doesn't declare
+/// errors cleanly naming the offending flag + the expected set.
+#[proc_macro_derive(WitFlags, attributes(wit_flag))]
+pub fn derive_wit_flags(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match expand_wit_flags(input) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+fn expand_wit_flags(input: DeriveInput) -> syn::Result<TokenStream2> {
+    let type_ident = &input.ident;
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    let Data::Struct(data_struct) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            &input,
+            "#[derive(WitFlags)] is only valid on `struct` types — WIT `flags` \
+             maps to a Rust struct with all-bool fields.",
+        ));
+    };
+    let named_fields = match &data_struct.fields {
+        Fields::Named(named) => &named.named,
+        Fields::Unit => {
+            return Err(syn::Error::new_spanned(
+                &input.ident,
+                "#[derive(WitFlags)] does not apply to unit structs — WIT flags \
+                 have at least one named entry.",
+            ));
+        }
+        Fields::Unnamed(_) => {
+            return Err(syn::Error::new_spanned(
+                &data_struct.fields,
+                "#[derive(WitFlags)] does not apply to tuple structs — WIT flags \
+                 have named entries. Convert to a named-field struct with \
+                 `bool`-typed fields.",
+            ));
+        }
+    };
+    if named_fields.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "#[derive(WitFlags)] on an empty struct has no fields to bridge — \
+             drop the derive or add fields.",
+        ));
+    }
+
+    // Collect (ident, WIT name) pairs — one per field. Bool-only
+    // check happens on each field's type.
+    let mut fields: Vec<(&syn::Ident, String)> = Vec::with_capacity(named_fields.len());
+    for field in named_fields {
+        let ident = field.ident.as_ref().expect("named field has ident");
+        // Enforce bool. The check compares the last path segment
+        // ident to "bool" — matches the primitive shape without
+        // pulling in trait resolution.
+        if !type_is_bare_bool(&field.ty) {
+            return Err(syn::Error::new_spanned(
+                &field.ty,
+                "#[derive(WitFlags)] requires every field to be `bool` — WIT \
+                 flags entries carry no payload. Use `#[derive(WitRecord)]` if \
+                 you need typed fields.",
+            ));
+        }
+        let wit_name = match extract_wit_flag_override(&field.attrs)? {
+            Some(explicit) => explicit,
+            None => kebab_case(&ident.to_string()),
+        };
+        fields.push((ident, wit_name));
+    }
+
+    let type_name_lit = type_ident.to_string();
+
+    // to_value: emit each WIT name whose field is currently true.
+    // Field-declaration order → wire order (diff-stable).
+    let to_value_pushes = fields.iter().map(|(ident, wit)| {
+        quote! {
+            if self.#ident {
+                __out.push(::std::string::String::from(#wit));
+            }
+        }
+    });
+
+    // from_value: initialise every field false, then flip true on
+    // each matching flag from the wire. Unknown flag → error.
+    let from_value_flips = fields.iter().map(|(ident, wit)| {
+        quote! {
+            #wit => __out.#ident = true,
+        }
+    });
+    let expected_names: Vec<&str> = fields.iter().map(|(_, wit)| wit.as_str()).collect();
+    // Initialise every field to false — the "no flags set" default.
+    let field_zeros = fields.iter().map(|(ident, _)| quote! { #ident: false });
+
+    let expanded = quote! {
+        impl #impl_generics ::wasmos_runtime_api::WitBridge for #type_ident #ty_generics
+        #where_clause
+        {
+            fn from_value(
+                __value: ::wasmos_runtime_api::Value,
+            ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
+                let ::wasmos_runtime_api::Value::Flags(__names) = __value else {
+                    return ::std::result::Result::Err(
+                        ::wasmos_runtime_api::wit_enum::wit_flags_not_flags(
+                            #type_name_lit,
+                            &__value,
+                        )
+                    );
+                };
+                let mut __out = Self { #(#field_zeros),* };
+                for __n in __names {
+                    match __n.as_str() {
+                        #(#from_value_flips)*
+                        __other => {
+                            return ::std::result::Result::Err(
+                                ::wasmos_runtime_api::wit_enum::wit_flags_unknown_flag(
+                                    #type_name_lit,
+                                    __other,
+                                    &[#(#expected_names),*],
+                                )
+                            );
+                        }
+                    }
+                }
+                ::std::result::Result::Ok(__out)
+            }
+            fn to_value(&self) -> ::wasmos_runtime_api::Value {
+                let mut __out: ::std::vec::Vec<::std::string::String> =
+                    ::std::vec::Vec::new();
+                #(#to_value_pushes)*
+                ::wasmos_runtime_api::Value::Flags(__out)
+            }
+        }
+
+        impl #impl_generics ::wasmos_runtime_api::WitFlags for #type_ident #ty_generics
+        #where_clause
+        {}
+    };
+    Ok(expanded)
+}
+
+/// Check that a syn::Type is a bare `bool` — matches the last
+/// path segment against the identifier "bool". Bookkeeping to
+/// keep the derive strict about its "all fields must be bool"
+/// invariant without pulling in trait resolution.
+fn type_is_bare_bool(ty: &Type) -> bool {
+    let Type::Path(tp) = ty else {
+        return false;
+    };
+    tp.path
+        .segments
+        .last()
+        .map(|s| s.ident == "bool" && matches!(s.arguments, PathArguments::None))
+        .unwrap_or(false)
+}
+
+/// Extract the `#[wit_flag("...")]` override on a struct field.
+/// Symmetric to `extract_wit_field_override` for WitRecord.
+fn extract_wit_flag_override(attrs: &[Attribute]) -> syn::Result<Option<String>> {
+    let mut found: Option<String> = None;
+    for attr in attrs {
+        if !attr.path().is_ident("wit_flag") {
+            continue;
+        }
+        if found.is_some() {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "#[wit_flag(\"...\")] specified more than once on the same field",
+            ));
+        }
+        let name: LitStr = match &attr.meta {
+            Meta::List(list) => syn::parse2(list.tokens.clone()).map_err(|e| {
+                syn::Error::new(
+                    list.span(),
+                    format!("#[wit_flag(...)] expected a string literal: {e}"),
+                )
+            })?,
+            Meta::NameValue(nv) => match &nv.value {
+                Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => s.clone(),
+                _ => {
+                    return Err(syn::Error::new_spanned(
+                        &nv.value,
+                        "#[wit_flag = \"...\"] expected a string literal",
+                    ));
+                }
+            },
+            Meta::Path(_) => {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "#[wit_flag] requires a value: use \
+                     #[wit_flag(\"name\")] or #[wit_flag = \"name\"]",
+                ));
+            }
+        };
+        found = Some(name.value());
+    }
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

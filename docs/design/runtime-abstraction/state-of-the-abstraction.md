@@ -20,7 +20,7 @@ conformance + differential serve the full compile → instantiate →
 invoke lifecycle. Proven end-to-end against a real consumer
 workload (datalink-dynlink v0.2.0 via ducklink's
 compose_dynlink_dlopen test) and mirrored in wasmos's own
-conformance suite (55 checks + 156 api-crate tests + 24
+conformance suite (55 checks + 169 api-crate tests + 24
 macro-crate unit tests, all green).
 
 Every remaining task is either (a) publish-related (blocked on
@@ -121,6 +121,7 @@ boilerplate.
 | `WitEnum` trait + `#[derive]` | 6.7.d.1 | Unit-variant Rust enums ↔ `Value::Enum(String)`; PascalCase→kebab-case + `#[wit_variant("...")]` override |
 | `WitRecord` trait + `#[derive]` | 6.7.d.2 | Named-field structs ↔ `Value::Record`; snake_case→kebab-case + `#[wit_field("...")]` override |
 | `WitVariant` trait + `#[derive]` | 6.7.d.3 | Rust enums with payloaded cases ↔ `Value::Variant`; unit + single-tuple + named-field case shapes |
+| `WitFlags` trait + `#[derive]` | post-6.7.e | All-bool-field Rust structs ↔ `Value::Flags(Vec<String>)`. snake_case→kebab-case field names + `#[wit_flag("...")]` override. Wire order = declaration order (diff-stable). Unknown-wire-flag surfaces a clean error naming type + offender + expected set. |
 | `HostResourceType` trait + `#[derive]` + `HostCallContext::new_typed_resource<T>` | 6.7.e | `Resource<T>` as `#[host_iface]` arg or return; ctx-mediated lift/lower |
 
 ### Tier 3: Core-module + shared-memory surface (girder-shape)
@@ -166,7 +167,7 @@ calls). Distinct code path from the component-model tier.
 
 Four layers of proof:
 
-1. **API-crate tests** — 156 pass, including the WitBridge
+1. **API-crate tests** — 169 pass, including the WitBridge
    derives (WitEnum + WitRecord + WitVariant + HostResourceType)
    and their `#[host_iface]` integration. Run under
    `cargo test -p wasmos-runtime-api`.

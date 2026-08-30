@@ -81,6 +81,14 @@ pub trait WitRecord: WitBridge {}
 /// instead.
 pub trait WitVariant: WitBridge {}
 
+/// Marker supertrait for Rust structs with all-bool fields
+/// bridged via `#[derive(WitFlags)]`. Carries no methods of its
+/// own — the conversion logic lives on [`WitBridge`]. Use as a
+/// bound (`T: WitFlags`) when you want to accept only flag-set
+/// bridges. WIT `flags` type maps here — a named-set-of-booleans
+/// where each true field emits its name in `Value::Flags`.
+pub trait WitFlags: WitBridge {}
+
 /// Helper for derive-generated code to produce a clean
 /// "value was not a Value::Enum" error naming the actual value's
 /// variant. Not part of the public consumer surface; the derive
@@ -164,6 +172,30 @@ pub fn wit_variant_unexpected_payload(
     RuntimeError::msg(format!(
         "WitVariant::from_value for {type_name}: case {case:?} is a unit case but \
          Value::Variant.payload = Some({got:?}) — expected None"
+    ))
+}
+
+/// Helper for derive-generated code — "the input Value was not a
+/// Value::Flags" error naming the type. Phase (post-6.7.e).
+#[doc(hidden)]
+pub fn wit_flags_not_flags(type_name: &str, got: &Value) -> RuntimeError {
+    RuntimeError::msg(format!(
+        "WitFlags::from_value for {type_name}: expected Value::Flags, got {got:?}"
+    ))
+}
+
+/// Helper for derive-generated code — "the wire named a flag this
+/// Rust type doesn't have" error naming the type + offending flag +
+/// expected set. Phase (post-6.7.e).
+#[doc(hidden)]
+pub fn wit_flags_unknown_flag(
+    type_name: &str,
+    got: &str,
+    expected: &[&str],
+) -> RuntimeError {
+    RuntimeError::msg(format!(
+        "WitFlags::from_value for {type_name}: unknown flag {got:?} — expected \
+         one of {expected:?}"
     ))
 }
 
