@@ -137,7 +137,24 @@ Under D1 (add a wasmos-backed provider, keep everything else):
 
 - Phase 6.8.a — new `adapters/wasmos-core` crate + basic
   `ComponentRuntime` impl backed by `wasmos_runtime_api::Runtime`.
-  ~2 sessions.
+  ~2 sessions. **Session 1 LANDED 2026-08-30 peer-side** as
+  `hosts/wasmos` (`wasmcm-host-wasmos`) alongside
+  `hosts/wasmtime-native`. Shape landed: `WasmosComponentRuntime`
+  with `new` / `with_runtime` / `from_runtime` constructors;
+  `describe()` returns `ProviderInfo { name: "wasmos", kind:
+  Native, .. }`; `compile()` full-passthrough to
+  `Runtime::compile_component`; `instantiate()` empty-imports
+  works, non-empty stubs to `Unsupported` (Session-2 wires
+  `ImportBag` → `HostImports`); `get_export()` + `call()`
+  stub to Unsupported (Session-2 lands the &mut-cachable
+  handle shape); `call_export_by_name` (Session-1 escape
+  hatch) round-trips through the api ↔ wasmos value
+  translation. Sync-over-async bridging via an owned tokio
+  runtime (`new`) or caller-supplied handle
+  (`with_runtime`). 11 tests (3 unit + 8 e2e against real
+  wasmos v48 runtime) all pass. Session 2 covers the
+  ImportBag translation + the &self / &mut-mixed
+  `get_export`/`call` shape.
 - Phase 6.8.b — new CM host `hosts/wasmos-cm` that replaces
   the bindgen! site with `#[host_iface]` + WitBridge derives
   per Host* trait. ~3-4 sessions (this is the meat).
