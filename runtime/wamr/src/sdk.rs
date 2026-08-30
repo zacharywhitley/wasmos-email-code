@@ -29,11 +29,14 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use tokio::sync::oneshot;
-use wamrx::{Engine, Linker, Module, Val};
+use wamrx::{Engine, FuncType, Linker, Module, Val, ValType};
 
 use wasmos_runtime_api::component::{CompiledModuleImpl, ComponentSource};
+use wasmos_runtime_api::core_imports::{CoreImportFn, CoreImports};
 use wasmos_runtime_api::runtime::ModuleInstanceImpl;
 use wasmos_runtime_api::{CoreValue, RuntimeError, RuntimeResult};
 
@@ -52,6 +55,21 @@ enum Command {
     },
     Instantiate {
         module_id: Id,
+        /// Session-3: caller-supplied host-import handlers. The
+        /// worker walks the module's imports section, matches each
+        /// declared `(module, name)` against this map, and calls
+        /// `Linker::define_func` for every hit. Unmatched
+        /// registrations are silently unused (matches
+        /// `HostImports`/wasmtime-adapter semantics).
+        core_imports: CoreImports,
+        /// tokio runtime handle the async caller was running on.
+        /// Captured at instantiate_module time (before the
+        /// command hops threads) so the worker's import
+        /// trampolines can drive async `CoreImportFn::call`
+        /// futures via `handle.block_on(fut)`. Multi-threaded
+        /// runtime required to avoid the ADAPTER_GUIDE
+        /// current-thread deadlock.
+        handle: tokio::runtime::Handle,
         resp: oneshot::Sender<Result<Id, wamrx::Error>>,
     },
     Call {
@@ -185,35 +203,25 @@ fn worker_loop(engine: Engine, rx: mpsc::Receiver<Command>) {
                 };
                 let _ = resp.send(out);
             }
-            Command::Instantiate { module_id, resp } => {
+            Command::Instantiate { module_id, core_imports, handle, resp } => {
                 let out = match modules.get(&module_id) {
-                    Some(bytes) => match Module::new(&engine, bytes) {
-                        Ok(module) => {
-                            // Session 2 scope: no host imports
-                            // yet (that's Session 3). An empty
-                            // Linker instantiates modules whose
-                            // imports are all satisfied — i.e.
-                            // import-free modules, matching the
-                            // Phase 6.5 first-slice semantics on
-                            // the wasmtime side.
-                            let linker = Linker::new(&engine);
-                            match linker.instantiate(module) {
-                                Ok(inst) => {
-                                    let id = next_instance_id;
-                                    next_instance_id += 1;
-                                    instances.insert(id, inst);
-                                    Ok(id)
-                                }
-                                Err(e) => Err(e),
-                            }
-                        }
-                        Err(e) => Err(e),
-                    },
+                    Some(bytes) => instantiate_with_imports(
+                        &engine,
+                        bytes,
+                        core_imports,
+                        handle,
+                    ),
                     None => Err(wamrx::Error::ModuleLoad(format!(
                         "no such module id: {module_id}"
                     ))),
                 };
-                let _ = resp.send(out);
+                let inst_id = out.map(|inst| {
+                    let id = next_instance_id;
+                    next_instance_id += 1;
+                    instances.insert(id, inst);
+                    id
+                });
+                let _ = resp.send(inst_id);
             }
             Command::Call { instance_id, name, args, resp } => {
                 let out = match instances.get(&instance_id) {
@@ -232,6 +240,274 @@ fn worker_loop(engine: Engine, rx: mpsc::Receiver<Command>) {
             }
             Command::Shutdown => return,
         }
+    }
+}
+
+/// Session-3: build a `wamrx::Linker` populated with every
+/// caller-registered import that matches an import the module
+/// declares, then instantiate.
+///
+/// Signature discovery: `wamrx::Linker::define_func` requires a
+/// `FuncType` per import; wasmos's `CoreImportFn` registrations
+/// don't carry signatures (they marshal a `Vec<CoreValue>` at
+/// call time). The module itself is the source of truth — we
+/// parse its imports+types sections via `wasmparser` and match
+/// each `(module, name)` registration to the declared type.
+/// Unmatched registrations are silently unused (matches
+/// `HostImports`/wasmtime-adapter semantics).
+///
+/// Async-to-sync bridge: WAMR invokes the trampoline
+/// synchronously on this worker thread; `CoreImportFn::call` is
+/// async. Each trampoline captures a `tokio::runtime::Handle`
+/// (from the caller's task, passed in on the Command) and drives
+/// the handler via `handle.block_on(fut)`. This works from an
+/// external thread on a multi-threaded runtime; on a
+/// current-thread runtime it deadlocks (the ADAPTER_GUIDE
+/// warning). Session 3 documents but does not attempt to
+/// escape-hatch the current-thread case — that would need a
+/// second reverse channel + a tokio task on the async side.
+fn instantiate_with_imports(
+    engine: &Engine,
+    bytes: &[u8],
+    core_imports: CoreImports,
+    handle: tokio::runtime::Handle,
+) -> Result<wamrx::Instance, wamrx::Error> {
+    // WAMR resolves imported host functions at Module::new time
+    // (see wamrx::linker module docs: "Imports are resolved at
+    // module load time, not at instantiation"). Every
+    // define_func must therefore precede Module::new for THIS
+    // instantiation — the parser has to run before the module
+    // loads.
+    let mut linker = Linker::new(engine);
+
+    if !core_imports.is_empty() {
+        // Parse the module's imports section — needed to know
+        // each import's FuncType. wamrx doesn't expose module
+        // imports enumeration; wasmparser does.
+        let signatures = parse_module_import_signatures(bytes)?;
+
+        for ((mod_name, fn_name), handler) in core_imports.iter() {
+            let key = (mod_name.clone(), fn_name.clone());
+            let Some(ft) = signatures.get(&key) else {
+                // Registered but the module doesn't import it —
+                // same silent-unused semantics as the wasmtime
+                // adapter's core-imports wiring.
+                continue;
+            };
+            let ty = ft.clone();
+            let handler = std::sync::Arc::clone(handler);
+            let handle_cloned = handle.clone();
+            linker.define_func(
+                mod_name,
+                fn_name,
+                ty.clone(),
+                move |params: &[Val], results: &mut [Val]| {
+                    // Trampoline: marshal params → call async
+                    // handler on the tokio runtime via
+                    // `block_on` → marshal results back.
+                    let args: Vec<CoreValue> =
+                        params.iter().copied().map(wamr_to_core).collect();
+                    let call_out = handle_cloned
+                        .block_on(async { handler.call(args).await });
+                    match call_out {
+                        Ok(vals) => {
+                            // Validate the handler's return
+                            // arity + types match the module's
+                            // declaration; a mismatch is a
+                            // runtime bug on the caller's side
+                            // we surface as a trap (WAMR treats
+                            // Rust host-fn panics as traps).
+                            let expected = ty.results().len();
+                            if vals.len() != expected {
+                                panic!(
+                                    "core-import handler for {}::{} returned {} results, \
+                                     module declared {}",
+                                    mod_name_for_panic(&handler),
+                                    "<name>",
+                                    vals.len(),
+                                    expected,
+                                );
+                            }
+                            for (dst, src) in results.iter_mut().zip(vals) {
+                                *dst = core_to_wamr(src);
+                            }
+                        }
+                        Err(e) => {
+                            // WAMR imports have no error return
+                            // path — a panic in the Rust
+                            // closure surfaces to the guest as
+                            // a trap.
+                            panic!(
+                                "core-import handler returned error: {e}"
+                            );
+                        }
+                    }
+                },
+            )?;
+        }
+    }
+
+    // Load the module NOW — after every host import is
+    // registered (see WAMR-load-time-resolution note above).
+    let module = Module::new(engine, bytes)?;
+    linker.instantiate(module)
+}
+
+/// Tiny helper so the panic-formatting compile-check doesn't
+/// need the whole handler in scope; wasmos-side handlers don't
+/// have a name accessor we can call.
+fn mod_name_for_panic(_handler: &std::sync::Arc<dyn CoreImportFn>) -> &'static str {
+    "<import>"
+}
+
+/// Parse the imports + types sections from a wasm module and
+/// return a `(module, name) → FuncType` map for every function
+/// import. Non-function imports (memories/tables/globals) are
+/// skipped — the wamrx adapter doesn't wire them.
+///
+/// Uses `wasmparser` for the section walk; wamrx doesn't expose
+/// module imports enumeration.
+fn parse_module_import_signatures(
+    bytes: &[u8],
+) -> Result<HashMap<(String, String), FuncType>, wamrx::Error> {
+    use wasmparser::{Parser, Payload};
+
+    let mut types: Vec<FuncType> = Vec::new();
+    let mut imports: HashMap<(String, String), FuncType> = HashMap::new();
+
+    for payload in Parser::new(0).parse_all(bytes) {
+        let payload = payload.map_err(|e| {
+            wamrx::Error::ModuleLoad(format!("wasmparser: {e}"))
+        })?;
+        match payload {
+            Payload::TypeSection(reader) => {
+                types = collect_func_types(reader)?;
+            }
+            Payload::ImportSection(reader) => {
+                collect_func_imports(reader, &types, &mut imports)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(imports)
+}
+
+fn collect_func_types(
+    reader: wasmparser::TypeSectionReader<'_>,
+) -> Result<Vec<FuncType>, wamrx::Error> {
+    let mut out = Vec::new();
+    for rec in reader {
+        let rec = rec.map_err(|e| {
+            wamrx::Error::ModuleLoad(format!("type section: {e}"))
+        })?;
+        // Every type in this section is a `RecGroup` of one or
+        // more sub-types; for the core-Wasm subset wamrx
+        // supports, each rec-group contains exactly one function
+        // sub-type. Explode into the flat vec used by
+        // ImportDesc::Func's TypeIdx.
+        for sub in rec.types() {
+            let comp = &sub.composite_type;
+            use wasmparser::CompositeInnerType;
+            match &comp.inner {
+                CompositeInnerType::Func(ft) => {
+                    let params: Vec<ValType> = ft
+                        .params()
+                        .iter()
+                        .copied()
+                        .map(wasmparser_to_wamrx_valtype)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let results: Vec<ValType> = ft
+                        .results()
+                        .iter()
+                        .copied()
+                        .map(wasmparser_to_wamrx_valtype)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    out.push(FuncType::new(params, results));
+                }
+                other => {
+                    // Non-function composite types (Array/Struct
+                    // from wasm-gc) are not wired here — but we
+                    // still push a placeholder so TypeIdx
+                    // indexing stays correct for later imports.
+                    let _ = other;
+                    out.push(FuncType::new([], []));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn collect_func_imports(
+    reader: wasmparser::ImportSectionReader<'_>,
+    types: &[FuncType],
+    out: &mut HashMap<(String, String), FuncType>,
+) -> Result<(), wamrx::Error> {
+    use wasmparser::{Imports, TypeRef};
+
+    let resolve = |mod_name: &str, name: &str, tref: TypeRef,
+                   out: &mut HashMap<(String, String), FuncType>|
+     -> Result<(), wamrx::Error> {
+        // Only function imports (TypeRef::Func / TypeRef::FuncExact).
+        // The other variants are memories / tables / globals /
+        // tags — this adapter doesn't wire non-function imports
+        // in Session 3.
+        let idx = match tref {
+            TypeRef::Func(i) | TypeRef::FuncExact(i) => i as usize,
+            _ => return Ok(()),
+        };
+        let ft = types.get(idx).cloned().ok_or_else(|| {
+            wamrx::Error::ModuleLoad(format!(
+                "import {mod_name}::{name} references type index {idx}, only {} declared",
+                types.len(),
+            ))
+        })?;
+        out.insert((mod_name.to_string(), name.to_string()), ft);
+        Ok(())
+    };
+
+    for group in reader {
+        let group = group.map_err(|e| {
+            wamrx::Error::ModuleLoad(format!("import section: {e}"))
+        })?;
+        match group {
+            Imports::Single(_, imp) => {
+                resolve(imp.module, imp.name, imp.ty, out)?;
+            }
+            Imports::Compact1 { module, items } => {
+                for item in items {
+                    let item = item.map_err(|e| {
+                        wamrx::Error::ModuleLoad(format!("compact1 import: {e}"))
+                    })?;
+                    resolve(module, item.name, item.ty, out)?;
+                }
+            }
+            Imports::Compact2 { module, ty, names } => {
+                for name in names {
+                    let name = name.map_err(|e| {
+                        wamrx::Error::ModuleLoad(format!("compact2 import: {e}"))
+                    })?;
+                    resolve(module, name, ty, out)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn wasmparser_to_wamrx_valtype(
+    v: wasmparser::ValType,
+) -> Result<ValType, wamrx::Error> {
+    use wasmparser::ValType as W;
+    match v {
+        W::I32 => Ok(ValType::I32),
+        W::I64 => Ok(ValType::I64),
+        W::F32 => Ok(ValType::F32),
+        W::F64 => Ok(ValType::F64),
+        other => Err(wamrx::Error::ModuleLoad(format!(
+            "wamr adapter only supports the four numeric core-Wasm types; \
+             module declares {other:?}"
+        ))),
     }
 }
 
@@ -321,9 +597,18 @@ pub(crate) async fn wamr_compile_module(
 /// Public entry point invoked from
 /// [`super::WamrRuntime::instantiate_module`] when the `wamr-sdk`
 /// feature is on.
+///
+/// `core_imports` are threaded to the worker so it can wire each
+/// caller-registered import into a `wamrx::Linker` before
+/// instantiating (Session 3). The `tokio::runtime::Handle` is
+/// captured on the async caller's task (we're inside an async
+/// fn — `Handle::current()` returns the enclosing runtime) and
+/// used by the worker's import trampolines to drive async
+/// `CoreImportFn::call` futures.
 pub(crate) async fn wamr_instantiate_module(
     worker: &WorkerHandle,
     module: &wasmos_runtime_api::CompiledModule,
+    core_imports: CoreImports,
 ) -> RuntimeResult<wasmos_runtime_api::ModuleInstance> {
     let wm = module
         .as_any()
@@ -331,8 +616,24 @@ pub(crate) async fn wamr_instantiate_module(
         .ok_or_else(|| {
             RuntimeError::msg("wamr instantiate_module: CompiledModule did not come from wamr")
         })?;
+    // The current async runtime — will drive host-import
+    // trampolines via `block_on`. Multi-threaded runtime
+    // required to avoid deadlock on host-import reentrancy;
+    // see the ADAPTER_GUIDE "sync adapter behind async trait"
+    // section.
+    let handle = tokio::runtime::Handle::try_current().map_err(|_| {
+        RuntimeError::msg(
+            "wamr instantiate_module must be called from within a tokio runtime — \
+             the worker uses Handle::block_on to drive async host-import handlers",
+        )
+    })?;
     let (tx, rx) = oneshot::channel();
-    worker.send(Command::Instantiate { module_id: wm.id, resp: tx })?;
+    worker.send(Command::Instantiate {
+        module_id: wm.id,
+        core_imports,
+        handle,
+        resp: tx,
+    })?;
     let inst_id = rx
         .await
         .map_err(|_| RuntimeError::msg("wamr worker dropped the instantiate-response channel"))?

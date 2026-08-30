@@ -231,7 +231,7 @@ calls). Distinct code path from the component-model tier.
   diagnostic. Post-Phase-6.9 landing.
 - **`wasmos-runtime-wamr`** — WAMR (Bytecode Alliance
   micro-runtime) adapter, first non-wasmtime adapter under
-  ADR-0029 §7.1. **Sessions 1 + 2 landed** (2026-08-30).
+  ADR-0029 §7.1. **Sessions 1 + 2 + 3 landed** (2026-08-30).
   Session 1: `WamrRuntime` + `Runtime` trait impl where every
   capability-gated method returns `CapabilityUnavailable`;
   intersection capability set is `wasmos:async` only. Session
@@ -242,9 +242,15 @@ calls). Distinct code path from the component-model tier.
   real core-Wasm guests via a dedicated OS worker thread that
   owns the `wamrx::Engine` (because wamrx types are `!Send`);
   declares `wasm:core-wasm` + `wasm:reference-types` +
-  `wasm:bulk-memory` alongside `wasmos:async`. Sessions 3-4
-  wire host imports + shared memory (see
-  `phase-6-11-wamr-adapter-recon.md`).
+  `wasm:bulk-memory` alongside `wasmos:async`. Session 3:
+  `CoreImports` binding via `wamrx::Linker::define_func` +
+  wasmparser-driven per-import signature discovery +
+  `Handle::block_on` async-to-sync bridge for the WAMR
+  worker's import trampolines (multi-threaded tokio runtime
+  required; see the ADAPTER_GUIDE "sync adapter behind
+  async trait" section). Session 4 (shared memory) is
+  BLOCKED on wamrx API surface — wamrx exposes no
+  shared-memory create/lookup/read/write; see the recon.
 
 ## End-to-end verification
 
@@ -388,13 +394,16 @@ Nice-to-have (not blocking, no consumer asking):
   section, and the dep-check pub-API scanner generalisation
   (`scan_pub_leaks(crate_src, &[forbidden_prefixes])`, LANDED
   2026-08-30 — see `wasmos-runtime-dep-check` entry above).
-  **Sessions 1 + 2 of the execution have LANDED** as the
-  `wasmos-runtime-wamr` crate (2026-08-30). Session 2 also
-  surfaced two real recon corrections (SDK crate name;
-  Gap 2 `!Send` architecture — see the recon for both). See
-  the crate entry in "Runtime crates" above for the current
-  shape; the ready-to-execute list below tracks Sessions
-  3-6.
+  **Sessions 1 + 2 + 3 of the execution have LANDED** as the
+  `wasmos-runtime-wamr` crate (2026-08-30). Execution
+  surfaced three real recon corrections (SDK crate name;
+  Gap 2 `!Send` architecture; WAMR's load-time import
+  resolution — see the recon for each). Session 4 (shared
+  memory) is BLOCKED on wamrx API surface; the wasmos-side
+  abstraction is fine. See the crate entry in "Runtime
+  crates" above for the current shape; the ready-to-execute
+  list below tracks Sessions 5-6 (after the Session-4
+  blocker resolves).
 - **Browser adapter** — a browser adapter (compile to wasm +
   shim) would validate the abstraction at a very different
   runtime surface. Speculative — no recon yet.
@@ -527,20 +536,21 @@ Grouped by category. Within each, ordered by bounded-ness first.
    times, prints mean/min/max + delta. See Recipes section.
 8. **WAMR adapter recon** — LANDED at
    `phase-6-11-wamr-adapter-recon.md`. **Execution Sessions
-   1 + 2 LANDED 2026-08-30** as `runtime/wamr/`. Session 1
-   was the skeleton (see recon "Session 1"). Session 2
-   wired real `wamrx` (safe wasmi-labs bindings; the recon
-   said `wamr-rust-sdk` — corrected during execution)
-   behind an off-by-default `wamr-sdk` feature: real
-   `compile_module` + `instantiate_module` +
-   `call_function` walks a WAT `add(2,3) → 5` end-to-end
-   through the WAMR fast interpreter. Uses a dedicated OS
-   worker thread because wamrx types are `!Send` — the
-   recon's `spawn_blocking` proposal wouldn't compile;
-   corrected during execution. Sessions 3-4 remain: Session
-   3 wires `CoreImports` (async-sync bridging with the
-   ADAPTER_GUIDE-documented deadlock warning); Session 4
-   wires shared memory.
+   1 + 2 + 3 LANDED 2026-08-30** as `runtime/wamr/`.
+   Session 1 skeleton. Session 2 real `wamrx` +
+   `compile_module` + `instantiate_module` + `call_function`
+   end-to-end via a worker thread (wamrx types are `!Send`).
+   Session 3 `CoreImports` binding — wasmparser-driven
+   per-import signature discovery + `Handle::block_on`
+   async-to-sync bridge; `square_plus_one(7) = 50` runs
+   through a real host-import dispatch. Execution surfaced
+   three real corrections to the recon: SDK crate name
+   (Session 2), Gap 2 `!Send` architecture (Session 2), and
+   WAMR's load-time (not instantiate-time) import
+   resolution (Session 3). Session 4 (shared memory) is
+   BLOCKED on wamrx API surface — see the recon; Sessions
+   5-6 (differential + polish) remain pending after
+   Session 4's blocker resolves.
 9. **tvm-wasm migration recon** — LANDED at
    `phase-6-9-tvm-wasm-recon.md`. See consumer-migrations
    list for the execution follow-up.

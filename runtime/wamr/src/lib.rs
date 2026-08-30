@@ -274,22 +274,22 @@ impl Runtime for WamrRuntime {
     async fn instantiate_module(
         &self,
         module: &CompiledModule,
-        _context: ExecutionContext,
+        context: ExecutionContext,
     ) -> RuntimeResult<ModuleInstance> {
         #[cfg(feature = "wamr-sdk")]
         {
-            // `_context.core_imports` is Session-3 scope. This
-            // slice supports import-free modules only — matches
-            // the Phase 6.5 first-slice semantics on the
-            // wasmtime side and passes any conformance check
-            // that doesn't declare imports.
-            let _ = _context;
-            sdk::wamr_instantiate_module(&self.worker, module).await
+            // Session 3: `context.core_imports` is wired through
+            // to the worker, which builds a `wamrx::Linker`
+            // populated with each caller-registered import that
+            // matches an import the module declares. Signature
+            // discovery uses wasmparser to walk the module's
+            // imports+types sections. See `sdk.rs`.
+            sdk::wamr_instantiate_module(&self.worker, module, context.core_imports).await
         }
         #[cfg(not(feature = "wamr-sdk"))]
         {
             let _ = module;
-            let _ = _context;
+            let _ = context;
             Err(self.unavailable(CapabilityId::from("wasm:core-wasm")))
         }
     }
@@ -434,6 +434,123 @@ mod tests {
             .await
             .expect("call add(2,3)");
         assert_eq!(out, vec![CoreValue::I32(5)]);
+    }
+
+    /// Session 3: with `wamr-sdk` ON, guest calls to imports
+    /// dispatch back to the caller-registered `CoreImportFn`
+    /// handler via the worker-thread trampoline + `block_on`.
+    /// Requires the multi-threaded tokio runtime (see the
+    /// ADAPTER_GUIDE "sync adapter behind async trait" section).
+    #[cfg(feature = "wamr-sdk")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sdk_host_import_dispatched() {
+        use std::sync::Arc;
+        use wasmos_runtime_api::{CoreImportFn, CoreImports, CoreValue};
+
+        struct AddOne;
+        #[async_trait::async_trait]
+        impl CoreImportFn for AddOne {
+            async fn call(
+                &self,
+                args: Vec<CoreValue>,
+            ) -> RuntimeResult<Vec<CoreValue>> {
+                let x = match args.as_slice() {
+                    [CoreValue::I32(x)] => *x,
+                    other => {
+                        return Err(RuntimeError::msg(format!(
+                            "AddOne: unexpected args: {other:?}"
+                        )))
+                    }
+                };
+                Ok(vec![CoreValue::I32(x + 1)])
+            }
+        }
+
+        let rt = WamrRuntime::new();
+        // Guest imports env::add_one and exports square_plus_one(x) = (x*x) + 1
+        // using the imported add_one.
+        let wat = r#"
+            (module
+              (import "env" "add_one" (func $add_one (param i32) (result i32)))
+              (func (export "square_plus_one") (param i32) (result i32)
+                local.get 0
+                local.get 0
+                i32.mul
+                call $add_one))
+        "#;
+        let wasm: Vec<u8> = wat::parse_str(wat).expect("wat");
+        let compiled = rt
+            .compile_module(
+                ComponentSource::Bytes {
+                    bytes: Bytes::from(wasm),
+                    name: Some("square_plus_one".to_string()),
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile");
+        // Register the host import.
+        let handler: Arc<dyn CoreImportFn> = Arc::new(AddOne);
+        let core_imports = CoreImports::new().register("env", "add_one", handler);
+        let mut ctx = ExecutionContext::new();
+        ctx.core_imports = core_imports;
+        let mut instance = rt
+            .instantiate_module(&compiled, ctx)
+            .await
+            .expect("instantiate");
+        let out = instance
+            .call_function("square_plus_one", &[CoreValue::I32(7)])
+            .await
+            .expect("call square_plus_one(7)");
+        // 7*7 + 1 = 50
+        assert_eq!(out, vec![CoreValue::I32(50)]);
+    }
+
+    /// Session 3: registration for an import the module does
+    /// NOT declare is silently unused. Matches the wasmtime
+    /// adapter's core-imports semantics + wasmos's
+    /// `HostImports` behaviour.
+    #[cfg(feature = "wamr-sdk")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sdk_unmatched_import_registration_silently_ignored() {
+        use std::sync::Arc;
+        use wasmos_runtime_api::{CoreImportFn, CoreImports, CoreValue};
+
+        struct NeverCalled;
+        #[async_trait::async_trait]
+        impl CoreImportFn for NeverCalled {
+            async fn call(
+                &self,
+                _args: Vec<CoreValue>,
+            ) -> RuntimeResult<Vec<CoreValue>> {
+                panic!("this import was not declared by the module")
+            }
+        }
+
+        let rt = WamrRuntime::new();
+        let wat = r#"(module (func (export "trivial") (result i32) i32.const 42))"#;
+        let wasm: Vec<u8> = wat::parse_str(wat).expect("wat");
+        let compiled = rt
+            .compile_module(
+                ComponentSource::Bytes { bytes: Bytes::from(wasm), name: None },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile");
+        let handler: Arc<dyn CoreImportFn> = Arc::new(NeverCalled);
+        let core_imports =
+            CoreImports::new().register("env", "unused_import", handler);
+        let mut ctx = ExecutionContext::new();
+        ctx.core_imports = core_imports;
+        let mut instance = rt
+            .instantiate_module(&compiled, ctx)
+            .await
+            .expect("instantiate — unmatched imports should be silently unused");
+        let out = instance
+            .call_function("trivial", &[])
+            .await
+            .expect("call trivial");
+        assert_eq!(out, vec![CoreValue::I32(42)]);
     }
 
     /// With `wamr-sdk` ON: missing export reports the expected

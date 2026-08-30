@@ -42,7 +42,7 @@ default = []
 # uses `wamrx` for the same reason the wasmtime adapters use
 # published wasmtime crates: workspace-consumable + version-
 # pinnable + no git-submodule dance. Recon amended accordingly.
-wamr-sdk = ["dep:wamrx", "dep:tokio"]
+wamr-sdk = ["dep:wamrx", "dep:tokio", "dep:wasmparser"]
 
 [dependencies]
 # The runtime-independent execution contract. WAMR adapter translates
@@ -76,13 +76,27 @@ wamrx = { version = "0.3", optional = true }
 # via `tokio::sync::oneshot`. Same net effect as spawn_blocking (one
 # thread hop per call) but honours wamrx's `!Send` types. See
 # `sdk.rs` and `phase-6-11-wamr-adapter-recon.md`.
-tokio = { workspace = true, features = ["sync"], optional = true }
+tokio = { workspace = true, features = ["sync", "rt"], optional = true }
+
+# Session 3: parse the module's imports+types sections to derive a
+# `FuncType` per (module, name) so wamrx's `Linker::define_func`
+# can be called with the right signature. wasmparser is the
+# de-facto standard Wasm binary parser + is already a workspace
+# dep at v0.253 (transitive through wasmtime). Gated behind
+# `wamr-sdk` because the Session-1 skeleton has no calls to make.
+wasmparser = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros"] }
+# `rt-multi-thread` for the Session-3 host-import tests, which
+# require a multi-threaded runtime (see ADAPTER_GUIDE "sync
+# adapter behind async trait" — Handle::block_on from the WAMR
+# worker thread deadlocks on the current-thread runtime).
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 # Only needed by the `wamr-sdk`-gated end-to-end tests; harmless
 # to declare unconditionally (dev-deps are not published).
 wat = { workspace = true }
+# For inline #[async_trait] impls in the tests.
+async-trait = "0.1"
 
 [lints]
 workspace = true
