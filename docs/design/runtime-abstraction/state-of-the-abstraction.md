@@ -1,6 +1,6 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-08-29** (Phase 6.7.a landed). Consolidation of where the wasmos runtime
+**As of 2026-08-29** (Phase 6.7.b landed). Consolidation of where the wasmos runtime
 abstraction stands, what's proven, what's known-gap, and what the
 next work items are — so a future session can pick up without
 re-reading the whole Phase 6 landing chain.
@@ -48,6 +48,7 @@ wasmos's own conformance suite.
 | Runnable `girder_shape` example on v48 + edge | 6.5.d | Executable public-API surface check; consumer reference |
 | `#[host_iface]` proc-macro (MVP) | 6.6 | Generate `impl HostCall` from an inherent-impl block; dispatch by kebab-cased fn name + `#[method("...")]` override for wit-bindgen resource shapes |
 | `#[host_iface]` typed-return support | 6.7.a | Auto-wrap `RuntimeResult<T>` for T ∈ {`Vec<Value>`, `()`, `Value`, primitives (bool/int/float/char/String)}; error on unsupported |
+| `#[host_iface]` typed-arg support | 6.7.b | Per-position lift from `Vec<Value>` args; arity + variant-mismatch errors name method/index/expected/actual. Legacy `Vec<Value>` passthrough still works alongside typed methods on the same impl. |
 
 ### Architectural infrastructure
 
@@ -259,13 +260,12 @@ Ordered by user-visible value / bounded-ness:
 3. **Phase 6.2.d.2** — ducklink ExtensionStoreState migration. 6-9
    sessions of focused work; own workstream.
 4. **Phase 6.2.e** — sqlink async migration. Similar scope.
-5. **`#[host_iface]` typed-arg support (Phase 6.7.b)** —
-   Typed-return support landed at 6.7.a; typed-arg support is the
-   remaining half. Per-arg typed lifting from `Vec<Value>` so
-   signatures like
-   `async fn resolve(&self, ctx: ..., id: u32) -> RuntimeResult<String>`
-   are legal (args lifted, return auto-wrapped). Would further
-   reduce 6.2.d.2 migration cost. 2-3 sessions.
+5. **`#[host_iface]` container-type support (Phase 6.7.c, optional)** —
+   Both directions of typed marshalling landed (6.7.a + 6.7.b).
+   Follow-up if a consumer asks: lift/wrap for `Option<T>`,
+   `Vec<T>` for T ≠ Value, record types, resource-typed args.
+   Not blocked; deferred until a real workload asks. The current
+   surface handles primitives + Value comprehensively.
 6. **Girder consumer-side migration** — all wasmos-side primitives
    landed (6.5, 6.5.a, 6.5.b). The migration is now the girder
    team's schedule per Phase 4.6.a G2 disposition.
