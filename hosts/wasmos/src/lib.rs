@@ -58,17 +58,37 @@
 //!   remains as a convenience but the trait's own methods
 //!   are now the primary path.
 //!
-//! **Session 2b (deferred to a separate landing):**
+//! **Session 2b (Phase 6.8.a follow-up, LANDED 2026-08-30):**
 //!
-//! * `ImportBag` → wasmos `HostImports` / `ExecutionContext`
-//!   translation. Value-typed imports (component-level
-//!   `import "foo": u32`) don't have a wasmos-side model
-//!   yet; HostCallback-typed instance imports need a
-//!   `(func_idx → method_name)` mapping that lives in the
-//!   caller's WIT bindings; RuntimeInstance-typed imports
-//!   need cross-provider instance-linking. Each carries
-//!   its own design question; splitting keeps Session 2a
-//!   landable without waiting on any of them.
+//! * `ImportBag` → wasmos [`HostImports`] / [`ExecutionContext`]
+//!   translation. Each of the four import shapes handled
+//!   explicitly:
+//!     - `HostCallback` — bridged via a
+//!       [`HostCallbackAdapter`] newtype that implements
+//!       wasmos's [`HostCall`] trait. The func_idx → method
+//!       name mapping the bridge needs comes from a
+//!       caller-supplied per-interface method table
+//!       registered via [`WasmosComponentRuntime::register_interface_methods`].
+//!     - `RuntimeInstance` — [`WasmosError::Unsupported`]
+//!       naming the "cross-provider instance linking" gap.
+//!       wasmos's HostImports registers callbacks, not
+//!       instance-to-instance wire; a wasm-cm-side protocol
+//!       for that is out of scope for the wasmos provider.
+//!     - `WasmtimeInstance` — [`WasmosError::Unsupported`]
+//!       naming the feature-gate; wasmos-native provider
+//!       deliberately doesn't handle the wasmtime escape
+//!       hatch.
+//!     - Value-typed imports (component-level
+//!       `import "foo": u32`) — [`WasmosError::Unsupported`]
+//!       naming the model gap; wasmos doesn't yet expose
+//!       component-level value imports through
+//!       `ExecutionContext`.
+//! * Callers who want to wire wasmos-native HostImports
+//!   directly (bypassing ImportBag entirely) use
+//!   [`WasmosComponentRuntime::register_host_imports`]. The
+//!   provider merges the registered HostImports with any
+//!   HostCallback-translated ones from the ImportBag at
+//!   instantiate time.
 //!
 //! ## Sync-over-async bridging
 //!
@@ -82,19 +102,22 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
 
 use tokio::runtime::{Handle, Runtime as TokioRuntime};
 
 use wasmcm_runtime_api::{
-    ComponentRuntime, ComponentValue, ImportBag, ProviderInfo, ProviderKind,
-    COMPONENT_RUNTIME_WIT_VERSION,
+    ComponentRuntime, ComponentValue, HostCallbackDispatch, ImportBag, ProviderInfo,
+    ProviderKind, SatisfyingSource, COMPONENT_RUNTIME_WIT_VERSION,
 };
 
 use wasmos_runtime_api::{
     Bytes, CompileOptions, CompiledComponent, ComponentSource, ExecutionContext, ExportHandle,
-    Instance, Runtime, Value,
+    HostCall, HostCallContext, HostImports, Instance, Runtime, RuntimeError, RuntimeResult,
+    Value,
 };
 
 // ---------------------------------------------------------------------------
@@ -126,6 +149,22 @@ pub struct WasmosComponentRuntime {
     /// mutex to reach through to the underlying
     /// [`Instance`]'s mutable methods.
     instances: Vec<Mutex<InstanceCell>>,
+    /// Session 2b — caller-registered method-lists per WIT
+    /// interface. Populated via
+    /// [`Self::register_interface_methods`]; consulted by
+    /// the [`HostCallbackAdapter`] on every guest call to
+    /// resolve `method_name → func_idx` for
+    /// dispatch. `Arc` so the adapter can hold a cheap
+    /// clone alive across the async boundary without
+    /// borrowing the provider.
+    interface_methods: BTreeMap<String, Arc<Vec<String>>>,
+    /// Session 2b — caller-supplied wasmos-native
+    /// HostImports. Merged with ImportBag-derived entries
+    /// at [`ComponentRuntime::instantiate`] time. Escape
+    /// hatch for callers who want to wire wasmos-native
+    /// imports without going through wasm-cm's ImportBag
+    /// shape.
+    host_imports: HostImports,
 }
 
 /// Per-instance state: the wasmos [`Instance`] plus a cache
@@ -284,7 +323,55 @@ impl WasmosComponentRuntime {
             tokio,
             components: Mutex::new(Vec::new()),
             instances: Vec::new(),
+            interface_methods: BTreeMap::new(),
+            host_imports: HostImports::new(),
         }
+    }
+
+    /// Session 2b — register the method-list-in-declaration-
+    /// order for a WIT interface, so the ImportBag
+    /// translation's `HostCallback` bridge can resolve
+    /// `method_name → func_idx` at guest-call time.
+    ///
+    /// wasm-cm's [`SatisfyingSource::HostCallback`] dispatches
+    /// by func_idx (0-based position within the interface's
+    /// function slots); wasmos's [`HostCall`] dispatches by
+    /// method name. This registry is the bridge. The caller
+    /// supplies the method-list from their WIT bindings — the
+    /// same order the WIT `interface` block declares them in.
+    ///
+    /// Interfaces without a registered method-list can still
+    /// be satisfied via [`Self::register_host_imports`] (the
+    /// escape hatch that skips ImportBag translation
+    /// entirely).
+    ///
+    /// The last registration wins for a given interface name
+    /// — no error on re-registration.
+    pub fn register_interface_methods(
+        &mut self,
+        iface_name: impl Into<String>,
+        method_names: Vec<String>,
+    ) -> &mut Self {
+        self.interface_methods
+            .insert(iface_name.into(), Arc::new(method_names));
+        self
+    }
+
+    /// Session 2b — register wasmos-native
+    /// [`HostImports`] directly. Escape hatch for callers
+    /// who already use `wasmos-runtime-api`'s
+    /// interface-registration surface and don't want to go
+    /// through wasm-cm's `ImportBag` shape.
+    ///
+    /// The registered HostImports are merged with
+    /// ImportBag-derived ones at
+    /// [`ComponentRuntime::instantiate`] time — ImportBag
+    /// entries WIN on interface-name collision, matching the
+    /// "the ImportBag is the caller's most-recent word"
+    /// convention.
+    pub fn register_host_imports(&mut self, imports: HostImports) -> &mut Self {
+        self.host_imports = imports;
+        self
     }
 
     /// Construct a provider that uses the caller's tokio
@@ -421,20 +508,19 @@ impl ComponentRuntime for WasmosComponentRuntime {
         component: &Self::ComponentHandle,
         imports: &ImportBag,
     ) -> Result<Self::InstanceHandle, Self::Error> {
-        // Session-1 shape mirrors the wasmtime-native
-        // provider's Session-1 stub — empty ImportBag flows
-        // through; non-empty refuses with an actionable
-        // Unsupported carrying the entry count. Session-2
-        // wires the ImportBag → HostImports translation.
-        if !imports.is_empty() {
-            return Err(WasmosError::Unsupported(format!(
-                "ComponentRuntime::instantiate on wasmos does not yet translate a \
-                 non-empty ImportBag into wasmos HostImports (bag carries {} entry(ies)); \
-                 the translation lands in Session 2 (per docs/design/runtime-abstraction/\
-                 phase-6-8-wasm-cm-recon.md in the wasmos repo)",
-                imports.len(),
-            )));
-        }
+        // Session 2b: translate the ImportBag into wasmos
+        // HostImports where possible; surface an actionable
+        // Unsupported for the shapes that don't have a
+        // wasmos equivalent today.
+        //
+        // Start from the caller-registered wasmos-native
+        // HostImports (via `register_host_imports`) so a
+        // caller who wants to bypass the bag entirely can.
+        // ImportBag-derived entries then win on interface-
+        // name collision (bag is the more recent word).
+        let mut merged = self.host_imports.clone();
+        merged = translate_import_bag(imports, &self.interface_methods, merged)?;
+
         let compiled = {
             let components = self
                 .components
@@ -448,10 +534,11 @@ impl ComponentRuntime for WasmosComponentRuntime {
                 ))
             })?
         };
+        let ctx = ExecutionContext::new().with_host_imports(merged);
         let instance = self
             .tokio
             .handle()
-            .block_on(self.runtime.instantiate(&compiled, ExecutionContext::new()))
+            .block_on(self.runtime.instantiate(&compiled, ctx))
             .map_err(|e| WasmosError::Instantiate(e.to_string()))?;
         self.instances.push(Mutex::new(InstanceCell {
             instance,
@@ -583,6 +670,213 @@ impl WasmosComponentRuntime {
         // side get_export round-trip.
         let handle = self.get_export(instance, name)?;
         self.call(&handle, args)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Session 2b — ImportBag → wasmos HostImports translation
+// ---------------------------------------------------------------------------
+
+/// Merge an [`ImportBag`]'s translatable entries into `base`.
+///
+/// - Value-typed imports → refuse with an actionable
+///   Unsupported. wasmos-runtime-api doesn't model
+///   component-level value imports through
+///   ExecutionContext today; the WIT-level shape needs a
+///   separate wasmos-side primitive.
+/// - Instance-typed [`SatisfyingSource::HostCallback`] →
+///   look up the interface's method-list from `methods`,
+///   wrap in a [`HostCallbackAdapter`], register on the
+///   HostImports bag.
+/// - Instance-typed [`SatisfyingSource::RuntimeInstance`]
+///   → refuse. wasmos's `HostImports` registers callbacks,
+///   not instance-to-instance wires; a wasm-cm-side
+///   cross-provider linking protocol is out of scope.
+/// - Instance-typed [`SatisfyingSource::WasmtimeInstance`]
+///   (feature-gated in wasm-cm) → refuse. Wasmos-native
+///   provider deliberately doesn't handle the wasmtime
+///   escape hatch.
+fn translate_import_bag(
+    imports: &ImportBag,
+    methods: &BTreeMap<String, Arc<Vec<String>>>,
+    mut base: HostImports,
+) -> Result<HostImports, WasmosError> {
+    // Value-typed tier.
+    let value_names: Vec<&str> = imports.values().map(|(name, _)| name).collect();
+    if !value_names.is_empty() {
+        return Err(WasmosError::Unsupported(format!(
+            "ImportBag carries {} value-typed import(s) ({:?}); wasmos-runtime-api \
+             does not yet model component-level value imports through \
+             ExecutionContext. Follow-up: extend wasmos with a value-imports \
+             primitive if a workload asks (recon docs/design/runtime-abstraction/\
+             phase-6-8-wasm-cm-recon.md Session 2b).",
+            value_names.len(),
+            value_names,
+        )));
+    }
+
+    // Instance-typed tier.
+    for (iface_name, source) in imports.instances() {
+        match source {
+            SatisfyingSource::HostCallback {
+                dispatch,
+                num_funcs,
+                memory,
+                ..
+            } => {
+                if memory.is_some() {
+                    // Memory-mode HostCallback carries linear-
+                    // memory access context; the wasmos primitive
+                    // for memory-aware host imports lives on
+                    // shared-memory pathways (Phase 6.5.b), not
+                    // on the CM HostCall trait. Defer until a
+                    // workload asks.
+                    return Err(WasmosError::Unsupported(format!(
+                        "ImportBag interface {iface_name:?} uses \
+                         SatisfyingSource::HostCallback with memory-mode context; \
+                         wasmos's CM HostCall is memory-free — memory-mode host \
+                         callbacks would need a wasmos-side primitive that composes \
+                         with the shared-memory path. Follow-up when a workload asks."
+                    )));
+                }
+                let iface_methods = methods.get(iface_name).cloned().ok_or_else(|| {
+                    WasmosError::Unsupported(format!(
+                        "ImportBag interface {iface_name:?} uses \
+                         SatisfyingSource::HostCallback but no method-list has been \
+                         registered for that interface. Call \
+                         WasmosComponentRuntime::register_interface_methods(\
+                         {iface_name:?}, vec![...]) BEFORE instantiate to bridge \
+                         wasm-cm's func_idx dispatch to wasmos's method-name dispatch."
+                    ))
+                })?;
+                if (iface_methods.len() as u32) < *num_funcs {
+                    return Err(WasmosError::Unsupported(format!(
+                        "ImportBag interface {iface_name:?} declares {num_funcs} \
+                         function slots but the registered method-list has {} \
+                         entries; the bridge cannot resolve func_idx {} through \
+                         {}",
+                        iface_methods.len(),
+                        num_funcs - 1,
+                        iface_methods.len() - 1,
+                    )));
+                }
+                let adapter = HostCallbackAdapter {
+                    interface: iface_name.to_string(),
+                    methods: iface_methods,
+                    dispatch: Arc::clone(dispatch),
+                };
+                base = base.register(iface_name.to_string(), Arc::new(adapter));
+            }
+            SatisfyingSource::RuntimeInstance(_) => {
+                return Err(WasmosError::Unsupported(format!(
+                    "ImportBag interface {iface_name:?} uses \
+                     SatisfyingSource::RuntimeInstance — satisfy-from-another-\
+                     provider-instance requires a wasm-cm-side cross-provider \
+                     instance-linking protocol. Not modelled by wasmos-runtime-api's \
+                     HostImports (which registers host callbacks, not instance-to-\
+                     instance wires). Follow-up: land the cross-provider protocol \
+                     wasm-cm-side + build a bridge here."
+                )));
+            }
+            // Wildcard catches:
+            // * `SatisfyingSource::WasmtimeInstance(_)` — only
+            //   visible when the wasmtime-native cargo feature
+            //   is enabled on wasm-cm's runtime-api. The
+            //   wasmos-native provider deliberately doesn't
+            //   handle the wasmtime escape hatch.
+            // * Any future `SatisfyingSource` variants — the
+            //   enum isn't `#[non_exhaustive]` today but the
+            //   wildcard future-proofs.
+            //
+            // `#[allow(unreachable_patterns)]` because when the
+            // wasmtime-native feature is off (the default) the
+            // two named arms above ARE exhaustive; the wildcard
+            // is only reachable when the feature transitively
+            // enables + when future variants land.
+            #[allow(unreachable_patterns)]
+            _ => {
+                return Err(WasmosError::Unsupported(format!(
+                    "ImportBag interface {iface_name:?} uses an unrecognized \
+                     SatisfyingSource variant — the wasmos provider handles \
+                     HostCallback + refuses RuntimeInstance / WasmtimeInstance / \
+                     future arms until a matching wasmos-side surface exists."
+                )));
+            }
+        }
+    }
+
+    Ok(base)
+}
+
+/// Adapter: wraps a wasm-cm [`HostCallbackDispatch`] as a
+/// wasmos [`HostCall`]. Resolves the guest-supplied method
+/// name to a func_idx via the interface's registered
+/// method-list, marshals args to `ComponentValue`, calls the
+/// dispatch, lifts results back to `Value`.
+struct HostCallbackAdapter {
+    interface: String,
+    methods: Arc<Vec<String>>,
+    dispatch: HostCallbackDispatch,
+}
+
+#[async_trait]
+impl HostCall for HostCallbackAdapter {
+    async fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        // Resolve func_idx by looking up the method name in
+        // the caller-registered method-list.
+        let func_idx = self
+            .methods
+            .iter()
+            .position(|m| m == method)
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "wasmcm-host-wasmos HostCallbackAdapter: interface {:?} received \
+                     a call for method {:?} but that name is not in the registered \
+                     method-list {:?}. Update the method-list registration to include \
+                     it (or fix the caller's WIT bindings).",
+                    self.interface, method, self.methods,
+                ))
+            })? as u32;
+
+        // Lower wasmos Value args to wasm-cm ComponentValue.
+        let cm_args: Vec<ComponentValue> = args
+            .iter()
+            .map(wasmos_to_api)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|why| {
+                RuntimeError::msg(format!(
+                    "wasmcm-host-wasmos HostCallbackAdapter arg-lower failed on \
+                     interface {:?} method {:?}: {why}",
+                    self.interface, method,
+                ))
+            })?;
+
+        // Dispatch to the wasm-cm HostCallback closure.
+        let cm_results = (self.dispatch)(func_idx, &cm_args).map_err(|e| {
+            RuntimeError::msg(format!(
+                "wasmcm-host-wasmos HostCallbackAdapter: dispatch on interface {:?} \
+                 method {:?} (func_idx {func_idx}) returned an error: {e}",
+                self.interface, method,
+            ))
+        })?;
+
+        // Lift ComponentValue results back to wasmos Value.
+        cm_results
+            .iter()
+            .map(api_to_wasmos)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|why| {
+                RuntimeError::msg(format!(
+                    "wasmcm-host-wasmos HostCallbackAdapter result-lift failed on \
+                     interface {:?} method {:?}: {why}",
+                    self.interface, method,
+                ))
+            })
     }
 }
 

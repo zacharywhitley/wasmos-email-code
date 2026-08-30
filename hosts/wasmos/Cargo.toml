@@ -24,6 +24,10 @@ wasmcm-runtime-api = { workspace = true }
 wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
 thiserror = { workspace = true }
+# Session 2b: `HostCallbackAdapter` impls wasmos's async
+# `HostCall` trait; `#[async_trait]` gives the sugar for the
+# `async fn call(&self, ...)` method the trait requires.
+async-trait = "0.1"
 
 [dev-dependencies]
 # Real wasmtime adapter for the end-to-end integration tests. Same

@@ -2731,6 +2731,7 @@ dependencies = [
 name = "wasmcm-host-wasmos"
 version = "0.0.1"
 dependencies = [
+ "async-trait",
  "thiserror 2.0.19",
  "tokio",
  "wasmcm-runtime-api",

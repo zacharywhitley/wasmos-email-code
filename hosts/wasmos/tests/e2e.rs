@@ -27,8 +27,8 @@ use std::sync::Arc;
 
 use wasmcm_host_wasmos::{WasmosComponentRuntime, WasmosError};
 use wasmcm_runtime_api::{
-    ComponentRuntime, ComponentValue, ImportBag, ProviderInfo, ProviderKind,
-    COMPONENT_RUNTIME_WIT_VERSION,
+    ComponentRuntime, ComponentValue, HostCallbackError, HostProviderId, ImportBag,
+    ProviderInfo, ProviderKind, COMPONENT_RUNTIME_WIT_VERSION,
 };
 
 use wasmos_runtime_api::{Runtime, RuntimeConfig};
@@ -96,19 +96,19 @@ fn instantiate_with_empty_import_bag_succeeds() {
 }
 
 #[test]
-fn instantiate_with_nonempty_import_bag_stubs_to_unsupported() {
+fn instantiate_with_value_typed_import_stubs_to_unsupported() {
     let mut provider = make_provider();
     let wasm = wat::parse_str(answer_component_wat()).expect("wat");
     let comp = provider.compile(&wasm).expect("compile");
-    // ImportBag with one value entry — the shape doesn't
-    // matter, only that it's non-empty. Session-2 lands the
-    // ImportBag → HostImports translation.
     let mut bag = ImportBag::new();
     bag.add_value_import("something", ComponentValue::U32(1));
-    let err = provider.instantiate(&comp, &bag).expect_err("non-empty bag should fail");
+    let err = provider.instantiate(&comp, &bag).expect_err("value-typed imports unsupported");
     match err {
         WasmosError::Unsupported(msg) => {
-            assert!(msg.contains("ImportBag"), "message should mention ImportBag: {msg}");
+            assert!(
+                msg.contains("value-typed"),
+                "message should identify the value-typed gap: {msg}"
+            );
         }
         other => panic!("expected Unsupported; got {other:?}"),
     }
@@ -191,6 +191,157 @@ fn get_export_cache_returns_same_handle_shape_across_calls() {
     let out2 = provider.call(&h2, &[]).expect("call h2");
     assert_eq!(out1, out2);
 }
+
+// ---------------------------------------------------------------------------
+// Session 2b — ImportBag → HostImports translation tests.
+// ---------------------------------------------------------------------------
+
+/// A component that imports `demo:test/api` with a single
+/// `add(a: u32, b: u32) -> u32` method and exports `run(a,
+/// b) -> u32` that just forwards to the import. Used to
+/// exercise the HostCallback → wasmos HostCall bridge.
+fn import_add_component_wat() -> &'static str {
+    r#"
+(component
+  (import "demo:test/api" (instance $api
+    (export "add" (func (param "a" u32) (param "b" u32) (result u32)))))
+  (core module $m
+    (import "" "add" (func $add (param i32 i32) (result i32)))
+    (func (export "run") (param $a i32) (param $b i32) (result i32)
+      local.get $a
+      local.get $b
+      call $add))
+  (core func $add_lowered (canon lower (func $api "add")))
+  (core instance $mi (instantiate $m
+    (with "" (instance
+      (export "add" (func $add_lowered))))))
+  (func (export "run") (param "a" u32) (param "b" u32) (result u32)
+    (canon lift (core func $mi "run"))))
+    "#
+}
+
+/// A HostCallbackDispatch that implements `add(u32, u32) -> u32`
+/// for func_idx=0. Any other func_idx panics — the wasm-cm
+/// dispatch shape puts func-idx validation on the closure.
+fn add_dispatch() -> wasmcm_runtime_api::HostCallbackDispatch {
+    std::sync::Arc::new(|func_idx: u32, args: &[ComponentValue]| {
+        assert_eq!(func_idx, 0, "test dispatch only handles func_idx 0 (add)");
+        let (ComponentValue::U32(a), ComponentValue::U32(b)) = (&args[0], &args[1]) else {
+            return Err(HostCallbackError(format!("expected two U32 args; got {args:?}")));
+        };
+        Ok(vec![ComponentValue::U32(a.wrapping_add(*b))])
+    })
+}
+
+#[test]
+fn host_callback_bridges_via_registered_method_list_end_to_end() {
+    let mut provider = make_provider();
+    // Register the interface's method list so the bridge can
+    // resolve method_name → func_idx.
+    provider.register_interface_methods("demo:test/api", vec!["add".to_string()]);
+
+    let wasm = wat::parse_str(import_add_component_wat()).expect("wat");
+    let comp = provider.compile(&wasm).expect("compile");
+    let mut bag = ImportBag::new();
+    bag.add_host_callback("demo:test/api", HostProviderId(0), 1, add_dispatch());
+
+    let inst = provider.instantiate(&comp, &bag).expect("instantiate with HostCallback");
+    let out = provider
+        .call_export_by_name(&inst, "run", &[ComponentValue::U32(7), ComponentValue::U32(35)])
+        .expect("call run");
+    assert_eq!(out, vec![ComponentValue::U32(42)]);
+}
+
+#[test]
+fn host_callback_without_registered_methods_stubs_to_unsupported() {
+    let mut provider = make_provider();
+    // Intentionally SKIP register_interface_methods — the
+    // translation should refuse with a specific diagnostic.
+    let wasm = wat::parse_str(import_add_component_wat()).expect("wat");
+    let comp = provider.compile(&wasm).expect("compile");
+    let mut bag = ImportBag::new();
+    bag.add_host_callback("demo:test/api", HostProviderId(0), 1, add_dispatch());
+
+    let err = provider.instantiate(&comp, &bag).expect_err("no method-list registered");
+    match err {
+        WasmosError::Unsupported(msg) => {
+            assert!(
+                msg.contains("register_interface_methods"),
+                "message should point at the fix: {msg}"
+            );
+        }
+        other => panic!("expected Unsupported; got {other:?}"),
+    }
+}
+
+#[test]
+fn runtime_instance_import_stubs_to_unsupported() {
+    let mut provider = make_provider();
+    let wasm = wat::parse_str(import_add_component_wat()).expect("wat");
+    let comp = provider.compile(&wasm).expect("compile");
+    let mut bag = ImportBag::new();
+    // RuntimeInstance points at an opaque per-provider
+    // instance-ref; the wasmos provider deliberately doesn't
+    // model cross-provider instance linking. InstanceRef(0)
+    // is arbitrary — the arm just needs to trip the match.
+    bag.add_instance_import("demo:test/api", wasmcm_runtime_api::InstanceRef(0));
+    let err = provider.instantiate(&comp, &bag).expect_err("RuntimeInstance unsupported");
+    match err {
+        WasmosError::Unsupported(msg) => {
+            assert!(
+                msg.contains("RuntimeInstance"),
+                "message should identify the RuntimeInstance gap: {msg}"
+            );
+        }
+        other => panic!("expected Unsupported; got {other:?}"),
+    }
+}
+
+/// register_host_imports escape hatch — the caller wires
+/// wasmos-native HostImports directly. Since the ImportBag is
+/// empty in this test, the merge doesn't collide; the
+/// provider's stored HostImports satisfies the import.
+///
+/// Uses a wasmos-native `HostCall` impl (bypassing the
+/// wasm-cm HostCallback shape entirely).
+#[test]
+fn register_host_imports_escape_hatch_wires_wasmos_native_imports() {
+    use std::sync::Arc;
+    use wasmos_runtime_api::{HostCall, HostCallContext, HostImports, RuntimeResult, Value};
+
+    struct NativeAdd;
+    #[async_trait::async_trait]
+    impl HostCall for NativeAdd {
+        async fn call(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            method: &str,
+            args: Vec<Value>,
+        ) -> RuntimeResult<Vec<Value>> {
+            assert_eq!(method, "add");
+            let (Value::U32(a), Value::U32(b)) = (&args[0], &args[1]) else {
+                panic!("expected two U32 args");
+            };
+            Ok(vec![Value::U32(a.wrapping_add(*b))])
+        }
+    }
+
+    let mut provider = make_provider();
+    let imports = HostImports::new().register("demo:test/api", Arc::new(NativeAdd));
+    provider.register_host_imports(imports);
+
+    let wasm = wat::parse_str(import_add_component_wat()).expect("wat");
+    let comp = provider.compile(&wasm).expect("compile");
+    // Empty ImportBag — the provider's registered HostImports
+    // satisfies the import.
+    let inst = provider.instantiate(&comp, &ImportBag::new()).expect("instantiate");
+    let out = provider
+        .call_export_by_name(&inst, "run", &[ComponentValue::U32(11), ComponentValue::U32(31)])
+        .expect("call");
+    assert_eq!(out, vec![ComponentValue::U32(42)]);
+}
+
+// ---------------------------------------------------------------------------
 
 #[test]
 fn invalid_component_handle_returns_invalid_handle_error() {
