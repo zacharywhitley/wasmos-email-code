@@ -6178,6 +6178,7 @@ dependencies = [
  "tokio",
  "wamrx",
  "wasmos-runtime-api 0.1.0",
+ "wasmos-runtime-conformance",
  "wasmparser 0.253.0",
  "wat",
 ]

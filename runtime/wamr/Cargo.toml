@@ -58,6 +58,16 @@ async-trait = "0.1"
 # Default features (bulk-memory + reference-types) match what
 # `wamrx-sys` builds by default — the two core-Wasm proposals every
 # realistic guest uses.
+# wamrx pin: `"0.3"` = `>=0.3.0, <0.4.0` per cargo's 0.x
+# convention. Patch bumps within 0.3 are permitted (bug fixes
+# only per semver's 0.x semantics); a 0.4 bump must be
+# investigated first — the safe API surface is not yet stable
+# across minor bumps and struct-layout / public-API changes
+# would break the adapter. When wamrx-0.4 lands, re-audit
+# `runtime/wamr/src/sdk.rs`'s use of `Instance::get_memory`
+# (Session 4) + `Linker::define_func` (Session 3) + `Engine`
+# lifecycle (Session 2) + `Val` ↔ `CoreValue` marshalling
+# (all sessions) before bumping.
 wamrx = { version = "0.3", optional = true }
 
 # Session 2 optional dep: `tokio::sync::oneshot` transports responses
@@ -106,6 +116,10 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 wat = { workspace = true }
 # For inline #[async_trait] impls in the tests.
 async-trait = "0.1"
+# ADR-0029 §29 conformance suite — every adapter must pass this
+# to claim `wasmos_runtime_api::Runtime` compliance. Tests in
+# `tests/conformance.rs` (feature-gated behind `wamr-sdk`).
+wasmos-runtime-conformance = { workspace = true }
 
 [lints]
 workspace = true

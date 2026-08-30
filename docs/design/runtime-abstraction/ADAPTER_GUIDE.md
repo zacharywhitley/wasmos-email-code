@@ -303,6 +303,122 @@ The core-Wasm surface (`compile_module` / `instantiate_module`
 primitives) works fine — this is the "core-Wasm-only
 adapter" shape the WAMR recon recommends.
 
+### Fine-grained capability splits
+
+When you're implementing a coarser capability and discover the
+adapter can support HALF the operations under that capability
+but not the other half, don't declare the coarse capability —
+propose splitting it into finer-grained sub-capabilities.
+
+**The Phase 6.11 Session 4 precedent.** `WASMOS_SHARED_MEMORY`
+originally conflated two operations:
+
+1. Allocate a shared memory + host-side `read` / `write` it.
+2. Wire a host-allocated shared memory into a guest as an
+   imported memory at instantiate time (`SharedMemoryImports`).
+
+Wasmtime supports both (`Linker::define(...
+ExternType::SharedMemory)`). WAMR supports only (1) — WAMR's
+C API has no `register_memory` counterpart to
+`wasm_runtime_register_natives_raw`. So the WAMR adapter
+declaring `WASMOS_SHARED_MEMORY` as a coarse capability would
+then fail two conformance checks that gate on it and try to
+do (2).
+
+The fix: **a new well-known capability
+`WASMOS_SHARED_MEMORY_IMPORTS`** covers (2) specifically.
+Wasmtime adapters declare both; WAMR declares only
+`WASMOS_SHARED_MEMORY`. The two `shared_memory_import_*`
+conformance checks gate on `WASMOS_SHARED_MEMORY_IMPORTS`
+instead of the coarser cap and skip cleanly on WAMR.
+
+**When you hit this pattern:**
+
+- Propose the split in the adapter PR + wire the new
+  capability through `runtime/api/src/capability.rs` +
+  gate the affected conformance check(s) on the finer
+  capability.
+- Wasmtime adapters (LTS + edge) always declare both the
+  coarse + fine caps — they support the full surface, so
+  they satisfy both.
+- Your partial-capability adapter declares only the caps
+  it actually supports.
+
+The alternative (declaring the coarse capability then failing
+the sub-operation at runtime) breaks the capability-negotiation
+contract — consumers guard on capability presence and expect
+declared operations to work.
+
+## Gotchas surfaced during WAMR execution
+
+The Phase 6.11 WAMR-adapter execution surfaced four issues
+that any new-adapter author should know about. Each was a
+correction to the recon's initial analysis + is a hazard the
+wasmtime-only inventory couldn't predict:
+
+### 1. SDK crate names on crates.io vs GitHub
+
+The recon named the WAMR Rust binding as `wamr-rust-sdk` (a
+Bytecode Alliance GitHub repo, not published to crates.io).
+The actual crates.io-published crate is `wamrx` (safe
+wasmi-labs bindings) + its `wamrx-sys` FFI companion. **Verify
+the exact crate name via `cargo search` before writing the
+Cargo.toml + dep-check-scanner-registration.** GitHub repo
+names and crates.io package names diverge in this ecosystem
+more often than you'd expect.
+
+### 2. `!Send` types in the underlying runtime SDK
+
+Many embedded-runtime SDKs (wamrx included) enforce
+single-threaded-per-runtime structurally via `Rc<...>`,
+making their types `!Send` + `!Sync`. This breaks the
+`spawn_blocking` pattern documented in the "sync adapter
+behind async trait" section above — `spawn_blocking` requires
+`Send` closures.
+
+**The correct architecture for a `!Send` SDK:** a dedicated
+OS worker thread per `Runtime` owns every SDK handle;
+async trait methods route to it via `std::sync::mpsc` +
+`tokio::sync::oneshot`. See `runtime/wamr/src/sdk.rs` for
+the ~350-line implementation. Same net effect as
+`spawn_blocking` (one thread hop per call) but honours the
+SDK's threading contract.
+
+### 3. Import-resolution timing varies across runtimes
+
+Wasmtime resolves imports at `linker.instantiate(module)`
+time. WAMR resolves imports at `Module::new(bytes)` time.
+This means the order of operations for a WAMR adapter that
+takes host-import registrations is:
+
+1. Register every host function on the `Linker` FIRST.
+2. THEN call `Module::new(engine, bytes)` — WAMR looks up
+   the registered natives during load.
+3. THEN call `linker.instantiate(module)`.
+
+Getting the order wrong (loading the module before all
+imports are registered) fails at call time with "failed to
+link import function (name)" — a runtime error rather than
+a load error. Check your SDK's docs for import-resolution
+timing before assuming the wasmtime shape.
+
+### 4. Safe SDK surface may cover more than the recon assumed
+
+The Phase 6.11 recon called Session 4 "blocked on wamrx API
+surface" for shared memory. Execution found that wamrx does
+expose the read/write half via `Instance::get_memory(name)`
+returning a safe `wamrx::Memory<'_>` with `data()` /
+`data_mut()`. The recon read of the SDK's public API missed
+this.
+
+**Before assuming an SDK is missing a capability, check its
+public API surface exhaustively.** Grep for terms in the SDK's
+`src/`; read the module-level docs; look at every type
+implemented for the corresponding operation. Reaching for the
+raw FFI (`wamrx-sys` etc.) is a last resort — it forces
+unsafe code + carries struct-layout-transmute risk that safe
+wrappers avoid.
+
 ## Verification checklist
 
 Before opening a PR:

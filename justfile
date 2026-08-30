@@ -200,6 +200,25 @@ conform-runtime-abstraction: build-runtime-fixture
     cargo test -p wasmos-runtime-wasmtime-edge --test conformance
     cargo test -p wasmos-runtime-differential
 
+# ADR-0029 Phase 6.11 — WAMR-adapter conformance + cross-runtime
+# differential. Opt-in variant of `conform-runtime-abstraction`
+# because the WAMR C library build (via `wamrx-sys`) requires
+# CMake + a C compiler (`clang` on macOS, `gcc` on Linux); not
+# every dev machine has those. When the toolchain IS available
+# this recipe validates that the WAMR adapter passes its
+# capability-intersection of the conformance suite + that WAMR
+# agrees with wasmtime v48 on every check both adapters run
+# (55 total; ~20 compared strictly, ~35 inapplicable-to-one-
+# side, 0 disagreements as of 2026-08-30).
+#
+# The default `conform-runtime-abstraction` recipe covers the
+# WAMR skeleton (feature-off) by virtue of `-p
+# wasmos-runtime-differential` including the skeleton path in
+# its own tests. This recipe adds the SDK-on path.
+conform-runtime-abstraction-wamr-sdk: build-runtime-fixture
+    cargo test -p wasmos-runtime-wamr --features wamr-sdk
+    cargo test -p wasmos-runtime-differential --test v48_vs_wamr --features wamr
+
 # ADR-0029 Phase 6.2.d.1 — cross-repo end-to-end validation of the
 # wasmos abstraction against a real consumer workload. Builds the
 # sibling `webassembly-component-orchestration` dlopen example
