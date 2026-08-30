@@ -185,8 +185,10 @@ pub enum Value {
 
     /// WIT `map<K, V>`. Ordered list of `(key, value)` pairs;
     /// key uniqueness is a WIT-type-check concern, not enforced
-    /// at the value level. Wasmtime's [`wasmtime::component::Val::Map`]
-    /// shape is `Vec<(Val, Val)>`; this variant mirrors it.
+    /// at the value level. Wasmtime's `wasmtime::component::Val::Map`
+    /// shape is `Vec<(Val, Val)>`; this variant mirrors it. (Rendered
+    /// as inline code, not an intra-doc link — the api crate has zero
+    /// wasmtime dep so rustdoc can't resolve the `wasmtime::` path.)
     Map(Vec<(Value, Value)>),
 
     /// WIT `list<T, N>` — a compile-time-fixed-length list. The

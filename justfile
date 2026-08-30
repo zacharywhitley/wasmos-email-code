@@ -262,6 +262,31 @@ girder-shape-example:
 quickstart-example:
     cargo run -p wasmos-runtime-api --example quickstart
 
+# Build rustdoc for the 7 ADR-0029 runtime crates + fail on any
+# broken intra-doc link (workspace lint `broken_intra_doc_links
+# = "deny"`, opted-out on api-macros for the wasmos_runtime_api::…
+# doc-only references that have no build-time dep). Catches
+# doc-link rot on every push. Cheap (~5-15s once the workspace
+# is warm).
+#
+# Runs on the runtime crates only rather than `--workspace`
+# because the wider workspace has legacy crates with existing
+# rustdoc warnings that would need separate cleanup.
+doc:
+    cargo doc --no-deps \
+        -p wasmos-runtime-api \
+        -p wasmos-runtime-api-macros \
+        -p wasmos-runtime-conformance \
+        -p wasmos-runtime-wasmtime-v48 \
+        -p wasmos-runtime-wasmtime-edge \
+        -p wasmos-runtime-select \
+        -p wasmos-runtime-differential
+
+# `just doc` + open in the local browser. Convenience for
+# consumers exploring the API surface locally.
+doc-open: doc
+    cargo doc --no-deps -p wasmos-runtime-api --open
+
 # Pre-publish sanity check for the ADR-0029 §6.3 runtime crates.
 # Catches metadata regressions BEFORE the operator runs
 # `cargo publish -p <crate>` for real. Two layers:

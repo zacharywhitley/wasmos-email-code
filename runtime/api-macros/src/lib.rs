@@ -9,6 +9,18 @@
 //! not this crate directly. See ADR-0029 §Phase 6.6.
 
 #![deny(missing_docs)]
+// This proc-macro crate's doc comments legitimately reference
+// `wasmos_runtime_api::WitBridge` / `WitEnum` / `WitRecord` /
+// `WitVariant` / `HostResourceType` by name (that's the semantic
+// connection the derives generate impls of), but cargo's rules
+// forbid a build-time dep from api-macros back on wasmos-runtime-api
+// — the api crate already depends on this one. Rustdoc can't
+// resolve the paths without the dep, so the workspace-wide
+// `broken_intra_doc_links = "deny"` (Cargo.toml
+// workspace.lints.rustdoc) would fail cargo doc on every such
+// reference. Local `allow` keeps the workspace gate enforced on
+// every OTHER crate.
+#![allow(rustdoc::broken_intra_doc_links)]
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -124,9 +136,11 @@ use syn::{
 /// primitives (`bool`, `i8`-`i64`, `u8`-`u64`, `f32`, `f64`, `char`,
 /// `String`), `Option<T>` for the same T, `Vec<u8>` (from
 /// `Value::Bytes`), `Vec<primitive>` (from `Value::List`), and any
-/// **custom type that implements
-/// [`WitEnum`](wasmos_runtime_api::WitEnum)** — usually via
-/// `#[derive(WitEnum)]`.
+/// **custom type that implements `wasmos_runtime_api::WitBridge`**
+/// — usually via `#[derive(WitEnum)]`, `#[derive(WitRecord)]`, or
+/// `#[derive(WitVariant)]`. (Rendered as inline code, not a
+/// rustdoc intra-doc link — this proc-macro crate has no build-time
+/// dep on the api crate.)
 ///
 /// ## Custom types via `WitEnum` (Phase 6.7.d.1)
 ///
@@ -395,7 +409,7 @@ fn extract_method_override(attrs: &[Attribute]) -> syn::Result<Option<String>> {
 /// Categorised shape of a method's declared return type. Phase 6.7.a
 /// added primitive + unit + Value; Phase 6.7.c adds one-level
 /// containers (Option, Vec, Vec<u8>=Bytes). Phase 6.7.d.1 adds
-/// Custom for types that implement [`wasmos_runtime_api::WitEnum`].
+/// Custom for types that implement `wasmos_runtime_api::WitBridge`.
 ///
 /// Not `PartialEq` because `Custom` carries a full syn::Type token
 /// stream. Unit tests use pattern matching + helper predicates
@@ -1793,7 +1807,7 @@ fn extract_wit_field_override(attrs: &[Attribute]) -> syn::Result<Option<String>
 ///
 /// Nested WitBridge composition works: a variant case can carry
 /// primitives, WitEnum, WitRecord, WitVariant, or any of the
-/// container blanket impls (Option<T>, Vec<T>, Bytes).
+/// container blanket impls (`Option<T>`, `Vec<T>`, `Bytes`).
 #[proc_macro_derive(WitVariant, attributes(wit_case))]
 pub fn derive_wit_variant(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

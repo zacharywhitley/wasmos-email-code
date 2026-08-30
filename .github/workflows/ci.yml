@@ -225,6 +225,13 @@ jobs:
         # against a stub ctx. If the docs snippet drifts from what
         # actually compiles, this step regresses.
         run: cargo run -p wasmos-runtime-api --example quickstart
+      - name: Rustdoc intra-link gate
+        # Workspace lint `broken_intra_doc_links = "deny"` fails
+        # cargo doc on any `[SomeType]` intra-doc link that no
+        # longer resolves. Runs on the 7 ADR-0029 runtime crates
+        # (see `just doc`). Catches silent doc rot from renamed /
+        # removed types before consumers see it.
+        run: just doc
 
   build-guests:
     name: build-guests (${{ matrix.crate }})

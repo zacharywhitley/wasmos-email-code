@@ -343,6 +343,11 @@ Documented in the ADR discipline note.
   actual `cargo publish`.
 - `just quickstart-example` — adapter-free consumer quickstart
   (mirrors this doc's snippet); regresses on drift.
+- `just doc` — rustdoc for the 7 ADR-0029 runtime crates with
+  the workspace `broken_intra_doc_links = "deny"` gate. Catches
+  `[SomeType]` intra-doc links that silently rot.
+- `just doc-open` — same, then opens the api crate's rustdoc
+  index in the local browser.
 
 ## Ready-to-execute next sessions
 

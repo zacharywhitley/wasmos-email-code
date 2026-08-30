@@ -32,9 +32,12 @@ pub struct RuntimeConfig {
     /// imports and async guest invocation (ADR §18). See
     /// [`crate::capability::well_known::WASMOS_ASYNC`].
     ///
-    /// Note that "async-capable" is a superset of sync — an
-    /// async-configured runtime can still be invoked via
-    /// [`crate::Runtime::invoke_sync`] where the adapter supports it.
+    /// The [`crate::Runtime`] trait itself is async-first — every
+    /// invocation method returns a future. This flag is the
+    /// runtime-config-level toggle that gates async-specific adapter
+    /// setup (wasmtime's async-configured Store, for example); a
+    /// future adapter offering a sync-only mode would honour this
+    /// flag by refusing async-configured requests.
     pub async_support: bool,
 
     /// Default [`ExecutionLimits`] applied to every instance unless

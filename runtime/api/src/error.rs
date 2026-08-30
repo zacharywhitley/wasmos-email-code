@@ -53,10 +53,10 @@ pub enum RuntimeError {
 
     /// A host import required by the component/module was not
     /// registered with the runtime. Distinct from
-    /// [`CapabilityUnavailable`] — that arm is for capability
-    /// declarations; this arm is for a specific WIT interface/method
-    /// that a component named but the runtime does not know how to
-    /// satisfy.
+    /// [`CapabilityUnavailable`](Self::CapabilityUnavailable) — that
+    /// arm is for capability declarations; this arm is for a specific
+    /// WIT interface/method that a component named but the runtime
+    /// does not know how to satisfy.
     #[error("missing import: {0}")]
     MissingImport(#[from] MissingImportError),
 
