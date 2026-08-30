@@ -353,6 +353,80 @@ impl_wit_bridge_tuple!(4, A 0, B 1, C 2, D 3);
 impl_wit_bridge_tuple!(5, A 0, B 1, C 2, D 3, E 4);
 impl_wit_bridge_tuple!(6, A 0, B 1, C 2, D 3, E 4, F 5);
 
+// ─── Unit + Result blanket impls ─────────────────────────────
+// Follow-on to the tuple landing — closes the `()` and
+// `Result<T, E>` shapes in the marshalling surface.
+//
+// `()` is the empty-tuple / unit shape (Value::Unit). Distinct
+// from the Phase 6.7.a `ReturnShape::Unit` classifier case
+// (which handles `RuntimeResult<()>` methods by emitting
+// `Ok(vec![])`); this impl is for `()` as a struct field / arg
+// / return payload where the wire IS `Value::Unit`.
+//
+// `Result<T, E>` maps 1:1 to `Value::Result(Result<Option<Box<Value>>,
+// Option<Box<Value>>>)`. Design decisions:
+//   * to_value always emits `Some(Box::new(v.to_value()))` on
+//     both arms — a Rust `Ok(t)` always has a payload, even if
+//     `t == ()` (which lowers to Some(Value::Unit)).
+//   * from_value on `Ok(None)` / `Err(None)` tries
+//     `T::from_value(Value::Unit)` — succeeds for T = () (which
+//     is exactly the `impl WitBridge for ()` above), errors
+//     with T's own diagnostic otherwise. Adapters may
+//     normalise `Some(Value::Unit)` ↔ `None` at the wire layer
+//     if their WIT shape uses the no-payload variants.
+
+impl WitBridge for () {
+    fn from_value(value: Value) -> RuntimeResult<Self> {
+        match value {
+            Value::Unit => Ok(()),
+            other => Err(RuntimeError::msg(format!(
+                "WitBridge<()>::from_value: expected Value::Unit, got {other:?}"
+            ))),
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::Unit
+    }
+}
+
+impl<T: WitBridge, E: WitBridge> WitBridge for Result<T, E> {
+    fn from_value(value: Value) -> RuntimeResult<Self> {
+        let Value::Result(inner) = value else {
+            return Err(RuntimeError::msg(format!(
+                "WitBridge<Result<T, E>>::from_value: expected Value::Result, got {value:?}"
+            )));
+        };
+        match inner {
+            Ok(payload) => {
+                let t = match payload {
+                    Some(boxed) => T::from_value(*boxed),
+                    None => T::from_value(Value::Unit),
+                }
+                .map_err(|e| RuntimeError::msg(format!(
+                    "WitBridge<Result<T, E>>::from_value: Ok payload: {e}"
+                )))?;
+                Ok(Ok(t))
+            }
+            Err(payload) => {
+                let e = match payload {
+                    Some(boxed) => E::from_value(*boxed),
+                    None => E::from_value(Value::Unit),
+                }
+                .map_err(|inner_err| RuntimeError::msg(format!(
+                    "WitBridge<Result<T, E>>::from_value: Err payload: {inner_err}"
+                )))?;
+                Ok(Err(e))
+            }
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::Result(match self {
+            Ok(t) => Ok(Some(Box::new(t.to_value()))),
+            Err(e) => Err(Some(Box::new(e.to_value()))),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
