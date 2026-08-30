@@ -539,40 +539,90 @@ pub fn emit_func_sig(out: &mut String, c: &Component, local_types: &[&TypeDef], 
 }
 
 /// Value-type renderer. `local_types` — see [`emit_instance_body`].
+///
+/// Self-referential WIT type graphs (Arrow's `data-type` variant that
+/// contains `list-t: field`, where `field` records include a
+/// `data-type` field — the pattern arrow-wasm + parquet-wasm surface)
+/// used to infinite-recurse here: every `ValType::Ref(idx)` was
+/// resolved and inlined, so a cycle through Refs walked forever. The
+/// public API stays a two-argument entry point; internally it defers
+/// to [`render_valtype_impl`] with a fresh in-flight-refs stack that
+/// short-circuits re-entry to the symbolic `type-<idx>` form.
 pub fn render_valtype(out: &mut String, c: &Component, local_types: &[&TypeDef], ty: &ValType) {
-    match ty {
-        ValType::Prim(p) => out.push_str(prim_name(*p)),
-        ValType::Ref(idx) => match resolve_scoped(c, local_types, *idx) {
-            Some(TypeDef::Defined(dv)) => render_defvaltype(out, c, local_types, dv),
-            Some(TypeDef::Resource(_)) => {
-                let _ = write!(out, "resource-{}", idx.0);
-            }
-            _ => {
-                let _ = write!(out, "type-{}", idx.0);
-            }
-        },
-    }
+    let mut seen: Vec<u32> = Vec::with_capacity(16);
+    render_valtype_impl(out, c, local_types, ty, &mut seen);
 }
 
 /// Anonymous `defvaltype` renderer — used both for standalone
 /// references (`ValType::Ref`) and for anonymous positions inside a
-/// larger type.
+/// larger type. See [`render_valtype`] for the cycle-detection
+/// rationale.
 pub fn render_defvaltype(
     out: &mut String,
     c: &Component,
     local_types: &[&TypeDef],
     dv: &DefValType,
 ) {
+    let mut seen: Vec<u32> = Vec::with_capacity(16);
+    render_defvaltype_impl(out, c, local_types, dv, &mut seen);
+}
+
+/// Cycle-aware implementation of [`render_valtype`]. `seen` holds the
+/// TypeIdx values whose inline expansion is currently in progress up
+/// the recursion stack. A `ValType::Ref(idx)` whose idx is already on
+/// the stack degrades to the symbolic `type-<idx>` form — the same
+/// fallback the resolver-miss arm already prints. `Vec::push` on the
+/// enter, `Vec::pop` on the exit; membership check is `Vec::contains`,
+/// linear in current depth but cheap for the shallow depths WIT
+/// value-type graphs typically reach.
+fn render_valtype_impl(
+    out: &mut String,
+    c: &Component,
+    local_types: &[&TypeDef],
+    ty: &ValType,
+    seen: &mut Vec<u32>,
+) {
+    match ty {
+        ValType::Prim(p) => out.push_str(prim_name(*p)),
+        ValType::Ref(idx) => {
+            if seen.contains(&idx.0) {
+                let _ = write!(out, "type-{}", idx.0);
+                return;
+            }
+            match resolve_scoped(c, local_types, *idx) {
+                Some(TypeDef::Defined(dv)) => {
+                    seen.push(idx.0);
+                    render_defvaltype_impl(out, c, local_types, dv, seen);
+                    seen.pop();
+                }
+                Some(TypeDef::Resource(_)) => {
+                    let _ = write!(out, "resource-{}", idx.0);
+                }
+                _ => {
+                    let _ = write!(out, "type-{}", idx.0);
+                }
+            }
+        }
+    }
+}
+
+fn render_defvaltype_impl(
+    out: &mut String,
+    c: &Component,
+    local_types: &[&TypeDef],
+    dv: &DefValType,
+    seen: &mut Vec<u32>,
+) {
     match dv {
         DefValType::Prim(p) => out.push_str(prim_name(*p)),
         DefValType::List(t) => {
             out.push_str("list<");
-            render_valtype(out, c, local_types, t);
+            render_valtype_impl(out, c, local_types, t, seen);
             out.push('>');
         }
         DefValType::Option(t) => {
             out.push_str("option<");
-            render_valtype(out, c, local_types, t);
+            render_valtype_impl(out, c, local_types, t, seen);
             out.push('>');
         }
         DefValType::Result { ok, err } => {
@@ -581,19 +631,19 @@ pub fn render_defvaltype(
                 (None, None) => {}
                 (Some(o), None) => {
                     out.push('<');
-                    render_valtype(out, c, local_types, o);
+                    render_valtype_impl(out, c, local_types, o, seen);
                     out.push('>');
                 }
                 (None, Some(e)) => {
                     out.push_str("<_, ");
-                    render_valtype(out, c, local_types, e);
+                    render_valtype_impl(out, c, local_types, e, seen);
                     out.push('>');
                 }
                 (Some(o), Some(e)) => {
                     out.push('<');
-                    render_valtype(out, c, local_types, o);
+                    render_valtype_impl(out, c, local_types, o, seen);
                     out.push_str(", ");
-                    render_valtype(out, c, local_types, e);
+                    render_valtype_impl(out, c, local_types, e, seen);
                     out.push('>');
                 }
             }
@@ -604,7 +654,7 @@ pub fn render_defvaltype(
                 if i > 0 {
                     out.push_str(", ");
                 }
-                render_valtype(out, c, local_types, t);
+                render_valtype_impl(out, c, local_types, t, seen);
             }
             out.push('>');
         }
@@ -651,5 +701,60 @@ pub fn prim_name(p: PrimValType) -> &'static str {
         PrimValType::Char => "char",
         PrimValType::String => "string",
         PrimValType::ErrorContext => "/* unsupported: error-context */",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasmcm_ir::instances::Origin;
+    use wasmcm_ir::{Component, DefValType, ResolvedRef, TypeDef, TypeIdx, ValType};
+
+    /// Two TypeDefs whose Defined body Refs the other one form a
+    /// two-node cycle through `List`. Pre-fix, `render_valtype` on
+    /// either idx recursed until the JS engine (in a `wasm32` build)
+    /// or Rust's own stack blew. Post-fix, the second visit to a
+    /// TypeIdx on the render stack short-circuits to `type-<idx>`.
+    #[test]
+    fn render_valtype_breaks_cycle_between_two_list_aliases() {
+        let mut c = Component::empty(0);
+        // TypeDef #0 = list<type-1>   (placeholder ValType filled after both are pushed)
+        c.types.push(TypeDef::Defined(DefValType::List(Box::new(
+            ValType::Ref(TypeIdx(1)),
+        ))));
+        c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+        // TypeDef #1 = list<type-0>
+        c.types.push(TypeDef::Defined(DefValType::List(Box::new(
+            ValType::Ref(TypeIdx(0)),
+        ))));
+        c.types_by_idx.push(ResolvedRef::new(Origin::Definition(1)));
+
+        let mut out = String::new();
+        render_valtype(&mut out, &c, &[], &ValType::Ref(TypeIdx(0)));
+        // The exact text is an implementation detail; what matters is
+        // that we returned at all AND the output names the cycled
+        // TypeIdx symbolically.
+        assert!(
+            out.contains("type-0"),
+            "cycle-break should surface type-0: {out}"
+        );
+        assert!(out.starts_with("list<"), "outer type still renders: {out}");
+    }
+
+    /// Self-referential aggregate (arrow's `data-type` / `field`
+    /// pattern the parquet-arrow composed component exposes). One
+    /// TypeDef Refs itself through a `list`. Same short-circuit
+    /// applies.
+    #[test]
+    fn render_valtype_breaks_direct_self_reference() {
+        let mut c = Component::empty(0);
+        c.types.push(TypeDef::Defined(DefValType::List(Box::new(
+            ValType::Ref(TypeIdx(0)),
+        ))));
+        c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+
+        let mut out = String::new();
+        render_valtype(&mut out, &c, &[], &ValType::Ref(TypeIdx(0)));
+        assert_eq!(out, "list<type-0>");
     }
 }
