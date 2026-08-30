@@ -57,6 +57,18 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+/// `wasmcm:host/core-engine` port (Session 3). Lives in its own
+/// module because the surface is ~3x the size of `component-runtime`
+/// (7 resources, ~15 types, 32 methods) and would drown the crate
+/// root otherwise.
+pub mod core_engine;
+pub use core_engine::{
+    add_core_engine_to_wasmos_imports, CoreEngineHost, CoreInstance, CoreValType, CoreValue,
+    EngineCapabilities, ExportDescriptor, ExternBinding, ExternImport, ExternalType, FuncBinding,
+    FuncType, Function, Global, GlobalType, ImportDescriptor, ImportKey, Memory, MemoryType,
+    Module, Table, TableType, TrapCode, V128Payload, CORE_ENGINE_IFACE,
+};
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
