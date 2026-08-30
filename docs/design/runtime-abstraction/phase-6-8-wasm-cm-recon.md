@@ -165,12 +165,29 @@ Under D1 (add a wasmos-backed provider, keep everything else):
       guards drop promptly. 13 tests pass (added
       get_export end-to-end + missing-export error + cache
       hit round-trip).
-    - **Session 2b (deferred, next):** `ImportBag` → wasmos
-      `HostImports` / `ExecutionContext` translation. The
-      three `SatisfyingSource` variants (RuntimeInstance,
-      HostCallback, WasmtimeInstance) each carry their own
-      design question — splitting keeps Session 2a landable
-      without waiting on any.
+    - **Session 2b LANDED 2026-08-30 peer-side.**
+      `ImportBag` → wasmos `HostImports`/`ExecutionContext`
+      translation with per-variant handling:
+        - `HostCallback` — bridged via a
+          `HostCallbackAdapter` newtype impling wasmos
+          `HostCall`; resolves method_name → func_idx via
+          a caller-registered per-interface method list
+          (new `register_interface_methods(iface, methods)`
+          API). Memory-mode HostCallback refuses (needs
+          shared-memory-composed primitive).
+        - `RuntimeInstance` — clear `Unsupported` naming
+          the cross-provider linking gap.
+        - `WasmtimeInstance` — wildcard `Unsupported` for
+          the feature-gated escape hatch.
+        - Value-typed imports — clear `Unsupported` naming
+          the wasmos-side model gap.
+      Plus a `register_host_imports(HostImports)` escape
+      hatch for callers who want to wire wasmos-native
+      HostImports directly (bypassing ImportBag). Test
+      coverage: 17 tests (3 unit + 14 e2e) including
+      end-to-end HostCallback dispatch on a real component
+      (7+35=42) + the escape hatch (11+31=42). **Phase
+      6.8.a complete.**
 - Phase 6.8.b — new CM host `hosts/wasmos-cm` that replaces
   the bindgen! site with `#[host_iface]` + WitBridge derives
   per Host* trait. ~3-4 sessions (this is the meat).
