@@ -22,7 +22,8 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "lint": "echo 'no lint yet'"
+    "lint": "echo 'no lint yet'",
+    "prepare": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@wasmos/wasi-plugins": "file:../wasi-plugins"
