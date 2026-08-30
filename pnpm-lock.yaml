@@ -18,7 +18,7 @@ importers:
   packages/runtime-guest-bridge:
     dependencies:
       '@wasmos/wasi-plugins':
-        specifier: workspace:*
+        specifier: file:../wasi-plugins
         version: link:../wasi-plugins
     devDependencies:
       typescript:

@@ -25,7 +25,7 @@
     "lint": "echo 'no lint yet'"
   },
   "dependencies": {
-    "@wasmos/wasi-plugins": "workspace:*"
+    "@wasmos/wasi-plugins": "file:../wasi-plugins"
   },
   "devDependencies": {
     "typescript": "^5.9.3",
