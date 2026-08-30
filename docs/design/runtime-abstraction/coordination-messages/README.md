@@ -15,10 +15,11 @@ Recipient list:
   sessions on their side).
 - [tvm-wasm](./tvm-wasm.md) — D2 in-place rewrite (~6-8
   sessions on their side + ~2-3 on girder-side pickup).
-- [wasm-continuity](./wasm-continuity.md) — D1 vs D3
-  decision request. (The wasmtime 47→48 bump ask has been
-  resolved by the ecosystem-wide upgrade; the message
-  preserves the historical note.)
+- [wasm-continuity](./wasm-continuity.md) — D1 chosen +
+  Session 1 landed; Session 4 timing coordination when
+  they're ready to build `-preemption-wasmos`. (Historical
+  asks — D1-vs-D3 decision, wasmtime 47→48 bump — both
+  resolved; the message preserves the annotations.)
 - [operator](./operator-publish.md) — crates.io publish
   coordination + version-pin switch guidance.
 

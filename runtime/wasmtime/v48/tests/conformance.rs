@@ -14,7 +14,18 @@ use wasmos_runtime_api::RuntimeConfig;
 use wasmos_runtime_conformance::run_conformance;
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
-/// The wasmtime 48 LTS adapter satisfies every conformance check.
+/// The wasmtime 48 LTS adapter satisfies every conformance
+/// check for capabilities it declares. Assertion is
+/// `failed_count() == 0` — the ADR §29 partial-capability
+/// model expects checks that require an undeclared capability
+/// to SKIP cleanly rather than fail. As the suite grows with
+/// checks for capabilities the LTS adapter hasn't yet lit up
+/// (e.g. Phase 6.10 D1's `wasmos:cooperative-preemption`
+/// pre-Session-2), those Skipped outcomes are legitimate
+/// signals — not failures.
+///
+/// A sanity assertion below guards against a regression where
+/// too many checks skip (would spuriously pass otherwise).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v48_passes_the_conformance_suite() {
     let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
@@ -25,12 +36,29 @@ async fn v48_passes_the_conformance_suite() {
     // check(s) that regressed, not just a bare assert.
     println!("{report}");
 
-    assert!(
-        report.all_passed(),
-        "conformance failures — {} of {} checks did not pass:\n{}",
-        report.failed_count() + report.skipped_count(),
+    assert_eq!(
+        report.failed_count(),
+        0,
+        "conformance failures — {} of {} checks failed (skipped: {}):\n{}",
+        report.failed_count(),
         report.checks.len(),
+        report.skipped_count(),
         report
+    );
+
+    // Sanity — skips must remain a small fraction of the suite.
+    // If a regression accidentally makes half the suite skip
+    // (e.g. a capability declaration got dropped), the
+    // failed_count assertion above would spuriously pass. Cap
+    // skips at 10% of the suite; the wasmtime adapter should
+    // skip almost nothing.
+    let skip_ratio = report.skipped_count() as f64 / report.checks.len() as f64;
+    assert!(
+        skip_ratio < 0.10,
+        "too many checks skipped ({}/{} = {:.1}%) — capability declarations may have regressed",
+        report.skipped_count(),
+        report.checks.len(),
+        skip_ratio * 100.0,
     );
 }
 

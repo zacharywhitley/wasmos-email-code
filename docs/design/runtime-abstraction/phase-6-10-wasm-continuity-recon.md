@@ -259,25 +259,86 @@ Under D1 (bridge — wasmos-side design):
 
 Total D1: 4-5 wasmos-side sessions + 3-4 wasm-continuity-side.
 
-## Decision
+## Decision — D1 (bridge) CHOSEN 2026-08-30
 
-No D-choice imposed by wasmos — the wasm-continuity team
-decides. **D3 (defer)** is the recommended default given the
-"one consumer" risk. **D1 (bridge)** stays open if a second
-preemption consumer materialises. The wasm-continuity-side
-work under either disposition is bounded (1-5 sessions on
-their end depending on which).
+The wasm-continuity team picked **D1** over the recon's D3
+recommendation. Rationale: leaving
+`wasm-continuity-preemption-wasmtime` as wasmtime-native
+leaves a wasmtime API exposed, which is exactly what
+ADR-0029 is trying to eliminate. Abstraction completeness
+weighted higher than the recon's "single-consumer ABI
+design is fragile" caution.
+
+The primitive-design work (Phase 6.10.a) has begun — see
+"Execution status" below.
+
+### Original decision framing (preserved)
+
+> No D-choice imposed by wasmos — the wasm-continuity team
+> decides. **D3 (defer)** is the recommended default given
+> the "one consumer" risk. **D1 (bridge)** stays open if a
+> second preemption consumer materialises.
+
+The single-consumer ABI hazard is now an accepted risk
+carried by the D1 landing: if a second preemption consumer
+surfaces later with a different flavour, we handle the
+API-shape adjustment through the standard breaking-change
+process on `wasmos-runtime-api` (deprecate the current
+methods, add the new shape alongside, remove after two
+version cycles).
+
+## Execution status
+
+**Session 1 (2026-08-30) — API surface LANDED.**
+`runtime/api/src/preemption.rs` module ships with:
+
+* `YieldDecision` enum (`Continue`, `RequestFreeze`).
+* `PreemptionHandler` trait (`fn on_yield(&mut self) ->
+  YieldDecision`); `BoxedPreemptionHandler` alias for
+  adapter-internal storage.
+* `PreemptionOutcome` enum (`Completed(Vec<Value>)`,
+  `Preempted`, `Trapped(RuntimeError)`) — 1:1 with
+  wasm-continuity's existing `RunOutcome` shape.
+* `PreemptionSlot` — instantiate-time binding descriptor
+  naming the `(module, name)` yield-import pair.
+* Test helpers `AlwaysContinue` + `FreezeAfterN` for
+  adapter tests + conformance shape checks.
+* `Instance::install_preemption_handler` +
+  `call_export_preemptible` methods; `InstanceImpl` trait
+  defaults return `CapabilityUnavailable` so adapters opt
+  in incrementally.
+* `ExecutionContext::with_preemption_slot(module, name)`
+  builder.
+* New well-known capability
+  `WASMOS_COOPERATIVE_PREEMPTION` in `capability.rs`.
+* New conformance module `preemption::` with the
+  capability-declaration check + a helper
+  `assert_preemption_unavailable` for adapter tests.
+
+Also weakened wasmtime v48 + edge conformance-test
+assertions from `all_passed()` to `failed_count() == 0` +
+a skip-ratio sanity check (< 10%). The stricter shape was
+brittle to "new conformance check for a capability the
+wasmtime adapter hasn't yet lit up" cases — this is the
+ADR §29 partial-capability model applied consistently.
+
+**Sessions 2-4 (remaining):**
+* Session 2 — wasmtime v48 + edge adapter impls
+  (~2 sessions). Yield-import binding at instantiate
+  time; typed-trap catching in `call_export_preemptible`;
+  positive-path conformance checks.
+* Session 3 — cross-adapter differential + WAMR opt-out
+  (WAMR's C API has no typed-trap catching; adapter
+  correctly returns `CapabilityUnavailable`).
+* Session 4 — wasm-continuity ships
+  `-preemption-wasmos` alongside the existing
+  `-preemption-wasmtime` (~2-3 sessions on their side).
 
 ## Wasmos-side follow-ups this recon flags
 
-One, P2:
-
-1. **Preemption primitive design.** Only pursue if a second
-   consumer surfaces OR the wasm-continuity team explicitly
-   requests it. Design sketch above.
-
-Not on the ready-to-execute list without a triggering
-consumer request.
+Superseded by "Execution status" above. Original one-line
+follow-up (P2) has been picked up as the active
+Sessions-2+ workstream.
 
 The recon's original second follow-up
 (`wasmos-runtime-wasmtime-v47` crate) is CLOSED — the

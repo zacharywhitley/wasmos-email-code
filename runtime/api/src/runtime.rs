@@ -8,6 +8,10 @@ use crate::config::CompileOptions;
 use crate::context::ExecutionContext;
 use crate::error::{CapabilityError, RuntimeError, RuntimeResult};
 use crate::metadata::RuntimeMetadata;
+use crate::preemption::{
+    cooperative_preemption_unavailable, BoxedPreemptionHandler, PreemptionHandler,
+    PreemptionOutcome,
+};
 use crate::shared_memory::{SharedMemory, SharedMemoryDescriptor};
 use crate::value::{CoreValue, Value};
 
@@ -235,6 +239,89 @@ impl Instance {
     ) -> RuntimeResult<Vec<Value>> {
         self.inner.call_export_handle(handle, args).await
     }
+
+    /// Install a cooperative-preemption handler (ADR-0029 Phase
+    /// 6.10 D1). The handler's [`PreemptionHandler::on_yield`]
+    /// fires on every guest yield during subsequent
+    /// [`Self::call_export_preemptible`] invocations.
+    ///
+    /// Requires the instance to have been instantiated with an
+    /// [`ExecutionContext::preemption_slot`] set — the adapter
+    /// binds the yield import at instantiate time using the
+    /// slot's `(module, name)`. Calling this method on an
+    /// instance without a preemption slot returns
+    /// [`RuntimeError::CapabilityUnavailable`] naming
+    /// `wasmos:cooperative-preemption`.
+    ///
+    /// The `module` and `name` arguments MUST match the slot's
+    /// `(module, name)` — an adapter that finds a mismatch
+    /// returns `CapabilityUnavailable` rather than binding a
+    /// second import at post-instantiate time (WAMR-family
+    /// runtimes cannot bind imports post-instantiate; the API
+    /// keeps the same shape across all adapters).
+    ///
+    /// Installing a handler twice replaces the previous
+    /// handler. Adapters that support only one active handler
+    /// per instance accept the second install as a swap; no
+    /// error.
+    ///
+    /// ## Errors
+    ///
+    /// - `CapabilityUnavailable` — the runtime does not declare
+    ///   `wasmos:cooperative-preemption`, OR the
+    ///   `ExecutionContext.preemption_slot` was `None` at
+    ///   instantiate time, OR the passed `(module, name)`
+    ///   doesn't match the slot's `(module, name)`.
+    pub async fn install_preemption_handler(
+        &mut self,
+        module: &str,
+        name: &str,
+        handler: impl PreemptionHandler,
+    ) -> RuntimeResult<()> {
+        self.inner
+            .install_preemption_handler(module, name, Box::new(handler))
+            .await
+    }
+
+    /// Call an exported function under the currently-installed
+    /// preemption handler (ADR-0029 Phase 6.10 D1). See
+    /// [`Self::install_preemption_handler`].
+    ///
+    /// Returns a [`PreemptionOutcome`] distinguishing:
+    ///
+    /// - `Completed(values)` — guest returned normally.
+    /// - `Preempted` — the handler returned
+    ///   [`crate::YieldDecision::RequestFreeze`]; guest halted
+    ///   mid-call; caller drives freeze/thaw workflow.
+    /// - `Trapped(err)` — non-preemption trap (out-of-bounds
+    ///   memory, `unreachable`, etc.). Distinct from
+    ///   `Preempted` so the caller can tell them apart.
+    ///
+    /// The variant naming aligns with wasm-continuity's existing
+    /// `RunOutcome` shape, so migrating consumers get a 1:1
+    /// mapping.
+    ///
+    /// ## Errors
+    ///
+    /// Never returns `Err` for a valid preemption-enabled
+    /// instance — trap-during-execution surfaces as
+    /// `PreemptionOutcome::Trapped(err)` rather than as an outer
+    /// `Err`. Returns `Err(CapabilityUnavailable)` under the
+    /// same three conditions as
+    /// [`Self::install_preemption_handler`]: no
+    /// `wasmos:cooperative-preemption`, no preemption slot on
+    /// the instance, no handler installed.
+    ///
+    /// A `MissingImport` error surfaces here (not as
+    /// `PreemptionOutcome::Trapped`) when the export name is
+    /// unknown — same taxonomy as [`Self::call_export`].
+    pub async fn call_export_preemptible(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> RuntimeResult<PreemptionOutcome> {
+        self.inner.call_export_preemptible(name, args).await
+    }
 }
 
 impl std::fmt::Debug for Instance {
@@ -303,6 +390,47 @@ pub trait InstanceImpl: Send + 'static {
                 )
             })?;
         self.call_export(&synth.name, args).await
+    }
+
+    /// Install a cooperative-preemption handler. See
+    /// [`Instance::install_preemption_handler`]. Default impl
+    /// returns [`RuntimeError::CapabilityUnavailable`] naming
+    /// `wasmos:cooperative-preemption` — adapters that
+    /// implement the primitive override this.
+    ///
+    /// The default's `available` list is empty because the
+    /// default impl cannot see the adapter's capability set;
+    /// adapters that override this method for a real impl
+    /// return the CapabilityUnavailable error via
+    /// [`cooperative_preemption_unavailable`] passing their
+    /// current capability list. Adapters that DON'T implement
+    /// preemption typically don't override either method — the
+    /// default's empty list is a diagnostic that "this adapter
+    /// does not support preemption at all", distinct from
+    /// "adapter supports preemption but this instance wasn't
+    /// preemption-enabled" (which returns a populated
+    /// available list from the adapter's override).
+    async fn install_preemption_handler(
+        &mut self,
+        _module: &str,
+        _name: &str,
+        _handler: BoxedPreemptionHandler,
+    ) -> RuntimeResult<()> {
+        Err(cooperative_preemption_unavailable(Vec::new()))
+    }
+
+    /// Call an exported function under the currently-installed
+    /// preemption handler. See
+    /// [`Instance::call_export_preemptible`]. Default impl
+    /// returns [`RuntimeError::CapabilityUnavailable`] — same
+    /// shape + rationale as
+    /// [`Self::install_preemption_handler`].
+    async fn call_export_preemptible(
+        &mut self,
+        _name: &str,
+        _args: &[Value],
+    ) -> RuntimeResult<PreemptionOutcome> {
+        Err(cooperative_preemption_unavailable(Vec::new()))
     }
 }
 

@@ -8,6 +8,7 @@
 use crate::config::ExecutionLimits;
 use crate::core_imports::CoreImports;
 use crate::host_imports::HostImports;
+use crate::preemption::PreemptionSlot;
 use crate::shared_memory::SharedMemory;
 use crate::shared_memory_imports::SharedMemoryImports;
 use crate::wasi::WasiEnvironment;
@@ -62,6 +63,20 @@ pub struct ExecutionContext {
     /// a separate handle (via [`crate::SharedMemory::clone_handle`])
     /// for host-side reads/writes after the guest starts.
     pub shared_memory_imports: SharedMemoryImports,
+
+    /// Optional cooperative-preemption slot (ADR-0029 Phase 6.10
+    /// D1). When `Some(slot)`, the adapter binds the
+    /// `(module, name)` yield-import named by
+    /// [`PreemptionSlot::yield_import`] at instantiate time so
+    /// [`crate::Instance::install_preemption_handler`] +
+    /// [`crate::Instance::call_export_preemptible`] work
+    /// afterwards. When `None`, the instance is not
+    /// preemption-enabled and those two methods return
+    /// [`crate::RuntimeError::CapabilityUnavailable`] naming
+    /// `wasmos:cooperative-preemption` regardless of whether the
+    /// adapter declares the capability. See
+    /// [`crate::preemption`] for the primitive design.
+    pub preemption_slot: Option<PreemptionSlot>,
 
     // TODO(phase-3, workload=ducklink): add host-state slot. This is
     //   the ExtensionServices-shaped path — probably a
@@ -123,6 +138,34 @@ impl ExecutionContext {
     /// component-model instantiate path.
     pub fn with_shared_memory_imports(mut self, imports: SharedMemoryImports) -> Self {
         self.shared_memory_imports = imports;
+        self
+    }
+
+    /// Enable cooperative preemption on this instance (ADR-0029
+    /// Phase 6.10 D1) by naming the `(module, name)` pair the
+    /// guest imports for its yield callback. wasm-continuity's
+    /// convention:
+    /// `.with_preemption_slot("wasm-continuity:substrate", "yield")`.
+    ///
+    /// The adapter binds the import at instantiate time. After
+    /// instantiate, call
+    /// [`crate::Instance::install_preemption_handler`] to
+    /// install a [`crate::PreemptionHandler`], then
+    /// [`crate::Instance::call_export_preemptible`] to run the
+    /// guest under it.
+    ///
+    /// Requires the runtime to declare the
+    /// `wasmos:cooperative-preemption` capability
+    /// ([`crate::capability::well_known::WASMOS_COOPERATIVE_PREEMPTION`]).
+    /// Consumers guard on it via
+    /// `runtime.metadata().capabilities().contains(...)`
+    /// before enabling the slot.
+    pub fn with_preemption_slot(
+        mut self,
+        yield_module: impl Into<String>,
+        yield_name: impl Into<String>,
+    ) -> Self {
+        self.preemption_slot = Some(PreemptionSlot::new(yield_module, yield_name));
         self
     }
 

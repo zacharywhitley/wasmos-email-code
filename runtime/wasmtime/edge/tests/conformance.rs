@@ -22,12 +22,26 @@ async fn edge_passes_the_conformance_suite() {
     // check(s) that regressed, not just a bare assert.
     println!("{report}");
 
-    assert!(
-        report.all_passed(),
-        "conformance failures — {} of {} checks did not pass:\n{}",
-        report.failed_count() + report.skipped_count(),
+    // Same assertion shape as `v48_passes_the_conformance_suite`
+    // — see that file for the rationale (failed_count == 0
+    // per the ADR §29 partial-capability model + a skip-ratio
+    // sanity to catch regressions in capability declarations).
+    assert_eq!(
+        report.failed_count(),
+        0,
+        "conformance failures — {} of {} checks failed (skipped: {}):\n{}",
+        report.failed_count(),
         report.checks.len(),
+        report.skipped_count(),
         report
+    );
+    let skip_ratio = report.skipped_count() as f64 / report.checks.len() as f64;
+    assert!(
+        skip_ratio < 0.10,
+        "too many checks skipped ({}/{} = {:.1}%) — capability declarations may have regressed",
+        report.skipped_count(),
+        report.checks.len(),
+        skip_ratio * 100.0,
     );
 }
 

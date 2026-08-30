@@ -39,18 +39,77 @@ detail (`## Proposed wasmos-side preemption primitive`
 section). Estimate: 4-5 wasmos-side sessions + 3-4 on your
 side.
 
-## One coordination ask — D1 vs D3
+## Decision — D1 chosen (2026-08-30)
 
-If D3 (defer): we don't build the wasmos-side primitive.
-`wasm-continuity-preemption-wasmtime` stays wasmtime-native
-peer to wasmos's runtime distribution. You migrate the
-non-preemption ~69 wasmtime hits in ~1-2 sessions.
+Your team picked D1 (bridge) over the recon's D3
+recommendation. Rationale: keeping
+`-preemption-wasmtime` wasmtime-native leaves a wasmtime
+API exposed, which is exactly what ADR-0029 exists to
+eliminate. Abstraction completeness weighted higher than
+the recon's "single-consumer ABI design is fragile"
+caution — we're carrying that risk explicitly.
 
-If D1 (bridge): we schedule the 4-5 wasmos-side sessions.
-You get a `-preemption-wasmos` crate alongside the existing
-wasmtime one; consumers pick per-workload.
+**Session 1 of the wasmos-side build has LANDED.** The
+primitive's API surface is now live in `wasmos-runtime-api`:
 
-**Please let us know which.**
+* `preemption` module — `YieldDecision`,
+  `PreemptionHandler`, `PreemptionOutcome`,
+  `PreemptionSlot`.
+* `Instance::install_preemption_handler` +
+  `call_export_preemptible` methods.
+* `ExecutionContext::with_preemption_slot(module, name)`
+  builder.
+* New capability `wasmos:cooperative-preemption`.
+* Conformance-check module `preemption::` gating on the
+  capability.
+
+Adapter impls are next. Sessions 2-3 (wasmtime v48 + edge
+impls; positive-path conformance checks) ship on the
+wasmos side; Session 4 is your side — build
+`wasm-continuity-preemption-wasmos` alongside the existing
+`-preemption-wasmtime` crate.
+
+## Coordination ask — Session 4 timing
+
+Once Sessions 2-3 land (adapter impls; you'll see the
+`wasmos:cooperative-preemption` capability declared on
+both wasmtime v48 + edge adapters), you can build
+`-preemption-wasmos` against the primitive. Estimated 2-3
+sessions on your side.
+
+**No hard deadline.** The wasmos-side work runs on our
+schedule; ping when you're ready to start Session 4 so we
+can flag any late API-shape adjustments before you build
+against them.
+
+## Migration bit tracker
+
+  * ~~D1 vs D3 decision~~ — DONE (D1 chosen).
+  * ~~Wasmos-side API surface (Session 1)~~ — DONE
+    2026-08-30.
+  * Wasmos-side adapter impls (Sessions 2-3) — in
+    progress; wasmos schedule.
+  * Peer-side `-preemption-wasmos` crate (Session 4) —
+    pending Sessions 2-3; your schedule.
+  * Non-preemption ~69 wasmtime hits — migrate at your
+    pace; the wasmos abstraction already covers all of
+    them per the recon's per-crate mapping table.
+
+## Historically also — wasmtime 47 → 48
+
+At recon time (2026-08-30) wasm-continuity pinned
+`wasmtime = "47"` while every other peer-repo pinned `48`.
+That was a co-existence blocker. **Resolved** — the
+ecosystem-wide wasmtime 48.0.x upgrade has since landed on
+the wasm-continuity side. No further action needed on the
+version-pin axis.
+
+## Coordination note
+
+Same divergent-rev discipline as every other consumer — run
+`cargo check --workspace` on wasm-continuity after any
+migration touches the `[patch]` block target between
+wasm-continuity and wasmos.
 
 ## Historically also — wasmtime 47 → 48
 

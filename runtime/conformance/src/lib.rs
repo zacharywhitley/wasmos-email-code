@@ -117,6 +117,7 @@ pub async fn run_conformance_timed<R: Runtime>(
     run_module_timed!("invocation",                checks::invocation::run);
     run_module_timed!("limits",                    checks::limits::run);
     run_module_timed!("shared_memory",             checks::shared_memory::run);
+    run_module_timed!("preemption",                checks::preemption::run);
     run_module_timed!("cargo_component_fixture",   checks::cargo_component_fixture::run);
     run_module_timed!("component_metadata",        checks::component_metadata::run);
     run_module_timed!("boundary",                  checks::boundary::run);

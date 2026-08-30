@@ -262,6 +262,30 @@ pub mod well_known {
     pub const WASMOS_SHARED_MEMORY: CapabilityId =
         CapabilityId(Cow::Borrowed("wasmos:shared-memory"));
 
+    /// Cooperative preemption via yield-injection (ADR-0029
+    /// Phase 6.10 D1). Consumer-motivated by
+    /// `wasm-continuity-preemption-wasmtime`, which drove the
+    /// wasmtime-native SubstrateYieldHandler + PreemptibleRunner
+    /// design; the D1 disposition generalises it into
+    /// runtime-independent API surface (see
+    /// [`crate::preemption`]).
+    ///
+    /// Declared by wasmtime adapters (LTS + edge) that
+    /// implement the primitive via a `wasmtime::Linker` yield-
+    /// import binding + typed-trap catch. NOT declared by WAMR
+    /// — WAMR's C API has no counterpart to
+    /// `wasmtime::Error::downcast` for typed-trap catching, so
+    /// the RequestFreeze path can't surface cleanly.
+    ///
+    /// Consumers guard on
+    /// `runtime.metadata().capabilities().contains(&WASMOS_COOPERATIVE_PREEMPTION)`
+    /// at construction; adapters that don't declare it return
+    /// [`crate::RuntimeError::CapabilityUnavailable`] from
+    /// [`crate::Instance::install_preemption_handler`] +
+    /// [`crate::Instance::call_export_preemptible`].
+    pub const WASMOS_COOPERATIVE_PREEMPTION: CapabilityId =
+        CapabilityId(Cow::Borrowed("wasmos:cooperative-preemption"));
+
     /// Wire a host-allocated [`crate::SharedMemory`] into a guest
     /// as an imported memory at instantiate time. See
     /// [`WASMOS_SHARED_MEMORY`] above for how this splits from the

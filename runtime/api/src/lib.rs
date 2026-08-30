@@ -51,6 +51,7 @@ pub mod core_imports;
 pub mod error;
 pub mod host_imports;
 pub mod metadata;
+pub mod preemption;
 pub mod resource;
 pub mod runtime;
 pub mod shared_memory;
@@ -71,6 +72,10 @@ pub use host_imports::{
     MethodHandler,
 };
 pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
+pub use preemption::{
+    BoxedPreemptionHandler, PreemptionHandler, PreemptionOutcome, PreemptionSlot,
+    YieldDecision,
+};
 pub use resource::{HostResourceType, Resource, ResourceAny, ResourceTable};
 pub use runtime::{
     ExportHandle, ExportHandleImpl, Instance, InstanceImpl, ModuleInstance, ModuleInstanceImpl,

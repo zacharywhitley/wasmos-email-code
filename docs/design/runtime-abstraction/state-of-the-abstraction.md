@@ -363,16 +363,20 @@ dedicated job catches fixture-only regressions.
   uses wasmtime's cooperative-preemption API
   (`PreemptibleRunner`, `UpdateDeadline::YieldCustom`) —
   the only peer-repo inventory to show advanced-runtime
-  feature usage wasmos doesn't model. Recon recommends
-  **D3 (defer)** — keep `-preemption-wasmtime` as
-  wasmtime-native (girder-runtime precedent), migrate only
-  the non-preemption bits (1-2 sessions on wasm-continuity
-  side). D1 (bridge) with a new wasmos preemption primitive
-  stays open if a second consumer materialises. **The
-  historical `wasmtime = "47"` pin (recon-time) has been
-  bumped to `48.0.x` on the wasm-continuity side as part of
-  the ecosystem-wide upgrade — no co-existence blocker
-  remains.**
+  feature usage wasmos doesn't model. **D1 (bridge) chosen
+  2026-08-30** over the recon's D3 recommendation:
+  `-preemption-wasmtime` leaves a wasmtime API exposed
+  which is exactly what ADR-0029 exists to eliminate. The
+  wasmos-side primitive is in build — **Session 1 (API
+  surface + `WASMOS_COOPERATIVE_PREEMPTION` capability +
+  conformance-check shape) has LANDED**; Sessions 2-4
+  (wasmtime adapter impls + wasm-continuity-side
+  `-preemption-wasmos` crate) are the remaining execution
+  workstream. See the recon's "Execution status" section
+  for detail. The historical `wasmtime = "47"` pin has been
+  bumped to `48.0.x` on the wasm-continuity side as part
+  of the ecosystem-wide upgrade — no co-existence blocker
+  remains.
 
 ## Known gaps
 
@@ -546,11 +550,13 @@ remaining for any of them.
   `phase-6-9-tvm-wasm-recon.md`. Perf-sensitive; run
   `just perf-report` (Recipes) before/after to catch
   regressions.
-- **wasm-continuity** — recon recommends D3 (defer as
-  wasmtime-native peer per Phase 4.6.a G2). If the team asks
-  for D1 (wasmos-backed preemption primitive), see
-  `phase-6-10-wasm-continuity-recon.md` — the primitive is
-  designed but not yet built wasmos-side.
+- **wasm-continuity** — team picked **D1 (bridge)** on
+  2026-08-30 over the recon's D3 recommendation.
+  **Session 1 (wasmos-side API surface) LANDED same day**;
+  Sessions 2-4 (wasmtime v48 + edge adapter impls, then
+  peer-side `-preemption-wasmos` crate) remain the active
+  workstream. See `phase-6-10-wasm-continuity-recon.md`
+  "Execution status" section.
 
 ### Session-sized wasmos pickups (no blockers)
 
