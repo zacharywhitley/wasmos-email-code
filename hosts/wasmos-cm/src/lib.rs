@@ -16,9 +16,13 @@
 //! This crate replaces the bindgen! site with runtime-independent
 //! wasmos primitives:
 //!
-//! * `Value` + `Capability` from `wasmcm:host/types` become plain Rust
+//! * `WasmcmValue` + `Capability` from `wasmcm:host/types` become plain Rust
 //!   types with `#[derive(WitVariant)]` / `#[derive(WitRecord)]`; they
 //!   auto-marshal to/from `wasmos_runtime_api::Value` via `WitBridge`.
+//! * Resources (`component`, `instance`) are `#[derive(HostResourceType)]`
+//!   zero-sized markers; trait methods take/return `Resource<Component>`
+//!   / `Resource<Instance>` which `#[host_iface]` classifies through
+//!   the `HostCallContext` typed-resource path.
 //! * Host traits (`ComponentRuntimeHost`, `CoreEngineHost`, etc.) are
 //!   plain Rust traits whose async methods are lifted into a
 //!   `wasmos_runtime_api::HostCall` implementation by the
@@ -30,14 +34,22 @@
 //!   browser) then hosts the CM interface with zero wasmtime-linker
 //!   coupling on the host side.
 //!
-//! # Session 1 scope (this landing)
+//! # Landing history
 //!
-//! Skeleton + `wasmcm:host/types` port + one demonstrator method on
-//! `ComponentRuntimeHost` proving the shape end-to-end. Resource handle
-//! semantics (`borrow<component>`, `borrow<instance>`) are stubbed to
-//! opaque `u32` ids in this session; the full resource-marshaling
-//! design lands in Session 2 alongside the remaining
-//! `component-runtime` methods and the `core-engine` interface.
+//! * **Session 1** (2026-08-30) — skeleton + `wasmcm:host/types` port
+//!   + `component-export-names` demonstrator with `u32` id proxies.
+//! * **Session 2** (this landing) — real resource-handle marshaling
+//!   via `Resource<Component>` / `Resource<Instance>` +
+//!   `#[derive(HostResourceType)]`; the remaining four
+//!   `component-runtime` methods (`compile`, `instantiate`, `invoke`,
+//!   `instance-export-names`); a broader `WasmcmError` enum matching
+//!   the top-level arms of `wasmcm:host/core-engine.error`
+//!   (`trap-code` variant substructure deferred to Session 3 with the
+//!   full core-engine port).
+//! * **Session 3** (planned) — `wasmcm:host/core-engine` interface
+//!   port (5 resources, ~15 methods) + full `trap-code` variant.
+//! * **Session 4** (planned) — API polish + migration guide +
+//!   `hosts/rust-cm` bindgen! deprecation path.
 //!
 //! See `docs/design/runtime-abstraction/phase-6-8-wasm-cm-recon.md` in
 //! the wasmos repo for the multi-session roadmap.
@@ -49,7 +61,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use wasmos_runtime_api::{
-    host_iface, HostCallContext, HostImports, RuntimeError, RuntimeResult, WitRecord, WitVariant,
+    host_iface, HostCallContext, HostImports, HostResourceType, Resource, RuntimeError,
+    RuntimeResult, WitRecord, WitVariant,
 };
 
 /// Stable interface name for `wasmcm:host/component-runtime`. Callers
@@ -77,7 +90,7 @@ pub const COMPONENT_RUNTIME_IFACE: &str = "wasmcm:host/component-runtime";
 /// `v-i-32` since `WitVariant`'s auto-kebab pass doesn't distinguish
 /// `%i32` from `i-32`.
 #[derive(Debug, Clone, PartialEq, WitVariant)]
-pub enum Value {
+pub enum WasmcmValue {
     /// 32-bit signed integer.
     #[wit_case("v-i32")]
     VI32(i32),
@@ -113,58 +126,94 @@ pub struct Capability {
     pub scope: Option<String>,
 }
 
-// ─── wasmcm:host/component-runtime — Session 1 subset ────────────────
+// ─── Resource marker types ────────────────────────────────────────────
 //
-// The full interface has 5 methods and 2 resources (`component`,
-// `instance`). Session 1 lands the shape via one demonstrator method
-// (`component-export-names`) with an opaque `u32` id proxy standing in
-// for the resource borrow. Sessions 2-3 grow this to the full 5
-// methods with real resource-handle semantics (see
-// phase-6-8-wasm-cm-recon.md §"Loader-side + WIT-side notes").
+// Each WIT `resource` declaration on `wasmcm:host/component-runtime`
+// gets a zero-sized Rust marker type carrying its `(INTERFACE, NAME)`
+// pair through `#[derive(HostResourceType)]`. The macro derives only
+// the trait impl — the type stays a phantom marker consumers never
+// construct as a value.
 //
-// The trait is *host-implemented*: a consumer writes a struct whose
-// impl block satisfies the async methods, then passes that struct to
-// `add_component_runtime_to_wasmos_imports`.
+// The `Resource<T>` typed handle then wraps them:
+//     `Resource<Component>`  ↔  wire `Value::Resource { .. }` for
+//                               `wasmcm:host/component-runtime.component`
+//     `Resource<Instance>`   ↔  wire `Value::Resource { .. }` for
+//                               `wasmcm:host/component-runtime.instance`
+//
+// The `#[host_iface]` classifier recognises the `Resource<T>` shape
+// (Phase 6.7.e) and emits ctx-mediated lift/lower automatically.
 
-/// Opaque component-resource handle. In Session 2 this becomes a real
-/// wit-shaped `resource<component>` handle; today it's a plain `u32`
-/// id the host uses to look up its own state.
+/// Zero-sized marker for the WIT `resource component` on
+/// `wasmcm:host/component-runtime`. Consumers never construct a value
+/// of this type — they hand around `Resource<Component>` handles.
+#[derive(HostResourceType)]
+#[wit_resource(interface = "wasmcm:host/component-runtime", name = "component")]
+pub struct Component;
+
+/// Zero-sized marker for the WIT `resource instance` on
+/// `wasmcm:host/component-runtime`. Consumers never construct a value
+/// of this type — they hand around `Resource<Instance>` handles.
+#[derive(HostResourceType)]
+#[wit_resource(interface = "wasmcm:host/component-runtime", name = "instance")]
+pub struct Instance;
+
+/// Errors surfaced by the wasmos-CM host adapter — 1:1 with the
+/// top-level arms of `wasmcm:host/core-engine.error`. Consumers
+/// implementing [`ComponentRuntimeHost`] return this enum; the
+/// adapter converts to `RuntimeError` at the boundary.
 ///
-/// Callers are expected to allocate ids in their `compile` impl and
-/// return them; the wasmos-side host machinery just passes the number
-/// through.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ComponentId(pub u32);
-
-/// Opaque instance-resource handle. See [`ComponentId`] — same
-/// Session 2 upgrade path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct InstanceId(pub u32);
-
-/// Errors surfaced by the wasmos-CM host adapter. Kept intentionally
-/// narrow for Session 1; the real `wasmcm:host/core-engine.error`
-/// variant with per-kind arms lands in Session 2 alongside the
-/// `CoreEngineHost` trait port.
+/// The `trap-code` inner variant on `core-engine.error.trap(trap-code)`
+/// is folded into a `String` for now — the full 11-arm `trap-code`
+/// enum lands in Session 3 alongside the `CoreEngineHost` port that
+/// actually needs it in method signatures.
 #[derive(Debug, thiserror::Error)]
-pub enum WasmosCmHostError {
-    /// The host implementation reported an application-level failure.
-    /// The string is opaque to the wasmos runtime.
-    #[error("host-provided error: {0}")]
-    Host(String),
-    /// A method received a Value whose shape didn't decode into the
-    /// expected Rust type (upstream `WitBridge` decode failure). The
-    /// string is the classifier's diagnostic verbatim.
+pub enum WasmcmError {
+    /// Bytes rejected during parse — matches `error.malformed`.
+    #[error("malformed: {0}")]
+    Malformed(String),
+    /// Structural validation failed — matches `error.invalid`.
+    #[error("invalid: {0}")]
+    Invalid(String),
+    /// Linking failed — matches `error.unlinkable`.
+    #[error("unlinkable: {0}")]
+    Unlinkable(String),
+    /// Instantiation-time failure (start trap, resource-table init) —
+    /// matches `error.uninstantiable`.
+    #[error("uninstantiable: {0}")]
+    Uninstantiable(String),
+    /// Compile-time failure — matches `error.compile`.
+    #[error("compile: {0}")]
+    Compile(String),
+    /// Runtime trap — matches `error.trap(trap-code)`; full trap-code
+    /// variant lands in Session 3.
+    #[error("trap: {0}")]
+    Trap(String),
+    /// Feature the host doesn't implement — matches
+    /// `error.unsupported-feature`.
+    #[error("unsupported feature: {0}")]
+    UnsupportedFeature(String),
+    /// Resource handle didn't resolve — matches
+    /// `error.invalid-handle`.
+    #[error("invalid handle")]
+    InvalidHandle,
+    /// I/O boundary failure — matches `error.io(string)`.
+    #[error("io: {0}")]
+    Io(String),
+    /// Value-marshal (WitBridge decode) failure — not a
+    /// core-engine.error arm; surfaced when the adapter itself hits
+    /// a decoding error before reaching the host impl.
     #[error("value-marshal error: {0}")]
     Marshal(String),
 }
 
-impl From<WasmosCmHostError> for RuntimeError {
-    fn from(err: WasmosCmHostError) -> Self {
+impl From<WasmcmError> for RuntimeError {
+    fn from(err: WasmcmError) -> Self {
         // Bridge into wasmos's runtime error taxonomy. RuntimeError
         // has no dedicated "host-call-failed" variant today; the
         // ad-hoc `msg` constructor tags this as an Internal error
-        // with a "wasmos-cm-host" runtime tag preserved in the
-        // message so consumers who parse it can distinguish.
+        // with the interface name preserved so consumers who parse
+        // the message can distinguish. Session 3 revisits this when
+        // the core-engine port lands and the enum grows.
         RuntimeError::msg(format!("[{COMPONENT_RUNTIME_IFACE}] {err}"))
     }
 }
@@ -173,53 +222,93 @@ impl From<WasmosCmHostError> for RuntimeError {
 //
 // The trait itself is a plain async-trait: no wasmtime types, no
 // generated resource wrappers, no `wasmtime::Result`. A consumer's
-// `impl Host for MyHost { ... }` compiles against nothing but this
-// crate's types and their own state.
+// `impl ComponentRuntimeHost for MyHost { ... }` compiles against
+// nothing but this crate's types and their own state.
+//
+// Method signatures follow the WIT interface 1:1:
+//   compile: func(bytes: list<u8>) -> result<component, error>
+//   instantiate: func(c: borrow<component>, caps: list<capability>)
+//                -> result<instance, error>
+//   invoke: func(i: borrow<instance>, export-name: string,
+//                args: list<value>) -> result<list<value>, error>
+//   component-export-names: func(c: borrow<component>) -> list<string>
+//   instance-export-names: func(i: borrow<instance>) -> list<string>
 
 /// Host trait a consumer implements to satisfy the
-/// `wasmcm:host/component-runtime` imports.
+/// `wasmcm:host/component-runtime` imports. The 5-method surface
+/// mirrors the WIT interface's shape 1:1.
 ///
-/// Session 1 exposes only one method for shape demonstration; Sessions
-/// 2-3 add the remaining four (`compile`, `instantiate`, `invoke`,
-/// `instance-export-names`) alongside real resource-handle semantics.
+/// Consumers implementing this trait own their component / instance
+/// registries; the wasmos-side adapter round-trips only the rep
+/// (`u32` via `Resource<T>::handle()`) across the wire. Sessions 2
+/// takes the WIT `borrow<component>` / `borrow<instance>` semantics
+/// literally at the type level — the consumer's implementation is
+/// free to lock its own state around the rep without caring about
+/// wasmos-side handle lifetimes.
 ///
-/// The trait is deliberately *not* `#[host_iface]`-marked. `#[host_iface]`
-/// attaches to `impl` blocks that lift Rust methods into a `HostCall`;
-/// this trait is the *shape* consumers implement. The lift happens on
-/// the wrapper `impl` block inside [`add_component_runtime_to_wasmos_imports`]
-/// so that consumers write plain async-trait methods and don't need to
-/// know the macro exists.
+/// The trait is deliberately *not* `#[host_iface]`-marked.
+/// `#[host_iface]` attaches to `impl` blocks that lift Rust methods
+/// into a `HostCall`; this trait is the *shape* consumers implement.
+/// The lift happens on the wrapper `impl` block inside
+/// [`add_component_runtime_to_wasmos_imports`] so consumers write
+/// plain async-trait methods and don't need to know the macro exists.
 #[async_trait]
 pub trait ComponentRuntimeHost: Send + Sync + 'static {
-    /// Return the exported names on a compiled component.
-    ///
-    /// Session 1's demonstrator method — chosen because it's the
-    /// simplest signature on the interface (no aggregate args, no
-    /// error return, no value round-trip).
-    async fn component_export_names(&self, component: ComponentId) -> Vec<String>;
+    /// Compile component bytes into a `Component` resource. Symmetric
+    /// with `core-engine.compile`. The consumer allocates a rep and
+    /// returns a `Resource<Component>` wrapping it.
+    async fn compile(&self, bytes: Vec<u8>) -> Result<Resource<Component>, WasmcmError>;
+
+    /// Instantiate a compiled `Component` with the given capability
+    /// grants. Capability translation is host-specific — the host
+    /// maps portable labels (`"wasi:filesystem"`, ...) to concrete
+    /// linker registrations for the underlying runtime.
+    async fn instantiate(
+        &self,
+        component: Resource<Component>,
+        caps: Vec<Capability>,
+    ) -> Result<Resource<Instance>, WasmcmError>;
+
+    /// Invoke a named export on a live `Instance`. Aggregate arg /
+    /// return values are convention-encoded via `Value::VBytes` —
+    /// richer types are the caller's concern.
+    async fn invoke(
+        &self,
+        instance: Resource<Instance>,
+        export_name: String,
+        args: Vec<WasmcmValue>,
+    ) -> Result<Vec<WasmcmValue>, WasmcmError>;
+
+    /// Enumerate the exported names on a compiled `Component`
+    /// (available before instantiation).
+    async fn component_export_names(&self, component: Resource<Component>) -> Vec<String>;
+
+    /// Enumerate the exported names on a live `Instance`.
+    async fn instance_export_names(&self, instance: Resource<Instance>) -> Vec<String>;
 }
 
 // ─── Wasmos HostCall lift — this is where #[host_iface] earns its keep ─
 //
-// The `HostAdapter<H>` wrapper is `#[host_iface]`-marked; the macro
+// The `HostAdapter` wrapper is `#[host_iface]`-marked; the macro
 // scans its `impl` block for async methods matching the HostCall
-// signature and generates the `impl HostCall for HostAdapter<H>`
+// signature and generates the `impl HostCall for HostAdapter`
 // dispatch table.
 //
-// The generated `call(name, args)` method:
-//   1. Matches `name` against the auto-derived kebab-case method name
-//      (`"component-export-names"`).
-//   2. Decodes each arg from `Value` into the Rust arg type via
-//      `WitBridge::from_value` (or the primitive classifier for
-//      built-in types like u32).
-//   3. Awaits the method, encodes the return value(s) back into
-//      `Vec<Value>`, and returns them.
+// For each method the generated `call(name, args)`:
+//   1. Matches `name` against the auto-derived kebab-case method name.
+//   2. Decodes each arg from `Value` into the Rust arg type — for
+//      `Resource<T>` args it calls `ctx.typed_resource_rep::<T>(&v)`
+//      and reconstructs the handle via `Resource::from_raw(rep, true)`.
+//   3. Awaits the method, converts errors via `?` (relies on the
+//      `From<WasmcmError> for RuntimeError` above), then encodes each
+//      return value — for `Resource<T>` returns it calls
+//      `ctx.new_typed_resource::<T>(handle.handle())`.
 //
 // The macro's own tests exercise every code path
 // (host_iface_macro.rs, host_iface_containers.rs,
-// host_iface_wit_variant.rs in wasmos-runtime-api); the adapter here
-// piggybacks on that guarantee — nothing in this file re-derives the
-// dispatch by hand.
+// host_iface_wit_variant.rs, host_iface_resource.rs in
+// wasmos-runtime-api); the adapter here piggybacks on that guarantee
+// — nothing in this file re-derives the dispatch by hand.
 
 /// Newtype wrapper that lifts a [`ComponentRuntimeHost`] impl into a
 /// wasmos `HostCall` handler. Not part of the public API — callers
@@ -237,20 +326,52 @@ struct HostAdapter {
 
 #[host_iface]
 impl HostAdapter {
-    /// Auto-derived method name: `"component-export-names"` (kebab).
-    /// Signature satisfies the macro's HostCall-shape recognizer:
-    /// `async fn (&self, &mut HostCallContext<'_>, ...args) -> RuntimeResult<Ret>`.
+    /// Auto-derived method name: `"compile"`.
+    async fn compile(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        bytes: Vec<u8>,
+    ) -> RuntimeResult<Resource<Component>> {
+        Ok(self.host.compile(bytes).await?)
+    }
+
+    /// Auto-derived method name: `"instantiate"`.
+    async fn instantiate(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        component: Resource<Component>,
+        caps: Vec<Capability>,
+    ) -> RuntimeResult<Resource<Instance>> {
+        Ok(self.host.instantiate(component, caps).await?)
+    }
+
+    /// Auto-derived method name: `"invoke"`.
+    async fn invoke(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        instance: Resource<Instance>,
+        export_name: String,
+        args: Vec<WasmcmValue>,
+    ) -> RuntimeResult<Vec<WasmcmValue>> {
+        Ok(self.host.invoke(instance, export_name, args).await?)
+    }
+
+    /// Auto-derived method name: `"component-export-names"`.
     async fn component_export_names(
         &self,
         _ctx: &mut HostCallContext<'_>,
-        c: u32,
+        component: Resource<Component>,
     ) -> RuntimeResult<Vec<String>> {
-        // The u32 comes off the wire as Value::U32 → classifier decodes
-        // to u32 → we wrap in the newtype for the trait call. The
-        // reverse (ComponentId → u32) happens today via inherent field
-        // access; Session 2 introduces a WitBridge impl for ComponentId
-        // so the newtype survives the wire round-trip end-to-end.
-        Ok(self.host.component_export_names(ComponentId(c)).await)
+        Ok(self.host.component_export_names(component).await)
+    }
+
+    /// Auto-derived method name: `"instance-export-names"`.
+    async fn instance_export_names(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        instance: Resource<Instance>,
+    ) -> RuntimeResult<Vec<String>> {
+        Ok(self.host.instance_export_names(instance).await)
     }
 }
 
@@ -267,15 +388,37 @@ impl HostAdapter {
 /// ```ignore
 /// use std::sync::Arc;
 /// use wasmcm_cmhost_wasmos::{
-///     add_component_runtime_to_wasmos_imports, ComponentId, ComponentRuntimeHost,
+///     add_component_runtime_to_wasmos_imports, Capability, Component, ComponentRuntimeHost,
+///     Instance, WasmcmValue, WasmcmError,
 /// };
-/// use wasmos_runtime_api::HostImports;
+/// use wasmos_runtime_api::{HostImports, Resource};
 ///
 /// struct MyHost;
 ///
 /// #[async_trait::async_trait]
 /// impl ComponentRuntimeHost for MyHost {
-///     async fn component_export_names(&self, _c: ComponentId) -> Vec<String> {
+///     async fn compile(&self, _bytes: Vec<u8>) -> Result<Resource<Component>, WasmcmError> {
+///         Ok(Resource::<Component>::from_raw(1, true))
+///     }
+///     async fn instantiate(
+///         &self,
+///         _c: Resource<Component>,
+///         _caps: Vec<Capability>,
+///     ) -> Result<Resource<Instance>, WasmcmError> {
+///         Ok(Resource::<Instance>::from_raw(1, true))
+///     }
+///     async fn invoke(
+///         &self,
+///         _i: Resource<Instance>,
+///         _name: String,
+///         _args: Vec<WasmcmValue>,
+///     ) -> Result<Vec<WasmcmValue>, WasmcmError> {
+///         Ok(vec![])
+///     }
+///     async fn component_export_names(&self, _c: Resource<Component>) -> Vec<String> {
+///         vec!["run".into()]
+///     }
+///     async fn instance_export_names(&self, _i: Resource<Instance>) -> Vec<String> {
 ///         vec!["run".into()]
 ///     }
 /// }
@@ -311,7 +454,7 @@ mod tests {
 
     #[test]
     fn value_v_i32_round_trips() {
-        let v = Value::VI32(-7);
+        let v = WasmcmValue::VI32(-7);
         let wire = v.to_value();
         assert_eq!(
             wire,
@@ -320,12 +463,12 @@ mod tests {
                 payload: Some(Box::new(WValue::S32(-7))),
             }
         );
-        assert_eq!(Value::from_value(wire).unwrap(), Value::VI32(-7));
+        assert_eq!(WasmcmValue::from_value(wire).unwrap(), WasmcmValue::VI32(-7));
     }
 
     #[test]
     fn value_v_null_round_trips() {
-        let v = Value::VNull;
+        let v = WasmcmValue::VNull;
         let wire = v.to_value();
         assert_eq!(
             wire,
@@ -334,7 +477,7 @@ mod tests {
                 payload: None,
             }
         );
-        assert_eq!(Value::from_value(wire).unwrap(), Value::VNull);
+        assert_eq!(WasmcmValue::from_value(wire).unwrap(), WasmcmValue::VNull);
     }
 
     #[test]
@@ -355,5 +498,38 @@ mod tests {
         };
         let wire = c.clone().to_value();
         assert_eq!(Capability::from_value(wire).unwrap(), c);
+    }
+
+    // ─── Resource marker types wire the right (INTERFACE, NAME) ───
+
+    #[test]
+    fn component_marker_has_interface_and_name() {
+        assert_eq!(Component::INTERFACE, "wasmcm:host/component-runtime");
+        assert_eq!(Component::NAME, "component");
+    }
+
+    #[test]
+    fn instance_marker_has_interface_and_name() {
+        assert_eq!(Instance::INTERFACE, "wasmcm:host/component-runtime");
+        assert_eq!(Instance::NAME, "instance");
+    }
+
+    // ─── WasmcmError → RuntimeError bridge preserves message ───
+
+    #[test]
+    fn wasmcm_error_bridges_to_runtime_error_with_iface_tag() {
+        let e = WasmcmError::Compile("bad opcode".into());
+        let re: RuntimeError = e.into();
+        let msg = re.to_string();
+        assert!(msg.contains("wasmcm:host/component-runtime"), "msg: {msg}");
+        assert!(msg.contains("bad opcode"), "msg: {msg}");
+    }
+
+    #[test]
+    fn wasmcm_error_invalid_handle_no_string_payload() {
+        // InvalidHandle has no payload — verify the error stringifies
+        // cleanly (thiserror derive would panic on missing fmt args).
+        let e = WasmcmError::InvalidHandle;
+        assert_eq!(e.to_string(), "invalid handle");
     }
 }
