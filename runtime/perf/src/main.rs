@@ -28,10 +28,11 @@
 //! tvm-wasm migration surfaces a >10% regression, the numbers
 //! come from here.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use wasmos_runtime_api::RuntimeConfig;
-use wasmos_runtime_conformance::run_conformance;
+use wasmos_runtime_conformance::run_conformance_timed;
 use wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
@@ -66,11 +67,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(" done");
     println!();
 
-    let v48_times = measure_adapter("wasmtime v48 (LTS)", runs, time_v48_suite).await?;
-    let edge_times = measure_adapter("wasmtime edge",       runs, time_edge_suite).await?;
+    let v48_runs = measure_adapter("wasmtime v48 (LTS)", runs, time_v48_suite).await?;
+    let edge_runs = measure_adapter("wasmtime edge",       runs, time_edge_suite).await?;
 
-    print_summary(&v48_times, &edge_times);
+    let v48_total: Vec<Duration> = v48_runs.iter().map(|r| r.total).collect();
+    let edge_total: Vec<Duration> = edge_runs.iter().map(|r| r.total).collect();
+    print_summary(&v48_total, &edge_total);
+
+    // Per-module comparison — the diagnostic surface added
+    // post-total-timing (see `run_conformance_timed` in
+    // wasmos-runtime-conformance).
+    print_module_summary(&v48_runs, &edge_runs);
     Ok(())
+}
+
+/// One run's timing: the wall-clock total + a per-module breakdown.
+/// The breakdown maps `checks::MODULE::run` labels to their elapsed
+/// time. Order matches the module list in `run_conformance_timed`
+/// (which is the order of `run_conformance`).
+struct RunTiming {
+    total: Duration,
+    modules: Vec<(&'static str, Duration)>,
 }
 
 /// Run one adapter's suite N times, collecting per-run durations.
@@ -81,10 +98,10 @@ async fn measure_adapter<F, Fut>(
     label: &str,
     runs: usize,
     run_one: F,
-) -> Result<Vec<Duration>, Box<dyn std::error::Error>>
+) -> Result<Vec<RunTiming>, Box<dyn std::error::Error>>
 where
     F: Fn() -> Fut,
-    Fut: std::future::Future<Output = Result<Duration, Box<dyn std::error::Error>>>,
+    Fut: std::future::Future<Output = Result<RunTiming, Box<dyn std::error::Error>>>,
 {
     print!("{label}: ");
     let mut out = Vec::with_capacity(runs);
@@ -99,11 +116,11 @@ where
     Ok(out)
 }
 
-async fn time_v48_suite() -> Result<Duration, Box<dyn std::error::Error>> {
+async fn time_v48_suite() -> Result<RunTiming, Box<dyn std::error::Error>> {
     let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())?;
     let start = Instant::now();
-    let report = run_conformance(&runtime).await;
-    let elapsed = start.elapsed();
+    let (report, modules) = run_conformance_timed(&runtime).await;
+    let total = start.elapsed();
     // Fail fast if the suite itself regresses — a perf number for a
     // broken suite is meaningless.
     assert!(
@@ -112,21 +129,92 @@ async fn time_v48_suite() -> Result<Duration, Box<dyn std::error::Error>> {
         report.failed_count(),
         report.skipped_count(),
     );
-    Ok(elapsed)
+    Ok(RunTiming { total, modules })
 }
 
-async fn time_edge_suite() -> Result<Duration, Box<dyn std::error::Error>> {
+async fn time_edge_suite() -> Result<RunTiming, Box<dyn std::error::Error>> {
     let runtime = WasmtimeEdgeRuntime::new(RuntimeConfig::default())?;
     let start = Instant::now();
-    let report = run_conformance(&runtime).await;
-    let elapsed = start.elapsed();
+    let (report, modules) = run_conformance_timed(&runtime).await;
+    let total = start.elapsed();
     assert!(
         report.all_passed(),
         "edge conformance suite has failures — fix those first ({} failed / {} skipped)",
         report.failed_count(),
         report.skipped_count(),
     );
-    Ok(elapsed)
+    Ok(RunTiming { total, modules })
+}
+
+/// Per-module comparison table: LTS mean, edge mean, delta%, per
+/// module. Sorted by |delta%| descending — the biggest divergence
+/// surfaces at the top, which is what a bisector wants.
+fn print_module_summary(v48: &[RunTiming], edge: &[RunTiming]) {
+    println!();
+    println!("=========================================================");
+    println!("Per-module means (sorted by |LTS-vs-edge delta%|)");
+    println!("{:<28}  {:>10}  {:>10}  {:>10}", "module", "v48 mean", "edge mean", "delta%");
+    println!("{}", "-".repeat(64));
+
+    let v48_means = aggregate_module_means(v48);
+    let edge_means = aggregate_module_means(edge);
+
+    // Collect (name, v48_mean, edge_mean, delta_pct); sort by
+    // |delta_pct| desc.
+    let mut rows: Vec<(&'static str, Duration, Duration, f64)> = v48_means
+        .iter()
+        .filter_map(|(name, v48_mean)| {
+            edge_means.get(name).map(|edge_mean| {
+                let delta_pct = if v48_mean.as_nanos() > 0 {
+                    ((edge_mean.as_nanos() as f64 - v48_mean.as_nanos() as f64)
+                        / v48_mean.as_nanos() as f64)
+                        * 100.0
+                } else {
+                    0.0
+                };
+                (*name, *v48_mean, *edge_mean, delta_pct)
+            })
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.3.abs().partial_cmp(&a.3.abs()).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    for (name, v48_m, edge_m, delta_pct) in rows {
+        let sign = if delta_pct >= 0.0 { "+" } else { "" };
+        // Only draw attention to modules with >20% divergence at
+        // the row level — small modules (like `metadata`) can
+        // easily swing 50% on noise but the absolute delta is
+        // insignificant.
+        let marker = if delta_pct.abs() > 20.0
+            && v48_m > Duration::from_millis(10)
+        {
+            "!!"
+        } else {
+            "  "
+        };
+        println!(
+            "{marker} {:<25}  {:>10}  {:>10}  {:>9}",
+            name,
+            format_duration(v48_m),
+            format_duration(edge_m),
+            format!("{sign}{:.1}%", delta_pct),
+        );
+    }
+    println!();
+    println!("!! marks modules with >20% delta AND >10ms baseline —");
+    println!("   candidates for bisection if the summary total-delta was flagged.");
+}
+
+/// Aggregate per-module timings across N runs → module name → mean.
+fn aggregate_module_means(runs: &[RunTiming]) -> HashMap<&'static str, Duration> {
+    let mut buckets: HashMap<&'static str, Vec<Duration>> = HashMap::new();
+    for run in runs {
+        for (name, dur) in &run.modules {
+            buckets.entry(*name).or_default().push(*dur);
+        }
+    }
+    buckets.into_iter().map(|(name, samples)| (name, mean(&samples))).collect()
 }
 
 /// Emit a two-column table with min/mean/max per adapter + the

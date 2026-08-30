@@ -72,19 +72,54 @@ use wasmos_runtime_api::Runtime;
 /// allocate. This is what lets differential testing (ADR section 30)
 /// compare LTS and edge outputs meaningfully.
 pub async fn run_conformance<R: Runtime>(runtime: &R) -> ConformanceReport {
-    let mut report = ConformanceReport::new(runtime.metadata().clone());
-
-    checks::metadata::run(runtime, &mut report).await;
-    checks::capabilities::run(runtime, &mut report).await;
-    checks::compilation::run(runtime, &mut report).await;
-    checks::compile_cache::run(runtime, &mut report).await;
-    checks::instantiation::run(runtime, &mut report).await;
-    checks::invocation::run(runtime, &mut report).await;
-    checks::limits::run(runtime, &mut report).await;
-    checks::shared_memory::run(runtime, &mut report).await;
-    checks::cargo_component_fixture::run(runtime, &mut report).await;
-    checks::component_metadata::run(runtime, &mut report).await;
-    checks::boundary::run(runtime, &mut report).await;
-
+    let (report, _timings) = run_conformance_timed(runtime).await;
     report
+}
+
+/// Same as [`run_conformance`] but also returns per-module
+/// wall-clock timing. Used by `wasmos-runtime-perf` (see
+/// `runtime/perf/`) — a diagnostic surface for regression
+/// bisection when [`run_conformance`]'s total-time delta
+/// exposes a slowdown but the cause isn't obvious.
+///
+/// Timing granularity is one entry per `checks::MODULE::run`
+/// (11 modules today), not per individual check. Per-check
+/// timing would require touching every `checks::MODULE::run`
+/// body to call a `record_timed` variant — deferred until a
+/// workload asks. Module-level granularity is enough to
+/// bisect "which category regressed" which is what the
+/// perf-harness workflow actually needs.
+///
+/// The `&'static str` module names match the `Check::name`
+/// dotted-prefix convention (e.g. `"invocation"` groups
+/// `invocation.call_export_returns_expected_result`), so
+/// consumers can cross-reference back to specific rows in
+/// [`ConformanceReport::checks`].
+pub async fn run_conformance_timed<R: Runtime>(
+    runtime: &R,
+) -> (ConformanceReport, Vec<(&'static str, std::time::Duration)>) {
+    let mut report = ConformanceReport::new(runtime.metadata().clone());
+    let mut timings: Vec<(&'static str, std::time::Duration)> = Vec::with_capacity(11);
+
+    macro_rules! run_module_timed {
+        ($name:literal, $module:path) => {{
+            let __start = std::time::Instant::now();
+            $module(runtime, &mut report).await;
+            timings.push(($name, __start.elapsed()));
+        }};
+    }
+
+    run_module_timed!("metadata",                  checks::metadata::run);
+    run_module_timed!("capabilities",              checks::capabilities::run);
+    run_module_timed!("compilation",               checks::compilation::run);
+    run_module_timed!("compile_cache",             checks::compile_cache::run);
+    run_module_timed!("instantiation",             checks::instantiation::run);
+    run_module_timed!("invocation",                checks::invocation::run);
+    run_module_timed!("limits",                    checks::limits::run);
+    run_module_timed!("shared_memory",             checks::shared_memory::run);
+    run_module_timed!("cargo_component_fixture",   checks::cargo_component_fixture::run);
+    run_module_timed!("component_metadata",        checks::component_metadata::run);
+    run_module_timed!("boundary",                  checks::boundary::run);
+
+    (report, timings)
 }
