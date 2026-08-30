@@ -13,8 +13,9 @@ use async_trait::async_trait;
 
 use wasmos_runtime_api::capability::well_known::{
     WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
-    WASMOS_EPOCH_INTERRUPTION, WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS,
-    WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL,
+    WASMOS_COOPERATIVE_PREEMPTION, WASMOS_EPOCH_INTERRUPTION, WASMOS_POOLING_ALLOCATOR,
+    WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY,
+    WASMOS_SHARED_MEMORY_IMPORTS, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL,
     WASM_EXCEPTIONS, WASM_GC,
     WASM_REFERENCE_TYPES, WASM_THREADS,
 };
@@ -257,6 +258,7 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_RESOURCE_LIMITS, // Phase 6.1 — impl ResourceLimiter
         WASMOS_SHARED_MEMORY, // Phase 8e — SharedMemory::new via create_shared_memory
         WASMOS_SHARED_MEMORY_IMPORTS, // Phase 6.11 Session 4 — wire host-allocated SharedMemory to guest via Linker::define
+        WASMOS_COOPERATIVE_PREEMPTION, // Phase 6.10 D1 Session 2 — yield-import trampoline + typed-trap catch (see preemption.rs)
         //
         // Deliberately NOT declared (Phase 7 capability-honesty
         // cleanup, ADR §12):
@@ -483,6 +485,25 @@ impl Runtime for WasmtimeV48Runtime {
             &mut host_state.host_resource_types,
         )?;
 
+        // Phase 6.10 D1 Session 2 — cooperative preemption. If the
+        // caller declared a `preemption_slot` on the context,
+        // initialise the store's `preemption_slot` cell + bind the
+        // yield-import trampoline on the linker so the guest's
+        // yield-import invocations reach whatever handler
+        // `install_preemption_handler` most recently swapped in.
+        // Otherwise the two `Instance` preemption methods return
+        // `CapabilityUnavailable` (see the trait defaults in
+        // wasmos-runtime-api).
+        let preemption_yield_import: Option<(String, String)> =
+            if let Some(slot) = context.preemption_slot.as_ref() {
+                host_state.preemption_slot = Some(std::sync::Mutex::new(None));
+                let (m, n) = slot.yield_import.clone();
+                crate::preemption::wire_preemption_import(&mut linker, &m, &n)?;
+                Some((m, n))
+            } else {
+                None
+            };
+
         // Phase 6.2.d.1 wasmos-native e2e — treat any remaining
         // undefined imports as runtime traps rather than instantiate-
         // time failures. Callers that expect strict-mode behavior
@@ -620,6 +641,7 @@ impl Runtime for WasmtimeV48Runtime {
             raw: raw_instance,
             command,
             deadline_timer,
+            preemption_yield_import,
         })))
     }
 

@@ -7,6 +7,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use wasmos_runtime_api::error::MissingImportError;
+use wasmos_runtime_api::preemption::{
+    cooperative_preemption_unavailable, BoxedPreemptionHandler, PreemptionOutcome,
+};
 use wasmos_runtime_api::runtime::{ExportHandle, ExportHandleImpl, InstanceImpl, ModuleInstanceImpl};
 use wasmos_runtime_api::{CoreValue, RuntimeError, RuntimeResult, Value};
 use wasmtime::Store;
@@ -15,6 +18,7 @@ use wasmtime_wasi::p2::bindings::Command;
 
 use crate::error::internal;
 use crate::host_state::AdapterHostState;
+use crate::preemption::{swap_handler, PreemptionRequestedTrap};
 use crate::value::{value_to_wasmtime, wasmtime_to_value};
 
 /// The `WasmtimeV48Runtime`'s concrete [`InstanceImpl`]. Owns the
@@ -42,6 +46,8 @@ pub(crate) struct WasmtimeInstance {
     /// surface a MissingImport error cleanly if the guest doesn't
     /// implement the Command world.
     pub(crate) command: Option<Command>,
+    /// Phase 6.10 D1 Session 2 — see v48's identical field.
+    pub(crate) preemption_yield_import: Option<(String, String)>,
 }
 
 impl Drop for WasmtimeInstance {
@@ -104,6 +110,69 @@ impl InstanceImpl for WasmtimeInstance {
                 )
             })?;
         invoke_func(wt.func, &mut self.store, args).await
+    }
+
+    /// Phase 6.10 D1 Session 2 — see v48's identical impl.
+    async fn install_preemption_handler(
+        &mut self,
+        module: &str,
+        name: &str,
+        handler: BoxedPreemptionHandler,
+    ) -> RuntimeResult<()> {
+        let Some(expected) = self.preemption_yield_import.as_ref() else {
+            return Err(cooperative_preemption_unavailable(Vec::new()));
+        };
+        if expected.0 != module || expected.1 != name {
+            return Err(RuntimeError::msg(format!(
+                "install_preemption_handler: (module, name) = ({module:?}, {name:?}) does not \
+                 match the bound yield-import ({:?}, {:?}) declared on the ExecutionContext's \
+                 preemption_slot at instantiate time",
+                expected.0, expected.1,
+            )));
+        }
+        let Some(cell) = self.store.data().preemption_slot.as_ref() else {
+            return Err(RuntimeError::msg(
+                "install_preemption_handler: adapter bug — preemption_yield_import is Some \
+                 but AdapterHostState.preemption_slot is None",
+            ));
+        };
+        let _prev = swap_handler(cell, handler);
+        Ok(())
+    }
+
+    /// Phase 6.10 D1 Session 2 — see v48's identical impl.
+    async fn call_export_preemptible(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> RuntimeResult<PreemptionOutcome> {
+        if self.preemption_yield_import.is_none() {
+            return Err(cooperative_preemption_unavailable(Vec::new()));
+        }
+        let func = resolve_export(&self.raw, &mut self.store, name)?;
+        let mut wt_args: Vec<wasmtime::component::Val> = Vec::with_capacity(args.len());
+        for v in args {
+            wt_args.push(value_to_wasmtime(v, self.store.data_mut())?);
+        }
+        let results_len = func.ty(&self.store).results().len();
+        let mut wt_results: Vec<wasmtime::component::Val> =
+            (0..results_len).map(|_| wasmtime::component::Val::Bool(false)).collect();
+        match func.call_async(&mut self.store, &wt_args, &mut wt_results).await {
+            Ok(()) => {
+                let mut out = Vec::with_capacity(wt_results.len());
+                for v in &wt_results {
+                    out.push(wasmtime_to_value(v, self.store.data_mut())?);
+                }
+                Ok(PreemptionOutcome::Completed(out))
+            }
+            Err(e) => {
+                if e.downcast_ref::<PreemptionRequestedTrap>().is_some() {
+                    Ok(PreemptionOutcome::Preempted)
+                } else {
+                    Ok(PreemptionOutcome::Trapped(internal(e, Some("call_export_preemptible"))))
+                }
+            }
+        }
     }
 }
 

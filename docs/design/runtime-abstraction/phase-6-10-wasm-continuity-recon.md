@@ -322,17 +322,55 @@ brittle to "new conformance check for a capability the
 wasmtime adapter hasn't yet lit up" cases — this is the
 ADR §29 partial-capability model applied consistently.
 
-**Sessions 2-4 (remaining):**
-* Session 2 — wasmtime v48 + edge adapter impls
-  (~2 sessions). Yield-import binding at instantiate
-  time; typed-trap catching in `call_export_preemptible`;
-  positive-path conformance checks.
-* Session 3 — cross-adapter differential + WAMR opt-out
-  (WAMR's C API has no typed-trap catching; adapter
-  correctly returns `CapabilityUnavailable`).
-* Session 4 — wasm-continuity ships
-  `-preemption-wasmos` alongside the existing
-  `-preemption-wasmtime` (~2-3 sessions on their side).
+**Session 2 (2026-08-30) — wasmtime v48 + edge adapter impls
+LANDED.** Both wasmtime adapters now implement the primitive
+end-to-end:
+
+* `AdapterHostState.preemption_slot: Option<Mutex<Option<
+  BoxedPreemptionHandler>>>` — populated at instantiate time
+  when `context.preemption_slot` is `Some`.
+* `preemption.rs` module — `PreemptionRequestedTrap` marker
+  error + `wire_preemption_import` (binds the caller-declared
+  `(module, name)` on the component linker via
+  `linker.instance().func_wrap`; reads the store's slot; calls
+  `on_yield()`; returns Ok on `Continue`; returns a typed
+  `wasmtime::Error::new(PreemptionRequestedTrap)` on
+  `RequestFreeze`).
+* `WasmtimeInstance.install_preemption_handler` — verifies
+  the slot was set + `(module, name)` matches the bound
+  yield-import; swaps the handler into the mutex.
+* `WasmtimeInstance.call_export_preemptible` — invokes the
+  export via wasmtime's own call_async; catches
+  `wasmtime::Error` and inspects via
+  `err.downcast_ref::<PreemptionRequestedTrap>()`. Hit ->
+  `PreemptionOutcome::Preempted`; miss ->
+  `PreemptionOutcome::Trapped(err)`; success ->
+  `PreemptionOutcome::Completed(vec)`.
+* Capability declaration: both v48 + edge now declare
+  `WASMOS_COOPERATIVE_PREEMPTION`.
+
+7 integration tests per adapter validate the primitive
+end-to-end: `AlwaysContinue` yields `Completed`;
+`FreezeAfterN` yields `Preempted`; a `unreachable`-trapping
+guest yields `Trapped(err)`; a counting handler proves the
+trampoline actually fires per yield; three capability-
+negotiation negative paths (install without slot,
+call_preemptible without slot, install with wrong
+(module, name)) surface as `CapabilityUnavailable` +
+mismatch-message errors.
+
+**Sessions 3-4 (remaining):**
+* Session 3 — positive-path conformance checks in
+  `runtime/conformance/src/checks/preemption.rs`
+  (`always_continue_completes_the_guest_call`,
+  `request_freeze_yields_preempted_outcome`,
+  `non_preemption_trap_yields_trapped_outcome`) so any
+  future adapter that declares the capability is
+  cross-validated by the standard suite. Skeletons already
+  documented at the top of the module.
+* Session 4 — wasm-continuity ships `-preemption-wasmos`
+  alongside the existing `-preemption-wasmtime` (~2-3
+  sessions on their side).
 
 ## Wasmos-side follow-ups this recon flags
 

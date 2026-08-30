@@ -7,6 +7,9 @@ use async_trait::async_trait;
 use std::sync::Arc;
 
 use wasmos_runtime_api::error::MissingImportError;
+use wasmos_runtime_api::preemption::{
+    cooperative_preemption_unavailable, BoxedPreemptionHandler, PreemptionOutcome,
+};
 use wasmos_runtime_api::runtime::{ExportHandle, ExportHandleImpl, InstanceImpl, ModuleInstanceImpl};
 use wasmos_runtime_api::{CoreValue, RuntimeError, RuntimeResult, Value};
 use wasmtime::Store;
@@ -15,6 +18,7 @@ use wasmtime_wasi::p2::bindings::Command;
 
 use crate::error::internal;
 use crate::host_state::AdapterHostState;
+use crate::preemption::{swap_handler, PreemptionRequestedTrap};
 use crate::value::{value_to_wasmtime, wasmtime_to_value};
 
 /// The `WasmtimeV48Runtime`'s concrete [`InstanceImpl`]. Owns the
@@ -42,6 +46,14 @@ pub(crate) struct WasmtimeInstance {
     /// surface a MissingImport error cleanly if the guest doesn't
     /// implement the Command world.
     pub(crate) command: Option<Command>,
+    /// Phase 6.10 D1 Session 2 — the `(module, name)` yield-import
+    /// pair the adapter bound at instantiate time. `Some((m, n))`
+    /// when the caller declared a preemption slot on the
+    /// `ExecutionContext`; `None` otherwise. The two preemption
+    /// methods below check `Some(...)` matching the caller's
+    /// `install_preemption_handler(module, name, ...)` arguments
+    /// before touching the store's `preemption_slot` mutex.
+    pub(crate) preemption_yield_import: Option<(String, String)>,
 }
 
 impl Drop for WasmtimeInstance {
@@ -105,6 +117,107 @@ impl InstanceImpl for WasmtimeInstance {
             })?;
         // `func` is Copy — safe to snapshot for the async call.
         invoke_func(wt.func, &mut self.store, args).await
+    }
+
+    /// Phase 6.10 D1 Session 2 — swap `handler` into the store's
+    /// preemption cell. Verifies:
+    ///
+    ///  1. The instance was instantiated with a preemption slot
+    ///     (i.e. `context.preemption_slot` was `Some`), else
+    ///     `CapabilityUnavailable`.
+    ///  2. The `(module, name)` matches what the slot was bound
+    ///     to — mismatch is a caller bug (they'd get a silent
+    ///     no-op otherwise since the wasmtime yield-import
+    ///     binding is fixed at instantiate time). Surface as
+    ///     `CapabilityUnavailable` with the same well-known
+    ///     capability id so consumers use one error-check.
+    async fn install_preemption_handler(
+        &mut self,
+        module: &str,
+        name: &str,
+        handler: BoxedPreemptionHandler,
+    ) -> RuntimeResult<()> {
+        let Some(expected) = self.preemption_yield_import.as_ref() else {
+            // Empty available-caps list — the WamrRuntime-style
+            // "adapter doesn't support the capability" case
+            // would populate this; here the case is "adapter
+            // supports the capability but this instance wasn't
+            // preemption-enabled." Callers who want to
+            // enumerate the runtime's caps use
+            // `runtime.metadata().capabilities()`; the error's
+            // `required` field names the specific gap.
+            return Err(cooperative_preemption_unavailable(Vec::new()));
+        };
+        if expected.0 != module || expected.1 != name {
+            return Err(RuntimeError::msg(format!(
+                "install_preemption_handler: (module, name) = ({module:?}, {name:?}) does not \
+                 match the bound yield-import ({:?}, {:?}) declared on the ExecutionContext's \
+                 preemption_slot at instantiate time",
+                expected.0, expected.1,
+            )));
+        }
+        let Some(cell) = self.store.data().preemption_slot.as_ref() else {
+            // Should be unreachable — preemption_yield_import is
+            // Some iff the slot was populated at instantiate
+            // time. Belt-and-braces: fail loudly.
+            return Err(RuntimeError::msg(
+                "install_preemption_handler: adapter bug — preemption_yield_import is Some \
+                 but AdapterHostState.preemption_slot is None",
+            ));
+        };
+        let _prev = swap_handler(cell, handler);
+        Ok(())
+    }
+
+    /// Phase 6.10 D1 Session 2 — run the export normally + catch
+    /// the adapter's typed preemption trap via
+    /// `err.downcast_ref::<PreemptionRequestedTrap>()`. See the
+    /// `preemption.rs` module for the trap-injection design.
+    async fn call_export_preemptible(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> RuntimeResult<PreemptionOutcome> {
+        if self.preemption_yield_import.is_none() {
+            // Empty available-caps list — the WamrRuntime-style
+            // "adapter doesn't support the capability" case
+            // would populate this; here the case is "adapter
+            // supports the capability but this instance wasn't
+            // preemption-enabled." Callers who want to
+            // enumerate the runtime's caps use
+            // `runtime.metadata().capabilities()`; the error's
+            // `required` field names the specific gap.
+            return Err(cooperative_preemption_unavailable(Vec::new()));
+        }
+        let func = resolve_export(&self.raw, &mut self.store, name)?;
+        // Same shape as `invoke_func` but we bypass its
+        // `.map_err(internal)` — we need to inspect the raw
+        // `wasmtime::Error` for a PreemptionRequestedTrap
+        // downcast before deciding whether to surface as
+        // `Preempted` or `Trapped`.
+        let mut wt_args: Vec<wasmtime::component::Val> = Vec::with_capacity(args.len());
+        for v in args {
+            wt_args.push(value_to_wasmtime(v, self.store.data_mut())?);
+        }
+        let results_len = func.ty(&self.store).results().len();
+        let mut wt_results: Vec<wasmtime::component::Val> =
+            (0..results_len).map(|_| wasmtime::component::Val::Bool(false)).collect();
+        match func.call_async(&mut self.store, &wt_args, &mut wt_results).await {
+            Ok(()) => {
+                let mut out = Vec::with_capacity(wt_results.len());
+                for v in &wt_results {
+                    out.push(wasmtime_to_value(v, self.store.data_mut())?);
+                }
+                Ok(PreemptionOutcome::Completed(out))
+            }
+            Err(e) => {
+                if e.downcast_ref::<PreemptionRequestedTrap>().is_some() {
+                    Ok(PreemptionOutcome::Preempted)
+                } else {
+                    Ok(PreemptionOutcome::Trapped(internal(e, Some("call_export_preemptible"))))
+                }
+            }
+        }
     }
 }
 

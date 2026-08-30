@@ -49,8 +49,10 @@ eliminate. Abstraction completeness weighted higher than
 the recon's "single-consumer ABI design is fragile"
 caution — we're carrying that risk explicitly.
 
-**Session 1 of the wasmos-side build has LANDED.** The
-primitive's API surface is now live in `wasmos-runtime-api`:
+**Sessions 1 + 2 of the wasmos-side build have LANDED.**
+The primitive's API surface + both wasmtime adapter impls
+are live in `wasmos-runtime-api` +
+`wasmos-runtime-wasmtime-{v48,edge}`:
 
 * `preemption` module — `YieldDecision`,
   `PreemptionHandler`, `PreemptionOutcome`,
@@ -59,38 +61,71 @@ primitive's API surface is now live in `wasmos-runtime-api`:
   `call_export_preemptible` methods.
 * `ExecutionContext::with_preemption_slot(module, name)`
   builder.
-* New capability `wasmos:cooperative-preemption`.
-* Conformance-check module `preemption::` gating on the
-  capability.
+* New capability `wasmos:cooperative-preemption` — now
+  DECLARED on both wasmtime v48 + edge adapters.
+* Yield-import binding via `linker.instance().func_wrap`
+  at instantiate time; typed-trap catch via
+  `err.downcast_ref::<PreemptionRequestedTrap>()`; handler
+  swap post-instantiate via a per-instance `Mutex` cell.
+* 7 integration tests per wasmtime adapter (v48 + edge)
+  validate `Continue`/`Preempted`/`Trapped` outcomes +
+  three capability-negotiation negative paths + a
+  counting handler proving the trampoline fires per
+  yield.
 
-Adapter impls are next. Sessions 2-3 (wasmtime v48 + edge
-impls; positive-path conformance checks) ship on the
-wasmos side; Session 4 is your side — build
-`wasm-continuity-preemption-wasmos` alongside the existing
-`-preemption-wasmtime` crate.
+**You can start Session 4 now** — the primitive is
+ready to build against. Session 3 (positive-path
+conformance-suite checks) is a wasmos-side polish item
+that doesn't block your work.
 
 ## Coordination ask — Session 4 timing
 
-Once Sessions 2-3 land (adapter impls; you'll see the
-`wasmos:cooperative-preemption` capability declared on
-both wasmtime v48 + edge adapters), you can build
-`-preemption-wasmos` against the primitive. Estimated 2-3
-sessions on your side.
+Build `wasm-continuity-preemption-wasmos` alongside the
+existing `-preemption-wasmtime` crate. Estimated 2-3
+sessions on your side. The API surface you build against:
 
-**No hard deadline.** The wasmos-side work runs on our
-schedule; ping when you're ready to start Session 4 so we
-can flag any late API-shape adjustments before you build
-against them.
+    // instantiate with preemption enabled
+    let ctx = ExecutionContext::new()
+        .with_preemption_slot("wasm-continuity:substrate", "yield");
+    let mut inst = runtime.instantiate(&component, ctx).await?;
+
+    // install the SubstrateYieldHandler shape
+    inst.install_preemption_handler(
+        "wasm-continuity:substrate",
+        "yield",
+        my_yield_handler,   // impl PreemptionHandler
+    ).await?;
+
+    // run under preemption
+    match inst.call_export_preemptible("run", &args).await? {
+        PreemptionOutcome::Completed(vals) => ...,
+        PreemptionOutcome::Preempted => ...,     // drive freeze/thaw
+        PreemptionOutcome::Trapped(err) => ...,  // real trap
+    }
+
+`PreemptionOutcome`'s three variants map 1:1 with your
+existing `RunOutcome` shape — the migration should be a
+mechanical rewrite of your PreemptibleRunner + freeze-
+pipeline code against the wasmos types.
+
+**No hard deadline.** Ping when ready — if you surface
+any late API-shape adjustments before you build against
+them, we can address in Sessions 2/3.
 
 ## Migration bit tracker
 
   * ~~D1 vs D3 decision~~ — DONE (D1 chosen).
   * ~~Wasmos-side API surface (Session 1)~~ — DONE
     2026-08-30.
-  * Wasmos-side adapter impls (Sessions 2-3) — in
-    progress; wasmos schedule.
+  * ~~Wasmos-side wasmtime adapter impls (Session 2)~~ —
+    DONE 2026-08-30. Both v48 + edge declare
+    `wasmos:cooperative-preemption` + implement the
+    primitive end-to-end.
+  * Wasmos-side conformance positive-path checks
+    (Session 3) — pending; wasmos schedule; not blocking
+    your work.
   * Peer-side `-preemption-wasmos` crate (Session 4) —
-    pending Sessions 2-3; your schedule.
+    UNBLOCKED; your schedule.
   * Non-preemption ~69 wasmtime hits — migrate at your
     pace; the wasmos abstraction already covers all of
     them per the recon's per-crate mapping table.

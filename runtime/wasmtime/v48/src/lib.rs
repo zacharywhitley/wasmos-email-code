@@ -44,6 +44,7 @@ mod error;
 mod host_imports;
 mod host_state;
 mod instance;
+mod preemption;
 mod runtime;
 mod shared_memory;
 mod value;

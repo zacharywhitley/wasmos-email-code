@@ -99,6 +99,18 @@ pub(crate) struct AdapterHostState {
     /// component's HostImports-registered interfaces declare. Not a
     /// hot path.
     pub(crate) host_resource_types: HashMap<(String, String), u32>,
+
+    /// Phase 6.10 D1 Session 2 — cooperative-preemption handler
+    /// cell. `Some(Mutex::new(None))` when
+    /// `ExecutionContext::preemption_slot` was `Some` at
+    /// instantiate time — the yield-import trampoline reads
+    /// the mutex + calls into whatever handler
+    /// [`crate::instance::WasmtimeInstance::install_preemption_handler`]
+    /// most recently swapped in. `None` when preemption was
+    /// not enabled on this instance — the two `Instance`
+    /// preemption methods return `CapabilityUnavailable`.
+    /// See `preemption.rs`.
+    pub(crate) preemption_slot: Option<crate::preemption::PreemptionCell>,
 }
 
 impl AdapterHostState {
@@ -126,6 +138,7 @@ impl AdapterHostState {
             futures: HashMap::new(),
             streams: HashMap::new(),
             host_resource_types: HashMap::new(),
+            preemption_slot: None,
         })
     }
 

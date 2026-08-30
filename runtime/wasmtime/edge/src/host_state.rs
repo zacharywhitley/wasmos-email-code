@@ -99,6 +99,10 @@ pub(crate) struct AdapterHostState {
     /// component's HostImports-registered interfaces declare. Not a
     /// hot path.
     pub(crate) host_resource_types: HashMap<(String, String), u32>,
+
+    /// Phase 6.10 D1 Session 2 — cooperative-preemption handler
+    /// cell. See v48's identical field for the design rationale.
+    pub(crate) preemption_slot: Option<crate::preemption::PreemptionCell>,
 }
 
 impl AdapterHostState {
@@ -126,6 +130,7 @@ impl AdapterHostState {
             futures: HashMap::new(),
             streams: HashMap::new(),
             host_resource_types: HashMap::new(),
+            preemption_slot: None,
         })
     }
 
