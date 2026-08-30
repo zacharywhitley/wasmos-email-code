@@ -25,7 +25,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 postcard = { version = "1", features = ["use-std"] }
-wasmtime = "47"
+wasmtime = "48"
 anyhow = "1"
 # The Girder runtime is Tokio-based and `Runtime::call` is async, so bridging
 # to the synchronous ResourceProfile trait requires driving a future. We rely

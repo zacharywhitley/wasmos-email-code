@@ -17,7 +17,7 @@ wasm-continuity = { path = "../wasm-continuity" }
 wasm-continuity-driver = { path = "../wasm-continuity-driver" }
 wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
 wasm-continuity-instrument = { path = "../wasm-continuity-instrument" }
-wasmtime = "47"
+wasmtime = "48"
 
 [dev-dependencies]
 tempfile = "3"
