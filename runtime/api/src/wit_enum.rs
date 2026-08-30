@@ -169,6 +169,73 @@ impl WitBridge for Value {
     }
 }
 
+// ─── Container blanket impls ─────────────────────────────────
+// Phase 6.7.d.2.b. Every `T: WitBridge` composes as `Option<T>` or
+// `Vec<T>` via delegation — no per-type impl needed. `Bytes` gets
+// its own impl so consumers who want `Value::Bytes` semantics
+// (single-payload byte blob) have a distinct field type from
+// `Vec<u8>` (list-of-U8 elements).
+//
+// NOTE ON WIRE FORMAT DIVERGENCE — a struct field of type
+// `Vec<u8>` uses `Value::List(Value::U8*)` here, whereas the
+// `#[host_iface]` classifier's Vec<u8> arg/return path emits
+// `Value::Bytes`. Adapters treat both as wire-interchangeable,
+// but consumer code that distinguishes should use `Bytes` for
+// blob semantics in WitRecord fields.
+
+use bytes::Bytes;
+
+impl<T: WitBridge> WitBridge for Option<T> {
+    fn from_value(value: Value) -> RuntimeResult<Self> {
+        match value {
+            Value::Option(inner) => match inner {
+                None => Ok(None),
+                Some(boxed) => Ok(Some(T::from_value(*boxed)?)),
+            },
+            other => Err(RuntimeError::msg(format!(
+                "WitBridge<Option<T>>::from_value: expected Value::Option, got {other:?}"
+            ))),
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::Option(self.as_ref().map(|inner| Box::new(inner.to_value())))
+    }
+}
+
+impl<T: WitBridge> WitBridge for Vec<T> {
+    fn from_value(value: Value) -> RuntimeResult<Self> {
+        match value {
+            Value::List(elems) => {
+                let mut out = Vec::with_capacity(elems.len());
+                for e in elems {
+                    out.push(T::from_value(e)?);
+                }
+                Ok(out)
+            }
+            other => Err(RuntimeError::msg(format!(
+                "WitBridge<Vec<T>>::from_value: expected Value::List, got {other:?}"
+            ))),
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::List(self.iter().map(WitBridge::to_value).collect())
+    }
+}
+
+impl WitBridge for Bytes {
+    fn from_value(value: Value) -> RuntimeResult<Self> {
+        match value {
+            Value::Bytes(b) => Ok(b),
+            other => Err(RuntimeError::msg(format!(
+                "WitBridge<Bytes>::from_value: expected Value::Bytes, got {other:?}"
+            ))),
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::Bytes(self.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

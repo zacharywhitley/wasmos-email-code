@@ -1,6 +1,6 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-08-29** (Phase 6.7.d.2 landed). Consolidation of where the wasmos runtime
+**As of 2026-08-29** (Phase 6.7.d.2.b landed). Consolidation of where the wasmos runtime
 abstraction stands, what's proven, what's known-gap, and what the
 next work items are — so a future session can pick up without
 re-reading the whole Phase 6 landing chain.
@@ -52,6 +52,7 @@ wasmos's own conformance suite.
 | `#[host_iface]` one-level containers | 6.7.c | Both directions: `Option<T>`, `Vec<u8>` (→ Bytes), `Vec<primitive>` (→ List). Unblocks the ducklink bucket-B interfaces (`extension_settings`, `extension_logging`, `extension_secret`, `extension_compression`) per Phase 6.2.d.2 recon. |
 | `WitEnum` trait + `#[derive(WitEnum)]` + `#[host_iface]` auto-integration | 6.7.d.1 | Unit-variant Rust enums lift/lower against `Value::Enum(String)`; variant names auto-kebab-case with `#[wit_variant("...")]` override. `#[host_iface]` classifier falls through to `<T as WitBridge>::from_value/to_value` for unknown type names — unblocks the bulk of ducklink's enum-typed methods (Loglevel, SettingType/Scope, Capabilitykind …). |
 | `WitBridge` unified trait + `WitRecord` derive | 6.7.d.2 | Unified `WitBridge` trait (`from_value`/`to_value`); `WitEnum` + `WitRecord` become marker supertraits. New `#[derive(WitRecord)]` for named-field structs — snake_case → kebab-case field names, `#[wit_field("...")]` override. Fields lift/lower via WitBridge, so nested WitEnum-in-WitRecord and WitRecord-in-WitRecord work naturally. Blanket WitBridge impls for primitives + Value make struct fields typed. |
+| Container-type blanket WitBridge impls | 6.7.d.2.b | `impl<T: WitBridge> WitBridge for Option<T>`, `impl<T: WitBridge> WitBridge for Vec<T>` (→ `Value::List`), `impl WitBridge for Bytes` (→ `Value::Bytes`). Zero macro changes — struct fields of container types compose automatically through the derive's per-field WitBridge delegation. `Vec<u8>` as a field type uses list-of-U8 shape; consumers who want Bytes semantics use the `Bytes` newtype. |
 
 ### Architectural infrastructure
 
@@ -275,21 +276,19 @@ Ordered by user-visible value / bounded-ness:
    first. Runs on ducklink's schedule per Phase 4.6.a D3
    disposition.
 4. **Phase 6.2.e** — sqlink async migration. Similar scope.
-5. **`#[host_iface]` container-fields + variant + resource support
-   (Phase 6.7.d.2.b, 6.7.d.3, 6.7.e)** — Enums + records landed
-   at 6.7.d.1 + 6.7.d.2 via the unified `WitBridge` trait. Remaining:
-   - **6.7.d.2.b** — `Option<T>` and `Vec<T>` as WitRecord field
-     types. Currently a struct must use bare typed fields; nested
-     containers within a struct fall back to the primitive-only
-     shape. 1 session.
+5. **`#[host_iface]` variant + resource support (Phase 6.7.d.3 +
+   6.7.e)** — Enums + records + container fields all landed
+   (6.7.d.1 + 6.7.d.2 + 6.7.d.2.b) via the unified `WitBridge`
+   trait. Remaining:
    - **6.7.d.3** — tagged variant via `#[derive(WitVariant)]`.
      Rust enums with tuple/struct payloads. 1-2 sessions.
    - **6.7.e** — `Resource<T>` arg + return via ctx bridge. 1-2
      sessions.
-   Landing all three drops ducklink 6.2.d.2 cost further; enums +
-   records already unblock the majority of bucket-C methods. Not
-   blocked; consumer-side works today with `Vec<Value>` manual
-   fallback for shapes the macro doesn't cover.
+   Landing both drops ducklink 6.2.d.2 cost further; enums,
+   records, and container fields already unblock the majority of
+   bucket-C methods. Not blocked; consumer-side works today with
+   `Vec<Value>` manual fallback for variant/resource shapes the
+   macro doesn't cover.
 6. **Girder consumer-side migration** — all wasmos-side primitives
    landed (6.5, 6.5.a, 6.5.b). The migration is now the girder
    team's schedule per Phase 4.6.a G2 disposition.
