@@ -132,23 +132,28 @@ fn wamr_adapter_pub_api_has_zero_wasmtime_types() {
 }
 
 #[test]
-fn wamr_adapter_pub_api_has_zero_wamr_rust_sdk_types() {
+fn wamr_adapter_pub_api_has_zero_wamr_sdk_types() {
     // The parametric scan the Phase 6.11 recon flagged. WAMR
-    // adapters must not leak `wamr_rust_sdk` types through their
-    // public API for the same reason the LTS/edge adapters must not
-    // leak wasmtime types (ADR-0029 §27) — a leak makes every
-    // downstream consumer inherit the WAMR SDK version pin,
-    // defeating the abstraction.
+    // adapters must not leak the WAMR-side Rust binding types
+    // through their public API for the same reason the LTS/edge
+    // adapters must not leak wasmtime types (ADR-0029 §27) — a
+    // leak makes every downstream consumer inherit the SDK
+    // version pin, defeating the abstraction.
     //
-    // Session 1 has no wamr-rust-sdk dep, so this is vacuously
-    // clean. The test lands now so Sessions 2-4, which will
-    // introduce the SDK dep, land against a live guard.
+    // Session 1 had no SDK dep at all (vacuously clean). Session 2
+    // adds `wamrx` (safe wasmi-labs bindings — Session 2's recon
+    // correction over the recon's original `wamr_rust_sdk` name)
+    // behind the `wamr-sdk` feature; both prefixes are scanned
+    // here so the test locks down both the actual crate name
+    // and the recon-named alternative. `wamrx-sys` is the raw
+    // FFI dep; scan that too in case a future refactor pulls
+    // it directly.
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../wamr/src");
-    let violations =
-        scan_pub_leaks(&src, &["wamr_rust_sdk"]).expect("scan runtime/wamr/src for wamr_rust_sdk");
+    let violations = scan_pub_leaks(&src, &["wamrx", "wamrx_sys", "wamr_rust_sdk"])
+        .expect("scan runtime/wamr/src for WAMR-family SDK types");
     assert!(
         violations.is_empty(),
-        "wasmos-runtime-wamr leaks wamr_rust_sdk types in public API: {violations:?}"
+        "wasmos-runtime-wamr leaks WAMR-side SDK types in public API: {violations:?}"
     );
 }
 

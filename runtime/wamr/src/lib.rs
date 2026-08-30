@@ -11,10 +11,21 @@
 //!   async trait boundary once the SDK is wired). Deliberately does
 //!   NOT depend on `wamr-rust-sdk` so the workspace builds cleanly
 //!   without a WAMR install path validated.
-//! * **Session 2:** wire `wamr-rust-sdk` behind a feature flag for
+//! * **Session 2 (this landing, 2026-08-30):** wire `wamrx` — the
+//!   safe published Rust bindings for the WAMR fast interpreter,
+//!   from wasmi-labs — behind the `wamr-sdk` feature flag for
 //!   `compile_module` + `instantiate_module` + core-Wasm export
-//!   invocation. Declare `wasm:core-wasm` + `wasm:reference-types`
-//!   as they light up.
+//!   invocation. Feature-off retains Session-1 identical behaviour;
+//!   feature-on declares `wasm:core-wasm` + `wasm:reference-types`
+//!   + `wasm:bulk-memory` (the wamrx defaults) alongside
+//!   `wasmos:async`. Executes via a dedicated OS worker thread
+//!   because `wamrx` types are `!Send` — see `sdk.rs`.
+//!
+//! **Recon correction:** the Phase 6.11 recon named the WAMR
+//! Rust crate as `wamr-rust-sdk` (a Bytecode Alliance GitHub
+//! repo, not published to crates.io). The published,
+//! crates.io-resolvable crate is `wamrx` from wasmi-labs, which
+//! this adapter uses.
 //! * **Session 3:** wire `CoreImports` via WAMR's host-import
 //!   registration API. Guest calls to imported functions dispatch
 //!   back to Rust-side `CoreImportFn::call` handlers via
@@ -36,11 +47,16 @@
 //!   need the CM guard on
 //!   `runtime.metadata().capabilities().contains(&WASM_COMPONENT_MODEL)`
 //!   at construction time.
-//! * The async surface is satisfied by wrapping WAMR's sync calls in
-//!   `tokio::task::spawn_blocking` at the trait boundary — see the
-//!   "sync adapter behind async trait" section in `ADAPTER_GUIDE.md`
-//!   for the boilerplate + host-import reentrancy warning. Session 1
-//!   has no WAMR calls to wrap yet, so no `tokio` dep either.
+//! * The async surface is satisfied by owning a dedicated OS worker
+//!   thread that carries the wamrx state; async trait methods route
+//!   through a `std::sync::mpsc` command channel and receive
+//!   responses via `tokio::sync::oneshot`. This differs from the
+//!   Phase 6.11 recon's original `spawn_blocking` proposal — the
+//!   recon missed that `wamrx::Engine` / `Module` / `Instance` are
+//!   `!Send` by design (Rc-enforced), so `spawn_blocking`'s Send
+//!   closure bound rejects them. Same net effect (one thread hop
+//!   per call) but honours wamrx's threading contract. See
+//!   `sdk.rs` for the implementation.
 
 #![deny(missing_docs)]
 #![warn(rust_2018_idioms)]
@@ -52,6 +68,8 @@ use async_trait::async_trait;
 use wasmos_runtime_api::capability::well_known::{
     WASMOS_ASYNC, WASMOS_SHARED_MEMORY, WASM_COMPONENT_MODEL,
 };
+#[cfg(feature = "wamr-sdk")]
+use wasmos_runtime_api::capability::well_known::{WASM_BULK_MEMORY, WASM_REFERENCE_TYPES};
 use wasmos_runtime_api::{
     CapabilityId, CompileOptions, CompiledComponent, CompiledModule, ComponentSource,
     ExecutionContext, Instance, ModuleInstance, Runtime, RuntimeApiVersion,
@@ -59,6 +77,9 @@ use wasmos_runtime_api::{
     SharedMemory, SharedMemoryDescriptor,
 };
 use wasmos_runtime_api::error::CapabilityError;
+
+#[cfg(feature = "wamr-sdk")]
+mod sdk;
 
 /// The WAMR adapter's `Runtime` implementation.
 ///
@@ -74,37 +95,73 @@ use wasmos_runtime_api::error::CapabilityError;
 #[derive(Debug)]
 pub struct WamrRuntime {
     metadata: RuntimeMetadata,
+    #[cfg(feature = "wamr-sdk")]
+    worker: sdk::WorkerHandle,
 }
 
 impl WamrRuntime {
     /// Construct a WAMR adapter instance.
     ///
-    /// The Session-1 skeleton takes no configuration — every method
-    /// that would touch WAMR returns `CapabilityUnavailable` without
-    /// making any WAMR call. Session 2+ will layer a
-    /// `WamrRuntime::new_with_config(WamrConfig)` on top for actual
-    /// WAMR tuning (interpreter/AOT mode, heap sizes, thread caps).
+    /// With the default features (no `wamr-sdk`), returns a
+    /// skeleton whose every capability-gated method returns
+    /// [`RuntimeError::CapabilityUnavailable`]. With `wamr-sdk`
+    /// enabled, spawns a dedicated worker thread that initialises
+    /// the `wamrx::Engine`; if engine init fails, `new` panics
+    /// (see [`Self::try_new`] for the fallible variant that the
+    /// SDK path should prefer in production).
+    ///
+    /// The Session-2 landing keeps `new()` infallible for
+    /// backward-compat with Session 1's tests; `try_new()`
+    /// carries the fallible SDK-init path.
     pub fn new() -> Self {
+        #[cfg(feature = "wamr-sdk")]
+        {
+            Self::try_new().expect("wamr engine init")
+        }
+        #[cfg(not(feature = "wamr-sdk"))]
+        {
+            Self::new_skeleton()
+        }
+    }
+
+    /// Fallible construction — returns any WAMR-init error rather
+    /// than panicking. Only meaningful when the `wamr-sdk` feature
+    /// is on; the skeleton path is infallible.
+    pub fn try_new() -> RuntimeResult<Self> {
+        #[cfg(feature = "wamr-sdk")]
+        {
+            let worker = sdk::WorkerHandle::spawn()?;
+            Ok(Self {
+                metadata: Self::sdk_metadata(),
+                worker,
+            })
+        }
+        #[cfg(not(feature = "wamr-sdk"))]
+        {
+            Ok(Self::new_skeleton())
+        }
+    }
+
+    /// Skeleton constructor — only compiled when `wamr-sdk` is
+    /// off. Feature-on builds route through `try_new()` and never
+    /// reach here.
+    #[cfg(not(feature = "wamr-sdk"))]
+    fn new_skeleton() -> Self {
         let mut caps = RuntimeCapabilities::new();
         // The intersection the recon called out: WAMR is sync-only,
-        // but the adapter satisfies the async surface via
-        // spawn_blocking at the trait boundary once WAMR calls exist
-        // to wrap. Declaring async up-front lets consumers who
-        // require it accept this adapter at construction time.
+        // but the adapter satisfies the async surface via a
+        // worker-thread hop once WAMR calls exist to route.
+        // Declaring async up-front lets consumers who require it
+        // accept this adapter at construction time.
         caps.insert(WASMOS_ASYNC);
-        // Every other capability is deliberately absent for
-        // Session 1. Session 2 adds core-Wasm; Session 4 adds
-        // shared-memory. Component-model is out of MVP scope
-        // (path B — a layered CM interpreter on WAMR core — is a
-        // months-scale project deferred until a consumer asks;
-        // see the recon).
+        // Every other capability is deliberately absent for the
+        // Session-1 default. Session 2 lights up wasm:core-wasm +
+        // wasm:reference-types + wasm:bulk-memory when the
+        // `wamr-sdk` feature is on (see `sdk_metadata`).
         Self {
             metadata: RuntimeMetadata {
                 api_version: RuntimeApiVersion::new(1),
                 implementation: Cow::Borrowed("wamr"),
-                // Session-1 skeleton has no SDK dep and no runtime
-                // version to report. Session 2 will replace with
-                // the wamr-rust-sdk semver once the dep lands.
                 implementation_version: Cow::Borrowed("0.0.0-skeleton"),
                 channel: RuntimeChannel::Dev,
                 capabilities: caps,
@@ -116,9 +173,36 @@ impl WamrRuntime {
         }
     }
 
+    /// Metadata reported when the `wamr-sdk` feature is on. Adds
+    /// the core-Wasm capability + the two proposals wamrx's
+    /// default features enable (`bulk-memory`, `reference-types`).
+    #[cfg(feature = "wamr-sdk")]
+    fn sdk_metadata() -> RuntimeMetadata {
+        let mut caps = RuntimeCapabilities::new();
+        caps.insert(WASMOS_ASYNC);
+        caps.insert(CapabilityId::from("wasm:core-wasm"));
+        caps.insert(WASM_REFERENCE_TYPES);
+        caps.insert(WASM_BULK_MEMORY);
+        RuntimeMetadata {
+            api_version: RuntimeApiVersion::new(1),
+            implementation: Cow::Borrowed("wamr"),
+            // Version reported = the `wamrx` crate semver — that
+            // pins both the Rust binding AND the WAMR C library
+            // it builds. Change this when wamrx's version pin
+            // bumps.
+            implementation_version: Cow::Borrowed(concat!("wamrx ", "0.3")),
+            channel: RuntimeChannel::Dev,
+            capabilities: caps,
+            adapter: Cow::Borrowed(concat!(
+                "wasmos-runtime-wamr ",
+                env!("CARGO_PKG_VERSION"),
+                " (wamrx)",
+            )),
+        }
+    }
+
     /// Helper: build a `CapabilityUnavailable` error against the
-    /// current metadata's capability set. Session-1 methods all
-    /// return via this so the diagnostic surface is consistent.
+    /// current metadata's capability set.
     fn unavailable(&self, required: CapabilityId) -> RuntimeError {
         RuntimeError::CapabilityUnavailable(CapabilityError::new(
             required,
@@ -132,6 +216,7 @@ impl Default for WamrRuntime {
         Self::new()
     }
 }
+
 
 #[async_trait]
 impl Runtime for WamrRuntime {
@@ -152,15 +237,24 @@ impl Runtime for WamrRuntime {
 
     async fn compile_module(
         &self,
-        _source: ComponentSource,
+        source: ComponentSource,
         _options: CompileOptions,
     ) -> RuntimeResult<CompiledModule> {
-        // Session 2 wires this to `wamr_rust_sdk::Module::from_bytes`
-        // + `spawn_blocking`. Until then, the intersection cap set
-        // does NOT include core-Wasm and this method returns
-        // unavailable naming the same string the future Session 2
-        // capability declaration will add.
-        Err(self.unavailable(CapabilityId::from("wasm:core-wasm")))
+        #[cfg(feature = "wamr-sdk")]
+        {
+            // `_options.cache_hint` is ignored — Session 2 does
+            // not model an on-disk cache (WAMR AOT artefacts have
+            // their own format; Session 4+ decides how / if to
+            // wire it).
+            let _ = _options;
+            sdk::wamr_compile_module(&self.worker, source).await
+        }
+        #[cfg(not(feature = "wamr-sdk"))]
+        {
+            let _ = source;
+            let _ = _options;
+            Err(self.unavailable(CapabilityId::from("wasm:core-wasm")))
+        }
     }
 
     async fn instantiate(
@@ -179,12 +273,25 @@ impl Runtime for WamrRuntime {
 
     async fn instantiate_module(
         &self,
-        _module: &CompiledModule,
+        module: &CompiledModule,
         _context: ExecutionContext,
     ) -> RuntimeResult<ModuleInstance> {
-        // Session 2 wires this to `Instance::new(&module, ...)` +
-        // spawn_blocking. Session 3 adds CoreImports binding.
-        Err(self.unavailable(CapabilityId::from("wasm:core-wasm")))
+        #[cfg(feature = "wamr-sdk")]
+        {
+            // `_context.core_imports` is Session-3 scope. This
+            // slice supports import-free modules only — matches
+            // the Phase 6.5 first-slice semantics on the
+            // wasmtime side and passes any conformance check
+            // that doesn't declare imports.
+            let _ = _context;
+            sdk::wamr_instantiate_module(&self.worker, module).await
+        }
+        #[cfg(not(feature = "wamr-sdk"))]
+        {
+            let _ = module;
+            let _ = _context;
+            Err(self.unavailable(CapabilityId::from("wasm:core-wasm")))
+        }
     }
 
     async fn create_shared_memory(
@@ -207,7 +314,7 @@ mod tests {
     use wasmos_runtime_api::Bytes;
 
     #[test]
-    fn skeleton_reports_wamr_identity() {
+    fn identity_reports_wamr() {
         let rt = WamrRuntime::new();
         let md = rt.metadata();
         assert_eq!(md.implementation, "wamr");
@@ -215,29 +322,41 @@ mod tests {
         assert!(md.adapter.starts_with("wasmos-runtime-wamr "));
     }
 
+    /// With `wamr-sdk` OFF: only `wasmos:async` is claimed.
+    #[cfg(not(feature = "wamr-sdk"))]
     #[test]
     fn skeleton_intersection_capability_set_is_only_async() {
         let rt = WamrRuntime::new();
         let caps = rt.metadata().capabilities();
-        // The one capability the skeleton claims — satisfied via
-        // spawn_blocking wrapping at the trait boundary once
-        // Session 2 introduces real WAMR calls to wrap.
         assert!(caps.contains(&WASMOS_ASYNC));
-        // Explicitly ABSENT: the four capabilities the recon
-        // named as "not until Session N".
         assert!(!caps.contains(&WASM_COMPONENT_MODEL));
         assert!(!caps.contains(&WASMOS_SHARED_MEMORY));
         assert!(!caps.contains(&CapabilityId::from("wasm:core-wasm")));
         assert!(!caps.contains(&CapabilityId::from("wasmos:fuel")));
-        // Skeleton claims one capability; anything more is a
-        // regression against the Session-1 declaration and a
-        // signal to update this assertion when a future session
-        // lights up more.
         assert_eq!(caps.len(), 1, "skeleton should claim exactly one cap; got: {caps:?}");
     }
 
+    /// With `wamr-sdk` ON: also claims `wasm:core-wasm` +
+    /// `wasm:reference-types` + `wasm:bulk-memory` (wamrx
+    /// defaults); still no CM, no shared-memory.
+    #[cfg(feature = "wamr-sdk")]
+    #[test]
+    fn sdk_capability_set_declares_core_wasm() {
+        let rt = WamrRuntime::new();
+        let caps = rt.metadata().capabilities();
+        assert!(caps.contains(&WASMOS_ASYNC));
+        assert!(caps.contains(&CapabilityId::from("wasm:core-wasm")));
+        assert!(caps.contains(&WASM_REFERENCE_TYPES));
+        assert!(caps.contains(&WASM_BULK_MEMORY));
+        assert!(!caps.contains(&WASM_COMPONENT_MODEL));
+        assert!(!caps.contains(&WASMOS_SHARED_MEMORY));
+    }
+
     #[tokio::test]
-    async fn skeleton_compile_component_reports_missing_cm() {
+    async fn compile_component_reports_missing_cm() {
+        // CM capability is out of MVP scope at BOTH feature states —
+        // Path A of the recon keeps component-model unavailable
+        // for the WAMR adapter regardless of `wamr-sdk`.
         let rt = WamrRuntime::new();
         let err = rt
             .compile_component(
@@ -245,7 +364,7 @@ mod tests {
                 CompileOptions::default(),
             )
             .await
-            .expect_err("skeleton should always fail compile_component");
+            .expect_err("compile_component should always fail on wamr");
         match err {
             RuntimeError::CapabilityUnavailable(ce) => {
                 assert_eq!(ce.required, WASM_COMPONENT_MODEL);
@@ -254,6 +373,9 @@ mod tests {
         }
     }
 
+    /// With `wamr-sdk` OFF: compile_module still returns
+    /// CapabilityUnavailable naming `wasm:core-wasm`.
+    #[cfg(not(feature = "wamr-sdk"))]
     #[tokio::test]
     async fn skeleton_compile_module_reports_missing_core_wasm() {
         let rt = WamrRuntime::new();
@@ -263,7 +385,7 @@ mod tests {
                 CompileOptions::default(),
             )
             .await
-            .expect_err("skeleton should always fail compile_module");
+            .expect_err("skeleton compile_module should always fail");
         match err {
             RuntimeError::CapabilityUnavailable(ce) => {
                 assert_eq!(ce.required.as_str(), "wasm:core-wasm");
@@ -272,13 +394,86 @@ mod tests {
         }
     }
 
+    /// With `wamr-sdk` ON: compile_module + instantiate_module +
+    /// call_function walk a real WAMR guest end-to-end.
+    /// Import-free `add(i32, i32) -> i32` — smallest workload
+    /// that exercises the full compile → instantiate → call
+    /// path (matches the Phase 6.5 first-slice import-free
+    /// scope on the wasmtime side).
+    #[cfg(feature = "wamr-sdk")]
     #[tokio::test]
-    async fn skeleton_create_shared_memory_reports_missing_cap() {
+    async fn sdk_add_module_end_to_end() {
+        use wasmos_runtime_api::CoreValue;
+
+        let rt = WamrRuntime::new();
+        let wat = r#"
+            (module
+              (func (export "add") (param i32 i32) (result i32)
+                local.get 0
+                local.get 1
+                i32.add))
+        "#;
+        let wasm_bytes: Vec<u8> = wat::parse_str(wat).expect("wat parse");
+        let compiled = rt
+            .compile_module(
+                ComponentSource::Bytes {
+                    bytes: Bytes::from(wasm_bytes),
+                    name: Some("add".to_string()),
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile_module");
+        assert_eq!(compiled.name(), "add");
+        let mut instance = rt
+            .instantiate_module(&compiled, ExecutionContext::new())
+            .await
+            .expect("instantiate_module");
+        let out = instance
+            .call_function("add", &[CoreValue::I32(2), CoreValue::I32(3)])
+            .await
+            .expect("call add(2,3)");
+        assert_eq!(out, vec![CoreValue::I32(5)]);
+    }
+
+    /// With `wamr-sdk` ON: missing export reports the expected
+    /// error taxonomy — RuntimeError::Internal with a WAMR-flavour
+    /// message. (Explicitly not RuntimeError::MissingImport because
+    /// wamrx maps FuncNotFound to an internal string, and Session 2
+    /// does not attempt a taxonomy remap — Session 5/6 polish.)
+    #[cfg(feature = "wamr-sdk")]
+    #[tokio::test]
+    async fn sdk_missing_export_reports_wamr_flavour_error() {
+        let rt = WamrRuntime::new();
+        let wat = r#"(module (func (export "present") (result i32) i32.const 1))"#;
+        let bytes: Vec<u8> = wat::parse_str(wat).expect("wat");
+        let compiled = rt
+            .compile_module(
+                ComponentSource::Bytes { bytes: Bytes::from(bytes), name: None },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile");
+        let mut instance = rt
+            .instantiate_module(&compiled, ExecutionContext::new())
+            .await
+            .expect("instantiate");
+        let err = instance
+            .call_function("absent", &[])
+            .await
+            .expect_err("call absent should fail");
+        // The message carries WAMR's own diagnostic prefix.
+        let s = err.to_string();
+        assert!(s.contains("wamr export not found") || s.contains("absent"), "got: {s}");
+    }
+
+    #[tokio::test]
+    async fn create_shared_memory_reports_missing_cap() {
         let rt = WamrRuntime::new();
         let err = rt
             .create_shared_memory(SharedMemoryDescriptor::new(1, 1))
             .await
-            .expect_err("skeleton should always fail create_shared_memory");
+            .expect_err("create_shared_memory should always fail on wamr");
         match err {
             RuntimeError::CapabilityUnavailable(ce) => {
                 assert_eq!(ce.required, WASMOS_SHARED_MEMORY);
@@ -288,8 +483,8 @@ mod tests {
     }
 
     /// Tiny helper: some `ComponentSource::Bytes` value for
-    /// invocation tests. The skeleton never actually looks at the
-    /// bytes; any non-empty payload is fine.
+    /// negative-path tests. Never actually loaded because those
+    /// tests fail before touching the payload.
     fn bytes_stub() -> Bytes {
         Bytes::from_static(b"\x00asm\x01\x00\x00\x00")
     }

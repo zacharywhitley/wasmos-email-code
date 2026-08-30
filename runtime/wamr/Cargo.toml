@@ -23,26 +23,66 @@ name       = "wasmos_runtime_wamr"
 path       = "src/lib.rs"
 crate-type = ["rlib"]
 
+[features]
+# Session 1 default: no external runtime dep, every capability-gated
+# method returns CapabilityUnavailable. The workspace builds cleanly
+# on any workstation regardless of whether WAMR is installed.
+default = []
+
+# Session 2 feature: pull `wamrx` (safe Rust bindings to the WAMR
+# fast interpreter, wasmi-labs/wamrx) + wire compile_module +
+# instantiate_module against it. Off by default so the workspace
+# stays buildable on workstations that lack the C toolchain +
+# CMake `wamrx-sys` needs to build the WAMR C library.
+#
+# CRATE-NAME CORRECTION (Phase 6.11 recon vs execution): the recon
+# named the SDK as `wamr-rust-sdk` (a Bytecode Alliance GitHub
+# repo, not published to crates.io). The published, crates.io-
+# resolvable Rust binding is `wamrx` from wasmi-labs. Execution
+# uses `wamrx` for the same reason the wasmtime adapters use
+# published wasmtime crates: workspace-consumable + version-
+# pinnable + no git-submodule dance. Recon amended accordingly.
+wamr-sdk = ["dep:wamrx", "dep:tokio"]
+
 [dependencies]
 # The runtime-independent execution contract. WAMR adapter translates
-# wasmos-runtime-api operations into WAMR operations (in Session 2+).
+# wasmos-runtime-api operations into WAMR operations (Session 2+).
 wasmos-runtime-api = { workspace = true }
 
-# `async-trait` because the Runtime trait uses it. Session 2+ will
-# add `tokio` (for spawn_blocking wrapping sync WAMR calls) once the
-# adapter starts making WAMR calls; a skeleton whose every method
-# returns CapabilityUnavailable does not need tokio yet.
+# `async-trait` because the Runtime trait uses it.
 async-trait = "0.1"
 
-# Session 1 explicitly does NOT depend on `wamr-rust-sdk`. The recon
-# (phase-6-11-wamr-adapter-recon.md) flagged that adding a workspace
-# member that fails to build cleanly (no wamr-rust-sdk resolution
-# attempted, no C-side WAMR install path validated) risks breaking
-# CI. Session 2 introduces the SDK dep behind a feature flag once
-# the compile_module + instantiate_module wiring is ready.
+# Session 2 optional dep: safe Rust bindings to the WAMR fast
+# interpreter. Pulled ONLY when the `wamr-sdk` feature is enabled;
+# otherwise the workspace-default build is Session-1 identical.
+# Default features (bulk-memory + reference-types) match what
+# `wamrx-sys` builds by default — the two core-Wasm proposals every
+# realistic guest uses.
+wamrx = { version = "0.3", optional = true }
+
+# Session 2 optional dep: `tokio::sync::oneshot` transports responses
+# from the WAMR worker thread back to the async caller.
+#
+# The recon's Gap 2 originally proposed wrapping sync WAMR calls in
+# `tokio::task::spawn_blocking`. Execution surfaced a real gap the
+# recon missed: `wamrx::Engine` / `Module` / `Instance` are `!Send`
+# by design (WAMR is single-threaded per runtime, and wamrx enforces
+# it structurally via `Rc<...>`). `spawn_blocking` needs a `Send`
+# closure, so the recon's original wiring doesn't compile.
+#
+# Actual Session-2 architecture: a dedicated OS worker thread per
+# `WamrRuntime` owns the wamrx state; async trait methods route
+# through an `std::sync::mpsc` command channel; the worker responds
+# via `tokio::sync::oneshot`. Same net effect as spawn_blocking (one
+# thread hop per call) but honours wamrx's `!Send` types. See
+# `sdk.rs` and `phase-6-11-wamr-adapter-recon.md`.
+tokio = { workspace = true, features = ["sync"], optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }
+# Only needed by the `wamr-sdk`-gated end-to-end tests; harmless
+# to declare unconditionally (dev-deps are not published).
+wat = { workspace = true }
 
 [lints]
 workspace = true

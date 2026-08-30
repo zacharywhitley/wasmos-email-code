@@ -5,10 +5,19 @@ wasmos-side follow-ups the recon flagged (the "sync adapter
 behind async trait" section in `ADAPTER_GUIDE.md`, and the
 generalisation of the pub-API scanner in `runtime/dep-check/`)
 have LANDED — a WAMR MVP requires zero further wasmos-side
-changes. **Session 1 of the MVP execution has LANDED** as the
-`runtime/wamr/` skeleton crate (2026-08-30) — see the
-"Session 1: skeleton crate — LANDED" section below.
-Sessions 2-6 remain the pending execution workstream.
+changes. **Sessions 1 + 2 of the MVP execution have LANDED**
+as the `runtime/wamr/` crate (2026-08-30):
+* Session 1 — skeleton (`WamrRuntime` + `CapabilityUnavailable`
+  from every gated method); see "Session 1: skeleton crate —
+  LANDED" below.
+* Session 2 — real wamrx wiring behind the `wamr-sdk` feature
+  flag for `compile_module` + `instantiate_module` +
+  `call_function` end-to-end; see "Session 2: real wamrx
+  wiring — LANDED" below. **The Session 2 landing surfaced two
+  real corrections to the recon** — the SDK crate name and the
+  Gap 2 threading assumption — documented in that section.
+
+Sessions 3-6 remain the pending execution workstream.
 
 Related:
 - `ADR-0029-runtime-abstraction-wasmtime-versioning.md` §7.1 —
@@ -212,17 +221,64 @@ wasmtime variant) with:
   of the parametric `scan_pub_leaks` from the recon's
   dep-check follow-up.
 
-**Session 2: core-Wasm compilation + instantiation.**
-Implement `compile_module` +
-`instantiate_module` for the core-Wasm path. Guest export
-lookup + `call_function` with `CoreValue` marshalling. All the
-Phase 6.5 conformance checks for core modules should pass.
+**Session 2: real wamrx wiring — LANDED 2026-08-30.**
+Behind an off-by-default `wamr-sdk` cargo feature (default
+build stays Session-1 identical): `compile_module` +
+`instantiate_module` + `ModuleInstanceImpl::call_function`
+routed through a dedicated OS worker thread that owns the
+`wamrx::Engine` + all derived Modules + Instances. Guest
+`add(2,3) → 5` runs end-to-end via inline WAT + real WAMR
+interpreter; missing-export path validated.
 
-**Session 3: `CoreImports` binding.** Wire the Phase 6.5.a
-core-import primitive into WAMR's host-import registration
-API. Guest calls to imported functions dispatch back to
-Rust-side `CoreImportFn::call` handlers via spawn_blocking.
-Phase 6.5.a conformance checks pass.
+**Recon correction 1 — SDK crate name.** The recon named the
+WAMR Rust crate as `wamr-rust-sdk` (a Bytecode Alliance
+GitHub repo, not published to crates.io). The published,
+crates.io-resolvable crate is `wamrx` (safe wasmi-labs
+bindings) + its `wamrx-sys` FFI companion. Session 2 uses
+`wamrx = "0.3"` — same architectural fit as wasmtime crates
+(workspace-consumable + version-pinnable + no
+git-submodule dance).
+
+**Recon correction 2 — Gap 2 (`!Send` types).** The recon
+proposed wrapping sync WAMR calls in
+`tokio::task::spawn_blocking` at the async trait boundary.
+Execution surfaced that `wamrx::Engine` / `Module` /
+`Instance` are all `!Send` and `!Sync` — WAMR is
+single-threaded per runtime, and wamrx enforces it
+structurally via `Rc<...>`. `spawn_blocking` needs a `Send`
+closure so that recipe won't compile. The corrected
+architecture: each `WamrRuntime` spawns a dedicated OS
+worker thread that owns every wamrx handle; async trait
+methods route through a `std::sync::mpsc` command channel
+and receive responses via `tokio::sync::oneshot`. Same net
+effect as `spawn_blocking` (one thread hop per call) but
+honours wamrx's threading contract. See
+`runtime/wamr/src/sdk.rs` for the ~350 line implementation.
+
+**Session 2 test coverage:**
+* 5 skeleton tests (SDK-off; identity + capability set + all
+  four `CapabilityUnavailable` paths).
+* 3 SDK-on tests: `sdk_capability_set_declares_core_wasm`,
+  `sdk_add_module_end_to_end` (compile → instantiate →
+  call), `sdk_missing_export_reports_wamr_flavour_error`
+  (error path).
+* dep-check parametric scan renamed to reflect the actual
+  crate: `wamr_adapter_pub_api_has_zero_wamr_sdk_types`
+  now checks `["wamrx", "wamrx_sys", "wamr_rust_sdk"]`.
+
+**Session 3: `CoreImports` binding — PENDING.** Wire the
+Phase 6.5.a core-import primitive into wamrx's
+`Linker::define_func` API. The Session 2 landing surfaced
+that this session has a genuine complexity spike over
+Sessions 1-2: `CoreImportFn::call` is async, but
+`Linker::define_func` takes a sync `Fn(&[Val], &mut [Val])`
+closure that runs on the WAMR worker thread during a
+synchronous instantiate/call. Bridging requires either
+(a) `Handle::block_on` inside the closure back into the
+tokio runtime (the ADAPTER_GUIDE-documented pattern; carries
+the current-thread-runtime deadlock warning), or (b) a
+second channel + response oneshot for each host-call
+dispatch. Session 3 is a full session on its own.
 
 **Session 4: shared memory.** WAMR supports shared-memory
 imports (wasm-threads); wire Phase 6.5.b's `SharedMemoryImports`
