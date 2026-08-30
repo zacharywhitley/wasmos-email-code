@@ -20,7 +20,7 @@ conformance + differential serve the full compile → instantiate →
 invoke lifecycle. Proven end-to-end against a real consumer
 workload (datalink-dynlink v0.2.0 via ducklink's
 compose_dynlink_dlopen test) and mirrored in wasmos's own
-conformance suite (55 checks + 169 api-crate tests + 24
+conformance suite (55 checks + 178 api-crate tests + 24
 macro-crate unit tests, all green).
 
 Every remaining task is either (a) publish-related (blocked on
@@ -117,7 +117,7 @@ boilerplate.
 | `#[host_iface]` typed returns | 6.7.a | `RuntimeResult<T>` for T ∈ {`Vec<Value>`, `()`, `Value`, primitives} — auto-wrap |
 | `#[host_iface]` typed args | 6.7.b | Per-position lift from `Vec<Value>` with arity + variant-mismatch errors naming method/index |
 | `#[host_iface]` one-level containers | 6.7.c | Both directions: `Option<T>`, `Vec<u8>` (→ Bytes), `Vec<primitive>` (→ List) |
-| `WitBridge` unified trait | 6.7.d.2 | The base bridge (`from_value`/`to_value`); WitEnum/WitRecord/WitVariant are marker supertraits above it. Blanket impls for primitives, `Value`, `()` (→ `Value::Unit`), `Option<T>`, `Vec<T>`, `Bytes`, Rust tuples `(A, B, …)` arities 2-6 (→ `Value::Tuple`), and `Result<T, E>` (→ `Value::Result`; `Ok(None)`/`Err(None)` wire shape lifts via `Value::Unit` indirection when the corresponding T/E is `()`) |
+| `WitBridge` unified trait | 6.7.d.2 | The base bridge (`from_value`/`to_value`); WitEnum/WitRecord/WitVariant/WitFlags are marker supertraits above it. Blanket impls for primitives, `Value`, `()` (→ `Value::Unit`), `Option<T>`, `Vec<T>`, `Bytes`, Rust tuples `(A, B, …)` arities 2-6 (→ `Value::Tuple`), `Result<T, E>` (→ `Value::Result`; `Ok(None)`/`Err(None)` wire shape lifts via `Value::Unit` indirection when the corresponding T/E is `()`), `HashMap<K, V>` + `BTreeMap<K, V>` (→ `Value::Map`; BTreeMap gives diff-stable sorted wire order) |
 | `WitEnum` trait + `#[derive]` | 6.7.d.1 | Unit-variant Rust enums ↔ `Value::Enum(String)`; PascalCase→kebab-case + `#[wit_variant("...")]` override |
 | `WitRecord` trait + `#[derive]` | 6.7.d.2 | Named-field structs ↔ `Value::Record`; snake_case→kebab-case + `#[wit_field("...")]` override |
 | `WitVariant` trait + `#[derive]` | 6.7.d.3 | Rust enums with payloaded cases ↔ `Value::Variant`; unit + single-tuple + named-field case shapes |
@@ -167,7 +167,7 @@ calls). Distinct code path from the component-model tier.
 
 Four layers of proof:
 
-1. **API-crate tests** — 169 pass, including the WitBridge
+1. **API-crate tests** — 178 pass, including the WitBridge
    derives (WitEnum + WitRecord + WitVariant + HostResourceType)
    and their `#[host_iface]` integration. Run under
    `cargo test -p wasmos-runtime-api`.

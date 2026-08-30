@@ -385,6 +385,89 @@ impl_wit_bridge_tuple!(4, A 0, B 1, C 2, D 3);
 impl_wit_bridge_tuple!(5, A 0, B 1, C 2, D 3, E 4);
 impl_wit_bridge_tuple!(6, A 0, B 1, C 2, D 3, E 4, F 5);
 
+// ─── Map blanket impls (HashMap + BTreeMap) ──────────────────
+// Both container types map to `Value::Map(Vec<(Value, Value)>)`.
+// HashMap for common use (hash-based, faster access); BTreeMap
+// for consumers wanting diff-stable wire order (iteration is
+// key-sorted).
+//
+// WIT `map<K, V>` says key uniqueness is a WIT-type-check
+// concern, not enforced at the value level — a wire Value::Map
+// carrying duplicate keys lifts into the map's last-key-wins
+// semantics (both HashMap::insert and BTreeMap::insert
+// overwrite prior entries). Adapters may reject duplicate keys
+// higher up if the WIT type-check does.
+//
+// K bounds:
+//   * HashMap requires `K: Hash + Eq` — the standard bound.
+//   * BTreeMap requires `K: Ord`.
+// Both further require `K: WitBridge` for the per-key lift/
+// lower. Common K types (String, primitives) satisfy both.
+
+use std::collections::{BTreeMap, HashMap};
+use std::hash::Hash;
+
+impl<K, V> WitBridge for HashMap<K, V>
+where
+    K: WitBridge + Hash + Eq,
+    V: WitBridge,
+{
+    fn from_value(value: Value) -> RuntimeResult<Self> {
+        match value {
+            Value::Map(pairs) => {
+                let mut out = HashMap::with_capacity(pairs.len());
+                for (kv, vv) in pairs {
+                    let k = K::from_value(kv).map_err(|e| RuntimeError::msg(format!(
+                        "WitBridge<HashMap<K, V>>::from_value: key: {e}"
+                    )))?;
+                    let v = V::from_value(vv).map_err(|e| RuntimeError::msg(format!(
+                        "WitBridge<HashMap<K, V>>::from_value: value: {e}"
+                    )))?;
+                    out.insert(k, v);
+                }
+                Ok(out)
+            }
+            other => Err(RuntimeError::msg(format!(
+                "WitBridge<HashMap<K, V>>::from_value: expected Value::Map, got {other:?}"
+            ))),
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::Map(self.iter().map(|(k, v)| (k.to_value(), v.to_value())).collect())
+    }
+}
+
+impl<K, V> WitBridge for BTreeMap<K, V>
+where
+    K: WitBridge + Ord,
+    V: WitBridge,
+{
+    fn from_value(value: Value) -> RuntimeResult<Self> {
+        match value {
+            Value::Map(pairs) => {
+                let mut out = BTreeMap::new();
+                for (kv, vv) in pairs {
+                    let k = K::from_value(kv).map_err(|e| RuntimeError::msg(format!(
+                        "WitBridge<BTreeMap<K, V>>::from_value: key: {e}"
+                    )))?;
+                    let v = V::from_value(vv).map_err(|e| RuntimeError::msg(format!(
+                        "WitBridge<BTreeMap<K, V>>::from_value: value: {e}"
+                    )))?;
+                    out.insert(k, v);
+                }
+                Ok(out)
+            }
+            other => Err(RuntimeError::msg(format!(
+                "WitBridge<BTreeMap<K, V>>::from_value: expected Value::Map, got {other:?}"
+            ))),
+        }
+    }
+    fn to_value(&self) -> Value {
+        // BTreeMap iteration is key-sorted — diff-stable wire.
+        Value::Map(self.iter().map(|(k, v)| (k.to_value(), v.to_value())).collect())
+    }
+}
+
 // ─── Unit + Result blanket impls ─────────────────────────────
 // Follow-on to the tuple landing — closes the `()` and
 // `Result<T, E>` shapes in the marshalling surface.
