@@ -363,13 +363,16 @@ dedicated job catches fixture-only regressions.
   uses wasmtime's cooperative-preemption API
   (`PreemptibleRunner`, `UpdateDeadline::YieldCustom`) —
   the only peer-repo inventory to show advanced-runtime
-  feature usage wasmos doesn't model. Also pins wasmtime
-  `47`. Recon recommends **D3 (defer)** — keep
-  `-preemption-wasmtime` as wasmtime-native (girder-runtime
-  precedent), migrate only the non-preemption bits (1-2
-  sessions on wasm-continuity side). D1 (bridge) with a
-  new wasmos preemption primitive stays open if a second
-  consumer materialises.
+  feature usage wasmos doesn't model. Recon recommends
+  **D3 (defer)** — keep `-preemption-wasmtime` as
+  wasmtime-native (girder-runtime precedent), migrate only
+  the non-preemption bits (1-2 sessions on wasm-continuity
+  side). D1 (bridge) with a new wasmos preemption primitive
+  stays open if a second consumer materialises. **The
+  historical `wasmtime = "47"` pin (recon-time) has been
+  bumped to `48.0.x` on the wasm-continuity side as part of
+  the ecosystem-wide upgrade — no co-existence blocker
+  remains.**
 
 ## Known gaps
 

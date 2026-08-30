@@ -94,6 +94,12 @@ is where the migration proof-of-concept would go.
    version-pinned adapters). Option (a) is the natural
    direction.
 
+   **RESOLVED post-inventory:** the ecosystem-wide wasmtime
+   48.0.x upgrade has since landed on the wasm-continuity
+   side; option (a) chose itself. No co-existence blocker
+   remains on the wasmtime-version axis. Preserved above as
+   historical inventory-scan-time snapshot.
+
 2. **Uses `PreemptibleRunner` + `UpdateDeadline::YieldCustom` +
    `link_yield_handler_component` — cooperative-preemption
    API surface wasmos does NOT model.** This is the "distinctive
@@ -166,8 +172,9 @@ If wasm-continuity migration ever kicks off:
    deciding disposition (bridge / merge / defer / split) —
    same D1-D4 shape as wasm-cm + tvm-wasm recons. The
    preemption-API-surface question dominates the decision.
-2. If proceeding, **bump wasmtime 47 → 48 first** (independent
-   of any wasmos work).
+2. ~~If proceeding, **bump wasmtime 47 → 48 first** (independent
+   of any wasmos work).~~ DONE post-inventory (see the
+   "Distinctions the ADR should flag" #1 update above).
 3. Then decide: extend wasmos with a preemption primitive
    (Phase 6.11.a?) OR keep `-preemption-wasmtime` as a
    wasmtime-only adapter alongside a hypothetical

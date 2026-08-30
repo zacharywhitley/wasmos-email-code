@@ -39,9 +39,7 @@ detail (`## Proposed wasmos-side preemption primitive`
 section). Estimate: 4-5 wasmos-side sessions + 3-4 on your
 side.
 
-## Two coordination asks
-
-### 1. Decision — D1 vs D3
+## One coordination ask — D1 vs D3
 
 If D3 (defer): we don't build the wasmos-side primitive.
 `wasm-continuity-preemption-wasmtime` stays wasmtime-native
@@ -54,21 +52,14 @@ wasmtime one; consumers pick per-workload.
 
 **Please let us know which.**
 
-### 2. wasmtime 47 → 48 bump
+## Historically also — wasmtime 47 → 48
 
-wasm-continuity currently pins `wasmtime = "47"`. Every
-other peer-repo in the ecosystem pins `48` (matching
-wasmos-runtime-wasmtime-v48 LTS). Whether you go D1 or D3,
-the 47 → 48 bump is needed for wasm-continuity to co-exist
-with wasmos in the same dep graph — otherwise cargo resolves
-two wasmtime crate identities and things stop unifying.
-
-The Phase 6.10 recon calls this "the natural path" (bump
-wasmtime 47 → 48 as part of your normal per-quarter
-wasmtime-major maintenance). Alternative: we ship a
-`wasmos-runtime-wasmtime-v47` crate (~1 wasmos-side session,
-permitted by ADR §6.2 but not built today). Natural path is
-recommended.
+At recon time (2026-08-30) wasm-continuity pinned
+`wasmtime = "47"` while every other peer-repo pinned `48`.
+That was a co-existence blocker. **Resolved** — the
+ecosystem-wide wasmtime 48.0.x upgrade has since landed on
+the wasm-continuity side. No further action needed on the
+version-pin axis.
 
 ## Coordination note
 

@@ -53,23 +53,30 @@ The other ~69 non-preemption hits in the inventory are all
 stock `Linker` / `Store` / `Func` mechanics wasmos already
 covers.
 
-## Wasmtime-version pin: 47 (not 48)
+## Wasmtime-version pin: 47 (not 48) — RESOLVED
 
-wasm-continuity's crates pin `wasmtime = "47"`. Every other
-peer-repo pins `48` matching wasmos-runtime-wasmtime-v48 (LTS).
-Migration path:
+At recon time (2026-08-30) wasm-continuity's crates pinned
+`wasmtime = "47"` while every other peer-repo pinned `48`
+matching wasmos-runtime-wasmtime-v48 (LTS). This section
+originally weighed two migration paths:
 
 - **Natural**: wasm-continuity bumps wasmtime `47` → `48`
-  first (independent of any wasmos work). Wasmtime major bumps
-  are per-adapter, per-workspace routine.
+  first (independent of any wasmos work).
 - **Alternative**: wasmos ships a `wasmos-runtime-wasmtime-v47`
-  crate. ADR §6.2 permits version-pinned adapters (`v48` /
-  `edge`); a `v47` would be a peer. Not built today; would take
-  ~1 session.
+  crate.
 
-Recommendation: **the "natural" path.** wasm-continuity's
-wasmtime pin isn't sacred; bumping to 48 is a smaller change
-than shipping a new wasmos adapter crate.
+The natural path was recommended, and the ecosystem-wide
+wasmtime 48.0.x upgrade has since landed on the
+wasm-continuity side. **No co-existence blocker remains
+between wasm-continuity and the wasmos runtime distribution
+on the wasmtime-version axis.** The
+`wasmos-runtime-wasmtime-v47` alternative is no longer
+needed and can be closed as "not built, not needed."
+
+Preserved as historical context because the recon's
+decision-log shape assumed a version mismatch; the
+subsequent bump doesn't invalidate the D1-vs-D3 analysis
+below, only the version-coordination sub-question.
 
 ## Wasmos surface satisfies the ~69 non-preemption hits
 
@@ -263,28 +270,33 @@ their end depending on which).
 
 ## Wasmos-side follow-ups this recon flags
 
-Two, both P2:
+One, P2:
 
 1. **Preemption primitive design.** Only pursue if a second
    consumer surfaces OR the wasm-continuity team explicitly
    requests it. Design sketch above.
-2. **`wasmos-runtime-wasmtime-v47` crate.** Only pursue if
-   wasm-continuity migrates AND doesn't want to bump its
-   wasmtime pin. Otherwise the natural "bump 47 → 48 first"
-   path applies.
 
-Neither is on the ready-to-execute list without a triggering
+Not on the ready-to-execute list without a triggering
 consumer request.
+
+The recon's original second follow-up
+(`wasmos-runtime-wasmtime-v47` crate) is CLOSED — the
+wasmtime 47 → 48 bump landed ecosystem-wide (see the
+"Wasmtime-version pin" section above), so a v47 adapter
+crate would have zero consumers.
 
 ## Sequencing recommendation
 
 Under D3 (defer — recommended):
 
 - **No wasmos-side work.**
-- wasm-continuity-side: (a) bump wasmtime 47 → 48;
+- wasm-continuity-side: (a) ~~bump wasmtime 47 → 48~~
+  DONE ecosystem-wide;
   (b) migrate non-preemption bits of `-girder` +
   `-instrument` dev-deps to wasmos-runtime-select.
-- Total: 1-2 wasm-continuity sessions.
+- Total: 1-2 wasm-continuity sessions (down from the
+  original estimate since the wasmtime bump is off the
+  list).
 
 Under D1 (bridge — if triggered later):
 
