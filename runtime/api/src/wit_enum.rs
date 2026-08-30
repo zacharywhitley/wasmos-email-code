@@ -1,56 +1,76 @@
-//! Consumer-visible bridge between a Rust unit-variant enum and
-//! [`Value::Enum`] (ADR-0029 Phase 6.7.d.1).
+//! The bridge traits between Rust custom types (enums, records,
+//! variants…) and the [`crate::Value`] taxonomy (ADR-0029 Phase
+//! 6.7.d.x).
 //!
-//! WIT `enum` types come across the [`crate::Value`] boundary as
-//! `Value::Enum(String)` — the string is the WIT variant name. On
-//! the host side, consumers who define a Rust `enum` with only unit
-//! variants (matching the WIT enum shape) want to lift + lower to
-//! their concrete type instead of matching on the string every time.
+//! ## The [`WitBridge`] trait — the unified surface
 //!
-//! [`WitEnum`] is that bridge. Consumers derive it via
-//! `#[derive(WitEnum)]` from `wasmos-runtime-api-macros` (re-exported
-//! at `wasmos_runtime_api::WitEnum` as an attribute macro). The
-//! derive generates the two associated fns that convert between
-//! [`Value::Enum`] and the concrete enum.
+//! Any Rust type that can convert to/from [`Value`] implements
+//! [`WitBridge`]. Two `Self: Sized`-returning associated fns:
 //!
-//! ## The auto-integration story
+//!   * [`WitBridge::from_value`] — lift a `Value` into `Self`.
+//!   * [`WitBridge::to_value`] — lower `Self` into a `Value`.
 //!
-//! Once a type implements [`WitEnum`], it is a valid arg or return
-//! type for `#[host_iface]`-annotated methods (Phase 6.7.d.1 macro
-//! integration). The macro's classifier falls back to the WitEnum
-//! bridge for any type name it doesn't recognize as a primitive or
-//! container — the failure mode for a non-WitEnum type is a clean
-//! rustc "trait `WitEnum` is not implemented for `Foo`" at the
-//! generated call site, same shape as serde's per-field trait
-//! bound.
+//! [`WitEnum`] and [`WitRecord`] (Phase 6.7.d.2) are **marker
+//! supertraits** above `WitBridge` — they carry no methods of
+//! their own, they exist so a consumer can express "this is an
+//! enum-shaped bridge" vs "this is a record-shaped bridge" as a
+//! tag in trait-object bounds when needed. The `#[derive(WitEnum)]`
+//! and `#[derive(WitRecord)]` proc-macros generate BOTH the
+//! `impl WitBridge` (with the concrete conversion logic) AND the
+//! corresponding marker impl.
 //!
-//! ## Variant naming
+//! ## The `#[host_iface]` auto-integration story
 //!
-//! Rust `PascalCase` variants map to `kebab-case` WIT variant names
-//! by default (`Loglevel::DebugInfo` → `"debug-info"`). Override
-//! per-variant with `#[wit_variant("...")]` when the WIT name doesn't
-//! follow the convention.
+//! Once a type implements [`WitBridge`], it is a valid arg or
+//! return type for `#[host_iface]`-annotated methods (Phase
+//! 6.7.d.1 macro integration). The classifier falls back to the
+//! WitBridge bridge for any type name it doesn't recognize as a
+//! primitive or container — the failure mode for a non-WitBridge
+//! type is a clean rustc "trait `WitBridge` is not implemented for
+//! `Foo`" at the generated call site.
+//!
+//! ## Variant + field naming
+//!
+//! - Enum variants: Rust `PascalCase` → WIT `kebab-case`
+//!   (`Loglevel::DebugInfo` → `"debug-info"`). Override per-variant
+//!   with `#[wit_variant("...")]`.
+//! - Record fields: Rust `snake_case` → WIT `kebab-case`
+//!   (`default_value` → `"default-value"`). Override per-field
+//!   with `#[wit_field("...")]`.
 
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::value::Value;
 
-/// The bridge trait between a Rust unit-variant enum and
-/// [`Value::Enum`]. Implemented via `#[derive(WitEnum)]`.
+/// The unified bridge trait between a Rust custom type and
+/// [`crate::Value`]. Implemented via `#[derive(WitEnum)]` /
+/// `#[derive(WitRecord)]` (Phase 6.7.d.x) or by hand for
+/// unusual shapes.
 ///
-/// Sync methods — WIT enum conversions are pure string→variant
-/// mapping, no I/O.
-pub trait WitEnum: Sized {
-    /// Lift a `Value` (expected to be a `Value::Enum`) into `Self`.
-    /// Returns a [`RuntimeError`] if the value is not a
-    /// `Value::Enum`, or if the enum-string names a variant the
-    /// type doesn't have.
+/// Sync methods — value conversion is pure structural mapping,
+/// never I/O.
+pub trait WitBridge: Sized {
+    /// Lift a `Value` into `Self`. Returns a [`RuntimeError`]
+    /// naming the expected shape when the passed `Value` doesn't
+    /// match.
     fn from_value(value: Value) -> RuntimeResult<Self>;
 
-    /// Lower `Self` into a [`Value::Enum`]. The emitted string is
-    /// the variant's WIT name (either kebab-cased Rust variant name
-    /// or the explicit `#[wit_variant("...")]` override).
+    /// Lower `Self` into a `Value`.
     fn to_value(&self) -> Value;
 }
+
+/// Marker supertrait for unit-variant Rust enums bridged via
+/// `#[derive(WitEnum)]` (Phase 6.7.d.1). Carries no methods of
+/// its own — the conversion logic lives on [`WitBridge`]. Use as
+/// a bound (`T: WitEnum`) when you want to accept only enum-shaped
+/// bridges, not records or variants.
+pub trait WitEnum: WitBridge {}
+
+/// Marker supertrait for named-field Rust structs bridged via
+/// `#[derive(WitRecord)]` (Phase 6.7.d.2). Carries no methods of
+/// its own — the conversion logic lives on [`WitBridge`]. Use as
+/// a bound (`T: WitRecord`) when you want to accept only
+/// record-shaped bridges, not enums or variants.
+pub trait WitRecord: WitBridge {}
 
 /// Helper for derive-generated code to produce a clean
 /// "value was not a Value::Enum" error naming the actual value's
@@ -74,6 +94,81 @@ pub fn wit_enum_unknown_variant(type_name: &str, got: &str, expected: &[&str]) -
     ))
 }
 
+/// Helper for derive-generated code — "the input Value was not a
+/// Value::Record" error naming the type. Phase 6.7.d.2. Not part
+/// of the public consumer surface.
+#[doc(hidden)]
+pub fn wit_record_not_record(type_name: &str, got: &Value) -> RuntimeError {
+    RuntimeError::msg(format!(
+        "WitRecord::from_value for {type_name}: expected Value::Record, got {got:?}"
+    ))
+}
+
+/// Helper for derive-generated code — "the record was missing a
+/// required field" error naming the type + field. Phase 6.7.d.2.
+#[doc(hidden)]
+pub fn wit_record_missing_field(type_name: &str, field: &str) -> RuntimeError {
+    RuntimeError::msg(format!(
+        "WitRecord::from_value for {type_name}: missing required field {field:?}"
+    ))
+}
+
+// ─── Blanket WitBridge impls for the built-in value taxonomy ───
+// Phase 6.7.d.2. These are what make struct fields typed under
+// `#[derive(WitRecord)]` — a struct field of type `String` /
+// `u32` / `Value` works without the consumer writing its own
+// WitBridge impl.
+//
+// Rationale: the primitive lift/lower shape is EXACTLY what the
+// #[host_iface] classifier's Primitive/Value cases emit for
+// method args/returns. Exposing the same conversion via WitBridge
+// lets #[derive(WitRecord)] recurse over field types uniformly.
+
+macro_rules! impl_wit_bridge_primitive {
+    ($rust:ty, $variant:ident, $rust_ty_name:literal) => {
+        impl WitBridge for $rust {
+            fn from_value(value: Value) -> RuntimeResult<Self> {
+                match value {
+                    Value::$variant(v) => Ok(v),
+                    other => Err(RuntimeError::msg(format!(
+                        "WitBridge<{}>::from_value: expected Value::{}, got {other:?}",
+                        $rust_ty_name,
+                        stringify!($variant),
+                    ))),
+                }
+            }
+            fn to_value(&self) -> Value {
+                Value::$variant((*self).clone())
+            }
+        }
+    };
+}
+
+impl_wit_bridge_primitive!(bool, Bool, "bool");
+impl_wit_bridge_primitive!(i8, S8, "i8");
+impl_wit_bridge_primitive!(i16, S16, "i16");
+impl_wit_bridge_primitive!(i32, S32, "i32");
+impl_wit_bridge_primitive!(i64, S64, "i64");
+impl_wit_bridge_primitive!(u8, U8, "u8");
+impl_wit_bridge_primitive!(u16, U16, "u16");
+impl_wit_bridge_primitive!(u32, U32, "u32");
+impl_wit_bridge_primitive!(u64, U64, "u64");
+impl_wit_bridge_primitive!(f32, F32, "f32");
+impl_wit_bridge_primitive!(f64, F64, "f64");
+impl_wit_bridge_primitive!(char, Char, "char");
+impl_wit_bridge_primitive!(String, String, "String");
+
+// `Value` itself — the identity bridge. Lets a struct field of
+// type `Value` (raw pass-through) participate in WitRecord.
+impl WitBridge for Value {
+    fn from_value(value: Value) -> RuntimeResult<Self> {
+        Ok(value)
+    }
+    fn to_value(&self) -> Value {
+        self.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,7 +183,10 @@ mod tests {
         Error,
     }
 
-    impl WitEnum for Loglevel {
+    // A hand-written impl: WitBridge provides the methods,
+    // WitEnum is the marker supertrait. Real consumers derive
+    // both via `#[derive(WitEnum)]`.
+    impl WitBridge for Loglevel {
         fn from_value(value: Value) -> RuntimeResult<Self> {
             let Value::Enum(name) = value else {
                 return Err(wit_enum_not_enum("Loglevel", &value));
@@ -117,6 +215,7 @@ mod tests {
             )
         }
     }
+    impl WitEnum for Loglevel {}
 
     #[test]
     fn to_value_produces_kebab_case_enum() {

@@ -493,13 +493,15 @@ fn wrap_expr_for_return(output: &ReturnType) -> Result<TokenStream2, String> {
                 ])
             }
         }
-        // Phase 6.7.d.1 — custom type via WitEnum bridge. Emits a
-        // trait-qualified call so a non-WitEnum type surfaces as a
-        // clean "trait bound not satisfied" from rustc rather than
-        // a mysterious method-not-found.
+        // Phase 6.7.d.1/d.2 — custom type via the WitBridge trait
+        // (WitEnum + WitRecord both blanket-impl WitBridge, so
+        // either shape works). Emits a trait-qualified call so a
+        // non-WitBridge type surfaces as a clean "trait bound not
+        // satisfied" from rustc rather than a mysterious
+        // method-not-found.
         ReturnShape::Custom(ty) => quote! {
             __result.map(|__v| ::std::vec![
-                <#ty as ::wasmos_runtime_api::WitEnum>::to_value(&__v)
+                <#ty as ::wasmos_runtime_api::WitBridge>::to_value(&__v)
             ])
         },
     })
@@ -1182,17 +1184,16 @@ fn arg_lift_expr(
                 };
             }
         }
-        // Phase 6.7.d.1 — custom type via WitEnum bridge. The
-        // WitEnum::from_value implementation is responsible for
-        // producing a diagnostic naming its type + the variant it
-        // couldn't lift; we propagate that error via `?`. Any
-        // arg-position context (index + method) is not added here
-        // because WitEnum::from_value's own message already tells
-        // the story clearly; wrapping would duplicate the type
-        // name uselessly.
+        // Phase 6.7.d.1/d.2 — custom type via the WitBridge trait
+        // (WitEnum + WitRecord both blanket-impl WitBridge). The
+        // WitBridge::from_value implementation is responsible for
+        // producing a diagnostic naming its type + the shape it
+        // couldn't lift; we propagate via `?`. No arg-position
+        // context wrapper because WitBridge's message already tells
+        // the story clearly.
         ArgShape::Custom(ty) => {
             quote! {
-                let #bind_ident = <#ty as ::wasmos_runtime_api::WitEnum>::from_value(
+                let #bind_ident = <#ty as ::wasmos_runtime_api::WitBridge>::from_value(
                     __iter.next().expect("arity"),
                 )?;
             }
@@ -1347,7 +1348,11 @@ fn expand_wit_enum(input: DeriveInput) -> syn::Result<TokenStream2> {
     let type_name_lit = type_ident.to_string();
 
     let expanded = quote! {
-        impl #impl_generics ::wasmos_runtime_api::WitEnum for #type_ident #ty_generics
+        // Phase 6.7.d.2 — the conversion logic lives on WitBridge;
+        // WitEnum is a marker supertrait so consumers can bound
+        // on `T: WitEnum` when they want to accept only enum-shaped
+        // bridges.
+        impl #impl_generics ::wasmos_runtime_api::WitBridge for #type_ident #ty_generics
         #where_clause
         {
             fn from_value(
@@ -1379,6 +1384,10 @@ fn expand_wit_enum(input: DeriveInput) -> syn::Result<TokenStream2> {
                 }
             }
         }
+
+        impl #impl_generics ::wasmos_runtime_api::WitEnum for #type_ident #ty_generics
+        #where_clause
+        {}
     };
     Ok(expanded)
 }
@@ -1418,6 +1427,231 @@ fn extract_wit_variant_override(attrs: &[Attribute]) -> syn::Result<Option<Strin
                     attr,
                     "#[wit_variant] requires a value: use \
                      #[wit_variant(\"name\")] or #[wit_variant = \"name\"]",
+                ));
+            }
+        };
+        found = Some(name.value());
+    }
+    Ok(found)
+}
+
+/// `#[derive(WitRecord)]` — proc-macro derive that implements
+/// [`wasmos_runtime_api::WitBridge`] + [`wasmos_runtime_api::WitRecord`]
+/// for a Rust `struct` with named fields (Phase 6.7.d.2).
+///
+/// The generated `to_value` emits `Value::Record(vec![(field_wit_name,
+/// field.to_value()), ...])` — each field's `to_value` comes from
+/// its own `WitBridge` impl (primitives + Value + String have blanket
+/// impls; nested types must impl `WitBridge` themselves via
+/// `#[derive(WitEnum)]` / `#[derive(WitRecord)]` / hand-written).
+///
+/// The generated `from_value` accepts `Value::Record(pairs)`, walks
+/// `pairs` by name, and lifts each field via its `WitBridge` impl.
+/// Missing fields surface as `RuntimeError` naming the type + field.
+/// Extra fields on the input Value are silently ignored (matches
+/// the WIT type-system "record is an unordered set of named
+/// fields" semantics — the WIT type check enforces the field-set
+/// match at the boundary).
+///
+/// ## Field naming
+///
+/// Rust `snake_case` → WIT `kebab-case` (`default_value` →
+/// `"default-value"`). Override per-field with
+/// `#[wit_field("...")]`.
+///
+/// ## Field types supported (Phase 6.7.d.2)
+///
+/// Any type that implements [`WitBridge`]:
+///   - Primitives via workspace blanket impls (Phase 6.7.d.2 —
+///     `impl WitBridge for T` for each primitive listed below)
+///   - `Value` itself (via a blanket impl)
+///   - Nested WitEnum / WitRecord types
+///
+/// Unsupported (compile errors): tuple structs, unit structs,
+/// generic structs. `Option<T>` and `Vec<T>` fields land in
+/// Phase 6.7.d.2.b.
+///
+/// ## Example
+///
+/// ```rust,ignore
+/// use wasmos_runtime_api::{Value, WitEnum, WitRecord};
+///
+/// #[derive(WitEnum)]
+/// pub enum Loglevel { Debug, Info, Warn, Error }
+///
+/// #[derive(WitRecord)]
+/// pub struct Logfield {
+///     pub key: String,           // → "key"
+///     pub value: String,         // → "value"
+///     #[wit_field("default-level")]
+///     pub level: Loglevel,       // ← nested WitBridge via WitEnum
+/// }
+/// ```
+#[proc_macro_derive(WitRecord, attributes(wit_field))]
+pub fn derive_wit_record(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match expand_wit_record(input) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+fn expand_wit_record(input: DeriveInput) -> syn::Result<TokenStream2> {
+    let type_ident = &input.ident;
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    let Data::Struct(data_struct) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            &input,
+            "#[derive(WitRecord)] is only valid on `struct` types — WIT `record` \
+             maps 1:1 to a Rust struct with named fields.",
+        ));
+    };
+
+    // Only named-field structs are valid record shapes.
+    let named_fields = match &data_struct.fields {
+        Fields::Named(named) => &named.named,
+        Fields::Unit => {
+            return Err(syn::Error::new_spanned(
+                &input.ident,
+                "#[derive(WitRecord)] does not apply to unit structs — WIT records \
+                 have at least one field. If you need a marker/singleton, use a \
+                 unit-variant `enum` + `#[derive(WitEnum)]`.",
+            ));
+        }
+        Fields::Unnamed(_) => {
+            return Err(syn::Error::new_spanned(
+                &data_struct.fields,
+                "#[derive(WitRecord)] does not apply to tuple structs — WIT records \
+                 have named fields. Convert to a named-field struct.",
+            ));
+        }
+    };
+
+    if named_fields.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "#[derive(WitRecord)] on an empty struct has no fields to bridge — \
+             drop the derive or add fields.",
+        ));
+    }
+
+    // Walk fields: collect (Rust field ident, WIT name, field type token stream).
+    let mut fields: Vec<(&syn::Ident, String, &syn::Type)> =
+        Vec::with_capacity(named_fields.len());
+    for field in named_fields {
+        let ident = field.ident.as_ref().expect("named field has ident");
+        let wit_name = match extract_wit_field_override(&field.attrs)? {
+            Some(explicit) => explicit,
+            None => kebab_case(&ident.to_string()),
+        };
+        fields.push((ident, wit_name, &field.ty));
+    }
+
+    // to_value arms: (WIT-name, field.to_value())
+    let to_value_pairs = fields.iter().map(|(ident, wit, ty)| {
+        quote! {
+            (
+                ::std::string::String::from(#wit),
+                <#ty as ::wasmos_runtime_api::WitBridge>::to_value(&self.#ident),
+            ),
+        }
+    });
+
+    // from_value: extract each field by name from the pairs vec.
+    let field_lifts = fields.iter().map(|(ident, wit, ty)| {
+        let type_name = type_ident.to_string();
+        quote! {
+            let #ident: #ty = {
+                let __field = __pairs.iter().find(|(__n, _)| __n == #wit).map(|(_, __v)| __v);
+                let Some(__v) = __field else {
+                    return ::std::result::Result::Err(
+                        ::wasmos_runtime_api::wit_enum::wit_record_missing_field(
+                            #type_name, #wit,
+                        )
+                    );
+                };
+                // WitBridge::from_value takes an owned Value; clone
+                // the field's payload (Value is Clone). Deep clones
+                // for List/Record are unavoidable at this seam;
+                // consumers that need zero-copy fall back to
+                // Vec<Value> passthrough and destructure manually.
+                <#ty as ::wasmos_runtime_api::WitBridge>::from_value(__v.clone())?
+            };
+        }
+    });
+    let field_idents = fields.iter().map(|(i, _, _)| *i);
+
+    let type_name_lit = type_ident.to_string();
+
+    let expanded = quote! {
+        impl #impl_generics ::wasmos_runtime_api::WitBridge for #type_ident #ty_generics
+        #where_clause
+        {
+            fn from_value(
+                __value: ::wasmos_runtime_api::Value,
+            ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
+                let ::wasmos_runtime_api::Value::Record(__pairs) = __value else {
+                    return ::std::result::Result::Err(
+                        ::wasmos_runtime_api::wit_enum::wit_record_not_record(
+                            #type_name_lit,
+                            &__value,
+                        )
+                    );
+                };
+                #(#field_lifts)*
+                ::std::result::Result::Ok(Self { #(#field_idents),* })
+            }
+
+            fn to_value(&self) -> ::wasmos_runtime_api::Value {
+                ::wasmos_runtime_api::Value::Record(::std::vec![
+                    #(#to_value_pairs)*
+                ])
+            }
+        }
+
+        impl #impl_generics ::wasmos_runtime_api::WitRecord for #type_ident #ty_generics
+        #where_clause
+        {}
+    };
+    Ok(expanded)
+}
+
+/// Extract the `#[wit_field("...")]` override on a struct field.
+/// Symmetric to `extract_wit_variant_override` for enum variants.
+fn extract_wit_field_override(attrs: &[Attribute]) -> syn::Result<Option<String>> {
+    let mut found: Option<String> = None;
+    for attr in attrs {
+        if !attr.path().is_ident("wit_field") {
+            continue;
+        }
+        if found.is_some() {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "#[wit_field(\"...\")] specified more than once on the same field",
+            ));
+        }
+        let name: LitStr = match &attr.meta {
+            Meta::List(list) => syn::parse2(list.tokens.clone()).map_err(|e| {
+                syn::Error::new(
+                    list.span(),
+                    format!("#[wit_field(...)] expected a string literal: {e}"),
+                )
+            })?,
+            Meta::NameValue(nv) => match &nv.value {
+                Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => s.clone(),
+                _ => {
+                    return Err(syn::Error::new_spanned(
+                        &nv.value,
+                        "#[wit_field = \"...\"] expected a string literal",
+                    ));
+                }
+            },
+            Meta::Path(_) => {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "#[wit_field] requires a value: use \
+                     #[wit_field(\"name\")] or #[wit_field = \"name\"]",
                 ));
             }
         };

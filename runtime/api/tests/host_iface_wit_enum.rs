@@ -16,7 +16,8 @@
 //!      dispatches correctly.
 
 use wasmos_runtime_api::{
-    host_iface, HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value, WitEnum,
+    host_iface, HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value, WitBridge,
+    WitEnum,
 };
 
 struct StubCtx;
