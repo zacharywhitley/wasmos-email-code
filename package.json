@@ -15,7 +15,8 @@
     "lint": "pnpm -r lint",
     "typecheck": "pnpm -r typecheck",
     "smoke": "bash scripts/run-smokes.sh",
-    "smoke:browser": "bash scripts/run-browser-smoke.sh"
+    "smoke:browser": "bash scripts/run-browser-smoke.sh",
+    "postinstall": "bash scripts/build-wasmos-deps.sh"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
