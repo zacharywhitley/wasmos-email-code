@@ -438,6 +438,12 @@ enum ReturnShape {
     /// `Vec<Value>` is [`ReturnShape::Passthrough`] instead (matches
     /// HostCall's native return type; see the pre-6.7.c behavior).
     VecOfPrimitive(&'static str),
+    /// Phase 6.8.b — `Vec<T>` where `T: WitBridge` (custom type via
+    /// derive). Wrap as `Value::List(r.into_iter().map(|e| <T as
+    /// WitBridge>::to_value(&e)).collect())`. The stored
+    /// `TokenStream2` is the inner type `T`; same trait-bound failure
+    /// mode as [`ReturnShape::Custom`].
+    VecOfCustom(TokenStream2),
     /// A custom (unknown-to-classifier) return type — assumed to
     /// implement [`wasmos_runtime_api::WitEnum`]. Emits
     /// `<T as WitEnum>::to_value(&v)`. Phase 6.7.d.1. If the type
@@ -512,6 +518,18 @@ fn wrap_expr_for_return(output: &ReturnType) -> Result<TokenStream2, String> {
                 ])
             }
         }
+        // Phase 6.8.b — Vec<T: WitBridge> return. Each element goes
+        // through `to_value` and the whole list wraps as
+        // `Value::List`. Symmetric with the arg lift below.
+        ReturnShape::VecOfCustom(ty) => quote! {
+            __result.map(|__v| ::std::vec![
+                ::wasmos_runtime_api::Value::List(
+                    __v.into_iter()
+                        .map(|__e| <#ty as ::wasmos_runtime_api::WitBridge>::to_value(&__e))
+                        .collect()
+                )
+            ])
+        },
         // Phase 6.7.d.1/d.2 — custom type via the WitBridge trait
         // (WitEnum + WitRecord both blanket-impl WitBridge, so
         // either shape works). Emits a trait-qualified call so a
@@ -734,11 +752,14 @@ fn classify_vec_return(args: &PathArguments) -> Result<ReturnShape, String> {
     if let Some(v) = classify_primitive_name(&inner_name) {
         return Ok(ReturnShape::VecOfPrimitive(v));
     }
-    Err(format!(
-        "#[host_iface]: `Vec<{inner_name}>` return is not supported. Supported: \
-         Vec<Value> (passthrough), Vec<u8> (→ Bytes), and Vec<primitive> for \
-         primitive ∈ {{bool, i8-i64, u16-u64, f32, f64, char, String}}."
-    ))
+    // Phase 6.8.b — fall through to VecOfCustom for any inner type
+    // that isn't Value / u8 / primitive. Assumes the inner type
+    // impls WitBridge; a non-WitBridge type surfaces as a clean
+    // "trait bound not satisfied" from rustc rather than a
+    // classifier reject. Symmetric with the Custom fallback in
+    // classify_arg.
+    let _ = inner_name; // consumed only in the removed error branch
+    Ok(ReturnShape::VecOfCustom(quote! { #inner_path }))
 }
 
 /// Classify `Option<T>` in return position. Supports `Option<Value>`
@@ -830,6 +851,11 @@ enum ArgShape {
     /// `Value::List(vs)` → `Vec<T>`, each element expected to be the
     /// matching Value variant.
     VecOfPrimitive(&'static str),
+    /// Phase 6.8.b — `Vec<T>` where `T: WitBridge`. Lift from
+    /// `Value::List(vs)` → `Vec<T>`, each element decoded via
+    /// `<T as WitBridge>::from_value(v)?`. Symmetric with
+    /// [`ReturnShape::VecOfCustom`].
+    VecOfCustom(TokenStream2),
     /// A custom (unknown-to-classifier) arg type — assumed to
     /// implement [`wasmos_runtime_api::WitEnum`]. Emits
     /// `<T as WitEnum>::from_value(v)?`. Phase 6.7.d.1. If the
@@ -1076,11 +1102,12 @@ fn classify_vec_arg(args: &PathArguments) -> Result<ArgShape, String> {
     if let Some(v) = classify_primitive_name(&inner_name) {
         return Ok(ArgShape::VecOfPrimitive(v));
     }
-    Err(format!(
-        "#[host_iface]: `Vec<{inner_name}>` arg is not supported. Supported: \
-         Vec<u8> (from Value::Bytes), Vec<primitive> (from Value::List), or the \
-         sole-arg Vec<Value> passthrough."
-    ))
+    // Phase 6.8.b — fall through to VecOfCustom. Same rationale as
+    // ReturnShape::VecOfCustom + ArgShape::Custom: assume the inner
+    // type impls WitBridge, let rustc surface a clean bound error
+    // if it doesn't.
+    let _ = inner_name;
+    Ok(ArgShape::VecOfCustom(quote! { #inner_path }))
 }
 
 /// Classify `Option<T>` in arg position.
@@ -1251,6 +1278,35 @@ fn arg_lift_expr(
                                     );
                                 }
                             }
+                        }
+                        __out
+                    }
+                    __other => {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::RuntimeError::msg(
+                                ::std::format!(concat!(#outer_mismatch, "{:?}"), __other)
+                            )
+                        );
+                    }
+                };
+            }
+        }
+        // Phase 6.8.b — Vec<T: WitBridge> arg. Lift each element via
+        // WitBridge::from_value; propagate the classifier's own
+        // per-element diagnostic via `?`. Only the outer wrong-shape
+        // (not-a-List) needs its own arg-position message.
+        ArgShape::VecOfCustom(ty) => {
+            let outer_mismatch = format!(
+                "method \"{method_name}\" arg {index}: expected Value::List, got "
+            );
+            quote! {
+                let #bind_ident = match __iter.next().expect("arity") {
+                    ::wasmos_runtime_api::Value::List(__list) => {
+                        let mut __out = ::std::vec::Vec::with_capacity(__list.len());
+                        for __e in __list {
+                            __out.push(
+                                <#ty as ::wasmos_runtime_api::WitBridge>::from_value(__e)?
+                            );
                         }
                         __out
                     }
