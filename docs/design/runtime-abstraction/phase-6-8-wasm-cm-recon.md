@@ -226,15 +226,61 @@ Under D1 (add a wasmos-backed provider, keep everything else):
       u32 boundary values 0 / 1 / MAX). Clippy clean under
       workspace's `pedantic` + `unsafe_code = deny`. Path
       dep to wasmos runtime/api same as `hosts/wasmos`.
-      Session 2 lands real resource-handle semantics
-      (`ComponentId` / `InstanceId` WitBridge impls
-      backed by wasmos resource tables) alongside the
-      remaining four `component-runtime` methods
-      (`compile`, `instantiate`, `invoke`,
-      `instance-export-names`). Session 3 ports
-      `wasmcm:host/core-engine` (5 resources, ~15
-      methods). Session 4 tidies the API surface + docs +
-      migration guide.
+    - **Session 2 LANDED 2026-08-30 cross-repo.** Real
+      resource-handle marshaling + full 5-method
+      `ComponentRuntimeHost` surface:
+        - `Component` + `Instance` zero-sized markers via
+          `#[derive(HostResourceType)]` with
+          `#[wit_resource(interface="...", name="...")]`
+          — trait methods take/return
+          `Resource<Component>` / `Resource<Instance>`,
+          auto-classified through the wasmos ctx-mediated
+          typed-resource path (Phase 6.7.e).
+        - Remaining four methods added: `compile`,
+          `instantiate` (with `Vec<Capability>` arg),
+          `invoke` (with `Vec<Value>` both directions),
+          `instance-export-names`. Total surface now
+          matches `wasmcm:host/component-runtime` WIT 1:1.
+        - `WasmcmError` grown to 10 arms: 9 matching the
+          top-level `wasmcm:host/core-engine.error` shape
+          (`Malformed`, `Invalid`, `Unlinkable`,
+          `Uninstantiable`, `Compile`, `Trap`,
+          `UnsupportedFeature`, `InvalidHandle`, `Io`) +
+          `Marshal` for pre-host WitBridge decode failures.
+          `trap-code` inner variant deferred to Session 3
+          alongside the core-engine port that needs it.
+        - `Value` renamed to `WasmcmValue` — the
+          `#[host_iface]` classifier detects passthrough by
+          string-matching `"Value"`, so the name-collision
+          with wasmos `Value` had to be broken (would
+          otherwise mis-route `Vec<WasmcmValue>` as
+          passthrough).
+        - Wasmos-side coordinated change: `#[host_iface]`
+          extended with `Vec<T: WitBridge>` support for
+          both arg + return position (new
+          `ArgShape::VecOfCustom` +
+          `ReturnShape::VecOfCustom` variants; classifier
+          falls through instead of hard-erroring, per the
+          existing `Custom` fallback pattern for scalar
+          WitBridge types). Motivated by the
+          `Vec<Capability>` + `Vec<WasmcmValue>` args on
+          `instantiate` + `invoke` — this is the real
+          wasmos-side gap the user memory called out
+          ("fix real gaps in wasmos/wasm-cm properly, not
+          on consumer side"). 9-test companion suite
+          (`host_iface_vec_of_custom.rs`) covers `Vec<T>`
+          for `T: WitEnum`, `WitRecord`, `WitVariant` in
+          both directions plus empty-vec + element-decode
+          error propagation.
+      Test coverage: 8 unit + 8 e2e = 16 wasm-cm side
+      (all 5 methods, error bridge, error-arm coverage,
+      unknown method), plus 9 wasmos-side vec-of-custom.
+      Clippy clean.
+      Session 3 ports `wasmcm:host/core-engine` (5
+      resources, ~15 methods) + full `trap-code` variant.
+      Session 4 polishes the API surface + docs +
+      migration guide + the `hosts/rust-cm` bindgen!
+      deprecation path.
 - Phase 6.8.c — parallel `wasmos-backed` oracle in
   `tests/differential` + adapter-gen roundtrip. ~1-2 sessions.
 - Phase 6.8.d — CI integration, differential green across all
