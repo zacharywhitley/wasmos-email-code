@@ -1,0 +1,30 @@
+[package]
+name = "wasmcm-cmhost-wasmos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "ADR-014 CM host bindings expressed via wasmos-runtime-api's #[host_iface] + WitBridge derives instead of wasmtime::component::bindgen!. Replaces the bindgen! site in hosts/rust-cm at the API boundary: any wasmos-implementing runtime (wasmtime v48, WAMR, browser) can host wasm-cm's CM-level host interfaces without a wasmtime bake-in."
+
+# Phase 6.8.b (per docs/design/runtime-abstraction/phase-6-8-wasm-cm-recon.md
+# in the wasmos repo). Session 1 (this landing): the crate skeleton +
+# `wasmcm:host/types` port (Value + Capability) via WitBridge derives +
+# one demonstrator method on `ComponentRuntimeHost` via #[host_iface],
+# proving the shape works end-to-end. Sessions 2-4 grow this to full
+# parity with hosts/rust-cm's bindgen!-generated host traits.
+
+[dependencies]
+# ADR-0029 wasmos-runtime-api — the runtime-independent execution
+# contract. Same path-dep rationale as `hosts/wasmos/Cargo.toml`.
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
+async-trait = "0.1"
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# End-to-end integration tests exercise the generated HostCall impl
+# against real wasmos runtime dispatch (via HostImports.dispatch()).
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

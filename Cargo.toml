@@ -26,6 +26,7 @@ members = [
     "hosts/wamr-cm",
     "hosts/wasmcm-tools-guest",
     "hosts/wasmos",
+    "hosts/wasmos-cm",
     "hosts/wasmtime-core",
     "hosts/wasmtime-native",
     "adapters/mock",

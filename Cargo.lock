@@ -2678,6 +2678,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmcm-cmhost-wasmos"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "thiserror 2.0.19",
+ "tokio",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "wasmcm-decompose"
 version = "0.0.1"
 dependencies = [
