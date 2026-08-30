@@ -1,6 +1,7 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-08-29** (Phase 6.7.e landed + consolidation pass).
+**As of 2026-08-30** (marshalling arc closed — Tier 2 WitBridge
+coverage is complete).
 Consolidation of where the wasmos runtime abstraction stands,
 what's proven, what's known-gap, and what the next work items
 are — so a future session can pick up without re-reading the
@@ -8,20 +9,42 @@ whole Phase 6 landing chain.
 
 ## Executive summary
 
-The wasmos runtime abstraction is **complete** — every WIT type
-shape a consumer needs (primitives, containers, records, enums,
-tagged variants, `Resource<T>` handles, shared memory,
-core-module direct-call + host-fn imports) has a working
-`wasmos-runtime-api` primitive AND a `#[host_iface]` macro
-integration that eliminates the marshalling ceremony.
+The wasmos runtime abstraction is **complete on the wasmos
+side** — every WIT type shape a consumer needs has a
+`wasmos-runtime-api` primitive AND a `#[host_iface]` /
+`WitBridge` macro path that eliminates the marshalling
+ceremony.
+
+Three complete arcs form the current surface:
+
+1. **Core execution** (Tier 1) — `Runtime` + `Instance` +
+   `Value` + host imports + resources + capabilities +
+   `ExportHandle` (lookup-once/call-many). The runtime-
+   independent contract consumers program against.
+2. **Ergonomics** (Tier 2) — `#[host_iface]` proc-macro + the
+   `WitBridge` unified trait with blanket impls for every
+   common Rust structural type and four derives (WitEnum,
+   WitRecord, WitVariant, WitFlags) for consumer-defined WIT
+   types. The marshalling arc closed 2026-08-30.
+3. **Girder-shape** (Tier 3) — core-module direct-call +
+   host-fn imports + shared-memory imports + composite check +
+   migration guide + runnable example. Serves girder-runtime's
+   TVM path.
 
 `wasmos-runtime-api` + adapters (v48 + edge) + selector +
-conformance + differential serve the full compile → instantiate →
-invoke lifecycle. Proven end-to-end against a real consumer
-workload (datalink-dynlink v0.2.0 via ducklink's
+conformance + differential serve the full compile →
+instantiate → invoke lifecycle. Proven end-to-end against a
+real consumer workload (datalink-dynlink v0.2.0 via ducklink's
 compose_dynlink_dlopen test) and mirrored in wasmos's own
-conformance suite (55 checks + 178 api-crate tests + 24
-macro-crate unit tests, all green).
+conformance suite:
+
+- **55 conformance checks** across both adapters
+- **178 api-crate tests** covering the WitBridge trait,
+  derives, host_iface integration
+- **24 macro-crate unit tests** covering classifier +
+  kebab-case conversions
+
+All green on every push per the runtime-abstraction CI job.
 
 Every remaining task is either (a) publish-related (blocked on
 operator credentials), (b) consumer-side migration on peer-team
@@ -110,19 +133,54 @@ here is optional — Tier 1 works without any of it — but for
 non-trivial consumers it dramatically reduces per-method
 boilerplate.
 
+#### 2a. Trait + macros + classifier
+
 | Primitive | Since | Purpose |
 |---|---|---|
 | `HostCallBuilder` + `method_handler!` macro | 6.4 | Per-method registration without a big `match` |
 | `#[host_iface]` proc-macro | 6.6 | Generate `impl HostCall` from an inherent-impl block; dispatch by kebab-cased fn name + `#[method("...")]` override |
-| `#[host_iface]` typed returns | 6.7.a | `RuntimeResult<T>` for T ∈ {`Vec<Value>`, `()`, `Value`, primitives} — auto-wrap |
+| `#[host_iface]` typed returns | 6.7.a | `RuntimeResult<T>` for T ∈ Tier-2b types — auto-wrap |
 | `#[host_iface]` typed args | 6.7.b | Per-position lift from `Vec<Value>` with arity + variant-mismatch errors naming method/index |
-| `#[host_iface]` one-level containers | 6.7.c | Both directions: `Option<T>`, `Vec<u8>` (→ Bytes), `Vec<primitive>` (→ List) |
-| `WitBridge` unified trait | 6.7.d.2 | The base bridge (`from_value`/`to_value`); WitEnum/WitRecord/WitVariant/WitFlags are marker supertraits above it. Blanket impls for primitives, `Value`, `()` (→ `Value::Unit`), `Option<T>`, `Vec<T>`, `Bytes`, Rust tuples `(A, B, …)` arities 2-6 (→ `Value::Tuple`), `Result<T, E>` (→ `Value::Result`; `Ok(None)`/`Err(None)` wire shape lifts via `Value::Unit` indirection when the corresponding T/E is `()`), `HashMap<K, V>` + `BTreeMap<K, V>` (→ `Value::Map`; BTreeMap gives diff-stable sorted wire order) |
-| `WitEnum` trait + `#[derive]` | 6.7.d.1 | Unit-variant Rust enums ↔ `Value::Enum(String)`; PascalCase→kebab-case + `#[wit_variant("...")]` override |
-| `WitRecord` trait + `#[derive]` | 6.7.d.2 | Named-field structs ↔ `Value::Record`; snake_case→kebab-case + `#[wit_field("...")]` override |
-| `WitVariant` trait + `#[derive]` | 6.7.d.3 | Rust enums with payloaded cases ↔ `Value::Variant`; unit + single-tuple + named-field case shapes |
-| `WitFlags` trait + `#[derive]` | post-6.7.e | All-bool-field Rust structs ↔ `Value::Flags(Vec<String>)`. snake_case→kebab-case field names + `#[wit_flag("...")]` override. Wire order = declaration order (diff-stable). Unknown-wire-flag surfaces a clean error naming type + offender + expected set. |
-| `HostResourceType` trait + `#[derive]` + `HostCallContext::new_typed_resource<T>` | 6.7.e | `Resource<T>` as `#[host_iface]` arg or return; ctx-mediated lift/lower |
+| `#[host_iface]` one-level containers in the classifier | 6.7.c | Direct-classifier support for `Option<T>`, `Vec<u8>` (→ Bytes), `Vec<primitive>` (→ List) alongside the Tier-2b blanket path |
+| `#[host_iface]` Custom fallback → `<T as WitBridge>::…` | 6.7.d.1 | Classifier's unknown-type case delegates to WitBridge (serde-per-field-bound pattern) |
+| `HostResourceType` trait + `#[derive]` + `HostCallContext::new_typed_resource<T>` | 6.7.e | `Resource<T>` as `#[host_iface]` arg / return; ctx-mediated lift/lower |
+| `WitBridge` unified trait + `WitEnum` / `WitRecord` / `WitVariant` / `WitFlags` marker supertraits | 6.7.d.2 | The base bridge (`from_value`/`to_value`); the four marker supertraits carry no methods, they're bounds consumers can use to accept only-enum / only-record / … shapes |
+
+#### 2b. WitBridge coverage — Rust type → Value variant
+
+The marshalling arc is closed as of 2026-08-30. Every common
+Rust structural type has a `WitBridge` impl, either via a
+blanket or via one of the four derives. Coverage table:
+
+| Rust type | Value variant | Path | Since |
+|---|---|---|---|
+| `bool`, `i8`-`i64`, `u8`-`u64`, `f32`, `f64`, `char`, `String` | primitive `Value` variants | blanket | 6.7.d.2 |
+| `Value` | identity | blanket | 6.7.d.2 |
+| `()` | `Value::Unit` | blanket | post-6.7.e |
+| `Option<T>` where `T: WitBridge` | `Value::Option` | blanket | 6.7.d.2.b |
+| `Vec<T>` where `T: WitBridge` | `Value::List` | blanket | 6.7.d.2.b |
+| `Bytes` | `Value::Bytes` | blanket | 6.7.d.2.b |
+| `(A, B, …)` arities 2-6 | `Value::Tuple` | blanket | post-6.7.e |
+| `Result<T, E>` | `Value::Result` (`Ok(None)`/`Err(None)` via `Value::Unit`) | blanket | post-6.7.e |
+| `HashMap<K, V>` | `Value::Map` | blanket | post-6.7.e |
+| `BTreeMap<K, V>` | `Value::Map` (sorted wire) | blanket | post-6.7.e |
+| Rust unit-variant enum | `Value::Enum(String)` | `#[derive(WitEnum)]` | 6.7.d.1 |
+| Rust named-field struct | `Value::Record` | `#[derive(WitRecord)]` | 6.7.d.2 |
+| Rust payloaded-case enum | `Value::Variant` | `#[derive(WitVariant)]` | 6.7.d.3 |
+| Rust all-bool-field struct | `Value::Flags(Vec<String>)` | `#[derive(WitFlags)]` | post-6.7.e |
+| `Resource<T>` (via marker `T: HostResourceType`) | `Value::Resource` | ctx-mediated in `#[host_iface]` | 6.7.e |
+
+Naming convention across all four derives: Rust
+`PascalCase` variants → WIT `kebab-case`; Rust `snake_case`
+fields → WIT `kebab-case`; per-variant/field override via a
+family of `#[wit_variant("...")]` / `#[wit_field("...")]` /
+`#[wit_case("...")]` / `#[wit_flag("...")]` attributes.
+
+`Value` variants without a Rust structural counterpart — and
+therefore without a blanket or derive — remain accessible via
+manual `WitBridge` impl or `Vec<Value>` passthrough:
+`FixedLengthList`, `ErrorContext`, `Future`, `Stream`. None
+blocks a known consumer.
 
 ### Tier 3: Core-module + shared-memory surface (girder-shape)
 
@@ -364,24 +422,50 @@ Documented in the ADR discipline note.
 
 ## Ready-to-execute next sessions
 
-Ordered by user-visible value / bounded-ness:
+Grouped by category. Within each, ordered by bounded-ness first.
 
-1. **Publish the runtime crates to crates.io** — bounded, six
+### Blocked on operator (publish)
+
+1. **Publish the runtime crates to crates.io** — six
    `cargo publish -p ...` commands in dep order (see
    `publish-to-crates-io.md`). Requires operator credentials +
    namespace-ownership decision. Unblocks version-pinning for
-   every consumer.
+   every consumer. Dev + CI gates all in place
+   (`publish-check`, `quickstart-example`, `doc`, `doc-md-check`).
+
+### Consumer-side migrations (peer-team schedules)
+
 2. **Phase 6.2.d.2 execution** — ducklink `ExtensionStoreState`
-   migration. All wasmos-side primitives + macros landed;
-   estimated 2-3 sessions of consumer-side refactor on the
-   ducklink team's schedule. See `phase-6-2-d-2-recon.md` for
-   the per-interface migration mapping.
-3. **Phase 6.2.d.3** — ducklink `DotcmdState` migration.
-   Similar shape.
+   migration. Wasmos-side primitives + macros complete;
+   estimated 2-3 sessions of consumer-side refactor. See
+   `phase-6-2-d-2-recon.md`.
+3. **Phase 6.2.d.3** — ducklink `DotcmdState` migration
+   (similar shape to 6.2.d.2).
 4. **Phase 6.2.e** — sqlink async migration.
-5. **Girder consumer-side migration** — per the migration guide.
-6. **WAMR adapter** — cross-runtime validation. Weeks of work;
-   own workstream.
+5. **Girder consumer-side migration** — per
+   `phase-6-5-girder-migration-guide.md`.
+6. **Phase 6.8 execution** — wasm-cm D1 wasmos-backed
+   provider. See `phase-6-8-wasm-cm-recon.md`; 7-9 sessions
+   on wasm-cm side, no wasmos-side work required.
+
+### Session-sized wasmos pickups (no blockers)
+
+7. **Cross-adapter perf harness** — measure LTS vs edge on
+   the conformance suite. Catches perf regressions the
+   differential harness (correctness-only) doesn't.
+8. **WAMR adapter recon + skeleton** — cross-runtime
+   validation. Recon is one session; full impl is weeks.
+9. **tvm-wasm migration recon** — third peer-repo recon;
+   docs-only, similar shape to wasm-cm's.
+10. **Runtime metadata additions** — e.g.
+    `Runtime::supported_wit_shapes()`, `RuntimeMetadata::features()`.
+
+### Follow-ups the recon docs flagged
+
+11. **Optional WitBridge shapes not yet needed by any
+    consumer** — `FixedLengthList`, `ErrorContext`, `Future`,
+    `Stream`. Manual `impl WitBridge` today; land blankets
+    if / when a workload asks.
 
 ## Session-boundary hygiene
 
