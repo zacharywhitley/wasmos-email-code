@@ -191,6 +191,50 @@ Under D1 (add a wasmos-backed provider, keep everything else):
 - Phase 6.8.b — new CM host `hosts/wasmos-cm` that replaces
   the bindgen! site with `#[host_iface]` + WitBridge derives
   per Host* trait. ~3-4 sessions (this is the meat).
+    - **Session 1 LANDED 2026-08-30 peer-side** as
+      `hosts/wasmos-cm` (`wasmcm-cmhost-wasmos`). Skeleton +
+      `wasmcm:host/types` port + one demonstrator method
+      proving the end-to-end shape:
+        - `Value` (7-arm) via `#[derive(WitVariant)]` with
+          `#[wit_case("v-i32")]` overrides to pin the WIT-
+          side kebab names (auto-derivation would produce
+          `v-i-32`).
+        - `Capability` via `#[derive(WitRecord)]`.
+        - `ComponentRuntimeHost` trait (async_trait) with
+          one method: `component_export_names(ComponentId)
+          -> Vec<String>`. `ComponentId(pub u32)` /
+          `InstanceId(pub u32)` are opaque `u32` proxies
+          standing in for `borrow<component>` /
+          `borrow<instance>`; Session 2 introduces
+          `WitBridge` impls that survive the wire.
+        - `HostAdapter { host: Arc<dyn ComponentRuntimeHost> }`
+          non-generic newtype under `#[host_iface]` — the
+          MVP macro rejects generic impl blocks, and
+          `#[async_trait]` guarantees object-safety.
+        - `add_component_runtime_to_wasmos_imports(&mut
+          HostImports, host: Arc<H>)` public helper. Uses
+          `std::mem::take` to convert the builder-style
+          `HostImports::register` (moves self) into an
+          `&mut` API.
+        - `WasmosCmHostError` narrow variant bridged into
+          `RuntimeError::msg` (no dedicated HostCallFailed
+          variant in wasmos today; interface tag preserved
+          in the message).
+      Test coverage: 4 unit (WitBridge round-trip: v-i32,
+      v-null, Capability with + without scope) + 3 e2e
+      (dispatch via HostImports.get, unknown method error,
+      u32 boundary values 0 / 1 / MAX). Clippy clean under
+      workspace's `pedantic` + `unsafe_code = deny`. Path
+      dep to wasmos runtime/api same as `hosts/wasmos`.
+      Session 2 lands real resource-handle semantics
+      (`ComponentId` / `InstanceId` WitBridge impls
+      backed by wasmos resource tables) alongside the
+      remaining four `component-runtime` methods
+      (`compile`, `instantiate`, `invoke`,
+      `instance-export-names`). Session 3 ports
+      `wasmcm:host/core-engine` (5 resources, ~15
+      methods). Session 4 tidies the API surface + docs +
+      migration guide.
 - Phase 6.8.c — parallel `wasmos-backed` oracle in
   `tests/differential` + adapter-gen roundtrip. ~1-2 sessions.
 - Phase 6.8.d — CI integration, differential green across all
