@@ -141,6 +141,15 @@ pub const ADAPTER_ALLOWLIST: &[&str] = &[
     // dev-deps to exercise them; permanent allowlist entry —
     // architectural infrastructure, not migration debt.
     "wasmos-runtime-differential",
+    // Phase 6 cross-adapter perf harness (2026-08-30): a `publish =
+    // false` binary crate that walks the conformance suite N times
+    // through each adapter and prints per-module timing + delta
+    // between the two adapters. Same architectural role as
+    // `wasmos-runtime-differential` — pulls adapter crates as deps
+    // to exercise them and surface adapter-vs-adapter divergence
+    // (correctness there, performance here). Permanent allowlist
+    // entry; architectural infrastructure, not migration debt.
+    "wasmos-runtime-perf",
     // Phase 9 operator CLI (2026-08-27): the `wasmos-runtime` binary
     // that dumps metadata / runs a component / drives the conformance
     // suite (ADR §38). Pulls wasmtime transitively via

@@ -6,7 +6,7 @@
 use std::fs;
 use std::io::Write;
 
-use wasmos_runtime_dep_check::api_scan::scan_pub_wasmtime_types;
+use wasmos_runtime_dep_check::api_scan::{scan_pub_leaks, scan_pub_wasmtime_types};
 
 /// Small helper: write `content` to a `.rs` file in a fresh tempdir
 /// and return the src dir path so the scanner can walk it.
@@ -158,4 +158,80 @@ fn skips_tests_and_examples_dirs_at_crate_root() {
 
     let violations = scan_pub_wasmtime_types(&src).expect("scan");
     assert!(violations.is_empty(), "src/tests/ should be skipped");
+}
+
+// ---------------------------------------------------------------------------
+// Generalisation coverage — `scan_pub_leaks` with an arbitrary forbidden
+// list, exercising the WAMR-adapter shape flagged by the Phase 6.11 recon.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn generalised_scan_catches_configured_prefix_only() {
+    let dir = make_src(&[(
+        "lib.rs",
+        r#"
+            // Hypothetical WAMR adapter pub API that leaks a WAMR
+            // type and (correctly) uses wasmtime nowhere.
+            pub fn engine() -> &'static wamr_rust_sdk::runtime::Runtime { todo!() }
+        "#,
+    )]);
+    // A scan for wasmtime finds nothing — the source deliberately
+    // has no wasmtime reference.
+    let wasmtime_violations =
+        scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
+    assert!(
+        wasmtime_violations.is_empty(),
+        "wasmtime scan should ignore wamr_rust_sdk"
+    );
+    // A scan for wamr_rust_sdk catches the leak.
+    let wamr_violations = scan_pub_leaks(
+        &dir.path().join("src"),
+        &["wamr_rust_sdk"],
+    )
+    .expect("scan");
+    assert_eq!(wamr_violations.len(), 1, "one leak expected: {wamr_violations:?}");
+    assert!(wamr_violations[0].item.contains("pub fn engine"));
+    assert!(wamr_violations[0].path.contains("wamr_rust_sdk"));
+}
+
+#[test]
+fn generalised_scan_pub_use_matches_forbidden_prefix() {
+    // Also confirms the `pub use` branch (not just type paths)
+    // honours the forbidden list.
+    let dir = make_src(&[(
+        "lib.rs",
+        r#"
+            pub use wamr_rust_sdk::runtime::Runtime;
+        "#,
+    )]);
+    let violations = scan_pub_leaks(
+        &dir.path().join("src"),
+        &["wamr_rust_sdk"],
+    )
+    .expect("scan");
+    assert_eq!(violations.len(), 1, "pub use should be caught: {violations:?}");
+    assert!(violations[0].item.contains("pub use wamr_rust_sdk"));
+}
+
+#[test]
+fn generalised_scan_accepts_multiple_prefixes() {
+    // Two forbidden prefixes; the scan reports leaks for either.
+    let dir = make_src(&[(
+        "lib.rs",
+        r#"
+            pub fn a() -> wamr_rust_sdk::Foo { todo!() }
+            pub fn b() -> other_forbidden::Bar { todo!() }
+            pub fn c() -> tokio::task::JoinHandle<()> { todo!() }
+        "#,
+    )]);
+    let violations = scan_pub_leaks(
+        &dir.path().join("src"),
+        &["wamr_rust_sdk", "other_forbidden"],
+    )
+    .expect("scan");
+    assert_eq!(violations.len(), 2, "two leaks expected; tokio allowed: {violations:?}");
+    let items: Vec<_> = violations.iter().map(|v| v.item.as_str()).collect();
+    assert!(items.iter().any(|i| i.contains("pub fn a")));
+    assert!(items.iter().any(|i| i.contains("pub fn b")));
+    assert!(!items.iter().any(|i| i.contains("pub fn c")), "tokio should be untouched");
 }

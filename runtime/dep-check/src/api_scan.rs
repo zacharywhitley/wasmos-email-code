@@ -59,11 +59,38 @@ impl std::fmt::Display for ApiViolation {
 }
 
 /// Scan every `.rs` file under `crate_src` (typically `<crate>/src/`)
-/// for public items whose signatures reference wasmtime crates.
+/// for public items whose signatures reference any of the
+/// `forbidden_prefixes` crates.
+///
+/// `forbidden_prefixes` is a list of Rust crate identifiers (as they
+/// appear in `use` paths, so `wasmtime` — not `wasmtime` — and
+/// `wasmtime_wasi` — the underscore form the compiler uses for a
+/// hyphen-in-the-crate-name). Any `Type::Path` or `pub use` whose
+/// first segment matches one of these prefixes is reported as an
+/// [`ApiViolation`].
 ///
 /// Recursive: walks subdirectories. Skips `tests/`, `examples/`,
 /// `benches/`, and `bin/` at any level.
-pub fn scan_pub_wasmtime_types(crate_src: &Path) -> std::io::Result<Vec<ApiViolation>> {
+///
+/// ## Example — for a new WAMR adapter
+///
+/// ```no_run
+/// # use std::path::Path;
+/// # use wasmos_runtime_dep_check::api_scan::scan_pub_leaks;
+/// let violations = scan_pub_leaks(
+///     Path::new("runtime/wamr/src"),
+///     &["wamr_rust_sdk"],
+/// )
+/// .expect("scan runtime/wamr/src");
+/// assert!(violations.is_empty(), "wamr adapter leaks: {violations:?}");
+/// ```
+///
+/// The existing wasmtime scan is a thin wrapper (see
+/// [`scan_pub_wasmtime_types`]).
+pub fn scan_pub_leaks(
+    crate_src: &Path,
+    forbidden_prefixes: &[&str],
+) -> std::io::Result<Vec<ApiViolation>> {
     let mut violations = Vec::new();
     walk_rs_files(crate_src, &mut |file_path| {
         let src = fs::read_to_string(file_path)?;
@@ -75,15 +102,33 @@ pub fn scan_pub_wasmtime_types(crate_src: &Path) -> std::io::Result<Vec<ApiViola
                 return Ok(());
             }
         };
-        let mut visitor = PubWasmtimeVisitor {
+        let mut visitor = PubLeakVisitor {
             file: file_path.to_path_buf(),
             enclosing_item: None,
             found: &mut violations,
+            forbidden: forbidden_prefixes,
         };
         visitor.visit_file(&file);
         Ok(())
     })?;
     Ok(violations)
+}
+
+/// Backward-compat wrapper for the pre-generalisation call site.
+/// Equivalent to `scan_pub_leaks(crate_src, &["wasmtime",
+/// "wasmtime_wasi", "wasmtime_wasi_http"])` — the three
+/// wasmtime-family crates the pre-generalisation code hard-coded.
+///
+/// New adapters (WAMR, browser, etc.) should call
+/// [`scan_pub_leaks`] with their own forbidden-prefix list.
+pub fn scan_pub_wasmtime_types(crate_src: &Path) -> std::io::Result<Vec<ApiViolation>> {
+    // Longest-first — `starts_with` returns the first match, so a
+    // path like `wasmtime_wasi_http::…` gets attributed to
+    // `wasmtime_wasi_http` (not `wasmtime`).
+    scan_pub_leaks(
+        crate_src,
+        &["wasmtime_wasi_http", "wasmtime_wasi", "wasmtime"],
+    )
 }
 
 /// Recursively yield every `.rs` file under `root`, skipping the
@@ -113,14 +158,20 @@ fn walk_rs_files(
 
 /// AST visitor: records the innermost enclosing `pub` item name so
 /// each type-path leak is attributed cleanly, and walks type paths
-/// looking for wasmtime references.
-struct PubWasmtimeVisitor<'v> {
+/// looking for references to any crate in `forbidden`.
+///
+/// The `forbidden` slice is the same list passed to
+/// [`scan_pub_leaks`]. It stores a borrow rather than owning
+/// because the scan is single-threaded and the caller keeps the
+/// slice live for the walk.
+struct PubLeakVisitor<'v> {
     file: PathBuf,
     enclosing_item: Option<String>,
     found: &'v mut Vec<ApiViolation>,
+    forbidden: &'v [&'v str],
 }
 
-impl<'v> PubWasmtimeVisitor<'v> {
+impl<'v> PubLeakVisitor<'v> {
     fn set_enclosing<F: FnOnce(&mut Self)>(&mut self, item: String, body: F) {
         let prev = self.enclosing_item.replace(item);
         body(self);
@@ -133,7 +184,7 @@ impl<'v> PubWasmtimeVisitor<'v> {
     }
 }
 
-impl<'ast> Visit<'ast> for PubWasmtimeVisitor<'_> {
+impl<'ast> Visit<'ast> for PubLeakVisitor<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         // Only descend into items that are actually part of the
         // public API surface. For modules that means "pub" or
@@ -202,10 +253,10 @@ impl<'ast> Visit<'ast> for PubWasmtimeVisitor<'_> {
             Item::Use(u) if is_public(&u.vis) => {
                 // `pub use wasmtime::Foo;` re-exports the wasmtime
                 // type as this crate's public API. Catch by
-                // stringifying the use tree and checking for a
-                // wasmtime-family prefix.
+                // stringifying the use tree and checking whether it
+                // starts with any of the forbidden crate prefixes.
                 let s = use_tree_to_string(&u.tree);
-                if let Some(hit) = wasmtime_prefix(&s) {
+                if let Some(hit) = matching_prefix(&s, self.forbidden) {
                     self.set_enclosing(format!("pub use {s}"), |v| v.record(hit.to_string()));
                 }
             }
@@ -224,11 +275,11 @@ impl<'ast> Visit<'ast> for PubWasmtimeVisitor<'_> {
     }
 
     fn visit_type_path(&mut self, node: &'ast TypePath) {
-        // The primary check. Any Type path whose leading segment is
-        // wasmtime / wasmtime_wasi / wasmtime_wasi_http is a leak.
+        // The primary check. Any Type path whose leading segment
+        // matches one of the forbidden crate identifiers is a leak.
         if let Some(first) = node.path.segments.first() {
             let name = first.ident.to_string();
-            if matches!(name.as_str(), "wasmtime" | "wasmtime_wasi" | "wasmtime_wasi_http") {
+            if self.forbidden.iter().any(|f| *f == name) {
                 let rendered = quote_path(node);
                 self.record(rendered);
             }
@@ -275,11 +326,15 @@ fn use_tree_to_string(tree: &UseTree) -> String {
     }
 }
 
-/// Return the matching wasmtime prefix if `s` starts with one.
-fn wasmtime_prefix(s: &str) -> Option<&'static str> {
-    for prefix in ["wasmtime_wasi_http", "wasmtime_wasi", "wasmtime"] {
-        if s.starts_with(prefix) {
-            return Some(prefix);
+/// Return the matching prefix (from `forbidden`, borrowed) if `s`
+/// starts with one. Order-sensitive — the caller is responsible
+/// for putting longer prefixes first when two share a leading
+/// substring (e.g. `wasmtime_wasi_http` before `wasmtime`), so
+/// the first-match wins on the more-specific one.
+fn matching_prefix<'a>(s: &str, forbidden: &'a [&'a str]) -> Option<&'a str> {
+    for prefix in forbidden {
+        if s.starts_with(*prefix) {
+            return Some(*prefix);
         }
     }
     None

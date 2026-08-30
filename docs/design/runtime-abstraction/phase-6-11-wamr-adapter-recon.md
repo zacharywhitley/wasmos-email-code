@@ -4,7 +4,12 @@
 no adapter code landed. Designs what a `wasmos-runtime-wamr`
 adapter would need, identifies wasmos-side assumptions that
 leaked in from having only wasmtime adapters, presents a
-scoped MVP + estimated effort.
+scoped MVP + estimated effort. Both wasmos-side follow-ups
+the recon flagged have since LANDED — the "sync adapter
+behind async trait" section in `ADAPTER_GUIDE.md`, and the
+generalisation of the pub-API scanner in
+`runtime/dep-check/`; a WAMR MVP now requires zero wasmos-
+side changes.
 
 Related:
 - `ADR-0029-runtime-abstraction-wasmtime-versioning.md` §7.1 —
@@ -162,13 +167,18 @@ Answered per gap above. Summary:
   (spawn_blocking boilerplate + host-import-reentrancy
   deadlock warning) + a "Pattern: partial-capability
   adapters" section covering the CM-less-adapter shape.
-- **One optional dep-check exception.** Currently the
-  workspace `no wasmtime type in a pub API` scan
+- **One optional dep-check exception — LANDED 2026-08-30.**
+  Currently the workspace `no wasmtime type in a pub API` scan
   (Phase 5b) targets the LTS + edge adapters + differential.
-  A WAMR adapter would need a parallel "no WAMR type in a
-  pub API" scan — extend `runtime/dep-check/` to accept an
-  adapter-registration list rather than hard-coding wasmtime.
-  ~1 session; not blocking a WAMR MVP.
+  A WAMR adapter needs a parallel "no WAMR type in a pub API"
+  scan. `runtime/dep-check/src/api_scan.rs` now exposes
+  `scan_pub_leaks(crate_src, &[forbidden_prefixes])`; the
+  pre-existing `scan_pub_wasmtime_types` delegates to it with
+  the wasmtime prefix list. A WAMR adapter registers a
+  parallel scan by passing `&["wamr_rust_sdk"]` (or whatever
+  crate names its own dep). 3 new self-tests + 1 doctest
+  cover the generalisation; the 6 existing pub-API scan tests
+  still pass unchanged.
 
 ## Scoped MVP (~4-6 sessions)
 
@@ -280,7 +290,10 @@ Whoever picks up the workstream:
 3. **Sessions 5-6** on differential + polish. WAMR ships as a
    real alternative adapter alongside v48 + edge.
 4. **Follow-up: extend `dep-check` to accept an
-   adapter-registration list.** ~1 session.
+   adapter-registration list.** LANDED 2026-08-30 (see the
+   "One optional dep-check exception" bullet above); the
+   WAMR adapter just needs to add a test asserting its own
+   pub API contains no `wamr_rust_sdk` types.
 
 Beyond the MVP, layered-CM on WAMR is the natural next
 workstream if a consumer wants CM support against WAMR. That's

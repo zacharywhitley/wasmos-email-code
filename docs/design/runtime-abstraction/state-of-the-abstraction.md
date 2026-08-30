@@ -216,8 +216,14 @@ calls). Distinct code path from the component-model tier.
 - **`wasmos-runtime-differential`** — asserts LTS + edge agree
   check-by-check.
 - **`wasmos-runtime-dep-check`** — CI enforcement of the
-  runtime-abstraction dep graph + `no wasmtime type in a pub API`
-  scan across every publish-candidate crate.
+  runtime-abstraction dep graph + a parametric `no <runtime>
+  type in a pub API` scan across every publish-candidate crate.
+  The pub-API scanner is now adapter-agnostic
+  (`api_scan::scan_pub_leaks(crate_src, &[&"wamr_rust_sdk"])`);
+  the pre-existing `scan_pub_wasmtime_types` is a thin
+  backward-compat wrapper. Enables per-adapter forbidden-prefix
+  lists — the WAMR MVP flagged this as its one dep-check
+  follow-up (Phase 6.11 recon).
 - **`wasmos-runtime-cli`** — operator binary (`info` / `run` /
   `conform`).
 - **`wasmos-runtime-perf`** — cross-adapter perf harness
@@ -362,7 +368,10 @@ Nice-to-have (not blocking, no consumer asking):
   capability-negotiation contract to declare "no CM" cleanly.
   Zero wasmos-side changes needed for MVP; one doc addition
   (`ADAPTER_GUIDE.md` "sync adapter behind async trait"
-  section) + one optional dep-check extension.
+  section, LANDED) + one optional dep-check extension
+  (dep-check pub-API scanner generalised to
+  `scan_pub_leaks(crate_src, &[forbidden_prefixes])`, LANDED
+  2026-08-30 — see `wasmos-runtime-dep-check` entry above).
 - **Browser adapter** — a browser adapter (compile to wasm +
   shim) would validate the abstraction at a very different
   runtime surface. Speculative — no recon yet.
@@ -499,7 +508,17 @@ Grouped by category. Within each, ordered by bounded-ness first.
 9. **tvm-wasm migration recon** — LANDED at
    `phase-6-9-tvm-wasm-recon.md`. See consumer-migrations
    list for the execution follow-up.
-10. **Runtime metadata additions** — e.g.
+10. **dep-check pub-API scanner generalisation** — LANDED
+    2026-08-30. The Phase 6.11 WAMR recon flagged the
+    scanner as one of two adapter-independence follow-ups
+    the WAMR MVP would need. `api_scan` now exposes
+    `scan_pub_leaks(crate_src, &[forbidden_prefixes])` with
+    the pre-existing `scan_pub_wasmtime_types` as a thin
+    backward-compat wrapper. A future WAMR adapter registers
+    a parallel `no wamr_rust_sdk type in a pub API` scan by
+    passing its own prefix list. 3 new self-tests + 1
+    doctest exercise the generalisation.
+11. **Runtime metadata additions** — e.g.
     `Runtime::supported_wit_shapes()`, `RuntimeMetadata::features()`.
 
 ### Follow-ups the recon docs flagged
