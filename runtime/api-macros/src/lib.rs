@@ -444,6 +444,16 @@ enum ReturnShape {
     /// `TokenStream2` is the inner type `T`; same trait-bound failure
     /// mode as [`ReturnShape::Custom`].
     VecOfCustom(TokenStream2),
+    /// Phase 6.8.b Session 3 — `Option<T>` where `T: WitBridge`.
+    /// Wrap as `Value::Option(r.map(|v|
+    /// Box::new(<T as WitBridge>::to_value(&v))))`.
+    OptionCustom(TokenStream2),
+    /// Phase 6.8.b Session 3 — `Option<Resource<T>>` where
+    /// `T: HostResourceType`. Wrap the Some case via
+    /// `ctx.new_typed_resource::<T>(h.handle())?`; None short-
+    /// circuits to `Value::Option(None)`. Requires ctx-mediated
+    /// error propagation via `?` inside the wrap.
+    OptionResource(TokenStream2),
     /// A custom (unknown-to-classifier) return type — assumed to
     /// implement [`wasmos_runtime_api::WitEnum`]. Emits
     /// `<T as WitEnum>::to_value(&v)`. Phase 6.7.d.1. If the type
@@ -529,6 +539,36 @@ fn wrap_expr_for_return(output: &ReturnType) -> Result<TokenStream2, String> {
                         .collect()
                 )
             ])
+        },
+        // Phase 6.8.b Session 3 — Option<T: WitBridge> return.
+        ReturnShape::OptionCustom(ty) => quote! {
+            __result.map(|__opt| ::std::vec![
+                ::wasmos_runtime_api::Value::Option(
+                    __opt.map(|__v| ::std::boxed::Box::new(
+                        <#ty as ::wasmos_runtime_api::WitBridge>::to_value(&__v)
+                    ))
+                )
+            ])
+        },
+        // Phase 6.8.b Session 3 — Option<Resource<T>> return. The
+        // Some case goes through the ctx-mediated new_typed_resource
+        // path (returns RuntimeResult<Value>). Uses transpose to
+        // pull the inner RuntimeResult out to the outer level so `?`
+        // propagates naturally.
+        ReturnShape::OptionResource(inner_ty) => quote! {
+            __result.and_then(|__opt| {
+                let __wired = match __opt {
+                    ::std::option::Option::Some(__h) => ::std::option::Option::Some(
+                        ctx.new_typed_resource::<#inner_ty>(__h.handle())?
+                    ),
+                    ::std::option::Option::None => ::std::option::Option::None,
+                };
+                ::std::result::Result::Ok(::std::vec![
+                    ::wasmos_runtime_api::Value::Option(
+                        __wired.map(::std::boxed::Box::new)
+                    )
+                ])
+            })
         },
         // Phase 6.7.d.1/d.2 — custom type via the WitBridge trait
         // (WitEnum + WitRecord both blanket-impl WitBridge, so
@@ -795,11 +835,24 @@ fn classify_option_return(args: &PathArguments) -> Result<ReturnShape, String> {
     if let Some(v) = classify_primitive_name(&inner_name) {
         return Ok(ReturnShape::OptionPrimitive(v));
     }
-    Err(format!(
-        "#[host_iface]: `Option<{inner_name}>` return is not supported. Nested \
-         containers (Option<Vec<T>>, Option<Option<T>>) are out of scope; use a \
-         single `Value` return and construct manually."
-    ))
+    // Phase 6.8.b Session 3 — Option<Resource<T>>. Same shape rule as
+    // top-level Resource<T>: recognize the outer name + one generic
+    // type arg, treat the inner as HostResourceType.
+    if inner_name == "Resource" {
+        let last = inner_path.path.segments.last().unwrap();
+        if let Some(inner_ty) = extract_single_generic_type(last) {
+            return Ok(ReturnShape::OptionResource(quote! { #inner_ty }));
+        }
+    }
+    // Phase 6.8.b Session 3 — fall through to OptionCustom, assuming
+    // the inner type impls WitBridge. Same rationale as
+    // ReturnShape::VecOfCustom + Custom: rustc surfaces a clean
+    // trait-bound error at the generated call site if it doesn't.
+    // Nested containers (Option<Vec<T>>, Option<Option<T>>) still
+    // reach here and would fail at rustc; classifier stops giving a
+    // dedicated diagnostic for that path — an intentional trade-off
+    // for the simpler CM-host surface.
+    Ok(ReturnShape::OptionCustom(quote! { #inner_path }))
 }
 
 /// Map a Rust primitive type name to the matching `Value` variant
@@ -856,6 +909,14 @@ enum ArgShape {
     /// `<T as WitBridge>::from_value(v)?`. Symmetric with
     /// [`ReturnShape::VecOfCustom`].
     VecOfCustom(TokenStream2),
+    /// Phase 6.8.b Session 3 — `Option<T>` where `T: WitBridge`.
+    /// Lift from `Value::Option(Some(box v))` → `Some(<T as
+    /// WitBridge>::from_value(v)?)`; `None` → `None`.
+    OptionCustom(TokenStream2),
+    /// Phase 6.8.b Session 3 — `Option<Resource<T>>` where
+    /// `T: HostResourceType`. Lift Some via
+    /// `ctx.typed_resource_rep::<T>(&v)?` + `Resource::from_raw`.
+    OptionResource(TokenStream2),
     /// A custom (unknown-to-classifier) arg type — assumed to
     /// implement [`wasmos_runtime_api::WitEnum`]. Emits
     /// `<T as WitEnum>::from_value(v)?`. Phase 6.7.d.1. If the
@@ -1140,11 +1201,21 @@ fn classify_option_arg(args: &PathArguments) -> Result<ArgShape, String> {
     if let Some(v) = classify_primitive_name(&inner_name) {
         return Ok(ArgShape::OptionPrimitive(v));
     }
-    Err(format!(
-        "#[host_iface]: `Option<{inner_name}>` arg is not supported. Nested containers \
-         (Option<Vec<T>>, Option<Option<T>>) are out of scope; take a `Value` arg and \
-         destructure manually."
-    ))
+    // Phase 6.8.b Session 3 — Option<Resource<T>>.
+    if inner_name == "Resource" {
+        let last = inner_path.path.segments.last().unwrap();
+        if let Some(inner_ty) = extract_single_generic_type(last) {
+            return Ok(ArgShape::OptionResource(quote! { #inner_ty }));
+        }
+    }
+    // Phase 6.8.b Session 3 — fall through to OptionCustom. Same
+    // rationale as Vec<T: WitBridge> fallthrough: assume the inner
+    // type impls WitBridge, let rustc surface a clean bound error
+    // if not. Nested containers still fall through and would fail
+    // at rustc; classifier stops giving a dedicated diagnostic for
+    // that path — intentional trade-off for the CM-host surface.
+    let _ = inner_name;
+    Ok(ArgShape::OptionCustom(quote! { #inner_path }))
 }
 
 /// Emit the `let name = ...` binding for one positional arg. The
@@ -1347,6 +1418,63 @@ fn arg_lift_expr(
                     let __arg_v = __iter.next().expect("arity");
                     let __rep = ctx.typed_resource_rep::<#inner_ty>(&__arg_v)?;
                     <::wasmos_runtime_api::Resource<#inner_ty>>::from_raw(__rep, true)
+                };
+            }
+        }
+        // Phase 6.8.b Session 3 — Option<T: WitBridge> arg. Lift
+        // outer Value::Option; Some → WitBridge::from_value on the
+        // inner; None passes through. Only outer wrong-shape (not-
+        // Option) gets an arg-position diagnostic; inner decode
+        // errors come from WitBridge itself.
+        ArgShape::OptionCustom(ty) => {
+            let outer_mismatch = format!(
+                "method \"{method_name}\" arg {index}: expected Value::Option, got "
+            );
+            quote! {
+                let #bind_ident = match __iter.next().expect("arity") {
+                    ::wasmos_runtime_api::Value::Option(::std::option::Option::Some(__boxed)) => {
+                        ::std::option::Option::Some(
+                            <#ty as ::wasmos_runtime_api::WitBridge>::from_value(*__boxed)?
+                        )
+                    }
+                    ::wasmos_runtime_api::Value::Option(::std::option::Option::None) => {
+                        ::std::option::Option::None
+                    }
+                    __other => {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::RuntimeError::msg(
+                                ::std::format!(concat!(#outer_mismatch, "{:?}"), __other)
+                            )
+                        );
+                    }
+                };
+            }
+        }
+        // Phase 6.8.b Session 3 — Option<Resource<T>> arg. Same
+        // outer-Option lift as OptionCustom, but Some case goes
+        // through the ctx-mediated typed_resource_rep path.
+        ArgShape::OptionResource(inner_ty) => {
+            let outer_mismatch = format!(
+                "method \"{method_name}\" arg {index}: expected Value::Option, got "
+            );
+            quote! {
+                let #bind_ident = match __iter.next().expect("arity") {
+                    ::wasmos_runtime_api::Value::Option(::std::option::Option::Some(__boxed)) => {
+                        let __rep = ctx.typed_resource_rep::<#inner_ty>(&*__boxed)?;
+                        ::std::option::Option::Some(
+                            <::wasmos_runtime_api::Resource<#inner_ty>>::from_raw(__rep, true)
+                        )
+                    }
+                    ::wasmos_runtime_api::Value::Option(::std::option::Option::None) => {
+                        ::std::option::Option::None
+                    }
+                    __other => {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::RuntimeError::msg(
+                                ::std::format!(concat!(#outer_mismatch, "{:?}"), __other)
+                            )
+                        );
+                    }
                 };
             }
         }

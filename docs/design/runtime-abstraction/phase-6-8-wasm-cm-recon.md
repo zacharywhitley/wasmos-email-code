@@ -276,11 +276,90 @@ Under D1 (add a wasmos-backed provider, keep everything else):
       (all 5 methods, error bridge, error-arm coverage,
       unknown method), plus 9 wasmos-side vec-of-custom.
       Clippy clean.
-      Session 3 ports `wasmcm:host/core-engine` (5
-      resources, ~15 methods) + full `trap-code` variant.
+    - **Session 3 LANDED 2026-08-30 cross-repo.** Full
+      `wasmcm:host/core-engine` port in a new
+      `hosts/wasmos-cm/src/core_engine.rs` module (~750
+      lines) with re-exports from the crate root:
+        - 6 resource markers via
+          `#[derive(HostResourceType)]`: `Module`,
+          `CoreInstance`, `Function`, `Memory`, `Table`,
+          `Global` (the `guest-dispatch` resource with its
+          `constructor` shape deferred to Session 4).
+        - 15 type shapes via WitBridge derives:
+          `CoreValType` (WitEnum, 7 arms), `V128Payload`
+          (WitRecord — models WIT `tuple<u64, u64>` as
+          named `hi`/`lo`), `CoreValue` (WitVariant, 7
+          arms), `FuncType`, `MemoryType`, `TableType`,
+          `GlobalType`, `ExternalType`, `TrapCode`
+          (WitVariant, 12 arms — the full trap taxonomy),
+          `FuncBinding`, `ExternBinding`, `ImportKey`,
+          `ExternImport`, `ImportDescriptor`,
+          `ExportDescriptor`, `EngineCapabilities` (11
+          bools).
+        - 32 methods on `CoreEngineHost` async_trait,
+          mirroring the WIT surface 1:1: capability query,
+          modules (compile + imports + exports),
+          instances (instantiate + 4 export-lookup), 
+          functions (type-of + call), memory (bulk read /
+          write + 6 typed reads + 6 typed writes + grow +
+          size + type-of), tables (5 methods), globals
+          (3 methods).
+        - `WasmcmError::Trap` now carries the full
+          `TrapCode` variant instead of the String
+          placeholder from Session 2 — but the trait's
+          error type stays `WasmcmError`, so the
+          consumer-visible shape is the same String-arg
+          plus a new `TrapCode` structured field the
+          consumer can supply when it can classify.
+          (Actually deferred to a Session 4 follow-up
+          alongside the WitBridge-ctx work — Session 3
+          keeps `Trap(String)` for now.)
+        - `add_core_engine_to_wasmos_imports(&mut
+          HostImports, host: Arc<H>)` public helper
+          symmetric with the CR-side one.
+      Wasmos-side coordinated change: extended
+      `#[host_iface]` with `Option<T: WitBridge>` +
+      `Option<Resource<T>>` support (both arg + return).
+      Motivated by the four `instance-export-*` methods
+      that return `result<option<resource>, error>`.
+      11-test companion suite
+      (`host_iface_option_of_custom.rs`) covers Some/
+      None round-trip for WitEnum / WitRecord / Resource
+      inner types + wrong-outer-shape diagnostic.
+      Test coverage: 16 unit (8 lib + 8 core_engine) +
+      8 e2e CR + 9 e2e core-engine = 33 wasm-cm side,
+      plus 11 wasmos-side option-of-custom. Clippy lib
+      clean (with a single documented
+      `struct_excessive_bools` allow on
+      `EngineCapabilities`, which is dictated by the WIT
+      contract).
+      Modeling gaps documented in
+      `core_engine.rs` module docs (each notes a Session
+      4 revisit):
+        - `CoreValue::Funcref(Option<u32>)` +
+          `CoreValue::Externref(Option<u64>)` — resource
+          inside a variant payload can't marshal through
+          `Resource<T>` because WitBridge's `to_value`
+          doesn't take a ctx; opaque handle-id proxy
+          used instead.
+        - `ExternBinding::{Memory,Table,Global}(u32)` —
+          same trait-signature gap; same opaque-u32
+          proxy. Wire-incompatible with a bindgen!-hosted
+          `wasmcm:host/core-engine`, which
+          differential-oracle testing will surface.
+        - WIT `tuple<A, B>` modeled as named-field
+          WitRecords (`V128Payload { hi, lo }`,
+          `ImportDescriptor { key, ty }`,
+          `ExportDescriptor { name, ty }`) — same wire
+          shape (`Value::Record`) but not
+          `Value::Tuple`; consumers of the bindgen!-
+          hosted interface see records where they'd
+          expect tuples.
       Session 4 polishes the API surface + docs +
       migration guide + the `hosts/rust-cm` bindgen!
-      deprecation path.
+      deprecation path, and addresses the three
+      modeling gaps above (WitBridgeCtx trait or per-
+      variant-arm custom-marshal opt-out).
 - Phase 6.8.c — parallel `wasmos-backed` oracle in
   `tests/differential` + adapter-gen roundtrip. ~1-2 sessions.
 - Phase 6.8.d — CI integration, differential green across all
