@@ -1,0 +1,314 @@
+# Phase 6.10 recon — wasm-continuity migration
+
+**Status:** recon complete on wasmos side 2026-08-30. Docs-only;
+no wasm-continuity code changed. Reads wasm-continuity's Phase 0
+inventory (~79 wasmtime hits, 16 files, 5 crates) + the
+`wasm-continuity-preemption-wasmtime` code, maps to wasmos
+primitives, presents dispositions, and designs the one novel
+wasmos-side primitive the migration would need.
+
+Related:
+- `inventory-wasm-continuity.md` — Phase 0 coupling map
+- `phase-6-2-d-2-recon.md` — ducklink analogue
+- `phase-6-8-wasm-cm-recon.md` — wasm-cm analogue
+- `phase-6-9-tvm-wasm-recon.md` — tvm-wasm analogue
+
+## Distinctive twist — cooperative-preemption API
+
+Unlike every other peer-repo recon so far, wasm-continuity uses
+a wasmtime feature that **wasmos does not currently model**:
+cooperative preemption via yield-injection.
+
+Mechanism (from `wasm-continuity-preemption-wasmtime/src/lib.rs`):
+1. Guest is pre-instrumented by `wasm-continuity-instrument` to
+   call `wasm-continuity:substrate::yield` at every function
+   entry (safe point).
+2. The adapter binds the yield import to a
+   `SubstrateYieldHandler` on `wasmtime::Linker`.
+3. On every yield the handler returns either
+   `YieldDecision::Continue` (Ok(())) or
+   `YieldDecision::RequestFreeze` (returns a
+   `wasmtime::Error` wrapping a typed `YieldPreemptionTrap`).
+4. `PreemptibleRunner::run` catches the trap via
+   `err.downcast_ref::<YieldPreemptionTrap>()`, drives
+   `Substrate::begin_freeze`, commits/aborts the fence per
+   policy, and (on `ThawInPlace`) re-invokes the same export
+   on the same instance.
+
+Wasmos's closest existing primitive is `epoch_interruption`
+(Phase 6.2) — it TRAPS the guest on the next epoch check but
+doesn't yield control back to the host with a rich decision.
+
+Two paths for the migration:
+
+- **Add a wasmos-side preemption primitive** so
+  `wasm-continuity-preemption-wasmos` can exist. Design below.
+- **Keep `wasm-continuity-preemption-wasmtime` as-is** — accept
+  that this crate stays wasmtime-native even after the rest of
+  wasm-continuity migrates. Same shape as girder-runtime's
+  Phase 4.6.a G2 disposition (wasmtime-native peer-repo
+  runtime distribution).
+
+The other ~69 non-preemption hits in the inventory are all
+stock `Linker` / `Store` / `Func` mechanics wasmos already
+covers.
+
+## Wasmtime-version pin: 47 (not 48)
+
+wasm-continuity's crates pin `wasmtime = "47"`. Every other
+peer-repo pins `48` matching wasmos-runtime-wasmtime-v48 (LTS).
+Migration path:
+
+- **Natural**: wasm-continuity bumps wasmtime `47` → `48`
+  first (independent of any wasmos work). Wasmtime major bumps
+  are per-adapter, per-workspace routine.
+- **Alternative**: wasmos ships a `wasmos-runtime-wasmtime-v47`
+  crate. ADR §6.2 permits version-pinned adapters (`v48` /
+  `edge`); a `v47` would be a peer. Not built today; would take
+  ~1 session.
+
+Recommendation: **the "natural" path.** wasm-continuity's
+wasmtime pin isn't sacred; bumping to 48 is a smaller change
+than shipping a new wasmos adapter crate.
+
+## Wasmos surface satisfies the ~69 non-preemption hits
+
+Per the inventory's category rollup, everything outside the
+preemption API falls into categories wasmos covers:
+
+| wasm-continuity need | wasmos primitive |
+|---|---|
+| linking (~12 hits — `Linker::new`, `linker.func_wrap`, `component::Linker`) | `HostImports::register` / `CoreImports::register` |
+| engine + store (~8 hits — `Engine::new`, `Store::new`, `StoreContextMut`) | `Runtime` + `ExecutionContext` + `Instance` |
+| invocation (~8 hits — `Func::call`, `component::Func::call`) | `Instance::call_export` + `call_export_handle` (Phase 6.7.e-follow) |
+| errors + traps (~5 hits — `wasmtime::Error`, `Trap`) | `RuntimeError::Trap` |
+| module compilation (~3 hits — `Module`) | `Runtime::compile_module` |
+| runtime internals (~3 hits — `wasmtime::runtime::component::store`) | wasmos-internal; consumer shouldn't reach |
+| **cooperative preemption (~10 hits — PreemptibleRunner, UpdateDeadline::YieldCustom, link_yield_handler_component)** | **NOT YET MODELED** — gap this recon addresses |
+
+Zero bindgen! sites — nothing for the Tier 2 macro suite to
+replace. Every host-import registration is a raw closure.
+
+## Proposed wasmos-side preemption primitive
+
+If Phase 6.10 execution goes via a wasmos-backed preemption
+crate, wasmos would need:
+
+```rust
+// runtime/api/src/preemption.rs (new module)
+
+/// The consumer's per-yield decision.
+pub enum YieldDecision {
+    /// Guest resumes normally.
+    Continue,
+    /// Halt guest execution + surface a preemption trap the
+    /// caller can catch via the RunOutcome shape.
+    RequestFreeze,
+}
+
+/// A yield handler installed via
+/// `Instance::install_preemption_handler`. Called on every
+/// guest yield.
+pub trait PreemptionHandler: Send + 'static {
+    /// One yield callback. `context` is the opaque per-call
+    /// state the caller registered.
+    fn on_yield(&mut self) -> YieldDecision;
+}
+
+// On Instance:
+impl Instance {
+    /// Install a preemption handler tied to the well-known
+    /// `(module_name, function_name)` yield import pair.
+    /// Subsequent `call_export_preemptible` invocations use it.
+    pub fn install_preemption_handler(
+        &mut self,
+        module: &str,
+        name: &str,
+        handler: impl PreemptionHandler,
+    ) -> RuntimeResult<()>;
+
+    /// Same as `call_export` but the installed preemption
+    /// handler fires on every guest yield.
+    pub async fn call_export_preemptible(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> RuntimeResult<PreemptionOutcome>;
+}
+
+pub enum PreemptionOutcome {
+    /// Guest returned normally.
+    Completed(Vec<Value>),
+    /// Handler returned `RequestFreeze`; guest was preempted.
+    /// Caller drives freeze/thaw workflow.
+    Preempted,
+    /// Non-preemption trap surfaced (e.g. out-of-bounds
+    /// memory access). Preemption trap is caught + surfaced
+    /// as `Preempted`; other traps propagate.
+    Trapped(RuntimeError),
+}
+```
+
+Wasmtime adapter maps this to the existing
+`link_yield_handler` + `PreemptibleRunner` machinery, using
+`downcast_ref::<YieldPreemptionTrap>()` inside
+`call_export_preemptible` to distinguish preemption traps
+from real traps.
+
+A future WAMR / browser adapter would need its own yield-
+injection mechanism, which is an implementation detail below
+the trait boundary.
+
+## Migration disposition options
+
+Four dispositions, similar to prior recons but with the
+preemption-gap question factored in:
+
+**D1. Bridge — add `wasm-continuity-preemption-wasmos`
+alongside `-wasmtime`.** Wasmos ships the preemption primitive
+above; the new crate implements the wasm-continuity Substrate
+freeze pipeline on top of `Instance::call_export_preemptible`.
+Existing `-wasmtime` crate stays for backward compat.
+Advantage: zero breakage to existing consumers.
+Downside: wasmos gains a preemption surface with only one
+consumer today (perf + design tension until a second consumer
+materialises).
+
+**D2. Merge — rewrite `-preemption-wasmtime` to use wasmos.**
+Same as wasm-cm's D2. Consumers migrate.
+Advantage: single crate, single API.
+Downside: breaking change on the preemption public API surface;
+wasmos-runtime-api gains a preemption primitive whose design
+depends on ONE consumer's shape (risky for a single-consumer
+primitive).
+
+**D3. Defer / keep `-preemption-wasmtime` wasmtime-native.**
+Migrate ONLY the non-preemption crates
+(`wasm-continuity-instrument` dev-dep swap,
+`wasm-continuity-graph-girder` transitive path). Accept that
+`-preemption-wasmtime` stays wasmtime-only, analogous to
+girder-runtime's Phase 4.6.a G2 disposition (peer-repo
+wasmtime-native by design). Wasmos gets no new preemption
+primitive.
+Advantage: cheapest; no wasmos-side design work.
+Downside: wasm-continuity permanently loses runtime-portability
+for its preemption path. A future WAMR adapter can't run
+preempted guests.
+
+**D4. Split — refactor `-preemption-wasmtime` into
+`-preemption-core` (workload-facing traits) + separate wasmtime
++ (future) wasmos adapters.** Same shape as wasm-cm's D4.
+Higher-effort refactor of one wasm-continuity crate; sets up
+for multiple runtime backends. Only justified once a second
+runtime adapter exists.
+
+**Recommendation: D3 (defer)** as the pragmatic default.
+
+Rationale:
+- Wasmos-side design for a preemption primitive with ONE
+  consumer is fragile. wit-bindgen ABI design under a single
+  consumer has burned every language ecosystem that tried
+  it; the same risk applies to `PreemptionHandler`.
+- Girder-runtime's Phase 4.6.a G2 disposition ("peer-repo
+  wasmtime-native by design") is precedent — wasmos accepts
+  that some peer-repos have their own reasons to stay
+  wasmtime-native.
+- If a SECOND consumer of preemption ever surfaces (a
+  hypothetical browser adapter for the `wasm-continuity-
+  engine-browser` crate?), revisit as D2 or D4 with two
+  concrete data-points to design against.
+
+D1 (bridge) stays viable if there's downstream pressure to
+run wasm-continuity's Substrate freeze pipeline against a
+non-wasmtime runtime. Design the preemption primitive
+against BOTH consumers' shapes at that point, not just
+wasm-continuity's.
+
+## Per-crate migration mapping (D3 shape)
+
+| wasm-continuity crate | wasmtime hits | Under D3 |
+|---|---:|---|
+| `wasm-continuity-preemption-wasmtime` | 46 | **Stays wasmtime-native.** No migration. |
+| `wasm-continuity-girder` | 24 | Migrates to wasmos-runtime-api for the non-preemption bits; keeps `-preemption-wasmtime` for the substrate glue. |
+| `wasm-continuity-instrument` | 6 | Dev-dep only — no runtime consequence. Migrate the tests to `wasmos-runtime-select`. |
+| `wasm-continuity-graph-girder` | 2 | Transitive path via `-preemption-wasmtime`; unchanged under D3. |
+| `wasm-continuity-engine-browser` | 1 | Doc-only — unchanged. |
+
+Only `wasm-continuity-girder`'s non-preemption bits + the
+`-instrument` dev-deps get migrated under D3. Total effort:
+1-2 sessions on the wasm-continuity side, zero wasmos-side.
+
+Under D1 (bridge — wasmos-side design):
+- Phase 6.10.a — wasmos preemption primitive
+  (`Instance::install_preemption_handler` +
+  `call_export_preemptible` + `PreemptionOutcome`): 1-2
+  sessions
+- Phase 6.10.b — wasmtime-v48 adapter implementation:
+  1 session
+- Phase 6.10.c — new `wasm-continuity-preemption-wasmos`
+  crate: 2 sessions on wasm-continuity side
+- Phase 6.10.d — non-preemption migrations: 1-2 sessions on
+  wasm-continuity side
+
+Total D1: 4-5 wasmos-side sessions + 3-4 wasm-continuity-side.
+
+## Decision
+
+No D-choice imposed by wasmos — the wasm-continuity team
+decides. **D3 (defer)** is the recommended default given the
+"one consumer" risk. **D1 (bridge)** stays open if a second
+preemption consumer materialises. The wasm-continuity-side
+work under either disposition is bounded (1-5 sessions on
+their end depending on which).
+
+## Wasmos-side follow-ups this recon flags
+
+Two, both P2:
+
+1. **Preemption primitive design.** Only pursue if a second
+   consumer surfaces OR the wasm-continuity team explicitly
+   requests it. Design sketch above.
+2. **`wasmos-runtime-wasmtime-v47` crate.** Only pursue if
+   wasm-continuity migrates AND doesn't want to bump its
+   wasmtime pin. Otherwise the natural "bump 47 → 48 first"
+   path applies.
+
+Neither is on the ready-to-execute list without a triggering
+consumer request.
+
+## Sequencing recommendation
+
+Under D3 (defer — recommended):
+
+- **No wasmos-side work.**
+- wasm-continuity-side: (a) bump wasmtime 47 → 48;
+  (b) migrate non-preemption bits of `-girder` +
+  `-instrument` dev-deps to wasmos-runtime-select.
+- Total: 1-2 wasm-continuity sessions.
+
+Under D1 (bridge — if triggered later):
+
+1. Phase 6.10.a wasmos preemption primitive (1-2 sessions)
+2. Phase 6.10.b wasmtime-v48 adapter impl (1 session)
+3. Phase 6.10.c `-preemption-wasmos` crate (2 sessions on
+   wasm-continuity)
+4. Phase 6.10.d non-preemption migrations (1-2 sessions on
+   wasm-continuity)
+
+Total D1: 4-5 wasmos + 3-4 wasm-continuity = 7-9 total.
+
+## Peer-repo recon coverage — COMPLETE
+
+Five peer-repo recons now landed, matching the five Phase 0
+inventories:
+
+| Repo | Recon | Recommended disposition |
+|---|---|---|
+| ducklink | `phase-6-2-d-2-recon.md` | Consumer refactor (~2-3 sessions) |
+| wasm-cm | `phase-6-8-wasm-cm-recon.md` | D1 bridge (7-9 sessions) |
+| tvm-wasm | `phase-6-9-tvm-wasm-recon.md` | D2 in-place (6-8 sessions) |
+| wasm-continuity | `phase-6-10-wasm-continuity-recon.md` (this landing) | D3 defer |
+| girder | `phase-4-6-girder-continuity-migration.md` | G2 wasmtime-native peer |
+
+Every peer-repo has a recon path documented. Consumer-side
+execution runs on respective teams' schedules.

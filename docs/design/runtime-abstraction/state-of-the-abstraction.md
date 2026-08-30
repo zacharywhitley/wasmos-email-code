@@ -308,16 +308,19 @@ dedicated job catches fixture-only regressions.
   Estimated 6-8 sessions on tvm-wasm side + 2-3 on girder.
   Runs on the tvm-wasm team's schedule.
 - **`wasm-continuity`** (~79 wasmtime hits, 16 files) —
-  Phase 0 inventory landed at `inventory-wasm-continuity.md`.
-  Distinctive twist: uses wasmtime's cooperative-preemption
-  API (`PreemptibleRunner`, `UpdateDeadline::YieldCustom`) —
-  the FIRST peer-repo inventory to show advanced-runtime
-  feature usage wasmos doesn't currently model. Also pins
-  wasmtime `47` (not `48`). Recon would decide: extend
-  wasmos with a preemption primitive OR keep
-  `-preemption-wasmtime` as a wasmtime-only adapter. Recon
-  itself: 1 session; deferred until wasm-continuity team
-  raises it.
+  Phase 0 inventory + recon landed at
+  `inventory-wasm-continuity.md` +
+  `phase-6-10-wasm-continuity-recon.md`. Distinctive twist:
+  uses wasmtime's cooperative-preemption API
+  (`PreemptibleRunner`, `UpdateDeadline::YieldCustom`) —
+  the only peer-repo inventory to show advanced-runtime
+  feature usage wasmos doesn't model. Also pins wasmtime
+  `47`. Recon recommends **D3 (defer)** — keep
+  `-preemption-wasmtime` as wasmtime-native (girder-runtime
+  precedent), migrate only the non-preemption bits (1-2
+  sessions on wasm-continuity side). D1 (bridge) with a
+  new wasmos preemption primitive stays open if a second
+  consumer materialises.
 
 ## Known gaps
 
@@ -538,6 +541,14 @@ Any session extending this workstream must:
   the wasmtime-shaped-public-API question + perf concern on
   the `raw_linker.rs` hot path + D1-D4 dispositions with D2
   (in-place rewrite) recommended.
+- `phase-6-10-wasm-continuity-recon.md` — wasm-continuity
+  recon: the cooperative-preemption-API-gap question + a
+  designed wasmos preemption primitive + D1-D4 dispositions
+  with D3 (defer — keep `-preemption-wasmtime` wasmtime-
+  native) recommended.
+- `inventory-wasm-continuity.md` — Phase 0 wasmtime-coupling
+  inventory (79 hits, 16 files, 5 crates) — the first peer-
+  repo inventory to show cooperative-preemption API usage.
 - `phase-6-5-girder-migration-guide.md` — wasmtime → wasmos
   primitive mapping playbook for the girder consumer refactor.
 - `publish-to-crates-io.md` — publish order + operator steps.
