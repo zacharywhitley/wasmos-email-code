@@ -166,6 +166,143 @@ Modelled after `WasmtimeV48Runtime`. Copy the pattern:
 - `instantiate` — build linker, wire wasi, wire `host_imports`,
   instantiate, wrap in `WasmtimeInstance::from_impl`
 
+## Pattern: sync adapter behind async trait
+
+The `wasmos_runtime_api::Runtime` trait's fallible methods are
+`async` (`compile_component`, `instantiate`, etc.), and
+`HostCall::call` / `CoreImportFn::call` are `async`. Wasmtime
+adapters have async execution modes; not every runtime does.
+WAMR is sync-only; a browser-JS adapter would call synchronous
+`WebAssembly.instantiate`. This section documents the
+"async trait, sync adapter" pattern.
+
+### The `spawn_blocking` boilerplate
+
+Every `Runtime` trait method wraps its inner sync call in
+`tokio::task::spawn_blocking`:
+
+```rust
+#[async_trait]
+impl Runtime for MySyncRuntime {
+    async fn compile_module(
+        &self,
+        source: ComponentSource,
+        options: CompileOptions,
+    ) -> RuntimeResult<CompiledModule> {
+        // Take everything the sync inner needs by-value; the
+        // spawn_blocking closure is 'static.
+        let engine = self.engine.clone();  // adapter-native
+        let bytes = match source {
+            ComponentSource::Bytes { bytes, .. } => bytes,
+            ComponentSource::Path { path, .. } => {
+                tokio::fs::read(path).await.map_err(compilation_from_io)?
+            }
+            ComponentSource::Precompiled { .. } => {
+                return Err(RuntimeError::CapabilityUnavailable(/* … */));
+            }
+        };
+        tokio::task::spawn_blocking(move || {
+            let module = my_sync_runtime::compile(&engine, &bytes)
+                .map_err(|e| compilation(e, None))?;
+            Ok(CompiledModule::from_impl(Arc::new(
+                MySyncCompiledModule { inner: module, name: "…".into() },
+            )))
+        })
+        .await
+        .map_err(|join_err| internal(join_err, Some("join")))?
+    }
+    // …
+}
+```
+
+Each spawn_blocking hop is ~few microseconds on a shared
+tokio pool. Fine for compile / instantiate / one-shot invoke.
+Notable when guest invocation is on a hot path (girder-TVM
+per-request; tvm-wasm micro-benchmarks); measure with
+`just perf-report` if the workload suggests it matters.
+
+### Host-import reentrancy — the deadlock trap
+
+The specific hazard is: a sync guest running under
+spawn_blocking calls back into a `CoreImportFn::call` /
+`HostCall::call` that is itself async. The adapter must
+`Handle::current().block_on(future)` to drive the async
+callback from the sync guest execution:
+
+```rust
+// Inside the sync guest's host-import trampoline:
+let handle = tokio::runtime::Handle::current();
+let result: RuntimeResult<Vec<CoreValue>> =
+    handle.block_on(async move {
+        host_call.call(args).await
+    });
+```
+
+`Handle::block_on` inside a `spawn_blocking` closure works on
+the tokio multi-threaded runtime, DEADLOCKS on the current-
+thread runtime. The adapter's `compile*` / `instantiate*`
+implementations that consumers reach through the async trait
+therefore MUST document that they require the multi-threaded
+runtime, OR the adapter's host-import trampoline MUST use
+`Handle::spawn` + a oneshot channel instead of `block_on`.
+
+Reference: WAMR adapter recon
+(`phase-6-11-wamr-adapter-recon.md`) — the flagged concern for
+Phase 6.11.a.
+
+## Pattern: partial-capability adapters
+
+Not every runtime supports every wasmos capability. WAMR has
+no Component Model. Endive has no async. A browser adapter has
+no filesystem WASI. The abstraction expects this — the ADR §13
+capability-negotiation contract makes partial-capability
+adapters first-class citizens.
+
+### The capability-declaration rule
+
+The adapter's `default_capabilities()` fn returns the set of
+capabilities the adapter ACTUALLY supports — not "would like
+to." Consumers guard on `runtime.metadata().capabilities()`
+at construction; asking for a component-model operation on an
+adapter that doesn't declare `WASM_COMPONENT_MODEL` returns
+`RuntimeError::CapabilityUnavailable` and the caller knows to
+try a different adapter.
+
+The `WasmtimeV48Runtime::new(config)` constructor already
+implements this — a config's `required_capabilities` that
+names a capability the adapter doesn't provide fails at
+construction time with the same `CapabilityUnavailable`
+error. Any new adapter inherits the pattern by returning the
+same error type from methods it doesn't support.
+
+### Example — a Component-Model-less adapter
+
+Every CM-touching trait method returns:
+
+```rust
+async fn compile_component(
+    &self,
+    _source: ComponentSource,
+    _options: CompileOptions,
+) -> RuntimeResult<CompiledComponent> {
+    Err(RuntimeError::CapabilityUnavailable(CapabilityError::new(
+        WASM_COMPONENT_MODEL,
+        self.metadata.capabilities.iter().cloned().collect(),
+    )))
+}
+```
+
+`default_capabilities()` omits `WASM_COMPONENT_MODEL` from
+the returned set. Consumers see the omission via
+`runtime.metadata().capabilities()`; the conformance suite
+skips CM-only checks; consumers who insisted via
+`required_capabilities` failed at construction time.
+
+The core-Wasm surface (`compile_module` / `instantiate_module`
+/ `ModuleInstance::call_function` — the Phase 6.5.x
+primitives) works fine — this is the "core-Wasm-only
+adapter" shape the WAMR recon recommends.
+
 ## Verification checklist
 
 Before opening a PR:

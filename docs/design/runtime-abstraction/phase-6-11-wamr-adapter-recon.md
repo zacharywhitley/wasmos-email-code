@@ -157,9 +157,11 @@ Answered per gap above. Summary:
   contract.
 - **No new primitive.** Path A's core-only WAMR uses only
   Phase 6.5.x + Phase 8e primitives, all landed.
-- **One doc addition**: `ADAPTER_GUIDE.md` gains a "sync
-  adapter behind async trait" section (a `spawn_blocking`
-  boilerplate + host-import-reentrancy warning).
+- **One doc addition — LANDED post-recon**: `ADAPTER_GUIDE.md`
+  gained a "Pattern: sync adapter behind async trait" section
+  (spawn_blocking boilerplate + host-import-reentrancy
+  deadlock warning) + a "Pattern: partial-capability
+  adapters" section covering the CM-less-adapter shape.
 - **One optional dep-check exception.** Currently the
   workspace `no wasmtime type in a pub API` scan
   (Phase 5b) targets the LTS + edge adapters + differential.
