@@ -6,6 +6,7 @@
 //! migration. Design at
 //! `docs/design/runtime-abstraction/phase-6-1-component-metadata-introspection.md`.
 
+use wasmos_runtime_api::capability::well_known::WASM_COMPONENT_MODEL;
 use wasmos_runtime_api::{ComponentSource, Runtime};
 
 use crate::fixtures;
@@ -21,6 +22,20 @@ async fn imported_instance_names_of_a_no_imports_component_is_empty<R: Runtime>(
     runtime: &R,
     report: &mut ConformanceReport,
 ) {
+    // The check inherently requires component-model support —
+    // compiles a component + inspects imports. Adapters without
+    // CM (WAMR core-only, browser subsets) legitimately skip.
+    if !runtime.metadata().capabilities().contains(&WASM_COMPONENT_MODEL) {
+        report.record(
+            "component_metadata.imported_instance_names_of_a_no_imports_component_is_empty",
+            Outcome::Skipped(
+                "runtime does not declare wasm:component-model — the check compiles a \
+                 component and inspects its imports"
+                    .to_string(),
+            ),
+        );
+        return;
+    }
     // The add_component fixture is self-contained — its WAT declares
     // only exports and no import statement. imports() must return
     // empty.
@@ -49,6 +64,18 @@ async fn imported_instance_names_returns_wit_canonical_names<R: Runtime>(
     runtime: &R,
     report: &mut ConformanceReport,
 ) {
+    // Same CM guard as the sibling check.
+    if !runtime.metadata().capabilities().contains(&WASM_COMPONENT_MODEL) {
+        report.record(
+            "component_metadata.imported_instance_names_returns_wit_canonical_names",
+            Outcome::Skipped(
+                "runtime does not declare wasm:component-model — the check compiles a \
+                 component and inspects its imports"
+                    .to_string(),
+            ),
+        );
+        return;
+    }
     // Fixture imports `example:host/echo`. The runtime is free to
     // emit that name with or without a `@version` suffix; the guard
     // matches the namespace prefix (the datalink-contract usage

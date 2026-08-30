@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use wasmos_runtime_api::capability::well_known::WASM_COMPONENT_MODEL;
 use wasmos_runtime_api::{
     CompileOptions, ComponentSource, ExecutionContext, HostCall, HostCallContext, HostImports,
     Runtime, RuntimeResult, Value,
@@ -35,8 +36,41 @@ use wasmos_runtime_api::{
 
 use crate::report::{ConformanceReport, Outcome};
 
+/// Every check in this module compiles + instantiates + calls a
+/// component; every one inherently requires component-model
+/// support. Kept alphabetised so the record-all-Skipped path in
+/// `run()` stays trivially in sync when checks are added.
+const CHECK_NAMES: &[&str] = &[
+    "cargo_component_fixture.add_component_produced_by_cargo_component_returns_s32_sum",
+    "cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads",
+    "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
+    "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
+    "cargo_component_fixture.divide_round_trips_result_ok_and_err_arms",
+    "cargo_component_fixture.drive_provider_round_trips_host_resource_via_hostimports",
+    "cargo_component_fixture.find_round_trips_option_some_and_none_arms",
+    "cargo_component_fixture.mix_numeric_round_trips_remaining_integer_and_float_widths",
+    "cargo_component_fixture.sum_list_round_trips_a_list_of_s32_through_value_marshalling",
+    "cargo_component_fixture.translate_round_trips_a_two_field_record_both_directions",
+];
+
 /// Run every cargo-component-fixture check.
 pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    // Every check here inherently needs component-model. Adapters
+    // without CM (WAMR core-only, browser subsets) short-circuit
+    // with a single Skipped record per check.
+    if !runtime.metadata().capabilities().contains(&WASM_COMPONENT_MODEL) {
+        for name in CHECK_NAMES {
+            report.record(
+                name,
+                Outcome::Skipped(
+                    "runtime does not support the component model; the cargo-component \
+                     fixture checks all compile a component"
+                        .to_string(),
+                ),
+            );
+        }
+        return;
+    }
     add_component_produced_by_cargo_component_returns_s32_sum(runtime, report).await;
     sum_list_round_trips_a_list_of_s32_through_value_marshalling(runtime, report).await;
     divide_round_trips_result_ok_and_err_arms(runtime, report).await;

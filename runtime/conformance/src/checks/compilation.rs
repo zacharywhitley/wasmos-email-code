@@ -28,6 +28,15 @@ async fn empty_component_bytes<R: Runtime>(runtime: &R, report: &mut Conformance
                 ))
             }
         }
+        // Adapters without component-model (WAMR core-only,
+        // browser subsets, etc.) legitimately return
+        // CapabilityUnavailable here — this check inherently
+        // needs CM. Skip cleanly, matching `empty_module_bytes`
+        // below's core-Wasm-availability arm.
+        Err(RuntimeError::CapabilityUnavailable(_)) => Outcome::Skipped(
+            "runtime does not support the component model; this check compiles a component"
+                .to_string(),
+        ),
         Err(e) => Outcome::Failed(format!("compile of empty component failed: {e}")),
     };
     report.record("compilation.empty_component_bytes", outcome);
@@ -67,6 +76,11 @@ async fn malformed_bytes_yield_compilation_error<R: Runtime>(
             "malformed bytes compiled successfully — validation is not happening".to_string(),
         ),
         Err(RuntimeError::Compilation(_)) => Outcome::Passed,
+        Err(RuntimeError::CapabilityUnavailable(_)) => Outcome::Skipped(
+            "runtime does not support the component model; the malformed-bytes-rejection \
+             check inherently needs CM"
+                .to_string(),
+        ),
         Err(other) => Outcome::Failed(format!(
             "malformed bytes should surface as RuntimeError::Compilation; got {other:?}"
         )),
@@ -94,6 +108,11 @@ async fn precompiled_cross_runtime_rejected<R: Runtime>(
     // is silently accepting the wrong-runtime bytes.
     let outcome = match runtime.compile_component(source, Default::default()).await {
         Err(RuntimeError::Compilation(_)) => Outcome::Passed,
+        Err(RuntimeError::CapabilityUnavailable(_)) => Outcome::Skipped(
+            "runtime does not support the component model; the precompiled-cross-runtime \
+             rejection check inherently needs CM"
+                .to_string(),
+        ),
         Err(other) => Outcome::Failed(format!(
             "wrong-runtime precompiled should surface as Compilation; got {other:?}"
         )),

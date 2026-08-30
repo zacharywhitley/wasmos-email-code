@@ -15,9 +15,21 @@ name       = "wasmos_runtime_differential"
 path       = "src/lib.rs"
 crate-type = ["rlib"]
 
+[features]
+# When enabled, integration tests build against the WAMR adapter
+# with its `wamr-sdk` feature on. Requires a C toolchain + CMake +
+# clang for `wamrx-sys` to build the WAMR C library. Off by
+# default so a workspace default build doesn't need any of that.
+wamr = ["dep:wasmos-runtime-wamr", "wasmos-runtime-wamr/wamr-sdk"]
+
 [dependencies]
 wasmos-runtime-api        = { workspace = true }
 wasmos-runtime-conformance = { workspace = true }
+# Optional cross-adapter dep for Session-5's v48-vs-WAMR
+# intersection-only diff test (`tests/v48_vs_wamr.rs`). Only pulled
+# when the `wamr` feature above is on so a workspace-default build
+# does not require the WAMR C toolchain.
+wasmos-runtime-wamr = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio                          = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }

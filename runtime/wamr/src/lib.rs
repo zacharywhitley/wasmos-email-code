@@ -553,14 +553,13 @@ mod tests {
         assert_eq!(out, vec![CoreValue::I32(42)]);
     }
 
-    /// With `wamr-sdk` ON: missing export reports the expected
-    /// error taxonomy — RuntimeError::Internal with a WAMR-flavour
-    /// message. (Explicitly not RuntimeError::MissingImport because
-    /// wamrx maps FuncNotFound to an internal string, and Session 2
-    /// does not attempt a taxonomy remap — Session 5/6 polish.)
+    /// With `wamr-sdk` ON: missing export maps to the canonical
+    /// wasmos taxonomy — `RuntimeError::MissingImport` (Session 5
+    /// taxonomy remap after the differential harness surfaced the
+    /// mismatch against `invocation.call_function_missing_name_yields_missing_import`).
     #[cfg(feature = "wamr-sdk")]
     #[tokio::test]
-    async fn sdk_missing_export_reports_wamr_flavour_error() {
+    async fn sdk_missing_export_reports_missing_import() {
         let rt = WamrRuntime::new();
         let wat = r#"(module (func (export "present") (result i32) i32.const 1))"#;
         let bytes: Vec<u8> = wat::parse_str(wat).expect("wat");
@@ -579,9 +578,12 @@ mod tests {
             .call_function("absent", &[])
             .await
             .expect_err("call absent should fail");
-        // The message carries WAMR's own diagnostic prefix.
-        let s = err.to_string();
-        assert!(s.contains("wamr export not found") || s.contains("absent"), "got: {s}");
+        match err {
+            RuntimeError::MissingImport(mi) => {
+                assert_eq!(mi.interface, "absent");
+            }
+            other => panic!("expected RuntimeError::MissingImport; got {other:?}"),
+        }
     }
 
     #[tokio::test]

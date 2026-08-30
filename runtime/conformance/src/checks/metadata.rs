@@ -63,11 +63,21 @@ fn reports_nonempty_adapter_identity<R: Runtime>(runtime: &R, report: &mut Confo
 
 fn reports_component_model_capability<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     let cap = wasmos_runtime_api::capability::well_known::WASM_COMPONENT_MODEL;
+    // wasm:component-model is universal across the Phase 0
+    // wasmtime-based inventory but IS legitimately absent from
+    // core-Wasm-only adapters (WAMR Path A per Phase 6.11 recon;
+    // browser subsets; other embedded runtimes). ADR-0029 §13's
+    // capability-negotiation contract makes partial-capability
+    // adapters first-class citizens — a runtime that omits the
+    // CM capability is asserting "I don't support component
+    // model", not failing. Skip cleanly; consumers who need CM
+    // guard on the capability at construction time.
     let outcome = if runtime.metadata().capabilities().contains(&cap) {
         Outcome::Passed
     } else {
-        Outcome::Failed(
-            "runtime must declare wasm:component-model (universal per Phase 0 inventory)"
+        Outcome::Skipped(
+            "runtime does not declare wasm:component-model — permitted for core-Wasm-only \
+             adapters (WAMR, browser subsets); consumers that need CM guard on the capability"
                 .to_string(),
         )
     };
@@ -150,14 +160,23 @@ fn reports_shared_memory_capability<R: Runtime>(runtime: &R, report: &mut Confor
 
 fn reports_wasi_p2_capability<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     let cap = wasmos_runtime_api::capability::well_known::WASI_P2;
+    // wasi:p2 is universal across the Phase 0 wasmtime-based
+    // inventory but IS legitimately absent from adapters that
+    // don't wire wasip2 (WAMR core-only per Phase 6.11 recon;
+    // future wasip3-only edge builds; embedded runtimes without
+    // a WASI-p2 surface at all). Same rationale as
+    // `reports_component_model_capability` above — the
+    // capability-negotiation contract makes absence a
+    // first-class declaration, not a failure. Skip cleanly;
+    // consumers who need wasi:p2 guard on the capability.
     let outcome = if runtime.metadata().capabilities().contains(&cap) {
         Outcome::Passed
     } else {
-        // wasip3-only edge builds might legitimately drop p2, but at
-        // Phase 3 no such runtime exists — so treat as fail. Revisit
-        // if that changes.
-        Outcome::Failed(
-            "runtime must declare wasi:p2 (universally required per Phase 0 inventory)".to_string(),
+        Outcome::Skipped(
+            "runtime does not declare wasi:p2 — permitted for adapters that don't wire wasip2 \
+             (WAMR core-only, future wasip3-only builds, embedded runtimes); consumers that need \
+             wasi:p2 guard on the capability"
+                .to_string(),
         )
     };
     report.record("metadata.reports_wasi_p2_capability", outcome);

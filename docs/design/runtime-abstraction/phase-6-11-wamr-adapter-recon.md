@@ -5,8 +5,9 @@ wasmos-side follow-ups the recon flagged (the "sync adapter
 behind async trait" section in `ADAPTER_GUIDE.md`, and the
 generalisation of the pub-API scanner in `runtime/dep-check/`)
 have LANDED — a WAMR MVP requires zero further wasmos-side
-changes. **Sessions 1 + 2 + 3 of the MVP execution have
-LANDED** as the `runtime/wamr/` crate (2026-08-30):
+changes. **Sessions 1 + 2 + 3 + 5 of the MVP execution have
+LANDED** as the `runtime/wamr/` crate + differential
+extension (2026-08-30):
 * Session 1 — skeleton (`WamrRuntime` + `CapabilityUnavailable`
   from every gated method); see "Session 1: skeleton crate —
   LANDED" below.
@@ -18,18 +19,28 @@ LANDED** as the `runtime/wamr/` crate (2026-08-30):
   define_func` + wasmparser signature discovery +
   `Handle::block_on` async-to-sync bridge; see "Session 3:
   `CoreImports` binding — LANDED" below.
+* Session 5 — differential-testing extended with
+  `DiffMode::IntersectionOnly` + `tests/v48_vs_wamr.rs`
+  cross-runtime integration test; surfaced + fixed 5 real
+  conformance-suite and adapter bugs (universality
+  assumptions that failed for a partial-capability
+  adapter; missing CM gates on component-compiling checks;
+  a WAMR error-taxonomy mismatch). See "Session 5:
+  differential extended for cross-runtime — LANDED" below.
 
 Execution surfaced three real corrections to the recon
 (documented in the section for each session): the SDK
 crate name (Session 2), the Gap 2 `!Send` threading
 assumption (Session 2), and WAMR's load-time (not
-instantiate-time) import resolution (Session 3).
+instantiate-time) import resolution (Session 3). Session 5
+surfaced five conformance-suite + adapter bugs the
+wasmtime-only inventory had missed.
 
 Session 4 (shared memory) is **BLOCKED on wamrx API
 surface** — wamrx exposes no shared-memory create /
-lookup / read / write. Sessions 5-6 (differential +
-polish) remain the pending execution workstream after
-Session 4's blocker resolves.
+lookup / read / write. Session 6 (polish) is PENDING with
+no known work items — triggered by a specific consumer
+surfacing a gap.
 
 Related:
 - `ADR-0029-runtime-abstraction-wasmtime-versioning.md` §7.1 —
@@ -361,11 +372,66 @@ or an FFI-based path is landed in the adapter. The wasmos-
 side abstraction is fine as-is — the blocker is purely on
 the WAMR-Rust-binding side.
 
-**Session 5-6: differential + polish.**
-Extend `wasmos-runtime-differential` to include the WAMR
-adapter — LTS + edge + WAMR agree on every core-Wasm
-conformance check. Component-model checks skip on WAMR (per
-the capability-declaration contract).
+**Session 5: differential extended for cross-runtime —
+LANDED 2026-08-30.** `wasmos-runtime-differential` now
+carries a `DiffMode::IntersectionOnly` mode (in addition to
+the pre-existing `DiffMode::Strict`) that treats a
+`Skipped` outcome on either adapter as agreement-by-
+inapplicability rather than as a disagreement. Appropriate
+when comparing adapters with deliberately different
+capability sets (wasmtime vs WAMR) — a check the WAMR
+adapter skips because it doesn't advertise a capability is
+NOT a divergence. A new `tests/v48_vs_wamr.rs` integration
+test (gated behind a new `wamr` cargo feature on the
+differential crate) exercises this: wasmtime v48 + WAMR
+agree on every check they BOTH ran. 55 total checks; 15
+compared; 40 inapplicable-to-one-side (excluded); zero
+disagreements.
+
+Landing Session 5 surfaced **five real conformance-suite +
+adapter bugs** the differential harness caught (each
+appeared as a wasmtime-Passed vs WAMR-Failed disagreement
+when the harness was first run):
+
+* Two `metadata.*` checks (`reports_component_model_capability`,
+  `reports_wasi_p2_capability`) were `Failed` on absent
+  capability with a "universal per Phase 0 inventory"
+  message. That assumption is wrong per ADR-0029 §7.1 +
+  §13 — partial-capability adapters legitimately omit
+  these. Both checks now `Skipped` cleanly (matching the
+  sibling `reports_shared_memory_capability` /
+  `reports_wasi_http_capability` pattern already established
+  for optional capabilities).
+* Two `component_metadata.*` checks compiled a component
+  without gating on `WASM_COMPONENT_MODEL`, so on a
+  CM-less adapter they surfaced the `CapabilityUnavailable`
+  as `Failed`. Both now gate + `Skipped` cleanly.
+* Three `compilation.*` checks + all 10 `cargo_component_
+  fixture.*` checks had the same pattern (compile a
+  component, no CM gate). Fixed with per-check
+  `CapabilityUnavailable → Skipped` arms + a top-level
+  gate in `cargo_component_fixture.rs`'s `run()` that
+  short-circuits with per-check `Skipped` when CM is
+  unavailable.
+* One adapter bug: the WAMR adapter's `map_wamrx_err`
+  mapped `wamrx::Error::FuncNotFound` to
+  `RuntimeError::Internal`; the invocation conformance
+  check + wasmos taxonomy expect `RuntimeError::MissingImport`.
+  Fixed in `runtime/wamr/src/sdk.rs` — `FuncNotFound(name)`
+  now maps to `MissingImport(MissingImportError::interface
+  (name))`.
+
+The Phase 6.11 differential thus doubled as
+Phase-3-conformance-suite hardening — every
+adapter-independence bug the wasmtime-only inventory
+missed was surfaced by comparing against a genuinely
+different runtime.
+
+**Session 6: polish — PENDING.** Documentation +
+capability-annotation completeness sweeps for the WAMR
+adapter. Currently no known work items; would be
+triggered by a specific consumer of the WAMR adapter
+surfacing a gap.
 
 Total: 4-6 focused sessions for a core-Wasm-only MVP.
 

@@ -662,12 +662,20 @@ async fn tokio_read_bytes(path: &std::path::Path) -> RuntimeResult<Vec<u8>> {
 
 /// Map a wamrx error into a wasmos [`RuntimeError`]. Preserves the
 /// WAMR-side diagnostic string so consumers debugging a WAMR issue
-/// still see it.
+/// still see it, but maps common errors to the canonical wasmos
+/// taxonomy so the conformance suite's error-taxonomy checks pass.
 fn map_wamrx_err(e: wamrx::Error) -> RuntimeError {
+    use wasmos_runtime_api::error::MissingImportError;
     match e {
-        wamrx::Error::FuncNotFound(name) => RuntimeError::msg(format!(
-            "wamr export not found: {name}"
-        )),
+        // WAMR's export-not-found maps to the same taxonomy as
+        // wasmtime's export lookup miss — both name-resolution
+        // failures at the "wire-time cannot resolve a name" level
+        // (see the docstring on `Instance::call_export` +
+        // conformance check
+        // `invocation.call_function_missing_name_yields_missing_import`).
+        wamrx::Error::FuncNotFound(name) => {
+            RuntimeError::MissingImport(MissingImportError::interface(name))
+        }
         wamrx::Error::Trap(msg) => RuntimeError::msg(format!("wamr trap: {msg}")),
         wamrx::Error::SignatureMismatch { expected, provided } => RuntimeError::msg(format!(
             "wamr call signature mismatch: expected {expected}, provided {provided}"
