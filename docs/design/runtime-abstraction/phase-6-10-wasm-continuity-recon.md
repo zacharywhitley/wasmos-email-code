@@ -420,12 +420,18 @@ the existing `-preemption-wasmtime`:
   `commit_fence`/`abort_freeze` on `Preempted`.
 * Freeze-pipeline machinery (`drive_freeze_cycle`,
   `ResumePolicy`, `TerminationCause`, `RunOutcome`,
-  `SnapshotFn`) duplicated verbatim from
-  `-preemption-wasmtime` — same "no wasmtime dep in this
-  crate" discipline. A follow-up refactor could extract
-  the shared types to `wasm-continuity-preemption` so
-  both adapters use one impl; deferred to keep Session 4
-  scope tight.
+  `PostFreezeAction`) originally duplicated verbatim from
+  `-preemption-wasmtime`. **Follow-up refactor LANDED
+  2026-08-30 (peer-side)** — the shared machinery moved
+  to `wasm_continuity_preemption::runner_shared` and both
+  adapter crates now import + narrow via type aliases
+  (`TerminationCause<E>` becomes `TerminationCause` with
+  `E = wasmtime::Error` / `E = RuntimeError` as
+  appropriate; `RunOutcome<V, E>` narrows similarly).
+  Adapter-specific `SnapshotFn` stays in each adapter
+  crate (different receiver types: `&mut Store<T>` vs
+  `&mut Instance`). Backwards-compatible on all public
+  names.
 
 Integration tests (4) validate the full pipeline against
 the real wasmos v48 adapter: `NoOpYieldHandler` →

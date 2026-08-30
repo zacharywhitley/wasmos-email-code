@@ -241,6 +241,60 @@ jobs:
         # keeps the class from recurring.
         run: just doc-md-check
 
+  runtime-abstraction-wamr-sdk:
+    # Phase 6.11 Session 4 follow-up — WAMR-SDK-on CI gate.
+    # The `wamr-sdk` feature on `wasmos-runtime-wamr` pulls
+    # `wamrx` + `wamrx-sys`; the latter builds the WAMR C
+    # library via CMake. Not in the default `runtime-abstraction`
+    # job because that job's runner doesn't install CMake +
+    # clang. Separate job so a red status here is unambiguous
+    # about which subsystem broke.
+    #
+    # Without this job, a regression in
+    # `runtime/wamr/src/sdk.rs` (Sessions 2-4 wamrx wiring +
+    # host-import binding + shared-memory bootstrap) or in the
+    # v48-vs-WAMR differential (`--features wamr` on
+    # `wasmos-runtime-differential`) lands silently until
+    # someone runs `just conform-runtime-abstraction-wamr-sdk`
+    # manually.
+    name: runtime-abstraction (WAMR SDK-on)
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable) with wasm32-wasip1
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: runtime-abstraction-wamr-sdk
+      - name: Install CMake + clang for wamrx-sys
+        # wamrx-sys's build.rs invokes CMake + a C compiler to
+        # produce the WAMR C library. ubuntu-24.04 ships GCC;
+        # add CMake (needed) and clang (matches the wamrx-sys
+        # build.rs default). Cheap install (~10s).
+        run: sudo apt-get update && sudo apt-get install -y cmake clang
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install cargo-component
+        run: cargo binstall --no-confirm --force cargo-component@0.21.1
+      - name: Install just
+        uses: taiki-e/install-action@just
+      - name: Build the Phase-3b fixture
+        # Same prerequisite the standard `runtime-abstraction`
+        # job needs: the cargo-component fixture must exist so
+        # the fixture-backed conformance checks RUN rather than
+        # skip cleanly.
+        run: cargo component build --release --manifest-path runtime/fixtures/Cargo.toml
+      - name: Conformance — WAMR SDK-on + v48-vs-WAMR differential
+        # `just conform-runtime-abstraction-wamr-sdk` runs:
+        #   * `cargo test -p wasmos-runtime-wamr --features wamr-sdk`
+        #   * `cargo test -p wasmos-runtime-differential --test v48_vs_wamr --features wamr`
+        # Total ~1-2 min (wamr C build cached across steps).
+        run: just conform-runtime-abstraction-wamr-sdk
+
   build-guests:
     name: build-guests (${{ matrix.crate }})
     if: ${{ github.event.repository.private != true }}
