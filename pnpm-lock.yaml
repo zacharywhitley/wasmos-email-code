@@ -1174,8 +1174,8 @@ importers:
         specifier: file:../../../wit-js-bindgen/examples/wasmos-browser
         version: file:../wit-js-bindgen/examples/wasmos-browser
       '@wasmos/runtime-guest-bridge':
-        specifier: workspace:*
-        version: link:../runtime-guest-bridge
+        specifier: file:../../../wasmos/packages/runtime-guest-bridge
+        version: file:../wasmos/packages/runtime-guest-bridge
     devDependencies:
       '@wasmos/dataset':
         specifier: workspace:*
@@ -1230,8 +1230,8 @@ importers:
         specifier: file:../../../wit-js-bindgen/examples/wasmos-browser
         version: file:../wit-js-bindgen/examples/wasmos-browser
       '@wasmos/runtime-guest-bridge':
-        specifier: workspace:*
-        version: link:../runtime-guest-bridge
+        specifier: file:../../../wasmos/packages/runtime-guest-bridge
+        version: file:../wasmos/packages/runtime-guest-bridge
     devDependencies:
       '@wasmos/protocol':
         specifier: workspace:*
@@ -1512,19 +1512,6 @@ importers:
         specifier: ^4.1.10
         version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11))
 
-  packages/runtime-guest-bridge:
-    dependencies:
-      '@wasmos/wasi-plugins':
-        specifier: workspace:*
-        version: link:../wasi-plugins
-    devDependencies:
-      typescript:
-        specifier: ^5.9.3
-        version: 5.9.3
-      vitest:
-        specifier: ^4.1.10
-        version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11))
-
   packages/sdk:
     dependencies:
       '@tegmentum/wasmos-browser':
@@ -1668,15 +1655,6 @@ importers:
       vue:
         specifier: ^3.4.0
         version: 3.5.40(typescript@5.9.3)
-
-  packages/wasi-plugins:
-    devDependencies:
-      typescript:
-        specifier: ^5.9.3
-        version: 5.9.3
-      vitest:
-        specifier: ^4.1.10
-        version: 4.1.10(@types/node@22.20.1)(happy-dom@20.11.1)(vite@7.3.6(@types/node@22.20.1)(sass@1.90.0)(tsx@4.23.11))
 
   tests/browser:
     devDependencies:
@@ -3823,6 +3801,12 @@ packages:
 
   '@vue/shared@3.5.40':
     resolution: {integrity: sha512-WxnBtruIqOoV3rA4jeKDWzrYI5h7Cp4+pjwDi8kWGHz+IslhiN+wguLVVhtv2l8VoU02rzDCVfDjgCl1lNpZVg==}
+
+  '@wasmos/runtime-guest-bridge@file:../wasmos/packages/runtime-guest-bridge':
+    resolution: {directory: ../wasmos/packages/runtime-guest-bridge, type: directory}
+
+  '@wasmos/wasi-plugins@file:../wasmos/packages/wasi-plugins':
+    resolution: {directory: ../wasmos/packages/wasi-plugins, type: directory}
 
   '@xterm/xterm@5.5.0':
     resolution: {integrity: sha512-hqJHYaQb5OptNunnyAnkHyM8aCjZ1MEIDTQu1iIbbTD/xops91NB5yq1ZK/dC2JDbVWtF23zUtl9JE2NqwT87A==}
@@ -7227,6 +7211,12 @@ snapshots:
       '@vue/shared': 3.5.40
 
   '@vue/shared@3.5.40': {}
+
+  '@wasmos/runtime-guest-bridge@file:../wasmos/packages/runtime-guest-bridge':
+    dependencies:
+      '@wasmos/wasi-plugins': file:../wasmos/packages/wasi-plugins
+
+  '@wasmos/wasi-plugins@file:../wasmos/packages/wasi-plugins': {}
 
   '@xterm/xterm@5.5.0': {}
 

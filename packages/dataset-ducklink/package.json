@@ -28,7 +28,7 @@
   },
   "dependencies": {
     "@tegmentum/wasmos-browser": "file:../../../wit-js-bindgen/examples/wasmos-browser",
-    "@wasmos/runtime-guest-bridge": "workspace:*"
+    "@wasmos/runtime-guest-bridge": "file:../../../wasmos/packages/runtime-guest-bridge"
   },
   "peerDependencies": {
     "@wasmos/dataset": "workspace:*",
