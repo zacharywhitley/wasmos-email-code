@@ -290,6 +290,69 @@ impl WitBridge for Bytes {
     }
 }
 
+// ─── Tuple blanket impls ─────────────────────────────────────
+// Phase (post-6.7.e) — Rust tuple types `(A, B, ..., N)` where
+// every element is `WitBridge` compose as `WitBridge` themselves,
+// lifting/lowering against `Value::Tuple(Vec<Value>)`. Positional
+// heterogeneous — element I's Rust type is the I-th argument.
+//
+// WIT `tuple<A, B, C>` maps here; the shape is distinct from
+// `Vec<T>` (which is homogeneous — `Value::List`). Arities 2-6
+// cover the common cases in the WIT type system; extend the
+// macro invocation below if a workload asks for higher arities.
+//
+// Arity mismatch (guest sent fewer / more elements than the Rust
+// tuple declares) and per-position type mismatch (element I isn't
+// the right Value variant) surface as clean `RuntimeError::msg`
+// naming the tuple arity + position + inner error.
+
+macro_rules! impl_wit_bridge_tuple {
+    // ARITY is the tuple's arity (compile-time int literal used
+    // only in error messages); NAMES is the space-separated list
+    // of TypeParam,binding identifiers per position.
+    ($ARITY:literal, $($T:ident $idx:tt),+ $(,)?) => {
+        impl<$($T: WitBridge),+> WitBridge for ($($T,)+) {
+            fn from_value(value: Value) -> RuntimeResult<Self> {
+                let Value::Tuple(elems) = value else {
+                    return Err(RuntimeError::msg(format!(
+                        "WitBridge<{}-tuple>::from_value: expected Value::Tuple, got {value:?}",
+                        $ARITY,
+                    )));
+                };
+                if elems.len() != $ARITY {
+                    return Err(RuntimeError::msg(format!(
+                        "WitBridge<{}-tuple>::from_value: expected {} elements, got {}",
+                        $ARITY, $ARITY, elems.len(),
+                    )));
+                }
+                let mut __iter = elems.into_iter();
+                Ok((
+                    $(
+                        <$T as WitBridge>::from_value(__iter.next().unwrap())
+                            .map_err(|e| RuntimeError::msg(format!(
+                                "WitBridge<{}-tuple>::from_value: element {}: {}",
+                                $ARITY, $idx, e,
+                            )))?,
+                    )+
+                ))
+            }
+            fn to_value(&self) -> Value {
+                Value::Tuple(::std::vec![
+                    $(
+                        self.$idx.to_value(),
+                    )+
+                ])
+            }
+        }
+    };
+}
+
+impl_wit_bridge_tuple!(2, A 0, B 1);
+impl_wit_bridge_tuple!(3, A 0, B 1, C 2);
+impl_wit_bridge_tuple!(4, A 0, B 1, C 2, D 3);
+impl_wit_bridge_tuple!(5, A 0, B 1, C 2, D 3, E 4);
+impl_wit_bridge_tuple!(6, A 0, B 1, C 2, D 3, E 4, F 5);
+
 #[cfg(test)]
 mod tests {
     use super::*;

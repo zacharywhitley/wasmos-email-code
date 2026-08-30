@@ -116,7 +116,7 @@ boilerplate.
 | `#[host_iface]` typed returns | 6.7.a | `RuntimeResult<T>` for T ∈ {`Vec<Value>`, `()`, `Value`, primitives} — auto-wrap |
 | `#[host_iface]` typed args | 6.7.b | Per-position lift from `Vec<Value>` with arity + variant-mismatch errors naming method/index |
 | `#[host_iface]` one-level containers | 6.7.c | Both directions: `Option<T>`, `Vec<u8>` (→ Bytes), `Vec<primitive>` (→ List) |
-| `WitBridge` unified trait | 6.7.d.2 | The base bridge (`from_value`/`to_value`); WitEnum/WitRecord/WitVariant are marker supertraits above it. Blanket impls for primitives, `Value`, `Option<T>`, `Vec<T>`, `Bytes` |
+| `WitBridge` unified trait | 6.7.d.2 | The base bridge (`from_value`/`to_value`); WitEnum/WitRecord/WitVariant are marker supertraits above it. Blanket impls for primitives, `Value`, `Option<T>`, `Vec<T>`, `Bytes`, and Rust tuples `(A, B, …)` arities 2-6 (→ `Value::Tuple`) |
 | `WitEnum` trait + `#[derive]` | 6.7.d.1 | Unit-variant Rust enums ↔ `Value::Enum(String)`; PascalCase→kebab-case + `#[wit_variant("...")]` override |
 | `WitRecord` trait + `#[derive]` | 6.7.d.2 | Named-field structs ↔ `Value::Record`; snake_case→kebab-case + `#[wit_field("...")]` override |
 | `WitVariant` trait + `#[derive]` | 6.7.d.3 | Rust enums with payloaded cases ↔ `Value::Variant`; unit + single-tuple + named-field case shapes |
