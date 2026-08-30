@@ -65,6 +65,14 @@ let _instance = runtime.instantiate(&component, ctx).await?;
 No `wasmtime::` type in consumer code; the adapter picks up the
 translation.
 
+**Runnable form** at `runtime/api/examples/quickstart.rs` —
+`cargo run -p wasmos-runtime-api --example quickstart` prints
+dispatch results against a stub ctx (no adapter needed). CI-gated
+so any drift between this snippet and what actually compiles
+regresses on the same PR that broke it. For the full
+adapter-plus-real-component path, see
+`runtime/wasmtime/v48/examples/girder_shape.rs` (Phase 6.5.d).
+
 ## What's landed — three-tier view
 
 ### Tier 1: Core execution primitives
@@ -333,6 +341,8 @@ Documented in the ADR discipline note.
   other 5 publish-candidate crates. Catches missing publish
   fields + accidental `publish = false` before the operator's
   actual `cargo publish`.
+- `just quickstart-example` — adapter-free consumer quickstart
+  (mirrors this doc's snippet); regresses on drift.
 
 ## Ready-to-execute next sessions
 

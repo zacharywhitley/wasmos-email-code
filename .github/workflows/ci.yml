@@ -217,6 +217,14 @@ jobs:
         # BEFORE the operator runs a real `cargo publish`. See
         # `docs/design/runtime-abstraction/publish-to-crates-io.md`.
         run: just publish-check
+      - name: Runnable quickstart — api crate (ergonomics layer)
+        # Consumer-facing quickstart from
+        # `docs/design/runtime-abstraction/state-of-the-abstraction.md`.
+        # Adapter-free (no wasmtime dep) — validates that the
+        # #[host_iface] + WitEnum + WitRecord derives compile + dispatch
+        # against a stub ctx. If the docs snippet drifts from what
+        # actually compiles, this step regresses.
+        run: cargo run -p wasmos-runtime-api --example quickstart
 
   build-guests:
     name: build-guests (${{ matrix.crate }})

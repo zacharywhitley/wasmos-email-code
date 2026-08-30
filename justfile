@@ -253,6 +253,15 @@ girder-shape-example:
     cargo run -p wasmos-runtime-wasmtime-edge --example girder_shape
     @echo "==> girder-shape example: both adapters PASSED"
 
+# ADR-0029 post-6.7.e — runnable consumer quickstart. Mirrors the
+# state-of-the-abstraction docs' Consumer quickstart snippet.
+# Adapter-free (api crate has zero wasmtime dep) — exercises
+# #[host_iface] + WitEnum + WitRecord end-to-end against a stub
+# ctx. If the docs snippet drifts from what compiles, this
+# recipe regresses.
+quickstart-example:
+    cargo run -p wasmos-runtime-api --example quickstart
+
 # Pre-publish sanity check for the ADR-0029 §6.3 runtime crates.
 # Catches metadata regressions BEFORE the operator runs
 # `cargo publish -p <crate>` for real. Two layers:
