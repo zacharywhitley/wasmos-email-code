@@ -21,14 +21,15 @@
 #   * Not perfect for emoji / non-ASCII headings, but covers the
 #     runtime-abstraction docs' ASCII-heading convention.
 #
-# ## Known limitations
+# ## Fenced-code awareness
 #
-#   * `# heading` inside a fenced code block (Rust doctest hidden
-#     lines, shell snippets) is picked up as a "heading" by the
-#     line-based grep — the anchor set has false positives.
-#     Doesn't cause false negatives; a real heading is still
-#     matched. If false positives ever mask a real regression,
-#     switch to a fenced-code-aware parser.
+# `#`-prefixed lines inside fenced code blocks (Rust doctest
+# hidden `# use foo;` lines, shell snippets) are NOT treated as
+# headings. `target_anchors()` uses an awk state machine that
+# toggles `in_fence` on any line starting with ``` and only
+# emits headings when `in_fence == 0`. Matches CommonMark for
+# ASCII cases; nested code fences (backtick fences inside tilde
+# fences and vice versa) fall back to plain toggling.
 #
 # ## What's skipped
 #
@@ -90,13 +91,22 @@ heading_to_anchor() {
 # Cached only per invocation (bash lacks a nice map-of-arrays);
 # call is cheap enough at the docs' scale.
 #
+# Fenced-code awareness: an awk state machine toggles `in_fence`
+# on any line starting with ``` (backtick-fenced blocks — the
+# only shape our docs use) and skips headings inside a fence.
+# This filters out doctest hidden lines like `# use foo;` that
+# the earlier grep-only version treated as headings.
+#
 # `printf '%s\n'` on the tail — `heading_to_anchor` uses `printf
 # '%s'` internally (no trailing newline, so callers can `x=$(…)`
 # without a chomp), so we add the newline explicitly here to
 # keep one-anchor-per-line.
 target_anchors() {
     local target=$1
-    grep -E '^#+[[:space:]]' "$target" | while IFS= read -r line; do
+    awk '
+        /^```/    { in_fence = !in_fence; next }
+        !in_fence && /^#+[[:space:]]/ { print }
+    ' "$target" | while IFS= read -r line; do
         printf '%s\n' "$(heading_to_anchor "$line")"
     done
 }
