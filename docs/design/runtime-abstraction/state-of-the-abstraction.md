@@ -367,17 +367,21 @@ dedicated job catches fixture-only regressions.
   2026-08-30** over the recon's D3 recommendation:
   `-preemption-wasmtime` leaves a wasmtime API exposed
   which is exactly what ADR-0029 exists to eliminate.
-  **Sessions 1 + 2 of the wasmos-side build have LANDED**
-  (2026-08-30). Session 1: API surface + `WASMOS_
-  COOPERATIVE_PREEMPTION` capability + conformance-check
-  shape. Session 2: wasmtime v48 + edge adapter impls
-  end-to-end (yield-import binding at instantiate;
-  handler-cell swap post-instantiate; typed-trap catch on
-  `RequestFreeze`; 7 integration tests per adapter proving
-  `Continue`/`Preempted`/`Trapped` outcomes + three
-  capability-negotiation negative paths). Sessions 3-4
-  (conformance-suite positive-path checks + wasm-continuity-
-  side `-preemption-wasmos` crate) remain. See the recon's
+  **Sessions 1 + 2 + 3 of the wasmos-side build have
+  LANDED** (2026-08-30). Session 1: API surface +
+  `WASMOS_COOPERATIVE_PREEMPTION` capability +
+  conformance-check shape. Session 2: wasmtime v48 + edge
+  adapter impls end-to-end (yield-import binding at
+  instantiate; handler-cell swap post-instantiate;
+  typed-trap catch on `RequestFreeze`; 7 integration tests
+  per adapter proving `Continue`/`Preempted`/`Trapped`
+  outcomes + three capability-negotiation negative paths).
+  Session 3: three positive-path conformance checks +
+  two new component fixtures — v48 + edge now at 59/59
+  (100% of the suite, 0 skipped). Session 4 (wasm-
+  continuity-side `-preemption-wasmos` crate) is the only
+  remaining piece — fully unblocked; the primitive is
+  ready to build against. See the recon's
   "Execution status" section for detail. The historical
   `wasmtime = "47"` pin has been bumped to `48.0.x` on the
   wasm-continuity side as part of the ecosystem-wide
@@ -556,11 +560,12 @@ remaining for any of them.
   `just perf-report` (Recipes) before/after to catch
   regressions.
 - **wasm-continuity** — team picked **D1 (bridge)** on
-  2026-08-30. **Sessions 1 + 2 of the wasmos-side build
-  LANDED same day**. Sessions 3-4 (conformance positive-
-  path checks + peer-side `-preemption-wasmos` crate)
-  remain. See `phase-6-10-wasm-continuity-recon.md`
-  "Execution status" section.
+  2026-08-30. **Sessions 1 + 2 + 3 of the wasmos-side
+  build LANDED same day**. Session 4 (peer-side
+  `-preemption-wasmos` crate) is the only remaining
+  piece — fully unblocked. See
+  `phase-6-10-wasm-continuity-recon.md` "Execution
+  status" section.
 
 ### Session-sized wasmos pickups (no blockers)
 

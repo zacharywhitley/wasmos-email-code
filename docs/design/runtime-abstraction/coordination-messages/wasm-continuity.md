@@ -121,9 +121,12 @@ them, we can address in Sessions 2/3.
     DONE 2026-08-30. Both v48 + edge declare
     `wasmos:cooperative-preemption` + implement the
     primitive end-to-end.
-  * Wasmos-side conformance positive-path checks
-    (Session 3) — pending; wasmos schedule; not blocking
-    your work.
+  * ~~Wasmos-side conformance positive-path checks
+    (Session 3)~~ — DONE 2026-08-30. Three checks +
+    two component fixtures land in
+    `runtime/conformance/src/checks/preemption.rs`;
+    v48 + edge conformance now 59/59 (100% of the suite,
+    0 skipped).
   * Peer-side `-preemption-wasmos` crate (Session 4) —
     UNBLOCKED; your schedule.
   * Non-preemption ~69 wasmtime hits — migrate at your

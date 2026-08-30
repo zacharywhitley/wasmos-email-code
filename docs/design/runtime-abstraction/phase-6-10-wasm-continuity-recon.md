@@ -359,18 +359,47 @@ call_preemptible without slot, install with wrong
 (module, name)) surface as `CapabilityUnavailable` +
 mismatch-message errors.
 
-**Sessions 3-4 (remaining):**
-* Session 3 — positive-path conformance checks in
-  `runtime/conformance/src/checks/preemption.rs`
-  (`always_continue_completes_the_guest_call`,
-  `request_freeze_yields_preempted_outcome`,
-  `non_preemption_trap_yields_trapped_outcome`) so any
-  future adapter that declares the capability is
-  cross-validated by the standard suite. Skeletons already
-  documented at the top of the module.
-* Session 4 — wasm-continuity ships `-preemption-wasmos`
-  alongside the existing `-preemption-wasmtime` (~2-3
-  sessions on their side).
+**Session 3 (2026-08-30) — conformance positive-path checks
+LANDED.** Three new checks in
+`runtime/conformance/src/checks/preemption.rs`, each gated
+on `WASMOS_COOPERATIVE_PREEMPTION` so partial-capability
+adapters (WAMR) skip cleanly:
+
+* `preemption.always_continue_completes_the_guest_call` —
+  `AlwaysContinue` handler + count(5) → `Completed([U32(5)])`.
+* `preemption.request_freeze_yields_preempted_outcome` —
+  `FreezeAfterN(3)` handler + count(10) → `Preempted` on
+  the 4th yield.
+* `preemption.non_preemption_trap_yields_trapped_outcome`
+  — guest that `unreachable`-traps after one yield →
+  `Trapped(err)`, NOT `Preempted` (validates the
+  adapter's typed-trap downcast catches only the
+  preemption trap).
+
+Two new component fixtures (`preemption_yield_component`
++ `preemption_trap_component`) shipping in
+`runtime/conformance/src/fixtures.rs`. Both are inline
+WAT via `wat::parse_str` (same pattern as
+`imports_example_host_component`).
+
+Current conformance counts:
+
+* v48 + edge: 59/59 pass, 0 skipped, 0 failed. All four
+  preemption checks (1 metadata + 3 positive-path) pass.
+* WAMR: 59 total; passed on the 20 checks it can honestly
+  run; skipped on the 39 that require capabilities it
+  doesn't declare (the 4 new preemption skips align with
+  WAMR's non-declaration of
+  `WASMOS_COOPERATIVE_PREEMPTION`).
+* Cross-runtime differentials both green (LTS-vs-edge:
+  identical; v48-vs-WAMR intersection: 20 compared,
+  39 inapplicable, 0 disagreements).
+
+**Session 4 (remaining):** wasm-continuity ships
+`-preemption-wasmos` alongside the existing
+`-preemption-wasmtime` (~2-3 sessions on their side). The
+primitive is fully ready to build against — API + wasmtime
+adapter impls + conformance validation all in place.
 
 ## Wasmos-side follow-ups this recon flags
 

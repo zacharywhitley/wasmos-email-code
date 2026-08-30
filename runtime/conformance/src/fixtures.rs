@@ -248,3 +248,65 @@ pub fn imports_example_host_component() -> Bytes {
     "#;
     Bytes::from(wat::parse_str(wat).expect("wat::parse_str on imports-example-host component"))
 }
+
+/// Phase 6.10 D1 Session 3 — preemption fixture. A component
+/// that imports `demo:yield/hook.yield` and exports
+/// `count(iters: u32) -> u32` that calls yield `iters` times
+/// before returning `iters`. The
+/// `preemption.*` conformance checks drive it via
+/// `Instance::install_preemption_handler("demo:yield/hook",
+/// "yield", ...)` + `call_export_preemptible("count", ...)`.
+///
+/// Bytes are `wat::parse_str`-produced at call time (cheap;
+/// the fixture pattern is shared with the sibling
+/// `imports_example_host_component` above).
+pub fn preemption_yield_component() -> Bytes {
+    let wat = r#"
+        (component
+          (import "demo:yield/hook" (instance $hook
+            (export "yield" (func))))
+          (core module $m
+            (import "demo:yield/hook" "yield" (func $yield))
+            (func (export "count") (param $iters i32) (result i32)
+              (local $i i32)
+              (local.set $i (i32.const 0))
+              (block $done
+                (loop $l
+                  (br_if $done (i32.ge_s (local.get $i) (local.get $iters)))
+                  (call $yield)
+                  (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                  (br $l)))
+              (local.get $iters)))
+          (core func $yield_lowered (canon lower (func $hook "yield")))
+          (core instance $mi (instantiate $m
+            (with "demo:yield/hook" (instance
+              (export "yield" (func $yield_lowered))))))
+          (func (export "count") (param "iters" u32) (result u32)
+            (canon lift (core func $mi "count"))))
+    "#;
+    Bytes::from(wat::parse_str(wat).expect("wat::parse_str on preemption yield component"))
+}
+
+/// Phase 6.10 D1 Session 3 — preemption trap fixture. A
+/// component whose exported `trap` fn calls its yield-import
+/// once then executes `unreachable`. Used to validate that a
+/// non-preemption trap surfaces as
+/// `PreemptionOutcome::Trapped(err)` rather than `Preempted`.
+pub fn preemption_trap_component() -> Bytes {
+    let wat = r#"
+        (component
+          (import "demo:yield/hook" (instance $hook
+            (export "yield" (func))))
+          (core module $m
+            (import "demo:yield/hook" "yield" (func $yield))
+            (func (export "trap")
+              (call $yield)
+              unreachable))
+          (core func $yield_lowered (canon lower (func $hook "yield")))
+          (core instance $mi (instantiate $m
+            (with "demo:yield/hook" (instance
+              (export "yield" (func $yield_lowered))))))
+          (func (export "trap") (canon lift (core func $mi "trap"))))
+    "#;
+    Bytes::from(wat::parse_str(wat).expect("wat::parse_str on preemption trap component"))
+}
