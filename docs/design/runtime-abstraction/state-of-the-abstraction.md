@@ -20,7 +20,7 @@ conformance + differential serve the full compile → instantiate →
 invoke lifecycle. Proven end-to-end against a real consumer
 workload (datalink-dynlink v0.2.0 via ducklink's
 compose_dynlink_dlopen test) and mirrored in wasmos's own
-conformance suite (54 checks + 134 api-crate tests + 24
+conformance suite (55 checks + 156 api-crate tests + 24
 macro-crate unit tests, all green).
 
 Every remaining task is either (a) publish-related (blocked on
@@ -86,6 +86,7 @@ implement them.
 | `Runtime` trait (compile / instantiate / WASI env) | 1a-2b | Core execution contract |
 | `CompiledComponent` / `CompiledModule` | 1a, 2a | Opaque compiled artefacts |
 | `Instance` + `call_export` + `call_wasi_command` | 2b | Component invocation |
+| `Instance::get_export` + `call_export_handle` + `ExportHandle` | post-6.7.e | Lookup-once/call-many; wasm-cm D1 provider pattern (ADR-014). Trait default fallback synthesises a name-carrying handle so pre-existing adapters don't break; v48 + edge override with real `wasmtime::component::Func` handles for the perf win. |
 | `Value` enum (26 variants) | 1c, 4-preflight, 5.2, 5.3, 6.2.b | Portable canonical-ABI values |
 | `Value::Resource` id-mediated indirection | 5.2 | Cross-store safe opaque handles |
 | `Value::Bytes(Bytes)` | 6.2.b | Zero-copy byte-payload path |
@@ -150,7 +151,7 @@ calls). Distinct code path from the component-model tier.
   pinned to v48 too; bumps first when wasmtime 49 ships).
 - **`wasmos-runtime-select`** — feature-gated
   one-adapter-at-a-time selector.
-- **`wasmos-runtime-conformance`** — **54 checks** across
+- **`wasmos-runtime-conformance`** — **55 checks** across
   metadata, capabilities, compilation, instantiation,
   invocation, limits, shared-memory. Runs against every adapter.
 - **`wasmos-runtime-differential`** — asserts LTS + edge agree
@@ -165,14 +166,14 @@ calls). Distinct code path from the component-model tier.
 
 Four layers of proof:
 
-1. **API-crate tests** — 134 pass, including the WitBridge
+1. **API-crate tests** — 156 pass, including the WitBridge
    derives (WitEnum + WitRecord + WitVariant + HostResourceType)
    and their `#[host_iface]` integration. Run under
    `cargo test -p wasmos-runtime-api`.
 2. **Macro-crate unit tests** — 24 pass, including the
    classifier for return + arg shapes and the kebab-case
    conversions.
-3. **Adapter conformance (54 checks)** — cargo-component
+3. **Adapter conformance (55 checks)** — cargo-component
    fixture drives real guests through the abstraction; both
    adapters must pass. `just conform-runtime-abstraction`.
 4. **Cross-repo integration** — datalink-dynlink-wasmos v0.1.0

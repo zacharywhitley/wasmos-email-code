@@ -190,13 +190,14 @@ Two shape details that would surface during D1 execution:
 The recon reveals a couple of small opportunities that would
 smooth D1 execution but aren't blockers:
 
-1. **`Runtime::get_export` primitive.** Currently wasmos does
-   dynamic export dispatch inside `Instance::call_export`. A
-   `Runtime::get_export(instance, name) -> ExportHandle` would
-   let the wasmos-backed provider's `FuncHandle` be a real handle
-   instead of a `(instance, name)` synthetic pair. Small
-   addition; land it if the D1 workstream asks. Not blocking —
-   the synthetic pair works today.
+1. **`Runtime::get_export` primitive — LANDED post-recon.**
+   Wasmos now has `Instance::get_export(name) -> ExportHandle` +
+   `Instance::call_export_handle(&handle, args)` (see the Tier 1
+   row on `state-of-the-abstraction.md`). The wasmos-backed
+   provider's `FuncHandle = ExportHandle` maps directly; no
+   synthetic pair needed. v48 + edge adapters wrap
+   `wasmtime::component::Func` behind the handle for the perf
+   win (lookup once, call many).
 
 2. **`RuntimeError: std::error::Error` bound.** wasmos's
    `RuntimeError` already implements it via thiserror derive.

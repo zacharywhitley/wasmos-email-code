@@ -192,6 +192,49 @@ impl Instance {
     ) -> RuntimeResult<Vec<Value>> {
         self.inner.call_export(name, args).await
     }
+
+    /// Look up an exported function by name and return an opaque
+    /// [`ExportHandle`] the caller can invoke repeatedly without
+    /// re-resolving the name. Complement to [`Self::call_export`]
+    /// (which does name lookup on every call).
+    ///
+    /// The primary consumer is wasm-cm's `ComponentRuntime`
+    /// provider pattern (ADR-014), which uses `FuncHandle` as an
+    /// opaque associated type — see the Phase 6.8 wasm-cm recon.
+    /// For consumers who name-resolve on every call,
+    /// `call_export` remains the simpler surface.
+    ///
+    /// ## Errors
+    ///
+    /// - `RuntimeError::MissingImport` when no export by `name`
+    ///   exists on the instance. Same taxonomy as
+    ///   [`Self::call_export`].
+    pub async fn get_export(&mut self, name: &str) -> RuntimeResult<ExportHandle> {
+        self.inner.get_export(name).await
+    }
+
+    /// Call an [`ExportHandle`] previously obtained from
+    /// [`Self::get_export`]. Adapters that cache the export
+    /// reference in the handle skip the name-lookup cost on each
+    /// call; the default `InstanceImpl` trait fallback synthesises
+    /// a name-carrying handle and calls back through
+    /// [`Self::call_export`].
+    ///
+    /// ## Errors
+    ///
+    /// - `RuntimeError::Internal` if the handle was produced by a
+    ///   different adapter (adapter-boundary check via the ADR §8
+    ///   `as_any` seam).
+    /// - `RuntimeError::Trap` when the guest traps during
+    ///   execution.
+    /// - Value-marshalling errors as `RuntimeError::Internal`.
+    pub async fn call_export_handle(
+        &mut self,
+        handle: &ExportHandle,
+        args: &[Value],
+    ) -> RuntimeResult<Vec<Value>> {
+        self.inner.call_export_handle(handle, args).await
+    }
 }
 
 impl std::fmt::Debug for Instance {
@@ -222,6 +265,108 @@ pub trait InstanceImpl: Send + 'static {
     /// [`Instance::call_export`].
     async fn call_export(&mut self, name: &str, args: &[Value])
         -> RuntimeResult<Vec<Value>>;
+
+    /// Look up an exported function by name and return an opaque
+    /// [`ExportHandle`] for repeated invocation. See
+    /// [`Instance::get_export`].
+    ///
+    /// Default impl produces a name-carrying synthetic handle —
+    /// adapters that want the perf win (skip name resolution per
+    /// call) override with a handle wrapping their native
+    /// function reference.
+    async fn get_export(&mut self, name: &str) -> RuntimeResult<ExportHandle> {
+        Ok(ExportHandle::from_impl(::std::sync::Arc::new(
+            SyntheticExportHandle { name: name.to_string() },
+        )))
+    }
+
+    /// Call an [`ExportHandle`] returned by [`Self::get_export`].
+    /// See [`Instance::call_export_handle`].
+    ///
+    /// Default impl extracts the name from a synthetic handle
+    /// (produced by the default `get_export`) and delegates to
+    /// [`Self::call_export`]. Adapters that overrode `get_export`
+    /// with a real function reference override this too.
+    async fn call_export_handle(
+        &mut self,
+        handle: &ExportHandle,
+        args: &[Value],
+    ) -> RuntimeResult<Vec<Value>> {
+        let synth = handle
+            .as_any()
+            .downcast_ref::<SyntheticExportHandle>()
+            .ok_or_else(|| {
+                crate::RuntimeError::msg(
+                    "InstanceImpl::call_export_handle default: ExportHandle did not \
+                     come from this adapter's synthetic default (adapter must override \
+                     both get_export + call_export_handle together)",
+                )
+            })?;
+        self.call_export(&synth.name, args).await
+    }
+}
+
+/// Opaque handle to an instance's exported function. Returned by
+/// [`Instance::get_export`], consumed by
+/// [`Instance::call_export_handle`]. The interior is adapter-
+/// specific — consumers treat as opaque + downcast only inside
+/// a same-adapter path.
+///
+/// Motivating consumer: wasm-cm's `ComponentRuntime` provider
+/// pattern (ADR-014) uses `FuncHandle` as an opaque associated
+/// type. See `phase-6-8-wasm-cm-recon.md`.
+pub struct ExportHandle {
+    inner: ::std::sync::Arc<dyn ExportHandleImpl>,
+}
+
+impl ExportHandle {
+    /// **Adapter-facing.** Wrap an adapter's impl into the opaque
+    /// handle. Consumers never call this directly.
+    pub fn from_impl(inner: ::std::sync::Arc<dyn ExportHandleImpl>) -> Self {
+        Self { inner }
+    }
+
+    /// ADR §8 downcast seam. Adapters + the trait's default impl
+    /// reach the concrete impl type here.
+    pub fn as_any(&self) -> &dyn ::std::any::Any {
+        self.inner.as_any()
+    }
+}
+
+impl ::std::fmt::Debug for ExportHandle {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.debug_struct("ExportHandle").finish_non_exhaustive()
+    }
+}
+
+impl Clone for ExportHandle {
+    fn clone(&self) -> Self {
+        Self { inner: ::std::sync::Arc::clone(&self.inner) }
+    }
+}
+
+/// Adapter-facing trait — implemented by each adapter for its
+/// concrete export-handle shape. Not consumer-visible; consumers
+/// only see the opaque [`ExportHandle`] wrapper.
+pub trait ExportHandleImpl: ::std::any::Any + Send + Sync + 'static {
+    /// ADR §8 downcast seam.
+    fn as_any(&self) -> &dyn ::std::any::Any;
+}
+
+/// Adapter-facing default: a synthetic handle carrying only the
+/// export's name. Used by [`InstanceImpl::get_export`]'s default
+/// impl so pre-existing adapters that only implement
+/// [`InstanceImpl::call_export`] continue to work — the default
+/// `call_export_handle` extracts the name and delegates back.
+#[doc(hidden)]
+pub struct SyntheticExportHandle {
+    pub name: String,
+}
+
+impl ExportHandleImpl for SyntheticExportHandle {
+    fn as_any(&self) -> &dyn ::std::any::Any {
+        self
+    }
 }
 
 /// Opaque per-instantiation handle for a core-Wasm module. Analogous

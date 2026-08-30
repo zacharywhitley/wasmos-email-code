@@ -72,7 +72,10 @@ pub use host_imports::{
 };
 pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 pub use resource::{HostResourceType, Resource, ResourceAny, ResourceTable};
-pub use runtime::{Instance, InstanceImpl, ModuleInstance, ModuleInstanceImpl, Runtime};
+pub use runtime::{
+    ExportHandle, ExportHandleImpl, Instance, InstanceImpl, ModuleInstance, ModuleInstanceImpl,
+    Runtime,
+};
 pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, WASM_PAGE_SIZE};
 pub use shared_memory_imports::SharedMemoryImports;
 pub use value::{CoreValue, Value};

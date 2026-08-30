@@ -21,6 +21,7 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     call_export_returns_expected_result(runtime, report).await;
     call_export_missing_name_yields_missing_import(runtime, report).await;
     call_export_round_trips_scalar_argument(runtime, report).await;
+    export_handle_round_trips(runtime, report).await;
     call_function_round_trips_core_module_i32(runtime, report).await;
     call_function_round_trips_core_module_i64(runtime, report).await;
     call_function_missing_name_yields_missing_import(runtime, report).await;
@@ -147,6 +148,78 @@ async fn call_export_round_trips_scalar_argument<R: Runtime>(
     };
     let outcome = call_add(instance, 0xCAFEBABE, 0, 0xCAFEBABE).await;
     report.record("invocation.call_export_round_trips_scalar_argument", outcome);
+}
+
+/// `get_export` + `call_export_handle` round-trips: lookup once,
+/// invoke twice with different args, results correct both times.
+/// Guards adapters that override the ExportHandle default (v48 +
+/// edge) — the synthetic-handle default would trivially pass
+/// because it just delegates to `call_export`.
+async fn export_handle_round_trips<R: Runtime>(
+    runtime: &R,
+    report: &mut ConformanceReport,
+) {
+    let mut instance = match instantiate_add(runtime).await {
+        Ok(i) => i,
+        Err(msg) => {
+            report.record("invocation.export_handle_round_trips", Outcome::Skipped(msg));
+            return;
+        }
+    };
+    let handle = match instance.get_export("add").await {
+        Ok(h) => h,
+        Err(e) => {
+            report.record(
+                "invocation.export_handle_round_trips",
+                Outcome::Failed(format!("get_export failed: {e}")),
+            );
+            return;
+        }
+    };
+    // First invocation.
+    let out1 = match instance
+        .call_export_handle(&handle, &[Value::U32(10), Value::U32(20)])
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            report.record(
+                "invocation.export_handle_round_trips",
+                Outcome::Failed(format!("first call_export_handle failed: {e}")),
+            );
+            return;
+        }
+    };
+    if out1 != vec![Value::U32(30)] {
+        report.record(
+            "invocation.export_handle_round_trips",
+            Outcome::Failed(format!("first call returned {out1:?}, expected [U32(30)]")),
+        );
+        return;
+    }
+    // Second invocation on the SAME handle — proves lookup-once/
+    // call-many works.
+    let out2 = match instance
+        .call_export_handle(&handle, &[Value::U32(1), Value::U32(2)])
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            report.record(
+                "invocation.export_handle_round_trips",
+                Outcome::Failed(format!("second call_export_handle failed: {e}")),
+            );
+            return;
+        }
+    };
+    if out2 != vec![Value::U32(3)] {
+        report.record(
+            "invocation.export_handle_round_trips",
+            Outcome::Failed(format!("second call returned {out2:?}, expected [U32(3)]")),
+        );
+        return;
+    }
+    report.record("invocation.export_handle_round_trips", Outcome::Passed);
 }
 
 /// Set up the `add` component instance. Split so the several checks

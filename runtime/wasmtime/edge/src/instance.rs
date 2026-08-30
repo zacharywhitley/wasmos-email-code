@@ -2,13 +2,15 @@
 //! wasmtime `Store` + a raw `wasmtime::component::Instance` + a
 //! lazily-populated wasip2 `Command` binding.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 
 use wasmos_runtime_api::error::MissingImportError;
-use wasmos_runtime_api::runtime::{InstanceImpl, ModuleInstanceImpl};
+use wasmos_runtime_api::runtime::{ExportHandle, ExportHandleImpl, InstanceImpl, ModuleInstanceImpl};
 use wasmos_runtime_api::{CoreValue, RuntimeError, RuntimeResult, Value};
 use wasmtime::Store;
-use wasmtime::component::Instance;
+use wasmtime::component::{Func, Instance};
 use wasmtime_wasi::p2::bindings::Command;
 
 use crate::error::internal;
@@ -78,73 +80,87 @@ impl InstanceImpl for WasmtimeInstance {
         name: &str,
         args: &[Value],
     ) -> RuntimeResult<Vec<Value>> {
-        // Look up the export by name. Two shapes today:
-        //   * "foo"          — a root-level exported function
-        //   * "iface#method" — the `#`-delimited path to a method
-        //                      of an exported interface (Phase 5.2:
-        //                      the `counters#make-counter` shape the
-        //                      resource fixture uses; also the
-        //                      wit-bindgen convention for exports
-        //                      inside interfaces).
-        // `get_func` returns Option — None means the export doesn't
-        // exist. Surface as MissingImport per the trait's contract.
-        let func = if let Some((iface, method)) = name.split_once('#') {
-            let iface_idx = self
-                .raw
-                .get_export_index(&mut self.store, None, iface)
-                .ok_or_else(|| {
-                    RuntimeError::MissingImport(MissingImportError::interface(iface.to_string()))
-                })?;
-            let method_idx = self
-                .raw
-                .get_export_index(&mut self.store, Some(&iface_idx), method)
-                .ok_or_else(|| {
-                    RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
-                })?;
-            self.raw.get_func(&mut self.store, &method_idx).ok_or_else(|| {
-                RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
-            })?
-        } else {
-            self.raw.get_func(&mut self.store, name).ok_or_else(|| {
-                RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
-            })?
-        };
-
-        // Lower the Value args into wasmtime component Vals.
-        // Phase 5.2 — pass &mut store.data_mut() through so
-        // `Value::Resource { store_id, handle_id }` can single-
-        // consume its entry from the per-store resource table.
-        let mut wt_args: Vec<wasmtime::component::Val> = Vec::with_capacity(args.len());
-        for v in args {
-            wt_args.push(value_to_wasmtime(v, self.store.data_mut())?);
-        }
-
-        // Discover the results shape. The dynamic call requires a
-        // pre-sized results buffer; use the func's declared return
-        // arity + a placeholder Val::Bool that gets overwritten.
-        let results_len = func.ty(&self.store).results().len();
-        let mut wt_results: Vec<wasmtime::component::Val> =
-            (0..results_len).map(|_| wasmtime::component::Val::Bool(false)).collect();
-
-        func.call_async(&mut self.store, &wt_args, &mut wt_results)
-            .await
-            .map_err(|e| internal(e, Some("call_export")))?;
-
-        // Post-return is a no-op in wasmtime 42+ (deprecated) — see
-        // the 42.0.0 release notes: "The post_return-style functions
-        // in Wasmtime's API are now noops and will be removed in the
-        // future." Deliberately not called.
-
-        // Lift results back into portable Values. Same &mut state
-        // threading — every `Val::Resource(ra)` result registers a
-        // fresh (store_id, handle_id) in the table so the caller
-        // can pass it back later.
-        let mut out = Vec::with_capacity(wt_results.len());
-        for v in &wt_results {
-            out.push(wasmtime_to_value(v, self.store.data_mut())?);
-        }
-        Ok(out)
+        let func = resolve_export(&self.raw, &mut self.store, name)?;
+        invoke_func(func, &mut self.store, args).await
     }
+
+    async fn get_export(&mut self, name: &str) -> RuntimeResult<ExportHandle> {
+        let func = resolve_export(&self.raw, &mut self.store, name)?;
+        Ok(ExportHandle::from_impl(Arc::new(WasmtimeExportHandle { func })))
+    }
+
+    async fn call_export_handle(
+        &mut self,
+        handle: &ExportHandle,
+        args: &[Value],
+    ) -> RuntimeResult<Vec<Value>> {
+        let wt = handle
+            .as_any()
+            .downcast_ref::<WasmtimeExportHandle>()
+            .ok_or_else(|| {
+                RuntimeError::msg(
+                    "call_export_handle: ExportHandle did not come from this adapter \
+                     (wasmos-runtime-wasmtime-edge)",
+                )
+            })?;
+        invoke_func(wt.func, &mut self.store, args).await
+    }
+}
+
+/// Adapter-side wrapper — kept in sync with the v48 shape.
+pub(crate) struct WasmtimeExportHandle {
+    pub(crate) func: Func,
+}
+
+impl ExportHandleImpl for WasmtimeExportHandle {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+fn resolve_export(
+    instance: &Instance,
+    store: &mut Store<AdapterHostState>,
+    name: &str,
+) -> RuntimeResult<Func> {
+    if let Some((iface, method)) = name.split_once('#') {
+        let iface_idx = instance.get_export_index(&mut *store, None, iface).ok_or_else(|| {
+            RuntimeError::MissingImport(MissingImportError::interface(iface.to_string()))
+        })?;
+        let method_idx =
+            instance.get_export_index(&mut *store, Some(&iface_idx), method).ok_or_else(|| {
+                RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
+            })?;
+        instance.get_func(&mut *store, &method_idx).ok_or_else(|| {
+            RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
+        })
+    } else {
+        instance.get_func(&mut *store, name).ok_or_else(|| {
+            RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
+        })
+    }
+}
+
+async fn invoke_func(
+    func: Func,
+    store: &mut Store<AdapterHostState>,
+    args: &[Value],
+) -> RuntimeResult<Vec<Value>> {
+    let mut wt_args: Vec<wasmtime::component::Val> = Vec::with_capacity(args.len());
+    for v in args {
+        wt_args.push(value_to_wasmtime(v, store.data_mut())?);
+    }
+    let results_len = func.ty(&*store).results().len();
+    let mut wt_results: Vec<wasmtime::component::Val> =
+        (0..results_len).map(|_| wasmtime::component::Val::Bool(false)).collect();
+    func.call_async(&mut *store, &wt_args, &mut wt_results)
+        .await
+        .map_err(|e| internal(e, Some("call_export")))?;
+    let mut out = Vec::with_capacity(wt_results.len());
+    for v in &wt_results {
+        out.push(wasmtime_to_value(v, store.data_mut())?);
+    }
+    Ok(out)
 }
 
 /// Phase 6.5 — core-module direct-call instance. Analogous to the
