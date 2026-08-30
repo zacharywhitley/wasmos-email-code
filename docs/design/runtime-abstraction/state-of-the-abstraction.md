@@ -1,6 +1,6 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-08-29** (Phase 6.7.d.3 landed). Consolidation of where the wasmos runtime
+**As of 2026-08-29** (Phase 6.7.e landed). Consolidation of where the wasmos runtime
 abstraction stands, what's proven, what's known-gap, and what the
 next work items are — so a future session can pick up without
 re-reading the whole Phase 6 landing chain.
@@ -54,6 +54,7 @@ wasmos's own conformance suite.
 | `WitBridge` unified trait + `WitRecord` derive | 6.7.d.2 | Unified `WitBridge` trait (`from_value`/`to_value`); `WitEnum` + `WitRecord` become marker supertraits. New `#[derive(WitRecord)]` for named-field structs — snake_case → kebab-case field names, `#[wit_field("...")]` override. Fields lift/lower via WitBridge, so nested WitEnum-in-WitRecord and WitRecord-in-WitRecord work naturally. Blanket WitBridge impls for primitives + Value make struct fields typed. |
 | Container-type blanket WitBridge impls | 6.7.d.2.b | `impl<T: WitBridge> WitBridge for Option<T>`, `impl<T: WitBridge> WitBridge for Vec<T>` (→ `Value::List`), `impl WitBridge for Bytes` (→ `Value::Bytes`). Zero macro changes — struct fields of container types compose automatically through the derive's per-field WitBridge delegation. `Vec<u8>` as a field type uses list-of-U8 shape; consumers who want Bytes semantics use the `Bytes` newtype. |
 | `WitVariant` derive | 6.7.d.3 | `WitVariant` marker + `#[derive(WitVariant)]` for Rust enums with payloaded cases — maps to `Value::Variant { discriminant, payload }`. Supports unit cases (no payload), single-field tuple cases (payload = field.to_value), and named-field cases (payload = `Value::Record` of fields lifted via `WitBridge`). Multi-field tuple cases rejected — WIT variant holds one payload type; wrap in named-field. Case names auto-kebab-case, `#[wit_case("...")]` override. Nested WitBridge composition (variant case payload can be primitive, WitEnum, WitRecord, WitVariant, or container). |
+| `Resource<T>` marshalling via `HostResourceType` | 6.7.e | `HostResourceType` trait (INTERFACE + NAME `&'static str` constants); `#[derive(HostResourceType)]` proc-macro with `#[wit_resource(interface, name)]` attribute; `HostCallContext::new_typed_resource<T>` / `typed_resource_rep<T>` convenience wrappers. `#[host_iface]` classifier detects `Resource<T>` at the top-level arg/return position and emits ctx-mediated lift (`typed_resource_rep` + `Resource::from_raw`) / lower (`new_typed_resource`). Full round-trip preserves rep. Every WIT type shape is now `#[host_iface]`-covered. |
 
 ### Architectural infrastructure
 
@@ -277,16 +278,12 @@ Ordered by user-visible value / bounded-ness:
    first. Runs on ducklink's schedule per Phase 4.6.a D3
    disposition.
 4. **Phase 6.2.e** — sqlink async migration. Similar scope.
-5. **`#[host_iface]` Resource<T> support (Phase 6.7.e)** —
-   All custom-type shapes (enum + record + variant + container)
-   now land via the unified `WitBridge` trait (Phase 6.7.d.1
-   through 6.7.d.3). One remaining shape: wit-bindgen's
-   `wasmtime::component::Resource<T>` typed handle for host-owned
-   resource types. Needs a ctx bridge — the arg/return can't be
-   a plain WitBridge because Resource<T> allocation goes through
-   `HostCallContext::new_host_resource` / `resource_rep`. 1-2
-   sessions. Consumer-side works today via manual `ctx.new_host_resource`
-   calls inside a `Vec<Value>` passthrough method.
+5. **Phase 6.2.d.2 ducklink execution — no wasmos-side gap left.**
+   With Phase 6.7.e landed, every WIT type shape ducklink's 27
+   Host trait impls use (primitives, containers, enum, record,
+   variant, `Resource<T>`) has a working `#[host_iface]`
+   integration. Recon estimate: 2-3 sessions on the ducklink
+   side, no wasmos accelerators remaining.
 6. **Girder consumer-side migration** — all wasmos-side primitives
    landed (6.5, 6.5.a, 6.5.b). The migration is now the girder
    team's schedule per Phase 4.6.a G2 disposition.

@@ -152,6 +152,48 @@ impl<'a> HostCallContext<'a> {
     pub fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
         self.inner.resource_rep(value)
     }
+
+    /// Phase 6.7.e — typed convenience over [`Self::new_host_resource`]:
+    /// look up `T::INTERFACE` + `T::NAME` from the
+    /// [`crate::HostResourceType`] impl and hand back the
+    /// [`Value::Resource`] the caller can include in its return
+    /// vec (or embed in a `Value::Variant` / `Value::Record`
+    /// payload).
+    ///
+    /// Consumer example:
+    ///
+    /// ```rust,ignore
+    /// let id = self.alloc_resource_id();
+    /// self.registries.insert(id, PendingScalarRegistry::default());
+    /// let handle = ctx.new_typed_resource::<ScalarCallback>(id)?;
+    /// Ok(vec![Value::Variant {
+    ///     discriminant: "scalar".into(),
+    ///     payload: Some(Box::new(handle)),
+    /// }])
+    /// ```
+    pub fn new_typed_resource<T: crate::HostResourceType>(
+        &mut self,
+        rep: u32,
+    ) -> RuntimeResult<Value> {
+        self.inner.new_host_resource(T::INTERFACE, T::NAME, rep)
+    }
+
+    /// Phase 6.7.e — typed convenience over [`Self::resource_rep`].
+    /// The `T` type parameter is a documentation aid; the underlying
+    /// call ignores it (resource_rep returns whatever rep the host
+    /// originally recorded — the abstraction doesn't type-check
+    /// that the caller's `T` matches).
+    ///
+    /// Kept as a typed method so consumers can grep for calls by
+    /// resource type + so a future adapter that DOES enforce the
+    /// type match has a stable API surface.
+    pub fn typed_resource_rep<T: crate::HostResourceType>(
+        &mut self,
+        value: &Value,
+    ) -> RuntimeResult<u32> {
+        let _ = std::marker::PhantomData::<T>;
+        self.inner.resource_rep(value)
+    }
 }
 
 /// A callback that implements one WIT interface's methods.

@@ -126,3 +126,41 @@ pub trait ResourceTable: Send + 'static {
     /// [`crate::ExecutionContext`].
     fn _phase_1a_placeholder(&self);
 }
+
+/// Associates a Rust marker type with its WIT interface + resource
+/// name. Phase 6.7.e — the key mechanism that lets
+/// [`crate::HostCallContext`]'s typed-resource helpers +
+/// `#[host_iface]`'s `Resource<T>` classifier locate the right
+/// `(interface, resource_name)` pair without asking the consumer
+/// to spell it at every call site.
+///
+/// Derive via `#[derive(HostResourceType)]` from
+/// `wasmos-runtime-api-macros` (re-exported at
+/// `wasmos_runtime_api::HostResourceType` as an attribute macro):
+///
+/// ```rust,ignore
+/// use wasmos_runtime_api::HostResourceType;
+///
+/// #[derive(HostResourceType)]
+/// #[wit_resource(interface = "duckdb:extension/runtime",
+///                name = "scalar-callback")]
+/// pub struct ScalarCallback;
+/// ```
+///
+/// The derive generates only the trait impl — the struct stays a
+/// zero-sized marker. Consumers use `Resource<ScalarCallback>` as
+/// a typed handle without ever constructing a `ScalarCallback`
+/// value.
+pub trait HostResourceType: 'static {
+    /// The WIT interface this resource lives on (e.g.
+    /// `"duckdb:extension/runtime"`). Passed to
+    /// [`crate::HostCallContext::new_host_resource`] under the
+    /// hood.
+    const INTERFACE: &'static str;
+
+    /// The WIT resource name inside its interface (e.g.
+    /// `"scalar-callback"`). Passed to
+    /// [`crate::HostCallContext::new_host_resource`] under the
+    /// hood.
+    const NAME: &'static str;
+}

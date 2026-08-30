@@ -71,7 +71,7 @@ pub use host_imports::{
     MethodHandler,
 };
 pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
-pub use resource::{Resource, ResourceAny, ResourceTable};
+pub use resource::{HostResourceType, Resource, ResourceAny, ResourceTable};
 pub use runtime::{Instance, InstanceImpl, ModuleInstance, ModuleInstanceImpl, Runtime};
 pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, WASM_PAGE_SIZE};
 pub use shared_memory_imports::SharedMemoryImports;
@@ -93,7 +93,7 @@ pub use bytes::Bytes;
 // wasmos_runtime_api::host_iface;` — the split into a separate
 // proc-macro crate is a cargo-mechanics detail, not a namespace
 // consumers should feel.
-pub use wasmos_runtime_api_macros::{host_iface, WitEnum, WitRecord, WitVariant};
+pub use wasmos_runtime_api_macros::{host_iface, HostResourceType, WitEnum, WitRecord, WitVariant};
 
 /// The runtime API version this crate implements. Applications declare
 /// their required minimum in a manifest as `wasmos-runtime-api: ">=1"`

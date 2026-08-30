@@ -432,6 +432,11 @@ enum ReturnShape {
     /// The stored `TokenStream2` is the full type path so
     /// `mod::Foo` returns lower correctly.
     Custom(TokenStream2),
+    /// Phase 6.7.e — `Resource<T>` where `T: HostResourceType`.
+    /// Emits a ctx-mediated lower via
+    /// `ctx.new_typed_resource::<T>(handle)?`. The stored
+    /// `TokenStream2` is the inner type `T`.
+    Resource(TokenStream2),
 }
 
 /// Produce the wrapping expression that turns a
@@ -503,6 +508,26 @@ fn wrap_expr_for_return(output: &ReturnType) -> Result<TokenStream2, String> {
             __result.map(|__v| ::std::vec![
                 <#ty as ::wasmos_runtime_api::WitBridge>::to_value(&__v)
             ])
+        },
+        // Phase 6.7.e — Resource<T>. The lower goes through the
+        // ctx bridge; `ctx` is in scope because the dispatch arm
+        // this expression lives inside binds it. Any error from
+        // new_typed_resource propagates via `?` inside the
+        // async block; the outer wrap is the standard "wrap in
+        // vec" pattern.
+        //
+        // Because new_typed_resource returns RuntimeResult<Value>,
+        // we chain via and_then to keep the outer RuntimeResult
+        // shape consistent. The Resource<T>'s handle() gives the
+        // u32 rep that the host originally registered via
+        // new_host_resource (per the Phase 6.7.e HostResourceType
+        // consumer contract — host passes the rep in, gets it
+        // back out).
+        ReturnShape::Resource(inner_ty) => quote! {
+            __result.and_then(|__r| {
+                ctx.new_typed_resource::<#inner_ty>(__r.handle())
+                    .map(|__v| ::std::vec![__v])
+            })
         },
     })
 }
@@ -622,11 +647,37 @@ fn classify_ok_type(ty: &Type) -> Result<ReturnShape, String> {
         return Ok(ReturnShape::Primitive(v));
     }
 
+    // Phase 6.7.e — `Resource<T>` needs a distinct ctx-mediated
+    // codegen path; the Custom fallback below can't reach ctx.
+    // Match on the outer path segment being `Resource` with one
+    // angle-bracketed generic argument.
+    if name == "Resource" {
+        if let Some(inner_ty) = extract_single_generic_type(last) {
+            return Ok(ReturnShape::Resource(quote! { #inner_ty }));
+        }
+    }
+
     // Phase 6.7.d.1 — fall through to Custom, assuming the type
     // impls WitEnum. rustc surfaces a "WitEnum not implemented for
     // T" error at the generated call site if the assumption is
     // wrong (serde-style per-field trait-bound feedback).
     Ok(ReturnShape::Custom(quote! { #ty }))
+}
+
+/// Pull the single generic-argument type out of a path segment
+/// like `Foo<T>` — helper for the `Resource<T>` classifier.
+/// Returns `None` for non-angle-bracketed or arity ≠ 1.
+fn extract_single_generic_type(seg: &syn::PathSegment) -> Option<&Type> {
+    let PathArguments::AngleBracketed(a) = &seg.arguments else {
+        return None;
+    };
+    if a.args.len() != 1 {
+        return None;
+    }
+    match a.args.first()? {
+        GenericArgument::Type(t) => Some(t),
+        _ => None,
+    }
 }
 
 /// Classify `Vec<T>` in return position. Three cases:
@@ -772,6 +823,12 @@ enum ArgShape {
     /// "trait bound not satisfied" at the generated call site.
     /// Stored `TokenStream2` is the full type path.
     Custom(TokenStream2),
+    /// Phase 6.7.e — `Resource<T>` where `T: HostResourceType`.
+    /// Emits a ctx-mediated lift via
+    /// `ctx.typed_resource_rep::<T>(&v)?` followed by
+    /// `Resource::from_raw(rep, true)`. The stored `TokenStream2`
+    /// is the inner type `T`.
+    Resource(TokenStream2),
 }
 
 /// Build the arg-lifting preamble + call-args expression for one
@@ -949,6 +1006,15 @@ fn classify_arg_type(ty: &Type) -> Result<ArgShape, String> {
     if let Some(v) = classify_primitive_name(&name) {
         return Ok(ArgShape::Primitive(v));
     }
+
+    // Phase 6.7.e — `Resource<T>` gets its own ctx-mediated
+    // codegen path. Match same as classify_return.
+    if name == "Resource" {
+        if let Some(inner_ty) = extract_single_generic_type(last) {
+            return Ok(ArgShape::Resource(quote! { #inner_ty }));
+        }
+    }
+
     // Phase 6.7.d.1 — fall through to Custom, assuming the type
     // impls WitEnum. See ReturnShape::Custom for the failure-mode
     // rationale.
@@ -1196,6 +1262,22 @@ fn arg_lift_expr(
                 let #bind_ident = <#ty as ::wasmos_runtime_api::WitBridge>::from_value(
                     __iter.next().expect("arity"),
                 )?;
+            }
+        }
+        // Phase 6.7.e — Resource<T>. `ctx.typed_resource_rep::<T>`
+        // recovers the rep the host originally supplied via
+        // new_typed_resource; Resource::from_raw wraps it as the
+        // typed handle. The `owned: true` reflects that the
+        // classifier surfaces owned handles by default — WIT's
+        // `borrow<T>` shape would need a separate ArgShape
+        // (deferred until a workload asks).
+        ArgShape::Resource(inner_ty) => {
+            quote! {
+                let #bind_ident = {
+                    let __arg_v = __iter.next().expect("arity");
+                    let __rep = ctx.typed_resource_rep::<#inner_ty>(&__arg_v)?;
+                    <::wasmos_runtime_api::Resource<#inner_ty>>::from_raw(__rep, true)
+                };
             }
         }
     }
@@ -1994,6 +2076,145 @@ fn extract_wit_case_override(attrs: &[Attribute]) -> syn::Result<Option<String>>
         found = Some(name.value());
     }
     Ok(found)
+}
+
+/// `#[derive(HostResourceType)]` — proc-macro derive that
+/// implements [`wasmos_runtime_api::HostResourceType`] for a Rust
+/// marker type (Phase 6.7.e). Wires the type to a specific
+/// `(WIT interface, WIT resource-name)` pair so
+/// `#[host_iface]`-annotated methods can accept + return
+/// `Resource<T>` typed handles.
+///
+/// ## Attribute
+///
+/// Exactly one `#[wit_resource(interface = "...", name = "...")]`
+/// attribute is required on the derive target. Both keys are
+/// mandatory — a WIT resource name only makes sense inside a
+/// specific interface, and vice versa; there's no useful default.
+///
+/// ## Example
+///
+/// ```rust,ignore
+/// use wasmos_runtime_api::HostResourceType;
+///
+/// #[derive(HostResourceType)]
+/// #[wit_resource(interface = "duckdb:extension/runtime",
+///                name = "scalar-callback")]
+/// pub struct ScalarCallback;
+///
+/// // Now:
+/// //   ctx.new_typed_resource::<ScalarCallback>(rep)
+/// // works, and #[host_iface] methods can declare
+/// //   async fn foo(&self, ctx: ..., cb: Resource<ScalarCallback>)
+/// //     -> RuntimeResult<Resource<ScalarCallback>>
+/// // with the classifier emitting the ctx-mediated lift/lower
+/// // automatically.
+/// ```
+///
+/// ## Shape rejections
+///
+/// The derive is intentionally shape-permissive on its target —
+/// any Rust type (struct, enum, tuple struct, whatever) may carry
+/// it, because the type is only used as a phantom marker inside
+/// `Resource<T>`. The one rule is the `#[wit_resource]` attribute
+/// must be present with both keys.
+#[proc_macro_derive(HostResourceType, attributes(wit_resource))]
+pub fn derive_host_resource_type(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match expand_host_resource_type(input) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+fn expand_host_resource_type(input: DeriveInput) -> syn::Result<TokenStream2> {
+    let type_ident = &input.ident;
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    let (interface, name) = extract_wit_resource_attr(&input.attrs)?
+        .ok_or_else(|| {
+            syn::Error::new_spanned(
+                &input.ident,
+                "#[derive(HostResourceType)] requires a \
+                 `#[wit_resource(interface = \"…\", name = \"…\")]` attribute \
+                 identifying which WIT interface + resource-name this Rust marker \
+                 represents.",
+            )
+        })?;
+
+    let expanded = quote! {
+        impl #impl_generics ::wasmos_runtime_api::HostResourceType for #type_ident #ty_generics
+        #where_clause
+        {
+            const INTERFACE: &'static str = #interface;
+            const NAME: &'static str = #name;
+        }
+    };
+    Ok(expanded)
+}
+
+/// Extract `interface = "..."` and `name = "..."` from a
+/// `#[wit_resource(...)]` attribute list. Both keys are required;
+/// duplicate keys or unknown keys are errors.
+fn extract_wit_resource_attr(attrs: &[Attribute]) -> syn::Result<Option<(String, String)>> {
+    let mut found: Option<(Option<String>, Option<String>)> = None;
+    for attr in attrs {
+        if !attr.path().is_ident("wit_resource") {
+            continue;
+        }
+        if found.is_some() {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "#[wit_resource(...)] specified more than once on the same type",
+            ));
+        }
+        let Meta::List(list) = &attr.meta else {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "#[wit_resource] must be `#[wit_resource(interface = \"...\", name = \"...\")]`",
+            ));
+        };
+        let mut interface: Option<String> = None;
+        let mut resource_name: Option<String> = None;
+        let parser = syn::meta::parser(|meta| {
+            if meta.path.is_ident("interface") {
+                let s: LitStr = meta.value()?.parse()?;
+                if interface.is_some() {
+                    return Err(meta.error("`interface` specified more than once"));
+                }
+                interface = Some(s.value());
+                Ok(())
+            } else if meta.path.is_ident("name") {
+                let s: LitStr = meta.value()?.parse()?;
+                if resource_name.is_some() {
+                    return Err(meta.error("`name` specified more than once"));
+                }
+                resource_name = Some(s.value());
+                Ok(())
+            } else {
+                Err(meta.error(
+                    "#[wit_resource] accepts only `interface = \"...\"` and \
+                     `name = \"...\"` keys",
+                ))
+            }
+        });
+        syn::parse::Parser::parse2(parser, list.tokens.clone())?;
+        found = Some((interface, resource_name));
+    }
+    let Some((iface, name)) = found else { return Ok(None) };
+    let iface = iface.ok_or_else(|| {
+        syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "#[wit_resource] is missing the required `interface = \"...\"` key",
+        )
+    })?;
+    let name = name.ok_or_else(|| {
+        syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "#[wit_resource] is missing the required `name = \"...\"` key",
+        )
+    })?;
+    Ok(Some((iface, name)))
 }
 
 #[cfg(test)]
