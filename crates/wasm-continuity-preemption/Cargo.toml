@@ -20,6 +20,12 @@ wasm-continuity-driver = { path = "../wasm-continuity-driver" }
 wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
 wasm-continuity-example-durable-continuation = { path = "../wasm-continuity-example-durable-continuation" }
 
+# Used by `runner_shared::drive_freeze_cycle` — the shared
+# Track #1(b) freeze-pipeline helper the -preemption-wasmtime
+# and -preemption-wasmos adapter crates both call. `?` on a
+# Substrate error returns anyhow::Error.
+anyhow = "1"
+
 [dev-dependencies]
 tempfile = "3"
 

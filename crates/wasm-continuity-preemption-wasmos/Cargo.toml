@@ -17,6 +17,13 @@ crate-type = ["rlib"]
 wasm-continuity = { path = "../wasm-continuity" }
 wasm-continuity-driver = { path = "../wasm-continuity-driver" }
 wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+# Shared Track #1(b) freeze-pipeline machinery:
+# `drive_freeze_cycle`, `ResumePolicy`, `PostFreezeAction`,
+# `RunOutcome<V, E>`, `TerminationCause<E>`. -preemption-wasmtime
+# imports the same crate for the same types (post-refactor
+# 2026-08-30). Both adapters formerly duplicated these types
+# verbatim.
+wasm-continuity-preemption = { path = "../wasm-continuity-preemption" }
 
 # ADR-0029 D1 primitive — `PreemptionHandler`, `PreemptionOutcome`,
 # `Instance::install_preemption_handler`,

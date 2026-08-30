@@ -97,6 +97,7 @@ use wasm_continuity_driver::{
 };
 use wasm_continuity_fencing::FenceGuard;
 use wasm_continuity_instrument::{YIELD_IMPORT_MODULE, YIELD_IMPORT_NAME};
+use wasm_continuity_preemption::runner_shared::{drive_freeze_cycle, PostFreezeAction};
 use wasmtime::{Caller, Error as WasmtimeError, Func, Linker, Result as WasmtimeResult, Store, Val};
 
 // Re-exported for backwards compatibility — the stable string body of
@@ -104,6 +105,37 @@ use wasmtime::{Caller, Error as WasmtimeError, Func, Linker, Result as WasmtimeR
 // Older consumers may still pattern-match on this; new code should
 // downcast the caught error to [`YieldPreemptionTrap`] instead.
 pub use wasm_continuity_driver::YIELD_TRAP_REASON;
+
+// The engine-independent Track #1(b) freeze-pipeline primitives
+// live in `wasm-continuity-preemption`. Both -wasmtime + -wasmos
+// import from there post-refactor 2026-08-30. `ResumePolicy` is
+// re-exported verbatim; `TerminationCause` + `RunOutcome` +
+// `ComponentRunOutcome` are narrowed to wasmtime-appropriate
+// type aliases below so existing callers see the familiar
+// non-generic names.
+pub use wasm_continuity_preemption::runner_shared::ResumePolicy;
+
+/// Wasmtime-narrowing of the shared
+/// [`wasm_continuity_preemption::runner_shared::TerminationCause`]
+/// with the trap-error type pinned to [`wasmtime::Error`].
+/// Backwards-compatible with pre-refactor callers.
+pub type TerminationCause =
+    wasm_continuity_preemption::runner_shared::TerminationCause<WasmtimeError>;
+
+/// Wasmtime-narrowing of the shared
+/// [`wasm_continuity_preemption::runner_shared::RunOutcome`]
+/// with `V = wasmtime::Val`, `E = wasmtime::Error`.
+/// Backwards-compatible with pre-refactor callers.
+pub type RunOutcome = wasm_continuity_preemption::runner_shared::RunOutcome<Val, WasmtimeError>;
+
+/// Component-model narrowing of the shared
+/// [`wasm_continuity_preemption::runner_shared::RunOutcome`]
+/// with `V = wasmtime::component::Val`, `E = wasmtime::Error`.
+/// Backwards-compatible with pre-refactor callers.
+pub type ComponentRunOutcome = wasm_continuity_preemption::runner_shared::RunOutcome<
+    wasmtime::component::Val,
+    WasmtimeError,
+>;
 
 /// Component-level instance import name the component-side linker binds
 /// against. A component that wants to be preempted by
@@ -204,128 +236,18 @@ where
 }
 
 // ---------------------------------------------------------------------------
-// Shared freeze-pipeline machinery
-// ---------------------------------------------------------------------------
-
-/// What the runner should do after handling a single freeze cycle.
-/// Extracted so [`PreemptibleRunner`] and [`PreemptibleComponentRunner`]
-/// share exactly one implementation of the freeze pipeline.
-#[derive(Debug)]
-enum PostFreezeAction {
-    /// Keep the loop going (ThawInPlace + under cap).
-    Continue,
-    /// Stop with [`TerminationCause::Preempted`] (ReturnEnvelope).
-    StopPreempted,
-    /// Stop with [`TerminationCause::MaxPreemptionsReached`] (ThawInPlace + cap tripped).
-    StopMaxReached { count: usize },
-}
-
-/// Drive one freeze cycle after a yield trap: begin_freeze,
-/// push the envelope, and either commit (ReturnEnvelope) or abort
-/// (ThawInPlace) the fence per policy. The caller supplies the current
-/// preemption count so this helper can decide when the safety cap
-/// tripped. Extracted so the core-module and component runners share
-/// exactly one implementation.
-fn drive_freeze_cycle(
-    substrate: &Arc<Substrate>,
-    fence: &FenceGuard,
-    request: FreezeRequest,
-    envelopes: &mut Vec<ContinuityEnvelope>,
-    policy: ResumePolicy,
-    preemption_count: usize,
-    max_preemptions: Option<usize>,
-) -> AnyhowResult<PostFreezeAction> {
-    let (envelope, handle) = substrate.begin_freeze(request, fence)?;
-    envelopes.push(envelope);
-    match policy {
-        ResumePolicy::ReturnEnvelope => {
-            // Terminal path: commit the fence (`Fenced`) so the source
-            // releases authority. The caller will rebuild elsewhere
-            // from the envelope.
-            substrate.commit_fence(handle, fence)?;
-            Ok(PostFreezeAction::StopPreempted)
-        }
-        ResumePolicy::ThawInPlace => {
-            // Non-terminal path: abort the fence (back to `Active`)
-            // with a reason identifying this as a checkpoint-in-place
-            // rather than a real rejection. Then the caller loops and
-            // re-invokes the same export on the same instance.
-            substrate.abort_freeze(
-                handle,
-                fence,
-                "thaw-in-place: yield-preemption".to_string(),
-            )?;
-            if let Some(cap) = max_preemptions {
-                if preemption_count >= cap {
-                    return Ok(PostFreezeAction::StopMaxReached { count: preemption_count });
-                }
-            }
-            Ok(PostFreezeAction::Continue)
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // PreemptibleRunner — the resume-after-freeze driver
 // ---------------------------------------------------------------------------
-
-/// What to do after a preemption produces an envelope.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ResumePolicy {
-    /// After freeze commits, abort the fence back to `Active` and
-    /// re-invoke the same guest export on the same store. This is the
-    /// "thaw" semantics from
-    /// `docs/design-preemption-and-lifecycle.md` — the same instance
-    /// keeps authority and work continues where it left off. The
-    /// operand stack is empty at the trap boundary (guaranteed by
-    /// entry-point-only yield injection in
-    /// `wasm-continuity-instrument`), so a fresh invocation of the same
-    /// export is a valid continuation of the guest's logical thread of
-    /// execution — the guest's linear memory and globals reflect the
-    /// state at the moment of the trap, and any workload-specific
-    /// reconciliation is the workload's own responsibility (its
-    /// `freeze` / `thaw` verbs).
-    ThawInPlace,
-    /// After freeze commits, return the envelope to the caller and
-    /// stop the run. The caller may rebuild the workload elsewhere via
-    /// [`Substrate::restore`] on a fresh instance — the runner leaves
-    /// the current instance in the `Fenced` state.
-    ReturnEnvelope,
-}
-
-/// Cause of a [`PreemptibleRunner::run`] terminating.
-#[derive(Debug)]
-pub enum TerminationCause {
-    /// Guest returned normally from `func.call(...)`.
-    NormalReturn,
-    /// A trap other than [`YieldPreemptionTrap`] propagated out of the
-    /// guest.
-    Trap(WasmtimeError),
-    /// The [`ResumePolicy::ReturnEnvelope`] policy fired: an envelope
-    /// was produced by a preemption and the caller asked for
-    /// teardown-and-return.
-    Preempted,
-    /// The [`PreemptibleRunner::max_preemptions`] safety net tripped.
-    /// Only produced under [`ResumePolicy::ThawInPlace`].
-    MaxPreemptionsReached {
-        /// Number of preemptions observed before the safety net fired.
-        count: usize,
-    },
-}
-
-/// Result of a single [`PreemptibleRunner::run`] call.
-#[derive(Debug)]
-pub struct RunOutcome {
-    /// The guest's return value if it ran to completion. `Some(vec![])`
-    /// on `NormalReturn` for a nullary export; `None` on any
-    /// [`TerminationCause`] other than `NormalReturn`.
-    pub value: Option<Vec<Val>>,
-    /// Every envelope produced by a preemption during this run, in the
-    /// order they were produced.
-    pub envelopes: Vec<ContinuityEnvelope>,
-    /// Why the run terminated.
-    pub cause: TerminationCause,
-}
+//
+// `ResumePolicy`, `TerminationCause`, `RunOutcome`,
+// `ComponentRunOutcome`, `PostFreezeAction`, and
+// `drive_freeze_cycle` live in `wasm-continuity-preemption`
+// post-refactor 2026-08-30. See the top-of-file `use` +
+// `pub use` block for the engine-independent imports; both this
+// core-module runner and the component-model runner further
+// below call `drive_freeze_cycle` directly. Type aliases at
+// the top preserve backwards compatibility on the public
+// names.
 
 /// Callback that snapshots the workload's current state at the moment
 /// of a preemption trap, producing a [`FreezeRequest`] the runner
@@ -711,21 +633,11 @@ pub struct PreemptibleComponentRunner<'run, T: 'static> {
     _phantom: PhantomData<T>,
 }
 
-/// Result of a single [`PreemptibleComponentRunner::run`] call.
-/// Mirrors [`RunOutcome`] but carries [`wasmtime::component::Val`]
-/// return slots instead of [`wasmtime::Val`].
-#[derive(Debug)]
-pub struct ComponentRunOutcome {
-    /// The guest's return value if it ran to completion. `Some(vec![])`
-    /// on `NormalReturn` for a nullary export; `None` on any
-    /// [`TerminationCause`] other than `NormalReturn`.
-    pub value: Option<Vec<ComponentVal>>,
-    /// Every envelope produced by a preemption during this run, in the
-    /// order they were produced.
-    pub envelopes: Vec<ContinuityEnvelope>,
-    /// Why the run terminated.
-    pub cause: TerminationCause,
-}
+// `ComponentRunOutcome` type alias lives at the top of this
+// file — narrows the shared
+// `wasm_continuity_preemption::runner_shared::RunOutcome<V, E>`
+// with `V = wasmtime::component::Val, E = wasmtime::Error`.
+// The pre-refactor struct definition was removed 2026-08-30.
 
 impl<'run, T: 'static> PreemptibleComponentRunner<'run, T> {
     /// Construct a runner bound to `store`, the entry-point `func`, and

@@ -54,14 +54,16 @@
 //! preemption fall back to `-preemption-wasmtime`. When wasmos
 //! grows a core-Wasm preemption primitive, this crate mirrors.
 //!
-//! ## Session-4 note on shared freeze-pipeline machinery
+//! ## Shared freeze-pipeline machinery
 //!
-//! The Substrate freeze pipeline (`drive_freeze_cycle`,
-//! [`ResumePolicy`], [`TerminationCause`]) is duplicated verbatim
-//! from `-preemption-wasmtime` for this landing. A follow-up
-//! refactor would extract it to `wasm-continuity-preemption` so
-//! both adapters share one implementation — deferred to keep
-//! Session 4 scope tight.
+//! The engine-independent freeze-pipeline types
+//! ([`ResumePolicy`], [`TerminationCause`], [`RunOutcome`],
+//! [`drive_freeze_cycle`], `PostFreezeAction`) live in
+//! [`wasm_continuity_preemption`]. Both this crate and
+//! `-preemption-wasmtime` re-export them (or narrow them to
+//! adapter-appropriate type aliases). Session 4 originally
+//! duplicated these verbatim; the 2026-08-30 hygiene refactor
+//! consolidated them.
 //!
 //! ## Correctness argument
 //!
@@ -87,12 +89,35 @@ use wasm_continuity_driver::{
     YieldDecision as SubstrateYieldDecision,
 };
 use wasm_continuity_fencing::FenceGuard;
+use wasm_continuity_preemption::runner_shared::{
+    drive_freeze_cycle, PostFreezeAction,
+};
+
+// Re-export the engine-independent primitives from
+// wasm-continuity-preemption. `ResumePolicy` is used verbatim;
+// `TerminationCause` + `RunOutcome` are narrowed to
+// wasmos-appropriate type aliases below so callers see the
+// familiar names without the generic parameters.
+pub use wasm_continuity_preemption::runner_shared::ResumePolicy;
 
 use wasmos_runtime_api::preemption::{
     PreemptionHandler as WasmosPreemptionHandler, PreemptionOutcome,
     YieldDecision as WasmosYieldDecision,
 };
 use wasmos_runtime_api::{Instance, RuntimeError, RuntimeResult, Value};
+
+/// wasmos-adapter narrowing of the shared
+/// [`wasm_continuity_preemption::runner_shared::TerminationCause`]
+/// with the trap-error type pinned to
+/// [`wasmos_runtime_api::RuntimeError`].
+pub type TerminationCause =
+    wasm_continuity_preemption::runner_shared::TerminationCause<RuntimeError>;
+
+/// wasmos-adapter narrowing of the shared
+/// [`wasm_continuity_preemption::runner_shared::RunOutcome`]
+/// with `V = Value` and `E = RuntimeError`.
+pub type RunOutcome =
+    wasm_continuity_preemption::runner_shared::RunOutcome<Value, RuntimeError>;
 
 // ---------------------------------------------------------------------------
 // Constants — the wasm-continuity yield-import naming convention.
@@ -190,83 +215,10 @@ pub async fn install_yield_handler(
 }
 
 // ---------------------------------------------------------------------------
-// Freeze-pipeline machinery (duplicated from -preemption-wasmtime).
+// Freeze-pipeline machinery — engine-independent primitives live in
+// `wasm_continuity_preemption::runner_shared`; the wasmos-adapter
+// re-exports + narrows above.
 // ---------------------------------------------------------------------------
-
-/// See [`wasm_continuity_preemption_wasmtime::ResumePolicy`] — the
-/// wasmos flavour is semantically identical. Duplicated for the
-/// same "no wasmtime dep" rationale as the constants above.
-///
-/// [`wasm_continuity_preemption_wasmtime::ResumePolicy`]: <https://docs.rs/wasm-continuity-preemption-wasmtime/latest/wasm_continuity_preemption_wasmtime/enum.ResumePolicy.html>
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ResumePolicy {
-    /// After freeze commits, abort the fence back to `Active` and
-    /// re-invoke the same guest export on the same instance.
-    ///
-    /// **Component-model limitation.** wasmos's `Instance` is
-    /// component-model-backed. Wasmtime's component runtime marks
-    /// an instance as trapped on any trap that unwinds out of it +
-    /// refuses further `component::Func::call` invocations with
-    /// `CannotEnterComponent`. Our controlled `RequestFreeze` trap
-    /// counts as such a trap. So the second call after a Preempted
-    /// outcome will surface as `PreemptionOutcome::Trapped` (with
-    /// `CannotEnterComponent`), not a fresh `Preempted`.
-    ///
-    /// This mirrors the same limitation documented on
-    /// `PreemptibleComponentRunner` in the -wasmtime crate. The
-    /// `-wasmtime` crate's core-module runner sidesteps this
-    /// because `wasmtime::Func::call` doesn't gate on the
-    /// instance-trapped flag; the wasmos primitive is
-    /// component-only for now, so the limitation applies.
-    ///
-    /// Callers who need real ThawInPlace on wasmos-backed
-    /// preemption should use `ResumePolicy::ReturnEnvelope` +
-    /// rebuild the instance from the envelope via
-    /// `Substrate::restore`.
-    ThawInPlace,
-    /// After freeze commits, return the envelope to the caller and
-    /// stop the run. Same semantics as
-    /// `-preemption-wasmtime::ResumePolicy::ReturnEnvelope`.
-    ReturnEnvelope,
-}
-
-/// Cause of a [`PreemptibleRunner::run`] terminating. Mirrors the
-/// -wasmtime crate's `TerminationCause` shape.
-#[derive(Debug)]
-pub enum TerminationCause {
-    /// Guest returned normally with the given return values.
-    NormalReturn,
-    /// A non-preemption trap propagated out of the guest.
-    /// Carries the wasmos [`RuntimeError`] surfaced from
-    /// `PreemptionOutcome::Trapped`.
-    Trap(RuntimeError),
-    /// [`ResumePolicy::ReturnEnvelope`] fired: an envelope was
-    /// produced by a preemption and the caller asked for
-    /// teardown-and-return.
-    Preempted,
-    /// The [`PreemptibleRunner::max_preemptions`] safety net
-    /// tripped. Only produced under [`ResumePolicy::ThawInPlace`].
-    MaxPreemptionsReached {
-        /// Number of preemptions observed before the safety net
-        /// fired.
-        count: usize,
-    },
-}
-
-/// Result of a single [`PreemptibleRunner::run`] call.
-#[derive(Debug)]
-pub struct RunOutcome {
-    /// The guest's return values if it ran to completion.
-    /// `Some(vec![])` on `NormalReturn` for a nullary export;
-    /// `None` on any [`TerminationCause`] other than
-    /// `NormalReturn`.
-    pub value: Option<Vec<Value>>,
-    /// Every envelope produced by a preemption during this run, in
-    /// the order they were produced.
-    pub envelopes: Vec<ContinuityEnvelope>,
-    /// Why the run terminated.
-    pub cause: TerminationCause,
-}
 
 /// Callback that snapshots the workload's current state at the
 /// moment of a preemption trap, producing a [`FreezeRequest`] the
@@ -274,46 +226,8 @@ pub struct RunOutcome {
 /// [`Substrate::begin_freeze`]. Mirrors -wasmtime's `SnapshotFn`
 /// but takes a `&mut Instance` instead of `&mut Store<T>` — the
 /// wasmos primitive has no store-data concept exposed to the
-/// consumer.
+/// consumer. Adapter-specific by nature; stays in this crate.
 pub type SnapshotFn = Box<dyn FnMut(&mut Instance) -> FreezeRequest + Send>;
-
-enum PostFreezeAction {
-    Continue,
-    StopPreempted,
-    StopMaxReached { count: usize },
-}
-
-fn drive_freeze_cycle(
-    substrate: &Arc<Substrate>,
-    fence: &FenceGuard,
-    request: FreezeRequest,
-    envelopes: &mut Vec<ContinuityEnvelope>,
-    policy: ResumePolicy,
-    preemption_count: usize,
-    max_preemptions: Option<usize>,
-) -> AnyhowResult<PostFreezeAction> {
-    let (envelope, handle) = substrate.begin_freeze(request, fence)?;
-    envelopes.push(envelope);
-    match policy {
-        ResumePolicy::ReturnEnvelope => {
-            substrate.commit_fence(handle, fence)?;
-            Ok(PostFreezeAction::StopPreempted)
-        }
-        ResumePolicy::ThawInPlace => {
-            substrate.abort_freeze(
-                handle,
-                fence,
-                "thaw-in-place: yield-preemption".to_string(),
-            )?;
-            if let Some(cap) = max_preemptions {
-                if preemption_count >= cap {
-                    return Ok(PostFreezeAction::StopMaxReached { count: preemption_count });
-                }
-            }
-            Ok(PostFreezeAction::Continue)
-        }
-    }
-}
 
 /// wasmos flavour of `-preemption-wasmtime::PreemptibleRunner`.
 ///

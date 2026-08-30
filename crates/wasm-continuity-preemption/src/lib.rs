@@ -41,6 +41,14 @@
 
 #![forbid(unsafe_code)]
 
+// Track #1(b) shared runner machinery — engine-independent
+// primitives the -preemption-wasmtime + -preemption-wasmos
+// adapter crates share.
+pub mod runner_shared;
+pub use runner_shared::{
+    drive_freeze_cycle, PostFreezeAction, ResumePolicy, RunOutcome, TerminationCause,
+};
+
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     mpsc::{self, RecvTimeoutError, Sender},
