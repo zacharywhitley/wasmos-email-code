@@ -355,11 +355,51 @@ Under D1 (add a wasmos-backed provider, keep everything else):
           `Value::Tuple`; consumers of the bindgen!-
           hosted interface see records where they'd
           expect tuples.
-      Session 4 polishes the API surface + docs +
-      migration guide + the `hosts/rust-cm` bindgen!
-      deprecation path, and addresses the three
-      modeling gaps above (WitBridgeCtx trait or per-
-      variant-arm custom-marshal opt-out).
+    - **Session 4 LANDED 2026-08-30 cross-repo.
+      Phase 6.8.b COMPLETE.** Final closeout landing:
+        - `GuestDispatch` resource marker via
+          `#[derive(HostResourceType)]` + its
+          `guest_dispatch_new` trait method (the only
+          remaining WIT surface item). Adapter uses
+          `#[method("[constructor]guest-dispatch")]` to
+          pin the wit-bindgen-style constructor dispatch
+          name — without the override the auto-kebab
+          pass would produce `guest-dispatch-new`, which
+          no bindgen!-hosted equivalent would recognise.
+        - `hosts/wasmos-cm/README.md` — crate-level API
+          overview with side-by-side tables of both host
+          traits, type substitutions, and the three
+          known modeling limitations documented up
+          front.
+        - `hosts/wasmos-cm/MIGRATION.md` — step-by-step
+          migration guide for consumers moving from
+          `hosts/rust-cm` (bindgen!-generated traits)
+          to `hosts/wasmos-cm` (async-traits over
+          wasmos types). Includes trait-name +
+          type-substitution table, linker-vs-HostImports
+          registration diff, coexistence rules, and the
+          three modeling-gap workarounds.
+      Test coverage grew to 35 (16 unit + 8 e2e CR +
+      11 e2e core-engine — +2 for the constructor's
+      wit-bindgen dispatch name + its error bridge).
+      The three modeling gaps (funcref-in-variant,
+      ExternBinding memory/table/global in variant,
+      WIT tuples as records) explicitly deferred to
+      a `WitBridgeCtx` follow-up phase — genuinely
+      substantial upstream work that would extend
+      `WitBridge::to_value(&self)` and `from_value(v)`
+      to take a `HostCallContext`, affecting every
+      WitBridge derive and every generated impl. Not
+      squeezed into Session 4; scheduled as its own
+      properly-scoped phase alongside Phase 6.8.c
+      differential-oracle work that will surface the
+      wire-incompat.
+      **Phase 6.8.b complete.** Both host interfaces
+      (`wasmcm:host/component-runtime` +
+      `wasmcm:host/core-engine`) fully lifted through
+      wasmos primitives; any wasmos-implementing
+      runtime can now host wasm-cm components without
+      a wasmtime bake-in on the host side.
 - Phase 6.8.c — parallel `wasmos-backed` oracle in
   `tests/differential` + adapter-gen roundtrip. ~1-2 sessions.
 - Phase 6.8.d — CI integration, differential green across all
