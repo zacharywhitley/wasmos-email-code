@@ -32,8 +32,8 @@ use wasmos_runtime_api::{
 use wasmcm_cmhost_wasmos::{
     add_core_engine_to_wasmos_imports, CoreEngineHost, CoreInstance, CoreValType, CoreValue,
     EngineCapabilities, ExportDescriptor, ExternImport, ExternalType, Function, FuncType, Global,
-    GlobalType, ImportDescriptor, Memory, MemoryType, Module, Table, TableType, WasmcmError,
-    CORE_ENGINE_IFACE,
+    GlobalType, GuestDispatch, ImportDescriptor, Memory, MemoryType, Module, Table, TableType,
+    WasmcmError, CORE_ENGINE_IFACE,
 };
 
 // ── Ctx stub (real reps + handles) ────────────────────────────
@@ -117,6 +117,21 @@ impl FakeCoreHost {
 
 #[async_trait]
 impl CoreEngineHost for FakeCoreHost {
+    async fn guest_dispatch_new(
+        &self,
+        dispatcher_instance: Resource<CoreInstance>,
+        export_name: String,
+    ) -> Result<Resource<GuestDispatch>, WasmcmError> {
+        // Simple stub: allocate a rep, no state tracking — the test
+        // asserts the constructor dispatches correctly, not the
+        // dispatcher-frame runtime behavior.
+        if export_name.is_empty() {
+            return Err(WasmcmError::Invalid("empty export name".into()));
+        }
+        let _ = dispatcher_instance.handle(); // silence unused
+        Ok(Resource::<GuestDispatch>::from_raw(self.alloc(), true))
+    }
+
     async fn query_engine_capabilities(&self) -> EngineCapabilities {
         EngineCapabilities {
             multi_value: true,
@@ -657,6 +672,69 @@ async fn global_get_returns_wit_variant_core_value() {
     use wasmos_runtime_api::WitBridge;
     let cv = CoreValue::from_value(out.into_iter().next().unwrap()).expect("decode");
     assert_eq!(cv, CoreValue::I32(42));
+}
+
+#[tokio::test]
+async fn guest_dispatch_constructor_dispatches_via_wit_shape() {
+    // The trait method `guest_dispatch_new` is wired to the wit-
+    // bindgen-style `[constructor]guest-dispatch` name via
+    // #[method(...)] override. This test proves that name lands
+    // through HostCall::call dispatch (auto-kebab would produce
+    // `guest-dispatch-new`, which is what a bindgen!-hosted
+    // interface would NOT recognise).
+    let (shared, handler) = setup();
+    let mut ctx = ctx_of(&shared);
+    let m = handler
+        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![1u8]))])
+        .await
+        .expect("compile")
+        .remove(0);
+    let inst = handler
+        .call(&mut ctx, "instantiate", vec![m, Value::List(vec![])])
+        .await
+        .expect("instantiate")
+        .remove(0);
+    let out = handler
+        .call(
+            &mut ctx,
+            "[constructor]guest-dispatch",
+            vec![inst, Value::String("cm-dispatch".into())],
+        )
+        .await
+        .expect("constructor");
+    match &out[0] {
+        Value::Resource { .. } => {}
+        o => panic!("expected Resource<GuestDispatch>, got {o:?}"),
+    }
+}
+
+#[tokio::test]
+async fn guest_dispatch_constructor_error_bridges() {
+    let (shared, handler) = setup();
+    let mut ctx = ctx_of(&shared);
+    let m = handler
+        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![1u8]))])
+        .await
+        .expect("compile")
+        .remove(0);
+    let inst = handler
+        .call(&mut ctx, "instantiate", vec![m, Value::List(vec![])])
+        .await
+        .expect("instantiate")
+        .remove(0);
+    // Empty export-name → WasmcmError::Invalid → bridges through
+    // the RuntimeError::msg wrap with the iface tag.
+    let err = handler
+        .call(
+            &mut ctx,
+            "[constructor]guest-dispatch",
+            vec![inst, Value::String(String::new())],
+        )
+        .await
+        .expect_err("empty export name");
+    let msg = err.to_string();
+    assert!(msg.contains("invalid"), "err: {msg}");
+    assert!(msg.contains("empty export name"), "err: {msg}");
 }
 
 #[tokio::test]

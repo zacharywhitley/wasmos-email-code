@@ -80,6 +80,24 @@ pub struct Table;
 #[wit_resource(interface = "wasmcm:host/core-engine", name = "global")]
 pub struct Global;
 
+/// Marker for `wasmcm:host/core-engine.guest-dispatch` — the guest-
+/// registered dispatch-export handle for function-import bindings.
+///
+/// A consumer constructs one via [`CoreEngineHost::guest_dispatch_new`]
+/// (which the macro maps to the wit-bindgen-style `[constructor]
+/// guest-dispatch` method name); subsequent `func-binding`s inside
+/// `ExternBinding::Function(FuncBinding { callback_id, .. })` refer
+/// to this handle implicitly (the callback-id is opaque to the
+/// wasmos-side adapter, but well-known to the guest).
+///
+/// Only the `constructor` is exposed here; the dispatch runtime
+/// invocations happen inside the guest and don't cross this host
+/// boundary. See the WIT source comments on the resource for the
+/// dispatcher-frame v1 ABI.
+#[derive(HostResourceType)]
+#[wit_resource(interface = "wasmcm:host/core-engine", name = "guest-dispatch")]
+pub struct GuestDispatch;
+
 // ─── Value types ────────────────────────────────────────────────────
 
 /// Core-Wasm value type discriminator. Matches
@@ -388,6 +406,26 @@ pub trait CoreEngineHost: Send + Sync + 'static {
     /// Report the engine's Wasm feature flags.
     async fn query_engine_capabilities(&self) -> EngineCapabilities;
 
+    // ── Guest-dispatch (resource constructor) ────────────────
+
+    /// Construct a `guest-dispatch` handle for the given dispatcher
+    /// instance + export name. Maps to the WIT `[constructor]
+    /// guest-dispatch` (dispatcher-instance: borrow<instance>,
+    /// export-name: string) — the trait's Rust name is
+    /// `guest_dispatch_new` because Rust methods can't be named
+    /// `new` in a trait signature without conflicting with
+    /// idiomatic constructors on impls.
+    ///
+    /// Registered once per adapter session before any instantiation
+    /// that supplies function-import bindings. See the WIT source
+    /// comments on the resource for the dispatcher-frame v1 ABI
+    /// contract the named export must satisfy.
+    async fn guest_dispatch_new(
+        &self,
+        dispatcher_instance: Resource<CoreInstance>,
+        export_name: String,
+    ) -> Result<Resource<GuestDispatch>, WasmcmError>;
+
     // ── Modules ──────────────────────────────────────────────
 
     /// Compile core-Wasm bytes into a `Module` handle.
@@ -629,6 +667,23 @@ impl CoreEngineHostAdapter {
         _ctx: &mut HostCallContext<'_>,
     ) -> RuntimeResult<EngineCapabilities> {
         Ok(self.host.query_engine_capabilities().await)
+    }
+
+    // ── Guest-dispatch (resource constructor) ────────────────
+
+    /// The `#[method("[constructor]guest-dispatch")]` override maps
+    /// this Rust fn to the wit-bindgen-generated dispatch name for a
+    /// resource constructor. Without the override the auto-kebab pass
+    /// would produce `"guest-dispatch-new"`, which no
+    /// bindgen!-hosted equivalent would recognise.
+    #[method("[constructor]guest-dispatch")]
+    async fn guest_dispatch_new(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        dispatcher_instance: Resource<CoreInstance>,
+        export_name: String,
+    ) -> RuntimeResult<Resource<GuestDispatch>> {
+        Ok(self.host.guest_dispatch_new(dispatcher_instance, export_name).await?)
     }
 
     // ── Modules ──────────────────────────────────────────────
