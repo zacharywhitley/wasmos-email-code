@@ -9,6 +9,32 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.g — Ducklink stateful integration test harness**
+(1 session, 2026-08-31): closed the second outstanding item
+from the Phase 6.2.d.2 closeout — the shared test fixture that
+had blocked stateful integration tests on the wasmos-native
+mirror. Extracted `NoopServices` + `test_state` from
+`ducklink-runtime/src/extension.rs`'s private tests block into
+`crate::extension_test_support` (`pub(crate)`, cfg(test)),
+alongside new stateful helpers: `shared_test_state() ->
+SharedExtensionState`, `StatefulStubShared` +
+`StatefulStubCtx` (round-trips `Value::Resource` through an
+internal `(store_id, handle_id) → rep` map — the ducklink
+analog of the same pattern wasmos's `host_iface_resource.rs`
+already used inside the api crate). Landed 5 new stateful
+integration tests inside `extension_wasmos::tests`:
+file-lock acquire+release, file-lock acquire+on_resource_drop,
+file-lock idempotent drop-of-unknown-rep, scalar-callback
+constructor+drop clears CallbackRegistry, parser-register
+pushes to `pending_parsers`. Three new pub inspection
+accessors on `ExtensionStoreState`
+(`active_lock_handle_count`, `contains_lock_handle`,
+`callback_registry_handle`, `pending_parser_count`) let the
+tests assert on capture-buffer + registry state without
+exposing the private fields. Coordinated rev-alignment landed
+same day: datalink main (`927148a`) + ducklink main pull the
+new wasmos rev `5802f73` carrying `HostCall::on_resource_drop`.
+
 **Phase 6.2.f — Wasmos-side destructor-registration API**
 (1 session, 2026-08-31): closed the sole outstanding gap from
 the Phase 6.2.d.2 ducklink migration. Added
@@ -495,9 +521,14 @@ dissolves once wasmos publishes to crates.io.
   no-op, call/drop routing isolation, and sync-sibling
   parity.
 
-  Stateful integration tests deferred pending an
-  `ExtensionStoreState` fixture (WasiCtx + ExtensionServices
-  stub + CallbackRegistry).
+  **Stateful integration test harness LANDED (Phase 6.2.g,
+  2026-08-31).** The `ExtensionStoreState` fixture lives at
+  `ducklink-runtime/src/extension_test_support.rs`;
+  `extension_wasmos::tests` carries the first 5 stateful
+  integration tests (file-lock lifecycle × 3 + scalar-callback
+  lifecycle + parser-register capture). Adding more per-
+  interface tests is now a mechanical extension of the same
+  pattern.
 
   15-session arc — commits: `b85c1426`, `28bdeab9`,
   `6751b736`, `d8f482d9`, `d11d9ab0`, `49710144`, `1bc91ff4`,
