@@ -490,6 +490,46 @@ Under D1 (add a wasmos-backed provider, keep everything else):
 - Phase 6.8.d — CI integration, differential green across all
   three providers (wasmtime-native + wasmcm-portable +
   wasmos-backed). ~1 session.
+    - **Session 1 LANDED 2026-08-30 peer-side.
+      Phase 6.8.d COMPLETE. All of Phase 6.8 COMPLETE.**
+      Fresh CI workflow on wasm-cm (previously no
+      `.github/workflows/`):
+        - `.github/workflows/differential.yml` — runs
+          `cargo test -p wasmcm-differential` on push
+          + PR, including the Phase 6.8.c three-way
+          sweep. Follows the tegmentum
+          private-repo-minute-burn gate pattern (jobs
+          skip while the repo is private, kick in when
+          public).
+        - Uses `actions/checkout@v4` to fetch both
+          wasm-cm + the sibling wasmos repo (into
+          `../wasmos/`) so the path deps in
+          `tests/differential/Cargo.toml` resolve.
+          Prefers a same-named branch on wasmos (the
+          cross-repo landing convention e.g.
+          `phase-6-8-b-session-3` on both); falls
+          back to `main` if the sibling branch
+          doesn't exist. Path deps become
+          `version = "0.x"` once wasmos publishes to
+          crates.io, at which point the sibling-repo
+          checkout dance goes away.
+        - Belt-and-suspenders guardrail: a follow-on
+          shell step re-parses the sweep summary line
+          + fails if the `full three-way agreed`
+          count drops below 3, catching the case where
+          someone accidentally disables the
+          `wasmos-backed` feature and the sweep goes
+          silent instead of failing.
+        - `justfile`: new `three-way-sweep` recipe
+          exposing the same command developers run
+          locally.
+      Assertion policy on CI matches the sweep's own:
+      any `oracle == wasmcm, wasmos diverges` pattern
+      fails loudly.
+      **All of Phase 6.8 COMPLETE** — 4 sub-phases,
+      total 10 sessions (6.8.a=3, 6.8.b=4, 6.8.c=2,
+      6.8.d=1) matching the ~7-9 upper-bound recon
+      estimate.
 
 **Total D1: 7-9 sessions on the wasm-cm side.** Runs on the
 wasm-cm team's schedule; zero wasmos-side work required (per
