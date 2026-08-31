@@ -65,9 +65,22 @@ wasmcm-host-wasmtime-core = { path = "../../hosts/wasmtime-core", version = "0.0
 wasmcm-host-wasmtime-native = { path = "../../hosts/wasmtime-native", version = "0.0.1", optional = true }
 wasmcm-adapter-mock = { path = "../../adapters/mock", version = "0.0.1", optional = true }
 wasmcm-cm-host-wamr = { path = "../../hosts/wamr-cm", version = "0.0.1", optional = true }
+# Phase 6.8.c — ADR-014 wasmos-backed provider from `hosts/wasmos`.
+# Delegates to `wasmos_runtime_api::Runtime`; the concrete backing
+# runtime (wasmtime v48, WAMR, or a future browser adapter) is
+# selected at construction time. The differential path here uses
+# `wasmos-runtime-wasmtime-v48` so the wasmos-backed oracle
+# executes real components against real wasmtime, giving a live
+# three-way parity check between:
+#   - wasmtime-native (bindgen! path, oracle)
+#   - wasmcm-portable (parser + wasmcm-runtime + wasmtime-core)
+#   - wasmos-backed (wasmcm-host-wasmos over wasmos-runtime-*)
+wasmcm-host-wasmos = { path = "../../hosts/wasmos", version = "0.0.1", optional = true }
+wasmos-runtime-api = { path = "../../../wasmos/runtime/api", optional = true }
+wasmos-runtime-wasmtime-v48 = { path = "../../../wasmos/runtime/wasmtime/v48", optional = true }
 
 [features]
-default = []
+default = ["wasmos-backed"]
 
 # The Phase-3 Portable-CM Wasmtime provider (Wasmtime treated as a Core
 # Wasm engine; WasmCM owns CM semantics).
@@ -87,6 +100,17 @@ mock = ["dep:wasmcm-adapter-mock"]
 # operational methods, which is the intended default posture per
 # ADR-014 (real WAMR execution is enabled separately by the consumer).
 wamr = ["dep:wasmcm-cm-host-wamr"]
+
+# Phase 6.8.c — the wasmos-backed provider running components via
+# wasmos-runtime-wasmtime-v48. On by default so `execute_parity_
+# three_way` is a live differential every run of this crate; a
+# consumer that specifically doesn't want the wasmos path can
+# `--no-default-features` and rebuild.
+wasmos-backed = [
+    "dep:wasmcm-host-wasmos",
+    "dep:wasmos-runtime-api",
+    "dep:wasmos-runtime-wasmtime-v48",
+]
 
 [lints]
 workspace = true

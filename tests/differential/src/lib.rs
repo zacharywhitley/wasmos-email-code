@@ -743,6 +743,328 @@ pub fn execute_parity(
     }
 }
 
+// ─── Phase 6.8.c — three-way parity with the wasmos-backed provider ─
+//
+// A parallel oracle on top of `hosts/wasmos` (WasmosComponentRuntime)
+// running through `wasmos-runtime-wasmtime-v48`. Cross-checks all
+// three of:
+//   1. wasmtime-native (via `oracle::execute_export`)
+//   2. wasmcm-portable (via `run_wasmcm_call`)
+//   3. wasmos-backed (via `run_wasmos_call` — this addition)
+//
+// The verdict is a superset of `ParityVerdict`. Any two-way
+// disagreement records the pair; three-way agreement records the
+// vector once.
+
+/// Three-way verdict from [`execute_parity_three_way`]. `Agreed`
+/// means all three sides agree (either all Ok with equal values, or
+/// all Err); `Disagreed` reports each side's outcome so triage can
+/// see which side diverged.
+///
+/// Currently the wasmos-backed side always uses
+/// wasmos-runtime-wasmtime-v48 as its execution backend, so `Ok`
+/// disagreements between it and the oracle indicate genuine
+/// wasmos-adapter bugs (the underlying wasmtime is the same
+/// version). Cross-backend divergence (WAMR, browser) requires
+/// separate three-way runs — one per backend — which the
+/// `wasmos-backed` feature toggle would gate.
+#[cfg(feature = "wasmos-backed")]
+#[derive(Debug)]
+pub enum TripleParityVerdict {
+    /// All three sides ran the call to completion + produced the
+    /// same result vector, bit-exactly.
+    AgreedResults {
+        /// Values all three sides returned.
+        values: Vec<oracle::WitValue>,
+    },
+    /// All three sides errored. Messages may differ across
+    /// taxonomies; this variant preserves each side's text.
+    AgreedError {
+        /// Wasmtime component-API error message.
+        oracle_msg: String,
+        /// Wasmcm-portable error message.
+        wasmcm_msg: String,
+        /// Wasmos-backed error message.
+        wasmos_msg: String,
+    },
+    /// At least two sides disagreed. Each field carries that side's
+    /// outcome verbatim.
+    Disagreed {
+        /// Oracle outcome — Ok(values) or Err(message).
+        oracle: Result<Vec<oracle::WitValue>, String>,
+        /// Wasmcm-portable outcome.
+        wasmcm: Result<Vec<oracle::WitValue>, String>,
+        /// Wasmos-backed outcome.
+        wasmos: Result<Vec<oracle::WitValue>, String>,
+    },
+}
+
+/// Run one call through all three execution paths (wasmtime-native
+/// oracle + wasmcm-portable + wasmos-backed). See
+/// [`TripleParityVerdict`] for the outcome shape.
+///
+/// # Rationale
+///
+/// The two-way [`execute_parity`] catches wasmcm-portable
+/// regressions against the wasmtime oracle. The three-way check
+/// also catches wasmos-adapter regressions — the ADR-014 provider
+/// backed by `wasmos_runtime_api::Runtime`. When all three agree,
+/// the wasmos abstraction preserves correctness across the added
+/// indirection; when only wasmos disagrees, the adapter or the
+/// underlying wasmos runtime added a bug.
+///
+/// # Import handling
+///
+/// Both the wasmos-backed and wasmcm-portable paths run the
+/// component with **empty imports** (same as the oracle). Fixtures
+/// that import anything error out on all three sides.
+#[cfg(feature = "wasmos-backed")]
+#[must_use]
+pub fn execute_parity_three_way(
+    component_bytes: &[u8],
+    func_name: &str,
+    args: &[oracle::WitValue],
+) -> TripleParityVerdict {
+    let oracle_result = oracle::execute_export(component_bytes, func_name, args)
+        .map_err(|e| e.to_string());
+    let wasmcm_result = run_wasmcm_call(component_bytes, func_name, args);
+    let wasmos_result = run_wasmos_call(component_bytes, func_name, args);
+
+    // Success across all three → check bit-exact value equality.
+    if let (Ok(o), Ok(w), Ok(m)) = (&oracle_result, &wasmcm_result, &wasmos_result) {
+        if wit_lists_equal(o, w) && wit_lists_equal(o, m) {
+            return TripleParityVerdict::AgreedResults { values: o.clone() };
+        }
+    }
+
+    // Error across all three → agree at the error level (each side
+    // has its own taxonomy; we don't compare strings).
+    if let (Err(oe), Err(we), Err(me)) = (&oracle_result, &wasmcm_result, &wasmos_result) {
+        return TripleParityVerdict::AgreedError {
+            oracle_msg: oe.clone(),
+            wasmcm_msg: we.clone(),
+            wasmos_msg: me.clone(),
+        };
+    }
+
+    TripleParityVerdict::Disagreed {
+        oracle: oracle_result,
+        wasmcm: wasmcm_result,
+        wasmos: wasmos_result,
+    }
+}
+
+/// Drive one call through the wasmos-backed provider stack.
+///
+/// The wasmos-backed path uses:
+///   * [`wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime`] as the
+///     execution backend — same wasmtime crate the oracle uses, so
+///     any divergence between them means the wasmos abstraction
+///     itself added a bug (not a runtime backend difference).
+///   * [`wasmcm_host_wasmos::WasmosComponentRuntime`] as the ADR-014
+///     provider layer — implements
+///     `wasmcm_runtime_api::ComponentRuntime` by delegating to the
+///     wasmos runtime under the hood.
+///
+/// The returned message on the error path is prefixed with the
+/// stage that failed (`wasmos-setup:`, `wasmos-compile:`,
+/// `wasmos-instantiate:`, `wasmos-get-export:`, `wasmos-call:`,
+/// `wasmos-convert:`) so triage can see which layer diverged.
+#[cfg(feature = "wasmos-backed")]
+fn run_wasmos_call(
+    bytes: &[u8],
+    func_name: &str,
+    args: &[oracle::WitValue],
+) -> Result<Vec<oracle::WitValue>, String> {
+    use wasmcm_host_wasmos::WasmosComponentRuntime;
+    use wasmcm_runtime_api::{ComponentRuntime, ComponentValue as ApiValue, ImportBag};
+    use wasmos_runtime_api::RuntimeConfig;
+    use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
+
+    let backend = WasmtimeV48Runtime::new(RuntimeConfig::default())
+        .map_err(|e| format!("wasmos-setup: {e}"))?;
+    let mut provider =
+        WasmosComponentRuntime::from_runtime(backend).map_err(|e| format!("wasmos-setup: {e}"))?;
+
+    let component = provider
+        .compile(bytes)
+        .map_err(|e| format!("wasmos-compile: {e}"))?;
+
+    let bag = ImportBag::new();
+    let inst = provider
+        .instantiate(&component, &bag)
+        .map_err(|e| format!("wasmos-instantiate: {e}"))?;
+
+    let f = provider
+        .get_export(&inst, func_name)
+        .map_err(|e| format!("wasmos-get-export: {e}"))?;
+
+    // Note: uses wasmcm_runtime_api::ComponentValue (23 arms), NOT
+    // the wasmcm_canonical::ComponentValue used by run_wasmcm_call.
+    // The two share the WIT canonical-ABI shape but differ in
+    // wire-level details (e.g. Str vs String, resource-handle
+    // representation). Local wit→api converter defined below.
+    let cm_args: Vec<ApiValue> = args.iter().map(wit_value_to_api_component_value).collect();
+    let results = provider
+        .call(&f, cm_args.as_slice())
+        .map_err(|e| format!("wasmos-call: {e}"))?;
+
+    results
+        .iter()
+        .map(|v| api_component_value_to_wit_value(v).map_err(|m| format!("wasmos-convert: {m}")))
+        .collect()
+}
+
+/// Convert an oracle-side [`oracle::WitValue`] into
+/// [`wasmcm_runtime_api::ComponentValue`] (used by the wasmos-backed
+/// provider). Sibling to [`wit_value_to_component_value`] which
+/// targets [`wasmcm_canonical::ComponentValue`] for the
+/// wasmcm-portable path.
+///
+/// The `Enum` and `Variant` arms fill in `case_index = 0` for the
+/// same reason as the canonical converter — the wire value doesn't
+/// carry the discriminant number.
+#[cfg(feature = "wasmos-backed")]
+fn wit_value_to_api_component_value(
+    v: &oracle::WitValue,
+) -> wasmcm_runtime_api::ComponentValue {
+    use wasmcm_runtime_api::ComponentValue as A;
+    match v {
+        oracle::WitValue::Bool(x) => A::Bool(*x),
+        oracle::WitValue::S8(x) => A::S8(*x),
+        oracle::WitValue::U8(x) => A::U8(*x),
+        oracle::WitValue::S16(x) => A::S16(*x),
+        oracle::WitValue::U16(x) => A::U16(*x),
+        oracle::WitValue::S32(x) => A::S32(*x),
+        oracle::WitValue::U32(x) => A::U32(*x),
+        oracle::WitValue::S64(x) => A::S64(*x),
+        oracle::WitValue::U64(x) => A::U64(*x),
+        oracle::WitValue::F32(x) => A::F32(*x),
+        oracle::WitValue::F64(x) => A::F64(*x),
+        oracle::WitValue::Char(x) => A::Char(*x),
+        oracle::WitValue::Str(s) => A::String(s.clone()),
+        oracle::WitValue::List(elems) => {
+            A::List(elems.iter().map(wit_value_to_api_component_value).collect())
+        }
+        oracle::WitValue::Record(fields) => A::Record(
+            fields
+                .iter()
+                .map(|(n, v)| (n.clone(), wit_value_to_api_component_value(v)))
+                .collect(),
+        ),
+        oracle::WitValue::Tuple(elems) => {
+            A::Tuple(elems.iter().map(wit_value_to_api_component_value).collect())
+        }
+        oracle::WitValue::Variant { case, payload } => A::Variant {
+            case: case.clone(),
+            case_index: 0,
+            payload: payload
+                .as_ref()
+                .map(|p| Box::new(wit_value_to_api_component_value(p))),
+        },
+        oracle::WitValue::Enum(case) => A::Enum { case: case.clone(), case_index: 0 },
+        oracle::WitValue::Option(inner) => A::Option(
+            inner
+                .as_ref()
+                .map(|v| Box::new(wit_value_to_api_component_value(v))),
+        ),
+        oracle::WitValue::Result(res) => A::Result(match res {
+            Ok(inner) => Ok(inner
+                .as_ref()
+                .map(|v| Box::new(wit_value_to_api_component_value(v)))),
+            Err(inner) => Err(inner
+                .as_ref()
+                .map(|v| Box::new(wit_value_to_api_component_value(v)))),
+        }),
+        oracle::WitValue::Flags(labels) => A::Flags(labels.clone()),
+    }
+}
+
+/// Convert a [`wasmcm_runtime_api::ComponentValue`] back into an
+/// oracle-side [`oracle::WitValue`]. Sibling to
+/// [`component_value_to_wit_value`] targeting the canonical
+/// ComponentValue. Errors on arms outside the M4 differential
+/// vocabulary (resource handles).
+#[cfg(feature = "wasmos-backed")]
+fn api_component_value_to_wit_value(
+    v: &wasmcm_runtime_api::ComponentValue,
+) -> Result<oracle::WitValue, String> {
+    use wasmcm_runtime_api::ComponentValue as A;
+    Ok(match v {
+        A::Bool(x) => oracle::WitValue::Bool(*x),
+        A::S8(x) => oracle::WitValue::S8(*x),
+        A::U8(x) => oracle::WitValue::U8(*x),
+        A::S16(x) => oracle::WitValue::S16(*x),
+        A::U16(x) => oracle::WitValue::U16(*x),
+        A::S32(x) => oracle::WitValue::S32(*x),
+        A::U32(x) => oracle::WitValue::U32(*x),
+        A::S64(x) => oracle::WitValue::S64(*x),
+        A::U64(x) => oracle::WitValue::U64(*x),
+        A::F32(x) => oracle::WitValue::F32(*x),
+        A::F64(x) => oracle::WitValue::F64(*x),
+        A::Char(x) => oracle::WitValue::Char(*x),
+        A::String(s) => oracle::WitValue::Str(s.clone()),
+        A::List(elems) => oracle::WitValue::List(
+            elems
+                .iter()
+                .map(api_component_value_to_wit_value)
+                .collect::<Result<_, _>>()?,
+        ),
+        A::Record(fields) => oracle::WitValue::Record(
+            fields
+                .iter()
+                .map(|(n, v)| api_component_value_to_wit_value(v).map(|w| (n.clone(), w)))
+                .collect::<Result<_, _>>()?,
+        ),
+        A::Tuple(elems) => oracle::WitValue::Tuple(
+            elems
+                .iter()
+                .map(api_component_value_to_wit_value)
+                .collect::<Result<_, _>>()?,
+        ),
+        A::Variant { case, payload, .. } => oracle::WitValue::Variant {
+            case: case.clone(),
+            payload: payload
+                .as_ref()
+                .map(|p| api_component_value_to_wit_value(p).map(Box::new))
+                .transpose()?,
+        },
+        A::Enum { case, .. } => oracle::WitValue::Enum(case.clone()),
+        A::Option(inner) => oracle::WitValue::Option(
+            inner
+                .as_ref()
+                .map(|v| api_component_value_to_wit_value(v).map(Box::new))
+                .transpose()?,
+        ),
+        A::Result(res) => oracle::WitValue::Result(match res {
+            Ok(inner) => Ok(inner
+                .as_ref()
+                .map(|v| api_component_value_to_wit_value(v).map(Box::new))
+                .transpose()?),
+            Err(inner) => Err(inner
+                .as_ref()
+                .map(|v| api_component_value_to_wit_value(v).map(Box::new))
+                .transpose()?),
+        }),
+        A::Flags(labels) => oracle::WitValue::Flags(labels.clone()),
+        A::Own(_) | A::Borrow(_) => {
+            return Err(format!(
+                "resource-handle ComponentValue arms are outside the M4 differential vocabulary: {}",
+                v.kind_str()
+            ))
+        }
+        // ComponentValue is #[non_exhaustive] — future arms
+        // (streams, futures, etc.) surface as a converter error
+        // rather than silently mismatch.
+        _ => {
+            return Err(format!(
+                "ComponentValue arm `{}` not yet handled by wasmos-side differential converter",
+                v.kind_str()
+            ))
+        }
+    })
+}
+
 /// Drive one call through wasmcm's own stack. The returned message on
 /// the error path is prefixed with the stage that failed
 /// (`parse:`, `engine:`, `instantiate:`, `call:`, `convert:`) so

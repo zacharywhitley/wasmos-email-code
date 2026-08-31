@@ -325,6 +325,9 @@ fn type_label(ty: &Type) -> &'static str {
         Type::Future(_) => "future",
         Type::Stream(_) => "stream",
         Type::ErrorContext => "error-context",
+        // wasmtime 48 added `FixedLengthList` — component-model
+        // "list<T, N>" shape. Not in the M4 differential vocabulary.
+        Type::FixedLengthList(_) => "fixed-length-list",
     }
 }
 
@@ -547,8 +550,10 @@ fn val_to_wit(v: &Val) -> Result<WitValue, String> {
         | Val::Resource(_)
         | Val::Future(_)
         | Val::Stream(_)
-        | Val::ErrorContext(_) => {
-            Err("Val variant outside M4 scope (map/resource/future/stream/error-context)".to_string())
+        | Val::ErrorContext(_)
+        // wasmtime 48 added FixedLengthList — outside M4 scope.
+        | Val::FixedLengthList(_) => {
+            Err("Val variant outside M4 scope (map/resource/future/stream/error-context/fixed-length-list)".to_string())
         }
     }
 }
