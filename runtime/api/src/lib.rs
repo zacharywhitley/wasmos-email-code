@@ -71,7 +71,7 @@ pub use core_imports::{
 pub use error::{CapabilityError, RuntimeError, RuntimeResult};
 pub use host_imports::{
     HostCall, HostCallBuilder, HostCallContext, HostCallCtxImpl, HostImports, MethodFuture,
-    MethodHandler,
+    MethodHandler, SyncHostCall, SyncHostCallAdapter, SyncHostCallBuilder, SyncMethodHandler,
 };
 pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 pub use preemption::{
