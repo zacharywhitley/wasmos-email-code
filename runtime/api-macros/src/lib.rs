@@ -213,19 +213,67 @@ use syn::{
 /// }
 /// ```
 #[proc_macro_attribute]
-pub fn host_iface(_attr: TokenStream, item: TokenStream) -> TokenStream {
+pub fn host_iface(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let mode = match parse_host_iface_mode(attr) {
+        Ok(m) => m,
+        Err(e) => return e.to_compile_error().into(),
+    };
     let input = parse_macro_input!(item as ItemImpl);
 
-    match expand_host_iface(input) {
+    match expand_host_iface(input, mode) {
         Ok(ts) => ts.into(),
         Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// `#[host_iface]` emits `impl HostCall` (async) by default; the
+/// `#[host_iface(sync)]` variant emits `impl SyncHostCall` (sync)
+/// for consumers whose Host impls are naturally sync (ducklink
+/// pattern — see `SyncHostCall` docstring). One flag, two paths;
+/// the classifier + arg-lifting stay identical.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum HostIfaceMode {
+    Async,
+    Sync,
+}
+
+/// Parse the attribute list on `#[host_iface(...)]`. Accepts:
+///   - empty (`#[host_iface]`) → [`HostIfaceMode::Async`]
+///   - the identifier `sync` (`#[host_iface(sync)]`) →
+///     [`HostIfaceMode::Sync`]
+///
+/// Anything else surfaces as a compile error naming the acceptable
+/// values, so a typo like `#[host_iface(Sync)]` doesn't silently
+/// fall through to the async path.
+fn parse_host_iface_mode(attr: TokenStream) -> syn::Result<HostIfaceMode> {
+    let stream: TokenStream2 = attr.into();
+    if stream.is_empty() {
+        return Ok(HostIfaceMode::Async);
+    }
+    // Accept a single `sync` identifier; anything else errors.
+    let ident: syn::Ident = syn::parse2(stream.clone()).map_err(|_| {
+        syn::Error::new_spanned(
+            &stream,
+            "#[host_iface(...)]: expected either empty or `sync` \
+             (e.g. `#[host_iface]` for async, `#[host_iface(sync)]` \
+             for the sync variant)",
+        )
+    })?;
+    if ident == "sync" {
+        Ok(HostIfaceMode::Sync)
+    } else {
+        Err(syn::Error::new_spanned(
+            ident,
+            "#[host_iface(...)]: only `sync` is recognized; use `#[host_iface]` \
+             (empty) for the default async path",
+        ))
     }
 }
 
 /// Core expansion. Split from the entry point so the parse-error
 /// path can surface a syn::Error via `to_compile_error()` without
 /// leaving the parsed `ItemImpl` behind.
-fn expand_host_iface(input: ItemImpl) -> syn::Result<TokenStream2> {
+fn expand_host_iface(input: ItemImpl, mode: HostIfaceMode) -> syn::Result<TokenStream2> {
     // We don't touch trait impls (`impl Trait for Type`) — the
     // macro is for inherent-impl blocks whose contents WE promote
     // to a trait impl.
@@ -255,20 +303,28 @@ fn expand_host_iface(input: ItemImpl) -> syn::Result<TokenStream2> {
     let mut dispatch_arms: Vec<TokenStream2> = Vec::new();
     let mut arm_names: Vec<String> = Vec::new();
 
+    // In async mode, methods must be `async fn`; in sync mode they
+    // must be plain `fn`. The other flavour is skipped (so an impl
+    // block can still carry helper fns of the wrong flavour) EXCEPT
+    // when carrying `#[method("...")]` — that attribute is
+    // opt-in-to-dispatch, and mismatching the mode is user error.
+    let wants_async = mode == HostIfaceMode::Async;
     for item in &input.items {
         let ImplItem::Fn(fn_item) = item else { continue };
-        // A method opts in if it is `async fn` and either (a)
-        // carries `#[method("...")]` OR (b) its signature matches
-        // the auto-derivation shape. Sync fns never opt in.
-        if fn_item.sig.asyncness.is_none() {
-            // A sync fn with a #[method("...")] is user error —
-            // surface as a compile error rather than silently drop.
+        let fn_is_async = fn_item.sig.asyncness.is_some();
+        if fn_is_async != wants_async {
+            // Wrong-flavour fn: surface any `#[method]` attribute as
+            // user error (they explicitly asked for this fn to
+            // dispatch); otherwise treat it as a helper and skip.
             if let Some(attr) = fn_item.attrs.iter().find(|a| a.path().is_ident("method")) {
-                return Err(syn::Error::new_spanned(
-                    attr,
+                let message = if wants_async {
                     "#[method(\"...\")] requires the fn to be `async` — \
-                     HostCall::call is async.",
-                ));
+                     HostCall::call is async."
+                } else {
+                    "#[method(\"...\")] requires the fn to be sync in \
+                     #[host_iface(sync)] mode — SyncHostCall::call is sync."
+                };
+                return Err(syn::Error::new_spanned(attr, message));
             }
             continue;
         }
@@ -309,10 +365,17 @@ fn expand_host_iface(input: ItemImpl) -> syn::Result<TokenStream2> {
                 format!("{e} (on method `{fn_ident}`)"),
             )
         })?;
+        // Sync mode drops the `.await` — the fn is sync, so no future
+        // is produced. Async mode keeps it.
+        let call_expr = if wants_async {
+            quote! { self.#fn_ident(ctx, #call_args).await }
+        } else {
+            quote! { self.#fn_ident(ctx, #call_args) }
+        };
         dispatch_arms.push(quote! {
             #method_name => {
                 #preamble
-                let __result = self.#fn_ident(ctx, #call_args).await;
+                let __result = #call_expr;
                 #wrap
             }
         });
@@ -332,33 +395,59 @@ fn expand_host_iface(input: ItemImpl) -> syn::Result<TokenStream2> {
     // "unknown method" error branch.
     let registered_list = arm_names.join(", ");
 
-    let expanded = quote! {
-        #cleaned
+    let match_body = quote! {
+        match method {
+            #(#dispatch_arms)*
+            other => ::std::result::Result::Err(
+                ::wasmos_runtime_api::RuntimeError::msg(
+                    ::std::format!(
+                        "#[host_iface]: no handler for method {other:?}. \
+                         Registered methods: [{}]",
+                        #registered_list,
+                    )
+                )
+            ),
+        }
+    };
 
-        #[::async_trait::async_trait]
-        impl ::wasmos_runtime_api::HostCall for #self_ty {
-            async fn call(
-                &self,
-                ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
-                method: &str,
-                args: ::std::vec::Vec<::wasmos_runtime_api::Value>,
-            ) -> ::wasmos_runtime_api::RuntimeResult<
-                ::std::vec::Vec<::wasmos_runtime_api::Value>,
-            > {
-                match method {
-                    #(#dispatch_arms)*
-                    other => ::std::result::Result::Err(
-                        ::wasmos_runtime_api::RuntimeError::msg(
-                            ::std::format!(
-                                "#[host_iface]: no handler for method {other:?}. \
-                                 Registered methods: [{}]",
-                                #registered_list,
-                            )
-                        )
-                    ),
+    // Async mode → `impl HostCall` behind `#[async_trait]`.
+    // Sync mode  → `impl SyncHostCall` (no async_trait, no `.await`).
+    let impl_block = if wants_async {
+        quote! {
+            #[::async_trait::async_trait]
+            impl ::wasmos_runtime_api::HostCall for #self_ty {
+                async fn call(
+                    &self,
+                    ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+                    method: &str,
+                    args: ::std::vec::Vec<::wasmos_runtime_api::Value>,
+                ) -> ::wasmos_runtime_api::RuntimeResult<
+                    ::std::vec::Vec<::wasmos_runtime_api::Value>,
+                > {
+                    #match_body
                 }
             }
         }
+    } else {
+        quote! {
+            impl ::wasmos_runtime_api::SyncHostCall for #self_ty {
+                fn call(
+                    &self,
+                    ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+                    method: &str,
+                    args: ::std::vec::Vec<::wasmos_runtime_api::Value>,
+                ) -> ::wasmos_runtime_api::RuntimeResult<
+                    ::std::vec::Vec<::wasmos_runtime_api::Value>,
+                > {
+                    #match_body
+                }
+            }
+        }
+    };
+
+    let expanded = quote! {
+        #cleaned
+        #impl_block
     };
 
     Ok(expanded)

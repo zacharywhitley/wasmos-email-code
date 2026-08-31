@@ -164,13 +164,35 @@ let backend = SyncHostCallBuilder::new()
 let imports = HostImports::new().register("my:api", backend);
 ```
 
-`#[host_iface]` emits async bodies — a Host impl using the attribute
-macro stays on the async path. Consumers who want sync reach for
-the explicit paths above.
+Or, the shortest path — `#[host_iface(sync)]` emits the sync trait
+impl directly. Same classifier + arg-lifting + auto-kebab-case as
+the async variant; the only difference is the target trait
+(`SyncHostCall` vs `HostCall`) and no `.await` in dispatch.
+
+```rust,ignore
+use wasmos_runtime_api::{host_iface, HostCallContext, HostImports, RuntimeResult, Value};
+
+struct Backend { prefix: u32 }
+
+#[host_iface(sync)]
+impl Backend {
+    fn read_config(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        key: String,
+    ) -> RuntimeResult<String> {
+        Ok(format!("{}::{key}", self.prefix))
+    }
+}
+
+let imports = HostImports::new().register_sync("my:api", Backend { prefix: 7 });
+```
 
 Both surfaces coexist inside one [`HostImports`] set — one interface
 async, another sync. See the `sync_builder_tests` module in
-`runtime/api/src/host_imports.rs` for the pattern under test.
+`runtime/api/src/host_imports.rs` for the pattern under test, and
+`runtime/api/tests/host_iface_sync.rs` for the `#[host_iface(sync)]`
+end-to-end tests.
 
 ## Semver posture
 

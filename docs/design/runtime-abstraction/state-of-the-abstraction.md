@@ -687,6 +687,17 @@ referenced by each bullet.
   method error, silent-override, register_sync integration,
   async+sync coexistence in one `HostImports`, and the
   poll-thread contract.
+- **`#[host_iface(sync)]` attribute variant** (same-session
+  follow-on, 2026-08-31) — the `#[host_iface]` macro gains
+  a `sync` mode: `#[host_iface(sync)]` emits `impl SyncHostCall`
+  (no `#[async_trait]`, no `.await` in dispatch) instead of
+  `impl HostCall`. Same classifier + arg-lifting + auto-
+  kebab-case + `#[method("...")]` override support as the
+  async variant. Wrong-flavour fns carrying `#[method]` now
+  error with a mode-aware message. Consumer surface: swap
+  the attribute, drop the `async` keyword on each fn, keep
+  everything else. 6-test integration suite at
+  `runtime/api/tests/host_iface_sync.rs`.
 - **Phase 6.13 — CoreImportContext + register_static + WAMR
   Instance access** (4 sessions, 2026-08-31) —
   `CoreImportCtxImpl` + `with_guest_memory{_mut}` zero-copy
