@@ -508,6 +508,15 @@ dissolves once wasmos publishes to crates.io.
     Unsupported + drop). Vec<Value> passthrough for the
     XxxCallback.call args avoids needing Duckvalue /
     Invokeinfo / Rowbatch / Resultset mirrors.
+  - `-q` (`63d2973b`): last 4 XxxRegistry sub-traits —
+    ScalarRegistry, TableRegistry, AggregateRegistry,
+    PragmaRegistry. 8 methods total (register with real body +
+    drop each). Validates callback kind, converts wasmos-native
+    Funcarg/LogicalType/Funcopts/Extopts to reg::* neutral
+    shapes via to_reg(), pushes into per-registry buffer or
+    (pragma) direct to pending_pragmas. 6 new pub accessors +
+    2 error enums on ExtensionStoreState. Runtime interface
+    method-level parity NOW COMPLETE (27/27 methods).
 
   Enabled by a coordinated rev-alignment step landed same day
   on datalink (`7582f1d`) + ducklink (`7a1fa9e9`) — all 7
@@ -517,23 +526,17 @@ dissolves once wasmos publishes to crates.io.
   Composite `install_extension_imports_stateful` now covers
   every wit-bindgen `impl <iface>::Host for ExtensionStoreState`
   in the extension SPI. Full-behavior parity for 26/27; runtime
-  interface at 2/12 methods (main Host trait done, 10 sub-traits
-  pending).
+  interface method-level parity 27/27 (main Host trait +
+  MacroRegistry + 5 XxxCallback resources + 4 XxxRegistry
+  resources).
 
-  **Remaining work**:
-  - **runtime's 4 XxxRegistry method-carriers** (Phase
-    6.2.d.2-q) — HostScalarRegistry, HostTableRegistry,
-    HostAggregateRegistry, HostPragmaRegistry. ~30-35 methods
-    total with real bodies (validate callback kind, push to
-    pending buffer, alloc registry id). Phase 6.2.d.2-p
-    proved the mangling override pattern at scale (17
-    handlers); the XxxRegistry batch is pure
-    pattern-repetition — just longer per handler.
-  - **file_lock's HostLockHandle** (Phase 6.2.d.2-n) —
-    release method (`[method]lock-handle.release`) + destructor
-    (`[resource-drop]lock-handle`). Destructor is a real
-    wasmos-side gap (HostImports lacks a
-    destructor-registration API).
+  **Only remaining work**: file_lock's HostLockHandle
+  resource-lifecycle trait (Phase 6.2.d.2-n) — release method
+  (`[method]lock-handle.release`) + destructor
+  (`[resource-drop]lock-handle`). Both blocked on wasmos-side
+  gaps (HostImports lacks a destructor-registration API).
+  Non-blocking for consumers using the wit-bindgen path for
+  real lock lifecycle.
 
   Non-blocking for consumers who use the wit-bindgen path for
   real lifecycle / sub-trait methods.
