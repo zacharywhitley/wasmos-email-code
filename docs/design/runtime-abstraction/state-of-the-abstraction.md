@@ -464,8 +464,17 @@ dissolves once wasmos publishes to crates.io.
   ExtensionServices stub + CallbackRegistry).
 
   See `phase-6-2-d-2-recon.md` §Refresh 2026-08-31.
-- **Ducklink's `DotcmdState`** (Phase 6.2.d.3) — similar shape,
-  similar scope.
+- **Ducklink's `DotcmdState`** (Phase 6.2.d.3) — LANDED
+  2026-08-31 on ducklink main (`0d04ae7b`). Single-interface
+  migration (`duckdb:dotcmd/spi` with 2 methods: query, edit)
+  via `crate::dotcmd_wasmos::SpiHost` +
+  `install_spi_imports(imports, core, current_connection)`.
+  Cleaner than ExtensionStoreState — DotcmdState's fields are
+  already `Arc<Mutex<...>>`-shaped so the handler captures the
+  two shared handles individually (no wrap-the-whole-state
+  pattern needed). Additive alongside the existing wit-bindgen
+  path. Behavior tests deferred to Phase 6.2.d.3-b pending a
+  live `CoreExecution` fixture.
 - **`sqlink-host`** (Phase 6.2.e) — largest consumer by usage
   volume; heavy async flavour use. Uses its own path through
   `datalink-dynlink` v0.1.x today. Would use
