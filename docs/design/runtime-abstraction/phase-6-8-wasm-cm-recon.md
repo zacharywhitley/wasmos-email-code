@@ -442,10 +442,51 @@ Under D1 (add a wasmos-backed provider, keep everything else):
       provider bit-exact-matches oracle + portable on
       the M4 scalar-add path. 27 pre-existing tests
       still green.
-      Session 2 will widen to the full
-      `M4_EXECUTION_FIXTURES` sweep once
-      expected-disagreement patterns settle for the
-      three documented modeling gaps.
+    - **Session 2 LANDED 2026-08-30 peer-side.
+      Phase 6.8.c COMPLETE.** Full `M4_EXECUTION_
+      FIXTURES` sweep through `execute_parity_three_
+      way`. New test file `tests/three_way_sweep.rs`
+      iterates the whole 16-row table (scalars +
+      aggregates + composition) and classifies
+      verdicts through a `ThreeWayClass` taxonomy:
+        - `FullAgreed` — three-way bit-exact match
+        - `FullAgreedError` — three-way error agreement
+        - `WasmcmOnlyDivergence` — oracle == wasmos on
+          Ok, wasmcm errored (expected pattern for the
+          documented `call_scalar_export` scope
+          restriction on aggregates)
+        - `UnexpectedDisagreement` — real regression;
+          fails loudly with the full three-way verdict
+      Assertion policy is strict on the wasmos side:
+      any `oracle == wasmcm, wasmos diverges` pattern
+      would fail because wasmos-backed today runs on
+      the same wasmtime v48 as the oracle — divergence
+      would mean the wasmos adapter introduced a bug.
+      Only wasmcm-portable gets a documented pass.
+      **Sweep result: 16/16 FullAgreed, 0 disagreements.**
+      Every fixture in the M4 set — including all
+      aggregate shapes (strings, records, tuples,
+      variants, flags, enums, nested records,
+      composition) — agrees bit-exactly across all
+      three providers. Two implications:
+        1. The wasmos abstraction preserves correctness
+           across the entire M4 vocabulary; the three
+           documented modeling gaps (funcref-in-variant,
+           ExternBinding-in-variant, WIT tuples as
+           records) are all in the CM-HOST-side surface
+           (`hosts/wasmos-cm`) which the differential
+           harness doesn't exercise — the harness runs
+           components via the ADR-014 provider
+           interface (`ComponentRuntime`), not through
+           the host-side `wasmcm:host/*` imports where
+           those gaps live.
+        2. The wasmcm-portable path has grown past its
+           previous `Unsupported`-on-aggregates
+           behavior since the source comments were
+           written — the sweep confirms it handles
+           every M4 fixture today.
+      **Phase 6.8.c complete.** Two sessions total
+      (~1-2 estimated, matched).
 - Phase 6.8.d — CI integration, differential green across all
   three providers (wasmtime-native + wasmcm-portable +
   wasmos-backed). ~1 session.
