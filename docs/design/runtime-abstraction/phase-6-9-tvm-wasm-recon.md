@@ -747,3 +747,114 @@ The wasmtime→wasmos unification saved ~1 session vs. the
 worst-case estimate. Session 3 (audit + migrate the
 `tvm-wasm`-internal consumers of `raw_linker::*`) is the
 recommended next step.
+
+## Session 3 landed — consumer audit + reclassification (2026-08-31)
+
+**Continued** on branch `phase-6-9-a-session-1` on both repos.
+Wasmos-side: docs only. tvm-wasm-side: `docs/fast-paths.md`
+gains a wasmos-path section; no source code migrated.
+
+### Consumer audit — 17 call sites across 9 files
+
+```
+Callers of add_raw_imports (~15 sites, 8 files):
+  crates/tvm-guest-mm/benches/full_matrix.rs             1 site
+  crates/tvm-wasmtime/tests/guest_rt_integration.rs      5 sites
+  crates/tvm-wasmtime/tests/coexistence.rs               1 site
+  crates/tvm-wasmtime/benches/reducer_imports.rs         2 sites
+  crates/tvm-wasmtime/tests/end_to_end_fast_path.rs      1 site
+  crates/tvm-wasmtime/src/builder.rs                     1 site (production)
+  bench-framework/runner/src/main.rs                     5 sites
+
+Callers of add_raw_shared (2 sites, 1 file):
+  crates/tvm-wasmtime/tests/raw_shared.rs                2 sites
+
+Re-exports (1 site):
+  crates/tvm-wasmtime/src/prelude.rs                     wasmtime path
+```
+
+### Classification
+
+**Category A — wasmtime-native tests (~13 sites in 5 files)**.
+These test wasmtime-path behavior deliberately:
+`coexistence.rs` asserts RAW mutations are visible to WIT reads
+through the same `Store<TvmHost>` (a wasmtime-specific
+coupling); `guest_rt_integration.rs` and
+`end_to_end_fast_path.rs` build a real guest wasm and drive it
+via `Store::new` + `Linker`; `raw_shared.rs` proves cross-store
+semantics through `Store<SharedTvmHost>`. Migrating these to
+wasmos would change what they're asserting.
+
+**Not migration targets.** They stay on wasmtime until
+Session N (removal of `raw_linker.rs`), at which point they
+either delete (redundant with `raw_linker_wasmos.rs` tests) or
+get rewritten to test wasmtime-adapter-specific behavior.
+
+**Category B — benchmark harness (~5 sites in 3 files)**.
+`benches/reducer_imports.rs`, `benches/full_matrix.rs`, and
+`bench-framework/runner/src/main.rs` measure the wasmtime path
+throughput. Migrating them to wasmos would defeat their
+purpose (the whole point is measuring the wasmtime-native
+cost).
+
+**Not migration targets.** Phase 6.9.b (wasmos-overhead
+benchmarks) is the correct home if we want an
+apples-to-apples comparison — implemented as *new* bench
+files that run both paths side-by-side, not by editing these.
+
+**Category C — production `TvmBuilder` (1 site)**.
+`builder.rs`'s internal `TvmBuilder::build()` returns
+`(Engine, Store, Linker)` — pure wasmtime. Migrating this to
+wasmos requires a `TvmBuilder::for_wasmos()` variant returning
+`(WasmtimeV48Runtime, SharedTvmHost, ...)`. That's a real
+API-design decision (do we expose a wasmos-shaped builder
+alongside? or gate on a feature? or return a runtime-agnostic
+bundle?) — outside Phase 6.9.a's scope.
+
+**Deferred to a coordinated `TvmBuilder` refactor session** —
+likely aligns with Phase 6.9.d (girder pickup), since girder
+is the primary intended consumer of a wasmos-shaped builder.
+
+### Session 3 deliverable
+
+Instead of source migration, Session 3 lands *discoverability*:
+
+- **`tvm-wasm/docs/fast-paths.md`** gains a new section
+  documenting the wasmos raw path — API shape, which-path
+  guidance, honest perf cost + the two optimization escape
+  hatches (`with_guest_memory_mut` + `register_static`),
+  handler coverage list.
+- **This recon** documents the audit + classification so
+  future sessions don't re-derive it.
+
+### Corrected session count
+
+Old estimate: 6-8 sessions across `raw_linker.rs`.
+After Session 2 unification: ~6.
+After Session 3 reclassification: **~4 sessions total on the
+Phase 6.9.a raw path itself**:
+
+- Session 1 ✓ (26 non-shared handlers)
+- Session 2 ✓ (add_raw_shared aliases + cross-instance test)
+- Session 3 ✓ (audit + fast-paths doc)
+- Session N — remove `raw_linker.rs` once all consumers have
+  migrated (staged post-`TvmBuilder`-refactor + girder pickup)
+
+Consumer + `TvmBuilder` migration are separate arcs.
+`Session N` remains open-ended pending those.
+
+### Recommended Session 4
+
+Two viable next moves, both outside the raw-path arc:
+
+1. **Phase 6.9.b** — bench-wasmos-overhead: new bench file
+   comparing raw_linker vs raw_linker_wasmos on the same
+   workload; if regression >10% on a hot handler, land
+   `with_guest_memory_mut` + `register_static` conversion on
+   the top 3 hot handlers.
+2. **Phase 6.9.d** — girder pickup: coordinate with girder
+   team on the `TvmBuilder`-shape API question. The wasmos
+   raw path is ready to consume; the builder-shape question
+   blocks a clean girder migration.
+
+Either is a defensible next session; the user picks.
