@@ -168,6 +168,20 @@ pub const TAG_LIST_F32_VIEW: u32 = 26;
 /// with the slow-path `list<s64>` producer.
 pub const TAG_LIST_S64_VIEW: u32 = 27;
 
+/// Fast path for `list<u32>` (WIT unsigned-32 lists). Same discipline
+/// as the other `_VIEW` tags. Motivating driver: packed RGBA color
+/// arrays and edge index buffers on the graph-render / graph-sim wasm
+/// components (100k+ u32s per frame at atlas scale), which used to
+/// take the generic `TAG_LIST + per-element TAG_U32` slow path -- 2x
+/// the wire size + per-element wrap overhead in the emitter codec.
+///
+/// Wire: `[TAG_LIST_U32_VIEW: u32] [count: u32] [count × 4 bytes]`
+/// little-endian.
+///
+/// Decoder-side symmetry: TAG_LIST_U32_VIEW round-trips as
+/// `ComponentValue::List(vec![U32(x); count])`.
+pub const TAG_LIST_U32_VIEW: u32 = 28;
+
 /// Codec error surfaced when a frame is malformed or truncated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodecError {
@@ -355,6 +369,25 @@ pub fn encode_value(buf: &mut Vec<u8>, v: &ComponentValue) {
                             buf.extend_from_slice(&x.to_le_bytes());
                         }
                         _ => buf.extend_from_slice(&[0u8; 8]),
+                    }
+                }
+                return;
+            }
+            // Fast path sibling: homogeneous non-empty `list<u32>`.
+            // Motivating driver: packed RGBA colors + edge index
+            // buffers on the graph-render / graph-sim wasm components
+            // (100k+ u32s per frame at atlas scale). Halves the
+            // wire cost vs generic TAG_LIST + per-element TAG_U32
+            // and skips the per-element wrap/unwrap on both sides.
+            if matches!(items.first(), Some(ComponentValue::U32(_))) {
+                put_u32(buf, TAG_LIST_U32_VIEW);
+                put_len(buf, items.len());
+                for item in items {
+                    match item {
+                        ComponentValue::U32(x) => {
+                            buf.extend_from_slice(&x.to_le_bytes());
+                        }
+                        _ => buf.extend_from_slice(&[0u8; 4]),
                     }
                 }
                 return;
@@ -599,6 +632,26 @@ pub fn decode_value(bytes: &[u8], cur: &mut usize) -> Result<ComponentValue, Cod
                 let mut a = [0u8; 8];
                 a.copy_from_slice(chunk);
                 items.push(ComponentValue::S64(i64::from_le_bytes(a)));
+            }
+            *cur += byte_len;
+            ComponentValue::List(items)
+        }
+        TAG_LIST_U32_VIEW => {
+            // Fast-path sibling of TAG_LIST_F32_VIEW for `list<u32>`.
+            // Payload is `[u32 count LE, u32 * count]` inline. See the
+            // TAG_LIST_U32_VIEW constant doc for the motivating driver
+            // (packed RGBA colors + edge indices at atlas scale).
+            let count = get_u32(bytes, cur)? as usize;
+            let byte_len = count.checked_mul(4).ok_or(CodecError::Truncated)?;
+            if *cur + byte_len > bytes.len() {
+                return Err(CodecError::Truncated);
+            }
+            let mut items = Vec::with_capacity(count);
+            let payload = &bytes[*cur..*cur + byte_len];
+            for chunk in payload.chunks_exact(4) {
+                let mut a = [0u8; 4];
+                a.copy_from_slice(chunk);
+                items.push(ComponentValue::U32(u32::from_le_bytes(a)));
             }
             *cur += byte_len;
             ComponentValue::List(items)
