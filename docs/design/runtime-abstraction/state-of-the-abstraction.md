@@ -418,10 +418,17 @@ dissolves once wasmos publishes to crates.io.
 ### Not migrated — unblocked, awaiting consumer-team schedule
 
 - **Ducklink's `ExtensionStoreState`** (Phase 6.2.d.2) — the
-  production extension loader. All 27 Host trait impls have
-  clean macro paths after Phase 6.7.e. Estimated 2-3 sessions on
-  the ducklink side; no wasmos-side gap. See
-  `phase-6-2-d-2-recon.md`.
+  production extension loader. 27 Host trait impls; **first
+  slice landed 2026-08-31** on ducklink main
+  (`b85c1426`): `extension_wasmos::LifecycleHost` covers the
+  `duckdb:extension/lifecycle` interface via
+  `#[host_iface(sync)]`, additive alongside the wit-bindgen path
+  (both coexist). Enabled by a coordinated rev-alignment step
+  landed same day on datalink (`7582f1d`) + ducklink
+  (`7a1fa9e9`) — all 7 wasmos + datalink git-rev pins across
+  the two repos unified. Remaining 26 interfaces follow the
+  same pattern; ~4 sessions estimated. See
+  `phase-6-2-d-2-recon.md` §Refresh 2026-08-31.
 - **Ducklink's `DotcmdState`** (Phase 6.2.d.3) — similar shape,
   similar scope.
 - **`sqlink-host`** (Phase 6.2.e) — largest consumer by usage
