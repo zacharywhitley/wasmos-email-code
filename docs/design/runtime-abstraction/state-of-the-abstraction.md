@@ -1,11 +1,41 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-08-30** (marshalling arc closed — Tier 2 WitBridge
-coverage is complete).
+**As of 2026-08-30** (Phase 6.12 complete — CM host lifting +
+`WitBridgeCtx` for resource-carrying variant payloads landed).
 Consolidation of where the wasmos runtime abstraction stands,
 what's proven, what's known-gap, and what the next work items
 are — so a future session can pick up without re-reading the
 whole Phase 6 landing chain.
+
+## Recent completions
+
+Two arcs landed since the marshalling-arc closure:
+
+**Phase 6.8 (a/b/c/d) — CM host lifting** (10 sessions, 2026-08-30):
+`wasm-cm` gained a wasmos-backed provider (`hosts/wasmos`) that
+delegates its ADR-014 `ComponentRuntime` trait to
+`wasmos_runtime_api::Runtime`, plus a runtime-independent CM
+host-imports crate (`hosts/wasmos-cm`) that replaces
+`wasmtime::component::bindgen!` with `#[host_iface]` +
+`WitBridge` derives across both `wasmcm:host/component-runtime`
+(5 methods) and `wasmcm:host/core-engine` (33 methods).
+Three-way differential parity harness (wasmtime-native vs
+wasmcm-portable vs wasmos-backed) on CI — **16/16 M4 fixtures
+agreed bit-exactly**.
+
+**Phase 6.12 — WitBridgeCtx** (6 sessions, 2026-08-30):
+Introduced `WitBridgeCtx` as the ctx-aware sibling / supertrait
+of `WitBridge`, letting `Resource<T>` marshal transitively
+inside variant payloads / record fields / container types. All
+four derives (`WitEnum`/`WitRecord`/`WitVariant`/`WitFlags`)
+emit both `WitBridge` and `WitBridgeCtx` forwarders; container
+ctx impls (Option/Vec/tuples/Result/HashMap/BTreeMap) with
+`T: WitBridgeCtx` bounds coexist with the WitBridge counterparts.
+`#[host_iface]` classifier's `Custom`/`VecOfCustom`/`OptionCustom`
+paths route through WitBridgeCtx (strict superset — every
+WitBridge type satisfies via forwarder). All three CM-host
+modeling gaps closed; WIT tuple wire shapes reshaped to real
+Rust tuples.
 
 ## Executive summary
 
@@ -293,7 +323,8 @@ Four layers of proof:
 
 ## CI
 
-`.github/workflows/ci.yml` `runtime-abstraction` job:
+**Wasmos side** — `.github/workflows/ci.yml` `runtime-abstraction`
+job:
 
 - builds the Phase 3b cargo-component fixture,
 - runs both adapters' conformance suites,
@@ -303,6 +334,17 @@ Four layers of proof:
 Runs on every push / PR. The general `test` job also runs
 `cargo test --workspace` but skips fixture-backed checks; the
 dedicated job catches fixture-only regressions.
+
+**Wasm-cm side** (Phase 6.8.d, 2026-08-30) —
+`.github/workflows/differential.yml` runs `cargo test -p
+wasmcm-differential` on every push + PR, exercising the
+three-way parity sweep (wasmtime-native oracle vs
+wasmcm-portable vs wasmos-backed). Belt-and-suspenders shell
+step guards against accidental `wasmos-backed` feature disable
+by failing when the `full three-way agreed` count drops below 3.
+Path deps to the sibling wasmos repo resolve via a co-checkout
+step (prefers same-named branch, falls back to `main`) — dance
+dissolves once wasmos publishes to crates.io.
 
 ## Consumer migration status
 
@@ -318,6 +360,16 @@ dedicated job catches fixture-only regressions.
 - **Ducklink's dlopen test path (`DynState`)** (Phase 6.2.d.1) —
   the `compose_dynlink_test_support::DynState` migrated via
   datalink-dynlink-wasmos.
+- **`wasm-cm`** (Phase 6.8, 10 sessions across a/b/c/d) — D1
+  wasmos-backed provider (`hosts/wasmos`) + runtime-independent
+  CM host-imports crate (`hosts/wasmos-cm`) replacing
+  `wasmtime::component::bindgen!` with `#[host_iface]` +
+  WitBridge derives across both `wasmcm:host/*` interfaces.
+  Three-way differential parity 16/16 fixtures agreed. CI on
+  push + PR. Wire-compatible with bindgen!-hosted equivalents
+  after Phase 6.12 Session 3d tuple polish. See
+  `phase-6-8-wasm-cm-recon.md`, `hosts/wasmos-cm/README.md`,
+  `hosts/wasmos-cm/MIGRATION.md`.
 
 ### Not migrated — unblocked, awaiting consumer-team schedule
 
@@ -339,14 +391,6 @@ dedicated job catches fixture-only regressions.
 
 ### Not yet actively considered
 
-- **`wasm-cm`** (459 sites) — recon landed at
-  `phase-6-8-wasm-cm-recon.md`. wasm-cm has its own
-  `wasmcm-runtime-api::ComponentRuntime` trait
-  (ADR-014 provider taxonomy); the recon recommends D1
-  (bridge — add a wasmos-backed provider alongside the
-  existing wasmtime + wamr providers). No wasmos-side gap;
-  estimated 7-9 sessions on the wasm-cm side. Runs on the
-  wasm-cm team's schedule.
 - **`tvm-wasm`** (~670 sites) — recon landed at
   `phase-6-9-tvm-wasm-recon.md`. Distinctive shape: the
   `tvm-wasmtime` crate deliberately exposes a wasmtime-shaped
@@ -579,6 +623,27 @@ remaining for any of them.
 Compressed history — full detail lives in the recon docs
 referenced by each bullet.
 
+- **Phase 6.12 — `WitBridgeCtx`** (6 sessions, 2026-08-30) —
+  ctx-aware sibling of `WitBridge` (Sessions 1-2), consumer-
+  side sibling shapes on wasm-cm (Session 3), trait-hierarchy
+  restructure removing the blanket in favor of explicit
+  forwarders (Session 3b), consumer merge + classifier extension
+  (Session 3c), WIT tuple wire-shape polish (Session 3d).
+  Resource<T> now marshals transitively inside variant
+  payloads / record fields / Option / Vec / tuple / Result /
+  HashMap / BTreeMap. All three CM-host modeling gaps closed
+  + wire-compatible with bindgen!-hosted equivalents. See
+  `phase-6-8-wasm-cm-recon.md` §"Wasmos-side follow-ups" #3.
+- **Phase 6.8 — wasm-cm CM host lifting** (10 sessions,
+  2026-08-30) — 6.8.a wasmos-backed provider skeleton
+  (`hosts/wasmos`, 3 sessions), 6.8.b CM host bindgen!
+  replacement (`hosts/wasmos-cm`, 4 sessions), 6.8.c three-way
+  differential harness (2 sessions), 6.8.d CI integration
+  (1 session, fresh workflow — wasm-cm previously had no CI).
+  Two coordinated wasmos-side macro extensions along the way:
+  `Vec<T: WitBridge>` + `Option<T: WitBridge>` /
+  `Option<Resource<T>>` in `#[host_iface]`. See
+  `phase-6-8-wasm-cm-recon.md`.
 - **WAMR adapter** (Sessions 1-5, 2026-08-30) — first
   non-wasmtime adapter under ADR-0029 §7.1. See
   `phase-6-11-wamr-adapter-recon.md`.
