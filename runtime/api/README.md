@@ -46,6 +46,67 @@ via the adapter, not via the consumer.
 See [ADR-0029](https://github.com/tegmentum/wasmos/blob/main/docs/adr/ADR-0029-runtime-abstraction-wasmtime-versioning.md)
 for the full design + rationale.
 
+## Ergonomics — host-import bindings without ceremony
+
+The one-liner above shows the runtime lifecycle. Host imports (the
+functions a component pulls from its host environment) have their own
+ergonomics layer that lets a consumer write plain Rust async-traits and
+have them lifted into wasmos `HostCall` dispatch tables automatically:
+
+- **`#[host_iface]`** attribute macro — lifts an `impl` block full of
+  async fns into a `HostCall` implementation. Method names auto-kebab
+  from `snake_case` (override with `#[method("...")]`); arg + return
+  types auto-classify as primitives / `Value` / `Option<T>` / `Vec<T>`
+  / `Resource<T>` / custom `WitBridge` types.
+- **Four derives**: `WitEnum` (unit-only enums → `Value::Enum`),
+  `WitRecord` (named-field structs → `Value::Record`), `WitVariant`
+  (payloaded enums → `Value::Variant`), `WitFlags` (all-bool structs
+  → `Value::Flags`). Each also emits a `WitBridgeCtx` forwarder
+  (Phase 6.12) so the type composes with resources.
+- **`#[wit_ctx]` container attribute** on `WitRecord` / `WitVariant`
+  derives — opts into `WitBridgeCtx`-only emission when the type has a
+  `Resource<T>` field or payload. Resources marshal via
+  `HostCallContext::new_typed_resource` /
+  `HostCallContext::typed_resource_rep` transparently.
+
+```rust,ignore
+use wasmos_runtime_api::{host_iface, HostCallContext, Resource, RuntimeResult, WitEnum};
+
+#[derive(HostResourceType)]
+#[wit_resource(interface = "my:api", name = "handle")]
+struct Handle;
+
+#[derive(WitEnum)]
+enum Level { Info, Warn, Error }
+
+struct Backend;
+
+#[host_iface]
+impl Backend {
+    async fn log(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        level: Level,        // WitEnum via derive
+        msg: String,
+    ) -> RuntimeResult<()> { Ok(()) }
+
+    async fn open(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        path: String,
+    ) -> RuntimeResult<Resource<Handle>> {
+        Ok(Resource::<Handle>::from_raw(42, true))
+    }
+}
+```
+
+Container types (`Option<T>`, `Vec<T>`, tuples, `Result<T, E>`,
+`HashMap`, `BTreeMap`) all compose recursively — `Vec<Resource<T>>`
+and `Option<MyRecord>` just work.
+
+See the [full Tier 2 walkthrough](https://github.com/tegmentum/wasmos/blob/main/docs/design/runtime-abstraction/state-of-the-abstraction.md#tier-2-ergonomics-layer)
+in `state-of-the-abstraction.md`.
+
 ## Semver posture
 
 - **0.x** — unstable. Expect breaking changes on minor bumps. The
