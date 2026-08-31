@@ -591,6 +591,39 @@ smooth D1 execution but aren't blockers:
 Both are optional accelerators. Neither justifies delaying D1
 sequencing.
 
+3. **`WitBridgeCtx` trait — Phase 6.12 in progress
+   (Session 1 landed 2026-08-30).** Closes the three CM-host-
+   side modeling gaps documented in `hosts/wasmos-cm/src/
+   core_engine.rs`:
+     - `CoreValue::Funcref(Option<u32>)` — should be
+       `Option<Resource<Function>>`
+     - `CoreValue::Externref(Option<u64>)` — same shape
+     - `ExternBinding::{Memory,Table,Global}(u32)` — should be
+       `Resource<{Memory,Table,Global}>` inside the variant
+       payload
+   Session 1: introduce the trait itself + blanket forwarder
+   from every WitBridge type + direct impl for `Resource<T>`.
+   Additive, zero breakage — pure-value WitBridge types keep
+   working via the blanket, `Resource<T>` gets a ctx-aware
+   codec route. Landed in `runtime/api/src/wit_enum.rs` with
+   an 11-test companion suite (`wit_bridge_ctx.rs`) covering
+   blanket forwarding for primitives / WitEnum / WitRecord /
+   WitVariant + direct Resource<T> round-trip / error paths /
+   type-marker discipline.
+   Session 2 (planned): extend `#[derive(WitRecord)]` +
+   `#[derive(WitVariant)]` with a `#[wit_ctx]` opt-in
+   attribute that emits WitBridgeCtx impls calling
+   `.to_value_ctx(ctx)` / `.from_value_ctx(v, ctx)` on each
+   field/payload. Consumer opts in per-type.
+   Session 3 (planned): rewire `hosts/wasmos-cm`'s
+   `ExternBinding` + `CoreValue::Funcref/Externref` to use
+   `Resource<T>` inside variant payloads; close the three
+   modeling gaps.
+   Session 4 (planned): extend `#[host_iface]` classifier to
+   emit WitBridgeCtx everywhere (nested types get ctx-passing
+   automatically); wire-compatibility with bindgen!-hosted
+   core-engine follows.
+
 ## Decision
 
 No D-choice imposed by wasmos — the wasm-cm team decides. This

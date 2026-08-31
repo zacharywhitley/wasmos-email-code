@@ -39,6 +39,8 @@
 //!   with `#[wit_field("...")]`.
 
 use crate::error::{RuntimeError, RuntimeResult};
+use crate::host_imports::HostCallContext;
+use crate::resource::{HostResourceType, Resource};
 use crate::value::Value;
 
 /// The unified bridge trait between a Rust custom type and
@@ -88,6 +90,105 @@ pub trait WitVariant: WitBridge {}
 /// bridges. WIT `flags` type maps here — a named-set-of-booleans
 /// where each true field emits its name in `Value::Flags`.
 pub trait WitFlags: WitBridge {}
+
+/// The ctx-aware sibling of [`WitBridge`]. Same conversion
+/// semantics, but the methods take a `&mut HostCallContext` so
+/// resource-carrying types (`Resource<T>` and any WitRecord /
+/// WitVariant that transitively contains one) can route through
+/// the ctx-mediated typed-resource path.
+///
+/// # Why it exists
+///
+/// [`WitBridge::to_value(&self)`] doesn't take a ctx, so it
+/// cannot marshal a [`Resource<T>`] handle (which needs
+/// [`HostCallContext::new_typed_resource`] to allocate a store-
+/// side entry). That's fine for pure-value types (WitEnum, plain
+/// WitRecord, WitFlags), but blocks any WIT type whose payload
+/// contains a resource — e.g. `wasmcm:host/core-engine.extern-
+/// binding` (variant carrying `borrow<memory>` etc.) or
+/// `core-value.funcref(option<own<function>>)`.
+///
+/// # Adoption plan
+///
+/// * **Every existing [`WitBridge`] type is a `WitBridgeCtx` for
+///   free** via the blanket impl below — the ctx just isn't
+///   touched. Consumers can migrate from `.to_value()` to
+///   `.to_value_ctx(ctx)?` piecemeal without waiting for derives
+///   to change.
+/// * **[`Resource<T>`] implements `WitBridgeCtx` directly** — it
+///   deliberately does NOT implement [`WitBridge`] because it
+///   requires a ctx.
+/// * **Future**: `#[derive(WitRecord)]` and `#[derive(WitVariant)]`
+///   gain an opt-in `#[wit_ctx]` attribute that emits a
+///   `WitBridgeCtx` impl (calling `.to_value_ctx(ctx)?` /
+///   `.from_value_ctx(v, ctx)?` on each field / payload). This
+///   lets aggregates with `Resource<T>` fields marshal end-to-
+///   end. Blanket-covered types still work as inner fields via
+///   the blanket forwarding.
+///
+/// # Return-type asymmetry
+///
+/// `to_value_ctx` returns `RuntimeResult<Value>` (unlike
+/// `to_value` which returns `Value`) because the ctx-mediated
+/// resource-table allocation can fail (table full, allocator
+/// poisoned, adapter-specific ceiling). Non-resource paths hit
+/// the blanket impl and never surface that error.
+pub trait WitBridgeCtx: Sized {
+    /// Lift a `Value` into `Self`, using `ctx` for any
+    /// resource-handle lookups the type needs. Returns a
+    /// [`RuntimeError`] naming the expected shape when the
+    /// passed `Value` doesn't match.
+    fn from_value_ctx(value: Value, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self>;
+
+    /// Lower `Self` into a `Value`, using `ctx` for any
+    /// resource-handle registrations the type needs. Returns
+    /// `Err` when the ctx-side allocation fails.
+    fn to_value_ctx(&self, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value>;
+}
+
+// ─── Blanket impl: every WitBridge is a WitBridgeCtx ─────────────
+//
+// Pure-value types (WitEnum, plain WitRecord, WitFlags, primitives
+// via manual impls) get the ctx-aware surface for free — the ctx
+// argument is ignored, both methods delegate to the existing
+// no-ctx WitBridge methods.
+//
+// This is what makes migration painless. A consumer switching
+// their host code from `.to_value()` to `.to_value_ctx(ctx)?`
+// doesn't have to also update every dependent type — the blanket
+// makes it a mechanical rename.
+
+impl<T: WitBridge> WitBridgeCtx for T {
+    fn from_value_ctx(value: Value, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
+        <T as WitBridge>::from_value(value)
+    }
+    fn to_value_ctx(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+        Ok(<T as WitBridge>::to_value(self))
+    }
+}
+
+// ─── Direct impl: Resource<T> — the type that DEMANDS ctx ────────
+//
+// Resource<T> deliberately does NOT implement WitBridge (there's
+// no way to marshal a resource handle without ctx access). It
+// implements only WitBridgeCtx, routing through the same
+// new_typed_resource / typed_resource_rep API that #[host_iface]'s
+// top-level Resource<T> arg/return classifier already uses.
+//
+// Because Resource<T> doesn't impl WitBridge, the blanket above
+// doesn't apply to it, so no conflicting-impls concern.
+
+impl<T: HostResourceType> WitBridgeCtx for Resource<T> {
+    fn from_value_ctx(value: Value, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
+        let rep = ctx.typed_resource_rep::<T>(&value)?;
+        // owned: true matches the top-level Resource<T> arg
+        // classifier's default in the #[host_iface] macro.
+        Ok(Resource::<T>::from_raw(rep, true))
+    }
+    fn to_value_ctx(&self, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+        ctx.new_typed_resource::<T>(self.handle())
+    }
+}
 
 /// Helper for derive-generated code to produce a clean
 /// "value was not a Value::Enum" error naming the actual value's

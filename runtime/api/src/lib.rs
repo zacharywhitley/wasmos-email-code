@@ -85,7 +85,7 @@ pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, 
 pub use shared_memory_imports::SharedMemoryImports;
 pub use value::{CoreValue, Value};
 pub use wasi::{Preopen, WasiEnvironment};
-pub use wit_enum::{WitBridge, WitEnum, WitFlags, WitRecord, WitVariant};
+pub use wit_enum::{WitBridge, WitBridgeCtx, WitEnum, WitFlags, WitRecord, WitVariant};
 
 // `bytes::Bytes` re-export — surfaces the type at
 // `wasmos_runtime_api::Bytes` so consumers using `Value::Bytes`
