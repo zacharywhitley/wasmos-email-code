@@ -628,14 +628,61 @@ sequencing.
    blocked!), nested WitBridgeCtx composition (Record with a
    Variant field), trait-shape lockdown. Full wasmos-runtime-
    api suite still green.
-   Session 3 (planned): rewire `hosts/wasmos-cm`'s
-   `ExternBinding` + `CoreValue::Funcref/Externref` to use
-   `Resource<T>` inside variant payloads (now unblocked by
-   Session 2); close the three modeling gaps.
-   Session 4 (planned): extend `#[host_iface]` classifier to
-   emit WitBridgeCtx everywhere (nested types get ctx-passing
-   automatically); wire-compatibility with bindgen!-hosted
-   core-engine follows.
+   Session 3 (LANDED 2026-08-30, wasm-cm only — PARTIAL).
+   Adds `ExternBindingCtx` + `ExternImportCtx` sibling types
+   in `hosts/wasmos-cm/src/core_engine.rs`, both derived
+   with `#[wit_ctx]`. `ExternBindingCtx::{Memory,Table,
+   Global}` now carry real `Resource<T>` handles (not u32
+   proxies). 7-test suite (`wit_ctx_shapes.rs`) covers
+   function arm (no ctx allocation), each resource arm
+   (correct wit-name recorded, rep round-trip), full
+   `ExternImportCtx` composition with resource binding,
+   and a coexistence guardrail proving the original u32-
+   proxy `ExternBinding` still works via WitBridge.
+   **Two of the three CM-host modeling gaps closed** at
+   the type level.
+   Deliberately scoped as sibling types alongside the
+   originals — did NOT replace `ExternBinding` /
+   `ExternImport` because:
+    - `instantiate(module, imports: Vec<ExternImport>)`
+      classifies its arg via the `#[host_iface]`
+      `Vec<T: WitBridge>` codepath (Phase 6.8.b Session 2
+      addition). A `Vec<T: WitBridgeCtx-only>` type won't
+      resolve there.
+    - Adding a `Vec<T: WitBridgeCtx>` container impl on
+      the wasmos side would conflict with the existing
+      `impl<T: WitBridge> WitBridgeCtx for T` blanket
+      (Rust coherence: two impls could apply to
+      `Vec<Foo>` where `Foo: WitBridge`).
+   Closing this coherence conflict requires a trait-
+   hierarchy restructure — either flipping WitBridge to
+   be a supertrait of WitBridgeCtx (every WitBridge type
+   must also emit a WitBridgeCtx impl) or removing the
+   blanket + adding per-derive/per-manual-impl
+   WitBridgeCtx forwarders. Substantial surgery affecting
+   ~10 manual impls in `wit_enum.rs` + all four derives —
+   properly a "Session 3b" scoped landing rather than
+   squeezed under a "continue".
+   The third modeling gap (`CoreValue::Funcref(Option<u32>)`,
+   `Externref(Option<u64>)`) is bounded by the same
+   coherence issue: `Option<T: WitBridgeCtx>: WitBridgeCtx`
+   would conflict with `Option<T: WitBridge>: WitBridge`
+   via the blanket. Same trait-hierarchy restructure
+   unblocks it.
+   Session 3b (planned): trait-hierarchy restructure —
+   flip WitBridge to require WitBridgeCtx as supertrait,
+   remove the blanket, add container ctx impls (Option /
+   Vec / tuples / Result / HashMap / BTreeMap all get
+   `WitBridgeCtx` variants), extend derives to emit the
+   forwarder. Unblocks: `ExternBinding` becoming
+   `Resource<T>`-typed by default (merges the sibling
+   back in), `Option<Resource<T>>` in variant payloads,
+   and the full `Vec<T: WitBridgeCtx>` classifier path
+   (which then folds into Session 4).
+   Session 4 (planned): extend `#[host_iface]` classifier
+   to emit WitBridgeCtx everywhere (nested types get
+   ctx-passing automatically); wire-compatibility with
+   bindgen!-hosted core-engine follows.
 
 ## Decision
 
