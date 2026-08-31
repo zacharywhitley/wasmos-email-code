@@ -419,38 +419,51 @@ dissolves once wasmos publishes to crates.io.
 
 - **Ducklink's `ExtensionStoreState`** (Phase 6.2.d.2) — the
   production extension loader. 27 Host trait impls total;
-  **8 landed 2026-08-31** on ducklink main across three
-  sub-sessions:
+  **18 landed 2026-08-31** on ducklink main across six
+  sub-sessions in one execution arc:
   - `-a`: `LifecycleHost` (`b85c1426`) — first proof of pattern
     via `#[host_iface(sync)]`
-  - `-b`: 4 more stateless interfaces (`28bdeab9`) — types,
+  - `-b`: 4 stateless interfaces (`28bdeab9`) — types,
     encoding, compression, files-reg. Composite
-    `install_extension_imports` fn landed.
+    `install_extension_imports` fn.
   - `-c`: 3 state-touching interfaces (`6751b736`) — parser,
-    optimizer, settings. Establishes the
+    optimizer, settings. Establishes
     `SharedExtensionState = Arc<Mutex<ExtensionStoreState>>`
-    pattern; `install_extension_imports_stateful` composite fn.
-    Added `pub` accessors on `ExtensionStoreState`
-    (`alloc_resource_id`, `extension_name`, three
-    `push_pending_*` methods) so wasmos-native handlers can
-    reach state.
+    pattern.
+  - `-d`: 6 record-carrying interfaces (`d8f482d9`) — index,
+    collation (Unsupported), coordinate_system, storage,
+    log_storage, query.
+  - `-e`: 3 services-delegating interfaces (`d11d9ab0`) —
+    config (9 methods), logging, nested_exec. Adds
+    `services_mut()` accessor + Configerror/Loglevel/Logfield/
+    ExecResult mirror types.
+  - `-f`: secret interface (`49710144`) — SecretParam mirror,
+    2 methods.
 
   Enabled by a coordinated rev-alignment step landed same day
   on datalink (`7582f1d`) + ducklink (`7a1fa9e9`) — all 7
   wasmos + datalink git-rev pins across the two repos unified.
 
-  **Remaining: 19 interfaces (11 state-touching + 8 record- or
-  resource-carrying) + `extension_runtime` (500+ lines,
-  pervasive `Resource<T>`).** Each interface needs a per-
-  session pattern-repetition pass: define wasmos-native mirror
-  types for the WIT records/variants/enums it uses, write the
-  `#[host_iface(sync)]` impl, add an `install_*_imports` fn,
-  extend the composite `install_extension_imports_stateful`.
-  Estimated ~15-30min per interface once the mirror types
-  land, totalling ~4-6 more focused sessions. Stateful
-  integration tests (need `ExtensionStoreState` fixture) are a
-  separate Phase 6.2.d.2-d sub-session. See
-  `phase-6-2-d-2-recon.md` §Refresh 2026-08-31.
+  **Remaining: 9 interfaces**, each needing more complex
+  marshalling than the pattern-repetition batches above:
+  - `catalog` (3 methods, 1 uses `Resource<CastCallback>`)
+  - `files` (2 methods, records)
+  - `macro_ext`, `types_ext`, `arrow_ext`, `table_stream` —
+    need `LogicalType` mirror (nested-record shape) +
+    Resource<T> in some cases
+  - `file_lock` — `Resource<LockHandle>` + destructor
+    (needs resource-drop story)
+  - `runtime_ext`, `runtime` — `Resource<T>` pervasive;
+    `runtime` alone is 500+ lines
+
+  Each remaining interface needs 15-45min of resource-
+  marshalling work (via `HostCallContext::new_typed_resource`
+  + WitBridgeCtx routing). `runtime` is essentially its own
+  multi-session sub-arc. Stateful integration tests still
+  deferred pending an `ExtensionStoreState` fixture (WasiCtx +
+  ExtensionServices stub + CallbackRegistry).
+
+  See `phase-6-2-d-2-recon.md` §Refresh 2026-08-31.
 - **Ducklink's `DotcmdState`** (Phase 6.2.d.3) — similar shape,
   similar scope.
 - **`sqlink-host`** (Phase 6.2.e) — largest consumer by usage
