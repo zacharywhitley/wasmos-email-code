@@ -66,17 +66,17 @@ pub struct CoreInstance;
 pub struct Function;
 
 /// Marker for `wasmcm:host/core-engine.memory`.
-#[derive(HostResourceType)]
+#[derive(Debug, HostResourceType)]
 #[wit_resource(interface = "wasmcm:host/core-engine", name = "memory")]
 pub struct Memory;
 
 /// Marker for `wasmcm:host/core-engine.table`.
-#[derive(HostResourceType)]
+#[derive(Debug, HostResourceType)]
 #[wit_resource(interface = "wasmcm:host/core-engine", name = "table")]
 pub struct Table;
 
 /// Marker for `wasmcm:host/core-engine.global`.
-#[derive(HostResourceType)]
+#[derive(Debug, HostResourceType)]
 #[wit_resource(interface = "wasmcm:host/core-engine", name = "global")]
 pub struct Global;
 
@@ -304,6 +304,49 @@ pub enum ExternBinding {
     Global(u32),
 }
 
+// ─── Ctx-aware sibling shapes (Phase 6.12 Session 3) ────────────
+//
+// Phase 6.12 Sessions 1 + 2 introduced `WitBridgeCtx` + the
+// `#[wit_ctx]` derive opt-in on the wasmos side. The Memory /
+// Table / Global arms of `ExternBinding` above can now be
+// modeled as real `Resource<T>` (not `u32` proxies) once opted
+// into WitBridgeCtx.
+//
+// However, the fn signature that consumes `Vec<ExternImport>`
+// (`instantiate` in `CoreEngineHost`) currently classifies its
+// arg via the `#[host_iface]` `Vec<T: WitBridge>` codepath —
+// which won't resolve for a `Vec<T: WitBridgeCtx-only>` type.
+// Closing that gap is a Session 3b concern (extending the
+// classifier to prefer WitBridgeCtx when available).
+//
+// Until then, the ctx-aware sibling types below coexist with the
+// u32-proxy originals: consumers who want to model resources
+// correctly at the CM-host level can round-trip these standalone
+// via `WitBridgeCtx::to_value_ctx` / `from_value_ctx`; the
+// original `ExternBinding` continues to flow through
+// `instantiate` unchanged. The two shapes will merge back into
+// one in a future session once the classifier catches up.
+
+/// Ctx-aware sibling of [`ExternBinding`]. Same discriminants as
+/// its cousin, but the Memory / Table / Global arms carry
+/// `Resource<T>` handles that marshal through the wasmos ctx-
+/// mediated typed-resource table.
+///
+/// See the section above for why this coexists with
+/// [`ExternBinding`] rather than replacing it.
+#[derive(Debug, WitVariant)]
+#[wit_ctx]
+pub enum ExternBindingCtx {
+    /// Function import — carries a callback binding.
+    Function(FuncBinding),
+    /// Memory import — real `Resource<Memory>` handle.
+    Memory(Resource<Memory>),
+    /// Table import — real `Resource<Table>` handle.
+    Table(Resource<Table>),
+    /// Global import — real `Resource<Global>` handle.
+    Global(Resource<Global>),
+}
+
 /// Import key — `(module, name)` pair matching
 /// `core-engine.import-key`.
 ///
@@ -327,6 +370,21 @@ pub struct ExternImport {
     pub key: ImportKey,
     /// The concrete binding satisfying it.
     pub binding: ExternBinding,
+}
+
+/// Ctx-aware sibling of [`ExternImport`], carrying an
+/// [`ExternBindingCtx`] instead of the u32-proxy
+/// [`ExternBinding`]. Same coexistence rationale as
+/// [`ExternBindingCtx`] — a Session 3b classifier upgrade merges
+/// this back into `ExternImport`.
+#[derive(Debug, WitRecord)]
+#[wit_ctx]
+pub struct ExternImportCtx {
+    /// The two-level import identifier.
+    pub key: ImportKey,
+    /// The concrete binding satisfying it — real Resource<T>
+    /// handles for Memory / Table / Global arms.
+    pub binding: ExternBindingCtx,
 }
 
 /// WIT `tuple<import-key, external-type>` shape for
