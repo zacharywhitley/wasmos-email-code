@@ -224,6 +224,11 @@ const TAG_LIST_F32_VIEW = 26;
 // bytes LE]`. Same discipline for int64 tensor payloads. Mirrors
 // wasm-cm tag 27.
 const TAG_LIST_S64_VIEW = 27;
+// Fast path for `list<u32>` — wire is `[u32 tag][u32 count][count * 4
+// bytes LE]`. Motivating driver: packed RGBA colors + edge indices
+// (100k+ u32s per frame on graph-render at atlas scale). Mirrors
+// wasm-cm tag 28.
+const TAG_LIST_U32_VIEW = 28;
 
 const _te = new TextEncoder();
 const _td = new TextDecoder("utf-8", { fatal: true });
@@ -361,6 +366,12 @@ function _encodeValue(chunks, v) {
             }
             if (v.items instanceof BigInt64Array) {
                 chunks.push(_u32Buf(TAG_LIST_S64_VIEW));
+                chunks.push(_u32Buf(v.items.length));
+                chunks.push(new Uint8Array(v.items.buffer, v.items.byteOffset, v.items.byteLength));
+                return;
+            }
+            if (v.items instanceof Uint32Array) {
+                chunks.push(_u32Buf(TAG_LIST_U32_VIEW));
                 chunks.push(_u32Buf(v.items.length));
                 chunks.push(new Uint8Array(v.items.buffer, v.items.byteOffset, v.items.byteLength));
                 return;
@@ -526,6 +537,15 @@ function _decodeValue(bytes, dv, pos) {
                 throw new RangeError("runtime-guest codec: TAG_LIST_S64_VIEW truncated");
             }
             const items = new BigInt64Array(bytes.buffer, bytes.byteOffset + pos, count).slice();
+            return { value: { tag: "list", items }, next: pos + need };
+        }
+        case TAG_LIST_U32_VIEW: {
+            const count = dv.getUint32(pos, true); pos += 4;
+            const need = count * 4;
+            if (pos + need > bytes.length) {
+                throw new RangeError("runtime-guest codec: TAG_LIST_U32_VIEW truncated");
+            }
+            const items = new Uint32Array(bytes.buffer, bytes.byteOffset + pos, count).slice();
             return { value: { tag: "list", items }, next: pos + need };
         }
         case TAG_RECORD: {
