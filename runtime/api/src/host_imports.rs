@@ -288,6 +288,27 @@ impl HostImports {
         self
     }
 
+    /// Ergonomic sync sibling of [`Self::register`]. Wraps a
+    /// [`SyncHostCall`] in [`SyncHostCallAdapter`] so the sync body
+    /// runs verbatim inside the async host-call dispatch — no tokio
+    /// bridging, no `block_on`. Consumers whose Host trait impls
+    /// are naturally sync (ducklink's pattern) reach for this
+    /// instead of writing `async fn call { sync_body }`.
+    ///
+    /// Same silent-override semantics as [`Self::register`] on
+    /// duplicate interface registration.
+    pub fn register_sync<S: SyncHostCall>(
+        mut self,
+        iface: impl Into<String>,
+        handler: S,
+    ) -> Self {
+        self.interfaces.insert(
+            iface.into(),
+            Arc::new(SyncHostCallAdapter::new(handler)) as Arc<dyn HostCall>,
+        );
+        self
+    }
+
     /// Iterate the registered `(iface, handler)` pairs.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Arc<dyn HostCall>)> {
         self.interfaces.iter().map(|(k, v)| (k.as_str(), v))
@@ -484,6 +505,198 @@ impl HostCall for BuiltHostCall {
     }
 }
 
+// ────────────────────────────────────────────────────────────────────
+// Sync sibling shapes.
+//
+// Motivating consumer: ducklink's Host trait impls are all sync (their
+// backend does its work without awaiting), so every HostCall::call
+// currently boils down to `async fn call { sync_body }` — a wrapper
+// per method. Not a correctness or perf issue at ducklink's scale,
+// but the wrappers add friction at every consumer that has this
+// shape. `SyncHostCall` + `SyncHostCallBuilder` + `sync_method_handler!`
+// mirror the async surface but drop the async fn / async move
+// boilerplate.
+//
+// At registration time we wrap the sync handler in an async adapter,
+// so the adapter surface (v48 / edge / WAMR) sees the same
+// `Arc<dyn HostCall>` shape as before — zero adapter-side change. The
+// sync body runs on the calling thread; there's no tokio bridging,
+// no `block_on`, no runtime handle threading. The adapter's async
+// call site just gets a future that resolves immediately with the
+// sync result.
+//
+// Consumers can use whichever surface fits their handler:
+//   • Async body → `HostCallBuilder` + `method_handler!` (unchanged)
+//   • Sync body  → `SyncHostCallBuilder` + `sync_method_handler!`
+//   • Full trait impl → `impl HostCall` (async) or `impl SyncHostCall`;
+//     the latter gets wrapped by `SyncHostCallAdapter` at registration.
+// Registration goes through `HostImports::register` (async) or
+// `HostImports::register_sync` (sync), the latter doing the wrap.
+// ────────────────────────────────────────────────────────────────────
+
+/// Sync sibling of [`MethodHandler`]. Dispatch runs synchronously —
+/// no future, no boxing, no async_trait expansion. See the
+/// `sync_method_handler!` macro (crate-exported) for the ergonomic
+/// wrapper that turns a closure into an implementor.
+///
+/// The trait's dispatch signature is the sync equivalent of
+/// [`MethodHandler::dispatch`]: same ctx + args in, same
+/// `RuntimeResult<Vec<Value>>` out, minus the `MethodFuture` return.
+pub trait SyncMethodHandler: Send + Sync + 'static {
+    /// Dispatch one method call synchronously.
+    fn dispatch(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>>;
+}
+
+/// Ergonomic wrapper: build a [`SyncMethodHandler`] from a closure
+/// without hand-writing the trait impl. Mirror of the
+/// `method_handler!` macro but the body is a plain expression (not
+/// an `async move { ... }`).
+///
+/// ```rust,ignore
+/// use wasmos_runtime_api::sync_method_handler;
+///
+/// let h = sync_method_handler!(|_ctx, args| {
+///     // ctx: &mut HostCallContext<'_>, args: Vec<Value>
+///     Ok(args)
+/// });
+/// ```
+///
+/// The macro expands to a private struct + `impl SyncMethodHandler`
+/// block, matching the pattern in [`method_handler!`] so consumers
+/// don't have to guess.
+#[macro_export]
+macro_rules! sync_method_handler {
+    // The body is a plain expression returning
+    // RuntimeResult<Vec<Value>>. Callers write
+    // `sync_method_handler!(|ctx, args| { ... })`.
+    (|$ctx:ident, $args:ident| $body:expr) => {{
+        struct __Handler;
+        impl $crate::SyncMethodHandler for __Handler {
+            fn dispatch(
+                &self,
+                $ctx: &mut $crate::HostCallContext<'_>,
+                $args: ::std::vec::Vec<$crate::Value>,
+            ) -> $crate::RuntimeResult<::std::vec::Vec<$crate::Value>> {
+                $body
+            }
+        }
+        __Handler
+    }};
+}
+
+/// Sync sibling of [`HostCall`]. Implementors write plain `fn call`
+/// instead of `async fn call`. See the module-level docstring for
+/// the motivating pattern; ducklink's `impl Host for MyBackend` is
+/// the reference shape.
+///
+/// Registered on [`HostImports`] via [`HostImports::register_sync`],
+/// which wraps the impl in [`SyncHostCallAdapter`] so the adapter
+/// surface sees the same `Arc<dyn HostCall>` shape as before.
+pub trait SyncHostCall: Send + Sync + 'static {
+    /// Handle one guest-to-host call on the registered interface.
+    /// Same contract as [`HostCall::call`] but sync.
+    fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>>;
+}
+
+/// Adapter that turns any [`SyncHostCall`] into an [`HostCall`] by
+/// wrapping its sync body in an immediately-ready future. No tokio
+/// bridging — the future resolves on the first poll.
+///
+/// Consumers rarely construct this directly; use
+/// [`HostImports::register_sync`] instead. The type is public so
+/// downstream code that keeps `Arc<dyn HostCall>` in its own
+/// collections can build one explicitly.
+pub struct SyncHostCallAdapter<S: SyncHostCall> {
+    inner: S,
+}
+
+impl<S: SyncHostCall> SyncHostCallAdapter<S> {
+    /// Wrap `inner` so it satisfies [`HostCall`].
+    pub fn new(inner: S) -> Self {
+        Self { inner }
+    }
+}
+
+#[async_trait]
+impl<S: SyncHostCall> HostCall for SyncHostCallAdapter<S> {
+    async fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        // No `.await` inside — the wrapping future returns Ready on
+        // first poll and the adapter sees the sync result verbatim.
+        self.inner.call(ctx, method, args)
+    }
+}
+
+/// Builder that assembles per-method sync handlers into a single
+/// [`HostCall`] implementation. Sync mirror of [`HostCallBuilder`];
+/// `build()` returns the same `Arc<dyn HostCall>` shape so the two
+/// paths compose interchangeably at the registration site.
+#[derive(Default)]
+pub struct SyncHostCallBuilder {
+    methods: BTreeMap<String, Arc<dyn SyncMethodHandler>>,
+}
+
+impl SyncHostCallBuilder {
+    /// Construct an empty builder.
+    pub fn new() -> Self {
+        Self { methods: BTreeMap::new() }
+    }
+
+    /// Register a handler for `name`. Registering the same name
+    /// twice keeps the LAST registration (silent override — matches
+    /// [`HostCallBuilder::method`]).
+    pub fn method<H: SyncMethodHandler>(mut self, name: impl Into<String>, handler: H) -> Self {
+        self.methods.insert(name.into(), Arc::new(handler));
+        self
+    }
+
+    /// Finalise into an `Arc<dyn HostCall>` ready to register on
+    /// [`HostImports`]. The returned handler dispatches
+    /// synchronously; the async wrapping is an immediately-ready
+    /// future that resolves on first poll.
+    pub fn build(self) -> Arc<dyn HostCall> {
+        Arc::new(BuiltSyncHostCall { methods: self.methods })
+    }
+}
+
+/// The runtime type produced by [`SyncHostCallBuilder::build`]. Not
+/// public — consumers see it via `Arc<dyn HostCall>`.
+struct BuiltSyncHostCall {
+    methods: BTreeMap<String, Arc<dyn SyncMethodHandler>>,
+}
+
+#[async_trait]
+impl HostCall for BuiltSyncHostCall {
+    async fn call(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match self.methods.get(method) {
+            Some(handler) => handler.dispatch(ctx, args),
+            None => Err(crate::RuntimeError::msg(format!(
+                "SyncHostCallBuilder: no handler registered for method {method:?}. \
+                 Registered methods: {:?}",
+                self.methods.keys().collect::<Vec<_>>()
+            ))),
+        }
+    }
+}
+
 #[cfg(test)]
 mod builder_tests {
     //! Phase 6.4 — verify HostCallBuilder shape works end-to-end
@@ -590,5 +803,258 @@ mod builder_tests {
         let mut ctx = HostCallContext::new(&mut stub);
         let out = host_call.call(&mut ctx, "dup", vec![]).await.unwrap();
         assert_eq!(out, vec![Value::String("second".into())]);
+    }
+}
+
+#[cfg(test)]
+mod sync_builder_tests {
+    //! Sync sibling of the async builder suite above. Verifies:
+    //!  * `SyncHostCallBuilder` + `sync_method_handler!` dispatch
+    //!    a registered method's sync body verbatim
+    //!  * Unknown-method error surface mirrors the async builder's
+    //!  * Last-registration-wins on duplicate methods (silent
+    //!    override, matching the async path)
+    //!  * `HostImports::register_sync` wraps a full `impl SyncHostCall`
+    //!    and coexists in one `HostImports` set with async handlers
+    //!    registered via `HostImports::register`
+    //!  * The wrapping future resolves without touching a tokio
+    //!    runtime — the sync body is called on the polling thread
+
+    use super::*;
+
+    struct StubCtx;
+    impl HostCallCtxImpl for StubCtx {
+        fn new_host_resource(
+            &mut self,
+            _iface: &str,
+            _res: &str,
+            _rep: u32,
+        ) -> RuntimeResult<Value> {
+            unreachable!("sync test handler shouldn't allocate host resources")
+        }
+        fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
+            unreachable!("sync test handler shouldn't recover rep")
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_builder_dispatches_registered_method() {
+        let host_call = SyncHostCallBuilder::new()
+            .method("echo", crate::sync_method_handler!(|_ctx, args| Ok(args)))
+            .method(
+                "count",
+                crate::sync_method_handler!(|_ctx, args| Ok(vec![Value::U32(args.len() as u32)])),
+            )
+            .build();
+
+        let mut stub = StubCtx;
+        let mut ctx = HostCallContext::new(&mut stub);
+
+        let out = host_call
+            .call(&mut ctx, "echo", vec![Value::String("hi".into())])
+            .await
+            .expect("echo dispatch");
+        assert_eq!(out, vec![Value::String("hi".into())]);
+
+        let out = host_call
+            .call(
+                &mut ctx,
+                "count",
+                vec![Value::U32(1), Value::U32(2), Value::U32(3)],
+            )
+            .await
+            .expect("count dispatch");
+        assert_eq!(out, vec![Value::U32(3)]);
+    }
+
+    #[tokio::test]
+    async fn sync_builder_returns_clean_error_for_unregistered_method() {
+        let host_call = SyncHostCallBuilder::new()
+            .method(
+                "only-me",
+                crate::sync_method_handler!(|_ctx, _args| Ok(vec![])),
+            )
+            .build();
+
+        let mut stub = StubCtx;
+        let mut ctx = HostCallContext::new(&mut stub);
+        let err = host_call
+            .call(&mut ctx, "not-registered", vec![])
+            .await
+            .expect_err("unregistered method should error");
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("SyncHostCallBuilder") && msg.contains("not-registered"),
+            "error should name the builder + unregistered method: {msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_builder_last_registration_wins() {
+        let host_call = SyncHostCallBuilder::new()
+            .method(
+                "dup",
+                crate::sync_method_handler!(|_ctx, _args| Ok(vec![Value::String(
+                    "first".into()
+                )])),
+            )
+            .method(
+                "dup",
+                crate::sync_method_handler!(|_ctx, _args| Ok(vec![Value::String(
+                    "second".into()
+                )])),
+            )
+            .build();
+
+        let mut stub = StubCtx;
+        let mut ctx = HostCallContext::new(&mut stub);
+        let out = host_call.call(&mut ctx, "dup", vec![]).await.unwrap();
+        assert_eq!(out, vec![Value::String("second".into())]);
+    }
+
+    /// Full `impl SyncHostCall for MyBackend` — the ducklink-shaped
+    /// consumer path. Verifies `HostImports::register_sync` wraps
+    /// this end-to-end.
+    struct SyncBackend {
+        counter: std::sync::atomic::AtomicU32,
+    }
+
+    impl SyncHostCall for SyncBackend {
+        fn call(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            method: &str,
+            _args: Vec<Value>,
+        ) -> RuntimeResult<Vec<Value>> {
+            match method {
+                "tick" => {
+                    let n = self
+                        .counter
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(vec![Value::U32(n)])
+                }
+                other => Err(crate::RuntimeError::msg(format!(
+                    "SyncBackend: unknown method {other:?}"
+                ))),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn register_sync_wraps_impl_sync_host_call() {
+        let backend = SyncBackend {
+            counter: std::sync::atomic::AtomicU32::new(0),
+        };
+        let imports = HostImports::new().register_sync("test:sync/backend", backend);
+
+        let handler = imports
+            .get("test:sync/backend")
+            .expect("iface registered");
+        let mut stub = StubCtx;
+        let mut ctx = HostCallContext::new(&mut stub);
+
+        let out = handler.call(&mut ctx, "tick", vec![]).await.unwrap();
+        assert_eq!(out, vec![Value::U32(0)]);
+        let out = handler.call(&mut ctx, "tick", vec![]).await.unwrap();
+        assert_eq!(out, vec![Value::U32(1)]);
+    }
+
+    #[tokio::test]
+    async fn sync_and_async_handlers_coexist_in_one_host_imports() {
+        // Async handler on interface A.
+        let async_handler = HostCallBuilder::new()
+            .method(
+                "greet",
+                crate::method_handler!(|_ctx, _args| async move {
+                    Ok(vec![Value::String("async-hi".into())])
+                }),
+            )
+            .build();
+
+        // Sync handler on interface B, registered via register_sync.
+        struct SyncGreeter;
+        impl SyncHostCall for SyncGreeter {
+            fn call(
+                &self,
+                _ctx: &mut HostCallContext<'_>,
+                _method: &str,
+                _args: Vec<Value>,
+            ) -> RuntimeResult<Vec<Value>> {
+                Ok(vec![Value::String("sync-hi".into())])
+            }
+        }
+
+        let imports = HostImports::new()
+            .register("test:mixed/async-iface", async_handler)
+            .register_sync("test:mixed/sync-iface", SyncGreeter);
+
+        let mut stub = StubCtx;
+        let mut ctx = HostCallContext::new(&mut stub);
+
+        let out = imports
+            .get("test:mixed/async-iface")
+            .unwrap()
+            .call(&mut ctx, "greet", vec![])
+            .await
+            .unwrap();
+        assert_eq!(out, vec![Value::String("async-hi".into())]);
+
+        let out = imports
+            .get("test:mixed/sync-iface")
+            .unwrap()
+            .call(&mut ctx, "greet", vec![])
+            .await
+            .unwrap();
+        assert_eq!(out, vec![Value::String("sync-hi".into())]);
+    }
+
+    /// The sync-body-runs-on-poll-thread contract. If the
+    /// `SyncHostCallAdapter` accidentally spawned or scheduled the
+    /// sync body onto a separate executor, this test would fail
+    /// because the thread ID observed inside the sync body would
+    /// differ from the caller's thread. It stays a single-thread
+    /// tokio runtime so the "no bridging" claim is straightforward
+    /// to check.
+    #[tokio::test(flavor = "current_thread")]
+    async fn sync_body_runs_on_caller_thread() {
+        let caller_tid = std::thread::current().id();
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(None));
+
+        struct ThreadCheck {
+            slot: std::sync::Arc<std::sync::Mutex<Option<std::thread::ThreadId>>>,
+        }
+        impl SyncHostCall for ThreadCheck {
+            fn call(
+                &self,
+                _ctx: &mut HostCallContext<'_>,
+                _method: &str,
+                _args: Vec<Value>,
+            ) -> RuntimeResult<Vec<Value>> {
+                *self.slot.lock().unwrap() = Some(std::thread::current().id());
+                Ok(vec![])
+            }
+        }
+
+        let imports = HostImports::new().register_sync(
+            "test:sync/threadcheck",
+            ThreadCheck {
+                slot: observed.clone(),
+            },
+        );
+
+        let mut stub = StubCtx;
+        let mut ctx = HostCallContext::new(&mut stub);
+        imports
+            .get("test:sync/threadcheck")
+            .unwrap()
+            .call(&mut ctx, "any", vec![])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *observed.lock().unwrap(),
+            Some(caller_tid),
+            "sync body must run on the poll thread — no tokio bridging"
+        );
     }
 }

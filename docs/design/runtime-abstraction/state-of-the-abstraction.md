@@ -501,11 +501,8 @@ Nice-to-have (not blocking, no consumer asking):
   WitBridge impls (Phase 6.7.d.2.b). Deeply nested
   (Option<Vec<T>>, Vec<Option<T>>) rejected at derive-time —
   wrap in an intermediate WitRecord.
-- **Sync `HostCall` variant** — every `HostCall` today is async.
-  Ducklink's Host impls are sync, forcing an `async fn` wrapper
-  per method; not a correctness issue or perf issue at
-  ducklink's scale, but a dedicated `SyncHostCall` trait would
-  eliminate the wrapper if a workload asked.
+- ~~**Sync `HostCall` variant**~~ — LANDED 2026-08-31. See
+  "Recently landed" below.
 
 ## Non-wasmtime adapters
 
@@ -677,6 +674,19 @@ referenced by each bullet.
   constant overhead per call. See
   `phase-6-9-tvm-wasm-recon.md` §Sessions 1-4 +
   `tvm-wasm/docs/wasmos-overhead.md`.
+- **`SyncHostCall` sibling** (1 session, 2026-08-31) — new
+  sync trait pair `SyncHostCall` + `SyncMethodHandler` +
+  `sync_method_handler!` macro + `SyncHostCallBuilder` +
+  `HostImports::register_sync` in `runtime/api`. Consumers
+  whose Host impls are naturally sync (ducklink's shape) write
+  `impl SyncHostCall` instead of `async fn call { sync_body }`;
+  registration wraps in `SyncHostCallAdapter` so the adapter
+  surface (v48 / edge / WAMR) is unchanged. Sync body runs on
+  the poll thread — no tokio bridging (test verifies caller
+  thread id). 6-test companion suite covers dispatch, unknown-
+  method error, silent-override, register_sync integration,
+  async+sync coexistence in one `HostImports`, and the
+  poll-thread contract.
 - **Phase 6.13 — CoreImportContext + register_static + WAMR
   Instance access** (4 sessions, 2026-08-31) —
   `CoreImportCtxImpl` + `with_guest_memory{_mut}` zero-copy
