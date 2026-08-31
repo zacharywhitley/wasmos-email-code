@@ -478,7 +478,31 @@ dissolves once wasmos publishes to crates.io.
 - **`sqlink-host`** (Phase 6.2.e) — largest consumer by usage
   volume; heavy async flavour use. Uses its own path through
   `datalink-dynlink` v0.1.x today. Would use
-  `datalink-dynlink-wasmos` once migrated.
+  `datalink-dynlink-wasmos` once migrated. **First slice
+  landed 2026-08-31** on sqlink main (`981c878c`): new
+  `crate::wasmos_imports` module with `CompressionHost` — 4
+  async fns (compress, decompress, compress_dict,
+  decompress_dict) via `#[host_iface]` +
+  `install_compression_imports` + composite
+  `install_sqlink_imports` fn. Additive alongside the existing
+  wit-bindgen path.
+
+  **Coordination note**: sqlink's wasmtime pin (46.0.1, uses
+  `component-model-async`) does NOT match ducklink's (48.0.0)
+  and sqlink's datalink revs (`d1e5984` / `9a150a4`) don't
+  match ducklink's (`7582f1d`). The compression slice sidesteps
+  this by pulling ONLY `wasmos-runtime-api` (which has no
+  datalink coupling and doesn't force a wasmtime version) —
+  the "three coordination breaks" rev discipline only bites
+  when a shared TYPE crosses the sqlink boundary, and it
+  doesn't here.
+
+  **Remaining: 5 interfaces** — http (probably needs
+  Request/Response record mirrors), dns, wal-frames, s3-base
+  (S3EndpointConfig records), extension-loader (test stub;
+  likely defer). Each future session picks one; state-touching
+  ones will need a `SharedProviderState = Arc<Mutex<
+  ProviderState>>` handle following the Phase 6.2.d.2 pattern.
 - **`girder-runtime`** — all wasmos-side primitives landed at
   Phase 6.5.a-d. Consumer refactor per Phase 4.6.a G2
   disposition + the girder team's schedule. Migration guide at
