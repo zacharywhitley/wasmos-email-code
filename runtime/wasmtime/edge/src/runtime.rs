@@ -706,7 +706,12 @@ impl Runtime for WasmtimeEdgeRuntime {
                         mod_name,
                         fn_name,
                         ft.clone(),
-                        move |_caller, wt_args: &[wasmtime::Val], wt_results: &mut [wasmtime::Val]| {
+                        // Phase 6.13 — mirror of the v48 adapter's
+                        // ctx wiring. See runtime/wasmtime/v48/src/
+                        // runtime.rs for the design rationale.
+                        move |mut caller: wasmtime::Caller<'_, ()>,
+                              wt_args: &[wasmtime::Val],
+                              wt_results: &mut [wasmtime::Val]| {
                             let handler = std::sync::Arc::clone(&handler);
                             let mod_name = mod_name_owned.clone();
                             let fn_name = fn_name_owned.clone();
@@ -722,11 +727,86 @@ impl Runtime for WasmtimeEdgeRuntime {
                                 )));
                             Box::new(async move {
                                 let args = lifted?;
-                                let out = handler.call(args).await.map_err(|e| {
+                                let mut adapter_ctx =
+                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new(
+                                        &mut caller,
+                                    );
+                                let mut ctx =
+                                    ::wasmos_runtime_api::CoreImportContext::new(
+                                        &mut adapter_ctx,
+                                    );
+                                let out = handler.call(&mut ctx, args).await.map_err(|e| {
                                     wasmtime::Error::msg(format!(
                                         "core import ({mod_name}, {fn_name}) failed: {e}"
                                     ))
                                 })?;
+                                if out.len() != wt_results.len() {
+                                    return Err(wasmtime::Error::msg(format!(
+                                        "core import ({mod_name}, {fn_name}) returned {} values, \
+                                         module expects {}",
+                                        out.len(),
+                                        wt_results.len(),
+                                    )));
+                                }
+                                for (i, v) in out.iter().enumerate() {
+                                    wt_results[i] = crate::instance::core_value_to_wasmtime(v);
+                                }
+                                Ok(())
+                            })
+                        },
+                    )
+                    .map_err(instantiation)?;
+            }
+
+            // Phase 6.13 Session 3 — static-dispatch registrations.
+            // Mirror of v48; see v48/src/runtime.rs for the design
+            // rationale.
+            for ((mod_name, fn_name), static_import) in context.core_imports.iter_static() {
+                let Some(ft) = module_imports.get(&(mod_name.clone(), fn_name.clone())) else {
+                    continue;
+                };
+                let static_import = static_import.clone();
+                let mod_name_owned = mod_name.clone();
+                let fn_name_owned = fn_name.clone();
+                linker
+                    .func_new_async(
+                        mod_name,
+                        fn_name,
+                        ft.clone(),
+                        move |mut caller: wasmtime::Caller<'_, ()>,
+                              wt_args: &[wasmtime::Val],
+                              wt_results: &mut [wasmtime::Val]| {
+                            let static_import = static_import.clone();
+                            let mod_name = mod_name_owned.clone();
+                            let fn_name = fn_name_owned.clone();
+                            let lifted: Result<
+                                Vec<wasmos_runtime_api::CoreValue>,
+                                wasmtime::Error,
+                            > = wt_args
+                                .iter()
+                                .map(crate::instance::wasmtime_val_to_core)
+                                .collect::<Result<Vec<_>, wasmos_runtime_api::RuntimeError>>()
+                                .map_err(|e| wasmtime::Error::msg(format!(
+                                    "core import ({mod_name}, {fn_name}) arg lift: {e}"
+                                )));
+                            Box::new(async move {
+                                let args = lifted?;
+                                let mut adapter_ctx =
+                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new(
+                                        &mut caller,
+                                    );
+                                let mut ctx =
+                                    ::wasmos_runtime_api::CoreImportContext::new(
+                                        &mut adapter_ctx,
+                                    );
+                                let out = static_import
+                                    .call(&mut ctx, args)
+                                    .await
+                                    .map_err(|e| {
+                                        wasmtime::Error::msg(format!(
+                                            "core import ({mod_name}, {fn_name}) failed: {e}"
+                                        ))
+                                    })?;
                                 if out.len() != wt_results.len() {
                                     return Err(wasmtime::Error::msg(format!(
                                         "core import ({mod_name}, {fn_name}) returned {} values, \

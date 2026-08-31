@@ -4929,7 +4929,9 @@ name = "tvm-wasmtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "tvm-core",
+ "wasmos-runtime-api 0.1.0",
  "wasmtime",
 ]
 

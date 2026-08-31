@@ -65,7 +65,9 @@ pub use capability::{CapabilityId, RuntimeCapabilities};
 pub use component::{CompiledComponent, CompiledModule, ComponentSource};
 pub use config::{CompileOptions, ExecutionLimits, RuntimeConfig};
 pub use context::ExecutionContext;
-pub use core_imports::{CoreImportFn, CoreImports};
+pub use core_imports::{
+    CoreImportContext, CoreImportCtxImpl, CoreImportFn, CoreImports, StaticCoreImport,
+};
 pub use error::{CapabilityError, RuntimeError, RuntimeResult};
 pub use host_imports::{
     HostCall, HostCallBuilder, HostCallContext, HostCallCtxImpl, HostImports, MethodFuture,
@@ -85,7 +87,7 @@ pub use shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl, 
 pub use shared_memory_imports::SharedMemoryImports;
 pub use value::{CoreValue, Value};
 pub use wasi::{Preopen, WasiEnvironment};
-pub use wit_enum::{WitBridge, WitEnum, WitFlags, WitRecord, WitVariant};
+pub use wit_enum::{WitBridge, WitBridgeCtx, WitEnum, WitFlags, WitRecord, WitVariant};
 
 // `bytes::Bytes` re-export — surfaces the type at
 // `wasmos_runtime_api::Bytes` so consumers using `Value::Bytes`

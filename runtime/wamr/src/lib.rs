@@ -476,6 +476,7 @@ mod tests {
         impl CoreImportFn for AddOne {
             async fn call(
                 &self,
+                _ctx: &mut wasmos_runtime_api::CoreImportContext<'_>,
                 args: Vec<CoreValue>,
             ) -> RuntimeResult<Vec<CoreValue>> {
                 let x = match args.as_slice() {
@@ -545,6 +546,7 @@ mod tests {
         impl CoreImportFn for NeverCalled {
             async fn call(
                 &self,
+                _ctx: &mut wasmos_runtime_api::CoreImportContext<'_>,
                 _args: Vec<CoreValue>,
             ) -> RuntimeResult<Vec<CoreValue>> {
                 panic!("this import was not declared by the module")

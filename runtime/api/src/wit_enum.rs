@@ -39,16 +39,72 @@
 //!   with `#[wit_field("...")]`.
 
 use crate::error::{RuntimeError, RuntimeResult};
+use crate::host_imports::HostCallContext;
+use crate::resource::{HostResourceType, Resource};
 use crate::value::Value;
+
+/// The ctx-aware sibling of [`WitBridge`] — the base of the
+/// bridge hierarchy after the Phase 6.12 Session 3b restructure.
+///
+/// Every WitBridge type must ALSO implement `WitBridgeCtx`
+/// (enforced by the [`WitBridge`] supertrait bound below).
+/// Non-resource types typically emit a trivial forwarder that
+/// ignores `ctx`; resource-carrying types route through
+/// [`HostCallContext::new_typed_resource`] /
+/// [`HostCallContext::typed_resource_rep`].
+///
+/// # History
+///
+/// * Phase 6.12 Session 1 introduced this trait as an additive
+///   sibling with a blanket `impl<T: WitBridge> WitBridgeCtx for T`
+///   forwarder — every WitBridge type got WitBridgeCtx for free.
+/// * Session 3b removes that blanket because it coherence-
+///   conflicted with any `impl<T: WitBridgeCtx> WitBridgeCtx for
+///   Container<T>` (Option, Vec, tuples, …) — Rust would see two
+///   impls for `Container<Foo>` where `Foo: WitBridge`.
+/// * The migration replacement: every WitBridge impl (both
+///   hand-written and derive-generated) now emits a companion
+///   WitBridgeCtx forwarder explicitly. Container `WitBridgeCtx`
+///   impls take `T: WitBridgeCtx` bounds and coexist cleanly.
+///
+/// # Return-type asymmetry
+///
+/// `to_value_ctx` returns `RuntimeResult<Value>` (unlike
+/// `to_value` which returns `Value`) because ctx-mediated
+/// resource-table allocation can fail. Non-resource paths never
+/// surface that error at runtime (the forwarder always emits
+/// `Ok(...)`).
+pub trait WitBridgeCtx: Sized {
+    /// Lift a `Value` into `Self`, using `ctx` for any
+    /// resource-handle lookups the type needs. Returns a
+    /// [`RuntimeError`] naming the expected shape when the
+    /// passed `Value` doesn't match.
+    fn from_value_ctx(value: Value, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self>;
+
+    /// Lower `Self` into a `Value`, using `ctx` for any
+    /// resource-handle registrations the type needs. Returns
+    /// `Err` when the ctx-side allocation fails.
+    fn to_value_ctx(&self, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value>;
+}
 
 /// The unified bridge trait between a Rust custom type and
 /// [`crate::Value`]. Implemented via `#[derive(WitEnum)]` /
 /// `#[derive(WitRecord)]` (Phase 6.7.d.x) or by hand for
 /// unusual shapes.
 ///
+/// # Supertrait
+///
+/// After Phase 6.12 Session 3b, every `WitBridge` type must also
+/// implement [`WitBridgeCtx`] (supertrait bound). Derives emit
+/// the WitBridgeCtx forwarder automatically; hand-written
+/// WitBridge impls need a companion forwarder impl (typically
+/// two lines calling `to_value()` / `from_value()`).
+///
+/// # Methods
+///
 /// Sync methods — value conversion is pure structural mapping,
 /// never I/O.
-pub trait WitBridge: Sized {
+pub trait WitBridge: WitBridgeCtx {
     /// Lift a `Value` into `Self`. Returns a [`RuntimeError`]
     /// naming the expected shape when the passed `Value` doesn't
     /// match.
@@ -88,6 +144,26 @@ pub trait WitVariant: WitBridge {}
 /// bridges. WIT `flags` type maps here — a named-set-of-booleans
 /// where each true field emits its name in `Value::Flags`.
 pub trait WitFlags: WitBridge {}
+
+// ─── Direct impl: Resource<T> — the type that DEMANDS ctx ────────
+//
+// Resource<T> deliberately does NOT implement WitBridge (there's
+// no way to marshal a resource handle without ctx access). It
+// implements only WitBridgeCtx, routing through the same
+// new_typed_resource / typed_resource_rep API that #[host_iface]'s
+// top-level Resource<T> arg/return classifier already uses.
+
+impl<T: HostResourceType> WitBridgeCtx for Resource<T> {
+    fn from_value_ctx(value: Value, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
+        let rep = ctx.typed_resource_rep::<T>(&value)?;
+        // owned: true matches the top-level Resource<T> arg
+        // classifier's default in the #[host_iface] macro.
+        Ok(Resource::<T>::from_raw(rep, true))
+    }
+    fn to_value_ctx(&self, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+        ctx.new_typed_resource::<T>(self.handle())
+    }
+}
 
 /// Helper for derive-generated code to produce a clean
 /// "value was not a Value::Enum" error naming the actual value's
@@ -212,6 +288,21 @@ pub fn wit_flags_unknown_flag(
 
 macro_rules! impl_wit_bridge_primitive {
     ($rust:ty, $variant:ident, $rust_ty_name:literal) => {
+        // Phase 6.12 Session 3b — companion WitBridgeCtx forwarder
+        // (supertrait requirement). Consumers can call
+        // `.to_value_ctx(ctx)?` on any primitive; the ctx is
+        // ignored.
+        impl WitBridgeCtx for $rust {
+            fn from_value_ctx(
+                value: Value,
+                _ctx: &mut HostCallContext<'_>,
+            ) -> RuntimeResult<Self> {
+                <Self as WitBridge>::from_value(value)
+            }
+            fn to_value_ctx(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+                Ok(<Self as WitBridge>::to_value(self))
+            }
+        }
         impl WitBridge for $rust {
             fn from_value(value: Value) -> RuntimeResult<Self> {
                 match value {
@@ -246,6 +337,14 @@ impl_wit_bridge_primitive!(String, String, "String");
 
 // `Value` itself — the identity bridge. Lets a struct field of
 // type `Value` (raw pass-through) participate in WitRecord.
+impl WitBridgeCtx for Value {
+    fn from_value_ctx(value: Value, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
+        Ok(value)
+    }
+    fn to_value_ctx(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+        Ok(self.clone())
+    }
+}
 impl WitBridge for Value {
     fn from_value(value: Value) -> RuntimeResult<Self> {
         Ok(value)
@@ -271,6 +370,31 @@ impl WitBridge for Value {
 
 use bytes::Bytes;
 
+// Option<T>: WitBridgeCtx — the generic ctx impl. Takes
+// `T: WitBridgeCtx` so it composes with Resource<T> and
+// #[wit_ctx]-derived types AS WELL AS with plain WitBridge
+// types (which satisfy WitBridgeCtx via the supertrait
+// requirement + their derive's forwarder). Phase 6.12 Session 3b.
+impl<T: WitBridgeCtx> WitBridgeCtx for Option<T> {
+    fn from_value_ctx(value: Value, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
+        match value {
+            Value::Option(inner) => match inner {
+                None => Ok(None),
+                Some(boxed) => Ok(Some(T::from_value_ctx(*boxed, ctx)?)),
+            },
+            other => Err(RuntimeError::msg(format!(
+                "WitBridgeCtx<Option<T>>::from_value_ctx: expected Value::Option, got {other:?}"
+            ))),
+        }
+    }
+    fn to_value_ctx(&self, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+        Ok(Value::Option(match self.as_ref() {
+            None => None,
+            Some(v) => Some(Box::new(v.to_value_ctx(ctx)?)),
+        }))
+    }
+}
+
 impl<T: WitBridge> WitBridge for Option<T> {
     fn from_value(value: Value) -> RuntimeResult<Self> {
         match value {
@@ -285,6 +409,31 @@ impl<T: WitBridge> WitBridge for Option<T> {
     }
     fn to_value(&self) -> Value {
         Value::Option(self.as_ref().map(|inner| Box::new(inner.to_value())))
+    }
+}
+
+// Vec<T>: WitBridgeCtx — sibling to the Option impl above.
+impl<T: WitBridgeCtx> WitBridgeCtx for Vec<T> {
+    fn from_value_ctx(value: Value, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
+        match value {
+            Value::List(elems) => {
+                let mut out = Vec::with_capacity(elems.len());
+                for e in elems {
+                    out.push(T::from_value_ctx(e, ctx)?);
+                }
+                Ok(out)
+            }
+            other => Err(RuntimeError::msg(format!(
+                "WitBridgeCtx<Vec<T>>::from_value_ctx: expected Value::List, got {other:?}"
+            ))),
+        }
+    }
+    fn to_value_ctx(&self, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+        let mut out = Vec::with_capacity(self.len());
+        for e in self {
+            out.push(e.to_value_ctx(ctx)?);
+        }
+        Ok(Value::List(out))
     }
 }
 
@@ -308,6 +457,14 @@ impl<T: WitBridge> WitBridge for Vec<T> {
     }
 }
 
+impl WitBridgeCtx for Bytes {
+    fn from_value_ctx(value: Value, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
+        <Self as WitBridge>::from_value(value)
+    }
+    fn to_value_ctx(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+        Ok(<Self as WitBridge>::to_value(self))
+    }
+}
 impl WitBridge for Bytes {
     fn from_value(value: Value) -> RuntimeResult<Self> {
         match value {
@@ -343,6 +500,45 @@ macro_rules! impl_wit_bridge_tuple {
     // only in error messages); NAMES is the space-separated list
     // of TypeParam,binding identifiers per position.
     ($ARITY:literal, $($T:ident $idx:tt),+ $(,)?) => {
+        // Phase 6.12 Session 3b — WitBridgeCtx generic over
+        // T: WitBridgeCtx per position, so tuples of Resource<T>
+        // (or any WitBridgeCtx-only type) work.
+        impl<$($T: WitBridgeCtx),+> WitBridgeCtx for ($($T,)+) {
+            fn from_value_ctx(
+                value: Value,
+                ctx: &mut HostCallContext<'_>,
+            ) -> RuntimeResult<Self> {
+                let Value::Tuple(elems) = value else {
+                    return Err(RuntimeError::msg(format!(
+                        "WitBridgeCtx<{}-tuple>::from_value_ctx: expected Value::Tuple, got {value:?}",
+                        $ARITY,
+                    )));
+                };
+                if elems.len() != $ARITY {
+                    return Err(RuntimeError::msg(format!(
+                        "WitBridgeCtx<{}-tuple>::from_value_ctx: expected {} elements, got {}",
+                        $ARITY, $ARITY, elems.len(),
+                    )));
+                }
+                let mut __iter = elems.into_iter();
+                Ok((
+                    $(
+                        <$T as WitBridgeCtx>::from_value_ctx(__iter.next().unwrap(), ctx)
+                            .map_err(|e| RuntimeError::msg(format!(
+                                "WitBridgeCtx<{}-tuple>::from_value_ctx: element {}: {}",
+                                $ARITY, $idx, e,
+                            )))?,
+                    )+
+                ))
+            }
+            fn to_value_ctx(&self, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+                Ok(Value::Tuple(::std::vec![
+                    $(
+                        self.$idx.to_value_ctx(ctx)?,
+                    )+
+                ]))
+            }
+        }
         impl<$($T: WitBridge),+> WitBridge for ($($T,)+) {
             fn from_value(value: Value) -> RuntimeResult<Self> {
                 let Value::Tuple(elems) = value else {
@@ -407,6 +603,40 @@ impl_wit_bridge_tuple!(6, A 0, B 1, C 2, D 3, E 4, F 5);
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 
+impl<K, V> WitBridgeCtx for HashMap<K, V>
+where
+    K: WitBridgeCtx + Hash + Eq,
+    V: WitBridgeCtx,
+{
+    fn from_value_ctx(value: Value, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
+        match value {
+            Value::Map(pairs) => {
+                let mut out = HashMap::with_capacity(pairs.len());
+                for (kv, vv) in pairs {
+                    let k = K::from_value_ctx(kv, ctx).map_err(|e| RuntimeError::msg(format!(
+                        "WitBridgeCtx<HashMap<K, V>>::from_value_ctx: key: {e}"
+                    )))?;
+                    let v = V::from_value_ctx(vv, ctx).map_err(|e| RuntimeError::msg(format!(
+                        "WitBridgeCtx<HashMap<K, V>>::from_value_ctx: value: {e}"
+                    )))?;
+                    out.insert(k, v);
+                }
+                Ok(out)
+            }
+            other => Err(RuntimeError::msg(format!(
+                "WitBridgeCtx<HashMap<K, V>>::from_value_ctx: expected Value::Map, got {other:?}"
+            ))),
+        }
+    }
+    fn to_value_ctx(&self, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+        let mut pairs = Vec::with_capacity(self.len());
+        for (k, v) in self.iter() {
+            pairs.push((k.to_value_ctx(ctx)?, v.to_value_ctx(ctx)?));
+        }
+        Ok(Value::Map(pairs))
+    }
+}
+
 impl<K, V> WitBridge for HashMap<K, V>
 where
     K: WitBridge + Hash + Eq,
@@ -434,6 +664,41 @@ where
     }
     fn to_value(&self) -> Value {
         Value::Map(self.iter().map(|(k, v)| (k.to_value(), v.to_value())).collect())
+    }
+}
+
+impl<K, V> WitBridgeCtx for BTreeMap<K, V>
+where
+    K: WitBridgeCtx + Ord,
+    V: WitBridgeCtx,
+{
+    fn from_value_ctx(value: Value, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
+        match value {
+            Value::Map(pairs) => {
+                let mut out = BTreeMap::new();
+                for (kv, vv) in pairs {
+                    let k = K::from_value_ctx(kv, ctx).map_err(|e| RuntimeError::msg(format!(
+                        "WitBridgeCtx<BTreeMap<K, V>>::from_value_ctx: key: {e}"
+                    )))?;
+                    let v = V::from_value_ctx(vv, ctx).map_err(|e| RuntimeError::msg(format!(
+                        "WitBridgeCtx<BTreeMap<K, V>>::from_value_ctx: value: {e}"
+                    )))?;
+                    out.insert(k, v);
+                }
+                Ok(out)
+            }
+            other => Err(RuntimeError::msg(format!(
+                "WitBridgeCtx<BTreeMap<K, V>>::from_value_ctx: expected Value::Map, got {other:?}"
+            ))),
+        }
+    }
+    fn to_value_ctx(&self, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+        // BTreeMap iteration is key-sorted — diff-stable wire.
+        let mut pairs = Vec::with_capacity(self.len());
+        for (k, v) in self.iter() {
+            pairs.push((k.to_value_ctx(ctx)?, v.to_value_ctx(ctx)?));
+        }
+        Ok(Value::Map(pairs))
     }
 }
 
@@ -490,6 +755,14 @@ where
 //     normalise `Some(Value::Unit)` ↔ `None` at the wire layer
 //     if their WIT shape uses the no-payload variants.
 
+impl WitBridgeCtx for () {
+    fn from_value_ctx(value: Value, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
+        <Self as WitBridge>::from_value(value)
+    }
+    fn to_value_ctx(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+        Ok(<Self as WitBridge>::to_value(self))
+    }
+}
 impl WitBridge for () {
     fn from_value(value: Value) -> RuntimeResult<Self> {
         match value {
@@ -501,6 +774,48 @@ impl WitBridge for () {
     }
     fn to_value(&self) -> Value {
         Value::Unit
+    }
+}
+
+// Result<T, E>: WitBridgeCtx — Phase 6.12 Session 3b. Takes
+// WitBridgeCtx bounds so a Result whose Ok or Err arm holds a
+// Resource<T> (or a #[wit_ctx]-derived type) marshals through
+// the ctx-mediated path.
+impl<T: WitBridgeCtx, E: WitBridgeCtx> WitBridgeCtx for Result<T, E> {
+    fn from_value_ctx(value: Value, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
+        let Value::Result(inner) = value else {
+            return Err(RuntimeError::msg(format!(
+                "WitBridgeCtx<Result<T, E>>::from_value_ctx: expected Value::Result, got {value:?}"
+            )));
+        };
+        match inner {
+            Ok(payload) => {
+                let t = match payload {
+                    Some(boxed) => T::from_value_ctx(*boxed, ctx),
+                    None => T::from_value_ctx(Value::Unit, ctx),
+                }
+                .map_err(|e| RuntimeError::msg(format!(
+                    "WitBridgeCtx<Result<T, E>>::from_value_ctx: Ok payload: {e}"
+                )))?;
+                Ok(Ok(t))
+            }
+            Err(payload) => {
+                let e = match payload {
+                    Some(boxed) => E::from_value_ctx(*boxed, ctx),
+                    None => E::from_value_ctx(Value::Unit, ctx),
+                }
+                .map_err(|inner_err| RuntimeError::msg(format!(
+                    "WitBridgeCtx<Result<T, E>>::from_value_ctx: Err payload: {inner_err}"
+                )))?;
+                Ok(Err(e))
+            }
+        }
+    }
+    fn to_value_ctx(&self, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+        Ok(Value::Result(match self {
+            Ok(t) => Ok(Some(Box::new(t.to_value_ctx(ctx)?))),
+            Err(e) => Err(Some(Box::new(e.to_value_ctx(ctx)?))),
+        }))
     }
 }
 
@@ -559,6 +874,17 @@ mod tests {
     // A hand-written impl: WitBridge provides the methods,
     // WitEnum is the marker supertrait. Real consumers derive
     // both via `#[derive(WitEnum)]`.
+    //
+    // Phase 6.12 Session 3b — companion WitBridgeCtx forwarder
+    // (supertrait requirement).
+    impl WitBridgeCtx for Loglevel {
+        fn from_value_ctx(value: Value, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
+            <Self as WitBridge>::from_value(value)
+        }
+        fn to_value_ctx(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+            Ok(<Self as WitBridge>::to_value(self))
+        }
+    }
     impl WitBridge for Loglevel {
         fn from_value(value: Value) -> RuntimeResult<Self> {
             let Value::Enum(name) = value else {

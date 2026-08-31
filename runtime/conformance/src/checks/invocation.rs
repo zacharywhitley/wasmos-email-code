@@ -454,7 +454,11 @@ async fn core_imports_dispatch_to_registered_host_fn<R: Runtime>(
     struct DoubleFn;
     #[async_trait]
     impl CoreImportFn for DoubleFn {
-        async fn call(&self, args: Vec<CoreValue>) -> RuntimeResult<Vec<CoreValue>> {
+        async fn call(
+            &self,
+            _ctx: &mut wasmos_runtime_api::CoreImportContext<'_>,
+            args: Vec<CoreValue>,
+        ) -> RuntimeResult<Vec<CoreValue>> {
             match args.as_slice() {
                 [CoreValue::I32(x)] => Ok(vec![CoreValue::I32(x.wrapping_mul(2))]),
                 other => Err(RuntimeError::msg(format!(

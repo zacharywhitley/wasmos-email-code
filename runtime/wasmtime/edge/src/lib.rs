@@ -41,6 +41,7 @@
 #![allow(unsafe_code)]
 
 mod compiled;
+mod core_import_ctx;
 mod error;
 mod host_imports;
 mod host_state;

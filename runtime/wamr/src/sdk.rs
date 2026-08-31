@@ -37,7 +37,275 @@ use tokio::sync::oneshot;
 use wamrx::{Engine, FuncType, Linker, Module, Val, ValType};
 
 use wasmos_runtime_api::component::{CompiledModuleImpl, ComponentSource};
-use wasmos_runtime_api::core_imports::{CoreImportFn, CoreImports};
+use wasmos_runtime_api::core_imports::{CoreImportCtxImpl, CoreImportFn, CoreImports};
+
+// ─── CoreImportContext wiring (Phase 6.13 Session 4) ─────────────
+//
+// wamrx 0.3's `Linker::define_func` callback signature is
+// `impl Fn(&[Val], &mut [Val])` — no caller / instance access.
+// Reaching the calling instance's memory from inside the callback
+// body needs a way to smuggle the `wamrx::Instance` in.
+//
+// Session 2's approach was to stub with `RuntimeError::msg`.
+// Session 4 replaces the stub with a real impl using a
+// thread-local `Cell<Option<NonNull<wamrx::Instance>>>` guarded
+// by `CurrentInstanceGuard`. The runtime worker sets the TLS
+// before `call_impl` (which invokes `Instance::call_function`)
+// and clears it after — the guard's `Drop` ensures cleanup even
+// on panic. Since WAMR is single-threaded per runtime (wamrx
+// enforces via `!Send` types + the wasmos worker-thread
+// architecture), the callback body runs on the same OS thread
+// as the code that set the TLS, so the pointer deref is safe.
+//
+// Once the callback body has an `Instance` reference, wamrx's
+// safe `Instance::get_memory(name) -> Memory<'_>` API gives us
+// slice access without any FFI. Bounds checks happen inside the
+// wasmos-side ctx impl.
+
+use std::cell::Cell;
+use std::ptr::NonNull;
+
+thread_local! {
+    static CURRENT_INSTANCE: Cell<Option<NonNull<wamrx::Instance>>> = const { Cell::new(None) };
+}
+
+/// RAII guard that stashes a raw pointer to the currently-
+/// executing `wamrx::Instance` in TLS and clears it on drop.
+///
+/// # Safety contract
+///
+/// The pointer must remain valid for the guard's lifetime — the
+/// caller passes `&Instance` (not a raw ptr) so the borrow
+/// checker enforces that the Instance outlives the guard. Since
+/// the guard drops before the borrow ends (guaranteed by RAII),
+/// TLS never holds a dangling pointer.
+///
+/// TLS access is single-threaded by construction: the wasmos
+/// WAMR worker thread is the only one that sets AND reads. The
+/// callback body runs on the same thread (invoked synchronously
+/// from `Instance::call_function`).
+struct CurrentInstanceGuard {
+    // Marker so we can't accidentally construct without going
+    // through `set`.
+    _priv: (),
+}
+
+impl CurrentInstanceGuard {
+    fn set(inst: &wamrx::Instance) -> Self {
+        let ptr = NonNull::from(inst);
+        CURRENT_INSTANCE.with(|c| c.set(Some(ptr)));
+        Self { _priv: () }
+    }
+}
+
+impl Drop for CurrentInstanceGuard {
+    fn drop(&mut self) {
+        CURRENT_INSTANCE.with(|c| c.set(None));
+    }
+}
+
+/// Session 4 — real `CoreImportCtxImpl` for the WAMR SDK backend.
+/// Reaches the currently-executing `wamrx::Instance` via
+/// `CURRENT_INSTANCE` TLS, then uses wamrx's safe
+/// `Instance::get_memory(name)` API to reach the guest's
+/// exported memory. No unsafe FFI required.
+#[derive(Default)]
+struct WamrCoreImportCtx;
+
+impl WamrCoreImportCtx {
+    /// Fetch the current instance from TLS, error if not set.
+    ///
+    /// # Safety
+    ///
+    /// Deref is safe because the [`CurrentInstanceGuard`] on the
+    /// worker thread ensures the pointer is either valid or
+    /// `None`. See the guard's docstring. Workspace-level
+    /// `unsafe_code = deny` is opted-out here for this single
+    /// deref — the safety invariant is enforced by the
+    /// [`CurrentInstanceGuard`] RAII shape.
+    #[allow(unsafe_code)]
+    fn instance(&self) -> RuntimeResult<&wamrx::Instance> {
+        let ptr = CURRENT_INSTANCE
+            .with(|c| c.get())
+            .ok_or_else(|| RuntimeError::msg(
+                "WAMR CoreImportContext: no current instance in TLS — \
+                 CoreImportFn called outside of a WAMR runtime worker context",
+            ))?;
+        // SAFETY: See fn docstring + CurrentInstanceGuard.
+        Ok(unsafe { ptr.as_ref() })
+    }
+
+    /// Look up the guest-exported memory by name.
+    fn memory<'a>(&self, inst: &'a wamrx::Instance, name: &str) -> RuntimeResult<wamrx::Memory<'a>> {
+        inst.get_memory(name).map_err(|e| {
+            RuntimeError::msg(format!(
+                "WAMR CoreImportContext: guest does not export a memory named {name:?}: {e}"
+            ))
+        })
+    }
+}
+
+impl CoreImportCtxImpl for WamrCoreImportCtx {
+    fn guest_memory_read(
+        &mut self,
+        name: &str,
+        offset: u64,
+        dest: &mut [u8],
+    ) -> RuntimeResult<()> {
+        let inst = self.instance()?;
+        let mem = self.memory(inst, name)?;
+        let src = mem.data();
+        let start = usize::try_from(offset).map_err(|_| {
+            RuntimeError::msg(format!(
+                "WAMR CoreImportContext: offset {offset} exceeds usize on this target"
+            ))
+        })?;
+        let end = start.checked_add(dest.len()).ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "WAMR CoreImportContext: offset {offset} + len {} overflows",
+                dest.len(),
+            ))
+        })?;
+        if end > src.len() {
+            return Err(RuntimeError::msg(format!(
+                "WAMR CoreImportContext: read of {} bytes at offset {offset} exceeds \
+                 guest memory {name:?} size {}",
+                dest.len(),
+                src.len(),
+            )));
+        }
+        dest.copy_from_slice(&src[start..end]);
+        Ok(())
+    }
+
+    fn guest_memory_write(
+        &mut self,
+        name: &str,
+        offset: u64,
+        src: &[u8],
+    ) -> RuntimeResult<()> {
+        let inst = self.instance()?;
+        let mut mem = self.memory(inst, name)?;
+        let dest = mem.data_mut();
+        let start = usize::try_from(offset).map_err(|_| {
+            RuntimeError::msg(format!(
+                "WAMR CoreImportContext: offset {offset} exceeds usize on this target"
+            ))
+        })?;
+        let end = start.checked_add(src.len()).ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "WAMR CoreImportContext: offset {offset} + len {} overflows",
+                src.len(),
+            ))
+        })?;
+        if end > dest.len() {
+            return Err(RuntimeError::msg(format!(
+                "WAMR CoreImportContext: write of {} bytes at offset {offset} exceeds \
+                 guest memory {name:?} size {}",
+                src.len(),
+                dest.len(),
+            )));
+        }
+        dest[start..end].copy_from_slice(src);
+        Ok(())
+    }
+
+    fn guest_memory_size(&mut self, name: &str) -> RuntimeResult<u64> {
+        let inst = self.instance()?;
+        let mem = self.memory(inst, name)?;
+        Ok(mem.data().len() as u64)
+    }
+
+    fn guest_memory_grow(
+        &mut self,
+        _name: &str,
+        _delta_pages: u64,
+    ) -> RuntimeResult<u64> {
+        // wamrx 0.3's public `Memory` type doesn't expose a
+        // `grow()` method. WAMR itself supports memory.grow at
+        // the guest level; there's no host-side grow API on the
+        // safe surface. Session 4 leaves this unwired; a real
+        // implementation would need wamrx-sys FFI or a wamrx
+        // upstream extension. Non-blocking for the common
+        // guest-exports-memory-and-host-reaches-in pattern
+        // (tvm-wasm's raw_linker doesn't grow guest memory).
+        Err(RuntimeError::msg(
+            "WAMR CoreImportContext: guest_memory_grow is not exposed by wamrx 0.3's \
+             safe Memory API. If your workload needs host-driven guest memory growth, \
+             file an upstream request against wamrx or use SharedMemoryImports.",
+        ))
+    }
+
+    fn with_guest_memory(
+        &mut self,
+        name: &str,
+        offset: u64,
+        len: u64,
+        f: &mut dyn FnMut(&[u8]) -> RuntimeResult<()>,
+    ) -> RuntimeResult<()> {
+        let inst = self.instance()?;
+        let mem = self.memory(inst, name)?;
+        let src = mem.data();
+        let start = usize::try_from(offset).map_err(|_| {
+            RuntimeError::msg(format!(
+                "WAMR CoreImportContext: offset {offset} exceeds usize on this target"
+            ))
+        })?;
+        let end_len = usize::try_from(len).map_err(|_| {
+            RuntimeError::msg(format!(
+                "WAMR CoreImportContext: len {len} exceeds usize on this target"
+            ))
+        })?;
+        let end = start.checked_add(end_len).ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "WAMR CoreImportContext: offset {offset} + len {len} overflows"
+            ))
+        })?;
+        if end > src.len() {
+            return Err(RuntimeError::msg(format!(
+                "WAMR CoreImportContext: with_guest_memory range {offset}..{end} exceeds \
+                 guest memory {name:?} size {}",
+                src.len(),
+            )));
+        }
+        f(&src[start..end])
+    }
+
+    fn with_guest_memory_mut(
+        &mut self,
+        name: &str,
+        offset: u64,
+        len: u64,
+        f: &mut dyn FnMut(&mut [u8]) -> RuntimeResult<()>,
+    ) -> RuntimeResult<()> {
+        let inst = self.instance()?;
+        let mut mem = self.memory(inst, name)?;
+        let dest = mem.data_mut();
+        let start = usize::try_from(offset).map_err(|_| {
+            RuntimeError::msg(format!(
+                "WAMR CoreImportContext: offset {offset} exceeds usize on this target"
+            ))
+        })?;
+        let end_len = usize::try_from(len).map_err(|_| {
+            RuntimeError::msg(format!(
+                "WAMR CoreImportContext: len {len} exceeds usize on this target"
+            ))
+        })?;
+        let end = start.checked_add(end_len).ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "WAMR CoreImportContext: offset {offset} + len {len} overflows"
+            ))
+        })?;
+        if end > dest.len() {
+            return Err(RuntimeError::msg(format!(
+                "WAMR CoreImportContext: with_guest_memory_mut range {offset}..{end} exceeds \
+                 guest memory {name:?} size {}",
+                dest.len(),
+            )));
+        }
+        f(&mut dest[start..end])
+    }
+}
 use wasmos_runtime_api::runtime::ModuleInstanceImpl;
 use wasmos_runtime_api::shared_memory::{
     SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl,
@@ -274,7 +542,16 @@ fn worker_loop(engine: Engine, rx: mpsc::Receiver<Command>) {
             }
             Command::Call { instance_id, name, args, resp } => {
                 let out = match instances.get(&instance_id) {
-                    Some(inst) => call_impl(inst, &name, args),
+                    Some(inst) => {
+                        // Phase 6.13 Session 4 — stash the
+                        // current instance pointer in TLS so any
+                        // CoreImportFn callback fired during
+                        // call_impl can reach it via
+                        // WamrCoreImportCtx. Guard clears TLS on
+                        // drop (RAII — safe on panic too).
+                        let _tls_guard = CurrentInstanceGuard::set(inst);
+                        call_impl(inst, &name, args)
+                    }
                     None => Err(wamrx::Error::FuncNotFound(format!(
                         "no such instance id: {instance_id}"
                     ))),
@@ -393,8 +670,22 @@ fn instantiate_with_imports(
                     // `block_on` → marshal results back.
                     let args: Vec<CoreValue> =
                         params.iter().copied().map(wamr_to_core).collect();
-                    let call_out = handle_cloned
-                        .block_on(async { handler.call(args).await });
+                    // Phase 6.13 Session 4 — real CoreImportContext.
+                    // WamrCoreImportCtx reaches the current
+                    // instance via CURRENT_INSTANCE TLS (set by
+                    // the Command::Call handler via
+                    // CurrentInstanceGuard) and uses wamrx's safe
+                    // Instance::get_memory API for guest-exported
+                    // memory access. No unsafe FFI needed — see
+                    // WamrCoreImportCtx docs.
+                    let call_out = handle_cloned.block_on(async {
+                        let mut ctx_impl = WamrCoreImportCtx::default();
+                        let mut ctx =
+                            ::wasmos_runtime_api::CoreImportContext::new(
+                                &mut ctx_impl,
+                            );
+                        handler.call(&mut ctx, args).await
+                    });
                     match call_out {
                         Ok(vals) => {
                             // Validate the handler's return
@@ -425,6 +716,58 @@ fn instantiate_with_imports(
                             // a trap.
                             panic!(
                                 "core-import handler returned error: {e}"
+                            );
+                        }
+                    }
+                },
+            )?;
+        }
+
+        // Phase 6.13 Session 3 — monomorphized-dispatch
+        // registrations. Same wiring pattern; only the inner
+        // dispatch call differs (StaticCoreImport::call fn-ptr
+        // instead of trait-object).
+        for ((mod_name, fn_name), static_import) in core_imports.iter_static() {
+            let key = (mod_name.clone(), fn_name.clone());
+            let Some(ft) = signatures.get(&key) else {
+                continue;
+            };
+            let ty = ft.clone();
+            let static_import = static_import.clone();
+            let handle_cloned = handle.clone();
+            linker.define_func(
+                mod_name,
+                fn_name,
+                ty.clone(),
+                move |params: &[Val], results: &mut [Val]| {
+                    let args: Vec<CoreValue> =
+                        params.iter().copied().map(wamr_to_core).collect();
+                    let call_out = handle_cloned.block_on(async {
+                        let mut ctx_impl = WamrCoreImportCtx::default();
+                        let mut ctx =
+                            ::wasmos_runtime_api::CoreImportContext::new(
+                                &mut ctx_impl,
+                            );
+                        static_import.call(&mut ctx, args).await
+                    });
+                    match call_out {
+                        Ok(vals) => {
+                            let expected = ty.results().len();
+                            if vals.len() != expected {
+                                panic!(
+                                    "static core-import handler returned {} results, \
+                                     module declared {}",
+                                    vals.len(),
+                                    expected,
+                                );
+                            }
+                            for (dst, src) in results.iter_mut().zip(vals) {
+                                *dst = core_to_wamr(src);
+                            }
+                        }
+                        Err(e) => {
+                            panic!(
+                                "static core-import handler returned error: {e}"
                             );
                         }
                     }
