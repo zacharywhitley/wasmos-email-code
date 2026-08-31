@@ -523,19 +523,29 @@ dissolves once wasmos publishes to crates.io.
   WitRecord; HttpError WitVariant) + bidirectional converters
   bridging wit-bindgen and wasmos-native representations.
   Captures `Arc<Option<HttpPolicy>>` following the DnsHost
-  pattern. Delegates to `crate::net_http_handle` — same free
-  fn the wit-bindgen path uses.
+  pattern. Delegates to `crate::net_http_handle`.
 
-  **4/6 sqlink interfaces migrated.**
+  **Fifth slice landed same session** (`d62df513`): `S3BaseHost`
+  covers `sqlite:extension/s3_base` — the biggest slice by
+  mirror-type count. 12 new types: `S3Error` variant + 11
+  records (S3Credentials, S3EndpointConfig, S3ObjectMetadata,
+  S3ObjectInfo, S3GetObjectOptions/Output, S3PutObjectOptions/
+  Output, S3ListObjectsOptions/Output, S3HeadObjectOutput).
+  6 handler methods (get/put/delete/head/list/copy) each
+  check `s3_granted` (deny-by-default fail-closed), feature-
+  gate through `dispatch_*` helpers between
+  `crate::s3_resident::op_*` (default) and `crate::s3::op_*`
+  (native-s3 feature). Captures just `s3_granted: bool` (Copy)
+  — simplest state pattern in the arc, no Arc/Mutex needed.
 
-  **Remaining: 2 interfaces** — s3-base (5 methods, 8+ record
-  mirrors: S3EndpointConfig, S3Credentials,
-  S3GetObjectOptions/Output, S3PutObjectOptions/Output,
-  S3ListObjectsOptions/Output, S3HeadObjectOutput, plus
-  S3Error variant + S3ObjectMetadata/S3ObjectInfo records;
-  state-touching via s3_granted + resident/native dispatch),
-  extension-loader (test stub on RunLoaderStub; low value,
-  likely defer).
+  **5/6 sqlink interfaces migrated — effectively COMPLETE.**
+  Every production `sqlite:extension` host interface sqlink
+  implements is now available on the wasmos install path.
+
+  **Remaining: 1 interface** — extension-loader (test stub on
+  `RunLoaderStub` with 4+ methods on Manifest / LoaderError /
+  DotCommandResult record types); test-scaffolding, not a
+  production interface, likely defer indefinitely.
 - **`girder-runtime`** — all wasmos-side primitives landed at
   Phase 6.5.a-d. Consumer refactor per Phase 4.6.a G2
   disposition + the girder team's schedule. Migration guide at
