@@ -93,6 +93,46 @@ pub trait CoreImportCtxImpl: Send {
         name: &str,
         delta_pages: u64,
     ) -> RuntimeResult<u64>;
+
+    /// Zero-copy read access to a `[offset, offset+len)` slice of
+    /// guest-exported memory `name`. Invokes `f` with the slice
+    /// borrowed from the guest's linear memory — no memcpy at
+    /// the ctx boundary. Phase 6.13 perf follow-up.
+    ///
+    /// The slice's lifetime is scoped to the callback body. Do
+    /// NOT borrow anything out of it that would outlive `f`; the
+    /// backing memory may be invalidated by any subsequent wasm
+    /// execution (memory growth, adapter recycling).
+    ///
+    /// Same bounds-check semantics as [`Self::guest_memory_read`].
+    fn with_guest_memory(
+        &mut self,
+        name: &str,
+        offset: u64,
+        len: u64,
+        f: &mut dyn FnMut(&[u8]) -> RuntimeResult<()>,
+    ) -> RuntimeResult<()>;
+
+    /// Zero-copy mutable variant of [`Self::with_guest_memory`].
+    ///
+    /// Consumers wanting the tvm-wasm-style perf-hot path (write
+    /// bytes into guest memory without an intermediate buffer)
+    /// use this. The typical shape:
+    ///
+    /// ```ignore
+    /// ctx.with_guest_memory_mut("memory", off, len, &mut |slice| {
+    ///     // build bytes DIRECTLY into `slice`
+    ///     slice[..my_data.len()].copy_from_slice(&my_data);
+    ///     Ok(())
+    /// })?;
+    /// ```
+    fn with_guest_memory_mut(
+        &mut self,
+        name: &str,
+        offset: u64,
+        len: u64,
+        f: &mut dyn FnMut(&mut [u8]) -> RuntimeResult<()>,
+    ) -> RuntimeResult<()>;
 }
 
 /// Consumer-facing wrapper around [`CoreImportCtxImpl`] — mirrors
@@ -156,6 +196,30 @@ impl<'a> CoreImportContext<'a> {
         delta_pages: u64,
     ) -> RuntimeResult<u64> {
         self.inner.guest_memory_grow(name, delta_pages)
+    }
+
+    /// Zero-copy read access — see
+    /// [`CoreImportCtxImpl::with_guest_memory`].
+    pub fn with_guest_memory(
+        &mut self,
+        name: &str,
+        offset: u64,
+        len: u64,
+        f: &mut dyn FnMut(&[u8]) -> RuntimeResult<()>,
+    ) -> RuntimeResult<()> {
+        self.inner.with_guest_memory(name, offset, len, f)
+    }
+
+    /// Zero-copy mutable variant — see
+    /// [`CoreImportCtxImpl::with_guest_memory_mut`].
+    pub fn with_guest_memory_mut(
+        &mut self,
+        name: &str,
+        offset: u64,
+        len: u64,
+        f: &mut dyn FnMut(&mut [u8]) -> RuntimeResult<()>,
+    ) -> RuntimeResult<()> {
+        self.inner.with_guest_memory_mut(name, offset, len, f)
     }
 }
 

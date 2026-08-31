@@ -40,14 +40,52 @@ use wasmos_runtime_api::component::{CompiledModuleImpl, ComponentSource};
 use wasmos_runtime_api::core_imports::{CoreImportCtxImpl, CoreImportFn, CoreImports};
 use wasmos_runtime_api::RuntimeError;
 
-/// Phase 6.13 stub — WAMR SDK backend doesn't yet wrap a Caller
-/// equivalent for `CoreImportContext`, so this stub returns a
-/// clear error message for every guest-memory operation. Handlers
-/// that don't touch guest memory (the common case for the girder-
-/// runtime workload that motivated the WAMR adapter) are
-/// unaffected. A future session wires WAMR's memory-access API.
+/// Phase 6.13 stub for `CoreImportContext` on the WAMR SDK
+/// backend. Returns a clear, actionable error for every
+/// guest-memory operation.
+///
+/// # Why stubbed
+///
+/// wamrx 0.3's [`wamrx::Linker::define_func`] callback signature is
+/// `impl Fn(&[Val], &mut [Val])` — no caller / instance /
+/// exec-env parameter. There is no safe path from the callback
+/// body to the calling instance's memory. Two options both
+/// require substantial work:
+///
+///   1. **Fork or extend wamrx** to expose a `Caller`-equivalent
+///      that carries the calling instance handle. Cleanest;
+///      requires an upstream PR.
+///   2. **Drop to `wamrx-sys` FFI**: `wasm_runtime_get_module_inst
+///      (exec_env)` + `wasm_runtime_get_default_memory(inst)` +
+///      raw byte pointers. Reachable but unsafe, and reintroduces
+///      the C-level API wasmos deliberately hides behind the safe
+///      wamrx crate.
+///
+/// Handlers that DON'T touch guest memory (the common case for
+/// the girder-runtime workload the WAMR adapter serves) are
+/// unaffected — they take `_ctx` and continue to work.
+///
+/// # When to wire this up
+///
+/// A concrete WAMR-hosted workload asking for the guest-exports-
+/// memory pattern justifies whichever of (1) or (2) is cleanest
+/// at the time. Until such a workload exists, the stub keeps the
+/// abstraction consistent (every ctx method exists everywhere)
+/// with a clean failure mode at the seam.
 #[derive(Default)]
 struct WamrStubCoreImportCtx;
+
+fn wamr_stub_err(method: &'static str) -> RuntimeError {
+    RuntimeError::msg(format!(
+        "WAMR SDK adapter: CoreImportContext::{method} is not wired — wamrx 0.3's \
+         define_func callback has no caller-equivalent, so the calling instance's memory \
+         is unreachable from here. Use SharedMemoryImports for the girder pattern \
+         (host provides memory), or migrate to the wasmtime v48/edge adapter for the \
+         tvm-wasm pattern (guest exports memory). Fixing WAMR needs either a wamrx \
+         upstream extension or wamrx-sys FFI — see \
+         runtime/wamr/src/sdk.rs::WamrStubCoreImportCtx docs."
+    ))
+}
 
 impl CoreImportCtxImpl for WamrStubCoreImportCtx {
     fn guest_memory_read(
@@ -56,10 +94,7 @@ impl CoreImportCtxImpl for WamrStubCoreImportCtx {
         _offset: u64,
         _dest: &mut [u8],
     ) -> ::wasmos_runtime_api::RuntimeResult<()> {
-        Err(RuntimeError::msg(
-            "WAMR SDK adapter: CoreImportContext::guest_memory_read is not yet wired; \
-             use SharedMemoryImports for now, or migrate to the wasmtime v48/edge adapter",
-        ))
+        Err(wamr_stub_err("guest_memory_read"))
     }
     fn guest_memory_write(
         &mut self,
@@ -67,26 +102,38 @@ impl CoreImportCtxImpl for WamrStubCoreImportCtx {
         _offset: u64,
         _src: &[u8],
     ) -> ::wasmos_runtime_api::RuntimeResult<()> {
-        Err(RuntimeError::msg(
-            "WAMR SDK adapter: CoreImportContext::guest_memory_write is not yet wired",
-        ))
+        Err(wamr_stub_err("guest_memory_write"))
     }
     fn guest_memory_size(
         &mut self,
         _name: &str,
     ) -> ::wasmos_runtime_api::RuntimeResult<u64> {
-        Err(RuntimeError::msg(
-            "WAMR SDK adapter: CoreImportContext::guest_memory_size is not yet wired",
-        ))
+        Err(wamr_stub_err("guest_memory_size"))
     }
     fn guest_memory_grow(
         &mut self,
         _name: &str,
         _delta_pages: u64,
     ) -> ::wasmos_runtime_api::RuntimeResult<u64> {
-        Err(RuntimeError::msg(
-            "WAMR SDK adapter: CoreImportContext::guest_memory_grow is not yet wired",
-        ))
+        Err(wamr_stub_err("guest_memory_grow"))
+    }
+    fn with_guest_memory(
+        &mut self,
+        _name: &str,
+        _offset: u64,
+        _len: u64,
+        _f: &mut dyn FnMut(&[u8]) -> ::wasmos_runtime_api::RuntimeResult<()>,
+    ) -> ::wasmos_runtime_api::RuntimeResult<()> {
+        Err(wamr_stub_err("with_guest_memory"))
+    }
+    fn with_guest_memory_mut(
+        &mut self,
+        _name: &str,
+        _offset: u64,
+        _len: u64,
+        _f: &mut dyn FnMut(&mut [u8]) -> ::wasmos_runtime_api::RuntimeResult<()>,
+    ) -> ::wasmos_runtime_api::RuntimeResult<()> {
+        Err(wamr_stub_err("with_guest_memory_mut"))
     }
 }
 use wasmos_runtime_api::runtime::ModuleInstanceImpl;

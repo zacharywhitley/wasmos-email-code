@@ -133,4 +133,72 @@ where
             ))
         })
     }
+
+    fn with_guest_memory(
+        &mut self,
+        name: &str,
+        offset: u64,
+        len: u64,
+        f: &mut dyn FnMut(&[u8]) -> RuntimeResult<()>,
+    ) -> RuntimeResult<()> {
+        let mem = self.memory(name)?;
+        let src = mem.data(&*self.caller);
+        let start = usize::try_from(offset).map_err(|_| {
+            RuntimeError::msg(format!(
+                "CoreImportContext: offset {offset} exceeds usize on this target"
+            ))
+        })?;
+        let end_len = usize::try_from(len).map_err(|_| {
+            RuntimeError::msg(format!(
+                "CoreImportContext: len {len} exceeds usize on this target"
+            ))
+        })?;
+        let end = start.checked_add(end_len).ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "CoreImportContext: offset {offset} + len {len} overflows"
+            ))
+        })?;
+        if end > src.len() {
+            return Err(RuntimeError::msg(format!(
+                "CoreImportContext: with_guest_memory range {offset}..{end} exceeds \
+                 guest memory {name:?} size {}",
+                src.len(),
+            )));
+        }
+        f(&src[start..end])
+    }
+
+    fn with_guest_memory_mut(
+        &mut self,
+        name: &str,
+        offset: u64,
+        len: u64,
+        f: &mut dyn FnMut(&mut [u8]) -> RuntimeResult<()>,
+    ) -> RuntimeResult<()> {
+        let mem = self.memory(name)?;
+        let dest = mem.data_mut(&mut *self.caller);
+        let start = usize::try_from(offset).map_err(|_| {
+            RuntimeError::msg(format!(
+                "CoreImportContext: offset {offset} exceeds usize on this target"
+            ))
+        })?;
+        let end_len = usize::try_from(len).map_err(|_| {
+            RuntimeError::msg(format!(
+                "CoreImportContext: len {len} exceeds usize on this target"
+            ))
+        })?;
+        let end = start.checked_add(end_len).ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "CoreImportContext: offset {offset} + len {len} overflows"
+            ))
+        })?;
+        if end > dest.len() {
+            return Err(RuntimeError::msg(format!(
+                "CoreImportContext: with_guest_memory_mut range {offset}..{end} exceeds \
+                 guest memory {name:?} size {}",
+                dest.len(),
+            )));
+        }
+        f(&mut dest[start..end])
+    }
 }

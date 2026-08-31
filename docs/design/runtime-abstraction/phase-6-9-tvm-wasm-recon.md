@@ -374,15 +374,87 @@ every impl site.
 migration can proceed against `CoreImportContext` — the
 `guest_memory_read` / `guest_memory_write` methods replace
 `Caller::get_export("memory") + Memory::data + unsafe
-pointer arithmetic` at the tvm-wasm boundary. Perf discussion
-(vtable dispatch vs monomorphized closure) still applies —
-Phase 6.9.b benchmarks will show whether the ctx-mediated
-memcpy path is competitive with wasmtime's direct-pointer
-path. If not, the follow-up is either (i) a `read_into` /
-`write_from` variant that lets consumers pass their own
-buffer, or (ii) a `with_guest_memory_mut` callback form that
-gives zero-copy `&mut [u8]` access inside a closure. Both
-are additive; neither is Session 1's scope.
+pointer arithmetic` at the tvm-wasm boundary.
+
+## Session 2 — WAMR stub + perf follow-ups (2026-08-31)
+
+Two additions on top of Session 1:
+
+**Perf follow-ups: zero-copy variants landed.** Two new
+methods on `CoreImportCtxImpl` + mirror on
+`CoreImportContext`:
+
+```rust
+fn with_guest_memory(
+    &mut self, name: &str, offset: u64, len: u64,
+    f: &mut dyn FnMut(&[u8]) -> RuntimeResult<()>,
+) -> RuntimeResult<()>;
+fn with_guest_memory_mut(
+    &mut self, name: &str, offset: u64, len: u64,
+    f: &mut dyn FnMut(&mut [u8]) -> RuntimeResult<()>,
+) -> RuntimeResult<()>;
+```
+
+The callback pattern gives zero-copy `&[u8]` / `&mut [u8]`
+access into the guest's linear memory — the tvm-wasm hot
+path can build data DIRECTLY into the slice without an
+intermediate buffer + memcpy. Wasmtime v48 + edge adapters
+implement via `Memory::data` / `Memory::data_mut`; bounds-
+checked on start + len. Slice lifetime is scoped to the
+callback body (documented — subsequent wasm code may
+invalidate the backing memory).
+
+Test coverage: 2 new v48 tests
+(`with_guest_memory_mut_writes_zero_copy` — 0xA5A5A5A5 fill,
+`with_guest_memory_reads_without_alloc` — sum-of-bytes read),
+both green. Full 5-test v48 companion suite.
+
+Recon perf-question resolution: with the zero-copy variant
+available, the tvm-wasm migration can start on the memcpy
+path (`guest_memory_read` / `_write`) for simplicity and
+switch specific hot handlers to the callback form if 6.9.b
+benchmarks show it matters. No wasmos-side monomorphization
+needed today — that's a further-off follow-up if the
+callback form still isn't competitive.
+
+**WAMR stub kept, docs improved.** wamrx 0.3's
+`Linker::define_func` callback signature is
+`impl Fn(&[Val], &mut [Val])` with no caller / instance /
+exec-env parameter. Reaching the calling instance's memory
+from a host callback requires either a wamrx upstream
+extension (adding a `Caller` type) or dropping to
+`wamrx-sys` FFI (`wasm_runtime_get_module_inst(exec_env)`
++ raw byte pointers — reintroduces the C-level API wasmos
+deliberately hides behind wamrx). Neither is session-
+appropriate.
+
+The WAMR stub now implements all six `CoreImportCtxImpl`
+methods (including the two new zero-copy variants) with a
+single `wamr_stub_err(method)` factory producing a clear,
+actionable message:
+> WAMR SDK adapter: CoreImportContext::{method} is not
+> wired — wamrx 0.3's define_func callback has no
+> caller-equivalent, so the calling instance's memory is
+> unreachable from here. Use SharedMemoryImports for the
+> girder pattern (host provides memory), or migrate to
+> the wasmtime v48/edge adapter for the tvm-wasm pattern
+> (guest exports memory). Fixing WAMR needs either a wamrx
+> upstream extension or wamrx-sys FFI — see
+> runtime/wamr/src/sdk.rs::WamrStubCoreImportCtx docs.
+
+Consumers get the same abstraction shape everywhere (every
+adapter implements every ctx method); the WAMR adapter is
+honest about what's not wired.
+
+**Follow-ups deferred pending a concrete workload:**
+- WAMR-side memory wiring — either wamrx upstream extension
+  or wamrx-sys FFI. Small in scope once a WAMR-hosted
+  workload asks. Non-blocking today (SharedMemoryImports
+  covers the WAMR use cases we know about).
+- Perf-hot-path monomorphization
+  (`CoreImports::register_static<F>`) — only worth landing
+  if Phase 6.9.b benchmarks on the zero-copy callback path
+  STILL show a meaningful regression.
 
 ## Decision
 

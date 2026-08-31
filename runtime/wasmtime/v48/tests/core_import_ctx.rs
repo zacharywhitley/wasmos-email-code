@@ -198,6 +198,147 @@ async fn missing_guest_memory_errors_cleanly() {
     let _err = instance.call_function("run", &[]).await.expect_err("must error");
 }
 
+/// Phase 6.13 perf follow-up — `with_guest_memory_mut` gives
+/// zero-copy `&mut [u8]` access into guest memory. Consumers on
+/// perf-hot paths (tvm-wasm's raw_linker) build data directly
+/// into the slice without an intermediate buffer + memcpy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_guest_memory_mut_writes_zero_copy() {
+    // Guest imports env::fill_at(offset, len) — host writes `len`
+    // bytes of value `0xA5` starting at `offset` directly into
+    // guest memory (no intermediate buffer). Guest returns the
+    // first 4 bytes as a u32 to verify the write landed.
+    let wat = r#"
+        (module
+          (import "env" "fill_at" (func $fill (param i32 i32)))
+          (memory (export "memory") 1)
+          (func (export "run") (result i32)
+            i32.const 16
+            i32.const 4
+            call $fill
+            i32.const 16
+            i32.load))
+    "#;
+    let wasm: Vec<u8> = wat::parse_str(wat).expect("wat");
+    let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("runtime");
+    let compiled = rt
+        .compile_module(
+            ComponentSource::Bytes { bytes: Bytes::from(wasm), name: None },
+            CompileOptions::default(),
+        )
+        .await
+        .expect("compile");
+
+    struct FillAt;
+    #[async_trait]
+    impl CoreImportFn for FillAt {
+        async fn call(
+            &self,
+            ctx: &mut CoreImportContext<'_>,
+            args: Vec<CoreValue>,
+        ) -> RuntimeResult<Vec<CoreValue>> {
+            let (offset, len) = match args.as_slice() {
+                [CoreValue::I32(o), CoreValue::I32(l)] => (*o, *l),
+                other => {
+                    return Err(RuntimeError::msg(format!(
+                        "fill_at: expected [I32, I32], got {other:?}"
+                    )));
+                }
+            };
+            ctx.with_guest_memory_mut("memory", offset as u64, len as u64, &mut |slice| {
+                for byte in slice.iter_mut() {
+                    *byte = 0xA5;
+                }
+                Ok(())
+            })?;
+            Ok(vec![])
+        }
+    }
+
+    let core_imports =
+        CoreImports::new().register("env", "fill_at", Arc::new(FillAt) as Arc<dyn CoreImportFn>);
+    let mut execution_ctx = ExecutionContext::new();
+    execution_ctx.core_imports = core_imports;
+    let mut instance = rt
+        .instantiate_module(&compiled, execution_ctx)
+        .await
+        .expect("instantiate");
+    let out = instance.call_function("run", &[]).await.expect("run");
+    // 4 bytes of 0xA5 little-endian = 0xA5A5A5A5
+    assert_eq!(out, vec![CoreValue::I32(0xA5A5_A5A5_u32 as i32)]);
+}
+
+/// Zero-copy READ variant — `with_guest_memory` reads a slice
+/// without allocating a `Vec<u8>` at the ctx boundary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_guest_memory_reads_without_alloc() {
+    // Guest sets bytes 0..4 to 0xCAFEBABE-le, then calls
+    // env::sum_bytes(0, 4) which reads them out and returns the
+    // sum as i32. Verifies the callback's borrow of the slice
+    // reaches the guest's actual memory bytes.
+    let wat = r#"
+        (module
+          (import "env" "sum_bytes" (func $sum (param i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (func (export "run") (result i32)
+            i32.const 0
+            i32.const 0xCAFEBABE
+            i32.store
+            i32.const 0
+            i32.const 4
+            call $sum))
+    "#;
+    let wasm: Vec<u8> = wat::parse_str(wat).expect("wat");
+    let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("runtime");
+    let compiled = rt
+        .compile_module(
+            ComponentSource::Bytes { bytes: Bytes::from(wasm), name: None },
+            CompileOptions::default(),
+        )
+        .await
+        .expect("compile");
+
+    struct SumBytes;
+    #[async_trait]
+    impl CoreImportFn for SumBytes {
+        async fn call(
+            &self,
+            ctx: &mut CoreImportContext<'_>,
+            args: Vec<CoreValue>,
+        ) -> RuntimeResult<Vec<CoreValue>> {
+            let (offset, len) = match args.as_slice() {
+                [CoreValue::I32(o), CoreValue::I32(l)] => (*o, *l),
+                other => {
+                    return Err(RuntimeError::msg(format!(
+                        "sum_bytes: expected [I32, I32], got {other:?}"
+                    )));
+                }
+            };
+            let mut sum: i32 = 0;
+            ctx.with_guest_memory("memory", offset as u64, len as u64, &mut |slice| {
+                for b in slice {
+                    sum = sum.wrapping_add(*b as i32);
+                }
+                Ok(())
+            })?;
+            Ok(vec![CoreValue::I32(sum)])
+        }
+    }
+
+    let core_imports = CoreImports::new()
+        .register("env", "sum_bytes", Arc::new(SumBytes) as Arc<dyn CoreImportFn>);
+    let mut execution_ctx = ExecutionContext::new();
+    execution_ctx.core_imports = core_imports;
+    let mut instance = rt
+        .instantiate_module(&compiled, execution_ctx)
+        .await
+        .expect("instantiate");
+    let out = instance.call_function("run", &[]).await.expect("run");
+    // 0xCAFEBABE little-endian = [0xBE, 0xBA, 0xFE, 0xCA]
+    // Sum = 0xBE + 0xBA + 0xFE + 0xCA = 190 + 186 + 254 + 202 = 832
+    assert_eq!(out, vec![CoreValue::I32(832)]);
+}
+
 /// The ctx supplies guest_memory_size — verify it returns bytes
 /// (not pages) and matches the declared 1-page (65536-byte) memory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
