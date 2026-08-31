@@ -1281,6 +1281,12 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
   //   a suspension on the wasm stack. The retPtr write happens AFTER the
   //   Promise settles so we re-view guest memory then in case a nested
   //   host operation grew it in the meantime.
+  // Per-boot router registry. `driver.registerRouter(...)` writes
+  // here; embedderCallbacks["host-call"] reads. Two concurrent
+  // bootRuntimeGuest calls used to share cb's module-scope Map and
+  // clobber each other's provider-handle → router mappings; this
+  // gives each boot its own private table.
+  const routerRegistry = cb.createRouterRegistry();
   const embedderCallbacks = {};
   if (jspi) {
     const hostCallAsync = async (providerHandle, funcIdx, argsPtr, argsLen, retPtr) => {
@@ -1288,7 +1294,7 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
       const savedScratch = scratchHooks.get();
       try {
         const argBytes = mem.readBytes(argsPtr, argsLen >>> 0);
-        const value = await cb.hostCall(providerHandle >>> 0, funcIdx >>> 0, argBytes);
+        const value = await routerRegistry.hostCall(providerHandle >>> 0, funcIdx >>> 0, argBytes);
         const src = value instanceof Uint8Array ? value : new Uint8Array(value ?? 0);
         // Copy into guest FIRST (may grow memory), then write disc + ptr/len
         // using a fresh DataView so the writes land in the current buffer.
@@ -1318,7 +1324,7 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     embedderCallbacks["host-call"] = (providerHandle, funcIdx, argsPtr, argsLen, retPtr) => {
       writeResultListU8OrString(mem, retPtr, () => {
         const argBytes = mem.readBytes(argsPtr, argsLen >>> 0);
-        return cb.hostCall(providerHandle >>> 0, funcIdx >>> 0, argBytes);
+        return routerRegistry.hostCall(providerHandle >>> 0, funcIdx >>> 0, argBytes);
       });
     };
     embedderCallbacks["host-call-v2"] = embedderCallbacks["host-call"];
@@ -1626,7 +1632,7 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     }
   }
 
-  const driver = new RuntimeGuestDriver(ex, mem, { jspi, transport: t });
+  const driver = new RuntimeGuestDriver(ex, mem, { jspi, transport: t, routerRegistry });
   const bundle = {
     module,
     instance,
@@ -1922,7 +1928,7 @@ export class RuntimeGuestError extends Error {
 }
 
 class RuntimeGuestDriver {
-  constructor(ex, mem, { jspi = false, transport = null } = {}) {
+  constructor(ex, mem, { jspi = false, transport = null, routerRegistry = null } = {}) {
     const need = [
       "wasmcm_alloc",
       "wasmcm_free",
@@ -1947,6 +1953,15 @@ class RuntimeGuestDriver {
     // stay isolated. Falls back to a no-op sentinel if a caller ever
     // constructs a driver without `bootRuntimeGuest` (test paths).
     this.transport = transport;
+    // Per-driver router registry — private Map<providerHandle, router>
+    // scoped to this boot. Two concurrent `bootRuntimeGuest` calls
+    // used to share `cb.registerRouter` / `cb.hostCall`'s module-
+    // scope Map, so their per-instance provider-handle spaces (both
+    // starting at 1) clobbered each other. The per-boot registry
+    // fixes that; falls back to the module-scope singleton for
+    // callers that skip `bootRuntimeGuest` (e.g. tests instantiating
+    // a driver directly).
+    this._routerRegistry = routerRegistry ?? cb;
     // In JSPI mode, the two entry exports that may re-enter the host
     // (through embedder-callbacks::host-call) get wrapped in
     // `WebAssembly.promising`. Everything else on the raw C-ABI is
@@ -2134,7 +2149,7 @@ class RuntimeGuestDriver {
    * @param {(funcIdx: number, args: Uint8Array) => Uint8Array | Promise<Uint8Array>} router
    */
   registerRouter(providerHandle, router) {
-    cb.registerRouter(providerHandle, router);
+    this._routerRegistry.registerRouter(providerHandle, router);
   }
 
   /**

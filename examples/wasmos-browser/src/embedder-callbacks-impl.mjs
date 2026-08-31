@@ -24,34 +24,70 @@
 // Router callbacks are keyed on `providerHandle`. The harness binds
 // them before it drives `RuntimeInstance.instantiate`. If a call
 // arrives before its provider is bound we surface a string error.
+//
+// Per-boot isolation: `createRouterRegistry()` returns a fresh
+// `{ registerRouter, hostCall, clearRouters }` triple bound to a
+// private Map. `bootRuntimeGuest` allocates one per boot and
+// wires it into the transport's embedder-callbacks bag, so two
+// concurrent boots never share a router lookup table -- prior
+// behaviour let one boot's `registerRouter(handle=1, ...)` clobber
+// another boot's handler at the same numeric id (each runtime-
+// guest instance mints its own handle space starting at 1).
+//
+// The module-scope re-exports below keep the pre-factory API
+// alive for callers that binds `registerRouter` directly (not via
+// `driver.registerRouter`). Those callers accept the shared-map
+// semantics they were already living with; new callers should
+// prefer `driver.registerRouter` which routes through the
+// per-boot registry.
 
 const HOST_VT_U64 = 8; // `codec` frame tag for u64 — matches
 // wasmcm-runtime-guest's `codec::TAG_U64`. Distinct from the value-frame
 // tags in transport-impl.mjs (which use HOST_VT_I64=1); the codec speaks
 // its own tagged wire that mirrors ComponentValue::U64.
 
-const routers = new Map();
-
 /**
- * Register a router for a provider handle. Callback signature:
- *   (funcIdx: number, args: Uint8Array) => Uint8Array | throws string
+ * Build a fresh `{ registerRouter, hostCall, clearRouters }`
+ * triple over a private `Map<providerHandle, router>`. Each
+ * `bootRuntimeGuest` allocates one; the returned `hostCall` is
+ * wired into that boot's `embedderCallbacks["host-call"]` slot so
+ * incoming host-calls only see providers this boot registered.
+ *
+ * Callers that want isolation without going through the driver
+ * (edge case: registering routers on a specific transport but
+ * from code that already has a direct handle to the transport)
+ * can construct one directly and pass its `hostCall` to
+ * `createTransport({ hostCall })` (once transport-impl gains that
+ * knob) or hand its `registerRouter` to their own registration
+ * layer.
  */
-export function registerRouter(providerHandle, router) {
-  routers.set(providerHandle >>> 0, router);
+export function createRouterRegistry() {
+  const routers = new Map();
+  return {
+    registerRouter(providerHandle, router) {
+      routers.set(providerHandle >>> 0, router);
+    },
+    clearRouters() {
+      routers.clear();
+    },
+    hostCall(providerHandle, funcIdx, args) {
+      const router = routers.get(providerHandle >>> 0);
+      if (!router) {
+        throw `no ProviderRouter registered for providerHandle=${providerHandle}`;
+      }
+      return router(funcIdx >>> 0, args instanceof Uint8Array ? args : new Uint8Array(args));
+    },
+  };
 }
 
-export function clearRouters() {
-  routers.clear();
-}
-
-export function hostCall(providerHandle, funcIdx, args) {
-  const router = routers.get(providerHandle >>> 0);
-  if (!router) {
-    // Match the Rust CM lane's `no ProviderRouter registered` message.
-    throw `no ProviderRouter registered for providerHandle=${providerHandle}`;
-  }
-  return router(funcIdx >>> 0, args instanceof Uint8Array ? args : new Uint8Array(args));
-}
+// Back-compat: the pre-factory module-scope registry stays exported
+// verbatim so existing callers keep working. New consumers should
+// prefer `driver.registerRouter` (per-boot isolation) or hold their
+// own `createRouterRegistry()` return value.
+const _defaultRegistry = createRouterRegistry();
+export const registerRouter = _defaultRegistry.registerRouter;
+export const clearRouters   = _defaultRegistry.clearRouters;
+export const hostCall       = _defaultRegistry.hostCall;
 
 /**
  * Encode `[u32 total_bytes | u32 count | u32 tag | u64 payload]` = 20 bytes.
