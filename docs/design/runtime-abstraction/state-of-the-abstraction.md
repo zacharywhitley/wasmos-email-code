@@ -444,7 +444,7 @@ dissolves once wasmos publishes to crates.io.
 
 - **Ducklink's `ExtensionStoreState`** (Phase 6.2.d.2) — the
   production extension loader. 27 Host trait impls total;
-  **21 landed 2026-08-31** on ducklink main across eight
+  **25 landed 2026-08-31** on ducklink main across twelve
   sub-sessions in one execution arc:
   - `-a` (`b85c1426`): LifecycleHost — first proof of pattern
     via `#[host_iface(sync)]`.
@@ -463,25 +463,39 @@ dissolves once wasmos publishes to crates.io.
   - `-f` (`49710144`): secret — SecretParam mirror, 2 methods.
   - `-g/h` (`1bc91ff4`): macro_ext, types_ext, files. New
     mirrors DetectionMode/ReplacementScan/CopyHandler +
-    lookup_table_handle_name accessor for the files handle
-    resolution.
+    lookup_table_handle_name accessor.
+  - `-i` (`f0133993`): arrow_ext + shared LogicalType/
+    DecimalShape/Columndef mirrors (23-arm WitVariant
+    covering the WIT logicaltype variant; unblocks 4
+    downstream interfaces).
+  - `-j` (`11e4143b`): table_stream + shared Funcarg mirror
+    (reused by runtime_ext + parts of runtime).
+  - `-k` (`3f3c4930`): runtime_ext + Funcflags/Funcopts/
+    NullHandling mirrors.
+  - `-l` (`3ddfddcc`): catalog PARTIAL — register_logical_type
+    + register_macro fully migrated; register_cast returns
+    stub error pending Resource<T> integration. New mirrors:
+    CatalogLogicalType (distinct from types::LogicalType),
+    CastKind, CastSpec, MacroDef.
 
   Enabled by a coordinated rev-alignment step landed same day
   on datalink (`7582f1d`) + ducklink (`7a1fa9e9`) — all 7
   wasmos + datalink git-rev pins across the two repos unified.
 
-  **Remaining: 6 interfaces** clustered around two shared
-  blockers:
-  - **LogicalType (WitVariant, 20+ arms including
-    `decimal(decimalshape)` tuple payload)** — landing this
-    mirror unblocks `arrow_ext`, `table_stream`,
-    `runtime_ext`, and much of `runtime`. Own focused session.
-  - **`Resource<T>` marshaling via `HostCallContext::
-    new_typed_resource` + `#[wit_ctx]`** — needed by
-    `catalog` (Resource<CastCallback>), `file_lock`
-    (Resource<LockHandle> + destructor), and `runtime` /
-    `runtime_ext` (pervasive Resource<T>). `runtime` alone
-    is 500+ lines and its own multi-session sub-arc.
+  **Remaining: 2 interfaces** (both Resource<T>-heavy) + 1
+  method (catalog::register_cast) — all clustered on the
+  single remaining shared blocker:
+  - **Resource<T> integration** via `HostCallContext::
+    new_typed_resource` (returns) + `typed_resource_rep`
+    (args) + `#[wit_ctx]` routing. Needed by:
+    - `catalog::register_cast` (Resource<CastCallback> arg)
+    - `file_lock` (Resource<LockHandle> return + destructor)
+    - `runtime` (500+ lines, pervasive Resource<T> —
+      essentially its own multi-session sub-arc)
+
+  Phase 6.2.d.2-m is the natural coordinated session:
+  promote catalog::register_cast from stub, land file_lock,
+  and start on runtime.
 
   Stateful integration tests still deferred pending an
   `ExtensionStoreState` fixture (WasiCtx + ExtensionServices
