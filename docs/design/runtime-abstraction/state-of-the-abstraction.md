@@ -414,6 +414,31 @@ dissolves once wasmos publishes to crates.io.
   path and belong to future sessions. See
   `phase-6-9-tvm-wasm-recon.md` §Sessions 1-4 for detail +
   `tvm-wasm/docs/wasmos-overhead.md` for the numbers table.
+- **`sqlink-host`** (Phase 6.2.e, 6 sessions, 2026-08-31) —
+  full migration COMPLETE. New `crate::wasmos_imports` module
+  covers all 6 wit-bindgen Host interfaces (compression, dns,
+  wal_frames, http, s3_base, extension_loader). Composite
+  `install_sqlink_imports(imports, dns_policy, http_policy,
+  s3_granted)` registers all six. Established the design-tier
+  ladder for state capture:
+    - Stateless (compression, wal_frames, extension_loader)
+    - `Arc<Option<Policy>>` for read-only Clone-shaped policy
+      fields (dns, http)
+    - Copy field capture (s3_granted: bool for s3_base) —
+      simplest possible
+    - No `Arc<Mutex<State>>` wraps needed (unlike Phase 6.2.d.2's
+      SharedExtensionState) because sqlink's ProviderState
+      never mutates the relevant fields after construction.
+  Additive alongside the existing wit-bindgen path; wiring the
+  wasmos install path into sqlink's actual load flow is Phase
+  6.2.e-b follow-up work. Coordination sidestep: only pulled
+  wasmos-runtime-api (no datalink coupling, no wasmtime
+  version force), so sqlink's 46.0.1 + component-model-async
+  pin and its `d1e5984`/`9a150a4` datalink pins stayed intact
+  — no rev-alignment needed for the whole arc. Commits:
+  compression `981c878c`, dns `ba930b31`, wal_frames
+  `e1cf2bea`, http `4ddc97c6`, s3_base `d62df513`,
+  extension_loader `c612a4a7`.
 
 ### Not migrated — unblocked, awaiting consumer-team schedule
 
@@ -475,77 +500,6 @@ dissolves once wasmos publishes to crates.io.
   pattern needed). Additive alongside the existing wit-bindgen
   path. Behavior tests deferred to Phase 6.2.d.3-b pending a
   live `CoreExecution` fixture.
-- **`sqlink-host`** (Phase 6.2.e) — largest consumer by usage
-  volume; heavy async flavour use. Uses its own path through
-  `datalink-dynlink` v0.1.x today. Would use
-  `datalink-dynlink-wasmos` once migrated. **First slice
-  landed 2026-08-31** on sqlink main (`981c878c`): new
-  `crate::wasmos_imports` module with `CompressionHost` — 4
-  async fns (compress, decompress, compress_dict,
-  decompress_dict) via `#[host_iface]` +
-  `install_compression_imports` + composite
-  `install_sqlink_imports` fn. Additive alongside the existing
-  wit-bindgen path.
-
-  **Coordination note**: sqlink's wasmtime pin (46.0.1, uses
-  `component-model-async`) does NOT match ducklink's (48.0.0)
-  and sqlink's datalink revs (`d1e5984` / `9a150a4`) don't
-  match ducklink's (`7582f1d`). The compression slice sidesteps
-  this by pulling ONLY `wasmos-runtime-api` (which has no
-  datalink coupling and doesn't force a wasmtime version) —
-  the "three coordination breaks" rev discipline only bites
-  when a shared TYPE crosses the sqlink boundary, and it
-  doesn't here.
-
-  **Second slice landed same session** (`ba930b31`): `DnsHost`
-  covers `sqlite:extension/dns.resolve` with `RecordType`
-  (WitVariant, 9 unit + 1 tuple arms) + `DnsError` (WitVariant,
-  mixed) mirrors + to_bindgen/from_bindgen converters. Captures
-  `Arc<Option<DnsPolicy>>` — read-only, so no Mutex + no
-  ProviderState wrap. Cleaner than the SharedExtensionState
-  pattern from Phase 6.2.d.2; enabled by DnsPolicy's Clone
-  derive + the fact that ProviderState never mutates
-  `dns_policy` after construction.
-
-  **Third slice landed same session** (`e1cf2bea`): `WalFramesHost`
-  covers `sqlite:extension/wal_frames` (2 async fns:
-  get-wal-header, read-frames). Stateless deny-by-default per
-  the wit-bindgen counterpart's `wal_perm_err`. Adds
-  `SqliteError` (WitRecord) mirror — reusable by s3-base
-  slice. Constructs the error inline (hardcoded SQLITE_PERM=3)
-  rather than delegating to the private `crate::wal_perm_err`
-  — keeps the coexistence module free of libsqlite3_sys deps.
-
-  **Fourth slice landed same session** (`4ddc97c6`): `HttpHost`
-  covers `sqlite:extension/http.handle`. Adds 6 mirror types
-  (Method/Scheme WitVariant with mixed unit+tuple arms;
-  Field type alias for `(String, Vec<u8>)`; Request/Response
-  WitRecord; HttpError WitVariant) + bidirectional converters
-  bridging wit-bindgen and wasmos-native representations.
-  Captures `Arc<Option<HttpPolicy>>` following the DnsHost
-  pattern. Delegates to `crate::net_http_handle`.
-
-  **Fifth slice landed same session** (`d62df513`): `S3BaseHost`
-  covers `sqlite:extension/s3_base` — the biggest slice by
-  mirror-type count. 12 new types: `S3Error` variant + 11
-  records (S3Credentials, S3EndpointConfig, S3ObjectMetadata,
-  S3ObjectInfo, S3GetObjectOptions/Output, S3PutObjectOptions/
-  Output, S3ListObjectsOptions/Output, S3HeadObjectOutput).
-  6 handler methods (get/put/delete/head/list/copy) each
-  check `s3_granted` (deny-by-default fail-closed), feature-
-  gate through `dispatch_*` helpers between
-  `crate::s3_resident::op_*` (default) and `crate::s3::op_*`
-  (native-s3 feature). Captures just `s3_granted: bool` (Copy)
-  — simplest state pattern in the arc, no Arc/Mutex needed.
-
-  **5/6 sqlink interfaces migrated — effectively COMPLETE.**
-  Every production `sqlite:extension` host interface sqlink
-  implements is now available on the wasmos install path.
-
-  **Remaining: 1 interface** — extension-loader (test stub on
-  `RunLoaderStub` with 4+ methods on Manifest / LoaderError /
-  DotCommandResult record types); test-scaffolding, not a
-  production interface, likely defer indefinitely.
 - **`girder-runtime`** — all wasmos-side primitives landed at
   Phase 6.5.a-d. Consumer refactor per Phase 4.6.a G2
   disposition + the girder team's schedule. Migration guide at
