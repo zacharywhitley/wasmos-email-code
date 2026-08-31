@@ -101,7 +101,7 @@
 //!   callers pass handles back. Requires `[resource-new]` /
 //!   `[resource-rep]` intrinsic wiring at export boundaries — Phase 2f.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -4037,6 +4037,106 @@ fn populate_core_import_provenance(
     }
     wiring.core_import_provenance = out;
     Ok(())
+}
+
+// ============================================================
+//  PR 4 Phase A (batch 65) — inverse map: WIT-import → consuming
+//  core-instances.
+//
+//  Consumes `Wiring::core_import_provenance` (already populated by
+//  `populate_core_import_provenance`) and returns the reverse fan-out:
+//
+//    (wit_ns, wit_fn_name)  →  { (scope_path, local_core_inst_idx), … }
+//
+//  Foundation for PR 4 (per-instance driver map). Downstream batches:
+//
+//   * Batch 66 (Phase B) — `SuspendSite::LocalDriverAt(u32)` enum
+//     variant + wrap-site wiring at the 7 transpile sites; each site
+//     resolves the consuming ci via this map.
+//   * Batch 67 (Phase C) — rewrite `_driver` façade as
+//     `_drivers[<consuming_i>]` + emit the `const _driver = _drivers[
+//     <primary>];` alias; lift the temporary bail at `:5473`.
+//   * Batch 68 (Phase D) — multi-consumer fail-loud bail (Option A per
+//     sub-scout §7 D1) reads this map's `BTreeSet.len() > 1` slots as
+//     the trigger for a fixture-hint refusal.
+//
+//  This batch is emit-inert — no bail changes, no wrap-site changes.
+//  The function is not called from `emit_with_options` yet; batches
+//  66-68 wire it in as they consume the map.
+//
+//  Authorities:
+//   * `docs/design-async-phase-b-pr4-per-instance-driver-map-scout.md`
+//     §5.3 — inverse-pass concept + `~40-80 lines` upper bound.
+//   * `docs/design-async-phase-b-pr4-subscout-multi-consumer.md` §7 +
+//     §8.1 — locks D1 (fail-loud), D5 (alias), and the "~30-40 lines
+//     Rust + ~15-20 test lines" refined effort.
+//   * `docs/design-async-phase-b.md` §"Instance binding — driver map"
+//     `:662-777` — design authority (2026-08-20 amendment at :695-755
+//     is the live spec).
+//
+//  Set semantics: values are `BTreeSet<(Vec<u32>, u32)>` so the
+//  fan-out is deterministic (sorted by scope-path lex-order, then by
+//  local ci) and multi-consumer detection is a cheap `.len() > 1`.
+//  Multi-activation of a single wire (same `(scope, local_ci)`
+//  reaching two distinct WIT surfaces) fans OUT into two distinct
+//  KEYS in the returned map — the union-across-activations invariant
+//  from Step 7 of `resolve_core_import_walk` is preserved by iterating
+//  every candidate in the forward map's `BTreeSet` value.
+//
+//  Empty-input fixtures (`core_import_provenance` = 0 entries) return
+//  an empty `BTreeMap`; callers must treat "no entry" as
+//  "no consumer" (batch 66's wrap sites fall through to
+//  `SuspendSite::Legacy` in that case per sub-scout §7.1).
+// ============================================================
+
+/// PR 4 Phase A — build the inverse of `Wiring::core_import_provenance`.
+///
+/// The forward map is keyed by
+/// `(scope_path, local_core_inst_idx, imp_mod, imp_field)` and valued
+/// at `BTreeSet<(wit_ns, wit_fn_name)>`. This function iterates every
+/// entry and its candidate WIT surfaces once, accumulating into a
+/// `BTreeMap` keyed by `(wit_ns, wit_fn_name)` and valued at
+/// `BTreeSet<(scope_path, local_core_inst_idx)>` — the set of core
+/// instances that consume that WIT import somewhere along their wire.
+///
+/// Cost: O(N) over `core_import_provenance` entries; `BTreeMap` +
+/// `BTreeSet` overhead only. Runs after
+/// `populate_core_import_provenance` (or against any pre-populated
+/// `Wiring`); does not touch `Wiring` itself — the returned map is
+/// caller-owned so the pass composes cleanly with future callers that
+/// need a specialised view (e.g. filtered to just async-imports-matched
+/// WIT surfaces).
+///
+/// Downstream (batches 66-68) reads:
+///   * `map.get(&(ns, fn_name))` — direct-index lookup at a wrap site;
+///     `None` → no consumer, fall through to `SuspendSite::Legacy`.
+///   * `set.len() == 1` — single consumer, emit
+///     `SuspendSite::LocalDriverAt(<i>)` (or the primary-alias form
+///     `SuspendSite::LocalDriver` when the consumer is the primary).
+///   * `set.len() > 1` — multi-consumer, batch 68 raises a fail-loud
+///     bail (Option A per sub-scout §7 D1); zero real-world impact
+///     against the current fixture corpus per sub-scout §3.1.
+///
+/// `#[allow(dead_code)]` — batch 65 lands the pass; batches 66-68
+/// wire it into `SuspendSite::LocalDriverAt` resolution + the
+/// multi-consumer bail. `cargo test` witnesses in
+/// `wit_import_consumers_tests` (below) exercise the function under
+/// the test profile, so the annotation targets `cargo build` only.
+#[allow(dead_code)]
+fn populate_wit_import_consumers(
+    wiring: &Wiring,
+) -> BTreeMap<(String, String), BTreeSet<(Vec<u32>, u32)>> {
+    let mut out: BTreeMap<(String, String), BTreeSet<(Vec<u32>, u32)>> = BTreeMap::new();
+    for ((scope_path, local_ci, _imp_mod, _imp_field), wit_hits) in
+        wiring.core_import_provenance.iter()
+    {
+        for wit_key in wit_hits.iter() {
+            out.entry(wit_key.clone())
+                .or_default()
+                .insert((scope_path.clone(), *local_ci));
+        }
+    }
+    out
 }
 
 /// Re-parse a core module's top-level ImportSection and return a
@@ -11208,5 +11308,151 @@ mod activation_id_tests {
         assert_eq!(plural[0].0, singular_scope);
         assert_eq!(plural[0].1.nested_path, singular_rec.nested_path);
         assert_eq!(plural[0].1.activation_id, singular_rec.activation_id);
+    }
+}
+
+// PR 4 Phase A (batch 65) — witnesses for `populate_wit_import_consumers`.
+// Locks the inverse-map's shape + set-semantics so batches 66-68 can
+// consume the pass without re-deriving invariants:
+//
+//   * single-consumer entries → `BTreeSet.len() == 1`
+//     (feeds `SuspendSite::LocalDriverAt(<i>)` at wrap sites);
+//   * multi-consumer entries → `BTreeSet.len() > 1`
+//     (feeds batch 68's fail-loud bail under Option A per sub-scout
+//     §7 D1);
+//   * union-across-activations preserved — a forward entry whose
+//     value has two candidate WIT surfaces fans out into two distinct
+//     KEYS in the inverse map;
+//   * absent entries → `map.get(...) == None`
+//     (batch 66's wrap sites fall through to `SuspendSite::Legacy`);
+//   * stability — two identical wirings produce identical maps
+//     (guaranteed by `BTreeMap` + `BTreeSet` ordering).
+//
+// Uses synthetic `Wiring::default()` construction rather than a wasm
+// fixture: the inverse pass is `core_import_provenance`-shape-driven
+// only, so a hand-populated forward map is the minimal-blast-radius
+// witness. Fixture-based coverage arrives in batch 68's multi-consumer
+// bail witness (§8.1) once the enum + wrap-site plumbing is live.
+#[cfg(test)]
+mod wit_import_consumers_tests {
+    use super::*;
+
+    fn ns_fn(ns: &str, fn_name: &str) -> (String, String) {
+        (ns.to_string(), fn_name.to_string())
+    }
+
+    fn fwd_key(
+        scope: &[u32],
+        local_ci: u32,
+        imp_mod: &str,
+        imp_field: &str,
+    ) -> (Vec<u32>, u32, String, String) {
+        (
+            scope.to_vec(),
+            local_ci,
+            imp_mod.to_string(),
+            imp_field.to_string(),
+        )
+    }
+
+    fn one_hit(ns: &str, fn_name: &str) -> BTreeSet<(String, String)> {
+        let mut s = BTreeSet::new();
+        s.insert(ns_fn(ns, fn_name));
+        s
+    }
+
+    #[test]
+    fn p3_c_batch65_populate_wit_import_consumers_returns_inverse_map() {
+        let mut wiring = Wiring::default();
+        // Entry 1: wire `env.log` at scope root / local ci 0 →
+        // WIT surface `$root::log-i32`. Single consumer.
+        wiring.core_import_provenance.insert(
+            fwd_key(&[], 0, "env", "log"),
+            one_hit("$root", "log-i32"),
+        );
+        // Entry 2: wire `env.log` at scope [0] / local ci 0 →
+        // same WIT surface `$root::log-i32`. Second consumer of the
+        // same WIT import — multi-consumer case.
+        wiring.core_import_provenance.insert(
+            fwd_key(&[0], 0, "env", "log"),
+            one_hit("$root", "log-i32"),
+        );
+        // Entry 3: wire `wasi:io/streams@0.2.3.[method]drop-input-stream`
+        // at scope [1] / local ci 2 → its own WIT surface. Single
+        // consumer, distinct WIT key.
+        wiring.core_import_provenance.insert(
+            fwd_key(
+                &[1],
+                2,
+                "wasi:io/streams@0.2.3",
+                "[method]drop-input-stream",
+            ),
+            one_hit("wasi:io/streams@0.2.3", "[method]drop-input-stream"),
+        );
+        // Entry 4: multi-activation forward entry — one wire, two
+        // candidate WIT surfaces (Step 7 union). Fans OUT into two
+        // KEYS in the inverse map; must not collapse.
+        let mut multi_hits = BTreeSet::new();
+        multi_hits.insert(ns_fn("$root", "sync-log"));
+        multi_hits.insert(ns_fn("$root", "async-log"));
+        wiring.core_import_provenance.insert(
+            fwd_key(&[2], 3, "env", "multilog"),
+            multi_hits,
+        );
+
+        let inverse = populate_wit_import_consumers(&wiring);
+
+        // Multi-consumer WIT surface: `$root::log-i32` reached by both
+        // (root, ci 0) and ([0], ci 0). Assert both are present +
+        // set len == 2.
+        let log_consumers = inverse
+            .get(&ns_fn("$root", "log-i32"))
+            .expect("$root::log-i32 must have consumers");
+        assert_eq!(
+            log_consumers.len(),
+            2,
+            "expected 2 consumers of $root::log-i32, got {log_consumers:?}"
+        );
+        assert!(log_consumers.contains(&(vec![], 0u32)));
+        assert!(log_consumers.contains(&(vec![0u32], 0u32)));
+
+        // Single-consumer WIT surface: len == 1.
+        let drop_consumers = inverse
+            .get(&ns_fn(
+                "wasi:io/streams@0.2.3",
+                "[method]drop-input-stream",
+            ))
+            .expect("drop-input-stream must have a consumer");
+        assert_eq!(drop_consumers.len(), 1);
+        assert!(drop_consumers.contains(&(vec![1u32], 2u32)));
+
+        // Multi-activation fan-out: BOTH WIT surfaces must appear as
+        // distinct KEYS, each pointing at the single wire ([2], 3).
+        let sync_consumers = inverse
+            .get(&ns_fn("$root", "sync-log"))
+            .expect("$root::sync-log must fan out");
+        let async_consumers = inverse
+            .get(&ns_fn("$root", "async-log"))
+            .expect("$root::async-log must fan out");
+        assert_eq!(sync_consumers.len(), 1);
+        assert_eq!(async_consumers.len(), 1);
+        assert!(sync_consumers.contains(&(vec![2u32], 3u32)));
+        assert!(async_consumers.contains(&(vec![2u32], 3u32)));
+
+        // Absent WIT surface: no entry → `None` (batch 66's Legacy
+        // fall-through relies on this).
+        assert!(inverse.get(&ns_fn("$root", "not-a-real-wit-fn")).is_none());
+
+        // Stability: rebuilding the map from the same wiring must
+        // produce byte-identical output.
+        let inverse_again = populate_wit_import_consumers(&wiring);
+        assert_eq!(inverse, inverse_again);
+    }
+
+    #[test]
+    fn p3_c_batch65_empty_wiring_returns_empty_map() {
+        let wiring = Wiring::default();
+        let inverse = populate_wit_import_consumers(&wiring);
+        assert!(inverse.is_empty(), "empty wiring must yield empty inverse map");
     }
 }
