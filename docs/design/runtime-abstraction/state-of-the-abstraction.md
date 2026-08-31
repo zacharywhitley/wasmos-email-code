@@ -9,6 +9,26 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.f — Wasmos-side destructor-registration API**
+(1 session, 2026-08-31): closed the sole outstanding gap from
+the Phase 6.2.d.2 ducklink migration. Added
+`HostCall::on_resource_drop(ctx, resource_name, rep) ->
+RuntimeResult<()>` (default no-op) + sync sibling; the
+`#[host_iface]` macro auto-routes any
+`#[method("[resource-drop]xxx")]` fn to the new hook keyed on
+resource name (unknown resources silently no-op); both v48 and
+edge adapters' `.resource_async(...)` closures wire into it.
+Backwards-compatible — pre-6.2.f impls compile unchanged.
+Ducklink's Phase 6.2.d.2 drop handlers (LockHandle, 5
+XxxCallback, 4 XxxRegistry) start firing without any
+consumer-side change. Tests: 6 new drop-dispatch cases in
+`runtime/api/tests/host_iface_resource.rs` (4 async + 2 sync)
+covering per-resource routing, unknown-resource no-op,
+call/drop routing isolation, and sync-sibling parity. Guest-
+driven adapter-level end-to-end drop-fire coverage deferred to
+the same stateful-integration fixture blocked out of Phase
+6.2.d.2.
+
 Four arcs landed since the marshalling-arc closure:
 
 **Phase 6.9.a — tvm-wasm raw-path portability** (4 sessions,
@@ -455,16 +475,25 @@ dissolves once wasmos publishes to crates.io.
   on datalink (`7582f1d`) + ducklink (`7a1fa9e9`) — all 7
   wasmos + datalink git-rev pins across the two repos unified.
 
-  **One documented gap:** the wasmos-native path's
-  `[resource-drop]xxx` handlers are defined but their runtime
-  dispatch depends on the adapter surfacing resource-drop
-  events through `HostImports` — a wasmos-side gap (real,
-  not ducklink-side). Explicit `handle.release()` calls +
-  every other interface method work today; guest-scope-exit
-  drops are inert until the adapter gap closes (OS resources
-  still release on process termination through the native
-  Drop impl). Non-blocking; consumers who need real
-  scope-drop lifecycle continue using the wit-bindgen path.
+  **Wasmos-side destructor gap CLOSED (Phase 6.2.f,
+  2026-08-31).** The `[resource-drop]xxx` handlers that Phase
+  6.2.d.2 registered are now live end-to-end.
+  `HostCall::on_resource_drop(ctx, resource_name, rep)` +
+  its sync sibling default no-op on the trait so pre-6.2.f
+  impls compile unchanged. The `#[host_iface]` macro auto-
+  routes `#[method("[resource-drop]xxx")]` fns to the new
+  hook keyed on resource name; unknown resources on an
+  interface silently no-op (matches the trait default). Both
+  v48 and edge adapters' `.resource_async(...)` closures
+  invoke `on_resource_drop` with a proper HostCallContext.
+  Consumers keep the exact drop-handler shape they wrote for
+  Phase 6.2.d.2 — no consumer-side changes needed on
+  ducklink or elsewhere; the handlers just start firing.
+  Tests: 6 new drop-dispatch tests in
+  `runtime/api/tests/host_iface_resource.rs` (4 async + 2
+  sync) covering scalar/table dispatch, unknown-resource
+  no-op, call/drop routing isolation, and sync-sibling
+  parity.
 
   Stateful integration tests deferred pending an
   `ExtensionStoreState` fixture (WasiCtx + ExtensionServices

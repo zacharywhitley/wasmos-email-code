@@ -303,3 +303,182 @@ async fn host_iface_resource_arg_error_propagates_from_ctx() {
     let msg = e.to_string();
     assert!(msg.contains("no rep") || msg.contains("999"), "err: {msg}");
 }
+
+// ─── Phase 6.2.f — on_resource_drop dispatch via #[method] mangling ─
+
+/// A Host with two resource types, each carrying a `[resource-drop]`
+/// handler. Records what was dropped so tests can verify dispatch
+/// hit the right arm.
+///
+/// The `#[host_iface]` macro sees the `[resource-drop]xxx` prefix
+/// and routes each fn to on_resource_drop's dispatch match keyed on
+/// resource name — the fn is NOT included in the regular call
+/// dispatch. That is the whole point of Phase 6.2.f: consumers keep
+/// writing the drop handler with the same shape as any other method,
+/// and the macro splits the routing.
+struct DropTrackingHost {
+    scalar_drops: Arc<Mutex<Vec<u32>>>,
+    table_drops: Arc<Mutex<Vec<u32>>>,
+}
+
+impl DropTrackingHost {
+    fn new() -> Self {
+        Self {
+            scalar_drops: Arc::new(Mutex::new(Vec::new())),
+            table_drops: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+#[host_iface]
+impl DropTrackingHost {
+    // A stub regular method — proves that the impl block can still
+    // carry non-drop methods alongside drop methods without the
+    // dispatch getting confused between the two arm lists.
+    async fn ping(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<u32> {
+        Ok(7)
+    }
+
+    #[method("[resource-drop]scalar-callback")]
+    async fn drop_scalar(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        cb: Resource<ScalarCallback>,
+    ) -> RuntimeResult<()> {
+        self.scalar_drops.lock().unwrap().push(cb.handle());
+        Ok(())
+    }
+
+    #[method("[resource-drop]table-callback")]
+    async fn drop_table(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        cb: Resource<TableCallback>,
+    ) -> RuntimeResult<()> {
+        self.table_drops.lock().unwrap().push(cb.handle());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn on_resource_drop_dispatches_to_scalar_arm() {
+    let shared = shared_state();
+    let mut ctx = ctx_of(&shared);
+    let host = DropTrackingHost::new();
+    // Adapter would hand us (resource_name, rep). Simulate the two
+    // arms firing.
+    host.on_resource_drop(&mut ctx, "scalar-callback", 11)
+        .await
+        .expect("drop dispatch");
+    host.on_resource_drop(&mut ctx, "scalar-callback", 13)
+        .await
+        .expect("drop dispatch");
+    assert_eq!(*host.scalar_drops.lock().unwrap(), vec![11, 13]);
+    assert!(host.table_drops.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn on_resource_drop_dispatches_to_table_arm() {
+    let shared = shared_state();
+    let mut ctx = ctx_of(&shared);
+    let host = DropTrackingHost::new();
+    host.on_resource_drop(&mut ctx, "table-callback", 42)
+        .await
+        .expect("drop dispatch");
+    assert_eq!(*host.table_drops.lock().unwrap(), vec![42]);
+    assert!(host.scalar_drops.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn on_resource_drop_unknown_resource_is_noop() {
+    let shared = shared_state();
+    let mut ctx = ctx_of(&shared);
+    let host = DropTrackingHost::new();
+    // A resource declared on the interface but WITHOUT a
+    // corresponding `[resource-drop]xxx` handler must fall through
+    // to a silent Ok(()) — the adapter fires on_resource_drop for
+    // every registered resource on the interface, and a consumer
+    // that opted out of drop dispatch for one of them should not
+    // trap the whole instantiation.
+    host.on_resource_drop(&mut ctx, "no-such-resource", 99)
+        .await
+        .expect("unknown resource must be silent no-op");
+    assert!(host.scalar_drops.lock().unwrap().is_empty());
+    assert!(host.table_drops.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn regular_call_dispatch_still_works_alongside_drops() {
+    let shared = shared_state();
+    let mut ctx = ctx_of(&shared);
+    let host = DropTrackingHost::new();
+    // `ping` is a regular method; the drops must not have
+    // consumed its arm name.
+    let out = host.call(&mut ctx, "ping", vec![]).await.expect("ping");
+    assert_eq!(out, vec![Value::U32(7)]);
+    // And critically, the [resource-drop]xxx names are NOT reachable
+    // from the call dispatch — the macro routes them exclusively to
+    // on_resource_drop. Calling `call` with the mangled name must
+    // error as "no handler registered".
+    let e = host
+        .call(&mut ctx, "[resource-drop]scalar-callback", vec![])
+        .await
+        .expect_err("mangled name must not reach call dispatch");
+    let msg = e.to_string();
+    assert!(
+        msg.contains("no handler for method") || msg.contains("Registered methods"),
+        "err was: {msg}"
+    );
+}
+
+// ─── Phase 6.2.f — sync sibling: #[host_iface(sync)] + drops ────────
+
+struct SyncDropTrackingHost {
+    drops: Arc<Mutex<Vec<u32>>>,
+}
+
+impl SyncDropTrackingHost {
+    fn new() -> Self {
+        Self { drops: Arc::new(Mutex::new(Vec::new())) }
+    }
+}
+
+#[host_iface(sync)]
+impl SyncDropTrackingHost {
+    fn ping(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<u32> {
+        Ok(3)
+    }
+    #[method("[resource-drop]scalar-callback")]
+    fn drop_scalar(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        cb: Resource<ScalarCallback>,
+    ) -> RuntimeResult<()> {
+        self.drops.lock().unwrap().push(cb.handle());
+        Ok(())
+    }
+}
+
+#[test]
+fn sync_on_resource_drop_dispatches_via_synchostcall_trait() {
+    use wasmos_runtime_api::SyncHostCall;
+    let shared = shared_state();
+    let mut ctx = ctx_of(&shared);
+    let host = SyncDropTrackingHost::new();
+    host.on_resource_drop(&mut ctx, "scalar-callback", 5)
+        .expect("sync drop dispatch");
+    host.on_resource_drop(&mut ctx, "scalar-callback", 6)
+        .expect("sync drop dispatch");
+    assert_eq!(*host.drops.lock().unwrap(), vec![5, 6]);
+}
+
+#[test]
+fn sync_on_resource_drop_unknown_resource_is_noop() {
+    use wasmos_runtime_api::SyncHostCall;
+    let shared = shared_state();
+    let mut ctx = ctx_of(&shared);
+    let host = SyncDropTrackingHost::new();
+    host.on_resource_drop(&mut ctx, "unregistered", 1)
+        .expect("sync unknown resource must be silent no-op");
+    assert!(host.drops.lock().unwrap().is_empty());
+}

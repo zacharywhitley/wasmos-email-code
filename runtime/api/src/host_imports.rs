@@ -245,6 +245,63 @@ pub trait HostCall: Send + Sync + 'static {
         method: &str,
         args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>>;
+
+    /// Handle a resource-drop notification from the guest runtime.
+    ///
+    /// Fires when the guest gives up ownership of a resource handle
+    /// on this interface — either an explicit drop of an `own<T>`
+    /// handle or an implicit drop as the guest's resource table
+    /// releases the entry. `resource_name` is the WIT resource name
+    /// (e.g. `"lock-handle"` on the `duckdb:runtime/file-lock`
+    /// interface); `rep` is the raw 32-bit representation the host
+    /// originally minted for that handle (via
+    /// [`HostCallContext::new_typed_resource`] or the equivalent
+    /// adapter-side allocation).
+    ///
+    /// ## Default behaviour
+    ///
+    /// No-op. Interfaces whose host state fits entirely inside the
+    /// resource's own guest-visible payload need nothing to happen at
+    /// drop; the wasmtime component-model machinery releases the
+    /// handle's table entry on its own. Consumers who allocated
+    /// side-table state at
+    /// [`HostCallContext::new_typed_resource`] time (a callback
+    /// registry entry, a pending-registration slot, a file lock)
+    /// override this method to release that state.
+    ///
+    /// ## Ergonomic path
+    ///
+    /// The `#[host_iface]` macro auto-routes any
+    /// `#[method("[resource-drop]xxx")]` fn to this hook — consumers
+    /// keep their existing per-resource drop handlers; the macro
+    /// generates the dispatch. See the macro docs for the recognized
+    /// signature.
+    ///
+    /// ## Errors
+    ///
+    /// Return an `Err(RuntimeError)` to signal a drop-side failure.
+    /// Adapters translate to whatever the underlying runtime uses for
+    /// destructor errors — for wasmtime, this becomes a trap on the
+    /// guest call that dropped the handle (or on the enclosing
+    /// instantiation if the drop is deferred). Drop handlers should
+    /// avoid returning errors for expected paths (e.g. an unknown
+    /// rep just means the host already released its side table);
+    /// return `Ok(())` and log if useful.
+    ///
+    /// ## Added in ADR-0029 Phase 6.2.f
+    ///
+    /// This method has a default no-op body so pre-6.2.f
+    /// implementors compile unchanged. Consumers who want drop
+    /// dispatch either override it directly or use the macro path
+    /// above.
+    async fn on_resource_drop(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _resource_name: &str,
+        _rep: u32,
+    ) -> RuntimeResult<()> {
+        Ok(())
+    }
 }
 
 /// The set of host interfaces a caller is registering for a specific
@@ -605,6 +662,20 @@ pub trait SyncHostCall: Send + Sync + 'static {
         method: &str,
         args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>>;
+
+    /// Sync sibling of [`HostCall::on_resource_drop`]. Same contract,
+    /// no `.await`. Default no-op; see [`HostCall::on_resource_drop`]
+    /// for the full semantics and the `#[host_iface(sync)]` macro's
+    /// auto-routing of `#[method("[resource-drop]xxx")]` fns to this
+    /// hook.
+    fn on_resource_drop(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        _resource_name: &str,
+        _rep: u32,
+    ) -> RuntimeResult<()> {
+        Ok(())
+    }
 }
 
 /// Adapter that turns any [`SyncHostCall`] into an [`HostCall`] by
@@ -637,6 +708,19 @@ impl<S: SyncHostCall> HostCall for SyncHostCallAdapter<S> {
         // No `.await` inside — the wrapping future returns Ready on
         // first poll and the adapter sees the sync result verbatim.
         self.inner.call(ctx, method, args)
+    }
+
+    async fn on_resource_drop(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        resource_name: &str,
+        rep: u32,
+    ) -> RuntimeResult<()> {
+        // Same sync-through-async wrapping as `call`. Sync SyncHostCall
+        // impls whose backend needs no drop dispatch inherit the
+        // default no-op via the trait default, so this forwards a
+        // no-op without any per-consumer boilerplate.
+        self.inner.on_resource_drop(ctx, resource_name, rep)
     }
 }
 

@@ -302,6 +302,14 @@ fn expand_host_iface(input: ItemImpl, mode: HostIfaceMode) -> syn::Result<TokenS
     // collect (registered_name, fn_name) for methods that opt in.
     let mut dispatch_arms: Vec<TokenStream2> = Vec::new();
     let mut arm_names: Vec<String> = Vec::new();
+    // Phase 6.2.f — resource-drop arms are collected separately.
+    // The `[resource-drop]xxx` prefix on a `#[method("...")]` name
+    // routes the fn to `HostCall::on_resource_drop` instead of the
+    // regular `call` dispatch. Each arm matches on the stripped
+    // resource name (`xxx`) and receives a raw `rep: u32` from the
+    // adapter, which the arm lifts into `Resource<T>::from_raw`.
+    let mut drop_arms: Vec<TokenStream2> = Vec::new();
+    let mut drop_arm_names: Vec<String> = Vec::new();
 
     // In async mode, methods must be `async fn`; in sync mode they
     // must be plain `fn`. The other flavour is skipped (so an impl
@@ -333,6 +341,57 @@ fn expand_host_iface(input: ItemImpl, mode: HostIfaceMode) -> syn::Result<TokenS
             Some(explicit) => explicit,
             None => kebab_case(&fn_item.sig.ident.to_string()),
         };
+
+        // Phase 6.2.f — `[resource-drop]xxx` prefixed method names
+        // fork off into the on_resource_drop arm list instead of the
+        // call dispatch. Everything else falls through unchanged.
+        if let Some(resource_name) = method_name.strip_prefix("[resource-drop]") {
+            if drop_arm_names.iter().any(|n| n == resource_name) {
+                return Err(syn::Error::new_spanned(
+                    &fn_item.sig.ident,
+                    format!(
+                        "duplicate resource-drop handler for {resource_name:?} — two fns carry \
+                         `#[method(\"[resource-drop]{resource_name}\")]`"
+                    ),
+                ));
+            }
+            drop_arm_names.push(resource_name.to_string());
+
+            let inner_ty = extract_drop_resource_inner_ty(&fn_item.sig).map_err(|e| {
+                syn::Error::new(
+                    fn_item.sig.inputs.span(),
+                    format!("{e} (on drop handler `{}`)", fn_item.sig.ident),
+                )
+            })?;
+
+            let fn_ident = &fn_item.sig.ident;
+            let resource_name_lit = resource_name.to_string();
+            // Sync mode drops the `.await`. The drop handler's return
+            // type is `RuntimeResult<()>` (validated implicitly — a
+            // wrong return type surfaces at the generated call site
+            // with a clean rustc mismatch on `on_resource_drop`'s
+            // required return).
+            let call_expr = if wants_async {
+                quote! {
+                    self.#fn_ident(
+                        ctx,
+                        <::wasmos_runtime_api::Resource<#inner_ty>>::from_raw(__rep, true),
+                    ).await
+                }
+            } else {
+                quote! {
+                    self.#fn_ident(
+                        ctx,
+                        <::wasmos_runtime_api::Resource<#inner_ty>>::from_raw(__rep, true),
+                    )
+                }
+            };
+            drop_arms.push(quote! {
+                #resource_name_lit => { #call_expr }
+            });
+            continue;
+        }
+
         if arm_names.contains(&method_name) {
             return Err(syn::Error::new_spanned(
                 &fn_item.sig.ident,
@@ -410,6 +469,58 @@ fn expand_host_iface(input: ItemImpl, mode: HostIfaceMode) -> syn::Result<TokenS
         }
     };
 
+    // Phase 6.2.f — build the on_resource_drop override body if any
+    // `#[method("[resource-drop]xxx")]` fns were seen. If none, the
+    // trait's default no-op body applies and we emit no override at
+    // all (keeps the generated impl minimal for interfaces without
+    // resources or without drop-side state).
+    //
+    // Match layout:
+    //   match resource_name {
+    //     "lock-handle" => { self.lock_handle_drop(ctx, R::from_raw(rep, true)).await },
+    //     ...
+    //     _ => Ok(()),   // interface may declare a resource without a drop handler
+    //   }
+    //
+    // The `_ => Ok(())` fallback mirrors the trait default: unknown
+    // resource names on this interface are a no-op, not an error.
+    // That way a consumer can register drop handlers for a subset of
+    // an interface's resources without breaking instantiation on
+    // the ones they left out.
+    let drop_override = if drop_arms.is_empty() {
+        quote! {}
+    } else {
+        let drop_match_body = quote! {
+            match resource_name {
+                #(#drop_arms)*
+                _ => ::std::result::Result::Ok(()),
+            }
+        };
+        if wants_async {
+            quote! {
+                async fn on_resource_drop(
+                    &self,
+                    ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+                    resource_name: &str,
+                    __rep: u32,
+                ) -> ::wasmos_runtime_api::RuntimeResult<()> {
+                    #drop_match_body
+                }
+            }
+        } else {
+            quote! {
+                fn on_resource_drop(
+                    &self,
+                    ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+                    resource_name: &str,
+                    __rep: u32,
+                ) -> ::wasmos_runtime_api::RuntimeResult<()> {
+                    #drop_match_body
+                }
+            }
+        }
+    };
+
     // Async mode → `impl HostCall` behind `#[async_trait]`.
     // Sync mode  → `impl SyncHostCall` (no async_trait, no `.await`).
     let impl_block = if wants_async {
@@ -426,6 +537,8 @@ fn expand_host_iface(input: ItemImpl, mode: HostIfaceMode) -> syn::Result<TokenS
                 > {
                     #match_body
                 }
+
+                #drop_override
             }
         }
     } else {
@@ -441,6 +554,8 @@ fn expand_host_iface(input: ItemImpl, mode: HostIfaceMode) -> syn::Result<TokenS
                 > {
                     #match_body
                 }
+
+                #drop_override
             }
         }
     };
@@ -451,6 +566,74 @@ fn expand_host_iface(input: ItemImpl, mode: HostIfaceMode) -> syn::Result<TokenS
     };
 
     Ok(expanded)
+}
+
+/// Phase 6.2.f — pull the `T` out of a drop handler signed as
+/// `fn(&self, ctx: &mut HostCallContext<'_>, Resource<T>) ->
+/// RuntimeResult<()>`.
+///
+/// Drop handlers have a stricter shape than regular methods: exactly
+/// one arg after `&self, ctx`, of type `Resource<T>`, no `Option`,
+/// no `Vec`, no primitive. The adapter hands us a raw `rep: u32`
+/// and we synthesize `Resource::<T>::from_raw(rep, true)` in the
+/// generated arm — nothing else lifts sensibly from a rep alone.
+///
+/// Returns the `T` token stream ready to splice inside
+/// `Resource::<...>`. Errors on any deviation from the expected
+/// shape so a wrong signature surfaces at expansion (with the fn's
+/// span attached in the caller) rather than as a confusing rustc
+/// diagnostic on the generated code.
+fn extract_drop_resource_inner_ty(sig: &syn::Signature) -> Result<TokenStream2, String> {
+    // Skip &self.
+    let mut inputs = sig.inputs.iter();
+    let Some(syn::FnArg::Receiver(_)) = inputs.next() else {
+        return Err("drop handler must take `&self`".to_string());
+    };
+    // Skip ctx (whatever its declared name — we only care about the
+    // presence + count, not the name; type-checking is left to
+    // rustc on the generated call site).
+    if inputs.next().is_none() {
+        return Err("drop handler expects `ctx: &mut HostCallContext<'_>` before the \
+                    Resource<T> arg (missing entirely)"
+            .to_string());
+    }
+    // Exactly one remaining arg: Resource<T>.
+    let Some(res_arg) = inputs.next() else {
+        return Err("drop handler expects one `Resource<T>` arg after ctx".to_string());
+    };
+    if inputs.next().is_some() {
+        return Err("drop handler expects exactly one arg after ctx (`Resource<T>`), \
+                    got more"
+            .to_string());
+    }
+    let syn::FnArg::Typed(pat_ty) = res_arg else {
+        return Err("drop handler's third arg must be a typed pattern (`name: Resource<T>`)".to_string());
+    };
+    let Type::Path(type_path) = pat_ty.ty.as_ref() else {
+        return Err("drop handler's `Resource<T>` arg must be a plain path type".to_string());
+    };
+    let last = type_path
+        .path
+        .segments
+        .last()
+        .ok_or_else(|| "drop handler's arg has empty type path".to_string())?;
+    if last.ident != "Resource" {
+        return Err(format!(
+            "drop handler's arg type must be `Resource<T>`, got `{}<...>`",
+            last.ident
+        ));
+    }
+    let PathArguments::AngleBracketed(args) = &last.arguments else {
+        return Err("drop handler's `Resource` needs an angle-bracketed `<T>`".to_string());
+    };
+    let inner = args
+        .args
+        .first()
+        .ok_or_else(|| "drop handler's `Resource<T>` needs a type argument".to_string())?;
+    let GenericArgument::Type(inner_ty) = inner else {
+        return Err("drop handler's `Resource<...>` type argument must be a type".to_string());
+    };
+    Ok(quote! { #inner_ty })
 }
 
 /// Extract the `#[method("...")]` override on a fn, if present.

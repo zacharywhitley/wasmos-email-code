@@ -217,23 +217,48 @@ pub(crate) fn wire_host_imports(
             // handle cannot be passed where `Resource<InstanceB>` is
             // expected across different host-registered interfaces.
             //
-            // Destructor: a no-op that returns `Ok(())`. HostCall
-            // does NOT receive a drop notification in this phase —
-            // consumers wanting drop semantics register their own
-            // handle-table cleanup at the point they issue the
-            // handle (typically the same `HostCall::call` that
-            // returns the fresh `Value::Resource` in the first
-            // place). Future phase adds a HostCall::on_drop_resource
-            // hook if a workload asks.
+            // Destructor: routes to `HostCall::on_resource_drop`
+            // (Phase 6.2.f). Fires when the guest gives up ownership
+            // of a resource handle — an explicit drop of an `own<T>`,
+            // or an implicit drop as the guest's resource table
+            // releases the entry. Wasmtime hands us `(store, rep:
+            // u32)` where `rep` is the raw representation the host
+            // originally minted; we construct a HostCallContext just
+            // like the call path (so drop handlers get the same
+            // ctx-mediated resource surface) and forward. Handlers
+            // that don't care about drops inherit the trait's default
+            // no-op body — zero cost, zero consumer boilerplate.
+            //
+            // The consumer-facing ergonomic path is the
+            // `#[method("[resource-drop]xxx")]` macro attribute:
+            // `#[host_iface]` recognises the prefix and routes the
+            // fn to on_resource_drop keyed on resource name, so
+            // consumers write drop handlers with the same shape as
+            // regular methods.
             if matches!(method_extern.ty, ComponentItem::Resource(_)) {
                 let discriminant = NEXT_RESOURCE_DISCRIMINANT.fetch_add(1, Ordering::Relaxed);
                 let ty = ResourceType::host_dynamic(discriminant);
+                let drop_handler = Arc::clone(handler);
+                let drop_resource_name = method.to_string();
                 linker_iface
-                    .resource_async(method, ty, move |_store, _rep| {
-                        // No-op destructor. `Box::new(async { Ok(()) })`
-                        // matches the signature wasmtime wants: a
-                        // future producing `wasmtime::Result<()>`.
-                        Box::new(async move { Ok(()) })
+                    .resource_async(method, ty, move |mut store, rep| {
+                        let drop_handler = Arc::clone(&drop_handler);
+                        let drop_resource_name = drop_resource_name.clone();
+                        Box::new(async move {
+                            use wasmtime::AsContextMut;
+                            let mut adapter_ctx =
+                                HostCallCtxAdapter::new(store.as_context_mut());
+                            let mut ctx = HostCallContext::new(&mut adapter_ctx);
+                            drop_handler
+                                .on_resource_drop(&mut ctx, &drop_resource_name, rep)
+                                .await
+                                .map_err(|e| {
+                                    wasmtime::Error::msg(format!(
+                                        "host drop handler for `{drop_resource_name}` \
+                                         failed: {e}"
+                                    ))
+                                })
+                        })
                     })
                     .map_err(instantiation)?;
                 // Phase 6.2.b.2 — remember the discriminant so
