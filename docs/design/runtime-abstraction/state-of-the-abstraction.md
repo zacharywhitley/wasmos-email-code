@@ -505,16 +505,27 @@ dissolves once wasmos publishes to crates.io.
   ProviderState wrap. Cleaner than the SharedExtensionState
   pattern from Phase 6.2.d.2; enabled by DnsPolicy's Clone
   derive + the fact that ProviderState never mutates
-  `dns_policy` after construction. 2/6 sqlink interfaces
-  migrated.
+  `dns_policy` after construction.
 
-  **Remaining: 4 interfaces** — http (Request/Response record
-  mirrors, likely largest), wal-frames, s3-base
-  (S3EndpointConfig records), extension-loader (test stub;
-  likely defer). State-touching ones may or may not need
-  Arc<Mutex<ProviderState>> depending on whether the field
-  they read is Clone + read-only (like dns_policy) or requires
-  mutation (would need the wrap).
+  **Third slice landed same session** (`e1cf2bea`): `WalFramesHost`
+  covers `sqlite:extension/wal_frames` (2 async fns:
+  get-wal-header, read-frames). Stateless deny-by-default per
+  the wit-bindgen counterpart's `wal_perm_err`. Adds
+  `SqliteError` (WitRecord) mirror — reusable by s3-base +
+  http slices that also return SqliteError. Constructs the
+  error inline (hardcoded SQLITE_PERM=3) rather than
+  delegating to the private `crate::wal_perm_err` — keeps
+  the coexistence module free of libsqlite3_sys deps.
+
+  **3/6 sqlink interfaces migrated.**
+
+  **Remaining: 3 interfaces** — http (Request/Response record
+  mirrors, likely largest, state-touching via http_policy),
+  s3-base (many record mirrors: S3EndpointConfig,
+  S3Credentials, S3GetObjectOptions/Output, S3PutObjectOptions/
+  Output, S3Error variant; state-touching via s3_granted
+  + resident/native dispatch), extension-loader (test stub
+  on RunLoaderStub; low value, likely defer).
 - **`girder-runtime`** — all wasmos-side primitives landed at
   Phase 6.5.a-d. Consumer refactor per Phase 4.6.a G2
   disposition + the girder team's schedule. Migration guide at
