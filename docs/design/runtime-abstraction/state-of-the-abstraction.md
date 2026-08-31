@@ -444,49 +444,48 @@ dissolves once wasmos publishes to crates.io.
 
 - **Ducklink's `ExtensionStoreState`** (Phase 6.2.d.2) — the
   production extension loader. 27 Host trait impls total;
-  **18 landed 2026-08-31** on ducklink main across six
+  **21 landed 2026-08-31** on ducklink main across eight
   sub-sessions in one execution arc:
-  - `-a`: `LifecycleHost` (`b85c1426`) — first proof of pattern
-    via `#[host_iface(sync)]`
-  - `-b`: 4 stateless interfaces (`28bdeab9`) — types,
-    encoding, compression, files-reg. Composite
-    `install_extension_imports` fn.
-  - `-c`: 3 state-touching interfaces (`6751b736`) — parser,
-    optimizer, settings. Establishes
-    `SharedExtensionState = Arc<Mutex<ExtensionStoreState>>`
-    pattern.
-  - `-d`: 6 record-carrying interfaces (`d8f482d9`) — index,
-    collation (Unsupported), coordinate_system, storage,
-    log_storage, query.
-  - `-e`: 3 services-delegating interfaces (`d11d9ab0`) —
-    config (9 methods), logging, nested_exec. Adds
-    `services_mut()` accessor + Configerror/Loglevel/Logfield/
-    ExecResult mirror types.
-  - `-f`: secret interface (`49710144`) — SecretParam mirror,
-    2 methods.
+  - `-a` (`b85c1426`): LifecycleHost — first proof of pattern
+    via `#[host_iface(sync)]`.
+  - `-b` (`28bdeab9`): 4 stateless — types, encoding,
+    compression, files-reg. Composite `install_extension_
+    imports` fn.
+  - `-c` (`6751b736`): 3 state-touching — parser, optimizer,
+    settings. Establishes `SharedExtensionState = Arc<Mutex<
+    ExtensionStoreState>>` pattern.
+  - `-d` (`d8f482d9`): 6 record-carrying — index, collation
+    (Unsupported), coordinate_system, storage, log_storage,
+    query.
+  - `-e` (`d11d9ab0`): 3 services-delegating — config (9
+    methods), logging, nested_exec. Adds `services_mut()`
+    accessor + Configerror/Loglevel/Logfield/ExecResult mirrors.
+  - `-f` (`49710144`): secret — SecretParam mirror, 2 methods.
+  - `-g/h` (`1bc91ff4`): macro_ext, types_ext, files. New
+    mirrors DetectionMode/ReplacementScan/CopyHandler +
+    lookup_table_handle_name accessor for the files handle
+    resolution.
 
   Enabled by a coordinated rev-alignment step landed same day
   on datalink (`7582f1d`) + ducklink (`7a1fa9e9`) — all 7
   wasmos + datalink git-rev pins across the two repos unified.
 
-  **Remaining: 9 interfaces**, each needing more complex
-  marshalling than the pattern-repetition batches above:
-  - `catalog` (3 methods, 1 uses `Resource<CastCallback>`)
-  - `files` (2 methods, records)
-  - `macro_ext`, `types_ext`, `arrow_ext`, `table_stream` —
-    need `LogicalType` mirror (nested-record shape) +
-    Resource<T> in some cases
-  - `file_lock` — `Resource<LockHandle>` + destructor
-    (needs resource-drop story)
-  - `runtime_ext`, `runtime` — `Resource<T>` pervasive;
-    `runtime` alone is 500+ lines
+  **Remaining: 6 interfaces** clustered around two shared
+  blockers:
+  - **LogicalType (WitVariant, 20+ arms including
+    `decimal(decimalshape)` tuple payload)** — landing this
+    mirror unblocks `arrow_ext`, `table_stream`,
+    `runtime_ext`, and much of `runtime`. Own focused session.
+  - **`Resource<T>` marshaling via `HostCallContext::
+    new_typed_resource` + `#[wit_ctx]`** — needed by
+    `catalog` (Resource<CastCallback>), `file_lock`
+    (Resource<LockHandle> + destructor), and `runtime` /
+    `runtime_ext` (pervasive Resource<T>). `runtime` alone
+    is 500+ lines and its own multi-session sub-arc.
 
-  Each remaining interface needs 15-45min of resource-
-  marshalling work (via `HostCallContext::new_typed_resource`
-  + WitBridgeCtx routing). `runtime` is essentially its own
-  multi-session sub-arc. Stateful integration tests still
-  deferred pending an `ExtensionStoreState` fixture (WasiCtx +
-  ExtensionServices stub + CallbackRegistry).
+  Stateful integration tests still deferred pending an
+  `ExtensionStoreState` fixture (WasiCtx + ExtensionServices
+  stub + CallbackRegistry).
 
   See `phase-6-2-d-2-recon.md` §Refresh 2026-08-31.
 - **Ducklink's `DotcmdState`** (Phase 6.2.d.3) — LANDED
