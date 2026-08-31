@@ -49,6 +49,13 @@ regenerate-fixtures:
 differential:
     cargo test -p wasmcm-differential -- --include-ignored --nocapture
 
+# ADR-0029 Phase 6.8.c/d — three-way parity sweep (wasmtime-native
+# oracle vs wasmcm-portable vs wasmos-backed). The wasmos-backed
+# path requires the sibling wasmos checkout at ../wasmos (path dep
+# in tests/differential/Cargo.toml). Same script CI runs.
+three-way-sweep:
+    cargo test -p wasmcm-differential --test three_way_sweep -- --nocapture
+
 # Fetch external Component Model corpora (wasm-tools + wasmtime) and
 # stage them under tests/corpus/ for the differential harness to consume.
 # Corpus files are large + derived — see docs/toolchain.md; this recipe
