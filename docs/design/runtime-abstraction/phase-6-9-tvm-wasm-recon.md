@@ -671,3 +671,79 @@ does). Session 2 is likely the easier of the two.
 Then Sessions 3-4: consumer migration (tests + benches +
 girder pickup). Then Session N: remove `raw_linker.rs` once
 all consumers have switched.
+
+## Session 2 landed — `add_raw_shared*` aliases (2026-08-31)
+
+**Continued** on branch `phase-6-9-a-session-1` on both repos
+(single arc, one branch). Wasmos-side: docs only.
+
+### Surprise finding — the wasmos abstraction unified the two paths
+
+The wasmtime `add_raw_shared*` batch differs from
+`add_raw_imports*` in exactly two ways:
+
+1. **Concurrency**: uses `SharedTvmHost::lock()` per call
+   instead of exclusive `&mut TvmHost` via `Store<T>::
+   data_mut()`.
+2. **Memory fetch**: uses `guest_memory_named` (uncached)
+   instead of `cached_guest_memory_view` (which writes to
+   `cached_memory` inside `TvmHost` — the cross-store hazard
+   for shared hosts).
+
+The Session 1 `raw_linker_wasmos::add_raw_imports*`
+implementation *already satisfies both*:
+
+1. Captures `SharedTvmHost` and calls `.lock()` per handler
+   invocation (there's no `Store<T>` data slot to reach
+   through under `CoreImports`, so this is the ONLY model
+   available).
+2. Fetches guest memory via `ctx.guest_memory_{read,write,
+   size}` on every call — the wasmos adapter (v48's
+   `wasmtime::Caller` / WAMR's TLS-guarded `wamrx::Instance`)
+   resolves the memory fresh per call, never caching across
+   invocations, let alone across instances.
+
+So Session 2's `add_raw_shared*` are thin aliases delegating
+to `add_raw_imports*`. No new handler code. What Session 2
+adds:
+
+- Two `pub fn` aliases: `add_raw_shared` +
+  `add_raw_shared_with_memory_name`. Preserves API symmetry
+  with the wasmtime path — consumers doing `add_raw_shared
+  (&mut linker)?` under wasmtime can search-replace to
+  `add_raw_shared(imports, host)` under wasmos without
+  changing the function name.
+- One new integration test:
+  `wasmos_raw_shared_cross_instance_visibility` — two
+  `ModuleInstance`s share ONE `SharedTvmHost`; instance A
+  writes 0x2A into a region via `tvm.write`; instance B
+  reads it back via `tvm.read` and observes A's write.
+  Symmetric roundtrip proves the shared-host semantics work
+  end-to-end through the alias.
+- Module + entry-point docstrings explain the unification
+  so consumers don't waste time hunting for a separate
+  handler set.
+
+Test coverage grew from 4 to 5; full `cargo test -p
+tvm-wasmtime --tests` still green (17 suites total).
+
+### Impact on the Session count
+
+Corrected estimate before Session 2: 6-8 sessions total
+across `raw_linker.rs` (52 handlers).
+
+Corrected estimate after Session 2 finding: **still ~6
+sessions total**, but the shape shifts:
+- Session 1 (26 non-shared handlers) — done
+- Session 2 (add_raw_shared aliases + cross-instance test) —
+  done
+- Sessions 3-4: consumer migration (tests + benches +
+  girder pickup)
+- Session 5+: remove `raw_linker.rs` once consumers have
+  switched (this could be one session or split across
+  consumer removal PRs)
+
+The wasmtime→wasmos unification saved ~1 session vs. the
+worst-case estimate. Session 3 (audit + migrate the
+`tvm-wasm`-internal consumers of `raw_linker::*`) is the
+recommended next step.
