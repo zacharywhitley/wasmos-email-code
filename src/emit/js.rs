@@ -884,7 +884,7 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
         let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
         let migrate = (f.kind.is_async() || jspi) && ctx.async_surface_seen;
         let lhs = format!("_wasmImports[\"$root\"][{}]", js_string(name));
-        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
+        let body_indent = emit_import_wrap_open(&lhs, &open, prefix, migrate, out)?;
         emit_import_body(ctx, name, &src_lookup, f, body_indent, jspi, out)?;
         emit_import_wrap_close(close, migrate, out)?;
     }
@@ -902,7 +902,7 @@ fn emit_instantiate(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
                 js_string(&g.ns),
                 js_string(fname)
             );
-            let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
+            let body_indent = emit_import_wrap_open(&lhs, &open, prefix, migrate, out)?;
             let ctx_name = format!("{}.{fname}", g.ns);
             emit_import_body(ctx, &ctx_name, &src_lookup, f, body_indent, jspi, out)?;
             emit_import_wrap_close(close, migrate, out)?;
@@ -1348,7 +1348,7 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
             let (open, close) = suspending_wrap(jspi, impl_site);
             let migrate = (f.kind.is_async() || jspi) && ctx.async_surface_seen;
             let lhs = format!("_wasmImports[\"$root\"][{}]", js_string(name));
-            let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
+            let body_indent = emit_import_wrap_open(&lhs, &open, prefix, migrate, out)?;
             writeln!(
                 out,
                 "{body_indent}const _memory = _mp.memory(); const _realloc = _mp.realloc;"
@@ -1375,7 +1375,7 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
                 js_string(&g.ns),
                 js_string(fname)
             );
-            let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
+            let body_indent = emit_import_wrap_open(&lhs, &open, prefix, migrate, out)?;
             writeln!(
                 out,
                 "{body_indent}const _memory = _mp.memory(); const _realloc = _mp.realloc;"
@@ -1466,7 +1466,7 @@ fn emit_impl_resource_binds(
         let prefix = if jspi { "async " } else { "" };
         let migrate = jspi && ctx.async_surface_seen;
         let lhs = format!("_wasmImports[{ns_key}][{}]", js_string(&core));
-        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
+        let body_indent = emit_import_wrap_open(&lhs, &open, prefix, migrate, out)?;
         writeln!(
             out,
             "{body_indent}const _memory = _mp.memory(); const _realloc = _mp.realloc;"
@@ -1511,7 +1511,7 @@ fn emit_impl_resource_binds(
         let prefix = if jspi { "async " } else { "" };
         let migrate = jspi && ctx.async_surface_seen;
         let lhs = format!("_wasmImports[{ns_key}][{}]", js_string(&core));
-        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
+        let body_indent = emit_import_wrap_open(&lhs, &open, prefix, migrate, out)?;
         writeln!(
             out,
             "{body_indent}const _memory = _mp.memory(); const _realloc = _mp.realloc;"
@@ -1545,7 +1545,7 @@ fn emit_impl_resource_binds(
         let prefix = if jspi { "async " } else { "" };
         let migrate = jspi && ctx.async_surface_seen;
         let lhs = format!("_wasmImports[{ns_key}][{}]", js_string(&core));
-        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
+        let body_indent = emit_import_wrap_open(&lhs, &open, prefix, migrate, out)?;
         writeln!(
             out,
             "{body_indent}const _memory = _mp.memory(); const _realloc = _mp.realloc;"
@@ -1759,7 +1759,7 @@ pub(crate) fn emit_imported_resource_binds(
         let prefix = if jspi { "async " } else { "" };
         let migrate = jspi && ctx.async_surface_seen;
         let lhs = format!("_wasmImports[{ns_key}][{}]", js_string(&core));
-        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
+        let body_indent = emit_import_wrap_open(&lhs, &open, prefix, migrate, out)?;
         let mut lifted = Vec::new();
         let mut cursor = 0usize;
         for p in &c.params {
@@ -1803,7 +1803,7 @@ pub(crate) fn emit_imported_resource_binds(
         let prefix = if jspi { "async " } else { "" };
         let migrate = jspi && ctx.async_surface_seen;
         let lhs = format!("_wasmImports[{ns_key}][{}]", js_string(&core));
-        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
+        let body_indent = emit_import_wrap_open(&lhs, &open, prefix, migrate, out)?;
         writeln!(
             out,
             "{body_indent}const _self = _ht_{}.get(args[0]);",
@@ -1833,7 +1833,7 @@ pub(crate) fn emit_imported_resource_binds(
         let prefix = if jspi { "async " } else { "" };
         let migrate = jspi && ctx.async_surface_seen;
         let lhs = format!("_wasmImports[{ns_key}][{}]", js_string(&core));
-        let body_indent = emit_import_wrap_open(&lhs, open, prefix, migrate, out)?;
+        let body_indent = emit_import_wrap_open(&lhs, &open, prefix, migrate, out)?;
         let mut lifted = Vec::new();
         let mut cursor = 0usize;
         for p in &s.params {
@@ -2630,9 +2630,9 @@ pub(crate) enum SuspendSite {
 pub(crate) fn suspending_wrap(
     matched: bool,
     site: SuspendSite,
-) -> (&'static str, &'static str) {
+) -> (String, &'static str) {
     if !matched {
-        return ("", "");
+        return (String::new(), "");
     }
     match site {
         // Emit through the runtime `_suspend` primitive from
@@ -2643,26 +2643,36 @@ pub(crate) fn suspending_wrap(
         // Asyncify driver when bundled, or a lazy-error backend that
         // throws only on actual suspending invocation. See
         // `docs/design-async-phase-b.md`.
-        SuspendSite::Legacy => ("_suspend(", ")"),
+        SuspendSite::Legacy => ("_suspend(".to_string(), ")"),
         // Consumer PR3.5a per-instance driver. Bound at `instantiate()`
         // via `_SUSPENSION_BACKENDS[_backend].bindInstance(...)`; the
         // wrapper shape is uniform whether the backend is JSPI or
         // Asyncify — both surfaces expose the same `.suspend(fn)` API.
-        SuspendSite::LocalDriver => ("_driver.suspend(", ")"),
-        // Batch 66 (PR 4 Phase B) — per-instance driver placeholder.
-        // Emits the SAME text as `LocalDriver` for now so the enum
-        // extension is byte-invariant against existing fixtures; the
-        // resolved `ci_idx` is carried by the variant so batch 67
-        // (Phase C) can rewrite this arm to
-        // `_drivers[<ci_idx>].suspend(...)` once the `_drivers` array
-        // + `const _driver = _drivers[<primary>];` alias land.
-        SuspendSite::PerInstanceDriver { .. } => ("_driver.suspend(", ")"),
+        // Consumer emit + transpile emit's PRIMARY-consumer path both
+        // still emit this (byte-invariant for the 24 test-assertion
+        // pins at `tests/asyncify.rs` + `tests/jspi.rs` +
+        // `tests/transpile.rs` per batch 64 D5).
+        SuspendSite::LocalDriver => ("_driver.suspend(".to_string(), ")"),
+        // Batch 67 (PR 4 Phase C) — per-instance driver differentiation.
+        // The resolver at `emit::transpile::resolve_wit_suspend_site`
+        // returns `PerInstanceDriver { ci_idx }` for **non-primary**
+        // consumers (the primary-consumer path returns `LocalDriver`
+        // above so the 24 downstream test assertions and single-
+        // instance fixtures stay byte-invariant per D5). Multi-instance
+        // components' wrap sites now name their consuming core-instance
+        // explicitly via the `_drivers[<ci_idx>]` façade populated at
+        // `emit_transpile_instantiate` time; the D5 alias
+        // `const _driver = _drivers[<primary>];` makes primary-consumer
+        // reads through `_driver` byte-identical to `_drivers[<primary>]`.
+        SuspendSite::PerInstanceDriver { ci_idx } => {
+            (format!("_drivers[{ci_idx}].suspend("), ")")
+        }
         // PR3.5b Implementer contract: the caller passes a driver via
         // `memoryProvider.driver`. Presence + shape are asserted at
         // `createImportBag` entry so the first wrap-site call cannot
         // trip a `Cannot read properties of undefined` on
         // `_mp.driver.suspend`.
-        SuspendSite::ProviderDriver => ("_mp.driver.suspend(", ")"),
+        SuspendSite::ProviderDriver => ("_mp.driver.suspend(".to_string(), ")"),
     }
 }
 

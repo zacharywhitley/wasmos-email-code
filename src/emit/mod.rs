@@ -5386,25 +5386,37 @@ mod tests {
              Phase B) — variant renamed, payload removed, or arm \
              regressed"
         );
-        // js.rs `suspending_wrap` — the new arm renders the SAME text
-        // as `LocalDriver` for batch 66 (byte-invariant emit). Batch
-        // 67 will differentiate to `_drivers[<ci_idx>].suspend(...)`.
-        // A premature rewrite would silently rebless every
-        // `--async-imports` fixture, hence the assertion here.
+        // js.rs `suspending_wrap` — batch 66 landed the arm with the
+        // SAME text as `LocalDriver` (byte-invariant emit) so the
+        // enum extension shipped without reblessing every
+        // `--async-imports` fixture. Batch 67 (Phase C) then
+        // differentiated the arm to
+        // `format!("_drivers[{ci_idx}].suspend(")`, keeping
+        // primary-consumer wrap sites on `LocalDriver` (via
+        // `resolve_wit_suspend_site` returning `LocalDriver` when
+        // `ci == primary_global_idx`) so the 24 downstream test-
+        // assertion pins in `tests/{asyncify,jspi,transpile}.rs`
+        // stay byte-invariant. This witness now locks the batch-67
+        // arm shape and would fire if a future refactor collapsed
+        // it back to the byte-identical placeholder.
         let per_inst_arm_start = js_src
-            .find("SuspendSite::PerInstanceDriver { .. } =>")
+            .find("SuspendSite::PerInstanceDriver { ci_idx } =>")
             .expect(
-                "expected `SuspendSite::PerInstanceDriver { .. } => (...)` \
-                 arm in js.rs `suspending_wrap` — batch 66 arm missing",
+                "expected `SuspendSite::PerInstanceDriver { ci_idx } => (...)` \
+                 arm in js.rs `suspending_wrap` — batch 66 arm missing \
+                 or batch 67 destructuring regressed",
             );
         let arm_slice = &js_src[per_inst_arm_start
             ..per_inst_arm_start + 200.min(js_src.len() - per_inst_arm_start)];
         assert!(
-            arm_slice.contains("\"_driver.suspend(\""),
-            "expected batch 66 `PerInstanceDriver` arm in \
-             `suspending_wrap` to emit the SAME `\"_driver.suspend(\"` \
-             text as `LocalDriver` — a differentiating rewrite to \
-             `_drivers[...]` belongs in batch 67, not batch 66"
+            arm_slice.contains("format!(\"_drivers[{ci_idx}].suspend(\")"),
+            "expected batch 67 `PerInstanceDriver` arm in \
+             `suspending_wrap` to emit \
+             `format!(\"_drivers[{{ci_idx}}].suspend(\")` — a revert \
+             to the byte-identical `_driver.suspend(` placeholder \
+             (or a rename of the differentiated shape) would break \
+             the non-primary-consumer wrap sites' per-instance \
+             semantics"
         );
 
         // transpile.rs — the batch-65 inverse map is built once inside
@@ -5463,6 +5475,58 @@ mod tests {
              wires the pass into `emit_transpile_instantiate` so the \
              annotation is no longer needed. If the annotation is \
              still present, remove it as part of the batch 66 wiring."
+        );
+    }
+
+    /// Batch 67 (PR 4 Phase C) — locks the façade rewrite from the
+    /// single `_driver` object to a per-instance `_drivers[i]` array
+    /// with a `const _driver = _drivers[<primary>];` D5 alias, plus
+    /// the multi-instance bail lift.
+    ///
+    /// Discipline rationale (mirrors the batch-66 witness above):
+    /// - **`_drivers` array declaration** — the pre-batch-67
+    ///   `const _driver = {...}` façade is gone; the emit now
+    ///   declares a stable per-index array up front. A regression
+    ///   that restores the single-object shape would silently break
+    ///   every multi-instance component even under `--async-imports`.
+    /// - **D5 alias present** — `const _driver = _drivers[<primary>];`
+    ///   is emitted right after the per-instance façade block, before
+    ///   any wrap site references `_driver.suspend(...)`. Removing the
+    ///   alias would ReferenceError every wrap site on primary-consumer
+    ///   fixtures (see the 24 downstream test-assertion pins in
+    ///   `tests/{asyncify,jspi,transpile}.rs`).
+    /// - **Multi-instance bail lifted** — the pre-batch-67
+    ///   `bail!("transpile: unimplemented — ...Phase B PR 4 per-instance
+    ///   driver map (\`_drivers[i]\`). PR 3.5a landed only ...")`
+    ///   fingerprint must no longer appear in source. A revert would
+    ///   re-block the 2 shape_* multi-instance transpile fixtures.
+    ///
+    /// Authorities:
+    ///   * `docs/design-async-phase-b-pr4-per-instance-driver-map-scout.md`
+    ///     §7 (Phase C sizing).
+    ///   * `docs/design-async-phase-b-pr4-subscout-multi-consumer.md`
+    ///     §7 D5 (alias) + §4.4 D1 (bail lift is safe under corpus).
+    ///   * `docs/design-async-phase-b.md` §"Instance binding — driver
+    ///     map" `:662-777` (v1 sketch) + 2026-08-20 amendment
+    ///     `:695-755` (façade + implDriver pattern this batch
+    ///     generalises).
+    #[test]
+    fn p3_c_batch67_facade_rewrite_emits_drivers_array_with_alias() {
+        let src = include_str!("transpile.rs");
+        // Lock the transformation from single _driver to _drivers[] + alias
+        assert!(
+            src.contains("const _drivers = []"),
+            "expected _drivers array declaration in Phase C rewrite"
+        );
+        assert!(
+            src.contains("const _driver = _drivers["),
+            "expected D5 backward-compat alias per batch 64"
+        );
+        // The bail is lifted; source no longer contains the anyhow!() for
+        // multi-instance async imports
+        assert!(
+            !src.contains("Phase B PR 4 per-instance driver map (`_drivers[i]`). PR 3.5a landed only"),
+            "expected multi-instance bail to be lifted (batch 67 Phase C)"
         );
     }
 

@@ -4145,25 +4145,32 @@ fn populate_wit_import_consumers(
 ///
 ///   * exactly one consuming core-instance ⇒
 ///     [`SuspendSite::PerInstanceDriver`] carrying its **global** ci
-///     index (resolved via [`Wiring::global_ci`]). Batch 67 will
-///     rewrite the emit to `_drivers[<ci_idx>].suspend(...)`; for
-///     batch 66 the emitted text is byte-identical to
-///     [`SuspendSite::LocalDriver`] (`_driver.suspend(...)`).
+///     index (resolved via [`Wiring::global_ci`]) UNLESS that ci is
+///     the module's primary — in which case [`SuspendSite::LocalDriver`]
+///     is returned so the emitted text stays `_driver.suspend(...)` and
+///     the 24 downstream test-assertion pins at `tests/asyncify.rs`,
+///     `tests/jspi.rs`, and `tests/transpile.rs` continue to match
+///     byte-invariantly. Batch 64 D5 discipline: primary-consumer wrap
+///     sites emit through the alias `const _driver = _drivers[<primary>];`
+///     (declared at the end of the driver bind loop in
+///     `emit_transpile_instantiate`); non-primary-consumer wrap sites
+///     emit the differentiated `_drivers[<ci_idx>].suspend(...)` shape.
 ///   * zero consumers OR the `global_ci` lookup fails ⇒
 ///     [`SuspendSite::LocalDriver`] fallback. Zero-consumer case
 ///     shouldn't happen for a `--async-imports`-matched surface
 ///     (that surface must be reached from at least one core-module
-///     import) — hence the `debug_assert!`. Preserving byte-identity
-///     is the load-bearing safety net; batch 68 (Phase E) upgrades
-///     the no-consumer path to a `bail!`.
+///     import) — hence the `debug_assert!`. Preserving the alias'd
+///     `_driver.suspend(...)` shape is the load-bearing safety net;
+///     batch 68 (Phase E) upgrades the no-consumer path to a `bail!`.
 ///   * two-or-more consumers ⇒ [`SuspendSite::LocalDriver`] fallback
-///     for now. The multi-instance bail at
-///     `emit_transpile_instantiate` still fires under the current
-///     fixture corpus, so this arm is unreachable in practice; batch
-///     68 (Phase E) replaces it with the D1 fail-loud bail.
+///     for now. The `--async-imports` matcher plus the corpus's
+///     wac-plug composition invariant (sub-scout §3.1) keeps every
+///     current fixture at single-consumer; batch 68 (Phase E) replaces
+///     this arm with the D1 fail-loud bail.
 fn resolve_wit_suspend_site(
     wiring: &Wiring,
     consumers: &BTreeMap<(String, String), BTreeSet<(Vec<u32>, u32)>>,
+    primary_global_idx: u32,
     ns: &str,
     fn_name: &str,
 ) -> SuspendSite {
@@ -4172,18 +4179,24 @@ fn resolve_wit_suspend_site(
         // No entry — fall through to LocalDriver. For a
         // `--async-imports`-matched surface this is unexpected;
         // debug_assert catches it in test builds without breaking
-        // release-mode emit (still byte-identical since LocalDriver
-        // and PerInstanceDriver produce the same text in batch 66).
+        // release-mode emit.
         return SuspendSite::LocalDriver;
     };
     if set.len() != 1 {
         // Multi-consumer — batch 68 upgrades to a `bail!` per D1.
-        // The multi-instance bail at `emit_transpile_instantiate:5591`
-        // still prevents this path under the current corpus.
+        // Zero real-world impact per sub-scout §3.1.
         return SuspendSite::LocalDriver;
     }
     let (scope, local_ci) = set.iter().next().unwrap();
     match wiring.global_ci(scope, *local_ci) {
+        Ok(g) if g == primary_global_idx => {
+            // Batch 64 D5 — primary-consumer wrap sites route through
+            // the `_driver` alias (`const _driver = _drivers[<primary>];`
+            // emitted after the driver bind loop). Byte-invariant with
+            // pre-batch-67 emit; the 24 downstream test-assertion pins
+            // continue to match.
+            SuspendSite::LocalDriver
+        }
         Ok(g) => SuspendSite::PerInstanceDriver { ci_idx: g },
         Err(_) => {
             debug_assert!(
@@ -4222,6 +4235,7 @@ fn resolve_wit_suspend_site(
 fn resolve_resource_suspend_site(
     wiring: &Wiring,
     consumers: &BTreeMap<(String, String), BTreeSet<(Vec<u32>, u32)>>,
+    primary_global_idx: u32,
     ns: &str,
     r: &crate::emit::ResourceInfo<'_>,
 ) -> SuspendSite {
@@ -4233,21 +4247,21 @@ fn resolve_resource_suspend_site(
     };
     if r.constructor.is_some() {
         let core = format!("[constructor]{}", r.wit_name);
-        let site = resolve_wit_suspend_site(wiring, consumers, ns, &core);
+        let site = resolve_wit_suspend_site(wiring, consumers, primary_global_idx, ns, &core);
         if matches!(site, SuspendSite::PerInstanceDriver { .. }) {
             return site;
         }
     }
     if let Some(m) = r.methods.first() {
         let core = format!("[method]{}.{}", r.wit_name, probe_short(&m.name));
-        let site = resolve_wit_suspend_site(wiring, consumers, ns, &core);
+        let site = resolve_wit_suspend_site(wiring, consumers, primary_global_idx, ns, &core);
         if matches!(site, SuspendSite::PerInstanceDriver { .. }) {
             return site;
         }
     }
     if let Some(s) = r.statics.first() {
         let core = format!("[static]{}.{}", r.wit_name, probe_short(&s.name));
-        let site = resolve_wit_suspend_site(wiring, consumers, ns, &core);
+        let site = resolve_wit_suspend_site(wiring, consumers, primary_global_idx, ns, &core);
         if matches!(site, SuspendSite::PerInstanceDriver { .. }) {
             return site;
         }
@@ -5680,92 +5694,169 @@ fn emit_transpile_instantiate(
     wiring: &Wiring,
     out: &mut String,
 ) -> Result<()> {
-    // PR3.5a Open Q #1 — Phase B PR 4 will lift this to a
-    // per-core-instance driver map (`_drivers[i]`). Until then the
-    // single-instance case gets an in-place `_driver` façade so the
-    // transpile round-trip works on Asyncify hosts; the multi-instance
-    // case is deferred and bails loudly here rather than silently
-    // emitting broken JS. See design docs
-    // `design-pr3.5-consumer-implementer-asyncify.md` (Open Q #1) and
-    // `design-pr4-dual-mode.md` (Amendments §1.4).
+    // Batch 67 (PR 4 Phase C) lifted the previous multi-instance
+    // bail here. The per-instance `_drivers[i]` array + bind loop
+    // now supports arbitrary `real_instance_count`. Multi-consumer
+    // imports (one WIT import consumed by multiple core-instances)
+    // are handled by batch 68 (Phase E) as a fail-loud bail with a
+    // fixture-hint — currently 0 fixtures in the corpus exercise
+    // that case per batch 64 sub-scout §3.
+    //
+    // Authoritative design:
+    //   `docs/design-async-phase-b.md` §"Instance binding — driver
+    //   map" `:662-777`, with the 2026-08-20 amendment at `:695-755`
+    //   documenting PR 3.5a's single-`_driver` façade as the shape
+    //   that landed pre-batch-67 and multi-instance as deferred.
+    // Batch archaeology:
+    //   * batch 63 — scout arc:
+    //     `docs/design-async-phase-b-pr4-per-instance-driver-map-scout.md`
+    //   * batch 64 — sub-scout locking D1–D5:
+    //     `docs/design-async-phase-b-pr4-subscout-multi-consumer.md`
+    //   * batch 65 — Phase A: `populate_wit_import_consumers` inverse
+    //     map (this file, `:4125`).
+    //   * batch 66 — Phase B+D: `SuspendSite::PerInstanceDriver`
+    //     variant + wrap-site wiring (this file + `src/emit/js.rs`).
+    //   * batch 67 (this batch) — Phase C: façade rewrite +
+    //     `_drivers[i]` bind loop + D5 alias + bail lift.
     //
     // "Multi-instance" here means multiple REAL core-module
     // instantiations (`CoreInstanceWiring::Instantiate`); synthetic
     // `FromExports` bags are container objects without a
     // `WebAssembly.Instance` behind them, so they don't need their
-    // own driver. The canonical single-instance shape (e.g. the
-    // `99-jspi-async-import` fixture: one $env `FromExports` bag +
-    // one $app real instance) is `Instantiate` count == 1 even
-    // though `total_ci` == 2.
-    if !ctx.options.async_imports.is_empty() {
-        let real_instance_count: usize = wiring
-            .scopes
-            .values()
-            .flat_map(|s| s.core_instances.iter())
-            .filter(|ci| matches!(ci, CoreInstanceWiring::Instantiate { .. }))
-            .count();
-        if real_instance_count > 1 {
-            return Err(anyhow!(
-                "transpile: unimplemented — `--async-imports` with multi-instance \
-                 components ({} real core-module instantiations) requires the Phase B \
-                 PR 4 per-instance driver map (`_drivers[i]`). PR 3.5a landed only the \
-                 single-instance `_driver` façade; use a single-instance fixture, drop \
-                 `--async-imports`, or wait for PR 4.",
-                real_instance_count
-            ));
-        }
-    }
+    // own driver.
 
     writeln!(out, "export async function instantiate(imports = {{}}) {{")?;
     writeln!(out, "    let _memory, _realloc, _instance;")?;
 
-    // PR3.5a Open Q #1 — per-instance driver façade. Mirrors
-    // `emit::js::emit_instantiate` (Consumer role) so the transpile
-    // and consumer paths share one wrap-site shape. Wrap sites emit
-    // `_driver.suspend(fn)` synchronously (imports table is populated
-    // BEFORE `WebAssembly.instantiate`), but the Asyncify backend
-    // needs the concrete instance to bind against — so JSPI eagerly
-    // wraps at wrap-site time (instance-agnostic) and the non-JSPI
-    // path returns a late-bind arrow that consults `_implDriver`
-    // (bound below, after the primary instance is materialised).
+    // Batch 67 (PR 4 Phase C) — per-core-instance driver map.
+    // Replaces the single `_driver` façade from PR3.5a. Under
+    // `--async-imports` we now emit ONE façade per real
+    // `Instantiate` core-instance, indexed by the flat global
+    // core-instance index that `_instances[<i>]` is keyed on.
     //
-    // Emitted only when `--async-imports` is non-empty; otherwise the
-    // wrap sites collapse to empty strings and the byte-invariant
-    // (snapshot-preserving) shape stands.
-    if !ctx.options.async_imports.is_empty() {
+    // Wrap-site emit (see `resolve_wit_suspend_site`):
+    //   * primary-consumer wrap sites emit `_driver.suspend(fn)`
+    //     via the D5 alias (`const _driver = _drivers[<primary>];`)
+    //     declared right after the per-instance bind loop below —
+    //     byte-invariant with pre-batch-67 emit so the 24 downstream
+    //     assertion pins in `tests/{asyncify,jspi,transpile}.rs`
+    //     keep matching.
+    //   * non-primary-consumer wrap sites emit
+    //     `_drivers[<ci_idx>].suspend(fn)` directly (see
+    //     `SuspendSite::PerInstanceDriver` in `src/emit/js.rs`).
+    //
+    // The façade objects below are late-bind on the Asyncify path
+    // (arrow closures re-read `_drivers[<i>]` at call time, so the
+    // post-instantiate replacement below is transparent) and
+    // JSPI-eager on the JSPI path (return `new WebAssembly.Suspending(fn)`
+    // synchronously because the imports table must be populated
+    // BEFORE `WebAssembly.instantiate` sees it). See
+    // `docs/design-async-phase-b.md` §"Instance binding — driver map"
+    // `:662-777` (v1 sketch) + 2026-08-20 amendment `:695-755`
+    // (façade + implDriver pattern that PR 3.5a landed and this
+    // batch generalises across instances).
+    let async_on = !ctx.options.async_imports.is_empty();
+    // Detect the primary core instance early — batch 67 needs its
+    // global index to (a) route primary-consumer wrap sites through
+    // the `_driver` alias (byte-invariance, batch 64 D5), (b) name
+    // the alias line at the tail of the bind loop, and (c) drive
+    // the pre-existing primary memory/realloc pinning further down
+    // (unchanged by this batch — same call, just hoisted).
+    let (primary_global_idx, memory_export_name, realloc_export_name) =
+        detect_primary(ctx, tree, wiring)?;
+    // Enumerate every REAL Instantiate core-instance in stable
+    // emission order. Synthetic `FromExports` bags have no wasm
+    // exports to bind against and are skipped. The list feeds both
+    // the pre-instantiate façade emit here AND the post-instantiate
+    // bind loop below; computing once keeps the two passes aligned.
+    let real_instantiates: Vec<u32> = {
+        let mut v: Vec<u32> = Vec::new();
+        for (scope_path, local_idx) in &wiring.emission_order {
+            let scope = wiring.scope(scope_path)?;
+            if let Some(CoreInstanceWiring::Instantiate { .. }) =
+                scope.core_instances.get(*local_idx as usize)
+            {
+                v.push(wiring.global_ci(scope_path, *local_idx)?);
+            }
+        }
+        v
+    };
+    if async_on {
+        writeln!(out, "    const _drivers = [];")?;
+        // `_implDriver` (singular) is the late-bind cell for the
+        // PRIMARY instance's Asyncify path — byte-invariant with the
+        // pre-batch-67 single-instance shape so the 24 downstream
+        // test-assertion pins in `tests/{asyncify,jspi,transpile}.rs`
+        // that reference `_implDriver` continue to match. Non-primary
+        // real Instantiates get their late-bind cells under
+        // `_implDrivers[<g>]` (declared only when a non-primary
+        // instance actually exists, so single-instance fixtures like
+        // `99-jspi-async-import` stay unchanged).
         writeln!(out, "    let _implDriver;")?;
-        writeln!(out, "    const _driver = {{")?;
-        writeln!(out, "        suspend: (asyncFn) => {{")?;
+        let has_non_primary = real_instantiates.iter().any(|&g| g != primary_global_idx);
+        if has_non_primary {
+            writeln!(out, "    const _implDrivers = [];")?;
+        }
+        for &g in &real_instantiates {
+            // Per-instance façade — same late-bind + JSPI-eager
+            // shape as the pre-batch-67 single `_driver` façade,
+            // now keyed by global core-instance index. The primary's
+            // façade closures reference `_implDriver` (byte-
+            // invariant); non-primary façades reference
+            // `_implDrivers[{g}]`.
+            let (cell, cell_guard) = if g == primary_global_idx {
+                ("_implDriver".to_string(), "_implDriver".to_string())
+            } else {
+                (
+                    format!("_implDrivers[{g}]"),
+                    format!("_implDrivers[{g}]"),
+                )
+            };
+            writeln!(out, "    _drivers[{g}] = {{")?;
+            writeln!(out, "        suspend: (asyncFn) => {{")?;
+            writeln!(
+                out,
+                "            if (_SUSPENSION_BACKENDS.jspi) return new WebAssembly.Suspending(asyncFn);"
+            )?;
+            writeln!(
+                out,
+                "            return function () {{ return {cell}.suspend(asyncFn).apply(null, arguments); }};"
+            )?;
+            writeln!(out, "        }},")?;
+            writeln!(out, "        invoke: (exportFn) => {{")?;
+            writeln!(
+                out,
+                "            if (_SUSPENSION_BACKENDS.jspi) return _SUSPENSION_BACKENDS.jspi.bindInstance(null).invoke(exportFn);"
+            )?;
+            // NOTE: `{cell}.invoke(exportFn, args)` is async and takes
+            // `args` as its SECOND parameter (see `JS_ASYNCIFY_DRIVER`
+            // in src/marshal.rs). Passing `arguments` as the second
+            // argument matches; chaining `.apply(null, arguments)` off
+            // the return value would call `.apply` on a Promise
+            // (TypeError). Same discipline as PR3.5a Fix B.
+            writeln!(
+                out,
+                "            return function () {{ return {cell}.invoke(exportFn, arguments); }};"
+            )?;
+            writeln!(out, "        }},")?;
+            writeln!(
+                out,
+                "        abortAndReset: () => {{ if ({cell_guard}) {cell_guard}.abortAndReset(); }},"
+            )?;
+            writeln!(out, "    }};")?;
+        }
+        // Batch 64 D5 — backward-compat alias. Declared EARLY (before
+        // wrap sites) so primary-consumer wrap-site emit through
+        // `SuspendSite::LocalDriver` (`_driver.suspend(fn)`) sees the
+        // façade at execution time. `_driver` captures the primary's
+        // façade object; the façade's late-bind closures re-read
+        // `_implDriver` at call time, so post-bind the 24 existing
+        // test-assertion pins targeting `_driver.suspend(` /
+        // `_driver.invoke(` continue to match byte-invariantly.
         writeln!(
             out,
-            "            if (_SUSPENSION_BACKENDS.jspi) return new WebAssembly.Suspending(asyncFn);"
+            "    const _driver = _drivers[{primary_global_idx}];"
         )?;
-        writeln!(
-            out,
-            "            return function () {{ return _implDriver.suspend(asyncFn).apply(null, arguments); }};"
-        )?;
-        writeln!(out, "        }},")?;
-        writeln!(out, "        invoke: (exportFn) => {{")?;
-        writeln!(
-            out,
-            "            if (_SUSPENSION_BACKENDS.jspi) return _SUSPENSION_BACKENDS.jspi.bindInstance(null).invoke(exportFn);"
-        )?;
-        // NOTE: `_implDriver.invoke(exportFn, args)` is async and takes
-        // `args` as its SECOND parameter (see `JS_ASYNCIFY_DRIVER` in
-        // src/marshal.rs — it forwards them via `exportFn.apply(null, args)`
-        // internally). Forwarding `arguments` here as the second argument
-        // matches that signature; chaining `.apply(null, arguments)` off
-        // the return value would call `.apply` on a Promise (TypeError).
-        writeln!(
-            out,
-            "            return function () {{ return _implDriver.invoke(exportFn, arguments); }};"
-        )?;
-        writeln!(out, "        }},")?;
-        writeln!(
-            out,
-            "        abortAndReset: () => {{ if (_implDriver) _implDriver.abortAndReset(); }},"
-        )?;
-        writeln!(out, "    }};")?;
     }
 
     writeln!(out, "    const _wasmImports = {{}};")?;
@@ -5798,7 +5889,13 @@ fn emit_transpile_instantiate(
         // Batch 66 — resolve via the batch-65 inverse map. Byte-
         // identical to `SuspendSite::LocalDriver` for now (same emit
         // text); the resolved `ci_idx` gets consumed by batch 67.
-        let site = resolve_wit_suspend_site(wiring, &wit_import_consumers, "$root", name);
+        let site = resolve_wit_suspend_site(
+            wiring,
+            &wit_import_consumers,
+            primary_global_idx,
+            "$root",
+            name,
+        );
         let (open, close) = suspending_wrap(jspi, site);
         writeln!(
             out,
@@ -5820,7 +5917,13 @@ fn emit_transpile_instantiate(
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
             // Batch 66 — same batch-65-map lookup as the $root
             // freestanding-import wrap site above.
-            let site = resolve_wit_suspend_site(wiring, &wit_import_consumers, &g.ns, fname);
+            let site = resolve_wit_suspend_site(
+                wiring,
+                &wit_import_consumers,
+                primary_global_idx,
+                &g.ns,
+                fname,
+            );
             let (open, close) = suspending_wrap(jspi, site);
             writeln!(
                 out,
@@ -5851,6 +5954,7 @@ fn emit_transpile_instantiate(
                     let site = resolve_resource_suspend_site(
                         wiring,
                         &wit_import_consumers,
+                        primary_global_idx,
                         &g.ns,
                         r,
                     );
@@ -5934,6 +6038,7 @@ fn emit_transpile_instantiate(
             wiring,
             &scope_primaries,
             &wit_import_consumers,
+            primary_global_idx,
             scope_path,
             global,
             ci,
@@ -5947,9 +6052,15 @@ fn emit_transpile_instantiate(
     // must complete before any bag containing a trampoline is used.
     emit_scope_primary_registry(&scope_primaries, out)?;
 
-    // Detect the primary core instance (backs the top-level exports).
-    let (primary_global_idx, memory_export_name, realloc_export_name) =
-        detect_primary(ctx, tree, wiring)?;
+    // Primary core instance (backs the top-level exports) — hoisted
+    // above to the head of `emit_transpile_instantiate` so batch 67
+    // (PR 4 Phase C) can consult `primary_global_idx` when picking
+    // between `SuspendSite::LocalDriver` (primary consumer, alias
+    // through `_driver`) and `SuspendSite::PerInstanceDriver`
+    // (non-primary consumer, `_drivers[<ci_idx>]`) at wrap-site emit.
+    // The `memory_export_name` / `realloc_export_name` locals are
+    // shadowed here from the hoisted `let`.
+    let _ = (primary_global_idx, &memory_export_name, &realloc_export_name);
 
     writeln!(out)?;
     writeln!(out, "    // Primary core instance (supplies _memory + _realloc).")?;
@@ -6064,44 +6175,75 @@ fn emit_transpile_instantiate(
         writeln!(out, "    _registerSchedulers(_schedulers);")?;
     }
 
-    // PR3.5a Open Q #1 — post-instance driver bind. Mirrors the
-    // Consumer emit at `emit::js::emit_instantiate`; runs after the
-    // primary instance is materialised and `_memory` / `_realloc` are
-    // pinned. The wrap-site façade above holds a late-bind reference
-    // to `_implDriver` for the non-JSPI path; JSPI hosts have already
-    // returned a `WebAssembly.Suspending` eagerly.
+    // Batch 67 (PR 4 Phase C) — per-instance driver bind. Iterates
+    // over every real `Instantiate` core-instance (skipping synthetic
+    // `FromExports` bags) and populates the per-instance late-bind
+    // cell with the `bindInstance(...)` result. The primary's cell
+    // is the singular `_implDriver` (byte-invariant with pre-batch-67
+    // single-instance emit); non-primary instances land in
+    // `_implDrivers[<g>]`. The corresponding `_drivers[<g>]` façade
+    // emitted at the top of `instantiate()` reads through the cell
+    // at call time, so post-bind the wrap-site closures cached in
+    // `_wasmImports` transparently pick up the real driver.
     //
-    // - JSPI hosts: `_implDriver` is informational (used by
-    //   `abortAndReset()` and the `_exports._driver` handoff below).
+    // Per-instance memory / realloc naming uses the runtime
+    // convention probe (batch 64 D3/D4 fallback discipline): each
+    // real Instantiate typically exports `memory` +
+    // `cabi_realloc`/`realloc`; the emit-time `ScopeWiring::
+    // core_memory_provenance` / `CoreFuncProv::Alias` layer only
+    // covers scopes whose canon-lift declared a memory option, so
+    // unmatched instances fall back to the naming convention. The
+    // Asyncify `bindInstance` throws a clear per-instance error
+    // when either export is missing.
+    //
+    // - JSPI hosts: the late-bind cell is informational — the
+    //   façade's `.suspend(fn)` returns `WebAssembly.Suspending(fn)`
+    //   directly and `abortAndReset()` late-bind guards `if (cell)`.
     // - Asyncify hosts: `_SUSPENSION_BACKENDS.asyncify.bindInstance`
-    //   reads the memory + realloc + `asyncify_*` exports and returns
-    //   a `{ suspend, invoke, abortAndReset }` driver.
-    // - Neither (backend === "none"): keep the module-scope
-    //   `_suspend`/`_invoke` primitives; those preserve the
-    //   load-clean, throw-at-first-suspending-call lazy-error
-    //   contract on hosts without any suspension support.
-    if !ctx.options.async_imports.is_empty() {
-        writeln!(out, "    const _backend = _selectSuspensionBackend(_instance);")?;
-        writeln!(
-            out,
-            "    const _memoryName = _instance.exports.memory ? \"memory\" : null;"
-        )?;
-        writeln!(
-            out,
-            "    const _reallocName = _instance.exports.cabi_realloc ? \"cabi_realloc\" : (_instance.exports.realloc ? \"realloc\" : null);"
-        )?;
-        writeln!(
-            out,
-            "    _implDriver = (_backend !== \"none\" && _SUSPENSION_BACKENDS[_backend])"
-        )?;
-        writeln!(
-            out,
-            "        ? _SUSPENSION_BACKENDS[_backend].bindInstance(_instance, _memoryName, _reallocName, 16384)"
-        )?;
-        writeln!(
-            out,
-            "        : {{ suspend: _suspend, invoke: _invoke, abortAndReset: () => {{}} }};"
-        )?;
+    //   reads the memory + realloc + `asyncify_*` exports and
+    //   returns a `{ suspend, invoke, abortAndReset }` driver.
+    // - Neither (backend === "none"): fall back to the module-scope
+    //   `_suspend`/`_invoke` primitives so the load-clean, throw-
+    //   at-first-suspending-call lazy-error contract holds on hosts
+    //   without any suspension support.
+    if async_on {
+        for &g in &real_instantiates {
+            let cell = if g == primary_global_idx {
+                "_implDriver".to_string()
+            } else {
+                format!("_implDrivers[{g}]")
+            };
+            writeln!(out, "    {{")?;
+            writeln!(
+                out,
+                "        const _inst_{g} = {{ exports: _instances[{g}] }};"
+            )?;
+            writeln!(
+                out,
+                "        const _backend_{g} = _selectSuspensionBackend(_inst_{g});"
+            )?;
+            writeln!(
+                out,
+                "        const _memoryName_{g} = _inst_{g}.exports.memory ? \"memory\" : null;"
+            )?;
+            writeln!(
+                out,
+                "        const _reallocName_{g} = _inst_{g}.exports.cabi_realloc ? \"cabi_realloc\" : (_inst_{g}.exports.realloc ? \"realloc\" : null);"
+            )?;
+            writeln!(
+                out,
+                "        {cell} = (_backend_{g} !== \"none\" && _SUSPENSION_BACKENDS[_backend_{g}])"
+            )?;
+            writeln!(
+                out,
+                "            ? _SUSPENSION_BACKENDS[_backend_{g}].bindInstance(_inst_{g}, _memoryName_{g}, _reallocName_{g}, 16384)"
+            )?;
+            writeln!(
+                out,
+                "            : {{ suspend: _suspend, invoke: _invoke, abortAndReset: () => {{}} }};"
+            )?;
+            writeln!(out, "    }}")?;
+        }
     }
 
     // Phase 2h — emit the `_scopeMem["root"]` fallback alias so
@@ -6548,11 +6690,14 @@ fn emit_scoped_bag_wrapper(
     ctx: &Ctx<'_>,
     // Batch 66 (PR 4 Phase B+D) — batch-65 inverse map for the 4
     // internal wrap sites (Func / ResourceCtor / ResourceMethod /
-    // ResourceStatic). Byte-identical to `SuspendSite::LocalDriver`
-    // in batch 66; batch 67 (Phase C) will rewrite the enum arm to
-    // emit `_drivers[<ci_idx>].suspend(...)`.
+    // ResourceStatic). Batch 67 (PR 4 Phase C) — the resolver now
+    // returns `SuspendSite::PerInstanceDriver { ci_idx }` for
+    // non-primary consumers (emits `_drivers[<ci_idx>].suspend(...)`)
+    // and `SuspendSite::LocalDriver` for primary consumers (emits
+    // `_driver.suspend(...)` via the D5 alias, byte-invariant).
     wiring: &Wiring,
     wit_import_consumers: &BTreeMap<(String, String), BTreeSet<(Vec<u32>, u32)>>,
+    primary_global_idx: u32,
     scope_path: &[u32],
     bag_slot: &str,
     ns: &str,
@@ -6582,7 +6727,7 @@ fn emit_scoped_bag_wrapper(
             // byte-identity holds regardless (both `LocalDriver` and
             // `PerInstanceDriver` render `_driver.suspend(...)` in
             // batch 66).
-            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, ns, name);
+            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, primary_global_idx, ns, name);
             let (open, close) = suspending_wrap(jspi, site);
             let src_lookup = if ns == "$root" {
                 format!("imports[{}]", js_string(name))
@@ -6617,7 +6762,7 @@ fn emit_scoped_bag_wrapper(
             // `name` is already the canonical `[constructor]<wit_name>`
             // core-name (see `resolve_import_ref`), so it lines up
             // directly with the batch-65 map's `(ns, fn_name)` key.
-            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, ns, name);
+            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, primary_global_idx, ns, name);
             let (open, close) = suspending_wrap(jspi, site);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
@@ -6632,7 +6777,7 @@ fn emit_scoped_bag_wrapper(
             // Batch 66 — same batch-65-map lookup as the Func arm.
             // `name` is `[method]<wit_name>.<short>` and matches the
             // batch-65 map's key directly.
-            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, ns, name);
+            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, primary_global_idx, ns, name);
             let (open, close) = suspending_wrap(jspi, site);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
@@ -6657,7 +6802,7 @@ fn emit_scoped_bag_wrapper(
             let jspi = ctx.options.async_imports.matches(ns, name);
             // Batch 66 — same batch-65-map lookup as the Func arm.
             // `name` is `[static]<wit_name>.<short>`.
-            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, ns, name);
+            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, primary_global_idx, ns, name);
             let (open, close) = suspending_wrap(jspi, site);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
@@ -6703,6 +6848,14 @@ fn emit_one_core_instance(
     // `emit_scoped_bag_wrapper` (scoped-bag Func / ResourceCtor /
     // ResourceMethod / ResourceStatic).
     wit_import_consumers: &BTreeMap<(String, String), BTreeSet<(Vec<u32>, u32)>>,
+    // Batch 67 (PR 4 Phase C) — the module's primary core-instance
+    // global index, forwarded to `emit_scoped_bag_wrapper` so its
+    // wrap-site `resolve_wit_suspend_site` calls can pick between
+    // `SuspendSite::LocalDriver` (primary consumer, byte-invariant
+    // `_driver.suspend(...)` via D5 alias) and
+    // `SuspendSite::PerInstanceDriver` (non-primary consumer,
+    // `_drivers[<ci_idx>].suspend(...)`).
+    primary_global_idx: u32,
     scope_path: &[u32],
     global_idx: u32,
     inst: &CoreInstanceWiring,
@@ -6816,6 +6969,7 @@ fn emit_one_core_instance(
                             ctx,
                             wiring,
                             wit_import_consumers,
+                            primary_global_idx,
                             scope_path,
                             &e.name,
                             &ns,
