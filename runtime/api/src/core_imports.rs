@@ -1,4 +1,5 @@
-//! Core-module import registrations (ADR-0029 Phase 6.5.a).
+//! Core-module import registrations (ADR-0029 Phase 6.5.a; ctx
+//! surface Phase 6.13).
 //!
 //! Applies only to [`crate::Runtime::instantiate_module`]. The
 //! component-model instantiate path uses
@@ -7,10 +8,14 @@
 //! method sets, while core-Wasm imports are individual `(module,
 //! name)`-addressed functions.
 //!
-//! Landed to serve girder-runtime's SharedMemory TVM path, which
-//! runs core-Wasm modules that import fns from an `"env"` (or
-//! similar) namespace — typically for I/O + memory operations
-//! against the shared region.
+//! Originally landed to serve girder-runtime's SharedMemory TVM
+//! path (host provides memory via [`crate::SharedMemoryImports`];
+//! import handlers operate on `CoreValue` args only, no caller
+//! access needed). Phase 6.13 added the [`CoreImportContext`]
+//! surface for the sibling pattern where guests EXPORT memory and
+//! host imports reach into it — the wasmtime `Caller::get_export`
+//! pattern that tvm-wasm's `raw_linker.rs` (and any similar host)
+//! depends on.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -20,11 +25,147 @@ use async_trait::async_trait;
 use crate::error::RuntimeResult;
 use crate::value::CoreValue;
 
+/// Adapter-implemented ctx surface — gives a running
+/// [`CoreImportFn::call`] safe access to guest-exported memory
+/// (and, in future, other caller-scoped state).
+///
+/// Adapters implement this by wrapping their runtime-native
+/// caller handle (`wasmtime::Caller` for the v48/edge adapters).
+/// Consumers never see this trait directly — they get a
+/// [`CoreImportContext`] wrapper (Phase 6.13).
+///
+/// # Why sync
+///
+/// The methods on this trait are synchronous by design:
+///   * The wasmtime `Memory::data(&caller) -> &[u8]` API is
+///     synchronous.
+///   * Async access would need to hold `Caller` across `.await`
+///     points, adding lifetime complexity for zero benefit —
+///     guest-memory access is a memcpy, not I/O.
+///   * The enclosing [`CoreImportFn::call`] IS async; the ctx
+///     method calls fit inline.
+///
+/// # Bytes vs pages
+///
+/// Wasm memories grow in 64 KiB pages; adapters expose the
+/// current size in bytes via [`Self::guest_memory_size`] and
+/// grow-by-pages via [`Self::guest_memory_grow`], matching the
+/// core-Wasm `memory.size` (bytes) + `memory.grow` (pages)
+/// distinction.
+pub trait CoreImportCtxImpl: Send {
+    /// Read exactly `dest.len()` bytes from guest-exported
+    /// memory `name` starting at `offset` into `dest`.
+    ///
+    /// Errors when `name` is not a guest-exported memory, when
+    /// the offset+length range is out of bounds, or when the
+    /// adapter can't map the export name.
+    fn guest_memory_read(
+        &mut self,
+        name: &str,
+        offset: u64,
+        dest: &mut [u8],
+    ) -> RuntimeResult<()>;
+
+    /// Write `src` bytes into guest-exported memory `name`
+    /// starting at `offset`.
+    ///
+    /// Errors as [`Self::guest_memory_read`], plus when the
+    /// guest memory is read-only in the adapter's view (rare —
+    /// only relevant for adapters that model read-only imports).
+    fn guest_memory_write(
+        &mut self,
+        name: &str,
+        offset: u64,
+        src: &[u8],
+    ) -> RuntimeResult<()>;
+
+    /// Return the current size of guest-exported memory `name`
+    /// in BYTES. Multiply by [`crate::WASM_PAGE_SIZE`] if you
+    /// need pages.
+    fn guest_memory_size(&mut self, name: &str) -> RuntimeResult<u64>;
+
+    /// Grow guest-exported memory `name` by `delta_pages` wasm
+    /// pages (64 KiB each). Returns the previous page count on
+    /// success; errors when the grow would exceed the memory's
+    /// declared maximum (or the adapter's hard cap).
+    fn guest_memory_grow(
+        &mut self,
+        name: &str,
+        delta_pages: u64,
+    ) -> RuntimeResult<u64>;
+}
+
+/// Consumer-facing wrapper around [`CoreImportCtxImpl`] — mirrors
+/// the [`crate::HostCallContext`] pattern.
+///
+/// Adapters construct one per-call by wrapping their runtime-
+/// native caller. Handlers receive `&mut CoreImportContext<'_>`
+/// as the first arg to [`CoreImportFn::call`] and use its
+/// methods to reach into guest memory.
+///
+/// The `'a` lifetime pins the underlying adapter state
+/// (typically a wasmtime `Caller<'a, T>`) to the call frame; a
+/// ctx can't outlive its call.
+pub struct CoreImportContext<'a> {
+    inner: &'a mut (dyn CoreImportCtxImpl + Send),
+}
+
+impl<'a> CoreImportContext<'a> {
+    /// **Adapter-facing.** Wrap an adapter-provided ctx impl.
+    /// Consumers get a `&mut CoreImportContext<'_>` from the
+    /// runtime, never construct one directly.
+    pub fn new(inner: &'a mut (dyn CoreImportCtxImpl + Send)) -> Self {
+        Self { inner }
+    }
+
+    /// Read exactly `dest.len()` bytes from guest-exported
+    /// memory `name` starting at `offset` into `dest`. See
+    /// [`CoreImportCtxImpl::guest_memory_read`].
+    pub fn guest_memory_read(
+        &mut self,
+        name: &str,
+        offset: u64,
+        dest: &mut [u8],
+    ) -> RuntimeResult<()> {
+        self.inner.guest_memory_read(name, offset, dest)
+    }
+
+    /// Write `src` bytes into guest-exported memory `name` at
+    /// `offset`. See [`CoreImportCtxImpl::guest_memory_write`].
+    pub fn guest_memory_write(
+        &mut self,
+        name: &str,
+        offset: u64,
+        src: &[u8],
+    ) -> RuntimeResult<()> {
+        self.inner.guest_memory_write(name, offset, src)
+    }
+
+    /// Current size of guest-exported memory `name` in bytes.
+    /// See [`CoreImportCtxImpl::guest_memory_size`].
+    pub fn guest_memory_size(&mut self, name: &str) -> RuntimeResult<u64> {
+        self.inner.guest_memory_size(name)
+    }
+
+    /// Grow guest-exported memory `name` by `delta_pages` (64
+    /// KiB each). Returns previous page count. See
+    /// [`CoreImportCtxImpl::guest_memory_grow`].
+    pub fn guest_memory_grow(
+        &mut self,
+        name: &str,
+        delta_pages: u64,
+    ) -> RuntimeResult<u64> {
+        self.inner.guest_memory_grow(name, delta_pages)
+    }
+}
+
 /// A single core-Wasm import function's handler.
 ///
 /// Dispatched by the adapter when the guest calls the imported
 /// function. `args` come pre-marshalled from the runtime's native
-/// value type; return value gets marshalled back.
+/// value type; return value gets marshalled back. Phase 6.13
+/// added `ctx: &mut CoreImportContext<'_>` for guest-memory
+/// access — handlers that don't need it just take `_ctx`.
 ///
 /// Async by default — the adapter's async execution machinery
 /// accommodates both sync + async host fns; making the trait async
@@ -33,7 +174,11 @@ use crate::value::CoreValue;
 #[async_trait]
 pub trait CoreImportFn: Send + Sync + 'static {
     /// Dispatch one core-Wasm import call.
-    async fn call(&self, args: Vec<CoreValue>) -> RuntimeResult<Vec<CoreValue>>;
+    async fn call(
+        &self,
+        ctx: &mut CoreImportContext<'_>,
+        args: Vec<CoreValue>,
+    ) -> RuntimeResult<Vec<CoreValue>>;
 }
 
 /// The set of core-module import registrations a caller is passing

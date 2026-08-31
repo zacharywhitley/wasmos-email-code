@@ -332,6 +332,58 @@ just gated on the extension.
 halted at the scoping stage when the blocker was discovered.
 Original 2026-08-30 recon revised 2026-08-31.
 
+## Blocker resolution — Phase 6.13 Session 1 (2026-08-31)
+
+User authorized path (A) — the wasmos-side extension. Session 1
+landed on the wasmos `phase-6-13-session-1` branch:
+
+- **New `CoreImportCtxImpl` trait** at
+  `runtime/api/src/core_imports.rs`. Four methods:
+  `guest_memory_read` / `guest_memory_write` /
+  `guest_memory_size` / `guest_memory_grow`. Adapter-implemented;
+  consumer-facing wrapper is [`CoreImportContext<'a>`] (mirrors
+  the `HostCallContext` pattern).
+- **`CoreImportFn::call` signature broken** to take
+  `&mut CoreImportContext<'_>` as the first arg after `&self`
+  (before `args`). Every in-repo consumer (5 impls) updated;
+  handlers that don't need memory access take `_ctx`.
+- **v48 + edge adapters** grow `WasmtimeCoreImportCtx<'ctx,
+  'store, T>` — wraps `wasmtime::Caller<'store, T>` and
+  implements the memory ops via `caller.get_export(name)` +
+  `Memory::data{,_mut,_size}` / `Memory::grow`. Wired inside
+  `func_new_async`'s async body so caller's lifetime covers
+  the `.await`.
+- **WAMR SDK adapter** grew a `WamrStubCoreImportCtx` that
+  returns `RuntimeError::msg` for every guest_memory_* call
+  ("WAMR SDK adapter: … is not yet wired; use SharedMemoryImports
+  for now, or migrate to the wasmtime v48/edge adapter"). Wiring
+  WAMR's memory-access API is a future session — handlers that
+  don't touch guest memory (the common case for the WAMR
+  workload) are unaffected.
+- **3-test companion suite** at
+  `runtime/wasmtime/v48/tests/core_import_ctx.rs`:
+  write-then-read round-trip (0xDEADBEEF through the wire),
+  missing-guest-memory clean error, guest_memory_size returns
+  bytes (matches 1-page memory = 65_536).
+
+Test totals: all pre-existing wasmos suites still green;
+consumer-facing signature change caught cleanly by rustc at
+every impl site.
+
+**Phase 6.9.a is now unblocked.** Tvm-wasm's raw_linker.rs
+migration can proceed against `CoreImportContext` — the
+`guest_memory_read` / `guest_memory_write` methods replace
+`Caller::get_export("memory") + Memory::data + unsafe
+pointer arithmetic` at the tvm-wasm boundary. Perf discussion
+(vtable dispatch vs monomorphized closure) still applies —
+Phase 6.9.b benchmarks will show whether the ctx-mediated
+memcpy path is competitive with wasmtime's direct-pointer
+path. If not, the follow-up is either (i) a `read_into` /
+`write_from` variant that lets consumers pass their own
+buffer, or (ii) a `with_guest_memory_mut` callback form that
+gives zero-copy `&mut [u8]` access inside a closure. Both
+are additive; neither is Session 1's scope.
+
 ## Decision
 
 No D-choice imposed by wasmos — the tvm-wasm team decides.

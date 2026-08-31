@@ -743,11 +743,19 @@ impl Runtime for WasmtimeV48Runtime {
                         mod_name,
                         fn_name,
                         ft.clone(),
-                        move |_caller, wt_args: &[wasmtime::Val], wt_results: &mut [wasmtime::Val]| {
+                        // Phase 6.13 — wrap the wasmtime Caller in a
+                        // WasmtimeCoreImportCtx so the handler can
+                        // reach into guest-exported memory. Caller is
+                        // moved into the async block so its lifetime
+                        // covers the .await.
+                        move |mut caller: wasmtime::Caller<'_, ()>,
+                              wt_args: &[wasmtime::Val],
+                              wt_results: &mut [wasmtime::Val]| {
                             let handler = std::sync::Arc::clone(&handler);
                             let mod_name = mod_name_owned.clone();
                             let fn_name = fn_name_owned.clone();
-                            // Lift args synchronously.
+                            // Lift args synchronously (before the
+                            // async block takes ownership of caller).
                             let lifted: Result<
                                 Vec<wasmos_runtime_api::CoreValue>,
                                 wasmtime::Error,
@@ -760,7 +768,18 @@ impl Runtime for WasmtimeV48Runtime {
                                 )));
                             Box::new(async move {
                                 let args = lifted?;
-                                let out = handler.call(args).await.map_err(|e| {
+                                // Build the ctx inside the async body
+                                // so its borrow lifetime matches the
+                                // future's lifetime.
+                                let mut adapter_ctx =
+                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new(
+                                        &mut caller,
+                                    );
+                                let mut ctx =
+                                    ::wasmos_runtime_api::CoreImportContext::new(
+                                        &mut adapter_ctx,
+                                    );
+                                let out = handler.call(&mut ctx, args).await.map_err(|e| {
                                     wasmtime::Error::msg(format!(
                                         "core import ({mod_name}, {fn_name}) failed: {e}"
                                     ))

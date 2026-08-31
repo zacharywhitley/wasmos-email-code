@@ -166,7 +166,17 @@ struct NotifyHandler { /* whatever state */ }
 
 #[async_trait]
 impl CoreImportFn for NotifyHandler {
-    async fn call(&self, args: Vec<CoreValue>) -> RuntimeResult<Vec<CoreValue>> {
+    async fn call(
+        &self,
+        _ctx: &mut CoreImportContext<'_>,
+        args: Vec<CoreValue>,
+    ) -> RuntimeResult<Vec<CoreValue>> {
+        // Phase 6.13 added the ctx arg. Handlers that don't need
+        // guest-memory access (typical for the girder shape —
+        // memory comes in via SharedMemoryImports) take `_ctx`.
+        // Handlers wanting the guest-exports-memory pattern
+        // (tvm-wasm-style) reach in via
+        // ctx.guest_memory_read / guest_memory_write.
         match args.as_slice() {
             [CoreValue::I32(offset), CoreValue::I32(len)] => {
                 // handle it

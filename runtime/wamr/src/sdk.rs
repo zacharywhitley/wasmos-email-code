@@ -37,7 +37,58 @@ use tokio::sync::oneshot;
 use wamrx::{Engine, FuncType, Linker, Module, Val, ValType};
 
 use wasmos_runtime_api::component::{CompiledModuleImpl, ComponentSource};
-use wasmos_runtime_api::core_imports::{CoreImportFn, CoreImports};
+use wasmos_runtime_api::core_imports::{CoreImportCtxImpl, CoreImportFn, CoreImports};
+use wasmos_runtime_api::RuntimeError;
+
+/// Phase 6.13 stub — WAMR SDK backend doesn't yet wrap a Caller
+/// equivalent for `CoreImportContext`, so this stub returns a
+/// clear error message for every guest-memory operation. Handlers
+/// that don't touch guest memory (the common case for the girder-
+/// runtime workload that motivated the WAMR adapter) are
+/// unaffected. A future session wires WAMR's memory-access API.
+#[derive(Default)]
+struct WamrStubCoreImportCtx;
+
+impl CoreImportCtxImpl for WamrStubCoreImportCtx {
+    fn guest_memory_read(
+        &mut self,
+        _name: &str,
+        _offset: u64,
+        _dest: &mut [u8],
+    ) -> ::wasmos_runtime_api::RuntimeResult<()> {
+        Err(RuntimeError::msg(
+            "WAMR SDK adapter: CoreImportContext::guest_memory_read is not yet wired; \
+             use SharedMemoryImports for now, or migrate to the wasmtime v48/edge adapter",
+        ))
+    }
+    fn guest_memory_write(
+        &mut self,
+        _name: &str,
+        _offset: u64,
+        _src: &[u8],
+    ) -> ::wasmos_runtime_api::RuntimeResult<()> {
+        Err(RuntimeError::msg(
+            "WAMR SDK adapter: CoreImportContext::guest_memory_write is not yet wired",
+        ))
+    }
+    fn guest_memory_size(
+        &mut self,
+        _name: &str,
+    ) -> ::wasmos_runtime_api::RuntimeResult<u64> {
+        Err(RuntimeError::msg(
+            "WAMR SDK adapter: CoreImportContext::guest_memory_size is not yet wired",
+        ))
+    }
+    fn guest_memory_grow(
+        &mut self,
+        _name: &str,
+        _delta_pages: u64,
+    ) -> ::wasmos_runtime_api::RuntimeResult<u64> {
+        Err(RuntimeError::msg(
+            "WAMR SDK adapter: CoreImportContext::guest_memory_grow is not yet wired",
+        ))
+    }
+}
 use wasmos_runtime_api::runtime::ModuleInstanceImpl;
 use wasmos_runtime_api::shared_memory::{
     SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl,
@@ -393,8 +444,22 @@ fn instantiate_with_imports(
                     // `block_on` → marshal results back.
                     let args: Vec<CoreValue> =
                         params.iter().copied().map(wamr_to_core).collect();
-                    let call_out = handle_cloned
-                        .block_on(async { handler.call(args).await });
+                    // Phase 6.13 — CoreImportFn::call now takes a
+                    // CoreImportContext<'_>. The WAMR SDK backend
+                    // doesn't yet wrap a Caller equivalent, so we
+                    // pass a stub ctx whose guest_memory_* methods
+                    // return RuntimeError::msg. A future session
+                    // wires WAMR's `Instance::memory_at` (or its
+                    // equivalent). CoreImportFn handlers that don't
+                    // touch guest memory are unaffected.
+                    let call_out = handle_cloned.block_on(async {
+                        let mut stub_ctx_impl = WamrStubCoreImportCtx::default();
+                        let mut ctx =
+                            ::wasmos_runtime_api::CoreImportContext::new(
+                                &mut stub_ctx_impl,
+                            );
+                        handler.call(&mut ctx, args).await
+                    });
                     match call_out {
                         Ok(vals) => {
                             // Validate the handler's return

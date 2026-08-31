@@ -516,7 +516,11 @@ async fn girder_shape_composite_end_to_end<R: Runtime>(
     }
     #[async_trait]
     impl CoreImportFn for NotifyCapture {
-        async fn call(&self, args: Vec<CoreValue>) -> RuntimeResult<Vec<CoreValue>> {
+        async fn call(
+            &self,
+            _ctx: &mut wasmos_runtime_api::CoreImportContext<'_>,
+            args: Vec<CoreValue>,
+        ) -> RuntimeResult<Vec<CoreValue>> {
             match args.as_slice() {
                 [CoreValue::I32(offset), CoreValue::I32(len)] => {
                     self.calls.lock().unwrap().push((*offset, *len));

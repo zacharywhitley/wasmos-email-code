@@ -706,7 +706,12 @@ impl Runtime for WasmtimeEdgeRuntime {
                         mod_name,
                         fn_name,
                         ft.clone(),
-                        move |_caller, wt_args: &[wasmtime::Val], wt_results: &mut [wasmtime::Val]| {
+                        // Phase 6.13 — mirror of the v48 adapter's
+                        // ctx wiring. See runtime/wasmtime/v48/src/
+                        // runtime.rs for the design rationale.
+                        move |mut caller: wasmtime::Caller<'_, ()>,
+                              wt_args: &[wasmtime::Val],
+                              wt_results: &mut [wasmtime::Val]| {
                             let handler = std::sync::Arc::clone(&handler);
                             let mod_name = mod_name_owned.clone();
                             let fn_name = fn_name_owned.clone();
@@ -722,7 +727,15 @@ impl Runtime for WasmtimeEdgeRuntime {
                                 )));
                             Box::new(async move {
                                 let args = lifted?;
-                                let out = handler.call(args).await.map_err(|e| {
+                                let mut adapter_ctx =
+                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new(
+                                        &mut caller,
+                                    );
+                                let mut ctx =
+                                    ::wasmos_runtime_api::CoreImportContext::new(
+                                        &mut adapter_ctx,
+                                    );
+                                let out = handler.call(&mut ctx, args).await.map_err(|e| {
                                     wasmtime::Error::msg(format!(
                                         "core import ({mod_name}, {fn_name}) failed: {e}"
                                     ))
