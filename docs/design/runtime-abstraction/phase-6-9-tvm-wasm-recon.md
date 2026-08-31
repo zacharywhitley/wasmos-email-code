@@ -575,3 +575,99 @@ If the tvm-wasm team is ready to start D2:
 
 Total tvm-wasm-side effort: 6-8 sessions. Zero wasmos-side
 work per this recon.
+
+## Session 1 landed — `raw_linker.rs` non-shared batch (2026-08-31)
+
+Branch `phase-6-9-a-session-1` on **tvm-wasm** (peer-repo, not
+wasmos). Wasmos-side: no changes.
+
+### Scope
+
+All 26 handlers in `add_raw_imports*` (the non-shared batch of
+`raw_linker.rs`, lines 116-714). The `add_raw_shared*` batch
+(lines 715-1291, another 26 handlers) is Session 2.
+
+Turns out the recon underestimated the handler count. My
+initial scoping assumed ~12 handlers; the actual is **52 total**
+(26 non-shared + 26 shared). Real total-effort estimate is
+therefore 6-8 sessions across `raw_linker.rs` alone, not the
+4-5 the recon said. Everything else about the recon stands.
+
+### Shape
+
+New file `crates/tvm-wasmtime/src/raw_linker_wasmos.rs` lands
+alongside the existing `raw_linker.rs`; both paths coexist
+(deletion of the wasmtime-native path is post-consumer-
+migration Session N).
+
+- 26 `CoreImportFn` structs (one per `tvm.*` import).
+- Two `pub fn` entry points mirroring the wasmtime shape:
+  - `add_raw_imports(imports: CoreImports, host: SharedTvmHost) -> CoreImports`
+  - `add_raw_imports_with_memory_name(imports, host, memory_name) -> CoreImports`
+- Uses `SharedTvmHost` (existing `Arc<Mutex<TvmHost>>` shape)
+  captured at registration; each call takes the mutex, does
+  its work, drops it.
+- Memory-touching handlers (`read`, `write`, `read_gather`,
+  `index_of`, `byte_histogram`) use safe scratch-buffer path
+  via `ctx.guest_memory_{read,write}`. Zero-copy fast path via
+  `with_guest_memory_mut` is a Phase 6.9.b tuning item — the
+  API is ready; the switch is a small delta per handler.
+
+### Concurrency-model shift
+
+The wasmtime path assumes `T: AsMut<TvmHost>` — host state
+lives in the `Store<T>` data slot, each handler grabs exclusive
+`&mut TvmHost` with zero locking. That model doesn't fit
+`CoreImports`: a stateless `Arc<dyn CoreImportFn>` handler
+can't reach through a Store<T>. The wasmos path therefore uses
+the "shared" concurrency model **uniformly** — matches the
+semantics of the wasmtime `add_raw_shared` peer (raw_linker.rs
+lines 715+).
+
+Perf cost: per-call mutex acquisition where the wasmtime path
+has none. Phase 6.9.b benchmarks measure it; if regression
+matters, `with_guest_memory_mut` + monomorphized static
+dispatch bring it back most of the way.
+
+### Test coverage
+
+New `crates/tvm-wasmtime/tests/raw_linker_wasmos.rs` — 4 tests
+(down from initial 5 after trimming an incomplete narration):
+
+1. `wasmos_raw_write_then_read_round_trip` — alloc + stage
+   bytes + write + zero + read + sum. Guest observes 1+2+3+4=10.
+2. `wasmos_raw_alloc_failure_records_last_error` — small
+   region rejects big alloc; `last_error` records + clears.
+3. `wasmos_raw_sum_u8_reducer` — pre-populated 10-byte region
+   sums to 55 via `tvm.sum_u8`. Exercises non-memory path.
+4. `wasmos_raw_coexists_with_static_dispatch` — combines
+   `register` (raw batch) + `register_static` (extra echo
+   import). Proves both dispatch mechanisms coexist.
+
+All four green on v48 wasmos adapter. Full `cargo test -p
+tvm-wasmtime --tests` sweep also green (~70 pre-existing tests
+across 15 files still pass — additive change, no regression).
+
+### Public API delta
+
+`tvm-wasmtime` gains one new public module + four new symbols:
+- `raw_linker_wasmos::add_raw_imports`
+- `raw_linker_wasmos::add_raw_imports_with_memory_name`
+- `raw_linker_wasmos::WASMOS_ERR_*` re-exports
+- (`raw_linker::err_code` promoted from private `fn` to
+  `pub(crate) fn` so the two paths share the taxonomy)
+
+No breaking change to any existing symbol.
+
+### Session 2 scope
+
+Same pattern applied to `add_raw_shared*` (26 handlers, lines
+715-1291). The shared batch already uses the `SharedTvmHost`
+shape natively, so the concurrency-model shift is a no-op;
+handler bodies are byte-identical to non-shared plus a
+per-call `.lock()` (which the wasmos non-shared batch already
+does). Session 2 is likely the easier of the two.
+
+Then Sessions 3-4: consumer migration (tests + benches +
+girder pickup). Then Session N: remove `raw_linker.rs` once
+all consumers have switched.
