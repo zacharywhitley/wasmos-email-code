@@ -511,21 +511,31 @@ dissolves once wasmos publishes to crates.io.
   covers `sqlite:extension/wal_frames` (2 async fns:
   get-wal-header, read-frames). Stateless deny-by-default per
   the wit-bindgen counterpart's `wal_perm_err`. Adds
-  `SqliteError` (WitRecord) mirror — reusable by s3-base +
-  http slices that also return SqliteError. Constructs the
-  error inline (hardcoded SQLITE_PERM=3) rather than
-  delegating to the private `crate::wal_perm_err` — keeps
-  the coexistence module free of libsqlite3_sys deps.
+  `SqliteError` (WitRecord) mirror — reusable by s3-base
+  slice. Constructs the error inline (hardcoded SQLITE_PERM=3)
+  rather than delegating to the private `crate::wal_perm_err`
+  — keeps the coexistence module free of libsqlite3_sys deps.
 
-  **3/6 sqlink interfaces migrated.**
+  **Fourth slice landed same session** (`4ddc97c6`): `HttpHost`
+  covers `sqlite:extension/http.handle`. Adds 6 mirror types
+  (Method/Scheme WitVariant with mixed unit+tuple arms;
+  Field type alias for `(String, Vec<u8>)`; Request/Response
+  WitRecord; HttpError WitVariant) + bidirectional converters
+  bridging wit-bindgen and wasmos-native representations.
+  Captures `Arc<Option<HttpPolicy>>` following the DnsHost
+  pattern. Delegates to `crate::net_http_handle` — same free
+  fn the wit-bindgen path uses.
 
-  **Remaining: 3 interfaces** — http (Request/Response record
-  mirrors, likely largest, state-touching via http_policy),
-  s3-base (many record mirrors: S3EndpointConfig,
-  S3Credentials, S3GetObjectOptions/Output, S3PutObjectOptions/
-  Output, S3Error variant; state-touching via s3_granted
-  + resident/native dispatch), extension-loader (test stub
-  on RunLoaderStub; low value, likely defer).
+  **4/6 sqlink interfaces migrated.**
+
+  **Remaining: 2 interfaces** — s3-base (5 methods, 8+ record
+  mirrors: S3EndpointConfig, S3Credentials,
+  S3GetObjectOptions/Output, S3PutObjectOptions/Output,
+  S3ListObjectsOptions/Output, S3HeadObjectOutput, plus
+  S3Error variant + S3ObjectMetadata/S3ObjectInfo records;
+  state-touching via s3_granted + resident/native dispatch),
+  extension-loader (test stub on RunLoaderStub; low value,
+  likely defer).
 - **`girder-runtime`** — all wasmos-side primitives landed at
   Phase 6.5.a-d. Consumer refactor per Phase 4.6.a G2
   disposition + the girder team's schedule. Migration guide at
