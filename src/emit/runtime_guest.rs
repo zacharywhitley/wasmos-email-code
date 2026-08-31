@@ -339,15 +339,30 @@ function _encodeValue(chunks, v) {
         case "char":   chunks.push(_u32Buf(TAG_CHAR));   chunks.push(_u32Buf(typeof v.val === "string" ? v.val.codePointAt(0) : v.val)); return;
         case "string": chunks.push(_u32Buf(TAG_STRING)); chunks.push(_lenPrefixed(_te.encode(v.val))); return;
         case "list": {
-            // Fast path: `.items` is a Uint8Array → emit
-            // TAG_LIST_U8_VIEW with the bytes inline. Cuts the wire
-            // from 8 + 5*N to 8 + N (5x on the byte channel) and
-            // sidesteps the per-byte writer chunk that OOM'd V8 on the
-            // 14 MB MobileNetV2 upload frame.
+            // Fast paths for scalar typed-array payloads. When
+            // `.items` is a Uint8Array / Float32Array / BigInt64Array
+            // we emit the matching TAG_LIST_*_VIEW header + the
+            // raw bytes inline (5x/2x/2x smaller wire vs the generic
+            // per-element TAG_LIST + TAG_U8/F32/S64 encoding). Same
+            // pattern round-trips through the decoder's typed-array
+            // path so `_asList(v).items` stays a typed array on the
+            // JS side too -- no per-element wrapper-object allocation.
             if (v.items instanceof Uint8Array) {
                 chunks.push(_u32Buf(TAG_LIST_U8_VIEW));
                 chunks.push(_u32Buf(v.items.length));
                 chunks.push(v.items);
+                return;
+            }
+            if (v.items instanceof Float32Array) {
+                chunks.push(_u32Buf(TAG_LIST_F32_VIEW));
+                chunks.push(_u32Buf(v.items.length));
+                chunks.push(new Uint8Array(v.items.buffer, v.items.byteOffset, v.items.byteLength));
+                return;
+            }
+            if (v.items instanceof BigInt64Array) {
+                chunks.push(_u32Buf(TAG_LIST_S64_VIEW));
+                chunks.push(_u32Buf(v.items.length));
+                chunks.push(new Uint8Array(v.items.buffer, v.items.byteOffset, v.items.byteLength));
                 return;
             }
             chunks.push(_u32Buf(TAG_LIST));
@@ -472,22 +487,21 @@ function _decodeValue(bytes, dv, pos) {
             return { value: { tag: "list", items }, next: pos };
         }
         case TAG_LIST_U8_VIEW: {
-            // Inline byte payload from the producer's fast path. We
-            // still unpack into `[{tag:"u8", val: b}, ...]` here so
-            // downstream consumers of `_asList(v).map(_asU8)` keep
-            // working unchanged — the perf win lands on the wire (5x
-            // smaller frame → 5x less wasm-memory traffic) rather
-            // than on the JS decode allocation. A future opt would
-            // add an `_asBytes` helper + specialize list<u8> decode
-            // to hand out a Uint8Array view directly.
+            // Inline byte payload from the producer's fast path.
+            // Decode straight into a Uint8Array (freshly copied so
+            // downstream mutations don't reach back into the frame
+            // buffer). Consumers using `.items` as-a-typed-array
+            // get bulk-view speed; consumers calling
+            // `.map(_asU8)` still work because `_asU8` handles
+            // both wrapper objects AND raw numeric values (see
+            // _asU8 def below). Saves ~N object allocations per
+            // list -- the hot cost on batched-scalar wire paths
+            // (14MB tensors, 100k+ node atlases).
             const len = dv.getUint32(pos, true); pos += 4;
             if (pos + len > bytes.length) {
                 throw new RangeError("runtime-guest codec: TAG_LIST_U8_VIEW truncated");
             }
-            const items = new Array(len);
-            for (let i = 0; i < len; i++) {
-                items[i] = { tag: "u8", val: bytes[pos + i] };
-            }
+            const items = new Uint8Array(bytes.buffer, bytes.byteOffset + pos, len).slice();
             return { value: { tag: "list", items }, next: pos + len };
         }
         case TAG_LIST_F32_VIEW: {
@@ -496,10 +510,13 @@ function _decodeValue(bytes, dv, pos) {
             if (pos + need > bytes.length) {
                 throw new RangeError("runtime-guest codec: TAG_LIST_F32_VIEW truncated");
             }
-            const items = new Array(count);
-            for (let i = 0; i < count; i++) {
-                items[i] = { tag: "f32", val: dv.getFloat32(pos + i * 4, true) };
-            }
+            // See TAG_LIST_U8_VIEW notes -- same discipline for
+            // f32. Wire endian is LE (little-endian is the wasm
+            // canonical for f32 too), so a `new Float32Array(...)`
+            // view over the payload bytes decodes correctly on
+            // every browser we ship on. `.slice()` copies out so
+            // the frame buffer can be reused.
+            const items = new Float32Array(bytes.buffer, bytes.byteOffset + pos, count).slice();
             return { value: { tag: "list", items }, next: pos + need };
         }
         case TAG_LIST_S64_VIEW: {
@@ -508,10 +525,7 @@ function _decodeValue(bytes, dv, pos) {
             if (pos + need > bytes.length) {
                 throw new RangeError("runtime-guest codec: TAG_LIST_S64_VIEW truncated");
             }
-            const items = new Array(count);
-            for (let i = 0; i < count; i++) {
-                items[i] = { tag: "s64", val: dv.getBigInt64(pos + i * 8, true) };
-            }
+            const items = new BigInt64Array(bytes.buffer, bytes.byteOffset + pos, count).slice();
             return { value: { tag: "list", items }, next: pos + need };
         }
         case TAG_RECORD: {
@@ -615,16 +629,24 @@ function _requireTag(v, expected, ctx) {
     return v;
 }
 function _asBool(v)   { return _requireTag(v, "bool",   "bool").val; }
-function _asS8(v)     { return _requireTag(v, "s8",     "s8").val; }
-function _asU8(v)     { return _requireTag(v, "u8",     "u8").val; }
-function _asS16(v)    { return _requireTag(v, "s16",    "s16").val; }
-function _asU16(v)    { return _requireTag(v, "u16",    "u16").val; }
-function _asS32(v)    { return _requireTag(v, "s32",    "s32").val; }
-function _asU32(v)    { return _requireTag(v, "u32",    "u32").val; }
-function _asS64(v)    { return _requireTag(v, "s64",    "s64").val; }
-function _asU64(v)    { return _requireTag(v, "u64",    "u64").val; }
-function _asF32(v)    { return _requireTag(v, "f32",    "f32").val; }
-function _asF64(v)    { return _requireTag(v, "f64",    "f64").val; }
+// Numeric _as* helpers handle two forms: the classic wrapper
+// `{tag, val}` objects the codec produces for TAG_U8/F32/S64/...
+// elements, AND raw numeric values that appear when
+// TAG_LIST_{U8,F32,S64}_VIEW decodes a list straight into a typed
+// array (whose iteration + .map yield numbers, not objects). This
+// keeps `_asList(v).map(_asF32)` correct whether the incoming list
+// was produced via the fast-path view tag or the generic per-element
+// TAG_LIST + TAG_F32 encoding.
+function _asS8(v)     { return typeof v === "number" ? v : _requireTag(v, "s8",     "s8").val; }
+function _asU8(v)     { return typeof v === "number" ? v : _requireTag(v, "u8",     "u8").val; }
+function _asS16(v)    { return typeof v === "number" ? v : _requireTag(v, "s16",    "s16").val; }
+function _asU16(v)    { return typeof v === "number" ? v : _requireTag(v, "u16",    "u16").val; }
+function _asS32(v)    { return typeof v === "number" ? v : _requireTag(v, "s32",    "s32").val; }
+function _asU32(v)    { return typeof v === "number" ? v : _requireTag(v, "u32",    "u32").val; }
+function _asS64(v)    { return typeof v === "bigint" ? v : _requireTag(v, "s64",    "s64").val; }
+function _asU64(v)    { return typeof v === "bigint" ? v : _requireTag(v, "u64",    "u64").val; }
+function _asF32(v)    { return typeof v === "number" ? v : _requireTag(v, "f32",    "f32").val; }
+function _asF64(v)    { return typeof v === "number" ? v : _requireTag(v, "f64",    "f64").val; }
 function _asChar(v)   { return _requireTag(v, "char",   "char").val; }
 function _asString(v) { return _requireTag(v, "string", "string").val; }
 function _asList(v)   { return _requireTag(v, "list",   "list").items; }
