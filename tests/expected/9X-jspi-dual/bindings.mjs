@@ -115,6 +115,19 @@ function _dropHandle(inst) {
 
 const _futureTable = _makeHandleTable();
 const _streamTable = _makeHandleTable();
+// Unified error-context handle table. Slots hold
+// `{ instance: ErrorContext, refcount: i32 }` records. Both wrapper-
+// side lifts (`_liftErrorContext` / `_lowerErrorContext`, below) and
+// scheduler-owned canon-ABI methods (`errorContextNew` /
+// `errorContextDebugMessage` / `errorContextDrop` /
+// `errorContextIncRef`) read/write this ONE table — batch 20 dual-
+// table-migration folded the previous refcount-only twin table into
+// this slot so lifts across the wrapper / scheduler / cross-scope-
+// bridge lanes all resolve to the producer-supplied instance rather
+// than the message-lossy synthetic-hash fallback. Module-scope
+// preserves the cross-memory bridge invariant (handle numbers stay
+// valid across peer memories). See
+// docs/design-async-phase-c-dual-table-migration.md §5 Groups A-C.
 const _errCtxTable = _makeHandleTable();
 
 // Phase C C8-runtime-fixup-8 — module-scope registry of scheduler
@@ -130,15 +143,23 @@ class ErrorContext extends Error {
     debugMessage() { return this.message; }
 }
 
+// Batch 20 dual-table-migration — reads the unified `_errCtxTable`
+// slot and returns its cached `ErrorContext` instance so the message
+// the producer supplied round-trips end-to-end (Finding-2 fix). The
+// pre-migration soft fallback (a synthetic-hash message on MISS)
+// was demonstrably message-lossy on fixtures 44 / 49 / 50 / 51 / 52
+// — removed here. Handle 0 stays the empty-ErrorContext sentinel;
+// unknown-handle now surfaces the unified table's not-found error
+// per C6b fail-loud discipline. See
+// docs/design-async-phase-c-dual-table-migration.md §5 Group C.
 function _liftErrorContext(handle) {
     if (handle === 0) return new ErrorContext("");
-    try { return _errCtxTable.get(handle); }
-    catch { return new ErrorContext("errctx#" + handle); }
+    return _errCtxTable.get(handle).instance;
 }
 function _lowerErrorContext(err) {
     if (err == null) return 0;
     const e = err instanceof ErrorContext ? err : new ErrorContext(String(err?.message ?? err));
-    return _errCtxTable.insert(e);
+    return _errCtxTable.insert({ instance: e, refcount: 1 });
 }
 
 function _liftFuture(handle) {
@@ -1022,8 +1043,9 @@ const _align_handle = 4;
 
 export async function instantiate(imports = {}) {
     let _memory, _realloc, _instance;
+    const _drivers = [];
     let _implDriver;
-    const _driver = {
+    _drivers[1] = {
         suspend: (asyncFn) => {
             if (_SUSPENSION_BACKENDS.jspi) return new WebAssembly.Suspending(asyncFn);
             return function () { return _implDriver.suspend(asyncFn).apply(null, arguments); };
@@ -1034,6 +1056,7 @@ export async function instantiate(imports = {}) {
         },
         abortAndReset: () => { if (_implDriver) _implDriver.abortAndReset(); },
     };
+    const _driver = _drivers[1];
     const _wasmImports = {};
     _wasmImports["$root"] = {};
     _wasmImports["$root"]["async-double"] = _driver.suspend(async (...args) => {
@@ -1072,12 +1095,15 @@ export async function instantiate(imports = {}) {
     _instance = { exports: Object.assign(Object.create(null), _instances[1]) };
     _memory = _instance.exports["memory"];
     _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;
-    const _backend = _selectSuspensionBackend(_instance);
-    const _memoryName = _instance.exports.memory ? "memory" : null;
-    const _reallocName = _instance.exports.cabi_realloc ? "cabi_realloc" : (_instance.exports.realloc ? "realloc" : null);
-    _implDriver = (_backend !== "none" && _SUSPENSION_BACKENDS[_backend])
-        ? _SUSPENSION_BACKENDS[_backend].bindInstance(_instance, _memoryName, _reallocName, 16384)
-        : { suspend: _suspend, invoke: _invoke, abortAndReset: () => {} };
+    {
+        const _inst_1 = { exports: _instances[1] };
+        const _backend_1 = _selectSuspensionBackend(_inst_1);
+        const _memoryName_1 = _inst_1.exports.memory ? "memory" : null;
+        const _reallocName_1 = _inst_1.exports.cabi_realloc ? "cabi_realloc" : (_inst_1.exports.realloc ? "realloc" : null);
+        _implDriver = (_backend_1 !== "none" && _SUSPENSION_BACKENDS[_backend_1])
+            ? _SUSPENSION_BACKENDS[_backend_1].bindInstance(_inst_1, _memoryName_1, _reallocName_1, 16384)
+            : { suspend: _suspend, invoke: _invoke, abortAndReset: () => {} };
+    }
     // Phase 2h — alias `_scopeMem["root"]` to the module-scope primary so top-level export trampolines can source from root.
     _scopeMem["root"] = _memory;
     _scopeRealloc["root"] = _realloc;
