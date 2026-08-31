@@ -497,6 +497,17 @@ dissolves once wasmos publishes to crates.io.
     PragmaRegistry/MacroRegistry). Capabilitykind WitEnum
     (7 arms). 3 new init_*_registry accessors on
     ExtensionStoreState.
+  - `-p` (`85e788c0`): runtime sub-traits — proves the WIT
+    resource-method mangling override pattern
+    (`#[method("[method]xxx-registry.register-...")]` /
+    `#[method("[constructor]xxx-callback")]` /
+    `#[method("[resource-drop]xxx-...")]`). 17 new sub-trait
+    methods: 5 XxxCallback resources (Scalar/Table/Aggregate/
+    Pragma/Cast) × 3 methods each (constructor + call
+    Unsupported + drop) + MacroRegistry (register_scalar
+    Unsupported + drop). Vec<Value> passthrough for the
+    XxxCallback.call args avoids needing Duckvalue /
+    Invokeinfo / Rowbatch / Resultset mirrors.
 
   Enabled by a coordinated rev-alignment step landed same day
   on datalink (`7582f1d`) + ducklink (`7a1fa9e9`) — all 7
@@ -509,17 +520,15 @@ dissolves once wasmos publishes to crates.io.
   interface at 2/12 methods (main Host trait done, 10 sub-traits
   pending).
 
-  **Remaining work** clusters on WIT-specific mangling
-  conventions that `#[host_iface]` doesn't yet accept as
-  sugar:
-  - **runtime's 10 sub-traits** (Phase 6.2.d.2-p+) — 5
-    XxxCallback constructors (mangling
-    `[constructor]xxx-callback` or `[static]xxx-callback.new`)
-    + 5 XxxRegistry method-carriers (mangling
-    `[method]xxx-registry.register-...`). ~55 methods total
-    across scalar/table/aggregate/pragma/macro. Each method
-    needs a `#[method("[method]...")]` explicit override.
-    Sub-arc of 3-5 focused sessions.
+  **Remaining work**:
+  - **runtime's 4 XxxRegistry method-carriers** (Phase
+    6.2.d.2-q) — HostScalarRegistry, HostTableRegistry,
+    HostAggregateRegistry, HostPragmaRegistry. ~30-35 methods
+    total with real bodies (validate callback kind, push to
+    pending buffer, alloc registry id). Phase 6.2.d.2-p
+    proved the mangling override pattern at scale (17
+    handlers); the XxxRegistry batch is pure
+    pattern-repetition — just longer per handler.
   - **file_lock's HostLockHandle** (Phase 6.2.d.2-n) —
     release method (`[method]lock-handle.release`) + destructor
     (`[resource-drop]lock-handle`). Destructor is a real
