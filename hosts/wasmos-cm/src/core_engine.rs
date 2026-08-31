@@ -61,7 +61,7 @@ pub struct CoreInstance;
 /// Marker for `wasmcm:host/core-engine.function` — a function-export
 /// handle. Distinct from the CM-side `component-runtime.instance`
 /// (see [`crate::Instance`]).
-#[derive(HostResourceType)]
+#[derive(Debug, HostResourceType)]
 #[wit_resource(interface = "wasmcm:host/core-engine", name = "function")]
 pub struct Function;
 
@@ -137,9 +137,19 @@ pub struct V128Payload {
 }
 
 /// Reference-typed slot payload — matches `core-engine.core-value`
-/// (7 arms). The `funcref` and `externref` arms carry `Option<u32>`
-/// opaque handle-ids (see module docs for the rationale).
+/// (7 arms). After Phase 6.12 Session 3c, `funcref` carries an
+/// `Option<Resource<Function>>` — the wasmos ctx-mediated typed-
+/// resource path handles store-side allocation. `externref` stays
+/// on `Option<u64>` because the WIT `externref` payload is a raw
+/// host slot id (matches WIT `option<u64>` verbatim), not a
+/// resource type.
+///
+/// The container ctx impl (Phase 6.12 Session 3b) makes
+/// `Option<Resource<Function>>` a valid `WitBridgeCtx` variant
+/// payload; combined with `#[wit_ctx]` on this enum, both arms
+/// marshal end-to-end.
 #[derive(Debug, Clone, PartialEq, WitVariant)]
+#[wit_ctx]
 pub enum CoreValue {
     /// 32-bit integer.
     #[wit_case("i32")]
@@ -156,9 +166,14 @@ pub enum CoreValue {
     /// 128-bit vector.
     #[wit_case("v128")]
     V128(V128Payload),
-    /// Function reference — opaque handle-id when Some, null when None.
-    Funcref(Option<u32>),
+    /// Function reference — real `Resource<Function>` handle when
+    /// Some, null when None. Session 3c upgrade from
+    /// `Option<u32>`.
+    Funcref(Option<Resource<Function>>),
     /// External reference — opaque host slot id when Some.
+    /// Matches WIT `externref(option<u64>)` verbatim; distinct
+    /// from `Resource<T>` because the WIT type is a raw u64, not
+    /// a resource handle.
     Externref(Option<u64>),
 }
 
@@ -272,71 +287,19 @@ pub struct FuncBinding {
 
 /// Extern-binding variants — matches `core-engine.extern-binding`.
 ///
-/// The WIT source uses `borrow<memory>` / `borrow<table>` /
-/// `borrow<global>` for the non-function arms. On the Rust side
-/// those are modeled as opaque `u32` handle-ids (see module docs,
-/// same rationale as `CoreValue::Funcref(Option<u32>)`).
+/// After Phase 6.12 Session 3c, the Memory / Table / Global arms
+/// carry real `Resource<T>` handles instead of the u32 proxies
+/// used from Session 6.8.b Session 3 through 6.12 Session 3. The
+/// `#[wit_ctx]` opt-in routes the variant through
+/// `WitBridgeCtx`, so `ctx.new_typed_resource /
+/// typed_resource_rep` handles the store-side allocation
+/// automatically.
 ///
-/// The reason is a WitBridge-trait gap: `to_value(&self)` /
-/// `from_value(v)` don't carry a `HostCallContext`, but
-/// `Resource<T>` marshaling requires one (via
-/// `ctx.new_typed_resource` / `ctx.typed_resource_rep`). Modeling
-/// resource-inside-variant would need either a `WitBridgeCtx`
-/// sibling trait or ctx-carrying arg types.
-///
-/// Consumers hand out u32 reps here that they've allocated
-/// through their own memory/table/global registries; the rep
-/// round-trips through the wire and the consumer looks it back up
-/// on the receiving side. This is wire-INCOMPATIBLE with a
-/// bindgen!-hosted `wasmcm:host/core-engine` — differential-oracle
-/// testing will show it. Session 4 revisits with either a
-/// WitBridgeCtx extension (wasmos-side) or a per-variant-arm
-/// custom-marshal opt-out.
+/// The former sibling `ExternBindingCtx` merged back into this
+/// type as part of Session 3c.
 #[derive(Debug, Clone, PartialEq, WitVariant)]
-pub enum ExternBinding {
-    /// Function import — carries a callback binding.
-    Function(FuncBinding),
-    /// Memory import — opaque memory handle-id.
-    Memory(u32),
-    /// Table import — opaque table handle-id.
-    Table(u32),
-    /// Global import — opaque global handle-id.
-    Global(u32),
-}
-
-// ─── Ctx-aware sibling shapes (Phase 6.12 Session 3) ────────────
-//
-// Phase 6.12 Sessions 1 + 2 introduced `WitBridgeCtx` + the
-// `#[wit_ctx]` derive opt-in on the wasmos side. The Memory /
-// Table / Global arms of `ExternBinding` above can now be
-// modeled as real `Resource<T>` (not `u32` proxies) once opted
-// into WitBridgeCtx.
-//
-// However, the fn signature that consumes `Vec<ExternImport>`
-// (`instantiate` in `CoreEngineHost`) currently classifies its
-// arg via the `#[host_iface]` `Vec<T: WitBridge>` codepath —
-// which won't resolve for a `Vec<T: WitBridgeCtx-only>` type.
-// Closing that gap is a Session 3b concern (extending the
-// classifier to prefer WitBridgeCtx when available).
-//
-// Until then, the ctx-aware sibling types below coexist with the
-// u32-proxy originals: consumers who want to model resources
-// correctly at the CM-host level can round-trip these standalone
-// via `WitBridgeCtx::to_value_ctx` / `from_value_ctx`; the
-// original `ExternBinding` continues to flow through
-// `instantiate` unchanged. The two shapes will merge back into
-// one in a future session once the classifier catches up.
-
-/// Ctx-aware sibling of [`ExternBinding`]. Same discriminants as
-/// its cousin, but the Memory / Table / Global arms carry
-/// `Resource<T>` handles that marshal through the wasmos ctx-
-/// mediated typed-resource table.
-///
-/// See the section above for why this coexists with
-/// [`ExternBinding`] rather than replacing it.
-#[derive(Debug, WitVariant)]
 #[wit_ctx]
-pub enum ExternBindingCtx {
+pub enum ExternBinding {
     /// Function import — carries a callback binding.
     Function(FuncBinding),
     /// Memory import — real `Resource<Memory>` handle.
@@ -364,27 +327,19 @@ pub struct ImportKey {
 
 /// Extern-import — an `(ImportKey, ExternBinding)` pair matching
 /// `core-engine.extern-import`.
+///
+/// Uses `#[wit_ctx]` after Session 3c so its `binding` field —
+/// itself a `#[wit_ctx]`-derived `ExternBinding` — marshals
+/// through the ctx-mediated path. The former sibling
+/// `ExternImportCtx` merged back into this type.
 #[derive(Debug, Clone, PartialEq, WitRecord)]
+#[wit_ctx]
 pub struct ExternImport {
     /// The two-level import identifier.
     pub key: ImportKey,
-    /// The concrete binding satisfying it.
+    /// The concrete binding satisfying it — real `Resource<T>`
+    /// handles for the Memory / Table / Global arms.
     pub binding: ExternBinding,
-}
-
-/// Ctx-aware sibling of [`ExternImport`], carrying an
-/// [`ExternBindingCtx`] instead of the u32-proxy
-/// [`ExternBinding`]. Same coexistence rationale as
-/// [`ExternBindingCtx`] — a Session 3b classifier upgrade merges
-/// this back into `ExternImport`.
-#[derive(Debug, WitRecord)]
-#[wit_ctx]
-pub struct ExternImportCtx {
-    /// The two-level import identifier.
-    pub key: ImportKey,
-    /// The concrete binding satisfying it — real Resource<T>
-    /// handles for Memory / Table / Global arms.
-    pub binding: ExternBindingCtx,
 }
 
 /// WIT `tuple<import-key, external-type>` shape for
@@ -1078,7 +1033,64 @@ pub fn add_core_engine_to_wasmos_imports<H: CoreEngineHost>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasmos_runtime_api::WitBridge;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use wasmos_runtime_api::{HostCallContext, HostCallCtxImpl, WitBridge, WitBridgeCtx};
+
+    // Session 3c — some types (CoreValue, ExternBinding) migrated
+    // to `#[wit_ctx]` only, so their round-trips need a ctx. This
+    // stub matches the shape used in other test files in this
+    // crate.
+    #[derive(Default)]
+    struct StubCtxState {
+        reps: HashMap<(u64, u64), u32>,
+        next_handle: u64,
+    }
+    #[derive(Clone, Default)]
+    struct SharedStubCtxState {
+        inner: Arc<Mutex<StubCtxState>>,
+    }
+    struct StubCtx {
+        shared: SharedStubCtxState,
+    }
+    impl HostCallCtxImpl for StubCtx {
+        fn new_host_resource(
+            &mut self,
+            _interface: &str,
+            _resource_name: &str,
+            rep: u32,
+        ) -> RuntimeResult<wasmos_runtime_api::Value> {
+            let mut s = self.shared.inner.lock().unwrap();
+            let handle_id = s.next_handle;
+            s.next_handle += 1;
+            s.reps.insert((0xCAFE, handle_id), rep);
+            Ok(wasmos_runtime_api::Value::Resource {
+                store_id: 0xCAFE,
+                handle_id,
+            })
+        }
+        fn resource_rep(
+            &mut self,
+            value: &wasmos_runtime_api::Value,
+        ) -> RuntimeResult<u32> {
+            let wasmos_runtime_api::Value::Resource { store_id, handle_id } = value else {
+                return Err(wasmos_runtime_api::RuntimeError::msg(format!(
+                    "unit-test stub: expected Resource, got {value:?}"
+                )));
+            };
+            let s = self.shared.inner.lock().unwrap();
+            s.reps.get(&(*store_id, *handle_id)).copied().ok_or_else(|| {
+                wasmos_runtime_api::RuntimeError::msg(format!(
+                    "unit-test stub: no rep for ({store_id}, {handle_id})"
+                ))
+            })
+        }
+    }
+    fn stub_ctx() -> HostCallContext<'static> {
+        let boxed: &'static mut StubCtx =
+            Box::leak(Box::new(StubCtx { shared: SharedStubCtxState::default() }));
+        HostCallContext::new(boxed)
+    }
 
     #[test]
     fn resource_markers_have_expected_wit_metadata() {
@@ -1109,17 +1121,27 @@ mod tests {
 
     #[test]
     fn core_value_v128_round_trips_via_wit_record_payload() {
+        // Session 3c — CoreValue is #[wit_ctx]-only; round-trip
+        // goes through ctx.
         let v = CoreValue::V128(V128Payload { hi: 0xDEADBEEFu64, lo: 0xCAFEBABEu64 });
-        let wire = v.clone().to_value();
-        assert_eq!(CoreValue::from_value(wire).unwrap(), v);
+        let mut ctx = stub_ctx();
+        let wire = v.clone().to_value_ctx(&mut ctx).unwrap();
+        assert_eq!(CoreValue::from_value_ctx(wire, &mut ctx).unwrap(), v);
     }
 
     #[test]
     fn core_value_funcref_some_and_none_round_trip() {
-        for v in [CoreValue::Funcref(None), CoreValue::Funcref(Some(42))] {
-            let wire = v.clone().to_value();
-            assert_eq!(CoreValue::from_value(wire).unwrap(), v);
-        }
+        // Session 3c — Funcref payload changed from Option<u32> to
+        // Option<Resource<Function>>; still round-trips via ctx.
+        let mut ctx = stub_ctx();
+        // None arm — no ctx allocation.
+        let none = CoreValue::Funcref(None);
+        let wire = none.clone().to_value_ctx(&mut ctx).unwrap();
+        assert_eq!(CoreValue::from_value_ctx(wire, &mut ctx).unwrap(), none);
+        // Some arm — a real Resource<Function>.
+        let some = CoreValue::Funcref(Some(Resource::<Function>::from_raw(42, true)));
+        let wire = some.clone().to_value_ctx(&mut ctx).unwrap();
+        assert_eq!(CoreValue::from_value_ctx(wire, &mut ctx).unwrap(), some);
     }
 
     #[test]
@@ -1138,13 +1160,16 @@ mod tests {
 
     #[test]
     fn extern_binding_variants_round_trip() {
+        // Session 3c — ExternBinding is #[wit_ctx]-only; goes
+        // through ctx.
         let fb = FuncBinding {
             func_type: FuncType { params: vec![CoreValType::I32], results: vec![CoreValType::I64] },
             callback_id: 0xDEADBEEF_u64,
         };
         let v = ExternBinding::Function(fb.clone());
-        let wire = v.clone().to_value();
-        assert_eq!(ExternBinding::from_value(wire).unwrap(), v);
+        let mut ctx = stub_ctx();
+        let wire = v.clone().to_value_ctx(&mut ctx).unwrap();
+        assert_eq!(ExternBinding::from_value_ctx(wire, &mut ctx).unwrap(), v);
     }
 
     #[test]

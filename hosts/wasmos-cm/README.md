@@ -102,29 +102,34 @@ failures. It converts to `wasmos_runtime_api::RuntimeError` via a
 blanket `From` impl — return `Result<T, WasmcmError>` from every host
 method and let the adapter bridge.
 
-## Known modeling limitations
+## Resource inside a variant payload
 
-Three items where the WIT surface has a shape the current wasmos
-`WitBridge` trait can't marshal end-to-end. Each has a documented
-consumer-side workaround; each is wire-INCOMPATIBLE with a
-bindgen!-hosted `wasmcm:host/core-engine`, which differential-oracle
-testing (Phase 6.8.c) will surface.
+Phase 6.12 (Sessions 1-3c) closed the WIT `resource-inside-
+variant` and `resource-inside-Option` gaps. Consumers no longer
+work around by carrying `u32` handle-id proxies:
 
-1. **Resource inside a WitVariant payload** —
-   `CoreValue::Funcref(Option<own<function>>)`,
-   `ExternBinding::{Memory,Table,Global}(borrow<T>)` are modeled as
-   opaque `u32` handle-id proxies. `WitBridge::to_value(&self)`
-   doesn't take a `HostCallContext`, but `Resource<T>` marshaling
-   needs one.
-2. **WIT tuples** are modeled as named-field `WitRecord`s
-   (`V128Payload {hi, lo}`, `ImportDescriptor {key, ty}`,
-   `ExportDescriptor {name, ty}`). Same wire outer shape as
-   `Value::Record` but not `Value::Tuple`; the `#[host_iface]`
-   classifier doesn't cross tuples.
+- `ExternBinding::{Memory,Table,Global}` carry real
+  `Resource<Memory>` / `Resource<Table>` / `Resource<Global>`
+- `CoreValue::Funcref(Option<Resource<Function>>)`
+- Any consumer WIT type can `#[derive(WitVariant)] #[wit_ctx]` or
+  `#[derive(WitRecord)] #[wit_ctx]` and use `Resource<T>` freely
+  in field / payload positions
 
-The follow-up work is a `WitBridgeCtx` trait (or a per-arm
-custom-marshal opt-out) that gives WitBridge implementations access
-to a `HostCallContext` — planned for a post-6.8.b phase.
+`CoreValue::Externref(Option<u64>)` stays on `Option<u64>` —
+matches the WIT `externref(option<u64>)` shape verbatim
+(externref isn't a resource type).
+
+## WIT tuples as named-field records
+
+Standing modeling choice: `V128Payload {hi, lo}`,
+`ImportDescriptor {key, ty}`, `ExportDescriptor {name, ty}` are
+`#[derive(WitRecord)]` types where the WIT source shape is
+`tuple<A, B>`. Same wire outer shape as `Value::Record` (not
+`Value::Tuple`); named fields give better error diagnostics.
+Differential-oracle testing against a bindgen!-hosted
+`wasmcm:host/core-engine` would see this as a wire divergence.
+Reworking to true tuple shapes would need `#[host_iface]`
+classifier tuple support — a separate, small extension.
 
 ## Migration from `hosts/rust-cm`
 
@@ -134,7 +139,7 @@ traits.
 
 ## Testing
 
-35-test suite covering both interfaces end-to-end. Run:
+45-test suite covering both interfaces end-to-end. Run:
 
 ```sh
 cargo test -p wasmcm-cmhost-wasmos
@@ -152,3 +157,11 @@ cargo test -p wasmcm-cmhost-wasmos
   `Option<T: WitBridge>` + `Option<Resource<T>>`.
 - **Session 4** (2026-08-30) — `guest-dispatch` constructor,
   migration guide, README, Phase 6.8.b sign-off.
+- **Phase 6.12 Session 3c** (2026-08-30) — merged the sibling
+  `ExternBindingCtx` / `ExternImportCtx` back into
+  `ExternBinding` / `ExternImport` (real `Resource<T>` payloads);
+  `CoreValue::Funcref` upgraded to `Option<Resource<Function>>`.
+  All three CM-host modeling gaps closed at the type level.
+  Coordinated wasmos extension: classifier `Custom` /
+  `VecOfCustom` / `OptionCustom` paths reroute through
+  `WitBridgeCtx` (strict superset of the pre-3c behavior).

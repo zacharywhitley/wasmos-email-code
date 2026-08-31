@@ -64,10 +64,9 @@
 pub mod core_engine;
 pub use core_engine::{
     add_core_engine_to_wasmos_imports, CoreEngineHost, CoreInstance, CoreValType, CoreValue,
-    EngineCapabilities, ExportDescriptor, ExternBinding, ExternBindingCtx, ExternImport,
-    ExternImportCtx, ExternalType, FuncBinding, FuncType, Function, Global, GlobalType,
-    GuestDispatch, ImportDescriptor, ImportKey, Memory, MemoryType, Module, Table, TableType,
-    TrapCode, V128Payload, CORE_ENGINE_IFACE,
+    EngineCapabilities, ExportDescriptor, ExternBinding, ExternImport, ExternalType, FuncBinding,
+    FuncType, Function, Global, GlobalType, GuestDispatch, ImportDescriptor, ImportKey, Memory,
+    MemoryType, Module, Table, TableType, TrapCode, V128Payload, CORE_ENGINE_IFACE,
 };
 
 use std::sync::Arc;

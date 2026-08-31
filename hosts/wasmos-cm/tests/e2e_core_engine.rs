@@ -559,12 +559,22 @@ async fn call_round_trips_core_value_list_via_wit_variant() {
         Value::Option(Some(boxed)) => *boxed,
         o => panic!("{o:?}"),
     };
-    // Build a Vec<CoreValue> arg via WitBridge.
-    use wasmos_runtime_api::WitBridge;
+    // Build a Vec<CoreValue> arg via WitBridgeCtx (Session 3c —
+    // CoreValue is now #[wit_ctx]-only). The classifier's
+    // Vec<T: WitBridgeCtx> arg codepath handles the outer marshal;
+    // this test constructs the wire List directly using
+    // WitBridgeCtx to prove the same shape round-trips.
+    //
+    // Externref (Option<u64>) replaces the pre-3c Funcref u32
+    // proxy for this test — Funcref is now
+    // Option<Resource<Function>> which would need the ctx to
+    // pre-mint a matching handle; that shape is exercised in
+    // wit_ctx_shapes.rs::core_value_funcref_some_marshals_via_ctx.
+    use wasmos_runtime_api::WitBridgeCtx;
     let arg = Value::List(vec![
-        CoreValue::I32(-7).to_value(),
-        CoreValue::F64(2.5).to_value(),
-        CoreValue::Funcref(Some(123)).to_value(),
+        CoreValue::I32(-7).to_value_ctx(&mut ctx).unwrap(),
+        CoreValue::F64(2.5).to_value_ctx(&mut ctx).unwrap(),
+        CoreValue::Externref(Some(123)).to_value_ctx(&mut ctx).unwrap(),
     ]);
     let out = handler
         .call(&mut ctx, "call", vec![f_res, arg])
@@ -577,14 +587,14 @@ async fn call_round_trips_core_value_list_via_wit_variant() {
             let decoded: Vec<_> = items
                 .iter()
                 .cloned()
-                .map(|v| CoreValue::from_value(v).expect("decode"))
+                .map(|v| CoreValue::from_value_ctx(v, &mut ctx).expect("decode"))
                 .collect();
             assert_eq!(
                 decoded,
                 vec![
                     CoreValue::I32(-7),
                     CoreValue::F64(2.5),
-                    CoreValue::Funcref(Some(123)),
+                    CoreValue::Externref(Some(123)),
                 ]
             );
         }
@@ -668,9 +678,11 @@ async fn global_get_returns_wit_variant_core_value() {
         .call(&mut ctx, "global-get", vec![global_v])
         .await
         .expect("global-get");
-    // Should decode back to CoreValue::I32(42).
-    use wasmos_runtime_api::WitBridge;
-    let cv = CoreValue::from_value(out.into_iter().next().unwrap()).expect("decode");
+    // Should decode back to CoreValue::I32(42). Session 3c —
+    // CoreValue is #[wit_ctx]-only.
+    use wasmos_runtime_api::WitBridgeCtx;
+    let cv = CoreValue::from_value_ctx(out.into_iter().next().unwrap(), &mut ctx)
+        .expect("decode");
     assert_eq!(cv, CoreValue::I32(42));
 }
 

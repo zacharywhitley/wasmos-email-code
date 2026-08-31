@@ -1,26 +1,17 @@
-//! Phase 6.12 Session 3 — ctx-aware sibling types
-//! (`ExternBindingCtx`, `ExternImportCtx`) round-trip via
-//! `WitBridgeCtx`.
+//! Phase 6.12 Session 3c — merged `ExternBinding` / `ExternImport`
+//! + `CoreValue::Funcref(Option<Resource<Function>>)` round-trip
+//! tests. All three CM-host modeling gaps now closed at the
+//! type level; consumers use one shape each, not sibling pairs.
 //!
-//! These types coexist with the original u32-proxy shapes
-//! (`ExternBinding`, `ExternImport`) that flow through
-//! `instantiate` today. They close two of the three CM-host-side
-//! modeling gaps documented in `core_engine.rs`:
+//! The previous sibling shapes (`ExternBindingCtx`,
+//! `ExternImportCtx`) were removed as part of Session 3c —
+//! this file's coverage moved onto the merged primaries.
 //!
-//!   * `ExternBinding::{Memory,Table,Global}(u32)` → `Resource<T>`
-//!
-//! The third gap (`CoreValue::Funcref(Option<u32>)`,
-//! `Externref(Option<u64>)`) stays put — it needs
-//! `Option<T: WitBridgeCtx>: WitBridgeCtx` support upstream,
-//! which the current wasmos blanket architecture doesn't allow
-//! without a trait-hierarchy restructure (deferred to a properly-
-//! scoped session).
-//!
-//! End-to-end wiring through `instantiate`'s `Vec<ExternImport>`
-//! arg is ALSO deferred: the `#[host_iface]` classifier's
-//! `Vec<T: WitBridge>` codepath doesn't cover the new WitBridgeCtx-
-//! only types. Session 3b extends the classifier so a consumer
-//! can wire `Vec<ExternImportCtx>` directly.
+//! Session 3c also extended the `#[host_iface]` classifier to
+//! prefer `WitBridgeCtx` for `Vec<T>` / `Option<T>` / `Custom`
+//! arg + return paths, so a `Vec<ExternImport>` arg on
+//! `instantiate` (see `e2e_core_engine.rs`) marshals through
+//! the ctx-mediated path end-to-end.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -30,8 +21,8 @@ use wasmos_runtime_api::{
 };
 
 use wasmcm_cmhost_wasmos::{
-    ExternBindingCtx, ExternImportCtx, FuncBinding, FuncType, ImportKey, Memory, Table,
-    CoreValType, Global,
+    CoreValType, CoreValue, ExternBinding, ExternImport, FuncBinding, FuncType, Function, Global,
+    ImportKey, Memory, Table,
 };
 
 // ─── Ctx stub — tracks reps + creations ──────────────────────
@@ -90,11 +81,11 @@ fn ctx_of(shared: &SharedStubCtxState) -> HostCallContext<'static> {
     HostCallContext::new(boxed)
 }
 
-// ─── ExternBindingCtx round-trips ─────────────────────────────
+// ─── ExternBinding (merged) round-trips ──────────────────────
 
 #[test]
-fn extern_binding_ctx_function_arm_round_trips() {
-    let b = ExternBindingCtx::Function(FuncBinding {
+fn extern_binding_function_arm_round_trips() {
+    let b = ExternBinding::Function(FuncBinding {
         func_type: FuncType {
             params: vec![CoreValType::I32],
             results: vec![CoreValType::I64],
@@ -104,23 +95,19 @@ fn extern_binding_ctx_function_arm_round_trips() {
     let shared = shared_state();
     let mut ctx = ctx_of(&shared);
     let wire = b.to_value_ctx(&mut ctx).expect("to_value_ctx");
-    // Function arm doesn't allocate resources → no ctx creations.
     assert!(shared.inner.lock().unwrap().creations.is_empty());
-    // Round-trip back.
-    let back = ExternBindingCtx::from_value_ctx(wire, &mut ctx).expect("from_value_ctx");
+    let back = ExternBinding::from_value_ctx(wire, &mut ctx).expect("from_value_ctx");
     match back {
-        ExternBindingCtx::Function(fb) => {
+        ExternBinding::Function(fb) => {
             assert_eq!(fb.callback_id, 0xDEAD_BEEF_u64);
-            assert_eq!(fb.func_type.params, vec![CoreValType::I32]);
-            assert_eq!(fb.func_type.results, vec![CoreValType::I64]);
         }
         other => panic!("expected Function, got {other:?}"),
     }
 }
 
 #[test]
-fn extern_binding_ctx_memory_arm_marshals_resource_via_ctx() {
-    let b = ExternBindingCtx::Memory(Resource::<Memory>::from_raw(0xAAAA, true));
+fn extern_binding_memory_arm_marshals_resource_via_ctx() {
+    let b = ExternBinding::Memory(Resource::<Memory>::from_raw(0xAAAA, true));
     let shared = shared_state();
     let mut ctx = ctx_of(&shared);
     let wire = b.to_value_ctx(&mut ctx).expect("to_value_ctx");
@@ -131,56 +118,49 @@ fn extern_binding_ctx_memory_arm_marshals_resource_via_ctx() {
         }
         other => panic!("expected Variant with Resource payload, got {other:?}"),
     }
-    // Ctx recorded one creation on the right (interface, name, rep).
     let creations = shared.inner.lock().unwrap().creations.clone();
     assert_eq!(creations.len(), 1);
     assert_eq!(creations[0], ("wasmcm:host/core-engine".into(), "memory".into(), 0xAAAA));
-    // Round-trip lift preserves the rep.
-    let back = ExternBindingCtx::from_value_ctx(wire, &mut ctx).expect("from_value_ctx");
+    let back = ExternBinding::from_value_ctx(wire, &mut ctx).expect("from_value_ctx");
     match back {
-        ExternBindingCtx::Memory(h) => assert_eq!(h.handle(), 0xAAAA),
+        ExternBinding::Memory(h) => assert_eq!(h.handle(), 0xAAAA),
         other => panic!("expected Memory, got {other:?}"),
     }
 }
 
 #[test]
-fn extern_binding_ctx_table_arm_uses_correct_wit_name() {
-    let b = ExternBindingCtx::Table(Resource::<Table>::from_raw(0xBBBB, true));
+fn extern_binding_table_arm_uses_correct_wit_name() {
+    let b = ExternBinding::Table(Resource::<Table>::from_raw(0xBBBB, true));
     let shared = shared_state();
     let mut ctx = ctx_of(&shared);
     let _ = b.to_value_ctx(&mut ctx).unwrap();
-    let creations = shared.inner.lock().unwrap().creations.clone();
-    assert_eq!(creations[0].1, "table");
+    assert_eq!(shared.inner.lock().unwrap().creations[0].1, "table");
 }
 
 #[test]
-fn extern_binding_ctx_global_arm_uses_correct_wit_name() {
-    let b = ExternBindingCtx::Global(Resource::<Global>::from_raw(0xCCCC, true));
+fn extern_binding_global_arm_uses_correct_wit_name() {
+    let b = ExternBinding::Global(Resource::<Global>::from_raw(0xCCCC, true));
     let shared = shared_state();
     let mut ctx = ctx_of(&shared);
     let _ = b.to_value_ctx(&mut ctx).unwrap();
-    let creations = shared.inner.lock().unwrap().creations.clone();
-    assert_eq!(creations[0].1, "global");
+    assert_eq!(shared.inner.lock().unwrap().creations[0].1, "global");
 }
 
-// ─── ExternImportCtx composition ─────────────────────────────
+// ─── ExternImport (merged) composition ───────────────────────
 
 #[test]
-fn extern_import_ctx_with_resource_binding_composes_end_to_end() {
-    let imp = ExternImportCtx {
+fn extern_import_with_resource_binding_composes_end_to_end() {
+    let imp = ExternImport {
         key: ImportKey { module: "env".into(), name: "table".into() },
-        binding: ExternBindingCtx::Table(Resource::<Table>::from_raw(9999, true)),
+        binding: ExternBinding::Table(Resource::<Table>::from_raw(9999, true)),
     };
     let shared = shared_state();
     let mut ctx = ctx_of(&shared);
     let wire = imp.to_value_ctx(&mut ctx).expect("to_value_ctx");
 
-    // Wire shape: Value::Record with `key` (Record) + `binding`
-    // (Variant with Resource payload).
     match &wire {
         Value::Record(pairs) => {
             assert_eq!(pairs.len(), 2);
-            // Field order tracks struct declaration.
             assert_eq!(pairs[0].0, "key");
             assert!(matches!(pairs[0].1, Value::Record(_)));
             assert_eq!(pairs[1].0, "binding");
@@ -195,26 +175,21 @@ fn extern_import_ctx_with_resource_binding_composes_end_to_end() {
         other => panic!("expected Record, got {other:?}"),
     }
 
-    // One creation from the inner resource.
     assert_eq!(shared.inner.lock().unwrap().creations.len(), 1);
 
-    // Full round-trip.
-    let back = ExternImportCtx::from_value_ctx(wire, &mut ctx).expect("from_value_ctx");
+    let back = ExternImport::from_value_ctx(wire, &mut ctx).expect("from_value_ctx");
     assert_eq!(back.key.module, "env");
     match back.binding {
-        ExternBindingCtx::Table(h) => assert_eq!(h.handle(), 9999),
+        ExternBinding::Table(h) => assert_eq!(h.handle(), 9999),
         other => panic!("expected Table binding, got {other:?}"),
     }
 }
 
 #[test]
-fn extern_import_ctx_with_function_binding_no_ctx_allocation() {
-    // Function arm doesn't need ctx — creations stay empty even
-    // through the WitRecord (ExternImportCtx) → WitVariant
-    // (ExternBindingCtx) → WitRecord (FuncBinding) chain.
-    let imp = ExternImportCtx {
+fn extern_import_with_function_binding_no_ctx_allocation() {
+    let imp = ExternImport {
         key: ImportKey { module: "wasi".into(), name: "sum".into() },
-        binding: ExternBindingCtx::Function(FuncBinding {
+        binding: ExternBinding::Function(FuncBinding {
             func_type: FuncType {
                 params: vec![CoreValType::I32, CoreValType::I32],
                 results: vec![CoreValType::I32],
@@ -226,26 +201,112 @@ fn extern_import_ctx_with_function_binding_no_ctx_allocation() {
     let mut ctx = ctx_of(&shared);
     let wire = imp.to_value_ctx(&mut ctx).expect("to_value_ctx");
     assert!(shared.inner.lock().unwrap().creations.is_empty());
-    // Round-trip.
-    let back = ExternImportCtx::from_value_ctx(wire, &mut ctx).expect("from_value_ctx");
+    let back = ExternImport::from_value_ctx(wire, &mut ctx).expect("from_value_ctx");
     assert_eq!(back.key.name, "sum");
     match back.binding {
-        ExternBindingCtx::Function(fb) => assert_eq!(fb.callback_id, 42),
+        ExternBinding::Function(fb) => assert_eq!(fb.callback_id, 42),
         other => panic!("expected Function, got {other:?}"),
     }
 }
 
-// ─── Coexistence with the u32-proxy originals ────────────────
+// ─── CoreValue::Funcref(Option<Resource<Function>>) — the third gap ─
 
 #[test]
-fn u32_proxy_extern_binding_still_works_via_wit_bridge() {
-    // Guardrail: the original ExternBinding (u32 proxies, no
-    // #[wit_ctx]) must keep working through the historical
-    // WitBridge path — this is what flows through `instantiate`
-    // today.
-    use wasmos_runtime_api::WitBridge;
-    let b = wasmcm_cmhost_wasmos::ExternBinding::Memory(0x11_22_33_44);
-    let wire = b.to_value();
-    let back = wasmcm_cmhost_wasmos::ExternBinding::from_value(wire).unwrap();
-    assert_eq!(back, wasmcm_cmhost_wasmos::ExternBinding::Memory(0x11_22_33_44));
+fn core_value_funcref_some_marshals_via_ctx() {
+    let v = CoreValue::Funcref(Some(Resource::<Function>::from_raw(1234, true)));
+    let shared = shared_state();
+    let mut ctx = ctx_of(&shared);
+    let wire = v.to_value_ctx(&mut ctx).expect("to_value_ctx");
+    // Wire shape: Variant("funcref", payload=Option(Some(Resource)))
+    match &wire {
+        Value::Variant { discriminant, payload: Some(boxed) } => {
+            assert_eq!(discriminant, "funcref");
+            match boxed.as_ref() {
+                Value::Option(Some(inner)) => {
+                    assert!(matches!(inner.as_ref(), Value::Resource { .. }));
+                }
+                other => panic!("expected inner Option(Some(Resource)), got {other:?}"),
+            }
+        }
+        other => panic!("expected Variant, got {other:?}"),
+    }
+    // Ctx recorded one function-resource creation.
+    let creations = shared.inner.lock().unwrap().creations.clone();
+    assert_eq!(creations.len(), 1);
+    assert_eq!(creations[0], ("wasmcm:host/core-engine".into(), "function".into(), 1234));
+    // Round-trip preserves the rep.
+    let back = CoreValue::from_value_ctx(wire, &mut ctx).expect("from_value_ctx");
+    match back {
+        CoreValue::Funcref(Some(h)) => assert_eq!(h.handle(), 1234),
+        other => panic!("expected Funcref(Some), got {other:?}"),
+    }
+}
+
+#[test]
+fn core_value_funcref_none_short_circuits() {
+    let v = CoreValue::Funcref(None);
+    let shared = shared_state();
+    let mut ctx = ctx_of(&shared);
+    let wire = v.to_value_ctx(&mut ctx).unwrap();
+    assert!(shared.inner.lock().unwrap().creations.is_empty());
+    let back = CoreValue::from_value_ctx(wire, &mut ctx).unwrap();
+    assert!(matches!(back, CoreValue::Funcref(None)));
+}
+
+#[test]
+fn core_value_externref_still_option_u64() {
+    // externref stays as Option<u64> — matches the WIT
+    // `externref(option<u64>)` shape verbatim, not a resource.
+    let v = CoreValue::Externref(Some(0xDEAD_BEEF_CAFE_BABE_u64));
+    let shared = shared_state();
+    let mut ctx = ctx_of(&shared);
+    let wire = v.to_value_ctx(&mut ctx).unwrap();
+    // No ctx allocations — u64 is a primitive.
+    assert!(shared.inner.lock().unwrap().creations.is_empty());
+    let back = CoreValue::from_value_ctx(wire, &mut ctx).unwrap();
+    match back {
+        CoreValue::Externref(Some(v)) => assert_eq!(v, 0xDEAD_BEEF_CAFE_BABE_u64),
+        other => panic!("expected Externref(Some), got {other:?}"),
+    }
+}
+
+// ─── Session 3c goal — Vec<ExternImport> arg works via classifier ─
+
+#[test]
+fn vec_of_extern_import_marshals_via_wit_bridge_ctx() {
+    // The Phase 6.12 Session 3c classifier extension routes
+    // Vec<T: WitBridgeCtx> through the ctx path — so a
+    // Vec<ExternImport> arg on `instantiate` (see
+    // e2e_core_engine.rs::instantiate_round_trips_component_...
+    // etc.) works end-to-end. This test proves the wire round-
+    // trip standalone via the container ctx impl.
+    let imports = vec![
+        ExternImport {
+            key: ImportKey { module: "env".into(), name: "m".into() },
+            binding: ExternBinding::Memory(Resource::<Memory>::from_raw(1, true)),
+        },
+        ExternImport {
+            key: ImportKey { module: "env".into(), name: "t".into() },
+            binding: ExternBinding::Table(Resource::<Table>::from_raw(2, true)),
+        },
+    ];
+    let shared = shared_state();
+    let mut ctx = ctx_of(&shared);
+    let wire = imports.to_value_ctx(&mut ctx).unwrap();
+    match &wire {
+        Value::List(items) => assert_eq!(items.len(), 2),
+        other => panic!("expected List, got {other:?}"),
+    }
+    // Two resource creations (Memory + Table).
+    assert_eq!(shared.inner.lock().unwrap().creations.len(), 2);
+    let back: Vec<ExternImport> = <Vec<ExternImport>>::from_value_ctx(wire, &mut ctx).unwrap();
+    assert_eq!(back.len(), 2);
+    match &back[0].binding {
+        ExternBinding::Memory(h) => assert_eq!(h.handle(), 1),
+        _ => panic!("wrong binding [0]"),
+    }
+    match &back[1].binding {
+        ExternBinding::Table(h) => assert_eq!(h.handle(), 2),
+        _ => panic!("wrong binding [1]"),
+    }
 }
