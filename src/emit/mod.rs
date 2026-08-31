@@ -5258,14 +5258,13 @@ mod tests {
     /// authorized the CoreType-only, no-fixture path: split the fused
     /// arm and capture the `CoreType(type_idx)` payload into
     /// `CanonOptions.core_type` as dead-code forward preparation for a
-    /// future consumer arc. `Gc` is intentionally left unwired here — it
-    /// needs its own multi-batch parallel-ABI arc.
+    /// future consumer arc. `Gc` was originally left unwired; batch 61
+    /// followed up with the capture-plus-fail-loud shape (see the batch-
+    /// 61 witness `p3_c_batch61_gc_lane_fail_loud_at_entry_points` below
+    /// for the Gc-arm assertions).
     ///
-    /// This witness locks the capture path in place so a future consumer
-    /// arc can read the field without a fresh discovery pass. It also
-    /// locks in the Gc arm's explicit "no consumer today" documentation
-    /// so a naive refactor cannot silently re-fuse the arms and lose the
-    /// captured payload.
+    /// This witness locks the CoreType capture path in place so a future
+    /// consumer arc can read the field without a fresh discovery pass.
     #[test]
     fn p3_c_batch57_read_canon_options_captures_core_type_arm() {
         let src = include_str!("transpile.rs");
@@ -5277,12 +5276,64 @@ mod tests {
              `co.core_type = Some(*type_idx);` — batch 57 capture arm \
              regressed or was refactored away"
         );
+    }
+
+    /// Batch 61 Phase A+B — Gc canon-option (tag 0x09) capture-plus-
+    /// fail-loud. Locks:
+    /// - the split Gc arm inside `read_canon_options` sets
+    ///   `co.is_gc_lane = true` (capture — Phase A);
+    /// - every emit-side entry point that consumes the resulting
+    ///   `CanonOptions` refuses LOUD via `options.is_gc_lane` guards
+    ///   (Phase B). Five such guards land in this arc (`detect_primary`,
+    ///   `detect_scope_primaries` first pass + fallback pass,
+    ///   `resolve_scope_primary_global_ci`, and the AsyncIntrinsic arm
+    ///   of `resolve_core_func_ref`) — the count is intentionally over-
+    ///   provisioned to catch drift if a future refactor removes one.
+    ///
+    /// This is a rule-4-adjacent source-text discipline check (matches
+    /// the batch-57 witness pattern above); it is NOT enrolled in any
+    /// catalog `*_WITNESS_NAMES` because its scope is transpile.rs
+    /// literals, not a cross-fixture invariant.
+    ///
+    /// See docs/design-async-phase-c-gc-canon-option-consumer.md §10.
+    #[test]
+    fn p3_c_batch61_gc_lane_fail_loud_at_entry_points() {
+        let src = include_str!("transpile.rs");
+        // Phase A — capture: the Gc arm sets is_gc_lane on the outgoing
+        // CanonOptions. A silent-drop regression (arm body deleted, or
+        // arms re-fused) trips this assertion.
         assert!(
-            src.contains("CanonicalOption::Gc =>") && src.contains("no consumer today"),
-            "expected transpile.rs Gc arm to explicitly document \
-             unwired-by-design status via `no consumer today` — a \
-             refactor may have silently re-fused the CoreType and Gc \
-             arms, dropping the batch-57 capture"
+            src.contains("CanonicalOption::Gc =>")
+                && src.contains("co.is_gc_lane = true;"),
+            "expected transpile.rs Gc arm inside read_canon_options to \
+             CAPTURE the flag via `co.is_gc_lane = true;` — batch 61 \
+             Phase A capture regressed or the arm was silently re-fused"
+        );
+        // Phase B — fail-loud: every emit-side consumer of the resulting
+        // CanonOptions refuses LOUD via `options.is_gc_lane`. Prevents
+        // drift where a future refactor accidentally allows Gc-flagged
+        // components to silently lower via the linear-memory lane.
+        let guard_count = src.matches("options.is_gc_lane").count();
+        assert!(
+            guard_count >= 5,
+            "expected at least 5 emit-side fail-loud checks on \
+             `options.is_gc_lane`; got {} — batch 61 Phase B guards \
+             regressed at one of the 5 entry points (detect_primary, \
+             detect_scope_primaries x2, resolve_scope_primary_global_ci, \
+             resolve_core_func_ref AsyncIntrinsic arm)",
+            guard_count
+        );
+        // Shared message shape — every bail!()/panic!() carries the same
+        // uniform diagnostic so a downstream user sees one identifiable
+        // signature regardless of which entry point fires.
+        assert!(
+            src.contains("Gc canonical-option")
+                && src.contains("not implemented in this transpiler")
+                && src.contains("batch 61 Phase B"),
+            "expected transpile.rs to carry the shared batch-61 fail- \
+             loud diagnostic (`Gc canonical-option ... not implemented \
+             in this transpiler ... batch 61 Phase B`) at every guard \
+             site"
         );
     }
 

@@ -104,7 +104,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use wasmparser::{CanonicalFunction, CanonicalOption, Parser, Payload};
 use wit_parser::{Resolve, WorldId};
 
@@ -1395,6 +1395,24 @@ struct CanonOptions {
     /// an explicit local marker of forward-preparation intent.
     #[allow(dead_code)]
     core_type: Option<u32>,
+    /// Canonical option tag 0x09 — Gc opt-in for the GC-aware ABI variant
+    /// (references, structured types) rather than the linear-memory
+    /// variant. Captured here for fail-loud refusal at emit-side entry
+    /// points; NOT consumed by any lowering path in this repo.
+    ///
+    /// The consumer dimension is closed by batch 61 (capture + fail-loud).
+    /// The lowering dimension (Phase D — parallel GC-aware ABI lane in
+    /// src/marshal.rs) is externally blocked on upstream wasmtime CM+GC
+    /// lowering (`todo!("CM+GC")` at 28+ sites in wasmtime-environ/src/
+    /// fact/trampoline.rs as of wasmtime 48.0.1). See
+    /// docs/design-async-phase-c-gc-canon-option-consumer.md §7.
+    ///
+    /// NOTE: dead-code by C6b discipline until either (a) upstream lands
+    /// CM+GC lowering AND we flip the cm-gc wasmparser feature, or (b) an
+    /// external user reports a Gc-bearing component failing at the arm's
+    /// fail-loud path.
+    #[allow(dead_code)]
+    is_gc_lane: bool,
 }
 
 /// Canonical string encoding recorded on a lift/lower. Only observed at
@@ -3398,16 +3416,24 @@ fn read_canon_options(opts: &[CanonicalOption]) -> CanonOptions {
             // wasmparser 0.254 also carries `CoreType(_)` and `Gc`;
             // `CoreType(_)` is CAPTURED into `CanonOptions.core_type` by
             // batch 57 (dead-code, forward preparation — no downstream
-            // reader today). `Gc` remains unwired — its consumer requires
-            // a parallel GC-aware ABI lane (see batch 49 scope memo, own
-            // multi-batch arc).
+            // reader today). `Gc` is CAPTURED into `CanonOptions.is_gc_lane`
+            // by batch 61 (Phase A); every emit-side consumer of the
+            // resulting `CanonOptions` fails LOUD when `is_gc_lane` is set
+            // (Phase B — see the `options.is_gc_lane` bail!() / panic!()
+            // sites in `detect_primary`, `detect_scope_primaries`,
+            // `resolve_scope_primary_global_ci`, and
+            // `resolve_core_func_ref`'s AsyncIntrinsic arm). Phase D — the
+            // parallel GC-aware ABI lane — remains externally blocked on
+            // upstream wasmtime CM+GC lowering. See
+            // docs/design-async-phase-c-gc-canon-option-consumer.md §7.
             CanonicalOption::CoreType(type_idx) => {
                 co.core_type = Some(*type_idx);
             }
             CanonicalOption::Gc => {
-                // Gc canonical option — no consumer today; drops silently
-                // per batch 49 scope memo (Gc lane requires parallel ABI
-                // implementation, own multi-batch arc).
+                co.is_gc_lane = true;
+                // Fail-loud refusal happens at emit-side entry points that
+                // would need to consume this flag — see the bail!() /
+                // panic!() sites listed above.
             }
         }
     }
@@ -6633,7 +6659,27 @@ fn resolve_core_func_ref(
                 )),
             }
         }
-        CoreFuncProv::AsyncIntrinsic { kind, options: _ } => {
+        CoreFuncProv::AsyncIntrinsic { kind, options } => {
+            // Batch 61 Phase B — refuse Gc-flagged async intrinsics
+            // (TaskReturn / Stream{Read,Write} / Future{Read,Write} /
+            // ErrorContext{New,DebugMessage}) at emit-side dispatch.
+            // The `options` here carries the CanonOptions captured at
+            // wire time by `map_async_intrinsic` — any Gc opt-in on the
+            // intrinsic would need a GC-aware dispatch analog that this
+            // repo has not authored. See docs/design-async-phase-c-gc-
+            // canon-option-consumer.md §6.
+            if options.is_gc_lane {
+                bail!(
+                    "Gc canonical-option (WASM GC-aware ABI variant) is \
+                     not implemented in this transpiler. This is the \
+                     fail-loud refusal landed by batch 61 Phase B. \
+                     Consumer dimension (capture) is complete; lowering \
+                     dimension (Phase D — parallel GC-aware ABI lane in \
+                     src/marshal.rs) is externally blocked on upstream \
+                     wasmtime CM+GC lowering. See \
+                     docs/design-async-phase-c-gc-canon-option-consumer.md §7."
+                );
+            }
             // Resolve this scope's primary global CI — the scheduler
             // that owns this intrinsic's canonical dispatch. Computed
             // lazily so the callers of resolve_core_func_ref don't need
@@ -8374,6 +8420,18 @@ fn detect_primary(
                 ..
             } = cf
             {
+                if options.is_gc_lane {
+                    bail!(
+                        "Gc canonical-option (WASM GC-aware ABI variant) is \
+                         not implemented in this transpiler. This is the \
+                         fail-loud refusal landed by batch 61 Phase B. \
+                         Consumer dimension (capture) is complete; lowering \
+                         dimension (Phase D — parallel GC-aware ABI lane in \
+                         src/marshal.rs) is externally blocked on upstream \
+                         wasmtime CM+GC lowering. See \
+                         docs/design-async-phase-c-gc-canon-option-consumer.md §7."
+                    );
+                }
                 if let Some(mem_idx) = options.memory_core_index {
                     let mem_prov = scope
                         .core_memory_provenance
@@ -8586,6 +8644,18 @@ fn detect_scope_primaries(
         let mut chosen: Option<ScopePrimary> = None;
         for cf in &scope.canon_functions {
             if let CanonFunctionWiring::Lift { options, .. } = cf {
+                if options.is_gc_lane {
+                    bail!(
+                        "Gc canonical-option (WASM GC-aware ABI variant) is \
+                         not implemented in this transpiler. This is the \
+                         fail-loud refusal landed by batch 61 Phase B. \
+                         Consumer dimension (capture) is complete; lowering \
+                         dimension (Phase D — parallel GC-aware ABI lane in \
+                         src/marshal.rs) is externally blocked on upstream \
+                         wasmtime CM+GC lowering. See \
+                         docs/design-async-phase-c-gc-canon-option-consumer.md §7."
+                    );
+                }
                 if let Some(mem_idx) = options.memory_core_index {
                     if let Some(CoreMemoryProv::Alias {
                         instance_index,
@@ -8634,6 +8704,29 @@ fn detect_scope_primaries(
                 } = prov
                 {
                     if let Ok(g) = wiring.global_ci(scope_path, *instance_index) {
+                        // Refuse Gc-flagged Lifts before consuming their
+                        // realloc slot on the fallback path. Redundant
+                        // with the first-pass primary check above, but
+                        // locks the fail-loud discipline against a future
+                        // refactor that removes the outer check. Batch 61
+                        // Phase B — see docs/design-async-phase-c-gc-
+                        // canon-option-consumer.md §6.
+                        for cf in &scope.canon_functions {
+                            if let CanonFunctionWiring::Lift { options, .. } = cf {
+                                if options.is_gc_lane {
+                                    bail!(
+                                        "Gc canonical-option (WASM GC-aware ABI variant) is \
+                                         not implemented in this transpiler. This is the \
+                                         fail-loud refusal landed by batch 61 Phase B. \
+                                         Consumer dimension (capture) is complete; lowering \
+                                         dimension (Phase D — parallel GC-aware ABI lane in \
+                                         src/marshal.rs) is externally blocked on upstream \
+                                         wasmtime CM+GC lowering. See \
+                                         docs/design-async-phase-c-gc-canon-option-consumer.md §7."
+                                    );
+                                }
+                            }
+                        }
                         // Realloc: try to find an aliased realloc-like
                         // export on the same instance (via canon
                         // functions or by naming convention).
@@ -9241,6 +9334,26 @@ fn resolve_scope_primary_global_ci(wiring: &Wiring, scope_path: &[u32]) -> Optio
     let scope = wiring.scopes.get(scope_path)?;
     for cf in &scope.canon_functions {
         if let CanonFunctionWiring::Lift { options, .. } = cf {
+            if options.is_gc_lane {
+                // Signature returns Option<u32> (no error channel) — the
+                // only correct posture when the caller assumes a linear-
+                // memory primary is to fail LOUD. Callers of this
+                // resolver run in the cross-scope trampoline routing
+                // path; silently falling back would silently mis-lower a
+                // Gc-flagged component into the linear-memory lane. See
+                // batch 61 Phase B (docs/design-async-phase-c-gc-canon-
+                // option-consumer.md §6).
+                panic!(
+                    "Gc canonical-option (WASM GC-aware ABI variant) is \
+                     not implemented in this transpiler. This is the \
+                     fail-loud refusal landed by batch 61 Phase B. \
+                     Consumer dimension (capture) is complete; lowering \
+                     dimension (Phase D — parallel GC-aware ABI lane in \
+                     src/marshal.rs) is externally blocked on upstream \
+                     wasmtime CM+GC lowering. See \
+                     docs/design-async-phase-c-gc-canon-option-consumer.md §7."
+                );
+            }
             if let Some(mem_idx) = options.memory_core_index {
                 if let Some(CoreMemoryProv::Alias { instance_index, .. }) =
                     scope.core_memory_provenance.get(mem_idx as usize)
