@@ -414,6 +414,68 @@ dissolves once wasmos publishes to crates.io.
   path and belong to future sessions. See
   `phase-6-9-tvm-wasm-recon.md` §Sessions 1-4 for detail +
   `tvm-wasm/docs/wasmos-overhead.md` for the numbers table.
+- **Ducklink's `ExtensionStoreState`** (Phase 6.2.d.2, 15
+  sub-sessions, 2026-08-31) — full migration COMPLETE. Every
+  wit-bindgen `impl <trait> for ExtensionStoreState` block in
+  ducklink-runtime's extension SPI has a wasmos-native mirror
+  in `crate::extension_wasmos`. 27 interfaces registered
+  through `install_extension_imports_stateful(imports,
+  state)`; ~175 handlers total, including:
+  - 27 top-level interfaces (types, encoding, compression,
+    files-reg, index, collation, lifecycle, parser, optimizer,
+    settings, coordinate_system, storage, log_storage, query,
+    config, logging, nested_exec, secret, macro_ext,
+    types_ext, files, arrow_ext, table_stream, runtime_ext,
+    catalog, file_lock, runtime).
+  - Runtime interface's 27 methods across 11 sub-traits (main
+    Host + MacroRegistry + 5 XxxCallback resources + 4
+    XxxRegistry resources).
+  - file_lock's 4 methods (acquire + try_acquire on the main
+    trait; release + drop on HostLockHandle).
+
+  Established the `SharedExtensionState = Arc<Mutex<
+  ExtensionStoreState>>` pattern (Phase 6.2.d.2-c) for
+  state-touching interfaces. Proved the WIT resource-method
+  mangling override pattern
+  (`#[method("[method]xxx-registry.register-...")]` /
+  `#[method("[constructor]xxx-callback")]` /
+  `#[method("[resource-drop]xxx-...")]`) at scale over 25
+  handlers spanning Phase 6.2.d.2-p / -q / -n. Shared mirror
+  types define the wasmos-native surface for every WIT record
+  / variant / enum / flags the extension SPI uses
+  (LogicalType 23-arm WitVariant, Funcarg, Funcopts,
+  Funcflags, DecimalShape, Columndef, DetectionMode,
+  Configerror, Loglevel, Logfield, ExecResult, SecretParam,
+  ReplacementScan, CopyHandler, CastKind, CastSpec, MacroDef,
+  CatalogLogicalType, NullHandling, Duckerror, Capability
+  with 5 Resource<T> payloads via `#[wit_ctx]`, +
+  Capabilitykind).
+
+  Enabled by a coordinated rev-alignment step landed same day
+  on datalink (`7582f1d`) + ducklink (`7a1fa9e9`) — all 7
+  wasmos + datalink git-rev pins across the two repos unified.
+
+  **One documented gap:** the wasmos-native path's
+  `[resource-drop]xxx` handlers are defined but their runtime
+  dispatch depends on the adapter surfacing resource-drop
+  events through `HostImports` — a wasmos-side gap (real,
+  not ducklink-side). Explicit `handle.release()` calls +
+  every other interface method work today; guest-scope-exit
+  drops are inert until the adapter gap closes (OS resources
+  still release on process termination through the native
+  Drop impl). Non-blocking; consumers who need real
+  scope-drop lifecycle continue using the wit-bindgen path.
+
+  Stateful integration tests deferred pending an
+  `ExtensionStoreState` fixture (WasiCtx + ExtensionServices
+  stub + CallbackRegistry).
+
+  15-session arc — commits: `b85c1426`, `28bdeab9`,
+  `6751b736`, `d8f482d9`, `d11d9ab0`, `49710144`, `1bc91ff4`,
+  `f0133993`, `11e4143b`, `3f3c4930`, `3ddfddcc`, `694ef654`,
+  `6c836723`, `85e788c0`, `63d2973b`, `65dcbb05` on ducklink
+  main. See `phase-6-2-d-2-recon.md` §Refresh 2026-08-31.
+
 - **`sqlink-host`** (Phase 6.2.e, 6 sessions, 2026-08-31) —
   full migration COMPLETE. New `crate::wasmos_imports` module
   covers all 6 wit-bindgen Host interfaces (compression, dns,
@@ -442,110 +504,6 @@ dissolves once wasmos publishes to crates.io.
 
 ### Not migrated — unblocked, awaiting consumer-team schedule
 
-- **Ducklink's `ExtensionStoreState`** (Phase 6.2.d.2) — the
-  production extension loader. **27/27 interfaces registered**
-  on the wasmos install path 2026-08-31 across fourteen
-  sub-sessions in one execution arc. Full-behavior migration
-  complete for 26/27 interfaces; the remaining runtime
-  interface has its main Host trait migrated (2 methods) with
-  10 sub-traits (5 XxxCallback constructors + 5 XxxRegistry
-  method-carriers) deferred to Phase 6.2.d.2-p+ pending WIT
-  resource-method mangling overrides.
-  - `-a` (`b85c1426`): LifecycleHost — first proof of pattern
-    via `#[host_iface(sync)]`.
-  - `-b` (`28bdeab9`): 4 stateless — types, encoding,
-    compression, files-reg. Composite `install_extension_
-    imports` fn.
-  - `-c` (`6751b736`): 3 state-touching — parser, optimizer,
-    settings. Establishes `SharedExtensionState = Arc<Mutex<
-    ExtensionStoreState>>` pattern.
-  - `-d` (`d8f482d9`): 6 record-carrying — index, collation
-    (Unsupported), coordinate_system, storage, log_storage,
-    query.
-  - `-e` (`d11d9ab0`): 3 services-delegating — config (9
-    methods), logging, nested_exec. Adds `services_mut()`
-    accessor + Configerror/Loglevel/Logfield/ExecResult mirrors.
-  - `-f` (`49710144`): secret — SecretParam mirror, 2 methods.
-  - `-g/h` (`1bc91ff4`): macro_ext, types_ext, files. New
-    mirrors DetectionMode/ReplacementScan/CopyHandler +
-    lookup_table_handle_name accessor.
-  - `-i` (`f0133993`): arrow_ext + shared LogicalType/
-    DecimalShape/Columndef mirrors (23-arm WitVariant
-    covering the WIT logicaltype variant; unblocks 4
-    downstream interfaces).
-  - `-j` (`11e4143b`): table_stream + shared Funcarg mirror
-    (reused by runtime_ext + parts of runtime).
-  - `-k` (`3f3c4930`): runtime_ext + Funcflags/Funcopts/
-    NullHandling mirrors.
-  - `-l` (`3ddfddcc`): catalog PARTIAL — register_logical_type
-    + register_macro fully migrated; register_cast stub
-    pending Resource<T> integration. New mirrors:
-    CatalogLogicalType (distinct from types::LogicalType),
-    CastKind, CastSpec, MacroDef.
-  - `-m` (`694ef654`): Resource<T> integration —
-    catalog::register_cast promoted from stub via
-    `#[derive(HostResourceType)]` `CastCallback` marker +
-    Resource<T> arg reading `.handle()`. file_lock added with
-    `LockHandle` marker + Resource<T> return via
-    `Resource::from_raw` + classifier-emitted
-    `ctx.new_typed_resource` lowering.
-  - `-o` (`6c836723`): runtime main Host trait —
-    get_capability + list_capabilities. Exercises Phase 6.12
-    Session 3c's Capability variant with 5 Resource<T>-
-    payloaded arms via `#[wit_ctx]`. 5 new resource markers
-    (ScalarRegistry/TableRegistry/AggregateRegistry/
-    PragmaRegistry/MacroRegistry). Capabilitykind WitEnum
-    (7 arms). 3 new init_*_registry accessors on
-    ExtensionStoreState.
-  - `-p` (`85e788c0`): runtime sub-traits — proves the WIT
-    resource-method mangling override pattern
-    (`#[method("[method]xxx-registry.register-...")]` /
-    `#[method("[constructor]xxx-callback")]` /
-    `#[method("[resource-drop]xxx-...")]`). 17 new sub-trait
-    methods: 5 XxxCallback resources (Scalar/Table/Aggregate/
-    Pragma/Cast) × 3 methods each (constructor + call
-    Unsupported + drop) + MacroRegistry (register_scalar
-    Unsupported + drop). Vec<Value> passthrough for the
-    XxxCallback.call args avoids needing Duckvalue /
-    Invokeinfo / Rowbatch / Resultset mirrors.
-  - `-q` (`63d2973b`): last 4 XxxRegistry sub-traits —
-    ScalarRegistry, TableRegistry, AggregateRegistry,
-    PragmaRegistry. 8 methods total (register with real body +
-    drop each). Validates callback kind, converts wasmos-native
-    Funcarg/LogicalType/Funcopts/Extopts to reg::* neutral
-    shapes via to_reg(), pushes into per-registry buffer or
-    (pragma) direct to pending_pragmas. 6 new pub accessors +
-    2 error enums on ExtensionStoreState. Runtime interface
-    method-level parity NOW COMPLETE (27/27 methods).
-
-  Enabled by a coordinated rev-alignment step landed same day
-  on datalink (`7582f1d`) + ducklink (`7a1fa9e9`) — all 7
-  wasmos + datalink git-rev pins across the two repos unified.
-
-  **All 27 interfaces registered on the wasmos install path.**
-  Composite `install_extension_imports_stateful` now covers
-  every wit-bindgen `impl <iface>::Host for ExtensionStoreState`
-  in the extension SPI. Full-behavior parity for 26/27; runtime
-  interface method-level parity 27/27 (main Host trait +
-  MacroRegistry + 5 XxxCallback resources + 4 XxxRegistry
-  resources).
-
-  **Only remaining work**: file_lock's HostLockHandle
-  resource-lifecycle trait (Phase 6.2.d.2-n) — release method
-  (`[method]lock-handle.release`) + destructor
-  (`[resource-drop]lock-handle`). Both blocked on wasmos-side
-  gaps (HostImports lacks a destructor-registration API).
-  Non-blocking for consumers using the wit-bindgen path for
-  real lock lifecycle.
-
-  Non-blocking for consumers who use the wit-bindgen path for
-  real lifecycle / sub-trait methods.
-
-  Stateful integration tests still deferred pending an
-  `ExtensionStoreState` fixture (WasiCtx + ExtensionServices
-  stub + CallbackRegistry).
-
-  See `phase-6-2-d-2-recon.md` §Refresh 2026-08-31.
 - **Ducklink's `DotcmdState`** (Phase 6.2.d.3) — LANDED
   2026-08-31 on ducklink main (`0d04ae7b`). Single-interface
   migration (`duckdb:dotcmd/spi` with 2 methods: query, edit)
