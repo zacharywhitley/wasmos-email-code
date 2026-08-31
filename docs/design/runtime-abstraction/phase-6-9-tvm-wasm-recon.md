@@ -239,8 +239,6 @@ Under D3 (defer): 0 effort. Status quo maintained.
 
 ## Wasmos-side follow-ups the recon revealed
 
-Two optional accelerators, neither blocking:
-
 1. **Monomorphised core-import registration path.** As above:
    `CoreImports::register_static<F: CoreImportFn>` avoids the
    vtable dispatch per call. Only worth landing if the D2
@@ -252,10 +250,87 @@ Two optional accelerators, neither blocking:
    side import wiring. A `Runtime::get_memory_region(instance,
    name)` for reading a guest-exported memory (as opposed to
    an imported shared memory) would round out the memory
-   surface. Not blocking — tvm-wasm's pattern is
-   host-provides-memory, not guest-exports-memory.
+   surface.
 
-Both are P2 follow-ups; land if a workload asks.
+## Discovered blocker on migration attempt (2026-08-31)
+
+**Session 1 of Phase 6.9.a halted after scoping — the recon's
+"zero wasmos-side gaps" conclusion is incorrect.**
+
+Attempting to migrate `raw_linker.rs` uncovered an architectural
+mismatch the category rollup missed. The `raw_linker.rs` module
+docstring is unambiguous: *"The guest is expected to export a
+memory named `memory`."* All 6 registered functions
+(`tvm.alloc` / `tvm.dealloc` / `tvm.read` / `tvm.write` /
+`tvm.copy_region` / `tvm.last_error`) reach into guest-exported
+memory via `Caller::get_export("memory")` + `Memory::data_ptr`
+/ `data_size` + `unsafe pointer arithmetic` to move bytes
+per call. Fast pointer-arithmetic pokes are the whole point of
+`raw_linker` (see `docs/fast-paths.md` in the tvm-wasm repo).
+
+Wasmos's core-imports shape doesn't support this:
+- `CoreImportFn::call(args: Vec<CoreValue>) -> RuntimeResult<Vec<CoreValue>>`
+  takes only values — no caller, no store, no memory. No way to
+  reach guest-exported memory from inside the handler.
+- `SharedMemoryImports::register("env", "mem", handle)` covers
+  the OPPOSITE pattern — host provides memory, guest imports it.
+  The guest never exports.
+
+The direction bullet-2 above claimed ("tvm-wasm's pattern is
+host-provides-memory, not guest-exports-memory") is BACKWARDS —
+tvm-wasm is guest-exports-memory, and there's no wasmos path for
+that. **The migration cannot proceed under D2 without either:**
+
+- **(A) Wasmos extension** — add a ctx analogous to
+  `HostCallContext` giving `CoreImportFn` access to caller-side
+  guest memory. New trait shape:
+  ```rust
+  pub trait CoreImportFn: Send + Sync + 'static {
+      async fn call_ctx(
+          &self,
+          ctx: &mut CoreImportContext<'_>,
+          args: Vec<CoreValue>,
+      ) -> RuntimeResult<Vec<CoreValue>>;
+  }
+  pub struct CoreImportContext<'a> {
+      // exposes guest_memory_read(name, offset, len) etc.
+  }
+  ```
+  Substantial (new trait + ctx type + wasmtime-v48 adapter impl
+  hooking through `Caller::get_export`). But strictly additive —
+  every existing `CoreImportFn` gets a blanket forwarder.
+- **(B) Tvm-wasm architectural pivot** — reshape guests to use
+  IMPORTED memory (host provides via `SharedMemoryImports`) not
+  EXPORTED memory. Downstream break at every tvm-wasm guest
+  (`crates/tvm-guest-mm`, `tvm-guest-mm-link`, plus consumers).
+  Guests currently work as `(memory (export "memory") ...)`
+  which would flip to `(memory (import "env" "memory") ...)`.
+- **(C) Retreat to D3** — defer tvm-wasm migration; the recon's
+  D3 disposition ("no D-choice imposed by wasmos") remains
+  viable.
+
+**Recommendation: authorize (A) as its own phase before
+resuming Phase 6.9.a.** The wasmos-side extension is bounded,
+well-scoped (one new trait + one new context type + one
+adapter impl), and unblocks not just tvm-wasm but any future
+consumer needing host-side guest-memory access from a core-
+import handler (a common enough pattern that wasm-cm might
+also want it eventually).
+
+Under (A), the sequencing becomes:
+1. **Phase 6.13 (proposed)** — `CoreImportContext` extension.
+   ~2-3 sessions on wasmos side (trait + ctx + v48 adapter +
+   edge adapter + tests + conformance check).
+2. **Phase 6.9.a** — tvm-wasm raw_linker migration under the
+   extended surface. 4-5 sessions per original recon.
+3. **Phase 6.9.b/c/d** — as originally scoped.
+
+Nothing lost — the recon's D2 shape is still the right target,
+just gated on the extension.
+
+**No code changed on tvm-wasm side.** The migration attempt was
+halted at the scoping stage when the blocker was discovered.
+Original 2026-08-30 recon revised 2026-08-31.
 
 ## Decision
 
