@@ -768,6 +768,28 @@ sequencing.
    Session 4 (folded into 3c above): classifier
    extension landed as part of 3c because the consumer
    merge required it. No separate Session 4 needed.
+   Session 3d (LANDED 2026-08-30, wasm-cm only) —
+   WIT tuple modeling polish. `V128Payload`,
+   `ImportDescriptor`, `ExportDescriptor` migrated from
+   `WitRecord`s to real Rust tuple types:
+     - `pub type V128Payload = (u64, u64)`
+     - `pub type ImportDescriptor = (ImportKey, ExternalType)`
+     - `pub type ExportDescriptor = (String, ExternalType)`
+   Wire shape now `Value::Tuple` (not `Value::Record`) —
+   matches the WIT `tuple<A, B>` semantics exactly.
+   Field access moves from `.hi` / `.key` etc. to `.0`
+   / `.1`. Consumer test + inline test updated
+   accordingly; the v128 wire test now asserts
+   `Value::Tuple` payload, and the module-imports test
+   asserts `Value::Tuple(Record, Variant)` shape.
+   All 45 wasmcm-cmhost-wasmos tests still green;
+   wasmcm-differential 32 tests still green (three-way
+   sweep 16/16 agreed). Wire-compatible with a
+   bindgen!-hosted `wasmcm:host/core-engine`.
+   No wasmos-side change (Session 3b's tuple
+   `WitBridgeCtx` impls already supported this).
+   **Phase 6.12 fully complete — no standing modeling
+   choices left.**
 
 ## Decision
 
