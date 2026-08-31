@@ -1628,6 +1628,27 @@ fn expand_wit_enum(input: DeriveInput) -> syn::Result<TokenStream2> {
     let type_name_lit = type_ident.to_string();
 
     let expanded = quote! {
+        // Phase 6.12 Session 3b — WitBridgeCtx forwarder emitted
+        // alongside WitBridge to satisfy the supertrait
+        // requirement. The forwarder ignores ctx and delegates to
+        // the no-ctx WitBridge methods.
+        impl #impl_generics ::wasmos_runtime_api::WitBridgeCtx for #type_ident #ty_generics
+        #where_clause
+        {
+            fn from_value_ctx(
+                __value: ::wasmos_runtime_api::Value,
+                _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+            ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
+                <Self as ::wasmos_runtime_api::WitBridge>::from_value(__value)
+            }
+            fn to_value_ctx(
+                &self,
+                _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+            ) -> ::wasmos_runtime_api::RuntimeResult<::wasmos_runtime_api::Value> {
+                ::std::result::Result::Ok(<Self as ::wasmos_runtime_api::WitBridge>::to_value(self))
+            }
+        }
+
         // Phase 6.7.d.2 — the conversion logic lives on WitBridge;
         // WitEnum is a marker supertrait so consumers can bound
         // on `T: WitEnum` when they want to accept only enum-shaped
@@ -1943,6 +1964,27 @@ fn expand_wit_record(input: DeriveInput) -> syn::Result<TokenStream2> {
             }
         });
         quote! {
+            // Phase 6.12 Session 3b forwarder — WitBridgeCtx
+            // supertrait requirement, ctx ignored.
+            impl #impl_generics ::wasmos_runtime_api::WitBridgeCtx for #type_ident #ty_generics
+            #where_clause
+            {
+                fn from_value_ctx(
+                    __value: ::wasmos_runtime_api::Value,
+                    _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+                ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
+                    <Self as ::wasmos_runtime_api::WitBridge>::from_value(__value)
+                }
+                fn to_value_ctx(
+                    &self,
+                    _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+                ) -> ::wasmos_runtime_api::RuntimeResult<::wasmos_runtime_api::Value> {
+                    ::std::result::Result::Ok(
+                        <Self as ::wasmos_runtime_api::WitBridge>::to_value(self)
+                    )
+                }
+            }
+
             impl #impl_generics ::wasmos_runtime_api::WitBridge for #type_ident #ty_generics
             #where_clause
             {
@@ -2486,6 +2528,26 @@ fn expand_wit_variant(input: DeriveInput) -> syn::Result<TokenStream2> {
         }
     } else {
         quote! {
+            // Phase 6.12 Session 3b forwarder — supertrait requirement.
+            impl #impl_generics ::wasmos_runtime_api::WitBridgeCtx for #type_ident #ty_generics
+            #where_clause
+            {
+                fn from_value_ctx(
+                    __value: ::wasmos_runtime_api::Value,
+                    _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+                ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
+                    <Self as ::wasmos_runtime_api::WitBridge>::from_value(__value)
+                }
+                fn to_value_ctx(
+                    &self,
+                    _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+                ) -> ::wasmos_runtime_api::RuntimeResult<::wasmos_runtime_api::Value> {
+                    ::std::result::Result::Ok(
+                        <Self as ::wasmos_runtime_api::WitBridge>::to_value(self)
+                    )
+                }
+            }
+
             impl #impl_generics ::wasmos_runtime_api::WitBridge for #type_ident #ty_generics
             #where_clause
             {
@@ -2863,6 +2925,26 @@ fn expand_wit_flags(input: DeriveInput) -> syn::Result<TokenStream2> {
     let field_zeros = fields.iter().map(|(ident, _)| quote! { #ident: false });
 
     let expanded = quote! {
+        // Phase 6.12 Session 3b forwarder — supertrait requirement.
+        impl #impl_generics ::wasmos_runtime_api::WitBridgeCtx for #type_ident #ty_generics
+        #where_clause
+        {
+            fn from_value_ctx(
+                __value: ::wasmos_runtime_api::Value,
+                _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+            ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
+                <Self as ::wasmos_runtime_api::WitBridge>::from_value(__value)
+            }
+            fn to_value_ctx(
+                &self,
+                _ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+            ) -> ::wasmos_runtime_api::RuntimeResult<::wasmos_runtime_api::Value> {
+                ::std::result::Result::Ok(
+                    <Self as ::wasmos_runtime_api::WitBridge>::to_value(self)
+                )
+            }
+        }
+
         impl #impl_generics ::wasmos_runtime_api::WitBridge for #type_ident #ty_generics
         #where_clause
         {

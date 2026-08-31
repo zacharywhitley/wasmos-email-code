@@ -669,16 +669,52 @@ sequencing.
    would conflict with `Option<T: WitBridge>: WitBridge`
    via the blanket. Same trait-hierarchy restructure
    unblocks it.
-   Session 3b (planned): trait-hierarchy restructure —
-   flip WitBridge to require WitBridgeCtx as supertrait,
-   remove the blanket, add container ctx impls (Option /
-   Vec / tuples / Result / HashMap / BTreeMap all get
-   `WitBridgeCtx` variants), extend derives to emit the
-   forwarder. Unblocks: `ExternBinding` becoming
-   `Resource<T>`-typed by default (merges the sibling
-   back in), `Option<Resource<T>>` in variant payloads,
-   and the full `Vec<T: WitBridgeCtx>` classifier path
-   (which then folds into Session 4).
+   Session 3b (LANDED 2026-08-30, wasmos only —
+   user-authorized restructure). Trait-hierarchy flipped:
+     - `pub trait WitBridge: WitBridgeCtx` (WitBridgeCtx
+       is now a required supertrait of WitBridge)
+     - Removed the blanket `impl<T: WitBridge>
+       WitBridgeCtx for T` — coherence-conflict source
+     - Every hand-written WitBridge impl in wit_enum.rs
+       (primitives via macro, Value, Bytes, unit,
+       Option, Vec, tuples, HashMap, BTreeMap, Result,
+       plus test-fixture Loglevel) gained a companion
+       WitBridgeCtx forwarder that ignores ctx.
+     - All four derives (WitEnum, WitRecord non-ctx
+       path, WitVariant non-ctx path, WitFlags) now
+       emit a WitBridgeCtx forwarder alongside
+       WitBridge — automatic for `#[derive(WitBridge)]`-
+       family consumers.
+     - New container ctx impls with `T: WitBridgeCtx`
+       bounds: `Option<T>`, `Vec<T>`, tuples (arities
+       2-6 via macro), `Result<T, E>`, `HashMap<K, V>`,
+       `BTreeMap<K, V>`. All coexist with the historic
+       WitBridge counterparts because the two impls now
+       take different bounds — no coherence overlap.
+   9-test companion suite
+   (`wit_bridge_ctx_containers.rs`) locks in the shapes
+   that were previously blocked:
+     - `Option<Resource<T>>` Some/None round-trips
+     - `Vec<Resource<T>>` (incl. empty) round-trips
+     - `Result<Resource<T>, String>` both arms
+     - `(Resource<A>, Resource<B>)` tuple mixing
+     - `Vec<Option<Resource<T>>>` deep nesting
+     - Guard: pure-value `String` still reaches
+       `WitBridgeCtx` (via the supertrait requirement,
+       not the removed blanket)
+   All wasmos-runtime-api tests still green (21 suites).
+   All downstream wasmcm-cmhost-wasmos tests still
+   green (42 tests, 5 suites) — the restructure is
+   consumer-invisible because derives now emit both
+   impls automatically.
+   **Unblocks Session 3c**: merge the sibling ctx types
+   (`ExternBindingCtx` / `ExternImportCtx`) back into
+   the original `ExternBinding` / `ExternImport` (add
+   `#[wit_ctx]`, swap payloads to Resource<T> and
+   Option<Resource<T>>), route through `instantiate`'s
+   `Vec<...>` arg. Session 4 then extends the
+   `#[host_iface]` classifier's `Vec<T>` / `Option<T>`
+   codepaths to prefer WitBridgeCtx.
    Session 4 (planned): extend `#[host_iface]` classifier
    to emit WitBridgeCtx everywhere (nested types get
    ctx-passing automatically); wire-compatibility with
