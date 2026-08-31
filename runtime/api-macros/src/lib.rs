@@ -1767,7 +1767,7 @@ fn extract_wit_variant_override(attrs: &[Attribute]) -> syn::Result<Option<Strin
 ///     pub level: Loglevel,       // ← nested WitBridge via WitEnum
 /// }
 /// ```
-#[proc_macro_derive(WitRecord, attributes(wit_field))]
+#[proc_macro_derive(WitRecord, attributes(wit_field, wit_ctx))]
 pub fn derive_wit_record(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match expand_wit_record(input) {
@@ -1779,6 +1779,10 @@ pub fn derive_wit_record(input: TokenStream) -> TokenStream {
 fn expand_wit_record(input: DeriveInput) -> syn::Result<TokenStream2> {
     let type_ident = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    // Phase 6.12 Session 2 — `#[wit_ctx]` container flag opts into
+    // the ctx-aware codec.
+    let ctx_mode = extract_wit_ctx_flag(&input.attrs)?;
 
     let Data::Struct(data_struct) = &input.data else {
         return Err(syn::Error::new_spanned(
@@ -1828,77 +1832,190 @@ fn expand_wit_record(input: DeriveInput) -> syn::Result<TokenStream2> {
         fields.push((ident, wit_name, &field.ty));
     }
 
-    // to_value arms: (WIT-name, field.to_value())
-    let to_value_pairs = fields.iter().map(|(ident, wit, ty)| {
-        quote! {
-            (
-                ::std::string::String::from(#wit),
-                <#ty as ::wasmos_runtime_api::WitBridge>::to_value(&self.#ident),
-            ),
-        }
-    });
-
-    // from_value: extract each field by name from the pairs vec.
-    let field_lifts = fields.iter().map(|(ident, wit, ty)| {
-        let type_name = type_ident.to_string();
-        quote! {
-            let #ident: #ty = {
-                let __field = __pairs.iter().find(|(__n, _)| __n == #wit).map(|(_, __v)| __v);
-                let Some(__v) = __field else {
-                    return ::std::result::Result::Err(
-                        ::wasmos_runtime_api::wit_enum::wit_record_missing_field(
-                            #type_name, #wit,
-                        )
-                    );
-                };
-                // WitBridge::from_value takes an owned Value; clone
-                // the field's payload (Value is Clone). Deep clones
-                // for List/Record are unavoidable at this seam;
-                // consumers that need zero-copy fall back to
-                // Vec<Value> passthrough and destructure manually.
-                <#ty as ::wasmos_runtime_api::WitBridge>::from_value(__v.clone())?
-            };
-        }
-    });
-    let field_idents = fields.iter().map(|(i, _, _)| *i);
-
     let type_name_lit = type_ident.to_string();
+    let field_idents: Vec<&syn::Ident> = fields.iter().map(|(i, _, _)| *i).collect();
 
-    let expanded = quote! {
-        impl #impl_generics ::wasmos_runtime_api::WitBridge for #type_ident #ty_generics
-        #where_clause
-        {
-            fn from_value(
-                __value: ::wasmos_runtime_api::Value,
-            ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
-                let ::wasmos_runtime_api::Value::Record(__pairs) = __value else {
-                    return ::std::result::Result::Err(
-                        ::wasmos_runtime_api::wit_enum::wit_record_not_record(
-                            #type_name_lit,
-                            &__value,
-                        )
-                    );
-                };
-                #(#field_lifts)*
-                ::std::result::Result::Ok(Self { #(#field_idents),* })
+    let expanded = if ctx_mode {
+        // ── Phase 6.12 Session 2 — WitBridgeCtx path ────────────
+        //
+        // Each field/lower goes through <T as WitBridgeCtx>::
+        // to_value_ctx(&self.#ident, ctx)? — allowing Resource<T>
+        // (and any WitBridgeCtx-emitting nested type) to marshal
+        // through the ctx-mediated resource table. Non-ctx-needing
+        // fields (String, WitEnum, plain WitRecord, etc.) hit the
+        // blanket WitBridge→WitBridgeCtx forwarder unchanged.
+        //
+        // Skip the WitRecord marker impl — its supertrait is
+        // WitBridge, which we're not emitting here. Consumers who
+        // need the marker use the no-ctx form of the derive.
+        let to_pairs_ctx = fields.iter().map(|(ident, wit, ty)| {
+            quote! {
+                __pairs.push((
+                    ::std::string::String::from(#wit),
+                    <#ty as ::wasmos_runtime_api::WitBridgeCtx>::to_value_ctx(&self.#ident, ctx)?,
+                ));
             }
+        });
+        let field_lifts_ctx = fields.iter().map(|(ident, wit, ty)| {
+            quote! {
+                let #ident: #ty = {
+                    let __field = __pairs.iter().find(|(__n, _)| __n == #wit).map(|(_, __v)| __v);
+                    let ::std::option::Option::Some(__v) = __field else {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::wit_enum::wit_record_missing_field(
+                                #type_name_lit, #wit,
+                            )
+                        );
+                    };
+                    <#ty as ::wasmos_runtime_api::WitBridgeCtx>::from_value_ctx(
+                        __v.clone(),
+                        ctx,
+                    )?
+                };
+            }
+        });
+        quote! {
+            impl #impl_generics ::wasmos_runtime_api::WitBridgeCtx for #type_ident #ty_generics
+            #where_clause
+            {
+                fn from_value_ctx(
+                    __value: ::wasmos_runtime_api::Value,
+                    ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+                ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
+                    let ::wasmos_runtime_api::Value::Record(__pairs) = __value else {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::wit_enum::wit_record_not_record(
+                                #type_name_lit,
+                                &__value,
+                            )
+                        );
+                    };
+                    #(#field_lifts_ctx)*
+                    ::std::result::Result::Ok(Self { #(#field_idents),* })
+                }
 
-            fn to_value(&self) -> ::wasmos_runtime_api::Value {
-                ::wasmos_runtime_api::Value::Record(::std::vec![
-                    #(#to_value_pairs)*
-                ])
+                fn to_value_ctx(
+                    &self,
+                    ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+                ) -> ::wasmos_runtime_api::RuntimeResult<::wasmos_runtime_api::Value> {
+                    // Capacity would need per-field ident enumeration
+                    // to compute exactly — plain Vec::new keeps the
+                    // codegen readable; realloc cost is negligible
+                    // versus the ctx-mediated resource work each field
+                    // may do.
+                    let mut __pairs: ::std::vec::Vec<(
+                        ::std::string::String,
+                        ::wasmos_runtime_api::Value,
+                    )> = ::std::vec::Vec::new();
+                    #(#to_pairs_ctx)*
+                    ::std::result::Result::Ok(::wasmos_runtime_api::Value::Record(__pairs))
+                }
             }
         }
+    } else {
+        // ── Original WitBridge path — unchanged ────────────────
+        let to_value_pairs = fields.iter().map(|(ident, wit, ty)| {
+            quote! {
+                (
+                    ::std::string::String::from(#wit),
+                    <#ty as ::wasmos_runtime_api::WitBridge>::to_value(&self.#ident),
+                ),
+            }
+        });
+        let field_lifts = fields.iter().map(|(ident, wit, ty)| {
+            quote! {
+                let #ident: #ty = {
+                    let __field = __pairs.iter().find(|(__n, _)| __n == #wit).map(|(_, __v)| __v);
+                    let Some(__v) = __field else {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::wit_enum::wit_record_missing_field(
+                                #type_name_lit, #wit,
+                            )
+                        );
+                    };
+                    // WitBridge::from_value takes an owned Value; clone
+                    // the field's payload (Value is Clone). Deep clones
+                    // for List/Record are unavoidable at this seam;
+                    // consumers that need zero-copy fall back to
+                    // Vec<Value> passthrough and destructure manually.
+                    <#ty as ::wasmos_runtime_api::WitBridge>::from_value(__v.clone())?
+                };
+            }
+        });
+        quote! {
+            impl #impl_generics ::wasmos_runtime_api::WitBridge for #type_ident #ty_generics
+            #where_clause
+            {
+                fn from_value(
+                    __value: ::wasmos_runtime_api::Value,
+                ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
+                    let ::wasmos_runtime_api::Value::Record(__pairs) = __value else {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::wit_enum::wit_record_not_record(
+                                #type_name_lit,
+                                &__value,
+                            )
+                        );
+                    };
+                    #(#field_lifts)*
+                    ::std::result::Result::Ok(Self { #(#field_idents),* })
+                }
 
-        impl #impl_generics ::wasmos_runtime_api::WitRecord for #type_ident #ty_generics
-        #where_clause
-        {}
+                fn to_value(&self) -> ::wasmos_runtime_api::Value {
+                    ::wasmos_runtime_api::Value::Record(::std::vec![
+                        #(#to_value_pairs)*
+                    ])
+                }
+            }
+
+            impl #impl_generics ::wasmos_runtime_api::WitRecord for #type_ident #ty_generics
+            #where_clause
+            {}
+        }
     };
     Ok(expanded)
 }
 
 /// Extract the `#[wit_field("...")]` override on a struct field.
 /// Symmetric to `extract_wit_variant_override` for enum variants.
+/// Container-level flag: `#[wit_ctx]` on a `WitRecord` or
+/// `WitVariant` derive opts INTO the ctx-aware codec route
+/// (Phase 6.12 Session 2). When present, the derive emits an
+/// `impl WitBridgeCtx` (each field/payload lift/lower calls
+/// `<T as WitBridgeCtx>::from_value_ctx / to_value_ctx`) and
+/// SKIPS the `impl WitBridge` + marker (`WitRecord` /
+/// `WitVariant`) since both require WitBridge as a supertrait.
+///
+/// Absence keeps the historical behavior: emit both WitBridge
+/// AND the marker impl.
+///
+/// Bare path attribute — `#[wit_ctx]` only. No arguments.
+fn extract_wit_ctx_flag(attrs: &[Attribute]) -> syn::Result<bool> {
+    let mut found = false;
+    for attr in attrs {
+        if !attr.path().is_ident("wit_ctx") {
+            continue;
+        }
+        // Require the bare-path form. `#[wit_ctx(...)]` or
+        // `#[wit_ctx = ...]` are misuse — the flag has no value.
+        if !matches!(&attr.meta, Meta::Path(_)) {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "#[wit_ctx] is a bare-path flag — remove the `(...)` / `= ...` \
+                 payload. See Phase 6.12 Session 2 for the trait it opts into.",
+            ));
+        }
+        if found {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "#[wit_ctx] specified more than once on the same type",
+            ));
+        }
+        found = true;
+    }
+    Ok(found)
+}
+
 fn extract_wit_field_override(attrs: &[Attribute]) -> syn::Result<Option<String>> {
     let mut found: Option<String> = None;
     for attr in attrs {
@@ -1992,7 +2109,7 @@ fn extract_wit_field_override(attrs: &[Attribute]) -> syn::Result<Option<String>
 /// Nested WitBridge composition works: a variant case can carry
 /// primitives, WitEnum, WitRecord, WitVariant, or any of the
 /// container blanket impls (`Option<T>`, `Vec<T>`, `Bytes`).
-#[proc_macro_derive(WitVariant, attributes(wit_case))]
+#[proc_macro_derive(WitVariant, attributes(wit_case, wit_ctx))]
 pub fn derive_wit_variant(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match expand_wit_variant(input) {
@@ -2004,6 +2121,12 @@ pub fn derive_wit_variant(input: TokenStream) -> TokenStream {
 fn expand_wit_variant(input: DeriveInput) -> syn::Result<TokenStream2> {
     let type_ident = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    // Phase 6.12 Session 2 — same #[wit_ctx] container flag as
+    // WitRecord. When set: emit impl WitBridgeCtx (each variant
+    // payload lifts/lowers through WitBridgeCtx), skip WitBridge +
+    // the WitVariant marker.
+    let ctx_mode = extract_wit_ctx_flag(&input.attrs)?;
 
     let Data::Enum(data_enum) = &input.data else {
         return Err(syn::Error::new_spanned(
@@ -2190,43 +2313,216 @@ fn expand_wit_variant(input: DeriveInput) -> syn::Result<TokenStream2> {
     });
     let expected_names: Vec<&str> = cases.iter().map(|c| c.wit_name.as_str()).collect();
 
-    let expanded = quote! {
-        impl #impl_generics ::wasmos_runtime_api::WitBridge for #type_ident #ty_generics
-        #where_clause
-        {
-            fn from_value(
-                __value: ::wasmos_runtime_api::Value,
-            ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
-                let ::wasmos_runtime_api::Value::Variant { discriminant: __disc, payload: __payload } = __value else {
-                    return ::std::result::Result::Err(
-                        ::wasmos_runtime_api::wit_enum::wit_variant_not_variant(
-                            #type_name_lit,
-                            &__value,
-                        )
-                    );
-                };
-                match __disc.as_str() {
-                    #(#from_value_arms)*
-                    __other => ::std::result::Result::Err(
-                        ::wasmos_runtime_api::wit_enum::wit_variant_unknown_case(
-                            #type_name_lit,
-                            __other,
-                            &[#(#expected_names),*],
-                        )
-                    ),
-                }
-            }
-
-            fn to_value(&self) -> ::wasmos_runtime_api::Value {
-                match self {
-                    #(#to_value_arms)*
+    // ── Phase 6.12 Session 2 — ctx-parallel arm builders ─────────
+    //
+    // Only materialised when ctx_mode is set. Each variant case's
+    // to_value_ctx arm calls WitBridgeCtx::to_value_ctx on its
+    // payload (allowing Resource<T> inside a variant), returning
+    // Ok(Value::Variant { .. }). Symmetric from_value_ctx arms
+    // lift via WitBridgeCtx::from_value_ctx.
+    let to_value_ctx_arms = cases.iter().map(|c| {
+        let case_ident = &c.ident;
+        let wit_name = &c.wit_name;
+        match &c.shape {
+            CaseShape::Unit => quote! {
+                Self::#case_ident => ::std::result::Result::Ok(
+                    ::wasmos_runtime_api::Value::Variant {
+                        discriminant: ::std::string::String::from(#wit_name),
+                        payload: ::std::option::Option::None,
+                    }
+                ),
+            },
+            CaseShape::Single(ty) => quote! {
+                Self::#case_ident(__inner) => {
+                    let __v = <#ty as ::wasmos_runtime_api::WitBridgeCtx>::to_value_ctx(__inner, ctx)?;
+                    ::std::result::Result::Ok(::wasmos_runtime_api::Value::Variant {
+                        discriminant: ::std::string::String::from(#wit_name),
+                        payload: ::std::option::Option::Some(::std::boxed::Box::new(__v)),
+                    })
+                },
+            },
+            CaseShape::Struct(fields) => {
+                let field_binds = fields.iter().map(|(id, _, _)| quote! { #id });
+                let pair_pushes = fields.iter().map(|(id, wit, ty)| quote! {
+                    __pairs.push((
+                        ::std::string::String::from(#wit),
+                        <#ty as ::wasmos_runtime_api::WitBridgeCtx>::to_value_ctx(#id, ctx)?,
+                    ));
+                });
+                quote! {
+                    Self::#case_ident { #(#field_binds),* } => {
+                        let mut __pairs: ::std::vec::Vec<(
+                            ::std::string::String,
+                            ::wasmos_runtime_api::Value,
+                        )> = ::std::vec::Vec::new();
+                        #(#pair_pushes)*
+                        ::std::result::Result::Ok(::wasmos_runtime_api::Value::Variant {
+                            discriminant: ::std::string::String::from(#wit_name),
+                            payload: ::std::option::Option::Some(::std::boxed::Box::new(
+                                ::wasmos_runtime_api::Value::Record(__pairs)
+                            )),
+                        })
+                    }
                 }
             }
         }
+    });
+    let from_value_ctx_arms = cases.iter().map(|c| {
+        let case_ident = &c.ident;
+        let wit_name = &c.wit_name;
+        let case_lit = wit_name.clone();
+        match &c.shape {
+            CaseShape::Unit => quote! {
+                #wit_name => {
+                    if let ::std::option::Option::Some(__p) = __payload {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::wit_enum::wit_variant_unexpected_payload(
+                                #type_name_lit, #case_lit, &*__p,
+                            )
+                        );
+                    }
+                    ::std::result::Result::Ok(Self::#case_ident)
+                }
+            },
+            CaseShape::Single(ty) => quote! {
+                #wit_name => {
+                    let __p = __payload.ok_or_else(||
+                        ::wasmos_runtime_api::wit_enum::wit_variant_missing_payload(
+                            #type_name_lit, #case_lit,
+                        )
+                    )?;
+                    ::std::result::Result::Ok(Self::#case_ident(
+                        <#ty as ::wasmos_runtime_api::WitBridgeCtx>::from_value_ctx(*__p, ctx)?
+                    ))
+                }
+            },
+            CaseShape::Struct(fields) => {
+                let field_lifts = fields.iter().map(|(id, wit, ty)| {
+                    quote! {
+                        let #id: #ty = {
+                            let __v = __pairs.iter()
+                                .find(|(__n, _)| __n == #wit)
+                                .map(|(_, __vref)| __vref);
+                            let ::std::option::Option::Some(__vref) = __v else {
+                                return ::std::result::Result::Err(
+                                    ::wasmos_runtime_api::wit_enum::wit_record_missing_field(
+                                        #type_name_lit, #wit,
+                                    )
+                                );
+                            };
+                            <#ty as ::wasmos_runtime_api::WitBridgeCtx>::from_value_ctx(
+                                __vref.clone(),
+                                ctx,
+                            )?
+                        };
+                    }
+                });
+                let field_idents = fields.iter().map(|(id, _, _)| *id);
+                quote! {
+                    #wit_name => {
+                        let __p = __payload.ok_or_else(||
+                            ::wasmos_runtime_api::wit_enum::wit_variant_missing_payload(
+                                #type_name_lit, #case_lit,
+                            )
+                        )?;
+                        let ::wasmos_runtime_api::Value::Record(__pairs) = *__p else {
+                            return ::std::result::Result::Err(
+                                ::wasmos_runtime_api::RuntimeError::msg(::std::format!(
+                                    "WitVariant::from_value_ctx for {}: case {:?} expected a \
+                                     Value::Record payload for named-field variant",
+                                    #type_name_lit, #case_lit,
+                                ))
+                            );
+                        };
+                        #(#field_lifts)*
+                        ::std::result::Result::Ok(Self::#case_ident { #(#field_idents),* })
+                    }
+                }
+            }
+        }
+    });
 
-        impl #impl_generics ::wasmos_runtime_api::WitVariant for #type_ident #ty_generics
-        #where_clause
-        {}
+    let expanded = if ctx_mode {
+        quote! {
+            impl #impl_generics ::wasmos_runtime_api::WitBridgeCtx for #type_ident #ty_generics
+            #where_clause
+            {
+                fn from_value_ctx(
+                    __value: ::wasmos_runtime_api::Value,
+                    ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+                ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
+                    let ::wasmos_runtime_api::Value::Variant {
+                        discriminant: __disc,
+                        payload: __payload,
+                    } = __value else {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::wit_enum::wit_variant_not_variant(
+                                #type_name_lit,
+                                &__value,
+                            )
+                        );
+                    };
+                    match __disc.as_str() {
+                        #(#from_value_ctx_arms)*
+                        __other => ::std::result::Result::Err(
+                            ::wasmos_runtime_api::wit_enum::wit_variant_unknown_case(
+                                #type_name_lit,
+                                __other,
+                                &[#(#expected_names),*],
+                            )
+                        ),
+                    }
+                }
+
+                fn to_value_ctx(
+                    &self,
+                    ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
+                ) -> ::wasmos_runtime_api::RuntimeResult<::wasmos_runtime_api::Value> {
+                    match self {
+                        #(#to_value_ctx_arms)*
+                    }
+                }
+            }
+        }
+    } else {
+        quote! {
+            impl #impl_generics ::wasmos_runtime_api::WitBridge for #type_ident #ty_generics
+            #where_clause
+            {
+                fn from_value(
+                    __value: ::wasmos_runtime_api::Value,
+                ) -> ::wasmos_runtime_api::RuntimeResult<Self> {
+                    let ::wasmos_runtime_api::Value::Variant { discriminant: __disc, payload: __payload } = __value else {
+                        return ::std::result::Result::Err(
+                            ::wasmos_runtime_api::wit_enum::wit_variant_not_variant(
+                                #type_name_lit,
+                                &__value,
+                            )
+                        );
+                    };
+                    match __disc.as_str() {
+                        #(#from_value_arms)*
+                        __other => ::std::result::Result::Err(
+                            ::wasmos_runtime_api::wit_enum::wit_variant_unknown_case(
+                                #type_name_lit,
+                                __other,
+                                &[#(#expected_names),*],
+                            )
+                        ),
+                    }
+                }
+
+                fn to_value(&self) -> ::wasmos_runtime_api::Value {
+                    match self {
+                        #(#to_value_arms)*
+                    }
+                }
+            }
+
+            impl #impl_generics ::wasmos_runtime_api::WitVariant for #type_ident #ty_generics
+            #where_clause
+            {}
+        }
     };
     Ok(expanded)
 }

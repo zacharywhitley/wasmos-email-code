@@ -610,15 +610,28 @@ sequencing.
    blanket forwarding for primitives / WitEnum / WitRecord /
    WitVariant + direct Resource<T> round-trip / error paths /
    type-marker discipline.
-   Session 2 (planned): extend `#[derive(WitRecord)]` +
-   `#[derive(WitVariant)]` with a `#[wit_ctx]` opt-in
-   attribute that emits WitBridgeCtx impls calling
-   `.to_value_ctx(ctx)` / `.from_value_ctx(v, ctx)` on each
-   field/payload. Consumer opts in per-type.
+   Session 2 (LANDED 2026-08-30, wasmos only):
+   `#[derive(WitRecord)]` + `#[derive(WitVariant)]` extended
+   with a `#[wit_ctx]` opt-in container attribute. When
+   present, the derive emits `impl WitBridgeCtx` (each field
+   / variant payload lift/lower routes through
+   `<T as WitBridgeCtx>::from_value_ctx / to_value_ctx`) and
+   SKIPS the historical `impl WitBridge` + marker
+   (`WitRecord` / `WitVariant`) — both require WitBridge as
+   supertrait. Absent = historical behavior unchanged.
+   New shared `extract_wit_ctx_flag(&attrs)` helper +
+   `attributes(...)` list widened on both derives. 8-test
+   companion suite (`derive_wit_ctx.rs`) covers: pure-value
+   fields via blanket, Resource<T> as a struct field
+   (previously blocked!), unit / single / struct variant
+   cases, Resource<T> as a variant payload (previously
+   blocked!), nested WitBridgeCtx composition (Record with a
+   Variant field), trait-shape lockdown. Full wasmos-runtime-
+   api suite still green.
    Session 3 (planned): rewire `hosts/wasmos-cm`'s
    `ExternBinding` + `CoreValue::Funcref/Externref` to use
-   `Resource<T>` inside variant payloads; close the three
-   modeling gaps.
+   `Resource<T>` inside variant payloads (now unblocked by
+   Session 2); close the three modeling gaps.
    Session 4 (planned): extend `#[host_iface]` classifier to
    emit WitBridgeCtx everywhere (nested types get ctx-passing
    automatically); wire-compatibility with bindgen!-hosted
