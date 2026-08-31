@@ -496,12 +496,58 @@ choose the appropriate path per handler without needing a
 follow-up API change. Actual perf delta is measurable at Phase
 6.9.b if / when tvm-wasm's raw_linker migrates.
 
+## Session 4 — WAMR CoreImportContext wiring (2026-08-31)
+
+The last remaining deferral from Session 2 landed. Turned out
+to be much simpler than the "wamrx upstream" / "wamrx-sys FFI"
+paths I'd previously proposed — wamrx's safe
+`Instance::get_memory(name) -> Memory<'_>` API already gives
+slice access; the gap was just reaching the `Instance` from
+inside the wamrx callback body.
+
+Solution: a thread-local `Cell<Option<NonNull<wamrx::Instance>>>`
+set by the runtime worker before `Instance::call_function` and
+cleared on drop via a `CurrentInstanceGuard` RAII. WAMR is
+single-threaded per runtime (wamrx enforces via `!Send` types +
+the wasmos worker-thread architecture), so the callback body
+runs on the same OS thread as the code that set the TLS. The
+pointer deref is safe by construction.
+
+`WamrCoreImportCtx` reads the TLS pointer, calls
+`Instance::get_memory(name)` to reach the guest's exported
+memory, then bounds-checks + copies bytes. All six ctx methods
+implemented via wamrx's safe API — no unsafe FFI needed.
+
+The one exception: `guest_memory_grow` returns
+`RuntimeError::msg` because wamrx 0.3's public `Memory` type
+doesn't expose a `grow()` method (WAMR itself supports
+`memory.grow` at the guest level, but no host-side grow API on
+the safe surface). Non-blocking for the tvm-wasm pattern.
+
+Adapter consistency achieved: every wasmos adapter now
+implements every `CoreImportCtxImpl` method for real
+(guest_memory_grow being the sole exception on WAMR).
+
+Test coverage: a new 3-in-1 test at
+`runtime/wamr/tests/core_import_ctx.rs` — 0xDEADBEEF round-trip
+via dynamic dispatch, same round-trip via static dispatch, and
+`guest_memory_size` returning bytes not pages. Consolidated
+into one test fn because WAMR's `wasm_runtime_full_init` is
+process-global (wamr-rust-sdk docs the "one runtime per
+process" pattern explicitly); running multiple
+`WamrRuntime::new()` calls in parallel across separate
+`#[tokio::test]` fns from the SAME test binary segfaults on
+WAMR-internal shared state. Existing 9 lib.rs wamr-sdk tests
+dodge this by testing narrow slices; tests that both register
+host fns AND run call_function are more sensitive.
+
+Phase 6.13 fully complete — no remaining deferrals on the
+wasmos side.
+
 ## Follow-ups deferred pending a concrete workload
 
-- WAMR-side memory wiring — either wamrx upstream extension
-  or wamrx-sys FFI. Small in scope once a WAMR-hosted workload
-  asks. Non-blocking today (SharedMemoryImports covers the
-  WAMR use cases we know about).
+- **`guest_memory_grow` on WAMR** — wamrx 0.3's public Memory
+  doesn't expose grow. Non-blocking for tvm-wasm.
 
 ## Decision
 
