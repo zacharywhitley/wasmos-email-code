@@ -107,6 +107,71 @@ and `Option<MyRecord>` just work.
 See the [full Tier 2 walkthrough](https://github.com/tegmentum/wasmos/blob/main/docs/design/runtime-abstraction/state-of-the-abstraction.md#tier-2-ergonomics-layer)
 in `state-of-the-abstraction.md`.
 
+### Sync host imports
+
+Sometimes the natural shape of a Host impl is sync — the backend does
+its work without ever `await`ing. Wrapping every method in
+`async fn call { sync_body }` adds boilerplate at every consumer.
+The [`SyncHostCall`] trait + [`SyncHostCallBuilder`] +
+[`HostImports::register_sync`] give consumers a sync sibling of the
+async surface. The registration path wraps the sync body in an
+immediately-ready future so the adapter surface (v48 / edge / WAMR)
+sees the same `Arc<dyn HostCall>` shape as before — no tokio
+bridging, and the sync body runs verbatim on the polling thread.
+
+Full trait impl (the ducklink-shaped consumer pattern):
+
+```rust,ignore
+use wasmos_runtime_api::{
+    HostCallContext, HostImports, RuntimeResult, SyncHostCall, Value,
+};
+
+struct Backend;
+
+impl SyncHostCall for Backend {
+    fn call(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        match method {
+            "log" => Ok(vec![]),
+            "count" => Ok(vec![Value::U32(args.len() as u32)]),
+            other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+                "unknown method {other:?}"
+            ))),
+        }
+    }
+}
+
+let imports = HostImports::new().register_sync("my:api", Backend);
+```
+
+Or per-method through a builder + macro (mirrors
+[`HostCallBuilder`] + `method_handler!` but sync):
+
+```rust,ignore
+use wasmos_runtime_api::{sync_method_handler, HostImports, SyncHostCallBuilder, Value};
+
+let backend = SyncHostCallBuilder::new()
+    .method("log", sync_method_handler!(|_ctx, _args| Ok(vec![])))
+    .method(
+        "count",
+        sync_method_handler!(|_ctx, args| Ok(vec![Value::U32(args.len() as u32)])),
+    )
+    .build();
+let imports = HostImports::new().register("my:api", backend);
+```
+
+`#[host_iface]` emits async bodies — a Host impl using the attribute
+macro stays on the async path. Consumers who want sync reach for
+the explicit paths above.
+
+Both surfaces coexist inside one [`HostImports`] set — one interface
+async, another sync. See the `sync_builder_tests` module in
+`runtime/api/src/host_imports.rs` for the pattern under test.
+
 ## Semver posture
 
 - **0.x** — unstable. Expect breaking changes on minor bumps. The
