@@ -497,12 +497,24 @@ dissolves once wasmos publishes to crates.io.
   when a shared TYPE crosses the sqlink boundary, and it
   doesn't here.
 
-  **Remaining: 5 interfaces** — http (probably needs
-  Request/Response record mirrors), dns, wal-frames, s3-base
+  **Second slice landed same session** (`ba930b31`): `DnsHost`
+  covers `sqlite:extension/dns.resolve` with `RecordType`
+  (WitVariant, 9 unit + 1 tuple arms) + `DnsError` (WitVariant,
+  mixed) mirrors + to_bindgen/from_bindgen converters. Captures
+  `Arc<Option<DnsPolicy>>` — read-only, so no Mutex + no
+  ProviderState wrap. Cleaner than the SharedExtensionState
+  pattern from Phase 6.2.d.2; enabled by DnsPolicy's Clone
+  derive + the fact that ProviderState never mutates
+  `dns_policy` after construction. 2/6 sqlink interfaces
+  migrated.
+
+  **Remaining: 4 interfaces** — http (Request/Response record
+  mirrors, likely largest), wal-frames, s3-base
   (S3EndpointConfig records), extension-loader (test stub;
-  likely defer). Each future session picks one; state-touching
-  ones will need a `SharedProviderState = Arc<Mutex<
-  ProviderState>>` handle following the Phase 6.2.d.2 pattern.
+  likely defer). State-touching ones may or may not need
+  Arc<Mutex<ProviderState>> depending on whether the field
+  they read is Clone + read-only (like dns_policy) or requires
+  mutation (would need the wrap).
 - **`girder-runtime`** — all wasmos-side primitives landed at
   Phase 6.5.a-d. Consumer refactor per Phase 4.6.a G2
   disposition + the girder team's schedule. Migration guide at
