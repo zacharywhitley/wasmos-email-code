@@ -65,7 +65,9 @@ pub use capability::{CapabilityId, RuntimeCapabilities};
 pub use component::{CompiledComponent, CompiledModule, ComponentSource};
 pub use config::{CompileOptions, ExecutionLimits, RuntimeConfig};
 pub use context::ExecutionContext;
-pub use core_imports::{CoreImportCtxImpl, CoreImportFn, CoreImportContext, CoreImports};
+pub use core_imports::{
+    CoreImportContext, CoreImportCtxImpl, CoreImportFn, CoreImports, StaticCoreImport,
+};
 pub use error::{CapabilityError, RuntimeError, RuntimeResult};
 pub use host_imports::{
     HostCall, HostCallBuilder, HostCallContext, HostCallCtxImpl, HostImports, MethodFuture,

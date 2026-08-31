@@ -446,15 +446,62 @@ Consumers get the same abstraction shape everywhere (every
 adapter implements every ctx method); the WAMR adapter is
 honest about what's not wired.
 
-**Follow-ups deferred pending a concrete workload:**
+## Session 3 — register_static<F> monomorphization (2026-08-31)
+
+The perf-hot-path deferral from Session 2 landed as an API
+addition. Consumers can now register handlers via two paths on
+the same `CoreImports`:
+
+- **`register(module, name, Arc<dyn CoreImportFn>)`** — existing
+  dynamic-dispatch path, one vtable indirection per call
+- **`register_static<F: CoreImportFn>(module, name, F)`** —
+  captures handler by concrete type; adapters dispatch through
+  a per-type monomorphized fn pointer, no vtable walk
+
+Implementation:
+
+- `StaticCoreImport { handler: Arc<dyn Any + Send + Sync>,
+  invoke: StaticInvokeFn }` — a per-registration record where
+  `invoke` is a `for<'ctx> fn(...)` pointer monomorphized at
+  registration time. `StaticInvokeFn`'s body downcasts the
+  `Any`-boxed handler to concrete `F` and calls
+  `<F as CoreImportFn>::call`. Downcast is
+  infallible-by-construction; guarded with `.expect(...)` for
+  ABI mismatch.
+- `CoreImports` grows a sibling `static_fns: BTreeMap<...,
+  StaticCoreImport>` alongside the existing `fns`. Adapters
+  iterate both via `iter()` + `iter_static()`. Same key shape;
+  static registrations take precedence when both paths cover
+  the same `(module, name)`.
+- Wasmtime v48 + edge adapters install both maps (two
+  `func_new_async` blocks each — same shape, differing only in
+  the inner handler invocation).
+- WAMR adapter installs both maps too — same trampoline shape;
+  the sync-async bridge (`handle.block_on`) reuses the existing
+  stub ctx for guest-memory access (still upstream-blocked per
+  Session 2's WAMR analysis).
+
+Test coverage: 2 new v48 tests
+(`register_static_dispatches_same_result_as_register` —
+semantic parity between the two paths;
+`register_static_and_dynamic_coexist_in_same_core_imports` —
+both paths active on same `CoreImports`, adapter installs
+both). 7-test v48 companion suite all green.
+
+**Perf validation still deferred.** No micro-benchmark comparing
+dynamic vs static dispatch — the tvm-wasm workload that
+motivates the perf question hasn't landed. Building the API
+surface now means the tvm-wasm migration (when it happens) can
+choose the appropriate path per handler without needing a
+follow-up API change. Actual perf delta is measurable at Phase
+6.9.b if / when tvm-wasm's raw_linker migrates.
+
+## Follow-ups deferred pending a concrete workload
+
 - WAMR-side memory wiring — either wamrx upstream extension
-  or wamrx-sys FFI. Small in scope once a WAMR-hosted
-  workload asks. Non-blocking today (SharedMemoryImports
-  covers the WAMR use cases we know about).
-- Perf-hot-path monomorphization
-  (`CoreImports::register_static<F>`) — only worth landing
-  if Phase 6.9.b benchmarks on the zero-copy callback path
-  STILL show a meaningful regression.
+  or wamrx-sys FFI. Small in scope once a WAMR-hosted workload
+  asks. Non-blocking today (SharedMemoryImports covers the
+  WAMR use cases we know about).
 
 ## Decision
 

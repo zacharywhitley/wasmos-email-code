@@ -339,6 +339,174 @@ async fn with_guest_memory_reads_without_alloc() {
     assert_eq!(out, vec![CoreValue::I32(832)]);
 }
 
+/// Phase 6.13 Session 3 — `register_static<F>` monomorphized
+/// dispatch path. Registers a handler by concrete type; the
+/// adapter dispatches through a per-type fn pointer instead of
+/// the trait-object vtable.
+///
+/// Semantic parity test — the same handler shape works
+/// identically through `register` and `register_static`. Perf
+/// win (if any) doesn't change outputs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn register_static_dispatches_same_result_as_register() {
+    // Guest imports env::add_one(x) — host adds 1. Two runs:
+    // once with `register` (dynamic), once with `register_static`
+    // (monomorphized). Both should return the same u32.
+    let wat = r#"
+        (module
+          (import "env" "add_one" (func $add (param i32) (result i32)))
+          (memory (export "memory") 1)
+          (func (export "run") (param i32) (result i32)
+            local.get 0
+            call $add))
+    "#;
+    let wasm: Vec<u8> = wat::parse_str(wat).expect("wat");
+
+    struct AddOne;
+    #[async_trait]
+    impl CoreImportFn for AddOne {
+        async fn call(
+            &self,
+            _ctx: &mut CoreImportContext<'_>,
+            args: Vec<CoreValue>,
+        ) -> RuntimeResult<Vec<CoreValue>> {
+            match args.as_slice() {
+                [CoreValue::I32(x)] => Ok(vec![CoreValue::I32(x + 1)]),
+                other => Err(RuntimeError::msg(format!("bad args: {other:?}"))),
+            }
+        }
+    }
+
+    // Dynamic-dispatch registration.
+    let dynamic_result = {
+        let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("rt");
+        let compiled = rt
+            .compile_module(
+                ComponentSource::Bytes {
+                    bytes: Bytes::from(wasm.clone()),
+                    name: None,
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile");
+        let core_imports = CoreImports::new().register(
+            "env",
+            "add_one",
+            Arc::new(AddOne) as Arc<dyn CoreImportFn>,
+        );
+        let mut ctx = ExecutionContext::new();
+        ctx.core_imports = core_imports;
+        let mut instance = rt.instantiate_module(&compiled, ctx).await.expect("inst");
+        instance
+            .call_function("run", &[CoreValue::I32(41)])
+            .await
+            .expect("call")
+    };
+
+    // Monomorphized-dispatch registration.
+    let static_result = {
+        let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("rt");
+        let compiled = rt
+            .compile_module(
+                ComponentSource::Bytes {
+                    bytes: Bytes::from(wasm.clone()),
+                    name: None,
+                },
+                CompileOptions::default(),
+            )
+            .await
+            .expect("compile");
+        // register_static takes handler by value — no Arc wrapping
+        // at the consumer site.
+        let core_imports = CoreImports::new().register_static("env", "add_one", AddOne);
+        let mut ctx = ExecutionContext::new();
+        ctx.core_imports = core_imports;
+        let mut instance = rt.instantiate_module(&compiled, ctx).await.expect("inst");
+        instance
+            .call_function("run", &[CoreValue::I32(41)])
+            .await
+            .expect("call")
+    };
+
+    assert_eq!(dynamic_result, vec![CoreValue::I32(42)]);
+    assert_eq!(static_result, vec![CoreValue::I32(42)]);
+    assert_eq!(dynamic_result, static_result);
+}
+
+/// Static registrations coexist with dynamic ones — same
+/// `CoreImports` can hold both. The adapter installs both paths.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn register_static_and_dynamic_coexist_in_same_core_imports() {
+    let wat = r#"
+        (module
+          (import "env" "static_fn" (func $s (param i32) (result i32)))
+          (import "env" "dynamic_fn" (func $d (param i32) (result i32)))
+          (memory (export "memory") 1)
+          (func (export "run") (param i32) (result i32)
+            local.get 0
+            call $s
+            call $d))
+    "#;
+    let wasm: Vec<u8> = wat::parse_str(wat).expect("wat");
+
+    struct AddTwo;
+    #[async_trait]
+    impl CoreImportFn for AddTwo {
+        async fn call(
+            &self,
+            _ctx: &mut CoreImportContext<'_>,
+            args: Vec<CoreValue>,
+        ) -> RuntimeResult<Vec<CoreValue>> {
+            match args.as_slice() {
+                [CoreValue::I32(x)] => Ok(vec![CoreValue::I32(x + 2)]),
+                other => Err(RuntimeError::msg(format!("bad args: {other:?}"))),
+            }
+        }
+    }
+    struct AddTen;
+    #[async_trait]
+    impl CoreImportFn for AddTen {
+        async fn call(
+            &self,
+            _ctx: &mut CoreImportContext<'_>,
+            args: Vec<CoreValue>,
+        ) -> RuntimeResult<Vec<CoreValue>> {
+            match args.as_slice() {
+                [CoreValue::I32(x)] => Ok(vec![CoreValue::I32(x + 10)]),
+                other => Err(RuntimeError::msg(format!("bad args: {other:?}"))),
+            }
+        }
+    }
+
+    let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("rt");
+    let compiled = rt
+        .compile_module(
+            ComponentSource::Bytes { bytes: Bytes::from(wasm), name: None },
+            CompileOptions::default(),
+        )
+        .await
+        .expect("compile");
+    let core_imports = CoreImports::new()
+        .register_static("env", "static_fn", AddTwo)
+        .register(
+            "env",
+            "dynamic_fn",
+            Arc::new(AddTen) as Arc<dyn CoreImportFn>,
+        );
+    // Guardrail: both paths registered → CoreImports len = 2
+    assert_eq!(core_imports.len(), 2);
+    let mut ctx = ExecutionContext::new();
+    ctx.core_imports = core_imports;
+    let mut instance = rt.instantiate_module(&compiled, ctx).await.expect("inst");
+    // run(30) = ((30 + 2) + 10) = 42
+    let out = instance
+        .call_function("run", &[CoreValue::I32(30)])
+        .await
+        .expect("call");
+    assert_eq!(out, vec![CoreValue::I32(42)]);
+}
+
 /// The ctx supplies guest_memory_size — verify it returns bytes
 /// (not pages) and matches the declared 1-page (65536-byte) memory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

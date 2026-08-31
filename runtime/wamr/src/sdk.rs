@@ -543,6 +543,58 @@ fn instantiate_with_imports(
                 },
             )?;
         }
+
+        // Phase 6.13 Session 3 — monomorphized-dispatch
+        // registrations. Same wiring pattern; only the inner
+        // dispatch call differs (StaticCoreImport::call fn-ptr
+        // instead of trait-object).
+        for ((mod_name, fn_name), static_import) in core_imports.iter_static() {
+            let key = (mod_name.clone(), fn_name.clone());
+            let Some(ft) = signatures.get(&key) else {
+                continue;
+            };
+            let ty = ft.clone();
+            let static_import = static_import.clone();
+            let handle_cloned = handle.clone();
+            linker.define_func(
+                mod_name,
+                fn_name,
+                ty.clone(),
+                move |params: &[Val], results: &mut [Val]| {
+                    let args: Vec<CoreValue> =
+                        params.iter().copied().map(wamr_to_core).collect();
+                    let call_out = handle_cloned.block_on(async {
+                        let mut stub_ctx_impl = WamrStubCoreImportCtx::default();
+                        let mut ctx =
+                            ::wasmos_runtime_api::CoreImportContext::new(
+                                &mut stub_ctx_impl,
+                            );
+                        static_import.call(&mut ctx, args).await
+                    });
+                    match call_out {
+                        Ok(vals) => {
+                            let expected = ty.results().len();
+                            if vals.len() != expected {
+                                panic!(
+                                    "static core-import handler returned {} results, \
+                                     module declared {}",
+                                    vals.len(),
+                                    expected,
+                                );
+                            }
+                            for (dst, src) in results.iter_mut().zip(vals) {
+                                *dst = core_to_wamr(src);
+                            }
+                        }
+                        Err(e) => {
+                            panic!(
+                                "static core-import handler returned error: {e}"
+                            );
+                        }
+                    }
+                },
+            )?;
+        }
     }
 
     // Load the module NOW — after every host import is

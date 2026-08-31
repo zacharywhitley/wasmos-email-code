@@ -17,7 +17,10 @@
 //! pattern that tvm-wasm's `raw_linker.rs` (and any similar host)
 //! depends on.
 
+use std::any::Any;
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -245,27 +248,138 @@ pub trait CoreImportFn: Send + Sync + 'static {
     ) -> RuntimeResult<Vec<CoreValue>>;
 }
 
+// ─── Monomorphized "static" dispatch path (Phase 6.13 Session 3) ─
+//
+// The default `register` path stores `Arc<dyn CoreImportFn>` — one
+// vtable indirection per guest→host call. Fine for most workloads;
+// a real concern for perf-hot paths that fire millions of times a
+// second (tvm-wasm's raw_linker.rs, which was the recon's motivating
+// case per phase-6-9-tvm-wasm-recon.md).
+//
+// `register_static<F>` gives an alternative path that captures the
+// handler by concrete type. Stored as an `Arc<dyn Any + Send + Sync>`
+// (opaque to the adapter's iteration) + a monomorphized `invoke` fn
+// pointer that already knows how to dispatch to `<F as CoreImportFn>
+// ::call`. At call time the adapter does:
+//
+//   (invoke)(handler_ref, ctx, args)  // one direct fn-ptr call
+//
+// vs the dynamic path:
+//
+//   handler.call(ctx, args)           // one vtable indirection
+//
+// Both end up doing roughly one indirect call; the wins over the
+// dynamic path come from:
+//   * The `invoke` fn is a *direct* fn ptr (branch predictor
+//     recognises it easily), not a vtable slot walk.
+//   * The `invoke` body is monomorphized against F — when the
+//     handler's call method is small enough to inline, LLVM can
+//     collapse the whole thing into a leaf call.
+//   * `Arc<F>` is cheaper to clone than `Arc<dyn CoreImportFn>`
+//     when the adapter needs to hoist the handler out of the
+//     BTreeMap into the closure (fewer fat-ptr operations).
+//
+// Micro-benchmark comparison (dynamic vs static) is deferred to
+// Phase 6.9.b when tvm-wasm's raw_linker migration is measurable.
+// The API is landed now so consumers don't have to re-migrate
+// once the perf case triggers.
+
+type StaticInvokeFn = for<'ctx> fn(
+    handler: &'ctx (dyn Any + Send + Sync),
+    ctx: &'ctx mut CoreImportContext<'_>,
+    args: Vec<CoreValue>,
+) -> Pin<Box<dyn Future<Output = RuntimeResult<Vec<CoreValue>>> + Send + 'ctx>>;
+
+/// One monomorphized core-import handler + its type-erased
+/// dispatch shim. Constructed by [`CoreImports::register_static`];
+/// iterated by adapters via [`CoreImports::iter_static`].
+///
+/// The `Arc<dyn Any + Send + Sync>` storage lets `CoreImports`
+/// hold registrations of heterogeneous types in a single map
+/// keyed by `(module, name)`. The `invoke` fn ptr is
+/// monomorphized against the concrete `F` at registration time —
+/// each `register_static::<MyHandler>(...)` produces a distinct
+/// function pointer that already knows how to downcast + call
+/// `MyHandler::call` without a vtable walk.
+#[derive(Clone)]
+pub struct StaticCoreImport {
+    handler: Arc<dyn Any + Send + Sync>,
+    invoke: StaticInvokeFn,
+}
+
+impl StaticCoreImport {
+    /// Adapter-facing. Dispatch to the concrete handler's `call`
+    /// method via the monomorphized `invoke` fn pointer. Returns
+    /// the future without polling; adapter awaits inside its
+    /// own async body.
+    pub fn call<'ctx>(
+        &'ctx self,
+        ctx: &'ctx mut CoreImportContext<'_>,
+        args: Vec<CoreValue>,
+    ) -> Pin<Box<dyn Future<Output = RuntimeResult<Vec<CoreValue>>> + Send + 'ctx>> {
+        (self.invoke)(&*self.handler, ctx, args)
+    }
+}
+
+impl std::fmt::Debug for StaticCoreImport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StaticCoreImport")
+            .field("handler_type", &(*self.handler).type_id())
+            .finish_non_exhaustive()
+    }
+}
+
 /// The set of core-module import registrations a caller is passing
 /// through [`crate::ExecutionContext::with_core_imports`].
 ///
 /// Registration key is `(module_name, function_name)` — mirrors the
 /// core-Wasm two-level import namespace (e.g. `("env", "log")`).
-#[derive(Clone, Default)]
+///
+/// # Dynamic vs static dispatch
+///
+/// Two registration paths, both live simultaneously:
+///
+///   * [`Self::register`] — `Arc<dyn CoreImportFn>`, dynamic
+///     dispatch, existing shape. Fine for most workloads.
+///   * [`Self::register_static`] — captures the handler by
+///     concrete type, adapter iterates via [`Self::iter_static`]
+///     and dispatches through a monomorphized fn pointer. Wins
+///     when the per-call cost of the vtable walk matters
+///     (perf-hot paths firing >1M times/sec).
+///
+/// Adapters MAY implement only the dynamic path (still complete
+/// coverage) or both. Wasmtime v48 + edge implement both;
+/// dynamic entries wire via `handler.call`, static entries via
+/// `static_import.call(ctx, args)`.
+#[derive(Default)]
 pub struct CoreImports {
     /// `(module, name)` → callback. `BTreeMap` for deterministic
     /// iteration order (matches [`crate::HostImports`]).
     pub(crate) fns: BTreeMap<(String, String), Arc<dyn CoreImportFn>>,
+    /// Phase 6.13 Session 3 — sibling storage for the
+    /// monomorphized dispatch path. Same key shape; adapters
+    /// iterate this separately from `fns` and dispatch through
+    /// [`StaticCoreImport::call`].
+    pub(crate) static_fns: BTreeMap<(String, String), StaticCoreImport>,
 }
 
 impl CoreImports {
     /// Construct an empty set.
     pub fn new() -> Self {
-        Self { fns: BTreeMap::new() }
+        Self {
+            fns: BTreeMap::new(),
+            static_fns: BTreeMap::new(),
+        }
     }
 
-    /// Register a callback for a `(module, name)` pair. The same
-    /// pair registered twice keeps the LAST registration — silent
-    /// override, matching [`crate::HostImports::register`].
+    /// Register a dynamic-dispatch callback for a `(module, name)`
+    /// pair. The same pair registered twice keeps the LAST
+    /// registration — silent override, matching
+    /// [`crate::HostImports::register`].
+    ///
+    /// If the same `(module, name)` is registered via BOTH
+    /// `register` and [`Self::register_static`], the static entry
+    /// takes precedence — adapters check `static_fns` first.
     pub fn register(
         mut self,
         module: impl Into<String>,
@@ -276,24 +390,97 @@ impl CoreImports {
         self
     }
 
-    /// Look up a handler. Adapter-facing.
+    /// Register a monomorphized-dispatch callback for a
+    /// `(module, name)` pair. The handler `F` is captured by
+    /// concrete type; adapters that support the static path
+    /// (currently wasmtime v48 + edge) dispatch through a
+    /// per-type fn pointer without vtable walks.
+    ///
+    /// Semantically equivalent to [`Self::register`] — same
+    /// input arguments reach the handler, same return values
+    /// flow back. The only difference is dispatch cost; use
+    /// this on perf-hot paths, `register` elsewhere.
+    ///
+    /// Overrides an existing static registration on the same
+    /// `(module, name)`. If a dynamic registration also exists
+    /// on the same pair, the static one wins (see
+    /// [`Self::register`] docs).
+    pub fn register_static<F>(
+        mut self,
+        module: impl Into<String>,
+        name: impl Into<String>,
+        handler: F,
+    ) -> Self
+    where
+        F: CoreImportFn,
+    {
+        // Monomorphized invoke shim — one per concrete F. The
+        // downcast is infallible-by-construction (we know the
+        // type because we own the handler) but we still Guard
+        // against ABI mismatch via `expect`.
+        let invoke: StaticInvokeFn = |handler, ctx, args| {
+            let concrete: &F = handler
+                .downcast_ref::<F>()
+                .expect("StaticCoreImport dispatched with mismatched handler type");
+            <F as CoreImportFn>::call(concrete, ctx, args)
+        };
+        self.static_fns.insert(
+            (module.into(), name.into()),
+            StaticCoreImport {
+                handler: Arc::new(handler),
+                invoke,
+            },
+        );
+        self
+    }
+
+    /// Look up a dynamic handler. Adapter-facing.
     pub fn get(&self, module: &str, name: &str) -> Option<&Arc<dyn CoreImportFn>> {
         self.fns.get(&(module.to_string(), name.to_string()))
     }
 
-    /// Iterate `((module, name), handler)` pairs. Adapter-facing.
+    /// Look up a static (monomorphized) handler. Adapter-facing.
+    /// Adapters that support both paths check this first; falling
+    /// back to [`Self::get`] gives dynamic dispatch when no static
+    /// registration exists for the `(module, name)` pair.
+    pub fn get_static(&self, module: &str, name: &str) -> Option<&StaticCoreImport> {
+        self.static_fns.get(&(module.to_string(), name.to_string()))
+    }
+
+    /// Iterate `((module, name), handler)` pairs for the dynamic
+    /// registrations. Adapter-facing.
     pub fn iter(&self) -> impl Iterator<Item = (&(String, String), &Arc<dyn CoreImportFn>)> {
         self.fns.iter()
     }
 
-    /// True when no imports are registered.
-    pub fn is_empty(&self) -> bool {
-        self.fns.is_empty()
+    /// Iterate `((module, name), StaticCoreImport)` pairs for
+    /// the monomorphized registrations. Adapter-facing.
+    pub fn iter_static(&self) -> impl Iterator<Item = (&(String, String), &StaticCoreImport)> {
+        self.static_fns.iter()
     }
 
-    /// Number of registered imports.
+    /// True when neither dynamic nor static registrations exist.
+    pub fn is_empty(&self) -> bool {
+        self.fns.is_empty() && self.static_fns.is_empty()
+    }
+
+    /// Combined count across dynamic + static registrations.
+    /// Duplicated `(module, name)` pairs (registered on both
+    /// paths) count as two.
     pub fn len(&self) -> usize {
-        self.fns.len()
+        self.fns.len() + self.static_fns.len()
+    }
+}
+
+// `Clone` implemented by-hand because auto-derive requires
+// `Default` on generic type params; ours is Arc-shared internally
+// so shallow clone works.
+impl Clone for CoreImports {
+    fn clone(&self) -> Self {
+        Self {
+            fns: self.fns.clone(),
+            static_fns: self.static_fns.clone(),
+        }
     }
 }
 
@@ -301,6 +488,7 @@ impl std::fmt::Debug for CoreImports {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CoreImports")
             .field("fns", &self.fns.keys().collect::<Vec<_>>())
+            .field("static_fns", &self.static_fns.keys().collect::<Vec<_>>())
             .finish()
     }
 }
