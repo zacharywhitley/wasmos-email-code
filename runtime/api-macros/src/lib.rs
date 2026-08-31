@@ -528,27 +528,43 @@ fn wrap_expr_for_return(output: &ReturnType) -> Result<TokenStream2, String> {
                 ])
             }
         }
-        // Phase 6.8.b — Vec<T: WitBridge> return. Each element goes
-        // through `to_value` and the whole list wraps as
-        // `Value::List`. Symmetric with the arg lift below.
+        // Phase 6.12 Session 3c — Vec<T: WitBridgeCtx> return.
+        // Previously emitted `<T as WitBridge>::to_value(&e)`; now
+        // routes through the WitBridgeCtx supertrait so
+        // #[wit_ctx]-derived types (with Resource<T> inside their
+        // shape) marshal end-to-end. WitBridge types satisfy
+        // WitBridgeCtx via the auto-emitted forwarder → strict
+        // superset of the pre-3c behavior.
         ReturnShape::VecOfCustom(ty) => quote! {
-            __result.map(|__v| ::std::vec![
-                ::wasmos_runtime_api::Value::List(
-                    __v.into_iter()
-                        .map(|__e| <#ty as ::wasmos_runtime_api::WitBridge>::to_value(&__e))
-                        .collect()
-                )
-            ])
+            __result.and_then(|__v| {
+                let mut __out: ::std::vec::Vec<::wasmos_runtime_api::Value> =
+                    ::std::vec::Vec::with_capacity(__v.len());
+                for __e in __v {
+                    __out.push(
+                        <#ty as ::wasmos_runtime_api::WitBridgeCtx>::to_value_ctx(&__e, ctx)?
+                    );
+                }
+                ::std::result::Result::Ok(::std::vec![
+                    ::wasmos_runtime_api::Value::List(__out)
+                ])
+            })
         },
-        // Phase 6.8.b Session 3 — Option<T: WitBridge> return.
+        // Phase 6.12 Session 3c — Option<T: WitBridgeCtx> return.
+        // Same rationale as VecOfCustom.
         ReturnShape::OptionCustom(ty) => quote! {
-            __result.map(|__opt| ::std::vec![
-                ::wasmos_runtime_api::Value::Option(
-                    __opt.map(|__v| ::std::boxed::Box::new(
-                        <#ty as ::wasmos_runtime_api::WitBridge>::to_value(&__v)
-                    ))
-                )
-            ])
+            __result.and_then(|__opt| {
+                let __wired = match __opt {
+                    ::std::option::Option::Some(__v) => ::std::option::Option::Some(
+                        ::std::boxed::Box::new(
+                            <#ty as ::wasmos_runtime_api::WitBridgeCtx>::to_value_ctx(&__v, ctx)?
+                        )
+                    ),
+                    ::std::option::Option::None => ::std::option::Option::None,
+                };
+                ::std::result::Result::Ok(::std::vec![
+                    ::wasmos_runtime_api::Value::Option(__wired)
+                ])
+            })
         },
         // Phase 6.8.b Session 3 — Option<Resource<T>> return. The
         // Some case goes through the ctx-mediated new_typed_resource
@@ -576,10 +592,15 @@ fn wrap_expr_for_return(output: &ReturnType) -> Result<TokenStream2, String> {
         // non-WitBridge type surfaces as a clean "trait bound not
         // satisfied" from rustc rather than a mysterious
         // method-not-found.
+        // Phase 6.12 Session 3c — routed through WitBridgeCtx so
+        // #[wit_ctx]-derived types work as return types (and
+        // WitBridge types keep working via the auto-emitted
+        // forwarder).
         ReturnShape::Custom(ty) => quote! {
-            __result.map(|__v| ::std::vec![
-                <#ty as ::wasmos_runtime_api::WitBridge>::to_value(&__v)
-            ])
+            __result.and_then(|__v| {
+                <#ty as ::wasmos_runtime_api::WitBridgeCtx>::to_value_ctx(&__v, ctx)
+                    .map(|__wire| ::std::vec![__wire])
+            })
         },
         // Phase 6.7.e — Resource<T>. The lower goes through the
         // ctx bridge; `ctx` is in scope because the dispatch arm
@@ -1376,7 +1397,7 @@ fn arg_lift_expr(
                         let mut __out = ::std::vec::Vec::with_capacity(__list.len());
                         for __e in __list {
                             __out.push(
-                                <#ty as ::wasmos_runtime_api::WitBridge>::from_value(__e)?
+                                <#ty as ::wasmos_runtime_api::WitBridgeCtx>::from_value_ctx(__e, ctx)?
                             );
                         }
                         __out
@@ -1398,10 +1419,13 @@ fn arg_lift_expr(
         // couldn't lift; we propagate via `?`. No arg-position
         // context wrapper because WitBridge's message already tells
         // the story clearly.
+        // Phase 6.12 Session 3c — routed through WitBridgeCtx so
+        // #[wit_ctx]-derived types work as arg types.
         ArgShape::Custom(ty) => {
             quote! {
-                let #bind_ident = <#ty as ::wasmos_runtime_api::WitBridge>::from_value(
+                let #bind_ident = <#ty as ::wasmos_runtime_api::WitBridgeCtx>::from_value_ctx(
                     __iter.next().expect("arity"),
+                    ctx,
                 )?;
             }
         }
@@ -1426,6 +1450,7 @@ fn arg_lift_expr(
         // inner; None passes through. Only outer wrong-shape (not-
         // Option) gets an arg-position diagnostic; inner decode
         // errors come from WitBridge itself.
+        // Phase 6.12 Session 3c — routed through WitBridgeCtx.
         ArgShape::OptionCustom(ty) => {
             let outer_mismatch = format!(
                 "method \"{method_name}\" arg {index}: expected Value::Option, got "
@@ -1434,7 +1459,10 @@ fn arg_lift_expr(
                 let #bind_ident = match __iter.next().expect("arity") {
                     ::wasmos_runtime_api::Value::Option(::std::option::Option::Some(__boxed)) => {
                         ::std::option::Option::Some(
-                            <#ty as ::wasmos_runtime_api::WitBridge>::from_value(*__boxed)?
+                            <#ty as ::wasmos_runtime_api::WitBridgeCtx>::from_value_ctx(
+                                *__boxed,
+                                ctx,
+                            )?
                         )
                     }
                     ::wasmos_runtime_api::Value::Option(::std::option::Option::None) => {

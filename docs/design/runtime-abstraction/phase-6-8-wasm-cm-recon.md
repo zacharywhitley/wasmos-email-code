@@ -715,10 +715,59 @@ sequencing.
    `Vec<...>` arg. Session 4 then extends the
    `#[host_iface]` classifier's `Vec<T>` / `Option<T>`
    codepaths to prefer WitBridgeCtx.
-   Session 4 (planned): extend `#[host_iface]` classifier
-   to emit WitBridgeCtx everywhere (nested types get
-   ctx-passing automatically); wire-compatibility with
-   bindgen!-hosted core-engine follows.
+   Session 3c (LANDED 2026-08-30, cross-repo — combined
+   with Session 4's classifier extension because they're
+   inseparable). ALL THREE CM-host modeling gaps closed:
+     - Wasmos-side: `#[host_iface]` classifier's
+       `ArgShape::Custom` / `VecOfCustom` / `OptionCustom`
+       + matching return shapes rerouted to emit
+       `WitBridgeCtx::to_value_ctx / from_value_ctx`
+       (was `WitBridge::to_value / from_value`). Strict
+       superset — every WitBridge type satisfies
+       WitBridgeCtx via the Session 3b supertrait +
+       auto-emitted forwarder, so pre-existing consumers
+       keep working. New consumers get ctx-mediated
+       resource marshaling through the classifier
+       automatically.
+     - Wasmos-side: `Resource<T>` gained `PartialEq` +
+       `Eq` (manual impls — T is a phantom marker), so
+       consumer types deriving `#[derive(PartialEq)]`
+       with `Resource<T>` fields compile.
+     - Wasm-cm-side: `ExternBinding` merged (added
+       `#[wit_ctx]`, `Memory/Table/Global` arms now
+       carry `Resource<Memory>` / `Resource<Table>` /
+       `Resource<Global>` instead of `u32` proxies).
+     - Wasm-cm-side: `ExternImport` merged (added
+       `#[wit_ctx]`, keeps `binding: ExternBinding`).
+     - Wasm-cm-side: `CoreValue::Funcref(Option<u32>)`
+       → `Funcref(Option<Resource<Function>>)` (added
+       `#[wit_ctx]` to `CoreValue`). `Externref`
+       stays `Option<u64>` — matches the WIT
+       `externref(option<u64>)` shape verbatim
+       (externref isn't a resource type).
+     - Wasm-cm-side: sibling types `ExternBindingCtx` /
+       `ExternImportCtx` removed; consumers use one
+       shape each.
+     - Wasm-cm-side: test file
+       `wit_ctx_shapes.rs` retargeted onto merged
+       primaries — 10 tests covering all three gaps end-
+       to-end + a Vec<ExternImport> shape guardrail.
+     - Wasm-cm-side: `e2e_core_engine.rs` +
+       `core_engine.rs` inline tests updated to use ctx-
+       aware round-trips (Funcref test switched to
+       Externref for the wire round-trip since the
+       former needs a pre-minted Resource<Function>;
+       Funcref-with-Resource coverage is in
+       `wit_ctx_shapes.rs`).
+   Test totals: wasmos 21 suites all green; wasm-cm
+   wasmcm-cmhost-wasmos 45 tests (16 unit + 8 e2e +
+   11 e2e-core-engine + 10 wit_ctx_shapes) all green;
+   wasmcm-differential three-way sweep still 16/16
+   agreed with the additional wasmos-side classifier
+   change. **Phase 6.12 core work complete.**
+   Session 4 (folded into 3c above): classifier
+   extension landed as part of 3c because the consumer
+   merge required it. No separate Session 4 needed.
 
 ## Decision
 

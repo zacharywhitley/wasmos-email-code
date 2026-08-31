@@ -82,6 +82,17 @@ impl<T> Clone for Resource<T> {
 // Manual `Copy` for the same reason.
 impl<T> Copy for Resource<T> {}
 
+// Manual `PartialEq` — compares handle + owned. T is a phantom
+// marker; type-mismatch is caught at compile time by the trait's
+// Self parameter (a Resource<A> and a Resource<B> can't participate
+// in the same PartialEq call).
+impl<T> PartialEq for Resource<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.handle == other.handle && self.owned == other.owned
+    }
+}
+impl<T> Eq for Resource<T> {}
+
 /// Untyped resource handle. Corresponds to
 /// `wasmtime::component::ResourceAny`. Used where the resource type
 /// is only known at the language boundary (ducklink's cross-boundary
