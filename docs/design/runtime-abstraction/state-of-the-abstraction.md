@@ -418,16 +418,38 @@ dissolves once wasmos publishes to crates.io.
 ### Not migrated — unblocked, awaiting consumer-team schedule
 
 - **Ducklink's `ExtensionStoreState`** (Phase 6.2.d.2) — the
-  production extension loader. 27 Host trait impls; **first
-  slice landed 2026-08-31** on ducklink main
-  (`b85c1426`): `extension_wasmos::LifecycleHost` covers the
-  `duckdb:extension/lifecycle` interface via
-  `#[host_iface(sync)]`, additive alongside the wit-bindgen path
-  (both coexist). Enabled by a coordinated rev-alignment step
-  landed same day on datalink (`7582f1d`) + ducklink
-  (`7a1fa9e9`) — all 7 wasmos + datalink git-rev pins across
-  the two repos unified. Remaining 26 interfaces follow the
-  same pattern; ~4 sessions estimated. See
+  production extension loader. 27 Host trait impls total;
+  **8 landed 2026-08-31** on ducklink main across three
+  sub-sessions:
+  - `-a`: `LifecycleHost` (`b85c1426`) — first proof of pattern
+    via `#[host_iface(sync)]`
+  - `-b`: 4 more stateless interfaces (`28bdeab9`) — types,
+    encoding, compression, files-reg. Composite
+    `install_extension_imports` fn landed.
+  - `-c`: 3 state-touching interfaces (`6751b736`) — parser,
+    optimizer, settings. Establishes the
+    `SharedExtensionState = Arc<Mutex<ExtensionStoreState>>`
+    pattern; `install_extension_imports_stateful` composite fn.
+    Added `pub` accessors on `ExtensionStoreState`
+    (`alloc_resource_id`, `extension_name`, three
+    `push_pending_*` methods) so wasmos-native handlers can
+    reach state.
+
+  Enabled by a coordinated rev-alignment step landed same day
+  on datalink (`7582f1d`) + ducklink (`7a1fa9e9`) — all 7
+  wasmos + datalink git-rev pins across the two repos unified.
+
+  **Remaining: 19 interfaces (11 state-touching + 8 record- or
+  resource-carrying) + `extension_runtime` (500+ lines,
+  pervasive `Resource<T>`).** Each interface needs a per-
+  session pattern-repetition pass: define wasmos-native mirror
+  types for the WIT records/variants/enums it uses, write the
+  `#[host_iface(sync)]` impl, add an `install_*_imports` fn,
+  extend the composite `install_extension_imports_stateful`.
+  Estimated ~15-30min per interface once the mirror types
+  land, totalling ~4-6 more focused sessions. Stateful
+  integration tests (need `ExtensionStoreState` fixture) are a
+  separate Phase 6.2.d.2-d sub-session. See
   `phase-6-2-d-2-recon.md` §Refresh 2026-08-31.
 - **Ducklink's `DotcmdState`** (Phase 6.2.d.3) — similar shape,
   similar scope.
