@@ -378,3 +378,101 @@ schedule. This recon exists to make that schedule cheaper and
 more predictable when the ducklink team picks it up — the mapping
 above is the playbook, the surfaced wasmos-side gaps are the
 optional accelerators.
+
+## Refresh — 2026-08-31 (wasmos-side landings, no ducklink change)
+
+Since this recon was written (2026-08-29), wasmos has landed a
+number of shape-refactors that reduce the ducklink-side effort
+estimate above. Nothing new to do on ducklink; the recon's
+bucket B and C mitigation strategy (manual `Vec<Value>`
+passthrough) is now largely unnecessary.
+
+### What landed on wasmos
+
+- **Phase 6.12** — `WitBridgeCtx` supertrait + container ctx impls
+  (`Option<T>`, `Vec<T>`, tuples, `Result<T,E>`, `HashMap`,
+  `BTreeMap`) with `T: WitBridgeCtx` bounds; `#[wit_ctx]`
+  container attribute on `WitRecord`/`WitVariant` derives;
+  `#[host_iface]` classifier's `Custom`/`VecOfCustom`/
+  `OptionCustom` paths route through `WitBridgeCtx`. Nested
+  containers with primitive leaves (`Option<Vec<u32>>`) now
+  classify cleanly.
+- **Phase 6.13** — `CoreImportContext` for guest-exports-memory
+  imports; not directly relevant to ExtensionStoreState (which
+  uses component-model host imports, not core-module) but
+  aligns the runtime-adapter surface.
+- **`SyncHostCall`** + `#[host_iface(sync)]` variant —
+  consumer-facing sync path for backends whose Host impls are
+  naturally sync. `ExtensionStoreState`'s current wit-bindgen
+  `Host` impls are sync; migration can now target
+  `#[host_iface(sync)]` instead of wrapping each method in
+  `async fn call { sync_body }`. Same classifier + arg-lifting.
+
+### What this changes for the 27-interface mapping
+
+- **Bucket A (7 interfaces)** — unchanged; still trivial.
+  New option: `#[host_iface(sync)]` matches the current sync
+  bodies verbatim, no async wrapping.
+- **Bucket B (~4 interfaces)** — signatures use `Vec<u8>`,
+  primitive-payload variants, or enums. Every one of these
+  shapes now works cleanly through the classifier via
+  `WitBridgeCtx` blankets + `#[derive(WitVariant)]` /
+  `#[derive(WitEnum)]` on the ducklink-side mirror types.
+  **Reclassify to bucket A' — cleanly migratable with the same
+  effort as bucket A per interface.**
+- **Bucket C (~16 interfaces)** — record payloads +
+  `Resource<T>`. Records via `#[derive(WitRecord)]` + optional
+  `#[wit_ctx]`; `Resource<T>` as arg / return / variant payload
+  now routes end-to-end through the ctx-mediated marshalling.
+  **Reclassify to bucket B' — cleanly migratable but each
+  interface needs a wasmos-native mirror of the wit-bindgen
+  record/resource types.** Roughly 1.5× the per-interface effort
+  vs bucket A, mostly type-definition boilerplate.
+
+### Refreshed effort estimate
+
+Old: 3-4 sessions ducklink-side after wasmos 6.7.c/d/e land.
+Those landed as Phase 6.12/6.13.
+
+New: **~4-5 sessions ducklink-side** if using
+`#[host_iface(sync)]` throughout:
+
+- 1 session: bump wasmos-runtime-api rev alignment across
+  ducklink-runtime + ducklink-host + datalink-contract +
+  datalink-dynlink-wasmos (4 sites, 2 repos). This is the
+  prerequisite coordination step and must land first.
+  Alternatively: wait for the operator's crates.io publish,
+  which replaces every git-rev pin with a semver version and
+  eliminates the coordination trap entirely.
+- 1 session: define ducklink-native mirror types (`Duckerror`,
+  `ConnEvents`, `Duckvalue`, `RegionInfo`, ... — one file, all
+  in one place). ~15 wasmos-derive types total.
+- 1-2 sessions: migrate the 27 interfaces to
+  `#[host_iface(sync)]` blocks + a single
+  `install_extension_imports(imports, state) -> HostImports`
+  entry point.
+- 1 session: wire the wasmos-native install path alongside the
+  existing wit-bindgen path (D1 coexistence), pass ducklink's
+  existing test suite in wasmos-native mode.
+
+### Coordination reality check
+
+Attempted a first-slice migration (`phase-6-2-d-2-a-lifecycle`
+branch) on 2026-08-31 and reverted after hitting the divergent-
+rev trap: ducklink pins wasmos at `571220d` in three sites,
+datalink-dynlink-wasmos + datalink-contract pin at other revs.
+Bumping just ducklink's rev without coordinated bumps in
+datalink produces `expected wasmos_runtime_api::CompiledComponent,
+found wasmos_runtime_api::CompiledComponent` — same type name,
+two crate identities in the resolver.
+
+The recon's "Coordination note" section explicitly warned about
+this. **The unblocker is the crates.io publish** (operator-
+queue) — after which version = "0.1" on every site unifies the
+crate identity through cargo's semver resolver, and this
+migration becomes strictly a wasmos-independent ducklink-side
+task.
+
+Until then, the coordinated-bump path also works but requires
+touching two repos (wasmos-side already at head; datalink
+needs bumps to match) before any migration commit lands.
