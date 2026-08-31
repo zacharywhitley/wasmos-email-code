@@ -2579,6 +2579,16 @@ pub(crate) fn emit_import_wrap_close(
 ///   inside `instantiate()` at Consumer emit time. Consumer wrap sites
 ///   route through this whenever `--async-imports` is non-empty so
 ///   JSPI-only and Asyncify-instrumented modules share one call shape.
+/// - [`SuspendSite::PerInstanceDriver`] — batch 66 (PR 4 Phase B) —
+///   the per-consuming-core-instance driver resolved via the
+///   [`populate_wit_import_consumers`] inverse map at each transpile
+///   wrap site. Carries the consuming core-instance's global index
+///   (`ci_idx`) so batch 67 (Phase C) can rewrite the emit to
+///   `_drivers[<ci_idx>].suspend(...)`. **Batch 66 emits the same
+///   `_driver.suspend(...)` text as [`SuspendSite::LocalDriver`]** so
+///   the enum extension is byte-invariant against existing fixtures;
+///   the aliasing rewrite lands in batch 67 alongside the `_drivers`
+///   array + `const _driver = _drivers[<primary>];` alias.
 /// - [`SuspendSite::ProviderDriver`] — the caller-supplied
 ///   `memoryProvider.driver`. Emitted by the Implementer role at
 ///   wrap sites under `AsyncFallback::Asyncify`/`Dual`; the
@@ -2588,6 +2598,16 @@ pub(crate) fn emit_import_wrap_close(
 pub(crate) enum SuspendSite {
     Legacy,
     LocalDriver,
+    /// Batch 66 (PR 4 Phase B) — per-instance driver. Resolved at
+    /// each transpile wrap site via the batch-65
+    /// `populate_wit_import_consumers` inverse map to the consuming
+    /// core-instance's global index. Batch 66 emits the SAME text as
+    /// `LocalDriver` (`_driver.suspend(...)`) to preserve snapshot
+    /// byte-identity; batch 67 (Phase C) rewrites this to
+    /// `_drivers[<ci_idx>].suspend(...)` and emits the
+    /// `const _driver = _drivers[<primary>];` alias so single-instance
+    /// fixtures + tests keep their pins byte-invariantly.
+    PerInstanceDriver { ci_idx: u32 },
     ProviderDriver,
 }
 
@@ -2629,6 +2649,14 @@ pub(crate) fn suspending_wrap(
         // wrapper shape is uniform whether the backend is JSPI or
         // Asyncify — both surfaces expose the same `.suspend(fn)` API.
         SuspendSite::LocalDriver => ("_driver.suspend(", ")"),
+        // Batch 66 (PR 4 Phase B) — per-instance driver placeholder.
+        // Emits the SAME text as `LocalDriver` for now so the enum
+        // extension is byte-invariant against existing fixtures; the
+        // resolved `ci_idx` is carried by the variant so batch 67
+        // (Phase C) can rewrite this arm to
+        // `_drivers[<ci_idx>].suspend(...)` once the `_drivers` array
+        // + `const _driver = _drivers[<primary>];` alias land.
+        SuspendSite::PerInstanceDriver { .. } => ("_driver.suspend(", ")"),
         // PR3.5b Implementer contract: the caller passes a driver via
         // `memoryProvider.driver`. Presence + shape are asserted at
         // `createImportBag` entry so the first wrap-site call cannot

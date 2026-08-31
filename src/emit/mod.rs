@@ -5337,6 +5337,135 @@ mod tests {
         );
     }
 
+    /// Batch 66 (PR 4 Phase B+D) — `SuspendSite::PerInstanceDriver`
+    /// enum variant + wrap-site wiring witness. Locks:
+    ///
+    /// - **js.rs enum** carries a `PerInstanceDriver { ci_idx: u32 }`
+    ///   variant next to the existing `LocalDriver` — the payload is
+    ///   load-bearing for batch 67's `_drivers[<ci_idx>].suspend(...)`
+    ///   rewrite, so a payload-less refactor trips this assertion.
+    /// - **js.rs `suspending_wrap`** maps the new arm to the SAME text
+    ///   as `LocalDriver` (`"_driver.suspend("` opener). Batch 66 is
+    ///   emit-inert; a premature rewrite to `_drivers[…]` in this
+    ///   batch would silently rebless every `--async-imports` fixture.
+    /// - **transpile.rs wrap sites** — the batch-65 inverse map is
+    ///   built once in `emit_transpile_instantiate` via
+    ///   `populate_wit_import_consumers(wiring)`, and every wrap site
+    ///   resolves through the `resolve_wit_suspend_site` helper. Both
+    ///   symbols are present; the helper itself constructs the new
+    ///   `SuspendSite::PerInstanceDriver { ci_idx: g }` variant on the
+    ///   single-consumer path.
+    /// - **batch-65 `#[allow(dead_code)]`** on
+    ///   `populate_wit_import_consumers` is removed — batch 66's
+    ///   caller closes the "unused fn" gap.
+    ///
+    /// This is a rule-4-adjacent source-text discipline check (matches
+    /// the batch-57 / batch-61 witness pattern above); it is NOT
+    /// enrolled in any catalog because its scope is
+    /// `transpile.rs`/`js.rs` literals, not a cross-fixture invariant.
+    ///
+    /// Authorities:
+    ///   * `docs/design-async-phase-b-pr4-per-instance-driver-map-scout.md`
+    ///     §5.5 — SuspendSite enum extension design.
+    ///   * `docs/design-async-phase-b-pr4-subscout-multi-consumer.md`
+    ///     §7.1 — the D5 alias + PerInstanceDriver arm shape.
+    ///   * `docs/design-async-phase-b.md` §"Instance binding — driver
+    ///     map" `:662-777` — authoritative design.
+    #[test]
+    fn p3_c_batch66_suspend_site_per_instance_variant_present() {
+        let js_src = include_str!("js.rs");
+        let transpile_src = include_str!("transpile.rs");
+
+        // js.rs enum — the new variant sits alongside `LocalDriver`
+        // with a `ci_idx: u32` payload. A rename or payload removal
+        // trips this assertion.
+        assert!(
+            js_src.contains("PerInstanceDriver { ci_idx: u32 }"),
+            "expected js.rs `SuspendSite` enum to carry \
+             `PerInstanceDriver {{ ci_idx: u32 }}` (batch 66 PR 4 \
+             Phase B) — variant renamed, payload removed, or arm \
+             regressed"
+        );
+        // js.rs `suspending_wrap` — the new arm renders the SAME text
+        // as `LocalDriver` for batch 66 (byte-invariant emit). Batch
+        // 67 will differentiate to `_drivers[<ci_idx>].suspend(...)`.
+        // A premature rewrite would silently rebless every
+        // `--async-imports` fixture, hence the assertion here.
+        let per_inst_arm_start = js_src
+            .find("SuspendSite::PerInstanceDriver { .. } =>")
+            .expect(
+                "expected `SuspendSite::PerInstanceDriver { .. } => (...)` \
+                 arm in js.rs `suspending_wrap` — batch 66 arm missing",
+            );
+        let arm_slice = &js_src[per_inst_arm_start
+            ..per_inst_arm_start + 200.min(js_src.len() - per_inst_arm_start)];
+        assert!(
+            arm_slice.contains("\"_driver.suspend(\""),
+            "expected batch 66 `PerInstanceDriver` arm in \
+             `suspending_wrap` to emit the SAME `\"_driver.suspend(\"` \
+             text as `LocalDriver` — a differentiating rewrite to \
+             `_drivers[...]` belongs in batch 67, not batch 66"
+        );
+
+        // transpile.rs — the batch-65 inverse map is built once inside
+        // `emit_transpile_instantiate` and consumed via
+        // `resolve_wit_suspend_site` at every wrap site (Phase B+D
+        // wiring). Both symbols must appear.
+        assert!(
+            transpile_src.contains("let wit_import_consumers = populate_wit_import_consumers(wiring);"),
+            "expected transpile.rs to build the batch-65 inverse map \
+             once at the top of `emit_transpile_instantiate` via \
+             `let wit_import_consumers = populate_wit_import_consumers(wiring);` \
+             — batch 66 Phase B wiring regressed"
+        );
+        assert!(
+            transpile_src.contains("fn resolve_wit_suspend_site(")
+                && transpile_src.contains("SuspendSite::PerInstanceDriver { ci_idx: g }"),
+            "expected transpile.rs `resolve_wit_suspend_site` helper \
+             to construct `SuspendSite::PerInstanceDriver {{ ci_idx: g }}` \
+             on the single-consumer path — batch 66 resolver \
+             regressed"
+        );
+        // Every wrap site must consume the helper. Batch 63 §5.5
+        // enumerated 7 sites (`:5571, :5592, :5615, :6321, :6352,
+        // :6364, :6387` at scout time); post-batch-65 line drift means
+        // we count occurrences of the resolver call instead. 6 direct
+        // sites (2 root + 4 scoped-bag) + 1 resource-level probe helper
+        // that fans out to constructor/method/static probes = 6
+        // `resolve_wit_suspend_site(...)` call expressions at minimum.
+        let resolver_calls = transpile_src.matches("resolve_wit_suspend_site(").count();
+        assert!(
+            resolver_calls >= 7,
+            "expected transpile.rs to call `resolve_wit_suspend_site(` \
+             at least 7 times (6 wrap sites + 1+ resource-probe \
+             fan-out inside `resolve_resource_suspend_site`); got {} \
+             — a wrap site regressed to the hard-coded \
+             `SuspendSite::LocalDriver`",
+            resolver_calls
+        );
+
+        // Batch-65 `#[allow(dead_code)]` on `populate_wit_import_consumers`
+        // must be removed — batch 66 provides the first caller. Match
+        // only an actual `#[allow(dead_code)]` line (leading newline)
+        // so doc-comment prose referencing the string doesn't false-
+        // positive.
+        let fn_idx = transpile_src
+            .find("fn populate_wit_import_consumers(")
+            .expect("populate_wit_import_consumers fn definition not found");
+        // 200 chars is enough to cover any short doc comment block +
+        // an annotation line immediately preceding the fn signature.
+        let head_start = fn_idx.saturating_sub(200);
+        let head = &transpile_src[head_start..fn_idx];
+        assert!(
+            !head.contains("\n#[allow(dead_code)]\n"),
+            "expected batch-65 `#[allow(dead_code)]` line on \
+             `populate_wit_import_consumers` to be REMOVED — batch 66 \
+             wires the pass into `emit_transpile_instantiate` so the \
+             annotation is no longer needed. If the annotation is \
+             still present, remove it as part of the batch 66 wiring."
+        );
+    }
+
     /// Phase C C8-runtime-fixup-6 Test 1 — sig-form emit shape.
     /// Locks Fence #RF6-1 + RF6-3.
     #[test]
