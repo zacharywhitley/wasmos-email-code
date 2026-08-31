@@ -1,7 +1,7 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-08-30** (Phase 6.12 complete — CM host lifting +
-`WitBridgeCtx` for resource-carrying variant payloads landed).
+**As of 2026-08-31** (Phase 6.9.a raw-path arc complete —
+tvm-wasm now on `raw_linker_wasmos`, wasmos-overhead measured).
 Consolidation of where the wasmos runtime abstraction stands,
 what's proven, what's known-gap, and what the next work items
 are — so a future session can pick up without re-reading the
@@ -9,7 +9,34 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
-Two arcs landed since the marshalling-arc closure:
+Four arcs landed since the marshalling-arc closure:
+
+**Phase 6.9.a — tvm-wasm raw-path portability** (4 sessions,
+2026-08-31): `tvm-wasm/crates/tvm-wasmtime/src/raw_linker_wasmos.rs`
+lands alongside the existing wasmtime-native `raw_linker.rs` —
+26 `CoreImportFn` structs mirroring `add_raw_imports*` +
+`add_raw_shared*` aliases delegating to them (Session 2 finding:
+the wasmos abstraction unified the two batches). Cross-instance
+integration test proves shared-host semantics through the alias.
+Consumer audit reclassified 17 call sites (13 wasmtime-native
+tests + 5 benchmarks + 1 TvmBuilder site — none are raw-path
+migration targets themselves). Phase 6.9.b head-to-head bench
+lands as `benches/wasmos_overhead.rs`: **~700-900ns constant
+per-call overhead on the wasmos path across all payload sizes**
+(Arc<dyn> + Vec<CoreValue> boxing + tokio block_on +
+SharedTvmHost::lock + Caller::get_export lookup). Perf-critical
+hot loops stay on `raw_linker`; portable/cross-adapter code uses
+`raw_linker_wasmos`. See `phase-6-9-tvm-wasm-recon.md` §Sessions
+1-4 for detail + `tvm-wasm/docs/wasmos-overhead.md` for the
+numbers table.
+
+Two Phase 6.13 arcs also landed 2026-08-31 (CoreImportContext
+extension for guest-exports-memory host imports + WAMR real
+Instance access via TLS-guarded wamrx safe API); the raw-path
+arc consumed them. See `project_runtime_abstraction_adr_0029`
+memory for the compressed history.
+
+Two arcs from the 2026-08-30 sprint:
 
 **Phase 6.8 (a/b/c/d) — CM host lifting** (10 sessions, 2026-08-30):
 `wasm-cm` gained a wasmos-backed provider (`hosts/wasmos`) that
@@ -370,6 +397,23 @@ dissolves once wasmos publishes to crates.io.
   after Phase 6.12 Session 3d tuple polish. See
   `phase-6-8-wasm-cm-recon.md`, `hosts/wasmos-cm/README.md`,
   `hosts/wasmos-cm/MIGRATION.md`.
+- **`tvm-wasm` raw path** (Phase 6.9.a, 4 sessions, 2026-08-31)
+  — new `tvm-wasmtime::raw_linker_wasmos` module lands
+  alongside the existing wasmtime-native `raw_linker` (both
+  paths coexist). 26 handlers mirroring `add_raw_imports*` +
+  `add_raw_shared*` aliases. Cross-instance shared-host test
+  green on the v48 adapter. Phase 6.9.b bench measured
+  ~700-900ns constant per-call overhead on the wasmos path
+  (Arc<dyn> vtable + Vec<CoreValue> boxing + tokio block_on +
+  SharedTvmHost::lock + Caller::get_export) — perf-critical
+  hot loops stay on `raw_linker`; portable/cross-adapter code
+  uses `raw_linker_wasmos`. Consumer picks per workload; the
+  crate exports both. Migration of `TvmBuilder`,
+  `add_shared_to_linker`, imported-region, and per-actor paths
+  remains — those are the ~570 wasmtime hits outside the raw
+  path and belong to future sessions. See
+  `phase-6-9-tvm-wasm-recon.md` §Sessions 1-4 for detail +
+  `tvm-wasm/docs/wasmos-overhead.md` for the numbers table.
 
 ### Not migrated — unblocked, awaiting consumer-team schedule
 
@@ -388,18 +432,21 @@ dissolves once wasmos publishes to crates.io.
   Phase 6.5.a-d. Consumer refactor per Phase 4.6.a G2
   disposition + the girder team's schedule. Migration guide at
   `phase-6-5-girder-migration-guide.md`.
+- **`tvm-wasm` non-raw paths** — the raw-path arc (Phase 6.9.a)
+  closed 2026-08-31 and covered the `add_raw_imports*` /
+  `add_raw_shared*` surfaces. The remaining ~570 wasmtime hits
+  (`TvmBuilder::build` returning `(Engine, Store, Linker)`,
+  `add_shared_to_linker`, `add_concurrent_to_linker`,
+  `add_per_actor_to_linker`, imported-region setup,
+  `RuntimeMemoryRegion<Store<T>>` impl, etc.) need a
+  coordinated `TvmBuilder::for_wasmos()` design — likely
+  aligning with the girder pickup session since girder is the
+  primary intended consumer. No wasmos-side blockers. See
+  `phase-6-9-tvm-wasm-recon.md` §Session 3 for the 17-call-site
+  audit that classified this remaining work.
 
 ### Not yet actively considered
 
-- **`tvm-wasm`** (~670 sites) — recon landed at
-  `phase-6-9-tvm-wasm-recon.md`. Distinctive shape: the
-  `tvm-wasmtime` crate deliberately exposes a wasmtime-shaped
-  public API (`TvmBuilder::build` returns
-  `(Engine, Store, Linker)`) — not accidental coupling. Recon
-  recommends D2 (in-place rewrite) with a perf concern
-  flagged around `raw_linker.rs`'s 104 `func_wrap` closures.
-  Estimated 6-8 sessions on tvm-wasm side + 2-3 on girder.
-  Runs on the tvm-wasm team's schedule.
 - **`wasm-continuity`** (~79 wasmtime hits, 16 files) —
   Phase 0 inventory + recon landed at
   `inventory-wasm-continuity.md` +
@@ -623,6 +670,20 @@ remaining for any of them.
 Compressed history — full detail lives in the recon docs
 referenced by each bullet.
 
+- **Phase 6.9.a — tvm-wasm raw-path portability** (4 sessions,
+  2026-08-31) — `tvm-wasmtime::raw_linker_wasmos` module with
+  all 26 handlers + `add_raw_shared*` aliases; cross-instance
+  shared-host test; Phase 6.9.b bench measured ~700-900ns
+  constant overhead per call. See
+  `phase-6-9-tvm-wasm-recon.md` §Sessions 1-4 +
+  `tvm-wasm/docs/wasmos-overhead.md`.
+- **Phase 6.13 — CoreImportContext + register_static + WAMR
+  Instance access** (4 sessions, 2026-08-31) —
+  `CoreImportCtxImpl` + `with_guest_memory{_mut}` zero-copy
+  variants + `CoreImports::register_static<F>` monomorphized
+  dispatch + WAMR real Instance access via TLS + wamrx safe
+  Memory API. Prereqs for Phase 6.9.a; landed in the same
+  merge arc. See `project_runtime_abstraction_adr_0029` memory.
 - **Phase 6.12 — `WitBridgeCtx`** (6 sessions, 2026-08-30) —
   ctx-aware sibling of `WitBridge` (Sessions 1-2), consumer-
   side sibling shapes on wasm-cm (Session 3), trait-hierarchy
