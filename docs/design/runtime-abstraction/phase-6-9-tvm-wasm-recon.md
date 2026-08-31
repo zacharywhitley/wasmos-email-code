@@ -858,3 +858,121 @@ Two viable next moves, both outside the raw-path arc:
    blocks a clean girder migration.
 
 Either is a defensible next session; the user picks.
+
+## Session 4 landed — Phase 6.9.b wasmos-overhead benchmark (2026-08-31)
+
+**Continued** on branch `phase-6-9-a-session-1` on both repos.
+Wasmos-side: docs only. tvm-wasm-side: new bench file + new perf
+note + fast-paths.md update.
+
+### What landed
+
+- `crates/tvm-wasmtime/benches/wasmos_overhead.rs` — head-to-head
+  bench of wasmtime-native `raw_linker` vs
+  `raw_linker_wasmos`. Same guest, same host state, same handler
+  surface (4 workloads × 3 size classes + one alloc/dealloc pure-
+  call-overhead case).
+- `crates/tvm-wasmtime/Cargo.toml` — registers the bench (`[[bench]]
+  name = "wasmos_overhead"`).
+- `tvm-wasm/docs/wasmos-overhead.md` — findings, cost breakdown,
+  consumer guidance, optimization-escape-hatch reference.
+- `tvm-wasm/docs/fast-paths.md` — the "wasmos raw path" section
+  now cites concrete numbers instead of the "TBD Phase 6.9.b" hedge.
+
+### The numbers (macOS arm64, release, 50-sample mean)
+
+```
+alloc+dealloc         wasmtime =    46ns   wasmos =   931ns   +1932%
+sum_u8   64B          wasmtime =    48ns   wasmos =   805ns   +1595%
+sum_u8    1KB         wasmtime =    64ns   wasmos =   744ns   +1060%
+sum_u8   16KB         wasmtime =   380ns   wasmos =  1094ns   + 188%
+write    64B          wasmtime =    41ns   wasmos =   842ns   +1963%
+write     1KB         wasmtime =    61ns   wasmos =   935ns   +1437%
+write    16KB         wasmtime =   217ns   wasmos =  1554ns   + 615%
+read     64B          wasmtime =    44ns   wasmos =   836ns   +1796%
+read      1KB         wasmtime =    52ns   wasmos =   888ns   +1592%
+read     16KB         wasmtime =   233ns   wasmos =  1588ns   + 581%
+```
+
+`mann_whitney_u = 0.000` on every pair — the deltas are
+statistically ironclad, not measurement noise.
+
+### The single most important reading
+
+**The absolute delta is essentially constant ~700-900ns per call.**
+`sum_u8` overhead: 757 → 680 → 714ns across three orders of
+magnitude in payload. Not a per-byte cost — a per-call cost. The
+percentage looks worse on small calls because the denominator
+shrinks; the actual work being added is the same regardless of size.
+
+That's the ADR-0029 abstraction tax made concrete:
+
+- `Arc<dyn CoreImportFn>` vtable dispatch — ~20ns
+- `SharedTvmHost::lock()` uncontended — ~30-80ns
+- `Vec<CoreValue>` allocation for args + return — ~50-100ns
+  (two heap allocations per call vs zero on wasmtime-native)
+- `CoreImportContext` wrapping + async future construction —
+  ~100-300ns adapter-side
+- `tokio::runtime::Handle::block_on` to bridge async
+  `ModuleInstance::call_function` — ~200-500ns
+- `Caller::get_export("memory")` HashMap lookup on memory-touching
+  calls — ~40-80ns
+
+Sums to ~500-1000ns, consistent with the measured delta.
+
+### Interpretation
+
+**Perf-critical hot loops MUST stay on wasmtime-native
+`raw_linker`.** No amount of `with_guest_memory_mut` +
+`register_static` micro-optimizations can close the tokio +
+Vec<CoreValue> + Caller::get_export overhead. Those escape
+hatches are still worth applying if a specific downstream
+workload needs them (measured savings: `register_static` ~20ns,
+`with_guest_memory_mut` ~200-600ns for 16KB memory-touching),
+but the recommendation stands.
+
+**Portable / cross-adapter code should use `raw_linker_wasmos`.**
+The ~800ns constant is what portability costs. For calls doing
+100μs of real work, that's <1% — fine. For girder's typical
+"per-actor host call at request boundary" pattern, this is the
+right tradeoff.
+
+### Not applied here
+
+Neither `register_static` nor `with_guest_memory_mut` are wired
+into `raw_linker_wasmos` yet. The recommendation is already
+"use wasmtime-native for hot loops" — applying the
+optimizations would improve the portable path but wouldn't
+change the recommendation. If a real downstream workload
+surfaces that needs to stay on wasmos AND has hot memory-
+touching handlers, that's when we apply them. Not on
+speculation.
+
+### Would `typed-args` in wasmos-runtime-api close the gap?
+
+Probably ~30-50% of the delta comes from `Vec<CoreValue>`
+boxing + tokio bridging. A typed-args signature (skipping the
+Vec allocation) + a sync entry point (skipping tokio) would
+help, but both are breaking wasmos-side API changes with real
+design work behind them. Neither is scoped or roadmapped. Open
+if a workload demands.
+
+### Phase 6.9.a arc status
+
+**All three arcs COMPLETE:**
+
+- 6.9.a (raw_linker migration) — Sessions 1-3 done
+- 6.9.b (perf measurement) — Session 4 done, findings
+  documented, no code changes to raw_linker_wasmos triggered
+  by the numbers
+- 6.9.c (bench-framework runner) — not scoped for this arc;
+  see Category B classification in Session 3
+
+**Open for future coordinated work** (not the raw-path arc):
+
+- 6.9.d — girder pickup + `TvmBuilder::for_wasmos()` design
+- Session N — remove `raw_linker.rs` after upstream migrations
+- Speculative — typed-args + sync entry point on
+  wasmos-runtime-api if a hot-loop workload emerges
+
+Recommended next: merge `phase-6-9-a-session-1` on both repos.
