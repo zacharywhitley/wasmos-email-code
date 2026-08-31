@@ -3215,14 +3215,15 @@ mod tests {
     }
 
     #[test]
-    fn classify_vec_of_non_primitive_rejected() {
-        // Vec<T> for a custom T (not primitive, not Value, not u8)
-        // still errors — Custom fallback only applies to bare types,
-        // not Vec<CustomType>.
-        let err = classify_from_str("-> RuntimeResult<Vec<MyType>>").unwrap_err();
+    fn classify_vec_of_custom_routes_through_wit_bridge_ctx() {
+        // Phase 6.12 Session 3c — Vec<T> for a custom T now classifies
+        // as `VecOfCustom`, routed through `WitBridgeCtx` at codegen
+        // time. The previous "Vec<CustomType> rejected" contract was
+        // lifted by the classifier extension.
+        let out = classify_from_str("-> RuntimeResult<Vec<MyType>>").expect("classifies");
         assert!(
-            err.contains("MyType") || err.contains("not supported"),
-            "err: {err}"
+            matches!(out, ReturnShape::VecOfCustom(_)),
+            "expected VecOfCustom, got {out:?}"
         );
     }
 
@@ -3309,23 +3310,30 @@ mod tests {
     }
 
     #[test]
-    fn classify_nested_container_option_of_vec_rejected() {
-        // Nested containers are out of 6.7.c scope; must error
-        // cleanly rather than silently mis-classify.
-        let err = classify_from_str("-> RuntimeResult<Option<Vec<u32>>>").unwrap_err();
+    fn classify_option_of_vec_of_primitive_routes_through_wit_bridge_ctx() {
+        // Phase 6.12 Session 3c — nested containers with a primitive
+        // leaf classify as `OptionCustom(TokenStream)` and route
+        // through the `WitBridgeCtx` container impls (Option<T> and
+        // Vec<T> both satisfy WitBridgeCtx when T does). The previous
+        // "nested containers rejected" contract was lifted.
+        let out =
+            classify_from_str("-> RuntimeResult<Option<Vec<u32>>>").expect("classifies");
         assert!(
-            err.contains("Nested") || err.contains("Vec"),
-            "err should mention nesting or Vec: {err}"
+            matches!(out, ReturnShape::OptionCustom(_)),
+            "expected OptionCustom, got {out:?}"
         );
     }
 
     #[test]
-    fn classify_option_of_unknown_still_rejected_at_inner() {
-        // Option<T> for unknown T is still rejected at the inner
-        // classifier — Option only accepts primitives or Value at
-        // the T slot. Custom types must appear at top level (not
-        // nested) to reach the WitEnum fallback.
-        let err = classify_from_str("-> RuntimeResult<Option<MyType>>").unwrap_err();
-        assert!(err.contains("MyType"), "err: {err}");
+    fn classify_option_of_custom_routes_through_wit_bridge_ctx() {
+        // Phase 6.12 Session 3c — Option<T> for a custom T now
+        // classifies as `OptionCustom`, routed through
+        // `WitBridgeCtx`. The previous "Option<CustomType> rejected"
+        // contract was lifted alongside `VecOfCustom`.
+        let out = classify_from_str("-> RuntimeResult<Option<MyType>>").expect("classifies");
+        assert!(
+            matches!(out, ReturnShape::OptionCustom(_)),
+            "expected OptionCustom, got {out:?}"
+        );
     }
 }
