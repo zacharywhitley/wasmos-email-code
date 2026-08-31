@@ -443,9 +443,14 @@ dissolves once wasmos publishes to crates.io.
 ### Not migrated — unblocked, awaiting consumer-team schedule
 
 - **Ducklink's `ExtensionStoreState`** (Phase 6.2.d.2) — the
-  production extension loader. 27 Host trait impls total;
-  **26 landed 2026-08-31** on ducklink main across thirteen
-  sub-sessions in one execution arc:
+  production extension loader. **27/27 interfaces registered**
+  on the wasmos install path 2026-08-31 across fourteen
+  sub-sessions in one execution arc. Full-behavior migration
+  complete for 26/27 interfaces; the remaining runtime
+  interface has its main Host trait migrated (2 methods) with
+  10 sub-traits (5 XxxCallback constructors + 5 XxxRegistry
+  method-carriers) deferred to Phase 6.2.d.2-p+ pending WIT
+  resource-method mangling overrides.
   - `-a` (`b85c1426`): LifecycleHost — first proof of pattern
     via `#[host_iface(sync)]`.
   - `-b` (`28bdeab9`): 4 stateless — types, encoding,
@@ -483,29 +488,46 @@ dissolves once wasmos publishes to crates.io.
     Resource<T> arg reading `.handle()`. file_lock added with
     `LockHandle` marker + Resource<T> return via
     `Resource::from_raw` + classifier-emitted
-    `ctx.new_typed_resource` lowering. 3 new pub accessors
-    (acquire_exclusive_lock/try_acquire_exclusive_lock/
-    release_lock_handle) that hide the private LockHandleState.
+    `ctx.new_typed_resource` lowering.
+  - `-o` (`6c836723`): runtime main Host trait —
+    get_capability + list_capabilities. Exercises Phase 6.12
+    Session 3c's Capability variant with 5 Resource<T>-
+    payloaded arms via `#[wit_ctx]`. 5 new resource markers
+    (ScalarRegistry/TableRegistry/AggregateRegistry/
+    PragmaRegistry/MacroRegistry). Capabilitykind WitEnum
+    (7 arms). 3 new init_*_registry accessors on
+    ExtensionStoreState.
 
   Enabled by a coordinated rev-alignment step landed same day
   on datalink (`7582f1d`) + ducklink (`7a1fa9e9`) — all 7
   wasmos + datalink git-rev pins across the two repos unified.
 
-  **Remaining: 1 interface** — `runtime` (500+ lines,
-  pervasive Resource<T> across ~12 sub-traits including
-  HostScalarCallback / HostTableCallback / HostAggregateCallback
-  / HostPragmaCallback / HostCastCallback / HostScalarRegistry /
-  HostTableRegistry / etc.). Own multi-session sub-arc —
-  Phase 6.2.d.2-o+.
+  **All 27 interfaces registered on the wasmos install path.**
+  Composite `install_extension_imports_stateful` now covers
+  every wit-bindgen `impl <iface>::Host for ExtensionStoreState`
+  in the extension SPI. Full-behavior parity for 26/27; runtime
+  interface at 2/12 methods (main Host trait done, 10 sub-traits
+  pending).
 
-  Also DEFERRED separately: file_lock's HostLockHandle
-  resource-lifecycle trait (release method + destructor).
-  Needs wasmos-side support for the WIT `[method]lock-handle.
-  release` mangling convention + a
-  destructor-registration API on `HostImports` (currently
-  absent). Non-blocking for consumers who use the wit-bindgen
-  path for real lifecycle; documented in the module docstring
-  as Phase 6.2.d.2-n follow-up.
+  **Remaining work** clusters on WIT-specific mangling
+  conventions that `#[host_iface]` doesn't yet accept as
+  sugar:
+  - **runtime's 10 sub-traits** (Phase 6.2.d.2-p+) — 5
+    XxxCallback constructors (mangling
+    `[constructor]xxx-callback` or `[static]xxx-callback.new`)
+    + 5 XxxRegistry method-carriers (mangling
+    `[method]xxx-registry.register-...`). ~55 methods total
+    across scalar/table/aggregate/pragma/macro. Each method
+    needs a `#[method("[method]...")]` explicit override.
+    Sub-arc of 3-5 focused sessions.
+  - **file_lock's HostLockHandle** (Phase 6.2.d.2-n) —
+    release method (`[method]lock-handle.release`) + destructor
+    (`[resource-drop]lock-handle`). Destructor is a real
+    wasmos-side gap (HostImports lacks a
+    destructor-registration API).
+
+  Non-blocking for consumers who use the wit-bindgen path for
+  real lifecycle / sub-trait methods.
 
   Stateful integration tests still deferred pending an
   `ExtensionStoreState` fixture (WasiCtx + ExtensionServices
