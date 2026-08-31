@@ -402,6 +402,50 @@ Under D1 (add a wasmos-backed provider, keep everything else):
       a wasmtime bake-in on the host side.
 - Phase 6.8.c — parallel `wasmos-backed` oracle in
   `tests/differential` + adapter-gen roundtrip. ~1-2 sessions.
+    - **Session 1 LANDED 2026-08-30 peer-side.**
+      Three-way parity harness in `tests/differential`:
+        - New `wasmos-backed` cargo feature (on by
+          default) wires `wasmcm-host-wasmos` +
+          `wasmos-runtime-api` + `wasmos-runtime-
+          wasmtime-v48` into the differential crate.
+        - New `execute_parity_three_way(bytes, name,
+          args) -> TripleParityVerdict` cross-checks
+          oracle (wasmtime component-API) vs
+          wasmcm-portable vs wasmos-backed. `Agreed
+          Results` only when all three bit-exact-match;
+          `AgreedError` when all three error; otherwise
+          `Disagreed` records each side's outcome for
+          triage.
+        - New `run_wasmos_call` inside lib.rs — uses
+          `WasmosComponentRuntime::from_runtime
+          (WasmtimeV48Runtime::new(...))` +
+          `ComponentRuntime::compile/instantiate/
+          get_export/call`. Error messages prefixed with
+          `wasmos-{stage}:` for triage.
+        - Dedicated wit-value↔runtime-api-Component
+          Value converters (distinct from the canonical-
+          ComponentValue converters used by the wasmcm-
+          portable path — the two ComponentValue types
+          have similar-but-distinct arm shapes).
+        - Hygiene fix (unrelated to the wasmos work):
+          added `Val::FixedLengthList` +
+          `Type::FixedLengthList` arms to the oracle,
+          which had been non-exhaustive since the
+          wasmtime 47→48 upgrade — those two match
+          errors were blocking the whole crate from
+          building.
+      Test coverage: 2 dedicated three-way tests
+      (`tests/three_way.rs`) exercising the `scalar-
+      add` fixture (5+7=12 agreed across all three)
+      and a missing-export error case (AgreedError
+      across all three). Both pass — the wasmos-backed
+      provider bit-exact-matches oracle + portable on
+      the M4 scalar-add path. 27 pre-existing tests
+      still green.
+      Session 2 will widen to the full
+      `M4_EXECUTION_FIXTURES` sweep once
+      expected-disagreement patterns settle for the
+      three documented modeling gaps.
 - Phase 6.8.d — CI integration, differential green across all
   three providers (wasmtime-native + wasmcm-portable +
   wasmos-backed). ~1 session.
