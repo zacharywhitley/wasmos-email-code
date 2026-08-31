@@ -444,7 +444,7 @@ dissolves once wasmos publishes to crates.io.
 
 - **Ducklink's `ExtensionStoreState`** (Phase 6.2.d.2) — the
   production extension loader. 27 Host trait impls total;
-  **25 landed 2026-08-31** on ducklink main across twelve
+  **26 landed 2026-08-31** on ducklink main across thirteen
   sub-sessions in one execution arc:
   - `-a` (`b85c1426`): LifecycleHost — first proof of pattern
     via `#[host_iface(sync)]`.
@@ -473,29 +473,39 @@ dissolves once wasmos publishes to crates.io.
   - `-k` (`3f3c4930`): runtime_ext + Funcflags/Funcopts/
     NullHandling mirrors.
   - `-l` (`3ddfddcc`): catalog PARTIAL — register_logical_type
-    + register_macro fully migrated; register_cast returns
-    stub error pending Resource<T> integration. New mirrors:
+    + register_macro fully migrated; register_cast stub
+    pending Resource<T> integration. New mirrors:
     CatalogLogicalType (distinct from types::LogicalType),
     CastKind, CastSpec, MacroDef.
+  - `-m` (`694ef654`): Resource<T> integration —
+    catalog::register_cast promoted from stub via
+    `#[derive(HostResourceType)]` `CastCallback` marker +
+    Resource<T> arg reading `.handle()`. file_lock added with
+    `LockHandle` marker + Resource<T> return via
+    `Resource::from_raw` + classifier-emitted
+    `ctx.new_typed_resource` lowering. 3 new pub accessors
+    (acquire_exclusive_lock/try_acquire_exclusive_lock/
+    release_lock_handle) that hide the private LockHandleState.
 
   Enabled by a coordinated rev-alignment step landed same day
   on datalink (`7582f1d`) + ducklink (`7a1fa9e9`) — all 7
   wasmos + datalink git-rev pins across the two repos unified.
 
-  **Remaining: 2 interfaces** (both Resource<T>-heavy) + 1
-  method (catalog::register_cast) — all clustered on the
-  single remaining shared blocker:
-  - **Resource<T> integration** via `HostCallContext::
-    new_typed_resource` (returns) + `typed_resource_rep`
-    (args) + `#[wit_ctx]` routing. Needed by:
-    - `catalog::register_cast` (Resource<CastCallback> arg)
-    - `file_lock` (Resource<LockHandle> return + destructor)
-    - `runtime` (500+ lines, pervasive Resource<T> —
-      essentially its own multi-session sub-arc)
+  **Remaining: 1 interface** — `runtime` (500+ lines,
+  pervasive Resource<T> across ~12 sub-traits including
+  HostScalarCallback / HostTableCallback / HostAggregateCallback
+  / HostPragmaCallback / HostCastCallback / HostScalarRegistry /
+  HostTableRegistry / etc.). Own multi-session sub-arc —
+  Phase 6.2.d.2-o+.
 
-  Phase 6.2.d.2-m is the natural coordinated session:
-  promote catalog::register_cast from stub, land file_lock,
-  and start on runtime.
+  Also DEFERRED separately: file_lock's HostLockHandle
+  resource-lifecycle trait (release method + destructor).
+  Needs wasmos-side support for the WIT `[method]lock-handle.
+  release` mangling convention + a
+  destructor-registration API on `HostImports` (currently
+  absent). Non-blocking for consumers who use the wit-bindgen
+  path for real lifecycle; documented in the module docstring
+  as Phase 6.2.d.2-n follow-up.
 
   Stateful integration tests still deferred pending an
   `ExtensionStoreState` fixture (WasiCtx + ExtensionServices
