@@ -4117,12 +4117,11 @@ fn populate_core_import_provenance(
 ///     bail (Option A per sub-scout §7 D1); zero real-world impact
 ///     against the current fixture corpus per sub-scout §3.1.
 ///
-/// `#[allow(dead_code)]` — batch 65 lands the pass; batches 66-68
-/// wire it into `SuspendSite::LocalDriverAt` resolution + the
-/// multi-consumer bail. `cargo test` witnesses in
-/// `wit_import_consumers_tests` (below) exercise the function under
-/// the test profile, so the annotation targets `cargo build` only.
-#[allow(dead_code)]
+/// Batch 66 (PR 4 Phase B+D) wires this pass into
+/// `emit_transpile_instantiate` via [`resolve_wit_suspend_site`] — the
+/// batch-65 `#[allow(dead_code)]` annotation is removed. Batches 67-68
+/// consume the same map for the `_drivers[i]` façade rewrite and the
+/// multi-consumer fail-loud bail respectively.
 fn populate_wit_import_consumers(
     wiring: &Wiring,
 ) -> BTreeMap<(String, String), BTreeSet<(Vec<u32>, u32)>> {
@@ -4137,6 +4136,123 @@ fn populate_wit_import_consumers(
         }
     }
     out
+}
+
+/// Batch 66 (PR 4 Phase B+D) — resolve a WIT surface `(ns, fn_name)`
+/// to the [`SuspendSite`] the wrap site should emit for.
+///
+/// Consults the batch-65 [`populate_wit_import_consumers`] inverse map:
+///
+///   * exactly one consuming core-instance ⇒
+///     [`SuspendSite::PerInstanceDriver`] carrying its **global** ci
+///     index (resolved via [`Wiring::global_ci`]). Batch 67 will
+///     rewrite the emit to `_drivers[<ci_idx>].suspend(...)`; for
+///     batch 66 the emitted text is byte-identical to
+///     [`SuspendSite::LocalDriver`] (`_driver.suspend(...)`).
+///   * zero consumers OR the `global_ci` lookup fails ⇒
+///     [`SuspendSite::LocalDriver`] fallback. Zero-consumer case
+///     shouldn't happen for a `--async-imports`-matched surface
+///     (that surface must be reached from at least one core-module
+///     import) — hence the `debug_assert!`. Preserving byte-identity
+///     is the load-bearing safety net; batch 68 (Phase E) upgrades
+///     the no-consumer path to a `bail!`.
+///   * two-or-more consumers ⇒ [`SuspendSite::LocalDriver`] fallback
+///     for now. The multi-instance bail at
+///     `emit_transpile_instantiate` still fires under the current
+///     fixture corpus, so this arm is unreachable in practice; batch
+///     68 (Phase E) replaces it with the D1 fail-loud bail.
+fn resolve_wit_suspend_site(
+    wiring: &Wiring,
+    consumers: &BTreeMap<(String, String), BTreeSet<(Vec<u32>, u32)>>,
+    ns: &str,
+    fn_name: &str,
+) -> SuspendSite {
+    let key = (ns.to_string(), fn_name.to_string());
+    let Some(set) = consumers.get(&key) else {
+        // No entry — fall through to LocalDriver. For a
+        // `--async-imports`-matched surface this is unexpected;
+        // debug_assert catches it in test builds without breaking
+        // release-mode emit (still byte-identical since LocalDriver
+        // and PerInstanceDriver produce the same text in batch 66).
+        return SuspendSite::LocalDriver;
+    };
+    if set.len() != 1 {
+        // Multi-consumer — batch 68 upgrades to a `bail!` per D1.
+        // The multi-instance bail at `emit_transpile_instantiate:5591`
+        // still prevents this path under the current corpus.
+        return SuspendSite::LocalDriver;
+    }
+    let (scope, local_ci) = set.iter().next().unwrap();
+    match wiring.global_ci(scope, *local_ci) {
+        Ok(g) => SuspendSite::PerInstanceDriver { ci_idx: g },
+        Err(_) => {
+            debug_assert!(
+                false,
+                "populate_wit_import_consumers surfaced a (scope, local_ci) \
+                 with no global_ci mapping — wiring internal disagreement"
+            );
+            SuspendSite::LocalDriver
+        }
+    }
+}
+
+/// Batch 66 — resource-level representative probe for the
+/// `emit_imported_resource_binds` call site.
+///
+/// `emit_imported_resource_binds` emits several `suspending_wrap`
+/// calls internally (one per constructor / method / static), all
+/// sharing the single [`SuspendSite`] passed to the call. Different
+/// ops of the same resource *could* in principle be consumed by
+/// different core-instances — but under the current single-instance-
+/// only fixture corpus every op resolves to the same primary. This
+/// helper picks a representative op's WIT surface and consults
+/// [`resolve_wit_suspend_site`]; the result is byte-identical to
+/// [`SuspendSite::LocalDriver`] in batch 66 (both variants emit
+/// `_driver.suspend(...)`), so a mis-picked representative cannot
+/// change emit text. Batch 67 (Phase C) will thread a per-op
+/// resolver into `emit_imported_resource_binds` if divergence turns
+/// out to matter for real fixtures once the multi-instance bail
+/// lifts.
+///
+/// Probe order:
+///   1. `[constructor]<wit_name>`
+///   2. first `[method]<wit_name>.<short>`
+///   3. first `[static]<wit_name>.<short>`
+///   4. otherwise fall through to [`SuspendSite::LocalDriver`].
+fn resolve_resource_suspend_site(
+    wiring: &Wiring,
+    consumers: &BTreeMap<(String, String), BTreeSet<(Vec<u32>, u32)>>,
+    ns: &str,
+    r: &crate::emit::ResourceInfo<'_>,
+) -> SuspendSite {
+    let probe_short = |full: &str| -> String {
+        match full.rfind('.') {
+            Some(i) => full[i + 1..].to_string(),
+            None => full.to_string(),
+        }
+    };
+    if r.constructor.is_some() {
+        let core = format!("[constructor]{}", r.wit_name);
+        let site = resolve_wit_suspend_site(wiring, consumers, ns, &core);
+        if matches!(site, SuspendSite::PerInstanceDriver { .. }) {
+            return site;
+        }
+    }
+    if let Some(m) = r.methods.first() {
+        let core = format!("[method]{}.{}", r.wit_name, probe_short(&m.name));
+        let site = resolve_wit_suspend_site(wiring, consumers, ns, &core);
+        if matches!(site, SuspendSite::PerInstanceDriver { .. }) {
+            return site;
+        }
+    }
+    if let Some(s) = r.statics.first() {
+        let core = format!("[static]{}.{}", r.wit_name, probe_short(&s.name));
+        let site = resolve_wit_suspend_site(wiring, consumers, ns, &core);
+        if matches!(site, SuspendSite::PerInstanceDriver { .. }) {
+            return site;
+        }
+    }
+    SuspendSite::LocalDriver
 }
 
 /// Re-parse a core module's top-level ImportSection and return a
@@ -5654,6 +5770,20 @@ fn emit_transpile_instantiate(
 
     writeln!(out, "    const _wasmImports = {{}};")?;
 
+    // Batch 66 (PR 4 Phase B+D) — build the batch-65 inverse map once.
+    // Each of the 7 wrap sites in this function (and its
+    // `emit_scoped_bag_wrapper` descendants) resolves the consuming
+    // core-instance for its WIT surface via [`resolve_wit_suspend_site`]
+    // and emits [`SuspendSite::PerInstanceDriver`] carrying the
+    // consumer's global ci index. Batch 66 keeps the emit
+    // byte-identical (the enum arm renders the same
+    // `_driver.suspend(...)` text as [`SuspendSite::LocalDriver`]); the
+    // consumer index is carried on the variant so batch 67 (Phase C)
+    // can rewrite the arm to `_drivers[<ci_idx>].suspend(...)` alongside
+    // the `_drivers` array + `const _driver = _drivers[<primary>];`
+    // alias line without touching the wrap-site call graph again.
+    let wit_import_consumers = populate_wit_import_consumers(wiring);
+
     // Host-facing trampoline bag. In Phase 2e the top-level WIT
     // surface is still the only host boundary — every nested-component
     // import is either (a) wired to a top-level import via
@@ -5665,10 +5795,11 @@ fn emit_transpile_instantiate(
         let src_lookup = format!("imports[{}]", js_string(name));
         let jspi = ctx.options.async_imports.matches("$root", name);
         let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-        // PR3.5a Open Q #1 — route wrap sites through the per-instance
-        // `_driver.suspend(...)` façade (declared above) so JSPI and
-        // Asyncify share one call shape at the wasm import boundary.
-        let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
+        // Batch 66 — resolve via the batch-65 inverse map. Byte-
+        // identical to `SuspendSite::LocalDriver` for now (same emit
+        // text); the resolved `ci_idx` gets consumed by batch 67.
+        let site = resolve_wit_suspend_site(wiring, &wit_import_consumers, "$root", name);
+        let (open, close) = suspending_wrap(jspi, site);
         writeln!(
             out,
             "    _wasmImports[\"$root\"][{}] = {open}{prefix}(...args) => {{",
@@ -5687,9 +5818,10 @@ fn emit_transpile_instantiate(
             );
             let jspi = ctx.options.async_imports.matches(&g.ns, fname);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-            // PR3.5a Open Q #1 — same LocalDriver route as the $root
+            // Batch 66 — same batch-65-map lookup as the $root
             // freestanding-import wrap site above.
-            let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
+            let site = resolve_wit_suspend_site(wiring, &wit_import_consumers, &g.ns, fname);
+            let (open, close) = suspending_wrap(jspi, site);
             writeln!(
                 out,
                 "    _wasmImports[{}][{}] = {open}{prefix}(...args) => {{",
@@ -5703,16 +5835,30 @@ fn emit_transpile_instantiate(
         for rid in &g.resources {
             if let Some(r) = ctx.resource_for(*rid) {
                 if !r.exported {
-                    // PR3.5a Open Q #1 — flip transpile-role resource-bind
-                    // wrap sites to the per-instance `_driver.suspend(...)`
-                    // façade. The `_driver` local declared at the top of
-                    // `instantiate()` is in scope for every closure
-                    // `emit_imported_resource_binds` emits.
+                    // Batch 66 — resource-level probe. `emit_imported_
+                    // resource_binds` emits several `suspending_wrap`
+                    // calls internally (constructor + methods +
+                    // statics), all sharing the passed-in `site`. The
+                    // probe picks a representative WIT surface for the
+                    // resource (constructor if present, else first
+                    // method, else first static) and resolves via the
+                    // batch-65 map. Byte-identical to
+                    // `SuspendSite::LocalDriver` for now regardless of
+                    // which representative wins; batch 67 (Phase C)
+                    // will thread a per-op resolver into
+                    // `emit_imported_resource_binds` if per-op
+                    // divergence turns out to matter for real fixtures.
+                    let site = resolve_resource_suspend_site(
+                        wiring,
+                        &wit_import_consumers,
+                        &g.ns,
+                        r,
+                    );
                     emit_imported_resource_binds(
                         ctx,
                         r,
                         "imports",
-                        SuspendSite::LocalDriver,
+                        site,
                         out,
                     )?;
                 }
@@ -5782,7 +5928,17 @@ fn emit_transpile_instantiate(
         let scope = wiring.scope(scope_path)?;
         let ci = &scope.core_instances[*local_idx as usize];
         let global = wiring.global_ci(scope_path, *local_idx)?;
-        emit_one_core_instance(ctx, tree, wiring, &scope_primaries, scope_path, global, ci, out)?;
+        emit_one_core_instance(
+            ctx,
+            tree,
+            wiring,
+            &scope_primaries,
+            &wit_import_consumers,
+            scope_path,
+            global,
+            ci,
+            out,
+        )?;
     }
 
     // Emit the per-scope memory+realloc registry AFTER all instances
@@ -6390,6 +6546,13 @@ fn resolve_import_ref<'a>(
 /// no ordering hazard).
 fn emit_scoped_bag_wrapper(
     ctx: &Ctx<'_>,
+    // Batch 66 (PR 4 Phase B+D) — batch-65 inverse map for the 4
+    // internal wrap sites (Func / ResourceCtor / ResourceMethod /
+    // ResourceStatic). Byte-identical to `SuspendSite::LocalDriver`
+    // in batch 66; batch 67 (Phase C) will rewrite the enum arm to
+    // emit `_drivers[<ci_idx>].suspend(...)`.
+    wiring: &Wiring,
+    wit_import_consumers: &BTreeMap<(String, String), BTreeSet<(Vec<u32>, u32)>>,
     scope_path: &[u32],
     bag_slot: &str,
     ns: &str,
@@ -6411,14 +6574,16 @@ fn emit_scoped_bag_wrapper(
         ImportRefKind::Func(f) => {
             let jspi = ctx.options.async_imports.matches(ns, name);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
-            // PR3.5a Open Q #1 — flip scoped-bag wrap sites to the
-            // per-instance `_driver.suspend(...)` façade. Unreachable
-            // in Step 1 (multi-instance components bail early at the
-            // top of `emit_transpile_instantiate` when
-            // `--async-imports` is non-empty), but keeping the shape
-            // consistent means PR 4's multi-instance driver map lands
-            // on a matching wrap-site surface.
-            let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
+            // Batch 66 (PR 4 Phase B+D) — resolve via the batch-65
+            // inverse map. Unreachable under the current single-
+            // instance-only fixture corpus (the multi-instance bail at
+            // `emit_transpile_instantiate` still fires), so the
+            // resolution is exercised only once Phase C lifts the bail;
+            // byte-identity holds regardless (both `LocalDriver` and
+            // `PerInstanceDriver` render `_driver.suspend(...)` in
+            // batch 66).
+            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, ns, name);
+            let (open, close) = suspending_wrap(jspi, site);
             let src_lookup = if ns == "$root" {
                 format!("imports[{}]", js_string(name))
             } else {
@@ -6448,8 +6613,12 @@ fn emit_scoped_bag_wrapper(
         }
         ImportRefKind::ResourceCtor(r) => {
             let jspi = ctx.options.async_imports.matches(ns, name);
-            // PR3.5a Open Q #1 — same LocalDriver flip as the Func arm.
-            let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
+            // Batch 66 — same batch-65-map lookup as the Func arm.
+            // `name` is already the canonical `[constructor]<wit_name>`
+            // core-name (see `resolve_import_ref`), so it lines up
+            // directly with the batch-65 map's `(ns, fn_name)` key.
+            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, ns, name);
+            let (open, close) = suspending_wrap(jspi, site);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
                 out,
@@ -6460,8 +6629,11 @@ fn emit_scoped_bag_wrapper(
         }
         ImportRefKind::ResourceMethod(r, m) => {
             let jspi = ctx.options.async_imports.matches(ns, name);
-            // PR3.5a Open Q #1 — same LocalDriver flip as the Func arm.
-            let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
+            // Batch 66 — same batch-65-map lookup as the Func arm.
+            // `name` is `[method]<wit_name>.<short>` and matches the
+            // batch-65 map's key directly.
+            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, ns, name);
+            let (open, close) = suspending_wrap(jspi, site);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
                 out,
@@ -6483,8 +6655,10 @@ fn emit_scoped_bag_wrapper(
         }
         ImportRefKind::ResourceStatic(r, s) => {
             let jspi = ctx.options.async_imports.matches(ns, name);
-            // PR3.5a Open Q #1 — same LocalDriver flip as the Func arm.
-            let (open, close) = suspending_wrap(jspi, SuspendSite::LocalDriver);
+            // Batch 66 — same batch-65-map lookup as the Func arm.
+            // `name` is `[static]<wit_name>.<short>`.
+            let site = resolve_wit_suspend_site(wiring, wit_import_consumers, ns, name);
+            let (open, close) = suspending_wrap(jspi, site);
             let prefix = if jspi { "async " } else { "" };
             writeln!(
                 out,
@@ -6524,6 +6698,11 @@ fn emit_one_core_instance(
     tree: &ComponentTree,
     wiring: &Wiring,
     scope_primaries: &HashMap<Vec<u32>, ScopePrimary>,
+    // Batch 66 (PR 4 Phase B+D) — batch-65 inverse map threaded from
+    // `emit_transpile_instantiate` for the 4 wrap sites inside
+    // `emit_scoped_bag_wrapper` (scoped-bag Func / ResourceCtor /
+    // ResourceMethod / ResourceStatic).
+    wit_import_consumers: &BTreeMap<(String, String), BTreeSet<(Vec<u32>, u32)>>,
     scope_path: &[u32],
     global_idx: u32,
     inst: &CoreInstanceWiring,
@@ -6635,6 +6814,8 @@ fn emit_one_core_instance(
                     if let Some((ns, name)) = parse_wasm_imports_ref(&value_expr) {
                         if emit_scoped_bag_wrapper(
                             ctx,
+                            wiring,
+                            wit_import_consumers,
                             scope_path,
                             &e.name,
                             &ns,
