@@ -119,17 +119,20 @@ work around by carrying `u32` handle-id proxies:
 matches the WIT `externref(option<u64>)` shape verbatim
 (externref isn't a resource type).
 
-## WIT tuples as named-field records
+## WIT tuples
 
-Standing modeling choice: `V128Payload {hi, lo}`,
-`ImportDescriptor {key, ty}`, `ExportDescriptor {name, ty}` are
-`#[derive(WitRecord)]` types where the WIT source shape is
-`tuple<A, B>`. Same wire outer shape as `Value::Record` (not
-`Value::Tuple`); named fields give better error diagnostics.
-Differential-oracle testing against a bindgen!-hosted
-`wasmcm:host/core-engine` would see this as a wire divergence.
-Reworking to true tuple shapes would need `#[host_iface]`
-classifier tuple support — a separate, small extension.
+Phase 6.12 Session 3d migrated the three tuple-shaped WIT types
+from `WitRecord`s to real Rust tuples so the wire matches WIT
+`Value::Tuple` exactly:
+
+- `V128Payload = (u64, u64)` — v128 hi/lo
+- `ImportDescriptor = (ImportKey, ExternalType)` — module imports
+- `ExportDescriptor = (String, ExternalType)` — module exports
+
+Consumers access fields via `.0` / `.1` — a minor ergonomic
+regression vs the previous named fields, but matches the WIT
+type-system semantics exactly. Wire-compatible with a bindgen!-
+hosted `wasmcm:host/core-engine`.
 
 ## Migration from `hosts/rust-cm`
 
@@ -165,3 +168,10 @@ cargo test -p wasmcm-cmhost-wasmos
   Coordinated wasmos extension: classifier `Custom` /
   `VecOfCustom` / `OptionCustom` paths reroute through
   `WitBridgeCtx` (strict superset of the pre-3c behavior).
+- **Phase 6.12 Session 3d** (2026-08-30) — WIT tuple modeling
+  polish. `V128Payload`, `ImportDescriptor`, `ExportDescriptor`
+  migrated from `WitRecord`s to real Rust tuples
+  (`type ImportDescriptor = (ImportKey, ExternalType)`); wire
+  now `Value::Tuple` instead of `Value::Record`. Matches WIT
+  type-system semantics; wire-compatible with a bindgen!-hosted
+  `wasmcm:host/core-engine`.

@@ -158,17 +158,18 @@ impl CoreEngineHost for FakeCoreHost {
     }
 
     async fn module_imports(&self, module: Resource<Module>) -> Vec<ImportDescriptor> {
-        // Return a rep-tagged descriptor so tests can assert rep round-trip.
-        vec![ImportDescriptor {
-            key: wasmcm_cmhost_wasmos::ImportKey {
+        // Session 3d — ImportDescriptor is now the real Rust tuple
+        // `(ImportKey, ExternalType)`. Constructed via `(k, v)`.
+        vec![(
+            wasmcm_cmhost_wasmos::ImportKey {
                 module: format!("env-{}", module.handle()),
                 name: "sum".into(),
             },
-            ty: ExternalType::Function(FuncType {
+            ExternalType::Function(FuncType {
                 params: vec![CoreValType::I32, CoreValType::I32],
                 results: vec![CoreValType::I32],
             }),
-        }]
+        )]
     }
 
     async fn module_exports(&self, _module: Resource<Module>) -> Vec<ExportDescriptor> {
@@ -468,10 +469,21 @@ async fn module_imports_returns_vec_of_import_descriptor() {
         .call(&mut ctx, "module-imports", vec![m])
         .await
         .expect("module-imports");
+    // Session 3d — ImportDescriptor is a real Rust tuple, so its
+    // wire shape is Value::Tuple(Value::Record for ImportKey,
+    // Value::Variant for ExternalType), not Value::Record like
+    // before. This test now proves the tuple wire shape.
     match &out[0] {
         Value::List(items) => {
             assert_eq!(items.len(), 1);
-            assert!(matches!(items[0], Value::Record(_)));
+            match &items[0] {
+                Value::Tuple(pair) => {
+                    assert_eq!(pair.len(), 2);
+                    assert!(matches!(pair[0], Value::Record(_))); // ImportKey
+                    assert!(matches!(pair[1], Value::Variant { .. })); // ExternalType
+                }
+                other => panic!("expected Tuple(ImportKey, ExternalType), got {other:?}"),
+            }
         }
         o => panic!("expected List, got {o:?}"),
     }

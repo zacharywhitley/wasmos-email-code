@@ -126,15 +126,17 @@ pub enum CoreValType {
     Externref,
 }
 
-/// WIT `tuple<u64, u64>` shape for a v128 payload — modeled as a
-/// named-field record for classifier compatibility.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, WitRecord)]
-pub struct V128Payload {
-    /// High 64 bits.
-    pub hi: u64,
-    /// Low 64 bits.
-    pub lo: u64,
-}
+/// WIT `tuple<u64, u64>` shape for a v128 payload — Phase 6.12
+/// Session 3d moved this from a `WitRecord` shape to a real Rust
+/// tuple so the wire matches WIT `Value::Tuple` instead of
+/// `Value::Record`. The Session 3b `impl<A: WitBridgeCtx, B:
+/// WitBridgeCtx> WitBridgeCtx for (A, B)` container impl makes
+/// tuple payloads inside `WitVariant` derives just work.
+///
+/// Constructor / field access: use `.0` for `hi`, `.1` for `lo`.
+/// This is a modest ergonomic regression vs the named fields, but
+/// matches the WIT type-system semantics exactly.
+pub type V128Payload = (u64, u64);
 
 /// Reference-typed slot payload — matches `core-engine.core-value`
 /// (7 arms). After Phase 6.12 Session 3c, `funcref` carries an
@@ -343,24 +345,19 @@ pub struct ExternImport {
 }
 
 /// WIT `tuple<import-key, external-type>` shape for
-/// `module-imports` — modeled as a named-field record for
-/// classifier compatibility (see module docs).
-#[derive(Debug, Clone, PartialEq, WitRecord)]
-pub struct ImportDescriptor {
-    /// The two-level import identifier.
-    pub key: ImportKey,
-    /// The item's external type.
-    pub ty: ExternalType,
-}
+/// `module-imports`. Phase 6.12 Session 3d — moved from a
+/// `WitRecord` to a real Rust tuple so the wire matches WIT
+/// exactly (`Value::Tuple`, not `Value::Record`).
+///
+/// Field access: `.0` for the key, `.1` for the external type.
+pub type ImportDescriptor = (ImportKey, ExternalType);
 
 /// WIT `tuple<string, external-type>` shape for `module-exports`.
-#[derive(Debug, Clone, PartialEq, WitRecord)]
-pub struct ExportDescriptor {
-    /// The export name.
-    pub name: String,
-    /// The item's external type.
-    pub ty: ExternalType,
-}
+/// Same Session 3d treatment as [`ImportDescriptor`].
+///
+/// Field access: `.0` for the export name, `.1` for the external
+/// type.
+pub type ExportDescriptor = (String, ExternalType);
 
 // ─── Engine capabilities ─────────────────────────────────────────
 
@@ -1120,12 +1117,20 @@ mod tests {
     }
 
     #[test]
-    fn core_value_v128_round_trips_via_wit_record_payload() {
-        // Session 3c — CoreValue is #[wit_ctx]-only; round-trip
-        // goes through ctx.
-        let v = CoreValue::V128(V128Payload { hi: 0xDEADBEEFu64, lo: 0xCAFEBABEu64 });
+    fn core_value_v128_round_trips_via_tuple_payload() {
+        // Session 3d — V128Payload is now the real Rust tuple
+        // `(u64, u64)`; wire is Value::Tuple, not Value::Record.
+        let v = CoreValue::V128((0xDEADBEEFu64, 0xCAFEBABEu64));
         let mut ctx = stub_ctx();
         let wire = v.clone().to_value_ctx(&mut ctx).unwrap();
+        // Verify the wire is a Value::Tuple (not Value::Record).
+        match &wire {
+            wasmos_runtime_api::Value::Variant { discriminant, payload: Some(boxed) } => {
+                assert_eq!(discriminant, "v128");
+                assert!(matches!(boxed.as_ref(), wasmos_runtime_api::Value::Tuple(_)));
+            }
+            other => panic!("expected v128 Variant, got {other:?}"),
+        }
         assert_eq!(CoreValue::from_value_ctx(wire, &mut ctx).unwrap(), v);
     }
 
