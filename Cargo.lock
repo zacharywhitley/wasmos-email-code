@@ -1435,7 +1435,7 @@ name = "datalink-contract"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "wasmos-runtime-api 0.1.0 (git+https://github.com/tegmentum/wasmos.git?rev=ea572b369ab09ff809f40c43bad7bb0a921ce8ac)",
+ "wasmos-runtime-api 0.1.0 (git+https://github.com/tegmentum/wasmos.git?rev=5802f73efe89a813d678e5848367e505b9e24832)",
 ]
 
 [[package]]
@@ -1559,7 +1559,7 @@ dependencies = [
  "hex",
  "sha2",
  "strum 0.26.3",
- "wasmos-runtime-api 0.1.0 (git+https://github.com/tegmentum/wasmos.git?rev=ea572b369ab09ff809f40c43bad7bb0a921ce8ac)",
+ "wasmos-runtime-api 0.1.0 (git+https://github.com/tegmentum/wasmos.git?rev=5802f73efe89a813d678e5848367e505b9e24832)",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
@@ -6074,13 +6074,13 @@ dependencies = [
 [[package]]
 name = "wasmos-runtime-api"
 version = "0.1.0"
-source = "git+https://github.com/tegmentum/wasmos.git?rev=ea572b369ab09ff809f40c43bad7bb0a921ce8ac#ea572b369ab09ff809f40c43bad7bb0a921ce8ac"
+source = "git+https://github.com/tegmentum/wasmos.git?rev=5802f73efe89a813d678e5848367e505b9e24832#5802f73efe89a813d678e5848367e505b9e24832"
 dependencies = [
  "async-trait",
  "bytes",
  "serde",
  "thiserror 2.0.20",
- "wasmos-runtime-api-macros 0.1.0 (git+https://github.com/tegmentum/wasmos.git?rev=ea572b369ab09ff809f40c43bad7bb0a921ce8ac)",
+ "wasmos-runtime-api-macros 0.1.0 (git+https://github.com/tegmentum/wasmos.git?rev=5802f73efe89a813d678e5848367e505b9e24832)",
 ]
 
 [[package]]
@@ -6095,7 +6095,7 @@ dependencies = [
 [[package]]
 name = "wasmos-runtime-api-macros"
 version = "0.1.0"
-source = "git+https://github.com/tegmentum/wasmos.git?rev=ea572b369ab09ff809f40c43bad7bb0a921ce8ac#ea572b369ab09ff809f40c43bad7bb0a921ce8ac"
+source = "git+https://github.com/tegmentum/wasmos.git?rev=5802f73efe89a813d678e5848367e505b9e24832#5802f73efe89a813d678e5848367e505b9e24832"
 dependencies = [
  "proc-macro2",
  "quote",

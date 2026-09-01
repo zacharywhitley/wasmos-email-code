@@ -9,6 +9,28 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.h.1 — Sync-bridge for consumer wasmtime linkers**
+(1 session, 2026-08-31): closed the wasmos side of the third
+outstanding item from Phase 6.2.d.2 — the shape of a
+consumer-migration path that swaps individual ducklink
+interfaces from wit-bindgen `add_to_linker` calls to
+wasmos-native `SyncHostCall` dispatch. Added
+`wasmos_runtime_wasmtime_v48::sync_bridge::install_stateless_
+host_call<S>(engine, linker, component, iface, handler)` — a
+sync `func_new`-based bridge for consumers whose wasmtime
+engine is SYNC and whose store data type is their OWN (not
+`AdapterHostState`), like ducklink's production loader. No
+resources yet (Session-N follow-up); any Resource<T> at wire
+time returns a clean error pointing at the resource-aware
+bridge. 6 unit tests green on the marshaller. The bridge is
+an intentional public wasmtime-type escape hatch, allowlisted
+in the ADR-0029 §27 API-scan test with a documented ADR
+reference. Design brief at
+`docs/design/runtime-abstraction/phase-6-2-h-production-load-wiring.md`
+covers architectural trade-offs (Options A/B/C), the resource-
+marshalling challenge, and the Session-2 plan (swap Lifecycle
+in ducklink production).
+
 **Phase 6.2.g — Ducklink stateful integration test harness**
 (1 session, 2026-08-31): closed the second outstanding item
 from the Phase 6.2.d.2 closeout — the shared test fixture that
