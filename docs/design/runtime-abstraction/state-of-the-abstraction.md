@@ -9,6 +9,38 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.i — Guest-export migration COMPLETE: 68/68**
+(2 extended sessions, 2026-08-31): full Option A guest-export
+migration done. ZERO wit-bindgen `.call_XXX(...)` invocations
+remain in ducklink-runtime's `extension.rs`. Every callsite
+dispatches through `sync_export_bridge::call_export` with
+wasmos Value marshalling. Session 2 (this update) built the
+comprehensive `crate::export_marshal` module — full Duckvalue
+(25 arms both directions), Logicaltype (25 arms), Columndef,
+ScanRequest/ScanFilter/CompareOp, and finally Colvec + Column
+(27 arms) — then bulk-migrated the remaining 56 callsites in
+6 sub-slices grouped by dispatcher module:
+copy-dispatch (6), storage-write CRUD (7 including
+create_table), storage-dispatch (7 more), table-stream (4),
+aggregate-incr (4), secret-dispatch (1), parser + optimizer
+(2 — deprecated but still callable), plus the 5 Colvec-
+carrying callback-dispatch methods (scalar_batch,
+scalar_batch_col, aggregate, aggregate_col, cast) as the
+final slice. `bindings: DuckdbExtension` field in
+ExtensionInstance can retire in a follow-up cleanup —
+nothing dispatches through it anymore; leaving alive so
+downstream call sites can still reach type re-exports
+(FileInfo, TableOpenResult, CopyFromBindResult, LogEntry,
+IndexHit, FilterOp, TableFilter, ParseOutcome, etc.).
+
+47/47 ducklink-runtime lib tests pass through the migrated
+paths, including the Phase 6.2.h.8 end-to-end pintest_a
+load test which now exercises the migrated call_load path.
+
+Ducklink commit sequence: `d24bdef` (i.3), `57e02ac` (i.4),
+`2022269` (i.5), `1440069` (i.6), `6b6f013` + `5448b88` +
+`19ace0b` + `5b7c04e` (i.7 sub-slices).
+
 **Phase 6.2.i — Guest-export migration arc, 12/68 migrated**
 (1 extended session, 2026-08-31): first significant progress on
 the Option A grand finale.
