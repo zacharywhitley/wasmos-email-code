@@ -201,4 +201,14 @@ where
         }
         f(&mut dest[start..end])
     }
+
+    /// ADR-0029 Phase 6.9.d Session 4 — see the v48 sibling in
+    /// `wasmos-runtime-wasmtime-v48::core_import_ctx`. Expose the
+    /// wasmtime `Store<T>` data as `&mut dyn Any + Send` so
+    /// wasmos-native core-import handlers dispatched through
+    /// [`crate::core_import_bridge::install_core_imports`] can
+    /// reach the consumer's per-actor state.
+    fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
+        Some(self.caller.data_mut() as &mut (dyn std::any::Any + Send))
+    }
 }

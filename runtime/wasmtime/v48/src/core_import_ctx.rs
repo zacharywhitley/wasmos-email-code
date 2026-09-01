@@ -201,4 +201,20 @@ where
         }
         f(&mut dest[start..end])
     }
+
+    /// ADR-0029 Phase 6.9.d Session 4 — expose the wasmtime
+    /// `Store<T>` data as `&mut dyn Any + Send` so wasmos-native
+    /// core-import handlers dispatched through
+    /// [`crate::core_import_bridge::install_core_imports`] can
+    /// reach the consumer's per-actor state (e.g. tvm-wasm's
+    /// `TvmHost` in girder's `RawTvmActorInstance`).
+    ///
+    /// `T` is the wasmtime `Store` data type at the consumer's
+    /// linker. The `Send + 'static` bounds on this impl already
+    /// give us everything `Any + Send` needs; the coercion is
+    /// unchecked because `Any` is auto-derived for any `'static`
+    /// type.
+    fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
+        Some(self.caller.data_mut() as &mut (dyn std::any::Any + Send))
+    }
 }

@@ -136,6 +136,44 @@ pub trait CoreImportCtxImpl: Send {
         len: u64,
         f: &mut dyn FnMut(&mut [u8]) -> RuntimeResult<()>,
     ) -> RuntimeResult<()>;
+
+    /// Return a type-erased mutable reference to the consumer's own
+    /// store data, if the adapter chose to expose it to the handler.
+    ///
+    /// ADR-0029 Phase 6.9.d Session 4 — the core-import sibling of
+    /// [`crate::HostCallCtxImpl::consumer_state`], added to close
+    /// the per-actor state gap for consumers migrating a
+    /// wasmtime-native raw core-imports linker to the wasmos
+    /// composite (tvm-wasm's `raw_linker.rs` → `raw_linker_wasmos.rs`
+    /// per-actor variant, and girder-wasmtime's
+    /// `RawTvmActorInstance` which follows).
+    ///
+    /// Populated by adapters that bridge a [`CoreImportFn`] into a
+    /// consumer's own wasmtime store — the bridge stashes
+    /// `&mut S` (where `S` is the consumer's store data type) into
+    /// this slot so a wasmos-native handler can operate on the
+    /// store's state without holding its own `Arc<Mutex<...>>` clone.
+    ///
+    /// ## Retrieval
+    ///
+    /// Consumers call [`CoreImportContext::consumer_state`] with a
+    /// concrete type parameter; that method does the `downcast_mut`
+    /// against this slot. The concrete-type API is safer than
+    /// downcasting on the raw `dyn Any` here.
+    ///
+    /// ## Default
+    ///
+    /// Returns `None`. The wasmos adapter's own `Runtime` path
+    /// (which owns its store data internally) has no separate
+    /// consumer state to expose; the consumer-migration bridge in
+    /// `wasmos-runtime-wasmtime-v48::core_import_bridge` is the
+    /// primary populator.
+    ///
+    /// Backward-compatible: default returns `None` so every existing
+    /// [`CoreImportCtxImpl`] compiles unchanged.
+    fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
+        None
+    }
 }
 
 /// Consumer-facing wrapper around [`CoreImportCtxImpl`] — mirrors
@@ -223,6 +261,52 @@ impl<'a> CoreImportContext<'a> {
         f: &mut dyn FnMut(&mut [u8]) -> RuntimeResult<()>,
     ) -> RuntimeResult<()> {
         self.inner.with_guest_memory_mut(name, offset, len, f)
+    }
+
+    /// ADR-0029 Phase 6.9.d Session 4 — recover the consumer's own
+    /// store data as `&mut T`, if the adapter populated the
+    /// consumer-state slot.
+    ///
+    /// Returns `None` when:
+    /// - The adapter didn't populate the slot (default for
+    ///   [`CoreImportCtxImpl::consumer_state`] is `None` — the
+    ///   wasmos adapter's own `Runtime` path doesn't expose
+    ///   consumer state because its store data is the adapter's
+    ///   own internal state, not the consumer's).
+    /// - The slot IS populated but with a different concrete type
+    ///   than `T` — the downcast fails and this returns `None`.
+    ///
+    /// ## Primary populator
+    ///
+    /// `wasmos-runtime-wasmtime-v48::core_import_bridge::
+    /// install_core_imports` (and its edge sibling) populate this
+    /// slot with `&mut S` where `S` is the wasmtime `Store<S>`
+    /// data type on the consumer side. A wasmos-native core-import
+    /// handler bridged into a consumer's own wasmtime linker pulls
+    /// its state via `ctx.consumer_state::<S>()` rather than
+    /// closing an `Arc` clone at register time — matches the
+    /// store's actual state, no coherence gap.
+    ///
+    /// Consumer example (tvm-wasm per-actor raw_linker_wasmos
+    /// pattern that unblocks girder's `RawTvmActorInstance`):
+    ///
+    /// ```rust,ignore
+    /// // Registered on a CoreImports composite; adapter dispatches
+    /// // it against a wasmtime Linker<TvmHost> that carries the
+    /// // per-actor TvmHost in its store data.
+    /// async fn alloc(
+    ///     &self,
+    ///     ctx: &mut CoreImportContext<'_>,
+    ///     args: Vec<CoreValue>,
+    /// ) -> RuntimeResult<Vec<CoreValue>> {
+    ///     let host = ctx.consumer_state::<TvmHost>().ok_or_else(|| {
+    ///         RuntimeError::msg("raw_linker_wasmos: no TvmHost in ctx")
+    ///     })?;
+    ///     // ... use host.directory.alloc(...), etc.
+    /// }
+    /// ```
+    pub fn consumer_state<T: 'static>(&mut self) -> Option<&mut T> {
+        self.inner.consumer_state()?.downcast_mut::<T>()
     }
 }
 
