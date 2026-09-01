@@ -48,7 +48,15 @@ fn edge_adapter_src() -> PathBuf {
 ///   (Option A in the Phase 6.2.h design brief). Retires when the
 ///   full-Runtime migration lands. See
 ///   `docs/design/runtime-abstraction/phase-6-2-h-production-load-wiring.md`.
-const V48_ADAPTER_ESCAPE_HATCH_FILES: &[&str] = &["sync_bridge.rs"];
+/// - `sync_bridge_resource.rs` — Phase 6.2.h.4 resource-aware sibling
+///   of `sync_bridge.rs`. Same consumer-migration purpose; adds
+///   `Resource<T>` marshalling via `ResourceDynamic::new_own(rep, ty)`
+///   so an interface like `duckdb:extension/file-lock` (with a
+///   `lock-handle` resource) can migrate off wit-bindgen's
+///   `add_to_linker`. Same public-API-leak justification as the
+///   stateless sibling; see the same design doc.
+const V48_ADAPTER_ESCAPE_HATCH_FILES: &[&str] =
+    &["sync_bridge.rs", "sync_bridge_resource.rs"];
 
 #[test]
 fn v48_adapter_pub_api_has_zero_wasmtime_types() {

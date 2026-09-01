@@ -49,6 +49,7 @@ mod preemption;
 mod runtime;
 mod shared_memory;
 pub mod sync_bridge;
+pub mod sync_bridge_resource;
 mod value;
 
 pub use runtime::WasmtimeV48Runtime;

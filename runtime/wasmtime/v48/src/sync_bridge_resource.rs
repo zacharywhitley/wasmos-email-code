@@ -1,0 +1,525 @@
+//! ADR-0029 Phase 6.2.h.4 — resource-aware sync bridge from
+//! `SyncHostCall` handlers into a consumer's own
+//! `wasmtime::component::Linker<S>` on a sync engine.
+//!
+//! Sibling of [`crate::sync_bridge::install_stateless_host_call`]: same
+//! consumer-migration purpose, but supports interfaces that carry
+//! `Resource<T>` in method signatures.
+//!
+//! ## Design pivot from the wasmos internal adapter
+//!
+//! The adapter's own [`crate::host_imports::wire_host_imports`] uses a
+//! per-store [`crate::host_state::AdapterHostState::resources`] map to
+//! round-trip `ResourceAny` instances between wasmtime and wasmos —
+//! `new_host_resource` calls `try_into_resource_any(store)` and stashes
+//! the returned handle; `resource_rep` looks it back up.
+//!
+//! This bridge takes a simpler route: since the wasmos `SyncHostCall`
+//! surface treats `Resource<T>` as a bare u32 rep (via
+//! [`wasmos_runtime_api::Resource::handle`] and
+//! [`wasmos_runtime_api::Resource::from_raw`]), we don't need
+//! per-store identity preservation of `ResourceAny` instances. Instead:
+//!
+//! - **Lower** (host → guest): `Value::Resource { handle_id }` encodes
+//!   the rep directly in `handle_id as u32`. The bridge constructs a
+//!   fresh `ResourceDynamic::new_own(rep, ty_disc)` and
+//!   `try_into_resource_any(store)` per lower — the ownership handoff
+//!   goes cleanly through wasmtime's canonical ABI and the guest sees
+//!   a normal `Resource<T>`.
+//!
+//! - **Lift** (guest → host): `Val::Resource(ra)` becomes
+//!   `ra.try_into_resource_dynamic(store)?.rep()`, encoded back as
+//!   `Value::Resource { handle_id: rep as u64 }`.
+//!
+//! - **Type discriminant**: each `(iface, resource)` pair gets a unique
+//!   32-bit discriminant from a per-invocation counter, registered with
+//!   `linker_iface.resource(name, ResourceType::host_dynamic(N), dtor)`
+//!   at wire time and baked into the method closures via a shared
+//!   `Arc<HashMap<String, u32>>`. The discriminant only needs identity
+//!   within one Linker's registrations — a per-invocation counter is
+//!   sufficient.
+//!
+//! - **Destructor**: registered against the resource type dispatches to
+//!   [`wasmos_runtime_api::SyncHostCall::on_resource_drop`] — the Phase
+//!   6.2.f hook. Consumer's `#[method("[resource-drop]xxx")]` handler
+//!   fires on scope-exit via the same routing the async wire_host_
+//!   imports uses.
+//!
+//! ## What this doesn't do (yet)
+//!
+//! - Nested resources inside records / variants: the marshallers walk
+//!   containers recursively, so a `record { r: resource<t> }` return
+//!   works. `list<resource<t>>` works.
+//!   `option<record { r: resource<t> }>` works. Anything the underlying
+//!   `Value` tree can carry, the marshaler carries.
+//! - `Stream<T>` / `Future<T>` / `ErrorContext`: still error cleanly at
+//!   lift/lower time. Consumers wanting those wait for the async-runtime
+//!   bridge.
+//!
+//! ## Public-API implications
+//!
+//! Same escape-hatch status as `sync_bridge.rs` — this file exposes
+//! wasmtime types in its public API by design. Documented in the
+//! ADR-0029 §27 scan test's `V48_ADAPTER_ESCAPE_HATCH_FILES` allowlist.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+use wasmos_runtime_api::{
+    HostCallContext, HostCallCtxImpl, RuntimeError, RuntimeResult, SyncHostCall, Value,
+};
+use wasmtime::component::{
+    types::ComponentItem, Component, Linker, ResourceAny, ResourceDynamic, ResourceType, Val,
+};
+use wasmtime::AsContextMut;
+
+use crate::error::instantiation;
+
+/// Fixed sentinel store_id for `Value::Resource` handles that live
+/// inside this bridge's dispatch. The stateless-no-resource sibling
+/// uses a different fake ctx that errors on resources; this bridge
+/// hands out real values whose `handle_id` IS the rep.
+const BRIDGE_STORE_ID: u64 = 0xB61D6E00u64; // 'BRIDGE00' — arbitrary marker
+
+/// Per-invocation counter for host-dynamic resource discriminants. The
+/// discriminant only needs identity within one Linker's registration
+/// set, so a monotonic counter is sufficient. Never wraps in practice
+/// (2^32 registrations per process, a bridge invocation registers a
+/// handful of resources).
+static NEXT_RESOURCE_DISCRIMINANT: AtomicU32 = AtomicU32::new(0);
+
+/// Wire a wasmos [`SyncHostCall`] handler into a consumer's own
+/// `wasmtime::component::Linker<S>`, supporting `Resource<T>` args and
+/// returns. This is the resource-aware sibling of
+/// [`crate::sync_bridge::install_stateless_host_call`].
+///
+/// ## Behaviour
+///
+/// - Iface not imported by `component`: **no-op**.
+/// - Each resource declared on the interface: registered via
+///   `linker_iface.resource(name, ResourceType::host_dynamic(N),
+///   destructor)` where the destructor calls
+///   `handler.on_resource_drop(ctx, name, rep)`.
+/// - Each method: registered via `linker_iface.func_new(...)` with a
+///   closure that lifts args (Val → Value, threading store for
+///   ResourceAny recovery), dispatches through `handler.call(...)`,
+///   and lowers the return (Value → Val, threading store for
+///   ResourceAny construction).
+///
+/// ## Cross-interface resource identity
+///
+/// Each `(iface, resource)` pair gets its OWN discriminant, so a
+/// component that imports two interfaces both declaring a `resource
+/// foo` gets distinct types — a `Resource<Foo>` from interface A can't
+/// be passed where interface B expects one. Matches
+/// `wire_host_imports` behaviour.
+pub fn install_host_call<S: Send + 'static>(
+    engine: &wasmtime::Engine,
+    linker: &mut Linker<S>,
+    component: &Component,
+    iface_name: &str,
+    handler: Arc<dyn SyncHostCall>,
+) -> RuntimeResult<()> {
+    let iface = match find_imported_interface(engine, component, iface_name) {
+        Some(inst) => inst,
+        None => return Ok(()),
+    };
+
+    let mut linker_iface = linker.instance(iface_name).map_err(instantiation)?;
+
+    // First pass: register resource types + capture their discriminants
+    // so the second pass (methods) can lift/lower via them.
+    let mut resource_discs: HashMap<String, u32> = HashMap::new();
+    for (item_name, item) in iface.exports(engine) {
+        if !matches!(item.ty, ComponentItem::Resource(_)) {
+            continue;
+        }
+        let disc = NEXT_RESOURCE_DISCRIMINANT.fetch_add(1, Ordering::Relaxed);
+        let ty = ResourceType::host_dynamic(disc);
+
+        let dtor_handler = Arc::clone(&handler);
+        let dtor_resource_name = item_name.to_string();
+        linker_iface
+            .resource(item_name, ty, move |_store, rep: u32| {
+                let mut stub = BridgeCtx;
+                let mut ctx = HostCallContext::new(&mut stub);
+                dtor_handler
+                    .on_resource_drop(&mut ctx, &dtor_resource_name, rep)
+                    .map_err(|e| {
+                        wasmtime::Error::msg(format!(
+                            "host drop handler for `{dtor_resource_name}` failed: {e}"
+                        ))
+                    })
+            })
+            .map_err(instantiation)?;
+        resource_discs.insert(item_name.to_string(), disc);
+    }
+    let resource_discs = Arc::new(resource_discs);
+
+    // Second pass: register methods.
+    for (method, method_extern) in iface.exports(engine) {
+        if matches!(method_extern.ty, ComponentItem::Resource(_)) {
+            continue;
+        }
+        if !matches!(method_extern.ty, ComponentItem::ComponentFunc(_)) {
+            continue;
+        }
+
+        let handler = Arc::clone(&handler);
+        let method_name = method.to_string();
+        let iface_name_owned = iface_name.to_string();
+        let discs = Arc::clone(&resource_discs);
+        // Per-method fallback discriminant: when a method's return is a
+        // Resource<T> and the classifier can't determine which
+        // resource-type by name (e.g. only one resource is declared on
+        // the interface), fall back to that single discriminant. For
+        // interfaces with a single resource — like file_lock's LockHandle
+        // — this covers the common case cleanly.
+        let sole_disc: Option<u32> = if discs.len() == 1 {
+            discs.values().next().copied()
+        } else {
+            None
+        };
+
+        linker_iface
+            .func_new(
+                &method_name.clone(),
+                move |mut store, _ty, wt_args: &[Val], wt_results: &mut [Val]| {
+                    let args: Vec<Value> = wt_args
+                        .iter()
+                        .map(|v| lift_val(v, store.as_context_mut()))
+                        .collect::<Result<_, _>>()
+                        .map_err(|e| {
+                            wasmtime::Error::msg(format!(
+                                "host arg marshalling failed for {}.{}: {e}",
+                                iface_name_owned, method_name
+                            ))
+                        })?;
+
+                    let mut stub = BridgeCtx;
+                    let mut ctx = HostCallContext::new(&mut stub);
+                    let out =
+                        handler.call(&mut ctx, &method_name, args).map_err(|e| {
+                            wasmtime::Error::msg(format!(
+                                "host handler for {}.{} failed: {e}",
+                                iface_name_owned, method_name
+                            ))
+                        })?;
+
+                    if out.len() != wt_results.len() {
+                        return Err(wasmtime::Error::msg(format!(
+                            "host handler for {}.{} returned {} values, component \
+                             expects {}",
+                            iface_name_owned,
+                            method_name,
+                            out.len(),
+                            wt_results.len()
+                        )));
+                    }
+                    for (i, v) in out.into_iter().enumerate() {
+                        wt_results[i] =
+                            lower_value(&v, store.as_context_mut(), sole_disc)
+                                .map_err(|e| {
+                                    wasmtime::Error::msg(format!(
+                                        "host return marshalling failed for {}.{}: {e}",
+                                        iface_name_owned, method_name
+                                    ))
+                                })?;
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(instantiation)?;
+    }
+
+    Ok(())
+}
+
+/// Find `iface_name` among `component`'s imports.
+fn find_imported_interface(
+    engine: &wasmtime::Engine,
+    component: &Component,
+    iface_name: &str,
+) -> Option<wasmtime::component::types::ComponentInstance> {
+    for (name, extern_item) in component.component_type().imports(engine) {
+        if name != iface_name {
+            continue;
+        }
+        if let ComponentItem::ComponentInstance(inst) = extern_item.ty {
+            return Some(inst);
+        }
+        return None;
+    }
+    None
+}
+
+/// Ctx for the resource-aware bridge. `new_host_resource` encodes the
+/// rep directly in `handle_id` (no per-store map needed); `resource_
+/// rep` extracts it back. `BRIDGE_STORE_ID` marker distinguishes bridge-
+/// minted resource values from anything else that might land in the
+/// same dispatch (shouldn't happen — the whole bridge is closed —
+/// but explicit is better than mystery bit patterns).
+struct BridgeCtx;
+
+impl HostCallCtxImpl for BridgeCtx {
+    fn new_host_resource(
+        &mut self,
+        _interface: &str,
+        _resource_name: &str,
+        rep: u32,
+    ) -> RuntimeResult<Value> {
+        // No per-store map — encode rep directly. The lower step
+        // (Value::Resource → Val::Resource(ResourceAny)) is where the
+        // wasmtime type identity gets attached, via the discriminant
+        // baked into the method's closure.
+        Ok(Value::Resource {
+            store_id: BRIDGE_STORE_ID,
+            handle_id: rep as u64,
+        })
+    }
+
+    fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
+        let Value::Resource { store_id, handle_id } = value else {
+            return Err(RuntimeError::msg(format!(
+                "bridge resource_rep: expected Value::Resource, got {value:?}"
+            )));
+        };
+        if *store_id != BRIDGE_STORE_ID {
+            return Err(RuntimeError::msg(format!(
+                "bridge resource_rep: cross-store Value::Resource (store_id={store_id:#x} \
+                 vs bridge marker {BRIDGE_STORE_ID:#x}). The wasmos-native handler is \
+                 receiving a Value::Resource from a different bridge or the wasmos \
+                 adapter's own path — this is a wiring bug."
+            )));
+        }
+        Ok(*handle_id as u32)
+    }
+}
+
+// ─── Lift: wasmtime Val → wasmos Value (resources supported) ──────
+
+fn lift_val<S: Send + 'static>(
+    v: &Val,
+    mut store: wasmtime::StoreContextMut<'_, S>,
+) -> RuntimeResult<Value> {
+    Ok(match v {
+        Val::Bool(b) => Value::Bool(*b),
+        Val::S8(n) => Value::S8(*n),
+        Val::S16(n) => Value::S16(*n),
+        Val::S32(n) => Value::S32(*n),
+        Val::S64(n) => Value::S64(*n),
+        Val::U8(n) => Value::U8(*n),
+        Val::U16(n) => Value::U16(*n),
+        Val::U32(n) => Value::U32(*n),
+        Val::U64(n) => Value::U64(*n),
+        Val::Float32(f) => Value::F32(*f),
+        Val::Float64(f) => Value::F64(*f),
+        Val::Char(c) => Value::Char(*c),
+        Val::String(s) => Value::String(s.clone()),
+        Val::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for it in items {
+                out.push(lift_val(it, store.as_context_mut())?);
+            }
+            Value::List(out)
+        }
+        Val::Record(fields) => {
+            let mut out = Vec::with_capacity(fields.len());
+            for (name, val) in fields {
+                out.push((name.clone(), lift_val(val, store.as_context_mut())?));
+            }
+            Value::Record(out)
+        }
+        Val::Tuple(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for it in items {
+                out.push(lift_val(it, store.as_context_mut())?);
+            }
+            Value::Tuple(out)
+        }
+        Val::Variant(disc, payload) => Value::Variant {
+            discriminant: disc.clone(),
+            payload: match payload.as_ref() {
+                Some(p) => Some(Box::new(lift_val(p, store.as_context_mut())?)),
+                None => None,
+            },
+        },
+        Val::Enum(disc) => Value::Enum(disc.clone()),
+        Val::Option(inner) => Value::Option(match inner.as_ref() {
+            Some(v) => Some(Box::new(lift_val(v, store.as_context_mut())?)),
+            None => None,
+        }),
+        Val::Result(inner) => Value::Result(match inner {
+            Ok(Some(v)) => Ok(Some(Box::new(lift_val(v, store.as_context_mut())?))),
+            Ok(None) => Ok(None),
+            Err(Some(v)) => Err(Some(Box::new(lift_val(v, store.as_context_mut())?))),
+            Err(None) => Err(None),
+        }),
+        Val::Flags(names) => Value::Flags(names.clone()),
+        Val::Resource(ra) => {
+            // Extract the rep by canonicalising to a ResourceDynamic
+            // in the store's frame. `try_into_resource_dynamic` returns
+            // the type + rep the guest last handed us.
+            let rd = ra.try_into_resource_dynamic(store.as_context_mut()).map_err(|e| {
+                RuntimeError::msg(format!(
+                    "bridge lift: try_into_resource_dynamic failed: {e}"
+                ))
+            })?;
+            Value::Resource {
+                store_id: BRIDGE_STORE_ID,
+                handle_id: rd.rep() as u64,
+            }
+        }
+        other => {
+            return Err(RuntimeError::msg(format!(
+                "resource-aware bridge cannot lift wasmtime Val variant {other:?}"
+            )));
+        }
+    })
+}
+
+// ─── Lower: wasmos Value → wasmtime Val (resources supported) ─────
+
+fn lower_value<S: Send + 'static>(
+    v: &Value,
+    mut store: wasmtime::StoreContextMut<'_, S>,
+    resource_disc: Option<u32>,
+) -> RuntimeResult<Val> {
+    Ok(match v {
+        Value::Unit => Val::Tuple(Vec::new()),
+        Value::Bool(b) => Val::Bool(*b),
+        Value::S8(n) => Val::S8(*n),
+        Value::S16(n) => Val::S16(*n),
+        Value::S32(n) => Val::S32(*n),
+        Value::S64(n) => Val::S64(*n),
+        Value::U8(n) => Val::U8(*n),
+        Value::U16(n) => Val::U16(*n),
+        Value::U32(n) => Val::U32(*n),
+        Value::U64(n) => Val::U64(*n),
+        Value::F32(f) => Val::Float32(*f),
+        Value::F64(f) => Val::Float64(*f),
+        Value::Char(c) => Val::Char(*c),
+        Value::String(s) => Val::String(s.clone()),
+        Value::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for it in items {
+                out.push(lower_value(it, store.as_context_mut(), resource_disc)?);
+            }
+            Val::List(out)
+        }
+        Value::Bytes(bytes) => {
+            let mut out = Vec::with_capacity(bytes.len());
+            for b in bytes.iter() {
+                out.push(Val::U8(*b));
+            }
+            Val::List(out)
+        }
+        Value::Record(fields) => {
+            let mut out = Vec::with_capacity(fields.len());
+            for (name, val) in fields {
+                out.push((name.clone(), lower_value(val, store.as_context_mut(), resource_disc)?));
+            }
+            Val::Record(out)
+        }
+        Value::Tuple(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for it in items {
+                out.push(lower_value(it, store.as_context_mut(), resource_disc)?);
+            }
+            Val::Tuple(out)
+        }
+        Value::Variant { discriminant, payload } => Val::Variant(
+            discriminant.clone(),
+            match payload {
+                Some(p) => Some(Box::new(lower_value(p, store.as_context_mut(), resource_disc)?)),
+                None => None,
+            },
+        ),
+        Value::Enum(disc) => Val::Enum(disc.clone()),
+        Value::Option(inner) => Val::Option(match inner {
+            Some(v) => Some(Box::new(lower_value(v, store.as_context_mut(), resource_disc)?)),
+            None => None,
+        }),
+        Value::Result(inner) => Val::Result(match inner {
+            Ok(Some(v)) => Ok(Some(Box::new(lower_value(v, store.as_context_mut(), resource_disc)?))),
+            Ok(None) => Ok(None),
+            Err(Some(v)) => Err(Some(Box::new(lower_value(v, store.as_context_mut(), resource_disc)?))),
+            Err(None) => Err(None),
+        }),
+        Value::Flags(names) => Val::Flags(names.clone()),
+        Value::Resource { store_id, handle_id } => {
+            if *store_id != BRIDGE_STORE_ID {
+                return Err(RuntimeError::msg(format!(
+                    "bridge lower: Value::Resource carries store_id {store_id:#x}, expected \
+                     bridge marker {BRIDGE_STORE_ID:#x}. The handler is returning a resource \
+                     from a different bridge or from the wasmos adapter — the bridge doesn't \
+                     canonicalise across bridges."
+                )));
+            }
+            let disc = resource_disc.ok_or_else(|| {
+                RuntimeError::msg(
+                    "bridge lower: handler returned Value::Resource but the method's \
+                     interface either declares no resources or declares more than one — \
+                     the bridge can't infer which resource type to use for this return. \
+                     Multi-resource interfaces need per-return-type discriminant classification \
+                     (Phase 6.2.h.5 follow-up); today the bridge supports at most one \
+                     resource type per interface for return values.",
+                )
+            })?;
+            let rd = ResourceDynamic::new_own(*handle_id as u32, disc);
+            let ra: ResourceAny =
+                rd.try_into_resource_any(store.as_context_mut()).map_err(|e| {
+                    RuntimeError::msg(format!(
+                        "bridge lower: try_into_resource_any failed: {e}"
+                    ))
+                })?;
+            Val::Resource(ra)
+        }
+        other => {
+            return Err(RuntimeError::msg(format!(
+                "resource-aware bridge cannot lower Value variant {other:?}"
+            )));
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_ctx_encodes_rep_in_handle_id() {
+        let mut c = BridgeCtx;
+        let mut ctx = HostCallContext::new(&mut c);
+        let v = ctx
+            .new_host_resource("duckdb:extension/file-lock", "lock-handle", 42)
+            .expect("new_host_resource");
+        match v {
+            Value::Resource { store_id, handle_id } => {
+                assert_eq!(store_id, BRIDGE_STORE_ID);
+                assert_eq!(handle_id, 42);
+            }
+            other => panic!("expected Value::Resource, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bridge_ctx_recovers_rep_from_handle_id() {
+        let mut c = BridgeCtx;
+        let mut ctx = HostCallContext::new(&mut c);
+        let v = Value::Resource { store_id: BRIDGE_STORE_ID, handle_id: 99 };
+        let rep = ctx.resource_rep(&v).expect("resource_rep");
+        assert_eq!(rep, 99);
+    }
+
+    #[test]
+    fn bridge_ctx_rejects_cross_bridge_resource() {
+        let mut c = BridgeCtx;
+        let mut ctx = HostCallContext::new(&mut c);
+        let v = Value::Resource { store_id: 0xDEAD_BEEFu64, handle_id: 0 };
+        let e = ctx.resource_rep(&v).expect_err("cross-bridge must error");
+        let msg = e.to_string();
+        assert!(msg.contains("cross-store"), "err: {msg}");
+    }
+}
