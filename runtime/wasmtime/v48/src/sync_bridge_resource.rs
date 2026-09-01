@@ -129,7 +129,11 @@ pub fn install_host_call<S: Send + 'static>(
     let mut linker_iface = linker.instance(iface_name).map_err(instantiation)?;
 
     // First pass: register resource types + capture their discriminants
-    // so the second pass (methods) can lift/lower via them.
+    // so the second pass (methods) can lower `Value::Resource` back to
+    // `Val::Resource` via the correct wasmtime discriminant. The
+    // name-based resolution (Phase 6.2.h.7) uses the ctx's name_map
+    // populated at mint time — no need to introspect the guest's
+    // ResourceType identity.
     let mut resource_discs: HashMap<String, u32> = HashMap::new();
     for (item_name, item) in iface.exports(engine) {
         if !matches!(item.ty, ComponentItem::Resource(_)) {
@@ -148,11 +152,9 @@ pub fn install_host_call<S: Send + 'static>(
                 // `&mut ExtensionStoreState` from ctx to release the
                 // handle's side-table entry against the actual store
                 // state.
-                let mut stub = BridgeCtx {
-                    consumer_state: Some(
-                        store.data_mut() as &mut (dyn std::any::Any + Send),
-                    ),
-                };
+                let mut stub = BridgeCtx::new(Some(
+                    store.data_mut() as &mut (dyn std::any::Any + Send),
+                ));
                 let mut ctx = HostCallContext::new(&mut stub);
                 dtor_handler
                     .on_resource_drop(&mut ctx, &dtor_resource_name, rep)
@@ -180,17 +182,6 @@ pub fn install_host_call<S: Send + 'static>(
         let method_name = method.to_string();
         let iface_name_owned = iface_name.to_string();
         let discs = Arc::clone(&resource_discs);
-        // Per-method fallback discriminant: when a method's return is a
-        // Resource<T> and the classifier can't determine which
-        // resource-type by name (e.g. only one resource is declared on
-        // the interface), fall back to that single discriminant. For
-        // interfaces with a single resource — like file_lock's LockHandle
-        // — this covers the common case cleanly.
-        let sole_disc: Option<u32> = if discs.len() == 1 {
-            discs.values().next().copied()
-        } else {
-            None
-        };
 
         linker_iface
             .func_new(
@@ -207,20 +198,26 @@ pub fn install_host_call<S: Send + 'static>(
                             ))
                         })?;
 
-                    // Phase 6.2.h.5 — populate consumer_state with a
-                    // pointer to the store's data. The bridged handler
-                    // pulls `ctx.consumer_state::<S>()` to reach the
-                    // same state the wit-bindgen Host impls operate on
-                    // — no coherence gap between the two paths, no
-                    // separate `Arc<Mutex<...>>` clone. Scoped so the
-                    // borrow drops before the lower pass reclaims the
-                    // store for `as_context_mut`.
+                    // Phase 6.2.h.5 + h.7 — populate consumer_state
+                    // with a pointer to the store's data (h.5), and
+                    // stash a fresh name-map (h.7) that the ctx
+                    // populates on each `new_host_resource` mint. The
+                    // lower pass consults the name-map to resolve
+                    // `Value::Resource { handle_id }` back to its
+                    // resource-name and thence to the correct
+                    // wasmtime discriminant — supports interfaces
+                    // that mint multiple distinct resource types
+                    // (Runtime's 5 XxxCallback constructors + the
+                    // 5-arm capability variant).
+                    //
+                    // Handler runs inside a block scope so its
+                    // borrow of `store.data_mut()` (via consumer_state)
+                    // drops before the lower pass reclaims the store
+                    // for `as_context_mut()`.
+                    let mut stub = BridgeCtx::new(Some(
+                        store.data_mut() as &mut (dyn std::any::Any + Send),
+                    ));
                     let out = {
-                        let mut stub = BridgeCtx {
-                            consumer_state: Some(
-                                store.data_mut() as &mut (dyn std::any::Any + Send),
-                            ),
-                        };
                         let mut ctx = HostCallContext::new(&mut stub);
                         handler.call(&mut ctx, &method_name, args).map_err(|e| {
                             wasmtime::Error::msg(format!(
@@ -229,6 +226,11 @@ pub fn install_host_call<S: Send + 'static>(
                             ))
                         })?
                     };
+                    // Move the name-map out of the ctx before dropping
+                    // consumer_state's borrow of the store; the lower
+                    // pass consults it below.
+                    let name_map = std::mem::take(&mut stub.name_map);
+                    drop(stub);
 
                     if out.len() != wt_results.len() {
                         return Err(wasmtime::Error::msg(format!(
@@ -242,7 +244,7 @@ pub fn install_host_call<S: Send + 'static>(
                     }
                     for (i, v) in out.into_iter().enumerate() {
                         wt_results[i] =
-                            lower_value(&v, store.as_context_mut(), sole_disc)
+                            lower_value(&v, store.as_context_mut(), &discs, &name_map)
                                 .map_err(|e| {
                                     wasmtime::Error::msg(format!(
                                         "host return marshalling failed for {}.{}: {e}",
@@ -277,12 +279,32 @@ fn find_imported_interface(
     None
 }
 
-/// Ctx for the resource-aware bridge. `new_host_resource` encodes the
-/// rep directly in `handle_id` (no per-store map needed); `resource_
-/// rep` extracts it back. `BRIDGE_STORE_ID` marker distinguishes bridge-
-/// minted resource values from anything else that might land in the
-/// same dispatch (shouldn't happen — the whole bridge is closed —
-/// but explicit is better than mystery bit patterns).
+/// Ctx for the resource-aware bridge.
+///
+/// - `new_host_resource` mints a fresh handle_id from a monotonic
+///   counter, records `(handle_id → resource_name)` in `name_map`,
+///   and encodes both the rep AND the handle_id in the returned
+///   `Value::Resource`. The lower pass consults `name_map` to
+///   recover the resource_name and thence the correct wasmtime
+///   discriminant — supports interfaces that mint multiple distinct
+///   resource types.
+/// - `resource_rep` extracts the rep from a bridge-shaped
+///   `Value::Resource`; the handle_id + name-map path lets the
+///   lower distinguish which resource type it is.
+/// - `BRIDGE_STORE_ID` marker distinguishes bridge-minted resource
+///   values from anything else that might land in the same
+///   dispatch (shouldn't happen — the whole bridge is closed —
+///   but explicit is better than mystery bit patterns).
+///
+/// ## Encoding
+///
+/// `handle_id: u64` — the high 32 bits are a per-dispatch monotonic
+/// counter (index into the ctx's `name_map` for looking up the
+/// resource name at lower time); the low 32 bits are the rep the
+/// handler passed. This lets `resource_rep` extract the rep with a
+/// simple `handle_id as u32` (matching the Phase 6.2.h.4 shape)
+/// while `lower_value` consults `name_map` via
+/// `(handle_id >> 32) as usize`.
 ///
 /// ## Phase 6.2.h.5 — consumer-state carry
 ///
@@ -291,29 +313,45 @@ fn find_imported_interface(
 /// resource-aware bridge populates this slot per-call so bridged
 /// wasmos-native handlers can pull `ctx.consumer_state::<S>()` and
 /// operate on the store's actual state instead of holding their own
-/// `Arc<Mutex<...>>` clone. Closes the state-coherence gap that
-/// deferred FileLock in Phase 6.2.h.4 Session 2.
+/// `Arc<Mutex<...>>` clone.
 struct BridgeCtx<'store> {
     /// `None` when the bridge doesn't have consumer state to expose
     /// (or the handler doesn't need it). `Some(&mut S as &mut dyn Any)`
     /// when populated by the per-call closure.
     consumer_state: Option<&'store mut (dyn std::any::Any + Send)>,
+    /// Per-dispatch (handle_id-index → resource_name) mapping,
+    /// populated by `new_host_resource`. `mem::take`-n out of the
+    /// ctx after `handler.call` returns; the lower pass consults it
+    /// to resolve `Value::Resource` back to its resource-name +
+    /// discriminant.
+    name_map: Vec<String>,
+}
+
+impl<'store> BridgeCtx<'store> {
+    fn new(consumer_state: Option<&'store mut (dyn std::any::Any + Send)>) -> Self {
+        Self { consumer_state, name_map: Vec::new() }
+    }
 }
 
 impl<'store> HostCallCtxImpl for BridgeCtx<'store> {
     fn new_host_resource(
         &mut self,
         _interface: &str,
-        _resource_name: &str,
+        resource_name: &str,
         rep: u32,
     ) -> RuntimeResult<Value> {
-        // No per-store map — encode rep directly. The lower step
-        // (Value::Resource → Val::Resource(ResourceAny)) is where the
-        // wasmtime type identity gets attached, via the discriminant
-        // baked into the method's closure.
+        // Assign a fresh name-index (also the mint counter). The
+        // encoding packs (name_index << 32) | rep into handle_id so
+        // resource_rep still returns `handle_id as u32 == rep`
+        // (backward-compatible with the Phase 6.2.h.4 encoding) and
+        // lower_value can recover the resource name via
+        // `name_map[(handle_id >> 32) as usize]`.
+        let name_index = self.name_map.len() as u64;
+        self.name_map.push(resource_name.to_string());
+        let handle_id = (name_index << 32) | (rep as u64);
         Ok(Value::Resource {
             store_id: BRIDGE_STORE_ID,
-            handle_id: rep as u64,
+            handle_id,
         })
     }
 
@@ -331,6 +369,10 @@ impl<'store> HostCallCtxImpl for BridgeCtx<'store> {
                  adapter's own path — this is a wiring bug."
             )));
         }
+        // Low 32 bits carry the rep; high 32 bits carry the name-index
+        // (may be zero on lift-path values that came from the guest
+        // without a name — that's fine, resource_rep doesn't need the
+        // name).
         Ok(*handle_id as u32)
     }
 
@@ -429,7 +471,8 @@ fn lift_val<S: Send + 'static>(
 fn lower_value<S: Send + 'static>(
     v: &Value,
     mut store: wasmtime::StoreContextMut<'_, S>,
-    resource_disc: Option<u32>,
+    resource_discs: &HashMap<String, u32>,
+    name_map: &[String],
 ) -> RuntimeResult<Val> {
     Ok(match v {
         Value::Unit => Val::Tuple(Vec::new()),
@@ -449,7 +492,7 @@ fn lower_value<S: Send + 'static>(
         Value::List(items) => {
             let mut out = Vec::with_capacity(items.len());
             for it in items {
-                out.push(lower_value(it, store.as_context_mut(), resource_disc)?);
+                out.push(lower_value(it, store.as_context_mut(), resource_discs, name_map)?);
             }
             Val::List(out)
         }
@@ -463,33 +506,33 @@ fn lower_value<S: Send + 'static>(
         Value::Record(fields) => {
             let mut out = Vec::with_capacity(fields.len());
             for (name, val) in fields {
-                out.push((name.clone(), lower_value(val, store.as_context_mut(), resource_disc)?));
+                out.push((name.clone(), lower_value(val, store.as_context_mut(), resource_discs, name_map)?));
             }
             Val::Record(out)
         }
         Value::Tuple(items) => {
             let mut out = Vec::with_capacity(items.len());
             for it in items {
-                out.push(lower_value(it, store.as_context_mut(), resource_disc)?);
+                out.push(lower_value(it, store.as_context_mut(), resource_discs, name_map)?);
             }
             Val::Tuple(out)
         }
         Value::Variant { discriminant, payload } => Val::Variant(
             discriminant.clone(),
             match payload {
-                Some(p) => Some(Box::new(lower_value(p, store.as_context_mut(), resource_disc)?)),
+                Some(p) => Some(Box::new(lower_value(p, store.as_context_mut(), resource_discs, name_map)?)),
                 None => None,
             },
         ),
         Value::Enum(disc) => Val::Enum(disc.clone()),
         Value::Option(inner) => Val::Option(match inner {
-            Some(v) => Some(Box::new(lower_value(v, store.as_context_mut(), resource_disc)?)),
+            Some(v) => Some(Box::new(lower_value(v, store.as_context_mut(), resource_discs, name_map)?)),
             None => None,
         }),
         Value::Result(inner) => Val::Result(match inner {
-            Ok(Some(v)) => Ok(Some(Box::new(lower_value(v, store.as_context_mut(), resource_disc)?))),
+            Ok(Some(v)) => Ok(Some(Box::new(lower_value(v, store.as_context_mut(), resource_discs, name_map)?))),
             Ok(None) => Ok(None),
-            Err(Some(v)) => Err(Some(Box::new(lower_value(v, store.as_context_mut(), resource_disc)?))),
+            Err(Some(v)) => Err(Some(Box::new(lower_value(v, store.as_context_mut(), resource_discs, name_map)?))),
             Err(None) => Err(None),
         }),
         Value::Flags(names) => Val::Flags(names.clone()),
@@ -502,21 +545,37 @@ fn lower_value<S: Send + 'static>(
                      canonicalise across bridges."
                 )));
             }
-            let disc = resource_disc.ok_or_else(|| {
-                RuntimeError::msg(
-                    "bridge lower: handler returned Value::Resource but the method's \
-                     interface either declares no resources or declares more than one — \
-                     the bridge can't infer which resource type to use for this return. \
-                     Multi-resource interfaces need per-return-type discriminant classification \
-                     (Phase 6.2.h.5 follow-up); today the bridge supports at most one \
-                     resource type per interface for return values.",
-                )
+            // Phase 6.2.h.7 — multi-resource classification. handle_id
+            // packs (name_index << 32) | rep. Extract both, resolve
+            // name via the ctx's name_map, then discriminant via the
+            // interface's resource_discs. Supports interfaces with
+            // multiple resource types (Runtime: 10 resources).
+            let name_index = (*handle_id >> 32) as usize;
+            let rep = *handle_id as u32;
+            let resource_name = name_map.get(name_index).ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "bridge lower: Value::Resource handle_id encodes name_index \
+                     {name_index} but the ctx's name_map has only {} entries. This \
+                     typically means the handler is returning a Value::Resource it \
+                     didn't mint via ctx.new_typed_resource / ctx.new_host_resource \
+                     — the bridge tracks resource-type identity through those mint \
+                     calls only.",
+                    name_map.len(),
+                ))
             })?;
-            let rd = ResourceDynamic::new_own(*handle_id as u32, disc);
+            let disc = resource_discs.get(resource_name).copied().ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "bridge lower: no discriminant registered for resource \
+                     {resource_name:?}. Registered: {:?}",
+                    resource_discs.keys().collect::<Vec<_>>()
+                ))
+            })?;
+            let rd = ResourceDynamic::new_own(rep, disc);
             let ra: ResourceAny =
                 rd.try_into_resource_any(store.as_context_mut()).map_err(|e| {
                     RuntimeError::msg(format!(
-                        "bridge lower: try_into_resource_any failed: {e}"
+                        "bridge lower: try_into_resource_any for {resource_name:?} \
+                         failed: {e}"
                     ))
                 })?;
             Val::Resource(ra)
@@ -534,8 +593,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bridge_ctx_encodes_rep_in_handle_id() {
-        let mut c = BridgeCtx { consumer_state: None };
+    fn bridge_ctx_encodes_rep_and_name_index_in_handle_id() {
+        // Phase 6.2.h.7 — handle_id packs (name_index << 32) | rep so
+        // multi-resource interfaces can resolve which resource type a
+        // returned Value::Resource belongs to via the ctx's name_map.
+        // resource_rep still recovers the rep with a simple truncation
+        // (backward-compat with the Phase 6.2.h.4 low-bits-only
+        // encoding).
+        let mut c = BridgeCtx::new(None);
         let mut ctx = HostCallContext::new(&mut c);
         let v = ctx
             .new_host_resource("duckdb:extension/file-lock", "lock-handle", 42)
@@ -543,19 +608,51 @@ mod tests {
         match v {
             Value::Resource { store_id, handle_id } => {
                 assert_eq!(store_id, BRIDGE_STORE_ID);
+                // First mint → name_index=0, rep=42 → handle_id=0x0000_0000_0000_002A.
                 assert_eq!(handle_id, 42);
+                assert_eq!((handle_id >> 32) as usize, 0);
+                assert_eq!(handle_id as u32, 42);
             }
             other => panic!("expected Value::Resource, got {other:?}"),
+        }
+        // Second mint advances the name_index; rep in low 32 stays
+        // recoverable, name_index in high 32 lets lower_value resolve
+        // the resource type via name_map[1].
+        let v2 = ctx
+            .new_host_resource("duckdb:extension/runtime", "scalar-callback", 7)
+            .expect("second mint");
+        match v2 {
+            Value::Resource { handle_id, .. } => {
+                assert_eq!((handle_id >> 32) as usize, 1);
+                assert_eq!(handle_id as u32, 7);
+            }
+            other => panic!("got {other:?}"),
         }
     }
 
     #[test]
     fn bridge_ctx_recovers_rep_from_handle_id() {
-        let mut c = BridgeCtx { consumer_state: None };
+        // Legacy shape (name_index=0, rep in low 32) still works —
+        // resource_rep returns handle_id as u32.
+        let mut c = BridgeCtx::new(None);
         let mut ctx = HostCallContext::new(&mut c);
         let v = Value::Resource { store_id: BRIDGE_STORE_ID, handle_id: 99 };
         let rep = ctx.resource_rep(&v).expect("resource_rep");
         assert_eq!(rep, 99);
+    }
+
+    #[test]
+    fn bridge_ctx_records_names_in_map_per_mint() {
+        // Phase 6.2.h.7 — the ctx records resource_name at each mint
+        // in `name_map`; the lower pass consults this to resolve
+        // which wasmtime discriminant to use per Value::Resource.
+        let mut c = BridgeCtx::new(None);
+        let mut ctx = HostCallContext::new(&mut c);
+        let _ = ctx.new_host_resource("iface", "callback-a", 1).unwrap();
+        let _ = ctx.new_host_resource("iface", "callback-b", 2).unwrap();
+        let _ = ctx.new_host_resource("iface", "callback-a", 3).unwrap();
+        drop(ctx);
+        assert_eq!(c.name_map, vec!["callback-a".to_string(), "callback-b".to_string(), "callback-a".to_string()]);
     }
 
     #[test]
@@ -568,9 +665,9 @@ mod tests {
             counter: u32,
         }
         let mut state = FakeStoreState { counter: 7 };
-        let mut c = BridgeCtx {
-            consumer_state: Some(&mut state as &mut (dyn std::any::Any + Send)),
-        };
+        let mut c = BridgeCtx::new(Some(
+            &mut state as &mut (dyn std::any::Any + Send),
+        ));
         let mut ctx = HostCallContext::new(&mut c);
 
         let recovered = ctx
@@ -593,14 +690,14 @@ mod tests {
         // The default construction (no consumer state) yields None
         // from HostCallContext::consumer_state — bridged handlers can
         // check + fall back / error cleanly.
-        let mut c = BridgeCtx { consumer_state: None };
+        let mut c = BridgeCtx::new(None);
         let mut ctx = HostCallContext::new(&mut c);
         assert!(ctx.consumer_state::<u32>().is_none());
     }
 
     #[test]
     fn bridge_ctx_rejects_cross_bridge_resource() {
-        let mut c = BridgeCtx { consumer_state: None };
+        let mut c = BridgeCtx::new(None);
         let mut ctx = HostCallContext::new(&mut c);
         let v = Value::Resource { store_id: 0xDEAD_BEEFu64, handle_id: 0 };
         let e = ctx.resource_rep(&v).expect_err("cross-bridge must error");
