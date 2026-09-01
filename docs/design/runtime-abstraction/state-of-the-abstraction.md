@@ -9,6 +9,43 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.l + 6.2.l' — Finish direct-continuation cleanups COMPLETE**
+(1 session, 2026-09-01, ducklink `f727fb44`): closes out the
+ducklink wit-bindgen wrapper retirement arc.
+
+- **Phase 6.2.l** deletes the 27 commented-out
+  `extension_xxx::add_to_linker(...)?` lines that had accumulated as
+  attribution history in `add_extension_interfaces_to_linker` over
+  Phase 6.2.h.2 through 6.2.h.7. All that survives is the wasi setup;
+  migration history moves to git blame + this doc.
+- **Phase 6.2.l'** retires the last per-world wit-bindgen wrapper,
+  `duckdb_extension_storage_bindings`. It existed SOLELY because
+  wit-bindgen emits one Rust enum per bindings module for the same
+  WIT type — the storage world's `Duckvalue` was structurally
+  identical to the base `extension_types::Duckvalue` but distinct as
+  a Rust type, forcing a bridge (`storage_duckvalue_to_ext`) at
+  every scan-filter marshal site. Replaced with plain Rust mirror
+  structs on `crate::extension::storage_scan` — `ScanRequest`,
+  `ScanFilter`, `CompareOp`, with `ScanFilter::value` typed as
+  `extension_types::Duckvalue` directly so `storage_scan_open`
+  marshals through the shared `duckvalue_to_value` with no bridge.
+
+Consumer impact: zero. Every callsite still names types by the same
+path (`ducklink_runtime::extension::storage_scan::*`); the mirrors
+match field shape so construction unchanged. Net −93 lines. 44/44
+lib tests still green. `ducklink-runtime` + `ducklink-host` compile
+clean.
+
+Only the base `duckdb_extension_bindings` wrapper remains. It
+still supplies the workhorse types (`Duckvalue`, `Columndef`,
+`Duckerror`, `Logicaltype`, `Colvec`, `Column`, ...),
+`extension_runtime::Resultset`, and every interface Host trait. Its
+dispatch surface (Host trait impls + `add_to_linker`) is dead from
+the linker's perspective post 6.2.h — but the record types
+underpin hundreds of consumer callsites, so retiring the base
+wrapper is a separate multi-session scope. Ducklink-runtime's
+wit-bindgen surface has otherwise collapsed from 16 wrappers to 1.
+
 **Phase 6.2.k — Retire 6 remaining wit-bindgen wrappers COMPLETE**
 (1 session, 2026-09-01, ducklink `e494893e`): post-6.2.j sweep
 that retires the last SPI record/enum re-exports from ducklink-
