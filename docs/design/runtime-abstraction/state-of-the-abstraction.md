@@ -93,6 +93,45 @@ wrapper. 45/45 lib tests still green. Fully retiring the wrapper
 (deleting the bindgen! macro invocation) is now a bounded refactor
 rather than an unknown-scope investigation.
 
+**Phase 6.9.d Session 2 (wasmos side)** — `core_import_bridge` on
+the v48 adapter (2026-09-01, wasmos `33d222cc`). New module
+`wasmos_runtime_wasmtime_v48::core_import_bridge` exposing:
+
+    pub fn install_core_imports<S>(
+        linker: &mut wasmtime::Linker<S>,
+        module: &wasmtime::Module,
+        imports: &wasmos_runtime_api::CoreImports,
+    ) -> RuntimeResult<()>
+
+The core-wasm sibling of `async_bridge` / `sync_bridge`. Unlocks
+the consumer flow that Session 1 opened up on tvm-wasm:
+`TvmBuilder::for_wasmos()` returns a `CoreImports` composite;
+this bridge lets consumers who own their own wasmtime Linker
+install that composite into `wasmtime::Linker<S>` without going
+through the full `WasmtimeV48Runtime`. Extracts the dynamic-
+dispatch registration logic that was inline in `runtime.rs`'s
+`iter()` loop into a standalone bridge. End-to-end test at
+`tests/core_import_bridge_basic.rs` — instantiates a WAT module,
+installs one `CoreImportFn` handler, invokes the guest export,
+verifies round-trip. Test passes; 23/23 v48 lib tests still
+green.
+
+Scope: dynamic dispatch only. `iter_static` / monomorphized path
+follow-up when needed.
+
+**Phase 6.9.d Session 3 (girder consumer wiring)** — surfaced an
+integration gap during scoping: girder's `RawTvmActorInstance`
+(girder-wasmtime/src/lib.rs:1655) uses a PER-ACTOR `TvmHost` (via
+`AsMut<TvmHost>` on `RawTvmState`), whereas the wasmos
+`raw_linker_wasmos::add_raw_imports` + `TvmBuilder::for_wasmos()`
+assume a SharedTvmHost. Migrating the per-actor call site
+naively would collapse per-actor isolation into shared — a
+behaviour change, not a refactor. Two upstream paths open the
+proper migration: (a) add a per-actor variant of the wasmos raw
+linker in tvm-wasm, or (b) extend `TvmBuilder::for_wasmos()` with
+an opt-in `with_wasmos_per_actor_host` builder. Session 3 will
+land the chosen approach + wire the specific call site.
+
 **Phase 6.9.d Session 1 (tvm-wasm side)** — `TvmBuilder::for_wasmos()`
 finisher landed (2026-09-01, tvm-wasm `dc087a7`). Closes the
 Category C site from Phase 6.9.a Session 3's consumer audit —
