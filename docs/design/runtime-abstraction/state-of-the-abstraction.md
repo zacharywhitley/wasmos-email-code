@@ -93,6 +93,27 @@ wrapper. 45/45 lib tests still green. Fully retiring the wrapper
 (deleting the bindgen! macro invocation) is now a bounded refactor
 rather than an unknown-scope investigation.
 
+**Ducklink Phase 6.2.o — wit-bindgen wrapper DELETED entirely**
+(2026-09-01, ducklink `ae0e8914`). Follow-up to the adjacent-
+optional-work batch. The base wrapper `duckdb_extension_bindings`
+that Phase 6.2.n Arc 3 gated with `#[cfg(test)]` is now GONE from
+the build graph. 62 test-only From converter blocks retired; the
+convert_extension_* helpers migrated to take Phase 6.2.m mirrors
+directly; `register_scalar_ex` / `register_arrow_table` inherent
+methods no longer roundtrip through wit-bindgen types. Net −630
+lines. 44/44 lib tests still green; all e2e wasmos_native_load_*
+tests still pass. **Ducklink Phase 6.2 arc is now architecturally
+complete**: production + test both name only the Phase 6.2.m
+mirrors on `crate::extension`; the wit-bindgen wrapper is deleted
+entirely.
+
+**Sqlink Phase 6.2.n Arc 1 Session 6** (2026-09-01, sqlink
+`f5824ffa`) — runtime unit test for `install_wasmos_sqlink_
+imports` no-op path. Complements the integration tests
+(`reentrant_net_provider`) with an isolated diagnostic that
+surfaces regressions in the wiring layer itself. Passes under
+both feature flavors.
+
 **Arc 1 COMPLETE — 5 sessions + interface-name fix, 2026-09-01**.
 Sqlink migration wired end-to-end AND defaulted on. Session
 commits below (Sessions 1-4 mechanics summarised in the earlier
