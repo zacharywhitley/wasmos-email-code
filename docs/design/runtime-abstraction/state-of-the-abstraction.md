@@ -9,6 +9,28 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.h.2 — Lifecycle wired in ducklink production**
+(1 session, 2026-08-31): first interface swap under the Phase
+6.2.h consumer-migration plan. Ducklink's
+`load_component_with_dynlink` now calls
+`install_wasmos_migrated_interfaces(engine, linker,
+component)` after `base_linker(engine)`; the migrated set is
+one interface for Session 2 —
+`duckdb:extension/lifecycle` — routed to
+`extension_wasmos::LifecycleHost` via the wasmos-native
+`SyncHostCall` dispatch through the Phase 6.2.h.1
+`sync_bridge`. The wit-bindgen
+`extension_lifecycle::add_to_linker` call is REMOVED from
+`add_extension_interfaces_to_linker` (registering it in both
+places would collide — wasmtime rejects duplicate
+registrations). Non-blocking for components that don't import
+lifecycle: the bridge no-ops for that case, matching
+`wire_host_imports` policy. Ducklink pins bumped (wasmos
+`5802f73` → `8937810`, datalink `927148a` → `019a0a5`) so the
+Session-2 bridge is on the wire. Full lib-test suite green
+(45/46 passing; the sole pre-existing failure is a stale
+`aba.wasm` @4.0.0 artifact that predates this arc).
+
 **Phase 6.2.h.1 — Sync-bridge for consumer wasmtime linkers**
 (1 session, 2026-08-31): closed the wasmos side of the third
 outstanding item from Phase 6.2.d.2 — the shape of a
