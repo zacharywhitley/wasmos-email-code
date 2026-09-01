@@ -1826,7 +1826,28 @@ impl SharedRawTvmActorInstance {
             });
         }
         let mut linker = wasmtime::Linker::new(&engine.engine);
-        tvm_wasmtime::add_raw_shared(&mut linker)?;
+        // ADR-0029 Phase 6.9.d Session 3 — wasmos install path.
+        // The shared-substrate raw actor is architecturally aligned
+        // with the wasmos raw_linker_wasmos (both close a
+        // SharedTvmHost into the handler struct — no per-call Store
+        // projection needed). Migrate this specific call site through
+        // the wasmos CoreImports composite + v48 core_import_bridge.
+        //
+        // The tvm.clone() here shares the same Arc<Mutex<Inner>> as
+        // the store's SharedTvmHost (see SharedRawTvmState::new
+        // above), so a region written by the guest via one path is
+        // observed by the other — exactly the shared-substrate
+        // invariant this actor variant guarantees.
+        let wasmos_imports = tvm_wasmtime::raw_linker_wasmos::add_raw_shared(
+            wasmos_runtime_api::CoreImports::new(),
+            store.data().tvm.clone(),
+        );
+        wasmos_runtime_wasmtime_v48::core_import_bridge::install_core_imports(
+            &mut linker,
+            module,
+            &wasmos_imports,
+        )
+        .map_err(|e| wasmtime::Error::msg(format!("wasmos install_core_imports: {e}")))?;
         let instance = linker.instantiate_async(&mut store, module).await?;
         let wr = instance.get_typed_func::<(i64, i64), i64>(&mut store, "wr")?;
         let rd = instance.get_typed_func::<(i64, i64), i64>(&mut store, "rd")?;
