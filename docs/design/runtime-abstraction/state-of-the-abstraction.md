@@ -9,6 +9,41 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.j — Ducklink wit-bindgen cleanup pass COMPLETE**
+(1 session, 2026-09-01, ducklink `e0ffedd1`): post-migration
+sweep after Phase 6.2.h/i wired every extension host-import and
+guest-export through the wasmos bridges. Net diff **−720 lines**
+across 4 files (134 insertions, 821 deletions). What retired:
+- `ExtensionInstance`'s 16 lazy-build binding fields + their
+  `fn xxx_bindings(&mut self)` helpers — dispatch no longer
+  touches a typed wit-bindgen struct.
+- 8 dead-converter blocks (~140 lines): `map_extension_trap`,
+  `storage_types` mod, storage/index `duckvalue`/`logicaltype`/
+  `columndef`/`duckerror` converters.
+- 9 fully-unused per-world bindings wrapper modules — `files`,
+  `storage_write`, `aggregate_incr`, `conn`, `index_write`,
+  `settings`, `parser`, `optimizer`, `arrow_ext`. Their export
+  types are now marshalled via `export_marshal` +
+  `sync_export_bridge`, and no downstream crate imported them
+  (the `native-extension/ducklink` mirror maintains its own
+  copies).
+- 3 test blocks that exercised the deleted converters +
+  `convert_storage_extopts` + 5 unused `export_marshal`
+  helpers (`lift_unit`, `string_list_to_value`,
+  `compare_op_to_value`, `scan_filter_to_value`,
+  `scan_request_to_value`).
+- 15 `ctx` → `_ctx` renames, unused `HashMap` import, unused
+  `mut mark_null`.
+
+44/44 lib tests pass (was 47/47; the 3 deleted tests
+exercised the removed converters). Seven per-world bindings
+modules survive — each still contributes at least one type
+re-export at `extension.rs`'s module boundary (`IndexHit`,
+`CopyFromBindResult`, `SecretKv`, `TableOpenResult`/`FilterOp`,
+`FileInfo`, `LogEntry`) or backs a public API (`storage_scan`).
+Retire in the pass that migrates those consumers off
+wit-bindgen record types.
+
 **Phase 6.2.i — Guest-export migration COMPLETE: 68/68**
 (2 extended sessions, 2026-08-31): full Option A guest-export
 migration done. ZERO wit-bindgen `.call_XXX(...)` invocations
