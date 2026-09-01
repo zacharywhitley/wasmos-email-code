@@ -9,19 +9,41 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
-**Phase 6.2.i — Guest-export migration arc STARTED**
-(1 session, 2026-08-31): first slice of the Option A grand
-finale. h.1 design brief covers the 68-callsite scope +
-phased plan; h.2 lands
-`wasmos_runtime_wasmtime_v48::sync_export_bridge::call_export<S>` —
-sync companion of the resource-aware import bridge but in the
-reverse direction (dispatches guest exports from consumer Rust
-via wasmos Value marshalling); h.3 migrates ducklink's
-`call_load` — first of 68 wit-bindgen callsites — through the
-new bridge, keeping `bindings: DuckdbExtension` field alive
-for the remaining 67 sites still on wit-bindgen. All 47
-ducklink-runtime lib tests pass through the migrated path.
-Wasmos `5010d1d`, ducklink `d24bdef`, datalink `5b06098`.
+**Phase 6.2.i — Guest-export migration arc, 12/68 migrated**
+(1 extended session, 2026-08-31): first significant progress on
+the Option A grand finale.
+- **i.1** design brief covers the 68-callsite scope + phased
+  plan.
+- **i.2** lands
+  `wasmos_runtime_wasmtime_v48::sync_export_bridge::call_export<S>`
+  — sync companion of the resource-aware import bridge but in
+  the reverse direction (dispatches guest exports from consumer
+  Rust via wasmos Value marshalling).
+- **i.3** migrates `call_load` — first callsite. Introduces
+  shared helpers `duckerror_from_value` (Value::Variant →
+  extension_types::Duckerror across 5 canonical arms) +
+  `export_result_to_duckerror` (unpacks the single-element
+  Vec<Value> a call_export returns when the method returns
+  `result<T, duckerror>`).
+- **i.4** migrates guest.{shutdown, reconfigure}.
+- **i.5** migrates 4 simple-signature dispatches: conn-dispatch.
+  on-connection-{opened,closed}, settings-dispatch.
+  on-setting-set, log-storage-dispatch.write-log-entry (the last
+  introduces the record-marshalling pattern with WIT canonical
+  field names, e.g. `ts-micros` not `ts_micros`).
+- **i.6** migrates 5 more: arrow-ext.call-arrow-{open,close}
+  and index-dispatch.index-{create,build,drop} — retires the
+  per-bindings-module Duckerror converters (e.g.
+  `index_duckerror_to_ext`) since the wire duckerror is
+  WIT-canonical and `duckerror_from_value` decodes directly.
+
+`bindings: DuckdbExtension` field retained; 56 sites remain
+on wit-bindgen (mostly Duckvalue-carrying dispatchers:
+callback-dispatch, storage-write, copy, aggregate-incr,
+index-write, files, table-stream). All 47 ducklink-runtime
+lib tests still pass through migrated paths. Coordinated:
+wasmos `5010d1d`, datalink `5b06098`, ducklink through
+`1440069`.
 
 **Phase 6.2.h.8 — E2E @5.0.0 load test + versioned interface
 names** (1 session, 2026-08-31): first end-to-end proof that a
