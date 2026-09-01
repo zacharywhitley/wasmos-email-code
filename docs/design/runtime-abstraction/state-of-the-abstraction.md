@@ -9,6 +9,24 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.h.5 — Ctx-carried consumer state; FileLock migrated**
+(1 session, 2026-08-31): closes the state-coherence gap that
+deferred FileLock in Phase 6.2.h.4 Session 2. Adds
+`HostCallContext::consumer_state<T: 'static>()` — typed slot on
+the ctx (default `None` — backward-compatible) that the
+resource-aware bridge populates per-call with `store.data_mut()`.
+A bridged wasmos-native handler pulls `&mut S` (the store's
+actual data) from ctx instead of holding its own `Arc<Mutex<...>>`
+clone. On the ducklink side, new `BridgedFileLockHost` — stateless
+sibling of `FileLockHost`, four methods (acquire-exclusive,
+try-acquire-exclusive, `[method]lock-handle.release`, `[resource-
+drop]lock-handle`) delegating to `state.acquire_exclusive_lock` /
+`state.release_lock_handle` via `ctx.consumer_state::<
+ExtensionStoreState>()`. `install_wasmos_migrated_interfaces`
+now uses both bridges (stateless + resource-aware). 8/27
+extension SPI interfaces on the wasmos path in production.
+Wasmos `93320c8`, ducklink `962aaec`, datalink `279f674`.
+
 **Phase 6.2.h.2 — Lifecycle wired in ducklink production**
 (1 session, 2026-08-31): first interface swap under the Phase
 6.2.h consumer-migration plan. Ducklink's
