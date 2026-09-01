@@ -9,6 +9,20 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.i — Guest-export migration arc STARTED**
+(1 session, 2026-08-31): first slice of the Option A grand
+finale. h.1 design brief covers the 68-callsite scope +
+phased plan; h.2 lands
+`wasmos_runtime_wasmtime_v48::sync_export_bridge::call_export<S>` —
+sync companion of the resource-aware import bridge but in the
+reverse direction (dispatches guest exports from consumer Rust
+via wasmos Value marshalling); h.3 migrates ducklink's
+`call_load` — first of 68 wit-bindgen callsites — through the
+new bridge, keeping `bindings: DuckdbExtension` field alive
+for the remaining 67 sites still on wit-bindgen. All 47
+ducklink-runtime lib tests pass through the migrated path.
+Wasmos `5010d1d`, ducklink `d24bdef`, datalink `5b06098`.
+
 **Phase 6.2.h.8 — E2E @5.0.0 load test + versioned interface
 names** (1 session, 2026-08-31): first end-to-end proof that a
 REAL @5.0.0 component loads cleanly through the wasmos-migrated
