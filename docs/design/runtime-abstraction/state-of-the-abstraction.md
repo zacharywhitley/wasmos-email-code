@@ -93,6 +93,43 @@ wrapper. 45/45 lib tests still green. Fully retiring the wrapper
 (deleting the bindgen! macro invocation) is now a bounded refactor
 rather than an unknown-scope investigation.
 
+**Arc 1 COMPLETE — 5 sessions + interface-name fix, 2026-09-01**.
+Sqlink migration wired end-to-end AND defaulted on. Session
+commits below (Sessions 1-4 mechanics summarised in the earlier
+Arc 1 entry that follows):
+
+* S1 (wasmos `ed042933`), S2 (wasmos `66d58e86`), S3 (sqlink
+  `e1822ef0`), S4 (sqlink `3f80a99f`) — see below.
+* **S4 follow-up bug** (sqlink `89abaadb`) — the first parity-test
+  run under the new `wasmos-install-path` feature surfaced 5
+  interface-name bugs in `wasmos_imports.rs`:
+  `sqlite:extension/compression` (missing @1.0.0),
+  `.../dns` (missing @1.0.0), `.../wal_frames` (missing @1.0.0
+  AND snake→kebab), `.../http` (missing @1.0.0), `.../s3_base`
+  (missing @1.0.0 AND snake→kebab). Same class as ducklink Phase
+  6.2.h.8 — wasmtime Linker matches iface names verbatim; the
+  bug was latent because nothing exercised the wasmos install
+  path until Arc 1 wired it up.
+* **S5** (sqlink `3b1d1b6a`) — **flip `wasmos-install-path` to
+  default**. Consumers get the wasmos v46 async-bridge dispatch
+  path by default; `--no-default-features` reverts to the legacy
+  wit-bindgen `add_to_linker` calls for A/B comparison or
+  emergency rollback.
+
+**Parity confirmed at the full test-suite level** (150+ tests
+across 25 test binaries green under both flavors — verified in
+sessions 4 + 5). Perf bench deferred: sqlink's 5 handlers all
+do async I/O work (compression forwards to zstd endpoint;
+dns/http hit network), where the async bridge's <2μs per-call
+overhead is negligible. If a specific downstream sees perf
+regression on the wasmos path, the opt-out via
+`--no-default-features` is available and a targeted bench would
+be a bounded follow-up.
+
+**Sqlink is now the second consumer (after ducklink) whose
+ADR-0029 Phase 6.2 arc runs the wasmos install path in
+production by default.**
+
 **Arc 1 COMPLETE — 4 sessions, 2026-09-01**:
 * S1 (wasmos `ed042933`): new wasmos-runtime-wasmtime-v46 adapter
   (bridges-only fork of v48; wasmtime 46.0.1 pin matches sqlink).
