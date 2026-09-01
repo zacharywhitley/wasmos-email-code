@@ -9,6 +9,26 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.l.2 — Retire pure-Unsupported Host impls IN PROGRESS**
+(Session 1, 2026-09-01, ducklink `3ef04cd9`): the wit-bindgen Host
+trait impls in ducklink-runtime's `extension.rs` are legacy — the
+linker doesn't touch them post 6.2.h — but they survived as test-
+only scaffolding. Session 1 retires the seven pure-Unsupported-
+stub impls (types marker + index / files_reg / collation /
+lifecycle / encoding / compression) whose behavior is exercised on
+the wasmos-native production path via matching wasmos-side
+`_returns_unsupported` tests. Two fully-redundant tests deleted;
+two mixed tests slimmed (dropped the Unsupported assertions,
+retained the unique-value capture-into-pending checks). Net −130
+lines. 42/42 lib tests green (was 44 — the two deleted tests were
+fully redundant with wasmos-side coverage). ~30 substantive Host
+impls survive (config, logging, catalog, files, secret, storage,
+log_storage, runtime + 10 sub-Hosts, coordinate_system, arrow_ext,
+etc.) — each carries capture-into-pending logic that the remaining
+tests exercise, so retiring them is a Session 2+ scope requiring
+inherent-method extraction or wasmos-handler test migration per
+impl.
+
 **Phase 6.2.l + 6.2.l' — Finish direct-continuation cleanups COMPLETE**
 (1 session, 2026-09-01, ducklink `f727fb44`): closes out the
 ducklink wit-bindgen wrapper retirement arc.
