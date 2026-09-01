@@ -2222,19 +2222,30 @@ fn shape_adopt_inflect_ort_jspi_wraps_session_run() {
         js.contains("// wit-js-bindgen: --async-imports supplied"),
         "expected the soft banner comment"
     );
-    // session.run must be `_suspend(...)`-wrapped.
+    // session.run must be JSPI-suspend-wrapped. Batch 68 (PR 4
+    // Phase F, per batch 64 D2 §5b) — tolerant three-part
+    // `contains()` split so the exact `_drivers[<i>]` global ci
+    // index (currently `_drivers[53]` for this fixture but stable
+    // only across runs, not across wiring refactors) is not
+    // pinned. Matches any of:
+    //   _suspend(async (...args) => {                          — Legacy (pre-PR 3.5a)
+    //   _driver.suspend(async (...args) => {                   — LocalDriver (PR 3.5a single-instance)
+    //   _drivers[<any-integer>].suspend(async (...args) => {   — PerInstanceDriver (PR 4 multi-instance)
     assert!(
         js.contains(
-            r#"_wasmImports["host:onnx-runtime/runtime@0.1.0"]["[method]session.run"] = _suspend(async (...args) => {"#
-        ),
-        "expected [method]session.run wrapped in _suspend(...)"
+            r#"_wasmImports["host:onnx-runtime/runtime@0.1.0"]["[method]session.run"] = _drivers["#
+        )
+            && js.contains(r#"].suspend(async (...args) => {"#),
+        "expected [method]session.run wrapped in _drivers[<i>].suspend(...)"
     );
     // The wildcard match should also wrap the other methods.
     assert!(
         js.contains(
-            r#"_wasmImports["host:onnx-runtime/runtime@0.1.0"]["[static]session.load"] = _suspend(async (...args) => {"#
-        ),
-        "expected [static]session.load wrapped under interface wildcard"
+            r#"_wasmImports["host:onnx-runtime/runtime@0.1.0"]["[static]session.load"] = _drivers["#
+        )
+            && js.contains(r#"].suspend(async (...args) => {"#),
+        "expected [static]session.load wrapped under interface wildcard \
+         in _drivers[<i>].suspend(...) form"
     );
     // Regression: absent --async-imports the same fixture must not
     // emit the async-imports banner (drift-detector).
@@ -2461,13 +2472,20 @@ fn shape_option_e_phase2l10_nested_bag_uses_scope_bound_wrapper() {
          reference (no memory crossing → no scope wrap needed)"
     );
     // JSPI-wrapped resource methods installed into a nested bag must
-    // ALSO be scope-bound. Pin the shape: `_suspend(async (...args) =>
-    // { ... _scopeMem[...] ... })`. Since PR 1, dispatch sites route
-    // through the `_suspend` runtime primitive rather than naming
-    // `new WebAssembly.Suspending` directly.
+    // ALSO be scope-bound. Pin the shape: `<driver>.suspend(async
+    // (...args) => { ... _scopeMem[...] ... })`.
+    //
+    // Batch 68 (PR 4 Phase F, per batch 64 D2 §5b) — tolerant
+    // substring so any of the three landed dispatch shapes matches:
+    //   _suspend(async (...args) => {                          — Legacy (pre-PR 3.5a)
+    //   _driver.suspend(async (...args) => {                   — LocalDriver (PR 3.5a single-instance)
+    //   _drivers[<any-integer>].suspend(async (...args) => {   — PerInstanceDriver (PR 4 multi-instance)
+    // All three end in `.suspend(async (...args) => {`, so pinning
+    // that suffix covers every historical + current shape without
+    // hard-coding the per-instance ci index.
     assert!(
-        src.contains("_suspend(async (...args) => {"),
-        "expected at least one nested-scope _suspend wrap"
+        src.contains(".suspend(async (...args) => {"),
+        "expected at least one nested-scope <driver>.suspend(async …) wrap"
     );
     // The specific c1_1_0 (smoke consumer scope) load-bearing wire:
     // session.load bag install must be a scope-bound async closure.
