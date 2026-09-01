@@ -55,8 +55,16 @@ fn edge_adapter_src() -> PathBuf {
 ///   `lock-handle` resource) can migrate off wit-bindgen's
 ///   `add_to_linker`. Same public-API-leak justification as the
 ///   stateless sibling; see the same design doc.
+/// - `sync_export_bridge.rs` — Phase 6.2.i.2 companion of
+///   `sync_bridge_resource.rs` in the REVERSE direction: dispatches
+///   from consumer Rust code OUT to guest exports via wasmos Value
+///   marshalling. Same public-API-leak justification (exposes
+///   `wasmtime::component::Instance` in its signature by design —
+///   the consumer already holds a wasmtime Instance, this bridge
+///   just gives them a wasmos-typed way to call methods on it).
+///   See `phase-6-2-i-export-migration.md`.
 const V48_ADAPTER_ESCAPE_HATCH_FILES: &[&str] =
-    &["sync_bridge.rs", "sync_bridge_resource.rs"];
+    &["sync_bridge.rs", "sync_bridge_resource.rs", "sync_export_bridge.rs"];
 
 #[test]
 fn v48_adapter_pub_api_has_zero_wasmtime_types() {

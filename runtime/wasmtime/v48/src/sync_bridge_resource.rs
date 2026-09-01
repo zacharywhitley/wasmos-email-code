@@ -386,6 +386,29 @@ impl<'store> HostCallCtxImpl for BridgeCtx<'store> {
 
 // ─── Lift: wasmtime Val → wasmos Value (resources supported) ──────
 
+/// Phase 6.2.i.2 — pub(crate) re-export for the sync export bridge.
+/// Same body as the private `lift_val`; the export path lifts guest
+/// return values through the same resource-aware marshaller the
+/// import path uses.
+pub(crate) fn lift_val_for_export<S: Send + 'static>(
+    v: &Val,
+    store: wasmtime::StoreContextMut<'_, S>,
+) -> RuntimeResult<Value> {
+    lift_val(v, store)
+}
+
+/// Phase 6.2.i.2 — pub(crate) re-export for the sync export bridge.
+/// Same body as the private `lower_value`; the export path lowers
+/// consumer-supplied args through the same resource-aware marshaller.
+pub(crate) fn lower_value_for_export<S: Send + 'static>(
+    v: &Value,
+    store: wasmtime::StoreContextMut<'_, S>,
+    resource_discs: &HashMap<String, u32>,
+    name_map: &[String],
+) -> RuntimeResult<Val> {
+    lower_value(v, store, resource_discs, name_map)
+}
+
 fn lift_val<S: Send + 'static>(
     v: &Val,
     mut store: wasmtime::StoreContextMut<'_, S>,
