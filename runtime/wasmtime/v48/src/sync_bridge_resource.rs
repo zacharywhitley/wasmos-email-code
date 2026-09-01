@@ -141,8 +141,18 @@ pub fn install_host_call<S: Send + 'static>(
         let dtor_handler = Arc::clone(&handler);
         let dtor_resource_name = item_name.to_string();
         linker_iface
-            .resource(item_name, ty, move |_store, rep: u32| {
-                let mut stub = BridgeCtx;
+            .resource(item_name, ty, move |mut store, rep: u32| {
+                // Phase 6.2.h.5 — populate consumer_state so a bridged
+                // wasmos-native drop handler (e.g. ducklink's
+                // BridgedFileLockHost::lock_handle_drop) can pull
+                // `&mut ExtensionStoreState` from ctx to release the
+                // handle's side-table entry against the actual store
+                // state.
+                let mut stub = BridgeCtx {
+                    consumer_state: Some(
+                        store.data_mut() as &mut (dyn std::any::Any + Send),
+                    ),
+                };
                 let mut ctx = HostCallContext::new(&mut stub);
                 dtor_handler
                     .on_resource_drop(&mut ctx, &dtor_resource_name, rep)
@@ -197,15 +207,28 @@ pub fn install_host_call<S: Send + 'static>(
                             ))
                         })?;
 
-                    let mut stub = BridgeCtx;
-                    let mut ctx = HostCallContext::new(&mut stub);
-                    let out =
+                    // Phase 6.2.h.5 — populate consumer_state with a
+                    // pointer to the store's data. The bridged handler
+                    // pulls `ctx.consumer_state::<S>()` to reach the
+                    // same state the wit-bindgen Host impls operate on
+                    // — no coherence gap between the two paths, no
+                    // separate `Arc<Mutex<...>>` clone. Scoped so the
+                    // borrow drops before the lower pass reclaims the
+                    // store for `as_context_mut`.
+                    let out = {
+                        let mut stub = BridgeCtx {
+                            consumer_state: Some(
+                                store.data_mut() as &mut (dyn std::any::Any + Send),
+                            ),
+                        };
+                        let mut ctx = HostCallContext::new(&mut stub);
                         handler.call(&mut ctx, &method_name, args).map_err(|e| {
                             wasmtime::Error::msg(format!(
                                 "host handler for {}.{} failed: {e}",
                                 iface_name_owned, method_name
                             ))
-                        })?;
+                        })?
+                    };
 
                     if out.len() != wt_results.len() {
                         return Err(wasmtime::Error::msg(format!(
@@ -260,9 +283,24 @@ fn find_imported_interface(
 /// minted resource values from anything else that might land in the
 /// same dispatch (shouldn't happen — the whole bridge is closed —
 /// but explicit is better than mystery bit patterns).
-struct BridgeCtx;
+///
+/// ## Phase 6.2.h.5 — consumer-state carry
+///
+/// Optionally carries a `&mut dyn Any` pointing at the consumer's own
+/// store data (typically `&mut S` where `S = Store<S>::data`). The
+/// resource-aware bridge populates this slot per-call so bridged
+/// wasmos-native handlers can pull `ctx.consumer_state::<S>()` and
+/// operate on the store's actual state instead of holding their own
+/// `Arc<Mutex<...>>` clone. Closes the state-coherence gap that
+/// deferred FileLock in Phase 6.2.h.4 Session 2.
+struct BridgeCtx<'store> {
+    /// `None` when the bridge doesn't have consumer state to expose
+    /// (or the handler doesn't need it). `Some(&mut S as &mut dyn Any)`
+    /// when populated by the per-call closure.
+    consumer_state: Option<&'store mut (dyn std::any::Any + Send)>,
+}
 
-impl HostCallCtxImpl for BridgeCtx {
+impl<'store> HostCallCtxImpl for BridgeCtx<'store> {
     fn new_host_resource(
         &mut self,
         _interface: &str,
@@ -294,6 +332,13 @@ impl HostCallCtxImpl for BridgeCtx {
             )));
         }
         Ok(*handle_id as u32)
+    }
+
+    fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
+        // reborrow so the returned `&mut dyn Any` has the call site's
+        // lifetime, not the ctx's owner lifetime — Rust needs this to
+        // let the caller keep using `&mut self` after downcasting.
+        self.consumer_state.as_deref_mut()
     }
 }
 
@@ -490,7 +535,7 @@ mod tests {
 
     #[test]
     fn bridge_ctx_encodes_rep_in_handle_id() {
-        let mut c = BridgeCtx;
+        let mut c = BridgeCtx { consumer_state: None };
         let mut ctx = HostCallContext::new(&mut c);
         let v = ctx
             .new_host_resource("duckdb:extension/file-lock", "lock-handle", 42)
@@ -506,7 +551,7 @@ mod tests {
 
     #[test]
     fn bridge_ctx_recovers_rep_from_handle_id() {
-        let mut c = BridgeCtx;
+        let mut c = BridgeCtx { consumer_state: None };
         let mut ctx = HostCallContext::new(&mut c);
         let v = Value::Resource { store_id: BRIDGE_STORE_ID, handle_id: 99 };
         let rep = ctx.resource_rep(&v).expect("resource_rep");
@@ -514,8 +559,48 @@ mod tests {
     }
 
     #[test]
+    fn bridge_ctx_carries_consumer_state_when_populated() {
+        // Phase 6.2.h.5 — a bridged handler can pull typed state
+        // from the ctx. Simulate the resource-aware bridge's per-call
+        // wiring: state lives on the caller's stack, ctx borrows it,
+        // handler downcasts via HostCallContext::consumer_state.
+        struct FakeStoreState {
+            counter: u32,
+        }
+        let mut state = FakeStoreState { counter: 7 };
+        let mut c = BridgeCtx {
+            consumer_state: Some(&mut state as &mut (dyn std::any::Any + Send)),
+        };
+        let mut ctx = HostCallContext::new(&mut c);
+
+        let recovered = ctx
+            .consumer_state::<FakeStoreState>()
+            .expect("consumer_state must be populated + downcast successfully");
+        assert_eq!(recovered.counter, 7);
+        recovered.counter = 42;
+
+        // Wrong-type downcast returns None (doesn't panic).
+        let none = ctx.consumer_state::<u64>();
+        assert!(none.is_none(), "wrong-type downcast should be None");
+
+        // Re-borrow to observe the write survived.
+        let recovered = ctx.consumer_state::<FakeStoreState>().unwrap();
+        assert_eq!(recovered.counter, 42);
+    }
+
+    #[test]
+    fn bridge_ctx_absent_consumer_state_returns_none() {
+        // The default construction (no consumer state) yields None
+        // from HostCallContext::consumer_state — bridged handlers can
+        // check + fall back / error cleanly.
+        let mut c = BridgeCtx { consumer_state: None };
+        let mut ctx = HostCallContext::new(&mut c);
+        assert!(ctx.consumer_state::<u32>().is_none());
+    }
+
+    #[test]
     fn bridge_ctx_rejects_cross_bridge_resource() {
-        let mut c = BridgeCtx;
+        let mut c = BridgeCtx { consumer_state: None };
         let mut ctx = HostCallContext::new(&mut c);
         let v = Value::Resource { store_id: 0xDEAD_BEEFu64, handle_id: 0 };
         let e = ctx.resource_rep(&v).expect_err("cross-bridge must error");

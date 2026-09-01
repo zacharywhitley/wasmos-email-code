@@ -105,6 +105,39 @@ pub trait HostCallCtxImpl {
     /// resources the guest created (never went through
     /// `new_host_resource`) or resources from a different store.
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32>;
+
+    /// Return a type-erased mutable reference to the consumer's own
+    /// store data, if the adapter chose to expose it to the handler.
+    ///
+    /// Populated by adapters that bridge a `HostCall` / `SyncHostCall`
+    /// into a consumer's own wasmtime store — the bridge stashes
+    /// `&mut S` (where `S` is the consumer's store data type) into
+    /// this slot so a wasmos-native handler can operate on the store's
+    /// state without holding its own `Arc<Mutex<...>>` clone.
+    ///
+    /// ## Retrieval
+    ///
+    /// Consumers call [`HostCallContext::consumer_state`] with a
+    /// concrete type parameter; that method does the `downcast_mut`
+    /// against this slot. The concrete-type API is safer than
+    /// downcasting on the raw `dyn Any` here.
+    ///
+    /// ## Default
+    ///
+    /// Returns `None`. The wasmos adapter's built-in
+    /// `wire_host_imports` (which owns its store data via
+    /// [`crate::HostImports`]-attached [`HostCall`]) has no separate
+    /// consumer state to expose; the consumer-migration bridges in
+    /// `wasmos-runtime-wasmtime-v48::sync_bridge_resource` are the
+    /// primary populators.
+    ///
+    /// ## Added in ADR-0029 Phase 6.2.h.5
+    ///
+    /// Backward-compatible: default returns `None` so every existing
+    /// [`HostCallCtxImpl`] compiles unchanged.
+    fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
+        None
+    }
 }
 
 /// The per-call context threaded through [`HostCall::call`]. Exposes
@@ -193,6 +226,48 @@ impl<'a> HostCallContext<'a> {
     ) -> RuntimeResult<u32> {
         let _ = std::marker::PhantomData::<T>;
         self.inner.resource_rep(value)
+    }
+
+    /// Phase 6.2.h.5 — recover the consumer's own store data as
+    /// `&mut T`, if the adapter populated the consumer-state slot.
+    ///
+    /// Returns `None` when:
+    /// - The adapter didn't populate the slot (default for
+    ///   [`HostCallCtxImpl::consumer_state`] is `None` — the wasmos
+    ///   adapter's own `wire_host_imports` doesn't expose consumer
+    ///   state because its Store data is the adapter's
+    ///   `AdapterHostState`, not the consumer's).
+    /// - The slot IS populated but with a different concrete type
+    ///   than `T` — the downcast fails and this returns `None`.
+    ///
+    /// ## Primary populators
+    ///
+    /// The consumer-migration bridges in
+    /// `wasmos-runtime-wasmtime-v48::sync_bridge_resource` (Phase
+    /// 6.2.h.4+) populate this slot with `&mut S` where `S` is the
+    /// wasmtime `Store<S>` data type on the consumer side. A
+    /// wasmos-native handler bridged into a consumer's own wasmtime
+    /// linker pulls its state via `ctx.consumer_state::<S>()` rather
+    /// than holding its own `Arc<Mutex<...>>` clone — matches the
+    /// store's actual state, no coherence gap.
+    ///
+    /// Consumer example (ducklink FileLockHost pattern):
+    ///
+    /// ```rust,ignore
+    /// fn acquire_exclusive(
+    ///     &self,
+    ///     ctx: &mut HostCallContext<'_>,
+    ///     path: String,
+    /// ) -> RuntimeResult<Result<Resource<LockHandle>, String>> {
+    ///     let state = ctx.consumer_state::<ExtensionStoreState>()
+    ///         .ok_or_else(|| RuntimeError::msg(
+    ///             "BridgedFileLockHost: no consumer state in ctx — \
+    ///              the bridge should have populated it"))?;
+    ///     match state.acquire_exclusive_lock(&path) { ... }
+    /// }
+    /// ```
+    pub fn consumer_state<T: 'static>(&mut self) -> Option<&mut T> {
+        self.inner.consumer_state()?.downcast_mut::<T>()
     }
 }
 
