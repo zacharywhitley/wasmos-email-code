@@ -19,6 +19,7 @@ members = [
     "runtime/selector",
     "runtime/wamr",
     "runtime/wasmtime/edge",
+    "runtime/wasmtime/v46",
     "runtime/wasmtime/v48",
 ]
 exclude = [
@@ -414,6 +415,13 @@ wasmos-runtime-conformance   = { path = "runtime/conformance",                 v
 # only; the selector crate (wasmos-runtime, Phase 6) feature-picks
 # between LTS + edge without exposing the choice above.
 wasmos-runtime-wasmtime-v48  = { path = "runtime/wasmtime/v48",                 version = "0.1.0" }
+# ADR-0029 §25 crate-name immutability — the wasmtime-46 adapter,
+# added 2026-09-01 to unblock sqlink's ADR-0029 Phase 6.2 migration
+# without forcing a wasmtime 46 → 48 bump. sqlink pins
+# `component-model-async` on the 46.x line; the pin is deliberate
+# and this adapter exists to serve it. Retires once sqlink's async-
+# component pipeline can move to a later wasmtime major.
+wasmos-runtime-wasmtime-v46  = { path = "runtime/wasmtime/v46",                 version = "0.1.0" }
 # ADR-0029 §10.2 edge adapter — tracks the latest validated
 # wasmtime major. Same wasmtime version as v48 today (2026-08-27,
 # wasmtime 48.0.1); bumps first when wasmtime 49+ ships.

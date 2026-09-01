@@ -1,0 +1,73 @@
+[package]
+name        = "wasmos-runtime-wasmtime-v46"
+version     = "0.1.0"
+edition     = "2024"
+rust-version = "1.85"
+description = "wasmtime 46.x adapter for wasmos-runtime-api. Ships alongside the v48 LTS adapter to serve consumers (sqlink, and any downstream on the 46.x async / component-model-async pin) that cannot yet bump to wasmtime 48. Translates wasmos-runtime-api operations into wasmtime 46 operations; owns Engine, Store, Linker, Component/Module storage; translates wasmtime errors into RuntimeError. No wasmtime type appears in this crate's public API. The crate name pins to the wasmtime major (v46) intentionally: this crate will never come to mean wasmtime 60 — see ADR-0029 section 25 (crate-name immutability)."
+license     = "MIT OR Apache-2.0"
+repository  = "https://github.com/tegmentum/wasmos"
+homepage    = "https://github.com/tegmentum/wasmos"
+keywords    = ["wasm", "webassembly", "wasmtime", "runtime", "component-model"]
+categories  = ["wasm"]
+
+# ADR-0029 section 25 crate-name immutability: this crate name always
+# means "the wasmtime 46 major". When downstream consumers (sqlink,
+# etc.) bump past 46, this crate stays at wasmtime 46 to serve older
+# consumers; new majors get their own dedicated adapters
+# (wasmos-runtime-wasmtime-v47, etc. — or an inclusive shim if API
+# skew is minimal).
+
+[lib]
+name       = "wasmos_runtime_wasmtime_v46"
+path       = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+# The runtime-independent execution contract.
+wasmos-runtime-api = { workspace = true }
+
+# Direct wasmtime dependency pinned to 46.0.x — NOT the workspace
+# wasmtime (which pins v48). The dependency-graph allowlist grants
+# this crate the same exemption as v48 / edge.
+#
+# Features chosen to match v48's set except where wasmtime 46 had
+# fewer features exposed:
+# * component-model / async / cranelift / runtime — universal
+# * component-model-bytes — same zero-copy handoff as v48
+# * gc / gc-drc — WasmGC support (present in 46.0)
+# * pooling-allocator / threads — same
+wasmtime = { version = "46.0.1", features = [
+    "component-model",
+    "async",
+    "component-model-bytes",
+    "cranelift",
+    "runtime",
+    "gc",
+    "gc-drc",
+    "pooling-allocator",
+    "threads",
+] }
+
+# WASI + WASI-HTTP pinned to the matching 46.x majors.
+wasmtime-wasi = "46.0.1"
+wasmtime-wasi-http = "46.0.1"
+
+# Error propagation.
+anyhow    = { workspace = true }
+
+# ComponentSource::Bytes handoff.
+bytes = { workspace = true }
+
+# Async fs::read in ComponentSource::Path arm.
+tokio = { workspace = true, features = ["fs"] }
+
+# Runtime trait uses async_trait.
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+wat = { workspace = true }
+wasmos-runtime-conformance = { workspace = true }
+
+[lints]
+workspace = true
