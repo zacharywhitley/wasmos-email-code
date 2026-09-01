@@ -93,6 +93,31 @@ wrapper. 45/45 lib tests still green. Fully retiring the wrapper
 (deleting the bindgen! macro invocation) is now a bounded refactor
 rather than an unknown-scope investigation.
 
+**Arc 1 COMPLETE — 4 sessions, 2026-09-01**:
+* S1 (wasmos `ed042933`): new wasmos-runtime-wasmtime-v46 adapter
+  (bridges-only fork of v48; wasmtime 46.0.1 pin matches sqlink).
+* S2 (wasmos `66d58e86`): async_bridge module on BOTH v46 + v48
+  (install_stateless_host_call async twin + install_host_imports
+  bulk convenience).
+* S3 (sqlink `e1822ef0`): new wasmos_install_flow module +
+  install_wasmos_sqlink_imports<S> wiring layer + compile-check
+  test against sqlink's ProviderState.
+* S4 (sqlink `3f80a99f`): feature-gated cutover in
+  compose_provider.rs. `wasmos-install-path` Cargo feature: OFF
+  (default) uses the existing 5 wit-bindgen add_to_linker calls;
+  ON drives the same 5 handlers through the wasmos v46 async
+  bridge. Verified `cargo build -p sqlink-host` + `--features
+  wasmos-install-path` + `--tests` all clean.
+
+Sqlink's ADR-0029 Phase 6.2 arc is now on the same architectural
+footing as ducklink's — the wasmos install path is available in
+production, gated behind an explicit opt-in for the cutover
+window. The wasmos-native handlers in `wasmos_imports.rs` are
+byte-identical mirrors of the wit-bindgen impls in `lib.rs`, so
+the two paths dispatch to the same host-side implementations.
+Follow-ups (behavior parity tests, per-env perf comparison,
+feature-default flip) are consumer-owned.
+
 **Arc 1 Sessions 2 + 3 landed** (2026-09-01, wasmos `66d58e86` +
 sqlink `e1822ef0`).
 
