@@ -9,9 +9,10 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
-**Phase 6.2.m — Mirror the base wrapper's SPI types IN PROGRESS**
-(5 sessions, 2026-09-01, ducklink `ff69d377`, `7d653148`,
-`9217adf4`, `a803c0ea`, `5ba3c59f`): the base wrapper
+**Phase 6.2.m — Mirror the base wrapper's SPI types COMPLETE for
+production surface** (6 sessions, 2026-09-01, ducklink `ff69d377`,
+`7d653148`, `9217adf4`, `a803c0ea`, `5ba3c59f`, `0a5d2a40`): the
+base wrapper
 `duckdb_extension_bindings` still supplies the WIT-generated
 workhorse types (Duckvalue, Columndef, Duckerror, Logicaltype,
 Colvec, Column, Resultset, ...). Phase 6.2.m adds plain Rust
@@ -37,18 +38,29 @@ wit-bindgen types in `#[host_iface]`-generated signatures).
 * **Session 5** (`5ba3c59f`, +59 sites): Configerror, Loglevel,
   Logfield, Invokeinfo, Capabilitykind, Funcarg, Extopts,
   Loadresult.
+* **Session 6** (`0a5d2a40`, +27 sites): Funcflags + ConnEvents.
+  Hand-rolled `pub struct T(u32)` with associated `const` flag
+  items + `.contains()` / `.empty()` / `BitOr` — matching the
+  wit-bindgen bitflags API without pulling in the `bitflags`
+  crate for two 5-flag / 2-flag types.
 
-**Cumulative:** 27 mirror types on `ducklink_runtime::extension`;
-~830 callsites migrated across ducklink-runtime + ducklink-host;
-41/41 lib tests still green throughout. The mirror is wire-
-compatible with the WIT types by construction.
+**Cumulative:** 29 mirror types on `ducklink_runtime::extension`;
+~940 callsites migrated across ducklink-runtime + ducklink-host +
+export_marshal; 41/41 lib tests still green throughout. The
+mirror is wire-compatible with the WIT types by construction, and
+same-shape / same-name migration held with zero external consumer
+edits.
 
-**Remaining wit-bindgen types on the ducklink SPI surface:**
-Capability variant (with Resource<> payloads — mirroring requires a
-resource-mirror pattern), Funcflags (WIT `flags` maps to a
-bitflags-style Rust type — needs a macro-generated bitflags
-mirror), and ConnEvents (also bitflags). Bounded follow-up scope if
-those patterns are needed.
+**Residual test-only wit-bindgen SPI references** — deliberately
+retained rather than mirrored: `extension_runtime::Capability`
+variant, whose arms carry `Resource<T>` payloads (Resource comes
+from `wasmtime::component`, so a mirror carrying Resource<T>
+would bring wasmtime types onto the mirror path — the opposite of
+what ADR-0029 wants). Only used inside `#[cfg(test)] mod tests`
+in ducklink-host as a `TestExtensionHost` fixture that implements
+the wit-bindgen `extension_runtime::Host` trait directly.
+Production compile of ducklink-runtime + ducklink-host names ZERO
+wit-bindgen SPI record/enum types on the public API surface.
 
 **Phase 6.2.l.2 — Retire test-only Host trait impls COMPLETE**
 (4 sessions, 2026-09-01): the wit-bindgen `impl extension_xxx::
