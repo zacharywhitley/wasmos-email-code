@@ -1057,7 +1057,7 @@ entries are `#[deprecated]` with migration hints.
 | `src/runtime_persist.rs` | ~5 | ✅ Session 10: no code change needed (trait already generic over `Cx`); docstring gained wasmos usage pattern. Spill works transparently with `Cx = ()` on `WasmosMemoryRegion`; load requires the create-then-write dance (documented). |
 | `src/lib.rs` + `src/prelude.rs` | ~10 | ✅ Session 10: re-exports for `WasmosMemoryRegion`, `WasmosImportedRegion`, `WasmosImportedSetup`, `build_wasmos_imported_setup*`, `imported_region_runtime_config`, `pooling_imported_region_runtime_config`. `#[allow(deprecated)]` on the linker.rs + raw_linker.rs re-exports (Sessions 5, 7-Session-7 predecessor). |
 
-### D2 arc COMPLETE — remaining is external-schedule gated
+### D2 arc COMPLETE — 12 sessions across the tvm-wasm side
 
 The D2 Sessions 2-11 arc landed the wasmos-native install path
 end-to-end across every per-file scope originally identified in
@@ -1087,8 +1087,34 @@ the recon previously called out as "decision-gated":
 independently drive.** The two remaining retirement pieces
 (bindings.rs + linker.rs deletion) are gated on external
 schedule (downstream consumer migration + wasmos-side
-Concurrent/per-actor design work). Both have clean pickup
-context in-repo when the gates lift.
+Concurrent design work). Both have clean pickup context
+in-repo when the gates lift.
+
+### Broader open items — final status (2026-09-01)
+
+Following the D2 close, the ADR-0029 tvm-wasm scope's broader
+open items settle as:
+
+- **bindings.rs retirement**: gate 2 (`PerActorTvmHost` wasmos
+  peer) CLOSED at Session 12 (`c272ecb`). Remaining gates:
+  - Gate 1 (`ConcurrentTvmHost` wasmos peer) — NO active
+    consumer today; ~4 hours of design + implementation when a
+    workload asks. Not gated on anything wasmos-side.
+  - Gate 3 (downstream migration of the one remaining
+    `add_per_actor_to_linker` call at girder-wasmtime line 871)
+    — bounded girder refactor (thread `&Component` through
+    `linker_opts` + 3 spawn sites; use Session 12's
+    `install_tvm_imports_per_actor_budget`). Migration path
+    documented in Session 12's deprecation-note update.
+- **Peer-team consumer migrations**: sqlink Arc 1 landed,
+  ducklink Phase 6.2 architecturally complete, girder both
+  raw-tvm variants landed (Phase 6.9.d Sessions 3+6). Only
+  remaining outside consumer: girder line 871 (per-actor budget).
+- **Sqlink perf bench**: deferral rationale confirmed by
+  Session 8's raw-path measurements (~500ns wasmos overhead,
+  noise for async I/O workloads). No workload demand triggers
+  landing the bench.
+- **crates.io publish**: operator-blocked. No action available.
 
 ### Follow-ups still deferred
 
