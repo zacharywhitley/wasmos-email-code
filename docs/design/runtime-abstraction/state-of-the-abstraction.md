@@ -9,6 +9,39 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.h.6 — 18 stateful interfaces migrated in one pass**
+(1 session, 2026-08-31): jumps ducklink production coverage from
+8/27 to 26/27 extension SPI interfaces on the wasmos-native
+install path. Only `duckdb:extension/runtime` remains on
+wit-bindgen (10 resource types including `get-capability`'s
+multi-arm variant with 5 `Resource<T>` payloads — needs the
+bridge's per-return-type discriminant classification, Phase
+6.2.h.7). Ducklink `6d4c508`.
+
+Enabled by a `StateSource` enum refactor on the wasmos-native
+handler types: every state-touching XxxHost now holds
+`state: StateSource` with two variants — `Shared(Arc<Mutex<>>)`
+for the wasmos-adapter path + stateful integration tests, and
+`FromCtx` for the consumer-migration bridge that pulls state
+from `HostCallContext::consumer_state`. `StateHold::hold(ctx)`
+resolves either variant into `&mut ExtensionStoreState` via
+Deref+DerefMut, so every handler body reads unchanged
+(`let mut g = self.state.hold(ctx)?;` replaces
+`let mut g = self.state.lock().expect(...)`). Constructors
+gain a `bridged()` sibling to `new(shared)`. One type per
+interface, dual mode. `BridgedFileLockHost` (from Phase 6.2.h.5)
+retired as redundant — superseded by
+`FileLockHost::bridged()`.
+
+Migrated in this session: config, logging, catalog, files,
+storage, query, nested-exec, secret, settings, macro-ext,
+types-ext, runtime-ext, coordinate-system, arrow-ext, parser,
+optimizer, table-stream, log-storage. All 18 wit-bindgen
+`extension_xxx::add_to_linker` calls removed from
+`add_extension_interfaces_to_linker` with in-place phase-
+attribution comments. 45/46 lib tests pass (sole pre-existing
+failure unchanged).
+
 **Phase 6.2.h.5 — Ctx-carried consumer state; FileLock migrated**
 (1 session, 2026-08-31): closes the state-coherence gap that
 deferred FileLock in Phase 6.2.h.4 Session 2. Adds
