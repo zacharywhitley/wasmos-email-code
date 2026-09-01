@@ -305,6 +305,32 @@ impl CoreImportCtxImpl for WamrCoreImportCtx {
         }
         f(&mut dest[start..end])
     }
+
+    // ADR-0029 Phase 6.9.d Session 4 added
+    // `CoreImportCtxImpl::consumer_state()` for adapters that bridge
+    // a wasmtime-style `Store<T>` — the v48 + edge adapters populate
+    // the slot with `caller.data_mut()` per call so consumer
+    // handlers can pull `&mut T` via
+    // `ctx.consumer_state::<T>()` (the tvm-wasm per-actor
+    // raw_linker_wasmos pattern relies on this).
+    //
+    // WAMR has no wasmtime Store<T> equivalent — Instance state
+    // lives on the wasmos worker thread behind a TLS guard, and the
+    // `wamrx::Linker::define_func` callback signature is `impl
+    // Fn(&[Val], &mut [Val])` with no caller/data access. The
+    // wasmos-side abstraction has no place to inject per-actor
+    // consumer state here, so we inherit the default `None` from
+    // the trait definition — but do so INTENTIONALLY, not by
+    // omission. This override exists solely as an anchor for the
+    // documentation.
+    //
+    // Consumer impact: WAMR-backed hosts can't use the wasmos
+    // per-actor raw-tvm entry (`add_raw_imports_per_actor_projected`).
+    // The shared (`SharedTvmHost`) path works identically to the
+    // wasmtime adapters — it doesn't need consumer_state.
+    fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
+        None
+    }
 }
 use wasmos_runtime_api::runtime::ModuleInstanceImpl;
 use wasmos_runtime_api::shared_memory::{

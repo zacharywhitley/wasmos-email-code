@@ -1,13 +1,94 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-08-31** (Phase 6.9.a raw-path arc complete —
-tvm-wasm now on `raw_linker_wasmos`, wasmos-overhead measured).
-Consolidation of where the wasmos runtime abstraction stands,
-what's proven, what's known-gap, and what the next work items
-are — so a future session can pick up without re-reading the
-whole Phase 6 landing chain.
+**As of 2026-09-01** (Phase 6.9.d girder-consumer arc complete —
+both raw-tvm actor variants on the wasmos install path; three
+consumers total).  Consolidation of where the wasmos runtime
+abstraction stands, what's proven, what's known-gap, and what the
+next work items are — so a future session can pick up without
+re-reading the whole Phase 6 landing chain.
 
 ## Recent completions
+
+**Phase 6.9.d — Girder consumer pickup + per-actor gap closure**
+(6 sessions across 3 repos, 2026-09-01):
+
+Closes the last raw-tvm wit-bindgen consumer in girder. Both
+`SharedRawTvmActorInstance` and `RawTvmActorInstance` now install
+through the wasmos `core_import_bridge` composite. Cross-repo
+session chain:
+
+- **Session 1** (tvm-wasm `dc087a7`): `TvmBuilder::for_wasmos()`
+  finisher — returns a `wasmos_runtime_api::CoreImports` composite
+  (no wasmtime types on the caller side). Closes the Category C
+  seam from the Phase 6.9.a Session 3 audit.
+- **Session 2** (wasmos `33d222cc`): new `core_import_bridge`
+  module on v48 — `install_core_imports<S>` is the core-wasm
+  sibling of `sync_bridge` / `async_bridge`. Extracts
+  dynamic-dispatch registration from `runtime.rs` into a
+  standalone consumer-installable bridge.
+- **Session 3** (girder `2b60576`): `SharedRawTvmActorInstance::
+  spawn` migrated to `raw_linker_wasmos::add_raw_shared` +
+  `install_core_imports`.
+- **Session 4** (wasmos `aad7b75c`): `CoreImportContext::
+  consumer_state<T>()` slot — the core-import sibling of the
+  Phase 6.2.h.5 `HostCallContext::consumer_state` pattern. v48 +
+  edge adapters populate the slot with `caller.data_mut()` per
+  call. Companion 2-test e2e suite (mutation round-trip +
+  wrong-type None). WAMR inherits the default `None` (documented
+  — no wasmtime-style Store<T> equivalent).
+- **Session 5** (tvm-wasm `719c823` + follow-up `ae5501f`):
+  per-actor variant on `raw_linker_wasmos`. New enum
+  `TvmHostSource { Shared(SharedTvmHost), PerActor(Arc<dyn
+  TvmHostExtractor>) }` unifies both concurrency models via a
+  deref-through `TvmHostGuard`; all 26 handlers uniformly say
+  `let mut g = self.host.lock(ctx)?; let host = &mut *g;`. New
+  public API: `add_raw_imports_per_actor(imports)` (T=TvmHost) +
+  `add_raw_imports_per_actor_projected::<T: AsMut<TvmHost>>()`
+  (arbitrary store data — girder's `RawTvmState` shape). 2-test
+  e2e (round-trip + wrong-store diagnostic). All 5 existing
+  shared-path tests still green.
+- **Session 6** (girder `9f10148` + revert follow-up `d744973`):
+  `RawTvmActorInstance::spawn` migrated to `add_raw_imports_per_
+  actor_projected::<RawTvmState>` + `install_core_imports`.
+  Retires the last wit-bindgen raw-tvm dispatcher in
+  girder-wasmtime. 48 girder-runtime integration tests green
+  including `s6b_raw_tvm_round_trips_via_raw_imports`.
+
+Consumer count now: **ducklink, sqlink, girder** all install
+through the wasmos abstraction in production. See the ducklink
+Arc 1 sqlink production-wiring commits below and the "Migrated"
+list further down.
+
+**Arc 1 — Sqlink production wiring** (5 sessions + fix,
+2026-09-01):
+
+Sqlink is the second-after-ducklink consumer running the wasmos
+install path in production by default. Session commits: S1 wasmos
+`ed042933` (new `wasmos-runtime-wasmtime-v46` adapter, bridges-
+only, wasmtime 46.0.1 pin — matches sqlink's async pin); S2
+wasmos `66d58e86` (`async_bridge` module on v46 + v48); S3 sqlink
+`e1822ef0` (new `wasmos_install_flow` module + wiring layer +
+compile-check test); S4 sqlink `3f80a99f` (feature-gated cutover
+in `compose_provider.rs` — `wasmos-install-path` Cargo feature
+OFF=wit-bindgen / ON=wasmos v46 async bridge for the 5
+sqlite:extension interfaces); S4-followup sqlink `89abaadb` (5
+interface names in `wasmos_imports.rs` missing @1.0.0 +
+snake→kebab, caught by first parity-test run — same class as
+ducklink Phase 6.2.h.8); S5 sqlink `3b1d1b6a` (default = wasmos,
+`--no-default-features` reverts to wit-bindgen). Parity: 150+
+tests green under both flavors. Perf bench deferred (handlers
+all do async I/O; <2μs bridge overhead is negligible).
+
+**Ducklink Phase 6.2.o — wit-bindgen wrapper deletion**
+(1 session, 2026-09-01, ducklink `ae0e8914`): the
+`duckdb_extension_bindings` wit-bindgen wrapper DELETED
+entirely. 62 From-converter blocks retired; convert_extension_*
+helpers take mirrors directly; `register_scalar_ex` /
+`register_arrow_table` no longer roundtrip through wit-bindgen.
+Net −630 lines. 44/44 lib tests still green. Ducklink production
++ test now BOTH name ONLY the Phase 6.2.m mirrors on
+`crate::extension`. The ducklink Phase 6.2 arc is architecturally
+complete.
 
 **Arc 2 + Arc 3 — Behavior tests + wit-bindgen wrapper gated**
 (1 session, 2026-09-01, ducklink `a2f75a09` + `2f5058ce`):
@@ -1137,23 +1218,54 @@ dissolves once wasmos publishes to crates.io.
   after Phase 6.12 Session 3d tuple polish. See
   `phase-6-8-wasm-cm-recon.md`, `hosts/wasmos-cm/README.md`,
   `hosts/wasmos-cm/MIGRATION.md`.
-- **`tvm-wasm` raw path** (Phase 6.9.a, 4 sessions, 2026-08-31)
-  — new `tvm-wasmtime::raw_linker_wasmos` module lands
-  alongside the existing wasmtime-native `raw_linker` (both
-  paths coexist). 26 handlers mirroring `add_raw_imports*` +
-  `add_raw_shared*` aliases. Cross-instance shared-host test
-  green on the v48 adapter. Phase 6.9.b bench measured
-  ~700-900ns constant per-call overhead on the wasmos path
-  (Arc<dyn> vtable + Vec<CoreValue> boxing + tokio block_on +
-  SharedTvmHost::lock + Caller::get_export) — perf-critical
-  hot loops stay on `raw_linker`; portable/cross-adapter code
-  uses `raw_linker_wasmos`. Consumer picks per workload; the
-  crate exports both. Migration of `TvmBuilder`,
-  `add_shared_to_linker`, imported-region, and per-actor paths
-  remains — those are the ~570 wasmtime hits outside the raw
-  path and belong to future sessions. See
-  `phase-6-9-tvm-wasm-recon.md` §Sessions 1-4 for detail +
-  `tvm-wasm/docs/wasmos-overhead.md` for the numbers table.
+- **`tvm-wasm` raw path** (Phase 6.9.a, 4 sessions, 2026-08-31;
+  extended by Phase 6.9.d Sessions 1 + 5, 2026-09-01) — new
+  `tvm-wasmtime::raw_linker_wasmos` module lands alongside the
+  existing wasmtime-native `raw_linker` (both paths coexist). 26
+  handlers cover both concurrency models via the
+  `TvmHostSource { Shared, PerActor }` enum + deref-through
+  `TvmHostGuard` (Session 5). Public API:
+  `add_raw_imports(imports, SharedTvmHost)` + `add_raw_shared`
+  alias (shared model);
+  `add_raw_imports_per_actor(imports)` (T=TvmHost) +
+  `add_raw_imports_per_actor_projected::<T: AsMut<TvmHost>>()`
+  (arbitrary store data — girder's `RawTvmState` shape). Also
+  `TvmBuilder::for_wasmos()` finisher returning a `CoreImports`
+  composite (Session 1). Cross-instance shared-host test + 2-test
+  per-actor e2e suite green on the v48 adapter. Phase 6.9.b bench
+  measured ~700-900ns constant per-call overhead on the shared
+  wasmos path (Arc<dyn> vtable + Vec<CoreValue> boxing + tokio
+  block_on + SharedTvmHost::lock + Caller::get_export); per-actor
+  removes the SharedTvmHost lock. Perf-critical hot loops can
+  stay on `raw_linker`; portable / cross-adapter code uses
+  `raw_linker_wasmos`. The remaining ~570 wasmtime hits
+  (`add_shared_to_linker`, `add_concurrent_to_linker`,
+  imported-region setup, `RuntimeMemoryRegion<Store<T>>` impl) are
+  tvm-wasm's own D2 in-place refactor scope — unblocked by
+  Session 4's `CoreImportContext::consumer_state`. See
+  `phase-6-9-tvm-wasm-recon.md` +
+  `tvm-wasm/docs/wasmos-overhead.md`.
+
+- **`girder-wasmtime` raw-tvm actors** (Phase 6.9.d Sessions 3 +
+  6, 2026-09-01) — both actor variants install through the
+  wasmos abstraction. `SharedRawTvmActorInstance::spawn` uses
+  `raw_linker_wasmos::add_raw_shared(CoreImports::new(),
+  store.data().tvm.clone())` +
+  `wasmos_runtime_wasmtime_v48::core_import_bridge::
+  install_core_imports`. `RawTvmActorInstance::spawn` uses the
+  per-actor projected variant against `RawTvmState:
+  AsMut<TvmHost>`. Retires girder-wasmtime's last two
+  `tvm_wasmtime::add_raw_imports` / `add_raw_shared` (wit-bindgen)
+  call sites. 48 girder-runtime integration tests green.
+
+- **`sqlink-host` production wiring** (Phase 6.9.d Arc 1, 5
+  sessions + fix, 2026-09-01) — production dispatch defaults to
+  the wasmos install path (`--no-default-features` reverts to
+  wit-bindgen). Second consumer after ducklink running wasmos in
+  production. New `wasmos-runtime-wasmtime-v46` adapter (wasmtime
+  46.0.1 pin, matches sqlink's async pin) + `async_bridge` module
+  on v46 + v48. 150+ tests green under both flavors. See "Arc 1
+  — Sqlink production wiring" above.
 - **Ducklink's `ExtensionStoreState`** (Phase 6.2.d.2, 15
   sub-sessions, 2026-08-31) — full migration COMPLETE. Every
   wit-bindgen `impl <trait> for ExtensionStoreState` block in
@@ -1269,22 +1381,25 @@ dissolves once wasmos publishes to crates.io.
   pattern needed). Additive alongside the existing wit-bindgen
   path. Behavior tests deferred to Phase 6.2.d.3-b pending a
   live `CoreExecution` fixture.
-- **`girder-runtime`** — all wasmos-side primitives landed at
-  Phase 6.5.a-d. Consumer refactor per Phase 4.6.a G2
-  disposition + the girder team's schedule. Migration guide at
-  `phase-6-5-girder-migration-guide.md`.
-- **`tvm-wasm` non-raw paths** — the raw-path arc (Phase 6.9.a)
-  closed 2026-08-31 and covered the `add_raw_imports*` /
-  `add_raw_shared*` surfaces. The remaining ~570 wasmtime hits
-  (`TvmBuilder::build` returning `(Engine, Store, Linker)`,
-  `add_shared_to_linker`, `add_concurrent_to_linker`,
-  `add_per_actor_to_linker`, imported-region setup,
-  `RuntimeMemoryRegion<Store<T>>` impl, etc.) need a
-  coordinated `TvmBuilder::for_wasmos()` design — likely
-  aligning with the girder pickup session since girder is the
-  primary intended consumer. No wasmos-side blockers. See
-  `phase-6-9-tvm-wasm-recon.md` §Session 3 for the 17-call-site
-  audit that classified this remaining work.
+- **`girder-runtime`** — non-raw-tvm surfaces (component-model
+  actors, SIR, imported-tvm, turn-wasi flavors). The raw-tvm
+  variants migrated at Phase 6.9.d Sessions 3 + 6 (see
+  Migrated). Remaining flavors still use wit-bindgen dispatch
+  and the wasmos-side primitives for a component-model migration
+  landed at Phase 6.5.a-d — awaiting girder-team schedule.
+  Migration guide at `phase-6-5-girder-migration-guide.md`.
+- **`tvm-wasm` non-raw paths** — Phase 6.9.a covered
+  `add_raw_imports*` / `add_raw_shared*`; Phase 6.9.d Session 1
+  added `TvmBuilder::for_wasmos()`. The remaining ~570 wasmtime
+  hits (`add_shared_to_linker`, `add_concurrent_to_linker`,
+  imported-region setup, `RuntimeMemoryRegion<Store<T>>` impl,
+  etc.) are tvm-wasm's own D2 in-place refactor scope —
+  unblocked by Phase 6.9.d Session 4's `CoreImportContext::
+  consumer_state` (which closed the per-actor Store-projection
+  gap that had halted earlier D2 attempts). See
+  `phase-6-9-tvm-wasm-recon.md` §Session 3 for the call-site
+  audit and `docs-tvm-wasm-recon-blocker` commit for the
+  now-lifted blocker.
 
 ### Not yet actively considered
 
@@ -1508,6 +1623,27 @@ remaining for any of them.
 Compressed history — full detail lives in the recon docs
 referenced by each bullet.
 
+- **Phase 6.9.d — Girder consumer pickup + per-actor gap
+  closure** (6 sessions across 3 repos, 2026-09-01) —
+  `TvmBuilder::for_wasmos()` (tvm-wasm `dc087a7`) +
+  `core_import_bridge` module on v48 (wasmos `33d222cc`) +
+  `SharedRawTvmActorInstance` migration (girder `2b60576`) +
+  `CoreImportContext::consumer_state` slot (wasmos `aad7b75c`)
+  + `TvmHostSource { Shared, PerActor }` enum on
+  `raw_linker_wasmos` with `add_raw_imports_per_actor_projected
+  ::<T>` entry (tvm-wasm `719c823` + `ae5501f`) +
+  `RawTvmActorInstance` migration (girder `9f10148` + revert
+  `d744973`). Both girder raw-tvm variants now on wasmos.
+  Consumer count 2 → 3 (ducklink + sqlink + girder).
+- **Arc 1 — Sqlink production wiring** (5 sessions + fix,
+  2026-09-01) — new `wasmos-runtime-wasmtime-v46` adapter
+  (wasmtime 46.0.1 pin) + `async_bridge` module on v46 + v48 +
+  sqlink production dispatch defaulted to wasmos install path.
+  See "Recent completions" above.
+- **Ducklink Phase 6.2.o — wit-bindgen wrapper deletion**
+  (1 session, 2026-09-01, ducklink `ae0e8914`) — the
+  `duckdb_extension_bindings` wrapper DELETED entirely. −630
+  lines net. Ducklink Phase 6.2 arc architecturally complete.
 - **Phase 6.9.a — tvm-wasm raw-path portability** (4 sessions,
   2026-08-31) — `tvm-wasmtime::raw_linker_wasmos` module with
   all 26 handlers + `add_raw_shared*` aliases; cross-instance
