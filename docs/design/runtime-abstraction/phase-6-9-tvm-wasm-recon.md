@@ -1057,38 +1057,38 @@ entries are `#[deprecated]` with migration hints.
 | `src/runtime_persist.rs` | ~5 | ✅ Session 10: no code change needed (trait already generic over `Cx`); docstring gained wasmos usage pattern. Spill works transparently with `Cx = ()` on `WasmosMemoryRegion`; load requires the create-then-write dance (documented). |
 | `src/lib.rs` + `src/prelude.rs` | ~10 | ✅ Session 10: re-exports for `WasmosMemoryRegion`, `WasmosImportedRegion`, `WasmosImportedSetup`, `build_wasmos_imported_setup*`, `imported_region_runtime_config`, `pooling_imported_region_runtime_config`. `#[allow(deprecated)]` on the linker.rs + raw_linker.rs re-exports (Sessions 5, 7-Session-7 predecessor). |
 
-### D2 core work complete — remaining is decision-gated
+### D2 arc COMPLETE — remaining is external-schedule gated
 
-The D2 Sessions 2-10 arc landed the wasmos-native install
-path end-to-end across all the per-file scopes originally
-identified in the mapping above. The core migration is done;
-the two remaining items are gated on decisions or downstream
-state rather than being straightforward code additions:
+The D2 Sessions 2-11 arc landed the wasmos-native install path
+end-to-end across every per-file scope originally identified in
+the mapping above. Session 11 (`909e3be`) closed the two items
+the recon previously called out as "decision-gated":
 
-1. **`builder.rs::build_component` HostImports variant** —
-   `TvmBuilder` already has `for_wasmos()` (Session 1) for
-   consumers wanting the finished-composite shape. A
-   `build_component`-style variant that returns a partial
-   builder holding `HostImports` state (so consumers add more
-   before calling instantiate) is real design work — the
-   builder needs to hold state for the composite. Consumers can
-   already reach the wasmos install path via the crate-level
-   `install_tvm_imports_*` composites + `build_wasmos_imported_setup`
-   without going through TvmBuilder, so this is a nice-to-have
-   ergonomics gap rather than a blocker.
-2. **Delete `bindings.rs` wit-bindgen wrapper** — the
-   `wasmtime::component::bindgen!` invocation stays as long
-   as the deprecated `linker.rs::add_*_to_linker` entries do
-   (they consume the Host traits + record types the bindgen!
-   generates). Retirement path: after downstream consumers
-   migrate off the deprecated linker entries (their own
-   schedule), the `bindings` module can go. The mirror types
-   in `wasmos_bindings` become the sole public shape.
+1. **TvmBuilder ergonomics gap** — CLOSED. `TvmBuilder::for_wasmos_component`
+   returns `(SharedTvmHost, HostImports)` with all three
+   `tvm:memory@0.1.0` interfaces installed; `TvmBuilder::for_wasmos_full`
+   is a one-shot finisher returning `(SharedTvmHost, CoreImports,
+   HostImports)` bound to the same shared host. Peers of Session 1's
+   `for_wasmos()` for the component-model + combined paths.
+2. **`bindings.rs` retirement stance** — DOCUMENTED. Module
+   docstring gains an explicit "RETAINED, retirement gated on
+   downstream design work" section naming the two blockers:
+     - `add_concurrent_to_linker` needs a `TvmHostSource::Concurrent`
+       variant on `wasmos_bindings`
+     - `add_per_actor_to_linker` needs a wasmos-side per-actor
+       budget-accounting model
+   Plus the 4-step retirement path (delete linker fns → migrate
+   internal reference tests → drop bindings re-export → delete
+   `bindings.rs` + WIT dep) once both design tasks land AND
+   downstream consumers finish migrating off the deprecated
+   `add_*_to_linker` entries.
 
-**Estimated remaining: 0-2 sessions** — 0 if the ergonomics
-gap and wit-bindgen retirement aren't priorities, 1-2 for the
-`TvmBuilder::build_component` variant + `bindings.rs`
-retirement whenever downstream is ready.
+**D2 arc final: 0 sessions remaining that this crate can
+independently drive.** The two remaining retirement pieces
+(bindings.rs + linker.rs deletion) are gated on external
+schedule (downstream consumer migration + wasmos-side
+Concurrent/per-actor design work). Both have clean pickup
+context in-repo when the gates lift.
 
 ### Follow-ups still deferred
 
