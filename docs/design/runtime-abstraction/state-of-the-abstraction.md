@@ -93,13 +93,27 @@ wrapper. 45/45 lib tests still green. Fully retiring the wrapper
 (deleting the bindgen! macro invocation) is now a bounded refactor
 rather than an unknown-scope investigation.
 
-Arc 1 (sqlink production wiring) surfaced an architectural blocker
-during scoping: sqlink pins wasmtime 46.0.1 while wasmos ships
-adapters only for v48 + edge. Wiring requires either a wasmtime
-bump (breaks sqlink's async / component-model-async pin) or a
-`wasmos-runtime-wasmtime-v46` adapter (net new crate). Multi-
-session cross-repo commitment; not a bounded single-session sweep.
-Documented for a coordinated future arc.
+**Arc 1 Session 1 landed** (2026-09-01, wasmos `ed042933`) — new
+`wasmos-runtime-wasmtime-v46` adapter crate. Fork of the v48
+adapter pinned to wasmtime 46.0.1 / wasmtime-wasi 46.0.1 /
+wasmtime-wasi-http 46.0.1 (sqlink's coupled pin). Ships
+**bridges-only** in this first session: `sync_bridge`,
+`sync_bridge_resource`, `sync_export_bridge` (verbatim port from
+v48 — zero source-level API changes needed for the wasmtime
+Component/Linker/Val/Resource/etc. surface across 46 → 48). Plus
+a minimal `error.rs`. Deferred: the full `WasmtimeV46Runtime`
+impl (host_state / runtime / instance / core_import_ctx /
+preemption / shared_memory / compiled / host_imports / value.rs)
+— sqlink's actual wasmtime 46 pipeline retains its own
+Engine/Store/Linker, so the bridges alone are enough. cargo
+build + 12/12 bridge lib tests green; workspace build clean.
+
+Follow-up documented: sqlink's `#[host_iface]` handlers are async
+by default, so wiring them into sqlink's async wasmtime engine
+needs an `async_bridge` sibling (`func_new_async` instead of
+`func_new`). Neither v48 nor v46 ship that today. Sqlink can
+either mark handlers `#[host_iface(sync)]` case-by-case, or the
+async bridges land as a coordinated wasmos-side follow-up.
 
 **Phase 6.2.m — Mirror the base wrapper's SPI types COMPLETE for
 production surface** (6 sessions, 2026-09-01, ducklink `ff69d377`,
