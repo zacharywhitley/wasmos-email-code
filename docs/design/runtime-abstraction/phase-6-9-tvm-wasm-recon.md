@@ -1049,47 +1049,46 @@ entries are `#[deprecated]` with migration hints.
 | `src/wasmos_bindings.rs` | 0 | ✅ NEW at D2 Session 2. Mirror types + From converters (Session 2). `TvmManagerHost` / `TvmBytesHost` / `TvmDiagnosticsHost` `#[host_iface(sync)]` handlers + `install_tvm_imports_shared` (Session 3). `TvmHostSource { Shared, PerActor(Arc<dyn TvmHostExtractor>) }` enum + `install_tvm_imports_per_actor::<T>` (Session 4). 15 companion tests. |
 | `src/linker.rs` | ~12 | ✅ DEPRECATED at D2 Session 5. All 5 `add_*_to_linker` fns carry `#[deprecated]` with per-fn migration notes pointing at the wasmos install fns. Consumers migrate at their own pace. |
 | `src/bindings.rs` | ~5 | ✅ COEXIST. Original wit-bindgen path stays for the deprecated linker + internal Host trait delegation; wasmos handlers convert at the boundary via the Session 2 From converters. Full deletion is gated on removing the deprecated linker entries. |
-| `src/host.rs` | ~50 | 🟡 Pending. `TvmHost::register_imported` signature change + `CachedGuestMemory::memory: Memory → SharedMemory`. Needs a `wasmos_imported: Vec<WasmosImportedRegion>` field alongside the wit-bindgen `imported: Vec<ImportedRegion>` — additive coexistence. |
-| `src/imported.rs` | ~50 | 🟡 Partial at D2 Session 6. `WasmosImportedRegion` peer of `ImportedRegion` landed (alloc/dealloc/read/write/pin/unpin/bump_generation/import_name — all core operations). Remaining: `build_wasmos_imported_setup` / `_with_data` helpers that mirror `build_imported_setup*` — need to coordinate an `Arc<dyn Runtime>` + `ExecutionContext` + `SharedMemoryImports` build path (the caller supplies the runtime, the helper wires the rest). |
-| `src/builder.rs` | ~15 | 🟡 Partial: `TvmBuilder::for_wasmos()` added at Session 1. `TvmBuilder::build_component` still needs `HostImports` variant. |
-| `src/memory_factory.rs` | ~12 | ✅ COVERED at D2 Session 6. `WasmosMemoryRegion` backed by `wasmos_runtime_api::SharedMemory` + `impl RuntimeMemoryRegion<()>` (unit-typed Cx). Coexists with `WasmtimeMemoryRegion`; consumers pick per adapter. `restore` errors gracefully — allocation is Runtime-level, caller creates fresh via `Runtime::create_shared_memory` + `from_shared_memory` + `write`. |
-| `src/engine_config.rs` | ~8 | 🟡 Pending. `wasmtime::Config` → `RuntimeConfig` builder. |
-| `src/runtime_persist.rs` | ~5 | 🟡 Pending. `Cx = wasmtime::Store<T>` → `Cx = Instance`. |
-| `src/lib.rs` + `src/prelude.rs` | ~10 | 🟡 Partial: gained `#[allow(deprecated)]` on the linker.rs re-exports at Session 5. Final re-export shape follows the migrations above. |
+| `src/host.rs` | ~50 | ✅ Session 8: `TvmHost::register_imported_wasmos` peer — takes a `SharedMemoryImports` composite and adds every `wasmos_imported` region as `("tvm", "r<id>")`. `wasmos_imported: Vec<WasmosImportedRegion>` field alongside wit-bindgen `imported: Vec<ImportedRegion>` — additive coexistence. `CachedGuestMemory` intentionally NOT migrated (it's for the wit-bindgen raw path only; wasmos path uses `CoreImportContext::consumer_state`). |
+| `src/imported.rs` | ~50 | ✅ Sessions 6-7. `WasmosImportedRegion` core operations (Session 6) + `build_wasmos_imported_setup` / `_with_data` helpers (Session 7) — caller supplies `Arc<dyn Runtime>`, helper allocates N shared memories via `Runtime::create_shared_memory`, wraps each, populates `SharedMemoryImports`, returns `WasmosImportedSetup { context, host, region_ids }`. |
+| `src/builder.rs` | ~15 | 🟡 Partial: `TvmBuilder::for_wasmos()` added at Session 1. `TvmBuilder::build_component` still needs a `HostImports`-returning variant — real design work (builder needs to hold HostImports state or accept it at build time). Consumers can already use the crate-level `build_wasmos_imported_setup` (Session 7) directly. |
+| `src/memory_factory.rs` | ~12 | ✅ Session 6. `WasmosMemoryRegion` backed by `wasmos_runtime_api::SharedMemory` + `impl RuntimeMemoryRegion<()>`. |
+| `src/engine_config.rs` | ~8 | ✅ Session 9: `imported_region_runtime_config` + `pooling_imported_region_runtime_config` peers returning `wasmos_runtime_api::RuntimeConfig`. |
+| `src/runtime_persist.rs` | ~5 | ✅ Session 10: no code change needed (trait already generic over `Cx`); docstring gained wasmos usage pattern. Spill works transparently with `Cx = ()` on `WasmosMemoryRegion`; load requires the create-then-write dance (documented). |
+| `src/lib.rs` + `src/prelude.rs` | ~10 | ✅ Session 10: re-exports for `WasmosMemoryRegion`, `WasmosImportedRegion`, `WasmosImportedSetup`, `build_wasmos_imported_setup*`, `imported_region_runtime_config`, `pooling_imported_region_runtime_config`. `#[allow(deprecated)]` on the linker.rs + raw_linker.rs re-exports (Sessions 5, 7-Session-7 predecessor). |
 
-### Recommended session sequencing for the D2 remainder
+### D2 core work complete — remaining is decision-gated
 
-The D2 Sessions 2-6 arc landed the wasmos-native install fns
-(Sessions 3-4), deprecated the wit-bindgen linker (Session 5), and
-added the wasmos-native memory backend (Session 6). Remaining
-files, in dependency order:
+The D2 Sessions 2-10 arc landed the wasmos-native install
+path end-to-end across all the per-file scopes originally
+identified in the mapping above. The core migration is done;
+the two remaining items are gated on decisions or downstream
+state rather than being straightforward code additions:
 
-1. **`imported.rs::build_wasmos_imported_setup*`** (helpers) —
-   the caller supplies `Arc<dyn Runtime>`, the helper allocates
-   N shared memories via `Runtime::create_shared_memory`, wraps
-   each in a `WasmosImportedRegion`, populates
-   `SharedMemoryImports` naming each as `("tvm", "r<id>")`, and
-   returns `(ExecutionContext, TvmHost, Vec<u16>)`. Coordinated
-   with host.rs adding a `wasmos_imported: Vec<WasmosImportedRegion>`
-   field alongside the wit-bindgen `imported: Vec<ImportedRegion>`.
-2. **`host.rs::register_imported`** wasmos peer — takes an
-   existing `SharedMemoryImports` composite and adds the
-   consumer's imported regions to it. Additive; the wit-bindgen
-   version stays under `#[deprecated]`.
-3. **`builder.rs` + `engine_config.rs` + `runtime_persist.rs` +
-   `lib.rs/prelude.rs`** — smaller cleanup files that depend on
-   the above. `TvmBuilder::build_component` needs a
-   `HostImports`-returning variant; `wasmtime::Config` →
-   `RuntimeConfig`; `Cx = Store` → `Cx = Instance`.
-4. **Delete `bindings.rs` wit-bindgen wrapper** — gated on
-   removing the deprecated `linker.rs` entries. The mirror types
+1. **`builder.rs::build_component` HostImports variant** —
+   `TvmBuilder` already has `for_wasmos()` (Session 1) for
+   consumers wanting the finished-composite shape. A
+   `build_component`-style variant that returns a partial
+   builder holding `HostImports` state (so consumers add more
+   before calling instantiate) is real design work — the
+   builder needs to hold state for the composite. Consumers can
+   already reach the wasmos install path via the crate-level
+   `install_tvm_imports_*` composites + `build_wasmos_imported_setup`
+   without going through TvmBuilder, so this is a nice-to-have
+   ergonomics gap rather than a blocker.
+2. **Delete `bindings.rs` wit-bindgen wrapper** — the
+   `wasmtime::component::bindgen!` invocation stays as long
+   as the deprecated `linker.rs::add_*_to_linker` entries do
+   (they consume the Host traits + record types the bindgen!
+   generates). Retirement path: after downstream consumers
+   migrate off the deprecated linker entries (their own
+   schedule), the `bindings` module can go. The mirror types
    in `wasmos_bindings` become the sole public shape.
 
-Estimated remaining: **1-2 sessions** (down from 2-3 after
-Session 6 covered memory_factory + imported.rs core operations).
-Every intermediate state should compile — the wasmos-native
-install fns already coexist with the deprecated linker path;
-downstream migration proceeds file-by-file.
+**Estimated remaining: 0-2 sessions** — 0 if the ergonomics
+gap and wit-bindgen retirement aren't priorities, 1-2 for the
+`TvmBuilder::build_component` variant + `bindings.rs`
+retirement whenever downstream is ready.
 
 ### Follow-ups still deferred
 
