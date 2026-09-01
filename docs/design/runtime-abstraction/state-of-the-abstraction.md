@@ -9,6 +9,42 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.k — Retire 6 remaining wit-bindgen wrappers COMPLETE**
+(1 session, 2026-09-01, ducklink `e494893e`): post-6.2.j sweep
+that retires the last SPI record/enum re-exports from ducklink-
+runtime's public API. The types `IndexHit`, `CopyFromBindResult`,
+`SecretKv`, `TableOpenResult`, `FilterOp`, `TableFilter`,
+`FileInfo`, `LogEntry` used to re-export the wit-bindgen-
+generated records from six per-world binding wrappers
+(`duckdb_extension_index_bindings`,
+`duckdb_extension_copy_bindings`,
+`duckdb_extension_secret_bindings`,
+`duckdb_extension_table_stream_bindings`,
+`duckdb_extension_file_write_bindings`,
+`duckdb_extension_log_storage_bindings`), keeping those wrappers
+alive purely for type generation. Phase 6.2.k replaces each with
+a plain Rust mirror struct on `crate::extension` — same field
+names + types, wire-compatible with the WIT record shapes, so
+`export_marshal` decoders build them directly from `Value`
+payloads with no downstream lift/lower.
+
+Zero external code change: `ducklink-host`'s 3 callsites still
+reference `ducklink_runtime::extension::{IndexHit,TableFilter,
+TableOpenResult}` by the same path; the mirror types have
+identical field shape so trait-forwarding just works.
+`native-extension/ducklink` maintains its own copies and is
+unaffected. 44/44 lib tests still green; both `ducklink-runtime`
++ `ducklink-host` compile clean.
+
+Two wrappers retained: `duckdb_extension_bindings` (base world —
+provides `extension_types::{Duckvalue,Columndef,Duckerror,
+Logicaltype,...}`, `extension_runtime::Resultset`, and every
+host-import Host trait) and `duckdb_extension_storage_bindings`
+(backs the `storage_scan` public API for components driving
+pushdown scans). Retiring those requires migrating downstream
+code off wit-bindgen for the base extension types themselves —
+a separate scope.
+
 **Phase 6.2.j — Ducklink wit-bindgen cleanup pass COMPLETE**
 (1 session, 2026-09-01, ducklink `e0ffedd1`): post-migration
 sweep after Phase 6.2.h/i wired every extension host-import and
