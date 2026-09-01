@@ -93,6 +93,37 @@ wrapper. 45/45 lib tests still green. Fully retiring the wrapper
 (deleting the bindgen! macro invocation) is now a bounded refactor
 rather than an unknown-scope investigation.
 
+**Phase 6.9.d Session 1 (tvm-wasm side)** — `TvmBuilder::for_wasmos()`
+finisher landed (2026-09-01, tvm-wasm `dc087a7`). Closes the
+Category C site from Phase 6.9.a Session 3's consumer audit —
+`TvmBuilder::build()` used to be the sole call site returning
+wasmtime types (`(Engine, Store, Linker)`) that couldn't migrate
+without a builder API change. The new finisher returns a
+`wasmos_runtime_api::CoreImports` composite — zero wasmtime types
+on the caller side; consumers pass the composite to their chosen
+wasmos adapter (or a wasmtime engine via a future core-imports
+install path) without naming Engine / Store / Linker themselves.
+
+Regression-guard test `builder_for_wasmos_produces_core_imports`
+in tests/ergonomics.rs verifies the composite is non-empty. Full
+ergonomics suite: 8/8 green.
+
+Deferred customisation — the fluent builder's `with_backing` /
+`with_allocator` / `with_multi_memory` toggles are IGNORED on
+`for_wasmos()` today (SharedTvmHost construction is internal). A
+follow-up `with_wasmos_backing` / `with_wasmos_allocator` threads
+those through when a consumer needs it.
+
+**Girder pickup (Phase 6.9.d Session 2)** is a consumer-side arc:
+girder-wasmtime uses lower-level tvm_wasmtime primitives
+(SharedTvmHost, PerActorTvmHost) directly, plus exposes many
+wasmtime types on its own public API (GirderEngine, TurnActorInstance,
+etc.). Migrating requires a coordinated girder-side session
+similar to sqlink Arc 1 — likely a new `girder-wasmos` composite
+that mirrors the girder-wasmtime surface but returns wasmos types.
+Scope: substantial multi-session commitment; deferred as separate
+work.
+
 **Ducklink Phase 6.2.o — wit-bindgen wrapper DELETED entirely**
 (2026-09-01, ducklink `ae0e8914`). Follow-up to the adjacent-
 optional-work batch. The base wrapper `duckdb_extension_bindings`
