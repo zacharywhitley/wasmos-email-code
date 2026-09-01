@@ -9,6 +9,48 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Arc 2 + Arc 3 — Behavior tests + wit-bindgen wrapper gated**
+(1 session, 2026-09-01, ducklink `a2f75a09` + `2f5058ce`):
+
+Arc 2 (behavior integration tests): extends the Phase 6.2.h.8
+`wasmos_native_load_pintest_a_end_to_end` pattern with 4 more
+end-to-end load tests exercising the wasmos install path:
+`pintest_b` (independent shape verification), `typetest` (full
+Duckvalue + Logicaltype surface across every arm the Phase 6.2.m
+mirrors cover), `atbash` (real production extension, not authored
+with tests in mind), and a re-entrant load test (same artifact
+loaded twice on the same engine, guards against cross-load state
+leakage). Test count 41 → 45.
+
+Arc 3 (wit-bindgen wrapper gated `#[cfg(test)]`): verifies at the
+compiler level that ducklink's production dispatch names ZERO
+wit-bindgen SPI wrapper code. Gated:
+* `pub mod duckdb_extension_bindings` in ducklink-runtime/src/lib.rs
+* The interface-alias `use` blocks (all 15 aliases moved into a
+  single `#[cfg(test)] use` block)
+* 60 `impl From<extension_types::X> for Mirror` / reverse converter
+  blocks on `crate::extension`
+* The top-level `use ducklink_runtime::duckdb_extension_bindings`
+  in ducklink-host/src/lib.rs
+
+Also migrated 3 production signatures + 5 caller sites to accept
+the mirror `Invokeinfo` instead of `extension_runtime::Invokeinfo`,
+and the dispatch_bench example to name the mirror path.
+
+**cargo build** on ducklink-runtime + ducklink-host + the
+dispatch_bench example ALL compiles clean without the wit-bindgen
+wrapper. 45/45 lib tests still green. Fully retiring the wrapper
+(deleting the bindgen! macro invocation) is now a bounded refactor
+rather than an unknown-scope investigation.
+
+Arc 1 (sqlink production wiring) surfaced an architectural blocker
+during scoping: sqlink pins wasmtime 46.0.1 while wasmos ships
+adapters only for v48 + edge. Wiring requires either a wasmtime
+bump (breaks sqlink's async / component-model-async pin) or a
+`wasmos-runtime-wasmtime-v46` adapter (net new crate). Multi-
+session cross-repo commitment; not a bounded single-session sweep.
+Documented for a coordinated future arc.
+
 **Phase 6.2.m — Mirror the base wrapper's SPI types COMPLETE for
 production surface** (6 sessions, 2026-09-01, ducklink `ff69d377`,
 `7d653148`, `9217adf4`, `a803c0ea`, `5ba3c59f`, `0a5d2a40`): the
