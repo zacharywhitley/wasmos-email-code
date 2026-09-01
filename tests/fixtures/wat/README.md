@@ -882,3 +882,26 @@ wasm-tools parse \
   tests/fixtures/wat/A2-multi-inst-nested-async.wat \
   -o tests/fixtures/wasm/A2-multi-inst-nested-async.wasm
 ```
+
+## A4-pr4-multi-instance-async.wasm — canonical PR 4 multi-instance transpile fixture (batch 69)
+
+Direct component-form WAT ([`A4-pr4-multi-instance-async.wat`](A4-pr4-multi-instance-async.wat)).
+Structural sibling of A0: SAME core module `$app` instantiated twice,
+each with a distinct env-bag backing `log-a` / `log-b`. What A0
+lacks and A4 provides is transpile-role coverage under
+`--async-imports=log-a,log-b`: `log-a` reaches the primary
+core-instance (global ci 0) and emits `_driver.suspend(...)` via the
+batch-64 §D5 alias; `log-b` reaches the non-primary (global ci 1) and
+emits `_drivers[1].suspend(...)` via
+`SuspendSite::PerInstanceDriver`. The snapshot at
+`tests/expected/A4-pr4-multi-instance-async/root.mjs` locks the
+whole PR 4 shape (`_drivers[]` array + per-instance `bindInstance`
+loop + D5 alias + differentiated non-primary wrap site) end-to-end.
+No multi-consumer WIT imports — batch 68's fail-loud bail is NOT
+triggered.
+
+```sh
+wasm-tools parse \
+  tests/fixtures/wat/A4-pr4-multi-instance-async.wat \
+  -o tests/fixtures/wasm/A4-pr4-multi-instance-async.wasm
+```
