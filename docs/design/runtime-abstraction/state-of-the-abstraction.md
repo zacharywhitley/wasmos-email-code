@@ -9,6 +9,47 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.m — Mirror the base wrapper's SPI types IN PROGRESS**
+(5 sessions, 2026-09-01, ducklink `ff69d377`, `7d653148`,
+`9217adf4`, `a803c0ea`, `5ba3c59f`): the base wrapper
+`duckdb_extension_bindings` still supplies the WIT-generated
+workhorse types (Duckvalue, Columndef, Duckerror, Logicaltype,
+Colvec, Column, Resultset, ...). Phase 6.2.m adds plain Rust
+mirrors on `ducklink_runtime::extension` — same field / variant
+names as the wit-bindgen types so match + construction sites port
+verbatim, paired with bidirectional From converters so the wasmos-
+native handlers in `extension_wasmos.rs` keep working (they use the
+wit-bindgen types in `#[host_iface]`-generated signatures).
+
+* **Session 1** (`ff69d377`, +439 sites): Duckerror (5 arms).
+  Establishes the same-shape / same-name pattern that keeps
+  consumer edits at zero.
+* **Session 2** (`7d653148`, +222 sites): Duckvalue (25 arms) +
+  its 6 record payloads (Decimalvalue, Hugeintvalue, Uhugeintvalue,
+  Intervalvalue, Uuidvalue, Complexvalue) + Resultset / Rowbatch
+  aliases.
+* **Session 3** (`9217adf4`, +137 sites): Logicaltype (24 arms) +
+  Decimalshape + Columndef.
+* **Session 4** (`a803c0ea`, +56 sites): Colvec + Column (27 arms)
+  + DuckInt128 / DuckUint128 / NestedColumn / MapColumn /
+  ArrayColumn. Bridge converters for column-types' re-declared
+  value records.
+* **Session 5** (`5ba3c59f`, +59 sites): Configerror, Loglevel,
+  Logfield, Invokeinfo, Capabilitykind, Funcarg, Extopts,
+  Loadresult.
+
+**Cumulative:** 27 mirror types on `ducklink_runtime::extension`;
+~830 callsites migrated across ducklink-runtime + ducklink-host;
+41/41 lib tests still green throughout. The mirror is wire-
+compatible with the WIT types by construction.
+
+**Remaining wit-bindgen types on the ducklink SPI surface:**
+Capability variant (with Resource<> payloads — mirroring requires a
+resource-mirror pattern), Funcflags (WIT `flags` maps to a
+bitflags-style Rust type — needs a macro-generated bitflags
+mirror), and ConnEvents (also bitflags). Bounded follow-up scope if
+those patterns are needed.
+
 **Phase 6.2.l.2 — Retire test-only Host trait impls COMPLETE**
 (4 sessions, 2026-09-01): the wit-bindgen `impl extension_xxx::
 Host for ExtensionStoreState` blocks in ducklink-runtime's
