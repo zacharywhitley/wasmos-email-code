@@ -530,3 +530,78 @@ fn dual_two_blob_layout() {
     let expected_js_s = fs::read_to_string(&expected_js).expect("expected 9X-jspi-dual/bindings.mjs missing (run BLESS=1)");
     assert_eq!(js, expected_js_s, "Dual two-blob layout snapshot drift");
 }
+
+// -----------------------------------------------------------------
+// Batch 69 (PR 4 Phase G) — canonical multi-instance transpile
+// fixture. Self-contained; does NOT depend on any external
+// `../cognition/` corpus so it runs in isolated worktrees.
+//
+// Fixture: tests/fixtures/wasm/A4-pr4-multi-instance-async.wasm —
+// two REAL `Instantiate` core-instances of the same core module `$app`,
+// each wired to a distinct freestanding root-level import (`log-a` /
+// `log-b`) via distinct env bags. With
+// `--async-imports=log-a,log-b` the transpile emit exercises the full
+// PR 4 shape landed across batches 65–68:
+//
+//   (a) `const _drivers = [];`                                — batch 67
+//   (b) `_drivers[0] = { … }` + `_drivers[1] = { … }`         — batch 67
+//   (c) `_SUSPENSION_BACKENDS[<backend>].bindInstance(_inst_<g>,…)`
+//       per real Instantiate                                   — batch 67
+//   (d) `const _driver = _drivers[<primary>];`                — batch 64 §D5
+//   (e) `_wasmImports["$root"]["log-b"] = _drivers[1].suspend(…)`
+//       via `SuspendSite::PerInstanceDriver`                   — batch 66
+//   (f) `_wasmImports["$root"]["log-a"] = _driver.suspend(…)`
+//       via the D5 alias                                       — batch 64/66
+//
+// No multi-consumer WIT imports — each `log-*` is consumed by
+// exactly one core-instance, so batch 68's fail-loud bail at
+// src/emit/transpile.rs :5900 does NOT trigger. This fixture is the
+// canonical "PR 4 works end-to-end" proof; multi-consumer bail is
+// exercised elsewhere as a negative test.
+//
+// Snapshot: tests/expected/A4-pr4-multi-instance-async/root.mjs.
+// Regenerate via:
+//   BLESS=1 cargo test --test snapshots pr4_multi_instance_transpile_layout
+//
+// Not feature-gated — no wasm-opt / Binaryen dependency here (the
+// asyncify transform only runs when `--async-fallback=asyncify|dual`
+// is selected; this fixture uses the default `None` fallback and
+// still emits the full `_drivers[]` map + JSPI-first façade because
+// PR 4's per-instance driver map is a `--async-imports` capability
+// independent of the fallback backend choice).
+//
+// Authorities:
+//   * batch 63 §10 — `docs/design-async-phase-b-pr4-per-instance-driver-map-scout.md`
+//     named Phase G as the canonical-fixture batch.
+//   * batch 64 §10 — `docs/design-async-phase-b-pr4-subscout-multi-consumer.md`
+//     refined the effort to a ~30–80 line hand-authored WAT.
+#[test]
+fn pr4_multi_instance_transpile_layout() {
+    use wit_js_bindgen::{
+        transpile_component_with_options, AsyncImports, EmitOptions,
+    };
+    let wasm = fixtures_dir().join("wasm/A4-pr4-multi-instance-async.wasm");
+    let bytes = fs::read(&wasm).expect("read A4 fixture");
+    let mut opts = EmitOptions::default();
+    opts.async_imports =
+        AsyncImports::from_specs(["log-a", "log-b"].iter().copied()).unwrap();
+    let js = transpile_component_with_options(&bytes, opts)
+        .expect("transpile A4-pr4-multi-instance-async");
+
+    let expected_root = expected_dir().join("A4-pr4-multi-instance-async");
+    let expected_js = expected_root.join("root.mjs");
+
+    if std::env::var("BLESS").is_ok() {
+        fs::create_dir_all(&expected_root).unwrap();
+        fs::write(&expected_js, &js).unwrap();
+        return;
+    }
+
+    let expected_js_s = fs::read_to_string(&expected_js).expect(
+        "expected A4-pr4-multi-instance-async/root.mjs missing (run BLESS=1)",
+    );
+    assert_eq!(
+        js, expected_js_s,
+        "PR 4 multi-instance transpile layout snapshot drift"
+    );
+}
