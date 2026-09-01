@@ -1590,11 +1590,17 @@ impl SirActorInstance {
 // A trusted CORE-MODULE actor flavor, parallel to the SIR path above and to
 // the component `tvm-actor` world (T1 ph.1–4). The raw imports skip the
 // component-model canonical ABI entirely: one host scratch copy, i32 error
-// codes. `add_raw_imports` needs `AsMut<TvmHost>` (no shared variant
-// upstream), so the substrate is **per-actor** here — cross-actor-shared
-// raw is a documented next-step (needs an upstream `add_raw_shared` or a
-// Girder lock-per-call wrapper). The region is created host-side (raw
-// imports expose no `create`), mirroring SIR's host-owned region.
+// codes. The `RawTvmActorInstance` variant here uses a **per-actor** TvmHost
+// (in the store data as `RawTvmState { tvm: TvmHost, ... }` implementing
+// `AsMut<TvmHost>`), installed via the wasmos
+// `add_raw_imports_per_actor_projected::<RawTvmState>` entry point + v48
+// core_import_bridge (ADR-0029 Phase 6.9.d Session 6). The cross-actor-
+// shared variant lives on `SharedRawTvmActorInstance` further below and
+// uses `raw_linker_wasmos::add_raw_shared(SharedTvmHost)` — the two
+// concurrency models coexist in the wasmos raw path via a single enum
+// `TvmHostSource { Shared(SharedTvmHost), PerActor(TvmHostExtractor) }`.
+// The region is created host-side (raw imports expose no `create`),
+// mirroring SIR's host-owned region.
 // ---------------------------------------------------------------------------
 
 /// Per-actor store data for the raw-tvm path: an owned `TvmHost` plus the
@@ -1691,7 +1697,26 @@ impl RawTvmActorInstance {
                 .map_err(|e| wasmtime::Error::msg(format!("tvm create-region: {e:?}")))?
         };
         let mut linker = wasmtime::Linker::new(&engine.engine);
-        tvm_wasmtime::add_raw_imports(&mut linker)?;
+        // ADR-0029 Phase 6.9.d Session 6 — per-actor wasmos install
+        // path. The Session 5 tvm-wasm follow-up added
+        // `add_raw_imports_per_actor_projected::<T>` for stores
+        // whose data holds `TvmHost` through `AsMut<TvmHost>` —
+        // exactly `RawTvmState`'s shape. The v48 bridge populates
+        // `ctx.consumer_state` with `caller.data_mut()` per call;
+        // the extractor projects that through `RawTvmState::as_mut`
+        // to reach the per-actor `TvmHost`. Semantically identical
+        // to the retired `tvm_wasmtime::add_raw_imports` line —
+        // just routed through the wasmos abstraction so this call
+        // site is portable across every wasmos-backed runtime.
+        let wasmos_imports = tvm_wasmtime::raw_linker_wasmos::add_raw_imports_per_actor_projected::<
+            RawTvmState,
+        >(wasmos_runtime_api::CoreImports::new());
+        wasmos_runtime_wasmtime_v48::core_import_bridge::install_core_imports(
+            &mut linker,
+            module,
+            &wasmos_imports,
+        )
+        .map_err(|e| wasmtime::Error::msg(format!("wasmos install_core_imports: {e}")))?;
         let instance = linker.instantiate_async(&mut store, module).await?;
         let handle = instance.get_typed_func::<(i64, i64), i64>(&mut store, "handle")?;
         Ok(Self {
