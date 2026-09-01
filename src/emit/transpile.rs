@@ -5875,6 +5875,45 @@ fn emit_transpile_instantiate(
     // alias line without touching the wrap-site call graph again.
     let wit_import_consumers = populate_wit_import_consumers(wiring);
 
+    // Batch 68 (PR 4 Phase E, per batch 64 sub-scout §D1 Option A) —
+    // multi-consumer fail-loud bail. A single WIT import consumed by
+    // more than one core-instance (i.e. `--async-imports`-matched
+    // surface with `>1` distinct consuming (scope, local_ci) pairs)
+    // cannot be served correctly by a single wrap site: PR 4's
+    // per-instance `_drivers[<i>]` bind is per-instance, so a single
+    // `_wasmImports[<ns>][<name>]` slot pointing at one
+    // `_drivers[<i>].suspend(...)` closure is instance-detached for
+    // every other consumer.
+    //
+    // Per batch 64 §3 audit both currently-shipping shape_* fixtures
+    // (`inflect.adopt.wasm` and `wasi-nn-ort-smoke.adopt.hostboundary.wasm`)
+    // — plus every other multi-instance component in the corpus —
+    // exhibit ZERO multi-consumer wraps. This bail is therefore
+    // observable-only under a future fixture; when one appears, the
+    // maintainer picks between Option B (per-consumer wrapper
+    // duplication) or Option C (Legacy `_suspend(...)` fallback).
+    // Both are documented alternatives in the sub-scout §4.
+    //
+    // Only trip when `--async-imports` is enabled — the multi-consumer
+    // hazard is JSPI-suspend-specific; sync bag wiring already
+    // Just Works via `_wasmImports[<ns>][<name>]` sharing.
+    if !ctx.options.async_imports.is_empty() {
+        for ((namespace, name), consumers) in &wit_import_consumers {
+            if consumers.len() > 1
+                && ctx.options.async_imports.matches(namespace, name)
+            {
+                bail!(
+                    "transpile: multi-consumer WIT import `{}#{}` (consumed by {} core-instances) \
+                     with `--async-imports` enabled is not supported. Per-consumer wrapper \
+                     duplication (Option B) or Legacy `_suspend(...)` fallback (Option C) is \
+                     required — batch 64 sub-scout §4 documents the maintainer decision. See \
+                     docs/design-async-phase-b-pr4-subscout-multi-consumer.md.",
+                    namespace, name, consumers.len()
+                );
+            }
+        }
+    }
+
     // Host-facing trampoline bag. In Phase 2e the top-level WIT
     // surface is still the only host boundary — every nested-component
     // import is either (a) wired to a top-level import via
