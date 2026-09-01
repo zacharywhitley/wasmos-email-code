@@ -9,6 +9,21 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.h.7 — Runtime migrated; 27/27 complete** (1 session,
+2026-08-31): FINAL interface migration under the Phase 6.2.h
+consumer-migration arc. `duckdb:extension/runtime` (10 resource
+types + `get-capability`'s 5-arm Resource-carrying variant) now
+wires through `RuntimeHost::bridged()` via `install_host_call`.
+Enabled by a new multi-resource classification on
+`sync_bridge_resource`: `BridgeCtx` records `resource_name` per
+mint in a `name_map` (encoded in `handle_id`'s high 32 bits) so
+`lower_value` resolves the correct wasmtime discriminant per
+`Value::Resource`. Every wit-bindgen `extension_xxx::add_to_linker`
+call in `add_extension_interfaces_to_linker` is now commented out
+with phase-attribution — **ducklink's entire extension SPI runs
+through the wasmos abstraction in production**. Wasmos `e2b2422`,
+ducklink `aae678a`, datalink `e86e981`.
+
 **Phase 6.2.h.6 — 18 stateful interfaces migrated in one pass**
 (1 session, 2026-08-31): jumps ducklink production coverage from
 8/27 to 26/27 extension SPI interfaces on the wasmos-native
