@@ -5530,6 +5530,30 @@ mod tests {
         );
     }
 
+    /// PR 4 Phase E (batch 68) — multi-consumer fail-loud bail
+    /// witness. Locks the batch-64 §D1 Option A discipline:
+    /// `emit_transpile_instantiate` must refuse when a
+    /// `--async-imports`-matched WIT surface has more than one
+    /// consuming core-instance. Per-consumer wrapper duplication
+    /// (Option B) or the Legacy `_suspend(...)` fallback (Option C)
+    /// are documented alternatives in the sub-scout §4; the corpus
+    /// currently exhibits zero multi-consumer wraps so the bail is
+    /// observable-only until a future fixture trips it.
+    #[test]
+    fn p3_c_batch68_multi_consumer_bail_present() {
+        let src = include_str!("transpile.rs");
+        // Match on stable phrase fragments; the bail message is split
+        // across multiple source lines so `contains` on the full
+        // sentence would miss the trailing-`\` continuation. Both
+        // fragments together uniquely identify the batch-68 bail.
+        assert!(
+            src.contains("multi-consumer WIT import")
+                && src.contains("duplication (Option B)"),
+            "expected transpile.rs to carry batch-68 multi-consumer fail-loud \
+             bail per batch 64 D1"
+        );
+    }
+
     /// Phase C C8-runtime-fixup-6 Test 1 — sig-form emit shape.
     /// Locks Fence #RF6-1 + RF6-3.
     #[test]
