@@ -9,6 +9,26 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
+**Phase 6.2.h.8 — E2E @5.0.0 load test + versioned interface
+names** (1 session, 2026-08-31): first end-to-end proof that a
+REAL @5.0.0 component loads cleanly through the wasmos-migrated
+production flow. Loads `pintest_a.wasm` (imports
+`duckdb:extension/{types, runtime, column-types}@5.0.0` —
+Runtime is the multi-resource beast Phase 6.2.h.7 enabled)
+through `load_component` end-to-end. Surfaced + fixed a real
+bug: `install_wasmos_migrated_interfaces` was registering
+interfaces UNVERSIONED (`duckdb:extension/xxx`) but guests
+import `@5.0.0`-versioned; wasmtime's Linker matches verbatim,
+so the missing version tag meant no wasmos handler fired
+(surfaced as "resource implementation is missing" for Runtime's
+resource types). Batch-fixed via sed across all 27 interface
+strings. Also updated the pre-existing stale
+`major_5_rejects_frozen_4_0_0_components` test — the @4.x
+artifacts were rebuilt to @5.0.0 long ago, so the test was
+asserting a state that no longer existed. Renamed +
+rewritten as `major_5_accepts_post_rebuild_artifacts`. Full
+lib-test suite green: **47/47 passing**. Ducklink `b1bf974`.
+
 **Phase 6.2.h.7 — Runtime migrated; 27/27 complete** (1 session,
 2026-08-31): FINAL interface migration under the Phase 6.2.h
 consumer-migration arc. `duckdb:extension/runtime` (10 resource
