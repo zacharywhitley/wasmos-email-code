@@ -93,6 +93,33 @@ wrapper. 45/45 lib tests still green. Fully retiring the wrapper
 (deleting the bindgen! macro invocation) is now a bounded refactor
 rather than an unknown-scope investigation.
 
+**Arc 1 Sessions 2 + 3 landed** (2026-09-01, wasmos `66d58e86` +
+sqlink `e1822ef0`).
+
+Session 2 (wasmos): new `async_bridge` module on BOTH v46 and v48
+adapters. `install_stateless_host_call<S>(engine, linker,
+component, iface_name, handler: Arc<dyn HostCall>)` mirrors the
+sync bridge but wires through `LinkerInstance::func_new_async`
+and `.await`s the handler's async `.call`. Plus
+`install_host_imports(engine, linker, component, imports:
+&HostImports)` — bulk convenience iterating a HostImports set
+into a Linker. Session 2 scope: no resources (mirror of Session
+1's sync constraint). 12/12 (v46) + 23/23 (v48) tests green.
+
+Session 3 (sqlink): new `sqlink-host/src/wasmos_install_flow.rs`
+module exposing `install_wasmos_sqlink_imports<S>(engine, linker,
+component, dns_policy, http_policy, s3_granted)` — the wiring
+layer that takes sqlink's existing `install_sqlink_imports`
+HostImports composite and installs every handler into a sqlink-
+owned `wasmtime::component::Linker<S>` via the async bridge.
+Coexists with the existing wit-bindgen `add_to_linker` calls in
+`compose_provider.rs` (Session 3 doesn't swap paths — that's
+Session 4). Bumped wasmos-runtime-api pin ea572b3 → 66d58e86
+and pulled in the new wasmos-runtime-wasmtime-v46 adapter. A
+compile-check test verifies the whole install chain type-checks
+against sqlink's `ProviderState`. `cargo build -p sqlink-host
+--tests` green.
+
 **Arc 1 Session 1 landed** (2026-09-01, wasmos `ed042933`) — new
 `wasmos-runtime-wasmtime-v46` adapter crate. Fork of the v48
 adapter pinned to wasmtime 46.0.1 / wasmtime-wasi 46.0.1 /
