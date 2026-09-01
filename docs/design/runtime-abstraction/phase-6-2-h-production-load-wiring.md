@@ -215,6 +215,68 @@ one imports lifecycle) to prove the swap is transparent.
 - Full Option-A migration (route ducklink's entire load flow through
   wasmos's Runtime interface, retiring wit-bindgen for exports too).
 
+## Phase 6.2.h.4 — resource-aware bridge shipped, state-sharing gap uncovered
+
+**Session 1 (this update, 2026-08-31)** shipped
+`wasmos_runtime_wasmtime_v48::sync_bridge_resource::install_host_call`.
+The design pivot away from a per-store `ResourceAny` map (used by the
+adapter's own `wire_host_imports`) worked cleanly: `ResourceDynamic::
+new_own(rep, ty_disc)` sidesteps that map, so `Value::Resource {
+handle_id }` encodes the rep directly. 3 unit tests + API-scan gate
+green.
+
+**But Session-2 (ducklink FileLock migration) surfaced a real
+architectural constraint** the earlier stateless-only migrations didn't
+hit:
+
+The wasmos-native handlers (LifecycleHost, TypesHost, ...) are
+stateless — a fresh instance per load is fine. But **resource-carrying
+handlers hold `SharedExtensionState = Arc<Mutex<ExtensionStoreState>>`**
+(FileLockHost, RuntimeHost, etc.). The wasmos-native version was
+designed to hold state INDEPENDENT of the wasmtime Store — the whole
+Phase 6.2.d.2 pattern is `SyncHostCall` handlers holding their own
+`Arc<Mutex<>>`.
+
+Meanwhile, the wit-bindgen path holds `ExtensionStoreState` inside
+`Store<ExtensionStoreState>` — the state lives IN the Store's data.
+
+If we naively wire FileLockHost via the bridge:
+- Ducklink constructs a `SharedExtensionState = Arc::new(Mutex::new(...))`
+  and passes it into `FileLockHost::new(state)`.
+- The bridge dispatches acquire-exclusive; state.lock_handles gains an
+  entry.
+- **But the wit-bindgen handlers still operate on the store's own
+  `ExtensionStoreState`** — a DIFFERENT instance. `drain_pending` on
+  the store sees a fresh state; the locks in the bridge's Arc are
+  orphaned. End-of-load doesn't release them cleanly.
+
+This is a state-sharing coherence problem, not a bridge bug.
+
+**Fixes (Phase 6.2.h.5 candidates):**
+
+1. **Reshape `ExtensionStoreState` storage**. Move
+   `ExtensionStoreState` out of the wasmtime Store's data into a
+   `SharedExtensionState = Arc<Mutex<...>>` that BOTH paths hold. The
+   Store's data becomes a thin wrapper carrying the Arc. Every
+   wit-bindgen `Host*` impl on `ExtensionStoreState` gains a
+   `guard.lock()` inside its body; every wasmos-native handler holds
+   the same Arc. State coherence guaranteed by construction.
+2. **Bridge-supplied state accessor**. The bridge takes a
+   `state_accessor: fn(&mut S) -> &mut ExtensionStoreState` closure
+   that yields the store's own state at dispatch time. Each wasmos-
+   native handler is passed `&mut ExtensionStoreState` rather than
+   holding an Arc. Reshapes the handlers' signatures — less invasive
+   to store data but touches every handler.
+3. **Migrate resource-carrying interfaces LAST**, only after Option A
+   (route production through wasmos's Runtime interface end-to-end).
+   Sidesteps the state-sharing question entirely at the cost of
+   living with the wit-bindgen path for those interfaces longer.
+
+Session 2 for Phase 6.2.h.4 is DEFERRED pending resolution of the
+state-sharing question. Session 1's resource-aware bridge is landed as
+a validated building block. The 7 stateless interfaces (Phase 6.2.h.2 +
+6.2.h.3) remain unaffected.
+
 ## Non-goals for Session 1
 
 - Migrating any resource-carrying interface (deferred until the
