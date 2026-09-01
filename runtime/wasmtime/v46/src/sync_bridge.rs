@@ -226,7 +226,7 @@ impl HostCallCtxImpl for StatelessNoResourceCtx {
 
 // ─── Lift: wasmtime Val → wasmos Value (no resources) ─────────────
 
-fn lift_val_no_resource(v: &Val) -> RuntimeResult<Value> {
+pub(crate) fn lift_val_no_resource(v: &Val) -> RuntimeResult<Value> {
     Ok(match v {
         Val::Bool(b) => Value::Bool(*b),
         Val::S8(n) => Value::S8(*n),
@@ -298,7 +298,7 @@ fn lift_val_no_resource(v: &Val) -> RuntimeResult<Value> {
 
 // ─── Lower: wasmos Value → wasmtime Val (no resources) ────────────
 
-fn lower_value_no_resource(v: &Value) -> RuntimeResult<Val> {
+pub(crate) fn lower_value_no_resource(v: &Value) -> RuntimeResult<Val> {
     Ok(match v {
         Value::Unit => Val::Tuple(Vec::new()),
         Value::Bool(b) => Val::Bool(*b),

@@ -48,6 +48,7 @@ mod instance;
 mod preemption;
 mod runtime;
 mod shared_memory;
+pub mod async_bridge;
 pub mod sync_bridge;
 pub mod sync_bridge_resource;
 pub mod sync_export_bridge;

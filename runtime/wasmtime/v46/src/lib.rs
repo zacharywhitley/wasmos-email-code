@@ -66,6 +66,7 @@
 #![warn(rust_2018_idioms)]
 
 mod error;
+pub mod async_bridge;
 pub mod sync_bridge;
 pub mod sync_bridge_resource;
 pub mod sync_export_bridge;
