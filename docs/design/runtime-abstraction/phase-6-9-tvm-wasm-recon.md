@@ -976,3 +976,127 @@ if a workload demands.
   wasmos-runtime-api if a hot-loop workload emerges
 
 Recommended next: merge `phase-6-9-a-session-1` on both repos.
+
+## Recon refresh 2026-09-01 — post Phase 6.9.d arc
+
+Six sessions across three repos closed the girder pickup + per-actor
+`TvmHost` gap at Phase 6.9.d (Sessions 1-6). Session 8 refreshed the
+6.9.b bench to a 3-way comparison. This section brings the recon
+current so the next tvm-wasm D2 session picks up cleanly.
+
+### What changed since the original recon
+
+**Phase 6.9.d Session 1 (tvm-wasm `dc087a7`)** —
+`TvmBuilder::for_wasmos()` finisher lands: returns
+`wasmos_runtime_api::CoreImports` (no wasmtime types on the caller
+side). Closes the Category C site from the Session 3 audit. The
+`(Engine, Store, Linker)` return of `TvmBuilder::build` remains for
+the wit-bindgen-linker path.
+
+**Phase 6.9.d Session 2 (wasmos `33d222cc`)** — new
+`core_import_bridge` module on v48 with `install_core_imports<S>` —
+consumer-installable bridge that pipes a `CoreImports` composite
+into a caller-owned `wasmtime::Linker<S>`. Core-wasm sibling of the
+existing `sync_bridge` / `async_bridge`.
+
+**Phase 6.9.d Session 4 (wasmos `aad7b75c`)** — the missing
+piece from the "Discovered blocker" section further above:
+`CoreImportContext::consumer_state<T>()` slot on the wasmos
+abstraction. v48 + edge adapters populate the slot with
+`caller.data_mut()` per call. The `raw_linker.rs` per-actor pattern
+(handler reaches `caller.data_mut().as_mut::<TvmHost>()`) now HAS a
+wasmos-side equivalent: `ctx.consumer_state::<T>()`. **The D2
+migration is no longer blocked.**
+
+**Phase 6.9.d Session 5 (tvm-wasm `719c823` + `ae5501f`)** —
+per-actor variant on `raw_linker_wasmos`: `TvmHostSource { Shared,
+PerActor }` enum unifies both concurrency models; new public API
+`add_raw_imports_per_actor_projected::<T: AsMut<TvmHost>>()`. The
+26 handlers uniformly say `let mut g = self.host.lock(ctx)?;` and
+work under either variant.
+
+**Phase 6.9.d Sessions 3 + 6 (girder `2b60576` + `9f10148`)** —
+both girder raw-tvm actor variants (`SharedRawTvmActorInstance` +
+`RawTvmActorInstance`) migrated to the wasmos install path. Zero
+wit-bindgen raw dispatchers remain in girder-wasmtime.
+
+**Phase 6.9.d Session 7 (tvm-wasm `a24f91c`)** — `add_raw_imports*`
+/ `add_raw_shared*` marked `#[deprecated]`. In-crate tests + benches
+apply file-level `#![allow(deprecated)]` to retain reference coverage
++ the wasmos-overhead bench.
+
+**Session 8 (tvm-wasm `1049488` + `072adf7`)** — 3-way bench
+refresh + deletion assessment. Per-actor cuts shared overhead in
+half (removes SharedTvmHost::lock, ~350-500ns) but doesn't close
+the 4-13× wasmtime-native gap on small calls. `raw_linker.rs`
+retention justified by the measured perf-hot escape-hatch case;
+retained pending a wasmos-side change that closes the remaining
+native gap (e.g. `register_static` extended to skip `Vec<CoreValue>`
+boxing) or an explicit decision that perf-hot raw-tvm isn't a
+workload wasmos needs to serve optimally.
+
+### Updated per-file mapping (D2 remainder)
+
+The Session 5 arc handled `raw_linker_wasmos.rs` (already exists
+as a sibling to `raw_linker.rs`; unified `Shared` + `PerActor`
+variants). The remaining files from the original recon's
+per-file table:
+
+| file | hits | Status |
+|---|---:|---|
+| `src/raw_linker.rs` | ~125 | ⛔️ RETAINED as deprecated escape hatch (Session 8 assessment). Rewrite done in the SIBLING `raw_linker_wasmos.rs`; original not deleted. |
+| `src/host.rs` | ~50 | 🟡 Pending. `TvmHost::register_imported` signature change + `CachedGuestMemory::memory: Memory → SharedMemory`. |
+| `src/imported.rs` | ~50 | 🟡 Pending. `ImportedSetup<T>` alias → `(Arc<dyn Runtime>, ExecutionContext, HostImports)`. |
+| `src/builder.rs` | ~15 | 🟡 Partial: `TvmBuilder::for_wasmos()` added at Session 1. `TvmBuilder::build_component` still needs `HostImports` variant. |
+| `src/linker.rs` | ~12 | 🟡 Pending. `add_to_linker*` (5 fns) → `install_tvm_imports*(HostImports, host)` composites. Mirrors sqlink Arc 1 shape (`install_sqlink_imports`). |
+| `src/memory_factory.rs` | ~12 | 🟡 Pending. `WasmtimeMemoryRegion` → wasmos `SharedMemory`. |
+| `src/engine_config.rs` | ~8 | 🟡 Pending. `wasmtime::Config` → `RuntimeConfig` builder. |
+| `src/bindings.rs` | ~5 | 🟡 Pending. `wasmtime::component::bindgen!` → `#[host_iface]` + WitBridge derives on Host traits. High leverage — the 4 interfaces (types/manager/bytes/diagnostics) reduce to 4 `#[host_iface]` structs × 4 host variants (TvmHost/SharedTvmHost/ConcurrentTvmHost/PerActorTvmHost). |
+| `src/runtime_persist.rs` | ~5 | 🟡 Pending. `Cx = wasmtime::Store<T>` → `Cx = Instance`. |
+| `src/lib.rs` + `src/prelude.rs` | ~10 | 🟡 Pending. Re-export shape follows the migrations above. |
+
+### Recommended session sequencing for the D2 remainder
+
+The Session 5 arc proved that the enum-unified handler pattern
+scales cleanly. The remaining files can migrate in dependency
+order:
+
+1. **`bindings.rs`** first (5 hits, high leverage) — replaces
+   `bindgen!` with `#[host_iface]` + WitBridge derives on the
+   `types` / `manager` / `bytes` / `diagnostics` Host traits.
+   Unblocks everything downstream.
+2. **`linker.rs`** (12 hits) — the 5 `add_*_to_linker` fns
+   become `install_tvm_imports_shared` /
+   `install_tvm_imports_concurrent` /
+   `install_tvm_imports_per_actor` composites returning
+   `HostImports`. Mirrors sqlink's `install_sqlink_imports` shape.
+   Deprecate the old fns like Session 7 did for `raw_linker`.
+3. **`memory_factory.rs`** (12 hits) — `WasmtimeMemoryRegion` →
+   `WasmosMemoryRegion` on `SharedMemory`.
+4. **`host.rs` + `imported.rs`** (~100 hits combined) — the
+   biggest slice. `TvmHost::register_imported` signature +
+   `ImportedSetup<T>` tuple + `ImportedRegion` methods.
+5. **`builder.rs` + `engine_config.rs` + `runtime_persist.rs` +
+   `lib.rs/prelude.rs`** — smaller cleanup files that depend on
+   the above.
+
+Estimated: **4-5 sessions** for the D2 remainder (revised down
+from the original 6-8 because `raw_linker.rs` is retained not
+rewritten, and Session 5's pattern is a proven template).
+Every intermediate state should compile — coexist old + new
+entries with `#[deprecated]` on the old, mirroring Session 7.
+
+### Follow-ups still deferred
+
+- **`register_static` extended to skip `Vec<CoreValue>` boxing** —
+  Session 8 bench identified this as the largest remaining
+  wasmtime-native gap on the wasmos path. Speculative; only
+  worth landing if a hot-loop workload demands closing the 4-13×
+  small-call gap. Would be a wasmos-side design session.
+- **Typed-args + sync entry point on wasmos-runtime-api** — as
+  above; breaking API change with real design work behind it.
+  Unblocked pending a concrete workload.
+- **Ripping `raw_linker.rs`** — gated on either of the above
+  landing, or explicit decision that perf-hot raw-tvm isn't
+  wasmos scope. See Session 8's deletion assessment in
+  `docs/wasmos-overhead.md`.
