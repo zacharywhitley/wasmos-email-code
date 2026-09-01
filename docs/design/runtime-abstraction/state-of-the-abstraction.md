@@ -22,6 +22,41 @@ with tests in mind), and a re-entrant load test (same artifact
 loaded twice on the same engine, guards against cross-load state
 leakage). Test count 41 → 45.
 
+Arc 3 Sessions 3-5 (`5df5f02a`, `00c5ea76`, `67184990`) —
+further test-surface retirement. Migrated the last 11 test-only
+inherent method signatures off wit-bindgen record args:
+`register_logical_type` / `register_macro` (catalog) → primitives;
+`register_replacement_scan` / `register_copy_handler` (files) →
+primitives; `register_coordinate_system` → primitives;
+`register_secret_type` → `Vec<(String, bool)>` params;
+`register_option` (settings) → pre-rendered wire strings;
+`register_table_macro` / `register_enum` → dropped `BindgenVec`
+wrappers; `register_arrow_table` → mirror `Columndef`;
+`register_storage` → mirror `Extopts`; `register_scalar_ex` →
+mirror `Funcarg` / `Logicaltype` / `Funcopts` (new mirror added)
+plus `bool` for null-handling; `register_call` (pragma) → plain
+u32 handles (Resource<> args carried opaque reps that could be
+inlined; the unused arguments / returns / options args were
+dropped entirely). Also migrated `convert_extension_logicaltype`
++ `all_ext_logicaltypes` + all four `use extension_runtime::
+Logicaltype as L` blocks to the mirror. Wit-bindgen refs on
+ducklink-runtime/src/extension.rs dropped 258 → 220.
+
+**End state (natural completion, not intermediate):** the
+remaining ~220 wit-bindgen refs are all inside the 60
+`#[cfg(test)] impl From<extension_types::X> for Mirror` /
+reverse converter blocks. Those bridge wit-bindgen ↔ mirror
+types and are exercised by handful of test paths that route
+through the wit-bindgen shapes (`convert_extension_funcargs`,
+`convert_extension_columndefs`, etc.). Deleting them would
+require deleting the test surfaces that use them AND lose the
+COMPILE-TIME contract validation the wit-bindgen wrapper
+provides between the mirrors and the WIT declaration during
+test builds. The current `#[cfg(test)]` gate captures the
+desired production invariant (production = zero wit-bindgen)
+while retaining that test-time compile-check as a safety net
+against mirror-vs-WIT drift.
+
 Arc 3 Session 2 (`8fc409f2`) — further test-surface retirement:
 retired the file_lock host round-trip test + 2 test-only inherent
 impl blocks + 1 helper fn (`neutral_nestedresult_to_wit`) + 3
