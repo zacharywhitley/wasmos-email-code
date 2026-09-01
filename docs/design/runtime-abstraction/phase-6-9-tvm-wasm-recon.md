@@ -1037,54 +1037,56 @@ workload wasmos needs to serve optimally.
 
 ### Updated per-file mapping (D2 remainder)
 
-The Session 5 arc handled `raw_linker_wasmos.rs` (already exists
-as a sibling to `raw_linker.rs`; unified `Shared` + `PerActor`
-variants). The remaining files from the original recon's
-per-file table:
+**Landed 2026-09-01 (D2 Sessions 2-5).** The wasmos-native install
+path now covers the component-model surface end-to-end:
+`wasmos_bindings` module ships mirror types + `#[host_iface(sync)]`
+handlers + shared / per-actor composite installers; `linker.rs`
+entries are `#[deprecated]` with migration hints.
 
 | file | hits | Status |
 |---|---:|---|
 | `src/raw_linker.rs` | ~125 | ⛔️ RETAINED as deprecated escape hatch (Session 8 assessment). Rewrite done in the SIBLING `raw_linker_wasmos.rs`; original not deleted. |
-| `src/host.rs` | ~50 | 🟡 Pending. `TvmHost::register_imported` signature change + `CachedGuestMemory::memory: Memory → SharedMemory`. |
+| `src/wasmos_bindings.rs` | 0 | ✅ NEW at D2 Session 2. Mirror types + From converters (Session 2). `TvmManagerHost` / `TvmBytesHost` / `TvmDiagnosticsHost` `#[host_iface(sync)]` handlers + `install_tvm_imports_shared` (Session 3). `TvmHostSource { Shared, PerActor(Arc<dyn TvmHostExtractor>) }` enum + `install_tvm_imports_per_actor::<T>` (Session 4). 15 companion tests. |
+| `src/linker.rs` | ~12 | ✅ DEPRECATED at D2 Session 5. All 5 `add_*_to_linker` fns carry `#[deprecated]` with per-fn migration notes pointing at the wasmos install fns. Consumers migrate at their own pace. |
+| `src/bindings.rs` | ~5 | ✅ COEXIST. Original wit-bindgen path stays for the deprecated linker + internal Host trait delegation; wasmos handlers convert at the boundary via the Session 2 From converters. Full deletion is gated on removing the deprecated linker entries. |
+| `src/host.rs` | ~50 | 🟡 Pending. `TvmHost::register_imported` signature change + `CachedGuestMemory::memory: Memory → SharedMemory`. Bigger surface; own session. |
 | `src/imported.rs` | ~50 | 🟡 Pending. `ImportedSetup<T>` alias → `(Arc<dyn Runtime>, ExecutionContext, HostImports)`. |
 | `src/builder.rs` | ~15 | 🟡 Partial: `TvmBuilder::for_wasmos()` added at Session 1. `TvmBuilder::build_component` still needs `HostImports` variant. |
-| `src/linker.rs` | ~12 | 🟡 Pending. `add_to_linker*` (5 fns) → `install_tvm_imports*(HostImports, host)` composites. Mirrors sqlink Arc 1 shape (`install_sqlink_imports`). |
-| `src/memory_factory.rs` | ~12 | 🟡 Pending. `WasmtimeMemoryRegion` → wasmos `SharedMemory`. |
+| `src/memory_factory.rs` | ~12 | 🟡 Pending. `WasmtimeMemoryRegion` → wasmos `SharedMemory`. Impacts host.rs + imported.rs + runtime_persist.rs — refactor with them in a coordinated pass. |
 | `src/engine_config.rs` | ~8 | 🟡 Pending. `wasmtime::Config` → `RuntimeConfig` builder. |
-| `src/bindings.rs` | ~5 | 🟡 Pending. `wasmtime::component::bindgen!` → `#[host_iface]` + WitBridge derives on Host traits. High leverage — the 4 interfaces (types/manager/bytes/diagnostics) reduce to 4 `#[host_iface]` structs × 4 host variants (TvmHost/SharedTvmHost/ConcurrentTvmHost/PerActorTvmHost). |
 | `src/runtime_persist.rs` | ~5 | 🟡 Pending. `Cx = wasmtime::Store<T>` → `Cx = Instance`. |
-| `src/lib.rs` + `src/prelude.rs` | ~10 | 🟡 Pending. Re-export shape follows the migrations above. |
+| `src/lib.rs` + `src/prelude.rs` | ~10 | 🟡 Partial: gained `#[allow(deprecated)]` on the linker.rs re-exports at Session 5. Final re-export shape follows the migrations above. |
 
 ### Recommended session sequencing for the D2 remainder
 
-The Session 5 arc proved that the enum-unified handler pattern
-scales cleanly. The remaining files can migrate in dependency
-order:
+The D2 Sessions 2-5 arc handled the highest-leverage half: mirror
+types + host_iface + install fns (Session 3) + per-actor variant
+via TvmHostSource (Session 4) + linker.rs deprecation (Session 5).
+Remaining files, in dependency order:
 
-1. **`bindings.rs`** first (5 hits, high leverage) — replaces
-   `bindgen!` with `#[host_iface]` + WitBridge derives on the
-   `types` / `manager` / `bytes` / `diagnostics` Host traits.
-   Unblocks everything downstream.
-2. **`linker.rs`** (12 hits) — the 5 `add_*_to_linker` fns
-   become `install_tvm_imports_shared` /
-   `install_tvm_imports_concurrent` /
-   `install_tvm_imports_per_actor` composites returning
-   `HostImports`. Mirrors sqlink's `install_sqlink_imports` shape.
-   Deprecate the old fns like Session 7 did for `raw_linker`.
-3. **`memory_factory.rs`** (12 hits) — `WasmtimeMemoryRegion` →
-   `WasmosMemoryRegion` on `SharedMemory`.
-4. **`host.rs` + `imported.rs`** (~100 hits combined) — the
+1. **`memory_factory.rs`** (12 hits) — `WasmtimeMemoryRegion` →
+   `WasmosMemoryRegion` on `SharedMemory`. The `RuntimeMemoryRegion<Cx>`
+   trait's `Cx` parameter needs to become an `Instance` (or drop
+   entirely — wasmos SharedMemory read/write take no ctx). Impacts
+   host.rs + imported.rs + runtime_persist.rs which impl or hold
+   the trait; likely a coordinated pass.
+2. **`host.rs` + `imported.rs`** (~100 hits combined) — the
    biggest slice. `TvmHost::register_imported` signature +
+   `CachedGuestMemory::memory: Memory → SharedMemory` +
    `ImportedSetup<T>` tuple + `ImportedRegion` methods.
-5. **`builder.rs` + `engine_config.rs` + `runtime_persist.rs` +
+3. **`builder.rs` + `engine_config.rs` + `runtime_persist.rs` +
    `lib.rs/prelude.rs`** — smaller cleanup files that depend on
-   the above.
+   the above. `TvmBuilder::build_component` needs a
+   `HostImports`-returning variant; `wasmtime::Config` →
+   `RuntimeConfig`; `Cx = Store` → `Cx = Instance`.
+4. **Delete `bindings.rs` wit-bindgen wrapper** — gated on
+   removing the deprecated `linker.rs` entries. The mirror types
+   in `wasmos_bindings` become the sole public shape.
 
-Estimated: **4-5 sessions** for the D2 remainder (revised down
-from the original 6-8 because `raw_linker.rs` is retained not
-rewritten, and Session 5's pattern is a proven template).
-Every intermediate state should compile — coexist old + new
-entries with `#[deprecated]` on the old, mirroring Session 7.
+Estimated remaining: **2-3 sessions** (down from 4-5 after Sessions
+2-5 completed). Every intermediate state should compile — the
+wasmos-native install fns already coexist with the deprecated
+linker path; downstream migration proceeds file-by-file.
 
 ### Follow-ups still deferred
 
