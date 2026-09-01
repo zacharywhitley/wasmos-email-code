@@ -22,9 +22,24 @@ with tests in mind), and a re-entrant load test (same artifact
 loaded twice on the same engine, guards against cross-load state
 leakage). Test count 41 → 45.
 
-Arc 3 (wit-bindgen wrapper gated `#[cfg(test)]`): verifies at the
-compiler level that ducklink's production dispatch names ZERO
-wit-bindgen SPI wrapper code. Gated:
+Arc 3 Session 2 (`8fc409f2`) — further test-surface retirement:
+retired the file_lock host round-trip test + 2 test-only inherent
+impl blocks + 1 helper fn (`neutral_nestedresult_to_wit`) + 3
+wit-bindgen imports (file_lock, nested_exec, types_ext). Net −68
+lines; 44/44 lib tests still green (1 fully-redundant test
+deleted). Wit-bindgen imports on ducklink-runtime shrank from 15 →
+11. Fully deleting the base wrapper still requires migrating or
+retiring ~11 remaining test-only inherent impl blocks (each
+constructing a distinct per-interface wit-bindgen record type
+like `catalog::LogicalType`, `catalog::MacroDef`, `files::
+CopyHandler`, `secret::SecretParam`, etc.) — each requires its
+own mirror or test rewrite. Genuinely multi-session per-interface
+scope with diminishing returns per commit; deferred as bounded
+follow-up work.
+
+Arc 3 Session 1 (wit-bindgen wrapper gated `#[cfg(test)]`):
+verifies at the compiler level that ducklink's production dispatch
+names ZERO wit-bindgen SPI wrapper code. Gated:
 * `pub mod duckdb_extension_bindings` in ducklink-runtime/src/lib.rs
 * The interface-alias `use` blocks (all 15 aliases moved into a
   single `#[cfg(test)] use` block)
