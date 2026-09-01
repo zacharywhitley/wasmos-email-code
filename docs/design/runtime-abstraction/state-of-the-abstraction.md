@@ -9,25 +9,54 @@ whole Phase 6 landing chain.
 
 ## Recent completions
 
-**Phase 6.2.l.2 — Retire pure-Unsupported Host impls IN PROGRESS**
-(Session 1, 2026-09-01, ducklink `3ef04cd9`): the wit-bindgen Host
-trait impls in ducklink-runtime's `extension.rs` are legacy — the
-linker doesn't touch them post 6.2.h — but they survived as test-
-only scaffolding. Session 1 retires the seven pure-Unsupported-
-stub impls (types marker + index / files_reg / collation /
-lifecycle / encoding / compression) whose behavior is exercised on
-the wasmos-native production path via matching wasmos-side
-`_returns_unsupported` tests. Two fully-redundant tests deleted;
-two mixed tests slimmed (dropped the Unsupported assertions,
-retained the unique-value capture-into-pending checks). Net −130
-lines. 42/42 lib tests green (was 44 — the two deleted tests were
-fully redundant with wasmos-side coverage). ~30 substantive Host
-impls survive (config, logging, catalog, files, secret, storage,
-log_storage, runtime + 10 sub-Hosts, coordinate_system, arrow_ext,
-etc.) — each carries capture-into-pending logic that the remaining
-tests exercise, so retiring them is a Session 2+ scope requiring
-inherent-method extraction or wasmos-handler test migration per
-impl.
+**Phase 6.2.l.2 — Retire test-only Host trait impls COMPLETE**
+(4 sessions, 2026-09-01): the wit-bindgen `impl extension_xxx::
+Host for ExtensionStoreState` blocks in ducklink-runtime's
+`extension.rs` were legacy — the linker didn't touch them post
+6.2.h — but they survived as test-only scaffolding for a handful
+of unit tests. Across four sessions, all 38 Host trait impl
+blocks retired from the production build:
+
+* **Session 1** (`3ef04cd9`, −130 lines): 7 pure-Unsupported-stub
+  impls (types marker + index / files_reg / collation / lifecycle
+  / encoding / compression). Fully redundant with wasmos-side
+  `_returns_unsupported` tests.
+* **Session 2** (`fdd8c408`, −110 lines): 6 substantive impls
+  migrated to `#[cfg(test)] impl ExtensionStoreState` inherent
+  methods (storage / coordinate_system / arrow_ext / settings /
+  macro_ext / runtime_ext); 4 deleted outright (parser,
+  optimizer, table_stream, log_storage — DEPRECATED per docstring
+  or no test caller).
+* **Session 3** (`ce414868`, −142 lines): 4 substantive impls
+  migrated (catalog / files / secret / types_ext); 3 deleted
+  outright (config / logging / query — no test caller). Retired
+  4 helper fns + 1 test that covered redundant converter arms.
+* **Session 4** (`9d50c07b`, −504 lines — largest single pass):
+  4 more migrated (HostPragmaRegistry::register_call,
+  nested_exec, file_lock::Host, file_lock::HostLockHandle); 10
+  deleted outright (extension_runtime::Host + all 5 HostXxxCallback
+  + 4 HostXxxRegistry other than PragmaRegistry). Retired
+  `unsupported_runtime_error`, `convert_extension_extopts`, and
+  three `log_*_registration` helpers.
+
+**Net across the arc: −886 lines.** 41/41 lib tests still green
+(was 44 pre-arc — 3 redundant tests deleted). Production compile
+of ducklink-runtime has ZERO `impl extension_xxx::Host for
+ExtensionStoreState` blocks — 14 test-only `impl
+ExtensionStoreState` blocks remain, all `#[cfg(test)]` gated,
+hosting the migrated bodies with pub(crate) inherent methods that
+the tests call as `state.method(args)` instead of
+`extension_xxx::Host::method(&mut state, args)`.
+
+All that remains for the "retire the base wrapper" arc is
+Phase 6.2.m — the multi-session mass consumer migration off
+`extension_types::*` record types (`Duckvalue`, `Columndef`,
+`Duckerror`, `Logicaltype`, `Colvec`, `Column`, `Resultset`).
+Hundreds of consumer callsites across ducklink-host + ducklink-
+runtime internals + native-extension/ducklink + external
+extension consumers.
+
+**Phase 6.2.l + 6.2.l' — Finish direct-continuation cleanups COMPLETE**
 
 **Phase 6.2.l + 6.2.l' — Finish direct-continuation cleanups COMPLETE**
 (1 session, 2026-09-01, ducklink `f727fb44`): closes out the
