@@ -590,18 +590,6 @@ async function main(): Promise<void> {
       )
     })
   for (const [name, fn] of scenarios) {
-    // Wall 28e diag: clear + enable the trace ring right before the
-    // target scenario so its ring contents are isolated from prior
-    // scenarios' events. On other scenarios diag stays enabled but
-    // the ring naturally rolls over — we only READ after loop_recv_reply.
-    if (name === 'loop_recv_reply') {
-      const ex = (window as unknown as { __girderBootExports?: {
-        wasmcm_diag_clear?: () => void
-        wasmcm_diag_enable?: () => void
-      } }).__girderBootExports
-      ex?.wasmcm_diag_clear?.()
-      ex?.wasmcm_diag_enable?.()
-    }
     try {
       results[name] = await withTimeout(name, fn())
     } catch (err) {
