@@ -38,3 +38,11 @@ tvm-wasmtime = { path = "../../../tvm-wasm/crates/tvm-wasmtime" }
 # wit-bindgen `add_raw_imports`/`add_raw_shared` entry points.
 wasmos-runtime-api = { path = "../../../wasmos/runtime/api" }
 wasmos-runtime-wasmtime-v48 = { path = "../../../wasmos/runtime/wasmtime/v48" }
+
+# ADR-0029 Phase 6.5.e Session 2 (2026-09-02) — wasmos-native
+# install path for the `girder:actor/host@0.1.0` interface uses
+# `#[host_iface]` (async mode), which the macro expands to an
+# `impl HostCall for _` block that requires `::async_trait::
+# async_trait` in scope. Same version pin sqlink-host uses for
+# the same reason (sqlink `wasmos_imports.rs`).
+async-trait = "0.1"

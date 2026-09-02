@@ -106,6 +106,15 @@ use bind::girder::actor::types as wit;
 // `ControlCtlHost` routed through the wasmos v48 sync bridge.
 pub mod control_ctl_wasmos;
 
+// ADR-0029 Phase 6.5.e Session 2 (2026-09-02) — wasmos-native
+// install path for the `girder:actor/host@0.1.0` interface every
+// actor (turn / loop / tvm) imports. Retires the wit-bindgen
+// `Host` impl on HostState (deleted below) via `#[host_iface]`
+// (async) on `ActorHostWasmos` routed through the wasmos v48
+// async bridge, with `&mut HostState` pulled per call from
+// `ctx.consumer_state`.
+pub mod actor_host_wasmos;
+
 /// Per-actor enforcement limits (§13.2 / §7.4), derived from `Budgets`.
 #[derive(Clone, Copy, Debug)]
 pub struct ActorLimits {
@@ -432,224 +441,22 @@ impl wasmtime::ResourceLimiter for HostState {
     }
 }
 
-// S0 `host` interface. M0 stubs: the echo path invokes none of these; they
-// exist to satisfy the linker. Real impls arrive with the runtime (M1+).
-impl bind::girder::actor::host::Host for HostState {
-    async fn send(
-        &mut self,
-        _to: String,
-        _message_type: String,
-        _payload: Vec<u8>,
-    ) -> Result<(), wit::SendError> {
-        Err(wit::SendError::NoSuchActor)
-    }
+// Phase 6.5.e Session 2 (2026-09-02): `impl
+// bind::girder::actor::host::Host for HostState` retired here.
+// The interface's 10 methods now dispatch through
+// [`crate::actor_host_wasmos::ActorHostWasmos`] via the wasmos
+// v48 async bridge, with `&mut HostState` pulled per call from
+// `ctx.consumer_state::<HostState>()`. See
+// `crate::actor_host_wasmos` module docs for the design.
 
-    /// Guest-initiated request/reply (§9). `Managed` mode enforces that the
-    /// caller holds `call:<to>` (or `call:*`) before routing — unforgeably,
-    /// host-side. `Unmanaged` skips the check entirely (zero overhead). The
-    /// guest contract is identical in both modes (S2 MVP form).
-    async fn call(
-        &mut self,
-        to: String,
-        message_type: String,
-        payload: Vec<u8>,
-    ) -> Result<Vec<u8>, wit::CallError> {
-        if self.routing.mode == Some(girder_core::CapabilityMode::Managed) {
-            let want = format!("call:{to}");
-            let ok = self
-                .routing
-                .grants
-                .iter()
-                .any(|g| g == &want || g == "call:*");
-            if !ok {
-                // A3: typed (was a `callee-failed` marker string).
-                return Err(wit::CallError::Unauthorized);
-            }
-        }
-        Self::route(self.routing.router.clone(), to, message_type, payload).await
-    }
+// Phase 6.5.e Session 2 retired the `caller_incarnation` and
+// `route` associated fns on HostState + `cap_check_to_wit` helper —
+// they were exclusive to the deleted `impl bind::girder::actor::
+// host::Host for HostState` block. The equivalents now live in
+// `crate::actor_host_wasmos` as `caller_incarnation(&wit::ActorRef)`,
+// `route_via`, and `cap_check_to_mirror` respectively.
 
-    /// Full Managed model (§9.2/§9.3): the host verifies `cap` is Active and
-    /// owned by this caller and authorizes `to` *before* routing. The handle
-    /// is unforgeable — the caller's name is host-established, so knowing the
-    /// integer is not enough.
-    async fn call_cap(
-        &mut self,
-        cap: u64,
-        to: String,
-        message_type: String,
-        payload: Vec<u8>,
-    ) -> Result<Vec<u8>, wit::CallError> {
-        let Some(table) = self.routing.cap_table.clone() else {
-            return Err(wit::CallError::CalleeFailed(
-                "girder: call-cap requires Managed mode".into(),
-            ));
-        };
-        let caller = self.caller_incarnation();
-        // Scope the lock: never held across the await.
-        let verdict = table.lock().unwrap().check(cap, caller, &to);
-        match verdict {
-            Ok(()) => {}
-            // A3: typed call-error cases (were `callee-failed` markers).
-            Err(CapCheck::Revoked) => return Err(wit::CallError::Revoked),
-            Err(CapCheck::Unauthorized) => return Err(wit::CallError::Unauthorized),
-            Err(CapCheck::NoSuch) => return Err(wit::CallError::Unauthorized),
-        }
-        Self::route(self.routing.router.clone(), to, message_type, payload).await
-    }
-
-    async fn my_caps(&mut self) -> Vec<u64> {
-        self.routing.my_caps.clone()
-    }
-
-    async fn delegate(&mut self, parent: u64, to: String) -> Result<u64, wit::CapError> {
-        let table = self
-            .routing
-            .cap_table
-            .clone()
-            .ok_or(wit::CapError::Unauthorized)?;
-        let caller = self.caller_incarnation();
-        // Resolve the target's *current* incarnation (A2 / S3): the child is
-        // bound to it, so it dies if the target later restarts.
-        let new_owner = match &self.routing.resolver {
-            Some(r) => r(&to).ok_or(wit::CapError::NoSuchCapability)?,
-            None => return Err(wit::CapError::Unauthorized),
-        };
-        let r = table.lock().unwrap().delegate(parent, caller, new_owner);
-        r.map_err(cap_check_to_wit)
-    }
-
-    async fn revoke(&mut self, cap: u64) -> Result<(), wit::CapError> {
-        let table = self
-            .routing
-            .cap_table
-            .clone()
-            .ok_or(wit::CapError::Unauthorized)?;
-        let caller = self.caller_incarnation();
-        let r = table.lock().unwrap().revoke(cap, caller);
-        r.map_err(cap_check_to_wit)
-    }
-
-    async fn self_ref(&mut self) -> wit::ActorRef {
-        self.self_ref.clone()
-    }
-
-    async fn log(&mut self, level: wit::LogLevel, msg: String) {
-        match level {
-            wit::LogLevel::Trace => tracing_event(tracing::Level::TRACE, &msg),
-            wit::LogLevel::Debug => tracing_event(tracing::Level::DEBUG, &msg),
-            wit::LogLevel::Info => tracing_event(tracing::Level::INFO, &msg),
-            wit::LogLevel::Warn => tracing_event(tracing::Level::WARN, &msg),
-            wit::LogLevel::Error => tracing_event(tracing::Level::ERROR, &msg),
-        }
-    }
-
-    /// B1: block (host-async, suspends the fiber, §5.4/§10.3) until the next
-    /// message. On mailbox close (shutdown/restart) we *park forever* — the
-    /// runtime cancels the `run` future when its bridge ends, which is the
-    /// graceful loop-actor termination path (`recv`'s `-> message` signature
-    /// has no way to signal "closed").
-    ///
-    /// D2: reset the liveness counter — `recv` is the canonical loop-actor
-    /// progress signal, and the loop driver's epoch callback uses
-    /// `turn_slices` to detect a tight-loop hang. Any visit through `recv`
-    /// proves the actor isn't wedged in a no-await spin.
-    async fn recv(&mut self) -> wit::Message {
-        self.turn_slices = 0;
-        let item = match self.loop_rx.as_mut() {
-            Some(rx) => rx.recv().await,
-            None => None,
-        };
-        match item {
-            Some((msg, reply)) => {
-                let correlation = reply.map(|tx| {
-                    let c = self.next_corr;
-                    self.next_corr += 1;
-                    self.pending.insert(c, tx);
-                    c
-                });
-                let mut wm = wit_message(msg);
-                wm.correlation = correlation;
-                wm
-            }
-            None => std::future::pending().await,
-        }
-    }
-
-    /// B1: fulfil a previously `recv`d request by its host-assigned
-    /// correlation. Unknown/duplicate correlation → `no-such-actor` (the
-    /// caller is already gone or it was fire-and-forget).
-    ///
-    /// D2: same liveness reset as [`recv`](Self::recv) — `reply` is the
-    /// other half of the canonical recv/reply progress pair.
-    async fn reply(&mut self, correlation: u64, payload: Vec<u8>) -> Result<(), wit::SendError> {
-        self.turn_slices = 0;
-        match self.pending.remove(&correlation) {
-            Some(tx) => {
-                let _ = tx.send(Ok(payload));
-                Ok(())
-            }
-            None => Err(wit::SendError::NoSuchActor),
-        }
-    }
-}
-
-impl HostState {
-    /// The calling actor's *incarnation* — host-established at spawn from
-    /// `self_ref` (a guest cannot lie about it). This is what makes
-    /// capability handles unforgeable *and* incarnation-scoped: a restart
-    /// mints a new incarnation, so handles owned by the dead one stop
-    /// verifying (§5.2/§8.5, A2).
-    fn caller_incarnation(&self) -> u128 {
-        ((self.self_ref.incarnation.hi as u128) << 64) | (self.self_ref.incarnation.lo as u128)
-    }
-
-    /// Shared routing tail for `call` / `call-cap` (authorization already
-    /// done). Never holds a lock across this await.
-    // Takes the router by value (not `&self`) so the returned future does not
-    // borrow `HostState` across the await. That keeps the future `Send` even
-    // when the store data is only `Send` and not `Sync` — which it is once a
-    // `TurnWasi` actor's non-Sync `WasiCtx` lives in `HostState`.
-    async fn route(
-        router: Option<RouteTx>,
-        to: String,
-        message_type: String,
-        payload: Vec<u8>,
-    ) -> Result<Vec<u8>, wit::CallError> {
-        let Some(router) = router else {
-            return Err(wit::CallError::NoSuchActor);
-        };
-        let (rtx, rrx) = tokio::sync::oneshot::channel();
-        if router
-            .send(RouteRequest {
-                to,
-                message_type,
-                payload,
-                reply: rtx,
-            })
-            .is_err()
-        {
-            return Err(wit::CallError::NoSuchActor);
-        }
-        match rrx.await {
-            Ok(Ok(bytes)) => Ok(bytes),
-            Ok(Err(RouteFail::NoSuchActor)) => Err(wit::CallError::NoSuchActor),
-            Ok(Err(RouteFail::MailboxFull)) => Err(wit::CallError::MailboxFull),
-            Ok(Err(RouteFail::CalleeFailed(m))) => Err(wit::CallError::CalleeFailed(m)),
-            Ok(Err(RouteFail::Cancelled)) | Err(_) => Err(wit::CallError::Cancelled),
-        }
-    }
-}
-
-fn cap_check_to_wit(c: CapCheck) -> wit::CapError {
-    match c {
-        CapCheck::NoSuch => wit::CapError::NoSuchCapability,
-        CapCheck::Revoked => wit::CapError::Revoked,
-        CapCheck::Unauthorized => wit::CapError::Unauthorized,
-    }
-}
-
-fn tracing_event(level: tracing::Level, msg: &str) {
+pub(crate) fn tracing_event(level: tracing::Level, msg: &str) {
     match level {
         tracing::Level::TRACE => tracing::trace!(target: "girder::guest", "{msg}"),
         tracing::Level::DEBUG => tracing::debug!(target: "girder::guest", "{msg}"),
@@ -884,10 +691,11 @@ impl GirderEngine {
         per_actor_tvm: tvm_wasmtime::PerActorTvmHost,
     ) -> wasmtime::Result<Linker<HostState>> {
         let mut linker = Linker::new(&self.engine);
-        bind::girder::actor::host::add_to_linker::<_, wasmtime::component::HasSelf<HostState>>(
-            &mut linker,
-            |s: &mut HostState| s,
-        )?;
+        // Phase 6.5.e Session 2 cutover: wasmos install path
+        // replaces `bind::girder::actor::host::add_to_linker` —
+        // handler pulls `&mut HostState` via ctx.consumer_state.
+        crate::actor_host_wasmos::install_actor_host_imports(&self.engine, &mut linker, component)
+            .map_err(|e| wasmtime::Error::msg(format!("install_actor_host_imports: {e}")))?;
         // T1 (spike S5): the tvm-wasm substrate on the SAME shared linker.
         // Harmless for turn/loop actors — a component only binds the imports
         // it declares; only tvm-flavored actors import `tvm:memory`.
