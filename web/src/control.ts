@@ -8,15 +8,14 @@
 // them out AFTER the export returns (acting synchronously inside would
 // re-enter the scheduler).
 //
-// Migration note: this used to boot through jco's `createRuntimeBindgen`. The
-// new path uses the wit-js-bindgen `bindRuntimeGuest` facade + a manual
+// Boots through the wit-js-bindgen `bindRuntimeGuest` facade + a manual
 // `girder:host/ctl@0.1.0` router. Manual because the compiled control-actor
 // component imports only the SUBSET of ctl funcs it actually calls
 // (structural import subtyping — `stop` is dropped since the policy never
 // stops actors), and the runtime-guest matches provider funcs to component
 // imports by INDEX. Under the runtime-guest all exports are Promise-
-// returning, so `onChildExit`/`tick` become async — callers already live
-// inside async supervision paths.
+// returning, so `onChildExit`/`tick` are async — callers already live inside
+// async supervision paths.
 import { getRuntimeGuest } from './boot'
 import {
   encodeFrame,
@@ -30,7 +29,7 @@ import {
 import { bindRuntimeGuest as bindControl } from './gen/control.runtime-guest.mjs'
 
 /** girder:control/types — the wit-js-bindgen emitter lowers WIT enums to
- *  string unions, just like jco did. */
+ *  string unions. */
 export type FailureClass = 'trap' | 'resource-exhausted' | 'deadline-exceeded' | 'supervisor-killed'
 export type Decision = 'restart' | 'escalate'
 export interface ChildExit {

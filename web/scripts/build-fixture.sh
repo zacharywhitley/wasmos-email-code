@@ -18,29 +18,27 @@ done
 wasm-opt --log-execution ../fixtures/autoloop/autoloop.wat -o public/autoloop.instrumented.wasm
 echo "refreshed web/public/autoloop.instrumented.wasm"
 
-# Tier A (automatic instrumentation of a COMPONENT). No committed glue: the
-# auto-component paths go through RuntimeBindgen (jco-in-browser) with the polyfill
-# instrumentCore/instantiateCore hooks. We commit only (a) the raw spin component
-# and (b) build-time-instrumented cores that instrumentCore swaps in. Needs jco +
-# wasm-opt + wasm-tools.
+# Tier A (automatic instrumentation of a COMPONENT). The auto-component paths
+# boot @tegmentum/wasmos-browser's runtime-guest with instrumentCore /
+# instantiateCore hooks (BootRuntimeGuestOptions). We commit (a) the raw spin
+# component and (b) a build-time-instrumented core the hook swaps in.
+#
+# Under wasmos-browser the runtime-guest interpreter drives the component's
+# ORIGINAL embedded core (cargo-component's output), so we extract that core
+# with `wasm-tools component unbundle` and instrument it with
+# `wasm-opt --log-execution` — the interpreter's JSPI Suspending wrapper turns
+# the same instrumented core into fair-yield behavior whenever `log_execution`
+# resolves to a Promise, so one core serves both the sync-kill and fair-yield
+# scenarios (no per-variant ABI massaging needed). Needs wasm-tools + wasm-opt.
 mkdir -p public/auto
 cp ../fixtures/spin-actor/target/wasm32-unknown-unknown/release/spin_actor.wasm public/auto/spin-actor.wasm
 
-# (i) sync kill: --log-execution every loop header; instantiateCore injects a sync
-#     deadline-throwing log_execution.
 tmp=$(mktemp -d)
-jco transpile public/auto/spin-actor.wasm -o "$tmp" --name spin --instantiation async --no-nodejs-compat --no-typescript
-wasm-opt --log-execution "$tmp/spin.core.wasm" -o public/auto/spin.core.wasm --enable-bulk-memory
-rm -rf "$tmp"
-
-# (ii) JSPI fairness: SELECTIVELY instrument so only `handle` suspends
-#      (instrument-fair.mjs neutralizes yields in the non-promising ABI plumbing).
-tmp=$(mktemp -d)
-jco transpile public/auto/spin-actor.wasm -o "$tmp" --name spin-fair --instantiation async \
-  --async-mode jspi --async-exports handle --no-nodejs-compat --no-typescript
-wasm-opt --log-execution "$tmp/spin-fair.core.wasm" -o "$tmp/inst.wasm" --enable-bulk-memory
-wasm-tools print "$tmp/inst.wasm" -o "$tmp/inst.wat"
-node scripts/instrument-fair.mjs "$tmp/inst.wat" "$tmp/fair.wat"
-wasm-tools parse "$tmp/fair.wat" -o public/auto/spin-fair.core.wasm
+wasm-tools component unbundle public/auto/spin-actor.wasm --module-dir "$tmp" --threshold 0 -o "$tmp/unbundled.wasm"
+# cargo-component embeds one core module; extract-and-instrument it.
+wasm-opt --log-execution "$tmp/unbundled-module0.wasm" -o public/auto/spin.core.wasm --enable-bulk-memory
+# Sync-kill and fair-yield share the same instrumented core — the JS-side
+# `log_execution` hook decides the behavior (sync throw vs JSPI Suspending).
+cp public/auto/spin.core.wasm public/auto/spin-fair.core.wasm
 rm -rf "$tmp"
 echo "refreshed web/public/auto/{spin-actor.wasm, spin.core.wasm, spin-fair.core.wasm}"

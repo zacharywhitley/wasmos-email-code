@@ -7,6 +7,7 @@
 import {
   bootRuntimeGuest,
   readRuntimeGuestBytes,
+  type BootRuntimeGuestOptions,
 } from '@tegmentum/wasmos-browser'
 import runtimeGuestUrl from '@tegmentum/wasmos-browser/runtime-guest.wasm?url'
 
@@ -57,10 +58,18 @@ export function getRuntimeGuest(): Promise<RuntimeGuestBoot> {
  * fresh boot only pays the (~ms) instantiate cost rather than the
  * (~1 s) compile cost. Requires the shared boot to have run at least
  * once — we lazy-prime it if the caller reaches here first.
+ *
+ * Accepts extra `BootRuntimeGuestOptions` merged on top of the default
+ * `{ jspi: 'auto' }` — auto-component scenarios pass their own
+ * `instrumentCore` + `instantiateCore` hooks so they can swap in a
+ * build-time-instrumented core and satisfy its `env.log_execution`
+ * import.
  */
-export async function bootFreshRuntimeGuest(): Promise<RuntimeGuestBoot> {
+export async function bootFreshRuntimeGuest(
+  extra: Omit<BootRuntimeGuestOptions, 'jspi'> = {}
+): Promise<RuntimeGuestBoot> {
   if (!cachedGuestModule) {
     await getRuntimeGuest()
   }
-  return bootRuntimeGuest(cachedGuestModule!, { jspi: 'auto' })
+  return bootRuntimeGuest(cachedGuestModule!, { jspi: 'auto', ...extra })
 }

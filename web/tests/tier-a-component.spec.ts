@@ -18,12 +18,12 @@ async function girderResult(page: Page, name: string) {
   )
 }
 
-// S13 #2 gate `c13_tier_a_auto_component` (Tier A, D4 — the residual): automatic
+// S13 #2 gate `c13_tier_a_auto_component` (Tier A, D4): automatic
 // instrumentation of a real girder:actor COMPONENT. The `spin` component (a
 // CPU-bound infinite loop, no cooperation), instrumented at build time by
-// wasm-opt --log-execution, is killed mid-loop by the runtime's injected
-// log_execution past the deadline — threaded into the component's core via jco's
-// `instantiateCore` seam. The component-pipeline integration the residual named.
+// wasm-opt --log-execution on its extracted core, is killed mid-loop by the
+// runtime's injected log_execution past the deadline — threaded through the
+// wasmos-browser runtime-guest's `instantiateCore` seam.
 test('c13_tier_a_auto_component: a CPU-bound component loop is auto-killed', async ({ page }) => {
   const result = await girderResult(page, 'tier_a_auto_component')
   expect(result.error ?? '', `runner error: ${result.error ?? ''}`).toBe('')

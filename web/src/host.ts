@@ -1,13 +1,14 @@
-// S13 #2 (Slice 2): the `girder:actor/host` plugin — girder's typed host
-// surface (wit/actor.wit `interface host`) implemented in TS and registered on
-// the wasmos-browser runtime-guest driver.
-//
-// Migration note: this used to be a plain-object bundle for the jco polyfill's
-// `additionalImports`. The new contract installs a provider + router on the
-// wit-js-bindgen runtime-guest driver — call `createGirderHost(name, opts)` to
+// S13 #2: the `girder:actor/host` plugin — girder's typed host surface
+// (wit/actor.wit `interface host`) implemented in TS and registered on the
+// wasmos-browser runtime-guest driver. Call `createGirderHost(name, opts)` to
 // get a bundle carrying the observability sinks (`logs`, `sends`) and an
 // `install(driver, funcs)` step that registers the provider + companion
 // types-only provider and returns their opaque handles.
+//
+// Also exposes `unwrapOk` + `ActorErrorReturned` — the shared adapter that
+// turns a `{tag:'ok'|'err'}` return from a wit-js-bindgen facade into either
+// the decoded value or a thrown `ActorErrorReturned` (a graceful actor-error,
+// §8.4). Consumed by runtime.ts, worker.ts and auto-component.ts.
 //
 // Why manual routing: cargo-component emits the girder:actor/host import as
 // exactly the SUBSET of funcs each fixture actually calls (structural import
@@ -101,11 +102,44 @@ interface Val { tag: string; [k: string]: unknown }
 // valid but keeping them in lockstep matches what the codec's `_decode_*`
 // emits for zero-cost interop with anything the codegen produces.
 
-const asString = (v: Val): string => (v.val as string) ?? ''
-const asU64 = (v: Val): bigint => v.val as bigint
-const asList = (v: Val): Val[] => v.items as Val[]
-const asU8 = (v: Val): number => v.val as number
-const asBytes = (v: Val): Uint8Array => Uint8Array.from(asList(v).map(asU8))
+// -----------------------------------------------------------------
+// Shared actor-error carrier + result unwrap. The wit-js-bindgen runtime-guest
+// facades surface WIT `result<T, E>` returns as `{tag:'ok'|'err', val}`; every
+// consumer wants: unwrap the ok payload, or throw an `ActorErrorReturned` on
+// err so `classifyFailure` reads it as a graceful actor-error (§8.4), not a
+// trap. `.payload` carries the inner actor-error variant so `describeError`
+// stays uniform across every path.
+// -----------------------------------------------------------------
+
+export class ActorErrorReturned extends Error {
+  constructor(readonly payload: { tag: string; val?: unknown }) {
+    super(`actor returned err: ${JSON.stringify(payload)}`)
+    this.name = 'ActorErrorReturned'
+  }
+}
+
+export function unwrapOk<T>(
+  r: { tag: 'ok' | 'err'; val: unknown },
+  decode: (v: unknown) => T,
+): T {
+  // Pass the INNER actor-error variant (e.g. {tag:'internal', val:'...'}
+  // or {tag:'invalid-message', val:'...'}), not the outer result wrapper —
+  // describeError JSON-stringifies .payload; harness surface tests assert
+  // on the inner shape.
+  if (r.tag !== 'ok') throw new ActorErrorReturned(r.val as { tag: string; val?: unknown })
+  return decode(r.val)
+}
+
+export const asBytes = (val: unknown): Uint8Array => new Uint8Array((val ?? []) as number[])
+export const asVoid = (_val: unknown): void => undefined
+
+// -----------------------------------------------------------------
+
+const decString = (v: Val): string => (v.val as string) ?? ''
+const decU64 = (v: Val): bigint => v.val as bigint
+const decList = (v: Val): Val[] => v.items as Val[]
+const decU8 = (v: Val): number => v.val as number
+const decBytes = (v: Val): Uint8Array => Uint8Array.from(decList(v).map(decU8))
 
 const LOG_LEVEL_CASES = ['trace', 'debug', 'info', 'warn', 'error'] as const
 function decLogLevel(v: Val): string {
@@ -184,9 +218,9 @@ export function createGirderHost(name: string, opts: GirderHostOptions = {}): Gi
   const handlers: Record<string, Handler> = {
     // -- girder:actor/host §9.1 (unmanaged) ---------------------------
     send: (args) => {
-      const to = asString(args[0])
-      const messageType = asString(args[1])
-      const payload = asBytes(args[2])
+      const to = decString(args[0])
+      const messageType = decString(args[1])
+      const payload = decBytes(args[2])
       sends.push({ to, messageType, payload })
       opts.onSend?.(to, messageType, payload)
       // result<_, send-error> — ok(unit)
@@ -195,7 +229,7 @@ export function createGirderHost(name: string, opts: GirderHostOptions = {}): Gi
     'self-ref': () => encodeFrame([encActorRef({ name, incarnation })]),
     log: (args) => {
       const level = decLogLevel(args[0])
-      const msg = asString(args[1])
+      const msg = decString(args[1])
       logs.push({ level, msg })
       opts.onLog?.(level, msg)
       // `log: func(...);` — no result.
@@ -204,9 +238,9 @@ export function createGirderHost(name: string, opts: GirderHostOptions = {}): Gi
     // Request/reply (§10.3): the returned Promise suspends the guest fiber via
     // the JSPI Suspending wrapper on `wasmcm_host_call_v2`.
     call: async (args) => {
-      const to = asString(args[0])
-      const messageType = asString(args[1])
-      const payload = asBytes(args[2])
+      const to = decString(args[0])
+      const messageType = decString(args[1])
+      const payload = decBytes(args[2])
       if (!opts.onCall) {
         return encodeFrame([encResultErr(
           { tag: 'variant', caseIndex: 3, case: 'callee-failed', payload: encString('no router configured') }
@@ -226,8 +260,8 @@ export function createGirderHost(name: string, opts: GirderHostOptions = {}): Gi
       return encodeFrame([encMessage(msg)])
     },
     reply: (args) => {
-      const correlation = asU64(args[0])
-      const payload = asBytes(args[1])
+      const correlation = decU64(args[0])
+      const payload = decBytes(args[1])
       opts.onReply?.(correlation, payload)
       return encodeFrame([encResultOk(null)])
     },

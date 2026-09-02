@@ -20,9 +20,9 @@ async function girderResult(page: Page, name: string) {
 }
 
 // S13 #2 gate `c13_actor_turn_in_browser` (D5): a girder turn-actor component,
-// loaded in headless Chromium via @tegmentum/wasi-polyfill, completes one
-// message turn. The browser-harness analogue of M0's first round-trip gate — an
-// honest divergence from the c12_* Rust suite (D5).
+// loaded in headless Chromium via @tegmentum/wasmos-browser's runtime-guest
+// driver, completes one message turn. The browser-harness analogue of M0's
+// first round-trip gate — an honest divergence from the c12_* Rust suite (D5).
 test('c13_actor_turn_in_browser: a girder turn-actor runs one turn in the browser', async ({
   page,
 }) => {

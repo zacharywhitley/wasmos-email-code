@@ -14,8 +14,10 @@ export interface TurnResult {
 }
 
 export interface WorkerActorOptions {
-  /** JSPI transpile so the actor's outbound `call` suspends (request/reply). */
-  async?: boolean
+  /** Ordered list of `girder:actor/host@0.1.0` funcs the fixture actually
+   *  imports (see FIXTURE_HOST_FUNCS in runtime.ts). Empty for a types-only
+   *  fixture — the host provider is skipped inside the worker. */
+  funcs?: readonly string[]
   /** Route the worker's outbound fire-and-forget `send` into the main runtime. */
   onHostSend?: (to: string, messageType: string, payload: Uint8Array) => void
   /** Route the worker's outbound `call`; the reply is posted back to suspend/resume. */
@@ -49,7 +51,7 @@ export class WorkerActor {
     this.worker.addEventListener('message', (e: MessageEvent<WorkerMessage>) =>
       this.onMessage(e.data, resolveReady)
     )
-    this.worker.postMessage({ type: 'load', wasmUrl, name, async: opts.async ?? false })
+    this.worker.postMessage({ type: 'load', wasmUrl, name, funcs: opts.funcs ?? [] })
   }
 
   private onMessage(data: WorkerMessage, resolveReady: () => void): void {

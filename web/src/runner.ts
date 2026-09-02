@@ -4,12 +4,9 @@
 // turn. Tier C (D4): cooperative, single context, no scheduler/mailbox/
 // supervision yet.
 //
-// Migration note (Slice 1): actor_turn now boots via the wit-js-bindgen
-// runtime-guest pattern on @tegmentum/wasmos-browser (portable
-// wasmcm_runtime_guest.wasm interpreter + typed emitter facade), replacing
-// jco's per-actor transpile through @tegmentum/wasi-polyfill. Slices 2-7 port
-// the remaining scenarios; the polyfill dep stays until the last consumer
-// migrates.
+// Every scenario boots via the wit-js-bindgen runtime-guest pattern on
+// @tegmentum/wasmos-browser (portable wasmcm_runtime_guest.wasm interpreter +
+// typed emitter facade). The shared runtime-guest driver lives in ./boot.
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore — the emitted .mjs's companion .d.ts types `handle` as sync, but
 // the .mjs body is `async` and always returns a Promise; the adapter below
@@ -30,7 +27,7 @@ import { WorkerActor } from './tier-w'
 import { runAutoInstrumented } from './auto-instrument'
 import { runAutoComponent, runAutoComponentFair } from './auto-component'
 
-// Mirrors wit/actor.wit girder:actor/types `message` as jco lowers it.
+// Mirrors wit/actor.wit girder:actor/types `message` as the runtime-guest codec lowers it.
 interface Message {
   source: { name: string; incarnation: { hi: bigint; lo: bigint } }
   destination: string
@@ -293,8 +290,8 @@ async function requestReply(): Promise<Record<string, unknown>> {
 
 // Increment 7 (§8.4 split): a graceful actor-error is a handled reply, NOT a
 // failure — the supervisor must not restart. fallible-actor returns Err on
-// "fail" (jco ComponentError, not a RuntimeError trap) then echoes "ok",
-// proving the actor stays alive and no supervision fired.
+// "fail" (surfaced as an `ActorErrorReturned`, not a wasm trap) then echoes
+// "ok", proving the actor stays alive and no supervision fired.
 async function actorError(): Promise<Record<string, unknown>> {
   const rt = new BrowserRuntime(2)
   await rt.spawn('fallible', '/fallible-actor.wasm')
@@ -520,11 +517,12 @@ async function tierAAuto(): Promise<Record<string, unknown>> {
   return { ok: r.killed && r.yields > 1, killed: r.killed, yields: r.yields }
 }
 
-// Tier A — automatic instrumentation of a girder:actor COMPONENT (D4, the
-// residual). The build-time-instrumented `spin` component (a CPU-bound infinite
-// loop, no cooperation) is killed mid-loop by the runtime's injected
-// `log_execution` past the deadline — via jco's `instantiateCore` seam. Proves
-// automatic instrumentation works on a real component, not just a core module.
+// Tier A — automatic instrumentation of a girder:actor COMPONENT (D4). The
+// build-time-instrumented `spin` component (a CPU-bound infinite loop, no
+// cooperation) is killed mid-loop by the runtime's injected `log_execution`
+// past the deadline — via the wasmos-browser runtime-guest's `instantiateCore`
+// seam. Proves automatic instrumentation works on a real component, not just
+// a core module.
 async function tierAAutoComponent(): Promise<Record<string, unknown>> {
   const r = await runAutoComponent(80)
   return { ok: r.killed && r.checks > 1, killed: r.killed, checks: r.checks }

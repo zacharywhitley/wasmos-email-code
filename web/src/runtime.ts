@@ -8,14 +8,19 @@
 // callee). One turn at a time per actor. Single shared context, no Web Workers
 // (Tier W).
 //
-// Migration note (Slice 2/3): the per-actor instance is now booted on the
-// shared @tegmentum/wasmos-browser runtime-guest driver (via ./boot) — the
-// wit-js-bindgen `bindRuntimeGuest` facade replaces the jco polyfill's
-// `RuntimeBindgen`. The polyfill import is still present (Tier W + auto-
-// component paths under ./tier-w and ./auto-component migrate in later slices).
-import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
+// Each per-actor instance is booted on a @tegmentum/wasmos-browser runtime-
+// guest driver (see ./boot) — the shared driver for turn-actors, a fresh boot
+// per loop-actor so their long-lived JSPI stacks don't share the runtime-
+// guest's shadow stack. World-shaped facades come from wit-js-bindgen's
+// generated `bindRuntimeGuest` under ./gen.
 import { bootFreshRuntimeGuest, getRuntimeGuest } from './boot'
-import { createGirderHost } from './host'
+import {
+  createGirderHost,
+  ActorErrorReturned,
+  unwrapOk,
+  asBytes,
+  asVoid,
+} from './host'
 import { ControlActor, type CtlAction } from './control'
 import { WorkerActor } from './tier-w'
 import type { Message } from './message'
@@ -136,22 +141,10 @@ export interface SpawnOptions {
 
 const dec = (b: Uint8Array): string => new TextDecoder().decode(b)
 
-/** The girder actor-error carrier the instantiate adapter throws when the
- *  guest returns `{tag:'err', val: actor-error}` from init/handle/run — the
- *  §8.4 graceful path (a handled reply, NOT a failure). `.payload` mirrors
- *  jco's `ComponentError.payload` shape so `describeError` stays uniform. */
-class ActorErrorReturned extends Error {
-  constructor(readonly payload: { tag: string; val?: unknown }) {
-    super(`actor returned err: ${JSON.stringify(payload)}`)
-    this.name = 'ActorErrorReturned'
-  }
-}
-
 /** Describe a thrown failure: a graceful `actor-error` is an
- *  `ActorErrorReturned` (or, for the still-jco Tier-W path, a
- *  `ComponentError`) carrying the variant in `.payload`; a trap is anything
- *  else (a `WebAssembly.RuntimeError`, a `RuntimeGuestError` with trap tag,
- *  or a driver-lane failure — all supervised the same way). */
+ *  `ActorErrorReturned` carrying the variant in `.payload`; a trap is
+ *  anything else (a `WebAssembly.RuntimeError`, a `RuntimeGuestError` with
+ *  trap tag, or a driver-lane failure — all supervised the same way). */
 function describeError(err: unknown): string {
   const payload = (err as { payload?: unknown }).payload
   if (payload !== undefined) {
@@ -160,12 +153,7 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-/** §8.4: a graceful actor-error vs. everything else (trap). An adapter-thrown
- *  ActorErrorReturned is the wasmos-browser-lane graceful signal; a jco
- *  ComponentError (the still-polyfilled Tier-W worker.ts path) exposes the
- *  same `.payload` shape. Everything else — a wasm trap surfaced through the
- *  runtime-guest driver, a `WebAssembly.RuntimeError` from Tier W — is a
- *  trap, so supervision engages. */
+/** §8.4: a graceful actor-error vs. everything else (trap). */
 function classifyFailure(err: unknown): FailureClass {
   if (err instanceof ActorErrorReturned) return 'actor-error'
   const payload = (err as { payload?: unknown }).payload
@@ -324,7 +312,7 @@ export class BrowserRuntime {
   /** A Tier-W worker whose outbound send/call bridge back into this runtime. */
   private makeWorker(name: string, spec: SpawnSpec): WorkerActor {
     return new WorkerActor(name, spec.wasmUrl, {
-      async: spec.async,
+      funcs: FIXTURE_HOST_FUNCS[spec.wasmUrl] ?? [],
       onHostSend: (to, type, payload) => this.deliver(to, this.envelope(name, to, type, payload)),
       onHostCall: (to, type, payload) => this.call(name, to, type, payload),
     })
@@ -387,20 +375,6 @@ export class BrowserRuntime {
               handle: (msg: Message) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
             }
           })
-    // Adapter: unwrap `{tag:'ok', val: number[]}` into a Uint8Array; re-throw
-    // `{tag:'err'}` as an ActorErrorReturned so classifyFailure classifies it
-    // as a graceful actor-error (§8.4), not a trap.
-    const unwrapOk = <T>(r: { tag: 'ok' | 'err'; val: unknown }, decode: (v: unknown) => T): T => {
-      // Pass the INNER actor-error variant (e.g. {tag:'internal', val:'...'}
-      // or {tag:'invalid-message', val:'...'}), not the outer result wrapper.
-      // describeError.JSON-stringifies .payload; the harness surface tests
-      // (actor-error.spec) assert on the inner shape.
-      if (r.tag !== 'ok') throw new ActorErrorReturned(r.val as { tag: string; val?: unknown })
-      return decode(r.val)
-    }
-    const asBytes = (val: unknown): Uint8Array => new Uint8Array((val ?? []) as number[])
-    const asVoid = (_val: unknown): void => undefined
-
     if (spec.kind === 'loop') {
       const iface = (rawApi as { 'girder:actor/loop-lifecycle@0.1.0': {
         init: (args: Uint8Array) => Promise<{ tag: 'ok' | 'err'; val: unknown }>

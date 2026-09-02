@@ -1,40 +1,27 @@
 // S13 #2 (Tier A — automatic instrumentation of a girder:actor COMPONENT, D4).
-// Now goes through the SAME `RuntimeBindgen` path as every other girder actor,
-// using the polyfill's `instrumentCore` + `instantiateCore` hooks (no more
-// committed jco glue):
-//   - `instrumentCore` swaps RuntimeBindgen's freshly-transpiled core for the
-//     build-time-instrumented one (`wasm-opt --log-execution`; the swap is robust
-//     because the glue references the core by export NAME, which instrumentation
-//     preserves);
-//   - `instantiateCore` provides the `log_execution` import the instrumented core
-//     needs but the component never declared.
-// The build step (web/scripts/build-fixture.sh) produces the instrumented cores;
-// RuntimeBindgen generates the glue at runtime (jco-in-browser, as for all actors).
-import { createRuntimeBindgen } from '@tegmentum/wasi-polyfill/runtime'
+// Boots a fresh @tegmentum/wasmos-browser runtime-guest per scenario so its
+// scenario-specific `instrumentCore` + `instantiateCore` hooks are private:
+//   - `instrumentCore` swaps the runtime-guest's freshly-emitted workload core
+//     for the build-time-instrumented one (`wasm-opt --log-execution`; the swap
+//     is robust because the interpreter references the core by export NAME,
+//     which instrumentation preserves);
+//   - `instantiateCore` provides the `log_execution` import the instrumented
+//     core needs but the component never declared.
+// The build step (web/scripts/build-fixture.sh) produces the instrumented cores.
+import { bootFreshRuntimeGuest } from './boot'
+import { createGirderHost, unwrapOk, asBytes, asVoid } from './host'
+import type { Message } from './message'
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore — the emitted .mjs has an async `handle`/`init`; the companion
+// .d.ts still types them as sync. Adapter below narrows the runtime shape.
+import { bindRuntimeGuest as bindTurnActor } from './gen/turn-actor.runtime-guest.mjs'
 
 // JSPI globals (not yet in the TS lib types).
 const WA = WebAssembly as typeof WebAssembly & {
   Suspending: new (fn: (...args: never[]) => Promise<unknown>) => WebAssembly.ImportValue
 }
 
-interface ActorExports {
-  init: (args: Uint8Array) => void
-  handle: (msg: unknown) => unknown
-}
-
-// wit/actor.wit rescope: exports are nested under the `girder:actor/turn`
-// interface now. jco emits camelCase-adjacent access — try both the
-// bracket-versioned path and the underscore-adjacent path before falling back
-// to top-level (raw core-wasm shape, kept for compatibility).
-function unwrapTurnExports(raw: Record<string, unknown>): ActorExports {
-  const nested = (raw['girder:actor/turn@0.1.0'] ?? raw['girder:actor/turn'] ?? raw.turn) as
-    | ActorExports
-    | undefined
-  if (nested && typeof nested.init === 'function') return nested
-  return raw as unknown as ActorExports
-}
-
-const SPIN_MSG = {
+const SPIN_MSG: Message = {
   source: { name: 'host', incarnation: { hi: 0n, lo: 0n } },
   destination: 'spinner',
   correlation: undefined,
@@ -49,6 +36,35 @@ async function fetchBytes(url: string): Promise<Uint8Array> {
   return new Uint8Array(await (await fetch(url)).arrayBuffer())
 }
 
+interface TurnIface {
+  init: (args: Uint8Array) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+  handle: (msg: Message) => Promise<{ tag: 'ok' | 'err'; val: unknown }>
+}
+
+/** Build one spin-actor incarnation on a scenario-specific runtime-guest boot
+ *  (own `instrumentCore` / `instantiateCore` hooks) — the spin-actor fixture
+ *  is types-only so no `girder:actor/host` provider is bound. */
+async function bootSpinActor(
+  instrumentedCore: Uint8Array,
+  logExecution: WebAssembly.ImportValue,
+): Promise<TurnIface> {
+  const boot = await bootFreshRuntimeGuest({
+    instrumentCore: () => instrumentedCore,
+    instantiateCore: (module, imports) =>
+      WebAssembly.instantiate(module, { ...imports, env: { log_execution: logExecution } }),
+  })
+  const host = createGirderHost('spinner', {})
+  const { typesHandle } = host.install(boot.driver, [])
+  const componentBytes = await fetchBytes('/auto/spin-actor.wasm')
+  const componentHandle = boot.driver.parseComponent(componentBytes)
+  const instanceHandle = await boot.driver.instantiateWithImports(componentHandle, [
+    { interfaceName: 'girder:actor/types@0.1.0', providerHandle: typesHandle },
+  ])
+  return (bindTurnActor(boot.driver, instanceHandle) as {
+    'girder:actor/turn@0.1.0': TurnIface
+  })['girder:actor/turn@0.1.0']
+}
+
 export interface AutoComponentResult {
   /** True if the component's CPU-bound loop was killed at the deadline. */
   killed: boolean
@@ -57,9 +73,9 @@ export interface AutoComponentResult {
 }
 
 /**
- * Automatic instrumentation KILL for a real component, via RuntimeBindgen. The
- * `log_execution` injected by `instantiateCore` is a synchronous deadline-check
- * that throws past the deadline — breaking a CPU-bound loop (no worker / JSPI).
+ * Automatic instrumentation KILL for a real component. The `log_execution`
+ * injected by `instantiateCore` is a synchronous deadline-check that throws
+ * past the deadline — breaking a CPU-bound loop (no worker / JSPI).
  */
 export async function runAutoComponent(deadlineMs: number): Promise<AutoComponentResult> {
   const instrumentedCore = await fetchBytes('/auto/spin.core.wasm')
@@ -73,22 +89,14 @@ export async function runAutoComponent(deadlineMs: number): Promise<AutoComponen
       throw new Error('girder: tier-a deadline exceeded')
     }
   }
-  const bindgen = createRuntimeBindgen({
-    devMode: true,
-    instrumentCore: () => instrumentedCore, // swap in the build-time-instrumented core
-    instantiateCore: (module, imports) =>
-      WebAssembly.instantiate(module, { ...imports, env: { log_execution: logExecution } }),
-  })
-  const result = await bindgen.instantiate<ActorExports>(await fetchBytes('/auto/spin-actor.wasm'))
-  const exports = unwrapTurnExports(result.exports as unknown as Record<string, unknown>)
-  exports.init(new Uint8Array())
+  const iface = await bootSpinActor(instrumentedCore, logExecution as unknown as WebAssembly.ImportValue)
+  unwrapOk(await iface.init(new Uint8Array()), asVoid)
   deadline = performance.now() + deadlineMs
   try {
-    await exports.handle(SPIN_MSG)
+    unwrapOk(await iface.handle(SPIN_MSG), asBytes)
   } catch {
-    // Killed at an instrumented check past the deadline.
+    // Killed at an instrumented check past the deadline (or a graceful err).
   }
-  result.destroy()
   return { killed, checks }
 }
 
@@ -100,11 +108,10 @@ export interface AutoComponentFairResult {
 }
 
 /**
- * Component mid-turn FAIRNESS + kill via JSPI, via RuntimeBindgen. The fair core
- * was selectively instrumented (only `handle` suspends); transpiled with
- * `asyncMode: 'jspi'` (promising handle), `log_execution` is a JSPI Suspending
- * yield — yields to the event loop each iteration (fairness) and rejects past the
- * deadline (kill) — for a real component, shared context, no worker.
+ * Component mid-turn FAIRNESS + kill via JSPI. The fair core was selectively
+ * instrumented (only `handle` suspends); `log_execution` is a JSPI Suspending
+ * yield — yields to the event loop each iteration (fairness) and rejects past
+ * the deadline (kill) — for a real component, shared context, no worker.
  */
 export async function runAutoComponentFair(deadlineMs: number): Promise<AutoComponentFairResult> {
   const instrumentedCore = await fetchBytes('/auto/spin-fair.core.wasm')
@@ -119,22 +126,13 @@ export async function runAutoComponentFair(deadlineMs: number): Promise<AutoComp
     }
     await new Promise((resolve) => setTimeout(resolve, 0)) // yield to the event loop
   })
-  const bindgen = createRuntimeBindgen({
-    devMode: true,
-    jcoOptions: { asyncMode: 'jspi', asyncExports: ['handle'] }, // promising handle
-    instrumentCore: () => instrumentedCore,
-    instantiateCore: (module, imports) =>
-      WebAssembly.instantiate(module, { ...imports, env: { log_execution: logExecution } }),
-  })
-  const result = await bindgen.instantiate<ActorExports>(await fetchBytes('/auto/spin-actor.wasm'))
-  const exports = unwrapTurnExports(result.exports as unknown as Record<string, unknown>)
-  exports.init(new Uint8Array())
+  const iface = await bootSpinActor(instrumentedCore, logExecution)
+  unwrapOk(await iface.init(new Uint8Array()), asVoid)
   deadline = performance.now() + deadlineMs
   try {
-    await exports.handle(SPIN_MSG)
+    unwrapOk(await iface.handle(SPIN_MSG), asBytes)
   } catch {
-    // Killed at a suspending yield past the deadline.
+    // Killed at a suspending yield past the deadline (or a graceful err).
   }
-  result.destroy()
   return { killed, yields }
 }

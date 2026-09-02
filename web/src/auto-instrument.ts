@@ -8,11 +8,11 @@
 // reject past a deadline (mid-turn kill) — software epochs, exactly what BEAM's
 // reduction counting does.
 //
-// This is the core-module path (a raw instrumented module). Applying the same
-// pass inside the girder:actor COMPONENT pipeline is the documented residual:
-// jco's canonical-ABI lowering + import tree-shaking make injecting the extra
-// `log_execution` import into a component post-hoc infeasible without compiler
-// support, so component actors use the hand-instrumented `@yield` hook today.
+// This is the core-module path (a raw instrumented module). The component-
+// level counterpart lives in `auto-component.ts` — the runtime-guest driver
+// exposes `instrumentCore`/`instantiateCore` seams that swap in the
+// build-time-instrumented embedded core and synthesize the `env.log_execution`
+// import the component never declared.
 
 // JSPI globals (not yet in the TS lib types).
 const WA = WebAssembly as typeof WebAssembly & {

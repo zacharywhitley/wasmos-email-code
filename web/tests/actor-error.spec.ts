@@ -19,10 +19,11 @@ async function girderResult(page: Page, name: string) {
 }
 
 // S13 #2 gate `c13_actor_error_not_a_failure` (increment 7, §8.4): a graceful
-// guest actor-error (a returned Err — jco ComponentError, not a trap) is a
-// handled reply, NOT a failure. The supervisor must not restart; the same
-// incarnation keeps serving. Distinguishes the two ways a turn can "throw" in
-// the browser (trap = WebAssembly.RuntimeError; actor-error = ComponentError).
+// guest actor-error (a returned Err — surfaced as an `ActorErrorReturned`,
+// not a wasm trap) is a handled reply, NOT a failure. The supervisor must not
+// restart; the same incarnation keeps serving. Distinguishes the two ways a
+// turn can "throw" in the browser (trap = WebAssembly.RuntimeError;
+// actor-error = ActorErrorReturned).
 test('c13_actor_error_not_a_failure: a graceful actor-error does not restart the actor', async ({
   page,
 }) => {
