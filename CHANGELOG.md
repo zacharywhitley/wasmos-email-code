@@ -12,6 +12,42 @@ this project uses [SemVer](https://semver.org/) and is pre-1.0, so
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-09-02
+
+Ships the two abstraction-side additions consumers need for the
+ADR-0029 cognition port arc (`crates/*-wasmos-linked` migration).
+Additive on top of v0.1.0 — no consumer built against v0.1.0
+breaks; a bump to `tag = "v0.2.0"` is opt-in for consumers that
+want the new leaf crate + the artifact-service abstraction path.
+
+### Added
+
+- **`wasmos-provider-manifest`** (new leaf crate) — wasm-custom-
+  section parser (`parse_manifest_from_wasm`) + one-shot boot
+  pipeline (`resolve_from_wasms`) + `BootError` + resolver-type
+  re-exports. Extracted from the umbrella `wasmos-runtime::boot`
+  module so consumers on the abstraction path (which is wasmtime-
+  free) can walk a provider manifest without depending on the
+  whole umbrella + its wasmtime pin. The umbrella `boot::` module
+  is a thin re-export shim for backward compatibility — every
+  historical `wasmos_runtime::boot::*` import continues to resolve.
+- **`wasmos-artifact-service-host::abstraction`** — abstraction-
+  side satisfier for `host:artifact-service/service@0.2.1` via
+  `wasmos_runtime_api::SyncHostCall`. Sibling to the crate's
+  existing wasmtime-bindgen path (`add_to_linker`), which stays
+  intact for consumers driving raw wasmtime. Both entry points
+  wrap the same `HostArtifactServiceBackend` trait; a backend
+  impl (`FsRootBackend`, custom OCI, in-memory) plugs into either
+  side identically. Register via
+  `HostArtifactServiceHost::new(backend).install_on(imports)` in
+  the chained-imports style ducklink + girder already use.
+
+### Changed
+
+- Umbrella `wasmos-runtime/src/boot.rs` shrunk from 321 LOC to a
+  32-line re-export shim over the new leaf crate. Zero call-site
+  changes required at any downstream consumer.
+
 ## [0.1.0] — 2026-09-02
 
 First tagged release of the ADR-0029 runtime-abstraction surface.
@@ -85,5 +121,6 @@ snapshots (datalink, ducklink, sqlink) will migrate to
   — living map of what's landed, what's in flight, and which
   consumer owns each remaining migration.
 
-[Unreleased]: https://github.com/tegmentum/wasmos/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/tegmentum/wasmos/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/tegmentum/wasmos/releases/tag/v0.2.0
 [0.1.0]: https://github.com/tegmentum/wasmos/releases/tag/v0.1.0
