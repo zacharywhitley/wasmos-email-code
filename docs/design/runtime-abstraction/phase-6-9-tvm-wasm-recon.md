@@ -1092,24 +1092,42 @@ in-repo when the gates lift.
 
 ### Broader open items — final status (2026-09-01)
 
-Following the D2 close, the ADR-0029 tvm-wasm scope's broader
-open items settle as:
+Sessions 12-14 further reduced the open items. Following those
+closes:
 
-- **bindings.rs retirement**: gate 2 (`PerActorTvmHost` wasmos
-  peer) CLOSED at Session 12 (`c272ecb`). Remaining gates:
-  - Gate 1 (`ConcurrentTvmHost` wasmos peer) — NO active
-    consumer today; ~4 hours of design + implementation when a
-    workload asks. Not gated on anything wasmos-side.
-  - Gate 3 (downstream migration of the one remaining
-    `add_per_actor_to_linker` call at girder-wasmtime line 871)
-    — bounded girder refactor (thread `&Component` through
-    `linker_opts` + 3 spawn sites; use Session 12's
-    `install_tvm_imports_per_actor_budget`). Migration path
-    documented in Session 12's deprecation-note update.
-- **Peer-team consumer migrations**: sqlink Arc 1 landed,
-  ducklink Phase 6.2 architecturally complete, girder both
-  raw-tvm variants landed (Phase 6.9.d Sessions 3+6). Only
-  remaining outside consumer: girder line 871 (per-actor budget).
+- **bindings.rs retirement**: gates 1 + 2 + 3 all CLOSED at
+  Sessions 12, 13, and 14 respectively.
+  - Gate 1 (`ConcurrentTvmHost` wasmos peer) — Session 13
+    (`1ae1c71`).
+  - Gate 2 (`PerActorTvmHost` wasmos peer) — Session 12
+    (`c272ecb`).
+  - Gate 3 (girder-wasmtime line 871 migration) — Session 14
+    (`af5def0`, girder).
+
+  **New gate discovered at Session 14**: sqlink-host also uses
+  `tvm_wasmtime::add_to_linker` (2 production sites in `lib.rs`
+  + 6 test files, all against `T: AsMut<TvmHost>`). Sqlink pins
+  tvm-wasm rev `6f3bae38` + wasmos rev `66d58e86` — its
+  migration to `install_tvm_imports_per_actor::<T>` requires
+  bumping both revs and re-running sqlink's ~150-test suite.
+  Bounded refactor (same shape as girder Session 14) but
+  respects sqlink's release cadence, so retirement waits.
+- **wasmos wire compatibility fixes** (Session 14, wasmos
+  `75ec81e4`): (a) `ArgShape::Bytes` classifier accepts
+  `Value::List<Value::U8>` alongside `Value::Bytes` — wasmtime's
+  component-model async_bridge marshals WIT `list<u8>` as the
+  List shape; (b) `WitBridge<Result<(), E>>::to_value` collapses
+  `Value::Unit` to `None` — wasmtime rejects
+  `Some(Value::Unit)` for WIT `result<_, E>` returns with
+  "payload provided to 'ok' but not expected". Both fixes
+  needed for girder + tvm-wasm Sessions 3/4/12/13 host structs
+  to dispatch cleanly through the async_bridge.
+- **Peer-team consumer migrations**: ducklink Phase 6.2
+  complete, girder all 3 tvm variants migrated (raw-shared,
+  raw-per-actor, component-model-per-actor-budget). Sqlink has
+  Arc 1 landed (sqlite:extension interfaces) but its
+  tvm_wasmtime::add_to_linker sites remain the only consumer of
+  a deprecated linker.rs entry.
 - **Sqlink perf bench**: deferral rationale confirmed by
   Session 8's raw-path measurements (~500ns wasmos overhead,
   noise for async I/O workloads). No workload demand triggers
