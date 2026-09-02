@@ -1497,7 +1497,14 @@ dissolves once wasmos publishes to crates.io.
   `e1cf2bea`, http `4ddc97c6`, s3_base `d62df513`,
   extension_loader `c612a4a7`.
 
-### Not migrated — unblocked, awaiting consumer-team schedule
+### Migrated — additional peer-side landings (formerly "awaiting")
+
+Docs-refresh 2026-09-02: these entries were mis-parked under
+"Not migrated — awaiting consumer-team schedule" while their
+own bodies (or a peer-side commit not yet propagated to this
+doc) already flagged them as landed. Moved here for accuracy.
+The full "Migrated" list above remains the primary index; these
+lines are the reclassifier's audit trail.
 
 - **Ducklink's `DotcmdState`** (Phase 6.2.d.3) — LANDED
   2026-08-31 on ducklink main (`0d04ae7b`). Single-interface
@@ -1510,6 +1517,19 @@ dissolves once wasmos publishes to crates.io.
   pattern needed). Additive alongside the existing wit-bindgen
   path. Behavior tests deferred to Phase 6.2.d.3-b pending a
   live `CoreExecution` fixture.
+- **`tvm-wasm` D2 in-place rewrite** — LANDED 2026-09-01 as the
+  14-session D2 arc (tvm-wasmtime commits `dc087a7` →
+  `572c951`). Ends with all downstream consumers of
+  `tvm_wasmtime::add_*_to_linker` migrated (ducklink + sqlink +
+  girder, 3 tvm variants). Zero `add_*_to_linker` sites remain
+  across the ecosystem. See `phase-6-9-tvm-wasm-recon.md`
+  "Final tally" section for the session-by-session breakdown.
+  D2 slice 4 (2026-09-02, tvm-wasm `572c951`) added typed
+  per-actor variants of all 26 handlers +
+  `add_raw_imports_per_actor_projected_typed<T>` entry point.
+
+### Not migrated — unblocked, awaiting consumer-team schedule
+
 - **`girder-runtime`** — non-raw-tvm surfaces (component-model
   actors, SIR, imported-tvm, turn-wasi flavors). The raw-tvm
   variants migrated at Phase 6.9.d Sessions 3 + 6 (see
@@ -1517,18 +1537,6 @@ dissolves once wasmos publishes to crates.io.
   and the wasmos-side primitives for a component-model migration
   landed at Phase 6.5.a-d — awaiting girder-team schedule.
   Migration guide at `phase-6-5-girder-migration-guide.md`.
-- **`tvm-wasm` non-raw paths** — Phase 6.9.a covered
-  `add_raw_imports*` / `add_raw_shared*`; Phase 6.9.d Session 1
-  added `TvmBuilder::for_wasmos()`. The remaining ~570 wasmtime
-  hits (`add_shared_to_linker`, `add_concurrent_to_linker`,
-  imported-region setup, `RuntimeMemoryRegion<Store<T>>` impl,
-  etc.) are tvm-wasm's own D2 in-place refactor scope —
-  unblocked by Phase 6.9.d Session 4's `CoreImportContext::
-  consumer_state` (which closed the per-actor Store-projection
-  gap that had halted earlier D2 attempts). See
-  `phase-6-9-tvm-wasm-recon.md` §Session 3 for the call-site
-  audit and `docs-tvm-wasm-recon-blocker` commit for the
-  now-lifted blocker.
 
 ### Not yet actively considered
 
@@ -1718,9 +1726,15 @@ Every migration below has a landed recon + concrete plan; each
 runs on its respective team's schedule. Zero wasmos-side work
 remaining for any of them.
 
-- **Ducklink** — Phases 6.2.d.2 (`ExtensionStoreState`), 6.2.d.3
-  (`DotcmdState`), 6.2.e (sqlink async). 2-3 sessions each on
-  the ducklink team. See `phase-6-2-d-2-recon.md`.
+- **Ducklink Phases 6.2.d.2 + 6.2.d.3 + 6.2.e** — LANDED
+  2026-08-31 on ducklink + sqlink main. Reclassified to
+  migrated; the whole Phase 6.2 arc is architecturally
+  complete through 6.2.o (wit-bindgen wrapper deleted at
+  ducklink `ae0e8914`). Entry retained here for one refresh
+  cycle so readers who bookmarked this section see the
+  redirect. See `phase-6-2-d-2-recon.md` §Refresh + the
+  "Migrated" list above (ExtensionStoreState, DotcmdState,
+  sqlink-host Phase 6.2.e rows) for the current status.
 - **Girder consumer migration** — per
   `phase-6-5-girder-migration-guide.md`.
 - **tvm-wasm D2 in-place rewrite** — LANDED 2026-09-01 (see
