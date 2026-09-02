@@ -241,82 +241,45 @@ console.log("OK  all 5 asyncify_* exports present");
 // the component-guest exercise from the git history.
 // -----------------------------------------------------------------
 
-// Component-guest exercise skipped — WASM-SIDE BLOCKER on this
-// build (see extensive comment below). The loader wiring above is
-// what this smoke actually locks down.
-//
 // -----------------------------------------------------------------
-// Task-205 wasm-side blocker (2026-09-01, rev 2)
-// -----------------------------------------------------------------
-//
-// Every wasm-opt --asyncify recipe we've tried against the current
-// runtime-guest emits a wasm that BOOTS cleanly (this smoke reaches
-// driver.asyncify === true; all raw C-ABI exports intact; all 5
-// asyncify_* exports present) but traps inside asyncify's own
-// generated wrappers the first time wasmcm_dispatch reaches an
-// asyncified import:
-//
-//   RuntimeError: function signature mismatch
-//     wasm-function[N]     ← trap (asyncify wrapper)
-//     wasm-function[M]     (asyncify wrapper)
-//     wasm-function[K]     (asyncify wrapper)
-//     wasm-function[dispatch idx]  (wasmcm_dispatch)
-//
-// Recipes tried, all reproducing the same trap:
-//   1. --enable-<9 individual features> --asyncify --pass-arg=asyncify-imports@…
-//      (the initial script)
-//   2. -all -O2 --asyncify --pass-arg=asyncify-imports@…   (mirrors the wit-
-//      js-bindgen emit-side `transform_via_shell` at src/emit/asyncify.rs:175
-//      — includes the pre + post -O2 sandwich)
-//   3. adding --pass-arg=asyncify-ignore-indirect         (moves trap to
-//      "memory access out of bounds" instead)
-//   4. adding --pass-arg=asyncify-asserts                 (same trap; the
-//      asserts don't fire before the mismatch)
-//
-// Verbose asyncify output (--pass-arg=asyncify-verbose) reports
-// >11,000 initial-scan matches — the transform is instrumenting a
-// huge portion of the runtime-guest. This is more complex than any
-// wasm the upstream asyncify test suite exercises (their fixtures
-// are all tiny hello-worlds).
-//
-// Ruled out:
-//   * Loader-side integration.
-//   * Missing asyncify_* exports.
-//   * env.wasmcm_host_call_v2 (not imported by this build).
-//   * Dispatch-callback double-invoke.
-//   * Standalone asyncify driver (tests/asyncify/run-consumer.mjs
-//     --no-jspi with 99-jspi-async-import.asyncify.wasm returns
-//     ASYNCIFY_OK 42).
-//   * Feature-flag combination (both explicit --enable-* and -all
-//     hit the same trap).
-//   * Pre + post -O2 sandwich (emit-side recipe).
-//
-// Most likely cause: Binaryen 131's --asyncify pass interacts badly
-// with the runtime-guest's exception-handling + very-heavy
-// call_indirect pattern. This is upstream in Binaryen, not in the
-// loader.
-//
-// Cheapest-to-most-expensive next avenues (see vtk-wasm doc for the
-// long form):
-//   1. --pass-arg=asyncify-onlylist@<explicit function names>
-//      restricted to the wasm-cm dispatch chain.
-//   2. Bisect Binaryen versions.
-//   3. Rebuild the runtime-guest without exception-handling.
-//   4. Read wit-js-bindgen/src/emit/asyncify.rs — see if the
-//      transpile-role adds runtime-guest-specific fixup passes that
-//      the raw wasm-opt invocation misses. (The Consumer/Implementer
-//      shell path we mirror in vtk-wasm/scripts/build-asyncify-guest.sh
-//      does NOT — but a nested-component transpile might.)
-//
-// When one of those clears the trap, drop this block, re-enable the
-// bootComponentGuest + callExport exercise from git history
-// (previous rev of this file), and pin the fix in build-asyncify-guest.sh.
+// Task-205 solved 2026-09-02 by three converging fixes:
+//   1. Widen asyncify-imports list from just host-call/host-call-v2
+//      to also include host-compile + host-instantiate-with-imports.
+//      wasm-cm's dispatch chain reaches those synchronously and
+//      needs their unwind machinery instrumented too.
+//   2. Fix the asyncify driver's `inFlight` guard — it must clear
+//      when rewind completes (in `suspending_wrap`'s state===Rewinding
+//      branch), not in `invoke`'s outer loop. Sequential async host
+//      calls in a single invoke chain (which any real dispatch does)
+//      tripped a false reentrancy trap under the old placement.
+//   3. Preserve the runtime-guest name section during the wasm-opt
+//      transform (`--debuginfo` + build wasm-cm with strip=none).
+//      The trap trace with names was unmissable — without them the
+//      diagnosis stayed stalled for a session.
 // -----------------------------------------------------------------
 
-console.log(
-    "\nASYNCIFY LOADER OK (bootRuntimeGuest asyncify branch confirmed).\n" +
-    "Component-guest exercise SKIPPED — wasm-side transform has an\n" +
-    "outstanding runtime signature-mismatch. See inline comment above\n" +
-    "and vtk-wasm/docs/NON_JSPI_BROWSER_SUPPORT.md \"Task-205 loader\n" +
-    "integration\".",
+console.log("\n---- component-guest exercise ----");
+const formBytes = new Uint8Array(await readFile(
+    new URL("../runtime-guest/form-recovery.wasm", import.meta.url),
+));
+const compBoot = await bootComponentGuest(formBytes, {
+    runtimeGuestBytes: bytes,
+});
+console.log(`OK  bootComponentGuest returned instanceHandle=${compBoot.instanceHandle}`);
+
+const titleFrame = await compBoot.driver.callExport(
+    compBoot.instanceHandle,
+    "wasm-continuity:form-recovery/form#read-title",
+    new Uint8Array(0),
 );
+if (!(titleFrame instanceof Uint8Array)) {
+    console.error(`FAIL callExport returned ${typeof titleFrame}, expected Uint8Array`);
+    process.exit(9);
+}
+if (titleFrame.byteLength < 8) {
+    console.error(`FAIL form#read-title returned ${titleFrame.byteLength}-byte frame; expected >= 8`);
+    process.exit(10);
+}
+console.log(`OK  form#read-title callExport returned ${titleFrame.byteLength}-byte value frame`);
+
+console.log("\nASYNCIFY OK");

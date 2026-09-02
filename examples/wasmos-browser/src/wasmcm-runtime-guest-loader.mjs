@@ -653,11 +653,25 @@ const _ASYNCIFY_DRIVER = (() => {
             const err = rejected;
             rejected = undefined;
             pending = null;
+            // FIX (2026-09-02): clear inFlight here, not in invoke's
+            // outer loop. Rationale: `inFlight` guards against
+            // *concurrent* suspending calls from unrelated JS re-
+            // entrance (setTimeout callbacks, event handlers). Once
+            // stopRewind returns and we've thrown/returned the
+            // resolved value, wasm resumes normal execution — a
+            // subsequent async host call in the SAME invoke chain
+            // is legal (upstream emit-side driver has this bug too;
+            // its test fixtures only exercise one async call per
+            // invoke, so it never surfaces). Without this clear,
+            // wasm-cm's HostEngine.call → host_call trap-loops on
+            // the second sequential host_call inside a callExport.
+            inFlight = false;
             throw err;
           }
           const v = resolved;
           resolved = undefined;
           pending = null;
+          inFlight = false;
           return v;
         }
         if (inFlight) {
