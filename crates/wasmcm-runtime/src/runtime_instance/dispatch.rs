@@ -604,21 +604,15 @@ impl RuntimeInstance {
                 got = args.len(),
             )));
         }
-        // §15.9 diag op 27: call_export_core entry — log arg[0]'s
-        // kind + payload so we can see whether wasm-cm receives
-        // Borrow(H) or something else for method's `self` arg.
-        // task_id encodes the arg's discriminant: 1=S32, 2=U32,
-        // 21=Own, 22=Borrow, 99=other. value_lo = handle/value.
-        if let Some(first) = args.first() {
-            let (kind, value) = match first {
-                ComponentValue::S32(v) => (1u32, u64::from(*v as u32)),
-                ComponentValue::U32(v) => (2u32, u64::from(*v)),
-                ComponentValue::Own(h) => (21u32, u64::from(h.as_u32())),
-                ComponentValue::Borrow(h) => (22u32, u64::from(h.as_u32())),
-                _ => (99u32, 0),
-            };
-            crate::trace_record(27, kind, args.len() as u32, value);
-        }
+        // §15.9 diag op 27 hot-path trace REMOVED 2026-09-02: the
+        // original investigation that needed to know arg[0]'s
+        // Borrow(H) discriminant on every entry has landed. The
+        // always-on `trace_record(27, ...)` was paying a ring-buffer
+        // write + arg[0] pattern-match on every call_export invocation
+        // — meaningful cost at 1000s of invokes/frame in a VTK
+        // interactive scene. If a future investigation needs the same
+        // trace back, re-add it inside a `if !RELEASE_MODE` gate or
+        // under a cargo feature flag rather than unconditionally.
 
         // M12c call-export follow-up: async lifts return a single
         // packed-i32 status word rather than the sync scalar / aggregate
