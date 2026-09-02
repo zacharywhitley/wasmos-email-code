@@ -40,10 +40,16 @@ pub(crate) fn instantiation(err: wasmtime::Error) -> RuntimeError {
 /// unexpected internal), map here — this preserves the wasmtime error
 /// message and codes without leaking the type.
 pub(crate) fn internal(err: wasmtime::Error, code: Option<&'static str>) -> RuntimeError {
+    // ADR-0029 Phase 6.5.e Session D refresh (2026-09-02):
+    // format alt (`{:#}`) walks the anyhow-style source chain,
+    // preserving epoch-deadline-callback trap messages and other
+    // nested causes that plain `to_string()` would drop. Girder's
+    // `classify_wasmos_failure` relies on the callback's trap
+    // string reaching the top-level RuntimeError::Internal message.
     RuntimeError::Internal(RuntimeInternalError {
         runtime: Cow::Borrowed("wasmtime"),
         code: code.map(|c| c.to_string()),
-        message: Cow::Owned(err.to_string()),
+        message: Cow::Owned(format!("{err:#}")),
     })
 }
 
