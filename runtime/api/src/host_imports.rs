@@ -589,12 +589,19 @@ macro_rules! method_handler {
 #[derive(Default)]
 pub struct HostCallBuilder {
     methods: BTreeMap<String, Arc<dyn MethodHandler>>,
+    /// Typed method registrations — checked FIRST at dispatch time.
+    /// Grown at D2 polish (2026-09-02); mirror of
+    /// [`SyncHostCallBuilder::typed_methods`] for the async path.
+    typed_methods: BTreeMap<String, AsyncTypedMethodEntry>,
 }
 
 impl HostCallBuilder {
     /// Construct an empty builder.
     pub fn new() -> Self {
-        Self { methods: BTreeMap::new() }
+        Self {
+            methods: BTreeMap::new(),
+            typed_methods: BTreeMap::new(),
+        }
     }
 
     /// Register a handler for `name`. Registering the same name
@@ -605,10 +612,81 @@ impl HostCallBuilder {
         self
     }
 
+    /// Async sibling of [`SyncHostCallBuilder::method_typed`].
+    /// Register a typed async handler: instead of receiving a
+    /// `Vec<Value>` and dispatching a `MethodFuture` manually, the
+    /// closure declares its argument + return shape (see the same
+    /// [`TypedHostArgs`] / [`TypedHostRet`] vocabulary the sync
+    /// path uses) and the dispatch layer lifts + lowers around it.
+    ///
+    /// Consumers rarely construct a [`TypedMethodHandler`] impl
+    /// by hand — the [`crate::typed_method_handler!`] macro
+    /// expands an `async move { ... }` block into the right shape.
+    ///
+    /// # Perf shape
+    ///
+    /// Same scope as the sync typed path (slice 3): the
+    /// `Vec<Value>` lift + return lower happen inside the erased
+    /// dispatch fn, once per call, ergonomic gain today. The
+    /// `Pin<Box<Future>>` construction the async trait needs is
+    /// still on the critical path — that's an adapter-side
+    /// optimization (route directly to the typed handler without
+    /// packing a `Vec<Value>` at all), tracked separately.
+    ///
+    /// # Precedence
+    ///
+    /// Typed methods dispatch BEFORE untyped [`Self::method`]
+    /// registrations for the same name. Same silent-override
+    /// contract as the sync builder.
+    pub fn method_typed<H, Args, Ret>(
+        mut self,
+        name: impl Into<String>,
+        handler: H,
+    ) -> Self
+    where
+        H: TypedMethodHandler<Args, Ret>,
+        Args: TypedHostArgs,
+        Ret: TypedHostRet,
+    {
+        let handler: Arc<dyn std::any::Any + Send + Sync> = Arc::new(handler);
+        fn invoke<'a, H, Args, Ret>(
+            handler: &'a (dyn std::any::Any + Send + Sync),
+            ctx: &'a mut HostCallContext<'_>,
+            args: Vec<Value>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = RuntimeResult<Vec<Value>>> + Send + 'a>,
+        >
+        where
+            H: TypedMethodHandler<Args, Ret>,
+            Args: TypedHostArgs,
+            Ret: TypedHostRet,
+        {
+            Box::pin(async move {
+                let concrete = handler
+                    .downcast_ref::<H>()
+                    .expect("AsyncTypedMethodEntry: handler type erased incorrectly");
+                let args = Args::from_values(args)?;
+                let ret = concrete.call(ctx, args).await?;
+                Ok(ret.to_values())
+            })
+        }
+        self.typed_methods.insert(
+            name.into(),
+            AsyncTypedMethodEntry {
+                handler,
+                invoke: invoke::<H, Args, Ret>,
+            },
+        );
+        self
+    }
+
     /// Finalise into an `Arc<dyn HostCall>` ready to register on
     /// [`HostImports`].
     pub fn build(self) -> Arc<dyn HostCall> {
-        Arc::new(BuiltHostCall { methods: self.methods })
+        Arc::new(BuiltHostCall {
+            methods: self.methods,
+            typed_methods: self.typed_methods,
+        })
     }
 }
 
@@ -616,6 +694,7 @@ impl HostCallBuilder {
 /// public — consumers see it via `Arc<dyn HostCall>`.
 struct BuiltHostCall {
     methods: BTreeMap<String, Arc<dyn MethodHandler>>,
+    typed_methods: BTreeMap<String, AsyncTypedMethodEntry>,
 }
 
 #[async_trait]
@@ -626,13 +705,27 @@ impl HostCall for BuiltHostCall {
         method: &str,
         args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>> {
+        // Typed FIRST — see `HostCallBuilder::method_typed`
+        // precedence note.
+        if let Some(typed) = self.typed_methods.get(method) {
+            return typed.dispatch(ctx, args).await;
+        }
         match self.methods.get(method) {
             Some(handler) => handler.dispatch(ctx, args).await,
-            None => Err(crate::RuntimeError::msg(format!(
-                "HostCallBuilder: no handler registered for method {method:?}. \
-                 Registered methods: {:?}",
-                self.methods.keys().collect::<Vec<_>>()
-            ))),
+            None => {
+                let mut names: Vec<&str> = self
+                    .methods
+                    .keys()
+                    .chain(self.typed_methods.keys())
+                    .map(String::as_str)
+                    .collect();
+                names.sort_unstable();
+                names.dedup();
+                Err(crate::RuntimeError::msg(format!(
+                    "HostCallBuilder: no handler registered for method {method:?}. \
+                     Registered methods: {names:?}"
+                )))
+            }
         }
     }
 }
@@ -945,11 +1038,25 @@ impl HostCall for BuiltSyncHostCall {
         }
         match self.methods.get(method) {
             Some(handler) => handler.dispatch(ctx, args),
-            None => Err(crate::RuntimeError::msg(format!(
-                "SyncHostCallBuilder: no handler registered for method {method:?}. \
-                 Registered methods: {:?}",
-                self.methods.keys().collect::<Vec<_>>()
-            ))),
+            None => {
+                // D2 slice 3 polish (2026-09-02): list BOTH untyped
+                // and typed registrations. A consumer that
+                // registered only typed methods and mis-typed a
+                // name previously saw an empty registered list;
+                // now the typed_methods keys surface too.
+                let mut names: Vec<&str> = self
+                    .methods
+                    .keys()
+                    .chain(self.typed_methods.keys())
+                    .map(String::as_str)
+                    .collect();
+                names.sort_unstable();
+                names.dedup();
+                Err(crate::RuntimeError::msg(format!(
+                    "SyncHostCallBuilder: no handler registered for method {method:?}. \
+                     Registered methods: {names:?}"
+                )))
+            }
         }
     }
 }
@@ -1323,6 +1430,134 @@ typed_host_tuple_impl!(A 0, B 1, C 2);
 typed_host_tuple_impl!(A 0, B 1, C 2, D 3);
 typed_host_tuple_impl!(A 0, B 1, C 2, D 3, E 4);
 typed_host_tuple_impl!(A 0, B 1, C 2, D 3, E 4, F 5);
+
+// ────────────────────────────────────────────────────────────────────
+// ADR-0029 D2 polish (2026-09-02) — async typed variant on
+// HostCallBuilder.
+//
+// Async sibling of the sync typed path above. The dispatch
+// shape is trickier because `async fn` in a trait method can't
+// be part of a `Fn` blanket impl (Rust's async-in-trait +
+// closures don't compose cleanly yet), so the ergonomic wrapper
+// is a MACRO (`typed_method_handler!`) that expands an
+// `async move { ... }` block into a `TypedMethodHandler` impl.
+//
+// This matches the existing `method_handler!` macro shape used
+// for the untyped async path — consumers already know the
+// pattern.
+// ────────────────────────────────────────────────────────────────────
+
+/// The Future type returned by a [`TypedMethodHandler::call`].
+/// Sibling of [`MethodFuture`] but the output is a typed `Ret`
+/// rather than `Vec<Value>`.
+pub type TypedMethodFuture<'a, Ret> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = RuntimeResult<Ret>> + Send + 'a>,
+>;
+
+/// Async sibling of [`SyncTypedMethodHandler`]. Dispatch returns
+/// a boxed future because Rust's async-in-trait + closure blanket
+/// impls don't compose cleanly today; the [`crate::typed_method_handler!`]
+/// macro is the ergonomic path — consumers write
+/// `typed_method_handler!(|ctx, args: (i32, i64)| async move { ... })`.
+pub trait TypedMethodHandler<Args, Ret>: Send + Sync + 'static {
+    /// Dispatch one typed method call. `args` arrives already
+    /// lifted from `Vec<Value>` by the caller-side machinery.
+    fn call<'a>(
+        &'a self,
+        ctx: &'a mut HostCallContext<'_>,
+        args: Args,
+    ) -> TypedMethodFuture<'a, Ret>;
+}
+
+/// Ergonomic wrapper: build a [`TypedMethodHandler`] from a
+/// typed async block without hand-writing the trait impl. Mirror
+/// of [`crate::method_handler!`] but the closure declares its
+/// typed arg + return shapes explicitly.
+///
+/// ```rust,ignore
+/// use wasmos_runtime_api::{typed_method_handler, HostCallBuilder,
+///     RuntimeResult};
+///
+/// let hc = HostCallBuilder::new()
+///     .method_typed(
+///         "add",
+///         typed_method_handler!(|_ctx, args: (i32, i32)| -> i32 {
+///             let (a, b) = args;
+///             Ok(a + b)
+///         }),
+///     )
+///     .build();
+/// ```
+///
+/// # Why the ret-type is spelled inline
+///
+/// The macro expands to a private struct + a NON-generic
+/// `impl TypedMethodHandler<Args, Ret>` block, so both `Args` and
+/// `Ret` need to be nameable at expansion time. Making the impl
+/// generic-over-`Ret` breaks inference at the call site (the
+/// blanket needs to nail Ret to compile `Box::pin`'s output type).
+/// The `-> Ret { ... }` slot spells it out explicitly.
+///
+/// The body IS the block that would follow `async move` — the
+/// macro wraps it in `Box::pin(async move { ... })` automatically.
+/// Return `Ok(some_typed_value)` at the end; the outer machinery
+/// lowers it back to a `Vec<Value>`.
+#[macro_export]
+macro_rules! typed_method_handler {
+    (|$ctx:ident, $args:ident : $args_ty:ty| -> $ret_ty:ty $body:block) => {{
+        struct __TypedHandler;
+        impl $crate::TypedMethodHandler<$args_ty, $ret_ty> for __TypedHandler {
+            fn call<'a>(
+                &'a self,
+                $ctx: &'a mut $crate::HostCallContext<'_>,
+                $args: $args_ty,
+            ) -> $crate::TypedMethodFuture<'a, $ret_ty> {
+                ::std::boxed::Box::pin(async move { $body })
+            }
+        }
+        __TypedHandler
+    }};
+}
+
+/// Erased async typed-method entry. Stored inside
+/// [`BuiltHostCall::typed_methods`]; the concrete `Args`/`Ret`
+/// generics live inside the fn-pointer `invoke` which does the
+/// lift + dispatch + lower on each call and returns a boxed
+/// future.
+///
+/// Modelled on [`SyncTypedMethodEntry`] — same erasure shape,
+/// only the invoke fn-pointer's return type differs
+/// (`Pin<Box<Future<Output = ...>>>` vs `RuntimeResult<Vec<Value>>`).
+#[derive(Clone)]
+pub struct AsyncTypedMethodEntry {
+    handler: Arc<dyn std::any::Any + Send + Sync>,
+    invoke: for<'a> fn(
+        handler: &'a (dyn std::any::Any + Send + Sync),
+        ctx: &'a mut HostCallContext<'_>,
+        args: Vec<Value>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = RuntimeResult<Vec<Value>>> + Send + 'a>,
+    >,
+}
+
+impl AsyncTypedMethodEntry {
+    /// Dispatch asynchronously: lift args, invoke handler, lower.
+    pub fn dispatch<'a>(
+        &'a self,
+        ctx: &'a mut HostCallContext<'_>,
+        args: Vec<Value>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = RuntimeResult<Vec<Value>>> + Send + 'a>,
+    > {
+        (self.invoke)(&*self.handler, ctx, args)
+    }
+}
+
+impl std::fmt::Debug for AsyncTypedMethodEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AsyncTypedMethodEntry").finish_non_exhaustive()
+    }
+}
 
 #[cfg(test)]
 mod builder_tests {

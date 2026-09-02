@@ -233,12 +233,12 @@ async fn typed_registration_takes_precedence_over_untyped() {
 // ── Unknown method still produces a diagnostic naming registered names ─
 
 #[tokio::test]
-async fn unknown_method_lists_registered_methods_from_untyped_map() {
-    // The diagnostic message lists the untyped-methods keys — a
-    // small quirk (typed_methods aren't in the message today) but
-    // matches the pre-typed behaviour verbatim. If a consumer
-    // registers ONLY typed methods and mis-types a name, they see
-    // an empty registered list, which is a follow-up polish item.
+async fn unknown_method_lists_both_untyped_and_typed_registrations() {
+    // D2 slice 3 polish: the diagnostic must list registrations
+    // from BOTH the untyped `methods` map and the `typed_methods`
+    // map. A consumer that registered only typed methods and
+    // mis-typed a name now sees the typed keys instead of an
+    // empty list.
     let host_call = SyncHostCallBuilder::new()
         .method(
             "known",
@@ -258,5 +258,31 @@ async fn unknown_method_lists_registered_methods_from_untyped_map() {
         .unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("missing"), "err: {msg}");
-    assert!(msg.contains("known"), "diagnostic should list untyped registrations; got: {msg}");
+    assert!(msg.contains("known"), "diagnostic should list untyped 'known'; got: {msg}");
+    assert!(
+        msg.contains("typed_known"),
+        "diagnostic should list typed 'typed_known'; got: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn unknown_method_diagnostic_when_only_typed_registrations_exist() {
+    // Regression guard for the pre-polish behaviour: a builder
+    // with no untyped `method` calls at all still surfaces the
+    // typed registrations in the diagnostic.
+    let host_call = SyncHostCallBuilder::new()
+        .method_typed(
+            "only_typed",
+            |_ctx: &mut HostCallContext<'_>, _: ()| -> RuntimeResult<()> { Ok(()) },
+        )
+        .build();
+
+    let mut stub = StubCtx;
+    let mut ctx = HostCallContext::new(&mut stub);
+    let err = host_call
+        .call(&mut ctx, "missing", vec![])
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("only_typed"), "err should list typed-only registrations; got: {msg}");
 }
