@@ -1601,11 +1601,18 @@ Nice-to-have (not blocking, no consumer asking):
 - **Stdin capture** — analog of stdout capture (6.2.b.4). Some
   consumer flows may want to feed stdin bytes to guests
   programmatically.
-- **WitRecord nested containers** — currently a WitRecord
-  field's container-type (Option<T>, Vec<T>) works via blanket
-  WitBridge impls (Phase 6.7.d.2.b). Deeply nested
-  (Option<Vec<T>>, Vec<Option<T>>) rejected at derive-time —
-  wrap in an intermediate WitRecord.
+- ~~**WitRecord nested containers**~~ — **not actually a gap**
+  (verified 2026-09-02). WitRecord fields with deeply-nested
+  containers (`Option<Vec<T>>`, `Vec<Option<T>>`, `Vec<Vec<T>>`)
+  compose cleanly through the derive's field-by-field
+  WitBridge delegation — the composition is entirely at the
+  WitBridge trait level, not the derive-macro level.
+  Companion test at
+  `runtime/api/tests/wit_record_deeply_nested.rs`. Only
+  restriction remaining: `#[host_iface]` classifier on
+  argument shapes rejects nested containers directly on
+  argument slots (a separate restriction, and a different
+  code path).
 - ~~**Sync `HostCall` variant**~~ — LANDED 2026-08-31. See
   "Recently landed" below.
 
