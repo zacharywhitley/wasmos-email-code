@@ -1,0 +1,25 @@
+[package]
+name = "wasmos-provider-manifest"
+version = "0.1.0"
+edition = "2021"
+description = "Wasm-custom-section parser for the `wasmos-provider-manifest` carrier. Extracts a ProviderManifest out of an adapter's compiled `.wasm` bytes and (via `resolve_from_wasms`) hands the whole set to the pure `wasmos-resolver` `resolve` algorithm. No wasmtime dep — depends only on wasmparser + serde + serde_json + wasmos-resolver. Extracted from the umbrella `wasmos-runtime::boot` module so consumers that only need manifest parsing (e.g. the ADR-0029 abstraction path) don't have to depend on the whole umbrella + its wasmtime pin. The umbrella re-exports from this crate for backward compatibility."
+license = "MIT OR Apache-2.0"
+
+[lib]
+# rlib is fine — pure algorithm crate. Same shape as wasmos-resolver.
+
+[dependencies]
+# Pure wasm-custom-section walking. Version-tracked at workspace scope
+# so a wasmparser bump propagates to every wasmos crate uniformly.
+wasmparser = { workspace = true }
+# JSON payload deserialization for the manifest bytes.
+serde_json = { workspace = true }
+# The resolver's public types (ProviderManifest, CapabilitySet, Resolved,
+# SecurityLevel, ResolveError, resolve, Binding, CapabilityEntry,
+# ResolveConfig) re-exported so consumers depend on ONE crate for the
+# whole boot-time manifest → resolve pipeline. Same shape as the old
+# `wasmos_runtime::boot` module surface.
+wasmos-resolver = { workspace = true }
+
+[lints]
+workspace = true

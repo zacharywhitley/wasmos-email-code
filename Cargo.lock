@@ -6272,6 +6272,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-provider-manifest"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "wasmos-resolver",
+ "wasmparser 0.253.0",
+]
+
+[[package]]
 name = "wasmos-resolver"
 version = "0.1.0"
 dependencies = [
@@ -6334,6 +6343,7 @@ dependencies = [
  "wasmos-chronos",
  "wasmos-component-manager",
  "wasmos-metrics",
+ "wasmos-provider-manifest",
  "wasmos-resolver",
  "wasmos-scheduler",
  "wasmos-sql",

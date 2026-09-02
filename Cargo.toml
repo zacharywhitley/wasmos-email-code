@@ -395,6 +395,13 @@ wasmos-platform-cloudflare   = { path = "crates/wasmos-platform-cloudflare",   v
 wasmos-platform-fly          = { path = "crates/wasmos-platform-fly",          version = "0.1.0" }
 wasmos-platform-nanos        = { path = "crates/wasmos-platform-nanos",        version = "0.1.0" }
 wasmos-resolver              = { path = "crates/resolver",                     version = "0.1.0" }
+# Wasm-custom-section parser for the `wasmos-provider-manifest`
+# carrier + one-shot boot pipeline into wasmos-resolver's `resolve`.
+# Extracted from the umbrella `wasmos-runtime::boot` module so
+# consumers on the ADR-0029 abstraction path (wasmtime-free) can
+# use it without depending on the whole umbrella + its wasmtime pin.
+# The umbrella re-exports from it for backward compatibility.
+wasmos-provider-manifest     = { path = "crates/wasmos-provider-manifest",    version = "0.1.0" }
 # ADR-0029 §6.1 — wasmtime-independent runtime execution contract.
 # Every wasmos service consumes this in Phase 4+ instead of pulling
 # `wasmtime` directly. Adapters (wasmtime-v48 LTS, wasmtime-edge) are
@@ -603,11 +610,11 @@ wasmcm-host-rust = { path = "../wasm-cm/hosts/rust" }
 wasmcm-cm-host-rust = { path = "../wasm-cm/hosts/rust-cm" }
 # ADR 0001 Layer 3 — boot-time entry point wraps `wasmos-resolver` so
 # native embedders can call `boot::resolve_from_wasms` without pulling
-# the crate directly. `wasmparser` is a transitive dep of wasmtime;
-# pulled in explicitly here so `boot::parse_manifest_from_wasm` has a
-# public dep to lean on for `wasmos-provider-manifest` custom-section
-# extraction.
+# the crate directly. The parse+resolve pipeline itself now lives in
+# `wasmos-provider-manifest` (wasmtime-free leaf crate); the umbrella
+# `boot` module is a thin re-export for BC.
 wasmos-resolver = { workspace = true }
+wasmos-provider-manifest = { workspace = true }
 # Phase 0 of the unified ProcedureProvider roadmap — the shared
 # `Value` + `ProcedureProvider` + `ProcedureDispatcher` surface.
 # Extracted from `src/{procedures,projections}.rs` so downstream
