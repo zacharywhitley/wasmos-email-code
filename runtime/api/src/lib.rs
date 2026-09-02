@@ -73,6 +73,7 @@ pub use error::{CapabilityError, RuntimeError, RuntimeResult};
 pub use host_imports::{
     HostCall, HostCallBuilder, HostCallContext, HostCallCtxImpl, HostImports, MethodFuture,
     MethodHandler, SyncHostCall, SyncHostCallAdapter, SyncHostCallBuilder, SyncMethodHandler,
+    SyncTypedMethodEntry, SyncTypedMethodHandler, TypedHostArgs, TypedHostRet,
 };
 pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 pub use preemption::{

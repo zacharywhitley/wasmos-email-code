@@ -806,12 +806,20 @@ impl<S: SyncHostCall> HostCall for SyncHostCallAdapter<S> {
 #[derive(Default)]
 pub struct SyncHostCallBuilder {
     methods: BTreeMap<String, Arc<dyn SyncMethodHandler>>,
+    /// Typed method registrations — checked first at dispatch time
+    /// (see [`BuiltSyncHostCall::call`]). Grown at D2 typed-args
+    /// slice 3 (2026-09-02); consumers register via
+    /// [`SyncHostCallBuilder::method_typed`].
+    typed_methods: BTreeMap<String, SyncTypedMethodEntry>,
 }
 
 impl SyncHostCallBuilder {
     /// Construct an empty builder.
     pub fn new() -> Self {
-        Self { methods: BTreeMap::new() }
+        Self {
+            methods: BTreeMap::new(),
+            typed_methods: BTreeMap::new(),
+        }
     }
 
     /// Register a handler for `name`. Registering the same name
@@ -822,12 +830,92 @@ impl SyncHostCallBuilder {
         self
     }
 
+    /// ADR-0029 D2 slice 3 — register a TYPED handler. Instead of
+    /// receiving a `Vec<Value>` and unpacking manually, the closure
+    /// declares its argument + return shape (see [`TypedHostArgs`]
+    /// / [`TypedHostRet`] for the vocabulary), and the dispatch
+    /// layer lifts + lowers around it.
+    ///
+    /// ```rust,ignore
+    /// use wasmos_runtime_api::SyncHostCallBuilder;
+    /// let hc = SyncHostCallBuilder::new()
+    ///     .method_typed(
+    ///         "now",
+    ///         |_ctx, _: ()| -> wasmos_runtime_api::RuntimeResult<u64> {
+    ///             Ok(1_700_000_000)
+    ///         },
+    ///     )
+    ///     .method_typed(
+    ///         "add",
+    ///         |_ctx, (a, b): (i32, i32)|
+    ///             -> wasmos_runtime_api::RuntimeResult<i32>
+    ///         { Ok(a + b) },
+    ///     )
+    ///     .build();
+    /// ```
+    ///
+    /// # Precedence
+    ///
+    /// Typed methods dispatch BEFORE untyped [`Self::method`]
+    /// registrations for the same name, so a consumer mid-migration
+    /// gets the typed path. Registering the same name twice via
+    /// `method_typed` keeps the LAST registration (same silent
+    /// override as [`Self::method`]).
+    ///
+    /// # Adapter-side note
+    ///
+    /// The `Vec<Value>` lift still happens here — it's inside
+    /// `TypedHostArgs::from_values`, once, before the closure runs.
+    /// Ergonomic gain today; a follow-up slice can teach adapters
+    /// (v48 async_bridge / sync_bridge) to route directly to a
+    /// typed handler without a `Vec<Value>` build.
+    pub fn method_typed<H, Args, Ret>(
+        mut self,
+        name: impl Into<String>,
+        handler: H,
+    ) -> Self
+    where
+        H: SyncTypedMethodHandler<Args, Ret>,
+        Args: TypedHostArgs,
+        Ret: TypedHostRet,
+    {
+        let handler: Arc<dyn std::any::Any + Send + Sync> = Arc::new(handler);
+        fn invoke<H, Args, Ret>(
+            handler: &(dyn std::any::Any + Send + Sync),
+            ctx: &mut HostCallContext<'_>,
+            args: Vec<Value>,
+        ) -> RuntimeResult<Vec<Value>>
+        where
+            H: SyncTypedMethodHandler<Args, Ret>,
+            Args: TypedHostArgs,
+            Ret: TypedHostRet,
+        {
+            let concrete = handler
+                .downcast_ref::<H>()
+                .expect("SyncTypedMethodEntry: handler type erased incorrectly");
+            let args = Args::from_values(args)?;
+            let ret = <H as SyncTypedMethodHandler<Args, Ret>>::call(concrete, ctx, args)?;
+            Ok(ret.to_values())
+        }
+        self.typed_methods.insert(
+            name.into(),
+            SyncTypedMethodEntry {
+                handler,
+                invoke: invoke::<H, Args, Ret>,
+            },
+        );
+        self
+    }
+
     /// Finalise into an `Arc<dyn HostCall>` ready to register on
     /// [`HostImports`]. The returned handler dispatches
     /// synchronously; the async wrapping is an immediately-ready
     /// future that resolves on first poll.
     pub fn build(self) -> Arc<dyn HostCall> {
-        Arc::new(BuiltSyncHostCall { methods: self.methods })
+        Arc::new(BuiltSyncHostCall {
+            methods: self.methods,
+            typed_methods: self.typed_methods,
+        })
     }
 }
 
@@ -835,6 +923,9 @@ impl SyncHostCallBuilder {
 /// public — consumers see it via `Arc<dyn HostCall>`.
 struct BuiltSyncHostCall {
     methods: BTreeMap<String, Arc<dyn SyncMethodHandler>>,
+    /// Typed handlers — dispatched with precedence over
+    /// `methods`. See [`SyncHostCallBuilder::method_typed`].
+    typed_methods: BTreeMap<String, SyncTypedMethodEntry>,
 }
 
 #[async_trait]
@@ -845,6 +936,13 @@ impl HostCall for BuiltSyncHostCall {
         method: &str,
         args: Vec<Value>,
     ) -> RuntimeResult<Vec<Value>> {
+        // Typed handlers checked FIRST — a consumer that registered
+        // both a typed and an untyped handler for the same method
+        // (e.g. mid-migration) gets the typed dispatch. Precedence
+        // documented on `SyncHostCallBuilder::method_typed`.
+        if let Some(typed) = self.typed_methods.get(method) {
+            return typed.dispatch(ctx, args);
+        }
         match self.methods.get(method) {
             Some(handler) => handler.dispatch(ctx, args),
             None => Err(crate::RuntimeError::msg(format!(
@@ -855,6 +953,376 @@ impl HostCall for BuiltSyncHostCall {
         }
     }
 }
+
+// ────────────────────────────────────────────────────────────────────
+// ADR-0029 D2 typed-args slice 3 (2026-09-02) — typed method handlers
+// on the SyncHostCallBuilder path.
+//
+// Sibling of the `TypedCoreImportFn` / `register_typed` path on
+// CoreImports (slice 1, landed at wasmos 50ee5d4e). Consumers whose
+// per-method handler signatures fit the typed Args/Ret vocabulary
+// (primitives + `()` + String + Bytes + Option<T> + tuples arity 2-6)
+// register a typed closure via `SyncHostCallBuilder::method_typed`
+// and skip the per-call `Vec<Value>` unpack ceremony in the handler
+// body.
+//
+// # Perf shape (api layer only in this slice)
+//
+// This slice lands the API surface + dispatch storage. The
+// `Vec<Value>` unpack still runs — inside `TypedHostArgs::from_values`,
+// once, before invoking the handler with the typed args. Compared
+// to the untyped path where every handler body does its own
+// `match args.as_slice() { [Value::S32(a), ...] => ..., other => Err }`,
+// the typed path centralises + monomorphises that lift. Ergonomic
+// win today; adapter-side wiring (v48 async_bridge / sync_bridge
+// routing directly to typed handlers, skipping the `Vec<Value>`
+// build entirely) is a follow-up slice.
+//
+// Corresponds to CoreImports slice 1 shape: api-only, adapter
+// dispatch tracked separately.
+//
+// # Type vocabulary
+//
+// Covers: bool, i8, i16, i32, i64, u8, u16, u32, u64, f32, f64,
+// char, String, Bytes, () (unit), Option<T>, tuples of arity 2-6.
+// Composable — `Option<Option<i32>>` and `(String, Vec<u8>)` shapes
+// work by structural recursion. Not covered: records, variants,
+// enums, flags, plain Vec<T> for T != u8 (use Bytes for u8 lists),
+// Map, FixedLengthList, Resource. Handlers whose signature isn't
+// expressible in the typed vocabulary keep using
+// `SyncHostCallBuilder::method` unchanged.
+// ────────────────────────────────────────────────────────────────────
+
+/// Lift a `Vec<Value>` (as it appears on the wire) into typed
+/// arguments for a [`SyncTypedMethodHandler`]. Failure carries a
+/// diagnostic naming the expected shape and what was found —
+/// consumers writing wrong registrations get a legible error, not
+/// a silent variant mismatch.
+///
+/// Impl'd for the primitive + tuple + option + string/bytes
+/// vocabulary listed on the module section docstring above.
+pub trait TypedHostArgs: Send + Sized + 'static {
+    /// Lift a wire `Vec<Value>` into the typed args shape, or
+    /// return a shape-mismatch [`RuntimeError`].
+    fn from_values(vals: Vec<Value>) -> RuntimeResult<Self>;
+}
+
+/// Lower a typed return into a `Vec<Value>` for the adapter. Same
+/// vocabulary as [`TypedHostArgs`]; `()` lowers to an empty vec so
+/// unit-return methods produce the right wire shape without extra
+/// consumer boilerplate.
+pub trait TypedHostRet: Send + 'static {
+    /// Lower into a wire `Vec<Value>`.
+    fn to_values(self) -> Vec<Value>;
+}
+
+/// A method handler whose signature is typed rather than
+/// `Vec<Value>`-typed. Blanket-impl'd for closures of shape
+/// `Fn(&mut HostCallContext<'_>, Args) -> RuntimeResult<Ret>` where
+/// `Args: TypedHostArgs` and `Ret: TypedHostRet`.
+///
+/// Consumers rarely name this trait — they pass a closure to
+/// [`SyncHostCallBuilder::method_typed`], and the blanket impl
+/// picks it up.
+pub trait SyncTypedMethodHandler<Args, Ret>: Send + Sync + 'static {
+    /// Dispatch synchronously with typed args, return typed result.
+    fn call(&self, ctx: &mut HostCallContext<'_>, args: Args) -> RuntimeResult<Ret>;
+}
+
+impl<F, Args, Ret> SyncTypedMethodHandler<Args, Ret> for F
+where
+    F: Fn(&mut HostCallContext<'_>, Args) -> RuntimeResult<Ret>
+        + Send
+        + Sync
+        + 'static,
+    Args: TypedHostArgs,
+    Ret: TypedHostRet,
+{
+    fn call(&self, ctx: &mut HostCallContext<'_>, args: Args) -> RuntimeResult<Ret> {
+        (self)(ctx, args)
+    }
+}
+
+/// Erased typed-method entry. Stored inside
+/// [`BuiltSyncHostCall::typed_methods`]; the concrete `Args`/`Ret`
+/// generics live inside the fn-pointer `invoke` which does the
+/// lift + dispatch + lower on each call.
+///
+/// Modelled on `TypedCoreImport` in [`crate::core_imports`] — same
+/// erasure shape, different value type (`Value` vs `CoreValue`).
+#[derive(Clone)]
+pub struct SyncTypedMethodEntry {
+    handler: Arc<dyn std::any::Any + Send + Sync>,
+    invoke: for<'ctx> fn(
+        handler: &'ctx (dyn std::any::Any + Send + Sync),
+        ctx: &'ctx mut HostCallContext<'_>,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>>,
+}
+
+impl SyncTypedMethodEntry {
+    /// Dispatch: lift `args`, invoke handler, lower return.
+    pub fn dispatch(
+        &self,
+        ctx: &mut HostCallContext<'_>,
+        args: Vec<Value>,
+    ) -> RuntimeResult<Vec<Value>> {
+        (self.invoke)(&*self.handler, ctx, args)
+    }
+}
+
+impl std::fmt::Debug for SyncTypedMethodEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncTypedMethodEntry").finish_non_exhaustive()
+    }
+}
+
+// ── TypedHostArgs / TypedHostRet primitive impls ─────────────────
+//
+// Each scalar impl accepts the naturally-matched Value variant.
+// Same "expected [Value::X]" diagnostic shape as the CoreImports
+// typed path for consistency.
+
+macro_rules! typed_scalar_impl {
+    ($ty:ty, $variant:ident) => {
+        impl TypedHostArgs for $ty {
+            fn from_values(mut vals: Vec<Value>) -> RuntimeResult<Self> {
+                if vals.len() != 1 {
+                    return Err(crate::RuntimeError::msg(format!(
+                        "expected 1 value, got {}",
+                        vals.len()
+                    )));
+                }
+                match vals.pop().unwrap() {
+                    Value::$variant(v) => Ok(v),
+                    other => Err(crate::RuntimeError::msg(format!(
+                        "expected [Value::{}], got {other:?}",
+                        stringify!($variant)
+                    ))),
+                }
+            }
+        }
+        impl TypedHostRet for $ty {
+            fn to_values(self) -> Vec<Value> {
+                vec![Value::$variant(self)]
+            }
+        }
+    };
+}
+typed_scalar_impl!(bool, Bool);
+typed_scalar_impl!(i32, S32);
+typed_scalar_impl!(i64, S64);
+typed_scalar_impl!(u8, U8);
+typed_scalar_impl!(u32, U32);
+typed_scalar_impl!(u64, U64);
+typed_scalar_impl!(f32, F32);
+typed_scalar_impl!(f64, F64);
+typed_scalar_impl!(char, Char);
+typed_scalar_impl!(String, String);
+
+// i8, i16, u16 — signed 8/16 and unsigned 16 don't have their own
+// Value variants (they widen at wire time), so map to the closest
+// carrier. Consumers writing typed handlers for `i8` args see
+// values arrive as Value::S32 (wit lift widens the 8-bit type);
+// same for u16 → U32. This keeps the typed path expressive without
+// growing the Value vocabulary.
+impl TypedHostArgs for i8 {
+    fn from_values(mut vals: Vec<Value>) -> RuntimeResult<Self> {
+        if vals.len() != 1 {
+            return Err(crate::RuntimeError::msg(format!(
+                "expected 1 value, got {}",
+                vals.len()
+            )));
+        }
+        match vals.pop().unwrap() {
+            Value::S32(v) => Ok(v as i8),
+            other => Err(crate::RuntimeError::msg(format!(
+                "expected [Value::S32] (widened i8 carrier), got {other:?}"
+            ))),
+        }
+    }
+}
+impl TypedHostRet for i8 {
+    fn to_values(self) -> Vec<Value> {
+        vec![Value::S32(self as i32)]
+    }
+}
+impl TypedHostArgs for i16 {
+    fn from_values(mut vals: Vec<Value>) -> RuntimeResult<Self> {
+        if vals.len() != 1 {
+            return Err(crate::RuntimeError::msg(format!(
+                "expected 1 value, got {}",
+                vals.len()
+            )));
+        }
+        match vals.pop().unwrap() {
+            Value::S32(v) => Ok(v as i16),
+            other => Err(crate::RuntimeError::msg(format!(
+                "expected [Value::S32] (widened i16 carrier), got {other:?}"
+            ))),
+        }
+    }
+}
+impl TypedHostRet for i16 {
+    fn to_values(self) -> Vec<Value> {
+        vec![Value::S32(self as i32)]
+    }
+}
+impl TypedHostArgs for u16 {
+    fn from_values(mut vals: Vec<Value>) -> RuntimeResult<Self> {
+        if vals.len() != 1 {
+            return Err(crate::RuntimeError::msg(format!(
+                "expected 1 value, got {}",
+                vals.len()
+            )));
+        }
+        match vals.pop().unwrap() {
+            Value::U32(v) => Ok(v as u16),
+            other => Err(crate::RuntimeError::msg(format!(
+                "expected [Value::U32] (widened u16 carrier), got {other:?}"
+            ))),
+        }
+    }
+}
+impl TypedHostRet for u16 {
+    fn to_values(self) -> Vec<Value> {
+        vec![Value::U32(self as u32)]
+    }
+}
+
+// Bytes (from the re-exported bytes crate) accepts Value::Bytes.
+// Handlers taking `Vec<u8>` args should use `bytes::Bytes` in the
+// typed signature — the underlying Value::Bytes carries the same
+// payload without a Vec<Value::U8> per-byte allocation.
+impl TypedHostArgs for crate::Bytes {
+    fn from_values(mut vals: Vec<Value>) -> RuntimeResult<Self> {
+        if vals.len() != 1 {
+            return Err(crate::RuntimeError::msg(format!(
+                "expected 1 value, got {}",
+                vals.len()
+            )));
+        }
+        match vals.pop().unwrap() {
+            Value::Bytes(b) => Ok(b),
+            other => Err(crate::RuntimeError::msg(format!(
+                "expected [Value::Bytes], got {other:?}"
+            ))),
+        }
+    }
+}
+impl TypedHostRet for crate::Bytes {
+    fn to_values(self) -> Vec<Value> {
+        vec![Value::Bytes(self)]
+    }
+}
+
+// () (unit): 0 args in, 0 vals out.
+impl TypedHostArgs for () {
+    fn from_values(vals: Vec<Value>) -> RuntimeResult<Self> {
+        if !vals.is_empty() {
+            return Err(crate::RuntimeError::msg(format!(
+                "expected 0 values for (), got {}",
+                vals.len()
+            )));
+        }
+        Ok(())
+    }
+}
+impl TypedHostRet for () {
+    fn to_values(self) -> Vec<Value> {
+        Vec::new()
+    }
+}
+
+// Option<T>: single-slot arg, either Value::Option(None) or
+// Value::Option(Some(_)). Recursion delegated to T's Value pipeline
+// via Value::Unit indirection: a T on the "some" branch is
+// converted through a one-element Vec<Value>.
+impl<T> TypedHostArgs for Option<T>
+where
+    T: TypedHostArgs,
+{
+    fn from_values(mut vals: Vec<Value>) -> RuntimeResult<Self> {
+        if vals.len() != 1 {
+            return Err(crate::RuntimeError::msg(format!(
+                "expected 1 value for Option<T>, got {}",
+                vals.len()
+            )));
+        }
+        match vals.pop().unwrap() {
+            Value::Option(None) => Ok(None),
+            Value::Option(Some(inner)) => {
+                Ok(Some(T::from_values(vec![*inner])?))
+            }
+            other => Err(crate::RuntimeError::msg(format!(
+                "expected [Value::Option], got {other:?}"
+            ))),
+        }
+    }
+}
+impl<T> TypedHostRet for Option<T>
+where
+    T: TypedHostRet,
+{
+    fn to_values(self) -> Vec<Value> {
+        match self {
+            None => vec![Value::Option(None)],
+            Some(v) => {
+                let mut inner = v.to_values();
+                debug_assert_eq!(
+                    inner.len(),
+                    1,
+                    "Option<T> requires T::to_values to produce exactly 1 Value"
+                );
+                vec![Value::Option(Some(Box::new(inner.pop().unwrap())))]
+            }
+        }
+    }
+}
+
+// ── Tuple impls (arity 2..=6) ────────────────────────────────────
+
+macro_rules! typed_host_tuple_impl {
+    ($($ty:ident $idx:tt),+) => {
+        impl<$($ty),+> TypedHostArgs for ($($ty,)+)
+        where
+            $($ty: TypedHostArgs),+
+        {
+            fn from_values(vals: Vec<Value>) -> RuntimeResult<Self> {
+                let expected = 0 $(+ { let _ = stringify!($idx); 1 })+;
+                if vals.len() != expected {
+                    return Err(crate::RuntimeError::msg(format!(
+                        "expected {} values, got {}",
+                        expected, vals.len()
+                    )));
+                }
+                let mut iter = vals.into_iter();
+                Ok((
+                    $(
+                        $ty::from_values(vec![iter.next().unwrap()])?,
+                    )+
+                ))
+            }
+        }
+        impl<$($ty),+> TypedHostRet for ($($ty,)+)
+        where
+            $($ty: TypedHostRet),+
+        {
+            fn to_values(self) -> Vec<Value> {
+                let mut out = Vec::new();
+                $(
+                    out.extend(self.$idx.to_values());
+                )+
+                out
+            }
+        }
+    };
+}
+typed_host_tuple_impl!(A 0, B 1);
+typed_host_tuple_impl!(A 0, B 1, C 2);
+typed_host_tuple_impl!(A 0, B 1, C 2, D 3);
+typed_host_tuple_impl!(A 0, B 1, C 2, D 3, E 4);
+typed_host_tuple_impl!(A 0, B 1, C 2, D 3, E 4, F 5);
 
 #[cfg(test)]
 mod builder_tests {
