@@ -53,6 +53,10 @@ pub struct WasmtimeEdgeRuntime {
     /// [`RuntimeConfig::default_limits`]. Each instantiate merges
     /// per-instance overrides on top of these.
     default_limits: wasmos_runtime_api::ExecutionLimits,
+    /// ADR-0029 Phase 6.5.e Session C (2026-09-02) — engine-wide
+    /// epoch ticker. Mirror of v48's identical field; see
+    /// v48/src/runtime.rs for the design rationale.
+    _epoch_ticker: Option<Arc<EpochTicker>>,
 }
 
 impl std::fmt::Debug for WasmtimeEdgeRuntime {
@@ -99,7 +103,17 @@ impl WasmtimeEdgeRuntime {
             adapter: Cow::Borrowed(ADAPTER_IDENTITY),
         };
 
-        Ok(Self { engine, metadata, default_limits: config.default_limits })
+        // Session C: mirror of v48's engine-wide epoch ticker.
+        let epoch_ticker = config
+            .epoch_tick_period
+            .map(|period| Arc::new(EpochTicker::spawn(engine.clone(), period)));
+
+        Ok(Self {
+            engine,
+            metadata,
+            default_limits: config.default_limits,
+            _epoch_ticker: epoch_ticker,
+        })
     }
 
     /// Adapter-internal: expose the wasmtime engine for
@@ -564,7 +578,26 @@ impl Runtime for WasmtimeEdgeRuntime {
         // setting `u64::MAX` on no-deadline stores: they'll never
         // reach their trap threshold even if the engine epoch
         // increments many times over the store's lifetime.
-        let deadline_timer = if let Some(deadline) = effective_limits.execution_deadline {
+        // Session C: mirror of v48's EpochCallback branch.
+        let deadline_timer = if let Some(callback) = context.epoch_callback.take() {
+            store.set_epoch_deadline(1);
+            store.epoch_deadline_callback(move |mut ctx| {
+                let consumer_state: Option<&mut (dyn std::any::Any + Send)> =
+                    ctx.data_mut().consumer_state.as_deref_mut();
+                let decision = callback.on_tick(consumer_state).map_err(|e| {
+                    wasmtime::Error::msg(format!("epoch callback: {e}"))
+                })?;
+                match decision {
+                    wasmos_runtime_api::EpochDecision::YieldAndUpdate(delta) => {
+                        Ok(wasmtime::UpdateDeadline::Yield(delta))
+                    }
+                    wasmos_runtime_api::EpochDecision::Trap(msg) => {
+                        Err(wasmtime::Error::msg(msg))
+                    }
+                }
+            });
+            None
+        } else if let Some(deadline) = effective_limits.execution_deadline {
             store.epoch_deadline_trap();
             store.set_epoch_deadline(1);
             let engine_clone = self.engine.clone();
@@ -1040,4 +1073,45 @@ fn extract_component(handle: &CompiledComponent) -> RuntimeResult<&wasmtime::com
                 ),
             )
         })
+}
+
+// ── Session C (2026-09-02) — engine-wide epoch ticker (mirror
+// of v48's identical shape). See v48/src/runtime.rs for the
+// full design rationale.
+
+pub(crate) struct EpochTicker {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl EpochTicker {
+    pub(crate) fn spawn(
+        engine: wasmtime::Engine,
+        period: std::time::Duration,
+    ) -> Self {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop);
+        let handle = std::thread::Builder::new()
+            .name("wasmos-edge-epoch-ticker".into())
+            .spawn(move || {
+                while !stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(period);
+                    if stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    engine.increment_epoch();
+                }
+            })
+            .expect("wasmos-edge: spawn epoch ticker thread");
+        Self { stop, handle: std::sync::Mutex::new(Some(handle)) }
+    }
+}
+
+impl Drop for EpochTicker {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(handle) = self.handle.lock().unwrap().take() {
+            let _ = handle.join();
+        }
+    }
 }
