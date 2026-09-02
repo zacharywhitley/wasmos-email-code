@@ -8,8 +8,11 @@
 // Each worker boots its own @tegmentum/wasmos-browser runtime-guest — driver
 // state cannot cross a postMessage boundary (it wraps a live
 // WebAssembly.Instance and the loader is single-threaded per realm), so
-// per-worker boot is intentional. See `web/src/boot.ts` for the shared main-
-// thread boot.
+// per-worker boot is intentional. The compiled runtime-guest
+// `WebAssembly.Module` IS structured-cloneable, so main hands it in on load
+// and the worker only pays the instantiate cost, not the ~1 s compile
+// (fetch+compile fallback preserved for standalone use). See
+// `web/src/boot.ts` for the shared main-thread boot.
 import { bootRuntimeGuest, readRuntimeGuestBytes } from '@tegmentum/wasmos-browser'
 import runtimeGuestUrl from '@tegmentum/wasmos-browser/runtime-guest.wasm?url'
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -27,6 +30,9 @@ interface LoadMsg {
    *  (structural subtyping — each fixture pulls in only what it calls). Empty
    *  for a types-only fixture; the host provider is then skipped entirely. */
   funcs: readonly string[]
+  /** Main-thread-cached compiled runtime-guest module; if absent the worker
+   *  fetches + compiles it itself (~1 s). */
+  runtimeGuestModule?: WebAssembly.Module
 }
 interface HandleMsg {
   type: 'handle'
@@ -61,8 +67,9 @@ self.onmessage = async (event: MessageEvent<InMsg>): Promise<void> => {
         })
       },
     })
-    const runtimeGuestBytes = await readRuntimeGuestBytes(runtimeGuestUrl)
-    const boot = await bootRuntimeGuest(runtimeGuestBytes, { jspi: 'auto' })
+    const runtimeGuestBytesOrModule =
+      data.runtimeGuestModule ?? (await readRuntimeGuestBytes(runtimeGuestUrl))
+    const boot = await bootRuntimeGuest(runtimeGuestBytesOrModule, { jspi: 'auto' })
     const { providerHandle, typesHandle } = host.install(boot.driver, data.funcs)
     const componentBytes = new Uint8Array(await (await fetch(data.wasmUrl)).arrayBuffer())
     const componentHandle = boot.driver.parseComponent(componentBytes)

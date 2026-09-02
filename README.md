@@ -11,7 +11,8 @@ independent instances, each single-threaded internally, run concurrently on a
 multi-threaded async runtime.
 
 Targets: **Wasmtime 45.x · Component Model / WIT · Tokio**. Native host
-(Linux/macOS) + a browser execution plane over `@tegmentum/wasi-polyfill`.
+(Linux/macOS) + a browser execution plane over `@tegmentum/wasmos-browser`
+(runtime-guest interpreter) + `wit-js-bindgen` (typed facades).
 
 See [`DESIGN.md`](DESIGN.md) (v0.10) for the architecture and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md) for the milestone-by-milestone build
@@ -54,10 +55,11 @@ anti-goal-adjacent per §2.3.
 - **`girder-transport`** — leaf crate: loopback, TCP, and QUIC (`--features quic`).
 - **`girder-cli`** — operator entry point.
 - **`web/`** — `@girder/web`: girder's runtime plane in TS over
-  `@tegmentum/wasi-polyfill`. Twenty-two `c13_*` Playwright/Chromium gates
-  spanning Tier C (cooperative), Tier W (Web Worker + `terminate()`), and
-  Tier A (shared-context preemption, including automatic instrumentation of
-  components via `wasm-opt --log-execution`).
+  `@tegmentum/wasmos-browser` (portable runtime-guest interpreter) with typed
+  world facades from `wit-js-bindgen`. Twenty-two `c13_*` Playwright/Chromium
+  gates spanning Tier C (cooperative), Tier W (Web Worker + `terminate()`),
+  and Tier A (shared-context preemption, including automatic instrumentation
+  of components via `wasm-opt --log-execution`).
 - **`wit/` · `wit-control/` · `wit-tvm/`** — `girder:actor`, `girder:control`,
   and the composed `tvm-actor` world.
 

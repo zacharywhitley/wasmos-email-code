@@ -73,3 +73,16 @@ export async function bootFreshRuntimeGuest(
   }
   return bootRuntimeGuest(cachedGuestModule!, { jspi: 'auto', ...extra })
 }
+
+/**
+ * The compiled runtime-guest `WebAssembly.Module`, primed via the shared boot
+ * if not yet compiled. `WebAssembly.Module` is structured-cloneable, so this
+ * is what Tier-W workers should receive over postMessage — a worker boot then
+ * only pays the (~ms) instantiate cost, not the (~1 s) compile.
+ */
+export async function getRuntimeGuestModule(): Promise<WebAssembly.Module> {
+  if (!cachedGuestModule) {
+    await getRuntimeGuest()
+  }
+  return cachedGuestModule!
+}

@@ -1,5 +1,19 @@
 # S13 — girder in the browser (OPEN — #2 build in progress; 2 browser gates green)
 
+> **2026-09-02 substrate update — supersedes the D6 pick recorded below.**
+> The `@tegmentum/wasi-polyfill` substrate D6 committed to has been retired
+> throughout `web/` and replaced with `@tegmentum/wasmos-browser`'s
+> runtime-guest interpreter driven through `wit-js-bindgen`'s typed
+> `bindRuntimeGuest` facades. Every gate in the log below still holds — the
+> substitution is mechanical from the outside: `bootRuntimeGuest` +
+> `registerHostProvider` + `parseComponent` + `instantiateWithImports`
+> replaces `createRuntimeBindgen`; the `instrumentCore`/`instantiateCore`
+> hooks that unlocked the Tier-A auto-component gates were preserved on
+> `BootRuntimeGuestOptions` verbatim. `jco transpile` is out of the fixture
+> pipeline too (`wasm-tools component unbundle` extracts the embedded core
+> for wasm-opt). The historical D6 narrative below is preserved to keep the
+> decision log honest; `web/README.md` describes the current substrate.
+
 A **new** design spike, banked like S8–S12 as *a decision and a scoped
 plan* — but unlike them **not yet greenlit to build**. The question:
 *how can we run girder in the browser?* The honest answer is structural,

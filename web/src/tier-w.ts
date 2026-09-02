@@ -5,6 +5,7 @@
 // participant: its outbound `send`/`call` are bridged back to the main runtime
 // (worker -> main over postMessage). This is the D4 *escape*, not the default.
 import type { Message } from './message'
+import { getRuntimeGuestModule } from './boot'
 
 export interface TurnResult {
   /** The reply bytes, if the turn completed within the deadline. */
@@ -51,7 +52,20 @@ export class WorkerActor {
     this.worker.addEventListener('message', (e: MessageEvent<WorkerMessage>) =>
       this.onMessage(e.data, resolveReady)
     )
-    this.worker.postMessage({ type: 'load', wasmUrl, name, funcs: opts.funcs ?? [] })
+    // Hand the worker the main-thread-cached compiled runtime-guest
+    // Module — WebAssembly.Module is structured-cloneable, so this
+    // saves the ~1 s per-worker compile of the ~1.7 MB interpreter
+    // (worker only pays the ~ms instantiate cost).
+    void getRuntimeGuestModule().then((runtimeGuestModule) => {
+      if (this.terminated) return
+      this.worker.postMessage({
+        type: 'load',
+        wasmUrl,
+        name,
+        funcs: opts.funcs ?? [],
+        runtimeGuestModule,
+      })
+    })
   }
 
   private onMessage(data: WorkerMessage, resolveReady: () => void): void {
