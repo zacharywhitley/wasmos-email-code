@@ -53,6 +53,14 @@ pub struct WasmtimeV48Runtime {
     /// [`RuntimeConfig::default_limits`]. Each instantiate merges
     /// per-instance overrides on top of these.
     default_limits: wasmos_runtime_api::ExecutionLimits,
+    /// ADR-0029 Phase 6.5.e Session A (2026-09-02) — engine-wide
+    /// epoch ticker. When `Some(_)`, a background thread advances
+    /// `engine.increment_epoch()` every
+    /// [`RuntimeConfig::epoch_tick_period`]; on last-clone drop the
+    /// thread is signalled + joined. Enables per-instance
+    /// [`wasmos_runtime_api::EpochCallback`]s to fire on a regular
+    /// cadence.
+    _epoch_ticker: Option<Arc<EpochTicker>>,
 }
 
 impl std::fmt::Debug for WasmtimeV48Runtime {
@@ -99,7 +107,19 @@ impl WasmtimeV48Runtime {
             adapter: Cow::Borrowed(ADAPTER_IDENTITY),
         };
 
-        Ok(Self { engine, metadata, default_limits: config.default_limits })
+        // Session A: spawn the engine-wide epoch ticker when the
+        // config asks for one. Persistent thread; Drop signals stop
+        // + join on last-Arc drop.
+        let epoch_ticker = config
+            .epoch_tick_period
+            .map(|period| Arc::new(EpochTicker::spawn(engine.clone(), period)));
+
+        Ok(Self {
+            engine,
+            metadata,
+            default_limits: config.default_limits,
+            _epoch_ticker: epoch_ticker,
+        })
     }
 
     /// Adapter-internal: expose the wasmtime engine for
@@ -582,7 +602,40 @@ impl Runtime for WasmtimeV48Runtime {
         // setting `u64::MAX` on no-deadline stores: they'll never
         // reach their trap threshold even if the engine epoch
         // increments many times over the store's lifetime.
-        let deadline_timer = if let Some(deadline) = effective_limits.execution_deadline {
+        // Session A: if the caller attached an EpochCallback, wire
+        // that path first. It takes precedence over the
+        // `execution_deadline` hard-trap timer — the callback body
+        // can implement its own deadline logic against consumer
+        // state if needed (girder does).
+        let deadline_timer = if let Some(callback) = context.epoch_callback.take() {
+            // First tick fires after 1 engine-epoch tick — the
+            // engine ticker (spawned at Runtime::new time) advances
+            // the epoch on the configured cadence; the store's
+            // deadline check fires the callback once that count is
+            // reached.
+            store.set_epoch_deadline(1);
+            store.epoch_deadline_callback(move |mut ctx| {
+                // Project consumer state and invoke the abstract
+                // callback. Consumer state is stored inside the
+                // AdapterHostState (Session 5 addition); this
+                // projection matches the sqlink-pattern
+                // `store.data_mut() as &mut dyn Any + Send` route.
+                let consumer_state: Option<&mut (dyn std::any::Any + Send)> =
+                    ctx.data_mut().consumer_state.as_deref_mut();
+                let decision = callback.on_tick(consumer_state).map_err(|e| {
+                    wasmtime::Error::msg(format!("epoch callback: {e}"))
+                })?;
+                match decision {
+                    wasmos_runtime_api::EpochDecision::YieldAndUpdate(delta) => {
+                        Ok(wasmtime::UpdateDeadline::Yield(delta))
+                    }
+                    wasmos_runtime_api::EpochDecision::Trap(msg) => {
+                        Err(wasmtime::Error::msg(msg))
+                    }
+                }
+            });
+            None // no one-shot timer — the engine ticker drives us
+        } else if let Some(deadline) = effective_limits.execution_deadline {
             store.epoch_deadline_trap();
             store.set_epoch_deadline(1);
             let engine_clone = self.engine.clone();
@@ -1044,4 +1097,60 @@ fn extract_component(handle: &CompiledComponent) -> RuntimeResult<&wasmtime::com
                 ),
             )
         })
+}
+
+// ── Session A (2026-09-02) — engine-wide epoch ticker ──────────
+//
+// Wasmtime advances the engine's epoch on demand via
+// `engine.increment_epoch()`; it doesn't advance on its own. To
+// let per-instance `EpochCallback`s fire on a regular cadence,
+// we spawn a background thread on runtime construction that
+// bumps the epoch every `RuntimeConfig::epoch_tick_period`.
+//
+// Persistent thread (not tokio task) so it survives across all
+// consumer tokio runtimes and doesn't require an executor to be
+// available at drop time. Last-Arc drop signals shutdown.
+
+/// Engine-wide epoch ticker — one per [`WasmtimeV48Runtime`]
+/// clone-set. Owned via `Arc<EpochTicker>` so clones share the
+/// same thread; Drop on last-Arc signals stop + joins.
+pub(crate) struct EpochTicker {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl EpochTicker {
+    pub(crate) fn spawn(
+        engine: wasmtime::Engine,
+        period: std::time::Duration,
+    ) -> Self {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop);
+        let handle = std::thread::Builder::new()
+            .name("wasmos-v48-epoch-ticker".into())
+            .spawn(move || {
+                while !stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
+                    // Sleep first so a very fast drop (period > 0 but
+                    // never used) doesn't do a stray increment.
+                    std::thread::sleep(period);
+                    if stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    engine.increment_epoch();
+                }
+            })
+            .expect("wasmos-v48: spawn epoch ticker thread");
+        Self { stop, handle: std::sync::Mutex::new(Some(handle)) }
+    }
+}
+
+impl Drop for EpochTicker {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(handle) = self.handle.lock().unwrap().take() {
+            // Best-effort join; the ticker's sleep is bounded by
+            // `period`, so this waits at most one period.
+            let _ = handle.join();
+        }
+    }
 }

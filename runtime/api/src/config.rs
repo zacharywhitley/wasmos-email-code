@@ -64,6 +64,30 @@ pub struct RuntimeConfig {
     /// capability honour a `Pooling(_)` value; the default is
     /// [`AllocationStrategy::OnDemand`] which every runtime supports.
     pub allocation_strategy: AllocationStrategy,
+
+    /// ADR-0029 Phase 6.5.e Session A (2026-09-02) — engine-wide
+    /// epoch tick period. When `Some(period)`, the runtime spawns
+    /// a background task on construction that calls
+    /// `engine.increment_epoch()` every `period`. Enables per-
+    /// instance [`crate::EpochCallback`]s to fire on a regular
+    /// cadence.
+    ///
+    /// When `None` (the default), no engine-wide ticker runs.
+    /// Per-instance `execution_deadline` timers still work (they
+    /// spawn their own one-shot timer), but epoch callbacks
+    /// installed via [`crate::ExecutionContext::with_epoch_callback`]
+    /// will never fire — the instance runs uninterrupted.
+    ///
+    /// # Typical values
+    ///
+    /// - `Some(Duration::from_millis(10))` — girder's fairness
+    ///   cadence (§7.4 of the girder DESIGN doc). Coarse enough
+    ///   that the ticker overhead is negligible; fine enough that
+    ///   a runaway actor gets pre-empted within ~10ms.
+    /// - `None` — no ticker, no fairness preemption. Fine for
+    ///   consumers that don't need it.
+    #[serde(default)]
+    pub epoch_tick_period: Option<Duration>,
 }
 
 /// Portable instance-allocation strategy — mirrors wasmtime's

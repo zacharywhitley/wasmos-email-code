@@ -79,6 +79,35 @@ pub struct ExecutionContext {
     /// [`crate::preemption`] for the primitive design.
     pub preemption_slot: Option<PreemptionSlot>,
 
+    /// ADR-0029 Phase 6.5.e Session A (2026-09-02) — epoch
+    /// callback fired on each engine-epoch tick during a guest
+    /// call. Inspects [`Self::consumer_state`] (typed via Any
+    /// downcast in the callback body) and returns
+    /// [`crate::EpochDecision`] — either yield-and-update or trap.
+    ///
+    /// Motivating workload: girder-runtime's per-turn fairness
+    /// reduction model (§7.4/§8.4) — a turn-actor's `handle`
+    /// yields between epochs under budget and traps over budget.
+    /// See [`crate::EpochCallback`] for the design.
+    ///
+    /// When `None`, the instance runs without periodic epoch
+    /// interruption (the runtime's engine ticker still runs
+    /// engine-globally, but this store's
+    /// `set_epoch_deadline` is set to effectively-infinite so
+    /// nothing fires). When `Some(_)`, the adapter wires the
+    /// callback through the underlying runtime's per-store
+    /// epoch-deadline-callback machinery.
+    ///
+    /// # Precedence over `execution_deadline`
+    ///
+    /// When both `epoch_callback` and
+    /// [`crate::ExecutionLimits::execution_deadline`] are set on
+    /// the same instance, the callback takes precedence
+    /// (`execution_deadline`'s hard-trap timer is suppressed).
+    /// The callback body can implement its own deadline logic
+    /// against the consumer state if needed — girder does this.
+    pub epoch_callback: Option<std::sync::Arc<dyn crate::EpochCallback>>,
+
     /// Consumer-supplied per-instance state, opaque to the adapter.
     /// Reachable from host-import handlers via
     /// [`crate::HostCallContext::consumer_state`], which downcasts
@@ -129,6 +158,7 @@ impl std::fmt::Debug for ExecutionContext {
             .field("shared_memory_imports", &self.shared_memory_imports)
             .field("preemption_slot", &self.preemption_slot)
             .field("consumer_state", &self.consumer_state.as_ref().map(|_| "<opaque>"))
+            .field("epoch_callback", &self.epoch_callback.as_ref().map(|_| "<opaque>"))
             .finish()
     }
 }
@@ -183,6 +213,17 @@ impl ExecutionContext {
         state: T,
     ) -> Self {
         self.consumer_state = Some(Box::new(state));
+        self
+    }
+
+    /// Attach an [`crate::EpochCallback`] fired on each
+    /// engine-epoch tick during a guest call. See the field's
+    /// docstring for the full contract.
+    pub fn with_epoch_callback(
+        mut self,
+        callback: std::sync::Arc<dyn crate::EpochCallback>,
+    ) -> Self {
+        self.epoch_callback = Some(callback);
         self
     }
 

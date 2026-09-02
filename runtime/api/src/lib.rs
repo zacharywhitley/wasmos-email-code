@@ -48,6 +48,7 @@ pub mod component;
 pub mod config;
 pub mod context;
 pub mod core_imports;
+pub mod epoch;
 pub mod error;
 pub mod host_imports;
 pub mod metadata;
@@ -69,6 +70,7 @@ pub use core_imports::{
     CoreImportContext, CoreImportCtxImpl, CoreImportFn, CoreImports, StaticCoreImport,
     TypedCoreArgs, TypedCoreImport, TypedCoreImportFn, TypedCoreRet,
 };
+pub use epoch::{EpochCallback, EpochDecision};
 pub use error::{CapabilityError, RuntimeError, RuntimeResult};
 pub use host_imports::{
     AsyncTypedMethodEntry, HostCall, HostCallBuilder, HostCallContext, HostCallCtxImpl, HostImports,
