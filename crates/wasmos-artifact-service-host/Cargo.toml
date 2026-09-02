@@ -40,6 +40,16 @@ description = "Native wasmtime host satisfying host:artifact-service@0.2.0 — r
 [dependencies]
 wasmtime = { workspace = true, features = ["component-model", "runtime"] }
 anyhow = { workspace = true }
+# ADR-0029 abstraction-side satisfier for the same WIT interface.
+# The wasmtime path above (`add_to_linker`) stays untouched for
+# consumers that still drive raw wasmtime; the abstraction path
+# (`abstraction::HostArtifactServiceHost` + `install_on`) targets
+# consumers on wasmos-runtime-api's HostImports pipeline (e.g.
+# cognition's *-wasmos-linked crates post-ADR-0029 port). Both
+# entry points wrap the same `HostArtifactServiceBackend` trait so
+# a backend impl (FsRootBackend, custom OCI, in-memory) plugs into
+# either side identically.
+wasmos-runtime-api = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

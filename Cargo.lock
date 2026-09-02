@@ -5873,6 +5873,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "tempfile",
+ "wasmos-runtime-api",
  "wasmtime 48.0.1",
 ]
 

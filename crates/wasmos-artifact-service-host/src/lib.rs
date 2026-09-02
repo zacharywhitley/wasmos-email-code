@@ -39,6 +39,13 @@
 mod error;
 mod fs_root;
 
+/// ADR-0029 abstraction-side satisfier for the same WIT interface.
+/// See [`abstraction`] module docstring — a
+/// `wasmos_runtime_api::SyncHostCall` installed on a consumer's
+/// `HostImports` rather than on a wasmtime linker. Both entry
+/// points wrap the same [`HostArtifactServiceBackend`] trait.
+pub mod abstraction;
+
 pub use error::to_artifact_error;
 pub use fs_root::FsRootBackend;
 
