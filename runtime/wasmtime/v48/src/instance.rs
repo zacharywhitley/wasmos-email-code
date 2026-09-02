@@ -70,6 +70,15 @@ impl InstanceImpl for WasmtimeInstance {
         &self.name
     }
 
+    /// ADR-0029 Phase 6.5.e follow-up (2026-09-02) — read the
+    /// per-store flag stamped by
+    /// [`crate::host_state::AdapterHostState::memory_limit_tripped`]
+    /// when the ResourceLimiter vetoes a memory.grow against
+    /// [`wasmos_runtime_api::ExecutionLimits::memory_bytes`].
+    fn memory_limit_tripped(&self) -> bool {
+        self.store.data().memory_limit_tripped
+    }
+
     async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>> {
         let command = self.command.as_ref().ok_or_else(|| {
             RuntimeError::MissingImport(MissingImportError::method(

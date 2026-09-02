@@ -100,6 +100,16 @@ pub(crate) struct AdapterHostState {
     /// hot path.
     pub(crate) host_resource_types: HashMap<(String, String), u32>,
 
+    /// ADR-0029 Phase 6.5.e follow-up (2026-09-02) — set to
+    /// `true` when this store's ResourceLimiter vetoes a
+    /// `memory_growing` against [`ExecutionLimits::memory_bytes`].
+    /// Read externally via [`crate::instance::WasmtimeInstance::
+    /// memory_limit_tripped`] after a `call_export` returns Err
+    /// so girder-style consumers can distinguish a memory-limit
+    /// trap from a generic guest trap without pattern-matching
+    /// the wasm backtrace for allocator symbols.
+    pub(crate) memory_limit_tripped: bool,
+
     /// ADR-0029 Phase 6.5.e Session 5 (2026-09-02) — consumer-
     /// supplied per-instance state, plumbed from
     /// [`ExecutionContext::consumer_state`] at instantiate time.
@@ -157,6 +167,7 @@ impl AdapterHostState {
             streams: HashMap::new(),
             host_resource_types: HashMap::new(),
             preemption_slot: None,
+            memory_limit_tripped: false,
             consumer_state,
         })
     }
@@ -281,6 +292,12 @@ impl wasmtime::ResourceLimiter for AdapterHostState {
                 // sees a well-defined grow failure. Err would surface
                 // as an internal trap, which is a worse UX for a
                 // configured limit.
+                //
+                // ADR-0029 Phase 6.5.e follow-up: also stamp the
+                // memory_limit_tripped flag so external consumers
+                // can observe the veto without walking the guest's
+                // backtrace for allocator symbols.
+                self.memory_limit_tripped = true;
                 return Ok(false);
             }
         }

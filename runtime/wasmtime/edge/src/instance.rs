@@ -64,6 +64,12 @@ impl InstanceImpl for WasmtimeInstance {
         &self.name
     }
 
+    /// ADR-0029 Phase 6.5.e follow-up (2026-09-02) — mirror of
+    /// v48; see v48/src/instance.rs for the design rationale.
+    fn memory_limit_tripped(&self) -> bool {
+        self.store.data().memory_limit_tripped
+    }
+
     async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>> {
         let command = self.command.as_ref().ok_or_else(|| {
             RuntimeError::MissingImport(MissingImportError::method(

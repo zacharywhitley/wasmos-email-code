@@ -240,6 +240,20 @@ impl Instance {
         self.inner.call_export_handle(handle, args).await
     }
 
+    /// ADR-0029 Phase 6.5.e follow-up (2026-09-02) — has this
+    /// instance's memory-growth ever been vetoed by the
+    /// ResourceLimiter enforcing
+    /// [`crate::ExecutionLimits::memory_bytes`]?
+    ///
+    /// Read after a `call_export{,_handle}` returns Err to
+    /// distinguish memory-exhaustion from a generic guest trap
+    /// without walking the wasm backtrace. See
+    /// [`InstanceImpl::memory_limit_tripped`] for the adapter
+    /// contract.
+    pub fn memory_limit_tripped(&self) -> bool {
+        self.inner.memory_limit_tripped()
+    }
+
     /// Install a cooperative-preemption handler (ADR-0029 Phase
     /// 6.10 D1). The handler's [`PreemptionHandler::on_yield`]
     /// fires on every guest yield during subsequent
@@ -352,6 +366,27 @@ pub trait InstanceImpl: Send + 'static {
     /// [`Instance::call_export`].
     async fn call_export(&mut self, name: &str, args: &[Value])
         -> RuntimeResult<Vec<Value>>;
+
+    /// ADR-0029 Phase 6.5.e follow-up (2026-09-02) — has this
+    /// instance's memory-growth ever been vetoed by the
+    /// ResourceLimiter enforcing
+    /// [`crate::ExecutionLimits::memory_bytes`]?
+    ///
+    /// Returns `true` once the limit tripped, stays `true` for
+    /// the lifetime of the instance. Consumers that need
+    /// per-call semantics should read this immediately after
+    /// each `call_export{,_handle}` (like girder's
+    /// `classify_wasmos_failure` does) — and, if the shape
+    /// warrants, clear via a future
+    /// `InstanceImpl::reset_memory_limit_tripped` addition.
+    ///
+    /// # Default
+    ///
+    /// Returns `false` — adapters that don't wire a
+    /// ResourceLimiter don't have a signal to expose.
+    fn memory_limit_tripped(&self) -> bool {
+        false
+    }
 
     /// Look up an exported function by name and return an opaque
     /// [`ExportHandle`] for repeated invocation. See

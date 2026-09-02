@@ -104,6 +104,11 @@ pub(crate) struct AdapterHostState {
     /// cell. See v48's identical field for the design rationale.
     pub(crate) preemption_slot: Option<crate::preemption::PreemptionCell>,
 
+    /// ADR-0029 Phase 6.5.e follow-up (2026-09-02) — memory-limit
+    /// tripped flag. Mirror of v48's identical field; see
+    /// v48/src/host_state.rs for the full docstring.
+    pub(crate) memory_limit_tripped: bool,
+
     /// ADR-0029 Phase 6.5.e Session 5 (2026-09-02) — consumer-
     /// supplied per-instance state. Mirror of v48's identical
     /// field; see v48/src/host_state.rs for the full docstring
@@ -138,6 +143,7 @@ impl AdapterHostState {
             streams: HashMap::new(),
             host_resource_types: HashMap::new(),
             preemption_slot: None,
+            memory_limit_tripped: false,
             consumer_state,
         })
     }
@@ -257,11 +263,11 @@ impl wasmtime::ResourceLimiter for AdapterHostState {
         if let Some(cap) = self.limits.memory_bytes {
             let cap = cap as usize;
             if desired > cap {
-                // Return Ok(false) rather than Err — Ok(false) is
-                // the wasmtime idiom for "growth denied"; the guest
-                // sees a well-defined grow failure. Err would surface
-                // as an internal trap, which is a worse UX for a
-                // configured limit.
+                // ADR-0029 Phase 6.5.e follow-up (2026-09-02) —
+                // mirror of v48: stamp memory_limit_tripped so
+                // external consumers can distinguish a memory-
+                // limit trap without walking the backtrace.
+                self.memory_limit_tripped = true;
                 return Ok(false);
             }
         }
