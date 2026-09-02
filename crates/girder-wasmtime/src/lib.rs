@@ -14,78 +14,18 @@ use girder_core::{ActorName, FailureClass, IncarnationId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use wasmtime::component::{Component, Linker};
+use wasmtime::component::Component;
 use wasmtime::{Config, Engine, Store};
 use wasmtime::{Module, SharedMemory};
 
-/// Generated bindings for `wit/actor.wit`, world `turn-actor` (S0).
-/// `async: true` so exports run on a fiber and host imports can suspend it
-/// (§10.3). Path is relative to this crate's manifest dir.
-pub mod bind {
-    wasmtime::component::bindgen!({
-        world: "turn-actor",
-        path: "../../wit/actor.wit",
-        imports: { default: async },
-        exports: { default: async },
-        // Actors run as `tokio::spawn`ed tasks (one per actor, §5.4) on a
-        // multi-thread runtime (M1), so generated futures must be Send.
-        require_store_data_send: true,
-    });
-}
-
-/// B1: the opt-in long-running loop flavor (§5.4) — exports `run`, drives its
-/// own `recv`/`reply`. Reuses the *same* generated `host`/`types` via `with`,
-/// so `HostState`'s single `Host` impl serves both worlds (no duplicate
-/// trait, one set of types).
-pub mod bind_loop {
-    wasmtime::component::bindgen!({
-        world: "loop-actor",
-        path: "../../wit/actor.wit",
-        imports: { default: async },
-        exports: { default: async },
-        require_store_data_send: true,
-        with: {
-            "girder:actor/types": crate::bind::girder::actor::types,
-            "girder:actor/host": crate::bind::girder::actor::host,
-        },
-    });
-}
-
-/// T1 (spike S5 / DESIGN v0.9 §11): the `tvm-actor` world — a turn-actor
-/// (same `init`/`handle` contract) that ALSO imports the tvm-wasm memory
-/// substrate (`tvm:memory/{manager,bytes}`). Girder's `host`/`types` are
-/// reused via `with` (single `Host` impl, like B1); the tvm interfaces are
-/// reused from `tvm_wasmtime::bindings` and provided by
-/// `tvm_wasmtime::add_shared_to_linker` — no duplicate trait impls. WIT path
-/// `wit-tvm/` carries the composed world + deps (girder-actor symlinked to
-/// the canonical contract, tvm-memory vendored from tvm-wasm).
-pub mod bind_tvm {
-    wasmtime::component::bindgen!({
-        world: "tvm-actor",
-        path: "../../wit-tvm",
-        imports: { default: async },
-        exports: { default: async },
-        require_store_data_send: true,
-        with: {
-            "girder:actor/types": crate::bind::girder::actor::types,
-            "girder:actor/host": crate::bind::girder::actor::host,
-            "tvm:memory/types": tvm_wasmtime::bindings::tvm::memory::types,
-            "tvm:memory/manager": tvm_wasmtime::bindings::tvm::memory::manager,
-            "tvm:memory/bytes": tvm_wasmtime::bindings::tvm::memory::bytes,
-        },
-    });
-}
-
-// Phase 6.5.e Session 4 (2026-09-02): the `pub mod bind_control`
-// wit-bindgen block that used to live here retired entirely.
-// `ControlActorInstance` now runs on the wasmos-native path
-// (`GirderEngine::wasmos_runtime` + `load_component_wasmos` +
-// `Instance::call_export_handle`); see `control_ctl_wasmos` for
-// the mirror types replacing the bindgen-generated Decision /
-// ChildExit / FailureClass, and the `ControlActorInstance::spawn`
-// impl for the new wasmos dispatch flow. First of four bindgen!
-// blocks retired; Sessions 5-6 retire the remaining three
-// (turn-actor, loop-actor, tvm-actor).
+// Phase 6.5.e Session F (2026-09-02): all four wit-bindgen
+// blocks (`bind` / `bind_loop` / `bind_tvm` / `bind_control`)
+// retired. Every actor flavor (Turn / TurnWasi / Loop / Tvm /
+// Control) runs on the wasmos-native install + guest-export
+// path — see the actor-instance impls below + the
+// `control_ctl_wasmos` and `actor_host_wasmos` modules for the
+// mirror WitBridge-derived types replacing the bindgen-
+// generated ones.
 
 /// T1: re-exported so `girder-runtime` (which depends on this crate, not
 /// tvm-wasmtime directly) can own/clone the shared substrate.
@@ -94,7 +34,10 @@ pub use tvm_wasmtime::SharedTvmHost;
 /// (no shared variant upstream), so raw-tvm actors own a per-actor host.
 pub use tvm_wasmtime::TvmHost;
 
-use bind::girder::actor::types as wit;
+// Session F: `use bind::girder::actor::types as wit` retired
+// alongside its bindgen source. Local references to `wit::*`
+// types elsewhere in this file re-target at `actor_host_wasmos`
+// mirror types in the same commit.
 
 // ADR-0029 Phase 6.5.e Session 1 (2026-09-02) — wasmos-native
 // install path for the control-actor's `girder:host/ctl@0.1.0`
@@ -285,7 +228,7 @@ pub struct RoutingCtx {
 
 /// Per-store host state.
 pub struct HostState {
-    pub self_ref: wit::ActorRef,
+    pub self_ref: crate::actor_host_wasmos::ActorRef,
     /// Epoch slices consumed by the current turn (reset each turn). The epoch
     /// callback yields under budget and traps over it (§7.4/§8.4).
     turn_slices: u64,
@@ -338,9 +281,9 @@ pub type LoopInboxTx = tokio::sync::mpsc::Sender<LoopMsg>;
 impl HostState {
     pub fn new(name: &ActorName, incarnation: IncarnationId, limits: ActorLimits) -> Self {
         Self {
-            self_ref: wit::ActorRef {
+            self_ref: crate::actor_host_wasmos::ActorRef {
                 name: name.0.clone(),
-                incarnation: wit::IncarnationId {
+                incarnation: crate::actor_host_wasmos::IncarnationId {
                     hi: (incarnation.0 >> 64) as u64,
                     lo: incarnation.0 as u64,
                 },
@@ -758,64 +701,15 @@ impl GirderEngine {
         &self.wasmos_runtime
     }
 
-    fn linker(
-        &self,
-        component: &Component,
-        per_actor_tvm: tvm_wasmtime::PerActorTvmHost,
-    ) -> wasmtime::Result<Linker<HostState>> {
-        self.linker_opts(false, component, per_actor_tvm)
-    }
-
-    /// `wasi = true` additionally binds WASI 0.2 (the `ExecMode::TurnWasi`
-    /// flavor). Gated per spawn: a plain turn-actor's linker never exposes
-    /// `wasi:*`, so it cannot import ambient authority even if it tried.
-    ///
-    /// ADR-0029 Phase 6.9 D2 Session 14 (2026-09-01): `component` + `per_actor_tvm`
-    /// added so the tvm-wasm substrate wires through the wasmos install path
-    /// (Session 12's `install_tvm_imports_per_actor_budget`) instead of the
-    /// deprecated `tvm_wasmtime::add_per_actor_to_linker`. Same per-actor
-    /// budget-accounting semantics; portable across every wasmos-backed
-    /// adapter.
-    fn linker_opts(
-        &self,
-        wasi: bool,
-        component: &Component,
-        per_actor_tvm: tvm_wasmtime::PerActorTvmHost,
-    ) -> wasmtime::Result<Linker<HostState>> {
-        let mut linker = Linker::new(&self.engine);
-        // Phase 6.5.e Session 2 cutover: wasmos install path
-        // replaces `bind::girder::actor::host::add_to_linker` —
-        // handler pulls `&mut HostState` via ctx.consumer_state.
-        crate::actor_host_wasmos::install_actor_host_imports(&self.engine, &mut linker, component)
-            .map_err(|e| wasmtime::Error::msg(format!("install_actor_host_imports: {e}")))?;
-        // T1 (spike S5): the tvm-wasm substrate on the SAME shared linker.
-        // Harmless for turn/loop actors — a component only binds the imports
-        // it declares; only tvm-flavored actors import `tvm:memory`.
-        //
-        // Session 14 wasmos install path: build a HostImports composite
-        // with the three tvm:memory interfaces bound to this actor's
-        // PerActorTvmHost, then install into the linker via the v48
-        // async bridge. Same behavior as the retired
-        // `add_per_actor_to_linker`, but routes through the wasmos
-        // abstraction so this call site is portable across every
-        // wasmos-backed adapter.
-        let tvm_imports =
-            tvm_wasmtime::wasmos_bindings::install_tvm_imports_per_actor_budget(
-                wasmos_runtime_api::HostImports::new(),
-                per_actor_tvm,
-            );
-        wasmos_runtime_wasmtime_v48::async_bridge::install_host_imports(
-            &self.engine,
-            &mut linker,
-            component,
-            &tvm_imports,
-        )
-        .map_err(|e| wasmtime::Error::msg(format!("wasmos tvm install: {e}")))?;
-        if wasi {
-            wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
-        }
-        Ok(linker)
-    }
+    // Phase 6.5.e Session F (2026-09-02): `linker` + `linker_opts`
+    // retired. All four actor flavors now instantiate via
+    // `wasmos_runtime.instantiate(compiled, ctx)` with the
+    // HostImports composite built in each actor's spawn method.
+    // No caller left inside girder for the wasmtime-Linker install
+    // path; the wasmtime `engine` field on `GirderEngine` continues
+    // to be held because the wasmos v48 install-path bridges
+    // (still used by other wasmos consumers) refer to it as a
+    // handle, but girder itself doesn't hand out a Linker anymore.
 }
 
 /// One instantiated turn-based component actor.
@@ -910,15 +804,13 @@ impl TurnActorInstance {
     /// the instance is dead and the incarnation must terminate (S0 D8, §8.4).
     pub async fn handle(
         &mut self,
-        msg: wit::Message,
+        msg: crate::actor_host_wasmos::Message,
     ) -> wasmos_runtime_api::RuntimeResult<TurnOutcome> {
         use wasmos_runtime_api::WitBridge;
-        // Marshal wit::Message -> mirror Message -> Value. Fresh
-        // per-turn deadline budget is set inside the epoch callback
-        // itself now (it resets on entering handle via the next
-        // callback tick).
-        let mirror: crate::actor_host_wasmos::Message = msg.into();
-        let arg = mirror.to_value();
+        // Fresh per-turn deadline budget is set inside the epoch
+        // callback itself (it resets on entering handle via the
+        // next callback tick).
+        let arg = msg.to_value();
         let out = self
             .instance
             .call_export_handle(&self.handle_handle, &[arg])
@@ -1032,19 +924,11 @@ fn parse_handle_result(
     }
 }
 
-/// T1 phase 3 (spike S5): surface a guest `actor-error` as its **clean inner
-/// message**, not the `{:?}` Debug of the enum. A tvm fault the guest mapped
-/// (e.g. `tvm resource-exhausted: allocation-failed`) reaches the caller
-/// readable and taxonomy-aligned (§8.4 vocabulary) instead of as
-/// `Internal("...nested escaped Debug...")`. tvm-path-scoped: the turn/loop
-/// paths are intentionally unchanged (their error strings are asserted by
-/// the existing suite; widening this is a separate, out-of-scope change).
-fn actor_error_msg(ae: wit::ActorError) -> String {
-    match ae {
-        wit::ActorError::Internal(s) => s,
-        wit::ActorError::InvalidMessage(s) => format!("invalid-message: {s}"),
-    }
-}
+// Phase 6.5.e Session F (2026-09-02): `actor_error_msg`
+// retired — its equivalent logic now lives inside
+// `parse_handle_result` on the wasmos-native path, unwrapping
+// the Value::Variant directly rather than routing through the
+// bindgen-generated ActorError enum.
 
 /// S12 (spike S12 / D5): the supervisor's restart-vs-escalate decision, as
 /// returned by a wasm **control-actor**. The host *executes* it; the
@@ -1343,11 +1227,10 @@ impl TvmTurnActorInstance {
     /// One turn (same semantics as [`TurnActorInstance::handle`]).
     pub async fn handle(
         &mut self,
-        msg: wit::Message,
+        msg: crate::actor_host_wasmos::Message,
     ) -> wasmos_runtime_api::RuntimeResult<TurnOutcome> {
         use wasmos_runtime_api::WitBridge;
-        let mirror: crate::actor_host_wasmos::Message = msg.into();
-        let arg = mirror.to_value();
+        let arg = msg.to_value();
         let outcome = self
             .instance
             .call_export_handle(&self.handle_handle, &[arg])
@@ -1603,15 +1486,23 @@ pub fn classify_failure(err: &wasmtime::Error, mem_tripped: bool) -> girder_core
     FailureClass::Trap(format!("{err:#}"))
 }
 
-/// Re-export the generated WIT message type so the runtime can build it.
-pub use bind::girder::actor::types::{
-    ActorRef as WitActorRef, IncarnationId as WitIncarnationId, Lane as WitLane,
-    Message as WitMessage,
-};
+/// Phase 6.5.e Session F (2026-09-02) — WIT message type
+/// re-exports retired; the bindgen `bind::girder::actor::types`
+/// module is deleted. Consumers now name the mirror types
+/// directly through `crate::actor_host_wasmos::{Message,
+/// ActorRef, IncarnationId, Lane}`.
+///
+/// The `WitMessage` / `WitActorRef` / etc. type aliases are kept
+/// for one refresh cycle as forwarders to the mirror types so
+/// downstream callers don't need to rename in the same commit.
+pub type WitMessage = crate::actor_host_wasmos::Message;
+pub type WitActorRef = crate::actor_host_wasmos::ActorRef;
+pub type WitIncarnationId = crate::actor_host_wasmos::IncarnationId;
+pub type WitLane = crate::actor_host_wasmos::Lane;
 
-/// Convert a core message into the generated WIT message by **moving** its
-/// fields (no per-turn deep copy — the actor loop owns the message and hands
-/// it over). Keeps bindgen-type construction inside this crate.
+/// Convert a core message into the mirror WitBridge-derived
+/// message by **moving** its fields (no per-turn deep copy —
+/// the actor loop owns the message and hands it over).
 pub fn wit_message(core: girder_core::Message) -> WitMessage {
     let girder_core::Message {
         source,
@@ -1623,10 +1514,10 @@ pub fn wit_message(core: girder_core::Message) -> WitMessage {
         timestamp_nanos,
         lane,
     } = core;
-    WitMessage {
-        source: WitActorRef {
+    crate::actor_host_wasmos::Message {
+        source: crate::actor_host_wasmos::ActorRef {
             name: source.name.0,
-            incarnation: WitIncarnationId {
+            incarnation: crate::actor_host_wasmos::IncarnationId {
                 hi: (source.incarnation.0 >> 64) as u64,
                 lo: source.incarnation.0 as u64,
             },
@@ -1638,8 +1529,8 @@ pub fn wit_message(core: girder_core::Message) -> WitMessage {
         metadata,
         timestamp: timestamp_nanos,
         lane: match lane {
-            girder_core::Lane::Request => WitLane::Request,
-            girder_core::Lane::Reply => WitLane::Reply,
+            girder_core::Lane::Request => crate::actor_host_wasmos::Lane::Request,
+            girder_core::Lane::Reply => crate::actor_host_wasmos::Lane::Reply,
         },
     }
 }

@@ -139,151 +139,12 @@ pub struct Message {
 
 // ── Bidirectional From converters ────────────────────────────────
 //
-// Bridge the bindgen-generated types (`bind::girder::actor::types`)
-// to our WitBridge-derived mirrors. Handler-body facing: the
-// original impl worked directly with `wit::*` types, so we pin
-// down conversions so those bodies keep reading naturally.
-
-use crate::bind::girder::actor::types as wit;
-
-impl From<wit::IncarnationId> for IncarnationId {
-    fn from(v: wit::IncarnationId) -> Self {
-        Self { hi: v.hi, lo: v.lo }
-    }
-}
-impl From<IncarnationId> for wit::IncarnationId {
-    fn from(v: IncarnationId) -> Self {
-        Self { hi: v.hi, lo: v.lo }
-    }
-}
-
-impl From<wit::ActorRef> for ActorRef {
-    fn from(v: wit::ActorRef) -> Self {
-        Self {
-            name: v.name,
-            incarnation: v.incarnation.into(),
-        }
-    }
-}
-impl From<ActorRef> for wit::ActorRef {
-    fn from(v: ActorRef) -> Self {
-        Self {
-            name: v.name,
-            incarnation: v.incarnation.into(),
-        }
-    }
-}
-
-impl From<wit::Lane> for Lane {
-    fn from(v: wit::Lane) -> Self {
-        match v {
-            wit::Lane::Request => Self::Request,
-            wit::Lane::Reply => Self::Reply,
-        }
-    }
-}
-impl From<Lane> for wit::Lane {
-    fn from(v: Lane) -> Self {
-        match v {
-            Lane::Request => Self::Request,
-            Lane::Reply => Self::Reply,
-        }
-    }
-}
-
-impl From<LogLevel> for wit::LogLevel {
-    fn from(v: LogLevel) -> Self {
-        match v {
-            LogLevel::Trace => Self::Trace,
-            LogLevel::Debug => Self::Debug,
-            LogLevel::Info => Self::Info,
-            LogLevel::Warn => Self::Warn,
-            LogLevel::Error => Self::Error,
-        }
-    }
-}
-
-impl From<wit::SendError> for SendError {
-    fn from(v: wit::SendError) -> Self {
-        match v {
-            wit::SendError::MailboxFull => Self::MailboxFull,
-            wit::SendError::NoSuchActor => Self::NoSuchActor,
-            wit::SendError::StaleReference => Self::StaleReference,
-        }
-    }
-}
-impl From<SendError> for wit::SendError {
-    fn from(v: SendError) -> Self {
-        match v {
-            SendError::MailboxFull => Self::MailboxFull,
-            SendError::NoSuchActor => Self::NoSuchActor,
-            SendError::StaleReference => Self::StaleReference,
-        }
-    }
-}
-
-impl From<wit::CallError> for CallError {
-    fn from(v: wit::CallError) -> Self {
-        match v {
-            wit::CallError::MailboxFull => Self::MailboxFull,
-            wit::CallError::NoSuchActor => Self::NoSuchActor,
-            wit::CallError::StaleReference => Self::StaleReference,
-            wit::CallError::CalleeFailed(s) => Self::CalleeFailed(s),
-            wit::CallError::Timeout => Self::Timeout,
-            wit::CallError::Cancelled => Self::Cancelled,
-            wit::CallError::Unauthorized => Self::Unauthorized,
-            wit::CallError::Revoked => Self::Revoked,
-        }
-    }
-}
-impl From<CallError> for wit::CallError {
-    fn from(v: CallError) -> Self {
-        match v {
-            CallError::MailboxFull => Self::MailboxFull,
-            CallError::NoSuchActor => Self::NoSuchActor,
-            CallError::StaleReference => Self::StaleReference,
-            CallError::CalleeFailed(s) => Self::CalleeFailed(s),
-            CallError::Timeout => Self::Timeout,
-            CallError::Cancelled => Self::Cancelled,
-            CallError::Unauthorized => Self::Unauthorized,
-            CallError::Revoked => Self::Revoked,
-        }
-    }
-}
-
-impl From<wit::CapError> for CapError {
-    fn from(v: wit::CapError) -> Self {
-        match v {
-            wit::CapError::Revoked => Self::Revoked,
-            wit::CapError::Unauthorized => Self::Unauthorized,
-            wit::CapError::NoSuchCapability => Self::NoSuchCapability,
-        }
-    }
-}
-impl From<CapError> for wit::CapError {
-    fn from(v: CapError) -> Self {
-        match v {
-            CapError::Revoked => Self::Revoked,
-            CapError::Unauthorized => Self::Unauthorized,
-            CapError::NoSuchCapability => Self::NoSuchCapability,
-        }
-    }
-}
-
-impl From<wit::Message> for Message {
-    fn from(v: wit::Message) -> Self {
-        Self {
-            source: v.source.into(),
-            destination: v.destination,
-            correlation: v.correlation,
-            message_type: v.message_type,
-            payload: v.payload,
-            metadata: v.metadata,
-            timestamp: v.timestamp,
-            lane: v.lane.into(),
-        }
-    }
-}
+// Phase 6.5.e Session F (2026-09-02): the From<wit::*> <-> mirror
+// converters retired alongside the `bind` bindgen module. Every
+// consumer of these mirror types now names them directly through
+// the `crate::actor_host_wasmos::` re-export path (or via the
+// `WitMessage` / `WitActorRef` / etc. legacy aliases in
+// `crate::` that forward to these mirrors for one refresh cycle).
 
 // ── The wasmos-native actor host wrapper ─────────────────────────
 //
@@ -524,9 +385,11 @@ impl ActorHostWasmos {
                     state.pending.insert(c, tx);
                     c
                 });
-                let mut wm = crate::wit_message(msg);
-                wm.correlation = correlation;
-                Ok(Message::from(wm))
+                // Session F: wit_message now returns mirror
+                // Message directly.
+                let mut m = crate::wit_message(msg);
+                m.correlation = correlation;
+                Ok(m)
             }
             None => std::future::pending().await,
         }
@@ -557,7 +420,7 @@ impl ActorHostWasmos {
 
 /// The calling actor's incarnation — mirror of
 /// `HostState::caller_incarnation` (private on HostState).
-fn caller_incarnation(self_ref: &wit::ActorRef) -> u128 {
+fn caller_incarnation(self_ref: &ActorRef) -> u128 {
     ((self_ref.incarnation.hi as u128) << 64) | (self_ref.incarnation.lo as u128)
 }
 
@@ -893,78 +756,12 @@ mod tests {
         assert_eq!(back, original);
     }
 
-    // ── wit::* <-> mirror `From` conversions ─────────────────
-
-    #[test]
-    fn send_error_from_wit_round_trip_all_arms() {
-        for (mirror, wit_val) in [
-            (SendError::MailboxFull, wit::SendError::MailboxFull),
-            (SendError::NoSuchActor, wit::SendError::NoSuchActor),
-            (SendError::StaleReference, wit::SendError::StaleReference),
-        ] {
-            let to_wit: wit::SendError = mirror.clone().into();
-            assert!(matches!(
-                (&wit_val, &to_wit),
-                (wit::SendError::MailboxFull, wit::SendError::MailboxFull)
-                    | (wit::SendError::NoSuchActor, wit::SendError::NoSuchActor)
-                    | (wit::SendError::StaleReference, wit::SendError::StaleReference)
-            ));
-            let from_wit: SendError = wit_val.into();
-            assert_eq!(from_wit, mirror);
-        }
-    }
-
-    #[test]
-    fn call_error_from_wit_preserves_carrying_arm_payload() {
-        let wit_val = wit::CallError::CalleeFailed("kaboom".to_string());
-        let mirror: CallError = wit_val.into();
-        assert_eq!(mirror, CallError::CalleeFailed("kaboom".to_string()));
-        let round_trip: wit::CallError = mirror.into();
-        match round_trip {
-            wit::CallError::CalleeFailed(s) => assert_eq!(s, "kaboom"),
-            other => panic!("unexpected arm: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn actor_ref_from_wit_preserves_all_fields() {
-        let wit_val = wit::ActorRef {
-            name: "svc".to_string(),
-            incarnation: wit::IncarnationId { hi: 5, lo: 6 },
-        };
-        let mirror: ActorRef = wit_val.into();
-        assert_eq!(mirror.name, "svc");
-        assert_eq!(mirror.incarnation.hi, 5);
-        assert_eq!(mirror.incarnation.lo, 6);
-        let round_trip: wit::ActorRef = mirror.into();
-        assert_eq!(round_trip.name, "svc");
-        assert_eq!(round_trip.incarnation.hi, 5);
-        assert_eq!(round_trip.incarnation.lo, 6);
-    }
-
-    #[test]
-    fn message_from_wit_preserves_all_fields_incl_metadata() {
-        let wit_msg = wit::Message {
-            source: wit::ActorRef {
-                name: "s".to_string(),
-                incarnation: wit::IncarnationId { hi: 7, lo: 8 },
-            },
-            destination: "d".to_string(),
-            correlation: Some(99),
-            message_type: "mt".to_string(),
-            payload: vec![1u8, 2, 3, 4],
-            metadata: vec![("a".to_string(), "1".to_string())],
-            timestamp: 1234,
-            lane: wit::Lane::Reply,
-        };
-        let mirror: Message = wit_msg.into();
-        assert_eq!(mirror.destination, "d");
-        assert_eq!(mirror.correlation, Some(99));
-        assert_eq!(mirror.metadata, vec![("a".to_string(), "1".to_string())]);
-        assert_eq!(mirror.timestamp, 1234);
-        assert_eq!(mirror.lane, Lane::Reply);
-        assert_eq!(mirror.payload, vec![1u8, 2, 3, 4]);
-    }
+    // Phase 6.5.e Session F (2026-09-02): the wit::* <-> mirror
+    // `From` converter tests retired alongside the bindgen source
+    // types they exercised. The wire-shape correctness those tests
+    // covered is now guarded by the mirror-type WitBridge
+    // round-trip tests above (each type's Value round-trip test
+    // is the same wire coverage minus the bindgen-type layer).
 
     // ── extract_host_state diagnostic surface ────────────────
 
