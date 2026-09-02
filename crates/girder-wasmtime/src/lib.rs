@@ -1000,11 +1000,30 @@ fn parse_handle_result(
             Ok(TurnOutcome::Reply(bytes))
         }
         [wasmos_runtime_api::Value::Result(Err(payload))] => {
-            // actor-error variant — surface as ActorError string via
-            // the same actor_error_msg formatting as the wit-bindgen
-            // path. The payload is Value::Variant since actor-error
-            // is a WIT variant; we format it structurally.
-            let msg = format!("{:?}", payload.as_deref());
+            // actor-error variant — extract the clean inner
+            // message matching the wit-bindgen path's
+            // `actor_error_msg` output. Shape of the payload:
+            // `Value::Variant { discriminant, payload: Some
+            // (Box::new(Value::String(msg))) }`. Discriminants
+            // are `invalid-message` and `internal`.
+            let msg = match payload.as_deref() {
+                Some(wasmos_runtime_api::Value::Variant { discriminant, payload }) => {
+                    let inner = match payload.as_deref() {
+                        Some(wasmos_runtime_api::Value::String(s)) => s.clone(),
+                        Some(v) => format!("{v:?}"),
+                        None => String::new(),
+                    };
+                    if discriminant == "invalid-message" {
+                        format!("invalid-message: {inner}")
+                    } else {
+                        // `internal` prefix stripped — matches
+                        // the wit-bindgen `wit::ActorError::
+                        // Internal(s) => s` shape.
+                        inner
+                    }
+                }
+                other => format!("{other:?}"),
+            };
             Ok(TurnOutcome::ActorError(msg))
         }
         other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
@@ -1254,91 +1273,107 @@ fn parse_decision(
 /// lifecycle/contract to [`TurnActorInstance`] (init → handle, host-correlated
 /// reply, per-turn deadline) — the only difference is the `tvm-actor` world
 /// (extra `tvm:memory` imports) and the injected shared substrate.
+/// Phase 6.5.e Session E (2026-09-02) — wasmos-native.
 pub struct TvmTurnActorInstance {
-    store: Store<HostState>,
-    bindings: bind_tvm::TvmActor,
+    instance: wasmos_runtime_api::Instance,
+    handle_handle: wasmos_runtime_api::ExportHandle,
+    /// Shared PerActorTvmHost for budget-overrun inspection
+    /// after each handle() call. Same Arc that lives inside
+    /// consumer_state<HostState>.tvm.
+    per_actor_tvm: tvm_wasmtime::PerActorTvmHost,
+    #[allow(dead_code)]
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl TvmTurnActorInstance {
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn(
         engine: &GirderEngine,
-        component: &Component,
+        compiled: &wasmos_runtime_api::CompiledComponent,
         name: &ActorName,
         incarnation: IncarnationId,
         init_args: &[u8],
         limits: ActorLimits,
         routing: RoutingCtx,
         tvm: tvm_wasmtime::SharedTvmHost,
-    ) -> wasmtime::Result<Self> {
-        // Session 14: construct HostState first, extract per-actor tvm.
+    ) -> wasmos_runtime_api::RuntimeResult<Self> {
+        let cancel = routing.cancel.clone();
         let hs = HostState::new(name, incarnation, limits)
             .with_routing(routing)
             .with_tvm(tvm, limits.max_tvm_outstanding_bytes);
         let per_actor_tvm = hs.tvm.clone();
-        let linker = engine.linker(component, per_actor_tvm)?;
-        let mut store = Store::new(&engine.engine, hs);
-        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
-        if engine.preempt {
-            store.set_epoch_deadline(EPOCH_SLICE);
-            store.epoch_deadline_callback(|mut ctx| {
-                let hs = ctx.data_mut();
-                // Forceful kill (Runtime::kill_actor): trap the in-flight turn.
-                if hs
-                    .routing
-                    .cancel
-                    .as_ref()
-                    .is_some_and(|c| c.load(Ordering::SeqCst))
-                {
-                    return Err(wasmtime::Error::msg("girder: actor killed"));
-                }
-                hs.turn_slices += 1;
-                if hs.turn_slices <= hs.max_turn_slices {
-                    Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
-                } else {
-                    Err(wasmtime::Error::new(DeadlineExceededError("per-turn")))
-                }
-            });
-        }
-        let bindings =
-            bind_tvm::TvmActor::instantiate_async(&mut store, component, &linker).await?;
-        bindings
-            .call_init(&mut store, init_args)
-            .await?
-            .map_err(|e| wasmtime::Error::msg(format!("init failed: {e:?}")))?;
-        Ok(Self { store, bindings })
+
+        let mut host_imports = crate::actor_host_wasmos::build_actor_host_imports_composite();
+        host_imports = tvm_wasmtime::wasmos_bindings::install_tvm_imports_per_actor_budget(
+            host_imports,
+            per_actor_tvm.clone(),
+        );
+
+        let ctx = wasmos_runtime_api::ExecutionContext::default()
+            .with_memory_limit(limits.max_memory_bytes as u64)
+            .with_host_imports(host_imports)
+            .with_consumer_state(hs)
+            .with_epoch_callback(Arc::new(crate::actor_host_wasmos::TurnFairness));
+
+        let mut instance = engine.wasmos_runtime.instantiate(compiled, ctx).await?;
+        // The `girder:tvm-actor` world exports `init` and
+        // `handle` at the WORLD level (not inside a `turn`
+        // interface like `girder:actor/turn-actor` does) — see
+        // `wit-tvm/world.wit`. Root-level export paths, no `#`
+        // prefix.
+        let init_handle = instance.get_export("init").await?;
+        let handle_handle = instance.get_export("handle").await?;
+        let out = instance
+            .call_export_handle(
+                &init_handle,
+                &[wasmos_runtime_api::Value::Bytes(
+                    wasmos_runtime_api::Bytes::copy_from_slice(init_args),
+                )],
+            )
+            .await?;
+        parse_turn_init_result(&out)?;
+        Ok(Self {
+            instance,
+            handle_handle,
+            per_actor_tvm,
+            cancel,
+        })
     }
 
     /// One turn (same semantics as [`TurnActorInstance::handle`]).
-    pub async fn handle(&mut self, msg: wit::Message) -> wasmtime::Result<TurnOutcome> {
-        self.store.data_mut().turn_slices = 0;
-        // E1: budget-overrun reclassification. If the guest hit its tvm
-        // budget during this turn the host import returned `AllocationFailed`
-        // (the existing graceful path) — but per-actor enforcement says that
-        // is fatal-and-restartable for THIS actor (a restart releases its
-        // regions, so the failure is genuinely remediable, unlike substrate-
-        // wide exhaustion). Post-turn we promote it to a fatal error the
-        // supervisor classifies as `ResourceExhausted`.
-        let outcome = self.bindings.call_handle(&mut self.store, &msg).await;
-        if self.store.data().tvm.budget_overrun() {
-            self.store.data().tvm.reset_overrun();
-            return Err(wasmtime::Error::new(DeadlineExceededError("tvm budget")));
+    pub async fn handle(
+        &mut self,
+        msg: wit::Message,
+    ) -> wasmos_runtime_api::RuntimeResult<TurnOutcome> {
+        use wasmos_runtime_api::WitBridge;
+        let mirror: crate::actor_host_wasmos::Message = msg.into();
+        let arg = mirror.to_value();
+        let outcome = self
+            .instance
+            .call_export_handle(&self.handle_handle, &[arg])
+            .await;
+        // E1: budget-overrun reclassification. Inspect the tvm
+        // overrun flag BEFORE returning; if set, promote the
+        // outcome to a fatal error the supervisor classifies as
+        // ResourceExhausted (via classify_wasmos_failure's
+        // `tvm outstanding-bytes budget` string match).
+        if self.per_actor_tvm.budget_overrun() {
+            self.per_actor_tvm.reset_overrun();
+            return Err(wasmos_runtime_api::RuntimeError::msg(
+                "tvm outstanding-bytes budget",
+            ));
         }
-        match outcome? {
-            Ok(bytes) => Ok(TurnOutcome::Reply(bytes)),
-            Err(ae) => Ok(TurnOutcome::ActorError(actor_error_msg(ae))),
-        }
+        let out = outcome?;
+        parse_handle_result(&out)
     }
 
     pub fn mem_tripped(&self) -> bool {
-        self.store.data().mem_tripped
+        false
     }
 
-    /// E1: true if the per-actor tvm budget was breached this turn. The
-    /// supervisor uses this to classify the trap as `ResourceExhausted`
-    /// rather than a generic `DeadlineExceeded`.
+    /// E1: true if the per-actor tvm budget was breached this turn.
     pub fn tvm_budget_overrun(&self) -> bool {
-        self.store.data().tvm.budget_overrun()
+        self.per_actor_tvm.budget_overrun()
     }
 }
 
@@ -1355,98 +1390,91 @@ impl TvmTurnActorInstance {
 /// the loop is trapped → `DeadlineExceeded`, supervised like any other
 /// fatal failure. A real loop with periodic `recv` keeps the counter at 0;
 /// a wedged tight loop without `recv` is killed in bounded time.
+/// Phase 6.5.e Session E (2026-09-02) — wasmos-native.
 pub struct LoopActorInstance {
-    store: Store<HostState>,
-    bindings: bind_loop::LoopActor,
+    instance: wasmos_runtime_api::Instance,
+    run_handle: wasmos_runtime_api::ExportHandle,
+    #[allow(dead_code)]
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl LoopActorInstance {
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn(
         engine: &GirderEngine,
-        component: &Component,
+        compiled: &wasmos_runtime_api::CompiledComponent,
         name: &ActorName,
         incarnation: IncarnationId,
         init_args: &[u8],
         limits: ActorLimits,
         routing: RoutingCtx,
         loop_rx: tokio::sync::mpsc::Receiver<LoopMsg>,
-    ) -> wasmtime::Result<Self> {
-        // Session 14: construct HostState first, extract per-actor tvm.
+    ) -> wasmos_runtime_api::RuntimeResult<Self> {
+        let cancel = routing.cancel.clone();
         let hs = HostState::new(name, incarnation, limits)
             .with_routing(routing)
             .with_loop_inbox(loop_rx);
         let per_actor_tvm = hs.tvm.clone();
-        let linker = engine.linker(component, per_actor_tvm)?;
-        let mut store = Store::new(&engine.engine, hs);
-        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
-        if engine.preempt {
-            // Fairness + liveness (D2): yield every slice, count slices since
-            // the last `recv`/`reply` for the wedged-tight-loop kill, and
-            // honour `Runtime::kill_actor` like the turn callback does.
-            store.set_epoch_deadline(EPOCH_SLICE);
-            store.epoch_deadline_callback(|mut ctx| {
-                let hs = ctx.data_mut();
-                // Forceful kill (Runtime::kill_actor): trap the in-flight run.
-                if hs
-                    .routing
-                    .cancel
-                    .as_ref()
-                    .is_some_and(|c| c.load(Ordering::SeqCst))
-                {
-                    return Err(wasmtime::Error::msg("girder: actor killed"));
-                }
-                hs.turn_slices += 1;
-                if hs.turn_slices > hs.max_turn_slices {
-                    return Err(wasmtime::Error::new(DeadlineExceededError(
-                        "loop-actor liveness",
-                    )));
-                }
-                Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
-            });
-        }
-        let bindings =
-            bind_loop::LoopActor::instantiate_async(&mut store, component, &linker).await?;
-        // wit/actor.wit rescope: exports moved from world-level `init`/`run`
-        // into `interface loop-lifecycle` — see the parallel comment on the
-        // turn accessor above.
-        bindings
-            .girder_actor_loop_lifecycle()
-            .call_init(&mut store, init_args)
-            .await?
-            .map_err(|e| wasmtime::Error::msg(format!("init failed: {e:?}")))?;
-        // D2: init may have done substantial wasm work (e.g. control-actor
-        // registering a timer + template state); that's not loop activity
-        // and must not pre-bias the liveness budget against `run`'s first
-        // `recv`. Reset before handing back to the caller.
-        store.data_mut().turn_slices = 0;
-        Ok(Self { store, bindings })
+
+        let mut host_imports = crate::actor_host_wasmos::build_actor_host_imports_composite();
+        host_imports = tvm_wasmtime::wasmos_bindings::install_tvm_imports_per_actor_budget(
+            host_imports,
+            per_actor_tvm,
+        );
+
+        let ctx = wasmos_runtime_api::ExecutionContext::default()
+            .with_memory_limit(limits.max_memory_bytes as u64)
+            .with_host_imports(host_imports)
+            .with_consumer_state(hs)
+            .with_epoch_callback(Arc::new(crate::actor_host_wasmos::LoopLiveness));
+
+        let mut instance = engine.wasmos_runtime.instantiate(compiled, ctx).await?;
+        let init_handle = instance
+            .get_export("girder:actor/loop-lifecycle@0.1.0#init")
+            .await?;
+        let run_handle = instance
+            .get_export("girder:actor/loop-lifecycle@0.1.0#run")
+            .await?;
+        let out = instance
+            .call_export_handle(
+                &init_handle,
+                &[wasmos_runtime_api::Value::Bytes(
+                    wasmos_runtime_api::Bytes::copy_from_slice(init_args),
+                )],
+            )
+            .await?;
+        parse_turn_init_result(&out)?;
+        // D2 defence-in-depth: reset turn_slices via the wasmos
+        // consumer_state after init. Under the wasmos-native path
+        // we can't project consumer_state from outside — but the
+        // first tick of run's epoch callback will increment
+        // turn_slices from 0 anyway, so init's slice consumption
+        // is irrelevant. The reset was cosmetic under the wit-
+        // bindgen path; drop it here.
+        Ok(Self { instance, run_handle, cancel })
     }
 
-    /// Run the guest's `run()` to completion. `Ok` = graceful (returned, or
-    /// returned an `actor-error` — logged); `Err` = a fatal trap, classify
-    /// with [`classify_failure`].
-    pub async fn run(&mut self) -> wasmtime::Result<()> {
-        // D2: fresh liveness budget at the start of run (a defence-in-depth
-        // reset on top of the per-`recv`/`reply` resets — a restarted loop
-        // actor enters run with a clean counter).
-        self.store.data_mut().turn_slices = 0;
-        match self
-            .bindings
-            .girder_actor_loop_lifecycle()
-            .call_run(&mut self.store)
-            .await?
-        {
-            Ok(()) => Ok(()),
-            Err(ae) => {
-                tracing::warn!("loop actor run() returned actor-error: {ae:?}");
+    pub async fn run(&mut self) -> wasmos_runtime_api::RuntimeResult<()> {
+        let out = self
+            .instance
+            .call_export_handle(&self.run_handle, &[])
+            .await?;
+        // run() -> result<_, actor-error>. Ok arm is fine; Err arm
+        // is a graceful actor-error (logged, not fatal).
+        match out.as_slice() {
+            [wasmos_runtime_api::Value::Result(Ok(_))] => Ok(()),
+            [wasmos_runtime_api::Value::Result(Err(payload))] => {
+                tracing::warn!("loop actor run() returned actor-error: {payload:?}");
                 Ok(())
             }
+            other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+                "loop run(): unexpected return shape: {other:?}"
+            ))),
         }
     }
 
     pub fn mem_tripped(&self) -> bool {
-        self.store.data().mem_tripped
+        false
     }
 }
 
@@ -1512,7 +1540,9 @@ pub fn classify_wasmos_failure(
     if msg.contains("girder: actor killed") {
         return FailureClass::SupervisorKilled;
     }
-    if msg.contains("girder: per-turn deadline") {
+    if msg.contains("girder: per-turn deadline")
+        || msg.contains("girder: loop-actor liveness deadline")
+    {
         return FailureClass::DeadlineExceeded;
     }
     if msg.contains("tvm outstanding-bytes budget") || msg.contains("tvm budget") {

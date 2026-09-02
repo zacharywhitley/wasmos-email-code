@@ -665,6 +665,56 @@ pub fn build_actor_host_imports_composite() -> wasmos_runtime_api::HostImports {
 /// DESIGN doc). Reads `&mut HostState` via
 /// `ctx.consumer_state`; every field it touches is inside
 /// HostState.
+/// Session E (2026-09-02) — loop-actor liveness callback.
+/// Same shape as [`TurnFairness`] but treats `turn_slices` as a
+/// *liveness budget* (slices since the last visit through
+/// `recv`/`reply` — the canonical progress signal). Yields every
+/// slice for fairness; traps if too many slices elapse without
+/// progress (`turn_slices > max_turn_slices`).
+///
+/// The `recv`/`reply` handlers reset `turn_slices = 0` on each
+/// visit (see `crate::actor_host_wasmos::ActorHostWasmos::recv`
+/// and `::reply`) — a real loop with periodic message pumping
+/// keeps the counter at 0; a wedged tight loop without `recv`
+/// gets killed in bounded time.
+pub struct LoopLiveness;
+
+impl wasmos_runtime_api::EpochCallback for LoopLiveness {
+    fn on_tick(
+        &self,
+        consumer_state: Option<&mut (dyn std::any::Any + Send)>,
+    ) -> RuntimeResult<wasmos_runtime_api::EpochDecision> {
+        let hs = consumer_state
+            .and_then(|s| s.downcast_mut::<HostState>())
+            .ok_or_else(|| {
+                RuntimeError::msg(
+                    "LoopLiveness: no HostState in ctx.consumer_state — the wasmos-native \
+                     LoopActorInstance flow must pass HostState via \
+                     ExecutionContext::with_consumer_state(...)",
+                )
+            })?;
+        if hs
+            .routing
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+        {
+            return Ok(wasmos_runtime_api::EpochDecision::Trap(
+                "girder: actor killed".into(),
+            ));
+        }
+        hs.turn_slices += 1;
+        if hs.turn_slices > hs.max_turn_slices {
+            return Ok(wasmos_runtime_api::EpochDecision::Trap(
+                "girder: loop-actor liveness deadline".into(),
+            ));
+        }
+        Ok(wasmos_runtime_api::EpochDecision::YieldAndUpdate(
+            crate::EPOCH_SLICE,
+        ))
+    }
+}
+
 pub struct TurnFairness;
 
 impl wasmos_runtime_api::EpochCallback for TurnFairness {

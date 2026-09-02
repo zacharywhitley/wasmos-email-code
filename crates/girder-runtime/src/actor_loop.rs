@@ -66,7 +66,7 @@ pub async fn run_incarnation(
         ExecMode::Loop => {
             run_loop(
                 engine,
-                component,
+                compiled,
                 name,
                 incarnation,
                 init_args,
@@ -79,7 +79,7 @@ pub async fn run_incarnation(
         ExecMode::Tvm => {
             run_tvm(
                 engine,
-                component,
+                compiled,
                 name,
                 incarnation,
                 init_args,
@@ -159,7 +159,7 @@ async fn run_turn(
 #[allow(clippy::too_many_arguments)]
 async fn run_tvm(
     engine: &GirderEngine,
-    component: &Component,
+    compiled: &wasmos_runtime_api::CompiledComponent,
     name: &ActorName,
     incarnation: IncarnationId,
     init_args: &[u8],
@@ -168,21 +168,16 @@ async fn run_tvm(
     tvm: SharedTvmHost,
     mut inbox: MailboxReceiver,
 ) -> Termination {
+    // Phase 6.5.e Session E (2026-09-02): TvmTurnActorInstance
+    // migrated to wasmos-native path.
     let mut instance = match TvmTurnActorInstance::spawn(
-        engine,
-        component,
-        name,
-        incarnation,
-        init_args,
-        limits,
-        routing,
-        tvm,
+        engine, compiled, name, incarnation, init_args, limits, routing, tvm,
     )
     .await
     {
         Ok(i) => i,
         Err(e) => {
-            let class = classify_failure(&e, false);
+            let class = girder_wasmtime::classify_wasmos_failure(&e, false);
             tracing::error!(actor = %name, "tvm spawn/init failed: {e:#}");
             return Termination::Failed(class);
         }
@@ -206,7 +201,7 @@ async fn run_tvm(
                 }
             }
             Err(e) => {
-                let class = classify_failure(&e, instance.mem_tripped());
+                let class = girder_wasmtime::classify_wasmos_failure(&e, instance.mem_tripped());
                 if let Some(reply) = reply {
                     let _ = reply.send(Err(CallError::CalleeFailed(format!("{class}"))));
                 }
@@ -221,7 +216,7 @@ async fn run_tvm(
 #[allow(clippy::too_many_arguments)]
 async fn run_loop(
     engine: &GirderEngine,
-    component: &Component,
+    compiled: &wasmos_runtime_api::CompiledComponent,
     name: &ActorName,
     incarnation: IncarnationId,
     init_args: &[u8],
@@ -229,27 +224,17 @@ async fn run_loop(
     routing: RoutingCtx,
     mut inbox: MailboxReceiver,
 ) -> Termination {
-    // Bridge the real mailbox into the guest-facing loop inbox. The bridge
-    // runs concurrently with `run()` under `select!`: when `run()` ends we
-    // drop the bridge (stops, mailbox receiver dropped); when the bridge ends
-    // (mailbox closed → shutdown/restart) we cancel `run()` — the graceful
-    // loop-actor termination (`recv`'s `-> message` cannot signal "closed").
+    // Phase 6.5.e Session E (2026-09-02): LoopActorInstance
+    // migrated to wasmos-native path.
     let (loop_tx, loop_rx) = tokio::sync::mpsc::channel::<LoopMsg>(64);
     let mut inst = match LoopActorInstance::spawn(
-        engine,
-        component,
-        name,
-        incarnation,
-        init_args,
-        limits,
-        routing,
-        loop_rx,
+        engine, compiled, name, incarnation, init_args, limits, routing, loop_rx,
     )
     .await
     {
         Ok(i) => i,
         Err(e) => {
-            let class = classify_failure(&e, false);
+            let class = girder_wasmtime::classify_wasmos_failure(&e, false);
             tracing::error!(actor = %name, "loop spawn/init failed: {e:#}");
             return Termination::Failed(class);
         }
@@ -270,7 +255,7 @@ async fn run_loop(
         r = inst.run() => match r {
             Ok(()) => Termination::Completed,
             Err(e) => {
-                let class = classify_failure(&e, inst.mem_tripped());
+                let class = girder_wasmtime::classify_wasmos_failure(&e, inst.mem_tripped());
                 tracing::warn!(actor = %name, ?incarnation, "loop fatal: {class}");
                 Termination::Failed(class)
             }
