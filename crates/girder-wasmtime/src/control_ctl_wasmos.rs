@@ -46,7 +46,8 @@
 use std::sync::{Arc, Mutex};
 
 use wasmos_runtime_api::{
-    host_iface, HostCallContext, RuntimeError, RuntimeResult, SyncHostCall,
+    host_iface, HostCallContext, HostImports, RuntimeError, RuntimeResult, SyncHostCall, WitEnum,
+    WitRecord,
 };
 use wasmtime::component::{Component, Linker};
 
@@ -187,6 +188,86 @@ pub fn install_control_ctl_imports<S: Send + 'static>(
         "girder:host/ctl@0.1.0",
         host,
     )
+}
+
+// ── Session 4 (2026-09-02) — wasmos-native HostImports composite
+// for the pure-wasmos actor instantiation path. Used by
+// `ControlActorInstance::spawn` after the guest-side migration
+// off the wit-bindgen `bind_control::Control::instantiate_async`
+// path. `install_control_ctl_imports` above stays around for any
+// caller that still owns a wasmtime `Linker<S>` (none today after
+// Session 4's control-actor migration, but the sync_bridge wire is
+// cheap to keep as an alternate install surface if a future
+// consumer surfaces the need). ───────────────────────────────────
+
+/// Build a wasmos [`HostImports`] composite carrying the
+/// `girder:host/ctl@0.1.0` interface handler + timer slot. Sibling
+/// of [`install_control_ctl_imports`] but produces a
+/// [`HostImports`] instead of wiring into a `wasmtime::Linker`,
+/// making it the right shape for the pure-wasmos actor
+/// instantiation path (Session 4).
+pub fn build_control_ctl_host_imports(
+    driver: Arc<dyn ControlDriver>,
+    timer_slot: Arc<Mutex<Option<u32>>>,
+) -> HostImports {
+    HostImports::new().register_sync(
+        "girder:host/ctl@0.1.0",
+        ControlCtlHost::new(driver, timer_slot),
+    )
+}
+
+// ── Session 4 mirror types for the control-lifecycle GUEST
+// exports. `bind_control` used to hand us these via bindgen; the
+// wasmos-native path constructs / parses them through WitBridge. ─
+
+/// Mirror of `bind_control::girder::control::types::FailureClass`
+/// — WIT enum arm the control-actor branches on.
+#[derive(Debug, Clone, Copy, WitEnum, PartialEq)]
+pub enum WitFailureClass {
+    Trap,
+    ResourceExhausted,
+    DeadlineExceeded,
+    SupervisorKilled,
+}
+
+impl From<&girder_core::FailureClass> for WitFailureClass {
+    fn from(f: &girder_core::FailureClass) -> Self {
+        match f {
+            girder_core::FailureClass::Trap(_) => Self::Trap,
+            girder_core::FailureClass::ResourceExhausted(_) => Self::ResourceExhausted,
+            girder_core::FailureClass::DeadlineExceeded => Self::DeadlineExceeded,
+            girder_core::FailureClass::SupervisorKilled => Self::SupervisorKilled,
+        }
+    }
+}
+
+/// Mirror of `bind_control::girder::control::types::Decision` —
+/// what the wasm control-actor returns from `on-child-exit`. Maps
+/// 1:1 to [`crate::ControlDecision`] (the public API-shape) via
+/// [`ControlDecision::from`].
+#[derive(Debug, Clone, Copy, WitEnum, PartialEq)]
+pub enum WitDecision {
+    Restart,
+    Escalate,
+}
+
+impl From<WitDecision> for crate::ControlDecision {
+    fn from(d: WitDecision) -> Self {
+        match d {
+            WitDecision::Restart => Self::Restart,
+            WitDecision::Escalate => Self::Escalate,
+        }
+    }
+}
+
+/// Mirror of `bind_control::girder::control::types::ChildExit` —
+/// the record passed to `on-child-exit`. Constructed host-side and
+/// lowered through WitBridge.
+#[derive(Debug, Clone, WitRecord, PartialEq)]
+pub struct ChildExit {
+    pub name: String,
+    pub failure: WitFailureClass,
+    pub restarts: u32,
 }
 
 // ── Standalone handler unit tests ──────────────────────────────

@@ -1185,7 +1185,18 @@ impl Runtime {
     /// If the actor requested a cadence via `host.set-timer` (#2f), the runtime
     /// drives its `tick` on that interval. Single-node, control-plane-only.
     pub async fn set_control_actor(&self, path: &str, init_args: &[u8]) -> wasmtime::Result<()> {
-        let component = self.engine.load_component(path)?;
+        // ADR-0029 Phase 6.5.e Session 4 (2026-09-02): the control-
+        // actor runs on the wasmos-native path (`ControlActorInstance`
+        // migrated to `wasmos_runtime_api::Instance` +
+        // `Instance::call_export`). Load through the wasmos-side
+        // compile cache; the wasmtime-side `load_component` is still
+        // used by the other actor flavors (turn/loop/tvm) whose
+        // migrations land in Sessions 5-6.
+        let compiled = self
+            .engine
+            .load_component_wasmos(path)
+            .await
+            .map_err(|e| wasmtime::Error::msg(format!("load_component_wasmos: {e}")))?;
         let driver: Arc<dyn girder_wasmtime::ControlDriver> = Arc::new(RuntimeDriver {
             registry: self.registry.clone(),
             spawn_ctx: self.spawn_ctx(),
@@ -1196,11 +1207,12 @@ impl Runtime {
         });
         let inst = girder_wasmtime::ControlActorInstance::spawn(
             &self.engine,
-            &component,
+            &compiled,
             init_args,
             driver,
         )
-        .await?;
+        .await
+        .map_err(|e| wasmtime::Error::msg(format!("ControlActorInstance::spawn: {e}")))?;
         // #2f: honor a proactive timer the control-actor requested during init.
         let timer_ms = inst.requested_timer();
         let handle = Arc::new(tokio::sync::Mutex::new(inst));

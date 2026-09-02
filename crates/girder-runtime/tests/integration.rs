@@ -1741,13 +1741,16 @@ impl girder_wasmtime::ControlDriver for NoopDriver {
 async fn c12_control_actor_decides() {
     ensure_fixtures();
     let engine = GirderEngine::new().unwrap();
-    let component = engine
-        .load_component(&wasm("control-actor", "control_actor"))
+    // Phase 6.5.e Session 4: control-actor runs on wasmos-native
+    // path; load through load_component_wasmos.
+    let compiled = engine
+        .load_component_wasmos(&wasm("control-actor", "control_actor"))
+        .await
         .unwrap();
     // Policy limit = 2 (set through `init`, not baked host-side).
     let mut ctrl = ControlActorInstance::spawn(
         &engine,
-        &component,
+        &compiled,
         b"limit=2",
         std::sync::Arc::new(NoopDriver),
     )

@@ -76,19 +76,16 @@ pub mod bind_tvm {
     });
 }
 
-/// S12: generated bindings for `wit-control/`, world `control` — the
-/// supervision-**policy** component the supervisor consults (D5), which since
-/// #2b also *imports* `girder:host/ctl` to drive mechanism (one-for-all). The
-/// exports run async (fiber); the host import is **sync** (it just calls a
-/// fast, non-blocking registry primitive via the [`ControlDriver`]).
-pub mod bind_control {
-    wasmtime::component::bindgen!({
-        world: "control",
-        path: "../../wit-control",
-        exports: { default: async },
-        require_store_data_send: true,
-    });
-}
+// Phase 6.5.e Session 4 (2026-09-02): the `pub mod bind_control`
+// wit-bindgen block that used to live here retired entirely.
+// `ControlActorInstance` now runs on the wasmos-native path
+// (`GirderEngine::wasmos_runtime` + `load_component_wasmos` +
+// `Instance::call_export_handle`); see `control_ctl_wasmos` for
+// the mirror types replacing the bindgen-generated Decision /
+// ChildExit / FailureClass, and the `ControlActorInstance::spawn`
+// impl for the new wasmos dispatch flow. First of four bindgen!
+// blocks retired; Sessions 5-6 retire the remaining three
+// (turn-actor, loop-actor, tvm-actor).
 
 /// T1: re-exported so `girder-runtime` (which depends on this crate, not
 /// tvm-wasmtime directly) can own/clone the shared substrate.
@@ -503,6 +500,25 @@ pub struct GirderEngine {
     preempt: bool,
     /// Kept solely so the epoch thread is stopped + joined on last-clone drop.
     _ticker: Option<Arc<Ticker>>,
+    /// ADR-0029 Phase 6.5.e Session 4 (2026-09-02) — wasmos-native
+    /// Runtime for actor flavors migrated off wit-bindgen instance
+    /// dispatch. Currently only ControlActorInstance uses this;
+    /// Sessions 5-7 migrate the other actor types and the wasmtime
+    /// `engine` field above eventually retires. Uses a separate
+    /// `WasmtimeV48Runtime` (its own wasmtime::Engine under the
+    /// hood) — wasmos's Runtime abstraction owns its engine and
+    /// can't share girder's tuned one. That's fine for the control-
+    /// actor (cold-path trusted policy, no need for epoch preemption
+    /// or the perf tunings) and each subsequent migrated actor
+    /// gets an interim two-engine window until the whole set is
+    /// on wasmos.
+    wasmos_runtime: Arc<dyn wasmos_runtime_api::Runtime>,
+    /// Compile-once cache for wasmos-side components — path-keyed
+    /// mirror of the `components` cache above. Only populated by
+    /// `load_component_wasmos`; a component loaded by both paths
+    /// gets compiled twice (once per engine) which is the intended
+    /// interim cost.
+    wasmos_components: Arc<Mutex<HashMap<String, wasmos_runtime_api::CompiledComponent>>>,
 }
 
 impl GirderEngine {
@@ -626,12 +642,30 @@ impl GirderEngine {
             None
         };
 
+        // Phase 6.5.e Session 4: construct the wasmos-native
+        // Runtime alongside the tuned wasmtime::Engine. Default
+        // RuntimeConfig — the control-actor (only current wasmos-
+        // native consumer) is cold-path trusted policy code that
+        // doesn't need girder's epoch/perf tunings. Later sessions
+        // migrate more actor flavors and eventually the wasmtime
+        // engine retires.
+        let wasmos_runtime: Arc<dyn wasmos_runtime_api::Runtime> = Arc::new(
+            wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime::new(
+                wasmos_runtime_api::RuntimeConfig::default(),
+            )
+            .map_err(|e| {
+                wasmtime::Error::msg(format!("WasmtimeV48Runtime construction: {e}"))
+            })?,
+        );
+
         Ok(Self {
             engine,
             components: Arc::new(Mutex::new(HashMap::new())),
             modules: Arc::new(Mutex::new(HashMap::new())),
             preempt,
             _ticker: ticker,
+            wasmos_runtime,
+            wasmos_components: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -664,6 +698,52 @@ impl GirderEngine {
             .unwrap()
             .insert(path.to_string(), c.clone());
         Ok(c)
+    }
+
+    /// ADR-0029 Phase 6.5.e Session 4 — wasmos-side compile-once
+    /// cache mirror. Loads the component bytes from `path`, compiles
+    /// via the wasmos-native Runtime, and caches the resulting
+    /// [`CompiledComponent`]. Callers who consume this hand the
+    /// handle to `wasmos-native` actor instance types (starting with
+    /// [`ControlActorInstance`] this session). A component that must
+    /// be loaded by BOTH the wit-bindgen and wasmos paths gets
+    /// compiled twice (one per engine) — the intended interim cost
+    /// until Sessions 5-7 migrate more actor flavors.
+    pub async fn load_component_wasmos(
+        &self,
+        path: &str,
+    ) -> wasmos_runtime_api::RuntimeResult<wasmos_runtime_api::CompiledComponent> {
+        if let Some(c) = self.wasmos_components.lock().unwrap().get(path) {
+            return Ok(c.clone());
+        }
+        let bytes = std::fs::read(path).map_err(|e| {
+            wasmos_runtime_api::RuntimeError::msg(format!(
+                "load_component_wasmos: read {path:?}: {e}"
+            ))
+        })?;
+        let compiled = self
+            .wasmos_runtime
+            .compile_component(
+                wasmos_runtime_api::ComponentSource::Bytes {
+                    bytes: wasmos_runtime_api::Bytes::from(bytes),
+                    name: Some(path.to_string()),
+                },
+                wasmos_runtime_api::CompileOptions::default(),
+            )
+            .await?;
+        self.wasmos_components
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), compiled.clone());
+        Ok(compiled)
+    }
+
+    /// Borrow the wasmos-native Runtime this engine wraps. Consumers
+    /// (`ControlActorInstance` today, more actor types in Sessions
+    /// 5-7) reach through this to `instantiate` compiled components
+    /// against a wasmos [`ExecutionContext`].
+    pub fn wasmos_runtime(&self) -> &Arc<dyn wasmos_runtime_api::Runtime> {
+        &self.wasmos_runtime
     }
 
     fn linker(
@@ -844,14 +924,11 @@ pub enum ControlDecision {
     Escalate,
 }
 
-impl From<bind_control::girder::control::types::Decision> for ControlDecision {
-    fn from(d: bind_control::girder::control::types::Decision) -> Self {
-        match d {
-            bind_control::girder::control::types::Decision::Restart => ControlDecision::Restart,
-            bind_control::girder::control::types::Decision::Escalate => ControlDecision::Escalate,
-        }
-    }
-}
+// Phase 6.5.e Session 4: `From<bind_control::...::Decision> for
+// ControlDecision` retired here — the bindgen source type no
+// longer exists. The replacement is
+// `From<control_ctl_wasmos::WitDecision> for ControlDecision`
+// in the control_ctl_wasmos module.
 
 /// S12 #2b: how a [`ControlActorInstance`] drives supervision mechanism when
 /// the wasm control-actor calls `girder:host/ctl` (e.g. one-for-all: restart a
@@ -881,30 +958,40 @@ pub trait ControlDriver: Send + Sync {
 /// (`girder:host/ctl`), routed to the runtime via the [`ControlDriver`]. See
 /// docs/S12-control-plane-as-wasm-actor.md.
 ///
-/// # Phase 6.5.e Session 1 (2026-09-02) — HOST-side wasmos migration
+/// # Phase 6.5.e Session 4 (2026-09-02) — GUEST-side wasmos migration
 ///
-/// The `girder:host/ctl@0.1.0` interface the control-actor imports now
-/// installs through [`control_ctl_wasmos::install_control_ctl_imports`]
-/// (wasmos `#[host_iface(sync)]` + v48 `sync_bridge`) rather than the
-/// wit-bindgen `bind_control::girder::host::ctl::add_to_linker` path.
-/// Store data changes from `ControlHostState` (deleted) to `()`: the
-/// handler captures the driver + timer slot directly, and the runtime
-/// reads the requested timer through a shared `Arc<Mutex<Option<u32>>>`
-/// held on the instance rather than through `store.data()`.
+/// Both the HOST-side (Session 1) and GUEST-side dispatch now run
+/// entirely through wasmos primitives. Fields:
 ///
-/// The GUEST-side exports (`init` / `on-child-exit` / `tick`) still
-/// dispatch through `bind_control::Control::instantiate_async` +
-/// `call_init` / `call_on_child_exit` / `call_tick` — a follow-up
-/// session migrates the export side to
-/// `wasmos_runtime_api::Runtime::instantiate` +
-/// `Instance::call_export`.
+/// - `instance` — the wasmos [`Instance`](wasmos_runtime_api::Instance)
+///   produced by `runtime.instantiate(compiled, ExecutionContext {
+///   host_imports: build_control_ctl_host_imports(driver, timer),
+///   ..default })`. Owns the underlying wasmtime store internally.
+/// - `on_child_exit_handle` + `tick_handle` — export handles cached
+///   at spawn time so per-call dispatch skips the export lookup.
+/// - `timer_slot` — same Arc<Mutex<Option<u32>>> shared with the
+///   `girder:host/ctl` handler and read back via
+///   [`Self::requested_timer`].
+///
+/// The wit-bindgen `bind_control::Control::instantiate_async` +
+/// `call_init` / `call_on_child_exit` / `call_tick` chain is
+/// entirely retired; the `pub mod bind_control` block was deleted
+/// with this session.
+///
+/// # Two-engine window
+///
+/// The GirderEngine currently holds both a tuned `wasmtime::Engine`
+/// (used by turn/loop/tvm actor flavors) and a wasmos-native
+/// `WasmtimeV48Runtime` (used by this ControlActorInstance).
+/// Components loaded by both paths compile twice (once per engine).
+/// Sessions 5-7 migrate the other actor flavors to wasmos, at which
+/// point the wasmtime engine field on GirderEngine retires.
 pub struct ControlActorInstance {
-    store: Store<()>,
-    bindings: bind_control::Control,
+    instance: wasmos_runtime_api::Instance,
+    on_child_exit_handle: wasmos_runtime_api::ExportHandle,
+    tick_handle: wasmos_runtime_api::ExportHandle,
     /// #2f timer slot — captured at `spawn` time, shared with the
-    /// wasmos-native `ControlCtlHost` handler. The handler writes
-    /// on `host.set-timer`; the runtime reads via
-    /// [`Self::requested_timer`] after `spawn` returns.
+    /// wasmos-native `ControlCtlHost` handler.
     timer_slot: Arc<Mutex<Option<u32>>>,
 }
 
@@ -912,44 +999,55 @@ impl ControlActorInstance {
     /// Instantiate + run `init` once (policy configuration; empty args = the
     /// policy's built-in defaults). `driver` backs the `girder:host/ctl`
     /// imports the control-actor may call.
+    ///
+    /// Post-Session-4 signature: takes a wasmos [`CompiledComponent`]
+    /// (from [`GirderEngine::load_component_wasmos`]) rather than a
+    /// `wasmtime::component::Component` — the whole instantiation
+    /// runs on the wasmos-native path.
     pub async fn spawn(
         engine: &GirderEngine,
-        component: &Component,
+        compiled: &wasmos_runtime_api::CompiledComponent,
         init_args: &[u8],
         driver: Arc<dyn ControlDriver>,
-    ) -> wasmtime::Result<Self> {
-        let mut linker: Linker<()> = Linker::new(&engine.engine);
+    ) -> wasmos_runtime_api::RuntimeResult<Self> {
         let timer_slot = Arc::new(Mutex::new(None));
-        crate::control_ctl_wasmos::install_control_ctl_imports(
-            &engine.engine,
-            &mut linker,
-            component,
-            driver,
-            Arc::clone(&timer_slot),
-        )
-        .map_err(|e| wasmtime::Error::msg(format!("install_control_ctl_imports: {e}")))?;
-        let mut store = Store::new(&engine.engine, ());
-        // The engine has epoch preemption on, so every store starts at
-        // deadline 0 and would trap immediately. The control-actor is trusted,
-        // tiny, cold-path policy code — we do *not* deadline-kill it; it simply
-        // yields to Tokio on each epoch tick and runs to completion.
-        if engine.preempt {
-            store.set_epoch_deadline(EPOCH_SLICE);
-            store.epoch_deadline_async_yield_and_update(EPOCH_SLICE);
-        }
-        let bindings =
-            bind_control::Control::instantiate_async(&mut store, component, &linker).await?;
-        // wit-control/control.wit rescope: exports moved from world-level
-        // `init`/`on-child-exit`/`tick` into `interface control-lifecycle` —
-        // see the parallel comment on the turn accessor above.
-        bindings
-            .girder_control_control_lifecycle()
-            .call_init(&mut store, init_args)
-            .await?
-            .map_err(|e| wasmtime::Error::msg(format!("control init failed: {e}")))?;
+        let ctx = wasmos_runtime_api::ExecutionContext {
+            host_imports: crate::control_ctl_wasmos::build_control_ctl_host_imports(
+                driver,
+                Arc::clone(&timer_slot),
+            ),
+            ..wasmos_runtime_api::ExecutionContext::default()
+        };
+        let mut instance = engine.wasmos_runtime.instantiate(compiled, ctx).await?;
+
+        // Cache export handles for the on-child-exit / tick methods.
+        // Naming convention: `<interface>#<method>` — wasmos's
+        // ExportHandle resolves against the guest's exported
+        // interface. The control-actor's exports live on
+        // `girder:control/control-lifecycle`.
+        let init_handle = instance
+            .get_export("girder:control/control-lifecycle@0.1.0#init")
+            .await?;
+        let on_child_exit_handle = instance
+            .get_export("girder:control/control-lifecycle@0.1.0#on-child-exit")
+            .await?;
+        let tick_handle = instance
+            .get_export("girder:control/control-lifecycle@0.1.0#tick")
+            .await?;
+
+        // init(args: list<u8>) -> result<_, string>
+        let init_arg = wasmos_runtime_api::Value::Bytes(
+            wasmos_runtime_api::Bytes::copy_from_slice(init_args),
+        );
+        let init_out = instance
+            .call_export_handle(&init_handle, &[init_arg])
+            .await?;
+        parse_init_result(&init_out)?;
+
         Ok(Self {
-            store,
-            bindings,
+            instance,
+            on_child_exit_handle,
+            tick_handle,
             timer_slot,
         })
     }
@@ -962,38 +1060,26 @@ impl ControlActorInstance {
         name: &str,
         failure: &FailureClass,
         restarts: u32,
-    ) -> wasmtime::Result<ControlDecision> {
-        use bind_control::girder::control::types as ct;
-        let failure = match failure {
-            FailureClass::Trap(_) => ct::FailureClass::Trap,
-            FailureClass::ResourceExhausted(_) => ct::FailureClass::ResourceExhausted,
-            FailureClass::DeadlineExceeded => ct::FailureClass::DeadlineExceeded,
-            FailureClass::SupervisorKilled => ct::FailureClass::SupervisorKilled,
-        };
-        let exit = ct::ChildExit {
+    ) -> wasmos_runtime_api::RuntimeResult<ControlDecision> {
+        use wasmos_runtime_api::WitBridge as _;
+        let exit = crate::control_ctl_wasmos::ChildExit {
             name: name.to_string(),
-            failure,
+            failure: crate::control_ctl_wasmos::WitFailureClass::from(failure),
             restarts,
         };
-        let d = self
-            .bindings
-            .girder_control_control_lifecycle()
-            .call_on_child_exit(&mut self.store, &exit)
+        let arg = exit.to_value();
+        let out = self
+            .instance
+            .call_export_handle(&self.on_child_exit_handle, &[arg])
             .await?;
-        Ok(d.into())
+        let decision = parse_decision(&out)?;
+        Ok(decision.into())
     }
 
     /// #2f: the proactive-timer interval the control-actor requested via
     /// `host.set-timer` during `init` (`None` = no timer). The runtime reads
     /// this after instantiation to decide whether to drive [`tick`](Self::tick).
-    ///
-    /// Post-6.5.e Session 1: reads from the shared timer slot the
-    /// wasmos-native `ControlCtlHost` handler writes to (moved off
-    /// `store.data().requested_timer_ms` — the store data is now `()`).
     pub fn requested_timer(&self) -> Option<u32> {
-        // Poisoned mutex would mean a `set-timer` handler panicked;
-        // fall back to None rather than propagate — the runtime just
-        // won't schedule a tick, which is the safe/no-op path.
         self.timer_slot
             .lock()
             .map(|slot| *slot)
@@ -1003,11 +1089,52 @@ impl ControlActorInstance {
     /// #2f: drive one proactive sweep — the host calls this on the requested
     /// cadence. The control-actor may call `girder:host/ctl` (is-up / restart /
     /// stop) to do scheduled supervision, independent of any failure.
-    pub async fn tick(&mut self) -> wasmtime::Result<()> {
-        self.bindings
-            .girder_control_control_lifecycle()
-            .call_tick(&mut self.store)
-            .await
+    pub async fn tick(&mut self) -> wasmos_runtime_api::RuntimeResult<()> {
+        // tick() -> () — no args, empty return.
+        let _ = self
+            .instance
+            .call_export_handle(&self.tick_handle, &[])
+            .await?;
+        Ok(())
+    }
+}
+
+// ── Session 4 helpers: parse wasmos Value returns from the two
+//    control-lifecycle export methods that carry structured data.
+
+/// Parse `result<_, string>` return of `init` — Ok arm is empty,
+/// Err arm carries a String.
+fn parse_init_result(vals: &[wasmos_runtime_api::Value]) -> wasmos_runtime_api::RuntimeResult<()> {
+    match vals {
+        [wasmos_runtime_api::Value::Result(Ok(_))] => Ok(()),
+        [wasmos_runtime_api::Value::Result(Err(payload))] => {
+            let msg = match payload.as_deref() {
+                Some(wasmos_runtime_api::Value::String(s)) => s.clone(),
+                other => format!("unexpected err payload shape: {other:?}"),
+            };
+            Err(wasmos_runtime_api::RuntimeError::msg(format!(
+                "control init failed: {msg}"
+            )))
+        }
+        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+            "control init: unexpected return shape: {other:?}"
+        ))),
+    }
+}
+
+/// Parse `decision` return of `on-child-exit` — the raw wasmos
+/// Value from a `WitEnum` derive lowers to `Value::Enum("restart" |
+/// "escalate")`. `WitDecision::from_value` handles the lift.
+fn parse_decision(
+    vals: &[wasmos_runtime_api::Value],
+) -> wasmos_runtime_api::RuntimeResult<crate::control_ctl_wasmos::WitDecision> {
+    use wasmos_runtime_api::WitBridge as _;
+    match vals {
+        [v] => crate::control_ctl_wasmos::WitDecision::from_value(v.clone()),
+        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+            "on-child-exit: expected 1 return value, got {}",
+            other.len()
+        ))),
     }
 }
 
