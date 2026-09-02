@@ -103,6 +103,12 @@ pub(crate) struct AdapterHostState {
     /// Phase 6.10 D1 Session 2 — cooperative-preemption handler
     /// cell. See v48's identical field for the design rationale.
     pub(crate) preemption_slot: Option<crate::preemption::PreemptionCell>,
+
+    /// ADR-0029 Phase 6.5.e Session 5 (2026-09-02) — consumer-
+    /// supplied per-instance state. Mirror of v48's identical
+    /// field; see v48/src/host_state.rs for the full docstring
+    /// and the API contract on the wasmos-runtime-api side.
+    pub(crate) consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
 }
 
 impl AdapterHostState {
@@ -113,6 +119,7 @@ impl AdapterHostState {
     pub(crate) fn build(
         env: Option<&WasiEnvironment>,
         limits: ExecutionLimits,
+        consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
     ) -> RuntimeResult<Self> {
         let wasi = match env {
             None => WasiCtxBuilder::new().build(),
@@ -131,6 +138,7 @@ impl AdapterHostState {
             streams: HashMap::new(),
             host_resource_types: HashMap::new(),
             preemption_slot: None,
+            consumer_state,
         })
     }
 

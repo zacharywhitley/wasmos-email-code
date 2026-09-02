@@ -434,7 +434,7 @@ impl Runtime for WasmtimeV48Runtime {
     async fn instantiate(
         &self,
         component: &CompiledComponent,
-        context: ExecutionContext,
+        mut context: ExecutionContext,
     ) -> RuntimeResult<Instance> {
         // Recover the concrete wasmtime component from the opaque
         // handle. The opaque design (see component.rs +
@@ -459,8 +459,11 @@ impl Runtime for WasmtimeV48Runtime {
 
         // Build per-instance host state from the portable WASI
         // description + effective limits.
-        let mut host_state =
-            AdapterHostState::build(context.wasi.as_ref(), effective_limits.clone())?;
+        let mut host_state = AdapterHostState::build(
+            context.wasi.as_ref(),
+            effective_limits.clone(),
+            context.consumer_state.take(),
+        )?;
 
         // Build a per-instance linker. Wire wasi:cli / filesystem /
         // clocks / random / sockets / io / http via wasmtime-wasi's

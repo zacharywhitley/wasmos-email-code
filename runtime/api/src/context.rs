@@ -18,9 +18,10 @@ use crate::wasi::WasiEnvironment;
 /// WASI environment description.
 ///
 /// **Growing shape.** Phase 2b adds the [`WasiEnvironment`] slot to
-/// satisfy the hello-world workload. Phase 3+ adds a host-state slot
-/// once the ducklink `ExtensionServices` workload is threaded through.
-#[derive(Debug, Default)]
+/// satisfy the hello-world workload. ADR-0029 Phase 6.5.e Session 5
+/// (2026-09-02) adds the `consumer_state` slot to satisfy the
+/// girder-runtime `HostState` workload — see the field's docs.
+#[derive(Default)]
 pub struct ExecutionContext {
     /// Per-instance limits. Override the runtime-level
     /// [`crate::RuntimeConfig::default_limits`].
@@ -78,10 +79,58 @@ pub struct ExecutionContext {
     /// [`crate::preemption`] for the primitive design.
     pub preemption_slot: Option<PreemptionSlot>,
 
-    // TODO(phase-3, workload=ducklink): add host-state slot. This is
-    //   the ExtensionServices-shaped path — probably a
-    //   `Box<dyn Any + Send + 'static>` with an adapter-side downcast
-    //   helper. Defer until the ducklink workload actually lands.
+    /// Consumer-supplied per-instance state, opaque to the adapter.
+    /// Reachable from host-import handlers via
+    /// [`crate::HostCallContext::consumer_state`], which downcasts
+    /// back to the caller's concrete type.
+    ///
+    /// # Motivating workload — girder-runtime `HostState`
+    ///
+    /// Landed at ADR-0029 Phase 6.5.e Session 5 (2026-09-02) to
+    /// unblock the girder migration's D1 wholesale-adoption arc.
+    /// Girder's `TurnActorInstance` needs its per-actor `HostState`
+    /// (routing, capability grants, loop mailbox, per-actor TVM
+    /// budget, WASI ctx, ...) reachable from
+    /// `girder:actor/host` handlers dispatched by the wasmos-native
+    /// instantiation flow. Without this slot, the adapter's own
+    /// internal store data owns all of it, and the consumer's
+    /// per-instance state has nowhere to live.
+    ///
+    /// # Contract on the adapter side
+    ///
+    /// The adapter stashes this Box unchanged in its per-instance
+    /// state and returns `&mut *box` (typed as `&mut dyn Any + Send`)
+    /// through
+    /// [`crate::HostCallCtxImpl::consumer_state`] on every host-call
+    /// dispatch. Handlers pull `&mut T` via
+    /// [`crate::HostCallContext::consumer_state::<T>()`]
+    /// (Any downcast) — same shape as the sqlink-pattern
+    /// `install_stateless_host_call(external_linker)` flow the D2
+    /// Session 15b consumer_state fix already supports on both v46
+    /// + v48, so both flows expose the same handler API.
+    ///
+    /// # Type contract
+    ///
+    /// `Send + 'static` are the minimums for the box to survive
+    /// across `.await` points inside async host handlers.
+    /// `T` is the caller's concrete state type; handlers do
+    /// `ctx.consumer_state::<T>()` to downcast.
+    pub consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
+}
+
+impl std::fmt::Debug for ExecutionContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Skip `consumer_state` (Box<dyn Any> has no Debug bound).
+        f.debug_struct("ExecutionContext")
+            .field("limits", &self.limits)
+            .field("wasi", &self.wasi)
+            .field("host_imports", &self.host_imports)
+            .field("core_imports", &self.core_imports)
+            .field("shared_memory_imports", &self.shared_memory_imports)
+            .field("preemption_slot", &self.preemption_slot)
+            .field("consumer_state", &self.consumer_state.as_ref().map(|_| "<opaque>"))
+            .finish()
+    }
 }
 
 impl ExecutionContext {
@@ -122,6 +171,18 @@ impl ExecutionContext {
     /// time and wires every registered interface's methods.
     pub fn with_host_imports(mut self, imports: HostImports) -> Self {
         self.host_imports = imports;
+        self
+    }
+
+    /// Attach consumer-supplied per-instance state, reachable from
+    /// host handlers via
+    /// [`crate::HostCallContext::consumer_state`]. See the field's
+    /// docstring for the full contract + motivating workload.
+    pub fn with_consumer_state<T: std::any::Any + Send + 'static>(
+        mut self,
+        state: T,
+    ) -> Self {
+        self.consumer_state = Some(Box::new(state));
         self
     }
 

@@ -89,6 +89,19 @@ impl<'a> HostCallCtxImpl for HostCallCtxAdapter<'a> {
         Ok(Value::Resource { store_id, handle_id })
     }
 
+    /// ADR-0029 Phase 6.5.e Session 5 (2026-09-02) — mirror of
+    /// v48's identical method. Exposes consumer-supplied per-
+    /// instance state plumbed from
+    /// [`wasmos_runtime_api::ExecutionContext::consumer_state`]
+    /// through [`AdapterHostState::consumer_state`]. See
+    /// `v48/src/host_imports.rs` for the design docstring.
+    fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
+        self.store
+            .data_mut()
+            .consumer_state
+            .as_deref_mut()
+    }
+
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
         match value {
             Value::Resource { store_id, handle_id } => {

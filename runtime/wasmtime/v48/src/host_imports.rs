@@ -89,6 +89,28 @@ impl<'a> HostCallCtxImpl for HostCallCtxAdapter<'a> {
         Ok(Value::Resource { store_id, handle_id })
     }
 
+    /// ADR-0029 Phase 6.5.e Session 5 (2026-09-02) — expose the
+    /// consumer-supplied per-instance state (plumbed from
+    /// [`wasmos_runtime_api::ExecutionContext::consumer_state`]
+    /// through [`AdapterHostState::consumer_state`]) as
+    /// `&mut dyn Any + Send`, so `#[host_iface]` handlers can
+    /// `ctx.consumer_state::<T>()` downcast to the caller's
+    /// concrete state type.
+    ///
+    /// Returns `None` when the caller did not attach any state via
+    /// `ExecutionContext::with_consumer_state` — the trait default
+    /// behaviour.
+    ///
+    /// Same API contract as the sqlink-pattern D2 Session 15b fix
+    /// on the external-Linker install path: both flows expose the
+    /// same handler API.
+    fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
+        self.store
+            .data_mut()
+            .consumer_state
+            .as_deref_mut()
+    }
+
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
         match value {
             Value::Resource { store_id, handle_id } => {

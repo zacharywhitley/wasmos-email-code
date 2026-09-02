@@ -2248,6 +2248,7 @@ dependencies = [
 name = "girder-wasmtime"
 version = "0.5.0"
 dependencies = [
+ "async-trait",
  "girder-core",
  "tokio",
  "tracing",

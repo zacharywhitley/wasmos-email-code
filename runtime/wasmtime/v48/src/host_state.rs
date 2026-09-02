@@ -100,6 +100,23 @@ pub(crate) struct AdapterHostState {
     /// hot path.
     pub(crate) host_resource_types: HashMap<(String, String), u32>,
 
+    /// ADR-0029 Phase 6.5.e Session 5 (2026-09-02) — consumer-
+    /// supplied per-instance state, plumbed from
+    /// [`ExecutionContext::consumer_state`] at instantiate time.
+    /// Exposed to host-import handlers through
+    /// [`crate::host_imports::HostCallCtxAdapter::consumer_state`]
+    /// (which implements
+    /// [`wasmos_runtime_api::HostCallCtxImpl::consumer_state`]).
+    ///
+    /// Same shape as the sqlink-pattern D2 Session 15b `consumer_state`
+    /// fix on the external-Linker install path: handlers pull `&mut T`
+    /// via `ctx.consumer_state::<T>()` (Any downcast), no matter
+    /// whether the instance was created through
+    /// `Runtime::instantiate` (this field) or through the external-
+    /// Linker sync/async bridges (which project `store.data_mut()`
+    /// directly). Both paths present the same handler API.
+    pub(crate) consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
+
     /// Phase 6.10 D1 Session 2 — cooperative-preemption handler
     /// cell. `Some(Mutex::new(None))` when
     /// `ExecutionContext::preemption_slot` was `Some` at
@@ -121,6 +138,7 @@ impl AdapterHostState {
     pub(crate) fn build(
         env: Option<&WasiEnvironment>,
         limits: ExecutionLimits,
+        consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
     ) -> RuntimeResult<Self> {
         let wasi = match env {
             None => WasiCtxBuilder::new().build(),
@@ -139,6 +157,7 @@ impl AdapterHostState {
             streams: HashMap::new(),
             host_resource_types: HashMap::new(),
             preemption_slot: None,
+            consumer_state,
         })
     }
 

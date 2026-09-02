@@ -315,7 +315,7 @@ mod tests {
     use wasmtime::component::Val;
 
     fn state() -> AdapterHostState {
-        AdapterHostState::build(None, ExecutionLimits::default())
+        AdapterHostState::build(None, ExecutionLimits::default(), None)
             .expect("empty-env AdapterHostState builds")
     }
 
