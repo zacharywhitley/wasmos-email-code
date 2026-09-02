@@ -738,6 +738,7 @@ dependencies = [
  "serde",
  "tokio",
  "tracing",
+ "wasmos-runtime-api",
  "wasmtime",
 ]
 

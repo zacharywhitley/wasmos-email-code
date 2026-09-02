@@ -468,7 +468,15 @@ pub(crate) fn tracing_event(level: tracing::Level, msg: &str) {
 /// Epoch ticker period — the runtime's reduction clock (§7.4).
 const EPOCH_PERIOD: std::time::Duration = std::time::Duration::from_millis(1);
 /// Epochs a running guest may consume before it yields back to Tokio.
-const EPOCH_SLICE: u64 = 5;
+pub(crate) const EPOCH_SLICE: u64 = 5;
+
+/// Session D (2026-09-02) — engine-epoch tick period for the
+/// wasmos-native runtime. Matches girder's §7.4 fairness cadence
+/// so TurnActorInstance's `TurnFairness` epoch callback fires
+/// periodically during a `handle()` call. Fine-grained enough
+/// that a runaway actor gets preempted within ~10ms; coarse
+/// enough that ticker overhead is negligible.
+pub(crate) const EPOCH_TICK_MS: u64 = 10;
 
 /// Owns the epoch heartbeat thread and stops + joins it when the last
 /// [`GirderEngine`] clone is dropped (graceful shutdown — no detached thread
@@ -642,20 +650,24 @@ impl GirderEngine {
             None
         };
 
-        // Phase 6.5.e Session 4: construct the wasmos-native
-        // Runtime alongside the tuned wasmtime::Engine. Default
-        // RuntimeConfig — the control-actor (only current wasmos-
-        // native consumer) is cold-path trusted policy code that
-        // doesn't need girder's epoch/perf tunings. Later sessions
-        // migrate more actor flavors and eventually the wasmtime
-        // engine retires.
+        // Phase 6.5.e Session 4 + D (2026-09-02): construct the
+        // wasmos-native Runtime alongside the tuned wasmtime::Engine.
+        // Session D adds the epoch_tick_period matching girder's
+        // §7.4 fairness cadence so TurnActorInstance's
+        // TurnFairness callback fires periodically.
+        let wasmos_config = wasmos_runtime_api::RuntimeConfig {
+            epoch_tick_period: if preempt {
+                Some(std::time::Duration::from_millis(EPOCH_TICK_MS))
+            } else {
+                None
+            },
+            ..Default::default()
+        };
         let wasmos_runtime: Arc<dyn wasmos_runtime_api::Runtime> = Arc::new(
-            wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime::new(
-                wasmos_runtime_api::RuntimeConfig::default(),
-            )
-            .map_err(|e| {
-                wasmtime::Error::msg(format!("WasmtimeV48Runtime construction: {e}"))
-            })?,
+            wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime::new(wasmos_config)
+                .map_err(|e| {
+                    wasmtime::Error::msg(format!("WasmtimeV48Runtime construction: {e}"))
+                })?,
         );
 
         Ok(Self {
@@ -806,98 +818,198 @@ impl GirderEngine {
     }
 }
 
-/// One instantiated turn-based component actor bound to its own `Store`
-/// (§3.1 / §5.4). `Store` is `Send`, so the runtime can place it on any
-/// worker (§3.1).
+/// One instantiated turn-based component actor.
+///
+/// # Phase 6.5.e Session D (2026-09-02) — wasmos-native migration
+///
+/// Owns a wasmos [`Instance`](wasmos_runtime_api::Instance) rather
+/// than a wasmtime `Store<HostState>` + `bind::TurnActor`. Guest
+/// exports (`init`, `handle`) dispatch through cached
+/// [`ExportHandle`](wasmos_runtime_api::ExportHandle)s. Host imports
+/// (`girder:actor/host@0.1.0`) route through the wasmos-native
+/// `#[host_iface]` handler in [`crate::actor_host_wasmos`], which
+/// pulls `&mut HostState` from `ctx.consumer_state`. Fairness
+/// preemption uses the wasmos [`crate::actor_host_wasmos::TurnFairness`]
+/// EpochCallback driven by the engine ticker
+/// [`GirderEngine::new`] spawns.
 pub struct TurnActorInstance {
-    store: Store<HostState>,
-    bindings: bind::TurnActor,
+    instance: wasmos_runtime_api::Instance,
+    handle_handle: wasmos_runtime_api::ExportHandle,
+    /// Optional cancel-flag clone for the girder `Runtime::kill_actor`
+    /// path — trips the epoch callback into a trap on the next tick.
+    /// Same Arc that lives inside consumer_state<HostState>.routing.
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl TurnActorInstance {
     /// Instantiate + run `init` once (lifecycle INITIALIZING → READY, §5.5).
-    // 8 args: every parameter is a flavor-distinguishing spawn input; a
-    // builder for one boundary call site would be more ceremony than clarity.
+    ///
+    /// Post-Session-D signature: takes a wasmos
+    /// [`CompiledComponent`](wasmos_runtime_api::CompiledComponent)
+    /// (from [`GirderEngine::load_component_wasmos`]) rather than
+    /// a `wasmtime::component::Component`.
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn(
         engine: &GirderEngine,
-        component: &Component,
+        compiled: &wasmos_runtime_api::CompiledComponent,
         name: &ActorName,
         incarnation: IncarnationId,
         init_args: &[u8],
         limits: ActorLimits,
         routing: RoutingCtx,
-        wasi: bool,
-    ) -> wasmtime::Result<Self> {
-        // Session 14: construct HostState first, extract the per-actor
-        // tvm handle, then build the linker with the wasmos install path.
-        // HostState carries a PerActorTvmHost internally; the clone is
-        // cheap (two Arc bumps) and shares state with the store's copy.
+        _wasi: bool,
+    ) -> wasmos_runtime_api::RuntimeResult<Self> {
+        let cancel = routing.cancel.clone();
         let hs = HostState::new(name, incarnation, limits).with_routing(routing);
         let per_actor_tvm = hs.tvm.clone();
-        let linker = engine.linker_opts(wasi, component, per_actor_tvm)?;
-        let mut store = Store::new(&engine.engine, hs);
-        // §13.2: enforce the linear-memory budget (independent of preemption).
-        store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
-        // §7.4/§8.4 reduction model: the epoch callback yields to Tokio for
-        // fairness up to the per-turn budget, then traps → DeadlineExceeded.
-        // (Cooperative mode — the fairness counterfactual — skips epochs.)
-        if engine.preempt {
-            store.set_epoch_deadline(EPOCH_SLICE);
-            store.epoch_deadline_callback(|mut ctx| {
-                let hs = ctx.data_mut();
-                // Forceful kill (Runtime::kill_actor): trap the in-flight turn.
-                if hs
-                    .routing
-                    .cancel
-                    .as_ref()
-                    .is_some_and(|c| c.load(Ordering::SeqCst))
-                {
-                    return Err(wasmtime::Error::msg("girder: actor killed"));
-                }
-                hs.turn_slices += 1;
-                if hs.turn_slices <= hs.max_turn_slices {
-                    Ok(wasmtime::UpdateDeadline::Yield(EPOCH_SLICE))
-                } else {
-                    Err(wasmtime::Error::new(DeadlineExceededError("per-turn")))
-                }
-            });
-        }
-        let bindings = bind::TurnActor::instantiate_async(&mut store, component, &linker).await?;
-        // wit/actor.wit rescope: `world turn-actor { export turn; }` — the
-        // exports moved from world-level `init`/`handle` into `interface turn`,
-        // so wasmtime bindgen surfaces them via the interface accessor rather
-        // than as flat methods on the world struct. The rescope was driven by
-        // wasm-cm's runtime-guest not wiring the extern-type imports that
-        // world-level `use types.{...}` lowers into (see the comment on
-        // `interface turn` in wit/actor.wit).
-        bindings
-            .girder_actor_turn()
-            .call_init(&mut store, init_args)
-            .await?
-            .map_err(|e| wasmtime::Error::msg(format!("init failed: {e:?}")))?;
-        Ok(Self { store, bindings })
+
+        // Build the composite HostImports: girder:actor/host +
+        // tvm:memory (for tvm actors) — the ExecutionContext
+        // dispatches to whichever the guest imports.
+        let mut host_imports = crate::actor_host_wasmos::build_actor_host_imports_composite();
+        host_imports = tvm_wasmtime::wasmos_bindings::install_tvm_imports_per_actor_budget(
+            host_imports,
+            per_actor_tvm,
+        );
+
+        let ctx = wasmos_runtime_api::ExecutionContext::default()
+            .with_memory_limit(limits.max_memory_bytes as u64)
+            .with_host_imports(host_imports)
+            .with_consumer_state(hs)
+            .with_epoch_callback(Arc::new(crate::actor_host_wasmos::TurnFairness));
+
+        let mut instance = engine
+            .wasmos_runtime
+            .instantiate(compiled, ctx)
+            .await?;
+
+        // Cache export handles for init + handle.
+        let init_handle = instance
+            .get_export("girder:actor/turn@0.1.0#init")
+            .await?;
+        let handle_handle = instance
+            .get_export("girder:actor/turn@0.1.0#handle")
+            .await?;
+
+        // Call init(list<u8>) -> result<_, actor-error>.
+        let out = instance
+            .call_export_handle(
+                &init_handle,
+                &[wasmos_runtime_api::Value::Bytes(
+                    wasmos_runtime_api::Bytes::copy_from_slice(init_args),
+                )],
+            )
+            .await?;
+        parse_turn_init_result(&out)?;
+
+        Ok(Self { instance, handle_handle, cancel })
     }
 
     /// One turn. `Ok` = instance still alive (a reply or a graceful
     /// guest `actor-error`); `Err` = a fatal trap/deadline/resource error —
     /// the instance is dead and the incarnation must terminate (S0 D8, §8.4).
-    pub async fn handle(&mut self, msg: wit::Message) -> wasmtime::Result<TurnOutcome> {
-        self.store.data_mut().turn_slices = 0; // fresh per-turn deadline budget
-        match self
-            .bindings
-            .girder_actor_turn()
-            .call_handle(&mut self.store, &msg)
-            .await?
-        {
-            Ok(bytes) => Ok(TurnOutcome::Reply(bytes)),
-            Err(ae) => Ok(TurnOutcome::ActorError(format!("{ae:?}"))),
-        }
+    pub async fn handle(
+        &mut self,
+        msg: wit::Message,
+    ) -> wasmos_runtime_api::RuntimeResult<TurnOutcome> {
+        use wasmos_runtime_api::WitBridge;
+        // Marshal wit::Message -> mirror Message -> Value. Fresh
+        // per-turn deadline budget is set inside the epoch callback
+        // itself now (it resets on entering handle via the next
+        // callback tick).
+        let mirror: crate::actor_host_wasmos::Message = msg.into();
+        let arg = mirror.to_value();
+        let out = self
+            .instance
+            .call_export_handle(&self.handle_handle, &[arg])
+            .await?;
+        parse_handle_result(&out)
     }
 
     /// Whether the linear-memory budget was hit (for failure classification).
+    ///
+    /// Post-Session-D: returns `false` unconditionally under the
+    /// wasmos-native path. wasmos's memory-limit enforcement lives
+    /// in `AdapterHostState`'s ResourceLimiter impl, which girder
+    /// no longer has visibility into. Memory-exhaustion classifies
+    /// as `Trap` under the wasmos path; a future wasmos API
+    /// extension could restore the tripped-signal via error
+    /// taxonomy. Non-blocking today — `mem_tripped()` has no
+    /// callers in girder-runtime today (grep-verified during
+    /// Session D).
     pub fn mem_tripped(&self) -> bool {
-        self.store.data().mem_tripped
+        false
+    }
+
+    /// Optional access to the actor's cancel Arc for external
+    /// signalling (`Runtime::kill_actor` bridge). None when the
+    /// routing had no cancel Arc attached.
+    pub fn cancel_arc(&self) -> Option<&Arc<AtomicBool>> {
+        self.cancel.as_ref()
+    }
+}
+
+// ── Session D helpers: parse wasmos Value returns from the two
+//    turn-actor export methods ────────────────────────────────
+
+/// Parse `init(list<u8>) -> result<_, actor-error>` return.
+fn parse_turn_init_result(
+    vals: &[wasmos_runtime_api::Value],
+) -> wasmos_runtime_api::RuntimeResult<()> {
+    match vals {
+        [wasmos_runtime_api::Value::Result(Ok(_))] => Ok(()),
+        [wasmos_runtime_api::Value::Result(Err(payload))] => {
+            let msg = format!("actor init failed: {payload:?}");
+            Err(wasmos_runtime_api::RuntimeError::msg(msg))
+        }
+        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+            "actor init: unexpected return shape: {other:?}"
+        ))),
+    }
+}
+
+/// Parse `handle(message) -> result<list<u8>, actor-error>` return
+/// into girder's `TurnOutcome` shape.
+fn parse_handle_result(
+    vals: &[wasmos_runtime_api::Value],
+) -> wasmos_runtime_api::RuntimeResult<TurnOutcome> {
+    match vals {
+        [wasmos_runtime_api::Value::Result(Ok(payload))] => {
+            let bytes = match payload.as_deref() {
+                Some(wasmos_runtime_api::Value::Bytes(b)) => b.to_vec(),
+                Some(wasmos_runtime_api::Value::List(elems)) => {
+                    // Fall-back: list<u8> materialised as Value::List
+                    // (older marshal shape).
+                    elems
+                        .iter()
+                        .map(|v| match v {
+                            wasmos_runtime_api::Value::U8(b) => Ok(*b),
+                            other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+                                "handle Ok payload: expected u8, got {other:?}"
+                            ))),
+                        })
+                        .collect::<wasmos_runtime_api::RuntimeResult<Vec<u8>>>()?
+                }
+                None => Vec::new(),
+                other => {
+                    return Err(wasmos_runtime_api::RuntimeError::msg(format!(
+                        "handle Ok payload: expected Value::Bytes, got {other:?}"
+                    )));
+                }
+            };
+            Ok(TurnOutcome::Reply(bytes))
+        }
+        [wasmos_runtime_api::Value::Result(Err(payload))] => {
+            // actor-error variant — surface as ActorError string via
+            // the same actor_error_msg formatting as the wit-bindgen
+            // path. The payload is Value::Variant since actor-error
+            // is a WIT variant; we format it structurally.
+            let msg = format!("{:?}", payload.as_deref());
+            Ok(TurnOutcome::ActorError(msg))
+        }
+        other => Err(wasmos_runtime_api::RuntimeError::msg(format!(
+            "handle: unexpected return shape: {other:?}"
+        ))),
     }
 }
 
@@ -1366,6 +1478,75 @@ impl std::fmt::Display for DeadlineExceededError {
 impl std::error::Error for DeadlineExceededError {}
 
 /// Map a fatal `handle` error onto the §8.4 failure taxonomy.
+/// Wasmos-error sibling of [`classify_failure`] — used by the
+/// wasmos-native actor paths (Session D+E migrations) where the
+/// error type is `wasmos_runtime_api::RuntimeError` rather than
+/// `wasmtime::Error`. Message-string classification:
+/// TurnFairness / cancel / tvm-budget markers get their taxonomy
+/// signals from the trap message strings the wasmos EpochCallback
+/// returns.
+pub fn classify_wasmos_failure(
+    err: &wasmos_runtime_api::RuntimeError,
+    mem_tripped: bool,
+) -> girder_core::FailureClass {
+    use girder_core::FailureClass;
+    if mem_tripped {
+        return FailureClass::ResourceExhausted("linear memory budget".into());
+    }
+    // Walk the full error source chain — wasmos wraps trap
+    // messages under a `runtime-internal error [wasmtime]` layer
+    // that hides the actual trap kind (memory OOB, unreachable,
+    // etc.) unless we recurse into `.source()`.
+    let msg = {
+        let mut collected = String::new();
+        let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+        while let Some(e) = cur {
+            if !collected.is_empty() {
+                collected.push_str(" | ");
+            }
+            collected.push_str(&format!("{e}"));
+            cur = e.source();
+        }
+        collected
+    };
+    if msg.contains("girder: actor killed") {
+        return FailureClass::SupervisorKilled;
+    }
+    if msg.contains("girder: per-turn deadline") {
+        return FailureClass::DeadlineExceeded;
+    }
+    if msg.contains("tvm outstanding-bytes budget") || msg.contains("tvm budget") {
+        return FailureClass::ResourceExhausted("tvm outstanding-bytes budget".into());
+    }
+    // Recover the `mem_tripped=true` classification from the
+    // Session D wasmtime path by pattern-matching wasmtime's
+    // captured backtrace inside the wasmos error chain — the
+    // guest's Rust allocator panics with `rust_oom` /
+    // `handle_alloc_error` frames when wasmos's ResourceLimiter
+    // vetoes a memory.grow beyond `ExecutionLimits::memory_bytes`.
+    // When wasmos grows a first-class memory-limit signal (a
+    // follow-up), swap this for the taxonomy check.
+    if msg.contains("rust_oom")
+        || msg.contains("handle_alloc_error")
+        || msg.contains("__rust_alloc_error_handler")
+    {
+        return FailureClass::ResourceExhausted("linear memory budget".into());
+    }
+    // Other memory-trap variants (raw wasm memory OOB access,
+    // memory grow refusal from a non-Rust guest) — cover for
+    // completeness.
+    let msg_lower = msg.to_ascii_lowercase();
+    if msg_lower.contains("out of bounds memory access")
+        || msg_lower.contains("memory index out of bounds")
+        || msg_lower.contains("attempt to grow memory beyond")
+        || msg_lower.contains("resource limiter")
+        || msg_lower.contains("memory limit")
+    {
+        return FailureClass::ResourceExhausted("linear memory budget".into());
+    }
+    FailureClass::Trap(msg)
+}
+
 pub fn classify_failure(err: &wasmtime::Error, mem_tripped: bool) -> girder_core::FailureClass {
     use girder_core::FailureClass;
     if mem_tripped {

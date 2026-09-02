@@ -13,10 +13,18 @@ use girder_wasmtime::{
 };
 use wasmtime::component::Component;
 
+/// Phase 6.5.e Session D (2026-09-02) — `run_incarnation` takes
+/// BOTH the wasmtime `Component` (still used by Loop / Tvm
+/// flavors until Session E migrates them) AND the wasmos
+/// `CompiledComponent` (used by the wasmos-native Turn /
+/// TurnWasi flavors after Session D). Interim double-argument
+/// signature while the migration is in-flight; Session E
+/// collapses to a single `CompiledComponent` param.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_incarnation(
     engine: &GirderEngine,
     component: &Component,
+    compiled: &wasmos_runtime_api::CompiledComponent,
     name: &ActorName,
     incarnation: IncarnationId,
     init_args: &[u8],
@@ -30,7 +38,7 @@ pub async fn run_incarnation(
         ExecMode::Turn => {
             run_turn(
                 engine,
-                component,
+                compiled,
                 name,
                 incarnation,
                 init_args,
@@ -44,7 +52,7 @@ pub async fn run_incarnation(
         ExecMode::TurnWasi => {
             run_turn(
                 engine,
-                component,
+                compiled,
                 name,
                 incarnation,
                 init_args,
@@ -88,7 +96,7 @@ pub async fn run_incarnation(
 #[allow(clippy::too_many_arguments)]
 async fn run_turn(
     engine: &GirderEngine,
-    component: &Component,
+    compiled: &wasmos_runtime_api::CompiledComponent,
     name: &ActorName,
     incarnation: IncarnationId,
     init_args: &[u8],
@@ -97,21 +105,18 @@ async fn run_turn(
     wasi: bool,
     mut inbox: MailboxReceiver,
 ) -> Termination {
+    // Phase 6.5.e Session D (2026-09-02): TurnActorInstance runs
+    // on the wasmos-native path; takes CompiledComponent + returns
+    // wasmos::RuntimeResult; failures classify through
+    // classify_wasmos_failure.
     let mut instance = match TurnActorInstance::spawn(
-        engine,
-        component,
-        name,
-        incarnation,
-        init_args,
-        limits,
-        routing,
-        wasi,
+        engine, compiled, name, incarnation, init_args, limits, routing, wasi,
     )
     .await
     {
         Ok(i) => i,
         Err(e) => {
-            let class = classify_failure(&e, false);
+            let class = girder_wasmtime::classify_wasmos_failure(&e, false);
             tracing::error!(actor = %name, "spawn/init failed: {e:#}");
             return Termination::Failed(class);
         }
@@ -135,7 +140,7 @@ async fn run_turn(
                 }
             }
             Err(e) => {
-                let class = classify_failure(&e, instance.mem_tripped());
+                let class = girder_wasmtime::classify_wasmos_failure(&e, instance.mem_tripped());
                 if let Some(reply) = reply {
                     let _ = reply.send(Err(CallError::CalleeFailed(format!("{class}"))));
                 }

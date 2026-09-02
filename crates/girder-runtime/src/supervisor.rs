@@ -79,6 +79,11 @@ pub(crate) async fn should_escalate(
 pub async fn supervise(
     engine: GirderEngine,
     component: Component,
+    // Phase 6.5.e Session D (2026-09-02) — wasmos-native compiled
+    // component, used by Turn / TurnWasi flavors after this
+    // session's migration. Loop / Tvm still consume the wasmtime
+    // `component` field above until Session E migrates them.
+    compiled: wasmos_runtime_api::CompiledComponent,
     spec: SpawnSpec,
     registry: Arc<Registry>,
     next_incarnation: Arc<AtomicU64>,
@@ -156,6 +161,7 @@ pub async fn supervise(
         let term = run_incarnation(
             &engine,
             &component,
+            &compiled,
             &name,
             incarnation,
             &spec.init_args,

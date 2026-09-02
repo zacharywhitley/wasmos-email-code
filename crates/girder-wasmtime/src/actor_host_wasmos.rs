@@ -633,6 +633,78 @@ pub fn install_actor_host_imports(
     )
 }
 
+/// ADR-0029 Phase 6.5.e Session D (2026-09-02) — HostImports
+/// composite for the wasmos-native actor instantiation flow.
+/// Sibling of [`install_actor_host_imports`] but produces a
+/// [`HostImports`] instead of wiring into a `wasmtime::Linker`.
+///
+/// Same [`ActorHostWasmos`] handler wrapper — both flows expose
+/// the identical `#[host_iface]` dispatch and pull `&mut HostState`
+/// via `ctx.consumer_state::<HostState>()` (populated per call by
+/// either the v48 async_bridge's Session 15b consumer_state fix
+/// on the external-Linker install path, or by wasmos's own
+/// `ExecutionContext::with_consumer_state` slot Session A landed).
+pub fn build_actor_host_imports_composite() -> wasmos_runtime_api::HostImports {
+    wasmos_runtime_api::HostImports::new().register(
+        "girder:actor/host@0.1.0",
+        Arc::new(ActorHostWasmos::new()) as Arc<dyn HostCall>,
+    )
+}
+
+// ── Session D (2026-09-02) — TurnFairness EpochCallback ────────
+//
+// Fires on each engine-epoch tick during a `handle()` call.
+// Reads consumer_state<HostState>, checks the cancel flag,
+// increments turn_slices, returns YieldAndUpdate under budget
+// or Trap over budget. Mirror of the wit-bindgen path's
+// per-store epoch_deadline_callback closure that used to live
+// in TurnActorInstance::spawn.
+
+/// Epoch callback backing the wasmos-native TurnActorInstance's
+/// per-turn fairness reduction model (§7.4/§8.4 of the girder
+/// DESIGN doc). Reads `&mut HostState` via
+/// `ctx.consumer_state`; every field it touches is inside
+/// HostState.
+pub struct TurnFairness;
+
+impl wasmos_runtime_api::EpochCallback for TurnFairness {
+    fn on_tick(
+        &self,
+        consumer_state: Option<&mut (dyn std::any::Any + Send)>,
+    ) -> RuntimeResult<wasmos_runtime_api::EpochDecision> {
+        let hs = consumer_state
+            .and_then(|s| s.downcast_mut::<HostState>())
+            .ok_or_else(|| {
+                RuntimeError::msg(
+                    "TurnFairness: no HostState in ctx.consumer_state — the wasmos-native \
+                     TurnActorInstance flow must pass HostState via \
+                     ExecutionContext::with_consumer_state(...)",
+                )
+            })?;
+        // Forceful-kill via routing.cancel Arc (girder's kill_actor).
+        if hs
+            .routing
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
+        {
+            return Ok(wasmos_runtime_api::EpochDecision::Trap(
+                "girder: actor killed".into(),
+            ));
+        }
+        hs.turn_slices += 1;
+        if hs.turn_slices <= hs.max_turn_slices {
+            Ok(wasmos_runtime_api::EpochDecision::YieldAndUpdate(
+                crate::EPOCH_SLICE,
+            ))
+        } else {
+            Ok(wasmos_runtime_api::EpochDecision::Trap(
+                "girder: per-turn deadline".into(),
+            ))
+        }
+    }
+}
+
 // ── Unit tests ─────────────────────────────────────────────────
 //
 // End-to-end parity is proven by the existing integration.rs

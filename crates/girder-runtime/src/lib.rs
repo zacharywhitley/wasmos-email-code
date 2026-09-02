@@ -164,6 +164,13 @@ struct SpawnCtx {
     next_incarnation: Arc<AtomicU64>,
     monitors: Arc<Mutex<HashMap<ActorName, broadcast::Sender<MonitorEvent>>>>,
     compiled: Arc<Mutex<HashMap<u64, wasmtime::component::Component>>>,
+    /// Phase 6.5.e Session D (2026-09-02) — wasmos-native compile
+    /// cache mirror keyed by the same CompiledId. Populated at
+    /// `precompile` time so `ModuleRef::CompiledId` spawns of Turn /
+    /// TurnWasi flavors can pull the wasmos-native compiled
+    /// component. Session E collapses the two caches once Loop /
+    /// Tvm migrate.
+    wasmos_compiled: Arc<Mutex<HashMap<u64, wasmos_runtime_api::CompiledComponent>>>,
     cap_mode: girder_core::CapabilityMode,
     router_tx: girder_wasmtime::RouteTx,
     cap_table: Arc<Mutex<CapTable>>,
@@ -188,6 +195,37 @@ fn spawn_component(
             .cloned()
             .ok_or_else(|| wasmtime::Error::msg("unknown CompiledId"))?,
     };
+    // Phase 6.5.e Session D: also load through the wasmos-native
+    // compile cache for the Turn / TurnWasi flavors. Session E
+    // collapses this once Loop / Tvm migrate too. Blocking on the
+    // async load_component_wasmos through `tokio::runtime::Handle::
+    // block_on` because spawn_component is called from a sync
+    // context (`Runtime::spawn` is sync); alternative is making
+    // Runtime::spawn async which cascades through the API surface.
+    let compiled = match &spec.module {
+        ModuleRef::Path(p) => {
+            let engine = ctx.engine.clone();
+            let path = p.clone();
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async move {
+                    engine.load_component_wasmos(&path).await
+                })
+            })
+            .map_err(|e| wasmtime::Error::msg(format!("load_component_wasmos: {e}")))?
+        }
+        ModuleRef::CompiledId(id) => ctx
+            .wasmos_compiled
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| {
+                wasmtime::Error::msg(format!(
+                    "unknown wasmos CompiledId {id} — was the component precompiled through \
+                     the same Runtime instance?"
+                ))
+            })?,
+    };
     let incarnation = mint_incarnation(&ctx.next_incarnation);
     let (mailbox, rx) = Mailbox::new(spec.budgets.mailbox_capacity as usize);
     let (signal, cancel) = ctx
@@ -207,6 +245,7 @@ fn spawn_component(
     tokio::spawn(supervisor::supervise(
         ctx.engine.clone(),
         component,
+        compiled,
         spec,
         ctx.registry.clone(),
         ctx.next_incarnation.clone(),
@@ -422,6 +461,13 @@ pub struct Runtime {
     /// B3: precompiled components addressable by `ModuleRef::CompiledId`
     /// (compile once, spawn many by opaque id instead of re-passing a path).
     compiled: Arc<Mutex<HashMap<u64, wasmtime::component::Component>>>,
+    /// Phase 6.5.e Session D (2026-09-02) — wasmos-native compile
+    /// cache mirror keyed by the same CompiledId. Populated at
+    /// `precompile` time so `ModuleRef::CompiledId` spawns of Turn /
+    /// TurnWasi flavors can pull the wasmos-native compiled
+    /// component. Session E collapses the two caches once Loop /
+    /// Tvm migrate.
+    wasmos_compiled: Arc<Mutex<HashMap<u64, wasmos_runtime_api::CompiledComponent>>>,
     next_compiled: Arc<AtomicU64>,
     cap_mode: girder_core::CapabilityMode,
     /// Full Managed model (§9.2/§9.3): one host capability table per runtime,
@@ -557,6 +603,7 @@ impl Runtime {
             regions: Arc::new(Mutex::new(HashMap::new())),
             next_region: Arc::new(AtomicU64::new(1)),
             compiled: Arc::new(Mutex::new(HashMap::new())),
+            wasmos_compiled: Arc::new(Mutex::new(HashMap::new())),
             next_compiled: Arc::new(AtomicU64::new(1)),
             cap_mode,
             cap_table: Arc::new(Mutex::new(CapTable::default())),
@@ -1097,8 +1144,24 @@ impl Runtime {
     /// per spawn). Compile errors surface here (fail-fast).
     pub fn precompile(&self, path: &str) -> wasmtime::Result<ModuleRef> {
         let component = self.engine.load_component(path)?;
+        // Phase 6.5.e Session D: also compile through the wasmos-
+        // native path so ModuleRef::CompiledId spawns of Turn /
+        // TurnWasi flavors have a compiled component to hand to
+        // the wasmos-native path. Session E collapses to one
+        // cache once Loop / Tvm migrate.
+        let engine_clone = self.engine.clone();
+        let path_owned = path.to_string();
+        let compiled_wasmos = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current()
+                .block_on(async move { engine_clone.load_component_wasmos(&path_owned).await })
+        })
+        .map_err(|e| wasmtime::Error::msg(format!("load_component_wasmos: {e}")))?;
         let id = self.next_compiled.fetch_add(1, Ordering::Relaxed);
         self.compiled.lock().unwrap().insert(id, component);
+        self.wasmos_compiled
+            .lock()
+            .unwrap()
+            .insert(id, compiled_wasmos);
         Ok(ModuleRef::CompiledId(id))
     }
 
@@ -1121,6 +1184,7 @@ impl Runtime {
             next_incarnation: self.next_incarnation.clone(),
             monitors: self.monitors.clone(),
             compiled: self.compiled.clone(),
+            wasmos_compiled: self.wasmos_compiled.clone(),
             cap_mode: self.cap_mode,
             router_tx: self.router_tx.clone(),
             cap_table: self.cap_table.clone(),
