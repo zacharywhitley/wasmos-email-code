@@ -1723,13 +1723,15 @@ remaining for any of them.
   the ducklink team. See `phase-6-2-d-2-recon.md`.
 - **Girder consumer migration** — per
   `phase-6-5-girder-migration-guide.md`.
-- **wasm-cm D1 wasmos-backed provider** — 7-9 sessions on the
-  wasm-cm team. See `phase-6-8-wasm-cm-recon.md`.
-- **tvm-wasm D2 in-place rewrite** — 6-8 sessions on tvm-wasm
-  side + 2-3 on girder-side pickup. See
-  `phase-6-9-tvm-wasm-recon.md`. Perf-sensitive; run
-  `just perf-report` (Recipes) before/after to catch
-  regressions.
+- **tvm-wasm D2 in-place rewrite** — LANDED 2026-09-01 (see
+  "Recently landed"). Reclassified to migrated; entry retained
+  here for one refresh cycle as a breadcrumb.
+- **wasm-cm D1 wasmos-backed provider** — LANDED 2026-08-30
+  (Phase 6.8.a-d, 10 sessions, all peer-side). Reclassified to
+  migrated; entry retained here for one refresh cycle so
+  readers who bookmarked this section see the redirect. See
+  `phase-6-8-wasm-cm-recon.md` for the execution detail and the
+  "Migrated" list below (Phase 6.8 row) for the current status.
 - **wasm-continuity** — team picked **D1 (bridge)** on
   2026-08-30. **Full D1 arc LANDED same day** — Sessions
   1-3 on the wasmos side + Session 4 (peer-side
@@ -1742,16 +1744,66 @@ remaining for any of them.
 - **Runtime metadata additions** — e.g.
   `Runtime::supported_wit_shapes()`, `RuntimeMetadata::features()`.
   Additive; no concrete driver yet.
-- **Optional WitBridge shapes** — `FixedLengthList`,
-  `ErrorContext`, `Future`, `Stream`. Manual `impl WitBridge`
-  today; land blankets if / when a workload asks (recon
-  discipline: don't speculate).
+- **Optional WitBridge shapes** — `ErrorContext`, `Future`,
+  `Stream`. Manual `impl WitBridge` today; land blankets if / when
+  a workload asks (recon discipline: don't speculate).
+  `FixedLengthList` landed 2026-09-02 (see "Recently landed").
+- **Host-imports typed adapter wiring (slice 4 of the typed-args
+  arc)** — teach v48 `async_bridge` / `sync_bridge` to route
+  directly to typed handlers, skipping the `Vec<Value>` build
+  entirely. Mirror of what CoreImports slice 2 (d3fd84d7) did.
+  Waits on a wasi-heavy workload that pushes the sync host-call
+  path.
+- **Async-fiber cost investigation** — Session 8 bench + D2 slice 4
+  bench identified wasmtime's per-host-call fiber suspension in
+  async-support engines as the residual 3-20× wasmos-vs-wasmtime-
+  native gap. Would need v48-adapter-side design (route sync-only
+  handlers through a non-fiber path). Speculative until a
+  consumer surfaces a concrete need.
 
 ### Recently landed (this arc)
 
 Compressed history — full detail lives in the recon docs
 referenced by each bullet.
 
+- **D2 typed-args arc + polish pass** (7 sessions across 2 repos,
+  2026-09-01 / 2026-09-02) — closed the largest remaining wasmos-
+  vs-wasmtime-native dispatch gaps identified at the Session 8
+  bench (`tvm-wasm/benches/wasmos_overhead.rs`). Landed as
+  layered slices:
+  - **Slice 1** (wasmos `50ee5d4e`) — `CoreImports::register_typed`
+    + `TypedCoreImportFn`, `TypedCoreArgs`, `TypedCoreRet` on
+    `runtime/api`. i32/i64/f32/f64/`()`/tuples arity 2-6.
+  - **Slice 2** (wasmos `d3fd84d7`) — v48 `core_import_bridge` +
+    edge `runtime.rs` wired the typed path through
+    `linker.func_new` (sync), skipping `Vec<CoreValue>` boxing +
+    `Pin<Box<Future>>` construction the dynamic path carries.
+  - **Slice 3 host-imports** (wasmos `4361c45e`) —
+    `SyncHostCallBuilder::method_typed` + `TypedHostArgs` /
+    `TypedHostRet` (bool/i8-i64/u8-u64/f32-f64/char/String/Bytes/
+    `()`/`Option<T>`/tuples 2-6) +
+    `SyncTypedMethodHandler` + `SyncTypedMethodEntry`.
+  - **Slice 4 consumer** (tvm-wasm `572c951`) — typed variants of
+    all 26 `raw_linker_wasmos` handlers +
+    `add_raw_imports_per_actor_projected_typed<T>` entry + 4-way
+    bench. Delta on per-actor path: 4-63% faster on 8/10
+    workloads; two very-short-body cases regress under async-
+    support engine (fiber cost dominates). Assessed
+    `raw_linker.rs` deletion → **KEEP** (async-fiber gap
+    fundamental, outside wasmos scope).
+  - **Polish** (wasmos `c96aab43` + `05496079` + `b2401d1d`,
+    2026-09-02):
+    - Async `HostCallBuilder::method_typed` +
+      `typed_method_handler!` macro + `AsyncTypedMethodEntry`.
+    - `WitBridge` / `WitBridgeCtx` for `[T; N]` against
+      `Value::FixedLengthList` (WIT `list<T, N>` grammar).
+    - `BuiltSyncHostCall` + `BuiltHostCall` unknown-method
+      diagnostic lists BOTH untyped + typed registrations.
+    - v46 `core_import_bridge` + `core_import_ctx` (verbatim
+      port of v48; unblocks any future v46 CoreImports
+      consumer).
+  Test coverage: 40+ new tests across api + v46 + v48 + tvm-wasm;
+  full sweep green.
 - **Phase 6.9.d — Girder consumer pickup + per-actor gap
   closure** (6 sessions across 3 repos, 2026-09-01) —
   `TvmBuilder::for_wasmos()` (tvm-wasm `dc087a7`) +

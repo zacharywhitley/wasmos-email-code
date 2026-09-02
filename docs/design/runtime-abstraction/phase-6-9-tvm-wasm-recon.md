@@ -1139,27 +1139,50 @@ The D2 arc's remaining external-schedule items are now closed:
 
 ### Follow-ups still deferred
 
-- **`register_static` extended to skip `Vec<CoreValue>` boxing** —
-  Session 8 bench identified this as the largest remaining
-  wasmtime-native gap on the wasmos path. Speculative; only
-  worth landing if a hot-loop workload demands closing the 4-13×
-  small-call gap. Would be a wasmos-side design session.
-- **Typed-args + sync entry point on wasmos-runtime-api** — as
-  above; breaking API change with real design work behind it.
-  Unblocked pending a concrete workload.
-- **Ripping `raw_linker.rs`** — gated on either of the above
-  landing, or explicit decision that perf-hot raw-tvm isn't
-  wasmos scope. See Session 8's deletion assessment in
-  `docs/wasmos-overhead.md`.
-- **`#[host_iface]` on generic impl blocks** — Phase 6.7
-  follow-up called out by sqlink Session 15a. Sqlink's
-  `wasmos_tvm.rs` had to use a fn-pointer extractor pattern
-  instead of the natural `TvmManagerHost<T>` generic because
-  the api-macros MVP rejects generic impl blocks. Removing
-  that restriction lets sqlink drop the workaround and any
-  future consumer with the same shape gets a cleaner
-  ergonomic. Not blocking anything; queue up when the
-  api-macros surface warrants a Phase 6.7 pass.
+**All four follow-ups from the original close-out are now RESOLVED
+as of 2026-09-02** — kept here for the audit trail. Refresh
+history below the strikeout list.
+
+- ~~**`register_static` extended to skip `Vec<CoreValue>` boxing**~~
+  → Landed via D2 typed-args slice 1+2 (wasmos `50ee5d4e` +
+  `d3fd84d7`). New `CoreImports::register_typed` +
+  `TypedCoreImport` sync dispatch on v48 `core_import_bridge`
+  via `linker.func_new`. Superset of the original
+  `register_static`-boxing-skip target: also drops the
+  `Pin<Box<Future>>` construction.
+- ~~**Typed-args + sync entry point on wasmos-runtime-api**~~
+  → Landed via D2 slice 1 (wasmos `50ee5d4e`). See above.
+- ~~**Ripping `raw_linker.rs`**~~ → Assessed via D2 slice 4
+  (tvm-wasm `572c951`) + 4-way bench: **DECISION — KEEP**.
+  Even with typed dispatch, wasmos-per-actor+typed remains
+  300-2000% slower than wasmtime-native `raw_linker` because
+  wasmtime's per-host-call fiber suspension in async-support
+  engines dominates wasmos's dispatch cost. That gap lives
+  outside the wasmos api layer, so it cannot be closed there.
+  `raw_linker.rs` keeps its "perf-hot, non-portable" niche.
+  Bench detail in the D2 slice 4 commit body.
+- ~~**`#[host_iface]` on generic impl blocks**~~ → Landed via
+  Phase 6.7 (wasmos `0b55b5fd`). Sqlink `wasmos_tvm.rs` retired
+  the fn-pointer extractor workaround on the next rev bump
+  (sqlink `d51e63a`), and any future consumer with the same
+  shape gets the natural `TvmManagerHost<T>` generic.
+
+### New follow-ups (post-D2 slice 4, 2026-09-02)
+
+- **Async-fiber cost investigation** — the D2 slice 4 bench
+  identified wasmtime's per-host-call fiber suspension as the
+  residual 3-20× wasmos-vs-wasmtime-native gap for very-short
+  handlers under `Config::async_support(true)`. Would need
+  v48-adapter-side design (route sync-only handlers through a
+  non-fiber path — perhaps by detecting engine capabilities
+  and building a separate sync-engine bridge). Speculative
+  until a consumer surfaces a concrete need.
+- **Host-imports typed adapter wiring** (slice 4 of the
+  host-imports typed arc) — teach v48 `async_bridge` /
+  `sync_bridge` to route directly to typed handlers, skipping
+  the `Vec<Value>` build entirely. Mirror of what CoreImports
+  slice 2 (d3fd84d7) did. Waits on a wasi-heavy workload
+  signal.
 
 ## Final tally — D2 arc closed 2026-09-01
 
