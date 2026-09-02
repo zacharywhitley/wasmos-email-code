@@ -107,6 +107,16 @@
 import { createTransport } from "./transport-impl.mjs";
 import * as cb from "./embedder-callbacks-impl.mjs";
 
+// PERF (2026-09-02): TextEncoder is stateless and thread-safe (JS is
+// single-threaded per realm; workers get their own realm and thus
+// their own module instance). Hoisting it out of the per-call
+// `new TextEncoder()` allocations in `#callExportSync`/`Async`,
+// `writeString`, `parseComponent`, `registerHostProvider`, and
+// `instantiateWithImports*` saves one small object alloc + one
+// `WebAssembly` binding lookup per encode. Measurable on tight
+// invoke loops (bench/scenarios/14-crossing-microbench).
+const _TE = new TextEncoder();
+
 // Re-export the transport's host-side pre-registration helper so
 // consumers can register a WebAssembly.Module via the loader's public
 // surface without reaching into `transport-impl.mjs` directly. See
@@ -178,7 +188,7 @@ class GuestMemory {
     this.u8().set(src, ptr >>> 0);
   }
   writeString(str) {
-    const bytes = new TextEncoder().encode(str);
+    const bytes = _TE.encode(str);
     if (bytes.length === 0) return [0, 0];
     const ptr = this.realloc(0, 0, 1, bytes.length) >>> 0;
     this.writeBytes(ptr, bytes);
@@ -2512,7 +2522,7 @@ class RuntimeGuestDriver {
   }
 
   registerHostProvider(interfaceName, numFuncs) {
-    const nameBytes = new TextEncoder().encode(interfaceName);
+    const nameBytes = _TE.encode(interfaceName);
     const namePtr = this.alloc(Math.max(nameBytes.length, 1), 1);
     const errPtr = this.alloc(16, 4);
     try {
@@ -2597,7 +2607,7 @@ class RuntimeGuestDriver {
       dv.setUint32(framePtr, imports.length, true);
       for (let i = 0; i < imports.length; i++) {
         const { interfaceName, providerHandle } = imports[i];
-        const nameBytes = new TextEncoder().encode(interfaceName);
+        const nameBytes = _TE.encode(interfaceName);
         const np = this.alloc(Math.max(nameBytes.length, 1), 1);
         namesAllocated.push([np, nameBytes.length]);
         new Uint8Array(this.mem.memory.buffer, np, nameBytes.length).set(nameBytes);
@@ -2663,7 +2673,7 @@ class RuntimeGuestDriver {
       dv.setUint32(framePtr, imports.length, true);
       for (let i = 0; i < imports.length; i++) {
         const { interfaceName, providerHandle } = imports[i];
-        const nameBytes = new TextEncoder().encode(interfaceName);
+        const nameBytes = _TE.encode(interfaceName);
         const np = this.alloc(Math.max(nameBytes.length, 1), 1);
         namesAllocated.push([np, nameBytes.length]);
         new Uint8Array(this.mem.memory.buffer, np, nameBytes.length).set(nameBytes);
@@ -2906,7 +2916,7 @@ class RuntimeGuestDriver {
 
   #callExportSync(instanceHandle, name, argFrame) {
     const args = argFrame instanceof Uint8Array ? argFrame : new Uint8Array(argFrame ?? 0);
-    const nameBytes = new TextEncoder().encode(name);
+    const nameBytes = _TE.encode(name);
     const namePtr = this.alloc(Math.max(nameBytes.length, 1), 1);
     const argsPtr = args.length > 0 ? this.alloc(args.length, 4) : 0;
     const errPtr = this.alloc(16, 4);
@@ -2969,7 +2979,7 @@ class RuntimeGuestDriver {
 
   async #callExportAsync(instanceHandle, name, argFrame) {
     const args = argFrame instanceof Uint8Array ? argFrame : new Uint8Array(argFrame ?? 0);
-    const nameBytes = new TextEncoder().encode(name);
+    const nameBytes = _TE.encode(name);
     const namePtr = this.alloc(Math.max(nameBytes.length, 1), 1);
     const argsPtr = args.length > 0 ? this.alloc(args.length, 4) : 0;
     const errPtr = this.alloc(16, 4);
