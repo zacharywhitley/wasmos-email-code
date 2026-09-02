@@ -812,9 +812,25 @@ impl<T: WitBridgeCtx, E: WitBridgeCtx> WitBridgeCtx for Result<T, E> {
         }
     }
     fn to_value_ctx(&self, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+        // Session 14: same Value::Unit → None collapse as the
+        // non-ctx WitBridge impl below (see rationale there).
         Ok(Value::Result(match self {
-            Ok(t) => Ok(Some(Box::new(t.to_value_ctx(ctx)?))),
-            Err(e) => Err(Some(Box::new(e.to_value_ctx(ctx)?))),
+            Ok(t) => {
+                let v = t.to_value_ctx(ctx)?;
+                if matches!(v, Value::Unit) {
+                    Ok(None)
+                } else {
+                    Ok(Some(Box::new(v)))
+                }
+            }
+            Err(e) => {
+                let v = e.to_value_ctx(ctx)?;
+                if matches!(v, Value::Unit) {
+                    Err(None)
+                } else {
+                    Err(Some(Box::new(v)))
+                }
+            }
         }))
     }
 }
@@ -850,9 +866,35 @@ impl<T: WitBridge, E: WitBridge> WitBridge for Result<T, E> {
         }
     }
     fn to_value(&self) -> Value {
+        // ADR-0029 D2 Session 14 (2026-09-01): a WIT `result<_, E>`
+        // (no ok payload — unit) MUST wire as `Value::Result(Ok(None))`,
+        // not `Value::Result(Ok(Some(Value::Unit)))`. Wasmtime's
+        // component-model async_bridge rejects the latter with
+        // "payload provided to `ok` but not expected" when lifting
+        // back to a WIT `result<_, E>`. Same collapse applied to the
+        // Err arm for symmetry (a WIT `result<T, _>` never comes up
+        // in practice but the wire-shape rule is the same).
+        //
+        // The `from_value` direction above already handles the
+        // symmetric None→Unit fallback so round-tripping through
+        // Value::Result(Ok(None)) reconstructs `Ok(())` cleanly.
         Value::Result(match self {
-            Ok(t) => Ok(Some(Box::new(t.to_value()))),
-            Err(e) => Err(Some(Box::new(e.to_value()))),
+            Ok(t) => {
+                let v = t.to_value();
+                if matches!(v, Value::Unit) {
+                    Ok(None)
+                } else {
+                    Ok(Some(Box::new(v)))
+                }
+            }
+            Err(e) => {
+                let v = e.to_value();
+                if matches!(v, Value::Unit) {
+                    Err(None)
+                } else {
+                    Err(Some(Box::new(v)))
+                }
+            }
         })
     }
 }

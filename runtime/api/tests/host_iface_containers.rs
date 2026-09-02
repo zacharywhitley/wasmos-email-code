@@ -340,6 +340,55 @@ async fn arg_vec_u8_errors_on_non_bytes_value() {
     assert!(e.to_string().contains("Bytes"), "err: {e}");
 }
 
+/// ADR-0029 D2 Session 14 — the classifier accepts Vec<u8> args as
+/// Value::List<Value::U8> in addition to Value::Bytes. Adapters that
+/// unpack `list<u8>` (like wasmtime's component-model async_bridge)
+/// hand handlers a Value::List with U8 elements; consumers should
+/// see identical Vec<u8> at the handler regardless of wire shape.
+#[tokio::test]
+async fn arg_vec_u8_lifts_from_value_list_of_u8() {
+    let b = Containers;
+    let mut ctx = stub_ctx();
+    let out = b
+        .call(
+            &mut ctx,
+            "accept-bytes",
+            vec![Value::List(vec![
+                Value::U8(1),
+                Value::U8(2),
+                Value::U8(3),
+                Value::U8(4),
+            ])],
+        )
+        .await
+        .expect("call");
+    // Same result as arg_vec_u8_lifts_from_value_bytes above —
+    // consumer handler observes identical bytes.
+    assert_eq!(out, vec![Value::U32(10)]);
+}
+
+/// Non-U8 elements inside the Value::List still fail the arg lift
+/// (mixed-type lists are protocol errors, not silent coercion).
+#[tokio::test]
+async fn arg_vec_u8_errors_on_list_with_non_u8_element() {
+    let b = Containers;
+    let mut ctx = stub_ctx();
+    let e = b
+        .call(
+            &mut ctx,
+            "accept-bytes",
+            vec![Value::List(vec![Value::U8(1), Value::U32(2)])],
+        )
+        .await
+        .expect_err("must error");
+    let msg = e.to_string();
+    assert!(msg.contains("U8"), "err missing expected U8 hint: {msg}");
+    assert!(
+        msg.contains("List element"),
+        "err missing List element context: {msg}"
+    );
+}
+
 #[tokio::test]
 async fn arg_vec_of_primitive_lifts_from_value_list() {
     let b = Containers;

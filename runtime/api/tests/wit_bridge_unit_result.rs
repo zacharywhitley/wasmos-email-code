@@ -73,13 +73,27 @@ fn result_of_wit_enum_composes() {
 // ─── Result<(), E> — the WIT `result<_, E>` compatibility path ─
 
 #[test]
-fn result_unit_ok_to_value_uses_some_value_unit() {
-    // Lower: Rust `Ok(())` always emits `Ok(Some(Box::new(Value::Unit)))`
-    // — never `Ok(None)`. Adapters may normalise this at the
-    // wire layer if their WIT shape uses the no-payload variant.
+fn result_unit_ok_to_value_collapses_to_ok_none() {
+    // ADR-0029 D2 Session 14 (2026-09-01) — behavior change from
+    // an earlier "adapters may normalise" stance to a "the wasmos
+    // abstraction normalises" stance.
+    //
+    // Rust `Ok(())` lowers to `Value::Result(Ok(None))`, not
+    // `Value::Result(Ok(Some(Value::Unit)))`. The `Ok(None)`
+    // shape is the wire-canonical form for WIT `result<_, E>`
+    // (no ok payload — unit); wasmtime's component-model
+    // async_bridge rejects `Some(Value::Unit)` with
+    // "payload provided to `ok` but not expected" when lifting
+    // back to a WIT `result<_, E>` return.
+    //
+    // Round-trip via `from_value` still yields `Ok(())`: the
+    // reverse direction substitutes `None` for `Value::Unit`
+    // before delegating to `<() as WitBridge>::from_value`. See
+    // `result_unit_ok_from_none_lifts_via_value_unit_indirection`
+    // below for that path.
     let r: Result<(), String> = Ok(());
     let v = r.to_value();
-    assert_eq!(v, Value::Result(Ok(Some(Box::new(Value::Unit)))));
+    assert_eq!(v, Value::Result(Ok(None)));
     assert_eq!(<Result<(), String>>::from_value(v).unwrap(), Ok(()));
 }
 

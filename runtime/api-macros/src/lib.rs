@@ -1603,12 +1603,43 @@ fn arg_lift_expr(
             }
         }
         ArgShape::Bytes => {
+            // ADR-0029 D2 Session 14 (2026-09-01): Vec<u8> args accept
+            // BOTH wire encodings — Value::Bytes (the wasmos canonical
+            // shape, matches when the caller built the Value directly
+            // via WitBridge<Bytes>::to_value) AND Value::List<Value::U8>
+            // (what the wasmtime component-model async_bridge produces
+            // when marshalling a WIT `list<u8>` arg from the guest).
+            // Doc note in api/src/wit_enum.rs already declares them
+            // wire-interchangeable; this classifier now honours that.
             let mismatch_msg = format!(
-                "method \"{method_name}\" arg {index}: expected Value::Bytes, got "
+                "method \"{method_name}\" arg {index}: expected Value::Bytes or Value::List<U8>, got "
+            );
+            let element_mismatch = format!(
+                "method \"{method_name}\" arg {index}: Value::List element must be Value::U8, got "
             );
             quote! {
                 let #bind_ident: ::std::vec::Vec<u8> = match __iter.next().expect("arity") {
                     ::wasmos_runtime_api::Value::Bytes(__b) => __b.to_vec(),
+                    ::wasmos_runtime_api::Value::List(__items) => {
+                        let mut __out: ::std::vec::Vec<u8> =
+                            ::std::vec::Vec::with_capacity(__items.len());
+                        for __v in __items.into_iter() {
+                            match __v {
+                                ::wasmos_runtime_api::Value::U8(__b) => __out.push(__b),
+                                __bad => {
+                                    return ::std::result::Result::Err(
+                                        ::wasmos_runtime_api::RuntimeError::msg(
+                                            ::std::format!(
+                                                concat!(#element_mismatch, "{:?}"),
+                                                __bad
+                                            )
+                                        )
+                                    );
+                                }
+                            }
+                        }
+                        __out
+                    }
                     __other => {
                         return ::std::result::Result::Err(
                             ::wasmos_runtime_api::RuntimeError::msg(
