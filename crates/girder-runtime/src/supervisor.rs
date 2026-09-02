@@ -19,7 +19,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
-use wasmtime::component::Component;
+// Phase 6.5.e Session F+ (2026-09-02): wasmtime Component import
+// retired — supervise now takes wasmos_runtime_api::
+// CompiledComponent only.
 
 /// S12 #2b: mint a fresh incarnation + mailbox for `name`, (re)register it
 /// (returning the new control signal), and emit `Restarted`. Shared by the
@@ -78,11 +80,9 @@ pub(crate) async fn should_escalate(
 #[allow(clippy::too_many_arguments)]
 pub async fn supervise(
     engine: GirderEngine,
-    component: Component,
-    // Phase 6.5.e Session D (2026-09-02) — wasmos-native compiled
-    // component, used by Turn / TurnWasi flavors after this
-    // session's migration. Loop / Tvm still consume the wasmtime
-    // `component` field above until Session E migrates them.
+    // Phase 6.5.e Session F+ (2026-09-02): wasmtime Component
+    // param retired — every actor flavor takes the wasmos-native
+    // CompiledComponent.
     compiled: wasmos_runtime_api::CompiledComponent,
     spec: SpawnSpec,
     registry: Arc<Registry>,
@@ -160,7 +160,6 @@ pub async fn supervise(
         };
         let term = run_incarnation(
             &engine,
-            &component,
             &compiled,
             &name,
             incarnation,

@@ -8,22 +8,17 @@
 use crate::mailbox::{Envelope, MailboxReceiver};
 use girder_core::{ActorName, CallError, ExecMode, IncarnationId, Termination};
 use girder_wasmtime::{
-    classify_failure, wit_message, ActorLimits, GirderEngine, LoopActorInstance, LoopMsg,
-    RoutingCtx, SharedTvmHost, TurnActorInstance, TurnOutcome, TvmTurnActorInstance,
+    wit_message, ActorLimits, GirderEngine, LoopActorInstance, LoopMsg, RoutingCtx,
+    SharedTvmHost, TurnActorInstance, TurnOutcome, TvmTurnActorInstance,
 };
-use wasmtime::component::Component;
 
-/// Phase 6.5.e Session D (2026-09-02) — `run_incarnation` takes
-/// BOTH the wasmtime `Component` (still used by Loop / Tvm
-/// flavors until Session E migrates them) AND the wasmos
-/// `CompiledComponent` (used by the wasmos-native Turn /
-/// TurnWasi flavors after Session D). Interim double-argument
-/// signature while the migration is in-flight; Session E
-/// collapses to a single `CompiledComponent` param.
+/// Phase 6.5.e Session F+ (2026-09-02): `run_incarnation` takes
+/// only the wasmos-native CompiledComponent — the interim
+/// double-argument signature from Session D collapsed once all
+/// four component-actor flavors migrated.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_incarnation(
     engine: &GirderEngine,
-    component: &Component,
     compiled: &wasmos_runtime_api::CompiledComponent,
     name: &ActorName,
     incarnation: IncarnationId,

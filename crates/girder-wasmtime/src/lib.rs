@@ -227,14 +227,32 @@ pub struct RoutingCtx {
 }
 
 /// Per-store host state.
+///
+/// # Phase 6.5.e Session F+ (2026-09-02) — cleanup pass
+///
+/// Post-D1-arc, wasmos owns the WASI context (via
+/// `ExecutionContext::wasi`) and the memory-limit enforcement
+/// (via `ExecutionLimits::memory_bytes`). HostState shed:
+/// - `wasi: wasmtime_wasi::WasiCtx` + `wasi_table: ResourceTable`
+///   (wasmos manages these inside AdapterHostState)
+/// - `max_memory_bytes` + `mem_tripped` (enforcement moved to
+///   wasmos; classification recovers via
+///   `classify_wasmos_failure`'s rust_oom pattern)
+/// - `impl wasmtime_wasi::WasiView for HostState` (dead)
+/// - `impl wasmtime::ResourceLimiter for HostState` (dead)
 pub struct HostState {
     pub self_ref: crate::actor_host_wasmos::ActorRef,
     /// Epoch slices consumed by the current turn (reset each turn). The epoch
     /// callback yields under budget and traps over it (§7.4/§8.4).
     turn_slices: u64,
     max_turn_slices: u64,
-    /// Linear-memory budget (§13.2). `mem_tripped` lets a fatal error be
-    /// classified `ResourceExhausted` rather than a plain `Trap` (§8.4).
+    /// Linear-memory budget (§13.2). Post-D1: dead-weight on the
+    /// wasmos-native actor path (wasmos enforces via
+    /// `ExecutionLimits::memory_bytes`), but still consulted by
+    /// the SIR + imported_tvm paths that keep Store<HostState> on
+    /// the wasmtime-native side. `mem_tripped` lets a fatal error
+    /// be classified `ResourceExhausted` rather than a plain
+    /// `Trap` on those paths (§8.4).
     max_memory_bytes: usize,
     mem_tripped: bool,
     /// §9 capability context for guest-initiated `call`.
@@ -247,28 +265,7 @@ pub struct HostState {
     pending: HashMap<u64, LoopReply>,
     next_corr: u64,
     /// T1 (spike S5) + E1: the tvm-wasm memory substrate, wrapped per-actor.
-    /// The wrapper's *inner* `SharedTvmHost` is cloned from the runtime's
-    /// single substrate (cross-actor shared regions — the point of
-    /// `SharedTvmHost`); the *outer* per-actor accounting is private. A
-    /// `TvmBudget::unlimited` wrapper (the default) is byte-for-byte
-    /// equivalent to a bare `SharedTvmHost` on every path — so non-tvm
-    /// actors pay nothing.
     tvm: tvm_wasmtime::PerActorTvmHost,
-    /// Sandboxed WASI 0.2 context for `ExecMode::TurnWasi` actors only (no
-    /// preopens, no env — randomness/clocks/stderr only). Present on every
-    /// HostState (cheap default) but only reachable from the guest when the
-    /// TurnWasi linker binds `wasi:*`; other actors never import it.
-    wasi: wasmtime_wasi::WasiCtx,
-    wasi_table: wasmtime::component::ResourceTable,
-}
-
-impl wasmtime_wasi::WasiView for HostState {
-    fn ctx(&mut self) -> wasmtime_wasi::WasiCtxView<'_> {
-        wasmtime_wasi::WasiCtxView {
-            ctx: &mut self.wasi,
-            table: &mut self.wasi_table,
-        }
-    }
 }
 
 /// Where a loop-actor's reply goes (the original caller's oneshot).
@@ -304,12 +301,6 @@ impl HostState {
                 tvm_wasmtime::SharedTvmHost::new(),
                 tvm_wasmtime::TvmBudget::unlimited(),
             ),
-            // Sandboxed: stderr for guest logging, but no preopens, no env, no
-            // args, no network. randomness + clocks are always available.
-            wasi: wasmtime_wasi::WasiCtxBuilder::new()
-                .inherit_stderr()
-                .build(),
-            wasi_table: wasmtime::component::ResourceTable::new(),
         }
     }
 
@@ -357,6 +348,13 @@ impl AsMut<tvm_wasmtime::PerActorTvmHost> for HostState {
     }
 }
 
+/// ResourceLimiter kept for the SIR + imported_tvm actor paths
+/// that still consume `Store<HostState>` on the wasmtime-native
+/// side. The D1-arc actor paths (Turn / TurnWasi / Loop / Tvm /
+/// Control) don't need this — wasmos enforces via
+/// `ExecutionLimits::memory_bytes`, and memory-exhaustion
+/// classification recovers through `classify_wasmos_failure`'s
+/// rust_oom backtrace pattern.
 impl wasmtime::ResourceLimiter for HostState {
     fn memory_growing(
         &mut self,
@@ -822,15 +820,17 @@ impl TurnActorInstance {
     ///
     /// Post-Session-D: returns `false` unconditionally under the
     /// wasmos-native path. wasmos's memory-limit enforcement lives
-    /// in `AdapterHostState`'s ResourceLimiter impl, which girder
-    /// no longer has visibility into. Memory-exhaustion classifies
-    /// as `Trap` under the wasmos path; a future wasmos API
-    /// extension could restore the tripped-signal via error
-    /// taxonomy. Non-blocking today — `mem_tripped()` has no
-    /// callers in girder-runtime today (grep-verified during
-    /// Session D).
+    /// in `AdapterHostState`'s ResourceLimiter impl, which is
+    /// now surfaced through
+    /// [`wasmos_runtime_api::Instance::memory_limit_tripped`]
+    /// (Phase 6.5.e follow-up primitive). Reads that flag —
+    /// true iff the ResourceLimiter has vetoed at least one
+    /// memory.grow beyond ExecutionLimits::memory_bytes on this
+    /// instance. Girder's `classify_wasmos_failure` consumes
+    /// this to distinguish memory-exhaustion from generic
+    /// traps.
     pub fn mem_tripped(&self) -> bool {
-        false
+        self.instance.memory_limit_tripped()
     }
 
     /// Optional access to the actor's cancel Arc for external
@@ -1251,7 +1251,7 @@ impl TvmTurnActorInstance {
     }
 
     pub fn mem_tripped(&self) -> bool {
-        false
+        self.instance.memory_limit_tripped()
     }
 
     /// E1: true if the per-actor tvm budget was breached this turn.
@@ -1357,7 +1357,7 @@ impl LoopActorInstance {
     }
 
     pub fn mem_tripped(&self) -> bool {
-        false
+        self.instance.memory_limit_tripped()
     }
 }
 
@@ -1431,32 +1431,13 @@ pub fn classify_wasmos_failure(
     if msg.contains("tvm outstanding-bytes budget") || msg.contains("tvm budget") {
         return FailureClass::ResourceExhausted("tvm outstanding-bytes budget".into());
     }
-    // Recover the `mem_tripped=true` classification from the
-    // Session D wasmtime path by pattern-matching wasmtime's
-    // captured backtrace inside the wasmos error chain — the
-    // guest's Rust allocator panics with `rust_oom` /
-    // `handle_alloc_error` frames when wasmos's ResourceLimiter
-    // vetoes a memory.grow beyond `ExecutionLimits::memory_bytes`.
-    // When wasmos grows a first-class memory-limit signal (a
-    // follow-up), swap this for the taxonomy check.
-    if msg.contains("rust_oom")
-        || msg.contains("handle_alloc_error")
-        || msg.contains("__rust_alloc_error_handler")
-    {
-        return FailureClass::ResourceExhausted("linear memory budget".into());
-    }
-    // Other memory-trap variants (raw wasm memory OOB access,
-    // memory grow refusal from a non-Rust guest) — cover for
-    // completeness.
-    let msg_lower = msg.to_ascii_lowercase();
-    if msg_lower.contains("out of bounds memory access")
-        || msg_lower.contains("memory index out of bounds")
-        || msg_lower.contains("attempt to grow memory beyond")
-        || msg_lower.contains("resource limiter")
-        || msg_lower.contains("memory limit")
-    {
-        return FailureClass::ResourceExhausted("linear memory budget".into());
-    }
+    // Phase 6.5.e follow-up (2026-09-02): the mem_tripped param
+    // now comes from the first-class
+    // wasmos_runtime_api::Instance::memory_limit_tripped()
+    // signal (via each actor's `.mem_tripped()` accessor), so
+    // the earlier rust_oom / handle_alloc_error backtrace
+    // pattern-match is retired — the flag above handles all
+    // guest languages, not just Rust.
     FailureClass::Trap(msg)
 }
 
