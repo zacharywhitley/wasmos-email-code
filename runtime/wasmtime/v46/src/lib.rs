@@ -67,6 +67,8 @@
 
 mod error;
 pub mod async_bridge;
+pub mod core_import_bridge;
+pub(crate) mod core_import_ctx;
 pub mod sync_bridge;
 pub mod sync_bridge_resource;
 pub mod sync_export_bridge;
