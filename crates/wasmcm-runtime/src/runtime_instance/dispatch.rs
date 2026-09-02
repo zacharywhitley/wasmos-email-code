@@ -161,6 +161,13 @@ impl RuntimeInstance {
         // underlying lift), then propagate any post-return the nested
         // fired so the outer's counter reflects the aggregate
         // observable behaviour.
+        //
+        // PERF (2026-09-02): only components with nested instances
+        // can have Delegate bindings (they exist to forward into
+        // those). Skip the HashMap.get(name) lookup entirely for
+        // plain (non-composed) components — the common case, e.g.
+        // vtk-session. Saves one 50-60 char HashMap probe per invoke.
+        if !self.nested_instances.is_empty() {
         if let Some(delegate) = self.delegate_binding_for(name) {
             let DelegateBinding {
                 nested_idx,
@@ -179,6 +186,7 @@ impl RuntimeInstance {
                 self.post_return_invocation_count.saturating_add(delta);
             return Ok(results);
         }
+        }
         // Wall 10c: per-func projection out of an instance-typed
         // export. When the requested name isn't itself an export slot
         // (i.e. `call_export_core` would return `MissingExport`), see
@@ -189,23 +197,38 @@ impl RuntimeInstance {
         // interface/func separator inside core-module export names
         // (`wasi:clocks/monotonic-clock@0.2.3#now`); the wit-parser CLI
         // + the wasm-cm inspector prefer `.`. Both are accepted here.
-        if !self.exports.contains_key(name) {
-            if let Some((nested_idx, inner)) = self.project_instance_export(name) {
-                let nested = self.nested_instances.get_mut(nested_idx).ok_or_else(|| {
-                    RuntimeError::Unsupported(alloc::format!(
-                        "export '{name}' projects nested instance #{nested_idx} which no \
-                         longer exists (composition wiring corruption)"
-                    ))
-                })?;
-                let prev = nested.post_return_invocation_count;
-                let results = nested.call_export(engine, &inner, args)?;
-                let delta = nested.post_return_invocation_count.saturating_sub(prev);
-                self.post_return_invocation_count =
-                    self.post_return_invocation_count.saturating_add(delta);
-                return Ok(results);
+        //
+        // PERF (2026-09-02): try call_export_core FIRST, catch its
+        // MissingExport as the projection trigger. Previously we did
+        // `if !self.exports.contains_key(name)` before the projection
+        // check — a full HashMap lookup on the 50-60 char export name
+        // per call on the hot path (session.invoke chains). Now the
+        // common path pays exactly one HashMap lookup (inside
+        // call_export_core), and the rare projection path pays two
+        // (miss inside core + scan inside project_instance_export)
+        // instead of contains_key + scan.
+        let core_result = self.call_export_core(engine, name, args);
+        let (out, post_return_ctx) = match core_result {
+            Ok(pair) => pair,
+            Err(RuntimeError::MissingExport(_)) => {
+                if let Some((nested_idx, inner)) = self.project_instance_export(name) {
+                    let nested = self.nested_instances.get_mut(nested_idx).ok_or_else(|| {
+                        RuntimeError::Unsupported(alloc::format!(
+                            "export '{name}' projects nested instance #{nested_idx} which no \
+                             longer exists (composition wiring corruption)"
+                        ))
+                    })?;
+                    let prev = nested.post_return_invocation_count;
+                    let results = nested.call_export(engine, &inner, args)?;
+                    let delta = nested.post_return_invocation_count.saturating_sub(prev);
+                    self.post_return_invocation_count =
+                        self.post_return_invocation_count.saturating_add(delta);
+                    return Ok(results);
+                }
+                return Err(RuntimeError::MissingExport(name.into()));
             }
-        }
-        let (out, post_return_ctx) = self.call_export_core(engine, name, args)?;
+            Err(e) => return Err(e),
+        };
         // Automatic mode: fire post-return inline, do NOT stash debt.
         if let Some((post_return_func, host_results)) = post_return_ctx {
             engine.call(post_return_func, &host_results)?;
