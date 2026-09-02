@@ -457,6 +457,80 @@ impl<T: WitBridge> WitBridge for Vec<T> {
     }
 }
 
+// [T; N]: WitBridgeCtx / WitBridge — the fixed-length-list shape
+// (WIT `list<T, N>` grammar, distinct from `list<T>` above).
+// Lifts / lowers against [`Value::FixedLengthList`]. Arity is
+// checked at lift time; mismatch surfaces as a clean
+// `RuntimeError::msg` naming both the expected N and the observed
+// element count.
+//
+// Landed as part of the D2 polish pass (2026-09-02). The Value
+// variant existed prior to this impl — this is the WitBridge
+// coverage the "Optional WitBridge shapes" polish item flagged.
+impl<T: WitBridgeCtx, const N: usize> WitBridgeCtx for [T; N] {
+    fn from_value_ctx(value: Value, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
+        match value {
+            Value::FixedLengthList(elems) => {
+                if elems.len() != N {
+                    return Err(RuntimeError::msg(format!(
+                        "WitBridgeCtx<[T; {N}]>::from_value_ctx: expected {N} elements, got {}",
+                        elems.len()
+                    )));
+                }
+                let mut out: Vec<T> = Vec::with_capacity(N);
+                for e in elems {
+                    out.push(T::from_value_ctx(e, ctx)?);
+                }
+                out.try_into().map_err(|_| {
+                    RuntimeError::msg(
+                        "WitBridgeCtx<[T; N]>::from_value_ctx: internal Vec->array collection failed",
+                    )
+                })
+            }
+            other => Err(RuntimeError::msg(format!(
+                "WitBridgeCtx<[T; {N}]>::from_value_ctx: expected Value::FixedLengthList, got {other:?}"
+            ))),
+        }
+    }
+    fn to_value_ctx(&self, ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
+        let mut out = Vec::with_capacity(N);
+        for e in self {
+            out.push(e.to_value_ctx(ctx)?);
+        }
+        Ok(Value::FixedLengthList(out))
+    }
+}
+
+impl<T: WitBridge, const N: usize> WitBridge for [T; N] {
+    fn from_value(value: Value) -> RuntimeResult<Self> {
+        match value {
+            Value::FixedLengthList(elems) => {
+                if elems.len() != N {
+                    return Err(RuntimeError::msg(format!(
+                        "WitBridge<[T; {N}]>::from_value: expected {N} elements, got {}",
+                        elems.len()
+                    )));
+                }
+                let mut out: Vec<T> = Vec::with_capacity(N);
+                for e in elems {
+                    out.push(T::from_value(e)?);
+                }
+                out.try_into().map_err(|_| {
+                    RuntimeError::msg(
+                        "WitBridge<[T; N]>::from_value: internal Vec->array collection failed",
+                    )
+                })
+            }
+            other => Err(RuntimeError::msg(format!(
+                "WitBridge<[T; {N}]>::from_value: expected Value::FixedLengthList, got {other:?}"
+            ))),
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::FixedLengthList(self.iter().map(WitBridge::to_value).collect())
+    }
+}
+
 impl WitBridgeCtx for Bytes {
     fn from_value_ctx(value: Value, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
         <Self as WitBridge>::from_value(value)
