@@ -67,6 +67,7 @@ pub use config::{CompileOptions, ExecutionLimits, RuntimeConfig};
 pub use context::ExecutionContext;
 pub use core_imports::{
     CoreImportContext, CoreImportCtxImpl, CoreImportFn, CoreImports, StaticCoreImport,
+    TypedCoreArgs, TypedCoreImport, TypedCoreImportFn, TypedCoreRet,
 };
 pub use error::{CapabilityError, RuntimeError, RuntimeResult};
 pub use host_imports::{

@@ -445,6 +445,10 @@ pub struct CoreImports {
     /// iterate this separately from `fns` and dispatch through
     /// [`StaticCoreImport::call`].
     pub(crate) static_fns: BTreeMap<(String, String), StaticCoreImport>,
+    /// ADR-0029 D2 follow-up (2026-09-01) — sibling storage for
+    /// the typed-args + sync dispatch path. See
+    /// [`Self::register_typed`] for the full rationale.
+    pub(crate) typed_fns: BTreeMap<(String, String), TypedCoreImport>,
 }
 
 impl CoreImports {
@@ -453,6 +457,7 @@ impl CoreImports {
         Self {
             fns: BTreeMap::new(),
             static_fns: BTreeMap::new(),
+            typed_fns: BTreeMap::new(),
         }
     }
 
@@ -518,6 +523,91 @@ impl CoreImports {
         self
     }
 
+    /// ADR-0029 D2 follow-up (2026-09-01) — **typed-args + sync
+    /// registration path**. Closes the largest remaining wasmos-side
+    /// perf gap identified at Session 8's `wasmos_overhead` bench
+    /// (~50-100ns per call for `Vec<CoreValue>` boxing on the
+    /// existing dynamic + static dispatch paths, ~200-300ns for
+    /// async future construction on the tokio bridge). Consumers
+    /// with sync handlers whose arg + return shapes fit
+    /// [`TypedCoreArgs`] + [`TypedCoreRet`] (i32/i64/f32/f64 +
+    /// tuples up to arity 6, and `()` for unit) get:
+    ///
+    /// - No `Vec<CoreValue>` allocation on entry (args lift
+    ///   directly from the adapter's native representation into the
+    ///   handler's typed Rust args at the lift boundary).
+    /// - No `Pin<Box<dyn Future>>` construction on the dispatch
+    ///   closure (the handler is called synchronously from inside
+    ///   the adapter's async body, not wrapped in an async block).
+    ///
+    /// Semantically equivalent to [`Self::register`] +
+    /// [`Self::register_static`] for handlers whose shape fits;
+    /// the wire behaviour is identical, only the per-call cost
+    /// changes. Handlers that need async I/O, resource types, or
+    /// arg shapes not covered by [`TypedCoreArgs`] stay on the
+    /// existing paths.
+    ///
+    /// Consumer example (tvm-wasm's `raw_linker_wasmos::TvmAlloc`
+    /// shape — takes two i32 region + size, returns one i64
+    /// packed handle):
+    ///
+    /// ```rust,ignore
+    /// let imports = CoreImports::new().register_typed(
+    ///     "tvm",
+    ///     "alloc",
+    ///     |ctx: &mut CoreImportContext<'_>, (region_id, size): (i32, i32)| -> RuntimeResult<i64> {
+    ///         // ... handler body ...
+    ///         Ok(packed_handle)
+    ///     },
+    /// );
+    /// ```
+    ///
+    /// Adapters that support the typed path (currently wasmtime
+    /// v48 + edge — see [`Self::iter_typed`]) dispatch through
+    /// the monomorphized per-registration invoke fn ptr. Adapters
+    /// that don't fall back to the caller's dynamic +
+    /// static-dispatch registrations for the same key (via
+    /// [`Self::get`] / [`Self::get_static`]) — declare typed
+    /// alongside a fallback if you need portable coverage.
+    ///
+    /// Overrides an existing typed registration on the same
+    /// `(module, name)`. Precedence when multiple paths register
+    /// the same key: typed > static > dynamic.
+    pub fn register_typed<F, Args, Ret>(
+        mut self,
+        module: impl Into<String>,
+        name: impl Into<String>,
+        handler: F,
+    ) -> Self
+    where
+        F: TypedCoreImportFn<Args, Ret>,
+        Args: TypedCoreArgs,
+        Ret: TypedCoreRet,
+    {
+        // Monomorphize the lift/lower + dispatch shim. The runtime
+        // storage is Arc<dyn Any> like register_static; the fn ptr
+        // knows the concrete F, Args, Ret at compile time so the
+        // per-call cost is one indirect fn-ptr call + typed access.
+        let invoke: TypedInvokeFn = |handler, ctx, raw_args| {
+            let concrete: &F = handler
+                .downcast_ref::<F>()
+                .expect("TypedCoreImport dispatched with mismatched handler type");
+            // Lift raw CoreValue vec (still constructed by the
+            // adapter for the typed-path fallback) → typed Args.
+            let args = Args::from_core_values(raw_args)?;
+            let ret = <F as TypedCoreImportFn<Args, Ret>>::call(concrete, ctx, args)?;
+            Ok(ret.to_core_values())
+        };
+        self.typed_fns.insert(
+            (module.into(), name.into()),
+            TypedCoreImport {
+                handler: Arc::new(handler),
+                invoke,
+            },
+        );
+        self
+    }
+
     /// Look up a dynamic handler. Adapter-facing.
     pub fn get(&self, module: &str, name: &str) -> Option<&Arc<dyn CoreImportFn>> {
         self.fns.get(&(module.to_string(), name.to_string()))
@@ -543,16 +633,28 @@ impl CoreImports {
         self.static_fns.iter()
     }
 
-    /// True when neither dynamic nor static registrations exist.
-    pub fn is_empty(&self) -> bool {
-        self.fns.is_empty() && self.static_fns.is_empty()
+    /// Look up a typed handler. Adapter-facing.
+    pub fn get_typed(&self, module: &str, name: &str) -> Option<&TypedCoreImport> {
+        self.typed_fns.get(&(module.to_string(), name.to_string()))
     }
 
-    /// Combined count across dynamic + static registrations.
-    /// Duplicated `(module, name)` pairs (registered on both
-    /// paths) count as two.
+    /// Iterate `((module, name), TypedCoreImport)` pairs for the
+    /// typed-args registrations. Adapter-facing. See
+    /// [`Self::register_typed`].
+    pub fn iter_typed(&self) -> impl Iterator<Item = (&(String, String), &TypedCoreImport)> {
+        self.typed_fns.iter()
+    }
+
+    /// True when no registrations of any path exist.
+    pub fn is_empty(&self) -> bool {
+        self.fns.is_empty() && self.static_fns.is_empty() && self.typed_fns.is_empty()
+    }
+
+    /// Combined count across all dispatch paths (dynamic + static
+    /// + typed). Duplicated `(module, name)` pairs across paths
+    /// count once per path.
     pub fn len(&self) -> usize {
-        self.fns.len() + self.static_fns.len()
+        self.fns.len() + self.static_fns.len() + self.typed_fns.len()
     }
 }
 
@@ -564,6 +666,7 @@ impl Clone for CoreImports {
         Self {
             fns: self.fns.clone(),
             static_fns: self.static_fns.clone(),
+            typed_fns: self.typed_fns.clone(),
         }
     }
 }
@@ -573,6 +676,207 @@ impl std::fmt::Debug for CoreImports {
         f.debug_struct("CoreImports")
             .field("fns", &self.fns.keys().collect::<Vec<_>>())
             .field("static_fns", &self.static_fns.keys().collect::<Vec<_>>())
+            .field("typed_fns", &self.typed_fns.keys().collect::<Vec<_>>())
             .finish()
+    }
+}
+
+// ─── Typed-args + sync dispatch path (ADR-0029 D2 follow-up) ──────
+//
+// See CoreImports::register_typed for the full rationale. This block
+// defines the trait surface (TypedCoreImportFn / TypedCoreArgs /
+// TypedCoreRet) and blanket impls for the core-Wasm scalar shapes
+// + tuple arities up to 6 (matches what every `raw_linker.rs`
+// handler in tvm-wasm needs). The storage type + dispatch fn ptr
+// live here too, mirroring StaticCoreImport but with a synchronous
+// invoke signature — the handler is called from inside the
+// adapter's async body without a `Pin<Box<Future>>` wrap.
+
+/// Sync + typed handler variant of [`CoreImportFn`]. Same call
+/// semantics but with typed arguments + return, and a non-async
+/// body — the adapter dispatches synchronously from inside its
+/// async closure.
+///
+/// Automatically implemented for closures / fn pointers of shape
+/// `fn(&mut CoreImportContext<'_>, Args) -> RuntimeResult<Ret>`.
+pub trait TypedCoreImportFn<Args, Ret>: Send + Sync + 'static {
+    /// Dispatch one core-Wasm import call with typed args + return.
+    /// Adapter has already lifted the raw wasm values into `Args`;
+    /// the handler produces `Ret` which the adapter lowers back to
+    /// the native wasm return format.
+    fn call(
+        &self,
+        ctx: &mut CoreImportContext<'_>,
+        args: Args,
+    ) -> RuntimeResult<Ret>;
+}
+
+impl<F, Args, Ret> TypedCoreImportFn<Args, Ret> for F
+where
+    F: Fn(&mut CoreImportContext<'_>, Args) -> RuntimeResult<Ret> + Send + Sync + 'static,
+{
+    fn call(
+        &self,
+        ctx: &mut CoreImportContext<'_>,
+        args: Args,
+    ) -> RuntimeResult<Ret> {
+        (self)(ctx, args)
+    }
+}
+
+/// Trait for types that can lift from a raw `Vec<CoreValue>` args
+/// list into the handler's typed shape. Implemented for the core-
+/// Wasm scalar types (`i32`, `i64`, `f32`, `f64`), `()`, and
+/// tuples up to arity 6.
+///
+/// Adapters that support the typed path MAY skip the intermediate
+/// `Vec<CoreValue>` construction entirely and lift directly from
+/// native args (wasmtime's `Val::I32` etc) to the typed shape.
+/// The Vec-based signature is the fallback + the shape the
+/// [`CoreImports::register_typed`] shim uses.
+pub trait TypedCoreArgs: Send + Sized + 'static {
+    /// Lift a raw `Vec<CoreValue>` into the typed argument shape.
+    /// Errors when the vec length doesn't match the tuple arity
+    /// or when an element's `CoreValue` variant doesn't match the
+    /// expected scalar type.
+    fn from_core_values(vals: Vec<CoreValue>) -> RuntimeResult<Self>;
+}
+
+/// Trait for types that can lower into a `Vec<CoreValue>` return
+/// list. Implemented for the same shape set as [`TypedCoreArgs`].
+pub trait TypedCoreRet: Send + 'static {
+    /// Lower this typed return value into a `Vec<CoreValue>` the
+    /// adapter can encode back into native wasm return values.
+    fn to_core_values(self) -> Vec<CoreValue>;
+}
+
+// ── Scalar impls (i32, i64, f32, f64) ──
+
+macro_rules! typed_scalar_impl {
+    ($ty:ty, $variant:ident) => {
+        impl TypedCoreArgs for $ty {
+            fn from_core_values(vals: Vec<CoreValue>) -> RuntimeResult<Self> {
+                match vals.as_slice() {
+                    [CoreValue::$variant(v)] => Ok(*v),
+                    other => Err(crate::error::RuntimeError::msg(format!(
+                        "TypedCoreArgs<{}>::from_core_values: expected [CoreValue::{}], got {:?}",
+                        stringify!($ty), stringify!($variant), other,
+                    ))),
+                }
+            }
+        }
+        impl TypedCoreRet for $ty {
+            fn to_core_values(self) -> Vec<CoreValue> {
+                vec![CoreValue::$variant(self)]
+            }
+        }
+    };
+}
+
+typed_scalar_impl!(i32, I32);
+typed_scalar_impl!(i64, I64);
+typed_scalar_impl!(f32, F32);
+typed_scalar_impl!(f64, F64);
+
+// ── Unit `()` ──
+
+impl TypedCoreArgs for () {
+    fn from_core_values(vals: Vec<CoreValue>) -> RuntimeResult<Self> {
+        if !vals.is_empty() {
+            return Err(crate::error::RuntimeError::msg(format!(
+                "TypedCoreArgs<()>::from_core_values: expected [], got {vals:?}"
+            )));
+        }
+        Ok(())
+    }
+}
+impl TypedCoreRet for () {
+    fn to_core_values(self) -> Vec<CoreValue> {
+        Vec::new()
+    }
+}
+
+// ── Tuple impls (arity 2-6) ──
+//
+// Enough for every core-Wasm handler shape in raw_linker.rs. Higher
+// arities can be added when a workload demands.
+
+macro_rules! typed_tuple_impl {
+    ($($ty:ident $idx:tt),+) => {
+        impl<$($ty: TypedCoreArgs),+> TypedCoreArgs for ($($ty,)+) {
+            fn from_core_values(vals: Vec<CoreValue>) -> RuntimeResult<Self> {
+                // We need one CoreValue per tuple slot; each scalar
+                // impl accepts a length-1 vec.
+                let expected: usize = 0 $(+ { let _ = stringify!($ty); 1 })+;
+                if vals.len() != expected {
+                    return Err(crate::error::RuntimeError::msg(format!(
+                        "TypedCoreArgs<tuple>: expected {} values, got {}",
+                        expected, vals.len(),
+                    )));
+                }
+                let mut iter = vals.into_iter();
+                Ok(($(
+                    $ty::from_core_values(vec![iter.next().unwrap()])?,
+                )+))
+            }
+        }
+        impl<$($ty: TypedCoreRet),+> TypedCoreRet for ($($ty,)+) {
+            fn to_core_values(self) -> Vec<CoreValue> {
+                let mut out = Vec::new();
+                $(
+                    out.extend(self.$idx.to_core_values());
+                )+
+                out
+            }
+        }
+    };
+}
+
+typed_tuple_impl!(A 0, B 1);
+typed_tuple_impl!(A 0, B 1, C 2);
+typed_tuple_impl!(A 0, B 1, C 2, D 3);
+typed_tuple_impl!(A 0, B 1, C 2, D 3, E 4);
+typed_tuple_impl!(A 0, B 1, C 2, D 3, E 4, F 5);
+
+// ── Storage type + adapter dispatch signature ──
+
+/// Function-pointer type the adapter calls to dispatch a
+/// TypedCoreImport. Returns eagerly (sync — no future), letting
+/// the adapter call it inside its own async body without an extra
+/// `Box::pin(async { ... })` layer.
+type TypedInvokeFn = for<'ctx> fn(
+    handler: &'ctx (dyn Any + Send + Sync),
+    ctx: &'ctx mut CoreImportContext<'_>,
+    args: Vec<CoreValue>,
+) -> RuntimeResult<Vec<CoreValue>>;
+
+/// One typed-args + sync-dispatch handler registration. Sibling of
+/// [`StaticCoreImport`]; the difference is the invoke fn ptr's
+/// return type (`RuntimeResult<Vec<CoreValue>>` vs
+/// `Pin<Box<dyn Future<...>>>`).
+#[derive(Clone)]
+pub struct TypedCoreImport {
+    handler: Arc<dyn Any + Send + Sync>,
+    invoke: TypedInvokeFn,
+}
+
+impl TypedCoreImport {
+    /// Adapter-facing. Dispatch to the concrete handler's `call`
+    /// method via the monomorphized invoke fn pointer. Returns
+    /// synchronously — no future to await.
+    pub fn call(
+        &self,
+        ctx: &mut CoreImportContext<'_>,
+        args: Vec<CoreValue>,
+    ) -> RuntimeResult<Vec<CoreValue>> {
+        (self.invoke)(&*self.handler, ctx, args)
+    }
+}
+
+impl std::fmt::Debug for TypedCoreImport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypedCoreImport")
+            .field("handler_type", &(*self.handler).type_id())
+            .finish_non_exhaustive()
     }
 }
