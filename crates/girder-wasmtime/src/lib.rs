@@ -852,14 +852,30 @@ impl GirderEngine {
         Ok(c)
     }
 
-    fn linker(&self) -> wasmtime::Result<Linker<HostState>> {
-        self.linker_opts(false)
+    fn linker(
+        &self,
+        component: &Component,
+        per_actor_tvm: tvm_wasmtime::PerActorTvmHost,
+    ) -> wasmtime::Result<Linker<HostState>> {
+        self.linker_opts(false, component, per_actor_tvm)
     }
 
     /// `wasi = true` additionally binds WASI 0.2 (the `ExecMode::TurnWasi`
     /// flavor). Gated per spawn: a plain turn-actor's linker never exposes
     /// `wasi:*`, so it cannot import ambient authority even if it tried.
-    fn linker_opts(&self, wasi: bool) -> wasmtime::Result<Linker<HostState>> {
+    ///
+    /// ADR-0029 Phase 6.9 D2 Session 14 (2026-09-01): `component` + `per_actor_tvm`
+    /// added so the tvm-wasm substrate wires through the wasmos install path
+    /// (Session 12's `install_tvm_imports_per_actor_budget`) instead of the
+    /// deprecated `tvm_wasmtime::add_per_actor_to_linker`. Same per-actor
+    /// budget-accounting semantics; portable across every wasmos-backed
+    /// adapter.
+    fn linker_opts(
+        &self,
+        wasi: bool,
+        component: &Component,
+        per_actor_tvm: tvm_wasmtime::PerActorTvmHost,
+    ) -> wasmtime::Result<Linker<HostState>> {
         let mut linker = Linker::new(&self.engine);
         bind::girder::actor::host::add_to_linker::<_, wasmtime::component::HasSelf<HostState>>(
             &mut linker,
@@ -868,7 +884,26 @@ impl GirderEngine {
         // T1 (spike S5): the tvm-wasm substrate on the SAME shared linker.
         // Harmless for turn/loop actors — a component only binds the imports
         // it declares; only tvm-flavored actors import `tvm:memory`.
-        tvm_wasmtime::add_per_actor_to_linker(&mut linker)?;
+        //
+        // Session 14 wasmos install path: build a HostImports composite
+        // with the three tvm:memory interfaces bound to this actor's
+        // PerActorTvmHost, then install into the linker via the v48
+        // async bridge. Same behavior as the retired
+        // `add_per_actor_to_linker`, but routes through the wasmos
+        // abstraction so this call site is portable across every
+        // wasmos-backed adapter.
+        let tvm_imports =
+            tvm_wasmtime::wasmos_bindings::install_tvm_imports_per_actor_budget(
+                wasmos_runtime_api::HostImports::new(),
+                per_actor_tvm,
+            );
+        wasmos_runtime_wasmtime_v48::async_bridge::install_host_imports(
+            &self.engine,
+            &mut linker,
+            component,
+            &tvm_imports,
+        )
+        .map_err(|e| wasmtime::Error::msg(format!("wasmos tvm install: {e}")))?;
         if wasi {
             wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
         }
@@ -899,11 +934,14 @@ impl TurnActorInstance {
         routing: RoutingCtx,
         wasi: bool,
     ) -> wasmtime::Result<Self> {
-        let linker = engine.linker_opts(wasi)?;
-        let mut store = Store::new(
-            &engine.engine,
-            HostState::new(name, incarnation, limits).with_routing(routing),
-        );
+        // Session 14: construct HostState first, extract the per-actor
+        // tvm handle, then build the linker with the wasmos install path.
+        // HostState carries a PerActorTvmHost internally; the clone is
+        // cheap (two Arc bumps) and shares state with the store's copy.
+        let hs = HostState::new(name, incarnation, limits).with_routing(routing);
+        let per_actor_tvm = hs.tvm.clone();
+        let linker = engine.linker_opts(wasi, component, per_actor_tvm)?;
+        let mut store = Store::new(&engine.engine, hs);
         // §13.2: enforce the linear-memory budget (independent of preemption).
         store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
         // §7.4/§8.4 reduction model: the epoch callback yields to Tokio for
@@ -1175,13 +1213,13 @@ impl TvmTurnActorInstance {
         routing: RoutingCtx,
         tvm: tvm_wasmtime::SharedTvmHost,
     ) -> wasmtime::Result<Self> {
-        let linker = engine.linker()?; // same shared linker (girder + tvm)
-        let mut store = Store::new(
-            &engine.engine,
-            HostState::new(name, incarnation, limits)
-                .with_routing(routing)
-                .with_tvm(tvm, limits.max_tvm_outstanding_bytes),
-        );
+        // Session 14: construct HostState first, extract per-actor tvm.
+        let hs = HostState::new(name, incarnation, limits)
+            .with_routing(routing)
+            .with_tvm(tvm, limits.max_tvm_outstanding_bytes);
+        let per_actor_tvm = hs.tvm.clone();
+        let linker = engine.linker(component, per_actor_tvm)?;
+        let mut store = Store::new(&engine.engine, hs);
         store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
         if engine.preempt {
             store.set_epoch_deadline(EPOCH_SLICE);
@@ -1276,13 +1314,13 @@ impl LoopActorInstance {
         routing: RoutingCtx,
         loop_rx: tokio::sync::mpsc::Receiver<LoopMsg>,
     ) -> wasmtime::Result<Self> {
-        let linker = engine.linker()?; // same shared `host` (bindgen `with`)
-        let mut store = Store::new(
-            &engine.engine,
-            HostState::new(name, incarnation, limits)
-                .with_routing(routing)
-                .with_loop_inbox(loop_rx),
-        );
+        // Session 14: construct HostState first, extract per-actor tvm.
+        let hs = HostState::new(name, incarnation, limits)
+            .with_routing(routing)
+            .with_loop_inbox(loop_rx);
+        let per_actor_tvm = hs.tvm.clone();
+        let linker = engine.linker(component, per_actor_tvm)?;
+        let mut store = Store::new(&engine.engine, hs);
         store.limiter(|s| s as &mut dyn wasmtime::ResourceLimiter);
         if engine.preempt {
             // Fairness + liveness (D2): yield every slice, count slices since
