@@ -52,3 +52,13 @@ girder-transport = { path = "crates/girder-transport" }
 
 [profile.release]
 lto = "thin"
+
+# ADR-0029 D2 Session 15b — tvm-wasmtime (a path dep here) declares
+# its wasmos deps as git+rev so external git consumers work. That
+# gives two copies of wasmos-runtime-api when built from this
+# workspace (one via girder's own path dep + one via
+# tvm-wasmtime's git dep). Redirect the git deps to the sibling
+# checkouts girder already pins locally.
+[patch."https://github.com/tegmentum/wasmos.git"]
+wasmos-runtime-api = { path = "../wasmos/runtime/api" }
+wasmos-runtime-wasmtime-v48 = { path = "../wasmos/runtime/wasmtime/v48" }
