@@ -694,6 +694,64 @@ impl Runtime for WasmtimeEdgeRuntime {
                     _ => None,
                 })
                 .collect();
+            // Typed path first — sync dispatch, no Vec<CoreValue>
+            // boxing, no Pin<Box<Future>> construction. See
+            // v48/src/core_import_bridge.rs for the full rationale;
+            // this is the same pattern inlined into the edge
+            // runtime's own Linker<()> setup.
+            for ((mod_name, fn_name), typed) in context.core_imports.iter_typed() {
+                let Some(ft) = module_imports.get(&(mod_name.clone(), fn_name.clone())) else {
+                    continue;
+                };
+                let typed = typed.clone();
+                let mod_name_owned = mod_name.clone();
+                let fn_name_owned = fn_name.clone();
+                linker
+                    .func_new(
+                        mod_name,
+                        fn_name,
+                        ft.clone(),
+                        move |mut caller: wasmtime::Caller<'_, ()>,
+                              wt_args: &[wasmtime::Val],
+                              wt_results: &mut [wasmtime::Val]|
+                              -> Result<(), wasmtime::Error> {
+                            let args: Vec<wasmos_runtime_api::CoreValue> = wt_args
+                                .iter()
+                                .map(crate::instance::wasmtime_val_to_core)
+                                .collect::<Result<Vec<_>, wasmos_runtime_api::RuntimeError>>()
+                                .map_err(|e| {
+                                    wasmtime::Error::msg(format!(
+                                        "typed core import ({mod_name_owned}, {fn_name_owned}) \
+                                         arg lift: {e}"
+                                    ))
+                                })?;
+                            let mut adapter_ctx =
+                                crate::core_import_ctx::WasmtimeCoreImportCtx::new(&mut caller);
+                            let mut ctx =
+                                ::wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
+                            let out = typed.call(&mut ctx, args).map_err(|e| {
+                                wasmtime::Error::msg(format!(
+                                    "typed core import ({mod_name_owned}, {fn_name_owned}) \
+                                     failed: {e}"
+                                ))
+                            })?;
+                            if out.len() != wt_results.len() {
+                                return Err(wasmtime::Error::msg(format!(
+                                    "typed core import ({mod_name_owned}, {fn_name_owned}) \
+                                     returned {} values, module expects {}",
+                                    out.len(),
+                                    wt_results.len(),
+                                )));
+                            }
+                            for (i, v) in out.iter().enumerate() {
+                                wt_results[i] = crate::instance::core_value_to_wasmtime(v);
+                            }
+                            Ok(())
+                        },
+                    )
+                    .map_err(instantiation)?;
+            }
+
             for ((mod_name, fn_name), handler) in context.core_imports.iter() {
                 let Some(ft) = module_imports.get(&(mod_name.clone(), fn_name.clone())) else {
                     continue;
