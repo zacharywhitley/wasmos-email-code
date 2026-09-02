@@ -99,6 +99,13 @@ pub use tvm_wasmtime::TvmHost;
 
 use bind::girder::actor::types as wit;
 
+// ADR-0029 Phase 6.5.e Session 1 (2026-09-02) — wasmos-native
+// install path for the control-actor's `girder:host/ctl@0.1.0`
+// import. Retires the wit-bindgen `Host` impl on ControlHostState
+// (deleted below) in favour of `#[host_iface(sync)]` on
+// `ControlCtlHost` routed through the wasmos v48 sync bridge.
+pub mod control_ctl_wasmos;
+
 /// Per-actor enforcement limits (§13.2 / §7.4), derived from `Budgets`.
 #[derive(Clone, Copy, Debug)]
 pub struct ActorLimits {
@@ -1058,38 +1065,6 @@ pub trait ControlDriver: Send + Sync {
     fn instantiate(&self, template: &str, name: &str);
 }
 
-/// Store data for a control-actor: the driver its `girder:host/ctl` imports
-/// call into, plus the proactive-timer interval the actor requested in `init`.
-pub struct ControlHostState {
-    driver: Arc<dyn ControlDriver>,
-    /// #2f: set by `host.set-timer` during `init`; read by the runtime after
-    /// init (via [`ControlActorInstance::requested_timer`]) to drive `tick`.
-    requested_timer_ms: Option<u32>,
-}
-
-impl bind_control::girder::host::ctl::Host for ControlHostState {
-    fn restart(&mut self, name: String) {
-        self.driver.restart(&name);
-    }
-    fn stop(&mut self, name: String) {
-        self.driver.stop(&name);
-    }
-    fn is_up(&mut self, name: String) -> bool {
-        self.driver.is_up(&name)
-    }
-    fn deliver(&mut self, to: String, message_type: String, payload: Vec<u8>) {
-        self.driver.deliver(&to, &message_type, payload);
-    }
-    fn instantiate(&mut self, template: String, name: String) {
-        self.driver.instantiate(&template, &name);
-    }
-    fn set_timer(&mut self, interval_ms: u32) {
-        // Record the request; the runtime owns the actual timer (it has the
-        // Tokio runtime and the control handle). `0` clears any request.
-        self.requested_timer_ms = (interval_ms > 0).then_some(interval_ms);
-    }
-}
-
 /// S12 (spike S12 / D5, #2b): one instantiated **control-actor** — the
 /// *cold*-path supervision policy running as a wasm component. The native
 /// supervisor consults it once per child failure (rare, so the boundary cost is
@@ -1097,9 +1072,32 @@ impl bind_control::girder::host::ctl::Host for ControlHostState {
 /// re-instantiation. Since #2b the control-actor may also *drive* the host
 /// (`girder:host/ctl`), routed to the runtime via the [`ControlDriver`]. See
 /// docs/S12-control-plane-as-wasm-actor.md.
+///
+/// # Phase 6.5.e Session 1 (2026-09-02) — HOST-side wasmos migration
+///
+/// The `girder:host/ctl@0.1.0` interface the control-actor imports now
+/// installs through [`control_ctl_wasmos::install_control_ctl_imports`]
+/// (wasmos `#[host_iface(sync)]` + v48 `sync_bridge`) rather than the
+/// wit-bindgen `bind_control::girder::host::ctl::add_to_linker` path.
+/// Store data changes from `ControlHostState` (deleted) to `()`: the
+/// handler captures the driver + timer slot directly, and the runtime
+/// reads the requested timer through a shared `Arc<Mutex<Option<u32>>>`
+/// held on the instance rather than through `store.data()`.
+///
+/// The GUEST-side exports (`init` / `on-child-exit` / `tick`) still
+/// dispatch through `bind_control::Control::instantiate_async` +
+/// `call_init` / `call_on_child_exit` / `call_tick` — a follow-up
+/// session migrates the export side to
+/// `wasmos_runtime_api::Runtime::instantiate` +
+/// `Instance::call_export`.
 pub struct ControlActorInstance {
-    store: Store<ControlHostState>,
+    store: Store<()>,
     bindings: bind_control::Control,
+    /// #2f timer slot — captured at `spawn` time, shared with the
+    /// wasmos-native `ControlCtlHost` handler. The handler writes
+    /// on `host.set-timer`; the runtime reads via
+    /// [`Self::requested_timer`] after `spawn` returns.
+    timer_slot: Arc<Mutex<Option<u32>>>,
 }
 
 impl ControlActorInstance {
@@ -1112,18 +1110,17 @@ impl ControlActorInstance {
         init_args: &[u8],
         driver: Arc<dyn ControlDriver>,
     ) -> wasmtime::Result<Self> {
-        let mut linker: Linker<ControlHostState> = Linker::new(&engine.engine);
-        bind_control::girder::host::ctl::add_to_linker::<
-            _,
-            wasmtime::component::HasSelf<ControlHostState>,
-        >(&mut linker, |s| s)?;
-        let mut store = Store::new(
+        let mut linker: Linker<()> = Linker::new(&engine.engine);
+        let timer_slot = Arc::new(Mutex::new(None));
+        crate::control_ctl_wasmos::install_control_ctl_imports(
             &engine.engine,
-            ControlHostState {
-                driver,
-                requested_timer_ms: None,
-            },
-        );
+            &mut linker,
+            component,
+            driver,
+            Arc::clone(&timer_slot),
+        )
+        .map_err(|e| wasmtime::Error::msg(format!("install_control_ctl_imports: {e}")))?;
+        let mut store = Store::new(&engine.engine, ());
         // The engine has epoch preemption on, so every store starts at
         // deadline 0 and would trap immediately. The control-actor is trusted,
         // tiny, cold-path policy code — we do *not* deadline-kill it; it simply
@@ -1142,7 +1139,11 @@ impl ControlActorInstance {
             .call_init(&mut store, init_args)
             .await?
             .map_err(|e| wasmtime::Error::msg(format!("control init failed: {e}")))?;
-        Ok(Self { store, bindings })
+        Ok(Self {
+            store,
+            bindings,
+            timer_slot,
+        })
     }
 
     /// Consult the policy about a failed child. `restarts` is the host's
@@ -1177,8 +1178,18 @@ impl ControlActorInstance {
     /// #2f: the proactive-timer interval the control-actor requested via
     /// `host.set-timer` during `init` (`None` = no timer). The runtime reads
     /// this after instantiation to decide whether to drive [`tick`](Self::tick).
+    ///
+    /// Post-6.5.e Session 1: reads from the shared timer slot the
+    /// wasmos-native `ControlCtlHost` handler writes to (moved off
+    /// `store.data().requested_timer_ms` — the store data is now `()`).
     pub fn requested_timer(&self) -> Option<u32> {
-        self.store.data().requested_timer_ms
+        // Poisoned mutex would mean a `set-timer` handler panicked;
+        // fall back to None rather than propagate — the runtime just
+        // won't schedule a tick, which is the safe/no-op path.
+        self.timer_slot
+            .lock()
+            .map(|slot| *slot)
+            .unwrap_or(None)
     }
 
     /// #2f: drive one proactive sweep — the host calls this on the requested
