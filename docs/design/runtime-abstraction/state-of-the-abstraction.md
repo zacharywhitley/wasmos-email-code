@@ -1,13 +1,123 @@
 # State of the ADR-0029 wasmos runtime abstraction
 
-**As of 2026-09-01** (Phase 6.9.d girder-consumer arc complete —
-both raw-tvm actor variants on the wasmos install path; three
-consumers total).  Consolidation of where the wasmos runtime
-abstraction stands, what's proven, what's known-gap, and what the
-next work items are — so a future session can pick up without
-re-reading the whole Phase 6 landing chain.
+**As of 2026-09-01** (Phase 6.9 D2 arc COMPLETE — end-to-end
+retirement of the deprecated wit-bindgen linker path landed at
+Sessions 15a + 15b. Every downstream consumer — ducklink, sqlink,
+girder — installs tvm:memory@0.1.0 via the wasmos abstraction.
+Zero `add_*_to_linker` call sites remain across the ecosystem).
+Consolidation of where the wasmos runtime abstraction stands,
+what's proven, what's known-gap, and what the next work items
+are — so a future session can pick up without re-reading the
+whole Phase 6 landing chain.
 
 ## Recent completions
+
+**Phase 6.9 D2 Sessions 15a + 15b — final wit-bindgen linker retirement**
+(4 commits across 4 repos, 2026-09-01):
+
+Closed the last downstream consumer + deleted the deprecated
+`add_*_to_linker` family entirely.
+
+- **Session 15a** (sqlink `474d4582`): sqlink-host migrates off
+  `tvm_wasmtime::add_to_linker` at 8 sites (2 production +
+  main.rs + 6 tests). Cross-major-version constraint (sqlink
+  pins wasmtime 46.0.1 while tvm-wasm main is on 48) blocked
+  direct use of tvm-wasm's `wasmos_bindings` upstream, so
+  sqlink ships a local `host/src/wasmos_tvm.rs` (~630 lines)
+  mirroring the wasmos install pattern against sqlink's
+  tvm-wasm 6f3bae38 pin + wasmos v46 async_bridge. Design
+  note: `#[host_iface]` MVP rejects generic impl blocks, so
+  the local structs hold a fn-pointer extractor monomorphised
+  at construction — same runtime shape as tvm-wasm's own
+  `HostAsMutExtractor<T>`. Wasmos rev bump 66d58e86 → d01a5d68
+  picks up Session 14 wire compatibility fixes. Documents the
+  cross-version-workaround pattern for future readers.
+- **Session 15b wasmos fix** (wasmos `1c9df66d`): v46 + v48
+  `async_bridge` populate `consumer_state` from
+  `store.data_mut()` per call — mirror of `sync_bridge_resource`'s
+  Phase 6.2.h.5 behavior. Any consumer using
+  `ctx.consumer_state::<S>().as_mut()` now works through the
+  async bridge. Sync-wrapped handlers (SyncHostCallAdapter)
+  don't await inside `call`, so the store borrow lives entirely
+  within the future body. Companion e2e test on v48
+  (`async_bridge_consumer_state.rs`, 2 tests); v46 covered by
+  sqlink integration suite.
+- **Session 15b tvm-wasm retirement** (tvm-wasm `30c5e6d`): the
+  5 `add_*_to_linker` fns DELETED from `linker.rs`. Anchor
+  docstring stays with the retired-entry → wasmos-install-path
+  migration table. Internal reference tests migrated to the
+  wasmos install path (`component_host`, `shared_host`,
+  `end_to_end_guest`; last gained `exports: { default: async }`
+  + async engine + tokio + `call_async`). `bindings.rs` STAYS
+  (docstring refreshed at follow-up polish pass): its Host
+  trait definitions and record types are consumed by the trait
+  impls on `TvmHost` / `SharedTvmHost` / `ConcurrentTvmHost` /
+  `PerActorTvmHost` and by external consumers with custom
+  hosts (sqlink's `wasmos_tvm.rs` uses `bindings::tvm::memory::*`
+  directly).
+- **Session 15b girder plumbing** (girder `e817365`):
+  workspace-level `[patch."https://github.com/tegmentum/wasmos.git"]`
+  redirects tvm-wasmtime's git wasmos deps to girder's
+  locally-pinned sibling checkout, avoiding two copies of
+  wasmos-runtime-api causing CoreImports type mismatches.
+
+**Phase 6.9 D2 Sessions 7-14 — the D2 core arc**
+(cross-repo, 2026-09-01):
+
+Two follow-up sessions extended the wit-bindgen deprecation +
+started downstream migrations, then closed the three
+originally-identified retirement gates.
+
+- **Session 7** (tvm-wasm `a24f91c`): `#[deprecated]` applied
+  to all 4 wit-bindgen raw entry points
+  (`add_raw_imports*` / `add_raw_shared*`). Migration path
+  documented in each deprecation note.
+- **Session 8** (tvm-wasm `1049488` + `072adf7`): 3-way perf
+  bench refresh (`wasmos_overhead.rs`) comparing wasmtime-native
+  vs wasmos-shared vs wasmos-per-actor. All 30 comparisons
+  statistically significant. Key finding: per-actor cuts shared
+  overhead by 27-57% (SharedTvmHost::lock measures ~350-500ns
+  absolute); per-actor still lags native 4-13× on small calls,
+  2× at 16KB. **Deletion assessment recorded**:
+  `raw_linker.rs` RETAINED as measured perf-hot escape hatch —
+  the wit-bindgen entries stay pending either a wasmos-side
+  register_static Vec<CoreValue>-skip landing or an explicit
+  "perf-hot raw-tvm not wasmos scope" decision.
+- **Sessions 9-11** — TvmBuilder finishers: `for_wasmos()`
+  (raw side, Phase 6.9.d Session 1), `for_wasmos_component()`
+  + `for_wasmos_full()` (Session 11 — component-model + combined
+  one-shot). `bindings.rs` retirement stance documented (later
+  refreshed at Session 15b + follow-up polish).
+- **Session 12** (tvm-wasm `c272ecb`): `PerActorTvmHost`
+  wasmos peer (`TvmManagerHostBudget` / `TvmBytesHostBudget` /
+  `TvmDiagnosticsHostBudget` + `install_tvm_imports_per_actor_budget`
+  composite). Closes bindings.rs retirement gate 2. +3 tests
+  including budget-overrun + budget-release.
+- **Session 13** (tvm-wasm `1ae1c71`): `ConcurrentTvmHost`
+  wasmos peer + `install_tvm_imports_concurrent`. Closes gate 1.
+  +2 tests.
+- **Session 14** (girder `af5def0`): girder-wasmtime `line 871`
+  migration off `add_per_actor_to_linker`. Threads `&Component`
+  through `linker_opts` + 3 spawn sites; uses
+  `install_tvm_imports_per_actor_budget` + v48 async_bridge.
+  All 48 girder-runtime integration tests green including the
+  T1 tvm suite. Closes gate 3.
+- **Session 14 wire fixes** (wasmos `75ec81e4`): (a)
+  `ArgShape::Bytes` classifier accepts `Value::List<Value::U8>`
+  alongside `Value::Bytes` — wasmtime's async_bridge marshals
+  WIT `list<u8>` as List<U8>; (b) `WitBridge<Result<(), E>>::to_value`
+  collapses `Value::Unit` to `None` — wasmtime rejects
+  `Some(Value::Unit)` for WIT `result<_, E>` returns. Both
+  needed for tvm-wasm host_iface structs to dispatch cleanly
+  through the async_bridge.
+
+**Phase 6.9 D2 Sessions 2-6 — mirror types + host_iface + memory backend**
+(2026-09-01):
+
+Landed the core wasmos-native install path for the
+`tvm:memory@0.1.0` interfaces + memory backend. See
+`phase-6-9-tvm-wasm-recon.md` §"D2 arc COMPLETELY WRAPPED"
+for the full per-session breakdown.
 
 **Phase 6.9.d — Girder consumer pickup + per-actor gap closure**
 (6 sessions across 3 repos, 2026-09-01):
@@ -1266,6 +1376,25 @@ dissolves once wasmos publishes to crates.io.
   46.0.1 pin, matches sqlink's async pin) + `async_bridge` module
   on v46 + v48. 150+ tests green under both flavors. See "Arc 1
   — Sqlink production wiring" above.
+
+- **`sqlink-host` tvm:memory imports** (Phase 6.9 D2 Session 15a,
+  2026-09-01, sqlink `474d4582`) — last downstream migration off
+  `tvm_wasmtime::add_to_linker`. 8 sites migrated (2 production
+  + main.rs + 6 tests). Ships a **local** `host/src/wasmos_tvm.rs`
+  module (~630 lines) mirroring `tvm_wasmtime::wasmos_bindings`
+  against sqlink's own tvm-wasm pin. The workaround is necessary
+  because sqlink pins wasmtime 46.0.1 (for its
+  component-model-async requirement) while tvm-wasm main is on
+  wasmtime 48 — cross-major cargo resolution rejects tvm-wasm's
+  own wasmos deps at that rev boundary. The local module uses
+  fn-pointer extractors (monomorphised at construction against a
+  concrete state type) instead of the generic
+  `TvmManagerHost<T>` shape because the `#[host_iface]` MVP
+  forbids generic impl blocks. **Cross-version-workaround pattern**
+  future consumers on non-current tvm-wasm revs can copy — the
+  wire interface is stable and the extractor discipline is 3
+  structs + one install fn. `host/src/wasmos_tvm.rs` docstring
+  fully documents the shape.
 - **Ducklink's `ExtensionStoreState`** (Phase 6.2.d.2, 15
   sub-sessions, 2026-08-31) — full migration COMPLETE. Every
   wit-bindgen `impl <trait> for ExtensionStoreState` block in

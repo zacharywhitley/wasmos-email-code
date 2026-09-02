@@ -1083,35 +1083,38 @@ the recon previously called out as "decision-gated":
    downstream consumers finish migrating off the deprecated
    `add_*_to_linker` entries.
 
-**D2 arc final: 0 sessions remaining that this crate can
-independently drive.** The two remaining retirement pieces
-(bindings.rs + linker.rs deletion) are gated on external
-schedule (downstream consumer migration + wasmos-side
-Concurrent design work). Both have clean pickup context
-in-repo when the gates lift.
+### D2 arc COMPLETELY WRAPPED — Session 15b final retirement
 
-### Broader open items — final status (2026-09-01)
+Sessions 15a + 15b closed the previously-open sqlink migration
+gate and retired the linker.rs deprecated entries entirely.
+The D2 arc's remaining external-schedule items are now closed:
 
-Sessions 12-14 further reduced the open items. Following those
-closes:
-
-- **bindings.rs retirement**: gates 1 + 2 + 3 all CLOSED at
-  Sessions 12, 13, and 14 respectively.
+- **bindings.rs retirement**: gates 1 + 2 + 3 all CLOSED
+  at Sessions 12, 13, 14; new sqlink gate CLOSED at Session 15a.
   - Gate 1 (`ConcurrentTvmHost` wasmos peer) — Session 13
     (`1ae1c71`).
   - Gate 2 (`PerActorTvmHost` wasmos peer) — Session 12
     (`c272ecb`).
   - Gate 3 (girder-wasmtime line 871 migration) — Session 14
     (`af5def0`, girder).
+  - Gate 4 discovered at Session 14 (sqlink-host `tvm_wasmtime::
+    add_to_linker` — 2 prod + 6 tests + main.rs) — Session 15a
+    (`474d4582`, sqlink). Cross-major-version workaround:
+    sqlink ships a local `host/src/wasmos_tvm.rs` (~630 lines)
+    mirroring tvm-wasm's `wasmos_bindings` pattern against
+    sqlink's wasmtime-46-pinned tvm-wasm rev.
 
-  **New gate discovered at Session 14**: sqlink-host also uses
-  `tvm_wasmtime::add_to_linker` (2 production sites in `lib.rs`
-  + 6 test files, all against `T: AsMut<TvmHost>`). Sqlink pins
-  tvm-wasm rev `6f3bae38` + wasmos rev `66d58e86` — its
-  migration to `install_tvm_imports_per_actor::<T>` requires
-  bumping both revs and re-running sqlink's ~150-test suite.
-  Bounded refactor (same shape as girder Session 14) but
-  respects sqlink's release cadence, so retirement waits.
+  Retirement executed at Session 15b (tvm-wasm `30c5e6d`):
+  the 5 `add_*_to_linker` fns DELETED from linker.rs. Internal
+  reference tests migrated to the wasmos install path (with
+  async engine + `exports: { default: async }` bindgen +
+  tokio + call_async). `bindings.rs` STAYS — its Host trait
+  definitions and record types are consumed by the Host trait
+  impls on `TvmHost` / `SharedTvmHost` / `ConcurrentTvmHost` /
+  `PerActorTvmHost` (which the wasmos install path delegates
+  through) and by external consumers with custom hosts
+  (sqlink's `wasmos_tvm.rs`).
+
 - **wasmos wire compatibility fixes** (Session 14, wasmos
   `75ec81e4`): (a) `ArgShape::Bytes` classifier accepts
   `Value::List<Value::U8>` alongside `Value::Bytes` — wasmtime's
@@ -1148,3 +1151,34 @@ closes:
   landing, or explicit decision that perf-hot raw-tvm isn't
   wasmos scope. See Session 8's deletion assessment in
   `docs/wasmos-overhead.md`.
+- **`#[host_iface]` on generic impl blocks** — Phase 6.7
+  follow-up called out by sqlink Session 15a. Sqlink's
+  `wasmos_tvm.rs` had to use a fn-pointer extractor pattern
+  instead of the natural `TvmManagerHost<T>` generic because
+  the api-macros MVP rejects generic impl blocks. Removing
+  that restriction lets sqlink drop the workaround and any
+  future consumer with the same shape gets a cleaner
+  ergonomic. Not blocking anything; queue up when the
+  api-macros surface warrants a Phase 6.7 pass.
+
+## Final tally — D2 arc closed 2026-09-01
+
+- 14 sessions on the tvm-wasm side (Sessions 1-15b, with 5
+  being the wit-bindgen-linker deprecation and 15b being the
+  retirement).
+- 3 companion cross-repo migration sessions (girder Sessions
+  3, 6, 14 for raw-tvm variants + component-model per-actor
+  budget).
+- 1 companion cross-repo migration session (sqlink Session
+  15a for its tvm:memory imports; also carried the
+  cross-major-version workaround pattern).
+- 4 wasmos-side follow-ups (Session 4 CoreImportContext
+  consumer_state; Session 14 wire compatibility fixes;
+  Session 15b async_bridge consumer_state fix on v46 + v48).
+
+Every downstream consumer of the deprecated wit-bindgen
+linker path is now on the wasmos install path. Zero
+`add_*_to_linker` call sites remain across tvm-wasm, girder,
+sqlink, ducklink. The wasmos-native install path is the
+single supported way to wire the tvm:memory@0.1.0 interfaces
+into a wasmtime component linker.
