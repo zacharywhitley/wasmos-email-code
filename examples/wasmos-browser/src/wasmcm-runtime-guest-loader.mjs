@@ -697,9 +697,35 @@ const _ASYNCIFY_DRIVER = (() => {
 
     async function invoke(exportFn, args) {
       let ret = exportFn.apply(null, args || []);
-      while (getState() === State.Unwinding) {
+      // PERF (2026-09-02): the loop guard used to be `getState() ===
+      // State.Unwinding` — a JS→wasm crossing per export return.
+      // For a callExport that DOESN'T unwind (the common case —
+      // most host imports are synchronous internally), this doubled
+      // the wasm-crossing count and showed as ~4× overhead vs sync
+      // mode in bench/backend-comparison.mjs.
+      //
+      // Invariant that lets us skip the wasm call: `suspending_wrap`
+      // sets `pending` to the pending Promise BEFORE calling
+      // startUnwind. If wasm returns and `pending === null`, no
+      // suspending_wrap fired, so no unwind happened. Reading the
+      // closure-scope JS variable is ~2 orders of magnitude faster
+      // than the getState() wasm crossing.
+      //
+      // Correctness: `pending` is cleared by suspending_wrap's rewind
+      // branch (both the resolved and rejected paths) and by
+      // abortAndReset — so between invocations pending IS null. The
+      // only way pending becomes non-null is a fresh suspending_wrap
+      // firing inside `exportFn.apply` above.
+      while (pending !== null) {
         inFlight = true;
         stopUnwind();
+        // Defensive: getState() should be Unwinding here — if it
+        // isn't, something forced pending non-null out of band.
+        // Cheaper to just call stopUnwind unconditionally and let
+        // asyncify_stop_unwind no-op on the wrong state than to
+        // add a getState() check back. This block runs on the
+        // slow path (an unwind is in flight), so a stray wasm
+        // call is amortized against the awaited work.
         if (pending === null) {
           abortAndReset();
           throw new Error(
@@ -1138,19 +1164,36 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
   // can't call `bindInstance` yet, but we can hand out closures that
   // resolve `_implDriver` at call time.
   let _implDriver = null;
+  // PERF (2026-09-02): the lazy trampolines cache the wrapped
+  // function reference on first invocation. The previous
+  // implementation called `_implDriver.suspend(asyncFn)` — which
+  // creates a fresh `suspending_wrap` closure — on EVERY wasm call
+  // into the import. Same for invoke's `_implDriver.invoke(exportFn,
+  // arguments)` — the closure allocation showed as GC pressure on
+  // the tight-loop crossings (bench/backend-comparison.mjs).
+  //
+  // Fix: capture the wrapped fn once per `_driver.suspend(fn)` call
+  // in a mutable cell (`w`). The lazy trampoline populates the cell
+  // from `_implDriver` on first fire and reuses it thereafter. This
+  // preserves the pre-boot indirection (imports are bound before
+  // `_implDriver` exists) while eliminating per-call allocation on
+  // the hot path.
   const _driver = {
     suspend: (asyncFn) => {
       if (backend === "jspi") return new WebAssembly.Suspending(asyncFn);
       if (backend === "asyncify") {
-        // Trampoline — `_implDriver` is bound after instantiate.
+        let w = null;
         return function asyncify_suspend_lazy() {
-          if (!_implDriver) {
-            throw new Error(
-              "bootRuntimeGuest: asyncify suspending import fired " +
-                "before instance was bound",
-            );
+          if (w === null) {
+            if (!_implDriver) {
+              throw new Error(
+                "bootRuntimeGuest: asyncify suspending import fired " +
+                  "before instance was bound",
+              );
+            }
+            w = _implDriver.suspend(asyncFn);
           }
-          return _implDriver.suspend(asyncFn).apply(null, arguments);
+          return w.apply(null, arguments);
         };
       }
       return asyncFn;
@@ -1158,14 +1201,22 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     invoke: (exportFn) => {
       if (backend === "jspi") return WebAssembly.promising(exportFn);
       if (backend === "asyncify") {
+        // For invoke there's no "wrap" to cache — `_implDriver.invoke`
+        // is called fresh each time with different args. But we can
+        // hoist the `_implDriver` null-check by capturing the invoke
+        // reference once. Saves a Map lookup per call.
+        let inv = null;
         return function () {
-          if (!_implDriver) {
-            throw new Error(
-              "bootRuntimeGuest: asyncify invoke called " +
-                "before instance was bound",
-            );
+          if (inv === null) {
+            if (!_implDriver) {
+              throw new Error(
+                "bootRuntimeGuest: asyncify invoke called " +
+                  "before instance was bound",
+              );
+            }
+            inv = _implDriver.invoke;
           }
-          return _implDriver.invoke(exportFn, arguments);
+          return inv(exportFn, arguments);
         };
       }
       return exportFn;
