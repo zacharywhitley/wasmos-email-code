@@ -97,7 +97,7 @@ pub fn install_stateless_host_call<S: Send + 'static>(
         linker_iface
             .func_new_async(
                 &method_name.clone(),
-                move |_store, _ty, wt_args: &[Val], wt_results: &mut [Val]| {
+                move |mut store, _ty, wt_args: &[Val], wt_results: &mut [Val]| {
                     let handler = Arc::clone(&handler);
                     let method_name = method_name.clone();
                     let iface_name_owned = iface_name_owned.clone();
@@ -118,7 +118,12 @@ pub fn install_stateless_host_call<S: Send + 'static>(
                             ))
                         })?;
 
-                        let mut stub = StatelessNoResourceCtx;
+                        // ADR-0029 D2 Session 15b — populate
+                        // consumer_state; see the v48 sibling for
+                        // rationale.
+                        let mut stub = StatelessNoResourceCtx::new(Some(
+                            store.data_mut() as &mut (dyn std::any::Any + Send),
+                        ));
                         let mut ctx = HostCallContext::new(&mut stub);
                         let out = handler
                             .call(&mut ctx, &method_name, args)
@@ -209,9 +214,20 @@ fn find_imported_interface<'a>(
 /// Ctx implementation that treats every resource-related call as an
 /// error. Same shape as the sync bridge's `StatelessNoResourceCtx`;
 /// kept module-local since the sync one isn't exposed.
-struct StatelessNoResourceCtx;
+/// ADR-0029 D2 Session 15b — carries an optional `consumer_state`
+/// slot populated per-call by the dispatch closure from
+/// `store.data_mut()`. Mirror of the v48 sibling.
+struct StatelessNoResourceCtx<'store> {
+    consumer_state: Option<&'store mut (dyn std::any::Any + Send)>,
+}
 
-impl HostCallCtxImpl for StatelessNoResourceCtx {
+impl<'store> StatelessNoResourceCtx<'store> {
+    fn new(consumer_state: Option<&'store mut (dyn std::any::Any + Send)>) -> Self {
+        Self { consumer_state }
+    }
+}
+
+impl<'store> HostCallCtxImpl for StatelessNoResourceCtx<'store> {
     fn new_host_resource(
         &mut self,
         interface: &str,
@@ -232,5 +248,11 @@ impl HostCallCtxImpl for StatelessNoResourceCtx {
              arg — the stateless async bridge doesn't support resources. Migrate this \
              interface via the resource-aware async bridge (follow-up session).",
         ))
+    }
+
+    fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
+        // ADR-0029 D2 Session 15b — same reborrow pattern as
+        // sync_bridge_resource::BridgeCtx.
+        self.consumer_state.as_deref_mut()
     }
 }

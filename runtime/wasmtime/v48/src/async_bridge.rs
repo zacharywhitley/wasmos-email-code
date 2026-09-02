@@ -97,7 +97,7 @@ pub fn install_stateless_host_call<S: Send + 'static>(
         linker_iface
             .func_new_async(
                 &method_name.clone(),
-                move |_store, _ty, wt_args: &[Val], wt_results: &mut [Val]| {
+                move |mut store, _ty, wt_args: &[Val], wt_results: &mut [Val]| {
                     let handler = Arc::clone(&handler);
                     let method_name = method_name.clone();
                     let iface_name_owned = iface_name_owned.clone();
@@ -118,7 +118,21 @@ pub fn install_stateless_host_call<S: Send + 'static>(
                             ))
                         })?;
 
-                        let mut stub = StatelessNoResourceCtx;
+                        // ADR-0029 D2 Session 15b — populate
+                        // consumer_state with `&mut S` so bridged
+                        // wasmos-native handlers can pull
+                        // `ctx.consumer_state::<S>().as_mut()` and
+                        // operate on the store's actual data (the
+                        // sqlink `install_tvm_memory_imports` +
+                        // tvm-wasm `install_tvm_imports_per_actor`
+                        // dispatch pattern). Sync-wrapped handlers
+                        // (SyncHostCallAdapter) don't await inside
+                        // call, so the borrow of store.data_mut()
+                        // lives entirely within this async block and
+                        // never crosses an actual yield point.
+                        let mut stub = StatelessNoResourceCtx::new(Some(
+                            store.data_mut() as &mut (dyn std::any::Any + Send),
+                        ));
                         let mut ctx = HostCallContext::new(&mut stub);
                         let out = handler
                             .call(&mut ctx, &method_name, args)
@@ -209,9 +223,25 @@ fn find_imported_interface<'a>(
 /// Ctx implementation that treats every resource-related call as an
 /// error. Same shape as the sync bridge's `StatelessNoResourceCtx`;
 /// kept module-local since the sync one isn't exposed.
-struct StatelessNoResourceCtx;
+///
+/// ADR-0029 D2 Session 15b — carries an optional `consumer_state`
+/// slot populated per-call by the dispatch closure from
+/// `store.data_mut()`. Handlers using
+/// `ctx.consumer_state::<S>()` (the sqlink `install_tvm_memory_imports`
+/// + tvm-wasm `install_tvm_imports_per_actor` pattern) get
+/// `&mut S` back; handlers that don't touch it see the default
+/// `None` on the underlying slot.
+struct StatelessNoResourceCtx<'store> {
+    consumer_state: Option<&'store mut (dyn std::any::Any + Send)>,
+}
 
-impl HostCallCtxImpl for StatelessNoResourceCtx {
+impl<'store> StatelessNoResourceCtx<'store> {
+    fn new(consumer_state: Option<&'store mut (dyn std::any::Any + Send)>) -> Self {
+        Self { consumer_state }
+    }
+}
+
+impl<'store> HostCallCtxImpl for StatelessNoResourceCtx<'store> {
     fn new_host_resource(
         &mut self,
         interface: &str,
@@ -232,5 +262,12 @@ impl HostCallCtxImpl for StatelessNoResourceCtx {
              arg — the stateless async bridge doesn't support resources. Migrate this \
              interface via the resource-aware async bridge (follow-up session).",
         ))
+    }
+
+    fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
+        // Same reborrow pattern as sync_bridge_resource::BridgeCtx —
+        // returned lifetime is the call-site borrow, not the ctx's
+        // owner lifetime.
+        self.consumer_state.as_deref_mut()
     }
 }
