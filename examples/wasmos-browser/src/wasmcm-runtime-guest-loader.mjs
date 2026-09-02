@@ -2424,6 +2424,27 @@ class RuntimeGuestDriver {
       typeof ex.wasmcm_scratch_exit_call === "function"
         ? (h) => { ex.wasmcm_scratch_exit_call((h | 0) >>> 0); }
         : (_h) => {};
+
+    // PERF (2026-09-02): the same export names ("tegmentum:vtk/
+    // object-manager@0.1.0#[method]session.invoke", etc.) get re-
+    // encoded on every callExport. Session.invoke alone runs this
+    // 10-100k times per frame in a busy scene. Cache the encoded
+    // bytes keyed by string; the Map is bounded by the number of
+    // distinct exports the caller invokes (typically <20 for a
+    // vtk-session workload). Never evicts — the name set is
+    // effectively static per session lifetime.
+    this._nameBytesCache = new Map();
+  }
+
+  // Lookup-or-encode helper for export names. Shared by
+  // #callExportSync + #callExportAsync + #instantiateWithImports*.
+  #encodeNameCached(name) {
+    let bytes = this._nameBytesCache.get(name);
+    if (bytes === undefined) {
+      bytes = _TE.encode(name);
+      this._nameBytesCache.set(name, bytes);
+    }
+    return bytes;
   }
 
   alloc(size, align = 4) {
@@ -2916,7 +2937,7 @@ class RuntimeGuestDriver {
 
   #callExportSync(instanceHandle, name, argFrame) {
     const args = argFrame instanceof Uint8Array ? argFrame : new Uint8Array(argFrame ?? 0);
-    const nameBytes = _TE.encode(name);
+    const nameBytes = this.#encodeNameCached(name);
     const namePtr = this.alloc(Math.max(nameBytes.length, 1), 1);
     const argsPtr = args.length > 0 ? this.alloc(args.length, 4) : 0;
     const errPtr = this.alloc(16, 4);
@@ -2979,7 +3000,7 @@ class RuntimeGuestDriver {
 
   async #callExportAsync(instanceHandle, name, argFrame) {
     const args = argFrame instanceof Uint8Array ? argFrame : new Uint8Array(argFrame ?? 0);
-    const nameBytes = _TE.encode(name);
+    const nameBytes = this.#encodeNameCached(name);
     const namePtr = this.alloc(Math.max(nameBytes.length, 1), 1);
     const argsPtr = args.length > 0 ? this.alloc(args.length, 4) : 0;
     const errPtr = this.alloc(16, 4);
