@@ -285,18 +285,27 @@ fn expand_host_iface(input: ItemImpl, mode: HostIfaceMode) -> syn::Result<TokenS
              GENERATES the HostCall trait impl.",
         ));
     }
-    // Generics on the impl block are out of MVP scope. Reject
-    // clearly rather than silently producing wrong code.
-    if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
-        return Err(syn::Error::new_spanned(
-            &input.generics,
-            "#[host_iface] MVP does not support generic impl blocks. \
-             Move the generic to an associated fn or open a Phase 6.7 \
-             follow-up if this shape blocks a migration.",
-        ));
-    }
+    // ADR-0029 Phase 6.7 follow-up (2026-09-01): generic impl blocks
+    // are supported. The generics + where-clause on the input impl
+    // are spliced into the generated `impl HostCall/SyncHostCall for
+    // #self_ty { ... }` block below. Consumer example:
+    //
+    //   #[host_iface(sync)]
+    //   impl<T: AsMut<TvmHost> + Send + Sync + 'static> TvmManagerHost<T> {
+    //       fn create_region(&self, ctx: &mut HostCallContext<'_>, ...) -> ... { ... }
+    //   }
+    //
+    // expands to (elided):
+    //
+    //   impl<T: AsMut<TvmHost> + Send + Sync + 'static> SyncHostCall
+    //       for TvmManagerHost<T>
+    //   { fn call(&self, ...) { match method { ... } } }
+    //
+    // Removes the workaround pattern (fn-pointer extractor field)
+    // used by sqlink Session 15a's `wasmos_tvm.rs`.
 
     let self_ty = &input.self_ty;
+    let (impl_generics, _ty_generics, where_clause) = input.generics.split_for_impl();
 
     // Walk items, keep them all in the output as-is, but also
     // collect (registered_name, fn_name) for methods that opt in.
@@ -523,10 +532,15 @@ fn expand_host_iface(input: ItemImpl, mode: HostIfaceMode) -> syn::Result<TokenS
 
     // Async mode → `impl HostCall` behind `#[async_trait]`.
     // Sync mode  → `impl SyncHostCall` (no async_trait, no `.await`).
+    //
+    // Phase 6.7 follow-up (2026-09-01): #impl_generics + #where_clause
+    // splice the input impl's generics into the generated trait impl.
+    // For non-generic input, both expand to empty token streams so
+    // the output stays identical to the pre-6.7 shape.
     let impl_block = if wants_async {
         quote! {
             #[::async_trait::async_trait]
-            impl ::wasmos_runtime_api::HostCall for #self_ty {
+            impl #impl_generics ::wasmos_runtime_api::HostCall for #self_ty #where_clause {
                 async fn call(
                     &self,
                     ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
@@ -543,7 +557,7 @@ fn expand_host_iface(input: ItemImpl, mode: HostIfaceMode) -> syn::Result<TokenS
         }
     } else {
         quote! {
-            impl ::wasmos_runtime_api::SyncHostCall for #self_ty {
+            impl #impl_generics ::wasmos_runtime_api::SyncHostCall for #self_ty #where_clause {
                 fn call(
                     &self,
                     ctx: &mut ::wasmos_runtime_api::HostCallContext<'_>,
