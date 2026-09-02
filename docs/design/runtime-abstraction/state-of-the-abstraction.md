@@ -1530,13 +1530,25 @@ lines are the reclassifier's audit trail.
 
 ### Not migrated — unblocked, awaiting consumer-team schedule
 
-- **`girder-runtime`** — non-raw-tvm surfaces (component-model
-  actors, SIR, imported-tvm, turn-wasi flavors). The raw-tvm
-  variants migrated at Phase 6.9.d Sessions 3 + 6 (see
-  Migrated). Remaining flavors still use wit-bindgen dispatch
-  and the wasmos-side primitives for a component-model migration
-  landed at Phase 6.5.a-d — awaiting girder-team schedule.
-  Migration guide at `phase-6-5-girder-migration-guide.md`.
+- **`girder-runtime` — SIR + imported_tvm actor paths only.**
+  The D1 wholesale-adoption arc (Phase 6.5.e Sessions A-F,
+  2026-09-02) migrated every component-actor flavor (Turn /
+  TurnWasi / Loop / Tvm / Control) end-to-end to the wasmos-
+  native path — zero `wasmtime::component::bindgen!` blocks
+  remain on the actor path. See "Recently landed" below for
+  the full arc summary.
+
+  The remaining wasmtime footprint (~110 `wasmtime::` refs in
+  `girder-wasmtime/src/lib.rs`) is exclusively in SIR + raw-tvm
+  + imported-tvm + shared_raw_tvm actor paths that use
+  `Store<T>` + `wasmtime::Linker` directly. Their migration is
+  a separate arc gated on wasmos-side design questions each
+  path surfaces (SIR needs a core-module memory-sharing story
+  wasmos doesn't model; imported_tvm needs an alternate
+  memory-import primitive; raw-tvm variants already migrated
+  at Phase 6.9.d Sessions 3 + 6 for host-import registration
+  but still hold their own wasmtime store data). Non-blocking
+  today.
 
 ### Not yet actively considered
 
@@ -1735,8 +1747,14 @@ remaining for any of them.
   redirect. See `phase-6-2-d-2-recon.md` §Refresh + the
   "Migrated" list above (ExtensionStoreState, DotcmdState,
   sqlink-host Phase 6.2.e rows) for the current status.
-- **Girder consumer migration** — per
-  `phase-6-5-girder-migration-guide.md`.
+- **Girder D1 wholesale-adoption arc (Phase 6.5.e A-F)** —
+  LANDED 2026-09-02 (7 girder-side sessions + supporting
+  wasmos primitive work). Reclassified to migrated; entry
+  retained here for one refresh cycle. Every component-actor
+  flavor (Turn / TurnWasi / Loop / Tvm / Control) runs on the
+  wasmos-native `Runtime::instantiate` +
+  `Instance::call_export` path; all four `bindgen!` blocks
+  retired. See "Recently landed" below for the arc summary.
 - **tvm-wasm D2 in-place rewrite** — LANDED 2026-09-01 (see
   "Recently landed"). Reclassified to migrated; entry retained
   here for one refresh cycle as a breadcrumb.
@@ -1779,6 +1797,58 @@ remaining for any of them.
 
 Compressed history — full detail lives in the recon docs
 referenced by each bullet.
+
+- **Girder D1 wholesale-adoption arc — Phase 6.5.e A-F**
+  (7 girder-side sessions + 5 wasmos primitives, 2026-09-02) —
+  every component-actor flavor (Turn / TurnWasi / Loop / Tvm /
+  Control) migrated end-to-end off `wasmtime::component::
+  bindgen!` onto the wasmos-native path. All four bindgen
+  blocks retired; girder-runtime and girder-wasmtime hold
+  zero component-actor bindgen output. Wasmos-side primitives
+  landed to unblock the arc (each was a real gap identified by
+  the migration):
+  - **Session A** (wasmos `74f8541d`):
+    `ExecutionContext::consumer_state` slot on the api layer +
+    plumbing through v48 + edge `AdapterHostState`. Lets a
+    wasmos-native handler pull `&mut T` via
+    `ctx.consumer_state::<T>()` — matches the sqlink-pattern
+    external-Linker flow so `#[host_iface]` handlers work
+    unchanged across both install paths.
+  - **Session B** (wasmos `85b38e67`): `EpochCallback` +
+    engine-wide ticker + `RuntimeConfig::epoch_tick_period`.
+    Fills the middle between wasm-continuity's cooperative
+    preemption and the one-shot `execution_deadline` timer —
+    periodic callback-with-decision inspecting consumer state.
+    Motivating workload: girder's per-turn fairness reduction
+    model (§7.4/§8.4).
+  - **Session C** (wasmos `991b57ae`): edge adapter mirror of
+    Session B.
+  - **Session D-support** (wasmos `58a9b648`): v48
+    `RuntimeError::Internal` wrapper now uses `format!("{:#}")`
+    to preserve the anyhow-style source chain, so
+    epoch-deadline-callback trap messages survive the wasmos
+    error wrapping.
+  - **Session F+ follow-up** (wasmos `fa017ef8`): first-class
+    `Instance::memory_limit_tripped()` signal on api + v48 +
+    edge. Consumers read the flag after a `call_export`
+    returns Err — replaces girder's earlier fragile rust_oom
+    backtrace pattern-match with a language-agnostic signal.
+  Girder-side commits (chronological): `b58d962` (Session 1
+  host-imports for `girder:host/ctl`) → `3e06949` (Session 2
+  host-imports for `girder:actor/host` — turn/loop/tvm
+  atomically via bindgen `with:` clause sharing) → `c68657b`
+  (Session 4 ControlActorInstance guest-side + `bind_control`
+  retired) → `ad1c313` (Session D TurnActorInstance +
+  TvmTurnActorInstance skeleton wasmos-native) → `6105a0c`
+  (Session E LoopActorInstance + TvmTurnActorInstance) →
+  `5e6ddff` (Session F bindgen retirement + wit_message
+  retarget onto mirror Message) → `fbcabf5` (follow-ups —
+  HostState wasi cleanup + two-cache collapse + first-class
+  memory-limit signal consumption). tvm-wasm side: `a8a10e6`
+  (RuntimeConfig::epoch_tick_period field addition).
+  End state: 82 girder tests green, zero component-actor
+  bindgen output, memory-exhaustion classification works for
+  all guest languages (not just Rust).
 
 - **D2 typed-args arc + polish pass** (7 sessions across 2 repos,
   2026-09-01 / 2026-09-02) — closed the largest remaining wasmos-
