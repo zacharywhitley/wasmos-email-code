@@ -1,0 +1,33 @@
+[package]
+name = "wasmos-spike-case2a"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Case-2a spike: hyper HTTP/1 server compiled into a wasi:cli/command component that listens on TCP via wasi:sockets and drives connections through a WasiIo adapter bridging wasi:io/streams to hyper::rt::Read + Write. Proves the TCP-inside-Wasm shape builds; exists to answer that yes/no question, not for production."
+
+# Binary target — wasm32-wasip2 turns this into a wasi:cli/command
+# component. The `wstd::main` macro wires the `block_on` executor into
+# `fn main()`.
+[[bin]]
+name = "wasmos-spike-case2a"
+path = "src/main.rs"
+
+[dependencies]
+# hyper 1 with only http1 + server (no tokio-family baggage). Same
+# feature set as `wasmos-spike-hyper`.
+hyper = { version = "1.11", default-features = false, features = ["http1", "server"] }
+http = "1"
+http-body-util = "0.1"
+
+# wstd gives us the async runtime (`block_on`, `spawn`, `Reactor`,
+# `AsyncPollable`, `WaitFor`). The `WasiIo` adapter reuses the same
+# `OnceLock<AsyncPollable>` + `Mutex<Option<Pin<Box<WaitFor>>>>` pattern
+# wstd uses internally for its own AsyncInput/OutputStream types.
+wstd = { version = "0.6", default-features = false }
+
+# The wasip2 crate provides raw wasi:io/streams + wasi:sockets/tcp
+# bindings. Pin to the same version wstd 0.6.8 resolves to so we share
+# the InputStream / OutputStream / Pollable resource types across the
+# adapter (WasiIo) and the reactor (wstd).
+wasip2 = "1.0"

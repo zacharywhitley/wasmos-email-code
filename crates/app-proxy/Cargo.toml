@@ -1,0 +1,21 @@
+[package]
+name = "wasmos-app-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A wasi:http/proxy component that reverse-proxies incoming requests to a configurable upstream, with optional URL-path stripping. Reads its upstream URL and prefix from guest env vars; grants nothing itself. The host's --env and --allow-outbound flags express the whole 'application' — this crate is the shared server component."
+
+[[bin]]
+name = "wasmos-app-proxy"
+path = "src/main.rs"
+
+[dependencies]
+# Pin to the same axum + wstd + wstd-axum versions as app-axum and
+# app-static so all three WasmOS "server component" flavors build
+# against the same wasi:http shape. Drift here would surface as
+# duplicate wasi:http imports in the produced component.
+axum = { version = "0.8", default-features = false, features = ["matched-path"] }
+http = "1"
+wstd = "0.6"
+wstd-axum = "0.6"

@@ -1,0 +1,131 @@
+[Unit]
+Description=wasmos HTTP host (wasi:http/proxy component runner)
+Documentation=https://github.com/wasmos/wasmos-httpd
+# We want the network stack up before we try to bind :8080. network.target
+# is the classical dependency; network-online.target is only needed if
+# you resolve DNS on boot, which we do not.
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+
+# Dedicated unprivileged account. Create it once with:
+#     useradd --system --home /var/lib/wasmos --shell /usr/sbin/nologin wasmos
+# ./install.sh handles this if the account is missing.
+User=wasmos
+Group=wasmos
+
+# Load operator-tunable env (RUST_LOG, WASMOS_* etc). The leading `-`
+# makes the file optional — the unit still starts if it is absent, so
+# a fresh install is not a chicken-and-egg problem.
+EnvironmentFile=-/etc/wasmos/wasmos-httpd.env
+
+# The wasmos binary and the component it serves are separate concerns.
+# The binary lives in /usr/local/bin (managed by the package / install.sh);
+# the component lives in /var/lib/wasmos/app.wasm (managed by whoever
+# ships the app — CI, an operator, a package). --listen 0.0.0.0:8080
+# overrides the CLI default of 127.0.0.1:8080 so the service is
+# reachable off-box.
+ExecStart=/usr/local/bin/wasmos http serve /var/lib/wasmos/app.wasm --listen 0.0.0.0:8080
+
+# Restart on crash but not on clean exit (systemd default for on-failure).
+Restart=on-failure
+RestartSec=5s
+
+# Give in-flight requests a chance to drain, but do not hang shutdown
+# forever if the wasmtime store is wedged.
+TimeoutStopSec=30s
+
+# Explicit is better than implicit. systemd's default KillSignal is
+# SIGTERM; we spell it out because SIGHUP is reserved for a future
+# TLS cert-reload path — we do NOT want the unit's stop signal to
+# collide with cert reload if that lands.
+KillSignal=SIGTERM
+SendSIGKILL=yes
+
+# --- Hardening --------------------------------------------------------
+# These directives shrink the process's kernel & filesystem attack
+# surface. All are supported on systemd >= 235 (Debian 10+, RHEL 8+,
+# Ubuntu 18.04+). If `systemd-analyze security wasmos-httpd` complains
+# on your distro, drop the offending directive rather than pinning to
+# an older systemd.
+
+NoNewPrivileges=yes
+
+# strict = / mounted read-only for the process; only /dev, /proc, /sys
+# and explicit ReadWritePaths= are writable.
+ProtectSystem=strict
+ProtectHome=yes
+
+# Writable state directory. StateDirectory= creates /var/lib/wasmos
+# with mode 0750 owned by User=/Group= on first start; ReadWritePaths=
+# then punches it through ProtectSystem=strict so the process can
+# actually use it (session state, cached componentized JS, etc.).
+StateDirectory=wasmos
+StateDirectoryMode=0750
+ReadWritePaths=/var/lib/wasmos
+
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+
+# We speak TCP over IPv4/IPv6 (the listener) and use AF_UNIX for
+# internal wasmtime plumbing. No raw sockets, no netlink, no anything
+# else.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+# --- MemoryDenyWriteExecute (READ THIS BEFORE CHANGING) --------------
+# wasmtime's cranelift JIT allocates W|X pages during codegen, then
+# flips them to R|X. MemoryDenyWriteExecute=yes will kill wasmtime
+# at the first component load with a SIGSYS from the seccomp filter.
+# Leave it OFF unless you have switched wasmtime to a
+# pre-compiled/AOT-only path (e.g. `wasmtime compile` artifacts +
+# `Config::allow_wasm_backtrace(false)` + no JIT) and verified with
+# `systemctl start wasmos-httpd && journalctl -u wasmos-httpd`.
+MemoryDenyWriteExecute=no
+
+# Syscall allow-listing. @system-service is the systemd-blessed set
+# for typical daemons; we deny a few dangerous families on top of it.
+# If wasmtime's memory manager trips this on your kernel, add
+# @memlock or drop the SystemCallFilter entirely — the other flags
+# above already give you defense in depth.
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @debug @cpu-emulation @obsolete @raw-io @reboot @swap
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+
+# Capabilities: the process binds :8080, which is >1024 and needs
+# nothing special. If you move it to :80 or :443, add
+# AmbientCapabilities=CAP_NET_BIND_SERVICE and the matching
+# CapabilityBoundingSet= line rather than running as root.
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# Optional resource caps. Uncomment and tune once you have real load
+# numbers for your component.
+# LimitNOFILE=65536
+# MemoryMax=512M
+# TasksMax=256
+
+# --- Logging ----------------------------------------------------------
+# tracing-subscriber writes to stderr; systemd captures both stdout
+# and stderr to the journal by default. `journalctl -u wasmos-httpd -f`
+# to tail.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=wasmos-httpd
+
+[Install]
+WantedBy=multi-user.target

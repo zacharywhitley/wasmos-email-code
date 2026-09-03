@@ -1,0 +1,15 @@
+[package]
+name = "wac-compose-status"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WAC compose demo: status leaf. Purpose-built tiny component exporting wasmos:compose/status-handler."
+
+[lib]
+name = "wac_compose_status"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+wasip2 = { workspace = true }

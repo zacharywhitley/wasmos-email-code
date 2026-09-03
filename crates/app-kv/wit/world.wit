@@ -1,0 +1,13 @@
+// Same `wasi:keyvalue@0.2.0-draft` shape the host binds — round 13
+// grew this world from just `store` to `{store, atomics, batch}`.
+// wit-bindgen (the guest-side generator) reads this file to synthesize
+// the corresponding `wasi::keyvalue::{store,atomics,batch}` modules
+// for the component. `watcher` is deliberately still out; nothing in
+// this crate needs it and pulling it in would double the surface.
+package wasi:keyvalue@0.2.0-draft;
+
+world imports {
+    import store;
+    import atomics;
+    import batch;
+}

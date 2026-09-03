@@ -1,0 +1,15 @@
+[package]
+name = "wac-compose-router"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WAC compose demo: router. Imports greeter-handler + status-handler, exports wasi:http/incoming-handler, dispatches by path prefix."
+
+[lib]
+name = "wac_compose_router"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+wasip2 = { workspace = true }

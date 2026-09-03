@@ -1,0 +1,18 @@
+[package]
+name = "wac-compose-greeter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WAC compose demo: greeter leaf. Purpose-built tiny component exporting wasmos:compose/greeter-handler."
+
+[lib]
+name = "wac_compose_greeter"
+path = "src/lib.rs"
+# cdylib for wasm32-wasip2 produces a component with our bespoke
+# world (`greeter-leaf`) instead of the default wasi:cli/command
+# shape a `[[bin]]` would emit.
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+wasip2 = { workspace = true }

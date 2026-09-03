@@ -1,0 +1,45 @@
+# Keep the build context small and reproducible.
+
+# Rust build outputs (rebuilt inside the builder stage, cached via
+# --mount=type=cache).
+target/
+**/target/
+
+# VCS metadata — the build never reads .git.
+.git/
+.gitignore
+.gitattributes
+
+# Editor + OS junk.
+.vscode/
+.idea/
+.DS_Store
+*.swp
+*.swo
+
+# Local env / secrets that must never end up in an image layer.
+.env
+.env.*
+*.pem
+*.key
+*.crt
+
+# Deployment recipes themselves — no reason to ship them into the
+# image, and shipping them would invalidate the build cache every
+# time the docs change.
+deploy/
+
+# Browser artifacts + demos aren't needed for the wasmos-cli host build.
+browser/node_modules/
+browser/dist/
+demos/*/target/
+demos/*/dist/
+
+# Benchmark results.
+bench/results/
+
+# Documentation-only files: safe to include but skipped so a README
+# tweak doesn't bust the COPY layer.
+*.md
+!crates/**/*.md
+LICENSE

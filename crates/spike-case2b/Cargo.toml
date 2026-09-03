@@ -1,0 +1,46 @@
+[package]
+name = "wasmos-spike-case2b"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Case-2b spike: hyper HTTP/1 server compiled into a component that exports a bespoke wasmos:http-duplex/server world. The host owns TCP; each accepted connection is handed to the guest as a pair of wasi:io/streams handles, and the guest drives hyper over them via a WasiIo adapter. Separates transport lifecycle (host-scheduled) from protocol engine (baked into the component)."
+
+# Library crate — the guest surface is one exported WIT function
+# (`wasmos:http-duplex/server.serve`), not `fn main`. Building as a
+# `cdylib` for `wasm32-wasip2` produces a component with our bespoke
+# world instead of the default `wasi:cli/command` shape a `[[bin]]`
+# would compile to.
+[lib]
+name = "wasmos_spike_case2b"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+# hyper 1 with only http1 + server (no tokio-family baggage). Same
+# feature set as `wasmos-spike-case2a` — this is the whole point: the
+# protocol engine is unchanged, only the transport boundary moves.
+hyper = { version = "1.11", default-features = false, features = ["http1", "server"] }
+http = "1"
+http-body-util = "0.1"
+
+# wstd provides the async runtime (`block_on`, `AsyncPollable`,
+# `WaitFor`) our WasiIo adapter relies on for readiness plumbing.
+wstd = { version = "0.6", default-features = false }
+
+# Raw wasi:io/streams + wasi:clocks bindings, aliased into our own
+# generated world via `with:` so the guest speaks a single stream ABI.
+wasip2 = "1.0"
+
+# For the bespoke world's export bindings. wit-bindgen 0.57 matches
+# what wasip2 1.0.4 pulls in — sharing the version keeps the world's
+# streams remap zero-cost.
+wit-bindgen = { version = "0.57", default-features = false, features = ["macros"] }
+
+# WebSocket protocol codec — pure-Rust framing + handshake helpers,
+# no TLS or networking. `default-features = false` disables the
+# transitive TLS backends (native-tls/rustls) that would otherwise
+# pull in host-only crates; `handshake` keeps only the sha1 +
+# data-encoding (base64) + http + httparse deps we need for the
+# accept-key computation and frame reader/writer on wasm32-wasip2.
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }

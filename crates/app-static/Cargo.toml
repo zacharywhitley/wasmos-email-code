@@ -1,0 +1,46 @@
+[package]
+name = "wasmos-app-static"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A wasi:http/proxy component that serves static files from a wasi:filesystem preopened directory. Nginx-as-a-lambda: a shared server component plus a filesystem capability grant. Ships to any wasi:http host that also implements wasi:filesystem."
+
+[[bin]]
+name = "wasmos-app-static"
+path = "src/main.rs"
+
+[dependencies]
+# Pin to the same axum + wstd + wstd-axum versions as crates/app-axum so
+# the two WasmOS "server component" flavors are built against the same
+# wasi:http shape. Any drift here would surface as duplicate wasi:http
+# version imports in the produced component.
+axum = { version = "0.8", default-features = false, features = ["matched-path"] }
+wstd = "0.6"
+wstd-axum = "0.6"
+# Raw wasi bindings for the wasi:filesystem/preopens + wasi:filesystem/types
+# calls. wstd 0.6 does NOT wrap wasi:filesystem behind a std::fs-like API,
+# so this crate reaches directly for the wit-bindgen'd interfaces exposed
+# through `wasip2::wasi::filesystem::*`. Same crate `wstd` itself uses
+# for wasi:http, so we don't drag in a second wit-bindgen layer.
+wasip2 = "1"
+# Filename → MIME lookup. `default-features = false` drops the
+# rev-mappings feature we don't use (round 10 only needs one-way
+# extension lookup); both deps (`mime`, `unicase`) are pure Rust and
+# work on wasm32-wasip2 without patching.
+mime_guess = { version = "2", default-features = false }
+# `futures-lite` gets us `stream::unfold` for the range-limited body
+# stream in serve_static. wstd already pulls it in transitively, but
+# we import it as a first-class dep so the crate compiles on its own.
+futures-lite = { version = "1", default-features = false }
+# blake3 for strong ETags. `default-features = false` disables the
+# rayon / mmap paths that don't apply on wasm32-wasip2 (the pure-Rust
+# reference impl in blake3 builds cleanly on wasip2 — verified).
+blake3 = { version = "1", default-features = false }
+# LRU cap for the ETag cache. `lru` 0.14 pulls in `hashbrown`; both
+# are pure Rust and build for wasm32-wasip2 without patching.
+lru = "0.14"
+# gzip for the compression path. `rust_backend` uses `miniz_oxide`
+# (pure Rust) instead of the C `zlib`, which is important because
+# the C backend doesn't cross-compile cleanly to wasm32-wasip2.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

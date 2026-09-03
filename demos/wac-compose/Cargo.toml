@@ -1,0 +1,34 @@
+# Standalone workspace for the WAC composition demo.
+#
+# Kept separate from the root wasmos-httpd workspace so cargo commands
+# here don't touch the primary build graph — this demo is a spike, not
+# a shipped crate. Add `--manifest-path demos/wac-compose/Cargo.toml`
+# or run build.sh from `demos/wac-compose/`.
+[workspace]
+resolver = "2"
+members = [
+    "crates/greeter",
+    "crates/status",
+    "crates/router",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# wit-bindgen 0.57 matches the version wasip2 1.0 was generated with,
+# so our custom-interface bindings share types with the wasip2 crate
+# via the `with:` remap — no conversion layer between the two.
+wit-bindgen = { version = "0.57", default-features = false, features = ["macros"] }
+wasip2 = "1.0"
+
+[profile.release]
+# Match root workspace: aggressive size wins for .wasm — the composed
+# artifact is what ends up on disk, and its size scales with the sum
+# of leaf + router code.
+codegen-units = 1
+opt-level = "s"
+strip = true
+lto = true

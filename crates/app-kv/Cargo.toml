@@ -1,0 +1,35 @@
+[package]
+name = "wasmos-app-kv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A wasi:http/proxy component that exposes GET/PUT/DELETE/list operations against a wasi:keyvalue bucket. Reads the bucket name from an env var; the 'application' is a bucket-name plus (optionally) an initial JSON. No app code."
+
+[[bin]]
+name = "wasmos-app-kv"
+path = "src/main.rs"
+
+[dependencies]
+# Pin to the same axum + wstd + wstd-axum versions as app-axum,
+# app-static, and app-proxy so every WasmOS 'server component' flavor
+# builds against the same wasi:http shape. Drift here would surface as
+# duplicate wasi:http imports in the produced component.
+axum = { version = "0.8", default-features = false, features = ["matched-path"] }
+wstd = "0.6"
+wstd-axum = "0.6"
+# Raw wit-bindgen for wasi:keyvalue: wstd 0.6 does NOT wrap the store
+# interface, so this crate reaches directly for wit-bindgen'd bindings
+# generated from a locally-vendored copy of the upstream `store` WIT.
+# Pinned to the workspace `wit-bindgen-rt` version (bitflags feature)
+# for wire-time compatibility with wasip2's own wit-bindgen runtime.
+wit-bindgen = { version = "0.57" }
+wit-bindgen-rt = { workspace = true }
+# Round 13 batch endpoints exchange JSON with base64-encoded byte
+# values (POST /kv/batch/{get,set,delete}). Hand-rolling a JSON parser
+# in the guest wasn't worth the maintenance tax — serde_json is
+# already in this workspace's Cargo.lock via other paths (see
+# grep '^name = "serde_json"' Cargo.lock) and compiles cleanly to
+# wasm32-wasip2. base64 is likewise already present at 0.22.
+serde_json = "1"
+base64 = "0.22"

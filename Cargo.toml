@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/app-axum",
+    "crates/app-proxy",
+    "crates/app-static",
+    "crates/cli",
+    "crates/registry",
+    "crates/spike-hyper",
+    "crates/spike-case2a",
+    "crates/spike-case2b",
+    "crates/app-kv",
+]
+# `crates/app-axum`, `crates/app-static`, `crates/app-proxy`, and
+# `crates/app-kv` target wasm32-wasip2, so plain workspace commands
+# like `cargo build` and `cargo test` produce an empty artifact for
+# them on the host. Build the real WebAssembly artifacts with
+# `cargo build --release -p wasmos-app-axum   --target wasm32-wasip2`
+# `cargo build --release -p wasmos-app-static --target wasm32-wasip2`
+# `cargo build --release -p wasmos-app-proxy  --target wasm32-wasip2`
+# `cargo build --release -p wasmos-app-kv     --target wasm32-wasip2`.
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/wasmos/wasmos-httpd"
+
+[workspace.dependencies]
+wit-bindgen-rt = { version = "0.39", features = ["bitflags"] }
+
+[profile.release]
+codegen-units = 1
+opt-level = "s"
+strip = true
+lto = true

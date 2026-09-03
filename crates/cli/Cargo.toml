@@ -1,0 +1,186 @@
+[package]
+name = "wasmos-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "wasmos command-line. Post-pivot: subcommands run wasi:http/proxy components behind a hyper + wasmtime-wasi-http host; the CLI owns no HTTP protocol code."
+
+[[bin]]
+name = "wasmos"
+path = "src/main.rs"
+
+[features]
+# `compose` enables `wasmos compose <plan> --output composed.wasm`.
+# Default off so wasmos-cli still builds for users without the sibling
+# `webassembly-component-orchestration` checkout (compose-core is a
+# path dep, not a published crate). Turn on with:
+#
+#   cargo build -p wasmos-cli --features compose
+#
+# The subcommand only appears in `wasmos --help` when the feature is
+# enabled — we drop it from the Clap `Command` enum under `#[cfg(...)]`
+# so there is nothing to stub. That gives the cleanest UX ("no such
+# subcommand") without a runtime "rebuild with --features compose"
+# error path, at the cost of the subcommand being invisible until the
+# right build flag is passed.
+compose = ["dep:compose-core", "dep:hex"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "signal"] }
+toml = "0.9"
+# Shell-style glob matching for the `match = "glob"` route mode.
+# Small, fast, widely used; compiles each pattern to a `GlobMatcher`
+# up front so the dispatch path is a single `is_match(&str)` call.
+globset = "0.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wasmos-registry = { path = "../registry" }
+wasmtime = { version = "47.0.3", features = ["component-model", "async"] }
+wasmtime-wasi = "47.0.3"
+wasmtime-wasi-http = "47.0.3"
+# --dev-inline-js developer-preview: interim in-process JS handlers via
+# QuickJS. Kept behind a runtime flag; the real path is a ComponentizeJS
+# per-handler component cache (Phase 1, landed).
+rquickjs = "0.12"
+# --js-componentize (Phase 1): source-hash the posted JS handler so an
+# unchanged handler across POSTs reuses the ~10s componentize output
+# instead of paying it again. `blake3` (single dep, no OpenSSL) is used
+# purely as the hash — the security bar is "collision-resistant enough
+# to key an in-memory cache", not cryptographic authentication.
+blake3 = "1"
+# TLS termination for `wasmos http serve` and `wasmos http gateway`.
+# We pin the `ring` crypto provider (rustls 0.23's `default = aws_lc_rs`
+# would drag in aws-lc-sys → cmake, a ~30s cold-build tax we don't need
+# for the http/1.1-only proxy path). `rustls-pemfile` parses the PKCS8/
+# SEC1 PEM key file and the PEM cert chain we hand to `ServerConfig`;
+# `tokio-rustls` wraps each `TcpStream` in a `TlsStream` before hyper
+# sees it.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+rustls-pemfile = "2"
+# Lock-free swap of the active `Arc<ServerConfig>` under SIGHUP-driven
+# cert rotation: the accept loop `load_full()`s the current config to
+# build a per-connection `TlsAcceptor`; a SIGHUP handler `store()`s a
+# freshly-parsed config atomically. In-flight TLS sessions continue on
+# whichever `Arc` they were handed; new TCP accepts pick up the swap.
+arc-swap = "1"
+
+# --acme-* automated cert acquisition. `rustls-acme` speaks RFC 8555
+# (Let's Encrypt et al.), keeps its state as a `Stream` of `EventOk` /
+# `EventError` items, and hands us an `Arc<ResolvesServerCertAcme>`
+# that plugs straight into `rustls::ServerConfig::with_cert_resolver`.
+# We disable the default `aws-lc-rs` provider (would drag in
+# aws-lc-sys → cmake, the same ~30s cold-build tax `tokio-rustls` above
+# specifically avoids) and enable `ring` to match the rest of the TLS
+# stack; `tls12` mirrors the tokio-rustls config, `webpki-roots` gives
+# `AcmeConfig::new(...)` a root store for talking to the CA over TLS,
+# and `tokio` unlocks the tokio-friendly stream types (though we drive
+# the state via the crate's `Stream` impl directly, not `tokio_incoming`).
+# The listener stays tokio-rustls-based: TLS-ALPN-01 challenges are
+# handled entirely on the existing 443 listener via a
+# `challenge_rustls_config`-shaped ALPN advertise (`acme-tls/1`),
+# eliminating the need for a companion port-80 listener that the
+# HTTP-01 flow would require.
+rustls-acme = { version = "0.15", default-features = false, features = ["ring", "tls12", "webpki-roots", "tokio"] }
+# `Stream::next().await` on the ACME state stream. `futures` is already
+# in the tree transitively (hyper + wasmtime); pinning it explicitly
+# keeps the direct-dep surface honest.
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+
+# `instant-acme` is the protocol-only ACME client we drive from
+# `crate::acme_driver`. Unlike `rustls-acme` above (whose state machine
+# is opaque and hard-wired to TLS-ALPN-01), `instant-acme` gives us
+# direct control over the order / authorization / finalize progression
+# and exposes every challenge type — required for the DNS-01 flow that
+# ships in this round. Feature selection mirrors the rest of the TLS
+# stack: `ring` (no aws-lc-rs, no cmake), `hyper-rustls` for HTTPS
+# transport to the CA. `rcgen` here re-exports the same rcgen crate we
+# use directly below for the CSR generation, sharing feature bits so
+# the two versions cannot drift.
+instant-acme = { version = "0.8", default-features = false, features = ["ring", "hyper-rustls", "rcgen"] }
+# CSR + TLS-ALPN-01 challenge cert generation. `ring` matches the
+# crypto backend of the rest of the TLS stack; `pem` gives us the
+# encoders/decoders needed to write cert.pem / key.pem to the ACME
+# cache dir; `x509-parser` we skip — we don't parse the returned cert
+# beyond checking its NotAfter (done via `x509-parser`, below).
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+# `x509-parser` is used by the renewal task to read `NotAfter` off the
+# cached leaf cert and decide whether we're within the 30-day renewal
+# window. Kept default-off — we only need the DER parser.
+x509-parser = { version = "0.16", default-features = false }
+
+# --- DNS-01 challenge support (extension over the TLS-ALPN-01 default)
+#
+# The `Dns01Provider` trait is object-safe via `#[async_trait]` — we
+# store the concrete provider (Cloudflare, Manual, or a future one) as a
+# `Box<dyn Dns01Provider>` inside `AcmeDns01Settings` so the challenge
+# driver has one call site regardless of which provider was selected on
+# the command line. Rust 1.75's native `async fn` in trait would work
+# for a monomorphic call site but not for `dyn`; async-trait is the
+# smallest dep that gets us the erasure we need.
+async-trait = "0.1"
+#
+# HTTP client for the Cloudflare DNS API (list zones, create TXT record,
+# delete TXT record). `rustls-tls` matches the crypto stack used for
+# `rustls-acme` and `tokio-rustls` above; `native-tls` is deliberately
+# NOT enabled — we don't want a second TLS backend in the process. The
+# `json` feature is the `serde_json`-based body encoder/decoder used for
+# every Cloudflare request/response.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+
+# --- `--kv-backend zenoh://…` distributed KV backend ----------------
+#
+# `wasmos-zenoh-consumer` is a native-only facade that re-exports
+# upstream Zenoh 1.9.0 from a sibling checkout of the `zenoh-wasm`
+# repo. The path indirection exists because upstream Zenoh's crates
+# use `{ workspace = true }` dep fields, and cargo 1.97.1 mis-attributes
+# those to our workspace when a wasmos-httpd crate path-deps directly
+# into `upstream/zenoh/zenoh/` (rust-lang/cargo#14645). The consumer
+# crate lives in its own standalone workspace so cargo picks up the
+# correct workspace root.
+#
+# We pin `default-features = false` and turn on just `transport_tcp`
+# so the demo endpoint syntax (`zenoh://tcp/127.0.0.1:7449`) resolves
+# without dragging in `transport_tls` / `transport_quic` (both would
+# pull `rustls` with the `aws-lc-rs` provider by default and collide
+# with the `ring`-only rustls pin above).
+#
+# Sibling-checkout assumption: this path resolves to
+# `~/git/zenoh-wasm/crates/wasmos-zenoh-consumer` when both repos are
+# cloned next to each other in `~/git/`. That's the wasmos development
+# convention; production builds inline this facade into their own tree.
+wasmos-zenoh-consumer = { path = "../../../zenoh-wasm/crates/wasmos-zenoh-consumer", default-features = false, features = ["native", "transport_tcp", "unstable"] }
+# `futures::future::join_all` — used by the ZenohBackend batch
+# operations to fan out N single-key ops concurrently on the
+# dedicated Zenoh runtime. `futures` is already listed above for the
+# ACME driver; the alias is unnecessary but naming it here keeps the
+# audit trail explicit for the kv_zenoh call site.
+
+# --- optional deps for the `compose` feature -------------------------
+# `compose-core` is the wasmtime-free orchestrator core from the
+# sibling repo. It handles plan validation, blob CAS, and wac-graph
+# based composition. We depend on it as a path dep (not published)
+# specifically because it pins its own wasmtime deps to a version
+# range that would collide with our own wasmtime 47 if we took
+# `compose-host-wasmtime`. compose-core has no wasmtime deps of its
+# own — that's the whole reason it exists.
+compose-core = { path = "../../../webassembly-component-orchestration/libs/compose-core", optional = true }
+# Used only to hex-encode SHA-256 digests for user-facing output.
+# compose-core internally depends on `hex 0.4` transitively — we
+# name it here so the compose subcommand's own call sites stay
+# explicit rather than reaching through an internal re-export.
+hex = { version = "0.4", optional = true }
+
+[dev-dependencies]
+# Only used by `src/tls.rs` unit tests to synthesize an ephemeral
+# self-signed keypair for the loader test — never linked into the
+# shipped binary.
+rcgen = "0.13"
+tempfile = "3"

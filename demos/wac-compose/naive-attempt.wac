@@ -1,0 +1,46 @@
+// naive-attempt.wac — the composition WAC CANNOT do.
+//
+// This file exists to make the round-5 limitation concrete: if you
+// want to compose two *stock* `wasi:http/proxy` components with a
+// router that dispatches between them, you need the router to import
+// `wasi:http/incoming-handler` TWICE — once per leaf. WIT does not
+// permit that (interfaces are identified by their fully-qualified
+// package path; there is at most one instance of any interface in a
+// world), so no such router world exists.
+//
+// Reproducing the failure end-to-end:
+//
+//   $ wac plug \
+//       --plug ../../target/wasm32-wasip2/release/wasmos-app-axum.wasm \
+//       --plug ../../target/wasm32-wasip2/release/wasmos-app-axum.wasm \
+//       ../../target/wasm32-wasip2/release/wasmos-app-axum.wasm \
+//       -o /tmp/naive.wasm
+//   error: the socket component had no matching imports for the plugs
+//   that were provided
+//
+// The socket (a `wasi:http/proxy` component) EXPORTS
+// `wasi:http/incoming-handler` and imports outgoing-handler / clocks
+// / streams / … — it has no import that the plugs' incoming-handler
+// EXPORT can satisfy, and even if it did there's only one such slot,
+// not two.
+//
+// The workaround — implemented by compose.wac in this directory — is
+// to define two custom interfaces (`wasmos:compose/greeter-handler`
+// and `wasmos:compose/status-handler`) with the same shape as
+// `wasi:http/incoming-handler`, build leaves that export the custom
+// interfaces instead of the standard one, and have the router import
+// both.
+//
+// This file is intentionally not runnable — it's documentation.
+
+package wasmos:naive-attempt@0.1.0;
+
+// If we could, we'd write:
+//   let greeter = new wasmos:proxy-a { ... };
+//   let status  = new wasmos:proxy-b { ... };
+//   let router  = new wasmos:naive-router {
+//     wasi:http/incoming-handler: greeter.wasi:http/incoming-handler,  // ← slot 1
+//     wasi:http/incoming-handler: status.wasi:http/incoming-handler,   // ← slot 2  (collides!)
+//     ...
+//   };
+// but `wasmos:naive-router` has no valid WIT world to compile against.
