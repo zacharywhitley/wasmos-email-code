@@ -468,6 +468,16 @@ pub struct GirderEngine {
     /// gets compiled twice (once per engine) which is the intended
     /// interim cost.
     wasmos_components: Arc<Mutex<HashMap<String, wasmos_runtime_api::CompiledComponent>>>,
+    /// Additional wasmos `HostImports` composed into every
+    /// component-flavored actor's linker at spawn time. Empty by
+    /// default; populated by [`GirderEngine::add_host_imports`] (or
+    /// its `Runtime::add_host_imports` delegate) BEFORE spawning
+    /// actors that need extra host interfaces (e.g. cognition's
+    /// `host:onnx-runtime@0.1.0`). Silent-override semantics per
+    /// `HostImports::register` — the extras run AFTER Girder's own
+    /// composite so an extra registration with the same interface
+    /// name wins.
+    extra_host_imports: Arc<Mutex<wasmos_runtime_api::HostImports>>,
 }
 
 impl GirderEngine {
@@ -619,7 +629,43 @@ impl GirderEngine {
             _ticker: ticker,
             wasmos_runtime,
             wasmos_components: Arc::new(Mutex::new(HashMap::new())),
+            extra_host_imports: Arc::new(Mutex::new(
+                wasmos_runtime_api::HostImports::new(),
+            )),
         })
+    }
+
+    /// Append a `HostImports` composite that every subsequently-spawned
+    /// component-flavored actor gets merged into its linker. Silent-
+    /// override semantics: an interface registered here beats any
+    /// same-named interface Girder itself composes.
+    ///
+    /// Idempotent-safe to call multiple times — additions accumulate.
+    /// Actors already spawned when this is called do NOT retroactively
+    /// receive the new imports; register everything you need BEFORE
+    /// spawning.
+    ///
+    /// Motivation: downstream integrators (cognition's Piper-on-Girder
+    /// pilot per `docs/spec/piper-on-girder.md`) need to inject their
+    /// own host satisfiers (e.g. `host:onnx-runtime@0.1.0`) into
+    /// actor linkers. Before this hook they had no seam — the
+    /// composite was built entirely inside the actor-spawn paths.
+    pub fn add_host_imports(&self, extras: wasmos_runtime_api::HostImports) {
+        let mut slot = self.extra_host_imports.lock().unwrap();
+        let mut merged = std::mem::take(&mut *slot);
+        for (iface, handler) in extras.iter() {
+            merged = merged.register(iface.to_string(), handler.clone());
+        }
+        *slot = merged;
+    }
+
+    /// Snapshot the currently-registered extras. Used at actor-spawn
+    /// time to merge into the local composite. Cloned; safe to hand
+    /// off across await points.
+    pub(crate) fn extra_host_imports_snapshot(
+        &self,
+    ) -> wasmos_runtime_api::HostImports {
+        self.extra_host_imports.lock().unwrap().clone()
     }
 
     /// Borrow the underlying `wasmtime::Engine`. Needed by external
@@ -710,6 +756,69 @@ impl GirderEngine {
     // handle, but girder itself doesn't hand out a Linker anymore.
 }
 
+#[cfg(test)]
+mod extra_host_imports_tests {
+    //! Unit smoke for the extra-host-imports hook (§10.4 / Piper-
+    //! on-Girder pilot).  Verifies that `add_host_imports` and
+    //! `extra_host_imports_snapshot` round-trip through the
+    //! shared Arc<Mutex<HostImports>> slot on `GirderEngine`, and
+    //! that Clones of the same engine share the slot.
+    //!
+    //! Doesn't spawn an actor — that path is exercised end-to-end
+    //! by the cognition-side integration in the Piper-on-Girder
+    //! pilot (docs/spec/piper-on-girder.md).
+    use super::*;
+    use std::sync::Arc;
+    use wasmos_runtime_api::{HostCall, HostCallContext, HostImports, RuntimeResult};
+
+    struct FakeHandler;
+
+    #[async_trait::async_trait]
+    impl HostCall for FakeHandler {
+        async fn call(
+            &self,
+            _ctx: &mut HostCallContext<'_>,
+            _method: &str,
+            _args: Vec<wasmos_runtime_api::Value>,
+        ) -> RuntimeResult<Vec<wasmos_runtime_api::Value>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn add_and_snapshot_roundtrip() {
+        let engine = GirderEngine::new().expect("engine");
+        let extras = HostImports::new()
+            .register("cognition:demo/a@0.1.0", Arc::new(FakeHandler));
+        engine.add_host_imports(extras);
+
+        let snap = engine.extra_host_imports_snapshot();
+        assert_eq!(snap.len(), 1);
+        assert!(snap.get("cognition:demo/a@0.1.0").is_some());
+        assert!(snap.get("cognition:demo/b@0.1.0").is_none());
+    }
+
+    #[test]
+    fn additions_accumulate_and_share_across_clones() {
+        let engine = GirderEngine::new().expect("engine");
+        let clone = engine.clone();
+
+        engine.add_host_imports(
+            HostImports::new().register("cognition:demo/a@0.1.0", Arc::new(FakeHandler)),
+        );
+        clone.add_host_imports(
+            HostImports::new().register("cognition:demo/b@0.1.0", Arc::new(FakeHandler)),
+        );
+
+        // Clones share the same Arc<Mutex<HostImports>> slot, so
+        // both additions are visible from either handle.
+        let snap = engine.extra_host_imports_snapshot();
+        assert_eq!(snap.len(), 2);
+        assert!(snap.get("cognition:demo/a@0.1.0").is_some());
+        assert!(snap.get("cognition:demo/b@0.1.0").is_some());
+    }
+}
+
 /// One instantiated turn-based component actor.
 ///
 /// # Phase 6.5.e Session D (2026-09-02) — wasmos-native migration
@@ -763,6 +872,9 @@ impl TurnActorInstance {
             host_imports,
             per_actor_tvm,
         );
+        for (iface, handler) in engine.extra_host_imports_snapshot().iter() {
+            host_imports = host_imports.register(iface.to_string(), handler.clone());
+        }
 
         let ctx = wasmos_runtime_api::ExecutionContext::default()
             .with_memory_limit(limits.max_memory_bytes as u64)
@@ -1192,6 +1304,9 @@ impl TvmTurnActorInstance {
             host_imports,
             per_actor_tvm.clone(),
         );
+        for (iface, handler) in engine.extra_host_imports_snapshot().iter() {
+            host_imports = host_imports.register(iface.to_string(), handler.clone());
+        }
 
         let ctx = wasmos_runtime_api::ExecutionContext::default()
             .with_memory_limit(limits.max_memory_bytes as u64)
@@ -1304,6 +1419,9 @@ impl LoopActorInstance {
             host_imports,
             per_actor_tvm,
         );
+        for (iface, handler) in engine.extra_host_imports_snapshot().iter() {
+            host_imports = host_imports.register(iface.to_string(), handler.clone());
+        }
 
         let ctx = wasmos_runtime_api::ExecutionContext::default()
             .with_memory_limit(limits.max_memory_bytes as u64)

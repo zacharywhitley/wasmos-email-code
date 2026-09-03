@@ -610,6 +610,22 @@ impl Runtime {
         self.node_id
     }
 
+    /// Append a wasmos [`HostImports`](wasmos_runtime_api::HostImports)
+    /// composite that every subsequently-spawned component-flavored
+    /// actor gets merged into its linker.  Downstream integrators
+    /// use this to plug their own host satisfiers (e.g. cognition's
+    /// `host:onnx-runtime@0.1.0`) into actor linkers without having
+    /// to fork Girder.
+    ///
+    /// Call BEFORE spawning actors that need the extras; already-
+    /// spawned actors do not retroactively receive new imports.
+    ///
+    /// Delegates to
+    /// [`girder_wasmtime::GirderEngine::add_host_imports`].
+    pub fn add_host_imports(&self, extras: wasmos_runtime_api::HostImports) {
+        self.engine.add_host_imports(extras);
+    }
+
     /// Link this node to `peer` over `end` — a loopback pair (phase 1) or a
     /// real TCP link (phase 2, `tcp_connect` / `TcpListener::accept`); both
     /// coerce into `PeerLink`, so this seam is transport-agnostic. Spawns a
