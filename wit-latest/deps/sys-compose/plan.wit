@@ -20,6 +20,17 @@ interface plan {
     provider-id: component-id,
     /// Export name from provider
     export-name: string,
+    /// Optional interface-name override for the composer's wac-graph
+    /// wiring loop. When some(target), the composer treats the
+    /// provider's export named `export-name` as if it were named
+    /// `target` when matching against socket imports — this wires a
+    /// plug's standard-named export (e.g. wasi:http/incoming-handler)
+    /// to a socket import that uses a distinct WIT identity, as long
+    /// as the two interfaces are structurally interchangeable. Absent
+    /// preserves today's name-based auto-match semantics; the CBOR
+    /// wire encoding omits absent options, so pre-existing plan
+    /// digests are byte-identical.
+    rename: option<string>,
   }
 
   /// Secret binding specification
