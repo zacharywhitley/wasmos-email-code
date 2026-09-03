@@ -570,6 +570,28 @@ impl Runtime for WasmtimeV48Runtime {
                 .map_err(|e| internal(e, Some("set_fuel")))?;
         }
 
+        // Bump component-model hostcall fuel — the byte budget for
+        // data copied across the guest/host boundary in one call.
+        // Wasmtime 48 defaults to 128 MiB per hostcall, which traps
+        // guest→host session::load calls for AI models larger than
+        // a few tens of MiB (Piper voices are ~60 MiB, LLM weights
+        // hundreds of MiB to several GB).  Empirically 1 GiB is not
+        // enough for a 60 MiB Piper model on this adapter — the
+        // component-model call machinery consumes fuel at some
+        // multiple of the payload; usize::MAX takes the DoS guard
+        // off the critical path and defers the "principled cap"
+        // question to a real `ExecutionContext::with_hostcall_fuel`
+        // knob (follow-up).  This is a data-copy budget, not a
+        // compute or memory limit; hard caps live in
+        // `effective_limits.memory_bytes` and the epoch deadline.
+        //
+        // Mirrors cognition's `wasmtime_hostcall_fuel_default` memory:
+        // peers had been reaching into wasmtime::Store directly to
+        // bump this per consumer; centralising here saves each
+        // downstream (embed-*-wasmos-linked, wasi-nn-native-host,
+        // piper-actor-driver) that same one-liner.
+        store.set_hostcall_fuel(usize::MAX);
+
         // Execution deadline — the `wasmos:epoch-interruption`
         // capability is declared in `default_capabilities()`; this
         // is where it's actually enforced. Pattern:
