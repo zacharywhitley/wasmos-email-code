@@ -578,19 +578,38 @@ pub fn decode_value(bytes: &[u8], cur: &mut usize) -> Result<ComponentValue, Cod
         }
         TAG_LIST_U8_VIEW => {
             // ADR-018 Option B: decode inline byte payload straight into
-            // `Bytes(Vec<u8>)`. Skips the 14M `ComponentValue::U8` heap
+            // `Bytes(Arc<[u8]>)`. Skips the 14M `ComponentValue::U8` heap
             // allocations the old `List(Vec<U8>)` shape needed —
             // attacks the top-1 (17.3%) `drop_glue<ComponentValue>` +
             // top-6 (8.1%) `decode_value` shares of the ORT-adopt
             // symbolicated profile.
+            //
+            // vtk-wasm task-225: for LARGE repeat payloads (bench-19-memory-
+            // ceiling: 5.6 MB VTI cross-called per iter, same source ptr +
+            // len each time), consult a single-slot content-key cache:
+            // if the last decode saw the same (source_ptr, count), return
+            // an Arc::clone (O(1) refcount bump, zero allocation). Miss ⇒
+            // fresh Arc::from(slice), one alloc. Solves the dlmalloc
+            // fragmentation loop where each Vec::with_capacity(5.6 MB)
+            // ended up on a fresh page cluster.
+            //
+            // Small payloads skip the cache — the alloc size stays inside
+            // dlmalloc's efficient small-bucket regime, and the source
+            // ptr changes on every call anyway (transient encode buffers
+            // vs long-lived scratch).
             let count = get_u32(bytes, cur)? as usize;
             if *cur + count > bytes.len() {
                 return Err(CodecError::Truncated);
             }
-            let mut out = Vec::with_capacity(count);
-            out.extend_from_slice(&bytes[*cur..*cur + count]);
+            let src = &bytes[*cur..*cur + count];
             *cur += count;
-            ComponentValue::Bytes(out)
+            const CACHE_THRESHOLD: usize = 64 * 1024;
+            let arc: alloc::sync::Arc<[u8]> = if count > CACHE_THRESHOLD {
+                large_bytes_cache_get_or_insert(src)
+            } else {
+                alloc::sync::Arc::from(src)
+            };
+            ComponentValue::Bytes(arc)
         }
         TAG_LIST_F32_VIEW => {
             // Fast-path sibling of TAG_LIST_U8_VIEW for `list<f32>`.
@@ -740,6 +759,39 @@ fn get_u8(bytes: &[u8], cur: &mut usize) -> Result<u8, CodecError> {
 
 fn get_u32(bytes: &[u8], cur: &mut usize) -> Result<u32, CodecError> {
     Ok(u32::from_le_bytes(get_arr::<4>(bytes, cur)?))
+}
+
+/// Single-slot cache for large TAG_LIST_U8_VIEW decoded payloads.
+///
+/// Keyed by the source-slice `(ptr, len)`. Hits return an
+/// `Arc::clone` (O(1) refcount bump). Misses allocate a fresh
+/// `Arc::from(slice)` and update the cache. Sized for the common
+/// bench-19 pattern: same payload cross-called per iter, source
+/// address is a fixed scratch region — so the cache stays warm.
+///
+/// On mismatch, drops the old Arc (its refcount hits zero if no
+/// live ComponentValue held it; storage returns to dlmalloc's
+/// freelist). Steady-state: one live payload, one live Arc.
+///
+/// # Safety
+///
+/// Uses `static mut` — sound because wasm32-unknown-unknown is
+/// single-threaded and this is the only writer / reader.
+static mut LARGE_BYTES_CACHE: Option<(usize, usize, alloc::sync::Arc<[u8]>)> = None;
+
+fn large_bytes_cache_get_or_insert(src: &[u8]) -> alloc::sync::Arc<[u8]> {
+    let key = (src.as_ptr() as usize, src.len());
+    // SAFETY: single-threaded wasm; sole accessor.
+    unsafe {
+        if let Some((ptr, len, arc)) = &LARGE_BYTES_CACHE {
+            if *ptr == key.0 && *len == key.1 && arc.as_ref() == src {
+                return arc.clone();
+            }
+        }
+        let arc: alloc::sync::Arc<[u8]> = alloc::sync::Arc::from(src);
+        LARGE_BYTES_CACHE = Some((key.0, key.1, arc.clone()));
+        arc
+    }
 }
 
 fn get_arr<const N: usize>(bytes: &[u8], cur: &mut usize) -> Result<[u8; N], CodecError> {
@@ -994,7 +1046,7 @@ mod tests {
             ComponentValue::U8(3),
             ComponentValue::U8(u8::MAX),
         ]);
-        let via_bytes = ComponentValue::Bytes(alloc::vec![1u8, 2, 3, u8::MAX]);
+        let via_bytes = ComponentValue::Bytes(alloc::vec![1u8, 2, 3, u8::MAX].into());
         roundtrip(&via_list);
         roundtrip(&via_bytes);
         // Both encoders must produce byte-identical wire.

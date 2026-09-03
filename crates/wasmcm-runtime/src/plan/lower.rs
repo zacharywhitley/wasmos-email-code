@@ -594,7 +594,7 @@ fn lower_leaf(
         LeafKind::ListU8 => {
             let ctx = require_mem_ctx(mem_ctx, "list<u8>")?;
             let bytes: Cow<'_, [u8]> = match v {
-                ComponentValue::Bytes(b) => Cow::Borrowed(b.as_slice()),
+                ComponentValue::Bytes(b) => Cow::Borrowed(&b[..]),
                 ComponentValue::List(elems) => {
                     let mut buf = Vec::with_capacity(elems.len());
                     for e in elems {
@@ -1134,7 +1134,7 @@ fn encode_inner_list_into_memory(
     match inner {
         LeafKind::ListU8 => {
             let bytes: Cow<'_, [u8]> = match v {
-                ComponentValue::Bytes(b) => Cow::Borrowed(b.as_slice()),
+                ComponentValue::Bytes(b) => Cow::Borrowed(&b[..]),
                 ComponentValue::List(elems) => {
                     let mut buf = Vec::with_capacity(elems.len());
                     for e in elems {

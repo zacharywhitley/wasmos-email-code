@@ -856,7 +856,7 @@ pub(super) fn load_list(
         // allocations for a 14 MB payload and lets downstream fast
         // paths (store_value_at, encode_value) memcpy directly.
         let bytes = engine.memory_read(memory, u64::from(ptr), u64::from(count))?;
-        return Ok(ComponentValue::Bytes(bytes));
+        return Ok(ComponentValue::Bytes(bytes.into()));
     }
     let elem_size = size_of_vt(component, elem_ty)?;
     let mut out = Vec::with_capacity(count as usize);

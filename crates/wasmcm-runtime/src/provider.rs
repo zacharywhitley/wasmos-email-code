@@ -296,7 +296,7 @@ pub(crate) fn canonical_to_api(v: &CanonicalValue) -> Result<ComponentValue, &'s
         // ORT-adopt bench does not cross the ADR-014 provider trait.
         CanonicalValue::Bytes(bytes) => {
             let mut out = Vec::with_capacity(bytes.len());
-            for b in bytes {
+            for b in bytes.iter() {
                 out.push(ComponentValue::U8(*b));
             }
             ComponentValue::List(out)

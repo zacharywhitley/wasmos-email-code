@@ -421,7 +421,7 @@ pub(super) fn load_list_dyn(
         let bytes = engine
             .memory_read(memory, u64::from(ptr), u64::from(count))
             .map_err(RuntimeError::Engine)?;
-        return Ok(ComponentValue::Bytes(bytes));
+        return Ok(ComponentValue::Bytes(bytes.into()));
     }
     let elem_size = size_of_vt_local(component, local_types, elem_ty)?;
     let mut out = Vec::with_capacity(count as usize);

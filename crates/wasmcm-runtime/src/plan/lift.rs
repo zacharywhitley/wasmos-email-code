@@ -281,13 +281,13 @@ fn lift_leaf(
                 // return the ADR-018 Option B fast form so codec
                 // consumers see the same shape as the interpreter's
                 // `load_list_dyn` fast path.
-                return Ok(ComponentValue::Bytes(Vec::new()));
+                return Ok(ComponentValue::Bytes(alloc::sync::Arc::from(alloc::vec::Vec::<u8>::new())));
             }
             let bytes = ctx
                 .engine
                 .memory_read(ctx.memory, u64::from(ptr), u64::from(count))
                 .map_err(RuntimeError::Engine)?;
-            return Ok(ComponentValue::Bytes(bytes));
+            return Ok(ComponentValue::Bytes(bytes.into()));
         }
         LeafKind::String(encoding) => {
             let ctx = require_mem_ctx(mem_ctx, "string")?;
@@ -818,13 +818,13 @@ fn decode_inner_list_from_memory(
     match inner {
         LeafKind::ListU8 => {
             if inner_second == 0 {
-                return Ok(ComponentValue::Bytes(Vec::new()));
+                return Ok(ComponentValue::Bytes(alloc::sync::Arc::from(alloc::vec::Vec::<u8>::new())));
             }
             let bytes = ctx
                 .engine
                 .memory_read(ctx.memory, u64::from(inner_ptr), u64::from(inner_second))
                 .map_err(RuntimeError::Engine)?;
-            Ok(ComponentValue::Bytes(bytes))
+            Ok(ComponentValue::Bytes(bytes.into()))
         }
         LeafKind::ListScalar {
             elem_prim,

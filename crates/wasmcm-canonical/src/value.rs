@@ -23,6 +23,7 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::resource::ResourceHandle;
@@ -112,7 +113,14 @@ pub enum ComponentValue {
     /// Wire compat: on the codec fast path this arm serialises to the
     /// same `TAG_LIST_U8_VIEW` frame `List(Vec<U8>)` produces today —
     /// external consumers cannot tell the two forms apart on the wire.
-    Bytes(Vec<u8>),
+    ///
+    /// Storage is `Arc<[u8]>` so decoders that see the same payload
+    /// repeatedly (bench-19 invokeWithBytes loop: same 5.6 MB VTI per
+    /// iter) can return a cheap `Arc::clone` instead of a fresh
+    /// heap allocation. See docs/BENCH_19_UPSTREAM_FIX_ATTEMPT.md
+    /// (in vtk-wasm) + the codec.rs cache at the TAG_LIST_U8_VIEW
+    /// decode site.
+    Bytes(Arc<[u8]>),
     /// `variant { case₁(t₁)?, .., caseₙ(tₙ)? }` — the selected case
     /// label plus its discriminant index, plus the payload value if the
     /// case has one. Payload is boxed so `ComponentValue`'s stack size
