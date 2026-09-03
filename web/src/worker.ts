@@ -99,7 +99,17 @@ self.onmessage = async (event: MessageEvent<InMsg>): Promise<void> => {
   } else if (data.type === 'handle') {
     try {
       const reply = await handle!(data.msg)
-      self.postMessage({ type: 'reply', id: data.id, reply })
+      // Transfer the reply's ArrayBuffer rather than structured-
+      // cloning it. Structured clone of a 2.8 MB Uint8Array is
+      // ~40-60ms in Chrome for large payloads; transfer is ~1ms.
+      // Consumer (main-side WorkerActor.onMessage) treats `reply`
+      // as read-once anyway (delivers to pendingTurns callback).
+      // `reply.buffer` becomes detached in the worker but the
+      // worker no longer needs it after posting.
+      const transferList = reply && reply.buffer instanceof ArrayBuffer
+        ? [reply.buffer]
+        : []
+      self.postMessage({ type: 'reply', id: data.id, reply }, transferList)
     } catch (err) {
       self.postMessage({ type: 'error', id: data.id, error: String(err) })
     }
