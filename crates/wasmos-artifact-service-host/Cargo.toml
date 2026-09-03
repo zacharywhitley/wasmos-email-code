@@ -1,54 +1,56 @@
 [package]
 name = "wasmos-artifact-service-host"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
-description = "Native wasmtime host satisfying host:artifact-service@0.2.0 — runtime, name-based, streaming artifact resolution (per ADR-0028)."
+description = "Abstraction-side satisfier for host:artifact-service@0.2.1 — runtime, name-based, streaming artifact resolution (per ADR-0028 + ADR-0029)."
 
 # ── Positioning ──────────────────────────────────────────────────────
 #
-# Layer-1 host satisfier for the WIT at
-# `wit/deps/host-artifact-service/service.wit` (ADR-0028). Native
-# embedders link this crate and register the interface on their
-# wasmtime component linker via `add_to_linker`; guests running under
-# that linker gain a runtime name → bytes primitive with a manifest-
-# aware `lookup()`.
+# Layer-1 satisfier for the WIT at
+# `wit/deps/host-artifact-service/service.wit` (ADR-0028). Embedders
+# on the ADR-0029 abstraction pipeline register the interface via
+# `abstraction::HostArtifactServiceHost::install_on(HostImports::new())`;
+# embedders on a raw wasmtime `Linker<S>` bridge the same handler onto
+# their linker via
+# `wasmos_runtime_wasmtime_v48::sync_bridge_resource::install_host_call`
+# (see cognition's `wasi-nn-native-host` for a worked example).
 #
 # Two backends ship in-crate:
 #
 #   * `FsRootBackend` — the common case. Rooted at a `PathBuf`;
 #     `lookup(name)` maps to `<root>/<name>` on disk. Path traversal
 #     (`../..`) is rejected by segment inspection before any file
-#     I/O. This is what downstream cognition embedders use in the
-#     first-cut m5.6 wiring (piper voices, espeak-ng data, ONNX
-#     weights, .tflite models).
+#     I/O.
 #
 #   * Trait `HostArtifactServiceBackend` — for embedders that need
 #     something richer (in-memory blob map, OCI-backed cache,
 #     `wasmos-artifact-resolver` walking a DeploymentManifest).
-#     Implement the trait, wrap in `HostArtifactServiceCtx::new(backend)`,
-#     register via `add_to_linker`.
+#     Implement the trait, wrap in
+#     `abstraction::HostArtifactServiceHost::new(backend)`, install
+#     via `install_on(imports)` or the v48 escape-hatch bridge.
 #
-# ── Scope: v0.2.0 ────────────────────────────────────────────────────
+# ── Scope: v0.3.0 ────────────────────────────────────────────────────
+#
+# The wasmtime bindgen path (`add_to_linker`, `HostArtifactServiceCtx`,
+# `HostArtifactServiceData`, and the `host::artifact_service::service`
+# module re-exports) is retired in this release. The abstraction
+# satisfier is now the sole shipped shape. See `wasmos/CHANGELOG.md`
+# for the migration notes; consumers on `tag = "v0.2.x"` can continue
+# to build unchanged.
 #
 # Buffered `read()` is fully wired. `open-stream()` returns
 # `internal("streaming not yet supported in v0.2.0")` — the WIT
-# reserves the stream-return shape; a v0.2.1 additive follow-up
-# wires it against wasmtime's component-model stream ABI once the
-# canonical ABI stabilises. Guests can already probe `manifest()`
-# cheaply without pulling bytes.
+# reserves the stream-return shape; a follow-up wires it against
+# wasmtime's component-model stream ABI once the canonical ABI
+# stabilises. Guests can already probe `manifest()` cheaply without
+# pulling bytes.
 
 [dependencies]
-wasmtime = { workspace = true, features = ["component-model", "runtime"] }
 anyhow = { workspace = true }
-# ADR-0029 abstraction-side satisfier for the same WIT interface.
-# The wasmtime path above (`add_to_linker`) stays untouched for
-# consumers that still drive raw wasmtime; the abstraction path
-# (`abstraction::HostArtifactServiceHost` + `install_on`) targets
-# consumers on wasmos-runtime-api's HostImports pipeline (e.g.
-# cognition's *-wasmos-linked crates post-ADR-0029 port). Both
-# entry points wrap the same `HostArtifactServiceBackend` trait so
-# a backend impl (FsRootBackend, custom OCI, in-memory) plugs into
-# either side identically.
+# ADR-0029 abstraction-side runtime API. Supplies the `SyncHostCall`
+# trait the handler implements plus the `WitRecord` / `WitVariant`
+# derives that shape the wire marshalling of `ArtifactManifest` /
+# `ArtifactError`.
 wasmos-runtime-api = { workspace = true }
 
 [dev-dependencies]

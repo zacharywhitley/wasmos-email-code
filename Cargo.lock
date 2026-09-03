@@ -5869,12 +5869,11 @@ dependencies = [
 
 [[package]]
 name = "wasmos-artifact-service-host"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "tempfile",
  "wasmos-runtime-api",
- "wasmtime 48.0.1",
 ]
 
 [[package]]

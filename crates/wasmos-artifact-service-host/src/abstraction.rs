@@ -1,25 +1,25 @@
 //! ADR-0029 abstraction-side satisfier for
 //! `host:artifact-service/service@0.2.1`.
 //!
-//! Sibling to the wasmtime-bindgen path in [`crate`]. Wraps the same
-//! [`crate::HostArtifactServiceBackend`] trait but exposes it as a
+//! Wraps [`crate::HostArtifactServiceBackend`] and exposes it as a
 //! [`wasmos_runtime_api::SyncHostCall`] handler installed on the
-//! consumer's [`HostImports`] rather than on a raw wasmtime
-//! [`Linker`](wasmtime::component::Linker). Consumers on the
-//! abstraction path (e.g. cognition's `-wasmos-linked` crates
-//! post-port) reach for [`HostArtifactServiceHost::install_on`] where
-//! they would previously have called
-//! [`crate::add_to_linker`](crate::add_to_linker).
+//! consumer's [`HostImports`]. Consumers on the abstraction path
+//! (e.g. cognition's `-wasmos-linked` crates post-port) reach for
+//! [`HostArtifactServiceHost::install_on`]; consumers on a raw
+//! wasmtime linker can bridge the same handler via
+//! `wasmos_runtime_wasmtime_v48::sync_bridge_resource::install_host_call`
+//! (see cognition's `wasi-nn-native-host` for the shape).
 //!
 //! ## Wire shape
 //!
 //! The WIT interface is unchanged (`wit/deps/host-artifact-service/
-//! service.wit`, ADR-0028 @0.2.1). This module ships wasmos-native
-//! mirror types [`ArtifactError`] + [`ArtifactManifest`] carrying the
-//! `#[derive(WitVariant/WitRecord)]` derives the abstraction dispatch
-//! needs; `From` impls convert to/from the wasmtime-bindgen types in
-//! the parent module so backend impls stay portable across both
-//! paths.
+//! service.wit`, ADR-0028 @0.2.1). Wire types
+//! [`ArtifactError`](crate::ArtifactError) +
+//! [`ArtifactManifest`](crate::ArtifactManifest) live at the crate
+//! root and carry the `#[derive(WitVariant/WitRecord)]` derives the
+//! abstraction dispatch needs; they are re-exported here for source
+//! compatibility with v0.2.x callers that named them
+//! `abstraction::ArtifactError` / `abstraction::ArtifactManifest`.
 //!
 //! ## Resource lifecycle
 //!
@@ -36,8 +36,10 @@ use std::sync::{Arc, Mutex};
 
 use wasmos_runtime_api::{
     host_iface, HostCallContext, HostImports, HostResourceType, Resource, RuntimeError,
-    RuntimeResult, WitRecord, WitVariant,
+    RuntimeResult,
 };
+
+pub use crate::{ArtifactError, ArtifactManifest};
 
 use crate::HostArtifactServiceBackend;
 
@@ -46,94 +48,6 @@ use crate::HostArtifactServiceBackend;
 /// [`HostImports`] compositions can reference the same string
 /// [`HostArtifactServiceHost::install_on`] uses internally.
 pub const INTERFACE_NAME: &str = "host:artifact-service/service@0.2.1";
-
-// ── WIT mirror types ────────────────────────────────────────────────
-
-/// Mirror of the WIT `host:artifact-service/service.artifact-error`
-/// variant. Kept parallel to the wasmtime-bindgen
-/// [`crate::ArtifactError`] so `#[derive(WitVariant)]` can apply
-/// (the bindgen-generated type is opaque generated code and can't be
-/// annotated). `From` impls in both directions keep backend code
-/// portable across the two paths.
-#[derive(Debug, Clone, PartialEq, WitVariant)]
-pub enum ArtifactError {
-    /// No source known to the host serves this name.
-    NotFound,
-    /// Bytes were retrieved but integrity check rejected them.
-    Integrity(String),
-    /// Host-side transport failure (network, disk, permission).
-    Io(String),
-    /// Artifact exists but exceeds a host-configured size limit.
-    ResourceExhausted,
-    /// Anything the host cannot classify.
-    Internal(String),
-}
-
-impl From<crate::ArtifactError> for ArtifactError {
-    fn from(e: crate::ArtifactError) -> Self {
-        match e {
-            crate::ArtifactError::NotFound => ArtifactError::NotFound,
-            crate::ArtifactError::Integrity(s) => ArtifactError::Integrity(s),
-            crate::ArtifactError::Io(s) => ArtifactError::Io(s),
-            crate::ArtifactError::ResourceExhausted => ArtifactError::ResourceExhausted,
-            crate::ArtifactError::Internal(s) => ArtifactError::Internal(s),
-        }
-    }
-}
-
-impl From<ArtifactError> for crate::ArtifactError {
-    fn from(e: ArtifactError) -> Self {
-        match e {
-            ArtifactError::NotFound => crate::ArtifactError::NotFound,
-            ArtifactError::Integrity(s) => crate::ArtifactError::Integrity(s),
-            ArtifactError::Io(s) => crate::ArtifactError::Io(s),
-            ArtifactError::ResourceExhausted => crate::ArtifactError::ResourceExhausted,
-            ArtifactError::Internal(s) => crate::ArtifactError::Internal(s),
-        }
-    }
-}
-
-/// Mirror of the WIT `host:artifact-service/service.artifact-manifest`
-/// record. Same shape as the wasmtime-bindgen [`crate::ArtifactManifest`].
-///
-/// Field names are the Rust-idiomatic snake_case forms; the
-/// `#[derive(WitRecord)]` macro auto-kebabs them
-/// (`content_type` → `content-type`) at wire time.
-#[derive(Debug, Clone, PartialEq, WitRecord)]
-pub struct ArtifactManifest {
-    pub name: String,
-    pub digest: String,
-    pub size: u64,
-    pub content_type: Option<String>,
-    pub role: Option<String>,
-    pub source: Option<String>,
-}
-
-impl From<crate::ArtifactManifest> for ArtifactManifest {
-    fn from(m: crate::ArtifactManifest) -> Self {
-        Self {
-            name: m.name,
-            digest: m.digest,
-            size: m.size,
-            content_type: m.content_type,
-            role: m.role,
-            source: m.source,
-        }
-    }
-}
-
-impl From<ArtifactManifest> for crate::ArtifactManifest {
-    fn from(m: ArtifactManifest) -> Self {
-        Self {
-            name: m.name,
-            digest: m.digest,
-            size: m.size,
-            content_type: m.content_type,
-            role: m.role,
-            source: m.source,
-        }
-    }
-}
 
 // ── Resource marker + side-table state ─────────────────────────────
 
@@ -246,8 +160,7 @@ impl HostArtifactServiceHost {
             Arc::clone(&g.backend)
         };
         match backend.lookup(&name, &hint) {
-            Ok(bindgen_manifest) => {
-                let manifest: ArtifactManifest = bindgen_manifest.into();
+            Ok(manifest) => {
                 let mut g = self.inner.lock().unwrap();
                 let rep = g.next_rep;
                 g.next_rep = g.next_rep.wrapping_add(1);
@@ -261,7 +174,7 @@ impl HostArtifactServiceHost {
                 );
                 Ok(Ok(Resource::<ArtifactResource>::from_raw(rep, true)))
             }
-            Err(e) => Ok(Err(e.into())),
+            Err(e) => Ok(Err(e)),
         }
     }
 
@@ -277,7 +190,7 @@ impl HostArtifactServiceHost {
             let g = self.inner.lock().unwrap();
             Arc::clone(&g.backend)
         };
-        Ok(backend.list_artifacts().into_iter().map(Into::into).collect())
+        Ok(backend.list_artifacts())
     }
 
     /// `[method]artifact.manifest(self: artifact) -> artifact-manifest`
@@ -365,7 +278,7 @@ impl HostArtifactServiceHost {
                 }
                 Ok(Ok(bytes))
             }
-            Err(e) => Ok(Err(e.into())),
+            Err(e) => Ok(Err(e)),
         }
     }
 
@@ -759,42 +672,5 @@ mod tests {
         );
     }
 
-    #[test]
-    fn manifest_bindgen_mirror_round_trips() {
-        let orig = crate::ArtifactManifest {
-            name: "x".into(),
-            digest: "sha256:deadbeef".into(),
-            size: 42,
-            content_type: Some("application/octet-stream".into()),
-            role: None,
-            source: Some("origin".into()),
-        };
-        let mirror: ArtifactManifest = orig.clone().into();
-        let back: crate::ArtifactManifest = mirror.into();
-        assert_eq!(back.name, orig.name);
-        assert_eq!(back.digest, orig.digest);
-        assert_eq!(back.size, orig.size);
-        assert_eq!(back.content_type, orig.content_type);
-        assert_eq!(back.role, orig.role);
-        assert_eq!(back.source, orig.source);
-    }
-
-    #[test]
-    fn error_bindgen_mirror_round_trips_all_arms() {
-        for orig in [
-            crate::ArtifactError::NotFound,
-            crate::ArtifactError::Integrity("sha256 mismatch".into()),
-            crate::ArtifactError::Io("EIO".into()),
-            crate::ArtifactError::ResourceExhausted,
-            crate::ArtifactError::Internal("boom".into()),
-        ] {
-            let mirror: ArtifactError = orig.clone().into();
-            let back: crate::ArtifactError = mirror.into();
-            // ArtifactError doesn't derive PartialEq (wasmtime-bindgen
-            // generation doesn't emit it here), so compare via Debug
-            // string — good enough for the round-trip assertion.
-            assert_eq!(format!("{back:?}"), format!("{orig:?}"));
-        }
-    }
 }
 
