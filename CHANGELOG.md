@@ -231,7 +231,9 @@ snapshots (datalink, ducklink, sqlink) will migrate to
   — living map of what's landed, what's in flight, and which
   consumer owns each remaining migration.
 
-[Unreleased]: https://github.com/tegmentum/wasmos/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/tegmentum/wasmos/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/tegmentum/wasmos/releases/tag/v0.3.1
+[0.3.0]: https://github.com/tegmentum/wasmos/releases/tag/v0.3.0
 [0.2.1]: https://github.com/tegmentum/wasmos/releases/tag/v0.2.1
 [0.2.0]: https://github.com/tegmentum/wasmos/releases/tag/v0.2.0
 [0.1.0]: https://github.com/tegmentum/wasmos/releases/tag/v0.1.0
