@@ -328,18 +328,23 @@ export class BrowserRuntime {
    *  simply never yield through the wrapper — no cost.
    */
   private async instantiate(name: string, spec: SpawnSpec, incarnation: bigint): Promise<ActorExports> {
-    // Loop-actors get their own runtime-guest so their long-lived JSPI
-    // stack (parked on host.recv, resumed to call host.reply) doesn't
-    // share the runtime-guest wasm's shadow stack with an in-flight
-    // turn-actor's dispatch. Two live JSPI stacks in the same wasm
-    // instance corrupt each other via `__stack_pointer`. See
-    // `memory/loop-recv-reply-shadow-stack.md` for the full rationale.
+    // Any actor whose handle/run can SUSPEND on the shared runtime-guest gets
+    // its own boot — two live JSPI stacks in the same runtime-guest instance
+    // corrupt each other via `__stack_pointer` (loop-actors parked on
+    // host.recv; async turn-actors suspended on host.call — Tier-A `@yield`
+    // is the concurrent case: two chunk-actors both suspend, and only
+    // per-actor boots keep their shadow-stack frames from clobbering).
+    // Non-suspending sync turn-actors happily share the driver — their
+    // `handle` runs wasm-to-completion without ever suspending, so no shadow-
+    // stack frame outlives the callExport. See `memory/loop-recv-reply-
+    // shadow-stack.md` for the full rationale.
     //
     // The fresh boot has its own private transport instance so all
     // downstream mints (in parseComponent + instantiateWithImports)
     // capture the correct per-driver state without any bracketing
     // ceremony. Requires wasmos-browser's per-boot-transport refactor.
-    const boot = spec.kind === 'loop' ? await bootFreshRuntimeGuest() : await getRuntimeGuest()
+    const needsFreshBoot = spec.kind === 'loop' || spec.async
+    const boot = needsFreshBoot ? await bootFreshRuntimeGuest() : await getRuntimeGuest()
     const host = createGirderHost(name, {
       incarnation: { hi: 0n, lo: incarnation },
       onSend: (to, type, payload) => this.deliver(to, this.envelope(name, to, type, payload)),
