@@ -12,6 +12,18 @@ this project uses [SemVer](https://semver.org/) and is pre-1.0, so
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-09-02
+
+Patch-level dep bump. No API changes, no consumer-visible surface
+changes.
+
+### Changed
+
+- Workspace wasmtime + wasmtime-wasi pins bumped from `48.0.0` to
+  `48.0.1`. Same-major patch; the v48 adapter's Runtime + Instance
+  behaviour is unchanged. Consumers on the abstraction path
+  transparently pick up the patch when they upgrade the tag pin.
+
 ## [0.2.0] — 2026-09-02
 
 Ships the two abstraction-side additions consumers need for the
@@ -121,6 +133,7 @@ snapshots (datalink, ducklink, sqlink) will migrate to
   — living map of what's landed, what's in flight, and which
   consumer owns each remaining migration.
 
-[Unreleased]: https://github.com/tegmentum/wasmos/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/tegmentum/wasmos/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/tegmentum/wasmos/releases/tag/v0.2.1
 [0.2.0]: https://github.com/tegmentum/wasmos/releases/tag/v0.2.0
 [0.1.0]: https://github.com/tegmentum/wasmos/releases/tag/v0.1.0
