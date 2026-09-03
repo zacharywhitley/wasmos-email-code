@@ -12,6 +12,21 @@ this project uses [SemVer](https://semver.org/) and is pre-1.0, so
 
 ## [Unreleased]
 
+## [0.3.2] — 2026-09-03
+
+Patch-level vendored-dep sync. No API changes.
+
+### Changed
+
+- Vendored `sys-compose/plan.wit` (both `wit/deps/sys-compose/` and
+  `wit-latest/deps/sys-compose/`) refreshed against upstream
+  `webassembly-component-orchestration` v0.2.0 + `consumer-id`
+  follow-up. The `import-binding` record now carries
+  `rename: option<string>` and `consumer-id: option<component-id>`
+  so a future wit-bindgen regeneration stays in sync with the
+  canonical WIT. No code impact — wasmos does not construct
+  `ImportBinding` directly.
+
 ## [0.3.1] — 2026-09-03
 
 Patch-level fix on the v48 adapter's data-copy fuel budget. No API
@@ -231,7 +246,8 @@ snapshots (datalink, ducklink, sqlink) will migrate to
   — living map of what's landed, what's in flight, and which
   consumer owns each remaining migration.
 
-[Unreleased]: https://github.com/tegmentum/wasmos/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/tegmentum/wasmos/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/tegmentum/wasmos/releases/tag/v0.3.2
 [0.3.1]: https://github.com/tegmentum/wasmos/releases/tag/v0.3.1
 [0.3.0]: https://github.com/tegmentum/wasmos/releases/tag/v0.3.0
 [0.2.1]: https://github.com/tegmentum/wasmos/releases/tag/v0.2.1

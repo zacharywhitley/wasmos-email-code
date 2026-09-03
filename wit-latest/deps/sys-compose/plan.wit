@@ -14,6 +14,11 @@ interface plan {
 
   /// Import binding specification
   record import-binding {
+    /// Optional consumer (socket) component ID. Absent means the
+    /// plan's root; present pins the binding to a specific socket
+    /// when a plan has more than one candidate. Absent by default
+    /// so the CBOR wire form is bit-stable for pre-existing plans.
+    consumer-id: option<component-id>,
     /// Import name in the component
     import-name: string,
     /// Provider component ID
