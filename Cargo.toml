@@ -142,5 +142,5 @@ strip = "symbols"
 # development — swap them if you have `../wit-bindgen-rt-0.44-jspi/`
 # checked out and want to iterate on the patch without pushing.
 [patch.crates-io]
-wit-bindgen-rt = { git = "https://github.com/tegmentum/wit-bindgen", branch = "jspi-callback-reentry-0.44" }
+wit-bindgen-rt = { git = "https://github.com/tegmentum/wit-bindgen", tag = "v0.1.0-jspi.1" }
 # wit-bindgen-rt = { path = "../wit-bindgen-rt-0.44-jspi/crates/guest-rust/rt" }

@@ -3585,7 +3585,7 @@ dependencies = [
 [[package]]
 name = "wit-bindgen-rt"
 version = "0.44.0"
-source = "git+https://github.com/tegmentum/wit-bindgen?branch=jspi-callback-reentry-0.44#f895c9074a1d55ac96a86d6e1ca285bc1a464e1a"
+source = "git+https://github.com/tegmentum/wit-bindgen?tag=v0.1.0-jspi.1#f895c9074a1d55ac96a86d6e1ca285bc1a464e1a"
 dependencies = [
  "bitflags",
  "futures",
