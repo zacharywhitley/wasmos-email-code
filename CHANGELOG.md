@@ -12,6 +12,34 @@ this project uses [SemVer](https://semver.org/) and is pre-1.0, so
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-09-03
+
+Patch-level fix on the v48 adapter's data-copy fuel budget. No API
+changes; additive to v0.3.0.
+
+### Changed
+
+- **`wasmos-runtime-wasmtime-v48`**: `Store::set_hostcall_fuel`
+  raised to `usize::MAX` in `Runtime::instantiate`. Wasmtime 48
+  defaults the component-model per-hostcall data-copy budget to
+  128 MiB, which trips on every AI-inference workload carrying
+  model bytes across the guest→host boundary in a single
+  `session::load` (Piper voices ~60 MiB, ONNX/OpenVINO hundreds of
+  MiB, LLM weights GB-scale). Empirically even 1 GiB proved
+  insufficient for a 60 MiB Piper model — the component-model call
+  machinery consumes fuel at some multiple of the payload; the
+  exact ratio is a follow-up. Setting `usize::MAX` takes the DoS
+  guard off the critical path without weakening real limits;
+  hostcall fuel is a byte-copy budget, not a compute or memory
+  limit. Hard caps live in `effective_limits.memory_bytes` and the
+  epoch deadline.
+
+Closes follow-up G from the org-wide dep-discipline arc — the
+concrete concern (nomic embed-e5 + inflect piper voices tripping
+the wasmtime-48 default fuel) is addressed at the adapter level
+without needing a new `ExecutionContext::with_hostcall_fuel(u64)`
+consumer knob.
+
 ## [0.3.0] — 2026-09-02
 
 Retires the wasmtime bindgen path on `wasmos-artifact-service-host`.
