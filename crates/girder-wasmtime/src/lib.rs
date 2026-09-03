@@ -858,7 +858,7 @@ impl TurnActorInstance {
         init_args: &[u8],
         limits: ActorLimits,
         routing: RoutingCtx,
-        _wasi: bool,
+        wasi: bool,
     ) -> wasmos_runtime_api::RuntimeResult<Self> {
         let cancel = routing.cancel.clone();
         let hs = HostState::new(name, incarnation, limits).with_routing(routing);
@@ -876,11 +876,22 @@ impl TurnActorInstance {
             host_imports = host_imports.register(iface.to_string(), handler.clone());
         }
 
-        let ctx = wasmos_runtime_api::ExecutionContext::default()
+        let mut ctx = wasmos_runtime_api::ExecutionContext::default()
             .with_memory_limit(limits.max_memory_bytes as u64)
             .with_host_imports(host_imports)
             .with_consumer_state(hs)
             .with_epoch_callback(Arc::new(crate::actor_host_wasmos::TurnFairness));
+
+        // TurnWasi flavor: expose the sandboxed wasi:cli/wasi:io/
+        // wasi:filesystem/wasi:clocks/wasi:random surface so C++
+        // guests built with wasi-sdk (which import wasi:io/streams,
+        // wasi:cli/environment, etc.) can link. Sandboxed = no host
+        // stdio, no preopens, no network — the actor is still a
+        // hermetic Turn actor, just one whose guest is a full wasi
+        // component rather than a bare girder:actor implementer.
+        if wasi {
+            ctx = ctx.with_wasi(wasmos_runtime_api::WasiEnvironment::sandboxed());
+        }
 
         let mut instance = engine
             .wasmos_runtime
