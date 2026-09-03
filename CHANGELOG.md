@@ -12,6 +12,76 @@ this project uses [SemVer](https://semver.org/) and is pre-1.0, so
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-09-02
+
+Retires the wasmtime bindgen path on `wasmos-artifact-service-host`.
+The abstraction handler landed in v0.2.0 is now the sole shipped
+satisfier shape. Breaking for direct consumers of the wasmtime path;
+consumers on `tag = "v0.2.x"` continue to build unchanged.
+
+### Breaking changes
+
+- **`wasmos-artifact-service-host`**: the wasmtime bindgen surface
+  is deleted. Removed items:
+  - `wasmos_artifact_service_host::add_to_linker`
+  - `wasmos_artifact_service_host::HostArtifactServiceCtx`
+  - `wasmos_artifact_service_host::HostArtifactServiceData`
+  - The `host::artifact_service::service::{Host, HostArtifact,
+    ArtifactError, ArtifactManifest}` bindgen module and its
+    re-exports.
+
+  Consumers on a raw wasmtime `Linker<S>` reach for the abstraction
+  handler and the v48 adapter's escape-hatch bridge instead:
+
+  ```rust
+  use std::sync::Arc;
+  use wasmos_artifact_service_host::{
+      FsRootBackend,
+      abstraction::{HostArtifactServiceHost, INTERFACE_NAME},
+  };
+  use wasmos_runtime_api::SyncHostCall;
+  use wasmos_runtime_wasmtime_v48::sync_bridge_resource::install_host_call;
+
+  let handler: Arc<dyn SyncHostCall> = Arc::new(
+      HostArtifactServiceHost::new(FsRootBackend::new(root)),
+  );
+  install_host_call::<HostState>(
+      &engine, &mut linker, &component, INTERFACE_NAME, handler,
+  )?;
+  ```
+
+  Consumers on the ADR-0029 abstraction pipeline continue to call
+  `HostArtifactServiceHost::new(backend).install_on(imports)` as
+  they did in v0.2.0 — that path is unchanged. See cognition's
+  `wasi-nn-native-host` for a worked raw-wasmtime example.
+
+### Changed
+
+- **`wasmos-artifact-service-host`**: `ArtifactError` and
+  `ArtifactManifest` are now standalone Rust structs at the crate
+  root (`wasmos_artifact_service_host::ArtifactError`,
+  `wasmos_artifact_service_host::ArtifactManifest`), carrying the
+  `#[derive(WitVariant / WitRecord)]` derives the abstraction
+  dispatch needs. Through v0.2.x these names resolved to the
+  wasmtime-bindgen-generated types (with parallel derives-carrying
+  mirrors in the `abstraction` module + `From` impls between the
+  two). With bindgen retired, the mirror types are promoted to be
+  the canonical types; the `abstraction` module re-exports them
+  under the same names for source compatibility with v0.2.x
+  callers that named them `abstraction::ArtifactError` /
+  `abstraction::ArtifactManifest`. Wire shape is unchanged.
+- **`wasmos-artifact-service-host`**: `HostArtifactServiceBackend`
+  trait signatures now return the canonical crate-root types
+  directly (previously the bindgen-generated same-named types).
+  Downstream backend impls compile unchanged in the common case
+  (the WIT-facing shape is identical).
+
+### Removed
+
+- `wasmtime` dep from `wasmos-artifact-service-host`. The crate is
+  now wasmtime-free; only `anyhow` + `wasmos-runtime-api` remain in
+  its non-dev graph.
+
 ## [0.2.1] — 2026-09-02
 
 Patch-level dep bump. No API changes, no consumer-visible surface
