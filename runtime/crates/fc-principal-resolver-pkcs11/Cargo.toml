@@ -24,7 +24,7 @@ fc-signature          = { path = "../fc-signature" }
 # verifier so it can run natively (default) or route through a PKCS#11
 # `verify()` primitive. We use the native verifier; PKCS#11-backed
 # verification lives behind the injected fetcher.
-x509-path = { git = "https://github.com/tegmentum/pkcs11-x509", rev = "3bd8c4f0cbd3446da9112411a13a2a7919dcc241" }
+x509-path = { git = "https://github.com/tegmentum/pkcs11-x509", tag = "v0.1.0" }
 x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 const-oid = { version = "0.9", default-features = false }
 der       = "0.7"

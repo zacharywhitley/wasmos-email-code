@@ -34,7 +34,7 @@ fc-signer-software  = { path = "../fc-signer-software" }
 # behalf without cloning fc-principal-resolver-pkcs11's private types.
 fc-principal-resolver       = { path = "../fc-principal-resolver" }
 fc-principal-resolver-pkcs11 = { path = "../fc-principal-resolver-pkcs11" }
-x509-path = { git = "https://github.com/tegmentum/pkcs11-x509", rev = "3bd8c4f0cbd3446da9112411a13a2a7919dcc241" }
+x509-path = { git = "https://github.com/tegmentum/pkcs11-x509", tag = "v0.1.0" }
 # `pem` decodes the PEM-encoded X.509 trust anchors and revocation
 # certificates operators point `[[principal_resolver]]` at into DER
 # bytes. The `pem` crate is already in the workspace lockfile (pulled
