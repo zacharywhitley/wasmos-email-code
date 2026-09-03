@@ -4348,7 +4348,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "secure-log"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -4367,11 +4367,11 @@ dependencies = [
 
 [[package]]
 name = "secure-log-sqlite"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "secure-log",
- "sqlite-component-core",
+ "sqlite-component-core 0.1.0 (git+https://github.com/tegmentum/sqlite-wasm.git?tag=v0.1.0)",
  "thiserror 2.0.20",
 ]
 
@@ -4632,6 +4632,15 @@ dependencies = [
 [[package]]
 name = "sqlite-component-core"
 version = "0.1.0"
+dependencies = [
+ "cc",
+ "libsqlite3-sys",
+]
+
+[[package]]
+name = "sqlite-component-core"
+version = "0.1.0"
+source = "git+https://github.com/tegmentum/sqlite-wasm.git?tag=v0.1.0#44e71feec79d27abde0b6aaa5625331d750410ea"
 dependencies = [
  "cc",
  "libsqlite3-sys",
@@ -5950,7 +5959,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "sqlite-component-core",
+ "sqlite-component-core 0.1.0",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
@@ -6319,7 +6328,7 @@ dependencies = [
  "secure-log-sqlite",
  "serde_json",
  "socket2",
- "sqlite-component-core",
+ "sqlite-component-core 0.1.0",
  "tempfile",
  "tokio",
  "tokio-stream",
@@ -6593,7 +6602,7 @@ dependencies = [
  "duckdb",
  "log",
  "regex",
- "sqlite-component-core",
+ "sqlite-component-core 0.1.0",
  "wasmos-audit",
  "wasmos-capability-authority",
  "wasmos-sql-types",

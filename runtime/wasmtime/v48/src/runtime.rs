@@ -543,7 +543,27 @@ impl Runtime for WasmtimeV48Runtime {
         // conformance checks that don't touch drive-provider
         // shouldn't have to register a stub provider host import to
         // keep instantiating.
-        linker.define_unknown_imports_as_traps(wt_component).map_err(instantiation)?;
+        // Trap-stubbing behavior. `wasmtime::Linker::define_unknown_imports_as_traps`
+        // recurses into instance-typed imports (wasi:io/streams@0.2.12
+        // etc.) and unconditionally re-defines every child resource
+        // with a stub `ResourceType::host::<()>` — silently shadowing
+        // the real wasi-p2 wiring `add_to_linker_async` just installed.
+        // Instantiation then trips on the type-shape mismatch
+        // (`wasmtime_wasi_io::streams::DynInputStream` vs `()`) and
+        // reports the misleading "matching implementation was not
+        // found in the linker" error.
+        //
+        // Skip the permissive trap-stub when the caller declared a
+        // WASI environment (they are hosting a real wasi component
+        // whose imports we've just wired for real — trap-stubbing is
+        // wrong for them). For fixture callers with no WASI, keep the
+        // permissive semantic so a `import provider: interface {..}`
+        // that the caller doesn't exercise doesn't force strict
+        // stub-registration.
+        if context.wasi.is_none() {
+            linker.define_unknown_imports_as_traps(wt_component)
+                .map_err(instantiation)?;
+        }
 
         // Store::new; the async-configured engine (default for this
         // adapter) makes this a Store<AdapterHostState> whose calls
