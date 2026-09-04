@@ -533,10 +533,10 @@ fn portable_val_to_core_val(v: Value) -> Result<hw::refs::Val, Error> {
         Value::VI64(x) => Ok(hw::refs::Val::VI64(x)),
         Value::VF32(x) => Ok(hw::refs::Val::VF32(x)),
         Value::VF64(x) => Ok(hw::refs::Val::VF64(x)),
-        Value::VString(_) | Value::VBytes(_) | Value::VNull => Err(Error {
+        Value::VString(_) | Value::VBytes(_) | Value::VNull | Value::VCanonical(_) => Err(Error {
             category: ErrorCategory::InvalidArgument,
             message: "core-Wasm signatures accept only numeric values (v-i32/v-i64/v-f32/v-f64); \
-                      strings/bytes/null require the component-model interface"
+                      strings/bytes/null/canonical require the component-model interface"
                 .into(),
         }),
     }
