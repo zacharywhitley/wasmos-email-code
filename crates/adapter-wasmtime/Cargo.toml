@@ -62,6 +62,7 @@ path = "wit"
 "host:grants" = { path = "../../wit/deps/grants" }
 "wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }
 "wasmos:host" = { path = "../../wit/deps/wasmos-host" }
+"wasip2:host" = { path = "../../wit/deps/wasip2-host" }
 "tegmentum:common" = { path = "../../wit/deps/tegmentum-common" }
 
 [lints]
