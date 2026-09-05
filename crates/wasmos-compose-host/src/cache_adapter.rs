@@ -28,20 +28,24 @@
 //! it has no notion of the sys-compose "emit-key" (a stable
 //! plan-inputs cache identity used by `check-cache`). This
 //! adapter keeps the emit-key → digest map in a `Mutex<HashMap>`
-//! sidecar per adapter instance. That means:
+//! sidecar per adapter instance. Two persistence tiers:
 //!
-//! * Content bytes persist across process restarts (they land
-//!   in the wasmos-artifact-cache backend).
-//! * Emit-key lookups reset on restart. First `compose` call for
-//!   a known plan repopulates the sidecar; subsequent calls hit
-//!   the fast path.
+//! * In-memory sidecar (default): first `compose` call for a
+//!   known plan populates the map; subsequent calls in the same
+//!   process hit the fast path; a restart resets the map.
+//! * Filesystem sidecar (opt-in via
+//!   [`WasmosCacheAdapter::with_emit_key_sidecar`]): each `put`
+//!   also writes `<sidecar_root>/<emit-key-hex>` carrying the
+//!   digest hex. `emit_key_lookup` reads that file on cache miss
+//!   and repopulates the in-memory map, so check-cache hits
+//!   survive process restarts.
 //!
-//! A future slice can back the emit-key sidecar with a small
-//! filesystem sidecar (`<cache_root>/emit-keys/<hex>` files
-//! carrying the associated digest) if callers need cross-boot
-//! emit-key hits.
+//! Content bytes always persist through the wasmos-artifact-cache
+//! backend the adapter wraps (`FsCache` for cross-boot,
+//! `MemoryCache` for process-life).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use wasmos_artifact_cache::{Digest, DigestAlgo, WritableSource};
@@ -80,25 +84,73 @@ use crate::ArtifactCache;
 pub struct WasmosCacheAdapter {
     store: Arc<dyn WritableSource + Send + Sync>,
     emit_key_index: Arc<Mutex<HashMap<Vec<u8>, Vec<u8>>>>,
+    /// Optional filesystem sidecar for cross-boot emit-key
+    /// persistence. When set, `put()` writes each mapping to
+    /// `<sidecar_root>/<emit-key-hex>` (containing the digest
+    /// hex on one line); `emit_key_lookup()` reads that file
+    /// back on cache miss and repopulates the in-memory
+    /// HashMap.
+    ///
+    /// Absent = in-memory sidecar only (v0.1 behavior). Present
+    /// = wasmos runtime restart preserves the check-cache fast
+    /// path for previously-composed plans.
+    emit_key_sidecar: Option<PathBuf>,
 }
 
 impl WasmosCacheAdapter {
     /// Wrap a `WritableSource` — typically an `FsCache` for
     /// cross-boot persistence or a `MemoryCache` for
-    /// long-lived embedders.
+    /// long-lived embedders. Emit-key sidecar is in-memory
+    /// only; use [`Self::with_emit_key_sidecar`] for cross-boot
+    /// emit-key persistence.
     pub fn new(store: Arc<dyn WritableSource + Send + Sync>) -> Self {
         Self {
             store,
             emit_key_index: Arc::new(Mutex::new(HashMap::new())),
+            emit_key_sidecar: None,
         }
+    }
+
+    /// Enable a filesystem sidecar for cross-boot emit-key
+    /// persistence. `sidecar_root` is created if it doesn't
+    /// exist; each `put()` writes a
+    /// `<sidecar_root>/<emit-key-hex>` file containing the
+    /// digest hex, and `emit_key_lookup()` reads it back on
+    /// cache miss.
+    ///
+    /// The store this adapter wraps handles content persistence
+    /// (FsCache for cross-boot; MemoryCache for process-life);
+    /// this method adds the same guarantee to the emit-key
+    /// side-table so check-cache hits survive restarts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `io::Error` when `sidecar_root` can't be
+    /// created (permission denied, parent doesn't exist, etc.).
+    pub fn with_emit_key_sidecar(
+        mut self,
+        sidecar_root: impl Into<PathBuf>,
+    ) -> Result<Self, std::io::Error> {
+        let root = sidecar_root.into();
+        std::fs::create_dir_all(&root)?;
+        self.emit_key_sidecar = Some(root);
+        Ok(self)
     }
 
     /// Number of emit-key → digest mappings currently held in
     /// the in-memory sidecar. Diagnostic use — an operator can
     /// watch this to gauge how much cross-run cache warmth the
-    /// process has accumulated.
+    /// process has accumulated. Does NOT reflect the on-disk
+    /// sidecar count (which grows/shrinks independently of the
+    /// process-lifetime HashMap).
     pub fn emit_key_index_len(&self) -> usize {
         self.emit_key_index.lock().unwrap().len()
+    }
+
+    /// Path each emit-key sidecar entry lives at.
+    fn sidecar_path(&self, emit_key: &[u8]) -> Option<PathBuf> {
+        let root = self.emit_key_sidecar.as_ref()?;
+        Some(root.join(hex::encode(emit_key)))
     }
 }
 
@@ -112,11 +164,28 @@ impl ArtifactCache for WasmosCacheAdapter {
     }
 
     fn emit_key_lookup(&self, emit_key: &[u8]) -> Option<Vec<u8>> {
+        // Fast path: in-memory HashMap.
+        if let Some(digest) = self.emit_key_index.lock().unwrap().get(emit_key).cloned() {
+            return Some(digest);
+        }
+        // Slow path: filesystem sidecar. On hit, repopulate the
+        // in-memory map so subsequent lookups are fast.
+        let path = self.sidecar_path(emit_key)?;
+        let digest_hex = std::fs::read_to_string(&path).ok()?;
+        let digest_hex = digest_hex.trim();
+        // Validate hex + length before trusting the file — a
+        // corrupt sidecar entry (partial write, disk swap,
+        // out-of-band edit) shouldn't crash cache lookups. A
+        // parse failure is treated as a miss, not an error.
+        if digest_hex.len() != 64 {
+            return None;
+        }
+        let digest = hex::decode(digest_hex).ok()?;
         self.emit_key_index
             .lock()
             .unwrap()
-            .get(emit_key)
-            .cloned()
+            .insert(emit_key.to_vec(), digest.clone());
+        Some(digest)
     }
 
     fn put(&self, digest: &[u8], emit_key: &[u8], bytes: Vec<u8>) {
@@ -131,13 +200,32 @@ impl ArtifactCache for WasmosCacheAdapter {
             // only.
             return;
         };
-        if self.store.put(&d, &bytes).is_ok() {
-            self.emit_key_index
-                .lock()
-                .unwrap()
-                .insert(emit_key.to_vec(), digest.to_vec());
+        if self.store.put(&d, &bytes).is_err() {
+            return;
+        }
+        self.emit_key_index
+            .lock()
+            .unwrap()
+            .insert(emit_key.to_vec(), digest.to_vec());
+        // Sidecar write is best-effort — a full disk / permission
+        // change / etc. should degrade to in-memory-only rather
+        // than tear down the compose call.
+        if let Some(path) = self.sidecar_path(emit_key) {
+            let _ = write_sidecar_atomic(&path, digest);
         }
     }
+}
+
+/// Atomically write `digest_hex` to `path` — write to a `.tmp`
+/// sibling + rename. Prevents a partial write from leaving a
+/// corrupt hex string in the file if the process is killed
+/// mid-write.
+fn write_sidecar_atomic(path: &Path, digest: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    let hex_digest = hex::encode(digest);
+    std::fs::write(&tmp, hex_digest.as_bytes())?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 /// Construct a wasmos-side `Digest` from a raw 32-byte sha256
@@ -217,6 +305,148 @@ mod tests {
         cache.put(&[0u8; 16], b"key", synthetic_bytes());
         assert_eq!(cache.emit_key_lookup(b"key"), None);
         assert_eq!(cache.emit_key_index_len(), 0);
+    }
+
+    // ── Emit-key FS sidecar ──
+
+    fn sidecar_test_root() -> tempfile::TempDir {
+        tempfile::tempdir().expect("create tempdir")
+    }
+
+    #[test]
+    fn with_emit_key_sidecar_creates_missing_dir() {
+        let base = sidecar_test_root();
+        let root = base.path().join("nested/dir/that/does/not/exist");
+        assert!(!root.exists());
+        let store = Arc::new(MemoryCache::new());
+        let _cache = WasmosCacheAdapter::new(store)
+            .with_emit_key_sidecar(&root)
+            .expect("create sidecar");
+        assert!(root.is_dir());
+    }
+
+    #[test]
+    fn put_writes_sidecar_file_and_lookup_reads_it() {
+        let base = sidecar_test_root();
+        let store = Arc::new(MemoryCache::new());
+        let cache = WasmosCacheAdapter::new(store)
+            .with_emit_key_sidecar(base.path())
+            .unwrap();
+
+        let bytes = synthetic_bytes();
+        let digest = synthetic_digest();
+        let emit_key = b"emit-key-sidecar-test".to_vec();
+
+        cache.put(&digest, &emit_key, bytes.clone());
+
+        // The sidecar file exists at <root>/<emit-key-hex>.
+        let sidecar_path = base.path().join(hex::encode(&emit_key));
+        assert!(sidecar_path.is_file(), "sidecar file missing at {sidecar_path:?}");
+
+        // Its contents are the digest hex.
+        let file_content = std::fs::read_to_string(&sidecar_path).unwrap();
+        assert_eq!(file_content, hex::encode(&digest));
+    }
+
+    #[test]
+    fn lookup_repopulates_in_memory_map_from_sidecar_after_restart() {
+        // Simulates a wasmos restart: put on adapter A, drop A,
+        // create B pointing at the same sidecar dir, lookup on
+        // B should hit via the sidecar (in-memory HashMap starts
+        // empty on B).
+        let base = sidecar_test_root();
+
+        let store_a = Arc::new(MemoryCache::new());
+        {
+            let a = WasmosCacheAdapter::new(store_a)
+                .with_emit_key_sidecar(base.path())
+                .unwrap();
+            let bytes = synthetic_bytes();
+            let digest = synthetic_digest();
+            a.put(&digest, b"restart-key", bytes);
+        }
+        // A is dropped. B mimics a wasmos restart.
+        let store_b = Arc::new(MemoryCache::new());
+        let b = WasmosCacheAdapter::new(store_b)
+            .with_emit_key_sidecar(base.path())
+            .unwrap();
+        // In-memory map starts empty.
+        assert_eq!(b.emit_key_index_len(), 0);
+
+        // Lookup by emit-key. Sidecar hit repopulates the map.
+        let out = b.emit_key_lookup(b"restart-key");
+        assert_eq!(out, Some(synthetic_digest()));
+        assert_eq!(b.emit_key_index_len(), 1);
+
+        // A second lookup goes through the in-memory fast path.
+        // Delete the sidecar file to prove it doesn't re-read.
+        std::fs::remove_file(base.path().join(hex::encode(b"restart-key"))).unwrap();
+        assert_eq!(b.emit_key_lookup(b"restart-key"), Some(synthetic_digest()));
+    }
+
+    #[test]
+    fn lookup_returns_none_when_sidecar_missing_and_hashmap_empty() {
+        let base = sidecar_test_root();
+        let store = Arc::new(MemoryCache::new());
+        let cache = WasmosCacheAdapter::new(store)
+            .with_emit_key_sidecar(base.path())
+            .unwrap();
+        assert_eq!(cache.emit_key_lookup(b"nothing-here"), None);
+    }
+
+    #[test]
+    fn lookup_ignores_corrupt_sidecar_file() {
+        let base = sidecar_test_root();
+        let store = Arc::new(MemoryCache::new());
+        let cache = WasmosCacheAdapter::new(store)
+            .with_emit_key_sidecar(base.path())
+            .unwrap();
+        // Plant a corrupt sidecar file (non-hex garbage).
+        let emit_key = b"corrupt-key".to_vec();
+        std::fs::write(
+            base.path().join(hex::encode(&emit_key)),
+            b"this is not a hex digest",
+        )
+        .unwrap();
+        // Lookup treats the parse failure as a miss.
+        assert_eq!(cache.emit_key_lookup(&emit_key), None);
+    }
+
+    #[test]
+    fn lookup_ignores_short_hex_sidecar_file() {
+        let base = sidecar_test_root();
+        let store = Arc::new(MemoryCache::new());
+        let cache = WasmosCacheAdapter::new(store)
+            .with_emit_key_sidecar(base.path())
+            .unwrap();
+        let emit_key = b"short-key".to_vec();
+        // Valid hex but wrong length — treated as a miss.
+        std::fs::write(base.path().join(hex::encode(&emit_key)), "deadbeef").unwrap();
+        assert_eq!(cache.emit_key_lookup(&emit_key), None);
+    }
+
+    #[test]
+    fn sidecar_writes_are_atomic_via_rename() {
+        // Prove the atomic-rename write pattern by inspecting
+        // the sidecar dir mid-put would only ever see the final
+        // file (never a partial `.tmp`). Since the test can't
+        // race actual writes, we assert that no `.tmp` file
+        // lingers after a completed put.
+        let base = sidecar_test_root();
+        let store = Arc::new(MemoryCache::new());
+        let cache = WasmosCacheAdapter::new(store)
+            .with_emit_key_sidecar(base.path())
+            .unwrap();
+        cache.put(&synthetic_digest(), b"atomic-check", synthetic_bytes());
+        for entry in std::fs::read_dir(base.path()).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            assert!(
+                !name_str.ends_with(".tmp"),
+                "leftover .tmp file: {name_str}"
+            );
+        }
     }
 
     #[test]

@@ -34,3 +34,6 @@ wasmos-artifact-cache = { workspace = true }
 # handler can be exercised end-to-end without external
 # fixtures. Same crate wasmos-compose's own tests use.
 wat = "1"
+# Emit-key filesystem sidecar tests need a per-test dir that
+# gets cleaned up automatically.
+tempfile = "3"
