@@ -166,7 +166,7 @@ impl InstanceImpl for WasmtimeInstance {
             .new_incoming_request(scheme, http_req)
             .map_err(|e| internal(e.into(), Some("wasi:http new-incoming-request")))?;
 
-        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
         let outparam = self
             .store
             .data_mut()
@@ -174,51 +174,96 @@ impl InstanceImpl for WasmtimeInstance {
             .new_response_outparam(sender)
             .map_err(|e| internal(e, Some("wasi:http new-response-outparam")))?;
 
-        // Drive the guest's `handle`. The wasi:http contract says
-        // the guest MUST hand its response through the outparam
-        // before `handle` returns, so awaiting call_handle first,
-        // then the receiver, is race-free.
-        let handle_result = proxy
+        // wasi:http/incoming-handler.handle can either:
+        //   a) buffer the whole body in the guest and finish before
+        //      returning (the pattern most simple handlers use), or
+        //   b) stream the body — set the response via the outparam
+        //      early, then keep writing chunks over `handle`'s
+        //      remaining execution. The host must drain those
+        //      chunks as they arrive, otherwise the guest's
+        //      `blocking-write-and-flush` blocks on backpressure
+        //      that only clears if the host reads → deadlock.
+        //
+        // So we drive `call_handle` in the SAME task alongside the
+        // receiver (to get the response handle) and the body-drain
+        // (to relieve backpressure). Same-task concurrency avoids
+        // `&mut Store<'_>: !Send`; `tokio::select!` + `tokio::join!`
+        // multiplex the polls.
+        let handle_fut = proxy
             .wasi_http_incoming_handler()
-            .call_handle(&mut self.store, incoming, outparam)
-            .await;
+            .call_handle(&mut self.store, incoming, outparam);
+        tokio::pin!(handle_fut);
 
-        let response = match receiver.await {
-            Ok(Ok(resp)) => resp,
-            Ok(Err(err)) => {
-                return Err(internal_msg(
-                    format!("{err:?}"),
-                    "wasi:http guest signalled response-outparam Err",
-                ));
-            }
-            Err(_recv_err) => {
-                // No response was set — surface any `handle` error
-                // that came back, otherwise the guest just dropped
-                // the outparam.
-                if let Err(e) = handle_result {
-                    return Err(internal(e, Some("wasi:http call_handle")));
+        // Step 1: poll handle + receiver together until the
+        // response arrives OR handle finishes without setting it.
+        // Track whether handle completed inside this step — if it
+        // did, we MUST NOT poll it again in step 2 (polling a
+        // completed future is UB for the async blocks bindgen
+        // emits and panics with "resumed after completion").
+        let mut handle_done: Option<wasmtime::Result<()>> = None;
+        let response = tokio::select! {
+            biased;
+            recv = &mut receiver => match recv {
+                Ok(Ok(resp)) => resp,
+                Ok(Err(err)) => {
+                    return Err(internal_msg(
+                        format!("{err:?}"),
+                        "wasi:http guest signalled response-outparam Err",
+                    ));
                 }
-                return Err(internal_msg(
-                    "guest never sent a response".to_string(),
-                    "wasi:http/incoming-handler.handle",
-                ));
+                Err(_recv_err) => {
+                    // Sender dropped without setting a response.
+                    // Await handle to surface its error (or a
+                    // "guest never sent" if it just returned Ok).
+                    let handle_result = (&mut handle_fut).await;
+                    if let Err(e) = handle_result {
+                        return Err(internal(e, Some("wasi:http call_handle")));
+                    }
+                    return Err(internal_msg(
+                        "guest never sent a response".to_string(),
+                        "wasi:http/incoming-handler.handle",
+                    ));
+                }
+            },
+            result = &mut handle_fut => {
+                // Handle returned before the receiver observed the
+                // response. The send may still be in flight (buffered
+                // handler: `set` → `finish` → `return`, all
+                // synchronously). Race the receiver one more time.
+                handle_done = Some(result);
+                let recv = receiver.await;
+                match recv {
+                    Ok(Ok(resp)) => resp,
+                    _ => {
+                        let handle_result = handle_done.take().unwrap();
+                        if let Err(e) = handle_result {
+                            return Err(internal(e, Some("wasi:http call_handle")));
+                        }
+                        return Err(internal_msg(
+                            "guest never sent a response".to_string(),
+                            "wasi:http/incoming-handler.handle",
+                        ));
+                    }
+                }
             }
         };
+
+        // Step 2: drive body.collect. If handle hasn't finished
+        // yet (streaming case), join it with collect so the guest
+        // can keep writing while we read — no deadlock. If handle
+        // is already done (buffered case), just collect.
+        let (parts, body) = response.into_parts();
+        let collect_fut = body.collect();
+        let (handle_result, collect_result) = if handle_done.is_some() {
+            let cr = collect_fut.await;
+            (handle_done.take().unwrap(), cr)
+        } else {
+            tokio::join!(&mut handle_fut, collect_fut)
+        };
         if let Err(e) = handle_result {
-            // Response landed, but `handle` also errored — surface
-            // it as an internal error (matches the raw-wasmtime
-            // pattern in orthanc-testing before wasmos gained this
-            // API).
             return Err(internal(e, Some("wasi:http call_handle post-response")));
         }
-
-        // Collect the response body to bytes end-to-end. Buffered
-        // by design (see http.rs — streaming variant lands when a
-        // workload asks).
-        let (parts, body) = response.into_parts();
-        let bytes = body
-            .collect()
-            .await
+        let bytes = collect_result
             .map_err(|e| internal_msg(format!("{e:?}"), "wasi:http body collect"))?
             .to_bytes()
             .to_vec();

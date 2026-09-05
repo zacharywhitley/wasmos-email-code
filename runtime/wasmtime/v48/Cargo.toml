@@ -94,7 +94,7 @@ bytes = { workspace = true }
 # `tokio` for the async fs::read in the ComponentSource::Path arm.
 # Also `sync` for the oneshot channel wasi:http/incoming-handler.handle
 # needs to hand the guest's outgoing-response back out of the call.
-tokio = { workspace = true, features = ["fs", "sync"] }
+tokio = { workspace = true, features = ["fs", "sync", "macros"] }
 
 # `async-trait` because the Runtime trait uses it.
 async-trait = "0.1"
