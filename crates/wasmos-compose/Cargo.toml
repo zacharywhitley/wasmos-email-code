@@ -20,12 +20,20 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
+# Composition engine — the plan.wit `import-binding` docs name
+# "the composer's wac-graph wiring loop" as the intended
+# integration point. Consumed as a library only; the `wac`
+# CLI is never invoked. Companion `wac-types` supplies
+# `Package::from_bytes`.
+wac-graph = "0.10"
+wac-types = "0.10"
 
 [dev-dependencies]
-# Round-trip: build tiny valid component-model wasm blobs
-# inline so tests don't depend on external fixtures or the
-# `wac` CLI.
-wasm-encoder = "0.221"
+# Round-trip: parse component-model wat text into toy
+# component blobs so tests don't depend on external fixtures
+# or the `wac` CLI. `wat` links `wast` which supports the
+# component-model `(component ...)` syntax.
+wat = "1"
 wasmparser = { workspace = true }
 
 [lints]

@@ -55,10 +55,12 @@
 #![allow(clippy::doc_markdown)]
 #![allow(clippy::missing_errors_doc)]
 
+pub mod compose;
 pub mod emit_key;
 pub mod error;
 pub mod plan;
 
+pub use compose::{compose, BlobProvider, CompositionResult};
 pub use emit_key::derive_emit_key;
 pub use error::{Error, ErrorCode};
 pub use plan::{
