@@ -5606,6 +5606,16 @@ dependencies = [
 
 [[package]]
 name = "wasm-encoder"
+version = "0.221.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc8444fe4920de80a4fe5ab564fff2ae58b6b73166b89751f8c6c93509da32e5"
+dependencies = [
+ "leb128",
+ "wasmparser 0.221.3",
+]
+
+[[package]]
+name = "wasm-encoder"
 version = "0.236.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "724fccfd4f3c24b7e589d333fc0429c68042897a7e8a5f8694f31792471841e7"
@@ -6027,6 +6037,19 @@ dependencies = [
  "wasmos-workflow",
  "wasmtime 48.0.1",
  "wat",
+]
+
+[[package]]
+name = "wasmos-compose"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "hex",
+ "serde",
+ "sha2",
+ "thiserror 2.0.20",
+ "wasm-encoder 0.221.3",
+ "wasmparser 0.253.0",
 ]
 
 [[package]]
@@ -6643,6 +6666,17 @@ dependencies = [
  "thiserror 2.0.20",
  "uuid",
  "wasmos-sql-types",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.221.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d06bfa36ab3ac2be0dee563380147a5b81ba10dd8885d7fbbc9eb574be67d185"
+dependencies = [
+ "bitflags 2.13.1",
+ "indexmap",
+ "semver",
 ]
 
 [[package]]
