@@ -65,6 +65,8 @@
 //! let imports = handler.install_on(HostImports::new());
 //! ```
 
+pub mod cache_adapter;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

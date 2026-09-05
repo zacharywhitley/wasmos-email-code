@@ -23,6 +23,12 @@ wasmos-runtime-api = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
 
+# For the wasmos-artifact-cache-backed ArtifactCache adapter —
+# lets a wasmos runtime plug a real content-addressed store
+# (filesystem CAS or in-memory) as the composed-artifact stash
+# instead of the InMemoryArtifactCache demo shipped here.
+wasmos-artifact-cache = { workspace = true }
+
 [dev-dependencies]
 # Round-trip tests parse tiny component-model wat text so the
 # handler can be exercised end-to-end without external
