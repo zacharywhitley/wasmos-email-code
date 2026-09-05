@@ -51,6 +51,7 @@ pub mod core_imports;
 pub mod epoch;
 pub mod error;
 pub mod host_imports;
+pub mod http;
 pub mod metadata;
 pub mod preemption;
 pub mod resource;
@@ -78,6 +79,7 @@ pub use host_imports::{
     SyncMethodHandler, SyncTypedMethodEntry, SyncTypedMethodHandler, TypedHostArgs, TypedHostRet,
     TypedMethodFuture, TypedMethodHandler,
 };
+pub use http::{HttpRequest, HttpResponse};
 pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 pub use preemption::{
     BoxedPreemptionHandler, PreemptionHandler, PreemptionOutcome, PreemptionSlot,

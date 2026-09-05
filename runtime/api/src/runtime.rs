@@ -159,6 +159,34 @@ impl Instance {
         self.inner.call_wasi_command().await
     }
 
+    /// Call the `wasi:http/incoming-handler.handle` export of a
+    /// wasi:http/proxy component with a portable
+    /// [`crate::HttpRequest`] and receive the guest's
+    /// [`crate::HttpResponse`].
+    ///
+    /// The adapter is responsible for constructing the guest-side
+    /// `IncomingRequest` and `ResponseOutparam` resources from the
+    /// portable request, driving the guest's `handle` export, and
+    /// collecting the response body to EOF before returning.
+    ///
+    /// Adapters return [`crate::RuntimeError::MissingImport`] if the
+    /// instantiated component does not expose the wasi:http/proxy
+    /// world (i.e. no `wasi:http/incoming-handler.handle` export).
+    /// Adapters that do not implement wasi:http return
+    /// [`crate::RuntimeError::CapabilityUnavailable`] naming
+    /// `wasi:http`.
+    ///
+    /// Bodies are buffered end-to-end (Vec<u8>). A streaming
+    /// variant lands when a workload asks for it — DICOMweb
+    /// today serves single-instance-shape requests that fit
+    /// comfortably in memory.
+    pub async fn call_wasi_http_incoming_handler(
+        &mut self,
+        request: crate::HttpRequest,
+    ) -> RuntimeResult<crate::HttpResponse> {
+        self.inner.call_wasi_http_incoming_handler(request).await
+    }
+
     /// Dynamically call an exported function by name, passing
     /// [`Value`] arguments and receiving [`Value`] results.
     ///
@@ -361,6 +389,28 @@ pub trait InstanceImpl: Send + 'static {
     /// Call the wasip2 `wasi:cli/run/run` export. See
     /// [`Instance::call_wasi_command`].
     async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>>;
+
+    /// Call the `wasi:http/incoming-handler.handle` export. See
+    /// [`Instance::call_wasi_http_incoming_handler`].
+    ///
+    /// # Default
+    ///
+    /// Adapters that don't implement wasi:http return
+    /// [`RuntimeError::CapabilityUnavailable`] naming `wasi:http`.
+    /// Adapters that DO wire the wasi:http linker imports
+    /// (see [`crate::capability::well_known::WASI_HTTP`]) MUST
+    /// override this with a real implementation.
+    async fn call_wasi_http_incoming_handler(
+        &mut self,
+        _request: crate::HttpRequest,
+    ) -> RuntimeResult<crate::HttpResponse> {
+        Err(RuntimeError::CapabilityUnavailable(
+            crate::error::CapabilityError::new(
+                crate::capability::well_known::WASI_HTTP,
+                Vec::new(),
+            ),
+        ))
+    }
 
     /// Dynamically call an exported function by name. See
     /// [`Instance::call_export`].

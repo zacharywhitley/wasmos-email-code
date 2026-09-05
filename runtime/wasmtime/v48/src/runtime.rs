@@ -732,12 +732,21 @@ impl Runtime for WasmtimeV48Runtime {
         // cleanly; call_export still works.
         let command = wasmtime_wasi::p2::bindings::Command::new(&mut store, &raw_instance).ok();
 
+        // Same shape for the wasi:http/proxy binding. `Proxy::new`
+        // succeeds iff the guest exports the wasi:http/proxy world
+        // (i.e. `wasi:http/incoming-handler.handle`); non-http
+        // guests get `None`, and call_wasi_http_incoming_handler
+        // surfaces MissingImport cleanly.
+        let proxy =
+            wasmtime_wasi_http::p2::bindings::Proxy::new(&mut store, &raw_instance).ok();
+
         let name = component.name().to_string();
         Ok(Instance::from_impl(Box::new(WasmtimeInstance {
             name,
             store,
             raw: raw_instance,
             command,
+            proxy,
             deadline_timer,
             preemption_yield_import,
         })))

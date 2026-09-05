@@ -6,17 +6,22 @@ use async_trait::async_trait;
 
 use std::sync::Arc;
 
+use http_body_util::{BodyExt, Full};
 use wasmos_runtime_api::error::MissingImportError;
 use wasmos_runtime_api::preemption::{
     cooperative_preemption_unavailable, BoxedPreemptionHandler, PreemptionOutcome,
 };
 use wasmos_runtime_api::runtime::{ExportHandle, ExportHandleImpl, InstanceImpl, ModuleInstanceImpl};
-use wasmos_runtime_api::{CoreValue, RuntimeError, RuntimeResult, Value};
+use wasmos_runtime_api::{CoreValue, HttpRequest, HttpResponse, RuntimeError, RuntimeResult, Value};
 use wasmtime::Store;
 use wasmtime::component::{Func, Instance};
 use wasmtime_wasi::p2::bindings::Command;
+use wasmtime_wasi_http::WasiHttpView;
+use wasmtime_wasi_http::p2::body::HyperIncomingBody;
+use wasmtime_wasi_http::p2::bindings::Proxy;
+use wasmtime_wasi_http::p2::bindings::http::types::Scheme;
 
-use crate::error::internal;
+use crate::error::{internal, internal_msg};
 use crate::host_state::AdapterHostState;
 use crate::preemption::{swap_handler, PreemptionRequestedTrap};
 use crate::value::{value_to_wasmtime, wasmtime_to_value};
@@ -46,6 +51,12 @@ pub(crate) struct WasmtimeInstance {
     /// surface a MissingImport error cleanly if the guest doesn't
     /// implement the Command world.
     pub(crate) command: Option<Command>,
+    /// Present only when the guest exports the wasi:http/proxy
+    /// world (i.e. `wasi:http/incoming-handler.handle`). Populated
+    /// at instantiation time so `call_wasi_http_incoming_handler`
+    /// can surface a MissingImport error cleanly if the guest is
+    /// not an http/proxy component.
+    pub(crate) proxy: Option<Proxy>,
     /// Phase 6.10 D1 Session 2 — the `(module, name)` yield-import
     /// pair the adapter bound at instantiate time. `Some((m, n))`
     /// when the caller declared a preemption slot on the
@@ -94,6 +105,133 @@ impl InstanceImpl for WasmtimeInstance {
             .map_err(|e| internal(e, Some("wasi:cli/run.run")))?;
 
         Ok(result)
+    }
+
+    async fn call_wasi_http_incoming_handler(
+        &mut self,
+        request: HttpRequest,
+    ) -> RuntimeResult<HttpResponse> {
+        // Guest must have been an http/proxy component. If not,
+        // surface the same MissingImport shape call_wasi_command
+        // does — the caller gets a clean signal that the world's
+        // handle export was absent.
+        let proxy = self.proxy.as_ref().ok_or_else(|| {
+            RuntimeError::MissingImport(MissingImportError::method(
+                "wasi:http/incoming-handler@0.2.0",
+                "handle",
+            ))
+        })?;
+
+        // Portable request → wasmtime IncomingRequest resource.
+        // Build an http::Request first, then hand it to the
+        // WasiHttpView helper on our AdapterHostState.
+        let scheme = if request.scheme.eq_ignore_ascii_case("https") {
+            Scheme::Https
+        } else {
+            Scheme::Http
+        };
+        let body: HyperIncomingBody = Full::new(bytes::Bytes::from(request.body))
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        // wasi:http/incoming-handler requires either an authority in
+        // the URI or a Host header. Synthesise "localhost" when the
+        // caller supplied neither — the guest normally doesn't care
+        // about the exact host, just needs SOMETHING to parse the
+        // scoped URI. Real HTTP clients always send Host; wasmos
+        // callers building requests from scratch shouldn't be forced
+        // to.
+        let authority: &str = request
+            .authority
+            .as_deref()
+            .unwrap_or("localhost");
+        let builder = http::Request::builder()
+            .method(request.method.as_str())
+            .uri(request.path_with_query.as_str())
+            .header(http::header::HOST, authority);
+        let mut http_req = builder
+            .body(body)
+            .map_err(|e| internal(e.into(), Some("wasi:http build request")))?;
+        for (k, v) in request.headers {
+            let name = http::header::HeaderName::from_bytes(k.as_bytes())
+                .map_err(|e| internal(e.into(), Some("wasi:http header name")))?;
+            let value = http::header::HeaderValue::from_bytes(&v)
+                .map_err(|e| internal(e.into(), Some("wasi:http header value")))?;
+            http_req.headers_mut().append(name, value);
+        }
+
+        let incoming = self
+            .store
+            .data_mut()
+            .http()
+            .new_incoming_request(scheme, http_req)
+            .map_err(|e| internal(e.into(), Some("wasi:http new-incoming-request")))?;
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let outparam = self
+            .store
+            .data_mut()
+            .http()
+            .new_response_outparam(sender)
+            .map_err(|e| internal(e, Some("wasi:http new-response-outparam")))?;
+
+        // Drive the guest's `handle`. The wasi:http contract says
+        // the guest MUST hand its response through the outparam
+        // before `handle` returns, so awaiting call_handle first,
+        // then the receiver, is race-free.
+        let handle_result = proxy
+            .wasi_http_incoming_handler()
+            .call_handle(&mut self.store, incoming, outparam)
+            .await;
+
+        let response = match receiver.await {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(err)) => {
+                return Err(internal_msg(
+                    format!("{err:?}"),
+                    "wasi:http guest signalled response-outparam Err",
+                ));
+            }
+            Err(_recv_err) => {
+                // No response was set — surface any `handle` error
+                // that came back, otherwise the guest just dropped
+                // the outparam.
+                if let Err(e) = handle_result {
+                    return Err(internal(e, Some("wasi:http call_handle")));
+                }
+                return Err(internal_msg(
+                    "guest never sent a response".to_string(),
+                    "wasi:http/incoming-handler.handle",
+                ));
+            }
+        };
+        if let Err(e) = handle_result {
+            // Response landed, but `handle` also errored — surface
+            // it as an internal error (matches the raw-wasmtime
+            // pattern in orthanc-testing before wasmos gained this
+            // API).
+            return Err(internal(e, Some("wasi:http call_handle post-response")));
+        }
+
+        // Collect the response body to bytes end-to-end. Buffered
+        // by design (see http.rs — streaming variant lands when a
+        // workload asks).
+        let (parts, body) = response.into_parts();
+        let bytes = body
+            .collect()
+            .await
+            .map_err(|e| internal_msg(format!("{e:?}"), "wasi:http body collect"))?
+            .to_bytes()
+            .to_vec();
+        let headers = parts
+            .headers
+            .iter()
+            .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
+            .collect();
+        Ok(HttpResponse {
+            status: parts.status.as_u16(),
+            headers,
+            body: bytes,
+        })
     }
 
     async fn call_export(

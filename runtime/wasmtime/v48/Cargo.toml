@@ -69,6 +69,18 @@ wasmtime-wasi = { workspace = true }
 # resolver picks the matching version.
 wasmtime-wasi-http = "48.0.1"
 
+# `http`, `http-body`, `http-body-util` — build/parse the portable
+# `HttpRequest`/`HttpResponse` shapes used by
+# `Instance::call_wasi_http_incoming_handler`. Same versions the
+# wasmtime-wasi-http crate uses so `Bytes` and error types line
+# up without conversions.
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+
+# `tokio::sync::oneshot` for the wasi:http response-outparam channel.
+# tokio itself is already a dep below.
+
 # Error propagation. `anyhow` for the internal error-mapping path
 # only; NEVER surfaced through the public API (all fallible methods
 # return wasmos_runtime_api::RuntimeResult<T>).
@@ -80,8 +92,9 @@ anyhow    = { workspace = true }
 bytes = { workspace = true }
 
 # `tokio` for the async fs::read in the ComponentSource::Path arm.
-# Default features so `fs` is available.
-tokio = { workspace = true, features = ["fs"] }
+# Also `sync` for the oneshot channel wasi:http/incoming-handler.handle
+# needs to hand the guest's outgoing-response back out of the call.
+tokio = { workspace = true, features = ["fs", "sync"] }
 
 # `async-trait` because the Runtime trait uses it.
 async-trait = "0.1"

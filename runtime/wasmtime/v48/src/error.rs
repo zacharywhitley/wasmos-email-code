@@ -53,6 +53,17 @@ pub(crate) fn internal(err: wasmtime::Error, code: Option<&'static str>) -> Runt
     })
 }
 
+/// Same shape as [`internal`] but takes a pre-formatted message —
+/// useful when the source error type isn't a `wasmtime::Error`
+/// (e.g. wasi-http's own `Error` enum, http_body decode errors).
+pub(crate) fn internal_msg(message: String, code: &'static str) -> RuntimeError {
+    RuntimeError::Internal(RuntimeInternalError {
+        runtime: Cow::Borrowed("wasmtime"),
+        code: Some(code.to_string()),
+        message: Cow::Owned(message),
+    })
+}
+
 /// Adapter-level convenience: run a fallible closure that returns
 /// `wasmtime::Result<T>`, mapping the error through
 /// [`internal`] with a static code tag. Used mostly for engine
