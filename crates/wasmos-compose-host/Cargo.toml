@@ -1,0 +1,30 @@
+[package]
+name = "wasmos-compose-host"
+version = "0.1.0"
+edition = "2021"
+description = "Abstraction-side host handler satisfying sys:compose/emit@1.0.0. Wraps `wasmos-compose`'s Rust composer + emit-key derivation and exposes it as a `wasmos_runtime_api::SyncHostCall` installable on a consumer's `HostImports`. Closes the wac→sys-compose migration loop: cognitionc emits plan-v1 CBOR, this handler consumes it at runtime, `wasmos-compose::compose` lays the composition, and the composed component's digest travels back to the guest."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "wasmos_compose_host"
+path = "src/lib.rs"
+
+[dependencies]
+# The Rust composer + plan codec + emit-key derivation this
+# handler wraps. `wasmos-compose` OWNs canonical CBOR
+# encode/decode (definite-length, shortest-form integers,
+# sorted map keys) — this handler just installs it behind
+# the WIT `sys:compose/emit` interface.
+wasmos-compose = { path = "../wasmos-compose" }
+# SyncHostCall + WitRecord / WitVariant derives + the
+# `#[host_iface(sync)]` macro that generates the dispatcher.
+wasmos-runtime-api = { workspace = true }
+
+hex = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# Round-trip tests parse tiny component-model wat text so the
+# handler can be exercised end-to-end without external
+# fixtures. Same crate wasmos-compose's own tests use.
+wat = "1"
