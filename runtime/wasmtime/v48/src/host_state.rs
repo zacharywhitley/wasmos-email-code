@@ -375,13 +375,27 @@ fn build_wasi_ctx(env: &WasiEnvironment) -> RuntimeResult<WasiCtx> {
             .map_err(|e| internal(e, Some("preopen")))?;
     }
 
-    // Network. Wasmtime-wasi 48 exposes `inherit_network` +
-    // `allow_ip_name_lookup` + `socket_addr_check` for the network
-    // permission model. The portable API's two booleans map to the
-    // common case (inherit + name-lookup); finer-grained policies
-    // land at Phase 3 when a workload asks.
+    // Network. Wasmtime-wasi 48 splits the network permission
+    // model into orthogonal knobs:
+    //   * `inherit_network()` — grant the guest the host's
+    //     network view (i.e. WHICH addresses it can reach).
+    //   * `allow_tcp(bool)` / `allow_udp(bool)` — gate whether
+    //     the guest may create TCP/UDP sockets at all. Default
+    //     is DENY, independent of `inherit_network`.
+    //   * `allow_ip_name_lookup(bool)` — gate DNS.
+    //
+    // The portable API's `allow_network` is documented as granting
+    // "access to `wasi:sockets`, `wasi:http`" — i.e. the whole
+    // network stack, not just the address filter. Honour that: flip
+    // both the address inheritance AND the socket-creation gates on
+    // together. Finer-grained separation (allow_tcp without
+    // inherit_network, or vice versa) lands at Phase 3 when a
+    // workload asks — see orthanc-wasm testing, which needed a
+    // wasmos-instantiated DIMSE SCP to bind and accept TCP.
     if env.allow_network {
         builder.inherit_network();
+        builder.allow_tcp(true);
+        builder.allow_udp(true);
     }
     if env.allow_ip_name_lookup {
         builder.allow_ip_name_lookup(true);
