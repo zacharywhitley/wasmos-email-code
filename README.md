@@ -71,6 +71,7 @@ wasmcm/
 │   ├── wasmcm-ir/                      execution IR
 │   ├── wasmcm-linker/                  import/export matching + component linking
 │   ├── wasmcm-canonical/               canonical ABI runtime (lift/lower)
+│   ├── wasmcm-value-codec/             self-describing wire codec for ComponentValue frames (shared guest + native)
 │   ├── wasmcm-resources/               resources, own/borrow, generational handles
 │   ├── wasmcm-runtime/                 top-level runtime orchestration
 │   ├── wasmcm-host-api/                bindings for wasmcm:host/core-engine

@@ -62,6 +62,16 @@ All under module `env`. Full ABI in
 
 ## Design notes
 
+- **Value codec lives in `wasmcm-value-codec`.** The
+  self-describing wire codec for `ComponentValue` argument / result
+  frames was extracted to its own crate in 2026-09 so native
+  embedders (adapter-wasmtime, compose-dynlink-adapter, other
+  wasmos runtime guests) can lift/lower structured values through
+  the wasmos:runtime `v-canonical` channel using the same wire
+  format the runtime-guest consumes at export dispatch time. This
+  crate still re-exports it at the old path (`wasmcm_runtime_guest::codec`)
+  for source-compatibility. See
+  [`../wasmcm-value-codec/README.md`](../wasmcm-value-codec/README.md).
 - **No custom `#[panic_handler]` / `#[global_allocator]`.** The
   transitive `thiserror` dep drags in a slice of `std` which supplies
   both. Defining our own races the same lang items and fails to link
@@ -78,9 +88,6 @@ All under module `env`. Full ABI in
 
 ## Follow-ons
 
-- `wasmcm_call_export` currently accepts empty arg frames only. The
-  full component-value codec lands in a follow-on that pairs with the
-  Endive component-loading test.
 - The wasm blob is ~1 MB in debug and ~500 KB after `wasm-strip` +
   `wasm-opt -Oz`. A `#[global_allocator]` swap to a hand-rolled bump
   once `thiserror` is dropped will shave another ~200 KB.
