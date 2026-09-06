@@ -232,7 +232,17 @@ impl<E: HostEngine> Runtime<E> {
                      canon opts (M4 Wall-5 shape / concurrent Wall 11 \
                      opts-threading didn't populate the arm) — the adapter \
                      needs OUTER's memory + string-encoding (+ realloc when \
-                     memory-mode params are present) to marshal across",
+                     memory-mode params are present) to marshal across. \
+                     \
+                     NOTE (2026-09-06): a naive fallback to `guest_opts.memory` \
+                     was tried in a 4-core-module wac-composed bundle and \
+                     tripped a runtime `out-of-range discriminant` trap at \
+                     the retptr — different core modules in a composition \
+                     have different memories, so the shim's outer memory is \
+                     NOT guest_opts.memory in general. The genuine fix is to \
+                     have wac-graph / wit-component propagate the composed \
+                     shim's own canon opts through to `bind_export.rs`'s \
+                     `LocalBinding` so this arm gets `Some(opts)`.",
                     rs = need_outer_read,
                     mp = need_outer_write,
                 )));
