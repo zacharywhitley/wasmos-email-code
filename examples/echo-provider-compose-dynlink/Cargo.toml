@@ -1,0 +1,29 @@
+[package]
+name = "echo-provider-compose-dynlink"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Minimal compose:dynlink provider for end-to-end wiring tests. Exports compose:dynlink/endpoint@0.1.0 with three methods: echo (identity), upper (ASCII-uppercase), any other → invalid-input error."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+name = "echo_provider_compose_dynlink"
+
+[dependencies]
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
+
+[package.metadata.component]
+package = "wasmos:echo-provider"
+
+[package.metadata.component.target]
+path = "wit"
+world = "echo-provider"
+
+[package.metadata.component.target.dependencies]
+# Bare-list<u8> world — no compose:dynlink or sys:compose deps
+# needed. See world.wit for why we bypass compose:dynlink/endpoint's
+# `result<list<u8>, error>` return shape.
+
+[lints]
+workspace = true

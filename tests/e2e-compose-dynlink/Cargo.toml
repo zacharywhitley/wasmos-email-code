@@ -37,7 +37,20 @@ wasmos-runtime-api = { path = "../../runtime/api" }
 wasmos-runtime-bootstrap-host = { path = "../../runtime/bootstrap-host" }
 
 [dev-dependencies]
+# Abstraction-side deps — used by tests/bootstrap_handler.rs's
+# integration test that stops at the wasmos:runtime layer.
 wasmos-runtime-select = { path = "../../runtime/selector" }
+
+# Full-execution deps — used by tests/full_execution.rs which
+# drives the composed 3-layer .wasm through raw wasmtime with the
+# top-level wasmos-runtime crate satisfying host:wasmtime +
+# host:bootstrap. Same "single dependency on wasmos-runtime" pattern
+# as sibling tests/e2e-audit-wasm/.
+wasmtime      = { version = "48.0.0", features = ["component-model-bytes"] }
+wasmtime-wasi = "48.0.0"
+wasmos-runtime = { path = "../.." }
+
 async-trait = "0.1"
 bytes = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+anyhow = "1"

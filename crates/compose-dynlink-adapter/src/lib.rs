@@ -180,29 +180,49 @@ impl GuestInstance for ProviderInstance {
         // provider's declared handle(string, list<u8>) parameters.
         let args = vec![Value::VString(method.clone()), Value::VBytes(payload)];
 
-        // compose:dynlink/endpoint's fully-qualified export name.
-        // The runtime's invoke resolves interface-namespaced exports
-        // by this same qualified form.
-        const HANDLE_EXPORT: &str = "compose:dynlink/endpoint@0.1.0#handle";
-        let ret = self.inner
-            .invoke(HANDLE_EXPORT, &args)
-            .map_err(|e| err(ErrorCode::EmitLinkError,
-                alloc::format!("instance.invoke({HANDLE_EXPORT:?}): {}", e.message)))?;
+        // Provider export lookup: try the top-level `handle` first,
+        // then the compose:dynlink/endpoint@0.1.0#handle interface-
+        // namespaced form. The top-level shape is what a bare-list<u8>
+        // provider (e.g. examples/echo-provider-compose-dynlink)
+        // uses today because the wasmos:runtime value channel has
+        // no variant arm — see the "Invoke gap" note in the crate
+        // README. When the value enum gains a variant arm this
+        // adapter will prefer the interface-namespaced form because
+        // it carries the richer `result<list<u8>, error>` return.
+        const HANDLE_TOP: &str = "handle";
+        const HANDLE_IFACE: &str = "compose:dynlink/endpoint@0.1.0#handle";
 
-        // See module doc "Invoke gap": handle's `result<list<u8>, error>`
-        // return can't round-trip through the value channel. On success
-        // the runtime lifts ok(bytes) to a single v-bytes; on guest-side
-        // err, the shape depends on the runtime backend and we can't
-        // recover the structured error. Accept only the single-v-bytes
-        // shape as ok; every other shape (including a wasmos-side
-        // runtime error signaling the guest returned err) collapses to
-        // internal-error.
+        let ret = match self.inner.invoke(HANDLE_TOP, &args) {
+            Ok(r) => r,
+            Err(_) => {
+                // Fall through — try the interface form. Only
+                // surface the interface-form error to the caller so
+                // the message names the shape the adapter tried.
+                self.inner
+                    .invoke(HANDLE_IFACE, &args)
+                    .map_err(|e| err(ErrorCode::EmitLinkError,
+                        alloc::format!(
+                            "instance.invoke: provider exports neither top-level {HANDLE_TOP:?} nor {HANDLE_IFACE:?} ({} on the interface-form lookup)",
+                            e.message,
+                        )))?
+            }
+        };
+
+        // Accept both shapes on the return:
+        //   - `[v-bytes(...)]` — bare-list<u8> providers
+        //   - `[v-string(...)]` — providers signalling errors inline
+        //     (rare; some conventions use string returns). Treat as
+        //     a byte-encoded response for pass-through.
+        // Everything else collapses to internal-error. Once the
+        // value channel gains a variant arm we'll also accept
+        // Value::Result variants here.
         match ret.as_slice() {
             [Value::VBytes(b)] => Ok(b.clone()),
+            [Value::VString(s)] => Ok(s.as_bytes().to_vec()),
             other => Err(err(
                 ErrorCode::InternalError,
                 alloc::format!(
-                    "handle({method:?}) returned {} value(s); expected [v-bytes] — the wasmos:runtime value channel cannot carry a guest-side variant return, so guest-side err(...) results are lost through this adapter (see compose-dynlink-adapter README §Invoke gap)",
+                    "handle({method:?}) returned {} value(s); expected [v-bytes] or [v-string] — the wasmos:runtime value channel cannot carry a guest-side variant return, so guest-side err(...) results are lost through this adapter (see compose-dynlink-adapter README §Invoke gap)",
                     other.len(),
                 ),
             )),

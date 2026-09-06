@@ -44,6 +44,9 @@ TARGET_DIR="target/wasm32-wasip1/release"
 GUEST_WASM="$TARGET_DIR/guest_demo_compose_dynlink.wasm"
 ADAPTER_WASM="$TARGET_DIR/compose_dynlink_adapter.wasm"
 COMPOSED_WASM="$TARGET_DIR/compose_dynlink_adapter.composed.wasm"
+ADAPTER_WASMTIME_WASM="$TARGET_DIR/adapter_wasmtime.wasm"
+COMPOSED_FULL_WASM="$TARGET_DIR/compose_dynlink_adapter.composed_full.wasm"
+ECHO_PROVIDER_WASM="$TARGET_DIR/echo_provider_compose_dynlink.wasm"
 
 need() {
     command -v "$1" >/dev/null 2>&1 || {
@@ -108,4 +111,33 @@ echo
 echo "       Residual imports (need a runtime harness to satisfy):"
 echo "$WIT" | grep "^  import" | sed 's/^/         /'
 echo
-echo "       See the script header for the follow-on runtime-harness plan."
+
+# ── [5/6] Produce the full 3-layer stack for the runtime e2e test ──
+# adapter-wasmtime.wasm satisfies wasmos:runtime/{core,types,component-model}
+# by consuming host:wasmtime primitives. Baking it in absorbs the last
+# non-native import — the residual is WASI + host:bootstrap + host:wasmtime
+# (+ an unused wasmos:host/http from adapter-wasmtime's world), all
+# things a native embedder can wire.
+echo "==> [5/6] Building crates/adapter-wasmtime"
+cargo component build --release --target wasm32-wasip1 --package adapter-wasmtime
+test -f "$ADAPTER_WASMTIME_WASM" || { echo "ERR: $ADAPTER_WASMTIME_WASM not produced" >&2; exit 1; }
+
+echo "==> wac plug: composed + adapter-wasmtime → composed-full"
+wac plug "$COMPOSED_WASM" --plug "$ADAPTER_WASMTIME_WASM" -o "$COMPOSED_FULL_WASM"
+test -f "$COMPOSED_FULL_WASM" || { echo "ERR: $COMPOSED_FULL_WASM not produced" >&2; exit 1; }
+
+# ── [6/6] Build the echo provider used by the runtime e2e test ──
+echo "==> [6/6] Building examples/echo-provider-compose-dynlink"
+cargo component build --release --target wasm32-wasip1 --package echo-provider-compose-dynlink
+test -f "$ECHO_PROVIDER_WASM" || { echo "ERR: $ECHO_PROVIDER_WASM not produced" >&2; exit 1; }
+
+echo
+echo "       Full 3-layer stack:   $COMPOSED_FULL_WASM"
+echo "       ($(wc -c < "$COMPOSED_FULL_WASM") bytes)"
+echo "       Echo provider:        $ECHO_PROVIDER_WASM"
+echo "       ($(wc -c < "$ECHO_PROVIDER_WASM") bytes)"
+echo
+echo "       See tests/e2e-compose-dynlink/tests/full_execution.rs for the"
+echo "       runtime harness that consumes these two artifacts + wasmos-runtime"
+echo "       (populating bootstrap.artifacts \"nested\" with the echo provider)"
+echo "       and drives the composed guest to completion end-to-end."

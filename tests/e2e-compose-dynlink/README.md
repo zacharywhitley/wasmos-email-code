@@ -60,28 +60,41 @@ register it:
         so a future `wasmos:runtime/component-model` satisfier
         landing gets flagged for update.
 
-## Remaining runtime gap
+## Runtime gap — closed
 
-The composed `.wasm` still needs `wasmos:runtime/{core,types,
-component-model}` satisfied to actually execute. Two options:
+`tests/full_execution.rs` — a native Rust harness that drives the
+composed 3-layer `.wasm` (guest ⊕ compose-dynlink-adapter ⊕
+adapter-wasmtime) to completion end-to-end. Uses raw wasmtime +
+the top-level `wasmos-runtime` crate's `add_all_to_linker` (which
+satisfies host:wasmtime + host:bootstrap + host:caps + everything
+else the wasmos runtime provides) + populates
+`HostState.bootstrap.artifacts` with the echo-provider bytes under
+the name `"nested"`. Guest calls `resolve_by_id("nested")` +
+`invoke("echo", b"hello")`, chain returns 5 bytes, test asserts
+`run() == 5`. **PASSES.**
 
-  - **Native satisfier** — a HostCall handler for
-    `wasmos:runtime/component-model` that wraps wasmtime directly
-    (mirror of `crates/adapter-wasmtime` but native-Rust, not
-    wasm-guest). ~500 lines. Would let both the CLI + Rust test
-    run the composed .wasm end-to-end.
-  - **Fourth wac-plug layer** — plug `crates/adapter-wasmtime.wasm`
-    onto the composed .wasm at build time. Its `host:wasmtime/*`
-    imports would then need to be satisfied by the runtime CLI,
-    which today's `wasmos-runtime` binary DOES natively via
-    `src/host_wasmtime_*.rs`. The CLI at `runtime/cli/` uses the
-    ADR-0029 abstraction and doesn't currently reach into that
-    satisfier — flipping the CLI to consume `wasmos-runtime` (the
-    root crate) directly, or wiring the abstraction to
-    auto-provide host:wasmtime when running composed adapters,
-    would land it.
+### One subtlety this exposed
 
-Either closes the loop.
+The compose:dynlink/endpoint@0.1.0 WIT declares
+`handle: func(method, payload) -> result<list<u8>, error>` — a
+variant return. `wasmos:runtime/types.value` today has NO variant
+arm (v-i32/v-i64/v-string/v-bytes/v-null only), so a
+`Val::Result(...)` lowered from a wasmtime call can't round-trip
+through the value channel. adapter-wasmtime's invoke returns an
+error to compose-dynlink-adapter, which surfaces as an invoke
+failure at the guest.
+
+Workaround: `examples/echo-provider-compose-dynlink/` exports bare
+`handle: func(method, payload) -> list<u8>` at the world root
+instead of via the interface. compose-dynlink-adapter tries the
+top-level `handle` first, falls back to
+`compose:dynlink/endpoint@0.1.0#handle` on miss. When the value
+channel grows a variant arm (real close of the invoke gap), the
+adapter can prefer the interface-namespaced form for its richer
+error signaling.
+
+Documented in `crates/compose-dynlink-adapter/src/lib.rs`
+§"Invoke gap".
 
 ## Usage
 

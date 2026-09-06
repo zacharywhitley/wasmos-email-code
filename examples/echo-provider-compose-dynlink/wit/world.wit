@@ -1,0 +1,23 @@
+// Minimal compose:dynlink provider for end-to-end wiring tests.
+//
+// Exports a top-level `handle: func(method: string, payload: list<u8>)
+// -> list<u8>` — the compose-dynlink-adapter's invoke path looks up
+// this bare-list<u8>-returning export first because the portable
+// `wasmos:runtime/types.value` enum has no variant arm today
+// (v-i32/v-i64/v-string/v-bytes/v-null only), so a
+// `result<list<u8>, error>` return can't round-trip through the
+// value channel. When the value enum gains a variant arm this
+// provider grows a sibling export via
+// `compose:dynlink/endpoint@0.1.0` returning the richer type.
+//
+// Handles:
+//   - `echo`  → return payload verbatim
+//   - `upper` → ASCII-uppercase the payload
+//   - other   → return "err:unknown-method:<method>" bytes
+//               (bare list<u8> can't signal err; encode inline)
+
+package wasmos:echo-provider@0.1.0;
+
+world echo-provider {
+    export handle: func(method: string, payload: list<u8>) -> list<u8>;
+}
