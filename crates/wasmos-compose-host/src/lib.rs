@@ -136,6 +136,123 @@ pub fn install_sys_compose_with_defaults(
     install_full_sys_compose_surface(imports, blobs, InMemoryArtifactCache::default())
 }
 
+/// Report of what [`install_sys_compose_matching`] actually
+/// installed. Carries a bit per interface so a caller can log,
+/// gate, or assert on the outcome — useful when the component
+/// might import neither, one, or both `sys:compose/*` interfaces
+/// and the caller wants to know which side of the fence they
+/// landed on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SysComposeInstallation {
+    /// Whether the caller's component imports
+    /// `sys:compose/plan@1.0.0` and this call therefore
+    /// installed [`HostSysComposePlan`].
+    pub installed_plan: bool,
+    /// Whether the caller's component imports
+    /// `sys:compose/emit@1.0.0` and this call therefore
+    /// installed [`HostSysComposeEmit`].
+    pub installed_emit: bool,
+}
+
+impl SysComposeInstallation {
+    /// True when the report shows at least one `sys:compose/*`
+    /// interface was actually installed.
+    #[must_use]
+    pub fn any_installed(&self) -> bool {
+        self.installed_plan || self.installed_emit
+    }
+
+    /// True when both `sys:compose/*` interfaces the guest
+    /// wrapper (`wasmos-compose-guest`) can import were installed.
+    /// Callers targeting the full wrapper surface can gate
+    /// downstream setup on this.
+    #[must_use]
+    pub fn full_surface_installed(&self) -> bool {
+        self.installed_plan && self.installed_emit
+    }
+}
+
+/// Install the `sys:compose/*` handlers that a specific
+/// [`CompiledComponent`] actually needs — reading the component's
+/// import declarations and installing only what appears.
+///
+/// This is the adapter-level boot-hook shape the module docs
+/// deferred: rather than blindly attaching both handlers via
+/// [`install_full_sys_compose_surface`], the caller passes the
+/// compiled component and gets back an [`HostImports`] carrying
+/// exactly the compose handlers required — plus a
+/// [`SysComposeInstallation`] summary bit-flagging what landed.
+///
+/// A component that imports neither `sys:compose/plan@1.0.0`
+/// nor `sys:compose/emit@1.0.0` sees `HostImports` returned
+/// unchanged (`installed_plan == installed_emit == false`);
+/// callers can skip building the blob provider + cache
+/// entirely for that path.
+///
+/// A component that imports only ONE of the two — e.g. a light
+/// consumer that computes plan digests without triggering
+/// compositions — pays only for its half.
+///
+/// # Use
+///
+/// ```ignore
+/// use wasmos_compose_host::{install_sys_compose_matching, InMemoryArtifactCache};
+/// use wasmos_runtime_api::HostImports;
+/// use std::collections::HashMap;
+///
+/// # let component = todo!("compile a component");
+/// let blobs: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+/// let (imports, report) = install_sys_compose_matching(
+///     HostImports::new(),
+///     &component,
+///     blobs,
+///     InMemoryArtifactCache::default(),
+/// );
+/// if !report.installed_emit {
+///     // Won't ever compose — skip populating blob store.
+/// }
+/// ```
+///
+/// # Reading component imports
+///
+/// This function calls
+/// [`CompiledComponent::imported_instance_names`] once and
+/// matches against the two canonical interface names
+/// ([`INTERFACE_NAME`] and [`PLAN_INTERFACE_NAME`]). No wildcard
+/// matching, no version fuzzing — a component importing a
+/// different-version interface (e.g. `sys:compose/plan@1.0.1`)
+/// is treated as importing NEITHER of our two and gets the
+/// no-install path. The abstraction layer's linker will then
+/// surface a clean "matching implementation not found" error at
+/// instantiate, which is the correct signal (the caller
+/// declared a compose surface we don't implement).
+#[must_use]
+pub fn install_sys_compose_matching(
+    imports: HostImports,
+    component: &wasmos_runtime_api::CompiledComponent,
+    blobs: impl BlobProvider + Send + Sync + 'static,
+    cache: impl ArtifactCache + 'static,
+) -> (HostImports, SysComposeInstallation) {
+    let names = component.imported_instance_names();
+    let needs_plan = names.iter().any(|n| n == PLAN_INTERFACE_NAME);
+    let needs_emit = names.iter().any(|n| n == INTERFACE_NAME);
+
+    let mut imports = imports;
+    if needs_plan {
+        imports = HostSysComposePlan::new().install_on(imports);
+    }
+    if needs_emit {
+        imports = HostSysComposeEmit::new(blobs, cache).install_on(imports);
+    }
+    (
+        imports,
+        SysComposeInstallation {
+            installed_plan: needs_plan,
+            installed_emit: needs_emit,
+        },
+    )
+}
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

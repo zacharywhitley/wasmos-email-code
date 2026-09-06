@@ -296,3 +296,127 @@ async fn fixture_composes_end_to_end_when_blob_store_carries_root() {
         other => panic!("unexpected run() shape: {other:?}"),
     }
 }
+
+/// End-to-end proof for [`install_sys_compose_matching`] — the
+/// adapter-level boot hook that reads a component's imports and
+/// installs only the handlers actually needed.
+///
+/// This test compiles TWO components and runs the matcher against
+/// each:
+///
+///  1. The `guest-demo-compose-via-wrapper` fixture — imports
+///     BOTH `sys:compose/plan@1.0.0` AND `sys:compose/emit@1.0.0`
+///     via the wrapper rlib. Expected: `installed_plan == true`
+///     AND `installed_emit == true`; the returned `HostImports`
+///     satisfies both interfaces (full round-trip succeeds).
+///  2. A bare `(component)` — imports NOTHING. Expected:
+///     `installed_plan == false` AND `installed_emit == false`;
+///     the matcher returns `HostImports` unchanged.
+///
+/// The two together cover the intended axis of the helper:
+/// "install exactly what this component needs, nothing more".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_sys_compose_matching_reads_component_imports() {
+    use sha2::{Digest as _, Sha256};
+    use wasmos_compose_host::{install_sys_compose_matching, InMemoryArtifactCache};
+
+    let path = fixture_wasm_path();
+    if !path.exists() {
+        eprintln!(
+            "skipping install_sys_compose_matching_reads_component_imports: build the fixture first \
+             with `cargo build --target wasm32-wasip2 -p guest-demo-compose-via-wrapper`"
+        );
+        return;
+    }
+
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+
+    // ── Case 1: fixture wasm — imports both sys:compose/*. ──
+    let fixture_bytes = std::fs::read(&path).expect("read fixture wasm");
+    let root_bytes = wat::parse_str("(component)").expect("valid empty component");
+    let root_digest = {
+        let mut h = Sha256::new();
+        h.update(&root_bytes);
+        h.finalize().to_vec()
+    };
+    let mut blobs: std::collections::HashMap<Vec<u8>, Vec<u8>> =
+        std::collections::HashMap::new();
+    blobs.insert(root_digest.clone(), root_bytes.clone());
+
+    let full_component = runtime
+        .compile_component(
+            ComponentSource::Bytes {
+                bytes: Bytes::from(fixture_bytes),
+                name: Some("full".into()),
+            },
+            Default::default(),
+        )
+        .await
+        .expect("compile fixture");
+
+    let (imports, report_full) = install_sys_compose_matching(
+        HostImports::new(),
+        &full_component,
+        blobs,
+        InMemoryArtifactCache::default(),
+    );
+    assert!(
+        report_full.installed_plan,
+        "fixture imports sys:compose/plan@1.0.0 — plan handler should be installed"
+    );
+    assert!(
+        report_full.installed_emit,
+        "fixture imports sys:compose/emit@1.0.0 — emit handler should be installed"
+    );
+    assert!(report_full.any_installed());
+    assert!(report_full.full_surface_installed());
+
+    // Sanity: the returned imports actually instantiate the
+    // fixture successfully. Pipe the digest through
+    // COMPOSE_ROOT_DIGEST like the positive-path test does.
+    let root_digest_hex = hex::encode(&root_digest);
+    let wasi = WasiEnvironment::sandboxed().with_env("COMPOSE_ROOT_DIGEST", &root_digest_hex);
+    let mut instance = runtime
+        .instantiate(
+            &full_component,
+            ExecutionContext::new().with_wasi(wasi).with_host_imports(imports),
+        )
+        .await
+        .expect("instantiate with matcher-produced imports");
+    let results = instance.call_export("run", &[]).await.expect("call run");
+    match results.as_slice() {
+        [Value::S32(32)] => {}
+        other => panic!("full-surface run should return 32, got {other:?}"),
+    }
+
+    // ── Case 2: bare (component) — no imports. ──
+    let bare_bytes = wat::parse_str("(component)").expect("valid empty component");
+    let bare_component = runtime
+        .compile_component(
+            ComponentSource::Bytes {
+                bytes: Bytes::from(bare_bytes),
+                name: Some("bare".into()),
+            },
+            Default::default(),
+        )
+        .await
+        .expect("compile bare component");
+
+    let empty_blobs: std::collections::HashMap<Vec<u8>, Vec<u8>> =
+        std::collections::HashMap::new();
+    let (bare_imports, report_bare) = install_sys_compose_matching(
+        HostImports::new(),
+        &bare_component,
+        empty_blobs,
+        InMemoryArtifactCache::default(),
+    );
+    assert!(!report_bare.installed_plan);
+    assert!(!report_bare.installed_emit);
+    assert!(!report_bare.any_installed());
+    assert!(!report_bare.full_surface_installed());
+    assert_eq!(
+        bare_imports.len(),
+        0,
+        "bare (component) imports nothing — matcher must not touch imports"
+    );
+}
