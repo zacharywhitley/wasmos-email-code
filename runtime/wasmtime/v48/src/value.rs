@@ -190,9 +190,21 @@ pub(crate) fn wasmtime_to_value(
             // to `Value::Bytes` in preference to
             // `Value::List(Vec<Value::U8>)`. The check is O(n) but
             // covers a fast path that all-U8 lists take; mixed lists
-            // fall through to per-element lift. Empty lists go the
-            // Value::Bytes route too (empty payloads are legal).
-            if elems.iter().all(|v| matches!(v, Val::U8(_))) {
+            // fall through to per-element lift.
+            //
+            // The `!elems.is_empty()` guard skips the Bytes route
+            // for the empty case: an empty `list<T>` where T is
+            // NOT u8 (a record, a variant, a nested list, …) has
+            // no U8 elements to trigger the check, yet vacuously
+            // passes `iter().all(U8)`. Without the guard, that
+            // empty list would canonicalise to `Value::Bytes(b"")`
+            // which downstream `WitBridge<Vec<Record>>::from_value`
+            // rejects (it expects Value::List). The Bytes-typed
+            // consumer path (WitBridge<Bytes>) accepts an empty
+            // Value::List(vec![]) as a matching empty payload, so
+            // the empty case round-trips cleanly through the List
+            // route in both directions.
+            if !elems.is_empty() && elems.iter().all(|v| matches!(v, Val::U8(_))) {
                 let mut buf = Vec::with_capacity(elems.len());
                 for v in elems {
                     if let Val::U8(b) = v {
@@ -467,16 +479,24 @@ mod tests {
     }
 
     #[test]
-    fn empty_bytes_lifts_from_empty_list() {
-        // Corner case: an empty `list<u8>` is still legally
-        // interpreted as Value::Bytes(empty) — the heuristic
-        // `all(matches!(_, U8))` is vacuously true on empty lists.
+    fn empty_list_lifts_to_empty_value_list_not_bytes() {
+        // An empty `list<T>` where T is not `u8` (a record, a
+        // variant, a nested list) has no U8 elements to disambiguate
+        // from `list<u8>`. Vacuously passing `all(matches!(_, U8))`
+        // used to canonicalise every empty list into
+        // `Value::Bytes(b"")`, which broke `WitBridge<Vec<Record>>`
+        // downstream (it rejects Value::Bytes and expects
+        // Value::List). The lift path now keeps empty lists as
+        // `Value::List(vec![])`; the Bytes-typed consumer path
+        // (`WitBridge<Bytes>::from_value` in `runtime/api/src/
+        // wit_enum.rs`) accepts an empty `Value::List` too, so
+        // Bytes-typed fields still lift empty payloads cleanly.
         let orig = Val::List(vec![]);
         let mut s = state();
         let lifted = wasmtime_to_value(&orig, &mut s).expect("lift ok");
         match lifted {
-            Value::Bytes(b) => assert!(b.is_empty()),
-            other => panic!("expected Value::Bytes(empty), got {other:?}"),
+            Value::List(items) => assert!(items.is_empty()),
+            other => panic!("expected Value::List(empty), got {other:?}"),
         }
     }
 

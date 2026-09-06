@@ -543,6 +543,15 @@ impl WitBridge for Bytes {
     fn from_value(value: Value) -> RuntimeResult<Self> {
         match value {
             Value::Bytes(b) => Ok(b),
+            // Empty `list<u8>` from the wasmtime lift path lands
+            // as `Value::List(vec![])` (the `list<u8>`→`Value::Bytes`
+            // fast path in `runtime/wasmtime/v48/src/value.rs` fires
+            // only for NON-empty lists — else empty `list<record>`
+            // would incorrectly canonicalise to `Value::Bytes(b"")`
+            // too, and Vec-typed fields would reject it). Accepting
+            // an empty Value::List here keeps Bytes-typed fields
+            // symmetric across the empty/non-empty split.
+            Value::List(elems) if elems.is_empty() => Ok(Bytes::new()),
             other => Err(RuntimeError::msg(format!(
                 "WitBridge<Bytes>::from_value: expected Value::Bytes, got {other:?}"
             ))),
