@@ -119,6 +119,13 @@ async fn missing_host_import_registration_traps_at_call_time() {
     // SUCCEEDS with any component; the missing-import trap fires
     // only when the guest actually calls the unbound import — which
     // is what this test's name has claimed all along.
+    //
+    // Trap-stubbing is gated on `context.wasi.is_none()` in
+    // `runtime/wasmtime/edge/src/runtime.rs` — kept in sync with
+    // the LTS adapter's gate (see the corresponding v48 test for
+    // the shadowing-wasi-p2 rationale). The CALLER_COMPONENT_WAT
+    // fixture doesn't import WASI, so a no-WASI context is the
+    // natural way to exercise the trap-stub path.
     let runtime = WasmtimeEdgeRuntime::new(RuntimeConfig::default()).expect("engine");
     let bytes = Bytes::from(wat::parse_str(CALLER_COMPONENT_WAT).expect("wat parse"));
     let component = runtime
@@ -132,10 +139,7 @@ async fn missing_host_import_registration_traps_at_call_time() {
     // Instantiate succeeds without the example:host/echo import
     // registered (adapter installs a trap-stub in its place).
     let mut instance = runtime
-        .instantiate(
-            &component,
-            ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()),
-        )
+        .instantiate(&component, ExecutionContext::new())
         .await
         .expect("instantiate should succeed under the permissive-import policy");
 

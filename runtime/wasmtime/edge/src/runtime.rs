@@ -519,7 +519,18 @@ impl Runtime for WasmtimeEdgeRuntime {
         // undefined imports as runtime traps rather than instantiate-
         // time failures. See v48 runtime.rs for the full rationale;
         // adapter kept in sync with LTS.
-        linker.define_unknown_imports_as_traps(wt_component).map_err(instantiation)?;
+        //
+        // Trap-stubbing runs AFTER `add_to_linker_async` and would
+        // recurse into wasi:io/streams etc., silently shadowing the
+        // real wasi-p2 resource wiring with `()`-typed stubs —
+        // instantiation then reports the misleading "matching
+        // implementation was not found in the linker" error. Skip
+        // the permissive trap-stub when the caller declared a WASI
+        // environment, matching v48's gate (fixed at
+        // `runtime/wasmtime/v48/src/runtime.rs:562-566`).
+        if context.wasi.is_none() {
+            linker.define_unknown_imports_as_traps(wt_component).map_err(instantiation)?;
+        }
 
         // Store::new; the async-configured engine (default for this
         // adapter) makes this a Store<AdapterHostState> whose calls
