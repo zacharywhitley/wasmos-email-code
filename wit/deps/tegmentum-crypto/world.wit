@@ -1,0 +1,682 @@
+// Ergonomic crypto interface — the surface most callers should use.
+// Implementation delegates to tegmentum:sodium (see wit/sodium/world.wit).
+//
+// Design intent (from the project charter):
+//
+//   * Keys are opaque resources, not raw byte lists. The byte material
+//     never leaves the component in the common paths.
+//   * Buffer-sizing constants and C-style out-params are elided — WIT's
+//     `list<u8>` and `result<_, _>` express the same contract without
+//     the incidental complexity.
+//   * Randomness is an explicit dependency, resolved through wasi:random.
+//   * Algorithms are variants so alternate backends (PKCS#11, TPM,
+//     WebCrypto) can implement the same interface later without an
+//     API break.
+
+package tegmentum:crypto@0.2.0-preview.2;
+
+interface types {
+    /// Error variants surfaced by the ergonomic crypto layer.
+    ///
+    /// `internal(string)` carries a short, opaque diagnostic label.
+    /// Implementations MUST NOT put sensitive data (key material,
+    /// plaintext, session ids) in this string; callers MUST NOT parse
+    /// it — the exact wording is not part of the stable surface.
+    variant crypto-error {
+        invalid-key,
+        invalid-input,
+        authentication-failed,
+        unsupported-algorithm,
+        internal(string),
+    }
+}
+
+interface random {
+    /// Cryptographically secure random bytes.
+    get-bytes: func(size: u32) -> list<u8>;
+
+    /// Uniform integer in [0, upper-bound).
+    uniform: func(upper-bound: u32) -> u32;
+}
+
+interface hash {
+    use types.{crypto-error};
+
+    variant algorithm {
+        /// BLAKE2b with configurable output length (16..=64 bytes).
+        blake2b(u32),
+    }
+
+    /// One-shot digest.
+    digest: func(
+        algorithm: algorithm,
+        input: list<u8>,
+    ) -> result<list<u8>, crypto-error>;
+
+    /// Streaming hasher for large / chunked inputs.
+    ///
+    /// Lifetime: construct with `create`, feed with `update` zero or
+    /// more times, call `finalize` once, drop. Misuse
+    /// (update-after-finalize, double-finalize) traps.
+    resource hasher {
+        /// Allocate a fresh streaming hasher for `algorithm`. May
+        /// return `unsupported-algorithm` or `invalid-input` (e.g.
+        /// BLAKE2b out-len outside 16..=64) instead of trapping.
+        create: static func(algorithm: algorithm) -> result<hasher, crypto-error>;
+        update: func(input: list<u8>);
+        finalize: func() -> list<u8>;
+    }
+}
+
+interface kdf {
+    use types.{crypto-error};
+
+    variant algorithm {
+        blake2b,
+    }
+
+    /// A KDF master key. Byte material stays inside the component in the
+    /// common paths — the resource is the capability. Serialise a master
+    /// key only when you must (via `from-bytes` on the receiving side);
+    /// prefer deriving subkeys and shipping *those* to consumers.
+    ///
+    /// SECURITY: `master-key` is the root of trust for every subkey
+    /// derived from it. Compromise of the master compromises every
+    /// derived subkey, retroactively. Treat it with the same care as
+    /// an AEAD key or a signing seed.
+    resource master-key {
+        generate: static func(algorithm: algorithm) -> master-key;
+        from-bytes: static func(
+            algorithm: algorithm,
+            bytes: list<u8>,
+        ) -> result<master-key, crypto-error>;
+
+        /// The algorithm this key was constructed for. Reads a cached
+        /// tag; does not touch the key bytes.
+        algorithm: func() -> algorithm;
+    }
+
+    /// Derive a subkey. Deterministic: the same
+    /// `(key, context, subkey-id, out-len)` tuple always yields the same
+    /// output.
+    ///
+    /// `context` MUST encode to exactly 8 UTF-8 bytes — it is the
+    /// domain-separation label libsodium calls `ctx[8]`. Prefer a
+    /// literal ASCII constant (`"AppKeyDe"`, `"user_v1_"`). Non-ASCII
+    /// characters are accepted only if their UTF-8 encoding is exactly
+    /// 8 bytes; anything else returns `invalid-input`.
+    ///
+    /// `out-len` must satisfy 16 <= out-len <= 64.
+    derive-subkey: func(
+        key:        borrow<master-key>,
+        context:    string,
+        subkey-id:  u64,
+        out-len:    u32,
+    ) -> result<list<u8>, crypto-error>;
+}
+
+interface aead {
+    use types.{crypto-error};
+
+    variant algorithm {
+        /// XChaCha20-Poly1305-IETF. 32-byte key, 24-byte nonce.
+        /// Safe default when you don't have a specific reason to
+        /// choose differently.
+        xchacha20-poly1305,
+        /// AEGIS-256. 32-byte key, 32-byte nonce. Software-fast on
+        /// wasm; a good default when the receiver is also wasm.
+        aegis256,
+        /// AEGIS-128L. 16-byte key, 16-byte nonce. Prefer aegis256
+        /// unless the 16-byte key length is a hard requirement.
+        aegis128l,
+        // NOT listed:
+        //   * aes256gcm — requires AES-NI, not available on wasm32.
+        //     libsodium traps the component on first use rather than
+        //     returning a typed error. Revisit once a
+        //     `hardware-unavailable` gate is wired end-to-end.
+        //   * chacha20-poly1305-ietf — 12-byte nonce is too small
+        //     for internal random selection. Use the raw
+        //     `tegmentum:sodium/aead-chacha20poly1305-ietf` interface
+        //     if you need TLS/Noise/HPKE interop with a caller-picked
+        //     nonce.
+    }
+
+    /// Sizing helpers. Return the fixed byte lengths for `algorithm`.
+    /// Cheap; no key material touched. Callers can build correctly-
+    /// sized buffers without importing the raw sodium layer.
+    key-len:   func(algorithm: algorithm) -> u32;
+    nonce-len: func(algorithm: algorithm) -> u32;
+    tag-len:   func(algorithm: algorithm) -> u32;
+
+    /// A symmetric AEAD key. Byte material stays inside the component
+    /// in the common paths — the resource is the capability.
+    resource key {
+        /// Generate a fresh random key for the given algorithm.
+        generate: static func(algorithm: algorithm) -> key;
+
+        /// Import raw key bytes. Length must match the algorithm.
+        from-bytes: static func(
+            algorithm: algorithm,
+            bytes: list<u8>,
+        ) -> result<key, crypto-error>;
+
+        /// The algorithm this key was constructed for. Reads a cached
+        /// tag; does not touch the key bytes.
+        algorithm: func() -> algorithm;
+    }
+
+    /// Sealed message. The nonce is fresh per `seal()` call and is
+    /// safe to publish alongside the ciphertext — it MUST travel with
+    /// the ciphertext for `open()` to succeed. Nonce length is
+    /// algorithm-implied (see `nonce-len`); the record's `list<u8>`
+    /// absorbs the variable width. Serialise both fields verbatim; do
+    /// not omit the nonce or attempt to derive one from the other.
+    record sealed-message {
+        nonce: list<u8>,
+        ciphertext: list<u8>,
+    }
+
+    /// Seal (encrypt + authenticate). Nonce is generated internally.
+    ///
+    /// A fresh algorithm-appropriate nonce is drawn from wasi:random
+    /// for every call and returned in `sealed-message.nonce`. Because
+    /// the nonce is chosen here, not by the caller, nonce reuse is
+    /// impossible by construction.
+    seal: func(
+        key: borrow<key>,
+        plaintext: list<u8>,
+        associated-data: option<list<u8>>,
+    ) -> result<sealed-message, crypto-error>;
+
+    /// Open (authenticate + decrypt).
+    open: func(
+        key: borrow<key>,
+        message: sealed-message,
+        associated-data: option<list<u8>>,
+    ) -> result<list<u8>, crypto-error>;
+}
+
+/// Message Authentication Codes. Symmetric-key primitives that produce
+/// a fixed-length tag over a message; verification is constant-time.
+///
+/// Covers both HMAC-SHA2 and BLAKE2b's keyed mode. (In 0.1.0 the
+/// BLAKE2b-keyed path lived at `hash.mac`; that entry point was
+/// removed in 0.2.0 in favour of the single interface here.)
+interface mac {
+    use types.{crypto-error};
+
+    variant algorithm {
+        hmac-sha256,
+        hmac-sha512,
+        hmac-sha512256,
+        /// BLAKE2b keyed mode. Payload is the tag length in bytes,
+        /// which must satisfy 16 <= n <= 64
+        /// (`crypto_generichash_BYTES_MIN..MAX`). Out-of-range values
+        /// are rejected at `key.generate` / `key.from-bytes` /
+        /// `mac-hasher.create` time.
+        blake2b(u32),
+    }
+
+    /// Tag length in bytes for `algorithm`. For `blake2b(n)` this is
+    /// exactly `n` — the payload IS the tag length.
+    tag-len: func(algorithm: algorithm) -> u32;
+
+    /// Recommended key length in bytes for `algorithm`. 32 for every
+    /// currently-listed algorithm, including `blake2b(_)` — the tag
+    /// length carried in the variant payload does NOT affect key
+    /// length. Callers who need BLAKE2b's full 16..=64 keyed range
+    /// should drop to `tegmentum:sodium/generichash.hash` with the
+    /// `key` option.
+    key-len: func(algorithm: algorithm) -> u32;
+
+    /// A MAC key. Byte material stays inside the component in the
+    /// common paths — the resource is the capability. The ergonomic
+    /// layer enforces exact `key-len(algorithm)` length; the escape
+    /// hatch is `tegmentum:sodium/mac-hmacsha*` (arbitrary HMAC keys)
+    /// or `tegmentum:sodium/generichash` (variable-length BLAKE2b).
+    resource key {
+        generate: static func(algorithm: algorithm) -> key;
+        from-bytes: static func(
+            algorithm: algorithm,
+            bytes: list<u8>,
+        ) -> result<key, crypto-error>;
+
+        /// The algorithm this key was constructed for. Reads a cached
+        /// tag; does not touch the key bytes.
+        algorithm: func() -> algorithm;
+    }
+
+    /// One-shot MAC. Returns the tag.
+    compute: func(
+        key: borrow<key>,
+        input: list<u8>,
+    ) -> result<list<u8>, crypto-error>;
+
+    /// Constant-time verify. `Ok(_)` iff `tag` matches the recomputed
+    /// MAC. Every failure mode past the length check collapses to
+    /// `authentication-failed`.
+    verify: func(
+        key: borrow<key>,
+        input: list<u8>,
+        tag: list<u8>,
+    ) -> result<_, crypto-error>;
+
+    /// Streaming MAC hasher. Lifetime: create → update* → finalize →
+    /// drop.
+    resource mac-hasher {
+        create: static func(key: borrow<key>) -> mac-hasher;
+        update: func(input: list<u8>);
+        finalize: func() -> list<u8>;
+    }
+}
+
+interface secret-box {
+    use types.{crypto-error};
+
+    /// The only algorithm currently exposed; the variant exists so
+    /// the interface can grow (e.g. secret-box-xchacha20-poly1305)
+    /// without breaking callers.
+    variant algorithm {
+        xsalsa20-poly1305,
+    }
+
+    /// A symmetric secret-box key. Byte material stays inside the
+    /// component in the common paths — the resource is the capability.
+    ///
+    /// A `secret-box::key` is NOT interchangeable with an `aead::key`
+    /// even when both wrap 32 random bytes: the primitives use
+    /// different stream ciphers (XSalsa20 vs XChaCha20) and different
+    /// MAC-key derivations. Keep the resources separate.
+    resource key {
+        generate: static func(algorithm: algorithm) -> key;
+        from-bytes: static func(
+            algorithm: algorithm,
+            bytes: list<u8>,
+        ) -> result<key, crypto-error>;
+
+        /// The algorithm this key was constructed for. Reads a cached
+        /// tag; does not touch the key bytes.
+        algorithm: func() -> algorithm;
+    }
+
+    /// Sealed message. Nonce is fresh per `seal()` call and travels
+    /// with the ciphertext for `open()`. `ciphertext` follows
+    /// libsodium's `crypto_secretbox_easy` layout: `MAC || body`,
+    /// `ciphertext.len = plaintext.len + 16`.
+    record sealed-message {
+        nonce: list<u8>,
+        ciphertext: list<u8>,
+    }
+
+    /// Seal (encrypt + authenticate). Nonce is generated internally.
+    /// secret-box has NO associated-data channel; use `aead` if you
+    /// need to authenticate metadata alongside the ciphertext.
+    seal: func(
+        key: borrow<key>,
+        plaintext: list<u8>,
+    ) -> result<sealed-message, crypto-error>;
+
+    /// Open (authenticate + decrypt).
+    open: func(
+        key: borrow<key>,
+        message: sealed-message,
+    ) -> result<list<u8>, crypto-error>;
+}
+
+/// Shared X25519 keypair + public-key resources for the crypto_box
+/// family (SHA-512-based key derivation). Both sealed-box (anonymous
+/// recipient) and public-box (authenticated sender + recipient) use
+/// these resources — one identity can play both roles.
+///
+/// A `box-keys::keypair` is NOT interchangeable with a
+/// `key-exchange::keypair`: crypto_kx derives from a seed with
+/// BLAKE2b, this family with SHA-512. Same 32-byte X25519 material,
+/// different derivation function, different identity.
+interface box-keys {
+    use types.{crypto-error};
+
+    /// The public-key crypto primitive family. `curve25519` maps to
+    /// libsodium's default crypto_box_* (X25519 for key agreement,
+    /// XSalsa20-Poly1305 for the payload).
+    variant algorithm {
+        curve25519,
+    }
+
+    /// A local keypair — holds both public and secret halves. The
+    /// secret bytes never leave the component in the common paths;
+    /// serialise the seed (via `from-seed`) if you need to persist.
+    resource keypair {
+        generate: static func(algorithm: algorithm) -> keypair;
+        from-seed: static func(
+            algorithm: algorithm,
+            seed: list<u8>,
+        ) -> result<keypair, crypto-error>;
+
+        /// Derive the matching public-key resource — safe to publish.
+        public-key: func() -> public-key;
+
+        /// The algorithm this keypair was constructed for. Reads a
+        /// cached tag; does not touch the key bytes.
+        algorithm: func() -> algorithm;
+    }
+
+    /// A peer's public key. Safe to publish.
+    resource public-key {
+        from-bytes: static func(
+            algorithm: algorithm,
+            bytes: list<u8>,
+        ) -> result<public-key, crypto-error>;
+
+        /// Serialise the public key. No side channel — the bytes are
+        /// a public value.
+        to-bytes: func() -> list<u8>;
+        algorithm: func() -> algorithm;
+    }
+}
+
+interface sealed-box {
+    use types.{crypto-error};
+    use box-keys.{keypair, public-key};
+
+    /// Anonymous public-key encryption.
+    ///
+    /// The sender is not authenticated. A fresh ephemeral X25519
+    /// keypair is generated per call and mixed into the ciphertext,
+    /// so output is non-deterministic — the same (plaintext,
+    /// recipient) pair produces a different ciphertext every time.
+    seal: func(
+        recipient: borrow<public-key>,
+        plaintext: list<u8>,
+    ) -> result<list<u8>, crypto-error>;
+
+    /// Anonymous public-key decryption.
+    /// Every failure mode collapses to `authentication-failed`.
+    open: func(
+        recipient: borrow<keypair>,
+        ciphertext: list<u8>,
+    ) -> result<list<u8>, crypto-error>;
+}
+
+/// Ristretto255 — a prime-order group built on top of Curve25519.
+/// A building block for OPRF, PAKE, VRF, threshold signatures, and
+/// verifiable secret sharing. Not an encryption or hashing primitive
+/// on its own — the caller composes points and scalars into the
+/// protocol they need.
+///
+/// Compared to `tegmentum:sodium/ristretto255` +
+/// `tegmentum:sodium/ristretto255-scalarmult`, this interface:
+///   * Fuses the two sodium headers into one namespace (Point/Scalar
+///     are the primitives; the header split is an implementation
+///     detail).
+///   * Distinguishes Point and Scalar at the type level — passing one
+///     where the other is expected is a host-language compile error.
+///   * Guarantees every Point encoding stored inside the component
+///     is canonical (validated at `from-bytes`, produced by group
+///     ops).
+///
+/// SECURITY: which scalars are secret is a protocol-level decision.
+/// This interface treats every scalar as opaque bytes the caller
+/// supplied; the scalar destructor zeroes the byte slot on drop.
+/// Points are public values by construction — no wipe.
+interface ristretto255 {
+    use types.{crypto-error};
+
+    /// A canonical Ristretto255 group element. Byte encoding is
+    /// exactly 32 bytes.
+    resource point {
+        random: static func() -> point;
+        from-hash: static func(hash: list<u8>) -> result<point, crypto-error>;
+        from-bytes: static func(bytes: list<u8>) -> result<point, crypto-error>;
+
+        to-bytes: func() -> list<u8>;
+
+        add: func(other: borrow<point>) -> result<point, crypto-error>;
+        sub: func(other: borrow<point>) -> result<point, crypto-error>;
+
+        /// `s * self`. Fails with `invalid-input` iff the result is
+        /// the identity element.
+        mul: func(s: borrow<scalar>) -> result<point, crypto-error>;
+
+        /// Constant-time equality on canonical encodings.
+        equal: func(other: borrow<point>) -> bool;
+    }
+
+    /// A scalar mod L = 2^252 + 27742317777372353535851937790883648493.
+    /// Byte encoding is exactly 32 bytes, little-endian.
+    resource scalar {
+        random: static func() -> scalar;
+        reduce: static func(input: list<u8>) -> result<scalar, crypto-error>;
+        from-bytes: static func(bytes: list<u8>) -> result<scalar, crypto-error>;
+
+        to-bytes: func() -> list<u8>;
+
+        /// Multiplicative inverse mod L. `invalid-input` iff self is 0.
+        invert: func() -> result<scalar, crypto-error>;
+
+        negate: func() -> scalar;
+        complement: func() -> scalar;
+
+        add: func(other: borrow<scalar>) -> scalar;
+        sub: func(other: borrow<scalar>) -> scalar;
+        mul: func(other: borrow<scalar>) -> scalar;
+    }
+
+    /// `s * B` where B is the Ristretto255 base point. `invalid-input`
+    /// iff s == 0 mod L.
+    scalarmult-base: func(s: borrow<scalar>) -> result<point, crypto-error>;
+}
+
+interface password-hash {
+    use types.{crypto-error};
+
+    variant algorithm {
+        /// Argon2id — hybrid; libsodium's default and OWASP's
+        /// recommendation for new deployments.
+        argon2id,
+        /// Argon2i — data-independent addressing. Prefer argon2id
+        /// unless you have a specific interop reason.
+        argon2i,
+    }
+
+    /// Cost preset. Pick per expected latency budget:
+    ///   * `interactive` — ~500ms native / ~1-2s wasm; 64 MiB.
+    ///     Login forms, unlock prompts.
+    ///   * `moderate`    — ~1s / ~2-4s; 256 MiB. Key export, admin
+    ///     re-auth.
+    ///   * `sensitive`   — ~5s / ~10-20s; 1 GiB. Master keys, offline
+    ///     key wrap. Not for interactive paths.
+    variant cost {
+        interactive,
+        moderate,
+        sensitive,
+    }
+
+    /// Derive raw key material from a password. Deterministic in
+    /// (algorithm, password, salt, out-len, cost) — pick a fresh
+    /// random salt per user via `random.get-bytes(16)` and store it.
+    ///
+    /// `salt` MUST be exactly 16 bytes.
+    /// `out-len` MUST be >= 16; 32 is a good default for AEAD keys.
+    ///
+    /// SECURITY: never reuse a salt across users. Zero the password
+    /// list<u8> the caller passed in after this returns.
+    derive-key: func(
+        algorithm: algorithm,
+        password:  list<u8>,
+        salt:      list<u8>,
+        out-len:   u32,
+        cost:      cost,
+    ) -> result<list<u8>, crypto-error>;
+
+    /// Hash a password into a self-describing PHC string ready for a
+    /// database column. Uses a fresh random salt every call.
+    hash: func(
+        algorithm: algorithm,
+        password:  list<u8>,
+        cost:      cost,
+    ) -> result<string, crypto-error>;
+
+    /// Verify a candidate password. ok(true) = match, ok(false) =
+    /// mismatch. err(_) only on structural failure.
+    verify: func(
+        hashed:   string,
+        password: list<u8>,
+    ) -> result<bool, crypto-error>;
+
+    /// True iff `hashed` was produced with a weaker cost preset than
+    /// `cost`. Cheap enough to call on every successful login.
+    needs-rehash: func(
+        hashed: string,
+        cost:   cost,
+    ) -> result<bool, crypto-error>;
+}
+
+/// Authenticated public-key encryption (libsodium's crypto_box_easy).
+/// Reuses the box-keys keypair/public-key resources — one identity
+/// serves both the sealed-box recipient role and the public-box
+/// sender/recipient role.
+interface public-box {
+    use types.{crypto-error};
+    use box-keys.{keypair, public-key};
+
+    /// Sealed message. Nonce is fresh per seal(); MUST travel with
+    /// the ciphertext for open() to succeed.
+    record sealed-message {
+        nonce: list<u8>,
+        ciphertext: list<u8>,
+    }
+
+    /// Authenticated encryption from `sender` to `recipient`. Nonce
+    /// is generated internally and returned in `sealed-message`.
+    seal: func(
+        sender: borrow<keypair>,
+        recipient: borrow<public-key>,
+        plaintext: list<u8>,
+    ) -> result<sealed-message, crypto-error>;
+
+    /// Authenticate + decrypt a message from `sender` to `recipient`.
+    /// Every failure mode collapses to authentication-failed.
+    open: func(
+        recipient: borrow<keypair>,
+        sender: borrow<public-key>,
+        message: sealed-message,
+    ) -> result<list<u8>, crypto-error>;
+}
+
+/// Client/server session-key derivation — libsodium's crypto_kx.
+///
+/// Both peers generate an X25519 keypair, exchange public halves
+/// out of band, and derive a matched pair of half-duplex session
+/// keys. Feed each key to `aead.key.from-bytes` or
+/// `secret-box.key.from-bytes`.
+///
+/// A `key-exchange::keypair` is NOT interchangeable with a
+/// `sealed-box::keypair` or a `public-box::keypair` even though all
+/// wrap 32-byte X25519 material — from-seed here uses BLAKE2b vs
+/// SHA-512 for the box family.
+interface key-exchange {
+    use types.{crypto-error};
+
+    variant algorithm {
+        /// X25519 for key agreement, BLAKE2b for session-key
+        /// derivation. libsodium's default `crypto_kx_*`.
+        x25519,
+    }
+
+    /// A matched pair of session keys. `rx` decrypts messages from
+    /// the peer; `tx` encrypts messages sent to the peer. Both
+    /// fields are exactly 32 bytes.
+    record session-keys {
+        rx: list<u8>,
+        tx: list<u8>,
+    }
+
+    resource keypair {
+        generate: static func(algorithm: algorithm) -> keypair;
+        from-seed: static func(
+            algorithm: algorithm,
+            seed: list<u8>,
+        ) -> result<keypair, crypto-error>;
+
+        public-key: func() -> public-key;
+        algorithm: func() -> algorithm;
+    }
+
+    resource public-key {
+        from-bytes: static func(
+            algorithm: algorithm,
+            bytes: list<u8>,
+        ) -> result<public-key, crypto-error>;
+
+        to-bytes: func() -> list<u8>;
+        algorithm: func() -> algorithm;
+    }
+
+    /// Client-side derivation. `invalid-key` if the peer's public
+    /// key is a low-order X25519 point.
+    client-session-keys: func(
+        self: borrow<keypair>,
+        server: borrow<public-key>,
+    ) -> result<session-keys, crypto-error>;
+
+    /// Server-side derivation.
+    server-session-keys: func(
+        self: borrow<keypair>,
+        client: borrow<public-key>,
+    ) -> result<session-keys, crypto-error>;
+}
+
+interface signatures {
+    use types.{crypto-error};
+
+    variant algorithm {
+        ed25519,
+    }
+
+    resource signing-key {
+        // Deliberately no `to-bytes` — the secret half of the key
+        // stays inside the component in the common paths. Callers
+        // that need to persist a signing key should serialise the
+        // seed they constructed it from (via `from-seed`), not the
+        // derived key bytes.
+        generate: static func(algorithm: algorithm) -> signing-key;
+        from-seed: static func(
+            algorithm: algorithm,
+            seed: list<u8>,
+        ) -> result<signing-key, crypto-error>;
+
+        /// Derive the matching verification key.
+        verification-key: func() -> verification-key;
+
+        /// The algorithm this key was constructed for. Reads a cached
+        /// tag; does not touch the key bytes.
+        algorithm: func() -> algorithm;
+    }
+
+    resource verification-key {
+        from-bytes: static func(
+            algorithm: algorithm,
+            bytes: list<u8>,
+        ) -> result<verification-key, crypto-error>;
+
+        /// Serialise the public verification key. Safe to publish; no
+        /// side channel — the key material is a public value.
+        to-bytes: func() -> list<u8>;
+
+        /// The algorithm this key was constructed for.
+        algorithm: func() -> algorithm;
+    }
+
+    /// Detached signature over the message.
+    sign: func(
+        key: borrow<signing-key>,
+        message: list<u8>,
+    ) -> result<list<u8>, crypto-error>;
+
+    /// Verify a detached signature. Ok(_) if valid.
+    verify: func(
+        key: borrow<verification-key>,
+        message: list<u8>,
+        signature: list<u8>,
+    ) -> result<_, crypto-error>;
+}

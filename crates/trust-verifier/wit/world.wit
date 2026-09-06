@@ -1,0 +1,40 @@
+// trust-verifier — compose:dynlink provider that verifies Ed25519
+// signatures over provider .wasm digests via libsodium.
+//
+// Any compose:dynlink adapter (native satisfier or wasm adapter that
+// implements compose:dynlink/linker) can invoke this provider to
+// gate `resolve_by_id` / `resolve_by_digest` on cryptographic trust
+// instead of a byte-equality allowlist. The adapter passes
+// (public_key, target_digest, signature) as a CBOR envelope; the
+// verifier returns `ok` on trust, `error{ trust-verification-failed }`
+// on rejection.
+//
+// Wire protocol on endpoint#handle(method, payload):
+//
+//   handle("verify", cbor) → () (on trust) / error (on fail)
+//     cbor = { public_key: bytes (32), digest: bytes (32),
+//              signature: bytes (64) }
+//
+// Only ed25519 is supported today — the primitive comes from
+// libsodium via tegmentum:crypto/signatures@0.2.0-preview.2 (see
+// wit/deps/tegmentum-crypto/world.wit for the interface).
+//
+// ## Composition
+//
+// Build produces `trust-verifier.wasm` with a live import for
+// tegmentum:crypto/signatures. To ship it as a compose:dynlink
+// provider that instantiates under WASI-only + type-only imports:
+//
+//   wac plug trust-verifier.wasm \
+//       --plug <libsodium-wasm-build>/crypto.composed.wasm \
+//       -o trust-verifier.composed.wasm
+//
+// The composed .wasm is what compose:dynlink adapters register.
+
+package wasmos:trust-verifier@0.1.0;
+
+world trust-verifier {
+    import tegmentum:crypto/signatures@0.2.0-preview.2;
+    import tegmentum:crypto/types@0.2.0-preview.2;
+    export compose:dynlink/endpoint@0.1.0;
+}

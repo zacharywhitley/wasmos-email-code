@@ -1,0 +1,40 @@
+[package]
+name = "trust-verifier"
+version = "0.1.0"
+edition = "2024"
+description = "compose:dynlink provider that verifies Ed25519 signatures over provider .wasm digests via libsodium. Ships with a pynacl-based CLI signer; wac-plugs against ~/git/libsodium-wasm/build/crypto.composed.wasm to produce a self-contained provider that any compose:dynlink adapter can register."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+name = "trust_verifier"
+
+[dependencies]
+# Workspace-shared where the version already exists in wasmos's
+# Cargo.toml; inline otherwise. Matches how the other cdylib guest
+# crates in this workspace (guest-demo-compose-dynlink, adapter-*)
+# handle their deps.
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
+# Inline versions on the crypto/serde deps rather than `workspace = true`:
+# the workspace pins declare default-features that would pull std,
+# which we can't override from an inherit-clause. Match the workspace
+# version numbers so bumps stay coordinated.
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_bytes = { version = "0.11", default-features = false, features = ["alloc"] }
+ciborium = { version = "0.2", default-features = false }
+
+[package.metadata.component]
+package = "wasmos:trust-verifier"
+
+[package.metadata.component.target]
+path = "wit"
+world = "trust-verifier"
+
+[package.metadata.component.target.dependencies]
+"compose:dynlink" = { path = "../../wit/deps/compose-dynlink" }
+"sys:compose" = { path = "../../wit/deps/sys-compose" }
+"tegmentum:crypto" = { path = "../../wit/deps/tegmentum-crypto" }
+
+# Release profile inherits the workspace-root [profile.release] block
+# (opt-level 3, LTO, single codegen unit, strip). Do NOT redeclare it
+# here — cargo warns and ignores non-root profiles.
