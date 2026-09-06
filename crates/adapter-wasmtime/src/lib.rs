@@ -357,7 +357,12 @@ impl GuestInstance for InstanceRes {
             .inst
             .get_func(&self.store, &export_name)
             .ok_or_else(|| Error {
-                message: format!("no export named {export_name:?}"),
+                message: format!(
+                    "no export named {export_name:?} on the component's top-level surface \
+                     (host:wasmtime.component-instance.get_func doesn't walk into interface-\
+                     namespaced exports today; providers wanting to be reachable through \
+                     compose-dynlink-adapter should export handle at world root)"
+                ),
                 category: ErrorCategory::NotFound,
             })?;
 
@@ -379,7 +384,8 @@ impl GuestInstance for InstanceRes {
             .collect::<Result<Vec<_>, _>>()?;
 
         let wt_results = func.call(&self.store, &wt_args).map_err(map_host_err)?;
-        wt_results.into_iter().map(component_val_to_portable_val).collect()
+        let result_kinds = func.result_kinds(&self.store);
+        arena_results_to_portable(&wt_results, result_kinds.len())
     }
 }
 
@@ -641,6 +647,165 @@ fn component_val_to_portable_val(v: hw::component::ComponentVal) -> Result<Value
                 category: ErrorCategory::InvalidArgument,
             });
         }
+    })
+}
+
+/// Walk a returned wasmtime arena into portable `Value`s.
+///
+/// The arena convention: first `m` entries are roots (top-level
+/// return values in declaration order), any additional entries are
+/// scratch nodes referenced from container roots via `u32` arena
+/// indices. See `host:wasmtime/component.func.call`'s docstring in
+/// bindings.rs for the wire contract.
+///
+/// Per root:
+///   - Leaf-shaped ComponentVal (primitives, CvString, CvListU8,
+///     CvOption(None)) → existing `component_val_to_portable_val`.
+///   - Container-shaped ComponentVal (CvRecord, CvVariant,
+///     CvOption(Some), CvResult{Ok,Err}(Some), CvList, CvTuple,
+///     CvEnum, CvFlags, CvListS32/U32/S64/U64/String, CvKvStrings)
+///     → walk the subtree into a `wasmcm_canonical::ComponentValue`,
+///     encode as a `wasmcm-value-codec` frame, return as
+///     `Value::VCanonical(bytes)`.
+///
+/// A caller decoding on the other side uses
+/// `wasmcm_value_codec::decode_frame` to reconstitute the tree.
+/// Currently a decoder for this flavour lives in
+/// `crates/compose-dynlink-adapter/src/lib.rs`
+/// (`decode_canonical_return`).
+fn arena_results_to_portable(
+    arena: &[hw::component::ComponentVal],
+    m: usize,
+) -> Result<Vec<Value>, Error> {
+    let mut out = Vec::with_capacity(m);
+    for root_idx in 0..m {
+        let root = arena.get(root_idx).ok_or_else(|| Error {
+            message: format!(
+                "func.call returned {} arena entries but declares {} root results",
+                arena.len(), m,
+            ),
+            category: ErrorCategory::Internal,
+        })?;
+        if root_is_container(root) {
+            let cv = walk_arena_node(arena, root_idx as u32)
+                .map_err(|msg| Error { message: msg, category: ErrorCategory::Internal })?;
+            let bytes = wasmcm_value_codec::encode_frame(&[cv]);
+            out.push(Value::VCanonical(bytes));
+        } else {
+            out.push(component_val_to_portable_val(root.clone())?);
+        }
+    }
+    Ok(out)
+}
+
+fn root_is_container(v: &hw::component::ComponentVal) -> bool {
+    use hw::component::ComponentVal as C;
+    matches!(v,
+        C::CvChar(_)
+        | C::CvRecord(_)
+        | C::CvVariant(_)
+        | C::CvOption(Some(_))
+        | C::CvResultOk(_)
+        | C::CvResultErr(_)
+        | C::CvList(_)
+        | C::CvTuple(_)
+        | C::CvEnum(_)
+        | C::CvFlags(_)
+        | C::CvListS32(_)
+        | C::CvListU32(_)
+        | C::CvListS64(_)
+        | C::CvListU64(_)
+        | C::CvListString(_)
+        | C::CvKvStrings(_)
+    )
+}
+
+/// Recursively dereference an arena index into a `ComponentValue`.
+///
+/// Bounded recursion — a well-formed wasmtime arena is a DAG whose
+/// depth matches the WIT return type. Malformed inputs (out-of-range
+/// indices, cycles) surface as `Err(String)` which the caller wraps
+/// into an `Error`.
+fn walk_arena_node(
+    arena: &[hw::component::ComponentVal],
+    idx: u32,
+) -> Result<wasmcm_value_codec::ComponentValue, String> {
+    use hw::component::ComponentVal as C;
+    use wasmcm_value_codec::ComponentValue as V;
+    use std::boxed::Box;
+    use std::sync::Arc;
+
+    let node = arena.get(idx as usize).ok_or_else(|| format!(
+        "arena index {idx} out of range (arena has {} entries)", arena.len()))?;
+    Ok(match node.clone() {
+        C::CvBool(b) => V::Bool(b),
+        C::CvS8(x) => V::S8(x),
+        C::CvS16(x) => V::S16(x),
+        C::CvS32(x) => V::S32(x),
+        C::CvS64(x) => V::S64(x),
+        C::CvU8(x) => V::U8(x),
+        C::CvU16(x) => V::U16(x),
+        C::CvU32(x) => V::U32(x),
+        C::CvU64(x) => V::U64(x),
+        C::CvF32(x) => V::F32(x),
+        C::CvF64(x) => V::F64(x),
+        C::CvChar(c) => V::Char(c),
+        C::CvString(s) => V::Str(s),
+        C::CvListU8(bs) => V::Bytes(Arc::from(bs.into_boxed_slice())),
+        C::CvListS32(vs) => V::List(vs.into_iter().map(V::S32).collect()),
+        C::CvListU32(vs) => V::List(vs.into_iter().map(V::U32).collect()),
+        C::CvListS64(vs) => V::List(vs.into_iter().map(V::S64).collect()),
+        C::CvListU64(vs) => V::List(vs.into_iter().map(V::U64).collect()),
+        C::CvListString(vs) => V::List(vs.into_iter().map(V::Str).collect()),
+        C::CvKvStrings(vs) => {
+            // list<tuple<string,string>> encoded as a flat 2n array.
+            if vs.len() % 2 != 0 {
+                return Err(format!(
+                    "kv-strings has odd length {}; must be pairs", vs.len()));
+            }
+            let mut out = Vec::with_capacity(vs.len() / 2);
+            let mut it = vs.into_iter();
+            while let (Some(k), Some(val)) = (it.next(), it.next()) {
+                out.push(V::Tuple(vec![V::Str(k), V::Str(val)]));
+            }
+            V::List(out)
+        }
+        C::CvList(indices) => {
+            let mut elems = Vec::with_capacity(indices.len());
+            for i in indices {
+                elems.push(walk_arena_node(arena, i)?);
+            }
+            V::List(elems)
+        }
+        C::CvTuple(indices) => {
+            let mut elems = Vec::with_capacity(indices.len());
+            for i in indices {
+                elems.push(walk_arena_node(arena, i)?);
+            }
+            V::Tuple(elems)
+        }
+        C::CvRecord(fields) => {
+            let mut out = Vec::with_capacity(fields.len());
+            for f in fields {
+                out.push((f.name, walk_arena_node(arena, f.value)?));
+            }
+            V::Record(out)
+        }
+        C::CvVariant(vn) => {
+            let payload = match vn.payload {
+                None => None,
+                Some(i) => Some(Box::new(walk_arena_node(arena, i)?)),
+            };
+            V::Variant { case: vn.case, case_index: 0, payload }
+        }
+        C::CvOption(None) => V::Option(None),
+        C::CvOption(Some(i)) => V::Option(Some(Box::new(walk_arena_node(arena, i)?))),
+        C::CvResultOk(None) => V::Result(Ok(None)),
+        C::CvResultOk(Some(i)) => V::Result(Ok(Some(Box::new(walk_arena_node(arena, i)?)))),
+        C::CvResultErr(None) => V::Result(Err(None)),
+        C::CvResultErr(Some(i)) => V::Result(Err(Some(Box::new(walk_arena_node(arena, i)?)))),
+        C::CvEnum(case) => V::Enum { case, case_index: 0 },
+        C::CvFlags(names) => V::Flags(names),
     })
 }
 

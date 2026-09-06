@@ -21,9 +21,8 @@ path = "wit"
 world = "echo-provider"
 
 [package.metadata.component.target.dependencies]
-# Bare-list<u8> world — no compose:dynlink or sys:compose deps
-# needed. See world.wit for why we bypass compose:dynlink/endpoint's
-# `result<list<u8>, error>` return shape.
+# World declares only bare `handle` — no compose:dynlink or
+# sys:compose deps needed.
 
 [lints]
 workspace = true

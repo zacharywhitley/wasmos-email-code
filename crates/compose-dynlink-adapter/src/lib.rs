@@ -194,18 +194,15 @@ impl GuestInstance for ProviderInstance {
 
         let ret = match self.inner.invoke(HANDLE_TOP, &args) {
             Ok(r) => r,
-            Err(_) => {
-                // Fall through — try the interface form. Only
-                // surface the interface-form error to the caller so
-                // the message names the shape the adapter tried.
-                self.inner
-                    .invoke(HANDLE_IFACE, &args)
-                    .map_err(|e| err(ErrorCode::EmitLinkError,
-                        alloc::format!(
-                            "instance.invoke: provider exports neither top-level {HANDLE_TOP:?} nor {HANDLE_IFACE:?} ({} on the interface-form lookup)",
-                            e.message,
-                        )))?
-            }
+            Err(_) => self.inner
+                .invoke(HANDLE_IFACE, &args)
+                .map_err(|e| err(
+                    ErrorCode::EmitLinkError,
+                    alloc::format!(
+                        "instance.invoke: provider exports neither top-level {HANDLE_TOP:?} nor {HANDLE_IFACE:?} ({} on the interface-form lookup)",
+                        e.message,
+                    ),
+                ))?,
         };
 
         // Accept three shapes on the return:
