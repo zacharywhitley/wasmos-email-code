@@ -37,3 +37,8 @@ wat = "1"
 # Emit-key filesystem sidecar tests need a per-test dir that
 # gets cleaned up automatically.
 tempfile = "3"
+# End-to-end compose tests hash the wat-emitted component
+# bytes to build a plan whose declared digest matches what
+# the blob provider hands out. Same version wasmos-compose
+# uses (workspace-pinned).
+sha2 = { workspace = true }

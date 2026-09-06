@@ -6158,6 +6158,7 @@ name = "wasmos-compose-host"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "sha2",
  "tempfile",
  "thiserror 2.0.20",
  "wasmos-artifact-cache",

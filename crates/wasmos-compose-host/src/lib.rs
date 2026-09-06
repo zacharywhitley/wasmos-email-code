@@ -686,4 +686,240 @@ mod tests {
             other => panic!("expected Option(None), got {other:?}"),
         }
     }
+
+    // ── End-to-end compose via the WIT dispatch surface ──
+    //
+    // Every other compose-side test hits an error path; this
+    // one drives the FULL happy path — a valid plan referencing
+    // real bytes, dispatched through the same `handler.call(...)`
+    // route a real wasm caller would use. Locks in the shape of
+    // the composition-result triple + the cache-populate
+    // contract that follow-on caching slices depend on.
+
+    #[test]
+    fn compose_happy_path_returns_result_and_populates_cache() {
+        // Fixture: minimal valid component (empty component-model
+        // wat), sha256'd for the plan's declared digest.
+        let leaf_bytes = wat::parse_str("(component)").expect("valid empty component");
+        let leaf_digest = {
+            use sha2::{Digest as _, Sha256};
+            let mut h = Sha256::new();
+            h.update(&leaf_bytes);
+            h.finalize().to_vec()
+        };
+
+        // Build a plan whose one component's digest matches the
+        // bytes we're about to hand the blob provider. Wasmos
+        // verifies bytes-vs-declared-digest; a mismatch here
+        // would surface as EmitInvalidDigest.
+        let plan = PlanV1 {
+            version: PlanV1::VERSION.to_string(),
+            root: "root".to_string(),
+            components: vec![ComposeComponentSpec {
+                id: "root".to_string(),
+                digest: leaf_digest.clone(),
+                source: None,
+            }],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Strict,
+                capabilities: vec![],
+                tenant: None,
+                limits: Default::default(),
+            },
+            linkage: wasmos_compose::LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let plan_cbor = plan.to_cbor().expect("plan serializes");
+
+        // Blob provider: hand out the leaf bytes for the plan's
+        // declared digest. Sits behind Arc<dyn BlobProvider>
+        // inside the handler.
+        let mut blobs: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+        blobs.insert(leaf_digest.clone(), leaf_bytes.clone());
+
+        // Use an Arc<InMemoryArtifactCache> so we can inspect
+        // the cache post-compose without needing another
+        // handler method. handler.new takes any ArtifactCache
+        // impl, so an Arc<InMemoryArtifactCache> works via a
+        // small forwarding impl.
+        struct SharedCache(Arc<InMemoryArtifactCache>);
+        impl ArtifactCache for SharedCache {
+            fn get(&self, digest: &[u8]) -> Option<Vec<u8>> {
+                self.0.get(digest)
+            }
+            fn emit_key_lookup(&self, emit_key: &[u8]) -> Option<Vec<u8>> {
+                self.0.emit_key_lookup(emit_key)
+            }
+            fn put(&self, digest: &[u8], emit_key: &[u8], bytes: Vec<u8>) {
+                self.0.put(digest, emit_key, bytes);
+            }
+        }
+        let cache = Arc::new(InMemoryArtifactCache::default());
+        let handler = HostSysComposeEmit::new(blobs, SharedCache(Arc::clone(&cache)));
+
+        // Dispatch via the WIT surface — same route a wasm
+        // guest's `sys:compose/emit::compose` call takes.
+        let mut c = ctx();
+        let out = handler
+            .call(
+                &mut c,
+                "compose",
+                vec![Value::List(plan_cbor.iter().map(|b| Value::U8(*b)).collect())],
+            )
+            .expect("dispatch");
+
+        // Result triple: digest is 32 bytes (SHA-256), size is a
+        // positive u64, emit_key is 32 bytes. Concrete values
+        // depend on wac-graph output — we don't pin them
+        // literally.
+        let (composed_digest, composed_size, emit_key) = match out.as_slice() {
+            [Value::Result(Ok(Some(payload)))] => match payload.as_ref() {
+                Value::Record(fields) => {
+                    let digest = fields
+                        .iter()
+                        .find(|(k, _)| k == "digest")
+                        .expect("digest field");
+                    let size = fields
+                        .iter()
+                        .find(|(k, _)| k == "size")
+                        .expect("size field");
+                    let key = fields
+                        .iter()
+                        .find(|(k, _)| k == "emit-key")
+                        .expect("emit-key field");
+                    let digest_bytes = match &digest.1 {
+                        Value::List(items) => items
+                            .iter()
+                            .map(|v| match v {
+                                Value::U8(b) => *b,
+                                other => panic!("digest not u8: {other:?}"),
+                            })
+                            .collect::<Vec<_>>(),
+                        other => panic!("digest not list: {other:?}"),
+                    };
+                    let size_val = match size.1 {
+                        Value::U64(n) => n,
+                        ref other => panic!("size not u64: {other:?}"),
+                    };
+                    let emit_key_bytes = match &key.1 {
+                        Value::List(items) => items
+                            .iter()
+                            .map(|v| match v {
+                                Value::U8(b) => *b,
+                                other => panic!("emit-key not u8: {other:?}"),
+                            })
+                            .collect::<Vec<_>>(),
+                        other => panic!("emit-key not list: {other:?}"),
+                    };
+                    (digest_bytes, size_val, emit_key_bytes)
+                }
+                other => panic!("payload not a record: {other:?}"),
+            },
+            other => panic!("expected Result(Ok(record)), got {other:?}"),
+        };
+        assert_eq!(composed_digest.len(), 32, "SHA-256 = 32 bytes");
+        assert!(composed_size > 0, "composed size must be positive");
+        assert_eq!(emit_key.len(), 32, "emit-key is a SHA-256");
+
+        // Cache populate contract:
+        //   - get(composed_digest) returns the composed bytes
+        //     (so a later get-artifact call round-trips).
+        //   - emit_key_lookup(emit_key) returns composed_digest
+        //     (so a later check-cache call short-circuits
+        //     re-compose).
+        let bytes = cache
+            .get(&composed_digest)
+            .expect("compose should have populated cache by digest");
+        assert_eq!(bytes.len() as u64, composed_size);
+        let key_hit = cache
+            .emit_key_lookup(&emit_key)
+            .expect("compose should have populated emit-key index");
+        assert_eq!(key_hit, composed_digest);
+    }
+
+    #[test]
+    fn compose_twice_with_same_plan_produces_stable_emit_key() {
+        // Deterministic property the emit-key contract promises:
+        // (plan, blobs) → emit-key is a pure function. A second
+        // compose of the same plan must produce the same
+        // emit-key, so check-cache short-circuits future
+        // requests. Runs through the dispatch surface to catch
+        // any re-serialization drift.
+        let leaf_bytes = wat::parse_str("(component)").expect("valid empty component");
+        let leaf_digest = {
+            use sha2::{Digest as _, Sha256};
+            let mut h = Sha256::new();
+            h.update(&leaf_bytes);
+            h.finalize().to_vec()
+        };
+        let plan = PlanV1 {
+            version: PlanV1::VERSION.to_string(),
+            root: "root".to_string(),
+            components: vec![ComposeComponentSpec {
+                id: "root".to_string(),
+                digest: leaf_digest.clone(),
+                source: None,
+            }],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Strict,
+                capabilities: vec![],
+                tenant: None,
+                limits: Default::default(),
+            },
+            linkage: wasmos_compose::LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let plan_cbor = plan.to_cbor().expect("plan serializes");
+
+        let extract_emit_key = |handler: &HostSysComposeEmit| -> Vec<u8> {
+            let mut c = ctx();
+            let out = handler
+                .call(
+                    &mut c,
+                    "compose",
+                    vec![Value::List(plan_cbor.iter().map(|b| Value::U8(*b)).collect())],
+                )
+                .expect("dispatch");
+            match out.as_slice() {
+                [Value::Result(Ok(Some(payload)))] => match payload.as_ref() {
+                    Value::Record(fields) => {
+                        let key = fields
+                            .iter()
+                            .find(|(k, _)| k == "emit-key")
+                            .expect("emit-key field")
+                            .1
+                            .clone();
+                        match key {
+                            Value::List(items) => items
+                                .iter()
+                                .map(|v| match v {
+                                    Value::U8(b) => *b,
+                                    other => panic!("emit-key not u8: {other:?}"),
+                                })
+                                .collect::<Vec<_>>(),
+                            other => panic!("emit-key not list: {other:?}"),
+                        }
+                    }
+                    other => panic!("payload not record: {other:?}"),
+                },
+                other => panic!("expected Result(Ok), got {other:?}"),
+            }
+        };
+
+        let mut blobs1: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+        blobs1.insert(leaf_digest.clone(), leaf_bytes.clone());
+        let h1 = HostSysComposeEmit::new(blobs1, InMemoryArtifactCache::default());
+        let key_a = extract_emit_key(&h1);
+
+        let mut blobs2: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+        blobs2.insert(leaf_digest, leaf_bytes);
+        let h2 = HostSysComposeEmit::new(blobs2, InMemoryArtifactCache::default());
+        let key_b = extract_emit_key(&h2);
+
+        assert_eq!(key_a, key_b, "emit-key must be deterministic across handlers");
+    }
 }
