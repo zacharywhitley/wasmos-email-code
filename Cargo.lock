@@ -6182,13 +6182,16 @@ dependencies = [
 name = "wasmos-compose-host"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "hex",
  "sha2",
  "tempfile",
  "thiserror 2.0.20",
+ "tokio",
  "wasmos-artifact-cache",
  "wasmos-compose",
  "wasmos-runtime-api",
+ "wasmos-runtime-wasmtime-v48",
  "wat",
 ]
 

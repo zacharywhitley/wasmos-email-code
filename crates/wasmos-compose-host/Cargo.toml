@@ -42,3 +42,15 @@ tempfile = "3"
 # the blob provider hands out. Same version wasmos-compose
 # uses (workspace-pinned).
 sha2 = { workspace = true }
+# End-to-end runner in tests/runner_via_v48.rs — loads the
+# `guest-demo-compose-via-wrapper` fixture wasm (built out-of-
+# band under `target/wasm32-wasip2/`), compiles it through the
+# LTS wasmtime adapter, instantiates with `HostSysComposeEmit`
+# installed, and characterizes what the guest sees on the
+# `sys:compose/emit::compose` call path. Skip-if-missing when
+# the fixture wasm hasn't been built yet — the WIT drift guard
+# in `guest-demo-compose-via-wrapper/tests/fixture_shape.rs`
+# still runs in that case.
+wasmos-runtime-wasmtime-v48 = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+bytes = { workspace = true }
