@@ -590,6 +590,63 @@ mod tests {
         }
     }
 
+    /// A plan with every optional field populated + every list
+    /// non-empty + every enum on its non-default variant. Used
+    /// to exercise dispatch through the full record shape, not
+    /// just the minimal one `empty_plan` covers.
+    ///
+    /// The bindings + explicit-exports name components that DO
+    /// exist in `components` so `validate()` accepts the plan —
+    /// tests wanting the invalid-graph error path build a
+    /// separate variant.
+    fn populated_plan() -> PlanV1 {
+        PlanV1 {
+            version: PlanV1::VERSION.to_string(),
+            root: "root".to_string(),
+            components: vec![
+                ComposeComponentSpec {
+                    id: "root".to_string(),
+                    digest: vec![1, 2, 3, 4],
+                    source: Some("git://example.com/root.wasm".to_string()),
+                },
+                ComposeComponentSpec {
+                    id: "plug".to_string(),
+                    digest: vec![5, 6, 7, 8],
+                    source: None,
+                },
+            ],
+            bindings: vec![ComposeImportBinding {
+                consumer_id: Some("root".to_string()),
+                import_name: "example:host/echo".to_string(),
+                provider_id: "plug".to_string(),
+                export_name: "wasi:http/incoming-handler".to_string(),
+                rename: Some("example:host/echo".to_string()),
+            }],
+            secrets: vec![ComposeSecretBinding {
+                secret_id: "db-password".to_string(),
+                backend_uri: "vault://kv/db".to_string(),
+            }],
+            policy: ComposePolicy {
+                determinism: ComposeDeterminismMode::Audit,
+                capabilities: vec![ComposeCapability {
+                    name: "wasi-p2".to_string(),
+                    level: ComposeCapabilityLevel::Required,
+                }],
+                tenant: Some("tenant-a".to_string()),
+                limits: ComposeResourceLimits {
+                    cpu_ms: Some(1_000),
+                    memory_bytes: Some(64 * 1024 * 1024),
+                    io_ops: Some(500),
+                },
+            },
+            linkage: ComposeLinkageMode::Runtime,
+            explicit_exports: vec![ComposeExplicitExport {
+                source_instance: "plug".to_string(),
+                interface_name: "sqlite:extension/types@0.1.0".to_string(),
+            }],
+        }
+    }
+
     #[test]
     fn wire_round_trip_preserves_every_field() {
         // Non-trivial plan — every optional field populated, every
@@ -796,5 +853,131 @@ mod tests {
             msg.contains("does-not-exist"),
             "unknown-method error should name the missing method, got {msg}"
         );
+    }
+
+    // ── Populated-plan dispatch coverage ────────────────────────
+    //
+    // The tests above exercise dispatch against `empty_plan`.
+    // These prove the same dispatch path works with every
+    // optional field populated (bindings, secrets, explicit-
+    // exports, tenant, limits, capabilities) — the WitBridge
+    // record-lift on the harder shapes has to round-trip cleanly
+    // for a real cognitionc-produced plan to reach the composer
+    // via the wire.
+
+    #[test]
+    fn compute_digest_via_dispatch_agrees_with_native_on_populated_plan() {
+        let plan = populated_plan();
+        let expected = plan.compute_digest().expect("native compute_digest");
+
+        let handler = HostSysComposePlan::new();
+        let wire: PlanV1Wire = plan.into();
+        let mut c = ctx();
+        let out = handler
+            .call(&mut c, "compute-digest", vec![wire.to_value()])
+            .expect("dispatch");
+        let digest = match out.as_slice() {
+            [Value::Result(Ok(Some(payload)))] => match payload.as_ref() {
+                Value::List(bytes) => bytes
+                    .iter()
+                    .map(|v| match v {
+                        Value::U8(b) => *b,
+                        other => panic!("digest byte not U8: {other:?}"),
+                    })
+                    .collect::<Vec<_>>(),
+                other => panic!("digest not list: {other:?}"),
+            },
+            other => panic!("unexpected compute-digest shape: {other:?}"),
+        };
+        assert_eq!(
+            digest, expected,
+            "dispatch-computed digest of a populated plan must match \
+             the native `PlanV1::compute_digest` output — any drift \
+             means the WitBridge derive on some sub-record isn't \
+             round-tripping the canonical CBOR-ordered field layout",
+        );
+    }
+
+    #[test]
+    fn serialize_deserialize_dispatch_round_trip_on_populated_plan() {
+        // Populate → serialize dispatch → deserialize dispatch →
+        // must equal the input verbatim. Proves every wire type
+        // (records, enums, options, lists) round-trips through the
+        // WitBridge derive on both directions.
+        let plan = populated_plan();
+        let expected_wire: PlanV1Wire = plan.into();
+        let handler = HostSysComposePlan::new();
+
+        let mut c = ctx();
+        let out = handler
+            .call(&mut c, "serialize", vec![expected_wire.to_value()])
+            .expect("dispatch serialize");
+        let cbor = match out.as_slice() {
+            [Value::Result(Ok(Some(payload)))] => match payload.as_ref() {
+                Value::List(bytes) => bytes
+                    .iter()
+                    .map(|v| match v {
+                        Value::U8(b) => *b,
+                        other => panic!("byte not U8: {other:?}"),
+                    })
+                    .collect::<Vec<_>>(),
+                other => panic!("serialize payload not list: {other:?}"),
+            },
+            other => panic!("unexpected serialize shape: {other:?}"),
+        };
+
+        let mut c = ctx();
+        let out = handler
+            .call(
+                &mut c,
+                "deserialize",
+                vec![Value::List(cbor.into_iter().map(Value::U8).collect())],
+            )
+            .expect("dispatch deserialize");
+        let plan_back = match out.as_slice() {
+            [Value::Result(Ok(Some(payload)))] => {
+                PlanV1Wire::from_value(*payload.clone()).expect("lift PlanV1Wire")
+            }
+            other => panic!("unexpected deserialize shape: {other:?}"),
+        };
+        assert_eq!(plan_back, expected_wire);
+    }
+
+    #[test]
+    fn validate_via_dispatch_catches_binding_to_unknown_provider() {
+        // A plan whose binding references a provider not in
+        // `components` fails `PlanV1::validate` with
+        // `PlanInvalidGraph`. Prove that surfaces cleanly through
+        // the dispatch layer with the WIT error record shape
+        // downstream code expects.
+        let mut plan = populated_plan();
+        // Point the (only) binding at a provider id that doesn't
+        // exist. The other-side check ("plug") still exists.
+        plan.bindings[0].provider_id = "ghost".to_string();
+        let handler = HostSysComposePlan::new();
+        let wire: PlanV1Wire = plan.into();
+
+        let mut c = ctx();
+        let out = handler
+            .call(&mut c, "validate", vec![wire.to_value()])
+            .expect("dispatch");
+        match out.as_slice() {
+            [Value::Result(Err(Some(payload)))] => match payload.as_ref() {
+                Value::Record(fields) => {
+                    let code = fields
+                        .iter()
+                        .find(|(k, _)| k == "code")
+                        .expect("code field");
+                    match &code.1 {
+                        Value::Variant { discriminant, .. } => {
+                            assert_eq!(discriminant, "plan-invalid-graph");
+                        }
+                        other => panic!("code not a variant: {other:?}"),
+                    }
+                }
+                other => panic!("err payload not a record: {other:?}"),
+            },
+            other => panic!("expected Result(Err(...)), got {other:?}"),
+        }
     }
 }
