@@ -41,6 +41,19 @@
 //!   root causes: the host's blob store has no entry for the
 //!   root component's declared digest, or the plan fails
 //!   host-side validation.
+//!
+//! # Env-var override
+//!
+//! The fixture reads `COMPOSE_ROOT_DIGEST` (64 hex chars → 32
+//! bytes) from the sandboxed WASI environment. When set, those
+//! bytes replace the placeholder empty digest on the plan's
+//! root component so a host that has pre-populated its blob
+//! provider with a matching component can drive `compose` all
+//! the way to a real composed digest (positive return). Unset,
+//! the empty digest trips the composer's `EmitMissingBlob` and
+//! `run()` returns `-3` — proving the error-propagation path.
+//! Both modes are exercised by the runner tests in
+//! `crates/wasmos-compose-host/tests/runner_via_v48.rs`.
 
 #![warn(clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
@@ -75,7 +88,24 @@ mod component {
             // builder — proves the ergonomic API is reachable
             // and produces something the wrapper's other
             // functions accept.
-            let plan = wasmos_compose_guest::empty_plan("root");
+            let mut plan = wasmos_compose_guest::empty_plan("root");
+
+            // Optional override: when the host sets
+            // `COMPOSE_ROOT_DIGEST=<64-hex-chars>` in the
+            // sandboxed WASI environment, use those bytes as
+            // the root component's declared digest instead of
+            // the placeholder empty bytes. That lets a runner
+            // populate the blob provider with a matching
+            // component and drive `compose` all the way to a
+            // real composed digest. Without the env var, the
+            // empty placeholder trips the composer's
+            // `EmitMissingBlob` (proves the error propagation
+            // path) — kept for the negative-side runner test.
+            if let Ok(hex) = std::env::var("COMPOSE_ROOT_DIGEST") {
+                if let Some(bytes) = decode_hex_32(&hex) {
+                    plan.components[0].digest = bytes;
+                }
+            }
 
             // Step 1: plan-side round-trip through the wrapper.
             // Pure code path, no host filesystem involved.
@@ -94,17 +124,38 @@ mod component {
 
             // Step 3: full compose through the wrapper. The
             // host's satisfier resolves component blobs from
-            // its own store keyed by the declared digest;
-            // `empty_plan` uses a zero-byte placeholder digest,
-            // so this call surfaces the host's error path
-            // when the store cannot resolve it. That path
-            // exercising the wrapper's `Error` return is
-            // itself the wire-through we're proving here.
+            // its own store keyed by the declared digest.
+            // Success → the composed-artifact digest is 32
+            // bytes (SHA-256); Err → -3.
             match wasmos_compose_guest::compose(&plan) {
                 Ok(result) => i32::try_from(result.digest.len()).unwrap_or(-3),
                 Err(_) => -3,
             }
         }
+    }
+
+    /// Decode a 64-character hex string into a 32-byte vector.
+    /// Returns `None` on any parse error (wrong length, invalid
+    /// character). Inline rather than pulling `hex` as a dep —
+    /// the fixture is deliberately dependency-lean.
+    fn decode_hex_32(s: &str) -> Option<Vec<u8>> {
+        if s.len() != 64 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(32);
+        let bytes = s.as_bytes();
+        let nib = |c: u8| -> Option<u8> {
+            match c {
+                b'0'..=b'9' => Some(c - b'0'),
+                b'a'..=b'f' => Some(c - b'a' + 10),
+                b'A'..=b'F' => Some(c - b'A' + 10),
+                _ => None,
+            }
+        };
+        for pair in bytes.chunks_exact(2) {
+            out.push((nib(pair[0])? << 4) | nib(pair[1])?);
+        }
+        Some(out)
     }
 
     export!(Component with_types_in self);

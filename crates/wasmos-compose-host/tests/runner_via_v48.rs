@@ -57,17 +57,23 @@
 //! mismatch. Proof that both handlers work end-to-end against
 //! the fixture's WIT-lowered plan-v1 records.
 //!
-//! # Advancing the assertion
+//! # The positive-digest companion
 //!
-//! To make the fixture return a positive digest length (32 for
-//! SHA-256), a caller would extend the fixture with a
-//! non-empty root component whose declared digest matches a
-//! blob the handler's blob provider knows about — the same
-//! shape `crates/wasmos-compose-host/src/lib.rs`'s
-//! `compose_happy_path_returns_result_and_populates_cache`
-//! test uses. Not done here because the fixture is
-//! deliberately minimal (`empty_plan`); a real workload builds
-//! a plan whose root digest is known ahead of instantiation.
+//! [`fixture_composes_end_to_end_when_blob_store_carries_root`]
+//! (below) is the other side of the same wire-through: the
+//! runner builds a minimal `(component)` via `wat`, hashes it,
+//! sets `COMPOSE_ROOT_DIGEST=<hex>` in the fixture's WASI env
+//! (an override the fixture's `run()` reads and slots into
+//! `plan.components[0].digest`), and populates the handler's
+//! blob provider with that digest → bytes. `compose` then
+//! resolves the blob, verifies the declared digest, hands the
+//! bytes to `wasmos_compose::compose`, and returns a real
+//! 32-byte SHA-256. Fixture returns `32`.
+//!
+//! Together the two tests cover the whole error/success axis:
+//! one asserts the composer's failure path propagates cleanly
+//! (`-3`), the other asserts the happy path all the way to a
+//! composed-artifact digest.
 
 use std::path::{Path, PathBuf};
 
@@ -175,6 +181,113 @@ async fn fixture_instantiates_and_runs_under_v48_with_compose_host_installed() {
                  or compose unexpectedly succeeded (positive digest \
                  length — the fixture would need to populate the \
                  blob store for that)."
+            );
+        }
+        other => panic!("unexpected run() shape: {other:?}"),
+    }
+}
+
+/// Positive-path companion to
+/// [`fixture_instantiates_and_runs_under_v48_with_compose_host_installed`].
+///
+/// Setup:
+///
+/// 1. Build a minimal `(component)` via `wat::parse_str` — the
+///    same shape `wasmos_compose`'s own round-trip tests use.
+/// 2. Compute its SHA-256; that becomes the plan's root
+///    component's declared digest.
+/// 3. Insert `digest → bytes` into the blob HashMap the
+///    `HostSysComposeEmit` handler is built with.
+/// 4. Pass the hex form of the digest as `COMPOSE_ROOT_DIGEST`
+///    in the sandboxed WASI env. The fixture's `run()` reads
+///    it and rewrites the plan's root digest before calling
+///    `compose`.
+///
+/// Expected result: fixture returns `32` — the length of a
+/// SHA-256 digest, the composed-artifact digest length the
+/// wrapper propagates back through the WIT canonical-ABI
+/// pipeline. Any other value indicates an unexpected shape at
+/// some point in the round-trip.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fixture_composes_end_to_end_when_blob_store_carries_root() {
+    use sha2::{Digest as _, Sha256};
+
+    let path = fixture_wasm_path();
+    if !path.exists() {
+        eprintln!(
+            "skipping runner_via_v48 (positive-digest): build the fixture first with \
+             `cargo build --target wasm32-wasip2 -p guest-demo-compose-via-wrapper`"
+        );
+        return;
+    }
+
+    let fixture_bytes = std::fs::read(&path).expect("read fixture wasm");
+
+    // The root component the fixture's plan will declare — a
+    // minimal component-model artifact. Same fixture pattern
+    // `wasmos_compose`'s own round-trip tests use.
+    let root_bytes = wat::parse_str("(component)").expect("valid empty component");
+    let root_digest = {
+        let mut h = Sha256::new();
+        h.update(&root_bytes);
+        h.finalize().to_vec()
+    };
+    let root_digest_hex = hex::encode(&root_digest);
+
+    // Populate the blob provider with the root component's bytes
+    // keyed by its SHA-256. The composer will look up the digest
+    // the fixture declares, verify bytes-vs-digest, then hand
+    // them to wac-graph for the (single-node) composition.
+    let mut blobs: std::collections::HashMap<Vec<u8>, Vec<u8>> =
+        std::collections::HashMap::new();
+    blobs.insert(root_digest.clone(), root_bytes.clone());
+
+    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
+    let component = runtime
+        .compile_component(
+            ComponentSource::Bytes {
+                bytes: Bytes::from(fixture_bytes),
+                name: Some("guest-demo-compose-via-wrapper".into()),
+            },
+            Default::default(),
+        )
+        .await
+        .expect("compile fixture");
+
+    let cache = InMemoryArtifactCache::default();
+    let imports = HostSysComposePlan::new().install_on(HostImports::new());
+    let imports = HostSysComposeEmit::new(blobs, cache).install_on(imports);
+
+    // Pass the target digest to the fixture via WASI env. The
+    // fixture reads `COMPOSE_ROOT_DIGEST` in `run()` and slots
+    // the decoded bytes into `plan.components[0].digest`.
+    let wasi = WasiEnvironment::sandboxed()
+        .with_env("COMPOSE_ROOT_DIGEST", &root_digest_hex);
+
+    let mut instance = runtime
+        .instantiate(
+            &component,
+            ExecutionContext::new()
+                .with_wasi(wasi)
+                .with_host_imports(imports),
+        )
+        .await
+        .expect("instantiate fixture");
+
+    let results = instance
+        .call_export("run", &[])
+        .await
+        .expect("call run");
+
+    match results.as_slice() {
+        [Value::S32(sentinel)] => {
+            assert_eq!(
+                *sentinel, 32,
+                "expected the composed-artifact SHA-256 length (32). \
+                 Values -1, -2, -3 mean the fixture short-circuited at \
+                 compute_digest / check_cache / compose respectively — \
+                 any of those indicates the blob-provider path did NOT \
+                 wire through to a successful compose."
             );
         }
         other => panic!("unexpected run() shape: {other:?}"),
