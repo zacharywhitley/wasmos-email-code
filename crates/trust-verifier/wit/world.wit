@@ -1,19 +1,32 @@
 // trust-verifier — compose:dynlink provider that verifies Ed25519
-// signatures over provider .wasm digests via libsodium.
+// signatures over provider .wasm digests via libsodium, gated on a
+// signed time window read from wasi:clocks/wall-clock.
 //
 // Any compose:dynlink adapter (native satisfier or wasm adapter that
 // implements compose:dynlink/linker) can invoke this provider to
 // gate `resolve_by_id` / `resolve_by_digest` on cryptographic trust
-// instead of a byte-equality allowlist. The adapter passes
-// (public_key, target_digest, signature) as a CBOR envelope; the
-// verifier returns `ok` on trust, `error{ trust-verification-failed }`
-// on rejection.
+// instead of a byte-equality allowlist.
 //
-// Wire protocol on endpoint#handle(method, payload):
+// Wire protocol on endpoint#handle(method, payload) — v0.2:
 //
 //   handle("verify", cbor) → () (on trust) / error (on fail)
-//     cbor = { public_key: bytes (32), digest: bytes (32),
-//              signature: bytes (64) }
+//     cbor = { public_key:  bytes (32),
+//              digest:      bytes (32),
+//              signature:   bytes (64),
+//              issued_at:   u64,          // Unix seconds
+//              expires_at:  u64 }         // Unix seconds
+//
+// The signature covers a fixed 48-byte pre-image:
+//   digest (32) || issued_at.to_le_bytes(8) || expires_at.to_le_bytes(8)
+//
+// so that timestamp fields can't be replayed independently of the
+// digest they were signed alongside. Verification order:
+//   1. issued_at < expires_at
+//   2. wall_clock.now().seconds ∈ [issued_at, expires_at)
+//   3. Ed25519_verify(public_key, pre_image, signature)
+//
+// Any step failing → trust-verification-failed with a message
+// naming which check tripped.
 //
 // Only ed25519 is supported today — the primitive comes from
 // libsodium via tegmentum:crypto/signatures@0.2.0-preview.2 (see
@@ -36,5 +49,6 @@ package wasmos:trust-verifier@0.1.0;
 world trust-verifier {
     import tegmentum:crypto/signatures@0.2.0-preview.2;
     import tegmentum:crypto/types@0.2.0-preview.2;
+    import wasi:clocks/wall-clock@0.2.0;
     export compose:dynlink/endpoint@0.1.0;
 }

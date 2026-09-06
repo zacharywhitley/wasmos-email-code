@@ -34,6 +34,7 @@ world = "trust-verifier"
 "compose:dynlink" = { path = "../../wit/deps/compose-dynlink" }
 "sys:compose" = { path = "../../wit/deps/sys-compose" }
 "tegmentum:crypto" = { path = "../../wit/deps/tegmentum-crypto" }
+"wasi:clocks" = { path = "../../wit/deps/wasi-clocks" }
 
 # Release profile inherits the workspace-root [profile.release] block
 # (opt-level 3, LTO, single codegen unit, strip). Do NOT redeclare it
