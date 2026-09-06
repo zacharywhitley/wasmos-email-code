@@ -1,0 +1,22 @@
+[package]
+name        = "wasmos-runtime-bootstrap-host"
+version     = "0.1.0"
+edition     = "2024"
+description = "Reusable HostCall handler for `host:bootstrap/bootstrap`. Embedders + tests inject provider .wasm bytes into a compose:dynlink-importing guest by registering `BootstrapHost` on `wasmos_runtime_api::HostImports`."
+license     = "MIT OR Apache-2.0"
+publish     = false
+
+[lib]
+name = "wasmos_runtime_bootstrap_host"
+path = "src/lib.rs"
+
+[dependencies]
+# API-only dep — no wasmtime, no adapter selection. Consumers pick
+# their runtime backend independently and wire this handler through
+# `HostImports::register("host:bootstrap/bootstrap@0.1.0", ...)`.
+wasmos-runtime-api = { workspace = true }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+
+[lints]
+workspace = true

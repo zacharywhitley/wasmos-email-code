@@ -1,0 +1,43 @@
+# compose-dynlink end-to-end test harness — standalone workspace root.
+#
+# Mirrors the pattern in `tests/e2e-audit-wasm/`: the wasmos root
+# workspace lists `members = ["crates/*", "examples/*", "runtime/*"]`
+# and doesn't sweep `tests/*`. Adding a `[workspace]` block here
+# short-circuits the parent walk so cargo treats this as its own
+# workspace root.
+#
+# Purpose: exercise the compose-dynlink adapter's host:bootstrap
+# wire-up end-to-end. The `BootstrapHost` HostCall handler itself
+# lives in the workspace crate at `../../runtime/bootstrap-host/`
+# — this crate depends on it, and its `#[test]`s exercise it
+# against both a synthetic no-wasm dispatch and the real composed
+# compose-dynlink adapter .wasm.
+
+[workspace]
+resolver = "2"
+members = ["."]
+
+[package]
+name = "e2e-compose-dynlink"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "End-to-end integration tests for the compose-dynlink adapter. Consumes the shared BootstrapHost handler from wasmos-runtime-bootstrap-host."
+
+# No lib — this crate exists solely for its `tests/`. Removing the
+# lib.rs keeps the crate self-contained even after BootstrapHost
+# moved to runtime/bootstrap-host/.
+autolib = false
+
+[dependencies]
+# Path-deps up to the parent wasmos repo — this crate is its own
+# workspace root, so `{ workspace = true }` on the parent workspace
+# doesn't resolve.
+wasmos-runtime-api = { path = "../../runtime/api" }
+wasmos-runtime-bootstrap-host = { path = "../../runtime/bootstrap-host" }
+
+[dev-dependencies]
+wasmos-runtime-select = { path = "../../runtime/selector" }
+async-trait = "0.1"
+bytes = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }

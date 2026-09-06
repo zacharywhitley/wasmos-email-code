@@ -6554,6 +6554,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-runtime-bootstrap-host"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "wasmos-runtime-api",
+]
+
+[[package]]
 name = "wasmos-runtime-cli"
 version = "0.1.0"
 dependencies = [
@@ -6562,6 +6571,7 @@ dependencies = [
  "clap",
  "tokio",
  "wasmos-runtime-api",
+ "wasmos-runtime-bootstrap-host",
  "wasmos-runtime-conformance",
  "wasmos-runtime-select",
 ]

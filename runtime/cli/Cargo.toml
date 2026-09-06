@@ -31,6 +31,9 @@ bytes = { workspace = true }
 # For anyhow-shaped error propagation at the main-fn boundary. Only
 # the binary uses this — never enters the abstraction's public API.
 anyhow = { workspace = true }
+# host:bootstrap satisfier for the `--bootstrap-artifact` flag —
+# API-only helper (no wasmtime dep), shared with the e2e test crate.
+wasmos-runtime-bootstrap-host = { workspace = true }
 
 [lints]
 workspace = true

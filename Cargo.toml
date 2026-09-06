@@ -11,6 +11,7 @@ members = [
     # test guests).
     "runtime/api",
     "runtime/api-macros",
+    "runtime/bootstrap-host",
     "runtime/cli",
     "runtime/conformance",
     "runtime/perf",
@@ -347,6 +348,7 @@ hex = "0.4"
 sha2 = "0.10"
 getrandom = "0.3"
 # --- misc utilities ----------------------------------------------------
+async-trait = "0.1"
 bytes = { version = "1", features = ["serde"] }
 regex = "1"
 tempfile = "3"
@@ -413,6 +415,10 @@ wasmos-runtime-api           = { path = "runtime/api",                         v
 # wasmos-runtime-api so consumers see one namespace; separate crate
 # because cargo's rules require proc-macros in their own crate.
 wasmos-runtime-api-macros    = { path = "runtime/api-macros",                  version = "0.1.0" }
+# host:bootstrap satisfier helper — pure API dep, no wasmtime. Used
+# by runtime/cli's --bootstrap-artifact flag and by embedders
+# wanting to inject provider .wasm bytes via HostImports.
+wasmos-runtime-bootstrap-host = { path = "runtime/bootstrap-host",              version = "0.1.0" }
 # ADR-0029 §6.4 — the runtime-independent executable specification.
 # Every adapter build takes a dev-dep on this and runs it against
 # its Runtime impl; failure is the primary gate for accepting the

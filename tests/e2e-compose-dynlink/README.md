@@ -33,37 +33,55 @@ providers via the portable frontend). The current CLI's `run`
 subcommand wires WASI + host:wasmtime + wasmos:runtime but has no
 bootstrap-artifact injection surface.
 
-## Follow-ons for full runtime execution
+## Runtime plumbing (both paths landed)
 
-Two plumbing paths, either sufficient:
+The `host:bootstrap` half is now wired both ways — the shared
+handler lives at `runtime/bootstrap-host/`, and two consumers
+register it:
 
-  **(a)** Extend `runtime/cli/src/main.rs` with a
-        `--bootstrap-artifact name=path[:role[:digest]]` flag. Add a
-        `HostImports::new().register("host:bootstrap/bootstrap", ...)`
-        call in `run_component` when the flag is present. Small
-        (~50 lines) but touches the operator CLI surface.
+  **(a) CLI flag** —
+        `wasmos-runtime run --component X.wasm --bootstrap-artifact name=path[:role[:digest]]`
+        (repeatable). Parses each spec, reads the bytes, registers
+        `wasmos_runtime_bootstrap_host::BootstrapHost` on
+        `HostImports` under `host:bootstrap/bootstrap@0.1.0`, and
+        passes it through `ExecutionContext::with_host_imports`.
+        See `runtime/cli/src/main.rs`.
 
-  **(b)** Add a Rust test harness in `tests/e2e-compose-dynlink/`
-        (rename the existing `.sh` to a `#[test]` alongside it) that
-        consumes `wasmos-runtime-api` directly:
+  **(b) Rust test** —
+        `tests/bootstrap_handler.rs` in this crate. Five unit tests
+        cover the handler's per-method value marshaling (list-artifacts
+        returns Record entries in registration order; get-artifact
+        returns Result::Ok with Bytes on hit or Result::Err with
+        String on miss; args returns String list; unknown method
+        errors). One integration test loads the composed .wasm
+        produced by `verify-compose.sh`, registers a stub artifact
+        named `"nested"`, and instantiates via
+        `wasmos-runtime-select` — pinning the current failure mode
+        so a future `wasmos:runtime/component-model` satisfier
+        landing gets flagged for update.
 
-        ```rust
-        let imports = HostImports::new()
-            .register_sync("host:bootstrap/bootstrap", bootstrap_handler);
-        let ctx = ExecutionContext::new()
-            .with_wasi(WasiEnvironment::inherit_stdio())
-            .with_host_imports(imports);
-        let mut instance = runtime.instantiate(&component, ctx).await?;
-        let ret = instance.call_export("run", vec![]).await?;
-        assert_eq!(ret, vec![Value::S32(_ok_len)]);
-        ```
+## Remaining runtime gap
 
-        `bootstrap_handler` implements `list-artifacts` +
-        `get-artifact` by reading bytes from a fixture directory
-        keyed by artifact name.
+The composed `.wasm` still needs `wasmos:runtime/{core,types,
+component-model}` satisfied to actually execute. Two options:
 
-Either path makes `wasmos-runtime run <composed.wasm>` (or a Cargo
-test) return the guest's actual `run()` value, closing the loop.
+  - **Native satisfier** — a HostCall handler for
+    `wasmos:runtime/component-model` that wraps wasmtime directly
+    (mirror of `crates/adapter-wasmtime` but native-Rust, not
+    wasm-guest). ~500 lines. Would let both the CLI + Rust test
+    run the composed .wasm end-to-end.
+  - **Fourth wac-plug layer** — plug `crates/adapter-wasmtime.wasm`
+    onto the composed .wasm at build time. Its `host:wasmtime/*`
+    imports would then need to be satisfied by the runtime CLI,
+    which today's `wasmos-runtime` binary DOES natively via
+    `src/host_wasmtime_*.rs`. The CLI at `runtime/cli/` uses the
+    ADR-0029 abstraction and doesn't currently reach into that
+    satisfier — flipping the CLI to consume `wasmos-runtime` (the
+    root crate) directly, or wiring the abstraction to
+    auto-provide host:wasmtime when running composed adapters,
+    would land it.
+
+Either closes the loop.
 
 ## Usage
 

@@ -83,6 +83,19 @@ enum Command {
         /// Grant the guest network access. Off by default.
         #[arg(long)]
         allow_network: bool,
+
+        /// Inject a bootstrap artifact for guests that import
+        /// `host:bootstrap/bootstrap`. Repeat once per artifact:
+        ///
+        ///   --bootstrap-artifact name=path[:role[:digest]]
+        ///
+        /// `role` defaults to `"artifact"`, `digest` to empty. Bytes
+        /// are read from `path` verbatim. See
+        /// `tests/e2e-compose-dynlink/README.md` for the compose:dynlink
+        /// use case (register a provider .wasm under a name the
+        /// guest resolves via `linker.resolve-by-id`).
+        #[arg(long = "bootstrap-artifact", value_name = "SPEC")]
+        bootstrap_artifacts: Vec<String>,
     },
 
     /// Run the ADR §29 conformance suite against the selected
@@ -97,8 +110,8 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Info => run_info().await,
-        Command::Run { component, inherit_stdio, allow_network } => {
-            run_component(component, inherit_stdio, allow_network).await
+        Command::Run { component, inherit_stdio, allow_network, bootstrap_artifacts } => {
+            run_component(component, inherit_stdio, allow_network, bootstrap_artifacts).await
         }
         Command::Conform => run_conform().await,
     }
@@ -115,7 +128,12 @@ async fn run_info() -> Result<()> {
 
 /// `run` subcommand — compile and instantiate the given component,
 /// then invoke its wasip2 Command `run` export.
-async fn run_component(path: PathBuf, inherit_stdio: bool, allow_network: bool) -> Result<()> {
+async fn run_component(
+    path: PathBuf,
+    inherit_stdio: bool,
+    allow_network: bool,
+    bootstrap_artifacts: Vec<String>,
+) -> Result<()> {
     let bytes = std::fs::read(&path)
         .map_err(|e| anyhow::anyhow!("failed to read {}: {e}", path.display()))?;
 
@@ -143,8 +161,32 @@ async fn run_component(path: PathBuf, inherit_stdio: bool, allow_network: bool) 
         wasi = wasi.with_network();
     }
 
+    // Optional host:bootstrap satisfier — for guests that import
+    // `host:bootstrap/bootstrap` (e.g. anything compiled through the
+    // compose-dynlink adapter). Parse each `--bootstrap-artifact`
+    // spec, register on HostImports.
+    let mut ctx = ExecutionContext::new().with_wasi(wasi);
+    if !bootstrap_artifacts.is_empty() {
+        let mut bootstrap = wasmos_runtime_bootstrap_host::BootstrapHost::new();
+        for spec in &bootstrap_artifacts {
+            let entry = parse_artifact_spec(spec)?;
+            let bytes = std::fs::read(&entry.path).map_err(|e| anyhow::anyhow!(
+                "reading --bootstrap-artifact {} at {}: {e}",
+                entry.name, entry.path.display()))?;
+            bootstrap = bootstrap.with_artifact(
+                entry.name.clone(),
+                entry.role,
+                entry.digest,
+                bytes,
+            );
+        }
+        let imports = wasmos_runtime_api::HostImports::new()
+            .register("host:bootstrap/bootstrap@0.1.0", std::sync::Arc::new(bootstrap));
+        ctx = ctx.with_host_imports(imports);
+    }
+
     let mut instance = runtime
-        .instantiate(&component, ExecutionContext::new().with_wasi(wasi))
+        .instantiate(&component, ctx)
         .await
         .map_err(|e| anyhow::anyhow!("instantiate failed: {e}"))?;
 
@@ -156,6 +198,35 @@ async fn run_component(path: PathBuf, inherit_stdio: bool, allow_network: bool) 
         }
         Err(e) => Err(anyhow::anyhow!("run failed: {e}")),
     }
+}
+
+/// One parsed `--bootstrap-artifact name=path[:role[:digest]]` spec.
+struct ArtifactSpec {
+    name: String,
+    path: PathBuf,
+    role: String,
+    digest: String,
+}
+
+/// Parse `name=path[:role[:digest]]`. `role` defaults to `"artifact"`;
+/// `digest` defaults to empty. The `:` inside `path` is not
+/// disambiguated — filenames containing `:` need to be renamed. This
+/// matches the operator-CLI simplicity of `wasmtime run --dir` and
+/// similar flags.
+fn parse_artifact_spec(spec: &str) -> Result<ArtifactSpec> {
+    let (name, rest) = spec.split_once('=')
+        .ok_or_else(|| anyhow::anyhow!(
+            "--bootstrap-artifact {spec:?}: expected `name=path[:role[:digest]]`"))?;
+    let parts: Vec<&str> = rest.splitn(3, ':').collect();
+    let path = PathBuf::from(parts[0]);
+    let role = parts.get(1).map(|s| s.to_string()).unwrap_or_else(|| "artifact".to_string());
+    let digest = parts.get(2).map(|s| s.to_string()).unwrap_or_default();
+    Ok(ArtifactSpec {
+        name: name.to_string(),
+        path,
+        role,
+        digest,
+    })
 }
 
 /// `conform` subcommand — run the conformance suite and print the
