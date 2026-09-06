@@ -1,32 +1,53 @@
 // trust-verifier — compose:dynlink provider that verifies Ed25519
 // signatures over provider .wasm digests via libsodium, gated on a
-// signed time window read from wasi:clocks/wall-clock.
+// signed time window read from wasi:clocks/wall-clock AND anchored
+// in an installed keyring of trusted verification keys.
 //
 // Any compose:dynlink adapter (native satisfier or wasm adapter that
 // implements compose:dynlink/linker) can invoke this provider to
 // gate `resolve_by_id` / `resolve_by_digest` on cryptographic trust
 // instead of a byte-equality allowlist.
 //
-// Wire protocol on endpoint#handle(method, payload) — v0.2:
+// Wire protocol on endpoint#handle(method, payload) — v0.3:
+//
+//   handle("set_keyring", cbor) → () (installed) / error
+//     cbor = { keys: [ KeyEntry, ... ] }
+//     KeyEntry = { key_id:      u32,
+//                  public_key:  bytes (32),
+//                  valid_from:  u64,      // Unix seconds
+//                  valid_until: u64,      // Unix seconds
+//                  status:      text }    // "active" | "revoked"
 //
 //   handle("verify", cbor) → () (on trust) / error (on fail)
-//     cbor = { public_key:  bytes (32),
+//     cbor = { key_id:      u32,
 //              digest:      bytes (32),
 //              signature:   bytes (64),
 //              issued_at:   u64,          // Unix seconds
 //              expires_at:  u64 }         // Unix seconds
 //
-// The signature covers a fixed 48-byte pre-image:
+// The signature covers a fixed 52-byte pre-image:
 //   digest (32) || issued_at.to_le_bytes(8) || expires_at.to_le_bytes(8)
+//                                             || key_id.to_le_bytes(4)
 //
-// so that timestamp fields can't be replayed independently of the
-// digest they were signed alongside. Verification order:
-//   1. issued_at < expires_at
+// so timestamps AND the key_id under which the signature is valid
+// both bind into the signed material. Verification order:
+//   1. Envelope shape: signature=64B, digest=32B; issued_at < expires_at
 //   2. wall_clock.now().seconds ∈ [issued_at, expires_at)
-//   3. Ed25519_verify(public_key, pre_image, signature)
+//   3. keyring resolved (installed via set_keyring)
+//   4. keyring entry for key_id exists
+//   5. entry.status == "active"
+//   6. wall_clock.now().seconds ∈ [entry.valid_from, entry.valid_until)
+//   7. Ed25519_verify(entry.public_key, pre_image, signature)
 //
 // Any step failing → trust-verification-failed with a message
 // naming which check tripped.
+//
+// The envelope no longer carries `public_key` inline — the keyring
+// is the single source of trust, and `key_id` is the operator-
+// controlled identifier for which entry a signature was minted with.
+// Rotation = mint a new key entry (new key_id), re-sign providers
+// with it, and either flip the old entry's status to "revoked" or
+// let its valid_until pass. Revocation is immediate on set_keyring.
 //
 // Only ed25519 is supported today — the primitive comes from
 // libsodium via tegmentum:crypto/signatures@0.2.0-preview.2 (see
@@ -44,7 +65,7 @@
 //
 // The composed .wasm is what compose:dynlink adapters register.
 
-package wasmos:trust-verifier@0.1.0;
+package wasmos:trust-verifier@0.3.0;
 
 world trust-verifier {
     import tegmentum:crypto/signatures@0.2.0-preview.2;

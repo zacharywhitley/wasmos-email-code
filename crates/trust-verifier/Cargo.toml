@@ -1,8 +1,8 @@
 [package]
 name = "trust-verifier"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
-description = "compose:dynlink provider that verifies Ed25519 signatures over provider .wasm digests via libsodium. Ships with a pynacl-based CLI signer; wac-plugs against ~/git/libsodium-wasm/build/crypto.composed.wasm to produce a self-contained provider that any compose:dynlink adapter can register."
+description = "compose:dynlink provider (v0.3 wire) that verifies Ed25519 signatures over provider .wasm digests via libsodium, anchored in an installed keyring of trusted verification keys and gated on a signed time window. Ships with pynacl-based CLI tooling for minting keyrings and signing provider manifests; wac-plugs against ~/git/libsodium-wasm/build/crypto.composed.wasm to produce a self-contained provider that any compose:dynlink adapter can register."
 license = "MIT OR Apache-2.0"
 
 [lib]
