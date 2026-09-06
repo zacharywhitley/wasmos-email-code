@@ -6,6 +6,12 @@ description = "WASM adapter — implements wasmos:runtime on top of host:wasmtim
 
 [dependencies]
 wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
+# Structured-value codec — encodes non-primitive component-model
+# returns (result / variant / record / list<T> where T!=u8) as
+# VCanonical(bytes) so the wasmos:runtime value channel can carry
+# them through. See docs on wasmos:runtime/types.value.v-canonical
+# for the wire contract.
+wasmcm-value-codec = { path = "../../../wasm-cm/crates/wasmcm-value-codec" }
 
 [lib]
 crate-type = ["cdylib"]

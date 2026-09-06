@@ -208,25 +208,178 @@ impl GuestInstance for ProviderInstance {
             }
         };
 
-        // Accept both shapes on the return:
-        //   - `[v-bytes(...)]` — bare-list<u8> providers
+        // Accept three shapes on the return:
+        //   - `[v-bytes(...)]` — bare-list<u8> providers (echo-provider
+        //     shape). Trivial pass-through.
         //   - `[v-string(...)]` — providers signalling errors inline
-        //     (rare; some conventions use string returns). Treat as
-        //     a byte-encoded response for pass-through.
-        // Everything else collapses to internal-error. Once the
-        // value channel gains a variant arm we'll also accept
-        // Value::Result variants here.
+        //     via a string. Treat as a byte-encoded response for
+        //     pass-through.
+        //   - `[v-canonical(...)]` — providers returning a richer
+        //     component-model type (e.g. compose:dynlink/endpoint's
+        //     `result<list<u8>, sys:compose/types.error>`). The wasmos
+        //     runtime encodes non-primitive returns as a self-
+        //     describing canonical byte-frame per wasmcm-value-codec's
+        //     wire format. Decode + walk the frame here.
+        //
+        // Everything else collapses to internal-error.
         match ret.as_slice() {
             [Value::VBytes(b)] => Ok(b.clone()),
             [Value::VString(s)] => Ok(s.as_bytes().to_vec()),
+            [Value::VCanonical(bytes)] => decode_canonical_return(&method, bytes),
             other => Err(err(
                 ErrorCode::InternalError,
                 alloc::format!(
-                    "handle({method:?}) returned {} value(s); expected [v-bytes] or [v-string] — the wasmos:runtime value channel cannot carry a guest-side variant return, so guest-side err(...) results are lost through this adapter (see compose-dynlink-adapter README §Invoke gap)",
+                    "handle({method:?}) returned {} value(s); expected [v-bytes], [v-string], or [v-canonical]",
                     other.len(),
                 ),
             )),
         }
+    }
+}
+
+/// Decode a `v-canonical` return frame as `compose:dynlink/endpoint#handle`'s
+/// `result<list<u8>, sys:compose/types.error>` shape.
+///
+/// The frame carries exactly one `ComponentValue` (a `Result`):
+///   - `Ok(Some(Bytes | List<U8>))` → return bytes.
+///   - `Err(Some(Record { code, message, context }))` → surface as
+///     a compose:dynlink `Error` with the same fields.
+///   - Any other frame shape → internal-error with the reason.
+fn decode_canonical_return(method: &str, bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    use wasmcm_value_codec::{ComponentValue, decode_frame};
+
+    let mut values = decode_frame(bytes).map_err(|e| err(
+        ErrorCode::PlanInvalidCbor,
+        alloc::format!("handle({method:?}) v-canonical decode failed: {e:?}"),
+    ))?;
+
+    if values.len() != 1 {
+        return Err(err(
+            ErrorCode::InternalError,
+            alloc::format!(
+                "handle({method:?}) v-canonical carried {} values; expected exactly 1 (the result variant)",
+                values.len(),
+            ),
+        ));
+    }
+    let top = values.pop().unwrap();
+
+    match top {
+        ComponentValue::Result(Ok(inner)) => match inner.map(|b| *b) {
+            Some(ComponentValue::Bytes(bs)) => Ok(bs.to_vec()),
+            Some(ComponentValue::List(elems)) => extract_byte_list(method, elems),
+            Some(other) => Err(err(
+                ErrorCode::InternalError,
+                alloc::format!(
+                    "handle({method:?}) result::ok payload was {}; expected Bytes or List<U8>",
+                    component_value_kind(&other),
+                ),
+            )),
+            None => Ok(Vec::new()),
+        },
+        ComponentValue::Result(Err(inner)) => Err(match inner.map(|b| *b) {
+            Some(ComponentValue::Record(fields)) => extract_endpoint_error(fields),
+            Some(other) => err(
+                ErrorCode::InternalError,
+                alloc::format!(
+                    "handle({method:?}) result::err payload was {}; expected sys:compose/types.error record",
+                    component_value_kind(&other),
+                ),
+            ),
+            None => err(ErrorCode::InternalError,
+                alloc::format!("handle({method:?}) result::err with no payload")),
+        }),
+        other => Err(err(
+            ErrorCode::InternalError,
+            alloc::format!(
+                "handle({method:?}) v-canonical top-level was {}; expected Result",
+                component_value_kind(&other),
+            ),
+        )),
+    }
+}
+
+fn extract_byte_list(method: &str, elems: Vec<wasmcm_value_codec::ComponentValue>) -> Result<Vec<u8>, Error> {
+    use wasmcm_value_codec::ComponentValue;
+    let mut out = Vec::with_capacity(elems.len());
+    for e in elems {
+        match e {
+            ComponentValue::U8(b) => out.push(b),
+            other => return Err(err(
+                ErrorCode::InternalError,
+                alloc::format!(
+                    "handle({method:?}) result::ok list element was {}; expected U8",
+                    component_value_kind(&other),
+                ),
+            )),
+        }
+    }
+    Ok(out)
+}
+
+/// Walk a decoded Record for the sys:compose/types.error fields
+/// (`code: variant`, `message: string`, `context: option<...>`)
+/// and reconstruct a compose:dynlink `Error`. We map the code
+/// variant back to `ErrorCode` best-effort; unknown discriminants
+/// collapse to `InternalError` so a future v0.3+ error-code variant
+/// name doesn't hard-fail existing adapters.
+fn extract_endpoint_error(fields: Vec<(alloc::string::String, wasmcm_value_codec::ComponentValue)>) -> Error {
+    use wasmcm_value_codec::ComponentValue;
+    let mut code_case: Option<alloc::string::String> = None;
+    let mut message: alloc::string::String = alloc::string::String::new();
+    for (name, value) in fields {
+        match (name.as_str(), value) {
+            ("code", ComponentValue::Enum { case, .. }) => code_case = Some(case),
+            ("code", ComponentValue::Variant { case, .. }) => code_case = Some(case),
+            ("message", ComponentValue::Str(s)) => message = s,
+            _ => {}
+        }
+    }
+    let code = match code_case.as_deref() {
+        Some("trust-verification-failed") => ErrorCode::TrustVerificationFailed,
+        Some("plan-invalid-cbor") => ErrorCode::PlanInvalidCbor,
+        Some("plan-missing-field") => ErrorCode::PlanMissingField,
+        Some("emit-link-error") => ErrorCode::EmitLinkError,
+        Some("emit-missing-blob") => ErrorCode::EmitMissingBlob,
+        Some("invalid-input") => ErrorCode::InvalidInput,
+        Some("not-implemented") => ErrorCode::NotImplemented,
+        _ => ErrorCode::InternalError,
+    };
+    Error {
+        code,
+        message,
+        context: None,
+    }
+}
+
+fn component_value_kind(v: &wasmcm_value_codec::ComponentValue) -> &'static str {
+    use wasmcm_value_codec::ComponentValue;
+    match v {
+        ComponentValue::Bool(_) => "Bool",
+        ComponentValue::S8(_) => "S8",
+        ComponentValue::U8(_) => "U8",
+        ComponentValue::S16(_) => "S16",
+        ComponentValue::U16(_) => "U16",
+        ComponentValue::S32(_) => "S32",
+        ComponentValue::U32(_) => "U32",
+        ComponentValue::S64(_) => "S64",
+        ComponentValue::U64(_) => "U64",
+        ComponentValue::F32(_) => "F32",
+        ComponentValue::F64(_) => "F64",
+        ComponentValue::Char(_) => "Char",
+        ComponentValue::Str(_) => "Str",
+        ComponentValue::List(_) => "List",
+        ComponentValue::Bytes(_) => "Bytes",
+        ComponentValue::Record(_) => "Record",
+        ComponentValue::Tuple(_) => "Tuple",
+        ComponentValue::Variant { .. } => "Variant",
+        ComponentValue::Enum { .. } => "Enum",
+        ComponentValue::Option(_) => "Option",
+        ComponentValue::Result(_) => "Result",
+        ComponentValue::Flags(_) => "Flags",
+        ComponentValue::Own(_) => "Own",
+        ComponentValue::Borrow(_) => "Borrow",
+        _ => "Other",
     }
 }
 
