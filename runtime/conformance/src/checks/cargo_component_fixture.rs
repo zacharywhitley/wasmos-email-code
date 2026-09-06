@@ -116,7 +116,7 @@ async fn add_component_produced_by_cargo_component_returns_s32_sum<R: Runtime>(
     let Some(path) = fixture_wasm_path() else {
         report.record(
             "cargo_component_fixture.add_component_produced_by_cargo_component_returns_s32_sum",
-            Outcome::Skipped(
+            Outcome::SkippedPrerequisite(
                 "fixture wasm not on disk. Build it with: `cargo component build -p \
                  wasmos-runtime-fixture-add --release` (or set the \
                  WASMOS_RUNTIME_FIXTURE_ADD_WASM env var to point at a prebuilt copy)."
@@ -238,7 +238,7 @@ async fn sum_list_round_trips_a_list_of_s32_through_value_marshalling<R: Runtime
     let Some(path) = fixture_wasm_path() else {
         report.record(
             "cargo_component_fixture.sum_list_round_trips_a_list_of_s32_through_value_marshalling",
-            Outcome::Skipped(
+            Outcome::SkippedPrerequisite(
                 "fixture wasm not on disk. Build it with: `cargo component build -p \
                  wasmos-runtime-fixture-add --release`."
                     .to_string(),
@@ -362,7 +362,7 @@ async fn divide_round_trips_result_ok_and_err_arms<R: Runtime>(
     let Some(path) = fixture_wasm_path() else {
         report.record(
             "cargo_component_fixture.divide_round_trips_result_ok_and_err_arms",
-            Outcome::Skipped(
+            Outcome::SkippedPrerequisite(
                 "fixture wasm not on disk. Build it with: `cargo component build -p \
                  wasmos-runtime-fixture-add --release`."
                     .to_string(),
@@ -493,7 +493,7 @@ async fn find_round_trips_option_some_and_none_arms<R: Runtime>(
     let Some(path) = fixture_wasm_path() else {
         report.record(
             "cargo_component_fixture.find_round_trips_option_some_and_none_arms",
-            Outcome::Skipped(
+            Outcome::SkippedPrerequisite(
                 "fixture wasm not on disk. Build it with: `cargo component build -p \
                  wasmos-runtime-fixture-add --release`."
                     .to_string(),
@@ -626,7 +626,7 @@ async fn translate_round_trips_a_two_field_record_both_directions<R: Runtime>(
     let Some(path) = fixture_wasm_path() else {
         report.record(
             "cargo_component_fixture.translate_round_trips_a_two_field_record_both_directions",
-            Outcome::Skipped(
+            Outcome::SkippedPrerequisite(
                 "fixture wasm not on disk. Build it with: `cargo component build -p \
                  wasmos-runtime-fixture-add --release`."
                     .to_string(),
@@ -802,7 +802,7 @@ async fn area_round_trips_variant_arms_with_scalar_and_tuple_payloads<R: Runtime
     let Some(path) = fixture_wasm_path() else {
         report.record(
             "cargo_component_fixture.area_round_trips_variant_arms_with_scalar_and_tuple_payloads",
-            Outcome::Skipped(
+            Outcome::SkippedPrerequisite(
                 "fixture wasm not on disk. Build it with: `cargo component build -p \
                  wasmos-runtime-fixture-add --release`."
                     .to_string(),
@@ -964,7 +964,7 @@ async fn describe_day_round_trips_enum_char_u8_and_bool_primitives<R: Runtime>(
     let Some(path) = fixture_wasm_path() else {
         report.record(
             "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
-            Outcome::Skipped(
+            Outcome::SkippedPrerequisite(
                 "fixture wasm not on disk. Build it with: `cargo component build -p \
                  wasmos-runtime-fixture-add --release`."
                     .to_string(),
@@ -1116,7 +1116,7 @@ async fn mix_numeric_round_trips_remaining_integer_and_float_widths<R: Runtime>(
     let Some(path) = fixture_wasm_path() else {
         report.record(
             "cargo_component_fixture.mix_numeric_round_trips_remaining_integer_and_float_widths",
-            Outcome::Skipped(
+            Outcome::SkippedPrerequisite(
                 "fixture wasm not on disk. Build it with: `cargo component build -p \
                  wasmos-runtime-fixture-add --release`."
                     .to_string(),
@@ -1271,7 +1271,7 @@ async fn counter_resource_round_trips_construct_call_and_consume<R: Runtime>(
     let Some(path) = fixture_wasm_path() else {
         report.record(
             "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
-            Outcome::Skipped(
+            Outcome::SkippedPrerequisite(
                 "fixture wasm not on disk. Build it with: `cargo component build -p \
                  wasmos-runtime-fixture-add --release`."
                     .to_string(),
@@ -1598,7 +1598,7 @@ async fn drive_provider_round_trips_host_resource_via_hostimports<R: Runtime>(
     let Some(path) = fixture_wasm_path() else {
         report.record(
             "cargo_component_fixture.drive_provider_round_trips_host_resource_via_hostimports",
-            Outcome::Skipped(
+            Outcome::SkippedPrerequisite(
                 "runtime fixture wasm not on disk; build with `just build-runtime-fixture`"
                     .to_string(),
             ),
@@ -1608,7 +1608,7 @@ async fn drive_provider_round_trips_host_resource_via_hostimports<R: Runtime>(
     if !path.exists() {
         report.record(
             "cargo_component_fixture.drive_provider_round_trips_host_resource_via_hostimports",
-            Outcome::Skipped(format!(
+            Outcome::SkippedPrerequisite(format!(
                 "runtime fixture wasm missing at {}; build with `just build-runtime-fixture`",
                 path.display()
             )),

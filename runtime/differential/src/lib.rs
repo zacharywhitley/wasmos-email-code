@@ -213,12 +213,17 @@ pub fn diff_with(
                 if outcomes_equivalent(l, r) {
                     agreements += 1;
                 } else if mode == DiffMode::IntersectionOnly
-                    && (matches!(l, Outcome::Skipped(_))
-                        || matches!(r, Outcome::Skipped(_)))
+                    && (matches!(l, Outcome::Skipped(_) | Outcome::SkippedPrerequisite(_))
+                        || matches!(
+                            r,
+                            Outcome::Skipped(_) | Outcome::SkippedPrerequisite(_)
+                        ))
                 {
-                    // Under IntersectionOnly, either-side-Skipped is
-                    // agreement-by-inapplicability — the adapters
-                    // just have different capabilities.
+                    // Under IntersectionOnly, either-side-Skipped
+                    // (regression-relevant OR prerequisite-missing)
+                    // is agreement-by-inapplicability — the adapters
+                    // just have different capabilities or one workstation
+                    // hasn't built a fixture the other has.
                     agreements += 1;
                     excluded += 1;
                 } else {
@@ -276,12 +281,15 @@ pub fn diff_with(
 /// True when two outcomes are "the same" for differential purposes.
 /// Passed matches Passed. Failed matches Failed with the same message
 /// (differing messages are a diff). Skipped matches Skipped with the
-/// same message (differing reasons are a diff).
+/// same message (differing reasons are a diff). SkippedPrerequisite
+/// is treated symmetrically — two adapters both waiting on the same
+/// external fixture is not a divergence between them.
 fn outcomes_equivalent(l: &Outcome, r: &Outcome) -> bool {
     match (l, r) {
         (Outcome::Passed, Outcome::Passed) => true,
         (Outcome::Failed(lm), Outcome::Failed(rm)) => lm == rm,
         (Outcome::Skipped(lm), Outcome::Skipped(rm)) => lm == rm,
+        (Outcome::SkippedPrerequisite(lm), Outcome::SkippedPrerequisite(rm)) => lm == rm,
         _ => false,
     }
 }

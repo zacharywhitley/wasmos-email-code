@@ -78,3 +78,45 @@ fn display_renders_adapter_identity_and_check_rows() {
     assert!(rendered.contains("PASS  a"), "{rendered}");
     assert!(rendered.contains("FAIL  b — nope"), "{rendered}");
 }
+
+#[test]
+fn prerequisite_skip_counts_separately_from_regression_skip() {
+    // The suite-health skip-ratio guard in adapter conformance
+    // tests reads `skipped_count()` — it must count ONLY the
+    // regression-relevant skips (capability declaration gone,
+    // setup failed) so a missing fixture wasm doesn't trip it.
+    // Prerequisite skips still show in the report + still count
+    // as "not passed" at suite-level, just not against the
+    // regression guard.
+    let mut report = ConformanceReport::new(fake_metadata());
+    report.record("a", Outcome::Passed);
+    report.record(
+        "b",
+        Outcome::Skipped("capability foo not declared".to_string()),
+    );
+    report.record(
+        "c",
+        Outcome::SkippedPrerequisite("fixture wasm not built".to_string()),
+    );
+
+    assert_eq!(report.passed_count(), 1);
+    assert_eq!(report.failed_count(), 0);
+    // Only the regression-relevant skip.
+    assert_eq!(report.skipped_count(), 1);
+    // Only the prerequisite-missing skip.
+    assert_eq!(report.skipped_prerequisite_count(), 1);
+    // Either kind is a coverage gap → suite is not "all passed".
+    assert!(!report.all_passed());
+
+    let rendered = format!("{report}");
+    // Both skip categories surface in Display — the star suffix
+    // on SKIP* is the operator-visible marker distinguishing
+    // prerequisite skips from regression skips.
+    assert!(rendered.contains("SKIP  b —"), "{rendered}");
+    assert!(rendered.contains("SKIP* c —"), "{rendered}");
+    // The summary line names both counts.
+    assert!(
+        rendered.contains("Skipped: 1  Skipped(prereq): 1"),
+        "{rendered}",
+    );
+}

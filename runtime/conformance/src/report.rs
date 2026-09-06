@@ -20,12 +20,21 @@ pub enum Outcome {
     /// The check ran and observed unexpected behaviour. Carries a
     /// human-readable message.
     Failed(String),
-    /// The check could not run because a prerequisite failed —
-    /// typically a `compile_component` failure inside the check
-    /// setup. Carries a message. Skipped checks do NOT fail the
-    /// suite but ARE surfaced in the report so the operator knows
-    /// coverage was incomplete.
+    /// Skipped because a REGRESSION-relevant precondition failed:
+    /// the runtime doesn't declare a capability the check needs,
+    /// a `compile_component` inside the check setup blew up, etc.
+    /// These count against the suite-health skip-ratio guard —
+    /// a spike here usually means a capability declaration got
+    /// dropped or a runtime primitive regressed.
     Skipped(String),
+    /// Skipped because an EXTERNAL prerequisite isn't in place:
+    /// typically a fixture wasm that must be built out-of-band via
+    /// `cargo component build -p <fixture>` or a `just` recipe.
+    /// Not a regression signal — the code is fine, the workstation
+    /// or CI just hasn't run the fixture build yet. Reported so
+    /// coverage gaps are visible, but the suite-health skip-ratio
+    /// guard does NOT count these.
+    SkippedPrerequisite(String),
 }
 
 impl Outcome {
@@ -83,18 +92,36 @@ impl ConformanceReport {
         self.checks.iter().filter(|c| matches!(c.outcome, Outcome::Failed(_))).count()
     }
 
-    /// Count of checks that were skipped.
+    /// Count of checks skipped for a REGRESSION-relevant reason
+    /// (missing capability, setup failure, etc.). Excludes
+    /// environmental skips — the skip-ratio guard in adapter
+    /// conformance tests reads this to catch declaration
+    /// regressions without tripping on a missing fixture wasm.
     pub fn skipped_count(&self) -> usize {
         self.checks.iter().filter(|c| matches!(c.outcome, Outcome::Skipped(_))).count()
     }
 
-    /// The suite-level pass verdict: every check passed AND nothing
-    /// was skipped. A skipped check is treated as a failure at
-    /// suite level even though it doesn't emit a per-check failure
-    /// — silent coverage-drop is a bigger risk than a loud test
-    /// failure.
+    /// Count of checks skipped because an external prerequisite
+    /// wasn't in place (fixture wasm not built, `just` recipe not
+    /// run). Reported for coverage visibility but not counted as
+    /// a suite-health regression.
+    pub fn skipped_prerequisite_count(&self) -> usize {
+        self.checks
+            .iter()
+            .filter(|c| matches!(c.outcome, Outcome::SkippedPrerequisite(_)))
+            .count()
+    }
+
+    /// The suite-level pass verdict: every check passed AND
+    /// nothing was skipped in EITHER category. A skipped check —
+    /// regression-relevant or prerequisite-missing — is treated
+    /// as a failure at suite level even though it doesn't emit a
+    /// per-check failure; silent coverage-drop is a bigger risk
+    /// than a loud test failure.
     pub fn all_passed(&self) -> bool {
-        self.failed_count() == 0 && self.skipped_count() == 0
+        self.failed_count() == 0
+            && self.skipped_count() == 0
+            && self.skipped_prerequisite_count() == 0
     }
 
     /// Iterator over the failed checks. Useful for CI to print only
@@ -113,11 +140,12 @@ impl fmt::Display for ConformanceReport {
         writeln!(f)?;
         writeln!(
             f,
-            "Total: {}  Passed: {}  Failed: {}  Skipped: {}",
+            "Total: {}  Passed: {}  Failed: {}  Skipped: {}  Skipped(prereq): {}",
             self.checks.len(),
             self.passed_count(),
             self.failed_count(),
-            self.skipped_count()
+            self.skipped_count(),
+            self.skipped_prerequisite_count(),
         )?;
         writeln!(f)?;
         for check in &self.checks {
@@ -125,6 +153,9 @@ impl fmt::Display for ConformanceReport {
                 Outcome::Passed => writeln!(f, "  PASS  {}", check.name)?,
                 Outcome::Failed(msg) => writeln!(f, "  FAIL  {} — {}", check.name, msg)?,
                 Outcome::Skipped(msg) => writeln!(f, "  SKIP  {} — {}", check.name, msg)?,
+                Outcome::SkippedPrerequisite(msg) => {
+                    writeln!(f, "  SKIP* {} — {}", check.name, msg)?
+                }
             }
         }
         Ok(())
