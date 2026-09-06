@@ -1,0 +1,51 @@
+# wasmos-compose-guest — ergonomic Rust wrapper around the
+# wit-bindgen-generated `sys:compose/plan@1.0.0` +
+# `sys:compose/emit@1.0.0` import stubs.
+#
+# Consumed as a plain rlib by downstream `wasm32-wasip2` cdylibs
+# that want to call `compose(&plan)` without maintaining their own
+# `wit_bindgen::generate!` call, WIT dep tree, or type mirror.
+#
+# # Not a cdylib
+#
+# Unlike `wasmos-chronos-guest` (a `cdylib` that ships as a whole
+# compose-able component), this crate is `rlib`-only. Downstream
+# cdylibs link it in; the runtime satisfier that services
+# `sys:compose/emit` lives on the host side (see the sibling
+# `wasmos-compose-host` crate).
+#
+# # No workspace isolation needed
+#
+# All wit-bindgen expansion is gated behind `#[cfg(target_arch =
+# "wasm32")]` in `src/lib.rs`, so on the native host workspace
+# walk this crate compiles to an empty rlib — no wasm ABI, no
+# host-target-only externs. Same shape `wasmos-chronos` uses for
+# its `store_sqlite_wit` module.
+[package]
+name = "wasmos-compose-guest"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = """
+Ergonomic Rust wrapper around the `sys:compose/plan@1.0.0` +
+`sys:compose/emit@1.0.0` wit-bindgen imports for downstream
+wasm32-wasip2 cdylib guests. Owns the `wit_bindgen::generate!`
+call and its WIT dep tree so consumers can just call
+`wasmos_compose_guest::compose(&plan)`. Empty rlib on native.
+"""
+
+[lib]
+crate-type = ["rlib"]
+
+# `wit-bindgen` is only meaningful on `wasm32-*` targets — the
+# generated `#[link(wasm_import_module = ...)]` externs have no
+# lowering on native. The `#[cfg(target_arch = "wasm32")]` module
+# in `src/lib.rs` is the sole caller of `wit_bindgen::generate!`,
+# so keep the dep gated to the same target — a native workspace
+# build then skips the wit-bindgen dep resolution entirely.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen    = { workspace = true, features = ["macros"] }
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
+
+[lints]
+workspace = true

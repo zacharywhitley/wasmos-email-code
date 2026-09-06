@@ -1,0 +1,26 @@
+// Wrapper world for the `wasmos-compose-guest` helper rlib.
+//
+// A downstream wasm32-wasip2 cdylib that depends on this crate ends
+// up linking two wit-bindgen expansions: this crate's own (below) and
+// whatever the downstream declares. The wasm linker deduplicates
+// matching `wasm_import_module` externs, so co-existing generations
+// of the same imports resolve to one shared set of extern
+// declarations — same pattern the `wasmos-chronos::store_sqlite_wit`
+// module documents for `sqlink:wasm/high-level` sharing the WIT with
+// the `wasmos-chronos-guest` cdylib that consumes it.
+//
+// The world imports the two interfaces this crate wraps:
+//
+// - `sys:compose/plan@1.0.0` — the plan-v1 record + serialize /
+//   deserialize / validate / compute-digest.
+// - `sys:compose/emit@1.0.0` — compose / get-artifact / check-cache
+//   over an already-built plan.
+//
+// `types.wit` is a transitive dep of both and pulls in automatically
+// via `generate_all` in `src/lib.rs`.
+package wasmos:compose-guest@0.1.0;
+
+world compose-guest {
+    import sys:compose/plan@1.0.0;
+    import sys:compose/emit@1.0.0;
+}

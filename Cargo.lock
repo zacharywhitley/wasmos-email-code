@@ -6161,6 +6161,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-compose-guest"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen 0.44.0",
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "wasmos-compose-host"
 version = "0.1.0"
 dependencies = [
