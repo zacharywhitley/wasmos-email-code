@@ -706,6 +706,9 @@ impl<E: HostEngine> Runtime<E> {
                 // mismatch between the interface's declared func type
                 // and the ImportedFunc's stored one surfaces there
                 // rather than needing a duplicated shape check here.
+                let _shim_local_err = shim_inst
+                    .imported_func_handle_opts_and_err(projected_name)
+                    .and_then(|(_, _, _, e)| e);
                 if let Some((handle, shim_func_ty, shim_outer_opts)) =
                     shim_inst.imported_func_handle_and_opts(projected_name)
                 {
@@ -859,8 +862,10 @@ impl<E: HostEngine> Runtime<E> {
                                                      lower shape. Wall 7's lift-to-lower \
                                                      adapter synthesizer refused this shape: \
                                                      {adapter_err:?}. \
-                                                     shim_stored_ft={shim_func_ty:?}",
+                                                     shim_stored_ft={shim_func_ty:?} \
+                                                     shim_local_err={shim_local_err:?}",
                                                     expected_ty = expected_sig.core_ty,
+                                                    shim_local_err = _shim_local_err,
                                                 )));
                                             }
                                         }

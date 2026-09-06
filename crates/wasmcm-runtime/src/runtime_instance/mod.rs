@@ -556,6 +556,32 @@ impl RuntimeInstance {
         }
     }
 
+    /// Companion to [`Self::imported_func_handle_and_opts`] that also
+    /// surfaces the swallowed `resolve_canon_opts` diagnostic string
+    /// when `canon_opts` is `None`. Used by Wall 7's synth-refuse path
+    /// to give callers an actionable "WHY did canon opts fail to
+    /// resolve" message instead of the opaque "didn't populate the arm"
+    /// note the pre-Wall-11 wire emitted.
+    pub(crate) fn imported_func_handle_opts_and_err(
+        &self,
+        name: &str,
+    ) -> Option<(
+        FuncHandle,
+        FuncType,
+        Option<ResolvedCanonOpts>,
+        Option<alloc::string::String>,
+    )> {
+        match &self.exports.get(name)?.kind {
+            ExportBindingKind::ImportedFunc(b) => Some((
+                b.handle,
+                b.func_ty.clone(),
+                b.local.as_ref().map(|l| l.canon_opts),
+                b.local_err.clone(),
+            )),
+            _ => None,
+        }
+    }
+
     /// The parsed component this instance was built from.
     #[must_use]
     pub fn component(&self) -> &Component {
