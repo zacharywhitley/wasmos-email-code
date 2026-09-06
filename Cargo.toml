@@ -7,6 +7,7 @@ members = [
     "crates/wasmcm-ir",
     "crates/wasmcm-linker",
     "crates/wasmcm-canonical",
+    "crates/wasmcm-value-codec",
     "crates/wasmcm-adapter-gen",
     "crates/wasmcm-resources",
     "crates/wasmcm-runtime",
@@ -62,6 +63,7 @@ wasmcm-parser    = { path = "crates/wasmcm-parser",    version = "0.0.1" }
 wasmcm-validator = { path = "crates/wasmcm-validator", version = "0.0.1" }
 wasmcm-linker    = { path = "crates/wasmcm-linker",    version = "0.0.1" }
 wasmcm-canonical = { path = "crates/wasmcm-canonical", version = "0.0.1" }
+wasmcm-value-codec = { path = "crates/wasmcm-value-codec", version = "0.0.1" }
 wasmcm-adapter-gen = { path = "crates/wasmcm-adapter-gen", version = "0.0.1" }
 # ADR-016 proxy injector split out of hosts/wamr-cm so consumer
 # build.rs scripts can use it without pulling wamr-sys / cmake /

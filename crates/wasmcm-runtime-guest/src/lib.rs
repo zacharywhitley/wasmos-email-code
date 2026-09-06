@@ -65,7 +65,14 @@
 extern crate alloc;
 
 pub mod allocator;
-pub mod codec;
+// Codec moved to the standalone `wasmcm-value-codec` crate (2026-09-06)
+// so native embedders (adapter-wasmtime, compose-dynlink-adapter,
+// other wasmos runtime guests) can lift/lower structured values
+// through the wasmos:runtime `v-canonical` channel using the same
+// wire format the runtime-guest consumes at export dispatch time.
+// Re-exported at the old path for consumers already importing
+// `wasmcm_runtime_guest::codec`.
+pub use wasmcm_value_codec::codec;
 pub mod diag;
 pub mod dispatch;
 pub mod exports;

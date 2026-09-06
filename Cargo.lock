@@ -2855,6 +2855,7 @@ dependencies = [
  "wasmcm-runtime",
  "wasmcm-tools-core",
  "wasmcm-validator",
+ "wasmcm-value-codec",
  "wit-bindgen 0.36.0",
  "wit-parser 0.254.0",
 ]
@@ -2909,6 +2910,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmcm-value-codec"
+version = "0.0.1"
+dependencies = [
+ "wasmcm-canonical",
+]
+
+[[package]]
 name = "wasmcm-wamr-proxy"
 version = "0.0.1"
 dependencies = [
@@ -2945,6 +2953,9 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bytes",
+ "http",
+ "http-body",
+ "http-body-util",
  "tokio",
  "wasmos-runtime-api",
  "wasmtime",

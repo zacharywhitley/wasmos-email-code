@@ -13,6 +13,12 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 wasmcm-host-api  = { workspace = true }
 wasmcm-canonical = { workspace = true }
+# Codec extracted here 2026-09-06 so native embedders (adapter-wasmtime,
+# compose-dynlink-adapter) can round-trip the same wire format. The
+# `pub use wasmcm_value_codec as codec;` in lib.rs keeps
+# `wasmcm_runtime_guest::codec::*` resolving unchanged for existing
+# consumers.
+wasmcm-value-codec = { workspace = true }
 wasmcm-ir        = { workspace = true }
 wasmcm-parser    = { workspace = true }
 wasmcm-validator = { workspace = true }
