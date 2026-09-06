@@ -2362,6 +2362,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-demo-compose-via-wrapper"
+version = "0.1.0"
+dependencies = [
+ "wasmos-compose-guest",
+ "wasmparser 0.253.0",
+ "wit-bindgen 0.44.0",
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "guest-demo-jit-loader"
 version = "0.1.0"
 dependencies = [

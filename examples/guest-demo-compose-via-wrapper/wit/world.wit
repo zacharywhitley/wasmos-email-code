@@ -1,0 +1,34 @@
+package guest:demo-compose-via-wrapper;
+
+/// Downstream `wasm32-wasip2` cdylib that consumes
+/// `wasmos-compose-guest` as an rlib and drives the composer
+/// through its ergonomic Rust API — the follow-up to the
+/// `guest-demo-compose-consumer` example (which hand-writes the
+/// wit-bindgen call).
+///
+/// The world imports the two sys:compose interfaces the fixture
+/// touches. The fixture's own `wit_bindgen::generate!` expansion
+/// emits its own extern decls for these imports; the wrapper
+/// rlib's expansion emits matching extern decls. The wasm linker
+/// deduplicates them at link time — see
+/// `crates/wasmos-compose-guest/src/lib.rs` module docs for the
+/// coexistence rationale.
+///
+/// Sole export: `run() -> s32`. Returns:
+///
+///   * The composed-artifact digest length on success — 32 for
+///     SHA-256, proving the round-trip through the wrapper's
+///     `compose(&plan)` wrote a real digest back through the
+///     host-side satisfier.
+///   * `-1`  wrapper's `compute_digest` returned an error.
+///   * `-2`  `check_cache` returned Some on an initially-empty
+///     cache — same emit-key leak sentinel the sibling
+///     `guest-demo-compose-consumer` uses.
+///   * `-3`  wrapper's `compose` returned an error. The composed
+///     digest is unavailable in this case.
+world demo-compose-via-wrapper {
+    import sys:compose/plan@1.0.0;
+    import sys:compose/emit@1.0.0;
+
+    export run: func() -> s32;
+}

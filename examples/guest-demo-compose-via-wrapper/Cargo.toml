@@ -1,0 +1,75 @@
+# guest-demo-compose-via-wrapper — downstream cdylib fixture
+# consuming `wasmos-compose-guest`.
+#
+# The follow-up to `guest-demo-compose-consumer`. That example
+# hand-writes the `wit_bindgen::generate!` call; this one
+# depends on the `wasmos-compose-guest` rlib and drives the
+# composer via `wasmos_compose_guest::compose(&plan)` — the
+# whole point of the wrapper.
+#
+# # Native build
+#
+# The whole implementation is `#[cfg(target_arch = "wasm32")]`,
+# so `cargo build -p guest-demo-compose-via-wrapper` on the
+# host produces an empty cdylib and the native workspace walk
+# (`cargo check --workspace`) compiles the crate without
+# invoking wit-bindgen or asking for a wasm target.
+#
+# # Wasm build
+#
+# `cargo build --target wasm32-wasip2 -p
+# guest-demo-compose-via-wrapper` emits a wasm32-wasip2 cdylib
+# whose two sys:compose imports resolve against any host that
+# installs `wasmos-compose-host` (or any other satisfier of the
+# `sys:compose/plan@1.0.0` + `sys:compose/emit@1.0.0`
+# interfaces). Wrap the produced core module with `wasm-tools
+# component new` to lift it into a component-model artifact.
+[package]
+name = "guest-demo-compose-via-wrapper"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = """
+Downstream wasm32-wasip2 cdylib fixture consuming the
+`wasmos-compose-guest` rlib. Exports `run() -> s32` which builds
+a minimal plan-v1 via `empty_plan`, calls `check_cache` +
+`compute_digest` + `compose` through the wrapper API, and
+returns the composed-artifact digest length on success (32 for
+SHA-256). The point is to prove the wrapper's two-expansion
+coexistence pattern works when a real consumer's own
+wit_bindgen::generate! expands alongside the wrapper's.
+"""
+
+[lib]
+# `rlib` first so the native workspace walk sees a library
+# artifact rather than a cdylib whose native emission is
+# meaningless. On the wasm32-wasip2 target the `cdylib` output
+# is what `wasm-tools component new` wraps.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The whole point of this fixture — depend on the ergonomic
+# wrapper rlib and call its API, rather than expanding
+# wit-bindgen for `sys:compose/*` inline.
+wasmos-compose-guest = { path = "../../crates/wasmos-compose-guest" }
+
+# `wit-bindgen` is only used for the fixture's own OUTER world
+# (its exported `run` function). Gated to the same target as
+# the wrapper crate, so a native workspace walk skips the dep
+# resolution entirely — same shape `wasmos-chronos` uses.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen    = { workspace = true, features = ["macros"] }
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
+
+[dev-dependencies]
+# Component-model parser used by the imports smoke test in
+# `tests/fixture_shape.rs` — parses the built cdylib artifact
+# and asserts the two sys:compose imports both appear at the
+# outer component boundary (proof the wrapper's expansion and
+# the fixture's own expansion coexisted correctly under
+# wasm-linker de-dup).
+wasmparser = { workspace = true }
+
+[lints]
+workspace = true
