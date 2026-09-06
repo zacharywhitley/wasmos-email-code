@@ -74,6 +74,68 @@ pub use plan_handler::{
     PolicyWire, ResourceLimitsWire, SecretBindingWire, PLAN_INTERFACE_NAME,
 };
 
+/// Install the full `sys:compose@1.0.0` surface — both
+/// [`HostSysComposePlan`] and [`HostSysComposeEmit`] — on
+/// `imports` in one call. Consumers wiring a wasmos-runtime
+/// host that expects to satisfy both interfaces at once
+/// (typical shape for anything consuming the sibling
+/// `wasmos-compose-guest` rlib) call this instead of chaining
+/// two separate `install_on`s.
+///
+/// The two handlers register under their own interface names
+/// (`sys:compose/plan@1.0.0` and `sys:compose/emit@1.0.0`); the
+/// caller-supplied `blobs` + `cache` back the emit handler's
+/// composer / artifact-store seams. The plan handler is
+/// stateless.
+///
+/// # Use
+///
+/// ```ignore
+/// use wasmos_compose_host::{install_full_sys_compose_surface, InMemoryArtifactCache};
+/// use wasmos_runtime_api::HostImports;
+/// use std::collections::HashMap;
+///
+/// let blobs: HashMap<Vec<u8>, Vec<u8>> = /* digest → bytes */ HashMap::new();
+/// let imports = install_full_sys_compose_surface(
+///     HostImports::new(),
+///     blobs,
+///     InMemoryArtifactCache::default(),
+/// );
+/// ```
+#[must_use]
+pub fn install_full_sys_compose_surface(
+    imports: HostImports,
+    blobs: impl BlobProvider + Send + Sync + 'static,
+    cache: impl ArtifactCache + 'static,
+) -> HostImports {
+    let imports = HostSysComposePlan::new().install_on(imports);
+    HostSysComposeEmit::new(blobs, cache).install_on(imports)
+}
+
+/// Ergonomic shortcut over [`install_full_sys_compose_surface`]
+/// that uses [`InMemoryArtifactCache`] for the artifact stash.
+/// Common shape for tests, smoke rigs, and any host that
+/// doesn't want to persist composed artifacts across
+/// invocations.
+///
+/// # Use
+///
+/// ```ignore
+/// use wasmos_compose_host::install_sys_compose_with_defaults;
+/// use wasmos_runtime_api::HostImports;
+/// use std::collections::HashMap;
+///
+/// let blobs: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+/// let imports = install_sys_compose_with_defaults(HostImports::new(), blobs);
+/// ```
+#[must_use]
+pub fn install_sys_compose_with_defaults(
+    imports: HostImports,
+    blobs: impl BlobProvider + Send + Sync + 'static,
+) -> HostImports {
+    install_full_sys_compose_surface(imports, blobs, InMemoryArtifactCache::default())
+}
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -496,6 +558,85 @@ mod tests {
             imports.get(INTERFACE_NAME).is_some(),
             "handler should register under {INTERFACE_NAME}"
         );
+    }
+
+    #[test]
+    fn install_full_sys_compose_surface_registers_both_interfaces() {
+        // The one-call bundler must register BOTH sys:compose
+        // interfaces the guest wrapper (`wasmos-compose-guest`)
+        // imports. Anything less means a caller wiring the
+        // helper still has to remember to install the other
+        // handler manually — defeats the point of the bundler.
+        let blobs: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+        let imports = super::install_full_sys_compose_surface(
+            HostImports::new(),
+            blobs,
+            InMemoryArtifactCache::default(),
+        );
+        assert!(
+            imports.get(INTERFACE_NAME).is_some(),
+            "sys:compose/emit@1.0.0 should be registered"
+        );
+        assert!(
+            imports.get(super::PLAN_INTERFACE_NAME).is_some(),
+            "sys:compose/plan@1.0.0 should be registered"
+        );
+        assert_eq!(
+            imports.len(),
+            2,
+            "no incidental extras — exactly the two sys:compose interfaces"
+        );
+    }
+
+    #[test]
+    fn install_full_sys_compose_surface_chains_onto_existing_imports() {
+        // Bundler must PRESERVE previously-registered interfaces
+        // rather than clobber them — the caller might have wired
+        // ambient handlers (wasi-adjacent, wasmos-native) before
+        // reaching for the compose surface.
+        //
+        // Register a marker under an unrelated interface name,
+        // then run the bundler, and assert the marker survives.
+        struct Marker;
+        impl wasmos_runtime_api::SyncHostCall for Marker {
+            fn call(
+                &self,
+                _ctx: &mut HostCallContext<'_>,
+                _method: &str,
+                _args: Vec<Value>,
+            ) -> RuntimeResult<Vec<Value>> {
+                Ok(vec![])
+            }
+        }
+        let base = HostImports::new().register_sync("example:marker/iface", Marker);
+        let blobs: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+        let imports = super::install_full_sys_compose_surface(
+            base,
+            blobs,
+            InMemoryArtifactCache::default(),
+        );
+        assert!(
+            imports.get("example:marker/iface").is_some(),
+            "pre-existing registration must survive the bundler"
+        );
+        assert!(imports.get(INTERFACE_NAME).is_some());
+        assert!(imports.get(super::PLAN_INTERFACE_NAME).is_some());
+    }
+
+    #[test]
+    fn install_sys_compose_with_defaults_uses_in_memory_cache() {
+        // The convenience wrapper drops the explicit
+        // `InMemoryArtifactCache` from the call site. The
+        // registered-interfaces observable is identical to the
+        // full bundler; the cache backing is a private
+        // implementation detail we can't inspect directly here,
+        // but the shape check is the useful guard against
+        // accidental interface omission.
+        let blobs: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+        let imports = super::install_sys_compose_with_defaults(HostImports::new(), blobs);
+        assert!(imports.get(INTERFACE_NAME).is_some());
+        assert!(imports.get(super::PLAN_INTERFACE_NAME).is_some());
+        assert_eq!(imports.len(), 2);
     }
 
     // ── Error mapping ──

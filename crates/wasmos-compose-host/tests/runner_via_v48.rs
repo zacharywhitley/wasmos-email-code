@@ -78,7 +78,7 @@
 use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
-use wasmos_compose_host::{HostSysComposeEmit, HostSysComposePlan, InMemoryArtifactCache};
+use wasmos_compose_host::install_full_sys_compose_surface;
 use wasmos_runtime_api::wasi::WasiEnvironment;
 use wasmos_runtime_api::{
     ComponentSource, ExecutionContext, HostImports, Runtime, RuntimeConfig, Value,
@@ -141,10 +141,11 @@ async fn fixture_instantiates_and_runs_under_v48_with_compose_host_installed() {
     // returns `-3` — the last open gap this slice documents in
     // its module header.
     let blobs: std::collections::HashMap<Vec<u8>, Vec<u8>> = std::collections::HashMap::new();
-    let cache = InMemoryArtifactCache::default();
-    let imports = HostSysComposePlan::new()
-        .install_on(HostImports::new());
-    let imports = HostSysComposeEmit::new(blobs, cache).install_on(imports);
+    let imports = install_full_sys_compose_surface(
+        HostImports::new(),
+        blobs,
+        wasmos_compose_host::InMemoryArtifactCache::default(),
+    );
 
     let mut instance = runtime
         .instantiate(
@@ -254,9 +255,11 @@ async fn fixture_composes_end_to_end_when_blob_store_carries_root() {
         .await
         .expect("compile fixture");
 
-    let cache = InMemoryArtifactCache::default();
-    let imports = HostSysComposePlan::new().install_on(HostImports::new());
-    let imports = HostSysComposeEmit::new(blobs, cache).install_on(imports);
+    let imports = install_full_sys_compose_surface(
+        HostImports::new(),
+        blobs,
+        wasmos_compose_host::InMemoryArtifactCache::default(),
+    );
 
     // Pass the target digest to the fixture via WASI env. The
     // fixture reads `COMPOSE_ROOT_DIGEST` in `run()` and slots
