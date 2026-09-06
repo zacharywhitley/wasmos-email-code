@@ -1,0 +1,73 @@
+package adapter:compose-dynlink@0.1.0;
+
+/// compose:dynlink/linker adapter — implements the WCO
+/// runtime-linking contract on top of the portable `wasmos:runtime`
+/// frontend + one-shot `host:bootstrap` artifact handoff.
+///
+/// Positioning: any wasm guest can import `compose:dynlink/linker`
+/// and resolve providers by id / digest without knowing whether the
+/// underlying runtime is wasmtime, WAMR, or a JS engine. This
+/// adapter is what turns those linker calls into real
+/// `wasmos:runtime/component-model` instantiations plus artifact
+/// lookups against the embedder's bootstrap surface.
+///
+/// ## Provider lookup
+///
+/// - `resolve-by-id(name)` → `bootstrap.list-artifacts` filtered by
+///   `role == "compose-dynlink-provider"` and `name == <arg>` →
+///   `bootstrap.get-artifact(name)` → runtime `component.from-bytes`
+///   + `instance.from-component`.
+/// - `resolve-by-digest(digest)` → same shape but matched by
+///   `artifact-descriptor.digest`.
+///
+/// Instances are cached per digest (Mutex<BTreeMap>) so repeat
+/// resolves of the same provider — via either resolve function —
+/// share one wasm store. Provider-side session caches (e.g. v0.3
+/// classifier providers keyed by model digest) survive across
+/// resolves this way.
+///
+/// ## Invoke gap
+///
+/// `compose:dynlink/endpoint#handle` returns
+/// `result<list<u8>, sys:compose/types.error>` — a variant. The
+/// portable `wasmos:runtime` value channel today (`v-i32`,
+/// `v-string`, `v-bytes`, `v-null`) can't carry variants or records,
+/// so a guest-side `err(...)` return can't round-trip through this
+/// adapter losslessly. This adapter:
+///
+///   - Passes `(method, payload)` as `[v-string, v-bytes]`.
+///   - Reads a single `v-bytes` from the returned list on success.
+///   - Maps any other returned shape or a wasmos-side runtime error
+///     to `error-code::internal-error` with a message noting the
+///     limitation.
+///
+/// A follow-on that extends `wasmos:runtime/types.value` with a
+/// variant arm (or a companion typed-invoke primitive) closes this.
+/// Until then, callers should treat guest-side errors as opaque:
+/// the boundary tells them "verify failed"; the reason string is
+/// lost.
+///
+/// ## Trust
+///
+/// This adapter does NOT enforce a trust policy on providers — it
+/// resolves whatever bootstrap gives it. A caller that wants
+/// signed-manifest / trust-verifier semantics wires the
+/// `trust-verifier` compose:dynlink provider (see
+/// `crates/trust-verifier/`) upstream of `resolve-by-*` in its own
+/// application code. The adapter stays policy-neutral.
+world adapter {
+    // === Consumed from the host beneath us ===
+    // Compiled providers are handed off by the embedder as bootstrap
+    // artifacts (name-indexed byte lists with role/digest metadata).
+    import host:bootstrap/bootstrap@0.1.0;
+    // Portable runtime — instantiate + invoke providers via any
+    // wasmos:runtime backend (wasmtime, WAMR, browser, ...).
+    import wasmos:runtime/core@0.3.0;
+    import wasmos:runtime/component-model@0.3.0;
+    import wasmos:runtime/types@0.3.0;
+    // sys:compose/types is the shared error shape the linker exports.
+    import sys:compose/types@1.0.0;
+
+    // === Provided to the portable control plane / guests above us ===
+    export compose:dynlink/linker@0.1.0;
+}

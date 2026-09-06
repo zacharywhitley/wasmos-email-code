@@ -1,0 +1,48 @@
+[package]
+name = "compose-dynlink-adapter"
+version = "0.1.0"
+edition = "2024"
+description = "WCO compose:dynlink/linker adapter — resolves providers via host:bootstrap artifacts + instantiates them through wasmos:runtime/component-model. Bytes-in / bytes-out invoke via wasmos:runtime's value channel; guest-side variant returns get flattened (documented limitation)."
+
+[dependencies]
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+# ADR 0001 (Decided #3) — provider-manifest is static metadata carried
+# by the artefact. Documents what this adapter contributes to the
+# portable runtime frontend.
+#
+# compose-dynlink-adapter is a Layer-2 capability on top of
+# wasmos:runtime/component-model — any runtime backend that satisfies
+# component-model (adapter-wasmtime, adapter-wamr once its host binding
+# lands) can host this adapter unchanged.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "compose-dynlink-adapter"
+requires = [
+    "wasm:mvp",
+    "wasmos:runtime/component-model",
+    "host:bootstrap",
+]
+provides = [
+    "compose:dynlink/linker",
+]
+priority = 100
+
+[package.metadata.component]
+package = "adapter:compose-dynlink"
+
+[package.metadata.component.target]
+path = "wit"
+
+[package.metadata.component.target.dependencies]
+"wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }
+"host:bootstrap" = { path = "../../wit/deps/bootstrap" }
+"sys:compose"   = { path = "../../wit/deps/sys-compose" }
+"compose:dynlink" = { path = "../../wit/deps/compose-dynlink" }
+"tegmentum:common" = { path = "../../wit/deps/tegmentum-common" }
+
+[lints]
+workspace = true

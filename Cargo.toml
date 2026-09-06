@@ -248,7 +248,9 @@ exclude = [
     # (bindings.rs / src/) linger on disk. Excluded here to unblock
     # `cargo` metadata loading. Remove entry when the dir is either
     # restored (add Cargo.toml back) or fully cleaned up.
-    "crates/compose-dynlink-adapter",
+    #
+    # `crates/compose-dynlink-adapter` restored 2026-09-06 — see
+    # its Cargo.toml + world.wit + src/lib.rs; no longer excluded.
     "crates/controller-allow-all",
     "examples/guest-demo-embedder-info",
     "examples/guest-demo-seed",
