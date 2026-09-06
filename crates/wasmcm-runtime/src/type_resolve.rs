@@ -468,10 +468,58 @@ pub(crate) fn project_instance_body_type_export_inlined_inner(
     wanted_name: wasmcm_ir::StringId,
     visited: &mut BTreeSet<(u32, wasmcm_ir::StringId)>,
 ) -> Option<TypeDef> {
-    // Resolve the instance's declared body via its top-level import.
+    // 2026-09-06 fuse-hosttest / wasmos-compose closure — handle the
+    // `Alias::InstanceExport { sort: Type }` case where the instance
+    // comes from an INLINE nested-component instantiation (its origin
+    // is `Origin::Definition(k)` indexing into
+    // `component.component_instances`) rather than an outer-declared
+    // import. wasmos_compose-emitted bundles express
+    // `wasmos:buffer/types@0.1.0` as an inline `(component ...)`
+    // followed by `(instance (;N;) (instantiate M))` + alias-exports;
+    // without this arm the walker returned None and Wall 7 refused
+    // the composed `[method]buffer.seal` shim with the misleading
+    // "outside the type space" diagnostic (see the enriched Wall 7
+    // refuse message in canon_lower.rs). Short-circuits into the
+    // nested component's own type space (or the outer's, for the
+    // `InlineExports` bag-of-exports flavour) — the fall-through
+    // materialisation below the outer let-binding is bypassed
+    // because the definition-side path has no cross-scope Ref
+    // rewriting to do.
     let inst_entry = component.instances_by_idx.get(instance_ord as usize)?;
+    let _ = visited; // Reserved for a future cross-scope Ref-rewrite pass on the definition path.
     let import_ordinal = match inst_entry.origin {
         Origin::Import(k) => k,
+        Origin::Definition(k) => {
+            let ci = component.component_instances.get(k as usize)?;
+            match ci {
+                wasmcm_ir::ComponentInstance::Instantiate {
+                    component: nested_ord,
+                    ..
+                } => {
+                    let nested = component.components.get(nested_ord.0 as usize)?;
+                    let wanted_str = component.strings.get(wanted_name)?;
+                    for exp in nested.exports.iter() {
+                        if exp.name.name.as_ref() == wanted_str {
+                            if let wasmcm_ir::SortIdx::Type(tidx) = exp.target {
+                                return resolve_type_def(nested, tidx).cloned();
+                            }
+                        }
+                    }
+                    return None;
+                }
+                wasmcm_ir::ComponentInstance::InlineExports(exports) => {
+                    let wanted_str = component.strings.get(wanted_name)?;
+                    for exp in exports.iter() {
+                        if exp.name.name.as_ref() == wanted_str {
+                            if let wasmcm_ir::SortIdx::Type(tidx) = exp.target {
+                                return resolve_type_def(component, tidx).cloned();
+                            }
+                        }
+                    }
+                    return None;
+                }
+            }
+        }
         _ => return None,
     };
     let imp = component.imports.get(import_ordinal as usize)?;
