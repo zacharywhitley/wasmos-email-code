@@ -668,3 +668,12 @@ dev-node-nanos: build-node
 # kernel work.
 check-nanos-platform:
     cargo check -p wasmos-platform-nanos
+
+# compose-dynlink adapter compose-verify smoke — proves the wac plug
+# graph closes cleanly, guest + adapter → composed .wasm with
+# expected residual imports and preserved run() export. Does NOT
+# execute the composed .wasm end-to-end; see
+# tests/e2e-compose-dynlink/README.md §Follow-ons for the two runtime-
+# harness paths that would close that loop.
+verify-compose-dynlink-adapter:
+    bash tests/e2e-compose-dynlink/verify-compose.sh

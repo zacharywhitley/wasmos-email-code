@@ -11,6 +11,12 @@
 //! this guest would work identically on any adapter that satisfies
 //! `compose:dynlink/linker`, regardless of what runtime is underneath.
 
+// Workspace [lints] deny `unsafe_code`; wit-bindgen's expansion in
+// bindings.rs contains `unsafe extern` blocks. Match how every other
+// cdylib in this workspace (adapter-{wasmtime,js,wamr},
+// compose-dynlink-adapter) opts in.
+#![allow(unsafe_code)]
+
 // Everything below only exists on the wasm target — the crate is a
 // cdylib whose sole output is the wasm32 component. On native hosts
 // (macOS / Linux workspace builds) `bindings.rs` doesn't exist because
