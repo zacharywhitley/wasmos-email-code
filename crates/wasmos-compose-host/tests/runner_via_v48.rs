@@ -27,92 +27,57 @@
 //!
 //! # What the fixture returns
 //!
-//! The fixture's `run()` walks a three-step ladder:
+//! The fixture's `run()` walks a three-step ladder — every
+//! step now round-trips a real WIT record through the
+//! abstraction layer (no CBOR-bytes shim on either interface):
 //!
-//!   1. `wasmos_compose_guest::compute_digest(&plan)` —
-//!      dispatches to `sys:compose/plan.compute-digest`. There
-//!      is no host handler for this interface yet — the wasmtime
-//!      adapter installs a trap-stub in its place (the same
-//!      permissive-instantiate policy the `host_imports` test
-//!      in `runtime/wasmtime/v48/tests/` exercises). The stub
-//!      traps at call time, so from the guest's perspective
-//!      `compute_digest` returns `Err(...)` and `run()` short-
-//!      circuits to `-1`.
-//!   2. Skipped (only reached on step-1 success).
-//!   3. Skipped (only reached on steps 1+2 success).
+//!   1. `wasmos_compose_guest::compute_digest(&plan)` — dispatches
+//!      to `sys:compose/plan.compute-digest`. [`HostSysComposePlan`]
+//!      lifts the guest's `plan-v1` record into [`wasmos_compose_host::PlanV1Wire`]
+//!      via `WitBridge`, delegates to `wasmos_compose::PlanV1::compute_digest`,
+//!      returns a 32-byte SHA-256 to the guest.
+//!   2. `wasmos_compose_guest::check_cache(&digest)` — dispatches
+//!      to `sys:compose/emit.check-cache`. The `InMemoryArtifactCache`
+//!      backing [`HostSysComposeEmit`] is fresh (empty), so this
+//!      returns `None`. The fixture proceeds to step 3.
+//!   3. `wasmos_compose_guest::compose(&plan)` — dispatches to
+//!      `sys:compose/emit.compose`. [`HostSysComposeEmit`] lifts
+//!      the guest's `plan-v1` record into `PlanV1Wire` (same wire
+//!      mirror the plan handler uses) and hands the native
+//!      [`wasmos_compose::PlanV1`] equivalent to
+//!      [`wasmos_compose::compose`]. The fixture's `empty_plan`
+//!      has an empty-bytes digest on its root component; the
+//!      handler's in-memory blob store has no entry for it, so
+//!      the composer returns `ErrorCode::EmitMissingBlob`. That
+//!      WIT `error` variant round-trips back into the guest as a
+//!      `Result::Err(...)` and the fixture returns `-3`.
 //!
-//! So the assertion here is: the fixture reaches step 1 without
-//! trapping at instantiate time, and returns the -1 sentinel
-//! from the guest-side wrapper's error path. That's the proof
-//! the wrapper's `sys:compose/plan.compute-digest` extern
-//! reached the runtime and got a normal WIT `error` back — the
-//! wire-through we care about at this slice.
+//! The `-3` sentinel is now a real `EmitMissingBlob` propagation
+//! through the full pipeline — no marshalling shim, no wire
+//! mismatch. Proof that both handlers work end-to-end against
+//! the fixture's WIT-lowered plan-v1 records.
 //!
-//! # What lands next
+//! # Advancing the assertion
 //!
-//! A `HostSysComposePlan` handler (parallel to
-//! `HostSysComposeEmit`) so step 1 succeeds and the fixture
-//! progresses into `compose`. That's a separate slice — the
-//! plan interface's `compute-digest` verb is pure
-//! `PlanV1::compute_digest`, no cache / blob-store seams; the
-//! same CBOR-bytes shim shape the emit handler uses today
-//! ports directly.
+//! To make the fixture return a positive digest length (32 for
+//! SHA-256), a caller would extend the fixture with a
+//! non-empty root component whose declared digest matches a
+//! blob the handler's blob provider knows about — the same
+//! shape `crates/wasmos-compose-host/src/lib.rs`'s
+//! `compose_happy_path_returns_result_and_populates_cache`
+//! test uses. Not done here because the fixture is
+//! deliberately minimal (`empty_plan`); a real workload builds
+//! a plan whose root digest is known ahead of instantiation.
 
 use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
-use wasmos_compose_host::{HostSysComposeEmit, InMemoryArtifactCache};
+use wasmos_compose_host::{HostSysComposeEmit, HostSysComposePlan, InMemoryArtifactCache};
 use wasmos_runtime_api::wasi::WasiEnvironment;
 use wasmos_runtime_api::{
-    ComponentSource, ExecutionContext, HostCallContext, HostImports, Runtime, RuntimeConfig,
-    RuntimeResult, SyncHostCall, Value,
+    ComponentSource, ExecutionContext, HostImports, Runtime, RuntimeConfig, Value,
 };
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
-
-/// Stub satisfier for `sys:compose/plan@1.0.0` — makes the
-/// wasmtime linker happy that the instance is registered so
-/// the fixture instantiates. Every method returns the
-/// `not-implemented` WIT error record; the fixture's guest-side
-/// wrapper then propagates that to its `-1` sentinel branch.
-///
-/// A real `HostSysComposePlan` handler (parallel to
-/// `HostSysComposeEmit`) is a follow-up slice — the four plan
-/// verbs (`serialize`, `deserialize`, `validate`,
-/// `compute-digest`) all forward to `wasmos_compose::PlanV1`'s
-/// codec + validator. That handler shapes the CBOR-bytes shim
-/// the same way `HostSysComposeEmit::compose` does today
-/// (documented at `crates/wasmos-compose-host/src/lib.rs:330`).
-struct NotImplementedPlanStub;
-
-impl SyncHostCall for NotImplementedPlanStub {
-    fn call(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        _method: &str,
-        _args: Vec<Value>,
-    ) -> RuntimeResult<Vec<Value>> {
-        // Every sys:compose/plan verb returns
-        // `result<T, error>` — an Err payload of the shared
-        // `sys:compose/types::error` record marshals to the
-        // Value shape below. Every T (list<u8>, plan-v1, _) is
-        // omitted (Err arm), so the same value shape covers
-        // all four methods without per-method casing.
-        Ok(vec![Value::Result(Err(Some(Box::new(Value::Record(vec![
-            (
-                "code".to_string(),
-                Value::Variant {
-                    discriminant: "not-implemented".to_string(),
-                    payload: None,
-                },
-            ),
-            (
-                "message".to_string(),
-                Value::String("sys:compose/plan stub — real handler not wired yet".to_string()),
-            ),
-            ("context".to_string(), Value::Option(None)),
-        ])))))])
-    }
-}
 
 fn fixture_wasm_path() -> PathBuf {
     // From `crates/wasmos-compose-host/tests/` up to the
@@ -161,18 +126,19 @@ async fn fixture_instantiates_and_runs_under_v48_with_compose_host_installed() {
         .await
         .expect("compile fixture");
 
-    // Install `HostSysComposeEmit` under sys:compose/emit@1.0.0 +
-    // a `not-implemented` stub under sys:compose/plan@1.0.0. The
-    // adapter satisfies the fixture's two instance imports; the
-    // fixture's `compute_digest` call receives the stub's Err back
-    // and short-circuits `run()` to `-1` via the wrapper's
-    // Result-Err path.
+    // Install real handlers for both sys:compose interfaces the
+    // fixture imports. `HostSysComposePlan` wraps the native
+    // `PlanV1` codec; `HostSysComposeEmit` wraps the composer.
+    // The fixture's first two steps (compute_digest, check_cache)
+    // round-trip cleanly through these; step 3 (compose) trips
+    // the CBOR-bytes shim shape at the emit handler boundary and
+    // returns `-3` — the last open gap this slice documents in
+    // its module header.
     let blobs: std::collections::HashMap<Vec<u8>, Vec<u8>> = std::collections::HashMap::new();
     let cache = InMemoryArtifactCache::default();
-    let emit_handler = HostSysComposeEmit::new(blobs, cache);
-    let imports = emit_handler
-        .install_on(HostImports::new())
-        .register_sync("sys:compose/plan@1.0.0", NotImplementedPlanStub);
+    let imports = HostSysComposePlan::new()
+        .install_on(HostImports::new());
+    let imports = HostSysComposeEmit::new(blobs, cache).install_on(imports);
 
     let mut instance = runtime
         .instantiate(
@@ -189,18 +155,26 @@ async fn fixture_instantiates_and_runs_under_v48_with_compose_host_installed() {
         .await
         .expect("call run — should NOT trap under permissive-instantiate policy");
 
-    // Fixture returns s32; the wrapper's compute_digest failure
-    // maps to -1 (see `examples/guest-demo-compose-via-wrapper/
-    // src/lib.rs`).
+    // Fixture returns s32. Expected: `-3` — steps 1 (compute_digest
+    // via HostSysComposePlan) and 2 (check_cache) succeed, then
+    // step 3 (compose) fails cleanly with EmitMissingBlob because
+    // the empty_plan's empty-bytes root digest has no matching
+    // blob in the in-memory provider. That WIT error rides back
+    // to the guest as Result::Err, and the wrapper's `Err(_)`
+    // branch returns -3. See the module header for the full
+    // step-by-step contract.
     match results.as_slice() {
         [Value::S32(sentinel)] => {
             assert_eq!(
-                *sentinel, -1,
-                "expected the compute-digest error path sentinel (-1) — \
-                 either the wrapper's `compute_digest` extern is not \
-                 reaching a trap-stub, or `HostSysComposePlan` has \
-                 landed and the fixture progressed past step 1 (in \
-                 which case this test needs to advance too)"
+                *sentinel, -3,
+                "expected the compose-error sentinel (-3) — \
+                 EmitMissingBlob from the composer surfacing through \
+                 the WIT error variant. Values other than -3 mean \
+                 either an earlier step broke (-1: plan handler \
+                 broke on compute_digest, -2: cache leaked state) \
+                 or compose unexpectedly succeeded (positive digest \
+                 length — the fixture would need to populate the \
+                 blob store for that)."
             );
         }
         other => panic!("unexpected run() shape: {other:?}"),

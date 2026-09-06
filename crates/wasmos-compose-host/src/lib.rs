@@ -66,6 +66,13 @@
 //! ```
 
 pub mod cache_adapter;
+pub mod plan_handler;
+
+pub use plan_handler::{
+    CapabilityLevelWire, CapabilityWire, ComponentSpecWire, DeterminismModeWire,
+    ExplicitExportWire, HostSysComposePlan, ImportBindingWire, LinkageModeWire, PlanV1Wire,
+    PolicyWire, ResourceLimitsWire, SecretBindingWire, PLAN_INTERFACE_NAME,
+};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -312,38 +319,25 @@ impl<T: BlobProvider> BlobProvider for BlobProviderWrapper<T> {
 impl HostSysComposeEmit {
     /// `compose(plan: plan-v1) -> result<composition-result, error>`
     ///
-    /// The wasmtime bindgen decodes the guest's plan bytes into
-    /// the WIT `plan-v1` record; wasmos then re-encodes to
-    /// canonical CBOR (via `wasmos-runtime-api`'s type-lift
-    /// layer) and hands us the plan as a byte blob at
-    /// `#[host_iface]` boundary. We decode it with
-    /// `PlanV1::from_cbor`, hand to `wasmos_compose::compose`,
-    /// derive the emit-key, stash the bytes in the cache, and
-    /// return the composition-result triple.
+    /// Takes a fully-lifted [`PlanV1Wire`] record (the wasmtime
+    /// canonical-ABI adapter lifts the guest's `plan-v1` record
+    /// through the abstraction layer's `WitBridge` derives on the
+    /// sibling `plan_handler` module's wire mirrors), hands the
+    /// native [`PlanV1`] equivalent to [`wasmos_compose::compose`],
+    /// stashes the composed bytes under both content-digest and
+    /// emit-key axes, and returns the composition-result triple.
     ///
     /// # Errors
     ///
     /// Every failure from `wasmos_compose::compose` surfaces
     /// through the WIT `error` variant with the matching
     /// error-code (see [`SysComposeErrorCode`]).
-    ///
-    /// # Note on wire shape
-    ///
-    /// This slice takes `plan-v1` as a `Vec<u8>` of canonical
-    /// CBOR (the same shape `wasmos_compose::PlanV1::to_cbor`
-    /// emits + cognitionc's `--format cbor` emits). A future
-    /// slice can add a variant that accepts a fully-lifted
-    /// WIT record once the abstraction layer's record-lift
-    /// story stabilizes for nested records + variants.
     fn compose(
         &self,
         _ctx: &mut HostCallContext<'_>,
-        plan_cbor: Vec<u8>,
+        plan: crate::plan_handler::PlanV1Wire,
     ) -> RuntimeResult<Result<CompositionResultWire, SysComposeError>> {
-        let plan = match PlanV1::from_cbor(&plan_cbor) {
-            Ok(p) => p,
-            Err(e) => return Ok(Err(e.into())),
-        };
+        let plan: PlanV1 = plan.into();
         let result = match compose(&plan, self.blobs.as_ref()) {
             Ok(r) => r,
             Err(e) => return Ok(Err(e.into())),
@@ -507,55 +501,19 @@ mod tests {
     // ── Error mapping ──
 
     #[test]
-    fn compose_returns_plan_invalid_cbor_on_garbage_bytes() {
-        let blobs: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
-        let handler = HostSysComposeEmit::new(blobs, InMemoryArtifactCache::default());
-        let mut c = ctx();
-        let out = handler
-            .call(&mut c, "compose", vec![Value::List(vec![
-                Value::U8(0xFF),
-                Value::U8(0xFF),
-            ])])
-            .expect("dispatch");
-        match out.as_slice() {
-            [Value::Result(Err(Some(payload)))] => match payload.as_ref() {
-                Value::Record(fields) => {
-                    let code = fields
-                        .iter()
-                        .find(|(k, _)| k == "code")
-                        .expect("code field");
-                    match &code.1 {
-                        Value::Variant { discriminant, .. } => {
-                            assert_eq!(discriminant, "plan-invalid-cbor");
-                        }
-                        other => panic!("code not a variant: {other:?}"),
-                    }
-                }
-                other => panic!("error not a record: {other:?}"),
-            },
-            other => panic!("expected Result(Err(...)), got {other:?}"),
-        }
-    }
-
-    #[test]
     fn compose_error_code_variants_round_trip_from_compose_error() {
+        use wasmos_runtime_api::WitBridge;
         // A plan with LinkageMode::Runtime surfaces
         // `EmitCompositionFailed` from wasmos_compose::compose;
         // check the WIT code round-trip.
         let mut plan = empty_plan();
         plan.linkage = wasmos_compose::LinkageMode::Runtime;
-        let plan_cbor = plan.to_cbor().unwrap();
+        let plan_wire: crate::plan_handler::PlanV1Wire = plan.into();
         let blobs: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
         let handler = HostSysComposeEmit::new(blobs, InMemoryArtifactCache::default());
         let mut c = ctx();
         let out = handler
-            .call(
-                &mut c,
-                "compose",
-                vec![Value::List(
-                    plan_cbor.into_iter().map(Value::U8).collect(),
-                )],
-            )
+            .call(&mut c, "compose", vec![plan_wire.to_value()])
             .expect("dispatch");
         match out.as_slice() {
             [Value::Result(Err(Some(payload)))] => match payload.as_ref() {
@@ -731,7 +689,8 @@ mod tests {
             linkage: wasmos_compose::LinkageMode::Static,
             explicit_exports: vec![],
         };
-        let plan_cbor = plan.to_cbor().expect("plan serializes");
+        use wasmos_runtime_api::WitBridge;
+        let plan_wire: crate::plan_handler::PlanV1Wire = plan.into();
 
         // Blob provider: hand out the leaf bytes for the plan's
         // declared digest. Sits behind Arc<dyn BlobProvider>
@@ -763,11 +722,7 @@ mod tests {
         // guest's `sys:compose/emit::compose` call takes.
         let mut c = ctx();
         let out = handler
-            .call(
-                &mut c,
-                "compose",
-                vec![Value::List(plan_cbor.iter().map(|b| Value::U8(*b)).collect())],
-            )
+            .call(&mut c, "compose", vec![plan_wire.to_value()])
             .expect("dispatch");
 
         // Result triple: digest is 32 bytes (SHA-256), size is a
@@ -873,16 +828,13 @@ mod tests {
             linkage: wasmos_compose::LinkageMode::Static,
             explicit_exports: vec![],
         };
-        let plan_cbor = plan.to_cbor().expect("plan serializes");
+        use wasmos_runtime_api::WitBridge;
+        let plan_wire: crate::plan_handler::PlanV1Wire = plan.into();
 
         let extract_emit_key = |handler: &HostSysComposeEmit| -> Vec<u8> {
             let mut c = ctx();
             let out = handler
-                .call(
-                    &mut c,
-                    "compose",
-                    vec![Value::List(plan_cbor.iter().map(|b| Value::U8(*b)).collect())],
-                )
+                .call(&mut c, "compose", vec![plan_wire.to_value()])
                 .expect("dispatch");
             match out.as_slice() {
                 [Value::Result(Ok(Some(payload)))] => match payload.as_ref() {

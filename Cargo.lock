@@ -1815,6 +1815,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
+name = "echo-provider-compose-dynlink"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "ed25519"
 version = "2.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6524,6 +6531,7 @@ dependencies = [
  "wasmos-sql",
  "wasmos-sql-types",
  "wasmos-time",
+ "wasmos-transport-trait",
  "wasmos-workflow",
  "wasmparser 0.253.0",
  "wasmtime 48.0.1",
@@ -6794,6 +6802,13 @@ version = "0.1.0"
 [[package]]
 name = "wasmos-time"
 version = "0.1.0"
+
+[[package]]
+name = "wasmos-transport-trait"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+]
 
 [[package]]
 name = "wasmos-tvm-provider"

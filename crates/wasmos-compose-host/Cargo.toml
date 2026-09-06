@@ -29,6 +29,16 @@ thiserror = { workspace = true }
 # instead of the InMemoryArtifactCache demo shipped here.
 wasmos-artifact-cache = { workspace = true }
 
+# `bytes::Bytes` is the WitRecord-safe carrier for `list<u8>`
+# fields (see `plan_handler.rs`'s ComponentSpecWire::digest).
+# The abstraction layer's lift path canonicalises `list<u8>` to
+# `Value::Bytes` on the way from guest to host — using a plain
+# `Vec<u8>` in a WitRecord field mismatches at from_value time
+# (documented at runtime/api/src/wit_enum.rs); `Bytes` picks up
+# the Value::Bytes-shaped `WitBridge` impl the abstraction layer
+# ships and round-trips cleanly.
+bytes = { workspace = true }
+
 [dev-dependencies]
 # Round-trip tests parse tiny component-model wat text so the
 # handler can be exercised end-to-end without external
