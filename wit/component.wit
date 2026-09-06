@@ -114,7 +114,33 @@ interface component {
 
     resource component-instance {
         /// Look up an exported component-level function by name.
+        ///
+        /// Reaches only top-level exports — for a function exported
+        /// via an interface (e.g. compose:dynlink/endpoint@0.1.0#handle),
+        /// use `get-func-in-interface` which does the two-hop
+        /// interface + function walk wasmtime's component-instance
+        /// requires.
         get-func: func(store: borrow<store>, name: string) -> option<component-func>;
+
+        /// Two-hop lookup for a function exported via an interface.
+        /// `iface-name` is the fully qualified WIT interface path
+        /// including its version (e.g. `"compose:dynlink/endpoint@0.1.0"`);
+        /// `func-name` is the function inside it (e.g. `"handle"`).
+        ///
+        /// The concatenated form `"compose:dynlink/endpoint@0.1.0#handle"`
+        /// is NOT accepted by `get-func` — wasmtime's
+        /// `Instance::get_export_index` walks interface subinstances
+        /// via a two-arg lookup (parent-instance-index → child
+        /// export-name), which this method exposes to portable
+        /// consumers.
+        ///
+        /// Returns None if either hop fails (no such interface, or
+        /// interface has no such function).
+        get-func-in-interface: func(
+            store: borrow<store>,
+            iface-name: string,
+            func-name: string,
+        ) -> option<component-func>;
     }
 
     /// Coarse-grained type discriminator for a component-func parameter

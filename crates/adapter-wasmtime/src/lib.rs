@@ -353,18 +353,30 @@ impl GuestInstance for InstanceRes {
     }
 
     fn invoke(&self, export_name: String, args: Vec<Value>) -> Result<Vec<Value>, Error> {
-        let func = self
-            .inst
-            .get_func(&self.store, &export_name)
-            .ok_or_else(|| Error {
-                message: format!(
-                    "no export named {export_name:?} on the component's top-level surface \
-                     (host:wasmtime.component-instance.get_func doesn't walk into interface-\
-                     namespaced exports today; providers wanting to be reachable through \
-                     compose-dynlink-adapter should export handle at world root)"
-                ),
-                category: ErrorCategory::NotFound,
-            })?;
+        // Try top-level lookup first. On miss, if the name has the
+        // interface-qualified form `<iface>#<func>` (e.g.
+        // `compose:dynlink/endpoint@0.1.0#handle`), split on the `#`
+        // and do a two-hop `get_func_in_interface` against the
+        // parent instance + child func.
+        let func = match self.inst.get_func(&self.store, &export_name) {
+            Some(f) => f,
+            None => match export_name.rsplit_once('#') {
+                Some((iface, func_name)) => self
+                    .inst
+                    .get_func_in_interface(&self.store, iface, func_name)
+                    .ok_or_else(|| Error {
+                        message: format!(
+                            "no export named {export_name:?}; two-hop lookup \
+                             (iface={iface:?}, func={func_name:?}) also missed"
+                        ),
+                        category: ErrorCategory::NotFound,
+                    })?,
+                None => return Err(Error {
+                    message: format!("no export named {export_name:?}"),
+                    category: ErrorCategory::NotFound,
+                }),
+            },
+        };
 
         let param_kinds = func.param_kinds(&self.store);
         if args.len() != param_kinds.len() {

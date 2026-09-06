@@ -769,6 +769,26 @@ impl w::component::HostComponentInstance for HostState {
         self.table.push(f).ok()
     }
 
+    async fn get_func_in_interface(
+        &mut self,
+        self_: Resource<HostComponentInstance>,
+        store: Resource<HostStore>,
+        iface_name: String,
+        func_name: String,
+    ) -> Option<Resource<HostComponentFunc>> {
+        let inst = *self.table.get(&self_).ok()?;
+        let s = self.stores.get_mut(&store).ok()?;
+        // Two-hop lookup: wasmtime::component::Instance::get_export_index
+        // walks interface subinstances via a (parent-index, child-name)
+        // pair. First hop: None + iface name → interface's export index.
+        // Second hop: Some(iface) + func name → the func's export index.
+        // Then the function itself.
+        let iface_idx = inst.get_export_index(&mut *s, None, &iface_name)?;
+        let func_idx = inst.get_export_index(&mut *s, Some(&iface_idx), &func_name)?;
+        let f = inst.get_func(s, &func_idx)?;
+        self.table.push(f).ok()
+    }
+
     async fn drop(&mut self, rep: Resource<HostComponentInstance>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
     }

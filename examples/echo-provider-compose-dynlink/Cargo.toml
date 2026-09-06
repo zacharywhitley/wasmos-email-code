@@ -21,8 +21,8 @@ path = "wit"
 world = "echo-provider"
 
 [package.metadata.component.target.dependencies]
-# World declares only bare `handle` — no compose:dynlink or
-# sys:compose deps needed.
+"compose:dynlink" = { path = "../../wit/deps/compose-dynlink" }
+"sys:compose" = { path = "../../wit/deps/sys-compose" }
 
 [lints]
 workspace = true

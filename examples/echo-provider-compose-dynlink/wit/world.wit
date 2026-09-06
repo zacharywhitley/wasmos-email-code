@@ -1,23 +1,19 @@
-// Minimal compose:dynlink provider for the value-channel round-trip
-// test. Exports bare top-level
-// `handle: func(...) -> result<list<u8>, string>` at world root
-// (not via compose:dynlink/endpoint) — the host:wasmtime primitive
-// adapter-wasmtime rides on top of only exposes get_func for top-
-// level function exports, not for interface-namespaced ones.
-// Interface-form exports need a two-hop
-// `get_export(None, iface_name) + get_export(Some(iface_idx), func_name)`
-// walk that isn't in host:wasmtime today.
+// Minimal compose:dynlink provider — exports compose:dynlink/endpoint
+// proper (returning `result<list<u8>, sys:compose/types.error>`).
 //
-// Returning bare `result<list<u8>, string>` still exercises the
-// value-channel encode path — the return type is a variant, so
-// adapter-wasmtime's arena walker builds a
-// ComponentValue::Result(Ok(Bytes) | Err(Str)) tree and encodes it
-// via wasmcm-value-codec into Value::VCanonical(bytes). Uses a
-// bare String for the err arm (rather than sys:compose/types.error)
-// to keep this provider's dep graph flat.
+// Exercises the full round-trip:
+//   - Interface-namespaced export lookup via
+//     host:wasmtime.component-instance.get-func-in-interface (added in
+//     the paired wasmos-runtime commit that closes the runtime gap).
+//   - Value-channel v-canonical encode: adapter-wasmtime's arena
+//     walker lifts the guest-side `Result<Vec<u8>, Error>` variant
+//     into Value::VCanonical(bytes) via wasmcm-value-codec.
+//   - Value-channel v-canonical decode: compose-dynlink-adapter's
+//     decode_canonical_return walks the frame + extracts the Ok(Bytes)
+//     or Err(Record { code, message }) shape.
 
 package wasmos:echo-provider@0.1.0;
 
 world echo-provider {
-    export handle: func(method: string, payload: list<u8>) -> result<list<u8>, string>;
+    export compose:dynlink/endpoint@0.1.0;
 }
