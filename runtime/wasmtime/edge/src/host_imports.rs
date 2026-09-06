@@ -278,10 +278,31 @@ pub(crate) fn wire_host_imports(
                 // HostCallCtxAdapter::new_host_resource can look it up
                 // when the HostCall allocates a fresh handle against
                 // this (interface, resource_name) pair.
+                //
+                // Store BOTH the versioned iface_name and the version-
+                // stripped form so consumers whose
+                // `#[wit_resource(interface = "…")]` spelling omits
+                // the `@x.y.z` suffix (the common convention for
+                // ADR-0029 satisfiers like HostOrtRuntime /
+                // HostArtifactServiceHost) resolve the same
+                // discriminant as consumers that keep the version on.
+                // Prior to this a `[static]session.load` etc.
+                // returning `Resource<OrtSessionResource>` tripped a
+                // "no resource type registered" host trap because the
+                // derive macro's `T::INTERFACE` constant did not
+                // match the versioned key wire_host_imports had
+                // inserted from wasmtime's own component-type import
+                // iteration.
                 host_resource_types.insert(
                     (iface_name.to_string(), method.to_string()),
                     discriminant,
                 );
+                if let Some(base) = strip_iface_version(iface_name) {
+                    host_resource_types.insert(
+                        (base.to_string(), method.to_string()),
+                        discriminant,
+                    );
+                }
                 continue;
             }
 
@@ -392,6 +413,24 @@ pub(crate) fn unused_registrations<'a>(
         .collect()
 }
 
+/// Strip a `@x.y.z` version suffix from a fully-qualified interface
+/// name (e.g. `host:onnx-runtime/runtime@0.1.0` → the
+/// `host:onnx-runtime/runtime` prefix).  Returns `None` when the
+/// input carries no `@` suffix.
+///
+/// Component-model interface names may or may not carry a version
+/// suffix depending on how the WIT was authored; wasmtime's
+/// component-type import iteration surfaces the full versioned form
+/// while a `#[wit_resource(interface = "…")]` attribute typically
+/// spells out the version-less prefix (mirroring how consumers
+/// think of the interface).  This helper is how
+/// [`wire_host_imports`] keys the [`host_resource_types`] map under
+/// both forms so `HostResourceType::INTERFACE` lookups resolve
+/// regardless of which convention the consumer picked.
+fn strip_iface_version(iface: &str) -> Option<&str> {
+    iface.rsplit_once('@').map(|(prefix, _)| prefix)
+}
+
 /// Helper used by tests: check that at least one registered interface
 /// exists on `component` as a `ComponentInstance` import. Returns
 /// [`RuntimeError::MissingImport`] otherwise.
@@ -412,4 +451,39 @@ pub(crate) fn require_registrations_used(
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_iface_version_removes_semver_suffix() {
+        assert_eq!(
+            strip_iface_version("host:onnx-runtime/runtime@0.1.0"),
+            Some("host:onnx-runtime/runtime")
+        );
+        assert_eq!(
+            strip_iface_version("host:artifact-service/service@0.2.1"),
+            Some("host:artifact-service/service")
+        );
+    }
+
+    #[test]
+    fn strip_iface_version_returns_none_when_no_suffix() {
+        assert_eq!(strip_iface_version("host:onnx-runtime/runtime"), None);
+        assert_eq!(strip_iface_version("wasi:cli/stdin"), None);
+    }
+
+    #[test]
+    fn strip_iface_version_uses_rightmost_at() {
+        // Contrived: the caller should never produce an interface
+        // name with an internal `@`, but the helper's split takes
+        // the rightmost `@` so an `@`-in-name doesn't accidentally
+        // eat a real version.
+        assert_eq!(
+            strip_iface_version("weird@thing/iface@0.1.0"),
+            Some("weird@thing/iface")
+        );
+    }
 }
