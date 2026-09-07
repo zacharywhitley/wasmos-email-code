@@ -29,108 +29,67 @@
 
 use std::{sync::Arc, time::Duration};
 
-use boringtun::{
-    noise::{Tunn, TunnResult},
-    x25519,
-};
-use bytes::Bytes;
+use boringtun::x25519;
 use iroh::{address_lookup::memory::MemoryLookup, endpoint::presets, Endpoint};
-use wasmos_transport_trait::TransportProvider;
+use wasmos_transport_trait::{Connection, TransportProvider};
 use wasmos_transport_wireguard_iroh::{
     WireguardOverIrohPeer, WireguardOverIrohTransportProvider, WG_OVER_IROH_ALPN,
 };
 
-/// Boringtun buffer size — same value the provider uses for handshake
-/// + data-frame encrypt/decrypt. WG data-frame overhead is 32 bytes;
-/// 4KB is comfortable headroom.
-const BUF_BYTES: usize = 4096;
-
-/// Spawn a tokio task that acts as a WG-over-iroh responder + payload
-/// echo. Accepts one connection, drives the WG responder handshake to
-/// completion, then loops decapsulating incoming data packets and
-/// echoing them back through the same tunnel.
-fn spawn_echo_responder(
-    endpoint: Endpoint,
-    static_private: x25519::StaticSecret,
-    peer_public: x25519::PublicKey,
-) {
+/// Spawn a tokio task that runs the crate's own reusable accept
+/// helper ([`WireguardOverIrohTransportProvider::accept_next`]) and
+/// echoes each received payload back through the same connection.
+/// This is what an N-peer symmetric substrate does at bootstrap —
+/// see the method's doc-comment for the pattern.
+///
+/// Previously this test inlined a 90-LOC boringtun responder loop.
+/// That loop moved into the crate as `accept_wg_session` +
+/// `accept_next`, so this helper is now a thin wrapper that only
+/// carries the test-specific echo policy.
+fn spawn_echo_responder(provider: Arc<WireguardOverIrohTransportProvider>) {
     tokio::spawn(async move {
-        // Accept ONE connection (test-scoped). A production accept
-        // loop would loop and spawn per-connection tasks.
-        let Some(incoming) = endpoint.accept().await else {
-            eprintln!("responder: endpoint closed before accept");
-            return;
-        };
-        let connection = match incoming.await {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("responder: incoming await failed: {e}");
-                return;
-            }
-        };
-
-        // Boringtun responder — same `Tunn::new` constructor as the
-        // initiator; boringtun infers role from the message it
-        // receives (Handshake Init → responder path).
-        let mut tunn = Tunn::new(static_private, peer_public, None, None, 1, None);
-        let mut out_buf = vec![0u8; BUF_BYTES];
-
         loop {
-            let datagram = match connection.read_datagram().await {
-                Ok(d) => d,
-                Err(_) => return, // Connection closed.
-            };
-            let action = tunn.decapsulate(None, &datagram, &mut out_buf);
-            match action {
-                TunnResult::WriteToNetwork(reply) => {
-                    let bytes = Bytes::copy_from_slice(reply);
-                    if connection.send_datagram(bytes).is_err() {
-                        return;
-                    }
-                    // Boringtun may have queued further work; drain by
-                    // feeding an empty decapsulate.
-                    loop {
-                        let mut drain_buf = vec![0u8; BUF_BYTES];
-                        match tunn.decapsulate(None, &[], &mut drain_buf) {
-                            TunnResult::WriteToNetwork(more) => {
-                                let more_bytes = Bytes::copy_from_slice(more);
-                                if connection.send_datagram(more_bytes).is_err() {
-                                    return;
+            match provider.accept_next().await {
+                None => {
+                    eprintln!("responder: endpoint closed");
+                    return;
+                }
+                Some(Err(e)) => {
+                    eprintln!("responder: accept_next failed: {e}");
+                    continue;
+                }
+                Some(Ok((peer_id, conn))) => {
+                    eprintln!(
+                        "responder: accepted from {}",
+                        peer_id.to_z32()
+                    );
+                    // Per-connection echo: pull one payload, send it
+                    // back verbatim. Test-scoped — production
+                    // consumers spawn a per-connection worker that
+                    // stays in `recv` for the connection's life.
+                    tokio::spawn(async move {
+                        match conn.recv().await {
+                            Ok(payload) => {
+                                eprintln!(
+                                    "responder: recv {} bytes; echoing",
+                                    payload.len()
+                                );
+                                match conn.send(&payload).await {
+                                    Ok(()) => eprintln!("responder: echo sent"),
+                                    Err(e) => {
+                                        eprintln!("responder: echo send failed: {e}")
+                                    }
                                 }
                             }
-                            _ => break,
+                            Err(e) => eprintln!("responder: recv failed: {e}"),
                         }
-                    }
+                        // Hold `conn` briefly so its iroh handle does
+                        // not close until the initiator has had time
+                        // to `recv` the echo.
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        drop(conn);
+                    });
                 }
-                TunnResult::WriteToTunnelV4(payload, _)
-                | TunnResult::WriteToTunnelV6(payload, _) => {
-                    // Echo: strip the sender's 20-byte internal-shim
-                    // IPv4 header, re-wrap with our own 20-byte
-                    // header (same shape), encapsulate, send.
-                    if payload.len() < 20 {
-                        continue;
-                    }
-                    let inner = &payload[20..];
-                    let mut framed = vec![0u8; 20 + inner.len()];
-                    // Match the provider's synthetic IPv4 header shape
-                    // exactly — see `write_ipv4_header` in the crate
-                    // for the field layout.
-                    framed[0] = 0x45;
-                    let total_len = (20 + inner.len()) as u16;
-                    framed[2..4].copy_from_slice(&total_len.to_be_bytes());
-                    framed[8] = 64; // TTL
-                    framed[9] = 99; // WASMOS_BYTESTREAM_IP_PROTOCOL
-                    framed[20..].copy_from_slice(inner);
-
-                    let mut cipher = vec![0u8; BUF_BYTES];
-                    if let TunnResult::WriteToNetwork(bytes) = tunn.encapsulate(&framed, &mut cipher) {
-                        let bytes_out = Bytes::copy_from_slice(bytes);
-                        if connection.send_datagram(bytes_out).is_err() {
-                            return;
-                        }
-                    }
-                }
-                TunnResult::Done | TunnResult::Err(_) => continue,
             }
         }
     });
@@ -167,9 +126,21 @@ async fn wg_over_iroh_dial_and_recv_roundtrips_bytes() {
     lookup.add_endpoint_info(responder_ep.addr());
 
     let responder_id = responder_ep.id();
+    let dialer_id = dialer_ep.id();
 
-    // Start the echo responder.
-    spawn_echo_responder(responder_ep, responder_wg_priv, dialer_wg_pub);
+    // Provider on the responder side — owns its endpoint + WG key
+    // and knows the dialer's WG public key so the reusable
+    // `accept_next` helper can drive the responder-side handshake.
+    let responder_provider = Arc::new(WireguardOverIrohTransportProvider::new(
+        responder_ep,
+        responder_wg_priv,
+    ));
+    responder_provider.add_peer(WireguardOverIrohPeer {
+        endpoint_id: dialer_id,
+        public_key: dialer_wg_pub,
+        allowed_ips: vec![],
+    });
+    spawn_echo_responder(responder_provider);
 
     // Small delay so accept() is armed before connect().
     tokio::time::sleep(Duration::from_millis(50)).await;

@@ -589,6 +589,117 @@ impl WireguardOverIrohTransportProvider {
             .map(|table| table.keys().copied().collect())
             .unwrap_or_default()
     }
+
+    /// Await ONE incoming WG-over-iroh connection and drive the
+    /// WireGuard responder-side Noise-IK handshake to completion.
+    ///
+    /// The provider's own [`iroh::Endpoint`] is polled via
+    /// [`iroh::Endpoint::accept`] — the embedder MUST have registered
+    /// [`WG_OVER_IROH_ALPN`] on the endpoint at
+    /// `Endpoint::builder().alpns(...)` for incoming dials to route to
+    /// this method. The peer's iroh `EndpointId` is resolved off the
+    /// accepted connection via [`iroh::endpoint::Connection::remote_id`]
+    /// and looked up in [`Self::add_peer`]'s table — so the caller
+    /// must have registered the remote before this method sees them.
+    ///
+    /// Semantics mirror [`TransportProvider::dial`]:
+    ///
+    /// - `None` — the endpoint's accept queue was closed (embedder is
+    ///   shutting down). Callers stop looping.
+    /// - `Some(Ok((peer_id, conn)))` — a peer's outer + inner
+    ///   handshake both completed; the returned
+    ///   [`WireguardOverIrohConnection`] is a full peer of one dialed
+    ///   through `dial()`. `peer_id` is the remote's iroh
+    ///   `EndpointId`, so the caller can route later `send`s to the
+    ///   right per-peer table entry.
+    /// - `Some(Err(_))` — an incoming connection arrived but its
+    ///   handshake failed (unknown peer, WG state machine error, iroh
+    ///   handshake reject, per-conn timeout). The next call resumes
+    ///   accepting; a single bad peer does not tear the loop down.
+    ///
+    /// # Usage — N-peer symmetric mesh
+    ///
+    /// Wire an accept loop next to the dial half:
+    ///
+    /// ```ignore
+    /// let provider = Arc::new(WireguardOverIrohTransportProvider::new(endpoint, key));
+    /// // ... register peers via provider.add_peer(...) ...
+    /// let acceptor = provider.clone();
+    /// tokio::spawn(async move {
+    ///     while let Some(result) = acceptor.accept_next().await {
+    ///         match result {
+    ///             Ok((peer_id, conn)) => routing_table.insert(peer_id, conn),
+    ///             Err(e) => tracing::warn!("wg-over-iroh accept failed: {e}"),
+    ///         }
+    ///     }
+    /// });
+    /// // Meanwhile: provider.dial("wg-over-iroh://<other-peer-id>", ...) for peers we initiate to.
+    /// ```
+    ///
+    /// This lifts the responder loop out of the crate's own smoke
+    /// test — where it lived only as an `spawn_echo_responder`
+    /// closure — so N-peer symmetric consumers (e.g. mesh-style
+    /// substrates where every process both dials and accepts) do not
+    /// each reimplement the WG responder handshake driving.
+    pub async fn accept_next(
+        &self,
+    ) -> Option<Result<(iroh::EndpointId, WireguardOverIrohConnection), NetworkError>> {
+        let incoming = self.endpoint.accept().await?;
+        let index = self.next_index.fetch_add(1, Ordering::Relaxed);
+        // Materialise the connection so we can extract the remote's
+        // EndpointId and look up its WG public key. Errors here
+        // become Some(Err(_)) so the caller can log and keep polling.
+        let iroh_conn = match incoming.await {
+            Ok(c) => c,
+            Err(e) => {
+                return Some(Err(NetworkError::Transport(format!(
+                    "wg-over-iroh: incoming await failed: {e}"
+                ))));
+            }
+        };
+        // iroh 1.x `Connection::remote_id` on the fully-established
+        // (post-accept, post-await) form returns `EndpointId`
+        // directly — the peer's identity was validated by iroh's own
+        // Noise handshake before `accept().await` yielded.
+        let remote_id = iroh_conn.remote_id();
+        let peer_public = {
+            let table = match self.peers.read() {
+                Ok(t) => t,
+                Err(_) => {
+                    return Some(Err(NetworkError::Transport(
+                        "wg-over-iroh: peer table poisoned".into(),
+                    )));
+                }
+            };
+            match table.get(&remote_id) {
+                Some(p) => p.public_key,
+                None => {
+                    return Some(Err(NetworkError::Transport(format!(
+                        "wg-over-iroh: incoming from unknown peer {}",
+                        remote_id.to_z32()
+                    ))));
+                }
+            }
+        };
+        match accept_wg_session(
+            iroh_conn,
+            (*self.static_private).clone(),
+            peer_public,
+            index,
+        )
+        .await
+        {
+            Ok(conn) => Some(Ok((
+                remote_id,
+                WireguardOverIrohConnection {
+                    tunn: Mutex::new(conn.1),
+                    iroh_conn: conn.0,
+                    target_endpoint: remote_id,
+                },
+            ))),
+            Err(e) => Some(Err(e)),
+        }
+    }
 }
 
 impl TransportProvider for WireguardOverIrohTransportProvider {
@@ -839,6 +950,97 @@ async fn dial_wg_session(
                 // violation on the peer side.
                 return Err(NetworkError::Transport(
                     "wg-over-iroh: unexpected data packet during handshake".into(),
+                ));
+            }
+        }
+    }
+
+    Ok((iroh_conn, tunn))
+}
+
+/// Responder-side companion to [`dial_wg_session`]. Takes an already-
+/// accepted [`iroh::endpoint::Connection`], receives the WG
+/// Noise-IK handshake init datagram from the initiator, produces the
+/// handshake response through boringtun, sends it back, and returns
+/// the paired `(iroh Connection, Tunn)` ready for encrypted send /
+/// recv.
+///
+/// This lifts the responder driving out of the crate's own smoke
+/// test (`tests/roundtrip.rs::spawn_echo_responder`) into a reusable
+/// helper. Deadline handling mirrors the initiator side:
+/// [`HANDSHAKE_TIMEOUT`] is the wall-clock budget for the responder
+/// to see the init + produce the response; a slow init datagram
+/// eats into (but does not steal from) the response budget.
+///
+/// The `index` argument seeds boringtun's session ring. Callers that
+/// keep a per-endpoint monotonic counter (like
+/// [`WireguardOverIrohTransportProvider::accept_next`] does with
+/// `next_index`) prevent two concurrent handshakes from colliding
+/// on the same session slot.
+///
+/// Boringtun infers the initiator vs responder role from the
+/// message it receives: an incoming Handshake Init drives the
+/// responder path automatically, so [`Tunn::new`] is called with
+/// the same shape on both sides — the outer wrapping is the only
+/// asymmetry.
+async fn accept_wg_session(
+    iroh_conn: iroh::endpoint::Connection,
+    static_private: x25519::StaticSecret,
+    peer_public_key: x25519::PublicKey,
+    index: u32,
+) -> Result<(iroh::endpoint::Connection, Tunn), NetworkError> {
+    let mut tunn = Tunn::new(
+        static_private,
+        peer_public_key,
+        None, // no PSK
+        None, // no persistent keepalive
+        index,
+        None, // no rate limiter — responder role
+    );
+
+    let mut out_buf = vec![0u8; CIPHERTEXT_BUF_BYTES];
+    let deadline = time::Instant::now() + HANDSHAKE_TIMEOUT;
+    loop {
+        let remaining = deadline
+            .checked_duration_since(time::Instant::now())
+            .ok_or_else(|| {
+                NetworkError::Transport("wg-over-iroh: responder handshake timed out".into())
+            })?;
+        let datagram = time::timeout(remaining, iroh_conn.read_datagram())
+            .await
+            .map_err(|_| {
+                NetworkError::Transport(
+                    "wg-over-iroh: responder read_datagram timed out".into(),
+                )
+            })?
+            .map_err(|e| {
+                NetworkError::Transport(format!(
+                    "wg-over-iroh: responder read handshake: {e}"
+                ))
+            })?;
+        match tunn.decapsulate(None, &datagram, &mut out_buf) {
+            TunnResult::WriteToNetwork(reply) => {
+                iroh_conn
+                    .send_datagram(Bytes::copy_from_slice(reply))
+                    .map_err(|e| {
+                        NetworkError::Transport(format!(
+                            "wg-over-iroh: responder send handshake reply: {e}"
+                        ))
+                    })?;
+                // Session established — the response datagram is the
+                // reply to the initiator's init, boringtun's session
+                // ring is now armed for data traffic.
+                break;
+            }
+            TunnResult::Done => continue,
+            TunnResult::Err(e) => {
+                return Err(NetworkError::Transport(format!(
+                    "wg-over-iroh: responder decapsulate handshake: {e:?}"
+                )));
+            }
+            TunnResult::WriteToTunnelV4(..) | TunnResult::WriteToTunnelV6(..) => {
+                return Err(NetworkError::Transport(
+                    "wg-over-iroh: responder saw data packet before handshake".into(),
                 ));
             }
         }
