@@ -48,6 +48,7 @@ mod fs_root;
 /// `HostImports`.
 pub mod abstraction;
 
+pub use abstraction::{install_matching, ArtifactServiceInstallation};
 pub use error::to_artifact_error;
 pub use fs_root::FsRootBackend;
 

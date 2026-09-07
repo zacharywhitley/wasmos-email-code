@@ -134,6 +134,86 @@ impl HostArtifactServiceHost {
     }
 }
 
+/// Report of what [`install_matching`] actually installed.
+/// Carries the outcome so a caller can log, gate downstream
+/// setup, or assert on whether the artifact-service handler
+/// landed — useful when the component might import zero or one
+/// copies of the interface and the caller wants to know.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ArtifactServiceInstallation {
+    /// Whether the caller's component imports
+    /// [`INTERFACE_NAME`] and this call therefore installed
+    /// [`HostArtifactServiceHost`].
+    pub installed: bool,
+}
+
+/// Install the [`HostArtifactServiceHost`] handler only when
+/// the caller's [`CompiledComponent`] actually imports
+/// [`INTERFACE_NAME`] — reading the component's import
+/// declarations and installing the handler only when it appears.
+///
+/// Same adapter-level boot-hook shape
+/// `wasmos_compose_host::install_sys_compose_matching` applies
+/// for the compose surface: rather than blindly attaching the
+/// handler via [`HostArtifactServiceHost::install_on`], the
+/// caller passes the compiled component and gets back an
+/// [`HostImports`] carrying the handler only when required —
+/// plus an [`ArtifactServiceInstallation`] summary bit-flagging
+/// the outcome.
+///
+/// A component that does NOT import [`INTERFACE_NAME`] sees
+/// `HostImports` returned unchanged (`installed == false`);
+/// callers can skip building the backend entirely for that
+/// path.
+///
+/// # Use
+///
+/// ```ignore
+/// use wasmos_artifact_service_host::{FsRootBackend, abstraction::install_matching};
+/// use wasmos_runtime_api::HostImports;
+/// use std::path::PathBuf;
+///
+/// # let component = todo!("compile a component");
+/// let backend = FsRootBackend::new(PathBuf::from("/var/lib/models"));
+/// let (imports, report) = install_matching(HostImports::new(), &component, backend);
+/// if !report.installed {
+///     // Component won't ever fetch artifacts — the backend
+///     // never gets a chance to do work.
+/// }
+/// ```
+///
+/// # Reading component imports
+///
+/// This function calls
+/// [`CompiledComponent::imported_instance_names`] once and
+/// matches against the exact [`INTERFACE_NAME`] string. No
+/// wildcard matching, no version fuzzing — a component
+/// importing a different-version interface (e.g.
+/// `host:artifact-service/service@0.2.0`) is treated as
+/// NOT importing this one and gets the no-install path. The
+/// abstraction layer's linker will then surface a clean
+/// "matching implementation not found" error at instantiate,
+/// which is the correct signal (the caller declared an
+/// interface this handler crate doesn't implement).
+#[must_use]
+pub fn install_matching(
+    imports: HostImports,
+    component: &wasmos_runtime_api::CompiledComponent,
+    backend: impl HostArtifactServiceBackend + Send + Sync + 'static,
+) -> (HostImports, ArtifactServiceInstallation) {
+    let names = component.imported_instance_names();
+    let needed = names.iter().any(|n| n == INTERFACE_NAME);
+    if needed {
+        let handler = HostArtifactServiceHost::new(backend);
+        (
+            handler.install_on(imports),
+            ArtifactServiceInstallation { installed: true },
+        )
+    } else {
+        (imports, ArtifactServiceInstallation { installed: false })
+    }
+}
+
 /// Wasmos-native handler impl. The `#[host_iface(sync)]` macro
 /// classifies each fn into a `SyncMethodHandler`, generates
 /// `SyncHostCall::call` dispatch keyed on the WIT method name,
@@ -453,6 +533,120 @@ mod tests {
             imports.get(INTERFACE_NAME).is_some(),
             "abstraction handler should register under {INTERFACE_NAME}"
         );
+    }
+
+    // ── install_matching contract ────────────────────────────
+
+    /// Mock `CompiledComponentImpl` — just enough surface to
+    /// exercise `install_matching` without dragging in a real
+    /// runtime adapter. Carries a caller-supplied list of
+    /// imported instance names + a fixed diagnostic label.
+    struct MockCompiledComponent {
+        name: &'static str,
+        imports: Vec<String>,
+    }
+    impl wasmos_runtime_api::component::CompiledComponentImpl for MockCompiledComponent {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn imported_instance_names(&self) -> Vec<String> {
+            self.imports.clone()
+        }
+    }
+
+    fn compiled_with_imports(
+        imports: &[&str],
+    ) -> wasmos_runtime_api::CompiledComponent {
+        wasmos_runtime_api::CompiledComponent::from_impl(std::sync::Arc::new(
+            MockCompiledComponent {
+                name: "mock",
+                imports: imports.iter().map(|s| (*s).to_string()).collect(),
+            },
+        ))
+    }
+
+    #[test]
+    fn install_matching_installs_when_component_imports_the_interface() {
+        let component = compiled_with_imports(&[INTERFACE_NAME]);
+        let (backend, _) = MockBackend::new();
+        let (imports, report) =
+            super::install_matching(HostImports::new(), &component, backend);
+        assert!(
+            report.installed,
+            "component names {INTERFACE_NAME} in its imports — handler must install"
+        );
+        assert!(
+            imports.get(INTERFACE_NAME).is_some(),
+            "returned HostImports should carry a handler under {INTERFACE_NAME}"
+        );
+        assert_eq!(imports.len(), 1);
+    }
+
+    #[test]
+    fn install_matching_skips_when_component_imports_something_else() {
+        // A component importing an unrelated interface — matcher
+        // MUST NOT install anything, MUST return the caller's
+        // HostImports untouched.
+        let component = compiled_with_imports(&["wasi:cli/environment@0.2.6"]);
+        let (backend, _) = MockBackend::new();
+        let (imports, report) =
+            super::install_matching(HostImports::new(), &component, backend);
+        assert!(
+            !report.installed,
+            "component doesn't import {INTERFACE_NAME} — handler must NOT install"
+        );
+        assert_eq!(
+            imports.len(),
+            0,
+            "HostImports must be returned untouched when nothing matches"
+        );
+    }
+
+    #[test]
+    fn install_matching_skips_on_version_mismatch() {
+        // A different-version interface identity (`@0.2.0` when
+        // the handler is @0.2.1) matches NEITHER — matcher takes
+        // the no-install path. The linker will surface a clean
+        // "matching implementation not found" at instantiate,
+        // which is the right signal for a version-drift caller.
+        let component = compiled_with_imports(&["host:artifact-service/service@0.2.0"]);
+        let (backend, _) = MockBackend::new();
+        let (_imports, report) =
+            super::install_matching(HostImports::new(), &component, backend);
+        assert!(
+            !report.installed,
+            "version-drift imports must NOT match — matcher skips, linker surfaces the mismatch"
+        );
+    }
+
+    #[test]
+    fn install_matching_preserves_pre_existing_registrations() {
+        // Matcher must chain onto the caller's HostImports rather
+        // than clobber it. Register a marker under an unrelated
+        // interface name first, then run the matcher, and assert
+        // the marker survives.
+        struct Marker;
+        impl wasmos_runtime_api::SyncHostCall for Marker {
+            fn call(
+                &self,
+                _ctx: &mut HostCallContext<'_>,
+                _method: &str,
+                _args: Vec<Value>,
+            ) -> wasmos_runtime_api::RuntimeResult<Vec<Value>> {
+                Ok(vec![])
+            }
+        }
+        let base = HostImports::new().register_sync("example:marker/iface", Marker);
+        let component = compiled_with_imports(&[INTERFACE_NAME]);
+        let (backend, _) = MockBackend::new();
+        let (imports, report) = super::install_matching(base, &component, backend);
+        assert!(report.installed);
+        assert!(imports.get("example:marker/iface").is_some());
+        assert!(imports.get(INTERFACE_NAME).is_some());
+        assert_eq!(imports.len(), 2);
     }
 
     #[test]
