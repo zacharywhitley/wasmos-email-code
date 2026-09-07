@@ -655,6 +655,26 @@ class GpuCanvasContext {
       device: config.device._device,
       format: textureFormatToJs(config.format),
       alphaMode: config.alphaMode,
+      // The WIT canvas-configuration record doesn't carry a `usage`
+      // field yet, so the guest can't request COPY_SRC. WebGPU
+      // defaults `usage` to RENDER_ATTACHMENT when omitted — fine
+      // for on-screen presentation but blocks every readback path:
+      //   * canvas.toDataURL()
+      //   * createImageBitmap(canvas)
+      //   * OffscreenCanvas.drawImage(canvas, ...)
+      //   * device.queue.copyTextureToBuffer on the swap-chain texture
+      //
+      // OR in COPY_SRC unconditionally. Cost is negligible (browsers
+      // allocate the swap-chain texture with an extra usage flag;
+      // presentation is unchanged). Payoff is that consumers doing
+      // pixel-diff, equivalence-gate benchmarks, or cross-stack
+      // visual verification can actually read the rendered pixels.
+      //
+      // Pattern originated in vtk-wasm's demo/tests/golden-render-pixel.mjs
+      // (getContext hook that OR-in COPY_SRC per-canvas). This lifts
+      // that fix into the shim so every consumer gets it
+      // automatically.
+      usage: (GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC),
     }
     // v0.8: optional present-mode. WebGPU's spec calls the option
     // `toneMapping` etc.; the correct spec field for present pacing
@@ -1072,12 +1092,16 @@ function backendTypeFromJs(s) {
   if (s == null) return 'undefined'
   if (s === 'null') return 'null-backend'
   // Dawn spellings — kebab-case on the wire matches WIT enum arms.
-  return s
+  // Defensive-normalize to lowercase: Chromium's swiftshader path
+  // returns some fields uppercase; the WebGPU spec is lowercase.
+  return String(s).toLowerCase()
 }
 function adapterTypeFromJs(s) {
   if (s == null) return 'unknown'
   // Dawn strings are already kebab-case (`discrete-gpu` etc.).
-  return s
+  // Chromium's swiftshader returns `"CPU"` uppercase — defensively
+  // lowercase so the WIT `adapter-type` enum arm matches.
+  return String(s).toLowerCase()
 }
 
 // v0.9: GPUFeatureName string → WIT `feature-name` arm. Two spec arms
