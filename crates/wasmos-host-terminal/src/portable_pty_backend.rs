@@ -149,6 +149,7 @@ impl HostTerminalBackend for PortablePtyBackend {
             reader_rx: Some(rx),
             reader_handle: Some(reader_handle),
             closed: false,
+            exit_code: None,
         }))
     }
 }
@@ -164,6 +165,10 @@ struct Session {
     reader_rx: Option<mpsc::Receiver<Vec<u8>>>,
     reader_handle: Option<std::thread::JoinHandle<()>>,
     closed: bool,
+    /// Cached exit code from a prior `wait` call. `wait` is
+    /// idempotent; storing the code here lets a second call
+    /// return without touching the (already-reaped) child.
+    exit_code: Option<i32>,
 }
 
 impl PtySession for Session {
@@ -223,11 +228,17 @@ impl PtySession for Session {
         self.closed = true;
         // Dropping writer + master closes the pty from our side;
         // the child receives SIGHUP on posix. Kill the child
-        // explicitly so a hung subprocess doesn't linger.
+        // explicitly so a hung subprocess doesn't linger. Cache
+        // the exit code here so a later `wait` call still has
+        // one to return (the child handle is gone once we take
+        // it out).
         drop(self.writer.take());
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
-            let _ = child.wait();
+            let code = child.wait().map(|s| s.exit_code() as i32).unwrap_or(-1);
+            if self.exit_code.is_none() {
+                self.exit_code = Some(code);
+            }
         }
         drop(self.master.take());
         // Drop the receiver so the reader thread's next `send`
@@ -237,6 +248,29 @@ impl PtySession for Session {
         if let Some(handle) = self.reader_handle.take() {
             let _ = handle.join();
         }
+    }
+
+    fn wait(&mut self) -> Result<i32, TerminalError> {
+        // Fast path: previously-cached code from an earlier
+        // `wait` or from `close`.
+        if let Some(code) = self.exit_code {
+            return Ok(code);
+        }
+        // Slow path: the child is still owned by this session
+        // — block on it. `wait()` returns the OS exit status;
+        // the child handle is consumed by the take() so a
+        // second call finds `child = None` and falls through
+        // to the cached code we just stored.
+        let Some(mut child) = self.child.take() else {
+            // Neither cache nor child — should only happen if
+            // `close` ran without capturing an exit code (its
+            // wait() errored). Surface as Closed so callers
+            // treat it as "process gone, no code available".
+            return Err(TerminalError::Closed);
+        };
+        let code = child.wait().map(|s| s.exit_code() as i32).unwrap_or(-1);
+        self.exit_code = Some(code);
+        Ok(code)
     }
 }
 
@@ -285,6 +319,58 @@ mod tests {
                 Err(e) => panic!("unexpected read error {e:?}"),
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_returns_zero_for_normal_exit() {
+        let backend = PortablePtyBackend::new();
+        let mut session = backend
+            .spawn(SpawnOptions {
+                argv: vec!["/bin/echo".to_string(), "hi".to_string()],
+                cwd: None,
+                env: Vec::new(),
+                cols: 80,
+                rows: 24,
+            })
+            .expect("spawn");
+        // Drain so the child exits cleanly on its own.
+        loop {
+            match session.read() {
+                Ok(_) => continue,
+                Err(TerminalError::Closed) => break,
+                Err(e) => panic!("read: {e:?}"),
+            }
+        }
+        let code = session.wait().expect("wait");
+        assert_eq!(code, 0, "/bin/echo hi exits 0; got {code}");
+        // Idempotent — second call returns the same code.
+        assert_eq!(session.wait().unwrap(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_after_close_still_returns_code() {
+        let backend = PortablePtyBackend::new();
+        let mut session = backend
+            .spawn(SpawnOptions {
+                argv: vec!["/bin/sh".to_string(), "-c".to_string(), "exit 7".to_string()],
+                cwd: None,
+                env: Vec::new(),
+                cols: 80,
+                rows: 24,
+            })
+            .expect("spawn");
+        // Drain to EOF, then close, then wait.
+        loop {
+            match session.read() {
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        session.close();
+        let code = session.wait().expect("wait after close");
+        assert_eq!(code, 7, "sh -c 'exit 7' exit code; got {code}");
     }
 
     #[cfg(unix)]

@@ -132,6 +132,17 @@ interface terminal {
         /// second close is a no-op. In-flight `read` calls
         /// resolve with `terminal-error::closed`.
         close: func();
+
+        /// Block until the subprocess exits, then return its
+        /// numeric exit code. May be called after `read`
+        /// returns `terminal-error::closed`, or after
+        /// `close`. Idempotent — subsequent calls return the
+        /// same code without re-blocking. On platforms where
+        /// the OS surfaces a signal instead of a numeric code
+        /// (`SIGHUP`, `SIGKILL`), the host maps that to a
+        /// negative sentinel per its own convention; callers
+        /// SHOULD NOT branch on the specific negative value.
+        wait: func() -> result<s32, terminal-error>;
     }
 
     /// Spawn a subprocess in a pty with `opts`, returning the

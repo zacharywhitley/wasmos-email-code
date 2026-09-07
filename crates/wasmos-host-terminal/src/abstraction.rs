@@ -281,6 +281,25 @@ impl HostTerminalService {
         Ok(())
     }
 
+    /// `[method]pty.wait(self: pty) -> result<s32,
+    /// terminal-error>` — block until the subprocess exits,
+    /// return its numeric exit code. Idempotent per the WIT
+    /// contract; the session caches the code so a second
+    /// call returns without re-blocking.
+    #[method("[method]pty.wait")]
+    fn pty_wait(
+        &self,
+        _ctx: &mut HostCallContext<'_>,
+        self_: Resource<PtyResource>,
+    ) -> RuntimeResult<Result<i32, TerminalError>> {
+        let session = match self.session_for(self_.handle()) {
+            Some(s) => s,
+            None => return Ok(Err(TerminalError::Closed)),
+        };
+        let mut g = session.lock().unwrap();
+        Ok(g.wait())
+    }
+
     /// `[resource-drop]pty(rep)` — release the side-table
     /// entry. Sending `close` here too so a guest that skipped
     /// an explicit close still tears the subprocess down.
@@ -370,6 +389,13 @@ mod tests {
         }
         fn close(&mut self) {
             self.closed = true;
+        }
+        fn wait(&mut self) -> Result<i32, TerminalError> {
+            if self.closed {
+                Ok(0)
+            } else {
+                Err(TerminalError::Closed)
+            }
         }
     }
 

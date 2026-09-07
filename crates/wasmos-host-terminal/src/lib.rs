@@ -153,4 +153,12 @@ pub trait PtySession: Send + 'static {
     /// In-flight reads on the same session resolve with
     /// [`TerminalError::Closed`].
     fn close(&mut self);
+
+    /// Block until the subprocess exits, return its numeric
+    /// exit code. Idempotent — subsequent calls return the
+    /// cached code without re-blocking. On platforms where
+    /// the OS surfaces a signal instead of a numeric code,
+    /// implementations MAY return a negative sentinel; callers
+    /// MUST NOT branch on the specific negative value.
+    fn wait(&mut self) -> Result<i32, TerminalError>;
 }
