@@ -456,10 +456,20 @@ const MAX_PAYLOAD_BYTES: usize = 1200;
 /// init (148B) and response (92B) both fit trivially.
 const CIPHERTEXT_BUF_BYTES: usize = 4096;
 
-/// Wall-clock timeout for the initial WG handshake. Mirrors the
-/// vanilla `wasmos-transport-wireguard` timeout so peer operators
-/// see consistent behavior across the two providers.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Wall-clock timeout for the initial WG handshake round-trip
+/// (after the outer iroh connection is up). Boringtun's Noise-IK
+/// is microseconds of CPU; a full peer's round-trip completes well
+/// under a second on both LAN and normal Internet — 5 s is
+/// comfortable headroom for one lost datagram.
+const WG_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Wall-clock timeout for the outer iroh QUIC connect (before the
+/// WG handshake starts). Sized for real-Internet Pkarr / n0-DNS
+/// discovery: a freshly-published record can take 10-15 s to
+/// propagate to a peer that has no cached routes, plus 1-3 s for
+/// QUIC handshake + relay dial. 30 s covers the p99 without
+/// forcing operators to disable + reimplement the timeout.
+const IROH_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// boringtun-backed [`TransportProvider`] composed on top of an
 /// iroh `Endpoint`. Owns the local static WireGuard private key + a
@@ -830,8 +840,9 @@ impl WireguardOverIrohConnection {
     /// Compose the two handshakes: (1) iroh QUIC transport handshake
     /// via `Endpoint::connect(endpoint_id, WG_OVER_IROH_ALPN)`; (2)
     /// WireGuard Noise-IK handshake via
-    /// [`establish_wg_session`]. Both must complete within
-    /// [`HANDSHAKE_TIMEOUT`].
+    /// [`establish_wg_session`]. The outer iroh connect runs under
+    /// [`IROH_CONNECT_TIMEOUT`]; the WG round-trip under
+    /// [`WG_HANDSHAKE_TIMEOUT`].
     async fn dial(
         endpoint: &iroh::Endpoint,
         static_private: x25519::StaticSecret,
@@ -860,12 +871,11 @@ impl WireguardOverIrohConnection {
 /// Returns the paired `(iroh Connection, Tunn)` for the caller to
 /// wrap in whichever framing shape it exposes.
 ///
-/// Both handshakes must complete within [`HANDSHAKE_TIMEOUT`]. The
-/// iroh handshake runs under its own timeout; the WG handshake runs
-/// under a deadline computed from `Instant::now() + HANDSHAKE_TIMEOUT`
-/// so slow iroh setup eats into (but does not steal from) the WG
-/// budget — this matches the vanilla WG crate's semantics where the
-/// two handshakes are also serialised.
+/// The outer iroh QUIC connect runs under
+/// [`IROH_CONNECT_TIMEOUT`] (30 s) — sized for real-Internet
+/// Pkarr propagation. The WG Noise-IK round-trip after that runs
+/// under [`WG_HANDSHAKE_TIMEOUT`] (5 s) — boringtun's Noise is
+/// microseconds of CPU, 5 s covers a lost datagram.
 async fn dial_wg_session(
     endpoint: &iroh::Endpoint,
     peer_endpoint_id: iroh::EndpointId,
@@ -873,9 +883,9 @@ async fn dial_wg_session(
     peer_public_key: x25519::PublicKey,
     index: u32,
 ) -> Result<(iroh::endpoint::Connection, Tunn), NetworkError> {
-    // (1) iroh QUIC transport handshake.
+    // (1) iroh QUIC transport handshake — Pkarr resolution dominates.
     let iroh_conn = time::timeout(
-        HANDSHAKE_TIMEOUT,
+        IROH_CONNECT_TIMEOUT,
         endpoint.connect(peer_endpoint_id, WG_OVER_IROH_ALPN),
     )
     .await
@@ -913,7 +923,7 @@ async fn dial_wg_session(
         })?;
 
     let mut out_buf = vec![0u8; CIPHERTEXT_BUF_BYTES];
-    let response_deadline = time::Instant::now() + HANDSHAKE_TIMEOUT;
+    let response_deadline = time::Instant::now() + WG_HANDSHAKE_TIMEOUT;
     loop {
         let remaining = response_deadline
             .checked_duration_since(time::Instant::now())
@@ -968,9 +978,10 @@ async fn dial_wg_session(
 /// This lifts the responder driving out of the crate's own smoke
 /// test (`tests/roundtrip.rs::spawn_echo_responder`) into a reusable
 /// helper. Deadline handling mirrors the initiator side:
-/// [`HANDSHAKE_TIMEOUT`] is the wall-clock budget for the responder
-/// to see the init + produce the response; a slow init datagram
-/// eats into (but does not steal from) the response budget.
+/// [`WG_HANDSHAKE_TIMEOUT`] is the wall-clock budget for the
+/// responder to see the init + produce the response; a slow init
+/// datagram eats into (but does not steal from) the response
+/// budget.
 ///
 /// The `index` argument seeds boringtun's session ring. Callers that
 /// keep a per-endpoint monotonic counter (like
@@ -999,7 +1010,7 @@ async fn accept_wg_session(
     );
 
     let mut out_buf = vec![0u8; CIPHERTEXT_BUF_BYTES];
-    let deadline = time::Instant::now() + HANDSHAKE_TIMEOUT;
+    let deadline = time::Instant::now() + WG_HANDSHAKE_TIMEOUT;
     loop {
         let remaining = deadline
             .checked_duration_since(time::Instant::now())
