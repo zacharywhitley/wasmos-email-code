@@ -21,7 +21,7 @@ exclude = [
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/tegmentum/fortunecookie"
-rust-version = "1.83"
+rust-version = "1.96"
 
 # wasmtime is pinned exactly while the Component Model surface is still
 # stabilising. Bumps land through an RFC (see FC-0010), not through a
@@ -30,8 +30,8 @@ rust-version = "1.83"
 # them, since their version tracking is tied to the wasmtime release series.
 [workspace.dependencies]
 # wasmtime — exact pin, RFC-gated bumps.
-wasmtime           = { version = "=46.0.1", default-features = false, features = ["cranelift", "component-model", "runtime"] }
-wasmtime-wasi      = { version = "=46.0.1" }
+wasmtime           = { version = "=48.0.1", default-features = false, features = ["cranelift", "component-model", "runtime"] }
+wasmtime-wasi      = { version = "=48.0.1" }
 # wasmtime-wasi-http is the wasi:http/types + outgoing-handler host
 # implementation. Same exact pin as `wasmtime` / `wasmtime-wasi` — the
 # three crates release lock-step and the `wasi:http/outgoing-handler`
@@ -39,7 +39,7 @@ wasmtime-wasi      = { version = "=46.0.1" }
 # Feature `default-send-request` provides the real hyper/rustls-backed
 # outbound transport for the example; tests override
 # `WasiHttpHooks::send_request` to return synthetic responses.
-wasmtime-wasi-http = { version = "=46.0.1" }
+wasmtime-wasi-http = { version = "=48.0.1" }
 
 # Shared crates every runtime crate should reach through the workspace so
 # feature unification, licence audit, and version bumps are one edit each.

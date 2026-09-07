@@ -47,11 +47,14 @@ use fc_broker_http::{
 use http_body_util::{BodyExt, Empty};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
-use wasmtime_wasi_http::p2::body::HyperOutgoingBody;
-use wasmtime_wasi_http::p2::types::{
-    HostFutureIncomingResponse, IncomingResponse, OutgoingRequestConfig,
-};
-use wasmtime_wasi_http::p2::{HttpResult, WasiHttpHooks};
+// wasmtime-wasi-http 48 moved WasiHttpHooks to the crate root and
+// rewrote `send_request` to be async-returning: it now takes a
+// completion future for the request body and yields a future
+// producing (response, response-body-completion). Types like
+// HostFutureIncomingResponse and OutgoingRequestConfig went away
+// with the rewrite. See RFC FC-0011 for the migration story.
+use std::future::Future;
+use wasmtime_wasi_http::{Error as WasiHttpError, RequestOptions, WasiBody, WasiHttpHooks};
 
 use crate::wasi_http::{add_to_linker, BrokerHttpWasiGuest, WasiHttpBrokerHost};
 
@@ -127,34 +130,44 @@ struct StubHooks {
 impl WasiHttpHooks for StubHooks {
     fn send_request(
         &mut self,
-        request: hyper::Request<HyperOutgoingBody>,
-        _config: OutgoingRequestConfig,
-    ) -> HttpResult<HostFutureIncomingResponse> {
-        // Record the parts of the request the tests care about (method,
-        // URI, headers) — without the streaming body, which cannot be
-        // cloned. The tests assert on captured requests to verify the
-        // gate-passing path actually forwards to send_request with the
-        // guest's original fields intact.
+        request: http::Request<WasiBody>,
+        _options: Option<RequestOptions>,
+        _fut: Box<dyn Future<Output = Result<(), WasiHttpError>> + Send>,
+    ) -> Box<
+        dyn Future<
+                Output = Result<
+                    (
+                        http::Response<WasiBody>,
+                        Box<dyn Future<Output = Result<(), WasiHttpError>> + Send>,
+                    ),
+                    WasiHttpError,
+                >,
+            > + Send,
+    > {
+        // Record parts (method, URI, headers) without the streaming
+        // body — the tests assert only on captured request fields.
         let (parts, _body) = request.into_parts();
         let recorded = hyper::Request::from_parts(parts, ());
         self.seen.lock().unwrap().push(recorded);
 
-        // Build a synthetic 200 response with an empty body.
-        let empty_body: HyperOutgoingBody = Empty::<Bytes>::new()
-            .map_err(|_| unreachable!("Empty is Infallible"))
-            .boxed_unsync();
-        let response = hyper::Response::builder()
-            .status(200)
-            .body(empty_body)
-            .expect("build response");
-        let incoming = IncomingResponse {
-            resp: response,
-            worker: None,
-            between_bytes_timeout: std::time::Duration::from_secs(1),
-        };
-        Ok(HostFutureIncomingResponse::ready(Ok(Ok(incoming))))
+        // Synthetic 200 with an empty body. `Pin::from(Box::new(...))`
+        // adapts the raw `async move` into the `Box<dyn Future>` the
+        // trait demands.
+        Box::new(async move {
+            let empty_body: WasiBody = Empty::<Bytes>::new()
+                .map_err(|_| unreachable!("Empty is Infallible"))
+                .boxed_unsync();
+            let response = http::Response::builder()
+                .status(200)
+                .body(empty_body)
+                .expect("build response");
+            let done: Box<dyn Future<Output = Result<(), WasiHttpError>> + Send> =
+                Box::new(async { Ok(()) });
+            Ok((response, done))
+        })
     }
 }
+
 
 // -------------------------------------------------------------------------
 // wit-component wrapper.
