@@ -63,10 +63,9 @@
 //!   ships as its own isolated crate implementing [`TransportProvider`].
 
 use std::{
-    fmt,
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex},
 };
 
 use wasmos_audit::{AuditEvent, AuditSink, Outcome};
@@ -95,116 +94,48 @@ wasmtime::component::bindgen!({
 pub use wasmos::host::network as network_wit;
 pub use wasmos::host::network::NetworkError;
 
-/// Bidirectional byte-stream. Backed by whatever concrete type the
-/// provider returned; the runtime never inspects it. The trait
-/// uses `Send + Sync` because the connection handle crosses the
-/// wasmtime store boundary (owned by a resource table entry,
-/// dispatched on the async runtime).
-pub trait Connection: Send + Sync {
-    fn send<'a>(
-        &'a self,
-        data: &'a [u8],
-    ) -> Pin<Box<dyn Future<Output = Result<(), NetworkError>> + Send + 'a>>;
+// The trait surface (`TransportProvider`, `Connection`,
+// `TransportRegistry`, `NullTransport`, and its own `NetworkError`)
+// lives in the standalone `wasmos-transport-trait` crate per
+// ADR-0025 §Consequences ("provider crates depend on this module
+// only for the trait"). Re-exported here under the historical
+// `wasmos_runtime::host_network::*` path so source code that predates
+// the extraction keeps compiling; the trait crate is the new home
+// and provider crates should switch to depending on it directly to
+// shed the wasmtime + tokio-net + duckdb tax `wasmos-runtime` drags.
+//
+// `wasmos_transport_trait::NetworkError` mirrors the WIT-generated
+// variant one-to-one. Re-exporting it here under the same
+// `NetworkError` name would collide with the WIT type the linker
+// impls need (the `Host::connect` / `.send` / `.recv` signatures
+// bindgen generates are typed against the WIT enum). So we surface
+// the trait-crate error as `TraitNetworkError` and provide bridges
+// in both directions below. The two enums are shape-identical, so
+// the bridges are straight match arms.
+pub use wasmos_transport_trait::{
+    BoxConnection, Connection, NullTransport, TransportProvider, TransportRegistry,
+};
+pub use wasmos_transport_trait::NetworkError as TraitNetworkError;
 
-    fn recv<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, NetworkError>> + Send + 'a>>;
-
-    fn close<'a>(&'a self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
-}
-
-pub type BoxConnection = Box<dyn Connection>;
-
-/// Provider seam. Implementations register themselves in a
-/// [`TransportRegistry`] at bootstrap; embedders that never register
-/// any provider still see a [`NullTransport`] under the hood.
-///
-/// A provider's `dial` returns `None` to *decline* the identity so
-/// the registry falls through to the next provider. Return
-/// `Some(Err(_))` for "I claim this identity but dialing failed" —
-/// the registry short-circuits in that case rather than trying
-/// later providers.
-pub trait TransportProvider: Send + Sync + 'static {
-    fn name(&self) -> &str;
-
-    fn dial<'a>(
-        &'a self,
-        peer: &'a str,
-        protocol: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Option<Result<BoxConnection, NetworkError>>> + Send + 'a>>;
-}
-
-/// Registry consulted from the `wasmos:host/network` host impl.
-///
-/// Registration is bootstrap-only in S1 — the registry is built
-/// once and cloned into `HostState`. A future slice may lift
-/// dynamic registration if the deployment surface asks for it.
-#[derive(Clone, Default)]
-pub struct TransportRegistry {
-    inner: Arc<RwLock<Vec<Arc<dyn TransportProvider>>>>,
-}
-
-impl TransportRegistry {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Register `provider` at the end of the match order.
-    pub fn register(&self, provider: Arc<dyn TransportProvider>) {
-        self.inner.write().expect("poisoned").push(provider);
-    }
-
-    /// Snapshot of currently-registered provider names, in match
-    /// order.
-    pub fn provider_names(&self) -> Vec<String> {
-        self.inner
-            .read()
-            .expect("poisoned")
-            .iter()
-            .map(|p| p.name().to_string())
-            .collect()
-    }
-
-    /// Dial `peer` with `protocol`, consulting providers in
-    /// registration order. First match wins per ADR-0025 §Decision.
-    pub async fn dial(&self, peer: &str, protocol: &str) -> Result<BoxConnection, NetworkError> {
-        let providers: Vec<_> = self.inner.read().expect("poisoned").clone();
-        for provider in providers {
-            if let Some(result) = provider.dial(peer, protocol).await {
-                return result;
-            }
+impl From<TraitNetworkError> for NetworkError {
+    fn from(e: TraitNetworkError) -> Self {
+        match e {
+            TraitNetworkError::Unresolved => Self::Unresolved,
+            TraitNetworkError::Unauthorized => Self::Unauthorized,
+            TraitNetworkError::Transport(msg) => Self::Transport(msg),
+            TraitNetworkError::Closed => Self::Closed,
         }
-        Err(NetworkError::Unresolved)
     }
 }
 
-impl fmt::Debug for TransportRegistry {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TransportRegistry")
-            .field("providers", &self.provider_names())
-            .finish()
-    }
-}
-
-/// Default provider that declines every identity. Present so the
-/// registry always has *some* provider registered and embedders that
-/// forget to wire a real one see a well-defined `Unresolved` rather
-/// than a silently-empty match loop.
-pub struct NullTransport;
-
-impl TransportProvider for NullTransport {
-    fn name(&self) -> &str {
-        "null"
-    }
-
-    fn dial<'a>(
-        &'a self,
-        _peer: &'a str,
-        _protocol: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Option<Result<BoxConnection, NetworkError>>> + Send + 'a>>
-    {
-        Box::pin(async { None })
+impl From<NetworkError> for TraitNetworkError {
+    fn from(e: NetworkError) -> Self {
+        match e {
+            NetworkError::Unresolved => Self::Unresolved,
+            NetworkError::Unauthorized => Self::Unauthorized,
+            NetworkError::Transport(msg) => Self::Transport(msg),
+            NetworkError::Closed => Self::Closed,
+        }
     }
 }
 
@@ -444,6 +375,10 @@ impl network_wit::Host for HostState {
                     .map_err(|e| table_err("push", e))
             }
             Err(err) => {
+                // Convert once at the trait-crate ↔ WIT boundary,
+                // then reuse the WIT-shaped value for the audit +
+                // return.
+                let err: NetworkError = err.into();
                 emit_connect_failed(audit.as_ref(), &principal, &peer, &protocol, &err);
                 Err(err)
             }
@@ -586,7 +521,10 @@ impl network_wit::HostConnection for HostState {
     ) -> std::result::Result<(), NetworkError> {
         let conn = self.table.get(&self_).map_err(|e| table_err("get", e))?;
         match check_and_cache_send(conn, data.len()) {
-            Ok(()) => conn.inner.send(&data).await,
+            // `inner.send` returns the trait-crate `NetworkError`;
+            // this fn signature is the WIT variant. Bridge at the
+            // boundary.
+            Ok(()) => conn.inner.send(&data).await.map_err(Into::into),
             Err(err) => Err(err),
         }
     }
@@ -614,9 +552,11 @@ impl network_wit::HostConnection for HostState {
                 // point of the caching contract. Operators that want
                 // per-chunk telemetry attach a byte-stream metrics
                 // sink on the transport, not the audit log.
-                conn.inner.recv().await
+                conn.inner.recv().await.map_err(Into::into)
             }
-            Ok(FirstCheckOutcome::CacheHitPermit) => conn.inner.recv().await,
+            Ok(FirstCheckOutcome::CacheHitPermit) => {
+                conn.inner.recv().await.map_err(Into::into)
+            }
             Err(err) => Err(err),
         }
     }
@@ -884,6 +824,9 @@ mod tests {
 
     /// Test provider that claims every identity with a canned
     /// diagnostic — exercises the "claimed-but-failed" branch.
+    /// Uses `TraitNetworkError` because `TransportProvider` is the
+    /// trait-crate trait (extracted per ADR-0025 §Consequences),
+    /// which is typed against the trait-crate error variant.
     struct AlwaysFail;
     impl TransportProvider for AlwaysFail {
         fn name(&self) -> &str {
@@ -893,13 +836,16 @@ mod tests {
             &'a self,
             _peer: &'a str,
             _protocol: &'a str,
-        ) -> Pin<Box<dyn Future<Output = Option<Result<BoxConnection, NetworkError>>> + Send + 'a>>
-        {
-            Box::pin(async { Some(Err(NetworkError::Transport("canned".into()))) })
+        ) -> Pin<
+            Box<dyn Future<Output = Option<Result<BoxConnection, TraitNetworkError>>> + Send + 'a>,
+        > {
+            Box::pin(async { Some(Err(TraitNetworkError::Transport("canned".into()))) })
         }
     }
 
-    fn expect_err(result: Result<BoxConnection, NetworkError>) -> NetworkError {
+    fn expect_err(
+        result: Result<BoxConnection, TraitNetworkError>,
+    ) -> TraitNetworkError {
         match result {
             Ok(_) => panic!("expected Err, got Ok"),
             Err(e) => e,
@@ -910,7 +856,7 @@ mod tests {
     async fn empty_registry_returns_unresolved() {
         let registry = TransportRegistry::new();
         let err = expect_err(registry.dial("wasmos:actor/x", "test/1").await);
-        assert!(matches!(err, NetworkError::Unresolved));
+        assert!(matches!(err, TraitNetworkError::Unresolved));
     }
 
     #[tokio::test]
@@ -918,7 +864,7 @@ mod tests {
         let registry = TransportRegistry::new();
         registry.register(Arc::new(NullTransport));
         let err = expect_err(registry.dial("wasmos:actor/x", "test/1").await);
-        assert!(matches!(err, NetworkError::Unresolved));
+        assert!(matches!(err, TraitNetworkError::Unresolved));
     }
 
     #[tokio::test]
@@ -928,7 +874,7 @@ mod tests {
         registry.register(Arc::new(NullTransport));
         let err = expect_err(registry.dial("wasmos:actor/x", "test/1").await);
         match err {
-            NetworkError::Transport(msg) => assert_eq!(msg, "canned"),
+            TraitNetworkError::Transport(msg) => assert_eq!(msg, "canned"),
             other => panic!("expected Transport(canned), got {other:?}"),
         }
     }
@@ -939,7 +885,7 @@ mod tests {
         registry.register(Arc::new(NullTransport));
         registry.register(Arc::new(AlwaysFail));
         let err = expect_err(registry.dial("wasmos:actor/x", "test/1").await);
-        assert!(matches!(err, NetworkError::Transport(_)));
+        assert!(matches!(err, TraitNetworkError::Transport(_)));
     }
 
     #[test]
@@ -995,7 +941,7 @@ mod tests {
         fn send<'a>(
             &'a self,
             data: &'a [u8],
-        ) -> Pin<Box<dyn Future<Output = Result<(), NetworkError>> + Send + 'a>>
+        ) -> Pin<Box<dyn Future<Output = Result<(), TraitNetworkError>> + Send + 'a>>
         {
             Box::pin(async move {
                 self.sent.lock().unwrap().push(data.to_vec());
@@ -1004,12 +950,12 @@ mod tests {
         }
         fn recv<'a>(
             &'a self,
-        ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, NetworkError>> + Send + 'a>>
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, TraitNetworkError>> + Send + 'a>>
         {
             Box::pin(async move {
                 match self.replies.lock().unwrap().pop() {
                     Some(r) => Ok(r),
-                    None => Err(NetworkError::Closed),
+                    None => Err(TraitNetworkError::Closed),
                 }
             })
         }

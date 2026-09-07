@@ -167,7 +167,7 @@ use tokio::{
     sync::Mutex,
     time,
 };
-use wasmos_runtime::host_network::{
+use wasmos_transport_trait::{
     BoxConnection, Connection, NetworkError, TransportProvider,
 };
 

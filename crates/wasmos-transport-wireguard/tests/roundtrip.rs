@@ -36,7 +36,7 @@ use boringtun::{
     x25519,
 };
 use tokio::{net::UdpSocket, time};
-use wasmos_runtime::host_network::TransportProvider;
+use wasmos_transport_trait::TransportProvider;
 use wasmos_transport_wireguard::{
     base64_pubkey, WireguardPeer, WireguardTransportProvider,
     WIREGUARD_URI_SCHEME_WITH_SLASHES,

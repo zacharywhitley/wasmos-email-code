@@ -371,6 +371,7 @@ wasmos-artifact-cache        = { path = "crates/wasmos-artifact-cache",        v
 wasmos-artifact-cache-http   = { path = "crates/wasmos-artifact-cache-http",   version = "0.1.0" }
 wasmos-artifact-resolver     = { path = "crates/wasmos-artifact-resolver",     version = "0.1.0" }
 wasmos-audit                 = { path = "crates/wasmos-audit",                 version = "0.1.0" }
+wasmos-transport-trait       = { path = "crates/wasmos-transport-trait",       version = "0.1.0" }
 wasmos-bootstrap-log         = { path = "crates/wasmos-bootstrap-log",         version = "0.1.0" }
 wasmos-capability            = { path = "crates/wasmos-capability",            version = "0.1.0" }
 wasmos-capability-authority  = { path = "crates/wasmos-capability-authority",  version = "0.1.0" }
@@ -715,6 +716,16 @@ wasmos-chronos = { workspace = true }
 # dev-dep back-arrow, matching the wasmos-time / wasmos-sql-types
 # shape.
 wasmos-audit = { workspace = true }
+# ADR-0025 identity-addressed transport — pure-Rust trait crate
+# holding `TransportProvider` / `Connection` / `TransportRegistry` /
+# `NetworkError` / `NullTransport`, extracted from
+# `src/host_network.rs` per ADR-0025 §Consequences so
+# `wasmos-transport-*` provider crates + downstream embedders can
+# link the trait surface without pulling in wasmtime + tokio-net +
+# duckdb from this crate. The `host_network` module re-exports the
+# types for backwards compat and provides `From` bridges between
+# this crate's `NetworkError` and the WIT-generated one.
+wasmos-transport-trait = { workspace = true }
 # ADR-0016 companion — aggregate denial counters bumped at the same
 # denial sites the audit sink records. Runtime bootstrap constructs
 # one shared `Arc<InMemoryDenialCounter>` and threads it into

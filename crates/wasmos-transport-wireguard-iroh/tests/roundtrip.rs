@@ -35,7 +35,7 @@ use boringtun::{
 };
 use bytes::Bytes;
 use iroh::{address_lookup::memory::MemoryLookup, endpoint::presets, Endpoint};
-use wasmos_runtime::host_network::TransportProvider;
+use wasmos_transport_trait::TransportProvider;
 use wasmos_transport_wireguard_iroh::{
     WireguardOverIrohPeer, WireguardOverIrohTransportProvider, WG_OVER_IROH_ALPN,
 };

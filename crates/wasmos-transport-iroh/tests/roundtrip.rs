@@ -40,7 +40,7 @@ use iroh::{
 // callable directly on the returned `BoxConnection` — the trait
 // object's vtable handles dispatch without the trait needing to be
 // in scope. Only `TransportProvider::dial` requires the import.
-use wasmos_runtime::host_network::TransportProvider;
+use wasmos_transport_trait::TransportProvider;
 use wasmos_transport_iroh::IrohTransportProvider;
 
 const TEST_ALPN: &[u8] = b"wasmos-transport-iroh/roundtrip/0";

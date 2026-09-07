@@ -40,13 +40,14 @@ crate-type = ["rlib"]
 
 [dependencies]
 # The runtime-side trait we implement (`TransportProvider`) + the
-# shared `NetworkError` enum bindgen re-exports out of
-# `wasmos:host/network`. Path back into the outer workspace root
-# (wasmos-runtime is the root crate, at `../..` relative to this
-# isolated Cargo.toml) — matches the ADR-0025 §Consequences call for
-# provider crates to depend on this module only for the trait. Same
-# arrow `wasmos-transport-iroh` uses.
-wasmos-runtime = { path = "../.." }
+# shared `NetworkError` enum. Sourced from the standalone
+# `wasmos-transport-trait` crate — the extracted trait home ADR-0025
+# §Consequences called for. Zero native-only transitive deps, so the
+# arrow no longer drags wasmtime + tokio-net + duckdb through our
+# graph. `wasmos-runtime::host_network` re-exports these same types
+# for downstream consumers that still address them through the
+# runtime path.
+wasmos-transport-trait = { path = "../wasmos-transport-trait" }
 
 # Cloudflare's userspace WireGuard — `boringtun::noise::Tunn` is the
 # raw noise state machine (encapsulate / decapsulate + handshake) and

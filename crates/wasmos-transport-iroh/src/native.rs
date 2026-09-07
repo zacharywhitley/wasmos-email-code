@@ -17,7 +17,7 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId,
 };
 use tokio::sync::Mutex;
-use wasmos_runtime::host_network::{
+use wasmos_transport_trait::{
     BoxConnection, Connection, NetworkError, TransportProvider,
 };
 

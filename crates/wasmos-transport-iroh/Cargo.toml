@@ -68,23 +68,21 @@ thiserror = "2"
 
 # ─── Native lane ───────────────────────────────────────────────
 # The runtime-side trait we implement (`TransportProvider`) + the
-# shared `NetworkError` enum bindgen re-exports out of
-# `wasmos:host/network`. Path back into the outer workspace root
-# (wasmos-runtime is the root crate, at `../..` relative to this
-# isolated Cargo.toml) — matches the ADR-0025 §Consequences call for
-# provider crates to depend on this module only for the trait.
+# shared `NetworkError` enum. Sourced from the standalone
+# `wasmos-transport-trait` crate — the extracted trait home that
+# ADR-0025 §Consequences called for and that the wasm-lane shim's
+# leading paragraph flagged as future work. Path is `../../crates/…`
+# because this isolated workspace lives inside the outer wasmos
+# repo. Behaviour-neutral: the outer `wasmos-runtime::host_network`
+# module now re-exports these same types from the trait crate too.
 #
-# Target-gated: `wasmos-runtime` transitively pulls wasmtime,
-# tokio-net, duckdb, object_store, reqwest, tungstenite, and other
-# native-only substrates none of which build for
-# `wasm32-unknown-unknown`. The wasm lane below shims the trait
-# locally (see `src/wasm_shim.rs`) so the crate can still land an
-# iroh-backed `IrohTransportProvider` under the same struct name.
-# ADR-0025 §Consequences already contemplates extracting the trait
-# into its own crate; until that lands, target-gating is the
-# minimal-blast-radius way to unblock S5.
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-wasmos-runtime = { path = "../.." }
+# Not target-gated any more — the trait crate has zero native-only
+# deps, so it builds cleanly for both native AND
+# `wasm32-unknown-unknown`. The wasm-lane shim (`src/wasm_shim.rs`)
+# stays for now because it deliberately omits the `Send + Sync`
+# bounds the browser main-thread lane cannot satisfy; a follow-up
+# can unify the two behind a target-cfg on the trait crate itself.
+wasmos-transport-trait = { path = "../wasmos-transport-trait" }
 
 # iroh client surface — `Endpoint`, `EndpointAddr`, `EndpointId`,
 # and the QUIC-flavoured send/recv streams `Connection::open_bi`
@@ -154,11 +152,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 # ADR-0025 §Rollout end-to-end integration example
 # (`examples/end_to_end.rs`) — the example wires the whole stack:
 # `HostState` + `HostNetworkCtx` + capability-authority grant check +
-# audit sink + `IrohTransportProvider`. These crates are runtime
-# transitives of `wasmos-runtime` (which we already dep on above),
-# but wasmos-runtime does NOT re-export them; naming them here
-# explicitly lets the example construct grants + inspect audit
-# records without reaching through the runtime's private surface.
+# audit sink + `IrohTransportProvider`. Post trait-extraction the
+# library no longer path-deps `wasmos-runtime`, so the example
+# declares it as a dev-dep here — the example is a downstream
+# consumer that wires the runtime side of the stack.
+wasmos-runtime = { path = "../.." }
 wasmos-audit = { path = "../wasmos-audit" }
 wasmos-capability-authority = { path = "../wasmos-capability-authority" }
 # `serde_json::json!` + `uuid::Uuid::now_v7` used by the example to

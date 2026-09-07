@@ -1,0 +1,21 @@
+[package]
+name = "wasmos-transport-trait"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0025 identity-addressed transport trait, extracted from `wasmos-runtime::host_network` per §Consequences (`provider crates depend on this module only for the trait`). Ships `NetworkError`, `Connection`, `TransportProvider`, `TransportRegistry`, and `NullTransport` as pure Rust with no wasmtime dependency, so `wasmos-transport-*` provider crates and downstream embedders can link the trait surface without pulling in wasmtime + tokio-net + duckdb from `wasmos-runtime`. `wasmos-runtime` re-exports these from its `host_network` module and provides `From`/`Into` between this crate's `NetworkError` and the WIT-generated variant so existing consumers keep compiling."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Deliberately zero non-std deps — this crate is the seam between
+# native embedders and provider crates AND the wasm-lane provider
+# shim, so we cannot afford anything with a wasmtime or wasm-hostile
+# transitive.
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true
