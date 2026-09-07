@@ -102,6 +102,34 @@ Deliberate non-consequences:
 - **S3** — `LinkageMode::Runtime` via `compose:dynlink`. Separate ADR because the dynlink bridge is its own capability surface.
 - **S4** — trust integration (signature verification during compose). Separate ADR.
 
+### Status ledger
+
+Point-in-time snapshot of what is actually shipped vs. still deferred, so a reader coming to this ADR knows which slices are load-bearing today.
+
+- **S0 — DONE.** `wasmos-compose` crate ships plan-v1 codec (`plan::PlanV1::{to_cbor, from_cbor, validate, compute_digest}`), emit-key derivation (`derive_emit_key`), error taxonomy (`error::{Error, ErrorCode}`), full unit-test coverage.
+- **S1 — DONE.** `wasmos-compose::compose(plan, blobs)` wraps `wac-graph` as a library and lays a `LinkageMode::Static` composition. Blob provider seam is a small trait (`BlobProvider`) implemented on `HashMap<Vec<u8>, Vec<u8>>` + closures. Round-trip tests parse `wat::parse_str("(component)")` fixtures so the crate doesn't depend on external fixture binaries.
+- **S2 — DONE, in a shape that differs from the original wording.** Rather than a `RuntimeLinkerBuilder` registration, the S2 leg landed as a set of ergonomic caller-side helpers plus a matching adapter-level boot hook:
+  - **Runtime satisfier.** `wasmos-compose-host` crate — `HostSysComposeEmit` wraps `wasmos_compose::compose` behind a `wasmos_runtime_api::SyncHostCall`; `HostSysComposePlan` wraps the plan-v1 codec identically for `sys:compose/plan@1.0.0`. Both use the `#[host_iface(sync)]` dispatch macro, both take `plan-v1` records via a `PlanV1Wire` mirror carrying `#[derive(WitRecord)]` / `#[derive(WitEnum)]` derives (an initial `Vec<u8>` CBOR-shim shape was migrated onto the real record shape at commit `a5241a23`).
+  - **Guest binding.** `wasmos-compose-guest` rlib — downstream `wasm32-wasip2` cdylibs `use wasmos_compose_guest::{compose, empty_plan, ...}` and skip owning their own `wit_bindgen::generate!` call. `examples/guest-demo-compose-via-wrapper/` is the round-trip fixture; runner tests in `wasmos-compose-host/tests/runner_via_v48.rs` drive both the negative-path (`EmitMissingBlob`) and positive-path (real 32-byte composed digest) end-to-end through the LTS wasmtime v48 adapter.
+  - **Bootstrap wiring.** Rather than registering on a global `RuntimeLinkerBuilder`, `wasmos-compose-host` ships three progressive helpers:
+    - `install_full_sys_compose_surface(imports, blobs, cache)` — blind install of both handlers.
+    - `install_sys_compose_with_defaults(imports, blobs)` — as above, with `InMemoryArtifactCache::default()`.
+    - `install_sys_compose_matching(imports, component, blobs, cache)` — reads `CompiledComponent::imported_instance_names()` and installs only the handlers the component actually imports. The adapter-level boot-hook the S2 vision named, reshaped as an opt-in caller-side helper so consumers who don't need compose pay nothing.
+  - **Cross-repo close.** cognitionc's `pack` composes via `wasmos_compose::compose` (Task #135, commit `2cb031a`); `submit-plan --xet-store` deposits the composed `.wasm` bytes into a Xet CAS at `<store>/objects/sha256/<aa>/<bb>/<hex>` (commit `d617a84`).
+- **S3 — DEFERRED.** `LinkageMode::Runtime` still bails with `EmitCompositionFailed` at `wasmos_compose::compose`. The `compose:dynlink` bridge lives in `crates/compose-dynlink-adapter/` as its own capability surface; wiring `LinkageMode::Runtime` through it is a separate slice.
+- **S4 — DEFERRED.** `sys:compose/trust` integration remains a follow-up ADR. `wasmos-trust-verifier` ships a v0.2 signed-time-window path that a future S4 slice can graft onto the emit-key derivation without re-plumbing the compose flow.
+
+### Platform-side fixes uncovered by the S2 landing
+
+Two runtime-abstraction issues that only surfaced once real `plan-v1` records started round-tripping through `WitBridge`. Both are landed and named here so a future reader tracing an odd behaviour has the context:
+
+- **Empty `list<T>` mis-canonicalisation** (commit `56601f3c`). The wasmtime v48 adapter's `Val::List → Value::Bytes` fast path fired vacuously on empty lists (all-U8 is true on `[]`), so an empty `list<record>` would silently canonicalise to `Value::Bytes(b"")` — which `WitBridge<Vec<Record>>::from_value` correctly rejected. Fix guards the fast path with `!elems.is_empty()`; `WitBridge<Bytes>::from_value` now accepts `Value::List(vec![])` too so Bytes-typed fields stay symmetric across the empty/non-empty split.
+- **Conformance skip taxonomy** (commit `d2d02fa7`). The `cargo_component_fixture.*` checks skip when their fixture wasm hasn't been built via `cargo component build`. That's not a capability-regression signal but the v48 conformance suite's skip-ratio guard was counting it as one. Fix splits `Outcome::Skipped` from `Outcome::SkippedPrerequisite`; the guard reads only the regression-relevant kind. `runtime/conformance/` and `runtime/differential/` updated in sync.
+
+### Cross-crate symmetry with `wasmos-artifact-service-host`
+
+The `install_matching` shape landed on `wasmos-compose-host` is now also present on `wasmos-artifact-service-host` (commit `98626cab`). Both handler crates expose the same three-tier surface: direct `install_on`, static-shape bundler, and component-driven `install_matching`. A future handler crate should follow the same convention.
+
 ## Open questions
 
 - **Should the composer slice also expose a streaming `compose_streaming` API for large graphs?** wac-graph's current shape is buffer-in / buffer-out. A streaming API is possible but adds surface for zero benefit at Phase S1 sizes. Deferred; log a marker in the S1 slice's crate docs if this comes up in practice.
