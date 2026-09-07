@@ -1,0 +1,28 @@
+[package]
+name = "wasmos-host-network"
+version = "0.1.0"
+edition = "2021"
+description = "Abstraction-side satisfier for wasmos:host/network@0.1.0 — identity-addressed connect surface (ADR-0025). Ships a `NetworkBackend` trait that embedders implement to plug in TransportProvider resolution; comes with a loopback backend for tests."
+
+# ── Positioning ──────────────────────────────────────────────────────
+#
+# Layer-1 satisfier for the WIT at
+# `wit/deps/wasmos-host/network.wit` (ADR-0025). Mirrors
+# `wasmos-artifact-service-host`: a `#[host_iface(sync)]` handler
+# installed on the consumer's `HostImports` via
+# `HostNetworkService::install_on`. Embedders that want the full
+# multi-provider `TransportProvider` registry compose a backend
+# from `wasmos-transport-iroh` / `wasmos-transport-zenoh` /
+# `wasmos-transport-http-tunnel`; tests reach for
+# `LoopbackBackend` (in-process echo, no OS sockets, no
+# threading).
+#
+# Grant enforcement (ADR-0011 §5 — network.connect scope
+# checked at call time) is intentionally NOT built into the
+# handler. Embedders that need it wrap the backend in a
+# grant-aware decorator; that keeps this crate free of the
+# capability-authority dep and makes the trait usable in tests
+# that do not bring the authority up.
+
+[dependencies]
+wasmos-runtime-api = { workspace = true }

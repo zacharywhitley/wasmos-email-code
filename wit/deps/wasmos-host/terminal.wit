@@ -1,0 +1,141 @@
+package wasmos:host@0.1.0;
+
+/// Pty leaf: guest-facing pseudoterminal primitive per ADR-0025.
+///
+/// A guest hands the host a subprocess command (`argv` + `cwd` +
+/// `env`) plus a starting geometry (`cols`, `rows`); the host
+/// spawns the process inside a pty, returns a bidirectional handle,
+/// and lets the guest write keystrokes, read output bytes, and
+/// resize the tty as the visible terminal changes shape.
+///
+/// # Why a WIT interface at all
+///
+/// A pty cannot be modeled inside a WebAssembly component itself.
+/// `portable-pty` (the cross-platform native pty crate) needs
+/// `openpty(3)` / `CreatePseudoConsole` / `posix_openpt`,
+/// all of which are outside the WASI Preview 2 surface. Without
+/// this host world, every component that wants to expose a
+/// terminal has to either fall back to a stub (as
+/// `wdp-component`'s terminal impl currently does) or bypass
+/// the component boundary entirely.
+///
+/// # Why not wasi:cli/stdio
+///
+/// `wasi:cli/stdio` gives you a single trio of streams glued to
+/// the component's own stdio at instantiate time. It cannot
+/// multiplex; it cannot resize; and it cannot spawn a
+/// subprocess. A guest that wants to be a terminal-server
+/// (spawning many concurrent shells, each with its own
+/// geometry) needs a resource-shaped surface, not a
+/// process-scoped stdio trio. See ADR-0025 §Context for the
+/// same argument applied to network.
+///
+/// # Why bytes, not text
+///
+/// PTY output is a byte stream carrying VT escape sequences,
+/// UTF-8 fragments split arbitrarily across reads, and the
+/// occasional invalid-encoding chunk when the guest program
+/// misbehaves. A `list<u8>` surface preserves every byte
+/// verbatim; a `string` surface would silently drop or replace
+/// the bytes a terminal emulator needs to render faithfully.
+///
+/// # Grants
+///
+/// Per ADR-0011 + ADR-0018, every `open` call is checked
+/// against the current invocation's grants. The grant scope
+/// is `terminal.open(argv0-pattern)` where `argv0-pattern`
+/// matches the first element of `argv`. Missing / revoked
+/// grants surface as `terminal-error::unauthorized`.
+///
+/// # Blocking discipline
+///
+/// `pty.read` blocks until at least one byte is available or
+/// the process exits. Callers that need non-blocking behaviour
+/// should compose with a wasmos:host/timers deadline (S3+),
+/// not spin on `read`.
+interface terminal {
+    /// Errors surfaced by `open`, `pty.write`, `pty.read`, and
+    /// `pty.resize`. Distinguishes the cases callers act on
+    /// differently:
+    ///
+    ///   - `unauthorized` — the invocation lacks a matching grant.
+    ///     Caller SHOULD NOT retry without re-obtaining a grant.
+    ///   - `spawn-failed` — the host tried to spawn the subprocess
+    ///     and got an OS error (missing binary, permission denied,
+    ///     resource limit). The string is a diagnostic; callers
+    ///     SHOULD NOT branch on its content.
+    ///   - `io` — a pty I/O operation failed after successful
+    ///     spawn. Recoverable at the caller's discretion.
+    ///   - `closed` — the pty was closed by the peer (the
+    ///     subprocess exited) or by `pty.close`. In-flight `read`
+    ///     calls resolve with `closed`.
+    variant terminal-error {
+        unauthorized,
+        spawn-failed(string),
+        io(string),
+        closed,
+    }
+
+    /// Subprocess spawn parameters. Kept as a record rather than
+    /// positional args so future fields (uid mapping, stderr
+    /// redirection, initial signal mask) add without a WIT
+    /// major bump.
+    record spawn-options {
+        /// Argument vector. `argv[0]` is the executable path or
+        /// a name resolved against the host's `PATH`. Empty
+        /// argv surfaces as `spawn-failed`.
+        argv: list<string>,
+        /// Working directory for the spawned process. `none`
+        /// inherits the host's cwd, which is host-defined and
+        /// SHOULD NOT be relied on for correctness.
+        cwd: option<string>,
+        /// Environment variables (key, value). Replaces the
+        /// host's environment entirely — callers who want a
+        /// merged view merge upstream. An empty list is a
+        /// spawn with no environment, not "inherit".
+        env: list<tuple<string, string>>,
+        /// Starting terminal width in character cells. A zero
+        /// value surfaces as `spawn-failed`.
+        cols: u16,
+        /// Starting terminal height in character cells. A zero
+        /// value surfaces as `spawn-failed`.
+        rows: u16,
+    }
+
+    /// Bidirectional pty handle. The concrete pty machinery
+    /// (Unix `openpty` / Windows ConPTY) is chosen host-side and
+    /// never exposed to the guest.
+    resource pty {
+        /// Send `data` to the subprocess as if typed at the tty.
+        /// Buffering is host-defined; the caller MUST NOT assume
+        /// the write is atomic across arbitrarily-sized `data`.
+        write: func(data: list<u8>) -> result<_, terminal-error>;
+
+        /// Receive the next chunk of bytes emitted by the
+        /// subprocess. Blocks until data is available or the
+        /// subprocess exits. Chunk boundaries are host-defined
+        /// and MAY NOT correspond to write boundaries on the
+        /// other side of the pty.
+        read: func() -> result<list<u8>, terminal-error>;
+
+        /// Resize the tty to `cols` x `rows` character cells.
+        /// The subprocess SHOULD receive `SIGWINCH` (or the
+        /// Windows equivalent) on the next scheduling
+        /// opportunity. Idempotent when the geometry doesn't
+        /// change.
+        resize: func(cols: u16, rows: u16) -> result<_, terminal-error>;
+
+        /// Close the pty. Sends `SIGHUP` (or the Windows
+        /// equivalent) to the subprocess; if the process
+        /// doesn't exit within a host-defined grace period,
+        /// the host escalates to `SIGKILL`. Idempotent; a
+        /// second close is a no-op. In-flight `read` calls
+        /// resolve with `terminal-error::closed`.
+        close: func();
+    }
+
+    /// Spawn a subprocess in a pty with `opts`, returning the
+    /// pty handle. `argv[0]` empty, or `cols`/`rows` zero,
+    /// surface as `spawn-failed`.
+    open: func(opts: spawn-options) -> result<pty, terminal-error>;
+}
