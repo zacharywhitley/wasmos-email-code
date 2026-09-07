@@ -1,0 +1,40 @@
+[package]
+name = "wasmos-host-terminal"
+version = "0.1.0"
+edition = "2021"
+description = "Abstraction-side satisfier for wasmos:host/terminal@0.1.0 — pty leaf for guest components that want to be terminal servers. Ships a `portable-pty`-backed backend as the default; embedders can plug their own `HostTerminalBackend` for tests or non-native platforms."
+
+# ── Positioning ──────────────────────────────────────────────────────
+#
+# Layer-1 satisfier for the WIT at
+# `wit/deps/wasmos-host/terminal.wit`. Same shape as
+# `wasmos-artifact-service-host` (ADR-0028 + ADR-0029): a
+# `#[host_iface(sync)]` handler installed on the consumer's
+# `HostImports` via `HostTerminalService::install_on`, or
+# `install_matching(imports, component, backend)` for the
+# "install only when the component declares the import"
+# convenience.
+#
+# The default backend is `portable_pty::PortablePtyBackend`, which
+# spawns real subprocesses inside a native pty (openpty on
+# unix, ConPTY on Windows). Downstream consumers that need
+# something narrower (a mock for tests, a stripped-down shell for
+# a security-sensitive deployment) implement
+# `HostTerminalBackend` themselves and hand it to
+# `HostTerminalService::new`.
+
+[dependencies]
+# ADR-0029 abstraction-side runtime API. Supplies the
+# `SyncHostCall` trait the handler implements, the
+# `WitRecord`/`WitVariant` derives that shape wire marshalling
+# for `SpawnOptions` + `TerminalError`, and the
+# `HostResourceType` derive for the `pty` resource marker.
+wasmos-runtime-api = { workspace = true }
+
+# `portable-pty` — cross-platform pty backend. Owns the openpty /
+# ConPTY dance; exposes `MasterPty` (reader + writer + resize)
+# plus a `CommandBuilder` for spawning the subprocess into the
+# slave side. Not a workspace pin today (this is the first crate
+# in wasmos to reach for it), so keep the pin here and hoist to
+# the workspace once a second consumer appears.
+portable-pty = "0.9"
