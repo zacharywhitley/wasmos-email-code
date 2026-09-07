@@ -6407,7 +6407,9 @@ dependencies = [
 name = "wasmos-host-network"
 version = "0.1.0"
 dependencies = [
+ "tokio",
  "wasmos-runtime-api",
+ "wasmos-transport-trait",
 ]
 
 [[package]]

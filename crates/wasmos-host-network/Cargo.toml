@@ -26,3 +26,18 @@ description = "Abstraction-side satisfier for wasmos:host/network@0.1.0 — iden
 
 [dependencies]
 wasmos-runtime-api = { workspace = true }
+# `wasmos-transport-trait` — the async `TransportProvider` +
+# `TransportRegistry` seam every real network transport
+# (iroh, zenoh, http-tunnel) plugs into. The registry-backed
+# backend in `crate::transport_registry` wraps
+# `Arc<TransportRegistry>` and bridges the sync handler surface
+# to the async dial + I/O calls via
+# `tokio::runtime::Handle::current().block_on(...)`. Consumers
+# that don't want a transport-registry (test crates, embedders
+# using only `LoopbackBackend`) still link this crate; the dep
+# is thin.
+wasmos-transport-trait = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "sync", "macros", "rt-multi-thread"] }

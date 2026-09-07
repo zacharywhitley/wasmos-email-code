@@ -48,9 +48,11 @@
 
 pub mod abstraction;
 pub mod loopback;
+pub mod transport_registry;
 
 pub use abstraction::{install_matching, HostNetworkService, NetworkServiceInstallation};
 pub use loopback::LoopbackBackend;
+pub use transport_registry::TransportRegistryBackend;
 
 use wasmos_runtime_api::WitVariant;
 
