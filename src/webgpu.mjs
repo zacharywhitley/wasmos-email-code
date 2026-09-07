@@ -1247,8 +1247,17 @@ function adapterTypeFromJs(s) {
   if (s == null) return 'unknown'
   // Dawn strings are already kebab-case (`discrete-gpu` etc.).
   // Chromium's swiftshader returns `"CPU"` uppercase — defensively
-  // lowercase so the WIT `adapter-type` enum arm matches.
-  return String(s).toLowerCase()
+  // lowercase.
+  // Chromium's Metal backend on macOS returns `"integrated gpu"` /
+  // `"discrete gpu"` with SPACES instead of hyphens — normalise
+  // whitespace to hyphens so the WIT `adapter-type` enum arm matches
+  // (`integrated-gpu`, `discrete-gpu`).
+  const norm = String(s).toLowerCase().trim().replace(/\s+/g, '-')
+  // Guard against any other string sneaking through — the WIT enum
+  // has a fixed set. Unknown values collapse to 'unknown' rather
+  // than trapping the frame-bridge dispatcher.
+  const KNOWN = new Set(['discrete-gpu', 'integrated-gpu', 'cpu', 'unknown'])
+  return KNOWN.has(norm) ? norm : 'unknown'
 }
 
 // v0.9: GPUFeatureName string → WIT `feature-name` arm. Two spec arms
