@@ -9,21 +9,26 @@
 //!
 //! ## Blocking-thread contract
 //!
-//! `wasmos-runtime-wasmtime-v48`'s sync-bridge runs
-//! `SyncHostCall::call` on a `tokio::task::spawn_blocking` worker,
-//! which is *inside* the enclosing tokio runtime. `Handle::current()`
-//! returns the runtime handle inside a blocking-pool worker, so
-//! `block_on(fut)` polls the future on the caller's thread while
-//! the reactor keeps ticking on its own worker.
+//! `wasmos-runtime-wasmtime-v48`'s sync-bridge dispatches sync
+//! handlers on the currently-active tokio worker (via
+//! `func_new_async`'s inner `Ready(...)` return), NOT on a
+//! blocking-pool thread. `Handle::current().block_on()` from a
+//! worker panics with "cannot start a runtime from within a
+//! runtime". The correct pattern is
+//! [`tokio::task::block_in_place`], which pauses the current
+//! worker so it doesn't count toward the pool budget and unblocks
+//! nested `block_on` — legal on a `multi_thread` tokio runtime
+//! and the standard pattern for sync-in-async bridges.
 //!
-//! Consumers who install this backend outside a tokio runtime (a
-//! CLI test harness on `std::thread::spawn`, for example) will
-//! see `connect`, `send`, `recv` panic on the missing runtime.
-//! The two shipped consumers — `wdp-runtime-wasmos` and any
-//! `-wasmos-linked` binary — always host wasmos inside a tokio
-//! runtime, so this is the correct default. Embedders that need
-//! the CLI shape build their own `NetworkBackend` (loopback or a
-//! bespoke non-tokio provider).
+//! Consumers who install this backend on a `current_thread`
+//! runtime, or outside a tokio runtime entirely (a CLI test
+//! harness on `std::thread::spawn`, for example), will see
+//! `connect`, `send`, `recv` panic. The two shipped consumers
+//! — `wdp-runtime-wasmos` and any `-wasmos-linked` binary —
+//! host wasmos inside a `multi_thread` tokio runtime, so this
+//! is the correct default. Embedders on the other runtime shapes
+//! build their own `NetworkBackend` (loopback or a bespoke
+//! non-tokio provider).
 
 use std::sync::{Arc, Mutex};
 
@@ -71,8 +76,11 @@ impl NetworkBackend for TransportRegistryBackend {
         })?;
         // Registry error variant is wasmos_transport_trait::NetworkError,
         // which shares the same shape as our WIT mirror; map by arm.
-        let boxed = handle
-            .block_on(self.registry.dial(peer, protocol))
+        // `block_in_place` pauses the current worker so nested
+        // `block_on` doesn't panic with "cannot start a runtime
+        // from within a runtime" — required because the wasmtime
+        // v48 sync-bridge dispatches handlers on a live worker.
+        let boxed = tokio::task::block_in_place(|| handle.block_on(self.registry.dial(peer, protocol)))
             .map_err(map_transport_err)?;
         Ok(Box::new(TransportConnection {
             inner: Arc::new(Mutex::new(Some(boxed))),
@@ -101,7 +109,8 @@ impl NetworkConnection for TransportConnection {
         })?;
         let g = self.inner.lock().unwrap();
         let conn = g.as_ref().ok_or(NetworkError::Closed)?;
-        handle.block_on(conn.send(data)).map_err(map_transport_err)
+        tokio::task::block_in_place(|| handle.block_on(conn.send(data)))
+            .map_err(map_transport_err)
     }
 
     fn recv(&mut self) -> Result<Vec<u8>, NetworkError> {
@@ -112,7 +121,8 @@ impl NetworkConnection for TransportConnection {
         })?;
         let g = self.inner.lock().unwrap();
         let conn = g.as_ref().ok_or(NetworkError::Closed)?;
-        handle.block_on(conn.recv()).map_err(map_transport_err)
+        tokio::task::block_in_place(|| handle.block_on(conn.recv()))
+            .map_err(map_transport_err)
     }
 
     fn close(&mut self) {
@@ -123,7 +133,7 @@ impl NetworkConnection for TransportConnection {
         };
         let taken = self.inner.lock().unwrap().take();
         if let Some(conn) = taken {
-            handle.block_on(conn.close());
+            tokio::task::block_in_place(|| handle.block_on(conn.close()));
         }
     }
 }
