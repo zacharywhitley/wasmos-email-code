@@ -1,14 +1,17 @@
 // trust-verifier — compose:dynlink provider that verifies Ed25519
-// signatures over provider .wasm digests via libsodium, gated on a
-// signed time window read from wasi:clocks/wall-clock AND anchored
-// in an installed keyring of trusted verification keys.
+// signatures over provider .wasm digests via libsodium, anchored in
+// an installed keyring of trusted verification keys and gated on a
+// signed time window read from wasi:clocks/wall-clock. v0.4 adds
+// optional certificate-chain delegation so producers can sign under
+// keys the operator root has delegated to, without touching the
+// keyring on rotation.
 //
 // Any compose:dynlink adapter (native satisfier or wasm adapter that
 // implements compose:dynlink/linker) can invoke this provider to
 // gate `resolve_by_id` / `resolve_by_digest` on cryptographic trust
 // instead of a byte-equality allowlist.
 //
-// Wire protocol on endpoint#handle(method, payload) — v0.3:
+// Wire protocol on endpoint#handle(method, payload) — v0.4:
 //
 //   handle("set_keyring", cbor) → () (installed) / error
 //     cbor = { keys: [ KeyEntry, ... ] }
@@ -20,34 +23,63 @@
 //
 //   handle("verify", cbor) → () (on trust) / error (on fail)
 //     cbor = { key_id:      u32,
+//              cert_chain:  [Cert, ...],  // optional, defaults []
 //              digest:      bytes (32),
 //              signature:   bytes (64),
 //              issued_at:   u64,          // Unix seconds
 //              expires_at:  u64 }         // Unix seconds
+//     Cert = { subject_public_key: bytes (32),
+//              valid_from:         u64,
+//              valid_until:        u64,
+//              cert_signature:     bytes (64) }  // by ISSUER over cert_preimage
 //
-// The signature covers a fixed 52-byte pre-image:
-//   digest (32) || issued_at.to_le_bytes(8) || expires_at.to_le_bytes(8)
-//                                             || key_id.to_le_bytes(4)
+// A cert's signature covers a fixed 80-byte cert_preimage:
+//   subject_public_key (32) || valid_from LE (8) || valid_until LE (8)
+//                                                || issuer_public_key (32)
 //
-// so timestamps AND the key_id under which the signature is valid
-// both bind into the signed material. Verification order:
-//   1. Envelope shape: signature=64B, digest=32B; issued_at < expires_at
-//   2. wall_clock.now().seconds ∈ [issued_at, expires_at)
-//   3. keyring resolved (installed via set_keyring)
-//   4. keyring entry for key_id exists
-//   5. entry.status == "active"
-//   6. wall_clock.now().seconds ∈ [entry.valid_from, entry.valid_until)
-//   7. Ed25519_verify(entry.public_key, pre_image, signature)
+// The issuer pubkey comes from the running verifier context (either
+// the keyring entry, or the previous cert's subject) — never from
+// the cert data itself. This binds each cert to a specific issuer:
+// an attacker cannot rewrap a cert into a different chain.
+//
+// The message signature covers the fixed 52-byte message_preimage
+// (unchanged from v0.3):
+//   digest (32) || issued_at LE (8) || expires_at LE (8) || key_id LE (4)
+//
+// Verification order:
+//   1. Envelope shape: signature=64B, digest=32B; issued_at < expires_at.
+//   2. wall_clock.now().seconds ∈ [issued_at, expires_at).
+//   3. cert_chain.len() ≤ 8 (DoS bound).
+//   4. keyring installed (via set_keyring).
+//   5. keyring entry for key_id exists; entry.status == "active";
+//      now ∈ [entry.valid_from, entry.valid_until).
+//   6. current_key := entry.public_key. For each cert in chain:
+//      - shape (subject=32B, cert_signature=64B; valid_from < valid_until)
+//      - now ∈ [cert.valid_from, cert.valid_until)
+//      - build cert_preimage using current_key as ISSUER
+//      - Ed25519_verify(current_key, cert_preimage, cert.cert_signature)
+//      - current_key := cert.subject_public_key
+//   7. Ed25519_verify(current_key, message_preimage, envelope.signature).
 //
 // Any step failing → trust-verification-failed with a message
-// naming which check tripped.
+// naming which check tripped (cert index if in the chain walk).
 //
-// The envelope no longer carries `public_key` inline — the keyring
-// is the single source of trust, and `key_id` is the operator-
-// controlled identifier for which entry a signature was minted with.
-// Rotation = mint a new key entry (new key_id), re-sign providers
-// with it, and either flip the old entry's status to "revoked" or
-// let its valid_until pass. Revocation is immediate on set_keyring.
+// # v0.3 → v0.4 compat
+//
+// Empty (or absent) cert_chain reduces to v0.3 direct signing —
+// current_key stays at entry.public_key through step 6, and step 7
+// verifies exactly as before. v0.3 envelopes (no cert_chain field)
+// deserialize cleanly with cert_chain defaulting to []. Signatures
+// minted under v0.3 continue to verify under v0.4 unchanged.
+//
+// # Delegation model
+//
+// The operator root (a keyring entry) issues a cert to a producer
+// key. Producers rotate their own keys by minting new certs — the
+// keyring never has to change. Revoking a producer means removing
+// the cert from every signature manifest (or letting it expire).
+// Revoking a whole producer means flipping the operator root's
+// keyring status to "revoked" and reissuing under a fresh root.
 //
 // Only ed25519 is supported today — the primitive comes from
 // libsodium via tegmentum:crypto/signatures@0.2.0-preview.2 (see
@@ -65,7 +97,7 @@
 //
 // The composed .wasm is what compose:dynlink adapters register.
 
-package wasmos:trust-verifier@0.3.0;
+package wasmos:trust-verifier@0.4.0;
 
 world trust-verifier {
     import tegmentum:crypto/signatures@0.2.0-preview.2;
