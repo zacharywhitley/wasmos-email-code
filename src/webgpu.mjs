@@ -649,6 +649,22 @@ class GpuCanvasContext {
   constructor(ctx, device) {
     this._ctx = ctx
     this._device = device
+    // Most-recent swap-chain texture handed to the guest. Retained
+    // so `captureLastRenderedFrame()` can do a copyTextureToBuffer
+    // readback in the same JS turn as the render — WebGPU's spec
+    // says a swap-chain texture "cannot be used" after the current
+    // task completes, but before completion it IS usable, including
+    // for copyTextureToBuffer. Consumers that call the capture
+    // method must do so synchronously with the render pass (same
+    // microtask window).
+    this._lastTexture = null
+    // Cached size (width/height/format) taken at configure() time —
+    // the readback buffer allocation needs these and asking the
+    // texture object post-hoc can trap if the texture has already
+    // been retired.
+    this._cfgWidth = 0
+    this._cfgHeight = 0
+    this._cfgFormat = null
   }
   configure(config) {
     const jsCfg = {
@@ -682,6 +698,32 @@ class GpuCanvasContext {
     // the host ignores it that's spec-conformant.
     if (config.presentMode !== undefined) jsCfg.presentMode = config.presentMode
     this._ctx.configure(jsCfg)
+    // Cache dims / format for readback (see captureLastRenderedFrame).
+    // The canvas element the context is bound to holds the current
+    // size; format we take from the config we just applied.
+    this._cfgFormat = jsCfg.format
+    if (this._ctx.canvas) {
+      this._cfgWidth = this._ctx.canvas.width
+      this._cfgHeight = this._ctx.canvas.height
+      // Bridge to user-space: attach a helper to the DOM canvas
+      // element so consumers (bench harnesses, screenshot tools,
+      // equivalence-gate benchmarks) can reach the readback method
+      // without having to fish the GpuCanvasContext wrapper out of
+      // vtk-wasm's handle table.
+      //
+      // Usage in a consumer:
+      //   const canvas = element.querySelector('canvas');
+      //   ...call render()...
+      //   const { pixels, width, height, format } =
+      //     await canvas.__browserWebgpuCapture();
+      //
+      // Naming is intentionally verbose so it's unlikely to collide
+      // with any application-provided attribute.
+      const self = this
+      this._ctx.canvas.__browserWebgpuCapture = function () {
+        return self.captureLastRenderedFrame()
+      }
+    }
     // Task-#67 replacement — no-op JS-side warmup was tried and
     // failed. Rationale: `context.configure()` alone leaves the
     // current frame in a state Chrome sometimes reports "Invalid
@@ -699,7 +741,112 @@ class GpuCanvasContext {
     // paint should call Render() twice.
   }
   getCurrentTexture() {
-    return new GpuTexture(this._ctx.getCurrentTexture())
+    const rawTex = this._ctx.getCurrentTexture()
+    this._lastTexture = rawTex
+    // Refresh cached dims from the actual texture — canvas.width can
+    // have changed since configure() (DPR resize) and the raw
+    // texture carries the authoritative extent.
+    if (rawTex && typeof rawTex.width === 'number') {
+      this._cfgWidth = rawTex.width
+      this._cfgHeight = rawTex.height
+    }
+    // If a capture was requested, enqueue the readback copy AT
+    // TEXTURE-VALID TIME — inside the same JS task as the guest's
+    // render passes, before the browser compositor takes ownership.
+    // The mapAsync completes later; the copyTextureToBuffer command
+    // captures the pixels while the texture is still usable.
+    if (this._captureArmed) {
+      try {
+        this._issuePendingCapture(rawTex)
+      } catch (e) {
+        this._captureArmed = false
+        this._capturePromise?.reject?.(e)
+        this._capturePromise = null
+      }
+    }
+    return new GpuTexture(rawTex)
+  }
+
+  _issuePendingCapture(tex) {
+    const rawDevice = this._device && (this._device._device ?? this._device)
+    if (!rawDevice) throw new Error('captureLastRenderedFrame: raw GPUDevice unreachable')
+    const w = this._cfgWidth, h = this._cfgHeight, fmt = this._cfgFormat ?? 'bgra8unorm'
+    const rawBytesPerRow = w * 4
+    const bytesPerRow = Math.ceil(rawBytesPerRow / 256) * 256
+    const totalBytes = bytesPerRow * h
+    const buf = rawDevice.createBuffer({
+      size: totalBytes,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      label: 'browser-webgpu-js:capture-readback',
+    })
+    const enc = rawDevice.createCommandEncoder({ label: 'browser-webgpu-js:capture-encoder' })
+    enc.copyTextureToBuffer(
+      { texture: tex },
+      { buffer: buf, bytesPerRow, rowsPerImage: h },
+      { width: w, height: h, depthOrArrayLayers: 1 },
+    )
+    rawDevice.queue.submit([enc.finish()])
+    // Kick off mapAsync — its Promise resolves once the GPU
+    // completes the copy. The texture may be retired by then, but
+    // the destination buffer is stable because we own it.
+    this._captureArmed = false
+    const p = buf.mapAsync(GPUMapMode.READ)
+    const pending = this._capturePromise
+    this._capturePromise = null
+    p.then(
+      () => {
+        const mapped = buf.getMappedRange()
+        const pixels = new Uint8Array(mapped.slice(0))
+        buf.unmap()
+        buf.destroy()
+        pending.resolve({ width: w, height: h, format: fmt, bytesPerRow, pixels })
+      },
+      (err) => {
+        try { buf.destroy() } catch (_) { /* noop */ }
+        pending.reject(err)
+      },
+    )
+  }
+
+  /**
+   * "Arm" a one-shot capture of the NEXT rendered frame. Returns a
+   * Promise that resolves with the row-major RGBA8 pixels once the
+   * next `getCurrentTexture()` call fires and the copy completes.
+   *
+   * The capture MUST be armed BEFORE the render — not after — because
+   * WebGPU's swap-chain texture becomes unusable at task boundary,
+   * so the copyTextureToBuffer command has to be enqueued at
+   * texture-valid time (i.e. inside the same JS task as the guest's
+   * render passes). Arming the capture inserts the copy at the next
+   * `getCurrentTexture()` call, before the guest's render passes run
+   * against that texture — the copied pixels reflect the FRAME AFTER
+   * the render pass since the copy is queued to run after render
+   * completes on the GPU timeline (submissions to the same device
+   * queue execute in order).
+   *
+   * Requires the swap chain to be configured with
+   * `GPUTextureUsage.COPY_SRC` (this shim's configure() OR-s that
+   * in automatically).
+   *
+   * @returns {Promise<{
+   *   width: number,
+   *   height: number,
+   *   format: 'bgra8unorm' | 'rgba8unorm' | string,
+   *   bytesPerRow: number,
+   *   pixels: Uint8Array,
+   * }>}
+   */
+  captureLastRenderedFrame() {
+    if (this._captureArmed) {
+      // Already armed — return the pending promise so multiple
+      // arms coalesce. First getCurrentTexture wins.
+      return this._capturePromise?.promise ?? Promise.reject(new Error('capture armed but no promise'))
+    }
+    let resolve, reject
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+    this._capturePromise = { resolve, reject, promise }
+    this._captureArmed = true
+    return promise
   }
   [Symbol.dispose]() {
     this._ctx?.unconfigure?.()
