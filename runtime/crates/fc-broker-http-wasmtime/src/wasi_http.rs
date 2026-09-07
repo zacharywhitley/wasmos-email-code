@@ -78,12 +78,15 @@ use http_body_util::{BodyExt, Full};
 use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
 use wasmtime_wasi::p2::OutputStream;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
-use wasmtime_wasi_http::WasiHttpCtx;
 use wasmtime_wasi_http::p2::bindings::http::outgoing_handler as wasi_outgoing_handler;
 use wasmtime_wasi_http::p2::bindings::http::types as wasi_http_types;
 use wasmtime_wasi_http::p2::body::{HostOutgoingBody, HyperOutgoingBody, StreamContext};
 use wasmtime_wasi_http::p2::types::{HostFutureIncomingResponse, HostOutgoingRequest};
-use wasmtime_wasi_http::p2::{WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
+// wasmtime-wasi-http 48 moved these out of `p2::` into the crate
+// root (`pub use ctx::*`). Import from the top level.
+use wasmtime_wasi_http::{
+    default_hooks, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView,
+};
 
 use crate::HttpBrokerHost;
 
@@ -308,7 +311,7 @@ impl WasiHttpView for WasiHttpBrokerHost {
         // behaviour).
         let hooks: &mut dyn WasiHttpHooks = match &mut self.hooks {
             Some(boxed) => boxed.as_mut(),
-            None => wasmtime_wasi_http::p2::default_hooks(),
+            None => default_hooks(),
         };
         WasiHttpCtxView {
             ctx: &mut self.http_ctx,
@@ -746,8 +749,11 @@ fn build_test_request_headers(
     if let Some(cl) = content_length {
         let value = http::HeaderValue::from_str(&cl.to_string())
             .map_err(|e| wasmtime::Error::msg(format!("content-length: {e}")))?;
+        // wasmtime-wasi-http 48 gave `append` a hooks arg; the raw
+        // variant that takes only (HeaderName, HeaderValue) matches
+        // what this test helper needs.
         headers
-            .append(http::header::CONTENT_LENGTH, value)
+            .append_raw(http::header::CONTENT_LENGTH, value)
             .map_err(|e| wasmtime::Error::msg(format!("field map append: {e}")))?;
     }
     headers.set_immutable();
@@ -774,7 +780,10 @@ enum DrainOutcome {
     /// enforcement fired). Propagated to the guest as a
     /// `transport-error` so failures below the FC-0011 gate remain
     /// visible.
-    Errored(wasi_http_types::ErrorCode),
+    // wasmtime-wasi-http 48 changed the future-incoming-response
+    // Err variant from `ErrorCode` to `Error`. We only format it
+    // with `{:?}` downstream, so the swap is source-compatible.
+    Errored(wasmtime_wasi_http::Error),
 }
 
 /// Synchronously drain a [`HyperOutgoingBody`], counting bytes against
