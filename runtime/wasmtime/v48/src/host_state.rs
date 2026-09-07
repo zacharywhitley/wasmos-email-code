@@ -355,13 +355,24 @@ fn build_wasi_ctx(env: &WasiEnvironment) -> RuntimeResult<WasiCtx> {
     // Phase 6.2.b.4 — stdout/stderr capture. If capture buffers are
     // provided on the portable env, install adapter-owned
     // OutputStream shims that push guest writes into the shared
-    // Arc<Mutex<Vec<u8>>>. Precedence over inherit_stdout /
-    // inherit_stderr: capture wins.
-    if let Some(buf) = env.capture_stdout.as_ref() {
-        builder.stdout(SharedBufStdout { buffer: std::sync::Arc::clone(buf) });
+    // Arc<Mutex<Vec<u8>>>. D-97 additionally routes each write
+    // through `env.stdio_sink` when set, in the same OutputStream
+    // hook so stream ordering across stdout/stderr matches guest
+    // arrival. Precedence over inherit_stdout / inherit_stderr:
+    // capture / sink wins.
+    if env.capture_stdout.is_some() || env.stdio_sink.is_some() {
+        builder.stdout(SharedBufStdout {
+            buffer: env.capture_stdout.clone(),
+            sink: env.stdio_sink.clone(),
+            stream: wasmos_runtime_api::WasiStdioStream::Stdout,
+        });
     }
-    if let Some(buf) = env.capture_stderr.as_ref() {
-        builder.stderr(SharedBufStdout { buffer: std::sync::Arc::clone(buf) });
+    if env.capture_stderr.is_some() || env.stdio_sink.is_some() {
+        builder.stderr(SharedBufStdout {
+            buffer: env.capture_stderr.clone(),
+            sink: env.stdio_sink.clone(),
+            stream: wasmos_runtime_api::WasiStdioStream::Stderr,
+        });
     }
 
     // Preopens. Read/write mode maps to the collapsed FsPerms
@@ -422,15 +433,31 @@ impl wasmtime::component::HasData for AdapterHostState {
 /// Sync>` (the tokio-facing async write path). Both delegate to
 /// this type's OutputStream / AsyncWrite impls; we clone the Arc so
 /// the shared buffer stays reachable across both variants.
+/// D-97: also carries an optional [`WasiStdioSink`] so consumers
+/// can observe per-write boundaries + interleaved ordering
+/// across stdout/stderr — see the trait's docs.
 #[derive(Clone)]
 struct SharedBufStdout {
-    buffer: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    buffer: Option<std::sync::Arc<std::sync::Mutex<Vec<u8>>>>,
+    sink: Option<std::sync::Arc<dyn wasmos_runtime_api::WasiStdioSink>>,
+    stream: wasmos_runtime_api::WasiStdioStream,
+}
+
+impl SharedBufStdout {
+    fn record(&self, bytes: &[u8]) {
+        if let Some(buf) = &self.buffer {
+            buf.lock().unwrap().extend_from_slice(bytes);
+        }
+        if let Some(sink) = &self.sink {
+            sink.on_write(self.stream, bytes);
+        }
+    }
 }
 
 #[async_trait::async_trait]
 impl wasmtime_wasi::p2::OutputStream for SharedBufStdout {
     fn write(&mut self, bytes: bytes::Bytes) -> Result<(), wasmtime_wasi::p2::StreamError> {
-        self.buffer.lock().unwrap().extend_from_slice(bytes.as_ref());
+        self.record(bytes.as_ref());
         Ok(())
     }
     fn flush(&mut self) -> Result<(), wasmtime_wasi::p2::StreamError> {
@@ -457,7 +484,7 @@ impl tokio::io::AsyncWrite for SharedBufStdout {
         _cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        self.buffer.lock().unwrap().extend_from_slice(buf);
+        self.record(buf);
         std::task::Poll::Ready(Ok(buf.len()))
     }
     fn poll_flush(

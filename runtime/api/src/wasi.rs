@@ -109,6 +109,41 @@ pub struct WasiEnvironment {
     /// Same as [`Self::capture_stdout`] but for stderr.
     #[serde(skip, default)]
     pub capture_stderr: Option<Arc<Mutex<Vec<u8>>>>,
+
+    /// Per-write callback for guest stdout/stderr writes. Called
+    /// from the guest's own execution task on each individual
+    /// write with a stream tag; ordering across the two streams
+    /// reflects wall-clock arrival at the adapter's OutputStream.
+    /// Populated in parallel with `capture_stdout` / `capture_stderr`
+    /// when both are set — consumers pick whichever fits.
+    ///
+    /// Long blocks or panics in the callback stall the guest; sinks
+    /// should push into a channel and return.
+    ///
+    /// `#[serde(skip, default)]`: a trait object doesn't round-trip.
+    #[serde(skip, default)]
+    pub stdio_sink: Option<Arc<dyn WasiStdioSink>>,
+}
+
+/// D-97: per-write stdio callback. The adapter invokes this once
+/// per guest write with the stream tag and the byte payload —
+/// enabling per-write granularity + interleaved ordering that the
+/// growing `Arc<Mutex<Vec<u8>>>` capture surface cannot offer
+/// (writes there merge without boundaries).
+pub trait WasiStdioSink: Send + Sync + std::fmt::Debug + 'static {
+    /// Called once per guest write. `stream` distinguishes stdout
+    /// from stderr; `bytes` is the exact payload the guest wrote.
+    fn on_write(&self, stream: WasiStdioStream, bytes: &[u8]);
+}
+
+/// Which of the guest's two default output streams a write came
+/// from. Matches wasi:cli's `stdout` / `stderr` split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WasiStdioStream {
+    /// wasi:cli/stdout — the guest's primary output stream.
+    Stdout,
+    /// wasi:cli/stderr — the guest's diagnostic stream.
+    Stderr,
 }
 
 impl WasiEnvironment {
@@ -188,6 +223,16 @@ impl WasiEnvironment {
         self.capture_stderr = Some(Arc::clone(&buf));
         (self, buf)
     }
+
+    /// Attach a per-write stdio sink. The adapter's OutputStream
+    /// forwards each guest write to the sink on the same task
+    /// that ran the guest, preserving wall-clock ordering across
+    /// stdout / stderr. Combinable with `capture_stdout` /
+    /// `capture_stderr` — writes land in both.
+    pub fn with_stdio_sink(mut self, sink: Arc<dyn WasiStdioSink>) -> Self {
+        self.stdio_sink = Some(sink);
+        self
+    }
 }
 
 /// A preopen entry — a host filesystem path exposed to the guest at
@@ -216,5 +261,42 @@ impl Preopen {
     /// Construct a read-only preopen.
     pub fn read_only(host_path: impl Into<PathBuf>, guest_path: impl Into<String>) -> Self {
         Self { host_path: host_path.into(), guest_path: guest_path.into(), read_only: true }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Default)]
+    struct RecordingSink {
+        writes: Mutex<Vec<(WasiStdioStream, Vec<u8>)>>,
+    }
+
+    impl WasiStdioSink for RecordingSink {
+        fn on_write(&self, stream: WasiStdioStream, bytes: &[u8]) {
+            self.writes.lock().unwrap().push((stream, bytes.to_vec()));
+        }
+    }
+
+    #[test]
+    fn with_stdio_sink_records_writes_in_order() {
+        // D-97 shape test — the sink trait accepts writes, orders
+        // them, and preserves stream tags. Adapter-side wiring is
+        // exercised by the wasmtime-v48 crate's tests.
+        let sink = Arc::new(RecordingSink::default());
+        let env = WasiEnvironment::sandboxed().with_stdio_sink(sink.clone());
+        assert!(env.stdio_sink.is_some(), "stdio_sink should be Some");
+
+        // Simulate three writes.
+        sink.on_write(WasiStdioStream::Stdout, b"hello ");
+        sink.on_write(WasiStdioStream::Stderr, b"warn\n");
+        sink.on_write(WasiStdioStream::Stdout, b"world\n");
+
+        let writes = sink.writes.lock().unwrap().clone();
+        assert_eq!(writes.len(), 3);
+        assert_eq!(writes[0], (WasiStdioStream::Stdout, b"hello ".to_vec()));
+        assert_eq!(writes[1], (WasiStdioStream::Stderr, b"warn\n".to_vec()));
+        assert_eq!(writes[2], (WasiStdioStream::Stdout, b"world\n".to_vec()));
     }
 }

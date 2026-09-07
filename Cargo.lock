@@ -6540,6 +6540,7 @@ dependencies = [
  "wasmos-sql",
  "wasmos-sql-types",
  "wasmos-time",
+ "wasmos-transport-trait",
  "wasmos-workflow",
  "wasmparser 0.253.0",
  "wasmtime 48.0.1",
