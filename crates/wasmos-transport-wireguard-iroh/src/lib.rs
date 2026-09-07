@@ -944,9 +944,11 @@ async fn dial_wg_session(
                 iroh_conn.send_datagram(reply_bytes).map_err(|e| {
                     NetworkError::Transport(format!("wg-over-iroh: send handshake reply: {e}"))
                 })?;
-                // Session established — the first WriteToNetwork after
-                // our init is the response handler that also produced
-                // the initial keepalive.
+                // Session established. `handle_handshake_response`
+                // returns `WriteToNetwork` carrying an initial
+                // keepalive that we ship back to finalize the
+                // session on the responder's side; sending it and
+                // breaking completes the handshake round-trip.
                 break;
             }
             TunnResult::Done => continue,
