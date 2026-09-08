@@ -18,5 +18,14 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 
+# JSON Schema for the envelope + identity + state types.
+# Downstream tooling (cognition-continuity-cli's ack schema
+# chains into a full envelope shape, plus any tool that
+# consumes an envelope on the wire) consumes the emitted
+# schema. `uuid` feature ties in with our uuid dep so
+# WorkloadId's underlying Uuid gets a proper string schema
+# instead of a raw byte-array fallback.
+schemars = { version = "0.8", features = ["preserve_order", "uuid1"] }
+
 [lints]
 workspace = true

@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 /// directly (versions match) or dispatch a migration to bring the older
 /// bytes up to the current shape. Substrate-side code never inspects the
 /// version; it is workload-owned data that the substrate merely carries.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LogicalState {
     /// Advisory tag describing how [`bytes`](Self::bytes) is encoded.
     /// Consulted by the workload's [`hydrate`](crate::Snapshotable::hydrate)
@@ -85,7 +85,7 @@ impl LogicalState {
 /// Advisory tag naming how [`LogicalState::bytes`] is encoded. Advisory
 /// because the substrate never decodes it — it exists so the workload's own
 /// restore path can reject envelopes it does not understand.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum LogicalEncoding {
     /// No advertised scheme — the workload takes full responsibility for
@@ -113,7 +113,7 @@ pub enum LogicalEncoding {
 /// the destination how to reconstruct it, and optional
 /// [`profile_state`](Self::profile_state) — profile-defined bytes such as a
 /// KV cursor or a file position.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ResourceState {
     /// The [`ResourceProfile::name`](crate::profile::ResourceProfile::name)
     /// that knows how to rebind this resource on the destination.
@@ -137,7 +137,7 @@ pub struct ResourceState {
 /// [`Reauthorize`](Disposition::Reauthorize) for capability-bearing
 /// resources whose portable identity survives but whose authority must be
 /// re-established at the destination.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Disposition {
     /// Confirm the resource still exists and its identity still holds
@@ -161,7 +161,7 @@ pub enum Disposition {
 /// The [`status`](Self::status) is the whole point: continuity must not
 /// silently assume completed or failed when the source cannot prove either.
 /// [`Indeterminate`](EffectStatus::Indeterminate) is a first-class outcome.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EffectState {
     /// Unique id for this effect, stable across replay.
     pub operation_id: String,
@@ -193,7 +193,7 @@ pub struct EffectState {
 ///
 /// The destination-side [`ReconciliationOutcome`](crate::audit::ReconciliationOutcome)
 /// is a separate value produced later by the resource profile.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum EffectStatus {
     /// The effect was recorded but never issued to the resource. Nothing to
@@ -214,7 +214,7 @@ pub enum EffectStatus {
 
 /// What the destination is permitted to do with an [`EffectState`] whose
 /// outcome must still be resolved.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReplayPolicy {
     /// The operation is safe to reissue verbatim; the resource profile will
@@ -234,7 +234,7 @@ pub enum ReplayPolicy {
 /// The source's raw capability handle never travels — only the *requirement*
 /// travels. Destination policy issues a fresh capability that satisfies the
 /// requirement, at equal or narrower scope.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CapabilityRequirement {
     /// Stable name of the capability class the destination must issue
     /// (e.g. `"kv:read-write"`, `"http:fetch"`). Substrate policy maps this

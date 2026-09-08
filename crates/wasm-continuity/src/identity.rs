@@ -15,7 +15,7 @@ use uuid::Uuid;
 /// Independent of the runtime, host, or physical machine currently executing
 /// the workload. Assigned once at first activation and preserved across every
 /// freeze/restore cycle.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct WorkloadId(Uuid);
 
@@ -75,7 +75,20 @@ impl std::fmt::Display for WorkloadId {
 /// The source is at generation `n`; a successful restore on the destination
 /// activates generation `n + 1`. Fencing rejects any operation originating
 /// from a generation older than the current active one.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(transparent)]
 pub struct Generation(u64);
 
@@ -126,7 +139,7 @@ impl std::fmt::Display for Generation {
 /// interchangeable — the digest is what pins the actual code. The
 /// name/version pair exists so restoration policy can reason about upgrades
 /// even before the first cross-version restore is supported.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ComponentIdentity {
     /// Human-readable component name, e.g. `"counter"`.
     pub name: String,
@@ -141,11 +154,18 @@ pub struct ComponentIdentity {
 /// Content hash of the component binary. Blake3 today; the algorithm is
 /// carried explicitly so a future replacement can coexist with historical
 /// envelopes.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "algorithm", content = "digest", rename_all = "kebab-case")]
 pub enum ComponentDigest {
     /// BLAKE3 hash of the component bytes.
-    Blake3(#[serde(with = "crate::hex_bytes32")] [u8; 32]),
+    Blake3(
+        // Wire form is a hex string via hex_bytes32; JSON
+        // Schema represents it as a string rather than an
+        // array of 32 integers.
+        #[serde(with = "crate::hex_bytes32")]
+        #[schemars(with = "String")]
+        [u8; 32],
+    ),
 }
 
 impl ComponentDigest {

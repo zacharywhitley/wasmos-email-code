@@ -1,0 +1,581 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ContinuityEnvelope",
+  "description": "Sealed continuity envelope — body plus integrity digest.\n\nProduced by [`EnvelopeBody::seal`] on the source and verified via [`verify_integrity`](Self::verify_integrity) on the destination before any state is trusted.",
+  "type": "object",
+  "required": [
+    "body",
+    "integrity"
+  ],
+  "properties": {
+    "body": {
+      "description": "The interpreted payload — what the destination must restore.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/EnvelopeBody"
+        }
+      ]
+    },
+    "integrity": {
+      "description": "Digest over [`body`](Self::body)'s canonical encoding.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Integrity"
+        }
+      ]
+    }
+  },
+  "definitions": {
+    "EnvelopeBody": {
+      "description": "Everything a destination must interpret to restore the workload.\n\nMarked `#[non_exhaustive]` so new fields can be added in a compatible way — readers that ignore unknown fields continue to work, and this crate does not commit to construction-by-positional-args.",
+      "type": "object",
+      "required": [
+        "component",
+        "envelope_version",
+        "logical_state",
+        "profile_version",
+        "source_generation",
+        "workload_id"
+      ],
+      "properties": {
+        "envelope_version": {
+          "description": "Wire schema of this envelope — see [`ENVELOPE_VERSION`]. Readers use it to decide whether they can interpret the body at all.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "profile_version": {
+          "description": "Resource-profile schema this envelope was produced against; matched against the destination's supported [`ProfileVersion`] at preflight.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "workload_id": {
+          "description": "Portable id of the workload being carried across the boundary.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "source_generation": {
+          "description": "Generation the source held when producing this envelope. A successful restore activates [`source_generation.next()`](Generation::next).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "component": {
+          "description": "Identity of the WebAssembly component the workload was running on the source — the destination refuses restoration if it cannot supply a compatible component.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ComponentIdentity"
+            }
+          ]
+        },
+        "graph_id": {
+          "description": "Optional graph identity — populated once graph-level continuity lands.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "logical_state": {
+          "description": "The workload's opaque logical state as of the safe point.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LogicalState"
+            }
+          ]
+        },
+        "resource_state": {
+          "description": "One entry per continuity-capable resource the workload holds; empty for workloads that own no external resources.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ResourceState"
+          }
+        },
+        "effect_state": {
+          "description": "In-flight, completed, failed, or indeterminate effects the destination must reconcile before resuming.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/EffectState"
+          }
+        },
+        "capability_requirements": {
+          "description": "Portable capability requirements the destination policy must satisfy before the workload is allowed to bind resources.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CapabilityRequirement"
+          }
+        },
+        "compatibility_requirements": {
+          "description": "Feature / version bars the destination substrate must clear during preflight; failing any one aborts the restore.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CompatibilityRequirement"
+          }
+        }
+      }
+    },
+    "ComponentIdentity": {
+      "description": "Identity of the WebAssembly component code the workload is running.\n\nTwo components with the same [`name`](Self::name) and [`version`](Self::version) but different [`digest`](Self::digest) are not interchangeable — the digest is what pins the actual code. The name/version pair exists so restoration policy can reason about upgrades even before the first cross-version restore is supported.",
+      "type": "object",
+      "required": [
+        "digest",
+        "name",
+        "version"
+      ],
+      "properties": {
+        "name": {
+          "description": "Human-readable component name, e.g. `\"counter\"`.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Component version tag, typically semver. Advisory — the [`digest`](Self::digest) is what pins the actual code.",
+          "type": "string"
+        },
+        "digest": {
+          "description": "Content-address of the component binary; the destination compares this against its own component store.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ComponentDigest"
+            }
+          ]
+        }
+      }
+    },
+    "ComponentDigest": {
+      "description": "Content hash of the component binary. Blake3 today; the algorithm is carried explicitly so a future replacement can coexist with historical envelopes.",
+      "oneOf": [
+        {
+          "description": "BLAKE3 hash of the component bytes.",
+          "type": "object",
+          "required": [
+            "algorithm",
+            "digest"
+          ],
+          "properties": {
+            "algorithm": {
+              "type": "string",
+              "enum": [
+                "blake3"
+              ]
+            },
+            "digest": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "LogicalState": {
+      "description": "Opaque, workload-defined logical state.\n\nThe continuity substrate treats this as a black box: it moves it, hashes it for integrity, but never inspects it. Encoding is the workload's choice — a workload written in Rust may choose bincode, one written to interoperate across engines will pick something canonical.\n\nThe [`version`](Self::version) field is the workload schema version the bytes were produced at. It travels with the envelope so that a destination running newer code can inspect it and either decode directly (versions match) or dispatch a migration to bring the older bytes up to the current shape. Substrate-side code never inspects the version; it is workload-owned data that the substrate merely carries.",
+      "type": "object",
+      "required": [
+        "bytes",
+        "encoding"
+      ],
+      "properties": {
+        "encoding": {
+          "description": "Advisory tag describing how [`bytes`](Self::bytes) is encoded. Consulted by the workload's [`hydrate`](crate::Snapshotable::hydrate) path to reject envelopes whose scheme it does not implement.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/LogicalEncoding"
+            }
+          ]
+        },
+        "version": {
+          "description": "Schema version the [`bytes`](Self::bytes) were produced at. Workload-owned; the substrate never inspects it.",
+          "default": 1,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "bytes": {
+          "description": "Opaque, workload-defined bytes. The substrate moves and hashes them but never decodes them.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0.0
+          }
+        }
+      }
+    },
+    "LogicalEncoding": {
+      "description": "Advisory tag naming how [`LogicalState::bytes`] is encoded. Advisory because the substrate never decodes it — it exists so the workload's own restore path can reject envelopes it does not understand.",
+      "oneOf": [
+        {
+          "description": "No advertised scheme — the workload takes full responsibility for figuring out what to do with the bytes.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "opaque"
+              ]
+            }
+          }
+        },
+        {
+          "description": "UTF-8 JSON. Human-readable but not canonical unless the workload canonicalises before writing.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "json"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The [`postcard`](https://crates.io/crates/postcard) binary schema — the default the `#[continuity_workload]` macro emits.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "postcard"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The [`bincode`](https://crates.io/crates/bincode) binary schema.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "bincode"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Concise Binary Object Representation ([RFC 8949](https://www.rfc-editor.org/rfc/rfc8949)).",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "cbor"
+              ]
+            }
+          }
+        },
+        {
+          "description": "A workload-specific format identified by a stable string.",
+          "type": [
+            "object",
+            "string"
+          ],
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "custom"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "ResourceState": {
+      "description": "One continuity-capable resource the workload holds.\n\nA resource has a [`logical_id`](Self::logical_id) meaningful to its [`profile`](Self::profile), a [`disposition`](Self::disposition) telling the destination how to reconstruct it, and optional [`profile_state`](Self::profile_state) — profile-defined bytes such as a KV cursor or a file position.",
+      "type": "object",
+      "required": [
+        "disposition",
+        "logical_id",
+        "profile"
+      ],
+      "properties": {
+        "profile": {
+          "description": "The [`ResourceProfile::name`](crate::profile::ResourceProfile::name) that knows how to rebind this resource on the destination.",
+          "type": "string"
+        },
+        "logical_id": {
+          "description": "Portable id of the resource — meaningful to the profile identified by [`profile`](Self::profile) and stable across the boundary.",
+          "type": "string"
+        },
+        "disposition": {
+          "description": "How the destination is expected to restore the resource; see [`Disposition`].",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Disposition"
+            }
+          ]
+        },
+        "profile_state": {
+          "description": "Optional profile-defined bytes (cursor, offset, session token…) the profile needs to reconstruct the resource at the destination.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0.0
+          }
+        }
+      }
+    },
+    "Disposition": {
+      "description": "What the destination is expected to do with a resource on restore.\n\nDirectly mirrors the State Continuity Profile dispositions (revalidate / recreate / reconnect / reject) with the addition of [`Reauthorize`](Disposition::Reauthorize) for capability-bearing resources whose portable identity survives but whose authority must be re-established at the destination.",
+      "oneOf": [
+        {
+          "description": "Confirm the resource still exists and its identity still holds (e.g. a regular file at a known path with an expected content hash).",
+          "type": "string",
+          "enum": [
+            "revalidate"
+          ]
+        },
+        {
+          "description": "Rebuild the resource from scratch (e.g. a timer, a GPU context).",
+          "type": "string",
+          "enum": [
+            "recreate"
+          ]
+        },
+        {
+          "description": "Re-establish a session to a resource whose identity is remote (e.g. a KV namespace, a database).",
+          "type": "string",
+          "enum": [
+            "reconnect"
+          ]
+        },
+        {
+          "description": "The resource cannot be carried across this boundary — a legitimate continuity outcome, not an error, but the workload must handle it.",
+          "type": "string",
+          "enum": [
+            "reject"
+          ]
+        },
+        {
+          "description": "The resource's identity survives but its authority must be reissued by destination policy (e.g. a FortuneCookie).",
+          "type": "string",
+          "enum": [
+            "reauthorize"
+          ]
+        }
+      ]
+    },
+    "EffectState": {
+      "description": "A side effect whose completion crossed a semantic boundary during freeze.\n\nThe [`status`](Self::status) is the whole point: continuity must not silently assume completed or failed when the source cannot prove either. [`Indeterminate`](EffectStatus::Indeterminate) is a first-class outcome.",
+      "type": "object",
+      "required": [
+        "operation_id",
+        "profile",
+        "resource",
+        "status"
+      ],
+      "properties": {
+        "operation_id": {
+          "description": "Unique id for this effect, stable across replay.",
+          "type": "string"
+        },
+        "profile": {
+          "description": "Which resource profile the effect belongs to (matches [`ResourceState::profile`]).",
+          "type": "string"
+        },
+        "resource": {
+          "description": "Logical id of the resource the effect targets (matches [`ResourceState::logical_id`]).",
+          "type": "string"
+        },
+        "status": {
+          "description": "The source-side status of the effect at freeze time; see [`EffectStatus`].",
+          "allOf": [
+            {
+              "$ref": "#/definitions/EffectStatus"
+            }
+          ]
+        },
+        "idempotency_key": {
+          "description": "Optional key the resource profile uses to deduplicate a replayed effect against one already applied by an earlier attempt.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replay_policy": {
+          "description": "What the destination is allowed to do with this effect during reconciliation; see [`ReplayPolicy`].",
+          "default": "never",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ReplayPolicy"
+            }
+          ]
+        },
+        "payload": {
+          "description": "Profile-defined payload bytes needed to replay or compensate the effect (arguments, cursors, transaction ids…). Empty when the profile does not need them.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0.0
+          }
+        }
+      }
+    },
+    "EffectStatus": {
+      "description": "Source-side status of an [`EffectState`] at freeze time.\n\nThe destination-side [`ReconciliationOutcome`](crate::audit::ReconciliationOutcome) is a separate value produced later by the resource profile.",
+      "oneOf": [
+        {
+          "description": "The effect was recorded but never issued to the resource. Nothing to reconcile — the destination may simply retry.",
+          "type": "string",
+          "enum": [
+            "not-started"
+          ]
+        },
+        {
+          "description": "The effect was issued but the source had no confirmation of its outcome by freeze time.",
+          "type": "string",
+          "enum": [
+            "in-flight"
+          ]
+        },
+        {
+          "description": "The source observed the effect succeed before the freeze.",
+          "type": "string",
+          "enum": [
+            "completed"
+          ]
+        },
+        {
+          "description": "The source observed the effect fail before the freeze.",
+          "type": "string",
+          "enum": [
+            "failed"
+          ]
+        },
+        {
+          "description": "The source cannot determine whether the effect succeeded or failed. Restoration policy must reconcile via the resource profile.",
+          "type": "string",
+          "enum": [
+            "indeterminate"
+          ]
+        }
+      ]
+    },
+    "ReplayPolicy": {
+      "description": "What the destination is permitted to do with an [`EffectState`] whose outcome must still be resolved.",
+      "oneOf": [
+        {
+          "description": "The operation is safe to reissue verbatim; the resource profile will deduplicate via [`EffectState::idempotency_key`].",
+          "type": "string",
+          "enum": [
+            "idempotent"
+          ]
+        },
+        {
+          "description": "The operation must be queried (not reissued) to discover its outcome.",
+          "type": "string",
+          "enum": [
+            "query"
+          ]
+        },
+        {
+          "description": "A compensating operation must be issued before any retry.",
+          "type": "string",
+          "enum": [
+            "compensate"
+          ]
+        },
+        {
+          "description": "Do not replay; treat as failed and let the workload react.",
+          "type": "string",
+          "enum": [
+            "never"
+          ]
+        }
+      ]
+    },
+    "CapabilityRequirement": {
+      "description": "Portable requirement for authority the destination must (re)acquire.\n\nThe source's raw capability handle never travels — only the *requirement* travels. Destination policy issues a fresh capability that satisfies the requirement, at equal or narrower scope.",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "description": "Stable name of the capability class the destination must issue (e.g. `\"kv:read-write\"`, `\"http:fetch\"`). Substrate policy maps this to a concrete issuer.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "Optional narrower scope the reissued capability must be constrained to (e.g. `\"namespace/demo\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "claims": {
+          "description": "Free-form profile-defined claims (e.g. `{\"namespace\": \"demo\"}`)."
+        }
+      }
+    },
+    "CompatibilityRequirement": {
+      "description": "A single compatibility bar the destination must clear before restoration is allowed to activate. Consumed by FeatureCreature or an equivalent substrate at destination preflight.",
+      "type": "object",
+      "required": [
+        "feature"
+      ],
+      "properties": {
+        "feature": {
+          "description": "Feature-flag name the destination substrate must declare support for.",
+          "type": "string"
+        },
+        "minimum_version": {
+          "description": "Optional lower bound on the feature's version, expressed as a substrate-defined string (e.g. semver, epoch tag).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Human-readable justification for the requirement, surfaced in audit and rejection messages.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Integrity": {
+      "description": "Content digest over an [`EnvelopeBody`]'s canonical bytes.",
+      "oneOf": [
+        {
+          "description": "BLAKE3 digest of the canonical body bytes.",
+          "type": "object",
+          "required": [
+            "algorithm",
+            "digest"
+          ],
+          "properties": {
+            "algorithm": {
+              "type": "string",
+              "enum": [
+                "blake3"
+              ]
+            },
+            "digest": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

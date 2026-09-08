@@ -38,7 +38,7 @@ pub const ENVELOPE_VERSION: u32 = 2;
 /// Version of the resource-profile semantics the envelope was produced
 /// against. Independent of [`ENVELOPE_VERSION`] because profile evolution
 /// and envelope-shape evolution move at different rates.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct ProfileVersion(
     /// Monotonic version of the resource-profile schema this envelope agrees
@@ -52,7 +52,7 @@ pub struct ProfileVersion(
 /// Marked `#[non_exhaustive]` so new fields can be added in a compatible
 /// way — readers that ignore unknown fields continue to work, and this
 /// crate does not commit to construction-by-positional-args.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[non_exhaustive]
 pub struct EnvelopeBody {
     /// Wire schema of this envelope — see [`ENVELOPE_VERSION`]. Readers use
@@ -198,7 +198,7 @@ impl EnvelopeBody {
 /// A single compatibility bar the destination must clear before restoration
 /// is allowed to activate. Consumed by FeatureCreature or an equivalent
 /// substrate at destination preflight.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CompatibilityRequirement {
     /// Feature-flag name the destination substrate must declare support for.
     pub feature: String,
@@ -213,11 +213,18 @@ pub struct CompatibilityRequirement {
 }
 
 /// Content digest over an [`EnvelopeBody`]'s canonical bytes.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "algorithm", content = "digest", rename_all = "kebab-case")]
 pub enum Integrity {
     /// BLAKE3 digest of the canonical body bytes.
-    Blake3(#[serde(with = "crate::hex_bytes32")] [u8; 32]),
+    Blake3(
+        // On the wire this is a hex string via
+        // hex_bytes32; JSON Schema represents it as a
+        // string rather than an array of 32 integers.
+        #[serde(with = "crate::hex_bytes32")]
+        #[schemars(with = "String")]
+        [u8; 32],
+    ),
 }
 
 impl Integrity {
@@ -247,7 +254,7 @@ impl Integrity {
 /// Produced by [`EnvelopeBody::seal`] on the source and verified via
 /// [`verify_integrity`](Self::verify_integrity) on the destination before any
 /// state is trusted.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ContinuityEnvelope {
     /// The interpreted payload — what the destination must restore.
     pub body: EnvelopeBody,
