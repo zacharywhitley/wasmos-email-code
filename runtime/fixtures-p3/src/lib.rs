@@ -83,6 +83,11 @@ mod component {
             });
             sr
         }
+
+        // See world.wit for why `failure_context` is commented out.
+        // fn failure_context() -> wit_bindgen::rt::async_support::ErrorContext {
+        //     wit_bindgen::rt::async_support::ErrorContext::new("preview3 probe failure")
+        // }
     }
 
     export!(Component);

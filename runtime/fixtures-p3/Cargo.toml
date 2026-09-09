@@ -27,3 +27,17 @@ wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }
 # wasm32-unknown-unknown` here doesn't walk up into the parent
 # workspace's native-default members list.
 [workspace]
+
+# NOTE: the tegmentum/wit-bindgen fork carries an ErrorContext
+# post-return fix
+# (`crates/core/src/abi.rs::needs_deallocate::Type::ErrorContext =>
+#  what.handles()`, 2026-09-09) that unblocks the
+# `failure-context: func() -> error-context` fixture export.
+# Reactivate the patch stanza below (and the export in
+# `wit/world.wit` + `src/lib.rs`) once wasm-tools accepts the
+# `cm-error-context` canonical-ABI feature flag on `component new`
+# and wasmtime enables it on the engine — until then the fixture
+# fails to validate downstream.
+#
+# [patch.crates-io]
+# wit-bindgen = { path = "../../../wit-bindgen/crates/guest-rust" }
