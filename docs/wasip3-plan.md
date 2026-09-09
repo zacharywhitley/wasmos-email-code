@@ -1,6 +1,9 @@
 # WASI Preview 3 (wasip3) support across the tegmentum ecosystem
 
-**Status:** Design proposal. No code changes yet.
+**Status (2026-09-08):** Phases 1-3 LANDED. Rust nightly `wasm32-wasip3`
+target is live (rustc 1.100.0-nightly 2026-09-07) and validated end-to-end
+against the wasi-rs `wasi-p3-*-cm` stack. Next actionable work is Phase 7
+(wasmos adapter async wiring) — see the current-status table below.
 
 Plans the addition of WASI 0.3 (aka wasip3, "Preview 3") support to
 the tegmentum wasm ecosystem. wasip3 is the async-native successor
@@ -8,6 +11,25 @@ to wasip2 — poll/pollable is replaced by Component Model async
 primitives (`future<T>`, `stream<T>`, `error-context`). wasi-http
 lands here as its natural home rather than being retrofitted into
 wasip2.
+
+## 0. Current status (2026-09-08)
+
+| Phase | Status | Landed |
+|---|---|---|
+| 1 — design signoff on §5.1–5.4 | DONE | wasmos `91f960f` |
+| 2 — vendor wasip3 WITs into wasi-rs | DONE | wasi-rs `0be329b` (2026-07-24) — WITs from WebAssembly/WASI SHA `6408017` |
+| 3 — wasi-p3-* Rust crates | 11/12 DONE | wasi-rs main — cli/clocks/filesystem/random/sockets + all 6 -cm siblings + wasi-p3-async. Bare `wasi-p3-http` still missing (only http-cm exists). |
+| 3.5 — wasm32-wasip3 rustc target validation | DONE | 2026-09-08. All 6 `-cm` components + `wasi-p3-async` build clean against wasm32-wasip3 on nightly 1.100.0. |
+| 4 — `wasmos:runtime` async signatures | DONE (stubs) | 2026-09-08. `invoke-async: async func(...) -> result<...>` added to `wasmos:runtime/component-model.instance` in all 3 vendored WIT copies. Adapter stubs land in the same commit (all 4 adapters delegate to sync `invoke`). |
+| 5 — wasmjs async surface | NOT STARTED | |
+| 6 — browser-wit streaming variants | NOT STARTED | |
+| 7 — adapter async wiring | STARTED | 2026-09-08 initial: all 4 adapters have `invoke_async` (adapter-wasmtime/wamr/js on wit-bindgen 0.41 → associated fn taking `InstanceBorrow<'_>`; adapter-wasm-cm on wit-bindgen 0.60 → real `async fn(&self)`). Native-host async is already in place for adapter-wasmtime — `host:wasmtime/component-func.call` is dispatched via `wasmtime::component::Func::call_async` under `bindgen!`'s `async` config, so the wasmos host thread never blocks on a guest call. Adapter-wasmtime's `invoke_async` delegates to sync `invoke` → routes through host-side `call_async.await` naturally. **2026-09-08 second update — guest-observable primitive landed**: `host:wasmtime/component-func.call-async: async func(...)` added at the WIT layer + `HostComponentFuncWithStore<T>` impls on `HostData` + `GuestData` in `src/host_wasmtime_component.rs`. Bodies are currently **stubs returning Unsupported** — the concurrent-lane semantics (holding wasmtime store access across `Func::call_async().await` inside an `Accessor` closure) needs `Accessor::spawn` or an equivalent subtask-scheduler wire-up that wasmtime 48 doesn't ergonomically expose. `adapter-wasmtime.invoke_async` still routes through sync `call` (which is already async under the hood). Real body is a follow-up when a workload requests adapter-side concurrency. |
+| 8 — deprecate wasip2 (deferred) | — | 12-24 month observation window post-7. |
+
+**wasm32-wasip3 validation findings (2026-09-08):**
+- Bare `wasi-p3-{clocks,cli,filesystem,random,sockets}` had `crate-type = ["cdylib", "rlib"]`. The cdylib componentize step fails against wasm32-wasip3 because raw `#[link(wasm_import_module = "wasip2_host")]` externs aren't WIT-declared imports and `wasm-component-ld` rejects them. **Fixed 2026-09-08**: crate-type reduced to `["rlib"]` — matches how the crates are actually consumed (linked into `-cm` siblings, never built as components directly).
+- Components built with wasm32-wasip3 automatically import `wasi:cli/*@0.3.0` and `wasi:clocks/*@0.3.0` via Rust std. Downstream composition (wac plug) and host wiring (Phase 7) must satisfy these p3 imports, not the p1/p2 preview surfaces.
+- Stale sysroot gotcha: a `wasm32-wasip3` dir left by a prior `-Zbuild-std` attempt blocks `rustup target add wasm32-wasip3` with a `crt1-command.o` conflict. Fix: `rm -rf $(rustc +nightly --print sysroot)/lib/rustlib/wasm32-wasip3` then retry.
 
 ## 1. Executive summary
 

@@ -657,3 +657,54 @@ jobs:
         # signature verify → static-grant projection → executor-
         # obligation intersection — landed with the expected Allow.
         run: cargo run --release
+
+  wasip3-target-smoke:
+    # docs/wasip3-plan.md §Phase 3.5 — wasm32-wasip3 landed as an
+    # installable rustup target on nightly (1.100.0-nightly 2026-09-07
+    # onwards). This job asserts the target remains installable and
+    # that the sibling wasi-rs `wasi-p3-*-cm` crates still build against
+    # it. Catches upstream regressions (target un-tiered, rustc breakage,
+    # wit-bindgen incompatibility) before they surface downstream.
+    #
+    # Nightly-only by construction; runs on the same private-repo minute
+    # gate as every other job in this file.
+    name: wasip3-target-smoke (nightly)
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout wasmos
+        uses: actions/checkout@v4
+        with:
+          path: wasmos
+      - name: Checkout wasi-rs (sibling for p3 crate builds)
+        uses: actions/checkout@v4
+        with:
+          repository: tegmentum/wasi-rs
+          ref: main
+          path: wasi-rs
+      - name: Install Rust (nightly) with wasm32-wasip3
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: wasm32-wasip3
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wasi-rs
+          key: wasip3-target-smoke
+      - name: Confirm target installed
+        run: rustup target list --installed | grep -E '^wasm32-wasip3$'
+      - name: Build wasi-p3 componentized stack for wasip3
+        working-directory: wasi-rs
+        # Every -cm crate + wasi-p3-async — the crates whose whole point
+        # is to be a wasip3 guest. Bare wasi-p3-{clocks,cli,filesystem,
+        # random,sockets} are rlib-only (§Phase 3.5 crate-type cleanup)
+        # and get exercised transitively.
+        run: |
+          cargo build --target wasm32-wasip3 \
+            -p wasi-p3-clocks-cm \
+            -p wasi-p3-cli-cm \
+            -p wasi-p3-filesystem-cm \
+            -p wasi-p3-random-cm \
+            -p wasi-p3-sockets-cm \
+            -p wasi-p3-http-cm \
+            -p wasi-p3-async
