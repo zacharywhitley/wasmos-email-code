@@ -328,84 +328,103 @@ impl Runtime for WasmtimeV48Runtime {
         options: CompileOptions,
     ) -> RuntimeResult<CompiledComponent> {
         let name = source.name().to_string();
-
-        // Phase 8b — resolve the compile cache (if any) before
-        // dispatching on source variant. Contract: `cache_hint` is
-        // interpreted as a specific file path (caller-owned key); if
-        // the file exists it's treated as a precompiled artefact
-        // from THIS adapter's wasmtime major, deserialised in place
-        // of a fresh compile. Any deserialise failure surfaces as
-        // Compilation — no silent fallback that could hide a
-        // corrupted cache. Precompiled source variants ignore
-        // cache_hint (they ARE the cache lookup).
+        // Enforce `ExecutionLimits::compile_deadline` (ADR-0001 in
+        // tegmentum-health-wasm-security). Wrap the compile body
+        // in `tokio::time::timeout` so any await point in the
+        // compile pipeline (cache probe, tokio::fs::read on
+        // ComponentSource::Path) preempts on deadline. A 100%
+        // CPU-bound cranelift call inside `from_binary` holds the
+        // executor thread until it returns, so the timeout only
+        // fires once that sync block yields — enforcement holds
+        // for the common case where compile IO or cache-warmup
+        // dominates. Full preemption of a JIT-bomb needs
+        // wasmtime's async compilation config on Engine::new, a
+        // follow-up.
+        let engine = self.engine.clone();
         let cache_path = options.cache_hint.as_deref().map(std::path::Path::new);
-        if let Some(path) = cache_path {
-            if let Some(component) = try_load_from_cache(&self.engine, path).await? {
-                let handle: Arc<dyn wasmos_runtime_api::component::CompiledComponentImpl> =
-                    Arc::new(WasmtimeCompiledComponent {
+        let cache_path_owned = cache_path.map(std::path::PathBuf::from);
+        let body_name = name.clone();
+        let body = async move {
+            let cache_path = cache_path_owned.as_deref();
+            if let Some(path) = cache_path {
+                if let Some(component) = try_load_from_cache(&engine, path).await? {
+                    let handle: Arc<
+                        dyn wasmos_runtime_api::component::CompiledComponentImpl,
+                    > = Arc::new(WasmtimeCompiledComponent {
                         inner: component,
-                        name,
-                        engine: self.engine.clone(),
+                        name: body_name,
+                        engine: engine.clone(),
                     });
-                return Ok(CompiledComponent::from_impl(handle));
-            }
-        }
-
-        let component = match source {
-            ComponentSource::Bytes { bytes, .. } => {
-                let c = wasmtime::component::Component::from_binary(&self.engine, &bytes)
-                    .map_err(|e| compilation(e, None))?;
-                write_to_cache(&self.engine, &bytes, cache_path).await?;
-                c
-            }
-            ComponentSource::Path { path, .. } => {
-                let bytes = tokio::fs::read(&path).await.map_err(|e| {
-                    RuntimeError::Compilation(
-                        wasmos_runtime_api::error::CompilationError::new(format!(
-                            "failed to read {}: {e}",
-                            path.display()
-                        ))
-                        .with_anchor(path.display().to_string()),
-                    )
-                })?;
-                let c = wasmtime::component::Component::from_binary(&self.engine, &bytes)
-                    .map_err(|e| compilation(e, Some(path.display().to_string())))?;
-                write_to_cache(&self.engine, &bytes, cache_path).await?;
-                c
-            }
-            ComponentSource::Precompiled { bytes, runtime, runtime_version, .. } => {
-                // ADR section 21 — reject cross-runtime precompiled
-                // artefacts before attempting deserialisation. Note
-                // that a version mismatch within the same runtime
-                // (48.0.0 vs 48.0.1) is also refused: wasmtime does
-                // not guarantee cross-patch cache compatibility.
-                if runtime != "wasmtime" || runtime_version != WASMTIME_VERSION {
-                    return Err(RuntimeError::Compilation(
-                        wasmos_runtime_api::error::CompilationError::new(format!(
-                            "precompiled artefact from {runtime} {runtime_version} \
-                             does not match this adapter (wasmtime {WASMTIME_VERSION})"
-                        )),
-                    ));
+                    return Ok(CompiledComponent::from_impl(handle));
                 }
-                // SAFETY: `Component::deserialize` requires the caller
-                // guarantees the bytes came from a compatible wasmtime
-                // build. The runtime + version check above is that
-                // guarantee.
-                // TODO(phase-1b, workload=ducklink): the ducklink
-                // path also HMAC-verifies. That's a consumer concern;
-                // the adapter should offer a hook but not require it.
-                unsafe { wasmtime::component::Component::deserialize(&self.engine, &bytes) }
-                    .map_err(|e| compilation(e, None))?
             }
+
+            let component = match source {
+                ComponentSource::Bytes { bytes, .. } => {
+                    let c = wasmtime::component::Component::from_binary(&engine, &bytes)
+                        .map_err(|e| compilation(e, None))?;
+                    write_to_cache(&engine, &bytes, cache_path).await?;
+                    c
+                }
+                ComponentSource::Path { path, .. } => {
+                    let bytes = tokio::fs::read(&path).await.map_err(|e| {
+                        RuntimeError::Compilation(
+                            wasmos_runtime_api::error::CompilationError::new(format!(
+                                "failed to read {}: {e}",
+                                path.display()
+                            ))
+                            .with_anchor(path.display().to_string()),
+                        )
+                    })?;
+                    let c = wasmtime::component::Component::from_binary(&engine, &bytes)
+                        .map_err(|e| compilation(e, Some(path.display().to_string())))?;
+                    write_to_cache(&engine, &bytes, cache_path).await?;
+                    c
+                }
+                ComponentSource::Precompiled { bytes, runtime, runtime_version, .. } => {
+                    // ADR section 21 — reject cross-runtime precompiled
+                    // artefacts before attempting deserialisation. Note
+                    // that a version mismatch within the same runtime
+                    // (48.0.0 vs 48.0.1) is also refused: wasmtime does
+                    // not guarantee cross-patch cache compatibility.
+                    if runtime != "wasmtime" || runtime_version != WASMTIME_VERSION {
+                        return Err(RuntimeError::Compilation(
+                            wasmos_runtime_api::error::CompilationError::new(format!(
+                                "precompiled artefact from {runtime} {runtime_version} \
+                                 does not match this adapter (wasmtime {WASMTIME_VERSION})"
+                            )),
+                        ));
+                    }
+                    // SAFETY: `Component::deserialize` requires the caller
+                    // guarantees the bytes came from a compatible wasmtime
+                    // build. The runtime + version check above is that
+                    // guarantee.
+                    unsafe { wasmtime::component::Component::deserialize(&engine, &bytes) }
+                        .map_err(|e| compilation(e, None))?
+                }
+            };
+
+            let handle: Arc<dyn wasmos_runtime_api::component::CompiledComponentImpl> =
+                Arc::new(WasmtimeCompiledComponent {
+                    inner: component,
+                    name: body_name,
+                    engine: engine.clone(),
+                });
+            Ok(CompiledComponent::from_impl(handle))
         };
 
-        let handle: Arc<dyn wasmos_runtime_api::component::CompiledComponentImpl> =
-            Arc::new(WasmtimeCompiledComponent {
-                        inner: component,
-                        name,
-                        engine: self.engine.clone(),
-                    });
-        Ok(CompiledComponent::from_impl(handle))
+        match self.default_limits.compile_deadline {
+            Some(deadline) => match tokio::time::timeout(deadline, body).await {
+                Ok(res) => res,
+                Err(_) => Err(RuntimeError::Compilation(
+                    wasmos_runtime_api::error::CompilationError::new(format!(
+                        "compile_deadline ({deadline:?}) exceeded while compiling {name:?}"
+                    ))
+                    .with_anchor(name),
+                )),
+            },
+            None => body.await,
+        }
     }
 
     async fn compile_module(
