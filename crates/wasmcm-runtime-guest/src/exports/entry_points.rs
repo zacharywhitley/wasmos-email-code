@@ -1064,6 +1064,28 @@ pub extern "C" fn wasmcm_call_export_v2(
             u64::from(instance_handle),
             u64::from(arg_frame_len),
         );
+        // Wall 28p reproducer support: burst-dump the first 128 bytes
+        // (16 u64 words) of the arg frame so a post-mortem can
+        // transcribe the exact bytes that produced a trap into the
+        // wasmtime-side reproducer's TRAPPING_CALL_ARG_FRAME constant.
+        // Guarded on diag::is_enabled() so production builds skip the
+        // read pair entirely; only fires when arg_frame_len > 0.
+        if arg_frame_len > 0 && crate::diag::is_enabled() {
+            let cap = core::cmp::min(arg_frame_len as usize, 128);
+            let words = cap / 8;
+            let base = arg_frame_ptr as *const u8;
+            for w in 0..words {
+                let off = w * 8;
+                // SAFETY: caller warrants arg_frame_ptr..+arg_frame_len
+                // is a valid readable range; `off + 8 <= cap <= arg_frame_len`.
+                let word = core::ptr::read_unaligned(base.add(off).cast::<u64>());
+                crate::diag::record(
+                    crate::diag::op::CALL_EXPORT_ARG_BYTE,
+                    off as u64,
+                    word,
+                );
+            }
+        }
     }
     // Wall 28b: the JS loader (`wasmcm-runtime-guest-loader.mjs`
     // `#callExportAsync` / `#callExportSync`) has already called

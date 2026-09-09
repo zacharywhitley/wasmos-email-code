@@ -271,6 +271,17 @@ pub mod op {
     /// vs [`NEIGHBOR_WORD_PRE_DROP`] shows exactly which word changed.
     pub const NEIGHBOR_WORD_POST_ELEMS: u32 = 134;
 
+    /// Wall 28p reproducer support: one u64 word of raw arg-frame
+    /// bytes captured at the top of `wasmcm_call_export_v2`. Emitted
+    /// in a burst (up to 16 words = 128 bytes) so a later post-mortem
+    /// can transcribe the exact frame content that produced a trap
+    /// into the wasmtime-side reproducer at
+    /// `adapters/wasmtime-core/tests/wall_28p_reproducer.rs`. `data0`
+    /// low 32 = byte offset into the frame; `data1` = raw u64 read
+    /// at that offset. Guarded on `arg_frame_len > 0` at the call
+    /// site — no emission for empty arg frames.
+    pub const CALL_EXPORT_ARG_BYTE: u32 = 142;
+
     /// Wall 28m: dlmalloc chunk-graph walk. Starting at args's own
     /// chunk (`args.as_ptr() - 8`), follow `next = current + (head & !7)`
     /// forward up to N steps, one diag entry per chunk. `data0` low 32 =
