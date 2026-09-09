@@ -11,7 +11,10 @@ authors.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[dependencies]
+# Target-gated: `mod component` in src/lib.rs is `#[cfg(target_family
+# = "wasm")]`, so on native workspace builds these deps are
+# unreferenced. Suppresses the unused_dependencies false positive.
+[target.'cfg(target_family = "wasm")'.dependencies]
 wit-bindgen = { version = "0.60", features = ["async-spawn"] }
 wit-bindgen-rt = { version = "0.44", features = ["async"] }
 
