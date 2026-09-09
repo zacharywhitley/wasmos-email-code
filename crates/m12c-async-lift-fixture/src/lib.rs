@@ -28,8 +28,8 @@ mod component {
     use core::cell::{Cell, RefCell};
 
     use exports::wasm_cm_test::m12c_call_export::fixture::{
-        BarInput, BarOutput, CounterShapeRes, Guest, GuestCounterShapeRes,
-        GuestResourceWithStream, GuestResourceX, MessageEnvelope, ResourceWithStream, ResourceX,
+        BarInput, BarOutput, CounterShapeRes, Guest, GuestCounterShapeRes, GuestResourceWithStream,
+        GuestResourceX, MessageEnvelope, ResourceWithStream, ResourceX,
     };
 
     struct Fixture;
@@ -121,7 +121,11 @@ mod component {
             });
             let buf: Vec<u8> = Vec::new();
             let (_status, filled) = r.read(buf).await;
-            if filled.is_empty() { 0 } else { u32::from(filled[0]) }
+            if filled.is_empty() {
+                0
+            } else {
+                u32::from(filled[0])
+            }
         }
     }
 
@@ -183,13 +187,10 @@ mod component {
         }
 
         fn subscribe(&self) -> wit_bindgen::StreamReader<MessageEnvelope> {
-            self.reader
-                .borrow_mut()
-                .take()
-                .unwrap_or_else(|| {
-                    let (_w, r) = wit_stream::new::<MessageEnvelope>();
-                    r
-                })
+            self.reader.borrow_mut().take().unwrap_or_else(|| {
+                let (_w, r) = wit_stream::new::<MessageEnvelope>();
+                r
+            })
         }
     }
 

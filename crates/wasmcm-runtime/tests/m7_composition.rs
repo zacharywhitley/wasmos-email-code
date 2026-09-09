@@ -407,8 +407,7 @@ fn outer_with_host_primitives_instance_import() -> Component {
         ty: ExternType::Instance(TypeIdx(0)),
     });
     // instance-space[0] is the import.
-    c.instances_by_idx
-        .push(ResolvedRef::new(Origin::Import(0)));
+    c.instances_by_idx.push(ResolvedRef::new(Origin::Import(0)));
     c
 }
 
@@ -432,7 +431,7 @@ fn instantiate_with_imports_accepts_host_callback_for_func_import() {
             provider_id: HostProviderId(7),
             num_funcs: 1,
             dispatch: std::sync::Arc::clone(&dispatch),
-        memory: None,
+            memory: None,
         },
     );
     let outer_instance = rt
@@ -478,7 +477,7 @@ fn instantiate_with_imports_accepts_host_callback_for_instance_import() {
             provider_id: HostProviderId(1),
             num_funcs: 4,
             dispatch,
-        memory: None,
+            memory: None,
         },
     );
     let outer_instance = rt
@@ -518,7 +517,7 @@ fn host_callback_dispatch_closure_is_invocable() {
             provider_id: HostProviderId(3),
             num_funcs: 1,
             dispatch,
-        memory: None,
+            memory: None,
         },
     );
     let inst = rt
@@ -534,10 +533,7 @@ fn host_callback_dispatch_closure_is_invocable() {
     )
     .expect("dispatch ok");
     assert_eq!(out.len(), 1);
-    assert!(matches!(
-        out[0],
-        wasmcm_canonical::ComponentValue::U32(11)
-    ));
+    assert!(matches!(out[0], wasmcm_canonical::ComponentValue::U32(11)));
     assert_eq!(
         calls.load(std::sync::atomic::Ordering::Relaxed),
         1,
@@ -555,10 +551,9 @@ fn host_callback_still_rejects_unsupported_extern_types() {
     let mut rt = Runtime::new(engine);
 
     let mut c = Component::empty(0);
-    c.types
-        .push(TypeDef::Defined(wasmcm_ir::DefValType::Prim(
-            PrimValType::U32,
-        )));
+    c.types.push(TypeDef::Defined(wasmcm_ir::DefValType::Prim(
+        PrimValType::U32,
+    )));
     c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
     c.imports.push(Import {
         name: ExternName {
@@ -576,7 +571,7 @@ fn host_callback_still_rejects_unsupported_extern_types() {
             provider_id: HostProviderId(0),
             num_funcs: 0,
             dispatch,
-        memory: None,
+            memory: None,
         },
     );
     let err = rt
@@ -603,10 +598,9 @@ fn host_callback_still_rejects_unsupported_extern_types() {
 /// runtime only cares about the identity check, not the underlying shape.
 fn outer_with_extern_type_import() -> Component {
     let mut c = Component::empty(0);
-    c.types
-        .push(TypeDef::Defined(wasmcm_ir::DefValType::Prim(
-            PrimValType::U32,
-        )));
+    c.types.push(TypeDef::Defined(wasmcm_ir::DefValType::Prim(
+        PrimValType::U32,
+    )));
     c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
     c.imports.push(Import {
         name: ExternName {

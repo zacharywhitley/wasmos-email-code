@@ -88,9 +88,7 @@ pub(crate) fn translate_extern_type(
             ExternType::Value(bound)
         }
         ComponentTypeRef::Type(TypeBounds::Eq(i)) => ExternType::Type(TypeBound::Eq(TypeIdx(i))),
-        ComponentTypeRef::Type(TypeBounds::SubResource) => {
-            ExternType::Type(TypeBound::SubResource)
-        }
+        ComponentTypeRef::Type(TypeBounds::SubResource) => ExternType::Type(TypeBound::SubResource),
         ComponentTypeRef::Instance(i) => ExternType::Instance(TypeIdx(i)),
         ComponentTypeRef::Component(i) => ExternType::Component(TypeIdx(i)),
     }

@@ -206,7 +206,9 @@ impl RuntimeState {
     /// Look up a registered host provider by handle.
     #[must_use]
     pub fn host_provider(&self, h: HostProviderHandle) -> Option<&HostProviderEntry> {
-        self.host_providers.get(h.0 as usize).and_then(Option::as_ref)
+        self.host_providers
+            .get(h.0 as usize)
+            .and_then(Option::as_ref)
     }
 
     /// Attach a memory-mode context to a previously registered
@@ -550,10 +552,14 @@ mod tests {
             realloc: wasmcm_host_api::FuncHandle::from_raw(2),
             string_encoding: StringEncoding::Utf8,
         };
-        assert!(!state.attach_host_provider_memory(HostProviderHandle(0), mem),
-            "null handle rejected");
-        assert!(!state.attach_host_provider_memory(HostProviderHandle(99), mem),
-            "out-of-range handle rejected");
+        assert!(
+            !state.attach_host_provider_memory(HostProviderHandle(0), mem),
+            "null handle rejected"
+        );
+        assert!(
+            !state.attach_host_provider_memory(HostProviderHandle(99), mem),
+            "out-of-range handle rejected"
+        );
     }
 
     /// `attach-memory` may be called more than once — the WIT surface

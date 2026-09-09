@@ -11,8 +11,8 @@ use wasmcm_host_api::{engine::HostFuncCallback, FuncHandle, HostEngine, Value};
 use wasmcm_ir::TypeIdx;
 
 use crate::{
-    future_status, read_future_handle_arg, read_future_read_write_args,
-    InstanceResources, Runtime, RuntimeError,
+    future_status, read_future_handle_arg, read_future_read_write_args, InstanceResources, Runtime,
+    RuntimeError,
 };
 
 impl<E: HostEngine> Runtime<E> {
@@ -64,8 +64,7 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 let (read_h, write_h) = reg.futures.allocate(target);
-                let packed: u64 =
-                    (u64::from(write_h) << 32) | u64::from(read_h);
+                let packed: u64 = (u64::from(write_h) << 32) | u64::from(read_h);
                 #[allow(clippy::cast_possible_wrap)]
                 Ok(alloc::vec![Value::I64(packed as i64)])
             },
@@ -102,8 +101,8 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let (raw_handle, _addr) = read_future_read_write_args(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let (raw_handle, _addr) =
+                    read_future_read_write_args(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -188,8 +187,7 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let raw = read_future_handle_arg(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let raw = read_future_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let reg = registry.try_lock().ok_or_else(|| {
@@ -200,9 +198,9 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 reg.futures.cancel(raw).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon future.cancel-read trampoline: {e}"),
-                    ))
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon future.cancel-read trampoline: {e}"
+                    )))
                 })?;
                 Ok(alloc::vec![Value::I32(future_status::DONE)])
             },
@@ -226,8 +224,7 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let raw = read_future_handle_arg(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let raw = read_future_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let reg = registry.try_lock().ok_or_else(|| {
@@ -238,9 +235,9 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 reg.futures.cancel(raw).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon future.cancel-write trampoline: {e}"),
-                    ))
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon future.cancel-write trampoline: {e}"
+                    )))
                 })?;
                 Ok(alloc::vec![Value::I32(future_status::DONE)])
             },
@@ -266,8 +263,7 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let raw = read_future_handle_arg(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let raw = read_future_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -278,9 +274,9 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 reg.futures.drop_end(raw, true).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon future.drop-readable trampoline: {e}"),
-                    ))
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon future.drop-readable trampoline: {e}"
+                    )))
                 })?;
                 Ok(Vec::new())
             },
@@ -304,8 +300,7 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let raw = read_future_handle_arg(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let raw = read_future_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -316,9 +311,9 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 reg.futures.drop_end(raw, false).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon future.drop-writable trampoline: {e}"),
-                    ))
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon future.drop-writable trampoline: {e}"
+                    )))
                 })?;
                 Ok(Vec::new())
             },

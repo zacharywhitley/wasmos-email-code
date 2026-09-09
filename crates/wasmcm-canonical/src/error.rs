@@ -61,9 +61,7 @@ pub enum CanonError {
     InvalidBool(u32),
 
     /// A load or store fell outside the linear-memory slice.
-    #[error(
-        "out of bounds memory access at offset {offset}, need {need} bytes, have {have}"
-    )]
+    #[error("out of bounds memory access at offset {offset}, need {need} bytes, have {have}")]
     OutOfBounds {
         /// Start offset of the access, in bytes.
         offset: u32,
@@ -131,9 +129,7 @@ pub enum CanonError {
     /// the operand's natural alignment. CanonicalABI.md `§Loading`
     /// (`load_string_from_range`, `load_list_from_range`) and
     /// `§Storing` require these traps.
-    #[error(
-        "misaligned pointer {ptr:#x} for {operand}: expected {expected}-byte alignment"
-    )]
+    #[error("misaligned pointer {ptr:#x} for {operand}: expected {expected}-byte alignment")]
     MisalignedPointer {
         /// The `ptr` value that was decoded from the operand header.
         ptr: u32,

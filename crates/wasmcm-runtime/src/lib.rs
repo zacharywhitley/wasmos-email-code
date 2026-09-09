@@ -63,22 +63,64 @@ use {
     wasmcm_ir::{ExternType, FuncType, PrimValType, ValType},
 };
 
-/// Runtime error taxonomy — `RuntimeError` + `ReentrancyKind`.
-/// Extracted from `lib.rs` per
-/// `docs/reviews/2026-08-15-structural-review.md` recommendation #4.
-mod error;
-mod marshal;
+/// Nested-instantiate argument walkers — the small cluster of helpers
+/// that resolve `Alias::InstanceExport` / `Alias::CoreExport` chains
+/// into concrete arg sources feeding `Runtime::instantiate_component`
+/// (`resolve_component_arg_source`,
+/// `resolve_alias_func_arg_to_nested_instance`,
+/// `canon_lift_arg_host_callback`, `clone_ref_import_source`).
+/// Extracted per rec #4.
+mod arg_resolve;
+/// `Runtime::try_bind_export` and its five siblings — bind-time
+/// export dispatchers that translate the component's declared
+/// exports into runtime `ExportBinding` values. Extracted from
+/// `runtime_impl.rs` per rec #4 followup 3/5.
+mod bind_export;
+/// Runtime binding + adapter-cache + signature-cache types
+/// (ExportBinding family, AdapterPolicy, GeneratedAdapter,
+/// AdapterCache*, DelegateBinding, SignatureCache, ParamSlot,
+/// FuncTypeFingerprint, DefValFingerprint, marshal helpers).
+/// Extracted per rec #4.
+mod binding_types;
 /// Canon-lower support helpers — small self-contained pieces the
 /// `impl<E: HostEngine> Runtime<E>` mint / lower / lift synthesis
 /// paths call into (component_func_ty_to_core, LowerCoreSignature,
 /// arg readers, scalar bridging). Extracted per rec #4.
 mod canon_helpers;
+/// `Runtime::synthesize_canon_lower_func` + the core-func alias
+/// resolvers it depends on. The canon-lower synthesis path is the
+/// runtime's biggest single method (~800 lines) — extracted from
+/// `runtime_impl.rs` per rec #4 followup 4/5.
+mod canon_lower;
+/// Instantiation-side context + core-instance flavour split —
+/// `ParentInstantiationContext`, `ComponentTypeResolver`,
+/// `RuntimeCoreInstance` (Engine vs Inline), and `InlineCoreInstance`.
+/// Extracted per rec #4 (post-landing polish 2026-08-15).
+mod core_instance;
+/// `Runtime::resolve_core_mem` / `_table` / `_global` /
+/// `resolve_canon_opts` — core-instance-export resolvers + the
+/// canon-opt sufficiency checker. Extracted from `runtime_impl.rs`
+/// per rec #4 followup 2/5.
+mod core_resolve;
+/// Runtime error taxonomy — `RuntimeError` + `ReentrancyKind`.
+/// Extracted from `lib.rs` per
+/// `docs/reviews/2026-08-15-structural-review.md` recommendation #4.
+mod error;
+/// `Runtime::validate_ref_imports` — extern-type validation for
+/// caller-supplied `RefImportSource` maps. Extracted from the
+/// residual `runtime_impl.rs` per the second-pass sibling
+/// extraction of rec #4.
+mod import_validation;
 /// Import-source types (ImportedInstance + RefImportSource +
 /// HostCallbackMemory + HostProviderId + HostCallbackDispatch +
 /// OuterCtx + ImportSatisfaction + ImportSource + ResolvedCanonOpts)
 /// + canon-lift bridging (export_ascribed_func_type,
 /// shim_ascribed_func_type). Extracted per rec #4.
 mod imports;
+/// Per-instance resource-side context types — `PendingPostReturn`,
+/// `ImportedResourceDropObserver` / `ImportedDropObservers`, and
+/// `InstanceResources`. Extracted per rec #4.
+mod instance_state;
 /// Interface func-slot resolution + interface-local type inlining
 /// (resolve_interface_func_slot, extract_iface_func_names,
 /// inline_local_type_refs, inline_local_val_ref). Extracted per rec #4.
@@ -88,58 +130,7 @@ mod interface_slot;
 /// detect_wasi_reactor_start_shim + core_valtype_from_wasmparser +
 /// extern_binding_from_source + fingerprint_* + gen_error_reason).
 mod ir_helpers;
-/// Async / resource / trace tables — Future / WaitableSet / Stream /
-/// CanonResource / ErrorContext / Trace / AsyncTask families plus the
-/// `SharedResourceRegistry` shorthand every trampoline captures.
-/// Extracted per rec #4.
-mod table_types;
-/// Resource-slot resolution (ResourceSlot enum, resolve_resource_slot,
-/// build_resource_id_index). Extracted per rec #4.
-mod resource_slot;
-/// Runtime binding + adapter-cache + signature-cache types
-/// (ExportBinding family, AdapterPolicy, GeneratedAdapter,
-/// AdapterCache*, DelegateBinding, SignatureCache, ParamSlot,
-/// FuncTypeFingerprint, DefValFingerprint, marshal helpers).
-/// Extracted per rec #4.
-mod binding_types;
-/// `RuntimeInstance` — per-component call-time state produced by
-/// `Runtime::instantiate`. Contains the `pub struct RuntimeInstance`
-/// public API + its ~2650-line impl block + `SharedAsyncTaskTable`,
-/// `AsyncTaskGuard`, `WakeSink`. Extracted per rec #4.
-mod runtime_instance;
-/// `impl<E: HostEngine> Runtime<E>` — both impl blocks that carry the
-/// runtime's main entry surface + bind-time synthesis machinery.
-/// Split from `lib.rs` to sit adjacent to the pub struct definition
-/// itself which stays in lib.rs. Extracted per rec #4; further
-/// sibling extractions (import_validation, …) keep peeling clusters
-/// off this residual.
-mod runtime_impl;
-/// `Runtime::validate_ref_imports` — extern-type validation for
-/// caller-supplied `RefImportSource` maps. Extracted from the
-/// residual `runtime_impl.rs` per the second-pass sibling
-/// extraction of rec #4.
-mod import_validation;
-/// `Runtime::resolve_core_mem` / `_table` / `_global` /
-/// `resolve_canon_opts` — core-instance-export resolvers + the
-/// canon-opt sufficiency checker. Extracted from `runtime_impl.rs`
-/// per rec #4 followup 2/5.
-mod core_resolve;
-/// `Runtime::try_bind_export` and its five siblings — bind-time
-/// export dispatchers that translate the component's declared
-/// exports into runtime `ExportBinding` values. Extracted from
-/// `runtime_impl.rs` per rec #4 followup 3/5.
-mod bind_export;
-/// `Runtime::synthesize_canon_lower_func` + the core-func alias
-/// resolvers it depends on. The canon-lower synthesis path is the
-/// runtime's biggest single method (~800 lines) — extracted from
-/// `runtime_impl.rs` per rec #4 followup 4/5.
-mod canon_lower;
-/// `Runtime::synthesize_*_trampoline` — the 33 per-built-in
-/// trampoline synth methods (resource-canon, error-context,
-/// future, waitable-set, stream, task, subtask, context,
-/// backpressure). Extracted from `runtime_impl.rs` per rec #4
-/// followup 5/5.
-mod trampolines;
+mod marshal;
 /// `Runtime::mint_host_callback_handle_*` — the three
 /// callback-handle mint variants (scalar / memfree, memory-mode,
 /// async) + the interleaved `synthesize_lift_to_lower_adapter`.
@@ -147,29 +138,51 @@ mod trampolines;
 /// final extraction). Order preserved from the pre-split file so
 /// `git blame -L` cross-references stay stable.
 mod mint;
-/// Nested-instantiate argument walkers — the small cluster of helpers
-/// that resolve `Alias::InstanceExport` / `Alias::CoreExport` chains
-/// into concrete arg sources feeding `Runtime::instantiate_component`
-/// (`resolve_component_arg_source`,
-/// `resolve_alias_func_arg_to_nested_instance`,
-/// `canon_lift_arg_host_callback`, `clone_ref_import_source`).
-/// Extracted per rec #4.
-mod arg_resolve;
-/// Per-instance resource-side context types — `PendingPostReturn`,
-/// `ImportedResourceDropObserver` / `ImportedDropObservers`, and
-/// `InstanceResources`. Extracted per rec #4.
-mod instance_state;
 /// Nested-instance ordinal resolution + Wall 3 / Wall 4 instance-
 /// projection walkers (`NestedInstancePath`,
 /// `resolve_instance_ordinal_to_nested_path/idx`,
 /// `project_through_instance_chain`, `feature_label`).
 /// Extracted per rec #4.
 mod nested_instance;
-/// Instantiation-side context + core-instance flavour split —
-/// `ParentInstantiationContext`, `ComponentTypeResolver`,
-/// `RuntimeCoreInstance` (Engine vs Inline), and `InlineCoreInstance`.
-/// Extracted per rec #4 (post-landing polish 2026-08-15).
-mod core_instance;
+/// Wall 26: target-conditional `Mutex` shim that swaps `spin::Mutex`
+/// for a `RefCell`-backed loud-on-re-entry variant on
+/// `wasm32-unknown-unknown`. Public so `wasmcm-runtime-guest` can
+/// import the same type on its own `Arc<Mutex<..>>` globals — the
+/// two crates ship in the same guest wasm and both must use the
+/// deadlock-free shim there. See `nospin.rs` for the codegen story.
+pub mod nospin;
+mod plan;
+/// ADR-014 `ComponentRuntime` provider wiring — public so downstream
+/// wrapper providers (e.g. `hosts/wasmtime-core`) can alias the opaque
+/// handle types onto their own trait impls.
+pub mod provider;
+mod reentrancy;
+/// Resource-slot resolution (ResourceSlot enum, resolve_resource_slot,
+/// build_resource_id_index). Extracted per rec #4.
+mod resource_slot;
+/// `impl<E: HostEngine> Runtime<E>` — both impl blocks that carry the
+/// runtime's main entry surface + bind-time synthesis machinery.
+/// Split from `lib.rs` to sit adjacent to the pub struct definition
+/// itself which stays in lib.rs. Extracted per rec #4; further
+/// sibling extractions (import_validation, …) keep peeling clusters
+/// off this residual.
+mod runtime_impl;
+/// `RuntimeInstance` — per-component call-time state produced by
+/// `Runtime::instantiate`. Contains the `pub struct RuntimeInstance`
+/// public API + its ~2650-line impl block + `SharedAsyncTaskTable`,
+/// `AsyncTaskGuard`, `WakeSink`. Extracted per rec #4.
+mod runtime_instance;
+/// Async / resource / trace tables — Future / WaitableSet / Stream /
+/// CanonResource / ErrorContext / Trace / AsyncTask families plus the
+/// `SharedResourceRegistry` shorthand every trampoline captures.
+/// Extracted per rec #4.
+mod table_types;
+/// `Runtime::synthesize_*_trampoline` — the 33 per-built-in
+/// trampoline synth methods (resource-canon, error-context,
+/// future, waitable-set, stream, task, subtask, context,
+/// backpressure). Extracted from `runtime_impl.rs` per rec #4
+/// followup 5/5.
+mod trampolines;
 /// Type-needs-memory walker family — cycle-guarded classifier that
 /// decides whether a canon-lift/lower target needs guest memory /
 /// realloc access. Extracted per rec #4.
@@ -184,19 +197,6 @@ mod type_resolve;
 /// `scalar_kind_of`, `val_shape_of`, `contains_error_context*`,
 /// `core_flat_to_host_valtype`. Extracted per rec #4.
 mod val_shape;
-/// Wall 26: target-conditional `Mutex` shim that swaps `spin::Mutex`
-/// for a `RefCell`-backed loud-on-re-entry variant on
-/// `wasm32-unknown-unknown`. Public so `wasmcm-runtime-guest` can
-/// import the same type on its own `Arc<Mutex<..>>` globals — the
-/// two crates ship in the same guest wasm and both must use the
-/// deadlock-free shim there. See `nospin.rs` for the codegen story.
-pub mod nospin;
-mod plan;
-/// ADR-014 `ComponentRuntime` provider wiring — public so downstream
-/// wrapper providers (e.g. `hosts/wasmtime-core`) can alias the opaque
-/// handle types onto their own trait impls.
-pub mod provider;
-mod reentrancy;
 // M12e-beta.1: corosensei-backed cooperative scheduler.  Feature-gated
 // so `wasm32-unknown-unknown` runtime-guest builds (which have no
 // native stack-switch primitive) don't try to pull the crate in. See
@@ -239,10 +239,10 @@ pub(crate) use type_resolve::{
 // error/const helpers are `pub(crate) use`d so `val_shape.rs`'s
 // existing `use crate::{...}` imports keep resolving against the
 // crate root (Wall 8 Layer 2 walkers share them).
+pub(crate) use type_needs_memory::{func_params_need_realloc, func_signature_needs_memory};
 pub(crate) use type_needs_memory::{
     type_walk_depth_error, type_walk_recursion_error, TYPE_WALK_RECURSION_DEPTH_CAP,
 };
-pub(crate) use type_needs_memory::{func_params_need_realloc, func_signature_needs_memory};
 // ir_helpers re-exports — every fn is `pub(crate)` in the module,
 // unqualified here to keep the ~50 callsites unchanged.
 pub(crate) use ir_helpers::{
@@ -258,13 +258,11 @@ pub(crate) use canon_helpers::{stream_status, SUBRES_SYNTH_BASE};
 // `HostProviderId`, `HostCallbackDispatch` are `pub` at crate root
 // (public API — callers of `Runtime::instantiate_with_imports`
 // name them). Everything else is `pub(crate)`.
-pub use imports::{
-    HostCallbackDispatch, HostCallbackMemory, HostProviderId, ImportedInstance,
-};
 pub(crate) use imports::{
-    export_ascribed_func_type, shim_ascribed_func_type, ImportSatisfaction, ImportSource,
-    OuterCtx, RefImportSource, ResolvedCanonOpts,
+    export_ascribed_func_type, shim_ascribed_func_type, ImportSatisfaction, ImportSource, OuterCtx,
+    RefImportSource, ResolvedCanonOpts,
 };
+pub use imports::{HostCallbackDispatch, HostCallbackMemory, HostProviderId, ImportedInstance};
 // interface_slot re-exports.
 pub(crate) use interface_slot::{extract_iface_func_names, resolve_interface_func_slot};
 // resource_slot re-exports.
@@ -275,31 +273,28 @@ pub(crate) use resource_slot::{build_resource_id_index, resolve_resource_slot, R
 pub use binding_types::AdapterPolicy;
 // runtime_instance re-exports. `RuntimeInstance` + `WakeSink` are
 // `pub` at crate root; the internal state family is `pub(crate)`.
-pub use runtime_instance::{RuntimeInstance, WakeSink};
 pub(crate) use runtime_instance::SharedAsyncTaskTable;
+pub use runtime_instance::{RuntimeInstance, WakeSink};
 // arg_resolve re-exports — nested-instantiate arg walkers, all
 // `pub(crate)` in the module.
 pub(crate) use arg_resolve::resolve_component_arg_source;
 // instance_state re-exports. `PendingPostReturn` and
 // `ImportedResourceDropObserver` are truly `pub` at crate root (both
 // are surface types callers name); the rest is `pub(crate)`.
-pub use instance_state::{ImportedResourceDropObserver, PendingPostReturn};
 pub(crate) use instance_state::InstanceResources;
+pub use instance_state::{ImportedResourceDropObserver, PendingPostReturn};
 // nested_instance re-exports — all `pub(crate)`.
 pub(crate) use nested_instance::{
     feature_label, project_through_instance_chain, resolve_instance_ordinal_to_nested_idx,
     resolve_instance_ordinal_to_nested_path, NestedInstancePath,
 };
 // core_instance re-exports — all `pub(crate)`.
-pub(crate) use core_instance::{
-    ComponentTypeResolver, InlineCoreInstance, ParentInstantiationContext, RuntimeCoreInstance,
-};
 pub(crate) use binding_types::{
     is_scalar_prim, marshal_align, marshal_size, params_tuple_layout, string_encoding_tag,
-    AdapterCacheEntry, AdapterCacheKey, AdapterDirection, CallExportCoreOutcome,
-    DefValFingerprint, DelegateBinding, ExportBinding, ExportBindingKind, FuncTypeFingerprint,
-    GeneratedAdapter, ImportedFuncBinding, InstanceExportBinding, LocalBinding, ParamSlot,
-    ResultSlot, SignatureCache,
+    AdapterCacheEntry, AdapterCacheKey, AdapterDirection, CallExportCoreOutcome, DefValFingerprint,
+    DelegateBinding, ExportBinding, ExportBindingKind, FuncTypeFingerprint, GeneratedAdapter,
+    ImportedFuncBinding, InstanceExportBinding, LocalBinding, ParamSlot, ResultSlot,
+    SignatureCache,
 };
 pub(crate) use canon_helpers::{
     any_shape_needs_memory, component_func_ty_to_core, component_value_to_scalar,
@@ -309,19 +304,22 @@ pub(crate) use canon_helpers::{
     read_waitable_set_handle_arg, read_waitable_set_mem_args, rep_value_to_core,
     resource_rep_core_ty, scalar_value_to_component, LowerCoreSignature,
 };
+pub(crate) use core_instance::{
+    ComponentTypeResolver, InlineCoreInstance, ParentInstantiationContext, RuntimeCoreInstance,
+};
 // Table-family re-exports. Truly `pub` items (Future/WaitableSet/
 // Stream handles + tables, TraceEntry/Ring, trace_record/dump) are
 // `pub use`d so downstream crates (runtime-guest, tests) keep
 // finding them at `wasmcm_runtime::*`. Internal `pub(crate)` items
 // (payloads / slots / error enums / async-task family) are plain
 // `use`d.
-pub use table_types::{
-    trace_dump, trace_record, FutureHandle, FutureTable, StreamHandle, StreamTable, TraceEntry,
-    TraceRing, WaitableSetHandle, WaitableSetTable,
-};
 use table_types::{
     future_status, waitable_event, AsyncTaskTable, CanonResourceRegistry, ErrorContextTable,
     SharedResourceRegistry, StreamReadObs, StreamWriteObs, WaitableSetError,
+};
+pub use table_types::{
+    trace_dump, trace_record, FutureHandle, FutureTable, StreamHandle, StreamTable, TraceEntry,
+    TraceRing, WaitableSetHandle, WaitableSetTable,
 };
 // See the `#[cfg(test)]` block near the top of the file for the story.
 #[cfg(test)]
@@ -431,9 +429,6 @@ pub struct Runtime<E: HostEngine> {
     pub(crate) trampoline_plan_fallback_count: Arc<AtomicUsize>,
 }
 
-
-
-
 /// Test-only probe: drive `resolve_local_or_outer` on an outer
 /// TypeIdx to observe the marshal-side projection walker's outcome.
 /// Exists so out-of-workspace fixture-driven repros (e.g. the
@@ -444,8 +439,7 @@ pub fn __marshal_probe_resolve_local_or_outer(
     component: &Component,
     idx: TypeIdx,
 ) -> Result<TypeDef, RuntimeError> {
-    marshal::resolve_local_or_outer_public(component, None, idx)
-        .map(|cow| cow.into_owned())
+    marshal::resolve_local_or_outer_public(component, None, idx).map(|cow| cow.into_owned())
 }
 
 /// Test-only probe: run flatten_vt on a ValType through the same
@@ -458,14 +452,6 @@ pub fn __marshal_probe_flatten_vt(
 ) -> Result<alloc::vec::Vec<wasmcm_canonical::CoreFlatType>, RuntimeError> {
     marshal::flatten_vt(component, vt)
 }
-
-
-
-
-
-
-
-
 
 #[cfg(test)]
 mod tests;

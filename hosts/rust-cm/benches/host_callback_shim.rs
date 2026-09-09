@@ -67,9 +67,7 @@ use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 
 use wasmcm_cm_host::cm_hosted_linker::ProviderCallback;
 use wasmcm_cm_host::component_runtime::RuntimeGuest;
-use wasmcm_cm_host::embedder::{
-    EmbedderCallbacks, EmbedderRuntime, ImportSatisfaction,
-};
+use wasmcm_cm_host::embedder::{EmbedderCallbacks, EmbedderRuntime, ImportSatisfaction};
 
 // ---------------------------------------------------------------------------
 // Fixture discovery — mirrors hosts/rust-cm/tests/sandwich.rs.
@@ -120,8 +118,8 @@ fn locate_runtime_guest() -> Option<PathBuf> {
         let p = PathBuf::from(v);
         return if p.is_file() { Some(p) } else { None };
     }
-    let p = workspace_root()
-        .join("target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.wasm");
+    let p =
+        workspace_root().join("target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.wasm");
     if p.is_file() {
         Some(p)
     } else {
@@ -226,10 +224,13 @@ impl EmbedderCallbacks for BenchCallbacks {
                 _ => Err(format!("bench_provider: no func at slot {func_idx}")),
             }
         } else {
-            Err(format!("bench_provider: no provider handle {provider_handle}"))
+            Err(format!(
+                "bench_provider: no provider handle {provider_handle}"
+            ))
         };
         let elapsed = t0.elapsed().as_nanos() as u64;
-        self.callback_body_ns_sum.fetch_add(elapsed, Ordering::Relaxed);
+        self.callback_body_ns_sum
+            .fetch_add(elapsed, Ordering::Relaxed);
         out
     }
 
@@ -257,7 +258,10 @@ fn bench_elapsed(c: &mut Criterion) {
     let component_bytes = match std::fs::read(&composed_path) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("SKIP=sandwich unreadable at {}: {e}", composed_path.display());
+            eprintln!(
+                "SKIP=sandwich unreadable at {}: {e}",
+                composed_path.display()
+            );
             return;
         }
     };
@@ -270,14 +274,14 @@ fn bench_elapsed(c: &mut Criterion) {
             return;
         }
     };
-    let primitives_provider = match runtime.register_host_provider("wasip2:host/primitives@0.1.0", 3)
-    {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("SKIP=register primitives failed: {e:?}");
-            return;
-        }
-    };
+    let primitives_provider =
+        match runtime.register_host_provider("wasip2:host/primitives@0.1.0", 3) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("SKIP=register primitives failed: {e:?}");
+                return;
+            }
+        };
     callbacks.bind_primitives(primitives_provider.handle());
     let poll_provider = match runtime.register_host_provider("wasi:io/poll@0.2.3", 0) {
         Ok(p) => p,
@@ -293,7 +297,11 @@ fn bench_elapsed(c: &mut Criterion) {
     let instance = match runtime.instantiate(&component_bytes, &imports) {
         Ok(i) => i,
         Err(e) => {
-            eprintln!("SKIP=instantiate failed: {code:?}: {msg}", code = e.code, msg = e.message);
+            eprintln!(
+                "SKIP=instantiate failed: {code:?}: {msg}",
+                code = e.code,
+                msg = e.message
+            );
             return;
         }
     };
@@ -309,7 +317,9 @@ fn bench_elapsed(c: &mut Criterion) {
         .expect("warmup elapsed call must succeed");
     let calls_per_elapsed = callbacks.total_calls() - calls_before;
     let observed_body_ns_before = callbacks.body_ns_sum();
-    eprintln!("[bench-info] calls_per_elapsed={calls_per_elapsed} (used to divide reported ns/iter)");
+    eprintln!(
+        "[bench-info] calls_per_elapsed={calls_per_elapsed} (used to divide reported ns/iter)"
+    );
 
     let mut group = c.benchmark_group("host_callback_shim");
     group.throughput(Throughput::Elements(calls_per_elapsed.max(1)));
@@ -374,14 +384,20 @@ fn bench_shim_isolated(c: &mut Criterion) {
     let runtime_guest_bytes = match std::fs::read(&runtime_guest_path) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("SKIP=runtime-guest unreadable at {}: {e}", runtime_guest_path.display());
+            eprintln!(
+                "SKIP=runtime-guest unreadable at {}: {e}",
+                runtime_guest_path.display()
+            );
             return;
         }
     };
     let bench_provider_bytes = match std::fs::read(&bench_provider_path) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("SKIP=bench_provider unreadable at {}: {e}", bench_provider_path.display());
+            eprintln!(
+                "SKIP=bench_provider unreadable at {}: {e}",
+                bench_provider_path.display()
+            );
             return;
         }
     };
@@ -433,20 +449,22 @@ fn bench_shim_isolated(c: &mut Criterion) {
             return;
         }
     };
-    let imports_frame = match rg.build_imports_frame(&[("bench:provider/counter@0.1.0", provider_handle)]) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("SKIP=build_imports_frame failed: {e:?}");
-            return;
-        }
-    };
-    let instance_handle = match rg.instantiate_component_with_imports(component_handle, &imports_frame) {
-        Ok(h) => h,
-        Err(e) => {
-            eprintln!("SKIP=instantiate_component_with_imports failed: {e:?}");
-            return;
-        }
-    };
+    let imports_frame =
+        match rg.build_imports_frame(&[("bench:provider/counter@0.1.0", provider_handle)]) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("SKIP=build_imports_frame failed: {e:?}");
+                return;
+            }
+        };
+    let instance_handle =
+        match rg.instantiate_component_with_imports(component_handle, &imports_frame) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("SKIP=instantiate_component_with_imports failed: {e:?}");
+                return;
+            }
+        };
 
     let arg_frame = encode_single_u32_frame(ISOLATED_ITERS);
 
@@ -459,7 +477,8 @@ fn bench_shim_isolated(c: &mut Criterion) {
     let after = crossings.load(Ordering::Relaxed);
     let observed = after - before;
     assert_eq!(
-        observed, u64::from(ISOLATED_ITERS),
+        observed,
+        u64::from(ISOLATED_ITERS),
         "guest reported wrong crossing count — expected {ISOLATED_ITERS}, got {observed}"
     );
     // The `run` return frame is a single-u64 (XOR-fold accumulator).

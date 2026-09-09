@@ -22,7 +22,6 @@ use crate::RuntimeError;
 use super::lower::{core_to_value, decode_scalar_at, require_mem_ctx, value_to_core};
 use super::{LeafKind, MarshalPlan, MemfullCtx, PlanOp, VariantCasePlan, VariantShape};
 
-
 /// Execute the plan's lift path over `host_results`, producing a
 /// single [`ComponentValue`] matching the func's declared result type.
 /// Returns `None` if the plan has no result — caller then produces
@@ -115,7 +114,12 @@ pub(super) fn lift_step(
             let mut fields = Vec::with_capacity(labels.len());
             for label in labels {
                 let v = lift_step(
-                    ops, op_cursor, host_results, slot_cursor, resources, mem_ctx,
+                    ops,
+                    op_cursor,
+                    host_results,
+                    slot_cursor,
+                    resources,
+                    mem_ctx,
                 )?;
                 fields.push((label.clone(), v));
             }
@@ -133,7 +137,12 @@ pub(super) fn lift_step(
             let mut elems = Vec::with_capacity(*element_count);
             for _ in 0..*element_count {
                 let v = lift_step(
-                    ops, op_cursor, host_results, slot_cursor, resources, mem_ctx,
+                    ops,
+                    op_cursor,
+                    host_results,
+                    slot_cursor,
+                    resources,
+                    mem_ctx,
                 )?;
                 elems.push(v);
             }
@@ -281,7 +290,9 @@ fn lift_leaf(
                 // return the ADR-018 Option B fast form so codec
                 // consumers see the same shape as the interpreter's
                 // `load_list_dyn` fast path.
-                return Ok(ComponentValue::Bytes(alloc::sync::Arc::from(alloc::vec::Vec::<u8>::new())));
+                return Ok(ComponentValue::Bytes(alloc::sync::Arc::from(
+                    alloc::vec::Vec::<u8>::new(),
+                )));
             }
             let bytes = ctx
                 .engine
@@ -292,7 +303,8 @@ fn lift_leaf(
         LeafKind::String(encoding) => {
             let ctx = require_mem_ctx(mem_ctx, "string")?;
             let (ptr, tagged) = lift_pair_i32(host_results, cursor)?;
-            let s = crate::marshal::load_string_dyn(ctx.engine, ctx.memory, ptr, tagged, *encoding)?;
+            let s =
+                crate::marshal::load_string_dyn(ctx.engine, ctx.memory, ptr, tagged, *encoding)?;
             return Ok(ComponentValue::Str(s));
         }
         LeafKind::ListScalar {
@@ -357,8 +369,7 @@ fn lift_leaf(
                 })?;
                 let end = off.checked_add(4).ok_or_else(|| {
                     RuntimeError::Unsupported(
-                        "plan lift_leaf: list<own<T>> element end offset overflows usize"
-                            .into(),
+                        "plan lift_leaf: list<own<T>> element end offset overflows usize".into(),
                     )
                 })?;
                 let slice = bytes.get(off..end).ok_or_else(|| {
@@ -407,14 +418,12 @@ fn lift_leaf(
             for i in 0..count as usize {
                 let off = i.checked_mul(4).ok_or_else(|| {
                     RuntimeError::Unsupported(
-                        "plan lift_leaf: list<borrow<T>> element offset overflows usize"
-                            .into(),
+                        "plan lift_leaf: list<borrow<T>> element offset overflows usize".into(),
                     )
                 })?;
                 let end = off.checked_add(4).ok_or_else(|| {
                     RuntimeError::Unsupported(
-                        "plan lift_leaf: list<borrow<T>> element end offset overflows usize"
-                            .into(),
+                        "plan lift_leaf: list<borrow<T>> element end offset overflows usize".into(),
                     )
                 })?;
                 let slice = bytes.get(off..end).ok_or_else(|| {
@@ -464,8 +473,7 @@ fn lift_leaf(
                 })?;
                 let end = off.checked_add(8).ok_or_else(|| {
                     RuntimeError::Unsupported(
-                        "plan lift_leaf: list<string> element end offset overflows usize"
-                            .into(),
+                        "plan lift_leaf: list<string> element end offset overflows usize".into(),
                     )
                 })?;
                 let slice = header.get(off..end).ok_or_else(|| {
@@ -481,11 +489,7 @@ fn lift_leaf(
                 a.copy_from_slice(&slice[4..8]);
                 let str_tagged = u32::from_le_bytes(a);
                 let s = crate::marshal::load_string_dyn(
-                    ctx.engine,
-                    ctx.memory,
-                    str_ptr,
-                    str_tagged,
-                    *encoding,
+                    ctx.engine, ctx.memory, str_ptr, str_tagged, *encoding,
                 )?;
                 out.push(ComponentValue::Str(s));
             }
@@ -497,9 +501,7 @@ fn lift_leaf(
         // (offset + prim), emit as `ComponentValue::List` of
         // `ComponentValue::Record`.
         LeafKind::ListRecord {
-            fields,
-            elem_size,
-            ..
+            fields, elem_size, ..
         } => {
             let ctx = require_mem_ctx(mem_ctx, "list<record<{scalars}>>")?;
             let (ptr, count) = lift_pair_i32(host_results, cursor)?;
@@ -519,8 +521,7 @@ fn lift_leaf(
             for i in 0..count as usize {
                 let elem_off = i.checked_mul(*elem_size as usize).ok_or_else(|| {
                     RuntimeError::Unsupported(
-                        "plan lift_leaf: list<record> element offset overflows usize"
-                            .into(),
+                        "plan lift_leaf: list<record> element offset overflows usize".into(),
                     )
                 })?;
                 let mut field_out: Vec<(alloc::string::String, ComponentValue)> =
@@ -528,8 +529,7 @@ fn lift_leaf(
                 for f in fields.iter() {
                     let field_off = elem_off.checked_add(f.offset as usize).ok_or_else(|| {
                         RuntimeError::Unsupported(
-                            "plan lift_leaf: list<record> field offset overflows usize"
-                                .into(),
+                            "plan lift_leaf: list<record> field offset overflows usize".into(),
                         )
                     })?;
                     let val = decode_scalar_at(f.prim, &bytes, field_off)?;
@@ -574,8 +574,7 @@ fn lift_leaf(
                 for el in elements.iter() {
                     let el_off = elem_off.checked_add(el.offset as usize).ok_or_else(|| {
                         RuntimeError::Unsupported(
-                            "plan lift_leaf: list<tuple> element offset overflows usize"
-                                .into(),
+                            "plan lift_leaf: list<tuple> element offset overflows usize".into(),
                         )
                     })?;
                     let val = decode_scalar_at(el.prim, &bytes, el_off)?;
@@ -610,8 +609,7 @@ fn lift_leaf(
             for i in 0..count as usize {
                 let off = i.checked_mul(8).ok_or_else(|| {
                     RuntimeError::Unsupported(
-                        "plan lift_leaf: list<list<T>> element offset overflows usize"
-                            .into(),
+                        "plan lift_leaf: list<list<T>> element offset overflows usize".into(),
                     )
                 })?;
                 let end = off.checked_add(8).ok_or_else(|| {
@@ -631,7 +629,12 @@ fn lift_leaf(
                 let inner_ptr = u32::from_le_bytes(a);
                 a.copy_from_slice(&slice[4..8]);
                 let inner_second = u32::from_le_bytes(a);
-                out.push(decode_inner_list_from_memory(inner, inner_ptr, inner_second, &ctx)?);
+                out.push(decode_inner_list_from_memory(
+                    inner,
+                    inner_ptr,
+                    inner_second,
+                    &ctx,
+                )?);
             }
             return Ok(ComponentValue::List(out));
         }
@@ -723,12 +726,13 @@ fn lift_leaf(
             #[allow(clippy::cast_sign_loss)]
             Value::I32(x) => {
                 let idx = *x as u32;
-                let case = cases.get(idx as usize).cloned().ok_or(
-                    RuntimeError::Canonical(CanonError::TypeMismatch {
+                let case = cases
+                    .get(idx as usize)
+                    .cloned()
+                    .ok_or(RuntimeError::Canonical(CanonError::TypeMismatch {
                         expected: "enum discriminant within declared range",
                         found: "enum discriminant out of range",
-                    }),
-                )?;
+                    }))?;
                 Ok(ComponentValue::Enum {
                     case,
                     case_index: idx,
@@ -818,7 +822,9 @@ fn decode_inner_list_from_memory(
     match inner {
         LeafKind::ListU8 => {
             if inner_second == 0 {
-                return Ok(ComponentValue::Bytes(alloc::sync::Arc::from(alloc::vec::Vec::<u8>::new())));
+                return Ok(ComponentValue::Bytes(alloc::sync::Arc::from(
+                    alloc::vec::Vec::<u8>::new(),
+                )));
             }
             let bytes = ctx
                 .engine
@@ -847,8 +853,7 @@ fn decode_inner_list_from_memory(
             for i in 0..inner_second as usize {
                 let off = i.checked_mul(*elem_size as usize).ok_or_else(|| {
                     RuntimeError::Unsupported(
-                        "plan decode_inner_list: list<T> element offset overflows usize"
-                            .into(),
+                        "plan decode_inner_list: list<T> element offset overflows usize".into(),
                     )
                 })?;
                 out.push(decode_scalar_at(*elem_prim, &bytes, off)?);
@@ -872,8 +877,7 @@ fn decode_inner_list_from_memory(
             for i in 0..inner_second as usize {
                 let off = i.checked_mul(8).ok_or_else(|| {
                     RuntimeError::Unsupported(
-                        "plan decode_inner_list: list<string> element offset overflows"
-                            .into(),
+                        "plan decode_inner_list: list<string> element offset overflows".into(),
                     )
                 })?;
                 let end = off.checked_add(8).ok_or_else(|| {
@@ -894,11 +898,7 @@ fn decode_inner_list_from_memory(
                 a.copy_from_slice(&slice[4..8]);
                 let str_tagged = u32::from_le_bytes(a);
                 let s = crate::marshal::load_string_dyn(
-                    ctx.engine,
-                    ctx.memory,
-                    str_ptr,
-                    str_tagged,
-                    *encoding,
+                    ctx.engine, ctx.memory, str_ptr, str_tagged, *encoding,
                 )?;
                 out.push(ComponentValue::Str(s));
             }
@@ -926,14 +926,12 @@ fn decode_inner_list_from_memory(
             for i in 0..inner_second as usize {
                 let off = i.checked_mul(8).ok_or_else(|| {
                     RuntimeError::Unsupported(
-                        "plan decode_inner_list: list<list<T>> element offset overflows"
-                            .into(),
+                        "plan decode_inner_list: list<list<T>> element offset overflows".into(),
                     )
                 })?;
                 let end = off.checked_add(8).ok_or_else(|| {
                     RuntimeError::Unsupported(
-                        "plan decode_inner_list: list<list<T>> element end overflows"
-                            .into(),
+                        "plan decode_inner_list: list<list<T>> element end overflows".into(),
                     )
                 })?;
                 let slice = header.get(off..end).ok_or_else(|| {
@@ -976,10 +974,7 @@ fn flat_shape_mismatch(expected: &'static str, v: &Value) -> RuntimeError {
 /// 2), returning the canonical `(ptr, second)` pair every memfull
 /// leaf's wire carries. Refuses non-i32 slots — the canonical ABI
 /// header slots are always i32.
-fn lift_pair_i32(
-    host_results: &[Value],
-    cursor: &mut usize,
-) -> Result<(u32, u32), RuntimeError> {
+fn lift_pair_i32(host_results: &[Value], cursor: &mut usize) -> Result<(u32, u32), RuntimeError> {
     let need_end = cursor.saturating_add(2);
     if need_end > host_results.len() {
         return Err(RuntimeError::Canonical(CanonError::FlatArityMismatch {
@@ -990,18 +985,25 @@ fn lift_pair_i32(
     let start = *cursor;
     *cursor = need_end;
     let ptr = match host_results[start] {
-        Value::I32(x) => {
+        Value::I32(x) =>
+        {
             #[allow(clippy::cast_sign_loss)]
             (x as u32)
         }
         _ => return Err(flat_shape_mismatch("i32 (ptr)", &host_results[start])),
     };
     let second = match host_results[start + 1] {
-        Value::I32(x) => {
+        Value::I32(x) =>
+        {
             #[allow(clippy::cast_sign_loss)]
             (x as u32)
         }
-        _ => return Err(flat_shape_mismatch("i32 (count/tagged)", &host_results[start + 1])),
+        _ => {
+            return Err(flat_shape_mismatch(
+                "i32 (count/tagged)",
+                &host_results[start + 1],
+            ))
+        }
     };
     Ok((ptr, second))
 }

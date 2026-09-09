@@ -59,51 +59,116 @@ use wasmcm_adapter_gen::generate_lift_adapter;
 use wasmcm_canonical::{ComponentValue, CoreValue};
 use wasmcm_host_api::engine::HostFuncCallback;
 use wasmcm_host_api::{
-    ExternBinding, ExternImport, FuncHandle, GlobalHandle, HostEngine, ImportKey,
-    MemoryHandle, ModuleHandle, TableHandle, Value,
+    ExternBinding, ExternImport, FuncHandle, GlobalHandle, HostEngine, ImportKey, MemoryHandle,
+    ModuleHandle, TableHandle, Value,
 };
 use wasmcm_ir::{
     Alias, Canon, CanonOpts, Component, ComponentInstance, CoreFuncIdx, CoreGlobalIdx,
-    CoreInstance, CoreMemIdx, CoreTableIdx, DefValType, ExternType, FuncType, Origin,
-    PrimValType, ResourceId, ResourceType, SortIdx, SortTag, TypeBound, TypeDef, TypeIdx,
-    ValType,
+    CoreInstance, CoreMemIdx, CoreTableIdx, DefValType, ExternType, FuncType, Origin, PrimValType,
+    ResourceId, ResourceType, SortIdx, SortTag, TypeBound, TypeDef, TypeIdx, ValType,
 };
 use wasmcm_resources::InstanceOwner;
 
 use crate::{
-    // Sibling modules (for `foo::bar` in-body references)
-    marshal, nospin, plan, reentrancy,
-    // Function re-exports at crate root
-    ComponentTypeResolver, detect_wasi_reactor_start_shim, extern_binding_from_source,
-    feature_label, fingerprint_func_type, gen_error_reason, is_scalar_prim,
-    parse_core_module_imports, resolve_interface_func_slot, resolve_resource_slot,
-    resolve_type_def, resolve_type_def_alias_ref, string_encoding_tag, val_shape_of,
-    // Type re-exports at crate root
-    AdapterCacheEntry, AdapterCacheKey, AdapterDirection, AdapterPolicy,
-    CanonResourceRegistry, DelegateBinding, ExportBinding, ExportBindingKind,
-    GeneratedAdapter, HostCallbackDispatch, HostCallbackMemory, ImportedInstance,
-    ImportedFuncBinding, ImportSatisfaction, ImportSource, InlineCoreInstance,
-    InstanceExportBinding, InstanceResources, LocalBinding, LowerCoreSignature,
-    NestedInstancePath, OuterCtx, ParentInstantiationContext, RefImportSource,
-    ResolvedCanonOpts, ResourceSlot, RuntimeCoreInstance, Runtime, RuntimeError,
-    RuntimeInstance, SharedResourceRegistry, SignatureCache, ValShape,
-    AsyncTaskTable, ErrorContextTable, FutureTable, PreemptClass, StreamTable,
-    WaitableSetTable, WaitableSetError, StreamReadObs, StreamWriteObs,
     // More function re-exports
-    any_shape_needs_memory, build_resource_id_index, component_func_ty_to_core,
-    component_value_to_scalar, resolve_component_arg_source,
-    resolve_instance_ordinal_to_nested_idx, resolve_instance_ordinal_to_nested_path,
-    context_valtype_to_host, core_valtype_of, export_ascribed_func_type,
-    extract_iface_func_names, func_params_need_realloc, func_signature_needs_memory,
-    pack_stream_result, read_future_handle_arg, read_future_read_write_args,
-    read_handle_arg, read_handle_u32_arg, read_ptr_len_args, read_rep_arg,
-    read_stream_handle_arg, read_stream_read_write_args, read_waitable_join_args,
-    read_waitable_set_handle_arg, read_waitable_set_mem_args, rep_value_to_core,
-    resource_rep_core_ty, scalar_value_to_component, shim_ascribed_func_type,
+    any_shape_needs_memory,
+    build_resource_id_index,
+    component_func_ty_to_core,
+    component_value_to_scalar,
+    context_valtype_to_host,
+    core_valtype_of,
+    detect_wasi_reactor_start_shim,
+    export_ascribed_func_type,
+    extern_binding_from_source,
+    extract_iface_func_names,
+    feature_label,
+    fingerprint_func_type,
+    func_params_need_realloc,
+    func_signature_needs_memory,
+    future_status,
+    gen_error_reason,
+    is_scalar_prim,
+    // Sibling modules (for `foo::bar` in-body references)
+    marshal,
+    nospin,
+    pack_stream_result,
+    parse_core_module_imports,
+    plan,
+    read_future_handle_arg,
+    read_future_read_write_args,
+    read_handle_arg,
+    read_handle_u32_arg,
+    read_ptr_len_args,
+    read_rep_arg,
+    read_stream_handle_arg,
+    read_stream_read_write_args,
+    read_waitable_join_args,
+    read_waitable_set_handle_arg,
+    read_waitable_set_mem_args,
+    reentrancy,
+    rep_value_to_core,
+    resolve_component_arg_source,
+    resolve_instance_ordinal_to_nested_idx,
+    resolve_instance_ordinal_to_nested_path,
+    resolve_interface_func_slot,
+    resolve_resource_slot,
+    resolve_type_def,
+    resolve_type_def_alias_ref,
+    resource_rep_core_ty,
+    scalar_value_to_component,
+    shim_ascribed_func_type,
     // Const + module re-exports
-    stream_status, future_status, waitable_event,
+    stream_status,
+    string_encoding_tag,
     // Trace helper
     trace_record,
+    val_shape_of,
+    waitable_event,
+    // Type re-exports at crate root
+    AdapterCacheEntry,
+    AdapterCacheKey,
+    AdapterDirection,
+    AdapterPolicy,
+    AsyncTaskTable,
+    CanonResourceRegistry,
+    // Function re-exports at crate root
+    ComponentTypeResolver,
+    DelegateBinding,
+    ErrorContextTable,
+    ExportBinding,
+    ExportBindingKind,
+    FutureTable,
+    GeneratedAdapter,
+    HostCallbackDispatch,
+    HostCallbackMemory,
+    ImportSatisfaction,
+    ImportSource,
+    ImportedFuncBinding,
+    ImportedInstance,
+    InlineCoreInstance,
+    InstanceExportBinding,
+    InstanceResources,
+    LocalBinding,
+    LowerCoreSignature,
+    NestedInstancePath,
+    OuterCtx,
+    ParentInstantiationContext,
+    PreemptClass,
+    RefImportSource,
+    ResolvedCanonOpts,
+    ResourceSlot,
+    Runtime,
+    RuntimeCoreInstance,
+    RuntimeError,
+    RuntimeInstance,
+    SharedResourceRegistry,
+    SignatureCache,
+    StreamReadObs,
+    StreamTable,
+    StreamWriteObs,
+    ValShape,
+    WaitableSetError,
+    WaitableSetTable,
 };
 
 impl<E: HostEngine> Runtime<E> {
@@ -320,7 +385,6 @@ impl<E: HostEngine> Runtime<E> {
     ) -> Result<RuntimeInstance, RuntimeError> {
         self.instantiate_with_imports(component, BTreeMap::new())
     }
-
 }
 
 impl<E: HostEngine> Runtime<E> {
@@ -556,8 +620,7 @@ impl<E: HostEngine> Runtime<E> {
         // silently overwrite the outer's mapping (the sharpness
         // documented at commit 55ac6fc). Tables still share via the
         // merge below when parent-sharing is active.
-        let type_idx_to_id: Arc<BTreeMap<u32, ResourceId>> =
-            Arc::new(initial_type_idx_to_id);
+        let type_idx_to_id: Arc<BTreeMap<u32, ResourceId>> = Arc::new(initial_type_idx_to_id);
         // §16.9.1: enumerate the resource types this component imports
         // `[resource-rep]T` for — the wit-bindgen 0.44+ dialect where
         // the wire is the opaque handle-index the guest re-hands to
@@ -642,8 +705,7 @@ impl<E: HostEngine> Runtime<E> {
         // `detect_wasi_reactor_start_shim`. Kept in wire order so a
         // multi-module reactor component's inits fire in the same
         // sequence `WebAssembly.instantiate` would have used.
-        let mut deferred_reactor_init: alloc::vec::Vec<FuncHandle> =
-            alloc::vec::Vec::new();
+        let mut deferred_reactor_init: alloc::vec::Vec<FuncHandle> = alloc::vec::Vec::new();
 
         for (ci_idx, ci) in component.core_instances.iter().enumerate() {
             match ci {
@@ -776,8 +838,9 @@ impl<E: HostEngine> Runtime<E> {
                                     if !actual_is_unknown && &actual != expected {
                                         let bag_dump = match src {
                                             RuntimeCoreInstance::Inline(inline) => {
-                                                let mut rows: alloc::vec::Vec<alloc::string::String> =
-                                                    alloc::vec::Vec::new();
+                                                let mut rows: alloc::vec::Vec<
+                                                    alloc::string::String,
+                                                > = alloc::vec::Vec::new();
                                                 for (nm, h) in &inline.funcs {
                                                     let ft = self.engine.func_type_of(*h);
                                                     let origin = inline
@@ -799,7 +862,7 @@ impl<E: HostEngine> Runtime<E> {
                                             }
                                             RuntimeCoreInstance::Engine(_) => {
                                                 alloc::string::String::from(
-                                                    "source is Engine — bag dump not applicable"
+                                                    "source is Engine — bag dump not applicable",
                                                 )
                                             }
                                         };
@@ -836,9 +899,8 @@ impl<E: HostEngine> Runtime<E> {
                                         let mut canon_rows: alloc::vec::Vec<alloc::string::String> =
                                             alloc::vec::Vec::new();
                                         for (i, canon) in component.canon.iter().enumerate() {
-                                            canon_rows.push(alloc::format!(
-                                                "\n    #{i} -> {canon:?}"
-                                            ));
+                                            canon_rows
+                                                .push(alloc::format!("\n    #{i} -> {canon:?}"));
                                         }
                                         let canon_dump: alloc::string::String =
                                             canon_rows.into_iter().collect();
@@ -853,7 +915,9 @@ impl<E: HostEngine> Runtime<E> {
                                         // against CanonicalABI.
                                         let mut ty_rows: alloc::vec::Vec<alloc::string::String> =
                                             alloc::vec::Vec::new();
-                                        for (i, resolved) in component.types_by_idx.iter().enumerate() {
+                                        for (i, resolved) in
+                                            component.types_by_idx.iter().enumerate()
+                                        {
                                             let chased = resolve_type_def_alias_ref(
                                                 &component,
                                                 wasmcm_ir::TypeIdx(i as u32),
@@ -880,9 +944,8 @@ impl<E: HostEngine> Runtime<E> {
                                         let mut alias_rows: alloc::vec::Vec<alloc::string::String> =
                                             alloc::vec::Vec::new();
                                         for (i, alias) in component.aliases.iter().enumerate() {
-                                            alias_rows.push(alloc::format!(
-                                                "\n    #{i} -> {alias:?}"
-                                            ));
+                                            alias_rows
+                                                .push(alloc::format!("\n    #{i} -> {alias:?}"));
                                         }
                                         let aliases_dump: alloc::string::String =
                                             alias_rows.into_iter().collect();
@@ -950,8 +1013,7 @@ impl<E: HostEngine> Runtime<E> {
                         // instantiate via `engine.call`, which
                         // routes through the host's Promising-
                         // wrapped export path.
-                        if let Some(_start_idx) =
-                            detect_wasi_reactor_start_shim(core_module_bytes)
+                        if let Some(_start_idx) = detect_wasi_reactor_start_shim(core_module_bytes)
                         {
                             // Shim shape guarantees exactly one func
                             // import — [0] is the start-target
@@ -975,9 +1037,8 @@ impl<E: HostEngine> Runtime<E> {
                             // with MissingExport, but the shim is a
                             // pure driver and nothing references
                             // it.
-                            core_instances.push(RuntimeCoreInstance::Inline(
-                                InlineCoreInstance::default(),
-                            ));
+                            core_instances
+                                .push(RuntimeCoreInstance::Inline(InlineCoreInstance::default()));
                             continue;
                         }
 
@@ -1012,19 +1073,17 @@ impl<E: HostEngine> Runtime<E> {
                                 let origin_desc: alloc::string::String =
                                     match component.core_funcs.get(cfx.0 as usize) {
                                         Some(entry) => match entry.origin {
-                                            Origin::Alias(a) => alloc::format!(
-                                                "CoreFunc({cfx:?}) Alias(#{a})"
-                                            ),
-                                            Origin::Canon(c) => alloc::format!(
-                                                "CoreFunc({cfx:?}) Canon(#{c})"
-                                            ),
-                                            other => alloc::format!(
-                                                "CoreFunc({cfx:?}) origin={other:?}"
-                                            ),
+                                            Origin::Alias(a) => {
+                                                alloc::format!("CoreFunc({cfx:?}) Alias(#{a})")
+                                            }
+                                            Origin::Canon(c) => {
+                                                alloc::format!("CoreFunc({cfx:?}) Canon(#{c})")
+                                            }
+                                            other => {
+                                                alloc::format!("CoreFunc({cfx:?}) origin={other:?}")
+                                            }
                                         },
-                                        None => alloc::format!(
-                                            "CoreFunc({cfx:?}) <oob>"
-                                        ),
+                                        None => alloc::format!("CoreFunc({cfx:?}) <oob>"),
                                     };
                                 let handle = self.resolve_core_func_with_synth(
                                     &component,
@@ -1160,7 +1219,12 @@ impl<E: HostEngine> Runtime<E> {
                         let Some(canon_entry) = component.canon.get(canon_ordinal as usize) else {
                             continue;
                         };
-                        let Canon::Lift { core_func, ty, opts } = canon_entry else {
+                        let Canon::Lift {
+                            core_func,
+                            ty,
+                            opts,
+                        } = canon_entry
+                        else {
                             continue;
                         };
                         let Ok(handle) =
@@ -1210,10 +1274,8 @@ impl<E: HostEngine> Runtime<E> {
                             Ok(o) => (Some(o), None),
                             Err(e) => (None, Some(alloc::format!("{e:?}"))),
                         };
-                        canon_lift_arg_handles.insert(
-                            canon_ordinal,
-                            (handle, func_ty, opts_resolved, opts_err),
-                        );
+                        canon_lift_arg_handles
+                            .insert(canon_ordinal, (handle, func_ty, opts_resolved, opts_err));
                     }
                     let mut sub_imports: BTreeMap<String, RefImportSource<'_>> = BTreeMap::new();
                     for arg in args {
@@ -1242,8 +1304,7 @@ impl<E: HostEngine> Runtime<E> {
                     // Session-14: the outer's map is `Arc`-shared and
                     // immutable after build, so a cheap `Arc::clone`
                     // replaces the pre-Session-14 snapshot-under-lock.
-                    let outer_type_idx_to_id_snapshot =
-                        Arc::clone(&resources.type_idx_to_id);
+                    let outer_type_idx_to_id_snapshot = Arc::clone(&resources.type_idx_to_id);
                     let parent_ctx = ParentInstantiationContext {
                         resources: Arc::clone(&resources.registry),
                         type_import_bindings,
@@ -1361,9 +1422,7 @@ impl<E: HostEngine> Runtime<E> {
                     // the same `ImportSource::Type(TypeIdx)` shape the
                     // nested-component (Wall 7a) route already produces.
                     match &imp.ty {
-                        ExternType::Type(TypeBound::Eq(type_idx)) => {
-                            ImportSource::Type(*type_idx)
-                        }
+                        ExternType::Type(TypeBound::Eq(type_idx)) => ImportSource::Type(*type_idx),
                         ExternType::Type(TypeBound::SubResource) => {
                             // SubResource has no ordinal; use TypeIdx(0)
                             // as a placeholder — reachable only if a
@@ -1455,10 +1514,4 @@ impl<E: HostEngine> Runtime<E> {
             async_task: Arc::clone(&self.async_task),
         })
     }
-
-
-
-
-
-
 }

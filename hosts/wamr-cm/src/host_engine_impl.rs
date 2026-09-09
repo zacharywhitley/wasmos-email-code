@@ -88,17 +88,12 @@ impl HostEngine for WamrEngine {
         // runtime as a raw wamr-sys handle internally); the returned
         // `Module` is `Send + Sync`-compatible via `unsafe impl` on
         // `WamrModule` above.
-        let module =
-            wamr_rust_sdk::module::Module::from_buf(rt, bytes, "core-module")
-                .map_err(|e| compile_err(format!("{e:?}")))?;
-        Ok(self
-            .tables
-            .borrow_mut()
-            .modules
-            .insert(WamrModule {
-                inner: module,
-                bytes: bytes.to_vec(),
-            }))
+        let module = wamr_rust_sdk::module::Module::from_buf(rt, bytes, "core-module")
+            .map_err(|e| compile_err(format!("{e:?}")))?;
+        Ok(self.tables.borrow_mut().modules.insert(WamrModule {
+            inner: module,
+            bytes: bytes.to_vec(),
+        }))
     }
 
     #[cfg(not(feature = "wamr"))]
@@ -345,13 +340,14 @@ impl HostEngine for WamrEngine {
                 let sig = crate::trampoline::wamr_signature_of(&ty)?;
                 let symbol_c = std::ffi::CString::new(imp.key.name.as_bytes())
                     .map_err(|e| Error::Invalid(format!("import name: {e}")))?;
-                let entry = by_module
-                    .entry(imp.key.module.clone())
-                    .or_insert_with(|| ModuleBatch {
-                        symbol_names: Vec::new(),
-                        signatures: Vec::new(),
-                        symbols: Vec::new(),
-                    });
+                let entry =
+                    by_module
+                        .entry(imp.key.module.clone())
+                        .or_insert_with(|| ModuleBatch {
+                            symbol_names: Vec::new(),
+                            signatures: Vec::new(),
+                            symbols: Vec::new(),
+                        });
                 // SAFETY note: pushing to Vec<CString> is safe (CString
                 // owns heap storage; moving the CString element doesn't
                 // move the storage), so the `.as_ptr()` captured after
@@ -397,11 +393,7 @@ impl HostEngine for WamrEngine {
                 // `void(exec_env, uint64* args)` ABI, not the C-ABI
                 // per-arg calling convention the non-raw variant uses.
                 let ok = unsafe {
-                    wamr_sys::wasm_runtime_register_natives_raw(
-                        module_name_ptr,
-                        symbols_ptr,
-                        n,
-                    )
+                    wamr_sys::wasm_runtime_register_natives_raw(module_name_ptr, symbols_ptr, n)
                 };
                 if !ok {
                     return Err(uninstantiable_err(format!(
@@ -431,12 +423,10 @@ impl HostEngine for WamrEngine {
         let (fresh_module, inst_result) = {
             let tables = self.tables.borrow();
             let module = tables.modules.get(m)?;
-            let fresh = wamr_rust_sdk::module::Module::from_buf(
-                rt,
-                &module.bytes,
-                "core-module",
-            )
-            .map_err(|e| uninstantiable_err(format!("re-load for import linking: {e:?}")))?;
+            let fresh = wamr_rust_sdk::module::Module::from_buf(rt, &module.bytes, "core-module")
+                .map_err(|e| {
+                uninstantiable_err(format!("re-load for import linking: {e:?}"))
+            })?;
             // v1.0.0 `Instance::new_with_args(runtime, module, stack, heap)`
             let inst = wamr_rust_sdk::instance::Instance::new_with_args(
                 rt,
@@ -465,8 +455,7 @@ impl HostEngine for WamrEngine {
                 bytes: bytes_clone,
             });
         }
-        let inst = inst_result
-            .map_err(|e| uninstantiable_err(format!("{e:?}")))?;
+        let inst = inst_result.map_err(|e| uninstantiable_err(format!("{e:?}")))?;
         Ok(self
             .tables
             .borrow_mut()
@@ -641,10 +630,8 @@ impl HostEngine for WamrEngine {
             .instance_export_func(i, &set_externref_name)
             .ok()
             .flatten();
-        let grow_externref_val_name =
-            format!("__wasmcm_proxy__table_grow_externref_val__{name}");
-        let set_externref_val_name =
-            format!("__wasmcm_proxy__table_set_externref_val__{name}");
+        let grow_externref_val_name = format!("__wasmcm_proxy__table_grow_externref_val__{name}");
+        let set_externref_val_name = format!("__wasmcm_proxy__table_set_externref_val__{name}");
         let grow_externref_val_proxy = self
             .instance_export_func(i, &grow_externref_val_name)
             .ok()
@@ -705,10 +692,12 @@ impl HostEngine for WamrEngine {
         if !ok {
             return Ok(None);
         }
-        Ok(Some(self.tables.borrow_mut().globals.insert(WamrGlobalRef {
-            instance_ptr,
-            export_name: name.to_string(),
-        })))
+        Ok(Some(self.tables.borrow_mut().globals.insert(
+            WamrGlobalRef {
+                instance_ptr,
+                export_name: name.to_string(),
+            },
+        )))
     }
 
     #[cfg(not(feature = "wamr"))]
@@ -735,7 +724,10 @@ impl HostEngine for WamrEngine {
         // we return an empty FuncType (matches the historical
         // placeholder-behaviour so callers that grep for empty as a
         // sentinel stay working).
-        let empty = FuncType { params: Vec::new(), results: Vec::new() };
+        let empty = FuncType {
+            params: Vec::new(),
+            results: Vec::new(),
+        };
         let tables = self.tables.borrow();
         let entry = match tables.funcs.get(f) {
             Ok(e) => e,
@@ -750,7 +742,11 @@ impl HostEngine for WamrEngine {
                     Err(_) => empty,
                 }
             }
-            WamrFunctionRef::Sdk { parent_instance, func_inst, .. } => {
+            WamrFunctionRef::Sdk {
+                parent_instance,
+                func_inst,
+                ..
+            } => {
                 let func_inst = *func_inst;
                 let parent = *parent_instance;
                 let instance_ptr = match tables.instances.get(parent) {
@@ -760,8 +756,14 @@ impl HostEngine for WamrEngine {
                 drop(tables);
                 match ffi::reflection::function_type(func_inst, instance_ptr) {
                     Ok((params, results)) => FuncType {
-                        params: params.into_iter().map(crate::trampoline::valkind_to_valtype).collect(),
-                        results: results.into_iter().map(crate::trampoline::valkind_to_valtype).collect(),
+                        params: params
+                            .into_iter()
+                            .map(crate::trampoline::valkind_to_valtype)
+                            .collect(),
+                        results: results
+                            .into_iter()
+                            .map(crate::trampoline::valkind_to_valtype)
+                            .collect(),
                     },
                     Err(_) => empty,
                 }
@@ -791,9 +793,11 @@ impl HostEngine for WamrEngine {
         let snap: Snap = {
             let tables = self.tables.borrow();
             match tables.funcs.get(f)? {
-                WamrFunctionRef::Sdk { parent_instance, func_inst, .. } => {
-                    Snap::Sdk(*parent_instance, *func_inst)
-                }
+                WamrFunctionRef::Sdk {
+                    parent_instance,
+                    func_inst,
+                    ..
+                } => Snap::Sdk(*parent_instance, *func_inst),
                 WamrFunctionRef::Callback { slot } => Snap::Callback(*slot),
             }
         };
@@ -904,9 +908,8 @@ impl HostEngine for WamrEngine {
                 if argv.len() < needed {
                     argv.resize(needed, 0);
                 }
-                let exec_env = unsafe {
-                    wamr_sys::wasm_runtime_get_exec_env_singleton(module_inst)
-                };
+                let exec_env =
+                    unsafe { wamr_sys::wasm_runtime_get_exec_env_singleton(module_inst) };
                 if exec_env.is_null() {
                     return Err(trap_err(
                         "wasm_runtime_get_exec_env_singleton returned NULL".to_string(),
@@ -919,8 +922,8 @@ impl HostEngine for WamrEngine {
                 // guest wasm reaches into a `create_host_func`-minted
                 // native import.  Save-and-restore so nested calls
                 // work correctly.
-                let prev_engine = crate::trampoline::ENGINE_TLS
-                    .with(|e| e.replace(self as *const WamrEngine));
+                let prev_engine =
+                    crate::trampoline::ENGINE_TLS.with(|e| e.replace(self as *const WamrEngine));
                 let ok = unsafe {
                     wamr_sys::wasm_runtime_call_wasm(
                         exec_env,
@@ -1070,7 +1073,9 @@ impl HostEngine for WamrEngine {
         // through `ffi::memory_size_pages` for callers that want it.
         let instance_ptr = {
             let tables = self.tables.borrow();
-            let Ok(mr) = tables.memories.get(m) else { return 0 };
+            let Ok(mr) = tables.memories.get(m) else {
+                return 0;
+            };
             mr.instance_ptr
         };
         ffi::memory_size_pages(instance_ptr).unwrap_or(0)
@@ -1192,10 +1197,18 @@ impl HostEngine for WamrEngine {
         let (instance_ptr, name_c) = {
             let tables = self.tables.borrow();
             let Ok(r) = tables.tables.get(t) else {
-                return TableType { element: ValType::FuncRef, min: 0, max: None };
+                return TableType {
+                    element: ValType::FuncRef,
+                    min: 0,
+                    max: None,
+                };
             };
             let Ok(c) = std::ffi::CString::new(r.export_name.as_bytes()) else {
-                return TableType { element: ValType::FuncRef, min: 0, max: None };
+                return TableType {
+                    element: ValType::FuncRef,
+                    min: 0,
+                    max: None,
+                };
             };
             (r.instance_ptr, c)
         };
@@ -1205,7 +1218,11 @@ impl HostEngine for WamrEngine {
             wamr_sys::wasm_runtime_get_export_table_inst(instance_ptr, name_c.as_ptr(), &mut tbl)
         };
         if !ok {
-            return TableType { element: ValType::FuncRef, min: 0, max: None };
+            return TableType {
+                element: ValType::FuncRef,
+                min: 0,
+                max: None,
+            };
         }
         let element = match u32::from(tbl.elem_kind) {
             wamr_sys::wasm_valkind_enum_WASM_FUNCREF => ValType::FuncRef,
@@ -1217,27 +1234,43 @@ impl HostEngine for WamrEngine {
         } else {
             Some(tbl.max_size)
         };
-        TableType { element, min: tbl.cur_size, max }
+        TableType {
+            element,
+            min: tbl.cur_size,
+            max,
+        }
     }
 
     #[cfg(not(feature = "wamr"))]
     fn table_type_of(&self, _t: TableHandle) -> TableType {
-        TableType { element: ValType::FuncRef, min: 0, max: None }
+        TableType {
+            element: ValType::FuncRef,
+            min: 0,
+            max: None,
+        }
     }
 
     #[cfg(feature = "wamr")]
     fn table_size(&self, t: TableHandle) -> u32 {
         let (instance_ptr, name_c) = {
             let tables = self.tables.borrow();
-            let Ok(r) = tables.tables.get(t) else { return 0 };
-            let Ok(c) = std::ffi::CString::new(r.export_name.as_bytes()) else { return 0 };
+            let Ok(r) = tables.tables.get(t) else {
+                return 0;
+            };
+            let Ok(c) = std::ffi::CString::new(r.export_name.as_bytes()) else {
+                return 0;
+            };
             (r.instance_ptr, c)
         };
         let mut tbl: wamr_sys::wasm_table_inst_t = unsafe { core::mem::zeroed() };
         let ok = unsafe {
             wamr_sys::wasm_runtime_get_export_table_inst(instance_ptr, name_c.as_ptr(), &mut tbl)
         };
-        if !ok { 0 } else { tbl.cur_size }
+        if !ok {
+            0
+        } else {
+            tbl.cur_size
+        }
     }
 
     #[cfg(not(feature = "wamr"))]
@@ -1280,21 +1313,10 @@ impl HostEngine for WamrEngine {
         };
         // Decide which proxy + args based on the init value.
         enum Route {
-            NullOrSameTable {
-                proxy: FuncHandle,
-                init_arg: i32,
-            },
-            SameTableAt {
-                proxy: FuncHandle,
-                src_slot: u32,
-            },
-            ExternrefNull {
-                proxy: FuncHandle,
-            },
-            ExternrefVal {
-                proxy: FuncHandle,
-                value: Value,
-            },
+            NullOrSameTable { proxy: FuncHandle, init_arg: i32 },
+            SameTableAt { proxy: FuncHandle, src_slot: u32 },
+            ExternrefNull { proxy: FuncHandle },
+            ExternrefVal { proxy: FuncHandle, value: Value },
         }
         let route = match init {
             Value::FuncRef(None) => {
@@ -1368,10 +1390,7 @@ impl HostEngine for WamrEngine {
                          `WamrEngine::compile` (val-proxy pair added post-dced49d).",
                     )));
                 };
-                Route::ExternrefVal {
-                    proxy,
-                    value: init,
-                }
+                Route::ExternrefVal { proxy, value: init }
             }
             other => {
                 return Err(Error::Invalid(format!(
@@ -1427,9 +1446,8 @@ impl HostEngine for WamrEngine {
         let (instance_ptr, name_c, parent_instance) = {
             let tables = self.tables.borrow();
             let r = tables.tables.get(t)?;
-            let c = std::ffi::CString::new(r.export_name.as_bytes()).map_err(|e| {
-                Error::Invalid(format!("table export name: {e}"))
-            })?;
+            let c = std::ffi::CString::new(r.export_name.as_bytes())
+                .map_err(|e| Error::Invalid(format!("table export name: {e}")))?;
             (r.instance_ptr, c, r.parent_instance)
         };
         let mut tbl: wamr_sys::wasm_table_inst_t = unsafe { core::mem::zeroed() };
@@ -1478,9 +1496,7 @@ impl HostEngine for WamrEngine {
                         return Ok(Value::FuncRef(None));
                     }
                 }
-                let f = unsafe {
-                    wamr_sys::wasm_table_get_func_inst(instance_ptr, &tbl, index)
-                };
+                let f = unsafe { wamr_sys::wasm_table_get_func_inst(instance_ptr, &tbl, index) };
                 if f.is_null() {
                     Ok(Value::FuncRef(None))
                 } else {
@@ -1489,24 +1505,22 @@ impl HostEngine for WamrEngine {
                     // instance was captured in the WamrTableRef at
                     // instance_export_table time; `HostEngine::call`
                     // re-borrows it via the InstanceHandle at dispatch.
-                    let fh = self.tables.borrow_mut().funcs.insert(
-                        WamrFunctionRef::Sdk {
-                            parent_instance,
-                            func_inst: f,
-                            // Preserve provenance so a later
-                            // `HostEngine::table_grow(t, delta,
-                            // Value::FuncRef(Some(fh)))` /
-                            // `table_set(t, dst, Some(fh))` on THIS
-                            // table can reproject via the ADR-016
-                            // `_grow_at_` / `_set_at_` proxies with
-                            // `src_slot = index`.  Cross-table use
-                            // still refuses per ADR-016 §6.
-                            origin: Some(resources::TableFuncRefOrigin {
-                                source_table: t,
-                                source_index: index,
-                            }),
-                        },
-                    );
+                    let fh = self.tables.borrow_mut().funcs.insert(WamrFunctionRef::Sdk {
+                        parent_instance,
+                        func_inst: f,
+                        // Preserve provenance so a later
+                        // `HostEngine::table_grow(t, delta,
+                        // Value::FuncRef(Some(fh)))` /
+                        // `table_set(t, dst, Some(fh))` on THIS
+                        // table can reproject via the ADR-016
+                        // `_grow_at_` / `_set_at_` proxies with
+                        // `src_slot = index`.  Cross-table use
+                        // still refuses per ADR-016 §6.
+                        origin: Some(resources::TableFuncRefOrigin {
+                            source_table: t,
+                            source_index: index,
+                        }),
+                    });
                     Ok(Value::FuncRef(Some(fh)))
                 }
             }
@@ -1537,9 +1551,8 @@ impl HostEngine for WamrEngine {
                 }
                 let mut obj_ptr: *mut core::ffi::c_void = core::ptr::null_mut();
                 // SAFETY: extern C; ref2obj is process-global.
-                let ok = unsafe {
-                    wamr_sys::wasm_externref_ref2obj(externref_idx, &raw mut obj_ptr)
-                };
+                let ok =
+                    unsafe { wamr_sys::wasm_externref_ref2obj(externref_idx, &raw mut obj_ptr) };
                 if !ok || obj_ptr.is_null() {
                     Ok(Value::ExternRef(None))
                 } else {
@@ -1586,21 +1599,10 @@ impl HostEngine for WamrEngine {
             )
         };
         enum Route {
-            NullOrSameTable {
-                proxy: FuncHandle,
-                value_arg: i32,
-            },
-            SameTableAt {
-                proxy: FuncHandle,
-                src_slot: u32,
-            },
-            ExternrefNull {
-                proxy: FuncHandle,
-            },
-            ExternrefVal {
-                proxy: FuncHandle,
-                value: Value,
-            },
+            NullOrSameTable { proxy: FuncHandle, value_arg: i32 },
+            SameTableAt { proxy: FuncHandle, src_slot: u32 },
+            ExternrefNull { proxy: FuncHandle },
+            ExternrefVal { proxy: FuncHandle, value: Value },
         }
         let route = match v {
             Value::FuncRef(None) => {
@@ -1721,10 +1723,16 @@ impl HostEngine for WamrEngine {
         let (instance_ptr, name_c) = {
             let tables = self.tables.borrow();
             let Ok(r) = tables.globals.get(g) else {
-                return GlobalType { content: ValType::I32, mutable: false };
+                return GlobalType {
+                    content: ValType::I32,
+                    mutable: false,
+                };
             };
             let Ok(c) = std::ffi::CString::new(r.export_name.as_bytes()) else {
-                return GlobalType { content: ValType::I32, mutable: false };
+                return GlobalType {
+                    content: ValType::I32,
+                    mutable: false,
+                };
             };
             (r.instance_ptr, c)
         };
@@ -1733,7 +1741,10 @@ impl HostEngine for WamrEngine {
             wamr_sys::wasm_runtime_get_export_global_inst(instance_ptr, name_c.as_ptr(), &mut gi)
         };
         if !ok {
-            return GlobalType { content: ValType::I32, mutable: false };
+            return GlobalType {
+                content: ValType::I32,
+                mutable: false,
+            };
         }
         let content = match u32::from(gi.kind) {
             wamr_sys::wasm_valkind_enum_WASM_I64 => ValType::I64,
@@ -1752,7 +1763,10 @@ impl HostEngine for WamrEngine {
 
     #[cfg(not(feature = "wamr"))]
     fn global_type_of(&self, _g: GlobalHandle) -> GlobalType {
-        GlobalType { content: ValType::I32, mutable: false }
+        GlobalType {
+            content: ValType::I32,
+            mutable: false,
+        }
     }
 
     #[cfg(feature = "wamr")]
@@ -1762,7 +1776,9 @@ impl HostEngine for WamrEngine {
         // v128 / funcref / externref use larger reads not wired today.
         let (instance_ptr, name_c) = {
             let tables = self.tables.borrow();
-            let Ok(r) = tables.globals.get(g) else { return Value::I32(0) };
+            let Ok(r) = tables.globals.get(g) else {
+                return Value::I32(0);
+            };
             let Ok(c) = std::ffi::CString::new(r.export_name.as_bytes()) else {
                 return Value::I32(0);
             };
@@ -1779,15 +1795,9 @@ impl HostEngine for WamrEngine {
         // slot sized appropriately for `kind`.
         unsafe {
             match u32::from(gi.kind) {
-                wamr_sys::wasm_valkind_enum_WASM_I64 => {
-                    Value::I64(*(gi.global_data as *const i64))
-                }
-                wamr_sys::wasm_valkind_enum_WASM_F32 => {
-                    Value::F32(*(gi.global_data as *const f32))
-                }
-                wamr_sys::wasm_valkind_enum_WASM_F64 => {
-                    Value::F64(*(gi.global_data as *const f64))
-                }
+                wamr_sys::wasm_valkind_enum_WASM_I64 => Value::I64(*(gi.global_data as *const i64)),
+                wamr_sys::wasm_valkind_enum_WASM_F32 => Value::F32(*(gi.global_data as *const f32)),
+                wamr_sys::wasm_valkind_enum_WASM_F64 => Value::F64(*(gi.global_data as *const f64)),
                 _ => Value::I32(*(gi.global_data as *const i32)),
             }
         }
@@ -1807,9 +1817,8 @@ impl HostEngine for WamrEngine {
         let (instance_ptr, name_c) = {
             let tables = self.tables.borrow();
             let r = tables.globals.get(g)?;
-            let c = std::ffi::CString::new(r.export_name.as_bytes()).map_err(|e| {
-                Error::Invalid(format!("global export name: {e}"))
-            })?;
+            let c = std::ffi::CString::new(r.export_name.as_bytes())
+                .map_err(|e| Error::Invalid(format!("global export name: {e}")))?;
             (r.instance_ptr, c)
         };
         let mut gi: wamr_sys::wasm_global_inst_t = unsafe { core::mem::zeroed() };
@@ -1888,10 +1897,7 @@ impl Drop for WamrEngine {
             // Reconstruct a mutable slice view without moving the Box.
             let mut symbols = batch.symbols;
             let _ = unsafe {
-                wamr_sys::wasm_runtime_unregister_natives(
-                    module_name_ptr,
-                    symbols.as_mut_ptr(),
-                )
+                wamr_sys::wasm_runtime_unregister_natives(module_name_ptr, symbols.as_mut_ptr())
             };
             // `symbols`, `batch.symbol_names`, `batch.signatures`, and
             // `batch.module_name` drop here — after WAMR has released

@@ -109,10 +109,7 @@ fn wasmtime_native_calls_scalar_add_end_to_end() {
         .expect("instantiate");
     let func = rt.get_export(&instance, "add").expect("get_export 'add'");
     let out = rt
-        .call(
-            &func,
-            &[ComponentValue::U32(11), ComponentValue::U32(31)],
-        )
+        .call(&func, &[ComponentValue::U32(11), ComponentValue::U32(31)])
         .expect("call 'add'");
     assert_eq!(out, vec![ComponentValue::U32(42)]);
 }

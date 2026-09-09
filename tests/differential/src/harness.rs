@@ -547,10 +547,15 @@ mod tests {
 
     #[test]
     fn baseline_selection_prefers_native_then_core_then_first() {
-        let all: Vec<String> = ["mock", "wasmcm-portable", "wasmtime-core", "wasmtime-native"]
-            .into_iter()
-            .map(String::from)
-            .collect();
+        let all: Vec<String> = [
+            "mock",
+            "wasmcm-portable",
+            "wasmtime-core",
+            "wasmtime-native",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
         assert_eq!(pick_baseline(&all).as_deref(), Some("wasmtime-native"));
         let no_native: Vec<String> = ["mock", "wasmcm-portable", "wasmtime-core"]
             .into_iter()

@@ -6,9 +6,7 @@
 //! crate (see Cargo.toml — wasmtime's `wat` feature is deliberately
 //! off to keep the dep tree tight).
 
-use wasmcm_adapter_wasmtime_core::{
-    WasmtimeCoreEngine, GUEST_DISPATCH_TRAP_NOT_REGISTERED,
-};
+use wasmcm_adapter_wasmtime_core::{WasmtimeCoreEngine, GUEST_DISPATCH_TRAP_NOT_REGISTERED};
 use wasmcm_host_api::{
     ExternBinding, ExternImport, FuncBinding, FuncType, HostEngine, ImportKey, TrapCode, ValType,
     Value,
@@ -29,8 +27,7 @@ const ADD_MODULE: &[u8] = &[
     // Type section: one functype (i32, i32) -> i32.
     0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
     // Function section: one function, type index 0.
-    0x03, 0x02, 0x01, 0x00,
-    // Export section: export "add" as function 0.
+    0x03, 0x02, 0x01, 0x00, // Export section: export "add" as function 0.
     0x07, 0x07, 0x01, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00,
     // Code section: func 0 body = local.get 0; local.get 1; i32.add; end.
     0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
@@ -53,27 +50,21 @@ const IMPORT_TRAMPOLINE_MODULE: &[u8] = &[
     //   [0]: (i32) -> (i32)   — the import
     //   [1]: () -> (i32)      — the exported wrapper
     // Contents = 1 (count) + 5 (functype 0) + 4 (functype 1) = 10 bytes.
-    0x01, 0x0a, 0x02,
-    0x60, 0x01, 0x7f, 0x01, 0x7f,
-    0x60, 0x00, 0x01, 0x7f,
+    0x01, 0x0a, 0x02, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x7f,
     // Import section: (import "host" "cb" (func (type 0))).
-    0x02, 0x0b, 0x01,
-    0x04, 0x68, 0x6f, 0x73, 0x74, // "host"
-    0x02, 0x63, 0x62,             // "cb"
-    0x00, 0x00,                   // desc=func, type index 0
+    0x02, 0x0b, 0x01, 0x04, 0x68, 0x6f, 0x73, 0x74, // "host"
+    0x02, 0x63, 0x62, // "cb"
+    0x00, 0x00, // desc=func, type index 0
     // Function section: one local function of type 1.
-    0x03, 0x02, 0x01, 0x01,
-    // Export section: export "trip" as function 1 (import is 0).
-    0x07, 0x08, 0x01,
-    0x04, 0x74, 0x72, 0x69, 0x70, // "trip"
-    0x00, 0x01,                   // desc=func, index 1
+    0x03, 0x02, 0x01, 0x01, // Export section: export "trip" as function 1 (import is 0).
+    0x07, 0x08, 0x01, 0x04, 0x74, 0x72, 0x69, 0x70, // "trip"
+    0x00, 0x01, // desc=func, index 1
     // Code section: body = i32.const 42; call 0; end.
-    0x0a, 0x08, 0x01,
-    0x06,                   // body size
-    0x00,                   // no locals
-    0x41, 0x2a,             // i32.const 42
-    0x10, 0x00,             // call 0
-    0x0b,                   // end
+    0x0a, 0x08, 0x01, 0x06, // body size
+    0x00, // no locals
+    0x41, 0x2a, // i32.const 42
+    0x10, 0x00, // call 0
+    0x0b, // end
 ];
 
 #[test]
@@ -87,7 +78,9 @@ fn compile_instantiate_call_add() {
     assert_eq!(exports.len(), 1, "module has exactly one export");
     assert_eq!(exports[0].0, "add");
 
-    let instance = engine.instantiate(module, &[]).expect("no-imports instantiate");
+    let instance = engine
+        .instantiate(module, &[])
+        .expect("no-imports instantiate");
     let add = engine
         .instance_export_func(instance, "add")
         .expect("export lookup should not fail")
@@ -214,19 +207,19 @@ fn call_returns_f64() {
         //   01 (count) 60 (form) 00 (no params) 01 (1 result) 7c (f64).
         0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7c,
         // Function section: 1 function of type 0
-        0x03, 0x02, 0x01, 0x00,
-        // Export section: "pi" as func 0
+        0x03, 0x02, 0x01, 0x00, // Export section: "pi" as func 0
         0x07, 0x06, 0x01, 0x02, 0x70, 0x69, 0x00, 0x00,
         // Code section: body = no locals, f64.const 42.0 (LE bytes),
         // end. Body size = 1 (locals) + 1 (opcode) + 8 (const) + 1 (end)
         // = 11 bytes.
-        0x0a, 0x0d, 0x01, 0x0b, 0x00,
-        0x44, // f64.const
+        0x0a, 0x0d, 0x01, 0x0b, 0x00, 0x44, // f64.const
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x45, 0x40, // 42.0 as f64 LE
         0x0b, // end
     ];
     let engine = WasmtimeCoreEngine::new().expect("engine construction");
-    let module = engine.compile(RETURN_F64_MODULE).expect("compile f64 module");
+    let module = engine
+        .compile(RETURN_F64_MODULE)
+        .expect("compile f64 module");
     let instance = engine.instantiate(module, &[]).expect("instantiate");
     let pi = engine
         .instance_export_func(instance, "pi")
@@ -250,16 +243,16 @@ fn call_returns_multi_value_pair() {
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
         // Type section: () -> (i32, i64) — content is 6 bytes:
         //   01 (count) 60 00 (no params) 02 7f 7e (i32, i64 results).
-        0x01, 0x06, 0x01, 0x60, 0x00, 0x02, 0x7f, 0x7e,
-        // Function section
-        0x03, 0x02, 0x01, 0x00,
-        // Export section: "pair" as func 0
+        0x01, 0x06, 0x01, 0x60, 0x00, 0x02, 0x7f, 0x7e, // Function section
+        0x03, 0x02, 0x01, 0x00, // Export section: "pair" as func 0
         0x07, 0x08, 0x01, 0x04, 0x70, 0x61, 0x69, 0x72, 0x00, 0x00,
         // Code section: body = 00 41 07 42 09 0b = 6 bytes
         0x0a, 0x08, 0x01, 0x06, 0x00, 0x41, 0x07, 0x42, 0x09, 0x0b,
     ];
     let engine = WasmtimeCoreEngine::new().expect("engine construction");
-    let module = engine.compile(RETURN_PAIR_MODULE).expect("compile pair module");
+    let module = engine
+        .compile(RETURN_PAIR_MODULE)
+        .expect("compile pair module");
     let instance = engine.instantiate(module, &[]).expect("instantiate");
     let pair = engine
         .instance_export_func(instance, "pair")
@@ -287,16 +280,16 @@ fn externref_id_round_trip_through_identity_func() {
         // Type section: (externref) -> (externref) — content is 6
         // bytes: 01 (count) 60 (form) 01 6f (params) 01 6f (results).
         // 0x6f is the externref valtype in the reference-types proposal.
-        0x01, 0x06, 0x01, 0x60, 0x01, 0x6f, 0x01, 0x6f,
-        // Function section
-        0x03, 0x02, 0x01, 0x00,
-        // Export section: "id" as func 0
+        0x01, 0x06, 0x01, 0x60, 0x01, 0x6f, 0x01, 0x6f, // Function section
+        0x03, 0x02, 0x01, 0x00, // Export section: "id" as func 0
         0x07, 0x06, 0x01, 0x02, 0x69, 0x64, 0x00, 0x00,
         // Code section: body = 00 20 00 0b = 4 bytes
         0x0a, 0x06, 0x01, 0x04, 0x00, 0x20, 0x00, 0x0b,
     ];
     let engine = WasmtimeCoreEngine::new().expect("engine construction");
-    let module = engine.compile(EXTERNREF_ID_MODULE).expect("compile externref id module");
+    let module = engine
+        .compile(EXTERNREF_ID_MODULE)
+        .expect("compile externref id module");
     let instance = engine.instantiate(module, &[]).expect("instantiate");
     let id_fn = engine
         .instance_export_func(instance, "id")
@@ -323,8 +316,7 @@ fn memory_read_write_roundtrip() {
     let mem_module: &[u8] = &[
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
         // memory section: one memory of min=1
-        0x05, 0x03, 0x01, 0x00, 0x01,
-        // export "mem" as memory 0
+        0x05, 0x03, 0x01, 0x00, 0x01, // export "mem" as memory 0
         0x07, 0x07, 0x01, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
     ];
     let engine = WasmtimeCoreEngine::new().expect("engine construction should succeed");
@@ -341,7 +333,9 @@ fn memory_read_write_roundtrip() {
     let read = engine.memory_read(mem, 100, 4).expect("bulk read");
     assert_eq!(read, vec![0xde, 0xad, 0xbe, 0xef]);
 
-    engine.memory_write_u32(mem, 200, 0xcafe_babe).expect("typed write");
+    engine
+        .memory_write_u32(mem, 200, 0xcafe_babe)
+        .expect("typed write");
     assert_eq!(
         engine.memory_read_u32(mem, 200).expect("typed read"),
         0xcafe_babe

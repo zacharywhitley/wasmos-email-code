@@ -110,14 +110,13 @@ use async_trait::async_trait;
 use tokio::runtime::{Handle, Runtime as TokioRuntime};
 
 use wasmcm_runtime_api::{
-    ComponentRuntime, ComponentValue, HostCallbackDispatch, ImportBag, ProviderInfo,
-    ProviderKind, SatisfyingSource, COMPONENT_RUNTIME_WIT_VERSION,
+    ComponentRuntime, ComponentValue, HostCallbackDispatch, ImportBag, ProviderInfo, ProviderKind,
+    SatisfyingSource, COMPONENT_RUNTIME_WIT_VERSION,
 };
 
 use wasmos_runtime_api::{
     Bytes, CompileOptions, CompiledComponent, ComponentSource, ExecutionContext, ExportHandle,
-    HostCall, HostCallContext, HostImports, Instance, Runtime, RuntimeError, RuntimeResult,
-    Value,
+    HostCall, HostCallContext, HostImports, Instance, Runtime, RuntimeError, RuntimeResult, Value,
 };
 
 // ---------------------------------------------------------------------------
@@ -312,8 +311,8 @@ impl WasmosComponentRuntime {
     /// Returns [`WasmosError::Setup`] if the tokio runtime
     /// fails to construct.
     pub fn new(runtime: Arc<dyn Runtime>) -> Result<Self, WasmosError> {
-        let tokio = TokioRuntime::new()
-            .map_err(|e| WasmosError::Setup(format!("tokio runtime: {e}")))?;
+        let tokio =
+            TokioRuntime::new().map_err(|e| WasmosError::Setup(format!("tokio runtime: {e}")))?;
         Ok(Self::with_tokio(runtime, TokioProvider::Owned(tokio)))
     }
 
@@ -439,11 +438,7 @@ impl WasmosComponentRuntime {
     /// not index into this provider's instance storage.
     /// [`WasmosError::LockPoisoned`] if a previous panic
     /// poisoned the per-instance mutex.
-    pub fn with_instance<F, R>(
-        &self,
-        handle: &WasmosInstanceHandle,
-        f: F,
-    ) -> Result<R, WasmosError>
+    pub fn with_instance<F, R>(&self, handle: &WasmosInstanceHandle, f: F) -> Result<R, WasmosError>
     where
         F: FnOnce(&mut Instance) -> R,
     {
@@ -454,7 +449,9 @@ impl WasmosComponentRuntime {
                 handle.0
             ))
         })?;
-        let mut guard = cell.lock().map_err(|_| WasmosError::LockPoisoned("instance"))?;
+        let mut guard = cell
+            .lock()
+            .map_err(|_| WasmosError::LockPoisoned("instance"))?;
         Ok(f(&mut guard.instance))
     }
 }
@@ -493,7 +490,10 @@ impl ComponentRuntime for WasmosComponentRuntime {
         let compiled = self
             .tokio
             .handle()
-            .block_on(self.runtime.compile_component(source, CompileOptions::default()))
+            .block_on(
+                self.runtime
+                    .compile_component(source, CompileOptions::default()),
+            )
             .map_err(|e| WasmosError::Compile(e.to_string()))?;
         let mut components = self
             .components
@@ -566,7 +566,9 @@ impl ComponentRuntime for WasmosComponentRuntime {
                 instance.0
             ))
         })?;
-        let mut guard = cell.lock().map_err(|_| WasmosError::LockPoisoned("instance"))?;
+        let mut guard = cell
+            .lock()
+            .map_err(|_| WasmosError::LockPoisoned("instance"))?;
         // Split-borrow: manual entry lookup + insert so we
         // hold only one borrow of the cell at a time. The
         // Entry API would also work but the split-borrow
@@ -622,7 +624,9 @@ impl ComponentRuntime for WasmosComponentRuntime {
             ))
         })?;
         let handle = self.tokio.handle();
-        let mut guard = cell.lock().map_err(|_| WasmosError::LockPoisoned("instance"))?;
+        let mut guard = cell
+            .lock()
+            .map_err(|_| WasmosError::LockPoisoned("instance"))?;
         let results = handle
             .block_on(guard.instance.call_export_handle(&f.handle, &wasmos_args))
             .map_err(|e| WasmosError::Call(e.to_string()))?;
@@ -930,7 +934,10 @@ fn api_to_wasmos(v: &ComponentValue) -> Result<Value, &'static str> {
                 Some(p) => Some(Box::new(api_to_wasmos(p)?)),
                 None => None,
             };
-            Value::Variant { discriminant: case.clone(), payload }
+            Value::Variant {
+                discriminant: case.clone(),
+                payload,
+            }
         }
         ComponentValue::Enum { case, .. } => Value::Enum(case.clone()),
         ComponentValue::Option(inner) => match inner {
@@ -948,13 +955,17 @@ fn api_to_wasmos(v: &ComponentValue) -> Result<Value, &'static str> {
         }
         ComponentValue::Flags(labels) => Value::Flags(labels.clone()),
         ComponentValue::Own(_) | ComponentValue::Borrow(_) => {
-            return Err("resource handles (own/borrow) cannot be minted by a caller — the \
+            return Err(
+                "resource handles (own/borrow) cannot be minted by a caller — the \
                         wasmos provider produces them only through actual export return \
-                        values");
+                        values",
+            );
         }
         _ => {
-            return Err("unrecognized ComponentValue arm — new non_exhaustive variants \
-                        require an explicit lowering rule");
+            return Err(
+                "unrecognized ComponentValue arm — new non_exhaustive variants \
+                        require an explicit lowering rule",
+            );
         }
     })
 }
@@ -1002,7 +1013,10 @@ fn wasmos_to_api(v: &Value) -> Result<ComponentValue, &'static str> {
             }
             ComponentValue::Tuple(out)
         }
-        Value::Variant { discriminant, payload } => {
+        Value::Variant {
+            discriminant,
+            payload,
+        } => {
             let payload = match payload {
                 Some(p) => Some(Box::new(wasmos_to_api(p)?)),
                 None => None,
@@ -1032,12 +1046,16 @@ fn wasmos_to_api(v: &Value) -> Result<ComponentValue, &'static str> {
         }
         Value::Flags(labels) => ComponentValue::Flags(labels.clone()),
         Value::Resource { .. } => {
-            return Err("resource handles in results are not yet mapped through the \
-                        wasmos ComponentRuntime::call boundary");
+            return Err(
+                "resource handles in results are not yet mapped through the \
+                        wasmos ComponentRuntime::call boundary",
+            );
         }
         _ => {
-            return Err("unrecognized wasmos_runtime_api::Value arm — future wasmos \
-                        releases may add variants requiring an explicit lifting rule");
+            return Err(
+                "unrecognized wasmos_runtime_api::Value arm — future wasmos \
+                        releases may add variants requiring an explicit lifting rule",
+            );
         }
     })
 }
@@ -1061,8 +1079,14 @@ mod tests {
 
     #[test]
     fn api_to_wasmos_covers_scalars() {
-        assert!(matches!(api_to_wasmos(&ComponentValue::Bool(true)), Ok(Value::Bool(true))));
-        assert!(matches!(api_to_wasmos(&ComponentValue::U32(42)), Ok(Value::U32(42))));
+        assert!(matches!(
+            api_to_wasmos(&ComponentValue::Bool(true)),
+            Ok(Value::Bool(true))
+        ));
+        assert!(matches!(
+            api_to_wasmos(&ComponentValue::U32(42)),
+            Ok(Value::U32(42))
+        ));
         assert!(matches!(
             api_to_wasmos(&ComponentValue::String("hello".into())),
             Ok(Value::String(_))
@@ -1071,8 +1095,14 @@ mod tests {
 
     #[test]
     fn wasmos_to_api_covers_scalars() {
-        assert!(matches!(wasmos_to_api(&Value::Bool(false)), Ok(ComponentValue::Bool(false))));
-        assert!(matches!(wasmos_to_api(&Value::S64(-1)), Ok(ComponentValue::S64(-1))));
+        assert!(matches!(
+            wasmos_to_api(&Value::Bool(false)),
+            Ok(ComponentValue::Bool(false))
+        ));
+        assert!(matches!(
+            wasmos_to_api(&Value::S64(-1)),
+            Ok(ComponentValue::S64(-1))
+        ));
     }
 
     #[test]

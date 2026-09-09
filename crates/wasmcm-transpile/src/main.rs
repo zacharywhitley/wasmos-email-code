@@ -88,7 +88,5 @@ fn main() -> ExitCode {
 }
 
 fn print_usage() {
-    eprintln!(
-        "usage: wasmcm-transpile <component.wasm> <out.wasm> [--runtime-guest <path>]\n"
-    );
+    eprintln!("usage: wasmcm-transpile <component.wasm> <out.wasm> [--runtime-guest <path>]\n");
 }

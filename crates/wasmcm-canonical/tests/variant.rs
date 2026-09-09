@@ -12,13 +12,13 @@ extern crate alloc;
 use alloc::boxed::Box;
 
 use wasmcm_canonical::{
-    alignment_of_variant, enum_to_variant, flat_lift_option, flat_lift_result,
-    flat_lift_variant, flat_lower_option, flat_lower_result, flat_lower_variant,
-    flatten_variant, join_types, load_option, load_result, load_scalar, load_variant,
-    max_alignment_of_payloads, option_to_variant, result_to_variant, size_of_variant,
-    store_option, store_result, store_scalar, store_string, store_variant,
-    variant_payload_offset, variant_to_option, variant_to_result, CanonError,
-    ComponentValue, CoreFlatType, CoreValue, FieldLayout, StringEncoding,
+    alignment_of_variant, enum_to_variant, flat_lift_option, flat_lift_result, flat_lift_variant,
+    flat_lower_option, flat_lower_result, flat_lower_variant, flatten_variant, join_types,
+    load_option, load_result, load_scalar, load_variant, max_alignment_of_payloads,
+    option_to_variant, result_to_variant, size_of_variant, store_option, store_result,
+    store_scalar, store_string, store_variant, variant_payload_offset, variant_to_option,
+    variant_to_result, CanonError, ComponentValue, CoreFlatType, CoreValue, FieldLayout,
+    StringEncoding,
 };
 use wasmcm_ir::PrimValType;
 
@@ -70,8 +70,7 @@ fn variant_i32_f64_none_size_alignment_flatten() {
     assert_eq!(variant_payload_offset(&payloads), 8);
     let a_flat = [CoreFlatType::I32];
     let b_flat = [CoreFlatType::F64];
-    let case_flats: [Option<&[CoreFlatType]>; 3] =
-        [Some(&a_flat), Some(&b_flat), None];
+    let case_flats: [Option<&[CoreFlatType]>; 3] = [Some(&a_flat), Some(&b_flat), None];
     assert_eq!(
         flatten_variant(&case_flats),
         vec![CoreFlatType::I32, CoreFlatType::I64]
@@ -162,8 +161,7 @@ fn option_u32_none_and_some_round_trip_through_memory() {
     assert_eq!(loaded, none_val);
 
     // Some(42).
-    let some_val =
-        ComponentValue::Option(Some(Box::new(ComponentValue::U32(42))));
+    let some_val = ComponentValue::Option(Some(Box::new(ComponentValue::U32(42))));
     mem.fill(0xAA);
     store_option(some_layout, &some_val, &mut mem, 0, store_scalar).unwrap();
     // Discriminant = 1 at offset 0; payload at offset 4 = little-endian
@@ -219,8 +217,7 @@ fn result_i32_string_ok_and_err_round_trip_through_memory() {
 
     // Err("bad").
     mem.fill(0);
-    let err_val =
-        ComponentValue::Result(Err(Some(Box::new(ComponentValue::Str("bad".into())))));
+    let err_val = ComponentValue::Result(Err(Some(Box::new(ComponentValue::Str("bad".into())))));
     // Give the string helper a bump-allocator to work with.
     let mut bump: u32 = 32;
     let mut realloc = |_orig: u32, _old_sz: u32, _align: u32, sz: u32| {
@@ -244,7 +241,7 @@ fn result_i32_string_ok_and_err_round_trip_through_memory() {
     )
     .unwrap();
     assert_eq!(mem[0], 1); // err discriminant
-    // Payload at offset 4 is a (ptr, tagged_len) pair.
+                           // Payload at offset 4 is a (ptr, tagged_len) pair.
     let ptr = u32::from_le_bytes([mem[4], mem[5], mem[6], mem[7]]);
     let tagged = u32::from_le_bytes([mem[8], mem[9], mem[10], mem[11]]);
     assert_eq!(ptr, 32);
@@ -288,8 +285,7 @@ fn flat_lift_variant_rejects_out_of_range_discriminant() {
     let cases: [(&str, Option<&[CoreFlatType]>); 2] = [("a", None), ("b", None)];
     let vals = [CoreValue::I32(5)];
     let mut cursor = 0;
-    let err =
-        flat_lift_variant(&cases, &vals, &mut cursor, |_, _| unreachable!()).unwrap_err();
+    let err = flat_lift_variant(&cases, &vals, &mut cursor, |_, _| unreachable!()).unwrap_err();
     assert_eq!(
         err,
         CanonError::InvalidVariantCase {
@@ -332,8 +328,7 @@ fn store_variant_rejects_non_variant_value() {
 fn flat_variant_i32_i64_lifts_low_bits_and_lowers_zero_extend() {
     let a_flat = [CoreFlatType::I32];
     let b_flat = [CoreFlatType::I64];
-    let cases: [(&str, Option<&[CoreFlatType]>); 2] =
-        [("a", Some(&a_flat)), ("b", Some(&b_flat))];
+    let cases: [(&str, Option<&[CoreFlatType]>); 2] = [("a", Some(&a_flat)), ("b", Some(&b_flat))];
 
     // Lower case a with payload -1 (i32). Expected joined wire slot =
     // zero-extended i32 as i64 = 0xFFFF_FFFF (positive when read as
@@ -371,8 +366,7 @@ fn flat_variant_i32_i64_lifts_low_bits_and_lowers_zero_extend() {
 fn flat_variant_short_case_pads_trailing_slots_with_zero() {
     let a_flat = [CoreFlatType::I32, CoreFlatType::I32];
     let b_flat = [CoreFlatType::I32];
-    let cases: [(&str, Option<&[CoreFlatType]>); 2] =
-        [("a", Some(&a_flat)), ("b", Some(&b_flat))];
+    let cases: [(&str, Option<&[CoreFlatType]>); 2] = [("a", Some(&a_flat)), ("b", Some(&b_flat))];
 
     // Sanity: joined has two payload slots.
     let case_flats: [Option<&[CoreFlatType]>; 2] = [Some(&a_flat), Some(&b_flat)];
@@ -419,8 +413,7 @@ fn flat_variant_short_case_pads_trailing_slots_with_zero() {
 fn flat_variant_f32_i32_joins_to_i32_with_bit_reinterpret() {
     let a_flat = [CoreFlatType::F32];
     let b_flat = [CoreFlatType::I32];
-    let cases: [(&str, Option<&[CoreFlatType]>); 2] =
-        [("a", Some(&a_flat)), ("b", Some(&b_flat))];
+    let cases: [(&str, Option<&[CoreFlatType]>); 2] = [("a", Some(&a_flat)), ("b", Some(&b_flat))];
     let case_flats: [Option<&[CoreFlatType]>; 2] = [Some(&a_flat), Some(&b_flat)];
     assert_eq!(
         flatten_variant(&case_flats),
@@ -456,8 +449,7 @@ fn flat_variant_f32_i32_joins_to_i32_with_bit_reinterpret() {
 fn flat_variant_i32_f64_joins_to_i64_both_directions() {
     let a_flat = [CoreFlatType::I32];
     let b_flat = [CoreFlatType::F64];
-    let cases: [(&str, Option<&[CoreFlatType]>); 2] =
-        [("a", Some(&a_flat)), ("b", Some(&b_flat))];
+    let cases: [(&str, Option<&[CoreFlatType]>); 2] = [("a", Some(&a_flat)), ("b", Some(&b_flat))];
 
     // Case b: 2.5 f64 = 0x4004_0000_0000_0000.
     let value = ComponentValue::Variant {
@@ -471,7 +463,10 @@ fn flat_variant_i32_f64_joins_to_i64_both_directions() {
     .unwrap();
     #[allow(clippy::cast_possible_wrap)]
     let expected_bits = 2.5f64.to_bits() as i64;
-    assert_eq!(lowered, vec![CoreValue::I32(1), CoreValue::I64(expected_bits)]);
+    assert_eq!(
+        lowered,
+        vec![CoreValue::I32(1), CoreValue::I64(expected_bits)]
+    );
 
     let mut cursor = 0;
     let lifted = flat_lift_variant(&cases, &lowered, &mut cursor, |_idx, slots| {
@@ -496,8 +491,7 @@ fn flat_option_u32_round_trips_via_flat_wire() {
     // Discriminant + one padded slot (joined length = 1).
     assert_eq!(lowered, vec![CoreValue::I32(0), CoreValue::I32(0)]);
     let mut cursor = 0;
-    let lifted = flat_lift_option(&some_flat, &lowered, &mut cursor, |_| unreachable!())
-        .unwrap();
+    let lifted = flat_lift_option(&some_flat, &lowered, &mut cursor, |_| unreachable!()).unwrap();
     assert_eq!(cursor, 2);
     assert_eq!(lifted, none_val);
 
@@ -597,8 +591,7 @@ fn option_and_variant_round_trip_through_despec_helpers() {
 
 #[test]
 fn result_and_variant_round_trip_through_despec_helpers() {
-    let res =
-        ComponentValue::Result(Err(Some(Box::new(ComponentValue::Str("no".into())))));
+    let res = ComponentValue::Result(Err(Some(Box::new(ComponentValue::Str("no".into())))));
     let var = result_to_variant(&res).unwrap();
     assert_eq!(
         var,
@@ -658,16 +651,14 @@ fn variant_to_result_rejects_wrong_shape() {
 #[test]
 fn store_variant_rejects_missing_payload_when_case_expects_one() {
     let payload_layout = FieldLayout::from_prim(&PrimValType::S32);
-    let cases: [(&str, Option<FieldLayout>); 2] =
-        [("a", None), ("b", Some(payload_layout))];
+    let cases: [(&str, Option<FieldLayout>); 2] = [("a", None), ("b", Some(payload_layout))];
     let value = ComponentValue::Variant {
         case: "b".into(),
         case_index: 1,
         payload: None,
     };
     let mut mem = vec![0u8; 8];
-    let err =
-        store_variant(&cases, &value, &mut mem, 0, |_, _, _, _| Ok(())).unwrap_err();
+    let err = store_variant(&cases, &value, &mut mem, 0, |_, _, _, _| Ok(())).unwrap_err();
     assert!(matches!(err, CanonError::TypeMismatch { .. }));
 }
 
@@ -680,8 +671,7 @@ fn store_variant_rejects_payload_when_case_declares_none() {
         payload: Some(Box::new(ComponentValue::S32(1))),
     };
     let mut mem = vec![0u8; 1];
-    let err =
-        store_variant(&cases, &value, &mut mem, 0, |_, _, _, _| Ok(())).unwrap_err();
+    let err = store_variant(&cases, &value, &mut mem, 0, |_, _, _, _| Ok(())).unwrap_err();
     assert!(matches!(err, CanonError::TypeMismatch { .. }));
 }
 
@@ -692,13 +682,11 @@ fn store_variant_rejects_payload_when_case_declares_none() {
 #[test]
 fn flat_lift_variant_rejects_slice_shorter_than_joined_flat() {
     let some_flat = [CoreFlatType::I32];
-    let cases: [(&str, Option<&[CoreFlatType]>); 2] =
-        [("none", None), ("some", Some(&some_flat))];
+    let cases: [(&str, Option<&[CoreFlatType]>); 2] = [("none", None), ("some", Some(&some_flat))];
     // Joined length = 2 (discr + one payload slot). Provide only one.
     let vals = [CoreValue::I32(1)];
     let mut cursor = 0;
-    let err = flat_lift_variant(&cases, &vals, &mut cursor, |_, _| unreachable!())
-        .unwrap_err();
+    let err = flat_lift_variant(&cases, &vals, &mut cursor, |_, _| unreachable!()).unwrap_err();
     assert!(matches!(err, CanonError::FlatArityMismatch { .. }));
 }
 
@@ -725,8 +713,10 @@ fn nested_option_variant_round_trips_through_memory() {
     let outer_payloads: [Option<FieldLayout>; 2] = [None, Some(inner_layout)];
     let mut mem = vec![0u8; size_of_variant(&outer_payloads) as usize];
 
-    let inner_cases: [(&str, Option<FieldLayout>); 2] =
-        [("a", Some(FieldLayout::from_prim(&PrimValType::U32))), ("b", None)];
+    let inner_cases: [(&str, Option<FieldLayout>); 2] = [
+        ("a", Some(FieldLayout::from_prim(&PrimValType::U32))),
+        ("b", None),
+    ];
     store_option(inner_layout, &value, &mut mem, 0, |v, m, off| {
         store_variant(&inner_cases, v, m, off, |_i, iv, im, ioff| {
             store_scalar(iv, im, ioff)

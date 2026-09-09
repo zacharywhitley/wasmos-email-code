@@ -137,8 +137,7 @@ pub fn reconstruct_if_stripped(
             .map_err(|_| "reconstruct: module body larger than u32".to_string())?;
         leb128_encode_u32(body_len, &mut out);
         out.extend_from_slice(&body);
-        let inserted_here =
-            1u32 + leb128_size_u32(body_len) + body_len;
+        let inserted_here = 1u32 + leb128_size_u32(body_len) + body_len;
         inserted_so_far = inserted_so_far
             .checked_add(inserted_here)
             .ok_or_else(|| "reconstruct: inserted-so-far overflow".to_string())?;

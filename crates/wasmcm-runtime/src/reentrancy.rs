@@ -572,9 +572,7 @@ mod tests {
             .try_enter(outer, "nested_callback", PreemptClass::Normal)
             .expect_err("callback into outer rejected");
         match err {
-            RuntimeError::ReentryIntoInstance {
-                instance, kind, ..
-            } => {
+            RuntimeError::ReentryIntoInstance { instance, kind, .. } => {
                 assert_eq!(instance, outer);
                 assert_eq!(kind, ReentrancyKind::CrossInstanceNesting);
             }
@@ -689,11 +687,7 @@ mod tests {
             .try_enter(owner, "cancel-command", PreemptClass::Preempt)
             .expect("preempt bypasses guard");
         assert!(preempt.bypassed(), "preempt ticket flags the bypass");
-        assert_eq!(
-            g.bypass_count(),
-            1,
-            "audit counter records the bypass"
-        );
+        assert_eq!(g.bypass_count(), 1, "audit counter records the bypass");
         assert_eq!(
             g.active_len(),
             1,

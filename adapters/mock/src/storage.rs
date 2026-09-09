@@ -44,10 +44,8 @@ impl MemoryStore {
                 ty.min_pages,
             )));
         }
-        let bytes_len =
-            usize::try_from(ty.min_pages.saturating_mul(PAGE_SIZE)).map_err(|_| {
-                Error::Invalid("mock memory new: byte length overflows usize".into())
-            })?;
+        let bytes_len = usize::try_from(ty.min_pages.saturating_mul(PAGE_SIZE))
+            .map_err(|_| Error::Invalid("mock memory new: byte length overflows usize".into()))?;
         Ok(Self {
             ty,
             bytes: vec![0u8; bytes_len],

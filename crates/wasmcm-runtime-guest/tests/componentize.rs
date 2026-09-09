@@ -77,7 +77,11 @@ fn sha256_of(path: &Path) -> String {
     // out to `shasum -a 256`. Available on macOS + every Linux distro
     // that has coreutils. If missing (e.g. bare Windows), returns
     // empty — the determinism check is skipped in that case.
-    let out = match Command::new("shasum").args(["-a", "256"]).arg(path).output() {
+    let out = match Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .output()
+    {
         Ok(o) if o.status.success() => o,
         _ => match Command::new("sha256sum").arg(path).output() {
             Ok(o) if o.status.success() => o,
@@ -367,8 +371,7 @@ const EXPECTED_TASK36_SHA: &str =
 // Regenerated 2026-08-18 alongside EXPECTED_TASK36_SHA for the
 // rec #5 path (b) landing. Same toolchain caveats as
 // EXPECTED_TASK36_SHA.
-const PRE_WASM_OPT_SHA: &str =
-    "20c48d1446dd5864cb374740435c3a5f2610714193e6289af64a2a36d76001ff";
+const PRE_WASM_OPT_SHA: &str = "20c48d1446dd5864cb374740435c3a5f2610714193e6289af64a2a36d76001ff";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {

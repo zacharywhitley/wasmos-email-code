@@ -32,15 +32,13 @@ use std::sync::{Arc, Mutex};
 
 use wasmcm_adapter_mock::module::ModuleDescriptor;
 use wasmcm_adapter_mock::MockEngine;
-use wasmcm_host_api::value::{
-    FuncType as CoreFuncType, MemoryType, ValType as CoreValType, Value,
-};
+use wasmcm_host_api::value::{FuncType as CoreFuncType, MemoryType, ValType as CoreValType, Value};
 use wasmcm_host_api::TrapCode;
 use wasmcm_ir::instances::{Origin, ResolvedRef};
 use wasmcm_ir::{
     Alias, Canon, CanonOpts, Component, CoreFuncIdx, CoreInstance, CoreMemIdx, CoreModule,
-    CoreModuleIdx, Export, ExternAttribute, ExternName, FuncIdx, FuncType, PrimValType,
-    SortIdx, SortTag, TypeDef, TypeIdx, ValType,
+    CoreModuleIdx, Export, ExternAttribute, ExternName, FuncIdx, FuncType, PrimValType, SortIdx,
+    SortTag, TypeDef, TypeIdx, ValType,
 };
 use wasmcm_runtime::{ImportedInstance, Runtime};
 
@@ -156,8 +154,7 @@ fn build_readonly_string_lift_component(realloc: bool, post_return: bool) -> Com
         is_async: false,
     });
     c.types.push(ft);
-    c.types_by_idx
-        .push(ResolvedRef::new(Origin::Definition(0)));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
 
     // Core module + instance.
     c.core_modules.push(CoreModule {
@@ -250,8 +247,7 @@ fn build_string_param_lift_component(with_realloc: bool) -> Component {
         is_async: false,
     });
     c.types.push(ft);
-    c.types_by_idx
-        .push(ResolvedRef::new(Origin::Definition(0)));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
 
     // Core module + instance.
     c.core_modules.push(CoreModule {

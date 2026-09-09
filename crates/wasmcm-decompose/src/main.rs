@@ -72,9 +72,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 "--compress requires an argument (brotli, gzip, or none)".to_string()
             })?;
             compression = Compression::from_flag(next).ok_or_else(|| {
-                format!(
-                    "--compress: unknown algorithm '{next}'; expected brotli, gzip, or none"
-                )
+                format!("--compress: unknown algorithm '{next}'; expected brotli, gzip, or none")
             })?;
             i += 2;
         } else if a == "--help" || a == "-h" {
@@ -138,7 +136,11 @@ fn run(args: &[String]) -> Result<(), String> {
         "Wrote {}/manifest.json ({} unique core module{})",
         out_dir.display(),
         manifest.core_modules.len(),
-        if manifest.core_modules.len() == 1 { "" } else { "s" },
+        if manifest.core_modules.len() == 1 {
+            ""
+        } else {
+            "s"
+        },
     );
     for m in &manifest.core_modules {
         // Print raw size + compressed size (if any). The compressed

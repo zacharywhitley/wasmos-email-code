@@ -32,8 +32,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use wasmcm_canonical::{ComponentValue, ResourceHandle, MAX_FLAT_RESULTS};
-use wasmcm_ir::{Component, ResourceType, TypeDef, TypeIdx};
 use wasmcm_host_api::Value;
+use wasmcm_ir::{Component, ResourceType, TypeDef, TypeIdx};
 
 use crate::{resolve_type_def, val_shape_of, RuntimeError, ScalarKind, ValShape};
 
@@ -153,7 +153,9 @@ pub(crate) struct LowerCoreSignature {
 /// classic [`HostFuncCallback`] path and the widened
 /// [`HostFuncCallbackExt`] path that carries a `&dyn HostEngine`.
 pub(crate) fn any_shape_needs_memory<'a>(shapes: impl IntoIterator<Item = &'a ValShape>) -> bool {
-    shapes.into_iter().any(|s| matches!(s, ValShape::MemoryMode { .. }))
+    shapes
+        .into_iter()
+        .any(|s| matches!(s, ValShape::MemoryMode { .. }))
 }
 
 /// Resolve the core-Wasm value type a resource type's declared `rep`
@@ -201,7 +203,10 @@ pub(crate) fn resource_rep_core_ty(
 /// trampoline's callback and normalise it to a `u64` for storage in the
 /// [`ResourceTable`]. F32 / F64 reps are bit-cast to their integer
 /// representation so the table stays type-erased.
-pub(crate) fn read_rep_arg(args: &[Value], rep_ty: wasmcm_host_api::ValType) -> Result<u64, String> {
+pub(crate) fn read_rep_arg(
+    args: &[Value],
+    rep_ty: wasmcm_host_api::ValType,
+) -> Result<u64, String> {
     match (args, rep_ty) {
         #[allow(clippy::cast_sign_loss)]
         ([Value::I32(x)], wasmcm_host_api::ValType::I32) => Ok(u64::from(*x as u32)),
@@ -348,9 +353,7 @@ pub(crate) fn read_waitable_set_mem_args(args: &[Value]) -> Result<(u32, u32), S
 pub(crate) fn read_stream_read_write_args(args: &[Value]) -> Result<(u32, u32, u32), String> {
     match args {
         #[allow(clippy::cast_sign_loss)]
-        [Value::I32(h), Value::I32(p), Value::I32(l)] => {
-            Ok((*h as u32, *p as u32, *l as u32))
-        }
+        [Value::I32(h), Value::I32(p), Value::I32(l)] => Ok((*h as u32, *p as u32, *l as u32)),
         _ => Err(alloc::format!(
             "canon-stream trampoline: expected [handle:i32, ptr:i32, len:i32], got {args:?}"
         )),
@@ -484,7 +487,10 @@ pub(crate) fn scalar_value_to_component(v: Value, k: ScalarKind) -> Result<Compo
 
 /// Lower a [`ComponentValue`] into a core-Wasm [`Value`] per the
 /// scalar arm's canonical-ABI rules. Refuses on arm mismatch.
-pub(crate) fn component_value_to_scalar(cv: &ComponentValue, k: ScalarKind) -> Result<Value, String> {
+pub(crate) fn component_value_to_scalar(
+    cv: &ComponentValue,
+    k: ScalarKind,
+) -> Result<Value, String> {
     match (cv, k) {
         (ComponentValue::Bool(b), ScalarKind::Bool) => Ok(Value::I32(i32::from(*b))),
         (ComponentValue::S8(x), ScalarKind::S8) => Ok(Value::I32(i32::from(*x))),

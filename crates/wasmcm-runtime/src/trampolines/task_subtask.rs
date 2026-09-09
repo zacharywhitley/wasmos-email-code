@@ -79,7 +79,9 @@ impl<E: HostEngine> Runtime<E> {
     /// beta.2's "make the trampoline executable" scope; a full
     /// subtask handle table lands in a beta.3 (or absorbs into
     /// wasip3 work). Out-of-fiber keeps the trap.
-    pub(crate) fn synthesize_subtask_cancel_trampoline(&mut self) -> Result<FuncHandle, RuntimeError> {
+    pub(crate) fn synthesize_subtask_cancel_trampoline(
+        &mut self,
+    ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
@@ -97,9 +99,8 @@ impl<E: HostEngine> Runtime<E> {
                 };
                 #[cfg(feature = "scheduler-fiber")]
                 if crate::scheduler::sched::in_fiber() {
-                    return match crate::scheduler::sched::cancel_task(
-                        crate::scheduler::TaskId(raw),
-                    ) {
+                    return match crate::scheduler::sched::cancel_task(crate::scheduler::TaskId(raw))
+                    {
                         Ok(()) => Ok(alloc::vec![Value::I32(0)]),
                         Err(e) => Err(wasmcm_host_api::Error::Trap(
                             wasmcm_host_api::TrapCode::Other(alloc::format!(
@@ -124,7 +125,9 @@ impl<E: HostEngine> Runtime<E> {
     }
 
     /// `canon subtask.drop` — `[i32] -> []`. Alpha: trap.
-    pub(crate) fn synthesize_subtask_drop_trampoline(&mut self) -> Result<FuncHandle, RuntimeError> {
+    pub(crate) fn synthesize_subtask_drop_trampoline(
+        &mut self,
+    ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: Vec::new(),

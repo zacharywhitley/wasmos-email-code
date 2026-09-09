@@ -18,13 +18,11 @@
 //! `marshal/mod.rs` re-exports the three `pub(crate)` entries so the
 //! 120+ external call sites stay unchanged.
 
+use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use alloc::format;
 
-use wasmcm_canonical::{
-    CanonError, StringEncoding, CANON_ABI_MAX_STRING_BYTES, UTF16_TAG,
-};
+use wasmcm_canonical::{CanonError, StringEncoding, CANON_ABI_MAX_STRING_BYTES, UTF16_TAG};
 use wasmcm_host_api::{FuncHandle, HostEngine, Value};
 
 use crate::RuntimeError;
@@ -55,7 +53,8 @@ pub(crate) fn call_realloc(
     ];
     let results = engine.call(realloc, &args)?;
     match results.as_slice() {
-        [Value::I32(ptr)] => {
+        [Value::I32(ptr)] =>
+        {
             #[allow(clippy::cast_sign_loss)]
             Ok(*ptr as u32)
         }
@@ -204,4 +203,3 @@ pub(crate) fn decode_string(
         }
     }
 }
-

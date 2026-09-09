@@ -161,8 +161,7 @@ impl HostEngine for WasmtimeCoreEngine {
     // -------------------- Modules --------------------
 
     fn compile(&self, bytes: &[u8]) -> Result<ModuleHandle, Error> {
-        let module =
-            wasmtime::Module::new(&self.engine, bytes).map_err(|e| compile_error(&e))?;
+        let module = wasmtime::Module::new(&self.engine, bytes).map_err(|e| compile_error(&e))?;
         Ok(self.tables.borrow_mut().modules.insert(module))
     }
 
@@ -624,13 +623,9 @@ impl HostEngine for WasmtimeCoreEngine {
         // move a fresh Arc clone in. `Arc::clone` is a refcount bump —
         // no shared state contention on the hot path.
         let cb_captured = callback;
-        let func = wasmtime::Func::new(
-            &mut *store,
-            wt_ty,
-            move |caller, args, results| {
-                host_callback_trampoline(caller, &ty_owned, &cb_captured, args, results)
-            },
-        );
+        let func = wasmtime::Func::new(&mut *store, wt_ty, move |caller, args, results| {
+            host_callback_trampoline(caller, &ty_owned, &cb_captured, args, results)
+        });
         drop(store);
         Ok(self.tables.borrow_mut().funcs.insert(func))
     }
@@ -692,20 +687,9 @@ impl HostEngine for WasmtimeCoreEngine {
         // Box invariant. See the doc comment above for the drop-order
         // half of the invariant.
         let tables_ptr = TablesPtr(NonNull::from(self.tables.as_ref()));
-        let func = wasmtime::Func::new(
-            &mut *store,
-            wt_ty,
-            move |caller, args, results| {
-                host_callback_ext_trampoline(
-                    caller,
-                    tables_ptr,
-                    &ty_owned,
-                    &cb_captured,
-                    args,
-                    results,
-                )
-            },
-        );
+        let func = wasmtime::Func::new(&mut *store, wt_ty, move |caller, args, results| {
+            host_callback_ext_trampoline(caller, tables_ptr, &ty_owned, &cb_captured, args, results)
+        });
         drop(store);
         Ok(self.tables.borrow_mut().funcs.insert(func))
     }
@@ -733,20 +717,9 @@ impl HostEngine for WasmtimeCoreEngine {
         // SAFETY: same as `create_host_func_ext` — Box-backed
         // `RefCell<Tables>` gives a stable heap address across moves.
         let tables_ptr = TablesPtr(NonNull::from(self.tables.as_ref()));
-        let func = wasmtime::Func::new(
-            &mut *store,
-            wt_ty,
-            move |caller, args, results| {
-                host_callback_ext_trampoline(
-                    caller,
-                    tables_ptr,
-                    &ty_owned,
-                    &cb_captured,
-                    args,
-                    results,
-                )
-            },
-        );
+        let func = wasmtime::Func::new(&mut *store, wt_ty, move |caller, args, results| {
+            host_callback_ext_trampoline(caller, tables_ptr, &ty_owned, &cb_captured, args, results)
+        });
         drop(store);
         Ok(self.tables.borrow_mut().funcs.insert(func))
     }
@@ -1422,8 +1395,7 @@ fn value_to_wasmtime(
         // downcasts to `u64` and returns the id unchanged. See M2
         // wasmtime-core review finding #5.
         Value::ExternRef(Some(id)) => {
-            let ext = ExternRef::new(store, id)
-                .map_err(|e| Error::Io(e.to_string()))?;
+            let ext = ExternRef::new(store, id).map_err(|e| Error::Io(e.to_string()))?;
             Ok(Val::ExternRef(Some(ext)))
         }
     }
@@ -1463,18 +1435,13 @@ fn value_from_wasmtime(
     }
 }
 
-fn value_to_ref(
-    store: &mut Store<StoreData>,
-    tables: &Tables,
-    v: Value,
-) -> Result<Ref, Error> {
+fn value_to_ref(store: &mut Store<StoreData>, tables: &Tables, v: Value) -> Result<Ref, Error> {
     match v {
         Value::FuncRef(None) => Ok(Ref::Func(None)),
         Value::FuncRef(Some(h)) => Ok(Ref::Func(Some(tables.func(h)?))),
         Value::ExternRef(None) => Ok(Ref::Extern(None)),
         Value::ExternRef(Some(id)) => {
-            let ext = ExternRef::new(store, id)
-                .map_err(|e| Error::Io(e.to_string()))?;
+            let ext = ExternRef::new(store, id).map_err(|e| Error::Io(e.to_string()))?;
             Ok(Ref::Extern(Some(ext)))
         }
         _ => Err(Error::Invalid("expected reference-typed value".into())),
@@ -1535,13 +1502,9 @@ fn build_extern(
             let wt_ty = func_type_to_wasmtime(store.engine(), ty);
             let callback_id = *callback_id;
             let ty_owned = ty.clone();
-            let func = wasmtime::Func::new(
-                &mut *store,
-                wt_ty,
-                move |mut caller, args, results| {
-                    import_trampoline(&mut caller, callback_id, &ty_owned, args, results)
-                },
-            );
+            let func = wasmtime::Func::new(&mut *store, wt_ty, move |mut caller, args, results| {
+                import_trampoline(&mut caller, callback_id, &ty_owned, args, results)
+            });
             Ok(wasmtime::Extern::Func(func))
         }
         ExternBinding::CoreFunc(h) => Ok(wasmtime::Extern::Func(tables.func(*h)?)),
@@ -1700,7 +1663,10 @@ mod tests {
         // A release on a stale handle must return `InvalidHandle`, not
         // panic. This also proves `release_*` doesn't need the store.
         let bogus = ModuleHandle::new(0xffff, 0xffff);
-        assert!(matches!(engine.release_module(bogus), Err(Error::InvalidHandle)));
+        assert!(matches!(
+            engine.release_module(bogus),
+            Err(Error::InvalidHandle)
+        ));
     }
 
     /// Regression test for M2 wasmtime-core review finding #2 (handle
@@ -1719,8 +1685,14 @@ mod tests {
         assert_eq!(engine.tables.borrow().modules.len(), 0);
 
         // The freed handle is now stale for every operation.
-        assert!(matches!(engine.release_module(m), Err(Error::InvalidHandle)));
-        assert!(engine.module_exports(m).is_empty(), "stale handle yields empty exports");
+        assert!(matches!(
+            engine.release_module(m),
+            Err(Error::InvalidHandle)
+        ));
+        assert!(
+            engine.module_exports(m).is_empty(),
+            "stale handle yields empty exports"
+        );
     }
 
     /// Companion to the previous test: release must work for every
@@ -1736,22 +1708,16 @@ mod tests {
         //   (global (export "g") (mut i32) (i32.const 0))
         //   (func (export "noop")))
         const MODULE: &[u8] = &[
-            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-            // Type section: () -> ()
-            0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
-            // Function section: 1 fn of type 0
-            0x03, 0x02, 0x01, 0x00,
-            // Table section: 1 table of funcref, min 1
-            0x04, 0x04, 0x01, 0x70, 0x00, 0x01,
-            // Memory section: 1 memory, min 1
-            0x05, 0x03, 0x01, 0x00, 0x01,
-            // Global section: 1 mut i32, init 0
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // Type section: () -> ()
+            0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // Function section: 1 fn of type 0
+            0x03, 0x02, 0x01, 0x00, // Table section: 1 table of funcref, min 1
+            0x04, 0x04, 0x01, 0x70, 0x00, 0x01, // Memory section: 1 memory, min 1
+            0x05, 0x03, 0x01, 0x00, 0x01, // Global section: 1 mut i32, init 0
             0x06, 0x06, 0x01, 0x7f, 0x01, 0x41, 0x00, 0x0b,
             // Export section: 4 exports; content = 24 bytes (0x18):
             //   1 count + 7 ("noop"/func) + 6 ("mem"/mem)
             //          + 6 ("tbl"/tbl) + 4 ("g"/glb).
-            0x07, 0x18, 0x04,
-            0x04, 0x6e, 0x6f, 0x6f, 0x70, 0x00, 0x00, // "noop" func 0
+            0x07, 0x18, 0x04, 0x04, 0x6e, 0x6f, 0x6f, 0x70, 0x00, 0x00, // "noop" func 0
             0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, // "mem" memory 0
             0x03, 0x74, 0x62, 0x6c, 0x01, 0x00, // "tbl" table 0
             0x01, 0x67, 0x03, 0x00, // "g" global 0
@@ -1808,8 +1774,14 @@ mod tests {
         }
 
         // Each handle is now stale.
-        assert!(matches!(engine.release_func(func), Err(Error::InvalidHandle)));
-        assert!(matches!(engine.release_memory(mem), Err(Error::InvalidHandle)));
+        assert!(matches!(
+            engine.release_func(func),
+            Err(Error::InvalidHandle)
+        ));
+        assert!(matches!(
+            engine.release_memory(mem),
+            Err(Error::InvalidHandle)
+        ));
     }
 
     /// Regression test for M2 wasmtime-core review finding #3 (stale
@@ -1825,28 +1797,52 @@ mod tests {
 
         assert_eq!(
             engine.func_type_of(f_bogus),
-            FuncType { params: Vec::new(), results: Vec::new() }
+            FuncType {
+                params: Vec::new(),
+                results: Vec::new()
+            }
         );
         assert_eq!(
             engine.memory_type_of(m_bogus),
-            MemoryType { min_pages: 0, max_pages: None, shared: false, is64: false }
+            MemoryType {
+                min_pages: 0,
+                max_pages: None,
+                shared: false,
+                is64: false
+            }
         );
         assert_eq!(engine.memory_size_pages(m_bogus), 0);
         assert_eq!(
             engine.table_type_of(t_bogus),
-            TableType { element: ValType::FuncRef, min: 0, max: None }
+            TableType {
+                element: ValType::FuncRef,
+                min: 0,
+                max: None
+            }
         );
         assert_eq!(engine.table_size(t_bogus), 0);
         assert_eq!(
             engine.global_type_of(g_bogus),
-            GlobalType { content: ValType::I32, mutable: false }
+            GlobalType {
+                content: ValType::I32,
+                mutable: false
+            }
         );
         assert_eq!(engine.global_get(g_bogus), Value::I32(0));
 
         // And for the fallible-in-trait accessors, InvalidHandle
         // propagates cleanly (no panic, no misclassification).
-        assert!(matches!(engine.memory_grow(m_bogus, 1), Err(Error::InvalidHandle)));
-        assert!(matches!(engine.call(f_bogus, &[]), Err(Error::InvalidHandle)));
-        assert!(matches!(engine.global_set(g_bogus, Value::I32(0)), Err(Error::InvalidHandle)));
+        assert!(matches!(
+            engine.memory_grow(m_bogus, 1),
+            Err(Error::InvalidHandle)
+        ));
+        assert!(matches!(
+            engine.call(f_bogus, &[]),
+            Err(Error::InvalidHandle)
+        ));
+        assert!(matches!(
+            engine.global_set(g_bogus, Value::I32(0)),
+            Err(Error::InvalidHandle)
+        ));
     }
 }

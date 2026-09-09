@@ -344,9 +344,9 @@ mod tests {
                 },
                 // A non-resource inline type decl — MUST NOT appear
                 // in the emitted resources array.
-                InstanceTypeDecl::Type(Box::new(TypeDef::Defined(
-                    wasmcm_ir::DefValType::Prim(wasmcm_ir::PrimValType::U32),
-                ))),
+                InstanceTypeDecl::Type(Box::new(TypeDef::Defined(wasmcm_ir::DefValType::Prim(
+                    wasmcm_ir::PrimValType::U32,
+                )))),
                 InstanceTypeDecl::Export {
                     name: type_alias,
                     ty: ComponentTypeExtern::Type(TypeBound::Eq(TypeIdx(0))),
@@ -355,8 +355,7 @@ mod tests {
         };
         // TypeDef #0 = the instance body.
         c.types.push(TypeDef::Instance(body));
-        c.types_by_idx
-            .push(ResolvedRef::new(Origin::Definition(0)));
+        c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
 
         // Import #0: (import "wasi:io/streams@0.2.9" (instance TypeIdx(0)))
         let _ = iface_name; // interned for potential future use; not read here
@@ -404,15 +403,13 @@ mod tests {
 
         // A locally-Defined resource (unrelated to the import) —
         // MUST NOT appear as one of the import's resources.
-        c.types.push(TypeDef::Resource(ResourceType::Defined(
-            DefinedResource {
+        c.types
+            .push(TypeDef::Resource(ResourceType::Defined(DefinedResource {
                 id: ResourceId::new(0, 0),
                 rep: CoreValType::I32,
                 dtor: None,
-            },
-        )));
-        c.types_by_idx
-            .push(ResolvedRef::new(Origin::Definition(1)));
+            })));
+        c.types_by_idx.push(ResolvedRef::new(Origin::Definition(1)));
 
         let out = emit_json("root", &c);
         let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
@@ -502,8 +499,7 @@ mod tests {
             ]),
         };
         c.types.push(TypeDef::Instance(body));
-        c.types_by_idx
-            .push(ResolvedRef::new(Origin::Definition(0)));
+        c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
 
         let _ = iface_name;
         c.imports.push(Import {
@@ -545,8 +541,7 @@ mod tests {
             result: None,
             is_async: false,
         }));
-        c.types_by_idx
-            .push(ResolvedRef::new(Origin::Definition(0)));
+        c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
         let _ = name_key; // interned for potential future use; not read here
         c.imports.push(Import {
             name: ExternName {

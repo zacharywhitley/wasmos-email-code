@@ -136,7 +136,9 @@ fn create_host_func_ext_receives_engine_borrow() {
     let handle = engine
         .create_host_func_ext(ty, cb)
         .expect("create_host_func_ext must succeed");
-    let out = engine.call(handle, &[]).expect("call routes through Ext arm");
+    let out = engine
+        .call(handle, &[])
+        .expect("call routes through Ext arm");
     assert_eq!(out.len(), 1);
     match out[0] {
         Value::I32(v) => assert_eq!(v, 1, "multi_value is on in the WAMR interp defaults"),
@@ -161,7 +163,9 @@ fn create_host_func_async_dispatches_synchronously() {
     let handle = engine
         .create_host_func_async(ty, cb)
         .expect("create_host_func_async must succeed");
-    let out = engine.call(handle, &[]).expect("call routes through Async arm");
+    let out = engine
+        .call(handle, &[])
+        .expect("call routes through Async arm");
     match out.as_slice() {
         [Value::I64(7)] => (),
         other => panic!("unexpected result: {other:?}"),
@@ -174,8 +178,8 @@ fn create_host_func_async_dispatches_synchronously() {
 #[test]
 fn create_host_func_pool_exhaustion_surfaces_ceiling() {
     use std::sync::Arc;
-    use wasmcm_host_api::{FuncType, HostFuncCallback};
     use wasmcm_cm_host_wamr::POOL_SIZE;
+    use wasmcm_host_api::{FuncType, HostFuncCallback};
 
     let engine = WamrEngine::new();
     let ty = FuncType {
@@ -213,8 +217,8 @@ fn create_host_func_pool_exhaustion_surfaces_ceiling() {
 #[test]
 fn release_func_reclaims_callback_pool_slot() {
     use std::sync::Arc;
-    use wasmcm_host_api::{FuncType, HostFuncCallback};
     use wasmcm_cm_host_wamr::POOL_SIZE;
+    use wasmcm_host_api::{FuncType, HostFuncCallback};
 
     let engine = WamrEngine::new();
     let ty = FuncType {
@@ -637,7 +641,9 @@ fn wamr_table_grow_and_set_with_same_table_funcref_init() {
           (elem (i32.const 1) $ninety_nine))
     "#;
     let bytes = wat::parse_bytes(wat).unwrap().into_owned();
-    let module = engine.compile_with_proxies(&bytes).expect("compile_with_proxies");
+    let module = engine
+        .compile_with_proxies(&bytes)
+        .expect("compile_with_proxies");
     let instance = engine.instantiate(module, &[]).expect("instantiate");
     let tbl = engine
         .instance_export_table(instance, "t")
@@ -645,8 +651,7 @@ fn wamr_table_grow_and_set_with_same_table_funcref_init() {
         .expect("table export present");
 
     // Sourced-from-same-table FuncHandle (slot 0 → $forty_two).
-    let Value::FuncRef(Some(fh_forty_two)) =
-        engine.table_get(tbl, 0).expect("table_get slot 0")
+    let Value::FuncRef(Some(fh_forty_two)) = engine.table_get(tbl, 0).expect("table_get slot 0")
     else {
         panic!("expected non-null FuncRef at slot 0");
     };
@@ -662,9 +667,7 @@ fn wamr_table_grow_and_set_with_same_table_funcref_init() {
 
     // Verify: slot 2 now points at $forty_two.  Cross-check via
     // table_get + call.
-    let Value::FuncRef(Some(fh_grown)) =
-        engine.table_get(tbl, 2).expect("table_get slot 2")
-    else {
+    let Value::FuncRef(Some(fh_grown)) = engine.table_get(tbl, 2).expect("table_get slot 2") else {
         panic!("expected non-null FuncRef at freshly-grown slot 2");
     };
     match engine.call(fh_grown, &[]).expect("call grown slot's func") {
@@ -674,16 +677,16 @@ fn wamr_table_grow_and_set_with_same_table_funcref_init() {
 
     // Also try table_set with a same-table FuncHandle: overwrite
     // slot 2 with $ninety_nine (source slot 1).
-    let Value::FuncRef(Some(fh_ninety_nine)) =
-        engine.table_get(tbl, 1).expect("table_get slot 1")
+    let Value::FuncRef(Some(fh_ninety_nine)) = engine.table_get(tbl, 1).expect("table_get slot 1")
     else {
         panic!("expected non-null FuncRef at slot 1");
     };
     engine
         .table_set(tbl, 2, Value::FuncRef(Some(fh_ninety_nine)))
         .expect("table_set with same-table FuncRef(Some)");
-    let Value::FuncRef(Some(fh_slot2)) =
-        engine.table_get(tbl, 2).expect("table_get slot 2 after set")
+    let Value::FuncRef(Some(fh_slot2)) = engine
+        .table_get(tbl, 2)
+        .expect("table_get slot 2 after set")
     else {
         panic!("expected non-null FuncRef at overwritten slot 2");
     };
@@ -711,7 +714,9 @@ fn wamr_table_grow_with_host_synthesized_funcref_refused() {
           (elem (i32.const 0) $noop))
     "#;
     let bytes = wat::parse_bytes(wat).unwrap().into_owned();
-    let module = engine.compile_with_proxies(&bytes).expect("compile_with_proxies");
+    let module = engine
+        .compile_with_proxies(&bytes)
+        .expect("compile_with_proxies");
     let instance = engine.instantiate(module, &[]).expect("instantiate");
     let tbl = engine
         .instance_export_table(instance, "t")
@@ -873,9 +878,7 @@ fn wamr_extern_binding_func_missing_registration_traps() {
                  refusal path (WAMR truncates the buffer): {s}"
             );
         }
-        other => panic!(
-            "expected Trap for missing dispatcher registration, got {other:?}"
-        ),
+        other => panic!("expected Trap for missing dispatcher registration, got {other:?}"),
     }
 }
 
@@ -920,12 +923,16 @@ fn wamr_instance_export_memory_ignores_name_returns_default() {
         .memory_write(by_declared, 0, &[0xAB, 0xCD, 0xEF, 0x12])
         .expect("write via declared-name handle");
     assert_eq!(
-        engine.memory_read(by_empty, 0, 4).expect("read via empty-name handle"),
+        engine
+            .memory_read(by_empty, 0, 4)
+            .expect("read via empty-name handle"),
         vec![0xAB, 0xCD, 0xEF, 0x12],
         "empty-name handle should see the same memory"
     );
     assert_eq!(
-        engine.memory_read(by_fake, 0, 4).expect("read via fake-name handle"),
+        engine
+            .memory_read(by_fake, 0, 4)
+            .expect("read via fake-name handle"),
         vec![0xAB, 0xCD, 0xEF, 0x12],
         "fake-name handle should see the same memory"
     );
@@ -947,7 +954,9 @@ fn wamr_table_grow_and_set_null_externref_via_proxies() {
           (table (export "t") 1 4 externref))
     "#;
     let bytes = wat::parse_bytes(wat).unwrap().into_owned();
-    let module = engine.compile_with_proxies(&bytes).expect("compile_with_proxies");
+    let module = engine
+        .compile_with_proxies(&bytes)
+        .expect("compile_with_proxies");
     let instance = engine.instantiate(module, &[]).expect("instantiate");
     let tbl = engine
         .instance_export_table(instance, "t")
@@ -985,9 +994,7 @@ fn wamr_table_grow_and_set_null_externref_via_proxies() {
 fn wamr_externref_full_round_trip_via_val_proxies_and_table_get() {
     use std::sync::Arc;
     use wasmcm_host_api::engine::HostFuncCallback;
-    use wasmcm_host_api::{
-        ExternBinding, ExternImport, FuncType, ImportKey, ValType, Value,
-    };
+    use wasmcm_host_api::{ExternBinding, ExternImport, FuncType, ImportKey, ValType, Value};
 
     let engine = WamrEngine::new();
     // Guest: imports env.stash(externref) which the host echoes
@@ -1027,10 +1034,13 @@ fn wamr_externref_full_round_trip_via_val_proxies_and_table_get() {
         Ok(vec![Value::ExternRef(Some(0x8badf00d))])
     });
     let cb_handle = engine
-        .create_host_func(FuncType {
-            params: vec![ValType::ExternRef],
-            results: vec![ValType::ExternRef],
-        }, cb)
+        .create_host_func(
+            FuncType {
+                params: vec![ValType::ExternRef],
+                results: vec![ValType::ExternRef],
+            },
+            cb,
+        )
         .expect("create_host_func");
 
     let module = engine
@@ -1101,7 +1111,10 @@ fn wamr_externref_full_round_trip_via_val_proxies_and_table_get() {
     engine
         .table_set(tbl, 0, Value::ExternRef(Some(live_extern)))
         .expect("table_set with non-null externref value");
-    match engine.table_get(tbl, 0).expect("table_get slot 0 after set") {
+    match engine
+        .table_get(tbl, 0)
+        .expect("table_get slot 0 after set")
+    {
         Value::ExternRef(Some(v)) => assert_eq!(v, live_extern),
         other => panic!("expected non-null ExternRef after set, got {other:?}"),
     }
@@ -1133,9 +1146,7 @@ fn wamr_table_get_on_externref_table_returns_null_for_declared_slot() {
 
     match engine.table_get(tbl, 0).expect("table_get slot 0") {
         Value::ExternRef(None) => (),
-        other => panic!(
-            "expected null ExternRef for declared-init externref slot, got {other:?}"
-        ),
+        other => panic!("expected null ExternRef for declared-init externref slot, got {other:?}"),
     }
 }
 
@@ -1178,7 +1189,9 @@ fn wamr_ext_callback_sees_caller_mediated_view() {
         let caps = eng.engine_capabilities();
         Ok(vec![Value::I32(i32::from(caps.caller_mediated_call))])
     });
-    let cb_handle = engine.create_host_func_ext(ty, cb).expect("create_host_func_ext");
+    let cb_handle = engine
+        .create_host_func_ext(ty, cb)
+        .expect("create_host_func_ext");
 
     let module = engine.compile(&bytes).expect("compile");
     let imports = [ExternImport {
@@ -1373,7 +1386,7 @@ fn wamr_compile_with_proxies_matches_two_call_pattern() {
 #[cfg(feature = "wamr")]
 fn wamr_adr_016_table_grow_and_set_round_trip_via_proxies() {
     use wasmcm_cm_host_wamr::inject_wamr_proxies;
-    use wasmcm_host_api::{Value};
+    use wasmcm_host_api::Value;
 
     let wat = br#"
         (module

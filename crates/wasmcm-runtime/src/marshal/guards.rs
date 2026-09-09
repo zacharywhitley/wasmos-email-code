@@ -257,10 +257,12 @@ pub(super) fn resolve_local_or_outer<'a>(
                 Some(wasmcm_ir::Alias::InstanceExport {
                     sort: wasmcm_ir::SortTag::Type,
                     ..
-                }) => "origin=Alias(InstanceExport{sort:Type}) — cross-scope \
+                }) => {
+                    "origin=Alias(InstanceExport{sort:Type}) — cross-scope \
                        projection produced no self-contained body (inner Ref \
                        without an outer projection, non-Prim source-local leaf, \
-                       or projection cycle)",
+                       or projection cycle)"
+                }
                 Some(wasmcm_ir::Alias::Outer {
                     sort: wasmcm_ir::OuterSortTag::Type,
                     count,
@@ -269,8 +271,10 @@ pub(super) fn resolve_local_or_outer<'a>(
                     "origin=Alias(Outer{count>=1}) — nested-component type-\
                      scope walk not wired"
                 }
-                _ => "origin=Alias(_) — alias flavour not handled by the \
-                      borrow-returning outer resolver",
+                _ => {
+                    "origin=Alias(_) — alias flavour not handled by the \
+                      borrow-returning outer resolver"
+                }
             },
             wasmcm_ir::Origin::Definition(_) => {
                 "origin=Definition — should not fail here; investigate \

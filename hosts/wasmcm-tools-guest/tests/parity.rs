@@ -28,8 +28,7 @@ use wasmtime::{Config, Engine, Store};
 
 /// Sibling `wasi-rs` clocks component. Deliberately shared with
 /// `wasmcm-cli/tests/inspect_wit.rs` — same no-CI-red posture.
-const CLOCKS_FIXTURE: &str =
-    "/Users/zacharywhitley/git/wasi-rs/dist/wasi_p2_clocks.component.wasm";
+const CLOCKS_FIXTURE: &str = "/Users/zacharywhitley/git/wasi-rs/dist/wasi_p2_clocks.component.wasm";
 
 /// Sibling `wasi-rs` host-primitives WIT source. Self-contained
 /// (no `use` clauses) so `Resolve::push_str` in the guest can parse
@@ -91,7 +90,15 @@ fn fixtures_or_skip(test_name: &str) -> Option<(Vec<u8>, PathBuf)> {
 /// stdout as a UTF-8 string.
 fn run_cli(args: &[&str]) -> String {
     let mut cmd = Command::new(env!("CARGO"));
-    cmd.args(["run", "--quiet", "-p", "wasmcm-cli", "--bin", "wasmcm", "--"]);
+    cmd.args([
+        "run",
+        "--quiet",
+        "-p",
+        "wasmcm-cli",
+        "--bin",
+        "wasmcm",
+        "--",
+    ]);
     for a in args {
         cmd.arg(a);
     }
@@ -107,12 +114,7 @@ fn run_cli(args: &[&str]) -> String {
 
 /// Load the tools component and return an instantiated wasmtime
 /// `(Store, Instance)` pair ready for two-step export lookup.
-fn load_guest(
-    component_path: &Path,
-) -> (
-    Store<()>,
-    wasmtime::component::Instance,
-) {
+fn load_guest(component_path: &Path) -> (Store<()>, wasmtime::component::Instance) {
     let mut config = Config::new();
     config.wasm_component_model(true);
     let engine = Engine::new(&config).expect("engine");
@@ -220,7 +222,8 @@ fn guest_inspect_component_summary_matches_native_cli() {
         CLOCKS_FIXTURE,
     ]);
 
-    let guest = call_bytes_return_string(&component_path, "inspect-component-summary", &fixture_bytes);
+    let guest =
+        call_bytes_return_string(&component_path, "inspect-component-summary", &fixture_bytes);
     assert_byte_identical(&native, &guest, "inspect-component-summary");
 }
 
@@ -239,12 +242,7 @@ fn guest_inspect_component_text_matches_native_cli() {
     // `--world-name=root` matches the guest's DEFAULT_WORLD_NAME so
     // the `world <name>` line is byte-identical. `print!` from the
     // CLI does NOT add a trailing newline; the guest returns as-is.
-    let native = run_cli(&[
-        "inspect",
-        "--wit",
-        "--world-name=root",
-        CLOCKS_FIXTURE,
-    ]);
+    let native = run_cli(&["inspect", "--wit", "--world-name=root", CLOCKS_FIXTURE]);
 
     let guest = call_bytes_return_string(&component_path, "inspect-component-text", &fixture_bytes);
     assert_byte_identical(&native, &guest, "inspect-component-text");
@@ -309,12 +307,7 @@ fn guest_validate_against_matches_native_cli() {
     let wit_source = std::fs::read_to_string(wit_path).expect("read wit source");
 
     // Native CLI exits 0 with empty stdout on satisfaction.
-    let native = run_cli(&[
-        "validate",
-        "--against",
-        HOST_PRIMITIVES_WIT,
-        CLOCKS_FIXTURE,
-    ]);
+    let native = run_cli(&["validate", "--against", HOST_PRIMITIVES_WIT, CLOCKS_FIXTURE]);
     assert!(
         native.is_empty(),
         "native `validate --against` on a satisfying pair should print nothing; got: {native:?}"

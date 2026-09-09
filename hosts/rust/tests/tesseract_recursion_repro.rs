@@ -140,7 +140,9 @@ fn tesseract_browser_instantiate_clears_cross_scope_walker() {
 
     // 1. Copy the component bytes into guest memory + call parse_v2.
     let cmp_len = u32::try_from(component_bytes.len()).expect("component fits u32");
-    let cmp_ptr = alloc.call(&mut *store, (cmp_len, 1)).expect("alloc cmp buf");
+    let cmp_ptr = alloc
+        .call(&mut *store, (cmp_len, 1))
+        .expect("alloc cmp buf");
     assert!(cmp_ptr > 0, "cmp alloc returned zero");
     memory
         .write(&mut *store, cmp_ptr as usize, &component_bytes)
@@ -187,7 +189,9 @@ fn tesseract_browser_instantiate_clears_cross_scope_walker() {
     let mut name_ptrs = Vec::<(u32, u32)>::with_capacity(provider_handles.len());
     for (name, _handle) in &provider_handles {
         let name_len = u32::try_from(name.len()).unwrap();
-        let name_ptr = alloc.call(&mut *store, (name_len, 1)).expect("alloc row name");
+        let name_ptr = alloc
+            .call(&mut *store, (name_len, 1))
+            .expect("alloc row name");
         memory
             .write(&mut *store, name_ptr as usize, name.as_bytes())
             .expect("write row name");
@@ -199,7 +203,9 @@ fn tesseract_browser_instantiate_clears_cross_scope_walker() {
         frame.extend_from_slice(&handle.to_le_bytes());
     }
     let frame_len = u32::try_from(frame.len()).unwrap();
-    let frame_ptr = alloc.call(&mut *store, (frame_len, 4)).expect("alloc frame");
+    let frame_ptr = alloc
+        .call(&mut *store, (frame_len, 4))
+        .expect("alloc frame");
     memory
         .write(&mut *store, frame_ptr as usize, &frame)
         .expect("write frame");
@@ -266,7 +272,9 @@ fn read_err_slot(
     err_ptr: u32,
 ) -> String {
     let mut buf = [0u8; 16];
-    memory.read(&mut *store, err_ptr as usize, &mut buf).unwrap_or_default();
+    memory
+        .read(&mut *store, err_ptr as usize, &mut buf)
+        .unwrap_or_default();
     let tag = u32::from_le_bytes(buf[0..4].try_into().unwrap());
     let msg_len = u32::from_le_bytes(buf[4..8].try_into().unwrap());
     let msg_ptr = u32::from_le_bytes(buf[8..12].try_into().unwrap());
@@ -275,7 +283,9 @@ fn read_err_slot(
         return format!("tag={tag} trap={trap_sub} (no message)");
     }
     let mut msg = vec![0u8; msg_len as usize];
-    memory.read(&mut *store, msg_ptr as usize, &mut msg).unwrap_or_default();
+    memory
+        .read(&mut *store, msg_ptr as usize, &mut msg)
+        .unwrap_or_default();
     let s = String::from_utf8_lossy(&msg).into_owned();
     format!("tag={tag} trap={trap_sub} msg={s}")
 }

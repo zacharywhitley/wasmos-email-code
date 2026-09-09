@@ -554,8 +554,9 @@ pub const fn join_types(a: CoreFlatType, b: CoreFlatType) -> CoreFlatType {
         (CoreFlatType::F32, CoreFlatType::F32) => CoreFlatType::F32,
         (CoreFlatType::F64, CoreFlatType::F64) => CoreFlatType::F64,
         // Both 4-byte int-or-float slots: collapse to i32.
-        (CoreFlatType::I32, CoreFlatType::F32)
-        | (CoreFlatType::F32, CoreFlatType::I32) => CoreFlatType::I32,
+        (CoreFlatType::I32, CoreFlatType::F32) | (CoreFlatType::F32, CoreFlatType::I32) => {
+            CoreFlatType::I32
+        }
         // Every other mixed pair widens to i64.
         _ => CoreFlatType::I64,
     }

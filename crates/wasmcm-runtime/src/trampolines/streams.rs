@@ -124,8 +124,7 @@ impl<E: HostEngine> Runtime<E> {
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (raw_handle, _buf_ptr, _buf_len) =
-                    read_stream_read_write_args(args)
-                        .map_err(wasmcm_host_api::Error::Invalid)?;
+                    read_stream_read_write_args(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -136,28 +135,22 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 match reg.streams.observe_read(raw_handle) {
-                    Ok(StreamReadObs::EmptyClosed) => {
-                        Ok(alloc::vec![Value::I32(pack_stream_result(
-                            0,
-                            stream_status::CLOSED,
-                        ))])
-                    }
-                    Ok(StreamReadObs::EmptyOpen) => {
-                        Ok(alloc::vec![Value::I32(pack_stream_result(
-                            0,
-                            stream_status::BLOCKED,
-                        ))])
-                    }
-                    Ok(StreamReadObs::ItemsAvailable(_n)) => Err(
-                        wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                    Ok(StreamReadObs::EmptyClosed) => Ok(alloc::vec![Value::I32(
+                        pack_stream_result(0, stream_status::CLOSED,)
+                    )]),
+                    Ok(StreamReadObs::EmptyOpen) => Ok(alloc::vec![Value::I32(
+                        pack_stream_result(0, stream_status::BLOCKED,)
+                    )]),
+                    Ok(StreamReadObs::ItemsAvailable(_n)) => Err(wasmcm_host_api::Error::Trap(
+                        wasmcm_host_api::TrapCode::Other(
                             "canon stream.read trampoline (M12d tier A): the ring \
                              buffer has items to drain but the guest-side memory copy \
                              is not wired — use \
                              `RuntimeInstance::stream_read_host` from the host to \
                              observe values in tier A."
                                 .into(),
-                        )),
-                    ),
+                        ),
+                    )),
                     Err(e) => Err(wasmcm_host_api::Error::Trap(
                         wasmcm_host_api::TrapCode::Other(alloc::format!(
                             "canon stream.read trampoline: {e}"
@@ -223,9 +216,7 @@ impl<E: HostEngine> Runtime<E> {
             })?;
             match td {
                 TypeDef::Defined(dvt) => match &*dvt {
-                    DefValType::Stream(inner) => {
-                        inner.as_ref().map(|boxed| (**boxed).clone())
-                    }
+                    DefValType::Stream(inner) => inner.as_ref().map(|boxed| (**boxed).clone()),
                     other => {
                         return Err(RuntimeError::Unsupported(alloc::format!(
                             "stream.write trampoline: TypeIdx({}) resolved to non-stream defval {other:?}",
@@ -241,10 +232,7 @@ impl<E: HostEngine> Runtime<E> {
                 }
             }
         };
-        let is_u8_element = matches!(
-            element_ty.as_ref(),
-            Some(ValType::Prim(PrimValType::U8)),
-        );
+        let is_u8_element = matches!(element_ty.as_ref(), Some(ValType::Prim(PrimValType::U8)),);
         let encoding = opts.string_encoding;
         // Clone the InstanceResources so the closure can construct a
         // ResourceCtx per-call (needed by load_value_at_dyn). Cheap:
@@ -271,8 +259,7 @@ impl<E: HostEngine> Runtime<E> {
                   args: &[Value]|
                   -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (raw_handle, src_ptr, src_len) =
-                    read_stream_read_write_args(args)
-                        .map_err(wasmcm_host_api::Error::Invalid)?;
+                    read_stream_read_write_args(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -283,12 +270,9 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 match reg.streams.observe_write(raw_handle) {
-                    Ok(StreamWriteObs::BufferFull) => {
-                        Ok(alloc::vec![Value::I32(pack_stream_result(
-                            0,
-                            stream_status::BLOCKED,
-                        ))])
-                    }
+                    Ok(StreamWriteObs::BufferFull) => Ok(alloc::vec![Value::I32(
+                        pack_stream_result(0, stream_status::BLOCKED,)
+                    )]),
                     Ok(StreamWriteObs::Capacity(cap)) => {
                         // Path B (M12d tier B for stream.write): the
                         // path splits by element type. For `stream<u8>`
@@ -334,11 +318,9 @@ impl<E: HostEngine> Runtime<E> {
                             // instead of a second try_lock (which would
                             // self-contend and trap).
                             reg.streams.push(raw_handle, items).map_err(|e| {
-                                wasmcm_host_api::Error::Trap(
-                                    wasmcm_host_api::TrapCode::Other(alloc::format!(
-                                        "canon stream.write trampoline: {e}"
-                                    )),
-                                )
+                                wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                                    alloc::format!("canon stream.write trampoline: {e}"),
+                                ))
                             })?
                         } else {
                             // Drop the registry lock across the memory-
@@ -361,18 +343,15 @@ impl<E: HostEngine> Runtime<E> {
                                     ),
                                 ));
                             };
-                            let elem_size = crate::marshal::size_of_vt(
-                                &component_arc,
-                                elem_vt,
-                            )
-                            .map_err(|e| {
-                                wasmcm_host_api::Error::Trap(
-                                    wasmcm_host_api::TrapCode::Other(alloc::format!(
-                                        "canon stream.write trampoline: \
+                            let elem_size = crate::marshal::size_of_vt(&component_arc, elem_vt)
+                                .map_err(|e| {
+                                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                                        alloc::format!(
+                                            "canon stream.write trampoline: \
                                          size_of element: {e:?}"
-                                    )),
-                                )
-                            })?;
+                                        ),
+                                    ))
+                                })?;
                             let mut items: alloc::vec::Vec<ComponentValue> =
                                 alloc::vec::Vec::with_capacity(take);
                             let mut ctx = crate::marshal::ResourceCtx {
@@ -380,9 +359,7 @@ impl<E: HostEngine> Runtime<E> {
                                 local_to_outer_res: None,
                             };
                             for i in 0..take {
-                                let off = src_ptr.wrapping_add(
-                                    (i as u32).wrapping_mul(elem_size),
-                                );
+                                let off = src_ptr.wrapping_add((i as u32).wrapping_mul(elem_size));
                                 let v = crate::marshal::load_value_at_dyn(
                                     engine_dyn,
                                     &component_arc,
@@ -394,14 +371,12 @@ impl<E: HostEngine> Runtime<E> {
                                     &mut ctx,
                                 )
                                 .map_err(|e| {
-                                    wasmcm_host_api::Error::Trap(
-                                        wasmcm_host_api::TrapCode::Other(
-                                            alloc::format!(
-                                                "canon stream.write trampoline: \
+                                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                                        alloc::format!(
+                                            "canon stream.write trampoline: \
                                                  memfull lift at elem {i}: {e:?}"
-                                            ),
                                         ),
-                                    )
+                                    ))
                                 })?;
                                 items.push(v);
                             }
@@ -411,20 +386,16 @@ impl<E: HostEngine> Runtime<E> {
                             // grow-only and the pre-check has already
                             // reserved capacity.
                             let mut reg2 = registry.try_lock().ok_or_else(|| {
-                                wasmcm_host_api::Error::Trap(
-                                    wasmcm_host_api::TrapCode::Other(
-                                        "wall27: stream.write memfull re-lock: \
+                                wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                                    "wall27: stream.write memfull re-lock: \
                                          resource registry contended"
-                                            .into(),
-                                    ),
-                                )
+                                        .into(),
+                                ))
                             })?;
                             reg2.streams.push(raw_handle, items).map_err(|e| {
-                                wasmcm_host_api::Error::Trap(
-                                    wasmcm_host_api::TrapCode::Other(alloc::format!(
-                                        "canon stream.write trampoline: {e}"
-                                    )),
-                                )
+                                wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                                    alloc::format!("canon stream.write trampoline: {e}"),
+                                ))
                             })?
                         };
                         Ok(alloc::vec![Value::I32(pack_stream_result(
@@ -461,8 +432,7 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let raw = read_stream_handle_arg(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let raw = read_stream_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let reg = registry.try_lock().ok_or_else(|| {
@@ -473,9 +443,9 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 reg.streams.cancel(raw).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon stream.cancel-read trampoline: {e}"),
-                    ))
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon stream.cancel-read trampoline: {e}"
+                    )))
                 })?;
                 Ok(alloc::vec![Value::I32(pack_stream_result(
                     0,
@@ -502,8 +472,7 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let raw = read_stream_handle_arg(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let raw = read_stream_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let reg = registry.try_lock().ok_or_else(|| {
@@ -514,9 +483,9 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 reg.streams.cancel(raw).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon stream.cancel-write trampoline: {e}"),
-                    ))
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon stream.cancel-write trampoline: {e}"
+                    )))
                 })?;
                 Ok(alloc::vec![Value::I32(pack_stream_result(
                     0,
@@ -545,8 +514,7 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let raw = read_stream_handle_arg(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let raw = read_stream_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -557,9 +525,9 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 reg.streams.drop_end(raw, true).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon stream.drop-readable trampoline: {e}"),
-                    ))
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon stream.drop-readable trampoline: {e}"
+                    )))
                 })?;
                 Ok(Vec::new())
             },
@@ -585,8 +553,7 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let raw = read_stream_handle_arg(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let raw = read_stream_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -597,9 +564,9 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 reg.streams.drop_end(raw, false).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon stream.drop-writable trampoline: {e}"),
-                    ))
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon stream.drop-writable trampoline: {e}"
+                    )))
                 })?;
                 Ok(Vec::new())
             },

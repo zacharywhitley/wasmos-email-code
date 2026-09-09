@@ -31,8 +31,8 @@ use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use wasmcm_ir::{
-    Alias, Component, DefValType, ExternType, InstanceTypeDecl, Origin, SortTag, TypeDef,
-    TypeIdx, ValType,
+    Alias, Component, DefValType, ExternType, InstanceTypeDecl, Origin, SortTag, TypeDef, TypeIdx,
+    ValType,
 };
 
 /// Look up the [`TypeDef`] at a component-level [`TypeIdx`].
@@ -96,10 +96,7 @@ pub(crate) fn resolve_type_def(component: &Component, ty: TypeIdx) -> Option<&Ty
 ///
 /// Depth-bounded at 16 hops for cycle safety, matching
 /// [`resolve_type_def_through_aliases_inner`].
-pub(crate) fn resolve_type_def_alias_ref(
-    component: &Component,
-    ty: TypeIdx,
-) -> Option<&TypeDef> {
+pub(crate) fn resolve_type_def_alias_ref(component: &Component, ty: TypeIdx) -> Option<&TypeDef> {
     resolve_type_def_alias_ref_inner(component, ty, 0)
 }
 
@@ -121,11 +118,7 @@ pub(crate) fn resolve_type_def_alias_ref_inner(
                     sort: wasmcm_ir::OuterSortTag::Type,
                     count: 0,
                     index,
-                } => resolve_type_def_alias_ref_inner(
-                    component,
-                    TypeIdx(*index),
-                    depth + 1,
-                ),
+                } => resolve_type_def_alias_ref_inner(component, TypeIdx(*index), depth + 1),
                 // Outer count>=1 and InstanceExport are intentionally
                 // not walked here — see the doc-comment on
                 // [`resolve_type_def_alias_ref`] for the cross-scope
@@ -229,11 +222,7 @@ pub(crate) fn resolve_type_def_through_aliases_inner(
                     // haven't wired for cross-component alias chasing.
                     count: 0,
                     index,
-                } => resolve_type_def_through_aliases_inner(
-                    component,
-                    TypeIdx(*index),
-                    depth + 1,
-                ),
+                } => resolve_type_def_through_aliases_inner(component, TypeIdx(*index), depth + 1),
                 Alias::InstanceExport {
                     sort: SortTag::Type,
                     instance,
@@ -267,7 +256,10 @@ pub(crate) fn resolve_type_def_through_aliases_inner(
                     // without an outer preimage).
                     let mut visited: BTreeSet<(u32, wasmcm_ir::StringId)> = BTreeSet::new();
                     if let Some(td) = project_instance_body_type_export_inlined(
-                        component, *instance, *name, &mut visited,
+                        component,
+                        *instance,
+                        *name,
+                        &mut visited,
                     ) {
                         return Some(td);
                     }
@@ -577,11 +569,7 @@ pub(crate) fn project_instance_body_type_export_inlined_inner(
                         // `source_local`. See the doc-comment on
                         // [`resolve_outer_type_for_local_scope`] for
                         // the DuckLink surface this closes.
-                        resolve_outer_type_for_local_scope(
-                            component,
-                            TypeIdx(*index),
-                            visited,
-                        ),
+                        resolve_outer_type_for_local_scope(component, TypeIdx(*index), visited),
                         Some(TypeIdx(*index)),
                     ),
                     Alias::Outer {
@@ -612,7 +600,9 @@ pub(crate) fn project_instance_body_type_export_inlined_inner(
                         // preimage on top when the outer component
                         // projects THIS export by name.
                         source_local_to_outer.push(
-                            source_local_to_outer.get(target.0 as usize).and_then(|o| *o),
+                            source_local_to_outer
+                                .get(target.0 as usize)
+                                .and_then(|o| *o),
                         );
                     }
                     wasmcm_ir::TypeBound::SubResource => {
@@ -705,8 +695,7 @@ pub(crate) fn project_instance_body_type_export_inlined_inner(
             }
             wanted_body = match bound {
                 wasmcm_ir::TypeBound::Eq(target) => {
-                    if let Some(Some(outer_preimage)) =
-                        source_local_to_outer.get(target.0 as usize)
+                    if let Some(Some(outer_preimage)) = source_local_to_outer.get(target.0 as usize)
                     {
                         // Alias to an outer TypeIdx. First try the
                         // borrow-returning alias chase (Outer-count-0
@@ -716,9 +705,7 @@ pub(crate) fn project_instance_body_type_export_inlined_inner(
                         // full projection so the returned body chases
                         // all the way through nested re-exports to a
                         // scope-safe body.
-                        if let Some(td) =
-                            resolve_type_def_alias_ref(component, *outer_preimage)
-                        {
+                        if let Some(td) = resolve_type_def_alias_ref(component, *outer_preimage) {
                             return Some(td.clone());
                         }
                         if let Some(resolved) =
@@ -731,14 +718,12 @@ pub(crate) fn project_instance_body_type_export_inlined_inner(
                                     name: inner_name,
                                 }) = component.aliases.get(k as usize)
                                 {
-                                    if let Some(td) =
-                                        project_instance_body_type_export_inlined(
-                                            component,
-                                            *inner_instance,
-                                            *inner_name,
-                                            visited,
-                                        )
-                                    {
+                                    if let Some(td) = project_instance_body_type_export_inlined(
+                                        component,
+                                        *inner_instance,
+                                        *inner_name,
+                                        visited,
+                                    ) {
                                         return Some(td);
                                     }
                                 }
@@ -981,9 +966,9 @@ pub(crate) fn resolve_outer_type_for_local_scope(
                 name,
             }) = component.aliases.get(k as usize)
             {
-                if let Some(td) = project_instance_body_type_export_inlined(
-                    component, *instance, *name, visited,
-                ) {
+                if let Some(td) =
+                    project_instance_body_type_export_inlined(component, *instance, *name, visited)
+                {
                     return Some(td);
                 }
                 // Projection refused (an inner Ref had no outer
@@ -1124,13 +1109,7 @@ pub(crate) fn rewrite_def_val_source_local_to_outer(
     let rewrite = |vt: &ValType,
                    visited: &mut BTreeSet<(u32, wasmcm_ir::StringId)>|
      -> Option<ValType> {
-        inline_source_local_ref_in_val(
-            component,
-            source_local,
-            source_local_to_outer,
-            vt,
-            visited,
-        )
+        inline_source_local_ref_in_val(component, source_local, source_local_to_outer, vt, visited)
     };
     match def {
         // Prim / bare cases pass through — no inner Refs to rewrite.

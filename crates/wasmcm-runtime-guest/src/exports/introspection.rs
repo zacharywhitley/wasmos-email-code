@@ -12,10 +12,7 @@
 //! — one source of truth shared with the native `wasmcm inspect --wit
 //! --format=json` CLI and the standalone `wasmcm-tools-guest` component.
 
-#![allow(
-    clippy::cast_ptr_alignment,
-    clippy::cast_possible_truncation,
-)]
+#![allow(clippy::cast_ptr_alignment, clippy::cast_possible_truncation)]
 
 use alloc::vec::Vec;
 
@@ -23,7 +20,6 @@ use crate::host_imports as h;
 use crate::runtime_state::with_state;
 
 use super::entry_points::write_err;
-
 
 /// Number of exports bound on the instance handle. Returns `0` for a
 /// bogus handle. Useful for the Endive smoke test to assert that a
@@ -269,12 +265,13 @@ pub extern "C" fn wasmcm_instance_verify_world(
     // ADR-015 INV-5: with_state RefCell-checks re-entrancy internally;
     // `compare_world` borrows the `&Component` for the duration of a
     // single call — no re-entrancy through the guest during that span.
-    let (found, issues) = with_state(|state| {
-        match state.instance_component(InstanceHandleGuest(instance_handle)) {
-            Some(component) => (true, compare_world(&resolve, world_id, component)),
-            None => (false, Vec::new()),
-        }
-    });
+    let (found, issues) =
+        with_state(
+            |state| match state.instance_component(InstanceHandleGuest(instance_handle)) {
+                Some(component) => (true, compare_world(&resolve, world_id, component)),
+                None => (false, Vec::new()),
+            },
+        );
     if !found {
         write_err(
             out_err_ptr,

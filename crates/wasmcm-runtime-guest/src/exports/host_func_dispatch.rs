@@ -19,7 +19,7 @@
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
     clippy::cast_lossless,
-    clippy::match_same_arms,
+    clippy::match_same_arms
 )]
 
 use alloc::string::String;
@@ -30,7 +30,6 @@ use crate::host_func_registry;
 use crate::host_imports as h;
 
 use super::entry_points::write_err;
-
 
 /// Dispatch a host-invoked call for a `create_host_func`-synthesised
 /// handle. Called by the host adapter's synthetic-func trampoline when
@@ -143,10 +142,7 @@ pub extern "C" fn wasmcm_dispatch_host_func(
 /// [`crate::host_engine::HostEngineWasm::call`]) into a
 /// [`wasmcm_host_api::Value`] list. Same 24-byte stride layout as the
 /// call/host_call frames.
-fn decode_value_frame(
-    ptr: u32,
-    len: u32,
-) -> Result<Vec<wasmcm_host_api::Value>, &'static str> {
+fn decode_value_frame(ptr: u32, len: u32) -> Result<Vec<wasmcm_host_api::Value>, &'static str> {
     if len == 0 {
         return Ok(Vec::new());
     }
@@ -156,7 +152,8 @@ fn decode_value_frame(
     // SAFETY: caller warrants the range.
     let base = ptr as *const u8;
     let count = unsafe { core::ptr::read_unaligned(base.cast::<u32>()) };
-    let expected = 4u32.checked_add(count.checked_mul(24).ok_or("value frame overflow")?)
+    let expected = 4u32
+        .checked_add(count.checked_mul(24).ok_or("value frame overflow")?)
         .ok_or("value frame overflow")?;
     if len < expected {
         return Err("value frame shorter than declared count implies");
@@ -226,9 +223,7 @@ pub(super) fn err_of_engine(e: &wasmcm_host_api::Error) -> (u32, String, u32) {
         wasmcm_host_api::Error::Compile(s) => (h::HOST_ERR_COMPILE, s.clone(), 0),
         wasmcm_host_api::Error::Trap(code) => {
             let (sub, msg) = match code {
-                wasmcm_host_api::TrapCode::Unreachable => {
-                    (h::HOST_TRAP_UNREACHABLE, String::new())
-                }
+                wasmcm_host_api::TrapCode::Unreachable => (h::HOST_TRAP_UNREACHABLE, String::new()),
                 wasmcm_host_api::TrapCode::MemoryOutOfBounds => {
                     (h::HOST_TRAP_MEMORY_OUT_OF_BOUNDS, String::new())
                 }
@@ -256,19 +251,13 @@ pub(super) fn err_of_engine(e: &wasmcm_host_api::Error) -> (u32, String, u32) {
                 wasmcm_host_api::TrapCode::StackOverflow => {
                     (h::HOST_TRAP_STACK_OVERFLOW, String::new())
                 }
-                wasmcm_host_api::TrapCode::Interrupted => {
-                    (h::HOST_TRAP_INTERRUPTED, String::new())
-                }
+                wasmcm_host_api::TrapCode::Interrupted => (h::HOST_TRAP_INTERRUPTED, String::new()),
                 wasmcm_host_api::TrapCode::Other(s) => (h::HOST_TRAP_OTHER, s.clone()),
             };
             (h::HOST_ERR_TRAP, msg, sub)
         }
-        wasmcm_host_api::Error::UnsupportedFeature(s) => {
-            (h::HOST_ERR_UNSUPPORTED, s.clone(), 0)
-        }
-        wasmcm_host_api::Error::InvalidHandle => {
-            (h::HOST_ERR_INVALID_HANDLE, String::new(), 0)
-        }
+        wasmcm_host_api::Error::UnsupportedFeature(s) => (h::HOST_ERR_UNSUPPORTED, s.clone(), 0),
+        wasmcm_host_api::Error::InvalidHandle => (h::HOST_ERR_INVALID_HANDLE, String::new(), 0),
         wasmcm_host_api::Error::Io(s) => (h::HOST_ERR_IO, s.clone(), 0),
     }
 }

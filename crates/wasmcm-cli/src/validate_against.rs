@@ -200,10 +200,22 @@ mod tests {
         let raw = "package wasi:io not found among known packages";
         let hint = missing_deps_hint(&path, raw).expect("hint should fire");
         assert!(hint.contains("deps/"), "hint missing deps/ layout: {hint}");
-        assert!(hint.contains("wasi:io/poll"), "hint missing use clause: {hint}");
-        assert!(hint.contains("wasi:clocks/wall-clock"), "hint missing use clause: {hint}");
-        assert!(hint.contains("deps/wasi-io/"), "hint missing dep dir: {hint}");
-        assert!(hint.contains("deps/wasi-clocks/"), "hint missing dep dir: {hint}");
+        assert!(
+            hint.contains("wasi:io/poll"),
+            "hint missing use clause: {hint}"
+        );
+        assert!(
+            hint.contains("wasi:clocks/wall-clock"),
+            "hint missing use clause: {hint}"
+        );
+        assert!(
+            hint.contains("deps/wasi-io/"),
+            "hint missing dep dir: {hint}"
+        );
+        assert!(
+            hint.contains("deps/wasi-clocks/"),
+            "hint missing dep dir: {hint}"
+        );
     }
 
     #[test]

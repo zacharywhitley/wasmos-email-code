@@ -277,8 +277,9 @@ fn canon_lower_memory_only_opts_string_result_still_deferred_at_call_time() {
     c.types.push(func_ty);
     c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
 
-    let option_string_ty =
-        TypeDef::Defined(DefValType::Option(Box::new(ValType::Prim(PrimValType::String))));
+    let option_string_ty = TypeDef::Defined(DefValType::Option(Box::new(ValType::Prim(
+        PrimValType::String,
+    ))));
     c.types.push(option_string_ty);
     c.types_by_idx.push(ResolvedRef::new(Origin::Definition(1)));
 
@@ -361,9 +362,8 @@ fn canon_lower_memory_only_opts_string_result_still_deferred_at_call_time() {
     let engine = MockEngine::new();
     register_scratch_memory_module(&engine);
     let mut rt = Runtime::new(engine);
-    let dispatch: HostCallbackDispatch = Arc::new(|_func_idx, _args| {
-        Ok(vec![ComponentValue::Option(None)])
-    });
+    let dispatch: HostCallbackDispatch =
+        Arc::new(|_func_idx, _args| Ok(vec![ComponentValue::Option(None)]));
     let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
     imports.insert(
         provider.clone(),

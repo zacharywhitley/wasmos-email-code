@@ -272,7 +272,10 @@ mod repro_codec {
             }
             Value::Record(fields) => {
                 write_u32_le(buf, TAG_RECORD);
-                write_u32_le(buf, u32::try_from(fields.len()).expect("record len fits u32"));
+                write_u32_le(
+                    buf,
+                    u32::try_from(fields.len()).expect("record len fits u32"),
+                );
                 for (name, value) in fields {
                     write_string(buf, name);
                     encode_value(buf, value);
@@ -331,7 +334,10 @@ mod repro_codec {
         }
         let mut buf = Vec::with_capacity(256);
         write_u32_le(&mut buf, 0); // total_bytes placeholder
-        write_u32_le(&mut buf, u32::try_from(values.len()).expect("count fits u32"));
+        write_u32_le(
+            &mut buf,
+            u32::try_from(values.len()).expect("count fits u32"),
+        );
         for v in values {
             encode_value(&mut buf, v);
         }

@@ -81,10 +81,7 @@ use wasmcm_runtime::{
 
 fn scratch_memory_and_realloc(
     rt: &mut Runtime<MockEngine>,
-) -> (
-    wasmcm_host_api::MemoryHandle,
-    wasmcm_host_api::FuncHandle,
-) {
+) -> (wasmcm_host_api::MemoryHandle, wasmcm_host_api::FuncHandle) {
     use wasmcm_adapter_mock::ModuleDescriptor;
     let bump: Arc<Mutex<u32>> = Arc::new(Mutex::new(16));
     let bump_cb = Arc::clone(&bump);
@@ -356,10 +353,7 @@ fn r4n_list_borrow_plan_used_counter_bumps() {
         Value::I32(x) => {
             #[allow(clippy::cast_sign_loss)]
             {
-                assert_eq!(
-                    x as u32, expected_sum,
-                    "checksum matches fixture handles"
-                );
+                assert_eq!(x as u32, expected_sum, "checksum matches fixture handles");
             }
         }
         other => panic!("expected I32 checksum, got {other:?}"),

@@ -16,8 +16,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use wasmcm_canonical::{
-    align_up, discriminant_size, size_of_flags, variant_payload_offset, CanonError,
-    ComponentValue, CoreFlatType, CoreValue, FieldLayout, StringEncoding, UTF16_TAG,
+    align_up, discriminant_size, size_of_flags, variant_payload_offset, CanonError, ComponentValue,
+    CoreFlatType, CoreValue, FieldLayout, StringEncoding, UTF16_TAG,
 };
 use wasmcm_host_api::{FuncHandle, HostEngine, MemoryHandle, Value};
 use wasmcm_ir::{Component, DefValType, PrimValType, TypeDef, ValType, VariantCase};
@@ -27,15 +27,13 @@ use crate::RuntimeError;
 use super::guards::resolve_local_or_outer;
 use super::holdout3_memfree::flatten_vt_local;
 use super::layout_local::{
-    align_of_vt_local, def_kind_str, label_of, resolve_resource_id_local,
-    size_of_vt_local, variant_case_flats_local, variant_payload_layouts_local,
+    align_of_vt_local, def_kind_str, label_of, resolve_resource_id_local, size_of_vt_local,
+    variant_case_flats_local, variant_payload_layouts_local,
 };
 use super::{
-    decode_string, encode_string, handle_slot_i32, pair_i32, resolve_labels,
-    scalar_lower, type_mismatch, unsupported_overflow, variant_case_index,
-    ResourceCtx, WireKind,
+    decode_string, encode_string, handle_slot_i32, pair_i32, resolve_labels, scalar_lower,
+    type_mismatch, unsupported_overflow, variant_case_index, ResourceCtx, WireKind,
 };
-
 
 /// `&dyn HostEngine`-flavoured mirror of [`call_realloc`].
 ///
@@ -56,11 +54,10 @@ pub(crate) fn call_realloc_dyn(
         Value::I32(align as i32),
         Value::I32(size as i32),
     ];
-    let out = engine
-        .call(realloc, &args)
-        .map_err(RuntimeError::Engine)?;
+    let out = engine.call(realloc, &args).map_err(RuntimeError::Engine)?;
     match out.as_slice() {
-        [Value::I32(p)] => {
+        [Value::I32(p)] =>
+        {
             #[allow(clippy::cast_sign_loss)]
             Ok(*p as u32)
         }
@@ -120,10 +117,14 @@ pub(crate) fn load_value_at_dyn(
     if let ValType::Prim(p) = vt {
         return load_prim_at_dyn(engine, component, *p, memory, offset, encoding);
     }
-    let td = resolve_local_or_outer(component, local_types, match vt {
-        ValType::Ref(idx) => *idx,
-        ValType::Prim(_) => unreachable!("Prim handled above"),
-    })?;
+    let td = resolve_local_or_outer(
+        component,
+        local_types,
+        match vt {
+            ValType::Ref(idx) => *idx,
+            ValType::Prim(_) => unreachable!("Prim handled above"),
+        },
+    )?;
     let dvt = match td.as_ref() {
         TypeDef::Defined(dvt) => dvt,
         other => {
@@ -144,7 +145,13 @@ pub(crate) fn load_value_at_dyn(
                 let field_size = size_of_vt_local(component, local_types, &f.ty)?;
                 cursor = align_up(cursor, field_align);
                 let val = load_value_at_dyn(
-                    engine, component, local_types, &f.ty, memory, cursor, encoding,
+                    engine,
+                    component,
+                    local_types,
+                    &f.ty,
+                    memory,
+                    cursor,
+                    encoding,
                     resources,
                 )?;
                 cursor = cursor.saturating_add(field_size);
@@ -160,7 +167,14 @@ pub(crate) fn load_value_at_dyn(
                 let elem_size = size_of_vt_local(component, local_types, elem)?;
                 cursor = align_up(cursor, elem_align);
                 let val = load_value_at_dyn(
-                    engine, component, local_types, elem, memory, cursor, encoding, resources,
+                    engine,
+                    component,
+                    local_types,
+                    elem,
+                    memory,
+                    cursor,
+                    encoding,
+                    resources,
                 )?;
                 cursor = cursor.saturating_add(elem_size);
                 out.push(val);
@@ -203,12 +217,26 @@ pub(crate) fn load_value_at_dyn(
             let ptr = u32::from_le_bytes(ptr_b);
             let count = u32::from_le_bytes(cnt_b);
             load_list_dyn(
-                engine, component, local_types, elem_ty, memory, ptr, count, encoding,
+                engine,
+                component,
+                local_types,
+                elem_ty,
+                memory,
+                ptr,
+                count,
+                encoding,
                 resources,
             )
         }
         DefValType::Variant(cases) => load_variant_at_dyn(
-            engine, component, local_types, cases, memory, offset, encoding, resources,
+            engine,
+            component,
+            local_types,
+            cases,
+            memory,
+            offset,
+            encoding,
+            resources,
         ),
         DefValType::Option(inner) => {
             let v = load_option_or_result_variant_at_dyn(
@@ -433,7 +461,14 @@ pub(super) fn load_list_dyn(
             .checked_add(step)
             .ok_or_else(|| unsupported_overflow("list element address"))?;
         out.push(load_value_at_dyn(
-            engine, component, local_types, elem_ty, memory, addr, encoding, resources,
+            engine,
+            component,
+            local_types,
+            elem_ty,
+            memory,
+            addr,
+            encoding,
+            resources,
         )?);
     }
     Ok(ComponentValue::List(out))
@@ -466,12 +501,17 @@ pub(super) fn load_variant_at_dyn(
     let case = &cases[disc as usize];
     let label = label_of(component, case.name)?.to_string();
     let payload_layouts = variant_payload_layouts_local(component, local_types, cases)?;
-    let payload_off = offset
-        .saturating_add(variant_payload_offset(&payload_layouts));
+    let payload_off = offset.saturating_add(variant_payload_offset(&payload_layouts));
     let payload = match &case.ty {
         None => None,
         Some(payload_ty) => Some(alloc::boxed::Box::new(load_value_at_dyn(
-            engine, component, local_types, payload_ty, memory, payload_off, encoding,
+            engine,
+            component,
+            local_types,
+            payload_ty,
+            memory,
+            payload_off,
+            encoding,
             resources,
         )?)),
     };
@@ -517,12 +557,18 @@ pub(super) fn load_option_or_result_variant_at_dyn(
             .transpose()
         })
         .collect::<Result<_, _>>()?;
-    let payload_off = offset
-        .saturating_add(variant_payload_offset(&payload_layouts_owned));
+    let payload_off = offset.saturating_add(variant_payload_offset(&payload_layouts_owned));
     let payload = match payload_ty {
         None => None,
         Some(pt) => Some(alloc::boxed::Box::new(load_value_at_dyn(
-            engine, component, local_types, pt, memory, payload_off, encoding, resources,
+            engine,
+            component,
+            local_types,
+            pt,
+            memory,
+            payload_off,
+            encoding,
+            resources,
         )?)),
     };
     Ok(ComponentValue::Variant {
@@ -584,10 +630,14 @@ pub(crate) fn store_value_at_dyn(
     if let ValType::Prim(p) = vt {
         return store_prim_at_dyn(engine, *p, value, memory, offset, realloc, encoding);
     }
-    let td = resolve_local_or_outer(component, local_types, match vt {
-        ValType::Ref(idx) => *idx,
-        ValType::Prim(_) => unreachable!("Prim handled above"),
-    })?;
+    let td = resolve_local_or_outer(
+        component,
+        local_types,
+        match vt {
+            ValType::Ref(idx) => *idx,
+            ValType::Prim(_) => unreachable!("Prim handled above"),
+        },
+    )?;
     let dvt = match td.as_ref() {
         TypeDef::Defined(dvt) => dvt,
         other => {
@@ -624,8 +674,16 @@ pub(crate) fn store_value_at_dyn(
                 let field_size = size_of_vt_local(component, local_types, &declared.ty)?;
                 cursor = align_up(cursor, field_align);
                 store_value_at_dyn(
-                    engine, component, local_types, &declared.ty, val, memory, cursor,
-                    realloc, encoding, resources,
+                    engine,
+                    component,
+                    local_types,
+                    &declared.ty,
+                    val,
+                    memory,
+                    cursor,
+                    realloc,
+                    encoding,
+                    resources,
                 )?;
                 cursor = cursor.saturating_add(field_size);
             }
@@ -647,8 +705,16 @@ pub(crate) fn store_value_at_dyn(
                 let elem_size = size_of_vt_local(component, local_types, elem_ty)?;
                 cursor = align_up(cursor, elem_align);
                 store_value_at_dyn(
-                    engine, component, local_types, elem_ty, val, memory, cursor,
-                    realloc, encoding, resources,
+                    engine,
+                    component,
+                    local_types,
+                    elem_ty,
+                    val,
+                    memory,
+                    cursor,
+                    realloc,
+                    encoding,
+                    resources,
                 )?;
                 cursor = cursor.saturating_add(elem_size);
             }
@@ -701,8 +767,7 @@ pub(crate) fn store_value_at_dyn(
                 if !matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
                     return Err(type_mismatch("list", value));
                 }
-                let elem_align =
-                    align_of_vt_local(component, local_types, elem_ty)?;
+                let elem_align = align_of_vt_local(component, local_types, elem_ty)?;
                 #[allow(clippy::cast_possible_truncation)]
                 let count = bytes.len() as u32;
                 // Same Wall-18 realloc-even-empty rule as the slow path
@@ -771,8 +836,16 @@ pub(crate) fn store_value_at_dyn(
                             .checked_add(step)
                             .ok_or_else(|| unsupported_overflow("list element address"))?;
                         store_value_at_dyn(
-                            engine, component, local_types, elem_ty, item, memory, addr,
-                            realloc, encoding, resources,
+                            engine,
+                            component,
+                            local_types,
+                            elem_ty,
+                            item,
+                            memory,
+                            addr,
+                            realloc,
+                            encoding,
+                            resources,
                         )?;
                     }
                 }
@@ -786,8 +859,16 @@ pub(crate) fn store_value_at_dyn(
             Ok(())
         }
         DefValType::Variant(cases) => store_variant_at_dyn(
-            engine, component, local_types, cases, value, memory, offset, realloc,
-            encoding, resources,
+            engine,
+            component,
+            local_types,
+            cases,
+            value,
+            memory,
+            offset,
+            realloc,
+            encoding,
+            resources,
         ),
         DefValType::Option(inner) => {
             let variant = wasmcm_canonical::option_to_variant(value)?;
@@ -885,8 +966,16 @@ pub(super) fn store_variant_at_dyn(
             })
         })?;
         store_value_at_dyn(
-            engine, component, local_types, payload_ty, payload_val, memory, payload_off,
-            realloc, encoding, resources,
+            engine,
+            component,
+            local_types,
+            payload_ty,
+            payload_val,
+            memory,
+            payload_off,
+            realloc,
+            encoding,
+            resources,
         )?;
     }
     Ok(())
@@ -943,8 +1032,16 @@ pub(super) fn store_option_or_result_variant_dyn(
             })
         })?;
         store_value_at_dyn(
-            engine, component, local_types, pt, payload_val, memory, payload_off,
-            realloc, encoding, resources,
+            engine,
+            component,
+            local_types,
+            pt,
+            payload_val,
+            memory,
+            payload_off,
+            realloc,
+            encoding,
+            resources,
         )?;
     }
     Ok(())
@@ -1101,10 +1198,14 @@ pub(crate) fn lift_flat_component_value_memfull(
             _ => Ok(wasmcm_canonical::flat_lift(p, slice)?),
         };
     }
-    let td = resolve_local_or_outer(component, local_types, match vt {
-        ValType::Ref(idx) => *idx,
-        ValType::Prim(_) => unreachable!("Prim handled above"),
-    })?;
+    let td = resolve_local_or_outer(
+        component,
+        local_types,
+        match vt {
+            ValType::Ref(idx) => *idx,
+            ValType::Prim(_) => unreachable!("Prim handled above"),
+        },
+    )?;
     let dvt = match td.as_ref() {
         TypeDef::Defined(dvt) => dvt,
         other => {
@@ -1133,8 +1234,15 @@ pub(crate) fn lift_flat_component_value_memfull(
             for f in fields {
                 let name = label_of(component, f.name)?.to_string();
                 let v = lift_flat_component_value_memfull(
-                    engine, memory, encoding, component, local_types, &f.ty, slice,
-                    &mut sub_cursor, resources,
+                    engine,
+                    memory,
+                    encoding,
+                    component,
+                    local_types,
+                    &f.ty,
+                    slice,
+                    &mut sub_cursor,
+                    resources,
                 )?;
                 out.push((name, v));
             }
@@ -1145,8 +1253,15 @@ pub(crate) fn lift_flat_component_value_memfull(
             let mut out = Vec::with_capacity(elements.len());
             for elem in elements {
                 let v = lift_flat_component_value_memfull(
-                    engine, memory, encoding, component, local_types, elem, slice,
-                    &mut sub_cursor, resources,
+                    engine,
+                    memory,
+                    encoding,
+                    component,
+                    local_types,
+                    elem,
+                    slice,
+                    &mut sub_cursor,
+                    resources,
                 )?;
                 out.push(v);
             }
@@ -1175,15 +1290,27 @@ pub(crate) fn lift_flat_component_value_memfull(
         DefValType::List(elem_ty) => {
             let (ptr, count) = pair_i32(slice)?;
             load_list_dyn(
-                engine, component, local_types, elem_ty, memory, ptr, count, encoding,
+                engine,
+                component,
+                local_types,
+                elem_ty,
+                memory,
+                ptr,
+                count,
+                encoding,
                 resources,
             )
         }
-        DefValType::Variant(cases) => {
-            lift_flat_variant_memfull(
-                engine, memory, encoding, component, local_types, cases, slice, resources,
-            )
-        }
+        DefValType::Variant(cases) => lift_flat_variant_memfull(
+            engine,
+            memory,
+            encoding,
+            component,
+            local_types,
+            cases,
+            slice,
+            resources,
+        ),
         DefValType::Option(inner) => {
             let some_flat = flatten_vt_local(component, local_types, inner)?;
             let smuggled: core::cell::RefCell<Option<RuntimeError>> =
@@ -1196,8 +1323,15 @@ pub(crate) fn lift_flat_component_value_memfull(
                 |coerced_slots| {
                     let mut c = 0usize;
                     match lift_flat_component_value_memfull(
-                        engine, memory, encoding, component, local_types, inner,
-                        coerced_slots, &mut c, resources,
+                        engine,
+                        memory,
+                        encoding,
+                        component,
+                        local_types,
+                        inner,
+                        coerced_slots,
+                        &mut c,
+                        resources,
                     ) {
                         Ok(v) => Ok(v),
                         Err(e) => {
@@ -1224,10 +1358,8 @@ pub(crate) fn lift_flat_component_value_memfull(
                 None => None,
                 Some(v) => Some(flatten_vt_local(component, local_types, v)?),
             };
-            let cases_for_lift: [(&str, Option<&[CoreFlatType]>); 2] = [
-                ("ok", ok_flat.as_deref()),
-                ("err", err_flat.as_deref()),
-            ];
+            let cases_for_lift: [(&str, Option<&[CoreFlatType]>); 2] =
+                [("ok", ok_flat.as_deref()), ("err", err_flat.as_deref())];
             let smuggled: core::cell::RefCell<Option<RuntimeError>> =
                 core::cell::RefCell::new(None);
             let mut sub_cursor = 0usize;
@@ -1249,8 +1381,15 @@ pub(crate) fn lift_flat_component_value_memfull(
                     };
                     let mut c = 0usize;
                     match lift_flat_component_value_memfull(
-                        engine, memory, encoding, component, local_types, payload_ty,
-                        coerced_slots, &mut c, resources,
+                        engine,
+                        memory,
+                        encoding,
+                        component,
+                        local_types,
+                        payload_ty,
+                        coerced_slots,
+                        &mut c,
+                        resources,
                     ) {
                         Ok(v) => Ok(v),
                         Err(e) => {
@@ -1321,16 +1460,14 @@ pub(super) fn lift_flat_variant_memfull(
         .iter()
         .map(|c| label_of(component, c.name).map(ToString::to_string))
         .collect::<Result<_, _>>()?;
-    let borrowed: Vec<Option<&[CoreFlatType]>> =
-        case_flats.iter().map(|o| o.as_deref()).collect();
+    let borrowed: Vec<Option<&[CoreFlatType]>> = case_flats.iter().map(|o| o.as_deref()).collect();
     let cases_for_lift: Vec<(&str, Option<&[CoreFlatType]>)> = labels
         .iter()
         .zip(borrowed.iter())
         .map(|(l, f)| (l.as_str(), *f))
         .collect();
 
-    let smuggled: core::cell::RefCell<Option<RuntimeError>> =
-        core::cell::RefCell::new(None);
+    let smuggled: core::cell::RefCell<Option<RuntimeError>> = core::cell::RefCell::new(None);
     let mut sub_cursor = 0usize;
     let out = wasmcm_canonical::flat_lift_variant(
         &cases_for_lift,
@@ -1343,8 +1480,15 @@ pub(super) fn lift_flat_variant_memfull(
                 .expect("callback only fires when case has payload");
             let mut c = 0usize;
             match lift_flat_component_value_memfull(
-                engine, memory, encoding, component, local_types, payload_ty,
-                coerced_slots, &mut c, resources,
+                engine,
+                memory,
+                encoding,
+                component,
+                local_types,
+                payload_ty,
+                coerced_slots,
+                &mut c,
+                resources,
             ) {
                 Ok(v) => Ok(v),
                 Err(e) => {
@@ -1410,10 +1554,14 @@ pub(crate) fn lower_flat_component_value_memfull(
             _ => Ok(scalar_lower(vt, value)?),
         };
     }
-    let td = resolve_local_or_outer(component, local_types, match vt {
-        ValType::Ref(idx) => *idx,
-        ValType::Prim(_) => unreachable!("Prim handled above"),
-    })?;
+    let td = resolve_local_or_outer(
+        component,
+        local_types,
+        match vt {
+            ValType::Ref(idx) => *idx,
+            ValType::Prim(_) => unreachable!("Prim handled above"),
+        },
+    )?;
     let dvt = match td.as_ref() {
         TypeDef::Defined(dvt) => dvt,
         other => {
@@ -1425,12 +1573,17 @@ pub(crate) fn lower_flat_component_value_memfull(
     };
     match dvt {
         DefValType::Prim(p) => match p {
-            PrimValType::String => {
-                lower_flat_component_value_memfull(
-                    engine, memory, realloc, encoding, component, local_types,
-                    &ValType::Prim(PrimValType::String), value, resources,
-                )
-            }
+            PrimValType::String => lower_flat_component_value_memfull(
+                engine,
+                memory,
+                realloc,
+                encoding,
+                component,
+                local_types,
+                &ValType::Prim(PrimValType::String),
+                value,
+                resources,
+            ),
             PrimValType::ErrorContext => Err(RuntimeError::Unsupported(
                 "memory-mode lower: `error-context` is deferred (M12a)".into(),
             )),
@@ -1456,8 +1609,15 @@ pub(crate) fn lower_flat_component_value_memfull(
                     }));
                 }
                 let mut sub = lower_flat_component_value_memfull(
-                    engine, memory, realloc, encoding, component, local_types, &declared.ty,
-                    val, resources,
+                    engine,
+                    memory,
+                    realloc,
+                    encoding,
+                    component,
+                    local_types,
+                    &declared.ty,
+                    val,
+                    resources,
                 )?;
                 out.append(&mut sub);
             }
@@ -1476,7 +1636,14 @@ pub(crate) fn lower_flat_component_value_memfull(
             let mut out = Vec::new();
             for (elem_ty, val) in elements.iter().zip(element_values.iter()) {
                 let mut sub = lower_flat_component_value_memfull(
-                    engine, memory, realloc, encoding, component, local_types, elem_ty, val,
+                    engine,
+                    memory,
+                    realloc,
+                    encoding,
+                    component,
+                    local_types,
+                    elem_ty,
+                    val,
                     resources,
                 )?;
                 out.append(&mut sub);
@@ -1499,15 +1666,13 @@ pub(crate) fn lower_flat_component_value_memfull(
                 if !matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
                     return Err(type_mismatch("list", value));
                 }
-                let elem_align =
-                    align_of_vt_local(component, local_types, elem_ty)?;
+                let elem_align = align_of_vt_local(component, local_types, elem_ty)?;
                 #[allow(clippy::cast_possible_truncation)]
                 let count = bytes.len() as u32;
                 let ptr = if count == 0 {
                     0
                 } else {
-                    let ptr =
-                        call_realloc_dyn(engine, realloc, elem_align, count)?;
+                    let ptr = call_realloc_dyn(engine, realloc, elem_align, count)?;
                     engine
                         .memory_write(memory, u64::from(ptr), bytes)
                         .map_err(RuntimeError::Engine)?;
@@ -1556,8 +1721,16 @@ pub(crate) fn lower_flat_component_value_memfull(
                             .checked_add(step)
                             .ok_or_else(|| unsupported_overflow("list element address"))?;
                         store_value_at_dyn(
-                            engine, component, local_types, elem_ty, item, memory, addr,
-                            realloc, encoding, resources,
+                            engine,
+                            component,
+                            local_types,
+                            elem_ty,
+                            item,
+                            memory,
+                            addr,
+                            realloc,
+                            encoding,
+                            resources,
                         )?;
                     }
                 }
@@ -1570,17 +1743,29 @@ pub(crate) fn lower_flat_component_value_memfull(
             ])
         }
         DefValType::Variant(cases) => lower_flat_variant_memfull(
-            engine, memory, realloc, encoding, component, local_types, cases, value,
+            engine,
+            memory,
+            realloc,
+            encoding,
+            component,
+            local_types,
+            cases,
+            value,
             resources,
         ),
         DefValType::Option(inner) => {
             let some_flat = flatten_vt_local(component, local_types, inner)?;
             let mut sub_err: Option<RuntimeError> = None;
-            let out = wasmcm_canonical::flat_lower_option(
-                &some_flat,
-                value,
-                |pv| match lower_flat_component_value_memfull(
-                    engine, memory, realloc, encoding, component, local_types, inner, pv,
+            let out = wasmcm_canonical::flat_lower_option(&some_flat, value, |pv| {
+                match lower_flat_component_value_memfull(
+                    engine,
+                    memory,
+                    realloc,
+                    encoding,
+                    component,
+                    local_types,
+                    inner,
+                    pv,
                     resources,
                 ) {
                     Ok(v) => Ok(v),
@@ -1591,8 +1776,8 @@ pub(crate) fn lower_flat_component_value_memfull(
                             found: "runtime error smuggled",
                         })
                     }
-                },
-            );
+                }
+            });
             if let Some(e) = sub_err {
                 return Err(e);
             }
@@ -1611,10 +1796,8 @@ pub(crate) fn lower_flat_component_value_memfull(
             let cases_for_lower: [(&str, Option<&[CoreFlatType]>); 2] =
                 [("ok", ok_flat.as_deref()), ("err", err_flat.as_deref())];
             let mut sub_err: Option<RuntimeError> = None;
-            let out = wasmcm_canonical::flat_lower_variant(
-                &cases_for_lower,
-                &variant,
-                |case_idx, pv| {
+            let out =
+                wasmcm_canonical::flat_lower_variant(&cases_for_lower, &variant, |case_idx, pv| {
                     let payload_ty = if case_idx == 0 {
                         ok.as_deref().ok_or(CanonError::TypeMismatch {
                             expected: "result ok payload declared",
@@ -1627,8 +1810,15 @@ pub(crate) fn lower_flat_component_value_memfull(
                         })?
                     };
                     match lower_flat_component_value_memfull(
-                        engine, memory, realloc, encoding, component, local_types,
-                        payload_ty, pv, resources,
+                        engine,
+                        memory,
+                        realloc,
+                        encoding,
+                        component,
+                        local_types,
+                        payload_ty,
+                        pv,
+                        resources,
                     ) {
                         Ok(v) => Ok(v),
                         Err(e) => {
@@ -1639,8 +1829,7 @@ pub(crate) fn lower_flat_component_value_memfull(
                             })
                         }
                     }
-                },
-            );
+                });
             if let Some(e) = sub_err {
                 return Err(e);
             }
@@ -1692,8 +1881,7 @@ pub(super) fn lower_flat_variant_memfull(
         .iter()
         .map(|c| label_of(component, c.name).map(ToString::to_string))
         .collect::<Result<_, _>>()?;
-    let borrowed: Vec<Option<&[CoreFlatType]>> =
-        case_flats.iter().map(|o| o.as_deref()).collect();
+    let borrowed: Vec<Option<&[CoreFlatType]>> = case_flats.iter().map(|o| o.as_deref()).collect();
     let cases_for_lower: Vec<(&str, Option<&[CoreFlatType]>)> = labels
         .iter()
         .zip(borrowed.iter())
@@ -1701,29 +1889,32 @@ pub(super) fn lower_flat_variant_memfull(
         .collect();
 
     let mut sub_err: Option<RuntimeError> = None;
-    let out = wasmcm_canonical::flat_lower_variant(
-        &cases_for_lower,
-        value,
-        |case_idx, pv| {
-            let payload_ty = cases[case_idx]
-                .ty
-                .as_ref()
-                .expect("callback only fires when case has payload");
-            match lower_flat_component_value_memfull(
-                engine, memory, realloc, encoding, component, local_types, payload_ty, pv,
-                resources,
-            ) {
-                Ok(v) => Ok(v),
-                Err(e) => {
-                    sub_err = Some(e);
-                    Err(CanonError::TypeMismatch {
-                        expected: "runtime error smuggled",
-                        found: "runtime error smuggled",
-                    })
-                }
+    let out = wasmcm_canonical::flat_lower_variant(&cases_for_lower, value, |case_idx, pv| {
+        let payload_ty = cases[case_idx]
+            .ty
+            .as_ref()
+            .expect("callback only fires when case has payload");
+        match lower_flat_component_value_memfull(
+            engine,
+            memory,
+            realloc,
+            encoding,
+            component,
+            local_types,
+            payload_ty,
+            pv,
+            resources,
+        ) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                sub_err = Some(e);
+                Err(CanonError::TypeMismatch {
+                    expected: "runtime error smuggled",
+                    found: "runtime error smuggled",
+                })
             }
-        },
-    );
+        }
+    });
     if let Some(e) = sub_err {
         return Err(e);
     }

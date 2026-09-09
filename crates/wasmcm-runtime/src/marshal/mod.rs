@@ -50,22 +50,22 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
+#[cfg(test)]
+use crate::SharedResourceRegistry;
+use crate::{CanonResourceRegistry, RuntimeError};
 use wasmcm_canonical::{
     align_up, alignment, alignment_list, alignment_of_enum, alignment_of_flags,
     alignment_of_record, alignment_of_tuple, alignment_of_variant, discriminant_size, flatten,
     flatten_enum, flatten_flags, flatten_list, flatten_record, flatten_tuple, flatten_variant,
     size_of, size_of_enum, size_of_flags, size_of_list, size_of_record, size_of_tuple,
-    size_of_variant, variant_payload_offset, CanonError, ComponentValue, CoreFlatType,
-    CoreValue, FieldLayout, ResourceHandle, StringEncoding, CANON_ABI_MAX_STRING_BYTES, UTF16_TAG,
+    size_of_variant, variant_payload_offset, CanonError, ComponentValue, CoreFlatType, CoreValue,
+    FieldLayout, ResourceHandle, StringEncoding, CANON_ABI_MAX_STRING_BYTES, UTF16_TAG,
 };
 use wasmcm_host_api::{FuncHandle, HostEngine, MemoryHandle, Value};
 use wasmcm_ir::{
     Component, DefValType, PrimValType, RecordField, ResourceId, ResourceType, TypeDef, TypeIdx,
     ValType, VariantCase,
 };
-use crate::{CanonResourceRegistry, RuntimeError};
-#[cfg(test)]
-use crate::SharedResourceRegistry;
 
 // Sibling submodules (extracted from this file across a series of
 // mechanical splits; boundaries follow the `// ---` section headers
@@ -81,9 +81,8 @@ pub(crate) use layout::{align_of_vt, flatten_vt, size_of_vt};
 // Cross-module private helpers layout.rs owns but the residual mod.rs
 // body still consumes (both moved to `pub(super)` at the site).
 use layout::{
-    field_layout_vt, record_field_layouts, resolve_def,
-    result_case_layouts, tuple_element_layouts, variant_case_flats,
-    variant_payload_layouts,
+    field_layout_vt, record_field_layouts, resolve_def, result_case_layouts, tuple_element_layouts,
+    variant_case_flats, variant_payload_layouts,
 };
 mod layout_local;
 pub(crate) use layout_local::{align_of_vt_local, resolve_resource_id_local, size_of_vt_local};
@@ -94,15 +93,15 @@ use layout_local::{
 mod lower_flat;
 pub(crate) use lower_flat::lower_flat_value;
 use lower_flat::{
-    cv_to_host, host_to_cv, resolve_labels, scalar_lower, type_mismatch,
-    unsupported_missing, unsupported_overflow,
+    cv_to_host, host_to_cv, resolve_labels, scalar_lower, type_mismatch, unsupported_missing,
+    unsupported_overflow,
 };
 mod lift_flat;
 pub(crate) use lift_flat::lift_flat_value;
 use lift_flat::{handle_slot_i32, pair_i32};
 mod memory;
-pub(crate) use memory::{load_value_at, store_value_at};
 use memory::{load_list, load_string};
+pub(crate) use memory::{load_value_at, store_value_at};
 mod holdout3_memfree;
 pub(crate) use holdout3_memfree::{
     flatten_vt_local, is_flat_only_type, lift_flat_component_value_memfree,
@@ -110,8 +109,8 @@ pub(crate) use holdout3_memfree::{
 };
 mod holdout3_memfull;
 pub(crate) use holdout3_memfull::{
-    call_realloc_dyn, lift_flat_component_value_memfull, load_string_dyn,
-    load_value_at_dyn, lower_flat_component_value_memfull, store_value_at_dyn,
+    call_realloc_dyn, lift_flat_component_value_memfull, load_string_dyn, load_value_at_dyn,
+    lower_flat_component_value_memfull, store_value_at_dyn,
 };
 
 /// §16.9.3 (M16 wasi:nn wac-plug crossing fix, output-return direction):
@@ -368,10 +367,7 @@ impl ResourceCtx<'_> {
     /// in [`crate::Runtime::synthesize_lift_to_lower_adapter`]. See
     /// the private method's docstring for the full two-hop scoping
     /// story.
-    pub(crate) fn rep_of_handle_across_registry_pub(
-        &self,
-        handle: ResourceHandle,
-    ) -> Option<u64> {
+    pub(crate) fn rep_of_handle_across_registry_pub(&self, handle: ResourceHandle) -> Option<u64> {
         self.rep_of_handle_across_registry(handle)
     }
 
@@ -820,7 +816,6 @@ pub(crate) fn from_host_values(vals: &[Value]) -> Result<Vec<CoreValue>, Runtime
     vals.iter().copied().map(host_to_cv).collect()
 }
 
-
 #[cfg(test)]
 mod wall_12_layout_tests {
     //! Wall 12 (interface-local layout resolution) unit coverage.
@@ -879,9 +874,7 @@ mod wall_12_layout_tests {
                      (got {msg:?})",
                 );
             }
-            other => panic!(
-                "outer-only size_of_vt should be Unsupported; got {other:?}"
-            ),
+            other => panic!("outer-only size_of_vt should be Unsupported; got {other:?}"),
         }
 
         // Local-aware resolver walks the interface's own type space and
@@ -892,9 +885,8 @@ mod wall_12_layout_tests {
              falling back to the outer component's types_by_idx",
         );
         assert_eq!(sz, 4, "u32 is a 4-byte canonical-ABI value");
-        let al = align_of_vt_local(&comp, Some(&local_types), &vt).expect(
-            "align_of_vt_local must mirror the size_of_vt_local resolver",
-        );
+        let al = align_of_vt_local(&comp, Some(&local_types), &vt)
+            .expect("align_of_vt_local must mirror the size_of_vt_local resolver");
         assert_eq!(al, 4, "u32 is 4-byte aligned");
     }
 
@@ -930,14 +922,12 @@ mod wall_12_layout_tests {
             }));
         let resources = crate::InstanceResources {
             registry,
-            imported_drop_observers: alloc::sync::Arc::new(
-                crate::nospin::Mutex::new(alloc::collections::BTreeMap::new()),
-            ),
+            imported_drop_observers: alloc::sync::Arc::new(crate::nospin::Mutex::new(
+                alloc::collections::BTreeMap::new(),
+            )),
             owner: wasmcm_resources::InstanceOwner::new(0),
             type_idx_to_id: alloc::sync::Arc::new(type_idx_to_id_map),
-            types_with_rep_import: alloc::sync::Arc::new(
-                alloc::collections::BTreeSet::new(),
-            ),
+            types_with_rep_import: alloc::sync::Arc::new(alloc::collections::BTreeSet::new()),
         };
         let ctx = ResourceCtx {
             resources: &resources,
@@ -945,11 +935,10 @@ mod wall_12_layout_tests {
         };
         // Target the local abstract slot; the preimage vec directs us
         // to outer TypeIdx(7), which resolves via type_idx_to_id.
-        let id = resolve_resource_id_local(&comp, Some(&local_types), TypeIdx(0), &ctx)
-            .expect(
-                "wall-12 fix: abstract-resource local slot must resolve via \
+        let id = resolve_resource_id_local(&comp, Some(&local_types), TypeIdx(0), &ctx).expect(
+            "wall-12 fix: abstract-resource local slot must resolve via \
                  the outer-preimage vec to the outer's registered ResourceId",
-            );
+        );
         assert_eq!(
             id, outer_res_id,
             "resolve_resource_id_local must return the outer's ResourceId \
@@ -1007,27 +996,25 @@ mod wall_12_layout_tests {
             }));
         let resources = crate::InstanceResources {
             registry,
-            imported_drop_observers: alloc::sync::Arc::new(
-                crate::nospin::Mutex::new(alloc::collections::BTreeMap::new()),
-            ),
+            imported_drop_observers: alloc::sync::Arc::new(crate::nospin::Mutex::new(
+                alloc::collections::BTreeMap::new(),
+            )),
             owner: wasmcm_resources::InstanceOwner::new(0),
             type_idx_to_id: alloc::sync::Arc::new(alloc::collections::BTreeMap::new()),
-            types_with_rep_import: alloc::sync::Arc::new(
-                alloc::collections::BTreeSet::new(),
-            ),
+            types_with_rep_import: alloc::sync::Arc::new(alloc::collections::BTreeSet::new()),
         };
         let ctx = ResourceCtx {
             resources: &resources,
             local_to_outer_res: Some(&local_to_outer),
         };
-        let id = resolve_resource_id_local(&comp, Some(&local_types), TypeIdx(12), &ctx)
-            .expect(
-                "M15.7f: unaliased abstract resource slot must resolve to \
+        let id = resolve_resource_id_local(&comp, Some(&local_types), TypeIdx(12), &ctx).expect(
+            "M15.7f: unaliased abstract resource slot must resolve to \
                  a synthetic imported-scope id (pass-through), not surface \
                  UnknownResourceType",
-            );
+        );
         assert_eq!(
-            id.component_scope, u32::MAX,
+            id.component_scope,
+            u32::MAX,
             "M15.7f: synthesized id must be imported-scope \
              (component_scope == u32::MAX) so the wire pass-through branches fire"
         );
@@ -1076,21 +1063,20 @@ mod marshal_cycle_guard_tests {
     use super::*;
     use alloc::boxed::Box;
     use wasmcm_ir::instances::{Origin, ResolvedRef};
-    use wasmcm_ir::{
-        Component, DefValType, RecordField, TypeDef, TypeIdx, ValType, VariantCase,
-    };
+    use wasmcm_ir::{Component, DefValType, RecordField, TypeDef, TypeIdx, ValType, VariantCase};
 
     fn build_recursive_record_variant() -> Component {
         let mut comp = Component::empty(0);
         let case_name = comp.strings.intern("v");
         let field_name = comp.strings.intern("head");
         // TypeIdx(0): Record { head: Ref(1) }
-        comp.types.push(TypeDef::Defined(DefValType::Record(Box::from([
-            RecordField {
-                name: field_name,
-                ty: ValType::Ref(TypeIdx(1)),
-            },
-        ]))));
+        comp.types
+            .push(TypeDef::Defined(DefValType::Record(Box::from([
+                RecordField {
+                    name: field_name,
+                    ty: ValType::Ref(TypeIdx(1)),
+                },
+            ]))));
         comp.types_by_idx
             .push(ResolvedRef::new(Origin::Definition(0)));
         // TypeIdx(1): Variant { v(Ref(0)) }
@@ -1122,9 +1108,7 @@ mod marshal_cycle_guard_tests {
                     "expected 'recursive value type at TypeIdx' in diagnostic, got {msg:?}"
                 );
             }
-            other => panic!(
-                "cycle-guard: expected RuntimeError::Unsupported; got {other:?}"
-            ),
+            other => panic!("cycle-guard: expected RuntimeError::Unsupported; got {other:?}"),
         }
     }
 
@@ -1159,27 +1143,28 @@ mod marshal_cycle_guard_tests {
         let name_a = comp.strings.intern("a");
         let name_b = comp.strings.intern("b");
         // TypeIdx(0): Record { a: Ref(1), b: Ref(1) }
-        comp.types.push(TypeDef::Defined(DefValType::Record(Box::from([
-            RecordField {
-                name: name_a,
-                ty: ValType::Ref(TypeIdx(1)),
-            },
-            RecordField {
-                name: name_b,
-                ty: ValType::Ref(TypeIdx(1)),
-            },
-        ]))));
+        comp.types
+            .push(TypeDef::Defined(DefValType::Record(Box::from([
+                RecordField {
+                    name: name_a,
+                    ty: ValType::Ref(TypeIdx(1)),
+                },
+                RecordField {
+                    name: name_b,
+                    ty: ValType::Ref(TypeIdx(1)),
+                },
+            ]))));
         comp.types_by_idx
             .push(ResolvedRef::new(Origin::Definition(0)));
         // TypeIdx(1): u32 leaf.
-        comp.types
-            .push(TypeDef::Defined(DefValType::Prim(wasmcm_ir::PrimValType::U32)));
+        comp.types.push(TypeDef::Defined(DefValType::Prim(
+            wasmcm_ir::PrimValType::U32,
+        )));
         comp.types_by_idx
             .push(ResolvedRef::new(Origin::Definition(1)));
         let vt = ValType::Ref(TypeIdx(0));
-        let flat = flatten_vt_local(&comp, None, &vt).expect(
-            "cycle-guard: sibling-branch shares of the same leaf must flatten cleanly",
-        );
+        let flat = flatten_vt_local(&comp, None, &vt)
+            .expect("cycle-guard: sibling-branch shares of the same leaf must flatten cleanly");
         assert_eq!(flat.len(), 2, "record {{ u32, u32 }} flattens to 2 slots");
     }
 
@@ -1205,9 +1190,7 @@ mod marshal_cycle_guard_tests {
                     "{entry}: expected 'recursive value type at TypeIdx' in diagnostic, got {msg:?}"
                 );
             }
-            other => panic!(
-                "{entry}: expected RuntimeError::Unsupported; got {other:?}"
-            ),
+            other => panic!("{entry}: expected RuntimeError::Unsupported; got {other:?}"),
         }
     }
 
@@ -1264,20 +1247,22 @@ mod marshal_cycle_guard_tests {
         let mut comp = Component::empty(0);
         let name_a = comp.strings.intern("a");
         let name_b = comp.strings.intern("b");
-        comp.types.push(TypeDef::Defined(DefValType::Record(Box::from([
-            RecordField {
-                name: name_a,
-                ty: ValType::Ref(TypeIdx(1)),
-            },
-            RecordField {
-                name: name_b,
-                ty: ValType::Ref(TypeIdx(1)),
-            },
-        ]))));
+        comp.types
+            .push(TypeDef::Defined(DefValType::Record(Box::from([
+                RecordField {
+                    name: name_a,
+                    ty: ValType::Ref(TypeIdx(1)),
+                },
+                RecordField {
+                    name: name_b,
+                    ty: ValType::Ref(TypeIdx(1)),
+                },
+            ]))));
         comp.types_by_idx
             .push(ResolvedRef::new(Origin::Definition(0)));
-        comp.types
-            .push(TypeDef::Defined(DefValType::Prim(wasmcm_ir::PrimValType::U32)));
+        comp.types.push(TypeDef::Defined(DefValType::Prim(
+            wasmcm_ir::PrimValType::U32,
+        )));
         comp.types_by_idx
             .push(ResolvedRef::new(Origin::Definition(1)));
         let vt = ValType::Ref(TypeIdx(0));
@@ -1285,9 +1270,8 @@ mod marshal_cycle_guard_tests {
             "layout guard: sibling-branch shares of the same leaf must not \
              trip the cycle guard",
         );
-        let align = align_of_vt(&comp, &vt).expect(
-            "layout guard: align of the diamond record must resolve cleanly",
-        );
+        let align = align_of_vt(&comp, &vt)
+            .expect("layout guard: align of the diamond record must resolve cleanly");
         assert_eq!(size, 8, "record {{ u32, u32 }} occupies 8 bytes");
         assert_eq!(align, 4, "record {{ u32, u32 }} aligns to 4 bytes");
     }

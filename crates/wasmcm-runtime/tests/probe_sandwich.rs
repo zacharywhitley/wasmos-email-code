@@ -87,7 +87,7 @@ fn sandwich_component_instantiate_and_call_elapsed() {
             provider_id: HostProviderId(1),
             num_funcs: 3,
             dispatch: dispatch_prims,
-        memory: None,
+            memory: None,
         },
     );
     imports.insert(
@@ -96,7 +96,7 @@ fn sandwich_component_instantiate_and_call_elapsed() {
             provider_id: HostProviderId(2),
             num_funcs: 0,
             dispatch: dispatch_poll,
-        memory: None,
+            memory: None,
         },
     );
 

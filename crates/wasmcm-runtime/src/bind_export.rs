@@ -27,19 +27,18 @@ use alloc::vec::Vec;
 use wasmcm_adapter_gen::generate_lift_adapter;
 use wasmcm_host_api::{ExternBinding, ExternImport, FuncHandle, HostEngine, ImportKey};
 use wasmcm_ir::{
-    Alias, Canon, CanonOpts, Component, ExternType, FuncType, Origin, SortIdx, SortTag,
-    TypeDef, TypeIdx,
+    Alias, Canon, CanonOpts, Component, ExternType, FuncType, Origin, SortIdx, SortTag, TypeDef,
+    TypeIdx,
 };
 
 use crate::{
     detect_wasi_reactor_start_shim, export_ascribed_func_type, fingerprint_func_type,
     func_signature_needs_memory, gen_error_reason, plan, resolve_instance_ordinal_to_nested_idx,
     resolve_instance_ordinal_to_nested_path, resolve_interface_func_slot, resolve_type_def,
-    resolve_type_def_alias_ref, shim_ascribed_func_type, string_encoding_tag,
-    AdapterCacheEntry, AdapterCacheKey, AdapterDirection, AdapterPolicy,
-    ComponentTypeResolver, DelegateBinding, ExportBinding, ExportBindingKind,
-    GeneratedAdapter, ImportedFuncBinding, InstanceExportBinding, LocalBinding,
-    NestedInstancePath, OuterCtx, RefImportSource, ResolvedCanonOpts, Runtime,
+    resolve_type_def_alias_ref, shim_ascribed_func_type, string_encoding_tag, AdapterCacheEntry,
+    AdapterCacheKey, AdapterDirection, AdapterPolicy, ComponentTypeResolver, DelegateBinding,
+    ExportBinding, ExportBindingKind, GeneratedAdapter, ImportedFuncBinding, InstanceExportBinding,
+    LocalBinding, NestedInstancePath, OuterCtx, RefImportSource, ResolvedCanonOpts, Runtime,
     RuntimeCoreInstance, RuntimeError, RuntimeInstance, SignatureCache,
 };
 

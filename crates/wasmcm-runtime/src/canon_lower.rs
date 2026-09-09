@@ -32,42 +32,37 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use wasmcm_host_api::{
-    engine::HostFuncCallback, ExternBinding, ExternImport, FuncHandle, HostEngine,
-    ImportKey, Value,
+    engine::HostFuncCallback, ExternBinding, ExternImport, FuncHandle, HostEngine, ImportKey, Value,
 };
 use wasmcm_ir::{
-    Alias, Canon, CanonOpts, Component, ComponentInstance, CoreFuncIdx, CoreInstance,
-    ExternType, FuncType, Origin, PrimValType, ResourceId, ResourceType, SortIdx,
-    SortTag, TypeDef, TypeIdx, ValType,
+    Alias, Canon, CanonOpts, Component, ComponentInstance, CoreFuncIdx, CoreInstance, ExternType,
+    FuncType, Origin, PrimValType, ResourceId, ResourceType, SortIdx, SortTag, TypeDef, TypeIdx,
+    ValType,
 };
 
 use crate::{
     any_shape_needs_memory, build_resource_id_index, component_func_ty_to_core,
-    component_value_to_scalar, context_valtype_to_host, core_valtype_of,
-    export_ascribed_func_type, extern_binding_from_source, extract_iface_func_names,
-    feature_label, fingerprint_func_type, func_params_need_realloc,
-    func_signature_needs_memory, gen_error_reason, is_scalar_prim,
-    marshal, nospin, pack_stream_result, parse_core_module_imports, plan,
-    read_future_handle_arg, read_future_read_write_args, read_handle_arg,
-    read_handle_u32_arg, read_ptr_len_args, read_rep_arg, read_stream_handle_arg,
-    read_stream_read_write_args, read_waitable_join_args, read_waitable_set_handle_arg,
-    read_waitable_set_mem_args, rep_value_to_core, resolve_component_arg_source,
-    resolve_instance_ordinal_to_nested_idx, resolve_instance_ordinal_to_nested_path,
-    resolve_interface_func_slot, resolve_resource_slot, resolve_type_def,
-    resolve_type_def_alias_ref, resource_rep_core_ty, scalar_value_to_component,
-    shim_ascribed_func_type, stream_status, string_encoding_tag, trace_record,
-    val_shape_of, waitable_event,
-    AdapterCacheEntry, AdapterCacheKey, AdapterDirection, AdapterPolicy,
+    component_value_to_scalar, context_valtype_to_host, core_valtype_of, export_ascribed_func_type,
+    extern_binding_from_source, extract_iface_func_names, feature_label, fingerprint_func_type,
+    func_params_need_realloc, func_signature_needs_memory, future_status, gen_error_reason,
+    is_scalar_prim, marshal, nospin, pack_stream_result, parse_core_module_imports, plan,
+    read_future_handle_arg, read_future_read_write_args, read_handle_arg, read_handle_u32_arg,
+    read_ptr_len_args, read_rep_arg, read_stream_handle_arg, read_stream_read_write_args,
+    read_waitable_join_args, read_waitable_set_handle_arg, read_waitable_set_mem_args,
+    rep_value_to_core, resolve_component_arg_source, resolve_instance_ordinal_to_nested_idx,
+    resolve_instance_ordinal_to_nested_path, resolve_interface_func_slot, resolve_resource_slot,
+    resolve_type_def, resolve_type_def_alias_ref, resource_rep_core_ty, scalar_value_to_component,
+    shim_ascribed_func_type, stream_status, string_encoding_tag, trace_record, val_shape_of,
+    waitable_event, AdapterCacheEntry, AdapterCacheKey, AdapterDirection, AdapterPolicy,
     AsyncTaskTable, CanonResourceRegistry, ComponentTypeResolver, DelegateBinding,
-    ErrorContextTable, ExportBinding, ExportBindingKind, FutureTable,
-    GeneratedAdapter, HostCallbackDispatch, HostCallbackMemory, ImportSource,
-    ImportSatisfaction, ImportedFuncBinding, ImportedInstance, InlineCoreInstance,
-    InstanceExportBinding, InstanceResources, LocalBinding, LowerCoreSignature,
-    NestedInstancePath, OuterCtx, ParentInstantiationContext, PreemptClass,
-    RefImportSource, ResolvedCanonOpts, ResourceSlot, Runtime, RuntimeCoreInstance,
-    RuntimeError, RuntimeInstance, SharedResourceRegistry, SignatureCache,
-    StreamReadObs, StreamTable, StreamWriteObs, ValShape, WaitableSetError,
-    WaitableSetTable, future_status,
+    ErrorContextTable, ExportBinding, ExportBindingKind, FutureTable, GeneratedAdapter,
+    HostCallbackDispatch, HostCallbackMemory, ImportSatisfaction, ImportSource,
+    ImportedFuncBinding, ImportedInstance, InlineCoreInstance, InstanceExportBinding,
+    InstanceResources, LocalBinding, LowerCoreSignature, NestedInstancePath, OuterCtx,
+    ParentInstantiationContext, PreemptClass, RefImportSource, ResolvedCanonOpts, ResourceSlot,
+    Runtime, RuntimeCoreInstance, RuntimeError, RuntimeInstance, SharedResourceRegistry,
+    SignatureCache, StreamReadObs, StreamTable, StreamWriteObs, ValShape, WaitableSetError,
+    WaitableSetTable,
 };
 
 impl<E: HostEngine> Runtime<E> {
@@ -289,25 +284,13 @@ impl<E: HostEngine> Runtime<E> {
         // the same canon ordinal twice only pays synthesis once.
         match canon {
             Canon::ResourceNew(target) => {
-                return self.synthesize_resource_new_trampoline(
-                    component,
-                    *target,
-                    resources,
-                );
+                return self.synthesize_resource_new_trampoline(component, *target, resources);
             }
             Canon::ResourceDrop(target) => {
-                return self.synthesize_resource_drop_trampoline(
-                    component,
-                    *target,
-                    resources,
-                );
+                return self.synthesize_resource_drop_trampoline(component, *target, resources);
             }
             Canon::ResourceRep(target) => {
-                return self.synthesize_resource_rep_trampoline(
-                    component,
-                    *target,
-                    resources,
-                );
+                return self.synthesize_resource_rep_trampoline(component, *target, resources);
             }
             // M12a Error-Context: three concrete arms that capture the
             // shared error-context handle table and drive it at
@@ -361,10 +344,16 @@ impl<E: HostEngine> Runtime<E> {
             Canon::WaitableJoin => {
                 return self.synthesize_waitable_join_trampoline(resources);
             }
-            Canon::WaitableSetPoll { cancellable: _, memory: _ } => {
+            Canon::WaitableSetPoll {
+                cancellable: _,
+                memory: _,
+            } => {
                 return self.synthesize_waitable_set_poll_trampoline(resources);
             }
-            Canon::WaitableSetWait { cancellable: _, memory: _ } => {
+            Canon::WaitableSetWait {
+                cancellable: _,
+                memory: _,
+            } => {
                 return self.synthesize_waitable_set_wait_trampoline(resources);
             }
             Canon::WaitableSetDrop => {
@@ -449,17 +438,13 @@ impl<E: HostEngine> Runtime<E> {
             // M12b), or a deferred canon (async / stream / waitables /
             // threads — the remaining async-CM sub-milestones).
             let detail = match canon {
-                Canon::ResourceNew(_)
-                | Canon::ResourceDrop(_)
-                | Canon::ResourceRep(_) => {
+                Canon::ResourceNew(_) | Canon::ResourceDrop(_) | Canon::ResourceRep(_) => {
                     unreachable!("resource-canon arms handled above the let-else")
                 }
                 Canon::ErrorContextNew { .. }
                 | Canon::ErrorContextDebugMessage { .. }
                 | Canon::ErrorContextDrop => {
-                    unreachable!(
-                        "error-context-canon arms handled above the let-else (M12a)"
-                    )
+                    unreachable!("error-context-canon arms handled above the let-else (M12a)")
                 }
                 Canon::FutureNew(_)
                 | Canon::FutureRead { .. }
@@ -497,16 +482,15 @@ impl<E: HostEngine> Runtime<E> {
                 | Canon::ContextSet { .. }
                 | Canon::BackpressureInc
                 | Canon::BackpressureDec => {
-                    unreachable!(
-                        "async-task-canon arms handled above the let-else (M12c)"
-                    )
+                    unreachable!("async-task-canon arms handled above the let-else (M12c)")
                 }
                 Canon::Deferred(d) => alloc::format!(
                     "Canon::Deferred(kind={:?}, feature={:?}) — canon opcodes in the \
                      async/waitables/threads families are recognised by the parser \
                      but their runtime dispatch belongs to a later async-CM \
                      sub-milestone (M12c async-task, M12e waitables + scheduler)",
-                    d.kind, d.feature,
+                    d.kind,
+                    d.feature,
                 ),
                 // Lift is the only remaining executable arm; it produces a
                 // component-space func, not a core-space one, so hitting
@@ -569,28 +553,26 @@ impl<E: HostEngine> Runtime<E> {
         // silently corrupt guest state. Mirrors the memory-only pattern
         // already used by [`Self::synthesize_task_return_trampoline`]
         // for the M12c `canon task.return (memory M)` lift-only site.
-        let opts_derived_memory: Option<HostCallbackMemory> =
-            match (opts.memory, opts.realloc) {
-                (Some(mem_idx), Some(realloc_idx)) => {
-                    let memory = self.resolve_core_mem(component, mem_idx, core_instances)?;
-                    let realloc =
-                        self.resolve_core_func(component, realloc_idx, core_instances)?;
-                    Some(HostCallbackMemory {
-                        memory,
-                        realloc,
-                        string_encoding: opts.string_encoding,
-                    })
-                }
-                (Some(mem_idx), None) => {
-                    let memory = self.resolve_core_mem(component, mem_idx, core_instances)?;
-                    Some(HostCallbackMemory {
-                        memory,
-                        realloc: wasmcm_host_api::FuncHandle::new(0, 0),
-                        string_encoding: opts.string_encoding,
-                    })
-                }
-                _ => None,
-            };
+        let opts_derived_memory: Option<HostCallbackMemory> = match (opts.memory, opts.realloc) {
+            (Some(mem_idx), Some(realloc_idx)) => {
+                let memory = self.resolve_core_mem(component, mem_idx, core_instances)?;
+                let realloc = self.resolve_core_func(component, realloc_idx, core_instances)?;
+                Some(HostCallbackMemory {
+                    memory,
+                    realloc,
+                    string_encoding: opts.string_encoding,
+                })
+            }
+            (Some(mem_idx), None) => {
+                let memory = self.resolve_core_mem(component, mem_idx, core_instances)?;
+                Some(HostCallbackMemory {
+                    memory,
+                    realloc: wasmcm_host_api::FuncHandle::new(0, 0),
+                    string_encoding: opts.string_encoding,
+                })
+            }
+            _ => None,
+        };
         // Walk component.funcs[func] to find the underlying alias.
         let f_entry = component.funcs.get(func.0 as usize).ok_or_else(|| {
             RuntimeError::Unsupported(alloc::format!(
@@ -676,7 +658,8 @@ impl<E: HostEngine> Runtime<E> {
         // outer-canon-lower site since func-typed imports on the
         // canon-lower's outer are declared instance-typed by the
         // shim-component pattern — is kept for symmetry.
-        let (dispatch, num_funcs, memory_ctx, provider_func_names) = match imports.get(&import_name) {
+        let (dispatch, num_funcs, memory_ctx, provider_func_names) = match imports.get(&import_name)
+        {
             Some(RefImportSource::HostCallback {
                 dispatch,
                 num_funcs,
@@ -747,11 +730,7 @@ impl<E: HostEngine> Runtime<E> {
                             expected_func_ty,
                             expected_local_types,
                             expected_local_to_outer,
-                        )) = resolve_interface_func_slot(
-                            component,
-                            iface_ty_idx,
-                            projected_name,
-                        )
+                        )) = resolve_interface_func_slot(component, iface_ty_idx, projected_name)
                         {
                             let local_ref: Option<&[Option<TypeDef>]> =
                                 if expected_local_types.is_empty() {
@@ -759,11 +738,9 @@ impl<E: HostEngine> Runtime<E> {
                                 } else {
                                     Some(&expected_local_types)
                                 };
-                            if let Ok(expected_sig) = component_func_ty_to_core(
-                                component,
-                                local_ref,
-                                &expected_func_ty,
-                            ) {
+                            if let Ok(expected_sig) =
+                                component_func_ty_to_core(component, local_ref, &expected_func_ty)
+                            {
                                 let actual_sig = self.engine.func_type_of(handle);
                                 // Sentinel handling: engines whose
                                 // introspection can't see a core-func's
@@ -794,8 +771,8 @@ impl<E: HostEngine> Runtime<E> {
                                 // is a safe pass-through.  On engines
                                 // that DO introspect, honour the direct
                                 // comparison as before.
-                                let actual_is_unknown = actual_sig.params.is_empty()
-                                    && actual_sig.results.is_empty();
+                                let actual_is_unknown =
+                                    actual_sig.params.is_empty() && actual_sig.results.is_empty();
                                 let any_memmode_param = expected_sig
                                     .param_shapes
                                     .iter()
@@ -850,8 +827,9 @@ impl<E: HostEngine> Runtime<E> {
                                                 return Ok(adapter_handle);
                                             }
                                             Err(adapter_err) => {
-                                                return Err(RuntimeError::Unsupported(alloc::format!(
-                                                    "canon-lower target import \
+                                                return Err(RuntimeError::Unsupported(
+                                                    alloc::format!(
+                                                        "canon-lower target import \
                                                      '{import_name}' is satisfied through a \
                                                      wac-composed shim whose exported handle \
                                                      for '{projected_name}' has core \
@@ -864,9 +842,10 @@ impl<E: HostEngine> Runtime<E> {
                                                      {adapter_err:?}. \
                                                      shim_stored_ft={shim_func_ty:?} \
                                                      shim_local_err={shim_local_err:?}",
-                                                    expected_ty = expected_sig.core_ty,
-                                                    shim_local_err = _shim_local_err,
-                                                )));
+                                                        expected_ty = expected_sig.core_ty,
+                                                        shim_local_err = _shim_local_err,
+                                                    ),
+                                                ));
                                             }
                                         }
                                     }
@@ -997,10 +976,7 @@ impl<E: HostEngine> Runtime<E> {
         let dispatch_func_idx = if provider_func_names.is_empty() {
             func_idx_in_interface
         } else {
-            match provider_func_names
-                .iter()
-                .position(|n| n == projected_name)
-            {
+            match provider_func_names.iter().position(|n| n == projected_name) {
                 Some(idx) => {
                     #[allow(clippy::cast_possible_truncation)]
                     let idx_u32 = idx as u32;

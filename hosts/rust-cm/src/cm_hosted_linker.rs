@@ -58,9 +58,7 @@ use wasmtime::{Caller, Instance};
 ///
 /// Send + Sync so callbacks can be shared across the wasmtime store
 /// clone barrier (per-instance `Runtime` sub-instances).
-pub type ProviderCallback = Arc<
-    dyn Fn(&[u8]) -> Result<Vec<u8>, String> + Send + Sync + 'static,
->;
+pub type ProviderCallback = Arc<dyn Fn(&[u8]) -> Result<Vec<u8>, String> + Send + Sync + 'static>;
 
 /// Registry of `(provider_handle, func_idx) -> ProviderCallback`
 /// mappings. Shared behind `ArcSwap<Vec<Vec<Option<_>>>>` so per-call
@@ -137,12 +135,7 @@ impl CallbackRegistry {
     /// concurrent registrations will retry until they win the swap.
     /// Registration only happens at instantiate time, so contention
     /// is negligible in practice.
-    pub fn register(
-        &self,
-        provider_handle: u32,
-        func_idx: u32,
-        cb: ProviderCallback,
-    ) {
+    pub fn register(&self, provider_handle: u32, func_idx: u32, cb: ProviderCallback) {
         self.inner.rcu(|old| {
             let mut new: Vec<Vec<Option<ProviderCallback>>> = (**old).clone();
             let p = provider_handle as usize;
@@ -404,16 +397,7 @@ pub fn install_host_provider_dispatcher(
 fn raw_extern_dispatcher(
     callbacks: CallbackRegistry,
     scratch: Arc<Mutex<Vec<u8>>>,
-) -> impl Fn(
-    Caller<'_, wasmcm_host::HostState>,
-    u32,
-    u32,
-    u32,
-    u32,
-    u32,
-    u32,
-    u32,
-) -> u32
+) -> impl Fn(Caller<'_, wasmcm_host::HostState>, u32, u32, u32, u32, u32, u32, u32) -> u32
        + Send
        + Sync
        + 'static {
@@ -448,10 +432,7 @@ fn raw_extern_dispatcher(
 fn wit_dispatcher(
     callbacks: CallbackRegistry,
     scratch: Arc<Mutex<Vec<u8>>>,
-) -> impl Fn(Caller<'_, wasmcm_host::HostState>, u32, u32, u32, u32, u32)
-       + Send
-       + Sync
-       + 'static {
+) -> impl Fn(Caller<'_, wasmcm_host::HostState>, u32, u32, u32, u32, u32) + Send + Sync + 'static {
     move |mut caller, provider, func, args_ptr, args_len, ret_ptr| {
         dispatch_wit(
             &callbacks,
@@ -590,7 +571,11 @@ fn dispatch(
 
     // Publish (out_ptr, out_len) to the caller's out slots.
     if memory
-        .write(&mut *caller, out_results_ptr as usize, &out_ptr.to_le_bytes())
+        .write(
+            &mut *caller,
+            out_results_ptr as usize,
+            &out_ptr.to_le_bytes(),
+        )
         .is_err()
         || memory
             .write(
@@ -699,7 +684,11 @@ fn dispatch_wit(
             .read(&mut *caller, args_ptr as usize, &mut buf[..len])
             .is_err()
         {
-            write_wit_err(caller, ret_ptr, "dispatch_wit: args-frame read out of bounds");
+            write_wit_err(
+                caller,
+                ret_ptr,
+                "dispatch_wit: args-frame read out of bounds",
+            );
             return;
         }
         cb(&buf[..len])
@@ -731,7 +720,11 @@ fn dispatch_wit(
     let ptr = match guest_cabi_realloc(caller, len, 4) {
         Some(p) => p,
         None => {
-            write_wit_err(caller, ret_ptr, "dispatch_wit: cabi_realloc failed for result buffer");
+            write_wit_err(
+                caller,
+                ret_ptr,
+                "dispatch_wit: cabi_realloc failed for result buffer",
+            );
             return;
         }
     };
@@ -739,7 +732,11 @@ fn dispatch_wit(
         .write(&mut *caller, ptr as usize, &result_bytes)
         .is_err()
     {
-        write_wit_err(caller, ret_ptr, "dispatch_wit: guest-memory result write failed");
+        write_wit_err(
+            caller,
+            ret_ptr,
+            "dispatch_wit: guest-memory result write failed",
+        );
         return;
     }
     // disc=0 (ok), then (ptr, len).
@@ -769,7 +766,11 @@ fn guest_cabi_realloc(
         .and_then(|e| e.into_func())
         .and_then(|f| f.typed::<(u32, u32, u32, u32), u32>(&*caller).ok())?;
     let ptr = realloc.call(&mut *caller, (0, 0, align, size)).ok()?;
-    if ptr == 0 { None } else { Some(ptr) }
+    if ptr == 0 {
+        None
+    } else {
+        Some(ptr)
+    }
 }
 
 /// Write a `result<_, string>::err(msg)` into the WIT-wire ret area,
@@ -784,11 +785,7 @@ fn guest_cabi_realloc(
 /// through the Rust global allocator, and a `wasmcm_alloc` pointer
 /// there would trip the same heap-invariant trap the result buffer
 /// does.
-fn write_wit_err(
-    caller: &mut Caller<'_, wasmcm_host::HostState>,
-    ret_ptr: u32,
-    msg: &str,
-) {
+fn write_wit_err(caller: &mut Caller<'_, wasmcm_host::HostState>, ret_ptr: u32, msg: &str) {
     let Some(memory) = caller.get_export("memory").and_then(|e| e.into_memory()) else {
         return;
     };
@@ -818,11 +815,7 @@ fn write_wit_err(
 /// 16-byte err struct. Silently ignores memory write failures —
 /// there's nothing sensible to do on a memory-write fail from
 /// within a memory-write-fail handler.
-fn write_err(
-    caller: &mut Caller<'_, wasmcm_host::HostState>,
-    out_err_ptr: u32,
-    tag: u32,
-) {
+fn write_err(caller: &mut Caller<'_, wasmcm_host::HostState>, out_err_ptr: u32, tag: u32) {
     if out_err_ptr == 0 {
         return;
     }
@@ -875,7 +868,10 @@ mod tests {
         // succeeded (any binding-registration error surfaces as
         // a wasmtime error from HostedLinker::new -> CmHostedLinker::new).
         let cm = CmHostedLinker::new().expect("construct");
-        assert!(cm.callbacks.is_empty(), "fresh linker starts with no callbacks");
+        assert!(
+            cm.callbacks.is_empty(),
+            "fresh linker starts with no callbacks"
+        );
     }
 
     #[test]
@@ -883,8 +879,7 @@ mod tests {
         // Register a callback via the linker's callbacks field;
         // proves the Arc is the same one the binding closed over.
         let cm = CmHostedLinker::new().expect("construct");
-        cm.callbacks
-            .register(1, 0, Arc::new(|_| Ok(vec![42])));
+        cm.callbacks.register(1, 0, Arc::new(|_| Ok(vec![42])));
         assert_eq!(cm.callbacks.len(), 1);
         let found = cm.callbacks.lookup(1, 0).expect("must be visible");
         assert_eq!(found(&[]).unwrap(), vec![42]);

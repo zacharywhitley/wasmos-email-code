@@ -263,9 +263,9 @@ impl PartialEq for ComponentValue {
             // reach either arm above.
             (Self::Bytes(a), Self::List(b)) | (Self::List(b), Self::Bytes(a)) => {
                 b.len() == a.len()
-                    && b.iter().zip(a.iter()).all(|(item, byte)| {
-                        matches!(item, Self::U8(v) if v == byte)
-                    })
+                    && b.iter()
+                        .zip(a.iter())
+                        .all(|(item, byte)| matches!(item, Self::U8(v) if v == byte))
             }
             (
                 Self::Variant {

@@ -23,7 +23,6 @@ use crate::RuntimeError;
 
 use super::{LeafKind, MarshalPlan, MemfullCtx, PlanOp, VariantCasePlan, VariantShape};
 
-
 /// Execute the plan's lower path over `args`, producing the flat
 /// `Vec<Value>` the adapter or core func expects.
 ///
@@ -115,9 +114,11 @@ pub(super) fn lower_one(
                         found: "record with mismatched field count",
                     }));
                 }
-                let owned: Vec<ComponentValue> =
-                    fields.iter().map(|(_, v)| v.clone()).collect();
-                stack.push(LowerFrame::Owned { values: owned, cursor: 0 });
+                let owned: Vec<ComponentValue> = fields.iter().map(|(_, v)| v.clone()).collect();
+                stack.push(LowerFrame::Owned {
+                    values: owned,
+                    cursor: 0,
+                });
             }
             PlanOp::EnterTuple { element_count } => {
                 let target = next_lower_target(&mut stack)?;
@@ -137,7 +138,10 @@ pub(super) fn lower_one(
                 // path; keep the frame representation uniform to avoid
                 // a per-op discriminant check on `.next()`.
                 let owned: Vec<ComponentValue> = elements.clone();
-                stack.push(LowerFrame::Owned { values: owned, cursor: 0 });
+                stack.push(LowerFrame::Owned {
+                    values: owned,
+                    cursor: 0,
+                });
             }
             PlanOp::Leave => {
                 stack.pop();
@@ -183,10 +187,7 @@ fn lower_variant(
     mem_ctx: Option<&MemfullCtx<'_>>,
 ) -> Result<(), RuntimeError> {
     let variant = shape_to_variant_view(shape, value)?;
-    let ComponentValue::Variant {
-        case, payload, ..
-    } = &variant
-    else {
+    let ComponentValue::Variant { case, payload, .. } = &variant else {
         // shape_to_variant_view always returns a Variant view; a
         // mismatch here means the helper's own invariant broke.
         return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
@@ -290,12 +291,12 @@ pub(super) fn value_to_core(v: Value) -> Result<CoreValue, RuntimeError> {
         Value::I64(x) => Ok(CoreValue::I64(x)),
         Value::F32(x) => Ok(CoreValue::F32(x)),
         Value::F64(x) => Ok(CoreValue::F64(x)),
-        Value::V128(_) | Value::FuncRef(_) | Value::ExternRef(_) => Err(RuntimeError::Canonical(
-            CanonError::TypeMismatch {
+        Value::V128(_) | Value::FuncRef(_) | Value::ExternRef(_) => {
+            Err(RuntimeError::Canonical(CanonError::TypeMismatch {
                 expected: "canonical flat scalar",
                 found: "non-flat core value",
-            },
-        )),
+            }))
+        }
     }
 }
 
@@ -339,12 +340,12 @@ enum LowerFrame<'a> {
 fn next_lower_target<'a>(
     stack: &'a mut Vec<LowerFrame<'_>>,
 ) -> Result<&'a ComponentValue, RuntimeError> {
-    let top = stack.last_mut().ok_or(RuntimeError::Canonical(
-        CanonError::TypeMismatch {
+    let top = stack
+        .last_mut()
+        .ok_or(RuntimeError::Canonical(CanonError::TypeMismatch {
             expected: "plan cursor: at least one active frame",
             found: "plan cursor: exhausted",
-        },
-    ))?;
+        }))?;
     match top {
         LowerFrame::Single(v) => {
             // Steal the reference — after consuming, the caller's op
@@ -377,12 +378,12 @@ fn next_lower_target<'a>(
 fn next_lower_target_owned(
     stack: &mut Vec<LowerFrame<'_>>,
 ) -> Result<ComponentValue, RuntimeError> {
-    let top = stack.last_mut().ok_or(RuntimeError::Canonical(
-        CanonError::TypeMismatch {
+    let top = stack
+        .last_mut()
+        .ok_or(RuntimeError::Canonical(CanonError::TypeMismatch {
             expected: "plan cursor: at least one active frame",
             found: "plan cursor: exhausted",
-        },
-    ))?;
+        }))?;
     match top {
         LowerFrame::Single(v) => Ok((*v).clone()),
         LowerFrame::Owned { values, cursor } => {
@@ -545,8 +546,7 @@ fn lower_leaf(
             let ComponentValue::Own(handle) = v else {
                 return Err(mismatch("own", v));
             };
-            let raw =
-                resources.wire_of_pub(*target, *handle, crate::marshal::WireKind::Own)?;
+            let raw = resources.wire_of_pub(*target, *handle, crate::marshal::WireKind::Own)?;
             #[allow(clippy::cast_possible_wrap)]
             out.push(Value::I32(raw as i32));
         }
@@ -554,8 +554,7 @@ fn lower_leaf(
             let ComponentValue::Borrow(handle) = v else {
                 return Err(mismatch("borrow", v));
             };
-            let raw =
-                resources.wire_of_pub(*target, *handle, crate::marshal::WireKind::Borrow)?;
+            let raw = resources.wire_of_pub(*target, *handle, crate::marshal::WireKind::Borrow)?;
             #[allow(clippy::cast_possible_wrap)]
             out.push(Value::I32(raw as i32));
         }
@@ -567,8 +566,7 @@ fn lower_leaf(
             let ComponentValue::Own(handle) = v else {
                 return Err(mismatch("own", v));
             };
-            let raw =
-                resources.wire_of_by_id_pub(*id, *handle, crate::marshal::WireKind::Own)?;
+            let raw = resources.wire_of_by_id_pub(*id, *handle, crate::marshal::WireKind::Own)?;
             #[allow(clippy::cast_possible_wrap)]
             out.push(Value::I32(raw as i32));
         }
@@ -576,11 +574,8 @@ fn lower_leaf(
             let ComponentValue::Borrow(handle) = v else {
                 return Err(mismatch("borrow", v));
             };
-            let raw = resources.wire_of_by_id_pub(
-                *id,
-                *handle,
-                crate::marshal::WireKind::Borrow,
-            )?;
+            let raw =
+                resources.wire_of_by_id_pub(*id, *handle, crate::marshal::WireKind::Borrow)?;
             #[allow(clippy::cast_possible_wrap)]
             out.push(Value::I32(raw as i32));
         }
@@ -639,12 +634,8 @@ fn lower_leaf(
             let ptr = if payload_len == 0 {
                 0
             } else {
-                let p = crate::marshal::call_realloc_dyn(
-                    ctx.engine,
-                    ctx.realloc,
-                    align,
-                    payload_len,
-                )?;
+                let p =
+                    crate::marshal::call_realloc_dyn(ctx.engine, ctx.realloc, align, payload_len)?;
                 ctx.engine
                     .memory_write(ctx.memory, u64::from(p), &payload)
                     .map_err(RuntimeError::Engine)?;
@@ -710,8 +701,7 @@ fn lower_leaf(
                         buf.get_mut(field_off..end)
                             .ok_or_else(|| {
                                 RuntimeError::Unsupported(
-                                    "plan lower_leaf: list<record> field slot out of buffer"
-                                        .into(),
+                                    "plan lower_leaf: list<record> field slot out of buffer".into(),
                                 )
                             })?
                             .copy_from_slice(&scratch);
@@ -826,8 +816,7 @@ fn lower_leaf(
             let count = elems.len() as u32;
             let header_bytes = count.checked_mul(8).ok_or_else(|| {
                 RuntimeError::Unsupported(
-                    "plan lower_leaf: list<list<T>> header byte length overflows u32"
-                        .into(),
+                    "plan lower_leaf: list<list<T>> header byte length overflows u32".into(),
                 )
             })?;
             let ptr = if count == 0 {
@@ -835,8 +824,7 @@ fn lower_leaf(
             } else {
                 let mut header: Vec<u8> = Vec::with_capacity(header_bytes as usize);
                 for e in elems {
-                    let (inner_ptr, inner_second) =
-                        encode_inner_list_into_memory(inner, e, &ctx)?;
+                    let (inner_ptr, inner_second) = encode_inner_list_into_memory(inner, e, &ctx)?;
                     header.extend_from_slice(&inner_ptr.to_le_bytes());
                     header.extend_from_slice(&inner_second.to_le_bytes());
                 }
@@ -845,12 +833,7 @@ fn lower_leaf(
                     header_bytes,
                     "list<list<T>> outer header byte length mismatches count * 8"
                 );
-                let p = crate::marshal::call_realloc_dyn(
-                    ctx.engine,
-                    ctx.realloc,
-                    4,
-                    header_bytes,
-                )?;
+                let p = crate::marshal::call_realloc_dyn(ctx.engine, ctx.realloc, 4, header_bytes)?;
                 ctx.engine
                     .memory_write(ctx.memory, u64::from(p), &header)
                     .map_err(RuntimeError::Engine)?;
@@ -907,12 +890,7 @@ fn lower_leaf(
                     byte_len,
                     "list<own<T>> encoded byte length mismatches count * 4"
                 );
-                let p = crate::marshal::call_realloc_dyn(
-                    ctx.engine,
-                    ctx.realloc,
-                    4,
-                    byte_len,
-                )?;
+                let p = crate::marshal::call_realloc_dyn(ctx.engine, ctx.realloc, 4, byte_len)?;
                 ctx.engine
                     .memory_write(ctx.memory, u64::from(p), &buf)
                     .map_err(RuntimeError::Engine)?;
@@ -970,12 +948,7 @@ fn lower_leaf(
                     byte_len,
                     "list<borrow<T>> encoded byte length mismatches count * 4"
                 );
-                let p = crate::marshal::call_realloc_dyn(
-                    ctx.engine,
-                    ctx.realloc,
-                    4,
-                    byte_len,
-                )?;
+                let p = crate::marshal::call_realloc_dyn(ctx.engine, ctx.realloc, 4, byte_len)?;
                 ctx.engine
                     .memory_write(ctx.memory, u64::from(p), &buf)
                     .map_err(RuntimeError::Engine)?;
@@ -1017,8 +990,7 @@ fn lower_leaf(
                     let ComponentValue::Str(s) = e else {
                         return Err(mismatch("list<string> element", e));
                     };
-                    let (payload, tagged, align) =
-                        crate::marshal::encode_string(s, *encoding)?;
+                    let (payload, tagged, align) = crate::marshal::encode_string(s, *encoding)?;
                     #[allow(clippy::cast_possible_truncation)]
                     let payload_len = payload.len() as u32;
                     let str_ptr = if payload_len == 0 {
@@ -1043,12 +1015,7 @@ fn lower_leaf(
                     header_bytes,
                     "list<string> header byte length mismatches count * 8"
                 );
-                let p = crate::marshal::call_realloc_dyn(
-                    ctx.engine,
-                    ctx.realloc,
-                    4,
-                    header_bytes,
-                )?;
+                let p = crate::marshal::call_realloc_dyn(ctx.engine, ctx.realloc, 4, header_bytes)?;
                 ctx.engine
                     .memory_write(ctx.memory, u64::from(p), &header)
                     .map_err(RuntimeError::Engine)?;
@@ -1216,8 +1183,7 @@ fn encode_inner_list_into_memory(
                     let ComponentValue::Str(s) = e else {
                         return Err(mismatch("list<string> element", e));
                     };
-                    let (payload, tagged, align) =
-                        crate::marshal::encode_string(s, *encoding)?;
+                    let (payload, tagged, align) = crate::marshal::encode_string(s, *encoding)?;
                     #[allow(clippy::cast_possible_truncation)]
                     let payload_len = payload.len() as u32;
                     let str_ptr = if payload_len == 0 {
@@ -1237,12 +1203,7 @@ fn encode_inner_list_into_memory(
                     header.extend_from_slice(&str_ptr.to_le_bytes());
                     header.extend_from_slice(&tagged.to_le_bytes());
                 }
-                let p = crate::marshal::call_realloc_dyn(
-                    ctx.engine,
-                    ctx.realloc,
-                    4,
-                    header_bytes,
-                )?;
+                let p = crate::marshal::call_realloc_dyn(ctx.engine, ctx.realloc, 4, header_bytes)?;
                 ctx.engine
                     .memory_write(ctx.memory, u64::from(p), &header)
                     .map_err(RuntimeError::Engine)?;
@@ -1273,17 +1234,11 @@ fn encode_inner_list_into_memory(
             } else {
                 let mut header: Vec<u8> = Vec::with_capacity(header_bytes as usize);
                 for e in elems {
-                    let (inner_ptr, inner_second) =
-                        encode_inner_list_into_memory(deeper, e, ctx)?;
+                    let (inner_ptr, inner_second) = encode_inner_list_into_memory(deeper, e, ctx)?;
                     header.extend_from_slice(&inner_ptr.to_le_bytes());
                     header.extend_from_slice(&inner_second.to_le_bytes());
                 }
-                let p = crate::marshal::call_realloc_dyn(
-                    ctx.engine,
-                    ctx.realloc,
-                    4,
-                    header_bytes,
-                )?;
+                let p = crate::marshal::call_realloc_dyn(ctx.engine, ctx.realloc, 4, header_bytes)?;
                 ctx.engine
                     .memory_write(ctx.memory, u64::from(p), &header)
                     .map_err(RuntimeError::Engine)?;

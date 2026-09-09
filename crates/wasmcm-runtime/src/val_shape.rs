@@ -89,10 +89,9 @@ pub(crate) fn scalar_kind_of(
             // resolution through the same two-tier chaser the
             // aggregate / memory-mode walkers use so scalar
             // classification honours the same override.
-            let resolved =
-                marshal::resolve_local_or_outer_public(component, local_types, *idx)
-                    .ok()
-                    .map(|cow| cow.into_owned());
+            let resolved = marshal::resolve_local_or_outer_public(component, local_types, *idx)
+                .ok()
+                .map(|cow| cow.into_owned());
             match resolved {
                 Some(TypeDef::Defined(DefValType::Prim(p))) => p,
                 other => {

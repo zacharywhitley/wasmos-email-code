@@ -20,7 +20,9 @@ pub(super) fn install_memory_ops(linker: &mut Linker<HostState>) -> wasmtime::Re
                 let pages = u64::try_from(target.data(&mut caller).len() / 65_536).unwrap_or(0);
                 buf[0..8].copy_from_slice(&pages.to_le_bytes());
             }
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let _ = mem.write(caller.as_context_mut(), out_ptr as usize, &buf);
         },
     )?;
@@ -29,7 +31,9 @@ pub(super) fn install_memory_ops(linker: &mut Linker<HostState>) -> wasmtime::Re
         "env",
         "host_memory_size_pages",
         |mut caller: Caller<'_, HostState>, memory_handle: u64| -> u64 {
-            let Some(target) = caller.data().memories.get(memory_handle) else { return 0; };
+            let Some(target) = caller.data().memories.get(memory_handle) else {
+                return 0;
+            };
             u64::try_from(target.data(&mut caller).len() / 65_536).unwrap_or(0)
         },
     )?;
@@ -37,8 +41,14 @@ pub(super) fn install_memory_ops(linker: &mut Linker<HostState>) -> wasmtime::Re
     linker.func_wrap(
         "env",
         "host_memory_grow",
-        |mut caller: Caller<'_, HostState>, memory_handle: u64, delta_pages: u64, out_err_ptr: u32| -> u64 {
-            let Some(mem) = caller_memory(&mut caller) else { return u64::MAX; };
+        |mut caller: Caller<'_, HostState>,
+         memory_handle: u64,
+         delta_pages: u64,
+         out_err_ptr: u32|
+         -> u64 {
+            let Some(mem) = caller_memory(&mut caller) else {
+                return u64::MAX;
+            };
             clear_err(mem, &mut caller, out_err_ptr);
             let Some(target) = caller.data().memories.get(memory_handle) else {
                 write_err(mem, &mut caller, out_err_ptr, HOST_ERR_INVALID_HANDLE, 0);
@@ -64,7 +74,9 @@ pub(super) fn install_memory_ops(linker: &mut Linker<HostState>) -> wasmtime::Re
          dest_ptr: u32,
          out_err_ptr: u32|
          -> u32 {
-            let Some(mem) = caller_memory(&mut caller) else { return 0; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return 0;
+            };
             clear_err(mem, &mut caller, out_err_ptr);
             let Some(target) = caller.data().memories.get(memory_handle) else {
                 write_err(mem, &mut caller, out_err_ptr, HOST_ERR_INVALID_HANDLE, 0);
@@ -88,7 +100,6 @@ pub(super) fn install_memory_ops(linker: &mut Linker<HostState>) -> wasmtime::Re
     linker.func_wrap(
         "env",
         "host_memory_write",
-
         |mut caller: Caller<'_, HostState>,
          memory_handle: u64,
          offset: u64,
@@ -96,7 +107,9 @@ pub(super) fn install_memory_ops(linker: &mut Linker<HostState>) -> wasmtime::Re
          length: u64,
          out_err_ptr: u32|
          -> u32 {
-            let Some(mem) = caller_memory(&mut caller) else { return 0; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return 0;
+            };
             clear_err(mem, &mut caller, out_err_ptr);
             let Some(target) = caller.data().memories.get(memory_handle) else {
                 write_err(mem, &mut caller, out_err_ptr, HOST_ERR_INVALID_HANDLE, 0);
@@ -122,12 +135,20 @@ pub(super) fn install_memory_ops(linker: &mut Linker<HostState>) -> wasmtime::Re
             linker.func_wrap(
                 "env",
                 $name,
-                |mut caller: Caller<'_, HostState>, memory_handle: u64, offset: u64, _out_err_ptr: u32| -> $ret {
-                    let Some(target) = caller.data().memories.get(memory_handle) else { return 0 as $ret; };
+                |mut caller: Caller<'_, HostState>,
+                 memory_handle: u64,
+                 offset: u64,
+                 _out_err_ptr: u32|
+                 -> $ret {
+                    let Some(target) = caller.data().memories.get(memory_handle) else {
+                        return 0 as $ret;
+                    };
                     let data = target.data(&mut caller);
                     let start = offset as usize;
                     let end = start + std::mem::size_of::<$ty>();
-                    if end > data.len() { return 0 as $ret; }
+                    if end > data.len() {
+                        return 0 as $ret;
+                    }
                     let raw = <$ty>::from_le_bytes(data[start..end].try_into().unwrap_or_default());
                     raw as $ret
                 },
@@ -144,10 +165,14 @@ pub(super) fn install_memory_ops(linker: &mut Linker<HostState>) -> wasmtime::Re
         "env",
         "host_memory_read_f32",
         |mut caller: Caller<'_, HostState>, memory_handle: u64, offset: u64, _err: u32| -> f32 {
-            let Some(target) = caller.data().memories.get(memory_handle) else { return 0.0; };
+            let Some(target) = caller.data().memories.get(memory_handle) else {
+                return 0.0;
+            };
             let data = target.data(&mut caller);
             let start = offset as usize;
-            if start + 4 > data.len() { return 0.0; }
+            if start + 4 > data.len() {
+                return 0.0;
+            }
             f32::from_le_bytes(data[start..start + 4].try_into().unwrap_or([0; 4]))
         },
     )?;
@@ -155,10 +180,14 @@ pub(super) fn install_memory_ops(linker: &mut Linker<HostState>) -> wasmtime::Re
         "env",
         "host_memory_read_f64",
         |mut caller: Caller<'_, HostState>, memory_handle: u64, offset: u64, _err: u32| -> f64 {
-            let Some(target) = caller.data().memories.get(memory_handle) else { return 0.0; };
+            let Some(target) = caller.data().memories.get(memory_handle) else {
+                return 0.0;
+            };
             let data = target.data(&mut caller);
             let start = offset as usize;
-            if start + 8 > data.len() { return 0.0; }
+            if start + 8 > data.len() {
+                return 0.0;
+            }
             f64::from_le_bytes(data[start..start + 8].try_into().unwrap_or([0; 8]))
         },
     )?;
@@ -168,8 +197,15 @@ pub(super) fn install_memory_ops(linker: &mut Linker<HostState>) -> wasmtime::Re
             linker.func_wrap(
                 "env",
                 $name,
-                |mut caller: Caller<'_, HostState>, memory_handle: u64, offset: u64, v: $vt, _err: u32| -> u32 {
-                    let Some(target) = caller.data().memories.get(memory_handle) else { return 0; };
+                |mut caller: Caller<'_, HostState>,
+                 memory_handle: u64,
+                 offset: u64,
+                 v: $vt,
+                 _err: u32|
+                 -> u32 {
+                    let Some(target) = caller.data().memories.get(memory_handle) else {
+                        return 0;
+                    };
                     let bytes = (v as $ty).to_le_bytes();
                     let _ = target.write(caller.as_context_mut(), offset as usize, &bytes);
                     0
@@ -185,8 +221,15 @@ pub(super) fn install_memory_ops(linker: &mut Linker<HostState>) -> wasmtime::Re
     linker.func_wrap(
         "env",
         "host_memory_write_f32",
-        |mut caller: Caller<'_, HostState>, memory_handle: u64, offset: u64, v: f32, _err: u32| -> u32 {
-            let Some(target) = caller.data().memories.get(memory_handle) else { return 0; };
+        |mut caller: Caller<'_, HostState>,
+         memory_handle: u64,
+         offset: u64,
+         v: f32,
+         _err: u32|
+         -> u32 {
+            let Some(target) = caller.data().memories.get(memory_handle) else {
+                return 0;
+            };
             let _ = target.write(caller.as_context_mut(), offset as usize, &v.to_le_bytes());
             0
         },
@@ -194,8 +237,15 @@ pub(super) fn install_memory_ops(linker: &mut Linker<HostState>) -> wasmtime::Re
     linker.func_wrap(
         "env",
         "host_memory_write_f64",
-        |mut caller: Caller<'_, HostState>, memory_handle: u64, offset: u64, v: f64, _err: u32| -> u32 {
-            let Some(target) = caller.data().memories.get(memory_handle) else { return 0; };
+        |mut caller: Caller<'_, HostState>,
+         memory_handle: u64,
+         offset: u64,
+         v: f64,
+         _err: u32|
+         -> u32 {
+            let Some(target) = caller.data().memories.get(memory_handle) else {
+                return 0;
+            };
             let _ = target.write(caller.as_context_mut(), offset as usize, &v.to_le_bytes());
             0
         },

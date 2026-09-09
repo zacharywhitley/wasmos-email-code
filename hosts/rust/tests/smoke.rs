@@ -34,10 +34,7 @@ fn smoke_boot_sequence_load_and_parse() {
         return;
     }
     if !cmp_path.exists() {
-        eprintln!(
-            "SKIP: 06-record fixture missing at {}.",
-            cmp_path.display()
-        );
+        eprintln!("SKIP: 06-record fixture missing at {}.", cmp_path.display());
         return;
     }
     let runtime_bytes = std::fs::read(&rt_path).expect("read runtime-guest wasm");
@@ -77,7 +74,9 @@ fn smoke_boot_sequence_load_and_parse() {
         .expect("wasmcm_parse_v2 typed");
 
     let cmp_len = u32::try_from(component_bytes.len()).expect("component fits u32");
-    let cmp_ptr = alloc.call(&mut *store, (cmp_len, 1)).expect("alloc cmp buf");
+    let cmp_ptr = alloc
+        .call(&mut *store, (cmp_len, 1))
+        .expect("alloc cmp buf");
     assert!(cmp_ptr > 0, "cmp alloc returned zero");
     memory
         .write(&mut *store, cmp_ptr as usize, &component_bytes)

@@ -935,7 +935,11 @@ fn decode_frame_into(bytes: &[u8], results: &mut [Val]) -> anyhow::Result<()> {
 /// Untyped scalar decode used by [`decode_frame_into`] — the callback
 /// wire carries a self-describing tag so we can produce the matching
 /// `Val` without external type info.
-#[allow(clippy::too_many_lines, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
 fn decode_val_untyped(bytes: &[u8], cur: usize) -> anyhow::Result<(Val, usize)> {
     let tag = read_u32(bytes, cur)?;
     let mut p = cur + 4;
@@ -1004,8 +1008,7 @@ fn decode_val_untyped(bytes: &[u8], cur: usize) -> anyhow::Result<(Val, usize)> 
         TAG_CHAR => {
             let cp = read_u32(bytes, p)?;
             p += 4;
-            let c =
-                char::from_u32(cp).ok_or_else(|| anyhow!("invalid char codepoint {cp:#x}"))?;
+            let c = char::from_u32(cp).ok_or_else(|| anyhow!("invalid char codepoint {cp:#x}"))?;
             Val::Char(c)
         }
         TAG_STRING => {
@@ -1088,7 +1091,9 @@ mod tests {
     #[test]
     fn register_host_provider_allocates_distinct_handles() {
         let mut r = EmbedderRuntime::new(Arc::new(NoopCallbacks)).unwrap();
-        let a = r.register_host_provider("wasip2:host/primitives@0.1.0", 3).unwrap();
+        let a = r
+            .register_host_provider("wasip2:host/primitives@0.1.0", 3)
+            .unwrap();
         let b = r.register_host_provider("wasi:io/poll@0.2.3", 0).unwrap();
         assert_ne!(a.handle(), b.handle());
         assert_eq!(a.num_funcs(), 3);
@@ -1107,10 +1112,7 @@ mod tests {
         assert_eq!(&bytes[0..4], &20u32.to_le_bytes());
         assert_eq!(&bytes[4..8], &1u32.to_le_bytes());
         assert_eq!(&bytes[8..12], &TAG_U64.to_le_bytes());
-        assert_eq!(
-            &bytes[12..20],
-            &0xdead_beef_cafe_babe_u64.to_le_bytes(),
-        );
+        assert_eq!(&bytes[12..20], &0xdead_beef_cafe_babe_u64.to_le_bytes(),);
         let mut results = vec![Val::U64(0)];
         decode_frame_into(&bytes, &mut results).unwrap();
         match results[0] {
@@ -1173,7 +1175,9 @@ mod tests {
         arg.extend_from_slice(&1u32.to_le_bytes());
         arg.extend_from_slice(&TAG_U32.to_le_bytes());
         arg.extend_from_slice(&42u32.to_le_bytes());
-        let result = instance.call_export(&mut r, "id", &arg).expect("call_export");
+        let result = instance
+            .call_export(&mut r, "id", &arg)
+            .expect("call_export");
         let count = u32::from_le_bytes(result[4..8].try_into().unwrap());
         assert_eq!(count, 1);
         let tag = u32::from_le_bytes(result[8..12].try_into().unwrap());

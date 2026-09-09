@@ -69,7 +69,8 @@ fn resource_end_to_end_constructor_increment_value_drop() {
 
     // Sanity: no live handles before the first constructor call.
     assert_eq!(
-        inst.resource_live_count(COUNTER_TYPE_IDX).expect("live-count"),
+        inst.resource_live_count(COUNTER_TYPE_IDX)
+            .expect("live-count"),
         0,
         "instance starts with an empty counter table"
     );
@@ -85,7 +86,8 @@ fn resource_end_to_end_constructor_increment_value_drop() {
     assert_eq!(results.len(), 1);
     let handle = expect_own(&results[0]);
     assert_eq!(
-        inst.resource_live_count(COUNTER_TYPE_IDX).expect("live-count"),
+        inst.resource_live_count(COUNTER_TYPE_IDX)
+            .expect("live-count"),
         1,
         "one live handle after constructor"
     );
@@ -129,7 +131,8 @@ fn resource_end_to_end_constructor_increment_value_drop() {
     // very first constructor call in a fresh instance that's slot 0.
     assert_eq!(rep_at_drop, 0);
     assert_eq!(
-        inst.resource_live_count(COUNTER_TYPE_IDX).expect("live-count"),
+        inst.resource_live_count(COUNTER_TYPE_IDX)
+            .expect("live-count"),
         0,
         "drop removes the live handle from the table"
     );

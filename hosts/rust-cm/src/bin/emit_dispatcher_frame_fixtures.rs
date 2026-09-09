@@ -67,7 +67,10 @@ enum JsonVal {
     F32Bits(u32),
     /// Raw u64 bit pattern (preserves NaN across JSON, avoids JS 2^53 cap).
     F64Bits(u64),
-    V128 { lo: u64, hi: u64 },
+    V128 {
+        lo: u64,
+        hi: u64,
+    },
     FuncrefNull,
     ExternrefNull,
 }
@@ -191,7 +194,10 @@ fn vectors() -> Vec<Vector> {
         description: "(i32, i64) — 4 bytes + 4 pad + 8 bytes = 16 bytes, align 8",
         types: vec![ce::CoreValType::I32, ce::CoreValType::I64],
         vals: vec![Val::I32(0x0102_0304), Val::I64(0x1122_3344_5566_7788_i64)],
-        json_vals: vec![JsonVal::I32(0x0102_0304), JsonVal::I64(0x1122_3344_5566_7788_i64)],
+        json_vals: vec![
+            JsonVal::I32(0x0102_0304),
+            JsonVal::I64(0x1122_3344_5566_7788_i64),
+        ],
     });
 
     out.push(Vector {

@@ -31,7 +31,7 @@ use wasmos_runtime_api::{
 
 use wasmcm_cmhost_wasmos::{
     add_core_engine_to_wasmos_imports, CoreEngineHost, CoreInstance, CoreValType, CoreValue,
-    EngineCapabilities, ExportDescriptor, ExternImport, ExternalType, Function, FuncType, Global,
+    EngineCapabilities, ExportDescriptor, ExternImport, ExternalType, FuncType, Function, Global,
     GlobalType, GuestDispatch, ImportDescriptor, Memory, MemoryType, Module, Table, TableType,
     WasmcmError, CORE_ENGINE_IFACE,
 };
@@ -64,18 +64,26 @@ impl HostCallCtxImpl for StubCtx {
         let handle_id = s.next_handle;
         s.next_handle += 1;
         s.reps.insert((0xC0DEu64, handle_id), rep);
-        Ok(Value::Resource { store_id: 0xC0DEu64, handle_id })
+        Ok(Value::Resource {
+            store_id: 0xC0DEu64,
+            handle_id,
+        })
     }
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
-        let Value::Resource { store_id, handle_id } = value else {
+        let Value::Resource {
+            store_id,
+            handle_id,
+        } = value
+        else {
             return Err(RuntimeError::msg(format!(
                 "stub resource_rep: expected Value::Resource, got {value:?}"
             )));
         };
         let s = self.shared.inner.lock().unwrap();
-        s.reps.get(&(*store_id, *handle_id)).copied().ok_or_else(|| {
-            RuntimeError::msg(format!("no rep for ({store_id}, {handle_id})"))
-        })
+        s.reps
+            .get(&(*store_id, *handle_id))
+            .copied()
+            .ok_or_else(|| RuntimeError::msg(format!("no rep for ({store_id}, {handle_id})")))
     }
 }
 
@@ -105,7 +113,12 @@ struct FakeCoreHost {
 
 impl FakeCoreHost {
     fn new() -> Self {
-        Self { state: Mutex::new(FakeState { next_rep: 1000, ..Default::default() }) }
+        Self {
+            state: Mutex::new(FakeState {
+                next_rep: 1000,
+                ..Default::default()
+            }),
+        }
     }
     fn alloc(&self) -> u32 {
         let mut s = self.state.lock().unwrap();
@@ -217,7 +230,11 @@ impl CoreEngineHost for FakeCoreHost {
     ) -> Result<Option<Resource<Memory>>, WasmcmError> {
         if name == "memory" {
             let rep = self.alloc();
-            self.state.lock().unwrap().memory_bytes.insert(rep, vec![0u8; 64]);
+            self.state
+                .lock()
+                .unwrap()
+                .memory_bytes
+                .insert(rep, vec![0u8; 64]);
             Ok(Some(Resource::<Memory>::from_raw(rep, true)))
         } else {
             Ok(None)
@@ -241,7 +258,10 @@ impl CoreEngineHost for FakeCoreHost {
     }
 
     async fn func_type_of(&self, _f: Resource<Function>) -> FuncType {
-        FuncType { params: vec![], results: vec![] }
+        FuncType {
+            params: vec![],
+            results: vec![],
+        }
     }
 
     async fn call(
@@ -254,18 +274,19 @@ impl CoreEngineHost for FakeCoreHost {
     }
 
     async fn memory_type_of(&self, _m: Resource<Memory>) -> MemoryType {
-        MemoryType { min_pages: 1, max_pages: None, shared: false, is64: false }
+        MemoryType {
+            min_pages: 1,
+            max_pages: None,
+            shared: false,
+            is64: false,
+        }
     }
 
     async fn memory_size_pages(&self, _m: Resource<Memory>) -> u64 {
         1
     }
 
-    async fn memory_grow(
-        &self,
-        _m: Resource<Memory>,
-        _delta: u64,
-    ) -> Result<u64, WasmcmError> {
+    async fn memory_grow(&self, _m: Resource<Memory>, _delta: u64) -> Result<u64, WasmcmError> {
         Ok(1)
     }
 
@@ -276,7 +297,10 @@ impl CoreEngineHost for FakeCoreHost {
         length: u64,
     ) -> Result<Vec<u8>, WasmcmError> {
         let s = self.state.lock().unwrap();
-        let bytes = s.memory_bytes.get(&m.handle()).ok_or(WasmcmError::InvalidHandle)?;
+        let bytes = s
+            .memory_bytes
+            .get(&m.handle())
+            .ok_or(WasmcmError::InvalidHandle)?;
         let start = offset as usize;
         let end = start + length as usize;
         if end > bytes.len() {
@@ -292,7 +316,10 @@ impl CoreEngineHost for FakeCoreHost {
         bytes: Vec<u8>,
     ) -> Result<(), WasmcmError> {
         let mut s = self.state.lock().unwrap();
-        let buf = s.memory_bytes.get_mut(&m.handle()).ok_or(WasmcmError::InvalidHandle)?;
+        let buf = s
+            .memory_bytes
+            .get_mut(&m.handle())
+            .ok_or(WasmcmError::InvalidHandle)?;
         let start = offset as usize;
         if start + bytes.len() > buf.len() {
             return Err(WasmcmError::Trap("mem oob".into()));
@@ -317,7 +344,9 @@ impl CoreEngineHost for FakeCoreHost {
     }
     async fn memory_read_u64(&self, m: Resource<Memory>, o: u64) -> Result<u64, WasmcmError> {
         let bs = self.memory_read(m, o, 8).await?;
-        Ok(u64::from_le_bytes([bs[0], bs[1], bs[2], bs[3], bs[4], bs[5], bs[6], bs[7]]))
+        Ok(u64::from_le_bytes([
+            bs[0], bs[1], bs[2], bs[3], bs[4], bs[5], bs[6], bs[7],
+        ]))
     }
     async fn memory_read_f32(&self, m: Resource<Memory>, o: u64) -> Result<f32, WasmcmError> {
         Ok(f32::from_bits(self.memory_read_u32(m, o).await?))
@@ -325,12 +354,7 @@ impl CoreEngineHost for FakeCoreHost {
     async fn memory_read_f64(&self, m: Resource<Memory>, o: u64) -> Result<f64, WasmcmError> {
         Ok(f64::from_bits(self.memory_read_u64(m, o).await?))
     }
-    async fn memory_write_u8(
-        &self,
-        m: Resource<Memory>,
-        o: u64,
-        v: u8,
-    ) -> Result<(), WasmcmError> {
+    async fn memory_write_u8(&self, m: Resource<Memory>, o: u64, v: u8) -> Result<(), WasmcmError> {
         self.memory_write(m, o, vec![v]).await
     }
     async fn memory_write_u16(
@@ -375,7 +399,11 @@ impl CoreEngineHost for FakeCoreHost {
     }
 
     async fn table_type_of(&self, _t: Resource<Table>) -> TableType {
-        TableType { element: CoreValType::Funcref, min: 0, max: None }
+        TableType {
+            element: CoreValType::Funcref,
+            min: 0,
+            max: None,
+        }
     }
     async fn table_size(&self, _t: Resource<Table>) -> u32 {
         0
@@ -388,11 +416,7 @@ impl CoreEngineHost for FakeCoreHost {
     ) -> Result<u32, WasmcmError> {
         Ok(0)
     }
-    async fn table_get(
-        &self,
-        _t: Resource<Table>,
-        _i: u32,
-    ) -> Result<CoreValue, WasmcmError> {
+    async fn table_get(&self, _t: Resource<Table>, _i: u32) -> Result<CoreValue, WasmcmError> {
         Ok(CoreValue::Funcref(None))
     }
     async fn table_set(
@@ -405,16 +429,15 @@ impl CoreEngineHost for FakeCoreHost {
     }
 
     async fn global_type_of(&self, _g: Resource<Global>) -> GlobalType {
-        GlobalType { content: CoreValType::I32, mutable: true }
+        GlobalType {
+            content: CoreValType::I32,
+            mutable: true,
+        }
     }
     async fn global_get(&self, _g: Resource<Global>) -> CoreValue {
         CoreValue::I32(42)
     }
-    async fn global_set(
-        &self,
-        _g: Resource<Global>,
-        _v: CoreValue,
-    ) -> Result<(), WasmcmError> {
+    async fn global_set(&self, _g: Resource<Global>, _v: CoreValue) -> Result<(), WasmcmError> {
         Ok(())
     }
 }
@@ -433,7 +456,10 @@ fn setup() -> (SharedStubCtxState, Arc<dyn wasmos_runtime_api::HostCall>) {
 async fn query_engine_capabilities_returns_wit_record() {
     let (shared, handler) = setup();
     let mut ctx = ctx_of(&shared);
-    let out = handler.call(&mut ctx, "query-engine-capabilities", vec![]).await.expect("call");
+    let out = handler
+        .call(&mut ctx, "query-engine-capabilities", vec![])
+        .await
+        .expect("call");
     // Should return a single Value::Record.
     assert_eq!(out.len(), 1);
     assert!(matches!(out[0], Value::Record(_)));
@@ -444,11 +470,18 @@ async fn compile_returns_resource_module() {
     let (shared, handler) = setup();
     let mut ctx = ctx_of(&shared);
     let out = handler
-        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![0u8, 1, 2]))])
+        .call(
+            &mut ctx,
+            "compile",
+            vec![Value::Bytes(Bytes::from(vec![0u8, 1, 2]))],
+        )
         .await
         .expect("compile");
     match &out[0] {
-        Value::Resource { store_id, handle_id } => {
+        Value::Resource {
+            store_id,
+            handle_id,
+        } => {
             let rep = shared.inner.lock().unwrap().reps[&(*store_id, *handle_id)];
             assert_eq!(rep, 1000, "first FakeCoreHost alloc == 1000");
         }
@@ -461,7 +494,11 @@ async fn module_imports_returns_vec_of_import_descriptor() {
     let (shared, handler) = setup();
     let mut ctx = ctx_of(&shared);
     let m = handler
-        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![1u8]))])
+        .call(
+            &mut ctx,
+            "compile",
+            vec![Value::Bytes(Bytes::from(vec![1u8]))],
+        )
         .await
         .expect("compile")
         .remove(0);
@@ -494,7 +531,11 @@ async fn instance_export_func_some_returns_option_resource_some() {
     let (shared, handler) = setup();
     let mut ctx = ctx_of(&shared);
     let m = handler
-        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![1u8]))])
+        .call(
+            &mut ctx,
+            "compile",
+            vec![Value::Bytes(Bytes::from(vec![1u8]))],
+        )
         .await
         .expect("compile")
         .remove(0);
@@ -525,7 +566,11 @@ async fn instance_export_func_none_returns_option_none() {
     let (shared, handler) = setup();
     let mut ctx = ctx_of(&shared);
     let m = handler
-        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![1u8]))])
+        .call(
+            &mut ctx,
+            "compile",
+            vec![Value::Bytes(Bytes::from(vec![1u8]))],
+        )
         .await
         .expect("compile")
         .remove(0);
@@ -550,7 +595,11 @@ async fn call_round_trips_core_value_list_via_wit_variant() {
     let (shared, handler) = setup();
     let mut ctx = ctx_of(&shared);
     let m = handler
-        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![1u8]))])
+        .call(
+            &mut ctx,
+            "compile",
+            vec![Value::Bytes(Bytes::from(vec![1u8]))],
+        )
         .await
         .expect("compile")
         .remove(0);
@@ -586,7 +635,9 @@ async fn call_round_trips_core_value_list_via_wit_variant() {
     let arg = Value::List(vec![
         CoreValue::I32(-7).to_value_ctx(&mut ctx).unwrap(),
         CoreValue::F64(2.5).to_value_ctx(&mut ctx).unwrap(),
-        CoreValue::Externref(Some(123)).to_value_ctx(&mut ctx).unwrap(),
+        CoreValue::Externref(Some(123))
+            .to_value_ctx(&mut ctx)
+            .unwrap(),
     ]);
     let out = handler
         .call(&mut ctx, "call", vec![f_res, arg])
@@ -620,7 +671,11 @@ async fn memory_read_and_typed_read_u32_round_trip() {
     let mut ctx = ctx_of(&shared);
     // Set up an instance + get its memory.
     let m = handler
-        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![1u8]))])
+        .call(
+            &mut ctx,
+            "compile",
+            vec![Value::Bytes(Bytes::from(vec![1u8]))],
+        )
         .await
         .expect("compile")
         .remove(0);
@@ -693,8 +748,7 @@ async fn global_get_returns_wit_variant_core_value() {
     // Should decode back to CoreValue::I32(42). Session 3c —
     // CoreValue is #[wit_ctx]-only.
     use wasmos_runtime_api::WitBridgeCtx;
-    let cv = CoreValue::from_value_ctx(out.into_iter().next().unwrap(), &mut ctx)
-        .expect("decode");
+    let cv = CoreValue::from_value_ctx(out.into_iter().next().unwrap(), &mut ctx).expect("decode");
     assert_eq!(cv, CoreValue::I32(42));
 }
 
@@ -709,7 +763,11 @@ async fn guest_dispatch_constructor_dispatches_via_wit_shape() {
     let (shared, handler) = setup();
     let mut ctx = ctx_of(&shared);
     let m = handler
-        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![1u8]))])
+        .call(
+            &mut ctx,
+            "compile",
+            vec![Value::Bytes(Bytes::from(vec![1u8]))],
+        )
         .await
         .expect("compile")
         .remove(0);
@@ -737,7 +795,11 @@ async fn guest_dispatch_constructor_error_bridges() {
     let (shared, handler) = setup();
     let mut ctx = ctx_of(&shared);
     let m = handler
-        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![1u8]))])
+        .call(
+            &mut ctx,
+            "compile",
+            vec![Value::Bytes(Bytes::from(vec![1u8]))],
+        )
         .await
         .expect("compile")
         .remove(0);

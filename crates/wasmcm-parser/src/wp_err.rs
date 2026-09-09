@@ -100,9 +100,7 @@ fn categorise(message: &str) -> ParseErrorKind {
         // Section id itself is not in the message; use 0 as a sentinel.
         return ParseErrorKind::UnknownSectionId(0);
     }
-    if lower.contains("bad magic")
-        || (lower.contains("magic") && lower.contains("preamble"))
-    {
+    if lower.contains("bad magic") || (lower.contains("magic") && lower.contains("preamble")) {
         return ParseErrorKind::BadPreamble { found: [0; 8] };
     }
     // "unknown <discriminant>" / "invalid <discriminant>" — extract a

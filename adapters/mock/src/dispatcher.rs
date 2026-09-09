@@ -270,6 +270,9 @@ mod tests {
         let mut mem = mem_1p();
         encode_frame(&mut mem, 0, &types, &values).unwrap();
         let out = decode_frame(&mem, 0, &types).unwrap();
-        assert_eq!(out, values, "first funcref must round-trip as Some, not None");
+        assert_eq!(
+            out, values,
+            "first funcref must round-trip as Some, not None"
+        );
     }
 }

@@ -83,12 +83,20 @@ impl HostError {
     /// New error with tag + message; `sub` defaults to 0.
     #[must_use]
     pub fn new(tag: u32, message: impl Into<String>) -> Self {
-        Self { tag, sub: 0, message: message.into() }
+        Self {
+            tag,
+            sub: 0,
+            message: message.into(),
+        }
     }
 
     /// New trap error with an explicit trap-code sub-tag.
     #[must_use]
     pub fn trap(sub: u32, message: impl Into<String>) -> Self {
-        Self { tag: HOST_ERR_TRAP, sub, message: message.into() }
+        Self {
+            tag: HOST_ERR_TRAP,
+            sub,
+            message: message.into(),
+        }
     }
 }

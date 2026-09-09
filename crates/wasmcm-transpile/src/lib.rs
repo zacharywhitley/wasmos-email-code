@@ -121,20 +121,16 @@ fn validate_component(component_bytes: &[u8]) -> TranspileResult<()> {
 
 const PAGE_SIZE: u32 = 65_536;
 
-fn package(
-    component_bytes: &[u8],
-    runtime_guest_bytes: &[u8],
-) -> TranspileResult<TranspileOutput> {
+fn package(component_bytes: &[u8], runtime_guest_bytes: &[u8]) -> TranspileResult<TranspileOutput> {
     let scan = scan_runtime_guest(runtime_guest_bytes)?;
 
-    let component_len = u32::try_from(component_bytes.len()).map_err(|_| {
-        TranspileError::InvalidComponent("component larger than u32::MAX".into())
-    })?;
+    let component_len = u32::try_from(component_bytes.len())
+        .map_err(|_| TranspileError::InvalidComponent("component larger than u32::MAX".into()))?;
 
     let component_ptr = align_up(scan.max_data_end, 16);
-    let end_offset = component_ptr
-        .checked_add(component_len)
-        .ok_or_else(|| TranspileError::InvalidComponent("component ptr+len overflows u32".into()))?;
+    let end_offset = component_ptr.checked_add(component_len).ok_or_else(|| {
+        TranspileError::InvalidComponent("component ptr+len overflows u32".into())
+    })?;
     let required_pages = end_offset.div_ceil(PAGE_SIZE);
     let new_initial_pages = scan.initial_pages.max(required_pages);
 
@@ -195,17 +191,32 @@ fn scan_runtime_guest(bytes: &[u8]) -> TranspileResult<RuntimeScan> {
     for payload in Parser::new(0).parse_all(bytes) {
         let payload = payload.map_err(|e| TranspileError::InvalidRuntimeGuest(format!("{e}")))?;
         match payload {
-            Payload::TypeSection(r) => sections.push(SectionRecord { id: 1, range: r.range() }),
+            Payload::TypeSection(r) => sections.push(SectionRecord {
+                id: 1,
+                range: r.range(),
+            }),
             Payload::ImportSection(r) => {
-                sections.push(SectionRecord { id: 2, range: r.range() });
+                sections.push(SectionRecord {
+                    id: 2,
+                    range: r.range(),
+                });
             }
             Payload::FunctionSection(r) => {
-                sections.push(SectionRecord { id: 3, range: r.range() });
+                sections.push(SectionRecord {
+                    id: 3,
+                    range: r.range(),
+                });
             }
-            Payload::TableSection(r) => sections.push(SectionRecord { id: 4, range: r.range() }),
+            Payload::TableSection(r) => sections.push(SectionRecord {
+                id: 4,
+                range: r.range(),
+            }),
             Payload::MemorySection(r) => {
                 has_memory_section = true;
-                sections.push(SectionRecord { id: 5, range: r.range() });
+                sections.push(SectionRecord {
+                    id: 5,
+                    range: r.range(),
+                });
                 let mut iter = r.into_iter();
                 let Some(first) = iter.next() else {
                     return Err(TranspileError::RuntimeGuestMemoryUnsupported(
@@ -217,8 +228,7 @@ fn scan_runtime_guest(bytes: &[u8]) -> TranspileResult<RuntimeScan> {
                         "multi-memory not supported".into(),
                     ));
                 }
-                let mem =
-                    first.map_err(|e| TranspileError::InvalidRuntimeGuest(format!("{e}")))?;
+                let mem = first.map_err(|e| TranspileError::InvalidRuntimeGuest(format!("{e}")))?;
                 if mem.memory64 {
                     return Err(TranspileError::RuntimeGuestMemoryUnsupported(
                         "memory64 not supported".into(),
@@ -235,17 +245,26 @@ fn scan_runtime_guest(bytes: &[u8]) -> TranspileResult<RuntimeScan> {
             Payload::GlobalSection(r) => {
                 has_global_section = true;
                 existing_globals = r.count();
-                sections.push(SectionRecord { id: 6, range: r.range() });
+                sections.push(SectionRecord {
+                    id: 6,
+                    range: r.range(),
+                });
             }
             Payload::ExportSection(r) => {
                 has_export_section = true;
                 existing_exports = r.count();
-                sections.push(SectionRecord { id: 7, range: r.range() });
+                sections.push(SectionRecord {
+                    id: 7,
+                    range: r.range(),
+                });
             }
             Payload::StartSection { range, .. } => {
                 sections.push(SectionRecord { id: 8, range });
             }
-            Payload::ElementSection(r) => sections.push(SectionRecord { id: 9, range: r.range() }),
+            Payload::ElementSection(r) => sections.push(SectionRecord {
+                id: 9,
+                range: r.range(),
+            }),
             Payload::DataCountSection { range, .. } => {
                 sections.push(SectionRecord { id: 12, range });
             }
@@ -255,7 +274,10 @@ fn scan_runtime_guest(bytes: &[u8]) -> TranspileResult<RuntimeScan> {
             Payload::CodeSectionEntry(_) => {}
             Payload::DataSection(r) => {
                 existing_data_segments = r.count();
-                sections.push(SectionRecord { id: 11, range: r.range() });
+                sections.push(SectionRecord {
+                    id: 11,
+                    range: r.range(),
+                });
                 for seg in r {
                     let seg =
                         seg.map_err(|e| TranspileError::InvalidRuntimeGuest(format!("{e}")))?;
@@ -276,9 +298,15 @@ fn scan_runtime_guest(bytes: &[u8]) -> TranspileResult<RuntimeScan> {
                     }
                 }
             }
-            Payload::TagSection(r) => sections.push(SectionRecord { id: 13, range: r.range() }),
+            Payload::TagSection(r) => sections.push(SectionRecord {
+                id: 13,
+                range: r.range(),
+            }),
             Payload::CustomSection(cs) => {
-                sections.push(SectionRecord { id: 0, range: cs.range() });
+                sections.push(SectionRecord {
+                    id: 0,
+                    range: cs.range(),
+                });
             }
             _ => {}
         }
@@ -418,7 +446,9 @@ fn extend_counted_section(
     let entries_bytes = &orig_body[count_end..];
 
     let new_count = orig_count + new_entries.len() as u32;
-    let mut body = Vec::with_capacity(entries_bytes.len() + new_entries.iter().map(|e| e.len()).sum::<usize>() + 5);
+    let mut body = Vec::with_capacity(
+        entries_bytes.len() + new_entries.iter().map(|e| e.len()).sum::<usize>() + 5,
+    );
     write_uleb128(&mut body, u64::from(new_count));
     body.extend_from_slice(entries_bytes);
     for e in new_entries {
@@ -447,10 +477,7 @@ fn encode_i32_const_global(value: u32) -> Vec<u8> {
     out
 }
 
-fn build_exports_section_from_scratch(
-    ptr_global_idx: u32,
-    len_global_idx: u32,
-) -> Vec<u8> {
+fn build_exports_section_from_scratch(ptr_global_idx: u32, len_global_idx: u32) -> Vec<u8> {
     let mut body = Vec::new();
     write_uleb128(&mut body, 2);
     body.extend_from_slice(&encode_global_export(EXPORT_COMPONENT_PTR, ptr_global_idx));
@@ -471,15 +498,15 @@ fn encode_global_export(name: &str, global_idx: u32) -> Vec<u8> {
 fn build_data_section_from_scratch(component_ptr: u32, component_bytes: &[u8]) -> Vec<u8> {
     let mut body = Vec::new();
     write_uleb128(&mut body, 1);
-    body.extend_from_slice(&encode_active_data_segment(0, component_ptr, component_bytes));
+    body.extend_from_slice(&encode_active_data_segment(
+        0,
+        component_ptr,
+        component_bytes,
+    ));
     with_section_header(0x0b, body)
 }
 
-fn encode_active_data_segment(
-    memory_index: u32,
-    offset: u32,
-    data: &[u8],
-) -> Vec<u8> {
+fn encode_active_data_segment(memory_index: u32, offset: u32, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     if memory_index == 0 {
         // flag byte 0x00 = active, memory 0
@@ -615,7 +642,10 @@ fn rewrite(
     }
 
     if !inserted_globals {
-        out.extend_from_slice(&build_globals_section_from_scratch(component_ptr, component_len));
+        out.extend_from_slice(&build_globals_section_from_scratch(
+            component_ptr,
+            component_len,
+        ));
     }
     if !inserted_exports {
         out.extend_from_slice(&build_exports_section_from_scratch(
@@ -624,7 +654,10 @@ fn rewrite(
         ));
     }
     if !inserted_data {
-        out.extend_from_slice(&build_data_section_from_scratch(component_ptr, component_bytes));
+        out.extend_from_slice(&build_data_section_from_scratch(
+            component_ptr,
+            component_bytes,
+        ));
     }
 
     let _ = uleb128_len(0);

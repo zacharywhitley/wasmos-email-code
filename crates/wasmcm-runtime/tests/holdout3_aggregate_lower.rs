@@ -66,7 +66,12 @@ fn scratch_memory_and_realloc(
         .export_func(
             "cabi_realloc",
             CoreFuncType {
-                params: vec![CoreValType::I32, CoreValType::I32, CoreValType::I32, CoreValType::I32],
+                params: vec![
+                    CoreValType::I32,
+                    CoreValType::I32,
+                    CoreValType::I32,
+                    CoreValType::I32,
+                ],
                 results: vec![CoreValType::I32],
             },
             move |_ctx, args| {
@@ -91,8 +96,16 @@ fn scratch_memory_and_realloc(
         .register_module(b"scratch.wasm".to_vec(), descriptor);
     let module = rt.engine_mut().compile(b"scratch.wasm").unwrap();
     let inst = rt.engine_mut().instantiate(module, &[]).unwrap();
-    let mem = rt.engine_mut().instance_export_memory(inst, "memory").unwrap().unwrap();
-    let realloc = rt.engine_mut().instance_export_func(inst, "cabi_realloc").unwrap().unwrap();
+    let mem = rt
+        .engine_mut()
+        .instance_export_memory(inst, "memory")
+        .unwrap()
+        .unwrap();
+    let realloc = rt
+        .engine_mut()
+        .instance_export_func(inst, "cabi_realloc")
+        .unwrap()
+        .unwrap();
     (mem, realloc)
 }
 
@@ -140,7 +153,7 @@ fn aggregate_record_param_scalar_return_roundtrips() {
             provider_id: HostProviderId(1),
             num_funcs: 1,
             dispatch,
-        memory: None,
+            memory: None,
         },
     );
 
@@ -240,9 +253,18 @@ fn aggregate_result_return_roundtrips_ok_arm() {
         .engine_mut()
         .call(handle, &[Value::I32(10), Value::I32(ok_retptr as i32)])
         .expect("call ok arm");
-    assert!(out_ok.is_empty(), "results-spill: core return must be empty");
-    let discrim_ok = rt.engine_mut().memory_read_u8(memory, u64::from(ok_retptr)).unwrap();
-    let payload_ok = rt.engine_mut().memory_read_u32(memory, u64::from(ok_retptr + 4)).unwrap();
+    assert!(
+        out_ok.is_empty(),
+        "results-spill: core return must be empty"
+    );
+    let discrim_ok = rt
+        .engine_mut()
+        .memory_read_u8(memory, u64::from(ok_retptr))
+        .unwrap();
+    let payload_ok = rt
+        .engine_mut()
+        .memory_read_u32(memory, u64::from(ok_retptr + 4))
+        .unwrap();
     assert_eq!(discrim_ok, 0, "ok discriminant");
     assert_eq!(payload_ok, 30, "ok payload");
 
@@ -251,9 +273,18 @@ fn aggregate_result_return_roundtrips_ok_arm() {
         .engine_mut()
         .call(handle, &[Value::I32(200), Value::I32(err_retptr as i32)])
         .expect("call err arm");
-    assert!(out_err.is_empty(), "results-spill: core return must be empty");
-    let discrim_err = rt.engine_mut().memory_read_u8(memory, u64::from(err_retptr)).unwrap();
-    let payload_err = rt.engine_mut().memory_read_u32(memory, u64::from(err_retptr + 4)).unwrap();
+    assert!(
+        out_err.is_empty(),
+        "results-spill: core return must be empty"
+    );
+    let discrim_err = rt
+        .engine_mut()
+        .memory_read_u8(memory, u64::from(err_retptr))
+        .unwrap();
+    let payload_err = rt
+        .engine_mut()
+        .memory_read_u32(memory, u64::from(err_retptr + 4))
+        .unwrap();
     assert_eq!(discrim_err, 1, "err discriminant");
     assert_eq!(payload_err, 200, "err payload");
 }
@@ -277,7 +308,7 @@ fn string_param_still_refused_with_memory_mode_diagnostic() {
             provider_id: HostProviderId(1),
             num_funcs: 1,
             dispatch,
-        memory: None,
+            memory: None,
         },
     );
     let err = rt
@@ -330,18 +361,16 @@ fn build_record_param_component() -> (Component, String) {
     let compute_name = c.strings.intern("compute");
     let iface_ty = TypeDef::Instance(InstanceTypeBody {
         decls: Box::from([
-            InstanceTypeDecl::Type(Box::new(TypeDef::Defined(DefValType::Record(Box::new(
-                [
-                    RecordField {
-                        name: name_count,
-                        ty: ValType::Prim(PrimValType::U32),
-                    },
-                    RecordField {
-                        name: name_flag,
-                        ty: ValType::Prim(PrimValType::Bool),
-                    },
-                ],
-            ))))),
+            InstanceTypeDecl::Type(Box::new(TypeDef::Defined(DefValType::Record(Box::new([
+                RecordField {
+                    name: name_count,
+                    ty: ValType::Prim(PrimValType::U32),
+                },
+                RecordField {
+                    name: name_flag,
+                    ty: ValType::Prim(PrimValType::Bool),
+                },
+            ]))))),
             InstanceTypeDecl::Type(Box::new(TypeDef::Func(FuncType {
                 params: Box::from([(arg_name, ValType::Ref(TypeIdx(0)))]),
                 result: Some(ValType::Prim(PrimValType::U64)),

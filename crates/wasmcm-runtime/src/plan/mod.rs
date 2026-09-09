@@ -67,8 +67,8 @@ use wasmcm_canonical::{
 };
 use wasmcm_host_api::{FuncHandle, HostEngine, MemoryHandle};
 use wasmcm_ir::{
-    Component, DefValType, FuncType, PrimValType, RecordField, ResourceId, ResourceType,
-    TypeDef, TypeIdx, ValType, VariantCase,
+    Component, DefValType, FuncType, PrimValType, RecordField, ResourceId, ResourceType, TypeDef,
+    TypeIdx, ValType, VariantCase,
 };
 
 use crate::{resolve_type_def, InstanceResources, RuntimeError, SUBRES_SYNTH_BASE};
@@ -514,10 +514,14 @@ pub(super) enum PlanOp {
     /// Enter a `record` — the next N ops are its fields, in
     /// declaration order. `labels[i]` is the label for field `i`;
     /// interned once at plan-build time.
-    EnterRecord { labels: Box<[String]> },
+    EnterRecord {
+        labels: Box<[String]>,
+    },
     /// Enter a `tuple` — the next `element_count` ops are its
     /// elements, in declaration order.
-    EnterTuple { element_count: usize },
+    EnterTuple {
+        element_count: usize,
+    },
     /// Leave the current aggregate frame. Balanced with `EnterRecord`
     /// / `EnterTuple` at plan-build time.
     Leave,
@@ -773,8 +777,8 @@ fn push_val_ops(
     match vt {
         ValType::Prim(p) => Ok(push_prim_op(*p, ctx, out)),
         ValType::Ref(idx) => {
-            let td = resolve_ref_local_or_outer(component, ctx.local_types, *idx)
-                .ok_or_else(|| {
+            let td =
+                resolve_ref_local_or_outer(component, ctx.local_types, *idx).ok_or_else(|| {
                     RuntimeError::Unsupported(alloc::format!(
                         "plan builder: type index {} outside the type space \
                          (local_types={} slots{})",
@@ -795,11 +799,7 @@ fn push_val_ops(
     }
 }
 
-fn push_prim_op(
-    p: PrimValType,
-    ctx: BuildCtx<'_>,
-    out: &mut Vec<PlanOp>,
-) -> bool {
+fn push_prim_op(p: PrimValType, ctx: BuildCtx<'_>, out: &mut Vec<PlanOp>) -> bool {
     let leaf = match p {
         PrimValType::Bool => LeafKind::Bool,
         PrimValType::S8 => LeafKind::S8,
@@ -915,13 +915,9 @@ fn push_def_ops(
             push_variant_ops(component, cases, VariantShape::Variant, ctx, out)
         }
         DefValType::Option(inner) => push_option_ops(component, inner, ctx, out),
-        DefValType::Result { ok, err } => push_result_ops(
-            component,
-            ok.as_deref(),
-            err.as_deref(),
-            ctx,
-            out,
-        ),
+        DefValType::Result { ok, err } => {
+            push_result_ops(component, ok.as_deref(), err.as_deref(), ctx, out)
+        }
         // R4: `list<T>` handled via `push_list_ops` when the caller
         // opts into memfull. Elements outside the trivially-copyable
         // scalar surface still refuse; per-element aggregate loops
@@ -994,9 +990,7 @@ pub(super) fn push_list_ops(
                             *target,
                         ) {
                             Some(id) => {
-                                out.push(PlanOp::Leaf(LeafKind::ListBorrow {
-                                    resource_id: id,
-                                }));
+                                out.push(PlanOp::Leaf(LeafKind::ListBorrow { resource_id: id }));
                                 Ok(true)
                             }
                             None => Ok(false),
@@ -1041,8 +1035,7 @@ pub(super) fn push_list_ops(
                         .get(f.name)
                         .ok_or_else(|| {
                             RuntimeError::Unsupported(
-                                "plan: string table missing an interned record field label"
-                                    .into(),
+                                "plan: string table missing an interned record field label".into(),
                             )
                         })?
                         .to_string();
@@ -1081,8 +1074,7 @@ pub(super) fn push_list_ops(
             if let wasmcm_ir::TypeDef::Defined(DefValType::Tuple(elements)) = td {
                 let mut elem_align: u32 = 1;
                 let mut cursor: u32 = 0;
-                let mut element_plans: Vec<TupleElementPlan> =
-                    Vec::with_capacity(elements.len());
+                let mut element_plans: Vec<TupleElementPlan> = Vec::with_capacity(elements.len());
                 let mut refuse = false;
                 for e in elements.iter() {
                     let ValType::Prim(prim) = e else {
@@ -1168,8 +1160,8 @@ pub(super) fn push_list_ops(
     let elem_prim = match elem_ty {
         ValType::Prim(p) => *p,
         ValType::Ref(idx) => {
-            let td = resolve_ref_local_or_outer(component, ctx.local_types, *idx)
-                .ok_or_else(|| {
+            let td =
+                resolve_ref_local_or_outer(component, ctx.local_types, *idx).ok_or_else(|| {
                     RuntimeError::Unsupported(alloc::format!(
                         "plan builder: list element type index {} outside the type space",
                         idx.0
@@ -1248,9 +1240,7 @@ fn ops_require_memory(ops: &[PlanOp]) -> bool {
                     }
                 }
             }
-            PlanOp::EnterRecord { .. }
-            | PlanOp::EnterTuple { .. }
-            | PlanOp::Leave => {}
+            PlanOp::EnterRecord { .. } | PlanOp::EnterTuple { .. } | PlanOp::Leave => {}
         }
     }
     false
@@ -1421,8 +1411,16 @@ fn push_result_ops(
         payload_ops: err_ops,
     };
     let per_case: [Option<&[CoreFlatType]>; 2] = [
-        if ok.is_some() { Some(ok_flats.as_slice()) } else { None },
-        if err.is_some() { Some(err_flats.as_slice()) } else { None },
+        if ok.is_some() {
+            Some(ok_flats.as_slice())
+        } else {
+            None
+        },
+        if err.is_some() {
+            Some(err_flats.as_slice())
+        } else {
+            None
+        },
     ];
     let joined_flats = flatten_variant(&per_case);
     out.push(PlanOp::Variant {
@@ -1451,14 +1449,12 @@ fn flatten_vt_local(
     match vt {
         ValType::Prim(p) => Ok(flatten(p)),
         ValType::Ref(idx) => {
-            let td = resolve_ref_local_or_outer(component, local_types, *idx).ok_or_else(
-                || {
-                    RuntimeError::Unsupported(alloc::format!(
-                        "plan: unresolved type index {} in variant payload flatten",
-                        idx.0
-                    ))
-                },
-            )?;
+            let td = resolve_ref_local_or_outer(component, local_types, *idx).ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "plan: unresolved type index {} in variant payload flatten",
+                    idx.0
+                ))
+            })?;
             let wasmcm_ir::TypeDef::Defined(dvt) = td else {
                 return Err(RuntimeError::Unsupported(
                     "plan: variant payload references a non-defvaltype".into(),
@@ -1503,8 +1499,7 @@ fn flatten_def_local(
                     Some(vt) => Some(flatten_vt_local(component, vt, local_types)?),
                 });
             }
-            let borrowed: Vec<Option<&[CoreFlatType]>> =
-                per.iter().map(|o| o.as_deref()).collect();
+            let borrowed: Vec<Option<&[CoreFlatType]>> = per.iter().map(|o| o.as_deref()).collect();
             Ok(flatten_variant(&borrowed))
         }
         DefValType::Option(inner) => {
@@ -1625,9 +1620,7 @@ fn count_flat_slots(ops: &[PlanOp]) -> usize {
             PlanOp::Variant { joined_flats, .. } => {
                 n = n.saturating_add(joined_flats.len());
             }
-            PlanOp::EnterRecord { .. }
-            | PlanOp::EnterTuple { .. }
-            | PlanOp::Leave => {}
+            PlanOp::EnterRecord { .. } | PlanOp::EnterTuple { .. } | PlanOp::Leave => {}
         }
     }
     n
@@ -1679,4 +1672,3 @@ pub(super) const fn leaf_flat_width(k: &LeafKind) -> usize {
         | LeafKind::BorrowById(_) => 1,
     }
 }
-

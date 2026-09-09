@@ -125,7 +125,8 @@ fn dropped_slot_is_recycled_lifo() {
         "the unrecycled slot's payload must not be disturbed"
     );
     assert_eq!(
-        inst.error_context_debug_message(h1_reused).expect("debug h1"),
+        inst.error_context_debug_message(h1_reused)
+            .expect("debug h1"),
         "third",
         "the recycled slot must carry the fresh payload"
     );
@@ -196,7 +197,7 @@ fn parser_promotes_error_context_drop_to_concrete_arm() {
         0x1e, // error-context.drop
     ];
     bytes.push(8); // section id
-    // section size (LEB128 — payload len fits in one byte).
+                   // section size (LEB128 — payload len fits in one byte).
     #[allow(clippy::cast_possible_truncation)]
     bytes.push(canon_payload.len() as u8);
     bytes.extend_from_slice(&canon_payload);
@@ -212,4 +213,3 @@ fn parser_promotes_error_context_drop_to_concrete_arm() {
         "Feature::ErrorContext bit set on the ledger"
     );
 }
-

@@ -23,7 +23,10 @@ const OPENCV_ADOPT: &str =
 fn opencv_component_parses_and_probes_projection_walker() {
     let path = Path::new(OPENCV_ADOPT);
     if !path.exists() {
-        eprintln!("skipping: opencv.adopt.wasm not present at {}", path.display());
+        eprintln!(
+            "skipping: opencv.adopt.wasm not present at {}",
+            path.display()
+        );
         return;
     }
     let bytes = std::fs::read(path).expect("read opencv.adopt.wasm");
@@ -86,8 +89,13 @@ fn opencv_component_parses_and_probes_projection_walker() {
                     wasmcm_ir::TypeIdx(i as u32),
                 );
                 match result {
-                    Ok(td) => eprintln!("  ok  [{i}] instance={instance} name={name_str:?} → {:?}", type_def_kind(&td)),
-                    Err(e) => eprintln!("  ERR [{i}] instance={instance} name={name_str:?} → {e:?}"),
+                    Ok(td) => eprintln!(
+                        "  ok  [{i}] instance={instance} name={name_str:?} → {:?}",
+                        type_def_kind(&td)
+                    ),
+                    Err(e) => {
+                        eprintln!("  ERR [{i}] instance={instance} name={name_str:?} → {e:?}")
+                    }
                 }
             }
         }

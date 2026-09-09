@@ -5,10 +5,9 @@
 
 use wasmcm_canonical::{
     align_up, alignment, alignment_of_enum, alignment_of_flags, alignment_of_record,
-    alignment_of_tuple, discriminant_size, flatten, flatten_enum, flatten_flags,
-    flatten_record, flatten_tuple, num_i32_flags, size_of, size_of_enum, size_of_flags,
-    size_of_record, size_of_tuple, CoreFlatType, FieldLayout, MAX_FLAT_PARAMS,
-    MAX_FLAT_RESULTS,
+    alignment_of_tuple, discriminant_size, flatten, flatten_enum, flatten_flags, flatten_record,
+    flatten_tuple, num_i32_flags, size_of, size_of_enum, size_of_flags, size_of_record,
+    size_of_tuple, CoreFlatType, FieldLayout, MAX_FLAT_PARAMS, MAX_FLAT_RESULTS,
 };
 use wasmcm_ir::PrimValType;
 
@@ -209,7 +208,10 @@ fn record_two_i32_size_and_alignment() {
     assert_eq!(alignment_of_record(&fields), 4);
     assert_eq!(size_of_record(&fields), 8);
     let flats: [&[CoreFlatType]; 2] = [&[CoreFlatType::I32], &[CoreFlatType::I32]];
-    assert_eq!(flatten_record(flats), [CoreFlatType::I32, CoreFlatType::I32]);
+    assert_eq!(
+        flatten_record(flats),
+        [CoreFlatType::I32, CoreFlatType::I32]
+    );
 }
 
 #[test]

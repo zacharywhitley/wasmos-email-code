@@ -100,7 +100,8 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let rep_u64 = read_rep_arg(args, rep_ty).map_err(wasmcm_host_api::Error::Invalid)?;
+                let rep_u64 =
+                    read_rep_arg(args, rep_ty).map_err(wasmcm_host_api::Error::Invalid)?;
                 // §15.9 trace op 18: resource.new entry (task=target,
                 // slot=0, value=rep_u64 as guest sees it).
                 trace_record(18, target.0, 0, rep_u64);

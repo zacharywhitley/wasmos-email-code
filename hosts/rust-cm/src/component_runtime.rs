@@ -44,9 +44,7 @@ use crate::bindings::wasmcm::host::core_engine as ce;
 ///
 /// Returns a wasmtime error if `bytes` are not a well-formed wasm
 /// binary that wasmparser can walk.
-pub fn component_top_level_import_names(
-    bytes: &[u8],
-) -> wasmtime::Result<Vec<String>> {
+pub fn component_top_level_import_names(bytes: &[u8]) -> wasmtime::Result<Vec<String>> {
     use wasmparser::{Parser, Payload};
     let mut out = Vec::new();
     // Track nested-component descent — every `ComponentSection { .. }`
@@ -54,9 +52,8 @@ pub fn component_top_level_import_names(
     // `End` closes it. Depth 0 is the outer component.
     let mut depth: u32 = 0;
     for payload in Parser::new(0).parse_all(bytes) {
-        let payload = payload.map_err(|e| {
-            msg(format!("component_top_level_import_names: parse: {e}"))
-        })?;
+        let payload =
+            payload.map_err(|e| msg(format!("component_top_level_import_names: parse: {e}")))?;
         match payload {
             Payload::ComponentSection { .. } | Payload::ModuleSection { .. } => {
                 depth = depth.saturating_add(1);
@@ -67,9 +64,7 @@ pub fn component_top_level_import_names(
             Payload::ComponentImportSection(reader) if depth == 0 => {
                 for imp in reader {
                     let imp = imp.map_err(|e| {
-                        msg(format!(
-                            "component_top_level_import_names: import row: {e}"
-                        ))
+                        msg(format!("component_top_level_import_names: import row: {e}"))
                     })?;
                     out.push(imp.name.name.to_string());
                 }
@@ -129,12 +124,9 @@ fn decode_grants_frame_bytes(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Str
         if off + 4 > bytes.len() {
             return Err("grants frame truncated at name length".into());
         }
-        let name_len = u32::from_le_bytes([
-            bytes[off],
-            bytes[off + 1],
-            bytes[off + 2],
-            bytes[off + 3],
-        ]) as usize;
+        let name_len =
+            u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+                as usize;
         off += 4;
         if off + name_len > bytes.len() {
             return Err("grants frame truncated at name bytes".into());
@@ -146,12 +138,9 @@ fn decode_grants_frame_bytes(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Str
         if off + 4 > bytes.len() {
             return Err("grants frame truncated at body length".into());
         }
-        let body_len = u32::from_le_bytes([
-            bytes[off],
-            bytes[off + 1],
-            bytes[off + 2],
-            bytes[off + 3],
-        ]) as usize;
+        let body_len =
+            u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+                as usize;
         off += 4;
         if off + body_len > bytes.len() {
             return Err("grants frame truncated at body bytes".into());
@@ -172,7 +161,9 @@ impl RuntimeGuest {
     pub fn new(runtime_guest_bytes: &[u8]) -> wasmtime::Result<Self> {
         let mut hl = CmHostedLinker::new()?;
         hl.instantiate_runtime_guest(runtime_guest_bytes)?;
-        Ok(Self { hosted: Arc::new(Mutex::new(hl)) })
+        Ok(Self {
+            hosted: Arc::new(Mutex::new(hl)),
+        })
     }
 
     /// ADR-0026 §F.6e step 2 (2026-08-12) — register a host-side
@@ -230,13 +221,23 @@ impl RuntimeGuest {
     /// Returns any wasmtime error surfaced during runtime-guest
     /// invocation.
     pub fn parse_component(&self, bytes: &[u8]) -> wasmtime::Result<u32> {
-        let mut hl = self.hosted.lock().map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let mut hl = self
+            .hosted
+            .lock()
+            .map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
         let hl = &mut *hl;
-        let inst = hl.store.data().runtime_guest.ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let inst = hl
+            .store
+            .data()
+            .runtime_guest
+            .ok_or_else(|| msg("runtime-guest not instantiated"))?;
         let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
-        let parse = inst.get_typed_func::<(u32, u32, u32), u32>(&mut hl.store, "wasmcm_parse_v2")?;
+        let parse =
+            inst.get_typed_func::<(u32, u32, u32), u32>(&mut hl.store, "wasmcm_parse_v2")?;
         let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
-        let memory = inst.get_memory(&mut hl.store, "memory").ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+        let memory = inst
+            .get_memory(&mut hl.store, "memory")
+            .ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
 
         let bytes_len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
@@ -248,7 +249,10 @@ impl RuntimeGuest {
             let mut tag_buf = [0u8; 4];
             memory.read(&hl.store, err_ptr as usize, &mut tag_buf)?;
             let _ = free.call(&mut hl.store, (err_ptr, 16));
-            return Err(msg(format!("wasmcm_parse_v2 failed with err_tag={}", u32::from_le_bytes(tag_buf))));
+            return Err(msg(format!(
+                "wasmcm_parse_v2 failed with err_tag={}",
+                u32::from_le_bytes(tag_buf)
+            )));
         }
         let _ = free.call(&mut hl.store, (err_ptr, 16));
         Ok(handle)
@@ -260,13 +264,23 @@ impl RuntimeGuest {
     /// Returns any wasmtime error surfaced during runtime-guest
     /// invocation.
     pub fn instantiate_component(&self, component_handle: u32) -> wasmtime::Result<u32> {
-        let mut hl = self.hosted.lock().map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let mut hl = self
+            .hosted
+            .lock()
+            .map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
         let hl = &mut *hl;
-        let inst = hl.store.data().runtime_guest.ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let inst = hl
+            .store
+            .data()
+            .runtime_guest
+            .ok_or_else(|| msg("runtime-guest not instantiated"))?;
         let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
-        let inst_fn = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_instantiate_v2")?;
+        let inst_fn =
+            inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_instantiate_v2")?;
         let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
-        let memory = inst.get_memory(&mut hl.store, "memory").ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+        let memory = inst
+            .get_memory(&mut hl.store, "memory")
+            .ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
 
         let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
         let handle = inst_fn.call(&mut hl.store, (component_handle, err_ptr))?;
@@ -274,7 +288,10 @@ impl RuntimeGuest {
             let mut tag_buf = [0u8; 4];
             memory.read(&hl.store, err_ptr as usize, &mut tag_buf)?;
             let _ = free.call(&mut hl.store, (err_ptr, 16));
-            return Err(msg(format!("wasmcm_instantiate_v2 failed with err_tag={}", u32::from_le_bytes(tag_buf))));
+            return Err(msg(format!(
+                "wasmcm_instantiate_v2 failed with err_tag={}",
+                u32::from_le_bytes(tag_buf)
+            )));
         }
         let _ = free.call(&mut hl.store, (err_ptr, 16));
         Ok(handle)
@@ -296,16 +313,25 @@ impl RuntimeGuest {
         component_handle: u32,
         imports_frame: &[u8],
     ) -> wasmtime::Result<u32> {
-        let mut hl = self.hosted.lock().map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let mut hl = self
+            .hosted
+            .lock()
+            .map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
         let hl = &mut *hl;
-        let inst = hl.store.data().runtime_guest.ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let inst = hl
+            .store
+            .data()
+            .runtime_guest
+            .ok_or_else(|| msg("runtime-guest not instantiated"))?;
         let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
         let inst_fn = inst.get_typed_func::<(u32, u32, u32, u32), u32>(
             &mut hl.store,
             "wasmcm_instantiate_with_imports_v2",
         )?;
         let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
-        let memory = inst.get_memory(&mut hl.store, "memory").ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+        let memory = inst
+            .get_memory(&mut hl.store, "memory")
+            .ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
 
         let (imports_ptr, imports_len) = if imports_frame.is_empty() {
             (0u32, 0u32)
@@ -317,7 +343,10 @@ impl RuntimeGuest {
         };
 
         let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
-        let handle = inst_fn.call(&mut hl.store, (component_handle, imports_ptr, imports_len, err_ptr))?;
+        let handle = inst_fn.call(
+            &mut hl.store,
+            (component_handle, imports_ptr, imports_len, err_ptr),
+        )?;
 
         if imports_len != 0 {
             let _ = free.call(&mut hl.store, (imports_ptr, imports_len));
@@ -398,8 +427,10 @@ impl RuntimeGuest {
         };
 
         let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
-        let handle = inst_fn
-            .call(&mut hl.store, (component_handle, grants_ptr, grants_len, err_ptr))?;
+        let handle = inst_fn.call(
+            &mut hl.store,
+            (component_handle, grants_ptr, grants_len, err_ptr),
+        )?;
 
         if grants_len != 0 {
             let _ = free.call(&mut hl.store, (grants_ptr, grants_len));
@@ -487,8 +518,7 @@ impl RuntimeGuest {
         memory.write(&mut hl.store, name_ptr as usize, name_bytes)?;
         let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
 
-        let handle = register
-            .call(&mut hl.store, (name_ptr, name_len, num_funcs, err_ptr))?;
+        let handle = register.call(&mut hl.store, (name_ptr, name_len, num_funcs, err_ptr))?;
 
         let _ = free.call(&mut hl.store, (name_ptr, name_len));
         if handle == 0 {
@@ -654,10 +684,8 @@ impl RuntimeGuest {
             .runtime_guest
             .ok_or_else(|| msg("runtime-guest not instantiated"))?;
         let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
-        let getter = inst.get_typed_func::<(u32, u32, u32, u32), u64>(
-            &mut hl.store,
-            export_name,
-        )?;
+        let getter =
+            inst.get_typed_func::<(u32, u32, u32, u32), u64>(&mut hl.store, export_name)?;
         let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
         let memory = inst
             .get_memory(&mut hl.store, "memory")
@@ -730,10 +758,7 @@ impl RuntimeGuest {
     /// # Errors
     /// Wasmtime error surfaced during the `wasmcm_alloc` or
     /// memory-write path.
-    pub fn build_imports_frame(
-        &self,
-        entries: &[(&str, u32)],
-    ) -> wasmtime::Result<Vec<u8>> {
+    pub fn build_imports_frame(&self, entries: &[(&str, u32)]) -> wasmtime::Result<Vec<u8>> {
         let mut hl = self
             .hosted
             .lock()
@@ -889,10 +914,7 @@ impl RuntimeGuest {
     /// - Wasmtime errors surfacing from the runtime-guest export call.
     /// - `HOST_ERR_INVALID_HANDLE` — instance handle out of range,
     ///   or the instance was created without a grants frame attached.
-    pub fn read_grants(
-        &self,
-        instance_handle: u32,
-    ) -> wasmtime::Result<Vec<(String, Vec<u8>)>> {
+    pub fn read_grants(&self, instance_handle: u32) -> wasmtime::Result<Vec<(String, Vec<u8>)>> {
         let mut hl = self
             .hosted
             .lock()
@@ -904,10 +926,8 @@ impl RuntimeGuest {
             .runtime_guest
             .ok_or_else(|| msg("runtime-guest not instantiated"))?;
         let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
-        let read_fn = inst.get_typed_func::<(u32, u32, u32), u32>(
-            &mut hl.store,
-            "wasmcm_read_grants_v1",
-        )?;
+        let read_fn =
+            inst.get_typed_func::<(u32, u32, u32), u32>(&mut hl.store, "wasmcm_read_grants_v1")?;
         let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
         let memory = inst
             .get_memory(&mut hl.store, "memory")
@@ -918,8 +938,7 @@ impl RuntimeGuest {
         let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
         let out_len_ptr = alloc.call(&mut hl.store, (4, 4))?;
 
-        let frame_ptr = read_fn
-            .call(&mut hl.store, (instance_handle, out_len_ptr, err_ptr))?;
+        let frame_ptr = read_fn.call(&mut hl.store, (instance_handle, out_len_ptr, err_ptr))?;
 
         if frame_ptr == 0 {
             // Read the err struct (tag / payload).
@@ -994,13 +1013,25 @@ impl RuntimeGuest {
         export_name: &str,
         arg_frame: &[u8],
     ) -> wasmtime::Result<Option<Vec<u8>>> {
-        let mut hl = self.hosted.lock().map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let mut hl = self
+            .hosted
+            .lock()
+            .map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
         let hl = &mut *hl;
-        let inst = hl.store.data().runtime_guest.ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let inst = hl
+            .store
+            .data()
+            .runtime_guest
+            .ok_or_else(|| msg("runtime-guest not instantiated"))?;
         let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
-        let call = inst.get_typed_func::<(u32, u32, u32, u32, u32, u32), u32>(&mut hl.store, "wasmcm_call_export_v2")?;
+        let call = inst.get_typed_func::<(u32, u32, u32, u32, u32, u32), u32>(
+            &mut hl.store,
+            "wasmcm_call_export_v2",
+        )?;
         let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
-        let memory = inst.get_memory(&mut hl.store, "memory").ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+        let memory = inst
+            .get_memory(&mut hl.store, "memory")
+            .ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
 
         let name_bytes = export_name.as_bytes();
         let name_len = u32::try_from(name_bytes.len()).unwrap_or(u32::MAX);
@@ -1020,7 +1051,14 @@ impl RuntimeGuest {
 
         let result_ptr = call.call(
             &mut hl.store,
-            (instance_handle, name_ptr, name_len, args_ptr, args_len, err_ptr),
+            (
+                instance_handle,
+                name_ptr,
+                name_len,
+                args_ptr,
+                args_len,
+                err_ptr,
+            ),
         )?;
 
         let _ = free.call(&mut hl.store, (name_ptr, name_len));

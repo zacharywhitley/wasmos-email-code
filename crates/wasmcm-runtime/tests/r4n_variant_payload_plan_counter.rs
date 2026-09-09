@@ -56,10 +56,7 @@ use wasmcm_runtime::{
 
 fn scratch_memory_and_realloc(
     rt: &mut Runtime<MockEngine>,
-) -> (
-    wasmcm_host_api::MemoryHandle,
-    wasmcm_host_api::FuncHandle,
-) {
+) -> (wasmcm_host_api::MemoryHandle, wasmcm_host_api::FuncHandle) {
     use wasmcm_adapter_mock::ModuleDescriptor;
     let bump: Arc<Mutex<u32>> = Arc::new(Mutex::new(16));
     let bump_cb = Arc::clone(&bump);
@@ -385,10 +382,7 @@ fn r4n_option_list_u8_none_bumps_used_counter() {
     // Wire flat sequence for the params: (disc=0, pad0, pad1).
     let out = rt
         .engine_mut()
-        .call(
-            handle,
-            &[Value::I32(0), Value::I32(0), Value::I32(0)],
-        )
+        .call(handle, &[Value::I32(0), Value::I32(0), Value::I32(0)])
         .expect("R4.N none call succeeds");
     match out[0] {
         Value::I32(x) => assert_eq!(x, 0, "none arm returns zero"),
@@ -413,8 +407,7 @@ fn r4n_option_list_u8_plan_disabled_bumps_fallback_counter() {
     let payload = b"toggle-off nested";
     let expected_sum = sum_bytes(payload);
 
-    let (component, provider) =
-        build_option_list_u8_component("test:host/opt-list-u8-disabled");
+    let (component, provider) = build_option_list_u8_component("test:host/opt-list-u8-disabled");
 
     let expected_bytes = payload.to_vec();
     let dispatch: HostCallbackDispatch = Arc::new(move |_func_idx, args| {

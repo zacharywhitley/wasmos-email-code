@@ -70,9 +70,11 @@ use release_ops::install_release_ops;
 use table_ops::install_table_ops;
 use transport::install_wit_transport;
 
-pub use canonical::WIT_EMBEDDER_CALLBACKS_MODULE;
-pub use types::{FuncRec, HostState, ModuleRec, ProviderEntry, ProviderMemoryContext, StringEncoding};
 pub(crate) use canonical::guest_cabi_realloc;
+pub use canonical::WIT_EMBEDDER_CALLBACKS_MODULE;
+pub use types::{
+    FuncRec, HostState, ModuleRec, ProviderEntry, ProviderMemoryContext, StringEncoding,
+};
 pub(crate) use wire::{caller_memory, write_err};
 
 /// Install every `env.host_*` closure onto `linker`.
@@ -114,7 +116,6 @@ pub fn install_primitives(linker: &mut Linker<HostState>) -> wasmtime::Result<()
 
     Ok(())
 }
-
 
 /// Set of import names this shim understands. Diagnostic — surfaces
 /// early if runtime-guest adds a new `env.host_*` we don't provide.

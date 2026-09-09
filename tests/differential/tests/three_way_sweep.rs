@@ -56,9 +56,7 @@ enum ThreeWayClass {
     FullAgreedError,
     /// Oracle == wasmos on Ok, wasmcm errored. Expected pattern
     /// for aggregate fixtures today.
-    WasmcmOnlyDivergence {
-        wasmcm_msg: String,
-    },
+    WasmcmOnlyDivergence { wasmcm_msg: String },
     /// Real regression — surface the full verdict.
     UnexpectedDisagreement(String),
 }
@@ -67,7 +65,11 @@ fn classify(fixture: &str, export: &str, v: TripleParityVerdict) -> ThreeWayClas
     match v {
         TripleParityVerdict::AgreedResults { .. } => ThreeWayClass::FullAgreed,
         TripleParityVerdict::AgreedError { .. } => ThreeWayClass::FullAgreedError,
-        TripleParityVerdict::Disagreed { oracle, wasmcm, wasmos } => {
+        TripleParityVerdict::Disagreed {
+            oracle,
+            wasmcm,
+            wasmos,
+        } => {
             match (&oracle, &wasmos, &wasmcm) {
                 // The one acceptable partial: oracle == wasmos on Ok,
                 // wasmcm errored. This is the wasmcm-portable

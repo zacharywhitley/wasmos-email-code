@@ -429,9 +429,7 @@ impl AsyncScheduler {
     /// consistent state.
     #[must_use]
     pub fn is_cancelled(&self, id: TaskId) -> bool {
-        self.tasks
-            .get(id.0 as usize)
-            .is_some_and(|e| e.cancelled)
+        self.tasks.get(id.0 as usize).is_some_and(|e| e.cancelled)
     }
 
     /// Externally enqueue an event on a set. Used from host code
@@ -452,10 +450,7 @@ impl AsyncScheduler {
         // Pull the head waiter and, if it's genuinely parked on this
         // set, dequeue the head event and hand it to that waiter as
         // its next resume value.
-        let waiter = self
-            .set_waiters
-            .get_mut(&set)
-            .and_then(VecDeque::pop_front);
+        let waiter = self.set_waiters.get_mut(&set).and_then(VecDeque::pop_front);
         if let Some(id) = waiter {
             let still_parked = self
                 .tasks
@@ -464,10 +459,7 @@ impl AsyncScheduler {
             if !still_parked {
                 return;
             }
-            let ev = self
-                .set_events
-                .get_mut(&set)
-                .and_then(VecDeque::pop_front);
+            let ev = self.set_events.get_mut(&set).and_then(VecDeque::pop_front);
             if let Some((o, p)) = ev {
                 if let Some(entry) = self.tasks.get_mut(id.0 as usize) {
                     entry.state = TaskState::Ready;
@@ -593,11 +585,7 @@ impl AsyncScheduler {
                         input = TaskResume::Cancelled;
                         continue;
                     }
-                    if let Some(ev) = self
-                        .set_events
-                        .get_mut(&set)
-                        .and_then(VecDeque::pop_front)
-                    {
+                    if let Some(ev) = self.set_events.get_mut(&set).and_then(VecDeque::pop_front) {
                         input = TaskResume::Event(ev.0, ev.1);
                         continue;
                     }
@@ -614,10 +602,7 @@ impl AsyncScheduler {
                         input = TaskResume::Cancelled;
                         continue;
                     }
-                    let ev = self
-                        .set_events
-                        .get_mut(&set)
-                        .and_then(VecDeque::pop_front);
+                    let ev = self.set_events.get_mut(&set).and_then(VecDeque::pop_front);
                     input = TaskResume::PollResult(ev);
                     continue;
                 }
@@ -757,7 +742,6 @@ impl Drop for YielderGuard {
     }
 }
 
-
 fn install_yielder(y: &Yielder<TaskResume, TaskYield>) -> YielderGuard {
     // SAFETY: The pointer is valid for the entire lifetime of the
     // fiber body (the yielder lives in a stack frame owned by
@@ -811,10 +795,7 @@ pub mod sched {
     /// duration of the suspend, and calls like [`in_fiber`] on the
     /// parent return the wrong answer — which the beta.2 wake
     /// dispatch relies on to route correctly.
-    fn suspend_with_tls_swap(
-        y: &Yielder<TaskResume, TaskYield>,
-        arg: TaskYield,
-    ) -> TaskResume {
+    fn suspend_with_tls_swap(y: &Yielder<TaskResume, TaskYield>, arg: TaskYield) -> TaskResume {
         let saved = CURRENT_YIELDER.with(|c| c.take());
         let result = y.suspend(arg);
         CURRENT_YIELDER.with(|c| c.set(saved));

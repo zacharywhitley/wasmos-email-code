@@ -47,11 +47,10 @@ use wasmcm_adapter_mock::MockEngine;
 use wasmcm_host_api::value::{FuncType as CoreFuncType, ValType as CoreValType, Value};
 use wasmcm_ir::instances::{Origin, ResolvedRef};
 use wasmcm_ir::{
-    Alias, Canon, CanonOpts, Component, ComponentIdx, ComponentInstance,
-    ComponentInstantiateArg, ComponentTypeExtern, CoreFuncIdx, CoreInlineExport, CoreInstance,
-    CoreModule, Export, ExternAttribute, ExternName, ExternType, FuncIdx, FuncType,
-    InstanceIdx, InstanceTypeBody, InstanceTypeDecl, PrimValType, SortIdx, SortTag, TypeDef,
-    TypeIdx, ValType,
+    Alias, Canon, CanonOpts, Component, ComponentIdx, ComponentInstance, ComponentInstantiateArg,
+    ComponentTypeExtern, CoreFuncIdx, CoreInlineExport, CoreInstance, CoreModule, Export,
+    ExternAttribute, ExternName, ExternType, FuncIdx, FuncType, InstanceIdx, InstanceTypeBody,
+    InstanceTypeDecl, PrimValType, SortIdx, SortTag, TypeDef, TypeIdx, ValType,
 };
 use wasmcm_runtime::{ImportedInstance, Runtime};
 
@@ -167,9 +166,7 @@ fn build_wall7_sandwich_component() -> Component {
         instance: 0,
         name: f_str,
     });
-    provider
-        .core_funcs
-        .push(ResolvedRef::new(Origin::Alias(0)));
+    provider.core_funcs.push(ResolvedRef::new(Origin::Alias(0)));
     provider.canon.push(Canon::Lift {
         core_func: CoreFuncIdx(0),
         opts: CanonOpts::default(),
@@ -248,9 +245,7 @@ fn build_wall7_sandwich_component() -> Component {
         func: FuncIdx(0),
         opts: CanonOpts::default(),
     });
-    consumer
-        .core_funcs
-        .push(ResolvedRef::new(Origin::Canon(0)));
+    consumer.core_funcs.push(ResolvedRef::new(Origin::Canon(0)));
     let rename = consumer.strings.intern("wired-now");
     consumer
         .core_instances

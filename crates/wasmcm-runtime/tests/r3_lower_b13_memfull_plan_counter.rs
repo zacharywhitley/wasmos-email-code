@@ -73,10 +73,7 @@ use wasmcm_runtime::{
 
 fn scratch_memory_and_realloc(
     rt: &mut Runtime<MockEngine>,
-) -> (
-    wasmcm_host_api::MemoryHandle,
-    wasmcm_host_api::FuncHandle,
-) {
+) -> (wasmcm_host_api::MemoryHandle, wasmcm_host_api::FuncHandle) {
     use wasmcm_adapter_mock::ModuleDescriptor;
     let bump: Arc<Mutex<u32>> = Arc::new(Mutex::new(16));
     let bump_cb = Arc::clone(&bump);
@@ -180,18 +177,16 @@ fn build_split_component() -> (Component, String) {
     let split_name = c.strings.intern("split");
     c.types.push(TypeDef::Instance(InstanceTypeBody {
         decls: Box::from([
-            InstanceTypeDecl::Type(Box::new(TypeDef::Defined(DefValType::Record(Box::new(
-                [
-                    RecordField {
-                        name: name_a,
-                        ty: ValType::Prim(PrimValType::U32),
-                    },
-                    RecordField {
-                        name: name_b,
-                        ty: ValType::Prim(PrimValType::U32),
-                    },
-                ],
-            ))))),
+            InstanceTypeDecl::Type(Box::new(TypeDef::Defined(DefValType::Record(Box::new([
+                RecordField {
+                    name: name_a,
+                    ty: ValType::Prim(PrimValType::U32),
+                },
+                RecordField {
+                    name: name_b,
+                    ty: ValType::Prim(PrimValType::U32),
+                },
+            ]))))),
             InstanceTypeDecl::Type(Box::new(TypeDef::Func(FuncType {
                 params: Box::from([(name_x, ValType::Prim(PrimValType::U32))]),
                 result: Some(ValType::Ref(TypeIdx(0))),
@@ -271,10 +266,7 @@ fn memfull_plan_covered_signature_bumps_used_counter() {
     let engine = MockEngine::new();
     let mut rt = Runtime::new(engine);
     let (memory, realloc) = scratch_memory_and_realloc(&mut rt);
-    assert!(
-        rt.marshal_plan_enabled(),
-        "plan must be enabled by default"
-    );
+    assert!(rt.marshal_plan_enabled(), "plan must be enabled by default");
     assert_eq!(rt.trampoline_plan_used_count(), 0);
     assert_eq!(rt.trampoline_plan_fallback_count(), 0);
 
@@ -307,7 +299,10 @@ fn memfull_plan_covered_signature_bumps_used_counter() {
     let results_retptr_a: u32 = 1024;
     let out1 = rt
         .engine_mut()
-        .call(handle, &[Value::I32(21), Value::I32(results_retptr_a as i32)])
+        .call(
+            handle,
+            &[Value::I32(21), Value::I32(results_retptr_a as i32)],
+        )
         .expect("first call succeeds");
     assert!(
         out1.is_empty(),
@@ -329,9 +324,15 @@ fn memfull_plan_covered_signature_bumps_used_counter() {
     let results_retptr_b: u32 = 2048;
     let out2 = rt
         .engine_mut()
-        .call(handle, &[Value::I32(7), Value::I32(results_retptr_b as i32)])
+        .call(
+            handle,
+            &[Value::I32(7), Value::I32(results_retptr_b as i32)],
+        )
         .expect("second call succeeds");
-    assert!(out2.is_empty(), "results-spill: core return list must be empty");
+    assert!(
+        out2.is_empty(),
+        "results-spill: core return list must be empty"
+    );
     let a2 = rt
         .engine_mut()
         .memory_read_u32(memory, u64::from(results_retptr_b))

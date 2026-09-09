@@ -146,8 +146,7 @@ pub(crate) fn resolve_interface_func_slot(
                         // [`resolve_outer_type_for_local_scope`] for
                         // the DuckLink cross-scope-Ref surface this
                         // closes.
-                        let mut visited: BTreeSet<(u32, wasmcm_ir::StringId)> =
-                            BTreeSet::new();
+                        let mut visited: BTreeSet<(u32, wasmcm_ir::StringId)> = BTreeSet::new();
                         (
                             resolve_outer_type_for_local_scope(
                                 component,
@@ -187,9 +186,7 @@ pub(crate) fn resolve_interface_func_slot(
                         // Inherit the Eq target's outer preimage; the
                         // named-export scan below may layer its own
                         // preimage on top.
-                        local_to_outer.push(
-                            local_to_outer.get(target.0 as usize).and_then(|o| *o),
-                        );
+                        local_to_outer.push(local_to_outer.get(target.0 as usize).and_then(|o| *o));
                         is_subres_slot.push(false);
                     }
                     wasmcm_ir::TypeBound::SubResource => {

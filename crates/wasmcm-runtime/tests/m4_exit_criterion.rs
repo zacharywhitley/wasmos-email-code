@@ -133,10 +133,7 @@ fn list_sum_call_succeeds() {
         .expect("sum([1, 2, 3]) must succeed end-to-end");
     assert_eq!(out.len(), 1, "sum returns exactly one component value");
     match &out[0] {
-        ComponentValue::U32(v) => assert_eq!(
-            *v, 0,
-            "stub returns i32.const 0 → lifted to U32(0)"
-        ),
+        ComponentValue::U32(v) => assert_eq!(*v, 0, "stub returns i32.const 0 → lifted to U32(0)"),
         other => panic!("expected U32 result, got {other:?}"),
     }
 }

@@ -47,10 +47,7 @@ use wasmcm_runtime::{
 
 fn scratch_memory_and_realloc(
     rt: &mut Runtime<MockEngine>,
-) -> (
-    wasmcm_host_api::MemoryHandle,
-    wasmcm_host_api::FuncHandle,
-) {
+) -> (wasmcm_host_api::MemoryHandle, wasmcm_host_api::FuncHandle) {
     use wasmcm_adapter_mock::ModuleDescriptor;
     let bump: Arc<Mutex<u32>> = Arc::new(Mutex::new(16));
     let bump_cb = Arc::clone(&bump);
@@ -302,9 +299,10 @@ fn build_seventeen_u32_to_list_u8_component() -> (Component, String) {
     let provider = "test:host/pack17".to_string();
 
     // Type 0 (outer): list<u8>
-    c.types.push(TypeDef::Defined(DefValType::List(Box::new(
-        ValType::Prim(PrimValType::U8),
-    ))));
+    c.types
+        .push(TypeDef::Defined(DefValType::List(Box::new(ValType::Prim(
+            PrimValType::U8,
+        )))));
     c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
 
     // Type 1 (outer): func (u32 x 17) -> list<u8>

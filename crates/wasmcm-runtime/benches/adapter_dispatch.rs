@@ -103,8 +103,8 @@ impl Policy {
 
 /// Build a runtime instance for `fixture` under `policy`.
 fn build(fixture: &str, policy: Policy) -> (Runtime<WasmtimeCoreEngine>, RuntimeInstance) {
-    let bytes = std::fs::read(fixture_path(fixture))
-        .unwrap_or_else(|e| panic!("read {fixture}: {e}"));
+    let bytes =
+        std::fs::read(fixture_path(fixture)).unwrap_or_else(|e| panic!("read {fixture}: {e}"));
     let component = parse(&bytes).expect("parse");
     let engine = WasmtimeCoreEngine::new().expect("engine");
     let mut rt = Runtime::new(engine);
@@ -121,9 +121,7 @@ fn build(fixture: &str, policy: Policy) -> (Runtime<WasmtimeCoreEngine>, Runtime
             rt.set_marshal_plan_enabled(true);
         }
     }
-    let inst = rt
-        .instantiate(Arc::new(component))
-        .expect("instantiate");
+    let inst = rt.instantiate(Arc::new(component)).expect("instantiate");
     (rt, inst)
 }
 
@@ -401,9 +399,7 @@ fn bench_memory_mode_list_scalar(c: &mut Criterion) {
     let mut group = c.benchmark_group("adapter_dispatch/memory_mode_sum_list_u32");
     // 32 u32s ~= 128 bytes payload; long enough for the per-element
     // encode / write cost to show up.
-    let list_arg = ComponentValue::List(
-        (0u32..32).map(ComponentValue::U32).collect(),
-    );
+    let list_arg = ComponentValue::List((0u32..32).map(ComponentValue::U32).collect());
     for policy in POLICIES.iter().copied() {
         let list_arg = list_arg.clone();
         group.bench_function(policy.label(), |b| {

@@ -51,7 +51,11 @@ use core::fmt;
 // (each provider variant delegates `describe()` to its underlying
 // impl). Import it conditionally to keep the default-features build
 // free of unused-import warnings.
-#[cfg(any(feature = "wasmtime-core", feature = "wasmtime-native", feature = "wamr-portable"))]
+#[cfg(any(
+    feature = "wasmtime-core",
+    feature = "wasmtime-native",
+    feature = "wamr-portable"
+))]
 use wasmcm_runtime_api::ComponentRuntime;
 use wasmcm_runtime_api::{ProviderInfo, ProviderKind};
 
@@ -154,7 +158,11 @@ pub enum SelectionResult {
 // that configuration keeps the `match self { … }` bodies from
 // tripping E0004 ("non-exhaustive patterns" on the reference form of
 // an uninhabited-by-value enum).
-#[cfg(any(feature = "wasmtime-core", feature = "wasmtime-native", feature = "wamr-portable"))]
+#[cfg(any(
+    feature = "wasmtime-core",
+    feature = "wasmtime-native",
+    feature = "wamr-portable"
+))]
 impl SelectionResult {
     /// Uniform [`ProviderInfo`] view of the resolved provider.
     ///
@@ -187,7 +195,11 @@ impl SelectionResult {
     }
 }
 
-#[cfg(any(feature = "wasmtime-core", feature = "wasmtime-native", feature = "wamr-portable"))]
+#[cfg(any(
+    feature = "wasmtime-core",
+    feature = "wasmtime-native",
+    feature = "wamr-portable"
+))]
 impl fmt::Debug for SelectionResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SelectionResult")
@@ -201,7 +213,11 @@ impl fmt::Debug for SelectionResult {
 // `Debug` impl is unreachable in practice; provide a static one so
 // downstream generic code (e.g. `Result<SelectionResult,
 // SelectionError>: Debug`) still type-checks.
-#[cfg(not(any(feature = "wasmtime-core", feature = "wasmtime-native", feature = "wamr-portable")))]
+#[cfg(not(any(
+    feature = "wasmtime-core",
+    feature = "wasmtime-native",
+    feature = "wamr-portable"
+)))]
 impl fmt::Debug for SelectionResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Match on the by-value form — legal for a truly uninhabited
@@ -477,7 +493,11 @@ mod tests {
     use super::*;
 
     // 1. Default-feature build: no providers registered.
-    #[cfg(not(any(feature = "wasmtime-core", feature = "wasmtime-native", feature = "wamr-portable")))]
+    #[cfg(not(any(
+        feature = "wasmtime-core",
+        feature = "wasmtime-native",
+        feature = "wamr-portable"
+    )))]
     #[test]
     fn select_native_with_no_native_provider_errors_clearly() {
         let err = select(SelectionConfig::new(SelectionMode::Native))
@@ -569,8 +589,7 @@ mod tests {
     #[cfg(feature = "wasmtime-core")]
     #[test]
     fn select_prefer_by_name_selects_specific_provider() {
-        let config = SelectionConfig::new(SelectionMode::Auto)
-            .with_preference("wasmtime-core");
+        let config = SelectionConfig::new(SelectionMode::Auto).with_preference("wasmtime-core");
         let result = select(config).expect("preference for a registered provider must succeed");
         assert_eq!(result.name(), "wasmtime-core");
     }
@@ -580,8 +599,7 @@ mod tests {
     #[cfg(feature = "wasmtime-core")]
     #[test]
     fn select_prefer_by_name_missing_provider_errors_clearly() {
-        let config = SelectionConfig::new(SelectionMode::Auto)
-            .with_preference("does-not-exist");
+        let config = SelectionConfig::new(SelectionMode::Auto).with_preference("does-not-exist");
         let err = select(config).expect_err("unknown provider name must fail");
         match err {
             SelectionError::PreferredProviderMissing {
@@ -646,8 +664,7 @@ mod tests {
     #[cfg(feature = "wamr-portable")]
     #[test]
     fn select_prefer_wamr_portable_by_name_selects_wamr_variant() {
-        let config = SelectionConfig::new(SelectionMode::Auto)
-            .with_preference("wamr-portable");
+        let config = SelectionConfig::new(SelectionMode::Auto).with_preference("wamr-portable");
         let result = select(config)
             .expect("preference for wamr-portable must succeed when the feature is on");
         assert_eq!(result.name(), "wamr-portable");
@@ -659,8 +676,7 @@ mod tests {
     #[cfg(feature = "wamr-portable")]
     #[test]
     fn wamr_portable_describe_reports_wamr_core_runtime() {
-        let config = SelectionConfig::new(SelectionMode::Auto)
-            .with_preference("wamr-portable");
+        let config = SelectionConfig::new(SelectionMode::Auto).with_preference("wamr-portable");
         let result = select(config).expect("wamr-portable selection must succeed");
         let info = result.describe();
         assert_eq!(info.name, "wamr-portable");

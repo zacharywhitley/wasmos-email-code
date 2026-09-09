@@ -54,8 +54,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 
-type ProviderCallback =
-    Arc<dyn Fn(&[u8]) -> Result<Vec<u8>, String> + Send + Sync + 'static>;
+type ProviderCallback = Arc<dyn Fn(&[u8]) -> Result<Vec<u8>, String> + Send + Sync + 'static>;
 
 fn cb() -> ProviderCallback {
     Arc::new(|_args: &[u8]| Ok(Vec::new()))
@@ -161,10 +160,8 @@ fn fill_vec(reg: &VecRegistry, providers: u32, funcs_per: u32) {
 // -----------------------------------------------------------------
 
 fn bench_lookup(c: &mut Criterion) {
-    for (label, providers, funcs) in [
-        ("small_10x5", 10u32, 5u32),
-        ("large_100x20", 100u32, 20u32),
-    ] {
+    for (label, providers, funcs) in [("small_10x5", 10u32, 5u32), ("large_100x20", 100u32, 20u32)]
+    {
         let map = MapRegistry::new();
         fill_map(&map, providers, funcs);
         let vec = VecRegistry::new();

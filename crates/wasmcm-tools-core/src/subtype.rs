@@ -317,10 +317,9 @@ fn subtype_body(
                 .collect();
             for wf in &wr.fields {
                 let Some(ir_ty) = ir_by_name.get(wf.name.as_str()) else {
-                    return Err(Mismatch::new(format!(
-                        "record missing field `{}`",
-                        wf.name,
-                    )));
+                    return Err(Mismatch::new(
+                        format!("record missing field `{}`", wf.name,),
+                    ));
                 };
                 subtype_type(&wf.ty, ir_ty, ir_locals, ctx)
                     .map_err(|e| e.wrap(format!("field.{}", wf.name)))?;
@@ -339,10 +338,9 @@ fn subtype_body(
                 .collect();
             for wc in &wv.cases {
                 let Some(ir_payload) = ir_by_name.get(wc.name.as_str()) else {
-                    return Err(Mismatch::new(format!(
-                        "variant missing case `{}`",
-                        wc.name,
-                    )));
+                    return Err(Mismatch::new(
+                        format!("variant missing case `{}`", wc.name,),
+                    ));
                 };
                 match (wc.ty.as_ref(), *ir_payload) {
                     (None, None) => {}
@@ -373,10 +371,7 @@ fn subtype_body(
                 .collect();
             for c in &we.cases {
                 if !ir_set.contains(c.name.as_str()) {
-                    return Err(Mismatch::new(format!(
-                        "enum missing label `{}`",
-                        c.name,
-                    )));
+                    return Err(Mismatch::new(format!("enum missing label `{}`", c.name,)));
                 }
             }
             Ok(())
@@ -388,10 +383,7 @@ fn subtype_body(
                 .collect();
             for f in &wf.flags {
                 if !ir_set.contains(f.name.as_str()) {
-                    return Err(Mismatch::new(format!(
-                        "flags missing label `{}`",
-                        f.name,
-                    )));
+                    return Err(Mismatch::new(format!("flags missing label `{}`", f.name,)));
                 }
             }
             Ok(())
@@ -405,8 +397,7 @@ fn subtype_body(
                 )));
             }
             for (i, (w, ir)) in wt.iter().zip(it.iter()).enumerate() {
-                subtype_type(w, ir, ir_locals, ctx)
-                    .map_err(|e| e.wrap(format!("tuple[{i}]")))?;
+                subtype_type(w, ir, ir_locals, ctx).map_err(|e| e.wrap(format!("tuple[{i}]")))?;
             }
             Ok(())
         }
@@ -594,7 +585,10 @@ fn check_handle_identity(
 /// don't collide in the bindings map.
 fn wit_resource_binding_name(resolve: &Resolve, id: TypeId) -> String {
     let td = &resolve.types[id];
-    let bare = td.name.clone().unwrap_or_else(|| format!("type-{}", id.index()));
+    let bare = td
+        .name
+        .clone()
+        .unwrap_or_else(|| format!("type-{}", id.index()));
     match td.owner {
         wit_parser::TypeOwner::Interface(iface_id) => {
             let iface = &resolve.interfaces[iface_id];
@@ -612,7 +606,9 @@ fn wit_resource_binding_name(resolve: &Resolve, id: TypeId) -> String {
 /// Pretty rendering of a WIT resource for a diagnostic string.
 fn wit_resource_display(resolve: &Resolve, id: TypeId) -> String {
     let td = &resolve.types[id];
-    td.name.clone().unwrap_or_else(|| format!("type-{}", id.index()))
+    td.name
+        .clone()
+        .unwrap_or_else(|| format!("type-{}", id.index()))
 }
 
 // ---------------------------------------------------------------

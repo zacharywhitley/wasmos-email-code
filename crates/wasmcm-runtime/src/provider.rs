@@ -135,11 +135,7 @@ impl<E: HostEngine> ComponentRuntime for Runtime<E> {
         name: &str,
     ) -> Result<Self::FuncHandle, Self::Error> {
         let guard = instance.inner.lock();
-        if !guard
-            .export_names()
-            .iter()
-            .any(|export| *export == name)
-        {
+        if !guard.export_names().iter().any(|export| *export == name) {
             return Err(RuntimeError::MissingExport(name.into()));
         }
         drop(guard);
@@ -255,12 +251,16 @@ pub(crate) fn api_to_canonical(v: &ComponentValue) -> Result<CanonicalValue, &'s
         }
         ComponentValue::Flags(labels) => CanonicalValue::Flags(labels.clone()),
         ComponentValue::Own(_) | ComponentValue::Borrow(_) => {
-            return Err("resource handles (own/borrow) can only be produced by the runtime — \
-                        callers cannot mint one at the ComponentRuntime::call boundary today");
+            return Err(
+                "resource handles (own/borrow) can only be produced by the runtime — \
+                        callers cannot mint one at the ComponentRuntime::call boundary today",
+            );
         }
         _ => {
-            return Err("unrecognized ComponentValue arm — new non_exhaustive variants \
-                        require an explicit lowering rule");
+            return Err(
+                "unrecognized ComponentValue arm — new non_exhaustive variants \
+                        require an explicit lowering rule",
+            );
         }
     })
 }
@@ -351,8 +351,10 @@ pub(crate) fn canonical_to_api(v: &CanonicalValue) -> Result<ComponentValue, &'s
         CanonicalValue::Own(h) => ComponentValue::Own(h.0),
         CanonicalValue::Borrow(h) => ComponentValue::Borrow(h.0),
         _ => {
-            return Err("unrecognized canonical ComponentValue arm — new non_exhaustive \
-                        variants require an explicit lifting rule");
+            return Err(
+                "unrecognized canonical ComponentValue arm — new non_exhaustive \
+                        variants require an explicit lifting rule",
+            );
         }
     })
 }

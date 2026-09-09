@@ -170,10 +170,12 @@ fn m12e_beta3_canon_lower_with_opts_callback_auto_fires() {
         },
     );
 
-    let inst = rt.instantiate_with_imports(Arc::new(component), imports).expect(
-        "M12e-beta.3: canon-lower with opts.callback must instantiate now that \
+    let inst = rt
+        .instantiate_with_imports(Arc::new(component), imports)
+        .expect(
+            "M12e-beta.3: canon-lower with opts.callback must instantiate now that \
          the async widening is landed",
-    );
+        );
 
     // Fetch the trampoline handle and invoke it end-to-end.
     let handle = inst
@@ -210,8 +212,14 @@ fn m12e_beta3_canon_lower_with_opts_callback_auto_fires() {
     let observed = observed_args.lock().unwrap().clone();
     assert_eq!(observed.len(), 1);
     assert_eq!(observed[0].0, 1, "event should be SUBTASK (1)");
-    assert_eq!(observed[0].1, 0, "waitable placeholder (beta.4 subtask table)");
-    assert_eq!(observed[0].2, 0, "payload placeholder (beta.4 subtask table)");
+    assert_eq!(
+        observed[0].1, 0,
+        "waitable placeholder (beta.4 subtask table)"
+    );
+    assert_eq!(
+        observed[0].2, 0,
+        "payload placeholder (beta.4 subtask table)"
+    );
 }
 
 // -----------------------------------------------------------------------------

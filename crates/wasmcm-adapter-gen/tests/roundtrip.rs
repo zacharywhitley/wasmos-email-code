@@ -41,14 +41,11 @@ fn add_u32_u32_functype() -> FuncType {
 
 /// Iterate the module's payloads and return the flat signature of the
 /// exported `"adapter"` function.
-fn adapter_signature(
-    bytes: &[u8],
-) -> (Vec<wasmparser::ValType>, Vec<wasmparser::ValType>) {
+fn adapter_signature(bytes: &[u8]) -> (Vec<wasmparser::ValType>, Vec<wasmparser::ValType>) {
     // Track: recorded func-type bodies (indexed by type idx), and the
     // func-type index for each function in the module's func space
     // (imports first, then defined funcs in Function-section order).
-    let mut recorded_types: Vec<(Vec<wasmparser::ValType>, Vec<wasmparser::ValType>)> =
-        Vec::new();
+    let mut recorded_types: Vec<(Vec<wasmparser::ValType>, Vec<wasmparser::ValType>)> = Vec::new();
     let mut func_space_type_idx: Vec<u32> = Vec::new();
     let mut adapter_func_idx: Option<u32> = None;
 
@@ -57,8 +54,7 @@ fn adapter_signature(
             Payload::TypeSection(reader) => {
                 for func_ty_result in reader.into_iter_err_on_gc_types() {
                     let ft = func_ty_result.expect("func type only in generator output");
-                    recorded_types
-                        .push((ft.params().to_vec(), ft.results().to_vec()));
+                    recorded_types.push((ft.params().to_vec(), ft.results().to_vec()));
                 }
             }
             Payload::ImportSection(reader) => {
@@ -71,15 +67,12 @@ fn adapter_signature(
                             if let TypeRef::Func(ty_idx) = imp.ty {
                                 func_space_type_idx.push(ty_idx);
                             } else {
-                                panic!(
-                                    "generator only emits function imports; got {:?}",
-                                    imp.ty
-                                );
+                                panic!("generator only emits function imports; got {:?}", imp.ty);
                             }
                         }
-                        other => panic!(
-                            "generator does not emit compact import groups; got {other:?}"
-                        ),
+                        other => {
+                            panic!("generator does not emit compact import groups; got {other:?}")
+                        }
                     }
                 }
             }
@@ -164,16 +157,8 @@ fn string_param_flat_adapter_validates() {
         result: None,
         is_async: false,
     };
-    let bytes = generate_lift_adapter(
-        &func_ty,
-        &NoTypeRefs,
-        0,
-        0,
-        None,
-        0,
-        StringEncoding::Utf8,
-    )
-    .expect("string param adapter generation succeeds (flat passthrough)");
+    let bytes = generate_lift_adapter(&func_ty, &NoTypeRefs, 0, 0, None, 0, StringEncoding::Utf8)
+        .expect("string param adapter generation succeeds (flat passthrough)");
 
     let mut validator = Validator::new();
     validator
@@ -201,16 +186,8 @@ fn error_context_is_rejected_as_deferred() {
         result: None,
         is_async: false,
     };
-    let err = generate_lift_adapter(
-        &func_ty,
-        &NoTypeRefs,
-        0,
-        0,
-        None,
-        0,
-        StringEncoding::Utf8,
-    )
-    .expect_err("error-context must be rejected");
+    let err = generate_lift_adapter(&func_ty, &NoTypeRefs, 0, 0, None, 0, StringEncoding::Utf8)
+        .expect_err("error-context must be rejected");
     assert!(matches!(err, GenError::UnsupportedAggregate { .. }));
 }
 
@@ -221,16 +198,8 @@ fn async_lift_is_rejected_up_front() {
         result: None,
         is_async: true,
     };
-    let err = generate_lift_adapter(
-        &func_ty,
-        &NoTypeRefs,
-        0,
-        0,
-        None,
-        0,
-        StringEncoding::Utf8,
-    )
-    .expect_err("async lift must be rejected");
+    let err = generate_lift_adapter(&func_ty, &NoTypeRefs, 0, 0, None, 0, StringEncoding::Utf8)
+        .expect_err("async lift must be rejected");
     assert!(matches!(err, GenError::UnsupportedFeature { .. }));
 }
 
@@ -384,12 +353,8 @@ fn tuple_swap_adapter_executes() {
         |a: i32, b: i32| -> (i32, i32) { (b, a) },
     );
 
-    let instance = wasmtime::Instance::new(
-        &mut store,
-        &module,
-        &[swap_target.into()],
-    )
-    .expect("instance wires up");
+    let instance = wasmtime::Instance::new(&mut store, &module, &[swap_target.into()])
+        .expect("instance wires up");
 
     let adapter = instance
         .get_typed_func::<(i32, i32), (i32, i32)>(&mut store, "adapter")
@@ -584,7 +549,9 @@ fn option_flat_adapter_validates() {
     // `option<u32>` — variant { none, some(u32) }; flat = [i32, i32].
     let mut strings = StringTable::new();
     let o = strings.intern("o");
-    let types = vec![DefValType::Option(Box::new(ValType::Prim(PrimValType::U32)))];
+    let types = vec![DefValType::Option(Box::new(ValType::Prim(
+        PrimValType::U32,
+    )))];
     let ft = FuncType {
         params: Box::new([(o, ValType::Ref(TypeIdx(0)))]),
         result: None,
@@ -698,8 +665,7 @@ fn list_u8_flat_adapter_executes() {
     });
 
     let instance =
-        wasmtime::Instance::new(&mut store, &module, &[sink.into()])
-            .expect("instance wires up");
+        wasmtime::Instance::new(&mut store, &module, &[sink.into()]).expect("instance wires up");
 
     let adapter = instance
         .get_typed_func::<(i32, i32), ()>(&mut store, "adapter")
@@ -733,9 +699,18 @@ fn record_flat_adapter_executes() {
     let r = strings.intern("r");
     let field_labels = intern_labels(&mut strings, &["x", "y", "z"]);
     let types = vec![DefValType::Record(Box::new([
-        RecordField { name: field_labels[0], ty: ValType::Prim(PrimValType::U32) },
-        RecordField { name: field_labels[1], ty: ValType::Prim(PrimValType::F32) },
-        RecordField { name: field_labels[2], ty: ValType::Prim(PrimValType::U64) },
+        RecordField {
+            name: field_labels[0],
+            ty: ValType::Prim(PrimValType::U32),
+        },
+        RecordField {
+            name: field_labels[1],
+            ty: ValType::Prim(PrimValType::F32),
+        },
+        RecordField {
+            name: field_labels[2],
+            ty: ValType::Prim(PrimValType::U64),
+        },
     ]))];
     let ft = FuncType {
         params: Box::new([(r, ValType::Ref(TypeIdx(0)))]),
@@ -754,16 +729,15 @@ fn record_flat_adapter_executes() {
     .expect("record adapter generation succeeds");
 
     let engine = wasmtime::Engine::default();
-    let module = wasmtime::Module::new(&engine, &bytes)
-        .expect("wasmtime accepts the record adapter");
+    let module =
+        wasmtime::Module::new(&engine, &bytes).expect("wasmtime accepts the record adapter");
     let mut store = wasmtime::Store::new(&engine, ());
     // Mock target: adds the u32 x to the u64 z, ignores y.
-    let target = wasmtime::Func::wrap(
-        &mut store,
-        |x: i32, _y: f32, z: i64| -> i64 { z + i64::from(x.cast_unsigned()) },
-    );
-    let instance = wasmtime::Instance::new(&mut store, &module, &[target.into()])
-        .expect("instance wires up");
+    let target = wasmtime::Func::wrap(&mut store, |x: i32, _y: f32, z: i64| -> i64 {
+        z + i64::from(x.cast_unsigned())
+    });
+    let instance =
+        wasmtime::Instance::new(&mut store, &module, &[target.into()]).expect("instance wires up");
     let adapter = instance
         .get_typed_func::<(i32, f32, i64), i64>(&mut store, "adapter")
         .expect("adapter has the flat record signature");
@@ -784,8 +758,16 @@ fn variant_with_payload_adapter_executes() {
     let a = strings.intern("a");
     let b = strings.intern("b");
     let types = vec![DefValType::Variant(Box::new([
-        VariantCase { name: a, ty: Some(ValType::Prim(PrimValType::F32)), refines: None },
-        VariantCase { name: b, ty: Some(ValType::Prim(PrimValType::S64)), refines: None },
+        VariantCase {
+            name: a,
+            ty: Some(ValType::Prim(PrimValType::F32)),
+            refines: None,
+        },
+        VariantCase {
+            name: b,
+            ty: Some(ValType::Prim(PrimValType::S64)),
+            refines: None,
+        },
     ]))];
     let ft = FuncType {
         params: Box::new([(v, ValType::Ref(TypeIdx(0)))]),
@@ -804,15 +786,18 @@ fn variant_with_payload_adapter_executes() {
     .expect("variant adapter generation succeeds");
 
     let engine = wasmtime::Engine::default();
-    let module = wasmtime::Module::new(&engine, &bytes)
-        .expect("wasmtime accepts the variant adapter");
+    let module =
+        wasmtime::Module::new(&engine, &bytes).expect("wasmtime accepts the variant adapter");
     let mut store = wasmtime::Store::new(&engine, ());
-    let target = wasmtime::Func::wrap(
-        &mut store,
-        |disc: i32, payload: i64| -> i64 { if disc == 1 { payload } else { 0 } },
-    );
-    let instance = wasmtime::Instance::new(&mut store, &module, &[target.into()])
-        .expect("instance wires up");
+    let target = wasmtime::Func::wrap(&mut store, |disc: i32, payload: i64| -> i64 {
+        if disc == 1 {
+            payload
+        } else {
+            0
+        }
+    });
+    let instance =
+        wasmtime::Instance::new(&mut store, &module, &[target.into()]).expect("instance wires up");
     let adapter = instance
         .get_typed_func::<(i32, i64), i64>(&mut store, "adapter")
         .expect("adapter has (i32, i64) -> i64");
@@ -832,7 +817,9 @@ fn option_u32_adapter_executes() {
     // Mock target sums disc + payload so we can pin the flat form.
     let mut strings = StringTable::new();
     let o = strings.intern("o");
-    let types = vec![DefValType::Option(Box::new(ValType::Prim(PrimValType::U32)))];
+    let types = vec![DefValType::Option(Box::new(ValType::Prim(
+        PrimValType::U32,
+    )))];
     let ft = FuncType {
         params: Box::new([(o, ValType::Ref(TypeIdx(0)))]),
         result: Some(ValType::Prim(PrimValType::U32)),
@@ -850,15 +837,13 @@ fn option_u32_adapter_executes() {
     .expect("option adapter generation succeeds");
 
     let engine = wasmtime::Engine::default();
-    let module =
-        wasmtime::Module::new(&engine, &bytes).expect("wasmtime accepts option adapter");
+    let module = wasmtime::Module::new(&engine, &bytes).expect("wasmtime accepts option adapter");
     let mut store = wasmtime::Store::new(&engine, ());
-    let target = wasmtime::Func::wrap(
-        &mut store,
-        |disc: i32, payload: i32| -> i32 { disc.wrapping_mul(1000) + payload },
-    );
-    let instance = wasmtime::Instance::new(&mut store, &module, &[target.into()])
-        .expect("instance wires up");
+    let target = wasmtime::Func::wrap(&mut store, |disc: i32, payload: i32| -> i32 {
+        disc.wrapping_mul(1000) + payload
+    });
+    let instance =
+        wasmtime::Instance::new(&mut store, &module, &[target.into()]).expect("instance wires up");
     let adapter = instance
         .get_typed_func::<(i32, i32), i32>(&mut store, "adapter")
         .expect("adapter has (i32, i32) -> i32");
@@ -895,15 +880,17 @@ fn result_u32_s32_adapter_executes() {
     .expect("result adapter generation succeeds");
 
     let engine = wasmtime::Engine::default();
-    let module =
-        wasmtime::Module::new(&engine, &bytes).expect("wasmtime accepts result adapter");
+    let module = wasmtime::Module::new(&engine, &bytes).expect("wasmtime accepts result adapter");
     let mut store = wasmtime::Store::new(&engine, ());
-    let target = wasmtime::Func::wrap(
-        &mut store,
-        |disc: i32, payload: i32| -> i32 { if disc == 0 { payload } else { -payload } },
-    );
-    let instance = wasmtime::Instance::new(&mut store, &module, &[target.into()])
-        .expect("instance wires up");
+    let target = wasmtime::Func::wrap(&mut store, |disc: i32, payload: i32| -> i32 {
+        if disc == 0 {
+            payload
+        } else {
+            -payload
+        }
+    });
+    let instance =
+        wasmtime::Instance::new(&mut store, &module, &[target.into()]).expect("instance wires up");
     let adapter = instance
         .get_typed_func::<(i32, i32), i32>(&mut store, "adapter")
         .expect("adapter has (i32, i32) -> i32");
@@ -954,14 +941,13 @@ fn flags_16_adapter_executes() {
     assert_eq!(results, vec![wasmparser::ValType::I32]);
 
     let engine = wasmtime::Engine::default();
-    let module = wasmtime::Module::new(&engine, &bytes)
-        .expect("wasmtime accepts flags-16 adapter");
+    let module = wasmtime::Module::new(&engine, &bytes).expect("wasmtime accepts flags-16 adapter");
     let mut store = wasmtime::Store::new(&engine, ());
     // Identity target — the point is to see the exact bit pattern
     // come out on the other side.
     let target = wasmtime::Func::wrap(&mut store, |b: i32| -> i32 { b });
-    let instance = wasmtime::Instance::new(&mut store, &module, &[target.into()])
-        .expect("instance wires up");
+    let instance =
+        wasmtime::Instance::new(&mut store, &module, &[target.into()]).expect("instance wires up");
     let adapter = instance
         .get_typed_func::<i32, i32>(&mut store, "adapter")
         .expect("adapter has i32 -> i32");
@@ -979,16 +965,8 @@ fn target_and_post_return_collision_is_rejected() {
     // and leave the other unapplied. The generator must reject the
     // collision up front rather than emit a mis-typed module.
     let ft = add_u32_u32_functype();
-    let err = generate_lift_adapter(
-        &ft,
-        &NoTypeRefs,
-        0,
-        0,
-        Some(7),
-        7,
-        StringEncoding::Utf8,
-    )
-    .expect_err("collision must be rejected");
+    let err = generate_lift_adapter(&ft, &NoTypeRefs, 0, 0, Some(7), 7, StringEncoding::Utf8)
+        .expect_err("collision must be rejected");
     match err {
         GenError::TargetAndPostReturnCollide { idx } => assert_eq!(idx, 7),
         other => panic!("expected TargetAndPostReturnCollide, got {other:?}"),
@@ -1060,7 +1038,10 @@ fn lower_scalar_add_generates_validating_adapter() {
         .expect("wasmparser validates the generated lower adapter");
 
     let (params, results) = adapter_signature(&bytes);
-    assert_eq!(params, vec![wasmparser::ValType::I32, wasmparser::ValType::I32]);
+    assert_eq!(
+        params,
+        vec![wasmparser::ValType::I32, wasmparser::ValType::I32]
+    );
     assert_eq!(results, vec![wasmparser::ValType::I32]);
 }
 
@@ -1071,25 +1052,10 @@ fn lower_and_lift_flat_passthrough_bytes_match_scalar() {
     // no-post-return) tuple. This test pins that so a later R2 body
     // divergence has to break the equality intentionally.
     let ft = add_u32_u32_functype();
-    let lift = generate_lift_adapter(
-        &ft,
-        &NoTypeRefs,
-        0,
-        0,
-        None,
-        0,
-        StringEncoding::Utf8,
-    )
-    .expect("lift generation succeeds");
-    let lower = generate_lower_adapter(
-        &ft,
-        &NoTypeRefs,
-        0,
-        0,
-        0,
-        StringEncoding::Utf8,
-    )
-    .expect("lower generation succeeds");
+    let lift = generate_lift_adapter(&ft, &NoTypeRefs, 0, 0, None, 0, StringEncoding::Utf8)
+        .expect("lift generation succeeds");
+    let lower = generate_lower_adapter(&ft, &NoTypeRefs, 0, 0, 0, StringEncoding::Utf8)
+        .expect("lower generation succeeds");
     assert_eq!(
         lift, lower,
         "R1 flat-passthrough bodies must be identical between lift and lower for a \
@@ -1146,20 +1112,16 @@ fn fused_list_u8_adapter_validates_and_executes() {
         .expect("wasmtime accepts the fused list<u8> adapter");
 
     let mut store = wasmtime::Store::new(&engine, ());
-    let src_mem = wasmtime::Memory::new(
-        &mut store,
-        wasmtime::MemoryType::new(1, None),
-    )
-    .expect("src mem");
-    let tgt_mem = wasmtime::Memory::new(
-        &mut store,
-        wasmtime::MemoryType::new(1, None),
-    )
-    .expect("tgt mem");
+    let src_mem =
+        wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None)).expect("src mem");
+    let tgt_mem =
+        wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None)).expect("tgt mem");
     // Seed source bytes.
     let src_ptr: u32 = 128;
     let payload = b"hello, world!";
-    src_mem.write(&mut store, src_ptr as usize, payload).expect("seed src");
+    src_mem
+        .write(&mut store, src_ptr as usize, payload)
+        .expect("seed src");
 
     // Bump allocator for realloc — starts allocations at 4096 in tgt_mem.
     let bump: Arc<Mutex<u32>> = Arc::new(Mutex::new(4096));
@@ -1241,17 +1203,9 @@ fn fused_utf8_string_adapter_validates() {
         result: None,
         is_async: false,
     };
-    let bytes = generate_fused_lift_adapter(
-        &ft,
-        &NoTypeRefs,
-        0,
-        1,
-        0,
-        None,
-        1,
-        StringEncoding::Utf8,
-    )
-    .expect("fused utf-8 string adapter generation succeeds");
+    let bytes =
+        generate_fused_lift_adapter(&ft, &NoTypeRefs, 0, 1, 0, None, 1, StringEncoding::Utf8)
+            .expect("fused utf-8 string adapter generation succeeds");
 
     let mut validator = Validator::new();
     validator
@@ -1290,14 +1244,14 @@ fn run_fused_copy_case(
     use std::sync::{Arc, Mutex};
 
     let engine = wasmtime::Engine::default();
-    let module = wasmtime::Module::new(&engine, bytes)
-        .expect("wasmtime accepts the R4.2 fused adapter");
+    let module =
+        wasmtime::Module::new(&engine, bytes).expect("wasmtime accepts the R4.2 fused adapter");
 
     let mut store = wasmtime::Store::new(&engine, ());
-    let src_mem = wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None))
-        .expect("src mem");
-    let tgt_mem = wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None))
-        .expect("tgt mem");
+    let src_mem =
+        wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None)).expect("src mem");
+    let tgt_mem =
+        wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None)).expect("tgt mem");
     src_mem
         .write(&mut store, src_ptr as usize, payload_bytes)
         .expect("seed src");
@@ -1395,7 +1349,10 @@ fn fused_utf16_string_adapter_validates_and_executes() {
     // "hi" = 2 utf-16 code units, 4 bytes.
     let payload: &[u8] = &[0x68, 0x00, 0x69, 0x00];
     let (seen, bumped) = run_fused_copy_case(&bytes, 256, payload, 2);
-    assert_eq!(seen, payload, "utf-16 payload must round-trip byte-identical");
+    assert_eq!(
+        seen, payload,
+        "utf-16 payload must round-trip byte-identical"
+    );
     assert_eq!(bumped, 4, "byte_len must be code_units << 1 = 4");
 }
 
@@ -1431,7 +1388,10 @@ fn fused_latin1_utf16_string_latin1_branch_executes() {
     let payload: &[u8] = b"caf\xE9"; // 4 latin-1 bytes, "café"
     let tagged: i32 = 4; // tag bit clear -> latin-1 branch
     let (seen, bumped) = run_fused_copy_case(&bytes, 256, payload, tagged);
-    assert_eq!(seen, payload, "latin-1 payload must round-trip byte-identical");
+    assert_eq!(
+        seen, payload,
+        "latin-1 payload must round-trip byte-identical"
+    );
     assert_eq!(bumped, 4, "latin-1 branch: byte_len == tagged == 4");
 }
 
@@ -1538,9 +1498,7 @@ fn fused_list_u16_adapter_validates_and_executes() {
         .expect("wasmparser validates the list<u16> fused adapter");
 
     // Five u16s little-endian.
-    let payload: &[u8] = &[
-        0x01, 0x00, 0x02, 0x00, 0xFF, 0xFF, 0x00, 0x80, 0xEF, 0xBE,
-    ];
+    let payload: &[u8] = &[0x01, 0x00, 0x02, 0x00, 0xFF, 0xFF, 0x00, 0x80, 0xEF, 0xBE];
     let (seen, bumped) = run_fused_copy_case(&bytes, 258, payload, 5);
     assert_eq!(seen, payload, "list<u16> element buffer must round-trip");
     assert_eq!(bumped, 10, "byte_len = count * elem_size = 5 * 2 = 10");
@@ -1580,7 +1538,10 @@ fn fused_list_of_records_is_deferred_with_todo_marker() {
     .expect_err("list<record> fused emission must defer");
     match err {
         GenError::MemoryModeNotYetImplemented { reason } => {
-            assert!(reason.contains("R4.N"), "reason must carry R4.N marker: {reason}");
+            assert!(
+                reason.contains("R4.N"),
+                "reason must carry R4.N marker: {reason}"
+            );
             assert!(reason.contains("list"));
         }
         other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
@@ -1601,21 +1562,18 @@ fn fused_string_result_still_deferred() {
         result: Some(ValType::Prim(PrimValType::String)),
         is_async: false,
     };
-    let err = generate_fused_lift_adapter(
-        &ft,
-        &NoTypeRefs,
-        0,
-        1,
-        0,
-        None,
-        1,
-        StringEncoding::Utf8,
-    )
-    .expect_err("fused-mode return of string must defer");
+    let err = generate_fused_lift_adapter(&ft, &NoTypeRefs, 0, 1, 0, None, 1, StringEncoding::Utf8)
+        .expect_err("fused-mode return of string must defer");
     match err {
         GenError::MemoryModeNotYetImplemented { reason } => {
-            assert!(reason.contains("R4.N"), "reason must carry R4.N marker: {reason}");
-            assert!(reason.contains("return"), "reason must name return: {reason}");
+            assert!(
+                reason.contains("R4.N"),
+                "reason must carry R4.N marker: {reason}"
+            );
+            assert!(
+                reason.contains("return"),
+                "reason must name return: {reason}"
+            );
         }
         other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
     }
@@ -1680,14 +1638,14 @@ fn run_fused_return_case(
     use std::sync::{Arc, Mutex};
 
     let engine = wasmtime::Engine::default();
-    let module = wasmtime::Module::new(&engine, bytes)
-        .expect("wasmtime accepts the R4.N _with_ret adapter");
+    let module =
+        wasmtime::Module::new(&engine, bytes).expect("wasmtime accepts the R4.N _with_ret adapter");
 
     let mut store = wasmtime::Store::new(&engine, ());
-    let src_mem = wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None))
-        .expect("src mem");
-    let tgt_mem = wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None))
-        .expect("tgt mem");
+    let src_mem =
+        wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None)).expect("src mem");
+    let tgt_mem =
+        wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None)).expect("tgt mem");
 
     // Seed the payload into tgt_mem at a fixed address the target
     // will return.
@@ -1757,9 +1715,7 @@ fn run_fused_return_case(
     let adapter = instance
         .get_typed_func::<(), (i32, i32)>(&mut store, "adapter")
         .expect("adapter has () -> (i32, i32)");
-    let (src_ptr, out_second) = adapter
-        .call(&mut store, ())
-        .expect("adapter call succeeds");
+    let (src_ptr, out_second) = adapter.call(&mut store, ()).expect("adapter call succeeds");
     assert_eq!(
         out_second, second_slot,
         "adapter must pass second_slot through verbatim"
@@ -1809,7 +1765,10 @@ fn fused_return_string_utf8_mirror_copy_executes() {
     #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
     let byte_len = payload.len() as i32;
     let seen = run_fused_return_case(&bytes, payload, byte_len, 256);
-    assert_eq!(seen, payload, "return-side mirror copy must round-trip utf-8 bytes");
+    assert_eq!(
+        seen, payload,
+        "return-side mirror copy must round-trip utf-8 bytes"
+    );
 }
 
 #[test]
@@ -1848,7 +1807,10 @@ fn fused_return_list_u32_mirror_copy_executes() {
     ];
     // second_slot for list<u32> is the element count.
     let seen = run_fused_return_case(&bytes, payload, 3, 512);
-    assert_eq!(seen, payload, "return-side mirror copy must round-trip list<u32>");
+    assert_eq!(
+        seen, payload,
+        "return-side mirror copy must round-trip list<u32>"
+    );
 }
 
 #[test]
@@ -1882,7 +1844,10 @@ fn fused_return_utf16_string_mirror_copy_executes() {
     // "hi" utf-16 LE = 2 code units, 4 bytes.
     let payload: &[u8] = &[0x68, 0x00, 0x69, 0x00];
     let seen = run_fused_return_case(&bytes, payload, 2, 384);
-    assert_eq!(seen, payload, "utf-16 return payload must round-trip byte-identical");
+    assert_eq!(
+        seen, payload,
+        "utf-16 return payload must round-trip byte-identical"
+    );
 }
 
 #[test]
@@ -1917,11 +1882,7 @@ fn fused_with_ret_same_realloc_rejected() {
 /// from `tgt_mem` and copies each row's payload back out for
 /// pinning. Returns the recovered strings in order.
 #[allow(clippy::type_complexity)]
-fn run_fused_list_string_case(
-    bytes: &[u8],
-    src_hdr_ptr: u32,
-    rows: &[&[u8]],
-) -> Vec<Vec<u8>> {
+fn run_fused_list_string_case(bytes: &[u8], src_hdr_ptr: u32, rows: &[&[u8]]) -> Vec<Vec<u8>> {
     use std::sync::{Arc, Mutex};
 
     let engine = wasmtime::Engine::default();
@@ -1929,10 +1890,10 @@ fn run_fused_list_string_case(
         .expect("wasmtime accepts the R4.N list<string> fused adapter");
 
     let mut store = wasmtime::Store::new(&engine, ());
-    let src_mem = wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None))
-        .expect("src mem");
-    let tgt_mem = wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None))
-        .expect("tgt mem");
+    let src_mem =
+        wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None)).expect("src mem");
+    let tgt_mem =
+        wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None)).expect("tgt mem");
 
     // Seed the source-side header + payloads. Pack sub-payloads
     // immediately after the header buffer for compactness.
@@ -1996,10 +1957,8 @@ fn run_fused_list_string_case(
             let mut out = Vec::with_capacity(count_u as usize);
             for i in 0..count_u {
                 let off = (i as usize) * 8;
-                let sub_ptr =
-                    u32::from_le_bytes(hdr_buf[off..off + 4].try_into().unwrap());
-                let sub_len =
-                    u32::from_le_bytes(hdr_buf[off + 4..off + 8].try_into().unwrap());
+                let sub_ptr = u32::from_le_bytes(hdr_buf[off..off + 4].try_into().unwrap());
+                let sub_len = u32::from_le_bytes(hdr_buf[off + 4..off + 8].try_into().unwrap());
                 let mut sub = alloc::vec![0u8; sub_len as usize];
                 tgt_mem_clone
                     .read(&mut caller, sub_ptr as usize, &mut sub)
@@ -2014,7 +1973,12 @@ fn run_fused_list_string_case(
     let instance = wasmtime::Instance::new(
         &mut store,
         &module,
-        &[src_mem.into(), tgt_mem.into(), tgt_realloc.into(), sink.into()],
+        &[
+            src_mem.into(),
+            tgt_mem.into(),
+            tgt_realloc.into(),
+            sink.into(),
+        ],
     )
     .expect("instance wires up");
     let adapter = instance
@@ -2038,7 +2002,9 @@ fn fused_list_string_utf8_adapter_validates_and_executes() {
     // payload bytes, and writes back the tgt-side header row.
     let mut strings = StringTable::new();
     let l = strings.intern("l");
-    let types = vec![DefValType::List(Box::new(ValType::Prim(PrimValType::String)))];
+    let types = vec![DefValType::List(Box::new(ValType::Prim(
+        PrimValType::String,
+    )))];
     let ft = FuncType {
         params: Box::new([(l, ValType::Ref(TypeIdx(0)))]),
         result: None,
@@ -2077,7 +2043,9 @@ fn fused_list_string_utf16_is_sub_heldout() {
     // classifier does not emit.
     let mut strings = StringTable::new();
     let l = strings.intern("l");
-    let types = vec![DefValType::List(Box::new(ValType::Prim(PrimValType::String)))];
+    let types = vec![DefValType::List(Box::new(ValType::Prim(
+        PrimValType::String,
+    )))];
     let ft = FuncType {
         params: Box::new([(l, ValType::Ref(TypeIdx(0)))]),
         result: None,
@@ -2096,8 +2064,14 @@ fn fused_list_string_utf16_is_sub_heldout() {
     .expect_err("utf-16 list<string> must sub-hold-out");
     match err {
         GenError::MemoryModeNotYetImplemented { reason } => {
-            assert!(reason.contains("R4.N-holdout"), "reason must mark sub-heldout: {reason}");
-            assert!(reason.contains("utf-16"), "reason must name the encoding: {reason}");
+            assert!(
+                reason.contains("R4.N-holdout"),
+                "reason must mark sub-heldout: {reason}"
+            );
+            assert!(
+                reason.contains("utf-16"),
+                "reason must name the encoding: {reason}"
+            );
         }
         other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
     }
@@ -2133,8 +2107,14 @@ fn fused_list_list_u32_is_sub_heldout() {
     .expect_err("list<list<u32>> must sub-hold-out");
     match err {
         GenError::MemoryModeNotYetImplemented { reason } => {
-            assert!(reason.contains("R4.N-holdout"), "reason must mark sub-heldout: {reason}");
-            assert!(reason.contains("list<list<T>>"), "reason must name shape: {reason}");
+            assert!(
+                reason.contains("R4.N-holdout"),
+                "reason must mark sub-heldout: {reason}"
+            );
+            assert!(
+                reason.contains("list<list<T>>"),
+                "reason must name shape: {reason}"
+            );
         }
         other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
     }
@@ -2176,8 +2156,14 @@ fn fused_list_own_is_sub_heldout() {
     .expect_err("list<own<T>> must sub-hold-out");
     match err {
         GenError::MemoryModeNotYetImplemented { reason } => {
-            assert!(reason.contains("R4.N-holdout"), "reason must mark sub-heldout: {reason}");
-            assert!(reason.contains("handle_remap"), "reason must name missing primitive: {reason}");
+            assert!(
+                reason.contains("R4.N-holdout"),
+                "reason must mark sub-heldout: {reason}"
+            );
+            assert!(
+                reason.contains("handle_remap"),
+                "reason must name missing primitive: {reason}"
+            );
         }
         other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
     }
@@ -2191,7 +2177,9 @@ fn fused_return_list_string_still_deferred() {
     // update this test.
     let mut strings = StringTable::new();
     let _ = strings.intern("_");
-    let types = vec![DefValType::List(Box::new(ValType::Prim(PrimValType::String)))];
+    let types = vec![DefValType::List(Box::new(ValType::Prim(
+        PrimValType::String,
+    )))];
     let ft = FuncType {
         params: Box::new([]),
         result: Some(ValType::Ref(TypeIdx(0))),
@@ -2211,8 +2199,14 @@ fn fused_return_list_string_still_deferred() {
     .expect_err("list<string> return must sub-hold-out");
     match err {
         GenError::MemoryModeNotYetImplemented { reason } => {
-            assert!(reason.contains("R4.N-holdout"), "reason must mark sub-heldout: {reason}");
-            assert!(reason.contains("list<string>"), "reason must name shape: {reason}");
+            assert!(
+                reason.contains("R4.N-holdout"),
+                "reason must mark sub-heldout: {reason}"
+            );
+            assert!(
+                reason.contains("list<string>"),
+                "reason must name shape: {reason}"
+            );
         }
         other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
     }
@@ -2224,27 +2218,17 @@ fn lower_tuple_swap_adapter_executes() {
     // bytes through wasmtime, wire an imported swap target, and check
     // the flat pair round-trips.
     let (ft, types) = swap_functype();
-    let bytes = generate_lower_adapter(
-        &ft,
-        &SliceResolver(&types),
-        0,
-        0,
-        0,
-        StringEncoding::Utf8,
-    )
-    .expect("lower swap adapter generation succeeds");
+    let bytes = generate_lower_adapter(&ft, &SliceResolver(&types), 0, 0, 0, StringEncoding::Utf8)
+        .expect("lower swap adapter generation succeeds");
 
     let engine = wasmtime::Engine::default();
-    let module = wasmtime::Module::new(&engine, &bytes)
-        .expect("wasmtime accepts the lower swap adapter");
+    let module =
+        wasmtime::Module::new(&engine, &bytes).expect("wasmtime accepts the lower swap adapter");
 
     let mut store = wasmtime::Store::new(&engine, ());
-    let target = wasmtime::Func::wrap(
-        &mut store,
-        |a: i32, b: i32| -> (i32, i32) { (b, a) },
-    );
-    let instance = wasmtime::Instance::new(&mut store, &module, &[target.into()])
-        .expect("instance wires up");
+    let target = wasmtime::Func::wrap(&mut store, |a: i32, b: i32| -> (i32, i32) { (b, a) });
+    let instance =
+        wasmtime::Instance::new(&mut store, &module, &[target.into()]).expect("instance wires up");
     let adapter = instance
         .get_typed_func::<(i32, i32), (i32, i32)>(&mut store, "adapter")
         .expect("adapter has the flat swap signature");

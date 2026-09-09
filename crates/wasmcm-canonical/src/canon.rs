@@ -47,8 +47,7 @@ pub use wasmcm_ir::StringEncoding;
 /// generic — because the closure will often need to bump a
 /// bump-allocator or call through a wasmtime `Func::call`, both of
 /// which need `FnMut`.
-pub type ReallocFn<'a> =
-    &'a mut dyn FnMut(u32, u32, u32, u32) -> Result<u32, CanonError>;
+pub type ReallocFn<'a> = &'a mut dyn FnMut(u32, u32, u32, u32) -> Result<u32, CanonError>;
 
 /// A resolved `post-return` closure.
 ///

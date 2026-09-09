@@ -69,11 +69,10 @@ use std::{
 use wasmcm_adapter_wasmtime_core::WasmtimeCoreEngine;
 use wasmcm_host_api::{Error as HostError, HostEngine, InstanceHandle, TrapCode, Value};
 use wast::{
-    Wat,
     core::{NanPattern, WastArgCore, WastRetCore},
     parser::{self, ParseBuffer},
-    token::{F32, F64, Span},
-    WastArg, WastExecute, WastInvoke, WastRet,
+    token::{Span, F32, F64},
+    WastArg, WastExecute, WastInvoke, WastRet, Wat,
 };
 
 /// One directive that did not agree with the oracle.
@@ -368,8 +367,7 @@ pub fn run_wast_tree(root: &Path) -> WastReport {
             && (file_report.wasmcm_disagreements > 0 || file_report.skipped > 0)
         {
             let mut skip_summary = String::new();
-            let mut pairs: Vec<(&&'static str, &usize)> =
-                file_report.skip_buckets.iter().collect();
+            let mut pairs: Vec<(&&'static str, &usize)> = file_report.skip_buckets.iter().collect();
             pairs.sort_by_key(|(k, _)| *k);
             for (k, v) in pairs {
                 use std::fmt::Write as _;
@@ -435,16 +433,7 @@ fn run_directive(
             report.note_skip(SkipReason::OutOfScopeDirective);
         }
         wast::WastDirective::Invoke(inv) => {
-            handle_invoke_directive(
-                path,
-                line,
-                col,
-                "invoke",
-                inv,
-                None,
-                executor,
-                report,
-            );
+            handle_invoke_directive(path, line, col, "invoke", inv, None, executor, report);
         }
         wast::WastDirective::AssertReturn { exec, results, .. } => {
             handle_assert_return(path, line, col, exec, results, executor, report);
@@ -718,47 +707,43 @@ fn handle_invoke_directive(
             });
             report.agreed += 1;
         }
-        InvokeOutcome::Ran { oracle, wasmcm } => {
-            match trap_expected {
-                Some(TrapExpectation::Exhaustion { .. }) => {
-                    let oracle_ex = is_stack_overflow_error(&oracle);
-                    let wasmcm_ex = is_stack_overflow_wasmcm(&wasmcm);
-                    if oracle_ex && wasmcm_ex {
-                        report.agreed += 1;
-                    } else {
-                        report.wasmcm_disagreements += 1;
-                        report.failures.push(WastFailure {
-                            file: path.to_path_buf(),
-                            line,
-                            col,
-                            directive,
-                            category: FailureCategory::WasmcmExecutionDisagreement,
-                            detail: format!(
-                                "assert_exhaustion: oracle={} wasmcm={}",
-                                describe_oracle_outcome(&oracle),
-                                describe_wasmcm_outcome(&wasmcm),
-                            ),
-                        });
-                    }
-                }
-                None => {
-                    match compare_execution_outcomes(&oracle, &wasmcm) {
-                        OutcomeAgreement::Agreed => report.agreed += 1,
-                        OutcomeAgreement::Disagreed(detail) => {
-                            report.wasmcm_disagreements += 1;
-                            report.failures.push(WastFailure {
-                                file: path.to_path_buf(),
-                                line,
-                                col,
-                                directive,
-                                category: FailureCategory::WasmcmExecutionDisagreement,
-                                detail,
-                            });
-                        }
-                    }
+        InvokeOutcome::Ran { oracle, wasmcm } => match trap_expected {
+            Some(TrapExpectation::Exhaustion { .. }) => {
+                let oracle_ex = is_stack_overflow_error(&oracle);
+                let wasmcm_ex = is_stack_overflow_wasmcm(&wasmcm);
+                if oracle_ex && wasmcm_ex {
+                    report.agreed += 1;
+                } else {
+                    report.wasmcm_disagreements += 1;
+                    report.failures.push(WastFailure {
+                        file: path.to_path_buf(),
+                        line,
+                        col,
+                        directive,
+                        category: FailureCategory::WasmcmExecutionDisagreement,
+                        detail: format!(
+                            "assert_exhaustion: oracle={} wasmcm={}",
+                            describe_oracle_outcome(&oracle),
+                            describe_wasmcm_outcome(&wasmcm),
+                        ),
+                    });
                 }
             }
-        }
+            None => match compare_execution_outcomes(&oracle, &wasmcm) {
+                OutcomeAgreement::Agreed => report.agreed += 1,
+                OutcomeAgreement::Disagreed(detail) => {
+                    report.wasmcm_disagreements += 1;
+                    report.failures.push(WastFailure {
+                        file: path.to_path_buf(),
+                        line,
+                        col,
+                        directive,
+                        category: FailureCategory::WasmcmExecutionDisagreement,
+                        detail,
+                    });
+                }
+            },
+        },
     }
 }
 
@@ -994,8 +979,7 @@ impl WastExecutor {
         cfg.wasm_multi_memory(true);
         cfg.wasm_simd(true);
         cfg.wasm_tail_call(true);
-        let wt_engine =
-            wasmtime::Engine::new(&cfg).map_err(|e| format!("oracle engine: {e}"))?;
+        let wt_engine = wasmtime::Engine::new(&cfg).map_err(|e| format!("oracle engine: {e}"))?;
         let wt_store = wasmtime::Store::new(&wt_engine, ());
         let hc = WasmtimeCoreEngine::new().map_err(|e| format!("adapter engine: {e}"))?;
         Ok(Self {
@@ -1024,11 +1008,7 @@ impl WastExecutor {
     /// the wasmcm-adapter side. Records the resulting instance handle
     /// as the "current" module and (if `id` is supplied) under
     /// `id_by_id`. Returns [`InstallError`] classifying any failure.
-    fn install_core_module(
-        &mut self,
-        bytes: &[u8],
-        id: Option<&str>,
-    ) -> Result<(), InstallError> {
+    fn install_core_module(&mut self, bytes: &[u8], id: Option<&str>) -> Result<(), InstallError> {
         self.install_failed = false;
 
         // Oracle: compile + instantiate with an empty linker.
@@ -1242,9 +1222,7 @@ fn compare_execution_outcomes(
             if wt_vs_value_equal(ov, wv) {
                 OutcomeAgreement::Agreed
             } else {
-                OutcomeAgreement::Disagreed(format!(
-                    "results differ: oracle={ov:?} wasmcm={wv:?}"
-                ))
+                OutcomeAgreement::Disagreed(format!("results differ: oracle={ov:?} wasmcm={wv:?}"))
             }
         }
         (Err(_), Err(_)) => {
@@ -1254,12 +1232,12 @@ fn compare_execution_outcomes(
             // checking on top.
             OutcomeAgreement::Agreed
         }
-        (Ok(ov), Err(we)) => OutcomeAgreement::Disagreed(format!(
-            "oracle returned {ov:?}; wasmcm errored: {we}"
-        )),
-        (Err(oe), Ok(wv)) => OutcomeAgreement::Disagreed(format!(
-            "oracle errored: {oe}; wasmcm returned {wv:?}"
-        )),
+        (Ok(ov), Err(we)) => {
+            OutcomeAgreement::Disagreed(format!("oracle returned {ov:?}; wasmcm errored: {we}"))
+        }
+        (Err(oe), Ok(wv)) => {
+            OutcomeAgreement::Disagreed(format!("oracle errored: {oe}; wasmcm returned {wv:?}"))
+        }
     }
 }
 
@@ -1364,9 +1342,9 @@ fn wast_arg_to_wt(a: &WastArgCore<'_>) -> Option<wasmtime::Val> {
         WastArgCore::I64(x) => Some(wasmtime::Val::I64(*x)),
         WastArgCore::F32(F32 { bits }) => Some(wasmtime::Val::F32(*bits)),
         WastArgCore::F64(F64 { bits }) => Some(wasmtime::Val::F64(*bits)),
-        WastArgCore::V128(v) => Some(wasmtime::Val::V128(wasmtime::V128::from(u128::from_le_bytes(
-            v128_to_bytes(v),
-        )))),
+        WastArgCore::V128(v) => Some(wasmtime::Val::V128(wasmtime::V128::from(
+            u128::from_le_bytes(v128_to_bytes(v)),
+        ))),
         // Reference-typed args need a store-bound `Ref`; leave for a
         // later revision.
         WastArgCore::RefNull(_) | WastArgCore::RefExtern(_) | WastArgCore::RefHost(_) => None,
@@ -1451,9 +1429,7 @@ fn check_expected_results(
             return Err(RetCheckError::Unsupported);
         };
         check_one_ret(a, core).map_err(|m| match m {
-            RetCheckError::Mismatch(msg) => {
-                RetCheckError::Mismatch(format!("result[{i}]: {msg}"))
-            }
+            RetCheckError::Mismatch(msg) => RetCheckError::Mismatch(format!("result[{i}]: {msg}")),
             RetCheckError::Unsupported => RetCheckError::Unsupported,
         })?;
     }
@@ -1577,7 +1553,9 @@ fn module_id<'a>(qw: &wast::QuoteWat<'a>) -> Option<&'a str> {
 fn oracle_component_accepts(bytes: &[u8]) -> Result<(), String> {
     let features = wasmcm_validator::v01_features();
     let mut v = wasmparser::Validator::new_with_features(features);
-    v.validate_all(bytes).map(|_types| ()).map_err(|e| e.to_string())
+    v.validate_all(bytes)
+        .map(|_types| ())
+        .map_err(|e| e.to_string())
 }
 
 /// WasmCM side: parse + validate under the same v0.1 feature-set the
@@ -1585,8 +1563,7 @@ fn oracle_component_accepts(bytes: &[u8]) -> Result<(), String> {
 fn wasmcm_accepts(bytes: &[u8]) -> Result<(), String> {
     wasmcm_parser::parse(bytes).map_err(|e| format!("parse: {e}"))?;
     let mut sink = wasmcm_validator::BailSink;
-    wasmcm_validator::validate(bytes, &mut sink)
-        .map_err(|e| format!("validate: {e}"))?;
+    wasmcm_validator::validate(bytes, &mut sink).map_err(|e| format!("validate: {e}"))?;
     Ok(())
 }
 
@@ -1634,8 +1611,11 @@ pub fn format_wast_report(report: &WastReport, cap: usize) -> String {
         FailureCategory::HarnessBug,
     ];
     for cat in categories {
-        let entries: Vec<&WastFailure> =
-            report.failures.iter().filter(|f| f.category == cat).collect();
+        let entries: Vec<&WastFailure> = report
+            .failures
+            .iter()
+            .filter(|f| f.category == cat)
+            .collect();
         if entries.is_empty() {
             continue;
         }
@@ -1680,7 +1660,10 @@ mod tests {
     fn wasmtime_cm_wast_agrees() {
         let root = wasmtime_tests_root().join("misc_testsuite/component-model");
         if !root.exists() {
-            eprintln!("[wasmtime_cm_wast_agrees] SKIPPED: {} missing", root.display());
+            eprintln!(
+                "[wasmtime_cm_wast_agrees] SKIPPED: {} missing",
+                root.display()
+            );
             return;
         }
         let report = run_wast_tree(&root);
@@ -1689,7 +1672,8 @@ mod tests {
             format_wast_report(&report, 20).trim_end(),
         );
         assert_eq!(
-            report.wasmcm_disagreements, 0,
+            report.wasmcm_disagreements,
+            0,
             "wasmcm disagreements in wasmtime/misc_testsuite/component-model:\n{}",
             format_wast_report(&report, 20),
         );
@@ -1700,7 +1684,10 @@ mod tests {
     fn wasmtime_misc_wast_agrees() {
         let root = wasmtime_tests_root().join("misc_testsuite");
         if !root.exists() {
-            eprintln!("[wasmtime_misc_wast_agrees] SKIPPED: {} missing", root.display());
+            eprintln!(
+                "[wasmtime_misc_wast_agrees] SKIPPED: {} missing",
+                root.display()
+            );
             return;
         }
         let report = run_wast_tree(&root);
@@ -1709,7 +1696,8 @@ mod tests {
             format_wast_report(&report, 20).trim_end(),
         );
         assert_eq!(
-            report.wasmcm_disagreements, 0,
+            report.wasmcm_disagreements,
+            0,
             "wasmcm disagreements in wasmtime/misc_testsuite:\n{}",
             format_wast_report(&report, 20),
         );
@@ -1719,9 +1707,7 @@ mod tests {
     #[test]
     fn spec_core_wast_agrees() {
         let root = wasmtime_tests_root().join("spec_testsuite");
-        let populated = root.exists()
-            && fs::read_dir(&root)
-                .is_ok_and(|mut it| it.any(|_| true));
+        let populated = root.exists() && fs::read_dir(&root).is_ok_and(|mut it| it.any(|_| true));
         if !populated {
             eprintln!(
                 "[spec_core_wast_agrees] SKIPPED: {} missing or empty (submodule not fetched)",
@@ -1735,7 +1721,8 @@ mod tests {
             format_wast_report(&report, 20).trim_end(),
         );
         assert_eq!(
-            report.wasmcm_disagreements, 0,
+            report.wasmcm_disagreements,
+            0,
             "wasmcm disagreements in spec_testsuite:\n{}",
             format_wast_report(&report, 20),
         );
@@ -1764,7 +1751,8 @@ mod tests {
 
         assert_eq!(report.directives_run, 4, "expected 4 directives visited");
         assert_eq!(
-            report.wasmcm_disagreements, 0,
+            report.wasmcm_disagreements,
+            0,
             "smoke wast unexpectedly disagreed:\n{}",
             format_wast_report(&report, 20),
         );
@@ -1790,7 +1778,8 @@ mod tests {
         fs::write(&tmp, src).expect("write core smoke WAST");
         let report = run_wast_file(&tmp);
         assert_eq!(
-            report.wasmcm_disagreements, 0,
+            report.wasmcm_disagreements,
+            0,
             "core smoke should agree:\n{}",
             format_wast_report(&report, 20),
         );
@@ -1812,7 +1801,8 @@ mod tests {
         fs::write(&tmp, src).expect("write by-id smoke WAST");
         let report = run_wast_file(&tmp);
         assert_eq!(
-            report.wasmcm_disagreements, 0,
+            report.wasmcm_disagreements,
+            0,
             "by-id smoke should agree:\n{}",
             format_wast_report(&report, 20),
         );

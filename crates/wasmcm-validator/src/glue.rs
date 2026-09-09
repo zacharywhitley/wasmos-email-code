@@ -313,7 +313,10 @@ impl ContextTracker {
     /// gets the right section id.
     fn observe_section(&mut self, payload: &Payload<'_>) {
         if let Some(id) = section_id_for(payload) {
-            self.section = Some(SectionCtx { id, entry_index: None });
+            self.section = Some(SectionCtx {
+                id,
+                entry_index: None,
+            });
         }
         // Payloads that are not section-starts (Version, End, entry
         // payloads inside a section like CodeSectionEntry) inherit the
@@ -330,7 +333,11 @@ impl ContextTracker {
                 // The new nested component's path index is the current
                 // count at this component-frame level; consume it and
                 // push a fresh child counter for the nested frame.
-                let idx = self.component_children_at_level.last().copied().unwrap_or(0);
+                let idx = self
+                    .component_children_at_level
+                    .last()
+                    .copied()
+                    .unwrap_or(0);
                 if let Some(last) = self.component_children_at_level.last_mut() {
                     *last = last.saturating_add(1);
                 }
@@ -755,7 +762,9 @@ fn to_lower(s: &str) -> String {
 /// v0.1 gate — the caller falls back to `Other(msg)` in that case.
 fn map_feature_gate(feat: WasmFeatures) -> Option<FeatureGate> {
     if feat.intersects(
-        WasmFeatures::CM_ASYNC | WasmFeatures::CM_ASYNC_STACKFUL | WasmFeatures::CM_MORE_ASYNC_BUILTINS,
+        WasmFeatures::CM_ASYNC
+            | WasmFeatures::CM_ASYNC_STACKFUL
+            | WasmFeatures::CM_MORE_ASYNC_BUILTINS,
     ) {
         Some(FeatureGate::Async)
     } else if feat.intersects(WasmFeatures::SHARED_EVERYTHING_THREADS) {
@@ -922,8 +931,8 @@ mod tests {
         // still present, root `canons` would be 4. It must be 1, and
         // root `components` must be 1.
         let mut sink = BailSink;
-        let report = validate(NESTED_WITH_CANON, &mut sink)
-            .expect("nested-with-canon fixture validates");
+        let report =
+            validate(NESTED_WITH_CANON, &mut sink).expect("nested-with-canon fixture validates");
         assert_eq!(
             report.sections.canons, 1,
             "root canon count must not aggregate nested subcomponent canons"

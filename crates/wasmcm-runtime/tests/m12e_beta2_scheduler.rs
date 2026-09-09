@@ -151,7 +151,8 @@ fn m12e_beta2_future_resolve_auto_wakes_joined_set() {
 
     // Host resolves the future — wake sink auto-fires on the
     // subscribing set without any explicit scheduler.signal_set call.
-    inst.future_resolve(writer, ComponentValue::U32(42)).unwrap();
+    inst.future_resolve(writer, ComponentValue::U32(42))
+        .unwrap();
 
     // Second pass: fiber wakes, observes the event.
     sched.lock().unwrap().run_until_idle().unwrap();
@@ -342,9 +343,7 @@ fn m12e_beta2_cancel_before_dispatch_delivers_cancelled_on_first_yield() {
         // Very first suspend point in the fiber.
         match sched::yield_now() {
             Ok(()) => *obs.lock().unwrap() = Some("Ok".into()),
-            Err(SchedulerError::Cancelled) => {
-                *obs.lock().unwrap() = Some("Cancelled".into())
-            }
+            Err(SchedulerError::Cancelled) => *obs.lock().unwrap() = Some("Cancelled".into()),
             Err(e) => *obs.lock().unwrap() = Some(format!("other: {e}")),
         }
     });

@@ -560,8 +560,12 @@ pub fn decode_value(bytes: &[u8], cur: &mut usize) -> Result<ComponentValue, Cod
         TAG_U32 => ComponentValue::U32(u32::from_le_bytes(get_arr::<4>(bytes, cur)?)),
         TAG_S64 => ComponentValue::S64(i64::from_le_bytes(get_arr::<8>(bytes, cur)?)),
         TAG_U64 => ComponentValue::U64(u64::from_le_bytes(get_arr::<8>(bytes, cur)?)),
-        TAG_F32 => ComponentValue::F32(f32::from_bits(u32::from_le_bytes(get_arr::<4>(bytes, cur)?))),
-        TAG_F64 => ComponentValue::F64(f64::from_bits(u64::from_le_bytes(get_arr::<8>(bytes, cur)?))),
+        TAG_F32 => ComponentValue::F32(f32::from_bits(u32::from_le_bytes(get_arr::<4>(
+            bytes, cur,
+        )?))),
+        TAG_F64 => ComponentValue::F64(f64::from_bits(u64::from_le_bytes(get_arr::<8>(
+            bytes, cur,
+        )?))),
         TAG_CHAR => {
             let cp = get_u32(bytes, cur)?;
             let c = char::from_u32(cp).ok_or(CodecError::InvalidChar(cp))?;
@@ -912,9 +916,9 @@ mod tests {
     #[test]
     fn option_roundtrip() {
         roundtrip(&ComponentValue::Option(None));
-        roundtrip(&ComponentValue::Option(Some(Box::new(ComponentValue::Str(
-            "x".to_string(),
-        )))));
+        roundtrip(&ComponentValue::Option(Some(Box::new(
+            ComponentValue::Str("x".to_string()),
+        ))));
     }
 
     #[test]

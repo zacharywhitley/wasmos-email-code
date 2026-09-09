@@ -42,7 +42,9 @@
 use wasmtime::{AsContextMut, Caller, Linker};
 
 use crate::errors::HOST_ERR_UNSUPPORTED;
-use crate::primitives::{caller_memory, guest_cabi_realloc, write_err, WIT_EMBEDDER_CALLBACKS_MODULE};
+use crate::primitives::{
+    caller_memory, guest_cabi_realloc, write_err, WIT_EMBEDDER_CALLBACKS_MODULE,
+};
 use crate::HostState;
 
 /// Install the three raw-extern host-callback stubs on `linker`.

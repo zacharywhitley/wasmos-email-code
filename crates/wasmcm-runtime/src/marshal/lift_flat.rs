@@ -16,45 +16,25 @@ use alloc::vec::Vec;
 
 use wasmcm_canonical::{
     align_up, alignment_list, discriminant_size, flatten_list, size_of_list,
-    variant_payload_offset, CanonError, ComponentValue, CoreFlatType, CoreValue,
-    ResourceHandle, StringEncoding,
+    variant_payload_offset, CanonError, ComponentValue, CoreFlatType, CoreValue, ResourceHandle,
+    StringEncoding,
 };
 use wasmcm_host_api::{HostEngine, MemoryHandle, Value};
-use wasmcm_ir::{
-    Component, DefValType, PrimValType, TypeDef, TypeIdx, ValType, VariantCase,
-};
+use wasmcm_ir::{Component, DefValType, PrimValType, TypeDef, TypeIdx, ValType, VariantCase};
 
 use crate::{CanonResourceRegistry, RuntimeError};
 
-use super::{
-    align_of_vt,
-    cv_to_host,
-    decode_string,
-    field_layout_vt,
-    flatten_vt,
-    host_to_cv,
-    load_list,
-    load_string,
-    load_value_at,
-    record_field_layouts,
-    resolve_def,
-    resolve_labels,
-    size_of_vt,
-    tuple_element_layouts,
-    type_mismatch,
-    unsupported_missing,
-    unsupported_overflow,
-    variant_case_flats,
-    variant_case_index,
-    variant_payload_layouts,
-    ResourceCtx,
-    WireKind,
-};
 use super::guards::{
-    depth_error, recursion_error, resolve_local_or_outer,
-    FLATTEN_RECURSION_DEPTH_CAP, RefScope, RefVisited,
+    depth_error, recursion_error, resolve_local_or_outer, RefScope, RefVisited,
+    FLATTEN_RECURSION_DEPTH_CAP,
 };
 use super::layout_local::{def_kind_str, label_of, size_of_vt_local};
+use super::{
+    align_of_vt, cv_to_host, decode_string, field_layout_vt, flatten_vt, host_to_cv, load_list,
+    load_string, load_value_at, record_field_layouts, resolve_def, resolve_labels, size_of_vt,
+    tuple_element_layouts, type_mismatch, unsupported_missing, unsupported_overflow,
+    variant_case_flats, variant_case_index, variant_payload_layouts, ResourceCtx, WireKind,
+};
 
 // -----------------------------------------------------------------------------
 // Flat lifting — core result sequence → component value.
@@ -165,8 +145,7 @@ pub(crate) fn lift_flat_value(
             )?)
         }
         DefValType::List(elem_ty) => {
-            let memory =
-                memory.ok_or_else(|| unsupported_missing("list", "memory"))?;
+            let memory = memory.ok_or_else(|| unsupported_missing("list", "memory"))?;
             let (ptr, count) = pair_i32(slice)?;
             load_list(
                 component, elem_ty, engine, memory, ptr, count, encoding, resources,
@@ -230,10 +209,8 @@ pub(crate) fn lift_flat_value(
             // closure so we only borrow `engine` once (using
             // `flat_lift_result`'s two-closure API would require two
             // mutable borrows of the same engine reference).
-            let cases_for_lift: [(&str, Option<&[CoreFlatType]>); 2] = [
-                ("ok", ok_flat.as_deref()),
-                ("err", err_flat.as_deref()),
-            ];
+            let cases_for_lift: [(&str, Option<&[CoreFlatType]>); 2] =
+                [("ok", ok_flat.as_deref()), ("err", err_flat.as_deref())];
             let smuggled: core::cell::RefCell<Option<RuntimeError>> =
                 core::cell::RefCell::new(None);
             let mut sub_cursor = 0usize;
@@ -359,8 +336,7 @@ pub(super) fn lift_flat_variant(
         .map(|(l, f)| (l.as_str(), *f))
         .collect();
 
-    let smuggled: core::cell::RefCell<Option<RuntimeError>> =
-        core::cell::RefCell::new(None);
+    let smuggled: core::cell::RefCell<Option<RuntimeError>> = core::cell::RefCell::new(None);
     let mut sub_cursor = 0usize;
     let out = wasmcm_canonical::flat_lift_variant(
         &cases_for_lift,
@@ -413,7 +389,8 @@ pub(super) fn lift_flat_string(
 
 pub(super) fn pair_i32(slice: &[CoreValue]) -> Result<(u32, u32), RuntimeError> {
     match slice {
-        [CoreValue::I32(a), CoreValue::I32(b)] => {
+        [CoreValue::I32(a), CoreValue::I32(b)] =>
+        {
             #[allow(clippy::cast_sign_loss)]
             Ok((*a as u32, *b as u32))
         }

@@ -484,10 +484,10 @@ const ALIASED_SHIM_COUNTER_TYPE_IDX: TypeIdx = TypeIdx(4);
 
 #[test]
 fn wall_12_shim_adopts_outer_aliased_through_instance_export_resource() {
-    let bytes = wat::parse_str(ALIASED_THROUGH_INSTANCE_WAT)
-        .expect("parse aliased-through-instance wat");
-    let component = wasmcm_parser::parse(&bytes)
-        .expect("wasmcm-parser accepts aliased-through-instance wat");
+    let bytes =
+        wat::parse_str(ALIASED_THROUGH_INSTANCE_WAT).expect("parse aliased-through-instance wat");
+    let component =
+        wasmcm_parser::parse(&bytes).expect("wasmcm-parser accepts aliased-through-instance wat");
     let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
     let mut rt = Runtime::new(engine);
 
@@ -523,24 +523,26 @@ fn wall_12_shim_adopts_outer_aliased_through_instance_export_resource() {
     // resolution success (pre-fix the shim's TypeIdx would surface
     // as `UnknownResourceType` on the shim's own per-instance map).
     assert_eq!(
-        inst.resource_live_count(OUTER_ALIASED_COUNTER_TYPE_IDX).expect(
-            "outer's aliased resource TypeIdx must be registered — the outer's \
+        inst.resource_live_count(OUTER_ALIASED_COUNTER_TYPE_IDX)
+            .expect(
+                "outer's aliased resource TypeIdx must be registered — the outer's \
              build_resource_id_index walked through resolve_resource_slot's \
              `Origin::Alias(_)` arm and minted a synthetic imported ResourceId for it",
-        ),
+            ),
         0,
     );
     let shim = inst
         .nested_instance_for_probe(0)
         .expect("shim materialised as nested_instances[0]");
     assert_eq!(
-        shim.resource_live_count(ALIASED_SHIM_COUNTER_TYPE_IDX).expect(
-            "shim's TypeIdx must adopt the outer's synthetic imported ResourceId (post-fix) — \
+        shim.resource_live_count(ALIASED_SHIM_COUNTER_TYPE_IDX)
+            .expect(
+                "shim's TypeIdx must adopt the outer's synthetic imported ResourceId (post-fix) — \
              pre-fix the shim would mint its OWN synthetic imported id in a separate \
              per-nested map, still resolving via `resource_live_count` but pointing at a \
              DIFFERENT empty table (a regression detectable by the sibling `resource_rep` \
              call below, which distinguishes fresh-table from shared-table)",
-        ),
+            ),
         0,
     );
 

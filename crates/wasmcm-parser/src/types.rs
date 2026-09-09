@@ -17,8 +17,8 @@ use wasmcm_ir::{
     StringTable, TypeBound, TypeDef, TypeIdx, ValueBound,
 };
 use wasmparser::{
-    ComponentAlias, ComponentDefinedType, ComponentFuncType, ComponentOuterAliasKind, ComponentType,
-    ComponentTypeDeclaration, ComponentTypeRef, ComponentValType,
+    ComponentAlias, ComponentDefinedType, ComponentFuncType, ComponentOuterAliasKind,
+    ComponentType, ComponentTypeDeclaration, ComponentTypeRef, ComponentValType,
     CompositeInnerType, CoreType as WpCoreType, InstanceTypeDeclaration, PrimitiveValType,
     TypeBounds, ValType as CoreWpValType,
 };
@@ -98,10 +98,18 @@ pub(crate) fn translate_core_type(ct: &WpCoreType<'_>) -> CoreType {
             if types.len() == 1 {
                 let sub = types.next().expect("len==1 has one element");
                 if let CompositeInnerType::Func(ft) = &sub.composite_type.inner {
-                    let params: Vec<CoreValType> =
-                        ft.params().iter().copied().map(translate_core_valtype).collect();
-                    let results: Vec<CoreValType> =
-                        ft.results().iter().copied().map(translate_core_valtype).collect();
+                    let params: Vec<CoreValType> = ft
+                        .params()
+                        .iter()
+                        .copied()
+                        .map(translate_core_valtype)
+                        .collect();
+                    let results: Vec<CoreValType> = ft
+                        .results()
+                        .iter()
+                        .copied()
+                        .map(translate_core_valtype)
+                        .collect();
                     return CoreType::Func {
                         params: params.into_boxed_slice(),
                         results: results.into_boxed_slice(),
@@ -179,7 +187,9 @@ fn translate_defined(
                 .collect();
             DefValType::Variant(out.into_boxed_slice())
         }
-        ComponentDefinedType::List(t) => DefValType::List(Box::new(translate_valtype(*t, features))),
+        ComponentDefinedType::List(t) => {
+            DefValType::List(Box::new(translate_valtype(*t, features)))
+        }
         ComponentDefinedType::Map(k, v) => {
             features.mark(Feature::MapType);
             DefValType::Map {
@@ -195,8 +205,10 @@ fn translate_defined(
             }
         }
         ComponentDefinedType::Tuple(elems) => {
-            let out: Vec<wasmcm_ir::ValType> =
-                elems.iter().map(|t| translate_valtype(*t, features)).collect();
+            let out: Vec<wasmcm_ir::ValType> = elems
+                .iter()
+                .map(|t| translate_valtype(*t, features))
+                .collect();
             DefValType::Tuple(out.into_boxed_slice())
         }
         ComponentDefinedType::Flags(labels) => {
@@ -330,10 +342,7 @@ fn translate_instance_type_decl(
 /// body. Outer aliases stay symbolic per critique #2; instance-export
 /// aliases we translate to the same [`Alias`] shape the top-level
 /// alias section uses.
-fn translate_alias_symbolic(
-    a: &ComponentAlias<'_>,
-    strings: &mut StringTable,
-) -> Alias {
+fn translate_alias_symbolic(a: &ComponentAlias<'_>, strings: &mut StringTable) -> Alias {
     match a {
         ComponentAlias::InstanceExport {
             kind,

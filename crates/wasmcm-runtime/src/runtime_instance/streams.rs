@@ -82,7 +82,11 @@ impl RuntimeInstance {
             };
             (accepted, sets)
         };
-        self.fire_wake_on_sets(&subscribed_sets, waitable_event::STREAM_READ as u32, reader_handle);
+        self.fire_wake_on_sets(
+            &subscribed_sets,
+            waitable_event::STREAM_READ as u32,
+            reader_handle,
+        );
         Ok(accepted)
     }
 
@@ -114,10 +118,7 @@ impl RuntimeInstance {
     /// # Errors
     ///
     /// - Stale / wrong-end handle → `Unsupported(StaleHandle | EndAlreadyDropped)`.
-    pub fn stream_drop_reader(
-        &mut self,
-        reader: StreamHandle,
-    ) -> Result<(), RuntimeError> {
+    pub fn stream_drop_reader(&mut self, reader: StreamHandle) -> Result<(), RuntimeError> {
         let mut reg = self.resources.registry.lock();
         reg.streams
             .drop_end(reader.as_u32(), true)
@@ -139,19 +140,20 @@ impl RuntimeInstance {
     /// # Errors
     ///
     /// - Stale / wrong-end handle → `Unsupported(StaleHandle | EndAlreadyDropped)`.
-    pub fn stream_drop_writer(
-        &mut self,
-        writer: StreamHandle,
-    ) -> Result<(), RuntimeError> {
+    pub fn stream_drop_writer(&mut self, writer: StreamHandle) -> Result<(), RuntimeError> {
         let reader_handle = writer.as_u32() & !1;
         let subscribed_sets = {
             let mut reg = self.resources.registry.lock();
-            reg.streams
-                .drop_end(writer.as_u32(), false)
-                .map_err(|e| RuntimeError::Unsupported(alloc::format!("stream_drop_writer: {e}")))?;
+            reg.streams.drop_end(writer.as_u32(), false).map_err(|e| {
+                RuntimeError::Unsupported(alloc::format!("stream_drop_writer: {e}"))
+            })?;
             reg.waitable_sets.sets_for(reader_handle)
         };
-        self.fire_wake_on_sets(&subscribed_sets, waitable_event::STREAM_READ as u32, reader_handle);
+        self.fire_wake_on_sets(
+            &subscribed_sets,
+            waitable_event::STREAM_READ as u32,
+            reader_handle,
+        );
         Ok(())
     }
 

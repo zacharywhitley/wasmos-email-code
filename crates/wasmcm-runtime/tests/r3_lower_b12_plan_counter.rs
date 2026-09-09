@@ -89,18 +89,16 @@ fn build_record_scalar_component() -> (Component, String) {
     let compute_name = c.strings.intern("compute");
     c.types.push(TypeDef::Instance(InstanceTypeBody {
         decls: Box::from([
-            InstanceTypeDecl::Type(Box::new(TypeDef::Defined(DefValType::Record(Box::new(
-                [
-                    RecordField {
-                        name: name_count,
-                        ty: ValType::Prim(PrimValType::U32),
-                    },
-                    RecordField {
-                        name: name_flag,
-                        ty: ValType::Prim(PrimValType::Bool),
-                    },
-                ],
-            ))))),
+            InstanceTypeDecl::Type(Box::new(TypeDef::Defined(DefValType::Record(Box::new([
+                RecordField {
+                    name: name_count,
+                    ty: ValType::Prim(PrimValType::U32),
+                },
+                RecordField {
+                    name: name_flag,
+                    ty: ValType::Prim(PrimValType::Bool),
+                },
+            ]))))),
             InstanceTypeDecl::Type(Box::new(TypeDef::Func(FuncType {
                 params: Box::from([(arg_name, ValType::Ref(TypeIdx(0)))]),
                 result: Some(ValType::Prim(PrimValType::U64)),
@@ -181,10 +179,7 @@ fn plan_covered_signature_bumps_used_counter() {
     let (component, provider) = build_record_scalar_component();
     let engine = MockEngine::new();
     let mut rt = Runtime::new(engine);
-    assert!(
-        rt.marshal_plan_enabled(),
-        "plan must be enabled by default"
-    );
+    assert!(rt.marshal_plan_enabled(), "plan must be enabled by default");
     assert_eq!(rt.trampoline_plan_used_count(), 0);
     assert_eq!(rt.trampoline_plan_fallback_count(), 0);
 

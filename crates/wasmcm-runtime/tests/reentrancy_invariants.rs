@@ -90,8 +90,7 @@ fn fixture_path(name: &str) -> std::path::PathBuf {
 /// core. ADR-015 unifies the observable behaviour across backends.
 #[test]
 fn reentry_into_same_instance_from_host_callback_is_rejected() {
-    let bytes =
-        std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
+    let bytes = std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
     let component = wasmcm_parser::parse(&bytes).expect("parse component");
     let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
     let mut rt = Runtime::new(engine);
@@ -108,7 +107,11 @@ fn reentry_into_same_instance_from_host_callback_is_rejected() {
         .call_export(rt.engine_mut(), "hello", &[])
         .expect_err("re-entry while outer is active must fail");
     match err {
-        RuntimeError::ReentryIntoInstance { instance, kind, from } => {
+        RuntimeError::ReentryIntoInstance {
+            instance,
+            kind,
+            from,
+        } => {
             assert_eq!(instance, owner, "same-instance re-entry names the instance");
             assert_eq!(kind, ReentrancyKind::SameInstance);
             assert!(
@@ -134,8 +137,7 @@ fn reentry_into_same_instance_from_host_callback_is_rejected() {
 /// case (Gap A).
 #[test]
 fn nested_delegate_reentry_into_outer_is_rejected() {
-    let bytes =
-        std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
+    let bytes = std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
     // Parse the bytes twice — `wasmcm_ir::Component` is not `Clone`
     // and the runtime consumes each component behind an `Arc`.
     let outer_component = wasmcm_parser::parse(&bytes).expect("parse outer component");
@@ -179,9 +181,7 @@ fn nested_delegate_reentry_into_outer_is_rejected() {
                 "the M7 composition arm must classify as CrossInstanceNesting",
             );
         }
-        other => panic!(
-            "expected ReentryIntoInstance {{ CrossInstanceNesting }}, got {other:?}"
-        ),
+        other => panic!("expected ReentryIntoInstance {{ CrossInstanceNesting }}, got {other:?}"),
     }
     // Keep the nested instance alive until end-of-scope so its ticket
     // scope matches the assertion above.
@@ -204,8 +204,7 @@ fn nested_delegate_reentry_into_outer_is_rejected() {
 /// exactly what pins the bypass.
 #[test]
 fn preempt_call_bypasses_same_instance_guard() {
-    let bytes =
-        std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
+    let bytes = std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
     let component = wasmcm_parser::parse(&bytes).expect("parse component");
     let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
     let mut rt = Runtime::new(engine);
@@ -228,9 +227,7 @@ fn preempt_call_bypasses_same_instance_guard() {
             assert_eq!(name, "cancel-command");
         }
         RuntimeError::ReentryIntoInstance { kind, .. } => {
-            panic!(
-                "preempt call MUST bypass the guard — got ReentryIntoInstance {{ {kind:?} }}"
-            )
+            panic!("preempt call MUST bypass the guard — got ReentryIntoInstance {{ {kind:?} }}")
         }
         other => panic!("expected MissingExport (guard was bypassed), got {other:?}"),
     }
@@ -251,8 +248,7 @@ fn preempt_call_bypasses_same_instance_guard() {
 /// still be present but the preempt's phantom entry to be absent).
 #[test]
 fn preempt_call_still_records_entry() {
-    let bytes =
-        std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
+    let bytes = std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
     let component = wasmcm_parser::parse(&bytes).expect("parse component");
     let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
     let mut rt = Runtime::new(engine);
@@ -294,8 +290,7 @@ fn preempt_call_still_records_entry() {
 /// call — only for the `cancel-*` classification.
 #[test]
 fn normal_call_still_rejects_reentry() {
-    let bytes =
-        std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
+    let bytes = std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
     let component = wasmcm_parser::parse(&bytes).expect("parse component");
     let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
     let mut rt = Runtime::new(engine);
@@ -342,8 +337,7 @@ fn normal_call_still_rejects_reentry() {
 /// variants to pin the strict-prefix contract at the API boundary.
 #[test]
 fn preempt_prefix_is_verified_at_boot() {
-    let bytes =
-        std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
+    let bytes = std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
     let component = wasmcm_parser::parse(&bytes).expect("parse component");
     let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
     let mut rt = Runtime::new(engine);
@@ -468,7 +462,10 @@ fn async_callback_binding_refuses_on_non_caller_mediated_engine() {
 /// diagnostic string introduced by the Gap-D fix — any future refactor
 /// that drops the `try_borrow_mut` guard silently flips this.
 #[test]
-#[cfg_attr(target_arch = "wasm32", ignore = "with_state panics lower to unreachable on wasm32")]
+#[cfg_attr(
+    target_arch = "wasm32",
+    ignore = "with_state panics lower to unreachable on wasm32"
+)]
 #[should_panic(expected = "re-entrant call into with_state detected")]
 fn self_hosted_with_state_double_borrow_is_rejected() {
     // Outer with_state borrow — its closure body attempts a fresh

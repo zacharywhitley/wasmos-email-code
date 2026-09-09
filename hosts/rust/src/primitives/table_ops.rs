@@ -20,17 +20,23 @@ pub(super) fn install_table_ops(linker: &mut Linker<HostState>) -> wasmtime::Res
         |mut caller: Caller<'_, HostState>, _table_handle: u64, out_ptr: u32| {
             let mut buf = [0u8; 10];
             buf[0] = u8::try_from(HOST_VT_FUNCREF).unwrap_or(5);
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let _ = mem.write(caller.as_context_mut(), out_ptr as usize, &buf);
         },
     )?;
-    linker.func_wrap("env", "host_table_size", |caller: Caller<'_, HostState>, table_handle: u64| -> u32 {
-        caller
-            .data()
-            .tables
-            .get(table_handle)
-            .map_or(0, |t| u32::try_from(t.size(&caller)).unwrap_or(0))
-    })?;
+    linker.func_wrap(
+        "env",
+        "host_table_size",
+        |caller: Caller<'_, HostState>, table_handle: u64| -> u32 {
+            caller
+                .data()
+                .tables
+                .get(table_handle)
+                .map_or(0, |t| u32::try_from(t.size(&caller)).unwrap_or(0))
+        },
+    )?;
     // grow / get / set return unsupported per JS shim.
     linker.func_wrap(
         "env",
@@ -52,7 +58,12 @@ pub(super) fn install_table_ops(linker: &mut Linker<HostState>) -> wasmtime::Res
     linker.func_wrap(
         "env",
         "host_table_get",
-        |mut caller: Caller<'_, HostState>, _table_handle: u64, _index: u32, _out_val_ptr: u32, out_err_ptr: u32| -> u32 {
+        |mut caller: Caller<'_, HostState>,
+         _table_handle: u64,
+         _index: u32,
+         _out_val_ptr: u32,
+         out_err_ptr: u32|
+         -> u32 {
             if let Some(mem) = caller_memory(&mut caller) {
                 write_err(mem, &mut caller, out_err_ptr, HOST_ERR_UNSUPPORTED, 0);
             }

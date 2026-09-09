@@ -66,8 +66,8 @@
 #![deny(unsafe_code)]
 
 use wasmcm_adapter_wasmtime_core::WasmtimeCoreEngine;
-use wasmcm_host_api::Error as HostEngineError;
 use wasmcm_host::HostedLinker;
+use wasmcm_host_api::Error as HostEngineError;
 use wasmcm_runtime::{Runtime, RuntimeError};
 use wasmcm_runtime_api::{
     ComponentRuntime, ComponentValue, ImportBag, ProviderInfo, ProviderKind,
@@ -127,11 +127,10 @@ impl WasmtimeCoreRuntime {
             surface: "hosted-linker (raw-core substrate)",
             detail: e.to_string(),
         })?;
-        let engine =
-            WasmtimeCoreEngine::new().map_err(|e| WasmtimeCoreRuntimeError::Setup {
-                surface: "wasmtime-core HostEngine",
-                detail: e.to_string(),
-            })?;
+        let engine = WasmtimeCoreEngine::new().map_err(|e| WasmtimeCoreRuntimeError::Setup {
+            surface: "wasmtime-core HostEngine",
+            detail: e.to_string(),
+        })?;
         let runtime = Runtime::new(engine);
         Ok(Self { hosted, runtime })
     }

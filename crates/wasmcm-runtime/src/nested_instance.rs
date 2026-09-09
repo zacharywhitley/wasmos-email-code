@@ -201,13 +201,16 @@ pub(crate) fn project_through_instance_chain<'a>(
                  carry a projection chain"
             )));
         };
-        let next = current.nested_instances.get(inst_bind.nested_idx).ok_or_else(|| {
-            RuntimeError::Unsupported(alloc::format!(
-                "instance projection step '{step}' targets nested-instance ordinal \
+        let next = current
+            .nested_instances
+            .get(inst_bind.nested_idx)
+            .ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "instance projection step '{step}' targets nested-instance ordinal \
                  #{nested_idx} which is outside the source's nested_instances",
-                nested_idx = inst_bind.nested_idx,
-            ))
-        })?;
+                    nested_idx = inst_bind.nested_idx,
+                ))
+            })?;
         current = project_through_instance_chain(next, &inst_bind.projection)?;
     }
     Ok(current)
@@ -230,5 +233,3 @@ pub(crate) fn feature_label(f: wasmcm_ir::Feature) -> &'static str {
         wasmcm_ir::Feature::FixedLengthList => "component-model fixed-length list at M4",
     }
 }
-
-

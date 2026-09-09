@@ -16,7 +16,7 @@
     clippy::cast_ptr_alignment,
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
+    clippy::cast_sign_loss
 )]
 
 use alloc::sync::Arc;
@@ -67,9 +67,7 @@ pub extern "C" fn wasmcm_trace_dump(out_ptr: u32, out_len: u32) -> u32 {
     }
     // SAFETY: caller warrants the buffer per doc; wasm32 is single-
     // threaded so nothing else is writing here concurrently.
-    let out = unsafe {
-        core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len as usize)
-    };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len as usize) };
     #[allow(clippy::cast_possible_truncation)]
     let written = wasmcm_runtime::trace_dump(out) as u32;
     written
@@ -270,9 +268,9 @@ pub extern "C" fn wasmcm_set_imported_resource_drop_observer(
     // `with_state` transitively via `engine.call` when the observer
     // eventually runs — we release before that can happen.
     let outcome: Result<(), RuntimeError> = with_state(|state| {
-        let Some(inst) = state.instance_mut(crate::runtime_state::InstanceHandleGuest(
-            instance_handle,
-        )) else {
+        let Some(inst) =
+            state.instance_mut(crate::runtime_state::InstanceHandleGuest(instance_handle))
+        else {
             return Err(RuntimeError::Engine(wasmcm_host_api::Error::InvalidHandle));
         };
         if func_handle == 0 {
@@ -322,9 +320,7 @@ pub extern "C" fn wasmcm_set_imported_resource_drop_observer(
             0
         }
         Err(e) => {
-            let msg = alloc::format!(
-                "wasmcm_set_imported_resource_drop_observer: {e}"
-            );
+            let msg = alloc::format!("wasmcm_set_imported_resource_drop_observer: {e}");
             write_err(out_err_ptr, h::HOST_ERR_INVALID, &msg, 0);
             0
         }
@@ -418,4 +414,3 @@ pub extern "C" fn wasmcm_trampoline_plan_used_count() -> u32 {
 pub extern "C" fn wasmcm_trampoline_plan_fallback_count() -> u32 {
     with_state(|state| state.runtime.trampoline_plan_fallback_count() as u32)
 }
-

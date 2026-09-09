@@ -20,14 +20,13 @@ use alloc::vec::Vec;
 
 use wasmcm_canonical::{
     align_up, alignment, alignment_list, alignment_of_enum, alignment_of_flags,
-    alignment_of_record, alignment_of_tuple, alignment_of_variant, discriminant_size,
-    flatten, flatten_enum, flatten_flags, flatten_list, flatten_record, flatten_tuple,
-    flatten_variant, size_of, size_of_enum, size_of_flags, size_of_list, size_of_record,
-    size_of_tuple, size_of_variant, CoreFlatType, FieldLayout,
+    alignment_of_record, alignment_of_tuple, alignment_of_variant, discriminant_size, flatten,
+    flatten_enum, flatten_flags, flatten_list, flatten_record, flatten_tuple, flatten_variant,
+    size_of, size_of_enum, size_of_flags, size_of_list, size_of_record, size_of_tuple,
+    size_of_variant, CoreFlatType, FieldLayout,
 };
 use wasmcm_ir::{
-    Component, DefValType, PrimValType, RecordField, TypeDef, TypeIdx, ValType,
-    VariantCase,
+    Component, DefValType, PrimValType, RecordField, TypeDef, TypeIdx, ValType, VariantCase,
 };
 
 use wasmcm_canonical::CanonError;
@@ -35,11 +34,11 @@ use wasmcm_ir::{ResourceId, ResourceType};
 
 use crate::RuntimeError;
 
-use super::{flatten_vt_local, ResourceCtx};
 use super::guards::{
-    depth_error, recursion_error, resolve_local_or_outer, FLATTEN_RECURSION_DEPTH_CAP,
-    RefScope, RefVisited,
+    depth_error, recursion_error, resolve_local_or_outer, RefScope, RefVisited,
+    FLATTEN_RECURSION_DEPTH_CAP,
 };
+use super::{flatten_vt_local, ResourceCtx};
 
 // -----------------------------------------------------------------------------
 // Wall 12: interface-local layout helpers.
@@ -93,9 +92,7 @@ pub(super) fn size_of_vt_local_guarded(
             let local_hit = local_types
                 .and_then(|lts| lts.get(idx.0 as usize))
                 .and_then(Option::as_ref);
-            if local_hit.is_none()
-                && crate::resolve_resource_slot(component, *idx).is_some()
-            {
+            if local_hit.is_none() && crate::resolve_resource_slot(component, *idx).is_some() {
                 return Ok(4);
             }
             let scope = if local_hit.is_some() {
@@ -149,9 +146,7 @@ pub(super) fn align_of_vt_local_guarded(
             let local_hit = local_types
                 .and_then(|lts| lts.get(idx.0 as usize))
                 .and_then(Option::as_ref);
-            if local_hit.is_none()
-                && crate::resolve_resource_slot(component, *idx).is_some()
-            {
+            if local_hit.is_none() && crate::resolve_resource_slot(component, *idx).is_some() {
                 return Ok(4);
             }
             let scope = if local_hit.is_some() {
@@ -322,11 +317,21 @@ pub(super) fn result_case_layouts_local_guarded(
 ) -> Result<[Option<FieldLayout>; 2], RuntimeError> {
     let ok_l = match ok {
         None => None,
-        Some(v) => Some(field_layout_vt_local_guarded(component, local_types, v, visited)?),
+        Some(v) => Some(field_layout_vt_local_guarded(
+            component,
+            local_types,
+            v,
+            visited,
+        )?),
     };
     let err_l = match err {
         None => None,
-        Some(v) => Some(field_layout_vt_local_guarded(component, local_types, v, visited)?),
+        Some(v) => Some(field_layout_vt_local_guarded(
+            component,
+            local_types,
+            v,
+            visited,
+        )?),
     };
     Ok([ok_l, err_l])
 }
@@ -353,7 +358,12 @@ pub(super) fn record_field_layouts_local_guarded(
 ) -> Result<Vec<FieldLayout>, RuntimeError> {
     let mut out = Vec::with_capacity(fields.len());
     for f in fields {
-        out.push(field_layout_vt_local_guarded(component, local_types, &f.ty, visited)?);
+        out.push(field_layout_vt_local_guarded(
+            component,
+            local_types,
+            &f.ty,
+            visited,
+        )?);
     }
     Ok(out)
 }
@@ -376,7 +386,12 @@ pub(super) fn tuple_element_layouts_local_guarded(
 ) -> Result<Vec<FieldLayout>, RuntimeError> {
     let mut out = Vec::with_capacity(elements.len());
     for e in elements {
-        out.push(field_layout_vt_local_guarded(component, local_types, e, visited)?);
+        out.push(field_layout_vt_local_guarded(
+            component,
+            local_types,
+            e,
+            visited,
+        )?);
     }
     Ok(out)
 }
@@ -400,7 +415,12 @@ pub(super) fn variant_payload_layouts_local_guarded(
     for c in cases {
         out.push(match &c.ty {
             None => None,
-            Some(vt) => Some(field_layout_vt_local_guarded(component, local_types, vt, visited)?),
+            Some(vt) => Some(field_layout_vt_local_guarded(
+                component,
+                local_types,
+                vt,
+                visited,
+            )?),
         });
     }
     Ok(out)
@@ -597,7 +617,9 @@ pub(super) fn variant_case_index(
             return Ok(i);
         }
     }
-    Err(RuntimeError::Canonical(CanonError::UnknownVariantCase(label.into())))
+    Err(RuntimeError::Canonical(CanonError::UnknownVariantCase(
+        label.into(),
+    )))
 }
 
 pub(super) fn def_kind_str(dvt: &DefValType) -> &'static str {
@@ -621,8 +643,12 @@ pub(super) fn def_kind_str(dvt: &DefValType) -> &'static str {
     }
 }
 
-pub(super) fn label_of(component: &Component, id: wasmcm_ir::StringId) -> Result<&str, RuntimeError> {
-    component.strings.get(id).ok_or_else(|| {
-        RuntimeError::Unsupported("string table missing an interned label".into())
-    })
+pub(super) fn label_of(
+    component: &Component,
+    id: wasmcm_ir::StringId,
+) -> Result<&str, RuntimeError> {
+    component
+        .strings
+        .get(id)
+        .ok_or_else(|| RuntimeError::Unsupported("string table missing an interned label".into()))
 }

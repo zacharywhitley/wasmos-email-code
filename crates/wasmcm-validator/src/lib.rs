@@ -266,7 +266,9 @@ impl AccumulateSink {
     /// Construct a new accumulator sink.
     #[must_use]
     pub fn new() -> Self {
-        Self { diagnostics: Diagnostics::new() }
+        Self {
+            diagnostics: Diagnostics::new(),
+        }
     }
 }
 

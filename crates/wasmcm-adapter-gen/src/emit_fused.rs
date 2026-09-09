@@ -11,8 +11,8 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use wasm_encoder::{
-    BlockType, CodeSection, EntityType, Function, ImportSection, Instruction, MemArg,
-    MemoryType, TypeSection, ValType as WasmValType,
+    BlockType, CodeSection, EntityType, Function, ImportSection, Instruction, MemArg, MemoryType,
+    TypeSection, ValType as WasmValType,
 };
 
 use crate::emit_basic::{build_type_section, TypeIndices};
@@ -29,12 +29,16 @@ pub(crate) fn build_type_section_fused(
     flat_results: &[WasmValType],
     has_post_return: bool,
 ) -> (TypeSection, TypeIndices, u32) {
-    let (mut types, indices) =
-        build_type_section(flat_params, flat_results, has_post_return);
+    let (mut types, indices) = build_type_section(flat_params, flat_results, has_post_return);
     // Realloc goes last so the base indices stay stable.
     let realloc_ty_idx = if has_post_return { 4u32 } else { 3u32 };
     types.ty().function(
-        [WasmValType::I32, WasmValType::I32, WasmValType::I32, WasmValType::I32],
+        [
+            WasmValType::I32,
+            WasmValType::I32,
+            WasmValType::I32,
+            WasmValType::I32,
+        ],
         [WasmValType::I32],
     );
     (types, indices, realloc_ty_idx)
@@ -151,8 +155,7 @@ fn emit_derived_byte_len(
         }
         CopyPlan::ListString => {
             // byte_len = count * 8 (each header row is [i32 ptr, i32 len]).
-            let bl_idx =
-                tmp_byte_len_idx.expect("tmp_byte_len allocated for ListString plan");
+            let bl_idx = tmp_byte_len_idx.expect("tmp_byte_len allocated for ListString plan");
             f.instruction(&Instruction::LocalGet(second_slot_local));
             f.instruction(&Instruction::I32Const(3));
             f.instruction(&Instruction::I32Shl);
@@ -248,15 +251,16 @@ pub(crate) fn build_code_section_fused(
     // plan — both directions share `tmp_byte_len_idx` / `tmp_align_idx`
     // since they are used point-in-time (once at param stage, once at
     // return derive). Combine with a plain fold.
-    let (mut needs_byte_len, mut needs_align) = param_plans
-        .iter()
-        .fold((false, false), |(bl, al), p| match p {
-            FusedParamPlan::Copy(cp) => {
-                let (bl2, al2) = copy_plan_needs(*cp);
-                (bl || bl2, al || al2)
-            }
-            FusedParamPlan::Passthrough { .. } => (bl, al),
-        });
+    let (mut needs_byte_len, mut needs_align) =
+        param_plans
+            .iter()
+            .fold((false, false), |(bl, al), p| match p {
+                FusedParamPlan::Copy(cp) => {
+                    let (bl2, al2) = copy_plan_needs(*cp);
+                    (bl || bl2, al || al2)
+                }
+                FusedParamPlan::Passthrough { .. } => (bl, al),
+            });
     let ret_copy_plan: Option<CopyPlan> = match result_plan {
         Some(FusedParamPlan::Copy(cp)) => Some(*cp),
         _ => None,
@@ -288,8 +292,8 @@ pub(crate) fn build_code_section_fused(
     // return-mirror-copy needs to save the tgt-side ptr before the
     // src-side realloc runs. Both conditions materialise the same
     // set of per-slot i32 locals.
-    let need_result_locals = !flat_results.is_empty()
-        && (post_return_idx.is_some() || ret_copy_plan.is_some());
+    let need_result_locals =
+        !flat_results.is_empty() && (post_return_idx.is_some() || ret_copy_plan.is_some());
 
     let mut locals: Vec<(u32, WasmValType)> = Vec::new();
     // Per-param scratch: one local per flat slot, grouped by type in
@@ -492,9 +496,10 @@ pub(crate) fn build_code_section_fused(
     // laid out slot-i-first-off-the-stack (multi-value returns come
     // off the stack top-first); LocalSet in reverse order stashes
     // them into locals in declaration order.
-    let result_count = u32::try_from(flat_results.len()).map_err(|_| {
-        GenError::UnsupportedFeature { reason: "too many flat results" }
-    })?;
+    let result_count =
+        u32::try_from(flat_results.len()).map_err(|_| GenError::UnsupportedFeature {
+            reason: "too many flat results",
+        })?;
     if need_result_locals {
         for i in (0..result_count).rev() {
             f.instruction(&Instruction::LocalSet(first_result_local_idx + i));
@@ -512,12 +517,11 @@ pub(crate) fn build_code_section_fused(
     // post-return's cleanup cannot invalidate the source bytes we
     // are about to `memory.copy` out of `tgt_mem`.
     if let Some(cp) = ret_copy_plan {
-        let src_r = src_realloc_idx
-            .expect("src_realloc_idx present whenever return plan is Copy");
+        let src_r = src_realloc_idx.expect("src_realloc_idx present whenever return plan is Copy");
         let ret_tgt_ptr_local = first_result_local_idx;
         let ret_second_slot_local = first_result_local_idx + 1;
-        let src_ptr_local = ret_src_ptr_local
-            .expect("ret_src_ptr_local allocated for bulk-copy return");
+        let src_ptr_local =
+            ret_src_ptr_local.expect("ret_src_ptr_local allocated for bulk-copy return");
 
         // 1. Derive byte_len (and align, for Latin1Utf16) from the
         //    returned second slot.
@@ -568,8 +572,8 @@ pub(crate) fn build_code_section_fused(
             // Bulk-copy return: adapter's first return slot is the
             // src-side ptr; the remaining slot(s) pass through
             // verbatim.
-            let src_ptr_local = ret_src_ptr_local
-                .expect("ret_src_ptr_local allocated for bulk-copy return");
+            let src_ptr_local =
+                ret_src_ptr_local.expect("ret_src_ptr_local allocated for bulk-copy return");
             f.instruction(&Instruction::LocalGet(src_ptr_local));
             for i in 1..result_count {
                 f.instruction(&Instruction::LocalGet(first_result_local_idx + i));

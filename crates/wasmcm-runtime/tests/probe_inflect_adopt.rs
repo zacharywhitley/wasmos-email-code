@@ -294,9 +294,8 @@ fn inflect_adopt_flat_classification_honours_interface_local_overrides() {
                 !msg.contains(
                     "[method]descriptor.stat' has core signature FuncType { params: [I32], \
                      results: [I32] }"
-                ) || !msg.contains(
-                    "ImportedFuncBinding.local` did not carry resolvable canon opts"
-                ),
+                ) || !msg
+                    .contains("ImportedFuncBinding.local` did not carry resolvable canon opts"),
                 "wall 8 regression — `resolve_canon_opts` is again refusing a canon-lift \
                  whose param/result signature transitively walks through an outer-alias or \
                  instance-export-alias type slot; the `flatten_vt` / `type_needs_memory` \

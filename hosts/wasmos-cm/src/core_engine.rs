@@ -628,11 +628,8 @@ pub trait CoreEngineHost: Send + Sync + 'static {
     ) -> Result<u32, WasmcmError>;
 
     /// Read the element at `index`.
-    async fn table_get(
-        &self,
-        table: Resource<Table>,
-        index: u32,
-    ) -> Result<CoreValue, WasmcmError>;
+    async fn table_get(&self, table: Resource<Table>, index: u32)
+        -> Result<CoreValue, WasmcmError>;
 
     /// Write `v` at `index`.
     async fn table_set(
@@ -651,11 +648,7 @@ pub trait CoreEngineHost: Send + Sync + 'static {
     async fn global_get(&self, global: Resource<Global>) -> CoreValue;
 
     /// Write a new value. Fails if the global is immutable.
-    async fn global_set(
-        &self,
-        global: Resource<Global>,
-        v: CoreValue,
-    ) -> Result<(), WasmcmError>;
+    async fn global_set(&self, global: Resource<Global>, v: CoreValue) -> Result<(), WasmcmError>;
 }
 
 // ─── HostAdapter — #[host_iface]-lifted dispatch ────────────────
@@ -693,7 +686,10 @@ impl CoreEngineHostAdapter {
         dispatcher_instance: Resource<CoreInstance>,
         export_name: String,
     ) -> RuntimeResult<Resource<GuestDispatch>> {
-        Ok(self.host.guest_dispatch_new(dispatcher_instance, export_name).await?)
+        Ok(self
+            .host
+            .guest_dispatch_new(dispatcher_instance, export_name)
+            .await?)
     }
 
     // ── Modules ──────────────────────────────────────────────
@@ -1022,7 +1018,9 @@ pub fn add_core_engine_to_wasmos_imports<H: CoreEngineHost>(
     imports: &mut HostImports,
     host: Arc<H>,
 ) {
-    let adapter = CoreEngineHostAdapter { host: host as Arc<dyn CoreEngineHost> };
+    let adapter = CoreEngineHostAdapter {
+        host: host as Arc<dyn CoreEngineHost>,
+    };
     let owned = std::mem::take(imports);
     *imports = owned.register(CORE_ENGINE_IFACE, Arc::new(adapter));
 }
@@ -1066,26 +1064,31 @@ mod tests {
                 handle_id,
             })
         }
-        fn resource_rep(
-            &mut self,
-            value: &wasmos_runtime_api::Value,
-        ) -> RuntimeResult<u32> {
-            let wasmos_runtime_api::Value::Resource { store_id, handle_id } = value else {
+        fn resource_rep(&mut self, value: &wasmos_runtime_api::Value) -> RuntimeResult<u32> {
+            let wasmos_runtime_api::Value::Resource {
+                store_id,
+                handle_id,
+            } = value
+            else {
                 return Err(wasmos_runtime_api::RuntimeError::msg(format!(
                     "unit-test stub: expected Resource, got {value:?}"
                 )));
             };
             let s = self.shared.inner.lock().unwrap();
-            s.reps.get(&(*store_id, *handle_id)).copied().ok_or_else(|| {
-                wasmos_runtime_api::RuntimeError::msg(format!(
-                    "unit-test stub: no rep for ({store_id}, {handle_id})"
-                ))
-            })
+            s.reps
+                .get(&(*store_id, *handle_id))
+                .copied()
+                .ok_or_else(|| {
+                    wasmos_runtime_api::RuntimeError::msg(format!(
+                        "unit-test stub: no rep for ({store_id}, {handle_id})"
+                    ))
+                })
         }
     }
     fn stub_ctx() -> HostCallContext<'static> {
-        let boxed: &'static mut StubCtx =
-            Box::leak(Box::new(StubCtx { shared: SharedStubCtxState::default() }));
+        let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx {
+            shared: SharedStubCtxState::default(),
+        }));
         HostCallContext::new(boxed)
     }
 
@@ -1125,9 +1128,15 @@ mod tests {
         let wire = v.clone().to_value_ctx(&mut ctx).unwrap();
         // Verify the wire is a Value::Tuple (not Value::Record).
         match &wire {
-            wasmos_runtime_api::Value::Variant { discriminant, payload: Some(boxed) } => {
+            wasmos_runtime_api::Value::Variant {
+                discriminant,
+                payload: Some(boxed),
+            } => {
                 assert_eq!(discriminant, "v128");
-                assert!(matches!(boxed.as_ref(), wasmos_runtime_api::Value::Tuple(_)));
+                assert!(matches!(
+                    boxed.as_ref(),
+                    wasmos_runtime_api::Value::Tuple(_)
+                ));
             }
             other => panic!("expected v128 Variant, got {other:?}"),
         }
@@ -1168,7 +1177,10 @@ mod tests {
         // Session 3c — ExternBinding is #[wit_ctx]-only; goes
         // through ctx.
         let fb = FuncBinding {
-            func_type: FuncType { params: vec![CoreValType::I32], results: vec![CoreValType::I64] },
+            func_type: FuncType {
+                params: vec![CoreValType::I32],
+                results: vec![CoreValType::I64],
+            },
             callback_id: 0xDEADBEEF_u64,
         };
         let v = ExternBinding::Function(fb.clone());

@@ -38,7 +38,11 @@ use wasmcm_differential::harness::{run_differential, Fixture, ProviderDriver};
 // `ComponentRuntimeDriver` is only reached from the feature-gated
 // blocks in `enabled_providers`; unused when no provider feature is
 // on. Silence the unused-import warning in that config.
-#[cfg(any(feature = "wasmtime-core", feature = "wasmtime-native", feature = "mock"))]
+#[cfg(any(
+    feature = "wasmtime-core",
+    feature = "wasmtime-native",
+    feature = "mock"
+))]
 use wasmcm_differential::harness::ComponentRuntimeDriver;
 // Direct trait access for the per-call comparison test — the harness's
 // `ProviderDriver` erases the associated types by design (single-call
@@ -46,9 +50,9 @@ use wasmcm_differential::harness::ComponentRuntimeDriver;
 // `get_export` + `call` on the same fixture drive each concrete
 // provider inline. The `harness::ComponentRuntimeDriver` route is still
 // what the strict-sweep test uses.
+use wasmcm_runtime_api::ProviderKind;
 #[cfg(any(feature = "wasmtime-core", feature = "wasmtime-native"))]
 use wasmcm_runtime_api::{ComponentRuntime, ComponentValue};
-use wasmcm_runtime_api::ProviderKind;
 
 fn workspace_root() -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -72,10 +76,7 @@ fn workspace_root() -> PathBuf {
 /// [`RuntimeError::Unsupported`]: wasmcm_runtime::RuntimeError
 fn with_phase_stub_divergences(fixture: Fixture) -> Fixture {
     let f = fixture
-        .expect_divergence(
-            "wasmtime-core",
-            "ADR-014 Phase-3 compile/instantiate stubs",
-        )
+        .expect_divergence("wasmtime-core", "ADR-014 Phase-3 compile/instantiate stubs")
         .expect_divergence(
             "wasmcm-portable",
             "ADR-014 Phase-2 compile/instantiate stubs",
@@ -159,7 +160,12 @@ fn load_fixtures() -> Vec<Fixture> {
 /// compiles (and the sweep test skips itself with an actionable
 /// diagnostic) so the crate builds cleanly on any target.
 #[cfg_attr(
-    not(any(feature = "wasmtime-core", feature = "wasmtime-native", feature = "mock", feature = "wamr")),
+    not(any(
+        feature = "wasmtime-core",
+        feature = "wasmtime-native",
+        feature = "mock",
+        feature = "wamr"
+    )),
     allow(unused_mut)
 )]
 fn enabled_providers() -> Vec<Box<dyn ProviderDriver>> {
@@ -416,20 +422,24 @@ fn call_results_match_across_providers() {
         let i = rt
             .instantiate(&c, &wasmcm_runtime_api::ImportBag::new())
             .expect("wasmtime-native instantiate");
-        let f = rt.get_export(&i, "add").expect("wasmtime-native get_export add");
+        let f = rt
+            .get_export(&i, "add")
+            .expect("wasmtime-native get_export add");
         let out = rt.call(&f, &args).expect("wasmtime-native call add");
         outcomes.push(("wasmtime-native", out));
     }
 
     #[cfg(feature = "wasmtime-core")]
     {
-        let mut rt = wasmcm_host_wasmtime_core::WasmtimeCoreRuntime::new()
-            .expect("wasmtime-core setup");
+        let mut rt =
+            wasmcm_host_wasmtime_core::WasmtimeCoreRuntime::new().expect("wasmtime-core setup");
         let c = rt.compile(&fixture_bytes).expect("wasmtime-core compile");
         let i = rt
             .instantiate(&c, &wasmcm_runtime_api::ImportBag::new())
             .expect("wasmtime-core instantiate");
-        let f = rt.get_export(&i, "add").expect("wasmtime-core get_export add");
+        let f = rt
+            .get_export(&i, "add")
+            .expect("wasmtime-core get_export add");
         let out = rt.call(&f, &args).expect("wasmtime-core call add");
         outcomes.push(("wasmtime-core", out));
     }

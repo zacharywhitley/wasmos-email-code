@@ -40,8 +40,7 @@ use std::process::Command;
 // build-components` in wasi-rs refreshes what this test validates.
 const CLOCKS_COMPONENT: &str =
     "/Users/zacharywhitley/git/wasi-rs/dist/wasi_p2_clocks_cm.component.wasm";
-const CLOCKS_WIT_TREE: &str =
-    "/Users/zacharywhitley/git/wasi-rs/crates/wasi-p2-clocks-cm/wit";
+const CLOCKS_WIT_TREE: &str = "/Users/zacharywhitley/git/wasi-rs/crates/wasi-p2-clocks-cm/wit";
 
 fn wasmcm() -> Command {
     let mut cmd = Command::new(env!("CARGO"));
@@ -91,10 +90,7 @@ fn negative_missing_export_foo_returns_exit_2() {
 
     // Write the negative WIT into a per-test temp directory so
     // parallel `cargo test` runs don't race for a single file.
-    let tmp = std::env::temp_dir().join(format!(
-        "wasmcm-validate-against-{}",
-        std::process::id(),
-    ));
+    let tmp = std::env::temp_dir().join(format!("wasmcm-validate-against-{}", std::process::id(),));
     std::fs::create_dir_all(&tmp).expect("create temp dir");
     let wit_path = tmp.join("bad.wit");
     std::fs::write(
@@ -148,10 +144,7 @@ fn standalone_wit_with_transitive_use_emits_deps_tree_hint() {
         return;
     }
 
-    let tmp = std::env::temp_dir().join(format!(
-        "wasmcm-validate-deps-{}",
-        std::process::id(),
-    ));
+    let tmp = std::env::temp_dir().join(format!("wasmcm-validate-deps-{}", std::process::id(),));
     std::fs::create_dir_all(&tmp).expect("create temp dir");
     let wit_path = tmp.join("needs-deps.wit");
     // World-level `import`/`export` of qualified interfaces triggers
@@ -178,7 +171,10 @@ fn standalone_wit_with_transitive_use_emits_deps_tree_hint() {
         .expect("cargo run --bin wasmcm should launch");
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "expected non-zero exit; stderr:\n{stderr}");
+    assert!(
+        !output.status.success(),
+        "expected non-zero exit; stderr:\n{stderr}"
+    );
     assert!(
         stderr.contains("deps/") && stderr.contains("hint:"),
         "stderr should mention `deps/` layout hint; got:\n{stderr}",

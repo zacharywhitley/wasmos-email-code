@@ -25,7 +25,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use wasmcm_host_api::capabilities::EngineCapabilities;
-use wasmcm_host_api::engine::{HostEngine, HostFuncCallback, HostFuncCallbackAsync, HostFuncCallbackExt};
+use wasmcm_host_api::engine::{
+    HostEngine, HostFuncCallback, HostFuncCallbackAsync, HostFuncCallbackExt,
+};
 use wasmcm_host_api::error::{Error, TrapCode};
 use wasmcm_host_api::extern_import::{ExternBinding, ExternImport};
 use wasmcm_host_api::handle::{
@@ -646,9 +648,8 @@ impl HostEngine for MockEngine {
                 // `HostEngine::call` being total-with-`Result`.
                 // ADR-002 mandates `TrapCode::Other` for anything a
                 // mock cannot classify further.
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    body(&ctx, args)
-                }));
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&ctx, args)));
                 let out = match outcome {
                     Ok(res) => res.map_err(Error::Trap)?,
                     Err(payload) => {
@@ -692,9 +693,8 @@ impl HostEngine for MockEngine {
                 // Panic-safety: like the `Host` arm, a panic inside the
                 // closure must classify as a trap so `HostEngine::call`
                 // stays total-with-`Result`.
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    callback(args)
-                }));
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(args)));
                 let out = match outcome {
                     Ok(res) => res?,
                     Err(payload) => {
@@ -744,9 +744,8 @@ impl HostEngine for MockEngine {
                 // acquire and release their own scoped locks.
                 let cb = callback.clone();
                 let engine_ref: &dyn HostEngine = self;
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    cb(engine_ref, args)
-                }));
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(engine_ref, args)));
                 let out = match outcome {
                     Ok(res) => res?,
                     Err(payload) => {
@@ -792,9 +791,8 @@ impl HostEngine for MockEngine {
                 // reach `call`.
                 let cb = callback.clone();
                 let engine_ref: &dyn HostEngine = self;
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    cb(engine_ref, args)
-                }));
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(engine_ref, args)));
                 let out = match outcome {
                     Ok(res) => res?,
                     Err(payload) => {

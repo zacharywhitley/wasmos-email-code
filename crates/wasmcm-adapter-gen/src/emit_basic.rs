@@ -152,10 +152,8 @@ pub(crate) fn build_code_section(
             // last declared result sits on top. LocalSet in reverse
             // order stashes them into locals in declaration order.
             let result_count =
-                u32::try_from(flat_results.len()).map_err(|_| {
-                    GenError::UnsupportedFeature {
-                        reason: "too many flat results",
-                    }
+                u32::try_from(flat_results.len()).map_err(|_| GenError::UnsupportedFeature {
+                    reason: "too many flat results",
                 })?;
             for i in (0..result_count).rev() {
                 f.instruction(&Instruction::LocalSet(first_result_local_idx + i));

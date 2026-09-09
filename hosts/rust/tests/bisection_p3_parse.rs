@@ -51,9 +51,11 @@ fn parse_trap_bisection_driver() {
         return;
     }
     eprintln!("guest    = {}", rt_path.display());
-    eprintln!("fixture  = {} ({} bytes)",
+    eprintln!(
+        "fixture  = {} ({} bytes)",
         cmp_path.display(),
-        std::fs::metadata(&cmp_path).map(|m| m.len()).unwrap_or(0));
+        std::fs::metadata(&cmp_path).map(|m| m.len()).unwrap_or(0)
+    );
 
     let runtime_bytes = std::fs::read(&rt_path).expect("read guest");
     let component_bytes = std::fs::read(&cmp_path).expect("read fixture");

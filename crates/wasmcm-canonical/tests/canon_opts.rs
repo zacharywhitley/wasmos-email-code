@@ -55,15 +55,13 @@ fn canon_opts_debug_hides_closures() {
 #[test]
 fn params_at_max_flat_ride_flat() {
     // Exactly MAX_FLAT_PARAMS slots — must ride flat.
-    let flats: Vec<CoreFlatType> =
-        (0..MAX_FLAT_PARAMS).map(|_| CoreFlatType::I32).collect();
+    let flats: Vec<CoreFlatType> = (0..MAX_FLAT_PARAMS).map(|_| CoreFlatType::I32).collect();
     assert_eq!(flat_or_memory_params(&flats, 999, 4), ParamMode::Flat);
 }
 
 #[test]
 fn params_over_max_flat_spill_to_memory() {
-    let flats: Vec<CoreFlatType> =
-        (0..=MAX_FLAT_PARAMS).map(|_| CoreFlatType::I32).collect();
+    let flats: Vec<CoreFlatType> = (0..=MAX_FLAT_PARAMS).map(|_| CoreFlatType::I32).collect();
     assert_eq!(
         flat_or_memory_params(&flats, 64, 4),
         ParamMode::Memory { size: 64, align: 4 }

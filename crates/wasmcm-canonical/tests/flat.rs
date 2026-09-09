@@ -1,8 +1,6 @@
 //! Flat-mode lifting / lowering round-trips and validation.
 
-use wasmcm_canonical::{
-    flat_lift, flat_lower, CanonError, ComponentValue, CoreValue,
-};
+use wasmcm_canonical::{flat_lift, flat_lower, CanonError, ComponentValue, CoreValue};
 use wasmcm_ir::PrimValType;
 
 fn assert_roundtrip(t: PrimValType, v: &ComponentValue) {
@@ -77,7 +75,15 @@ fn roundtrip_u64() {
 
 #[test]
 fn roundtrip_f32_normal() {
-    for v in [0.0_f32, -1.0, 1.0, f32::MIN, f32::MAX, f32::INFINITY, f32::NEG_INFINITY] {
+    for v in [
+        0.0_f32,
+        -1.0,
+        1.0,
+        f32::MIN,
+        f32::MAX,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ] {
         assert_roundtrip(PrimValType::F32, &ComponentValue::F32(v));
     }
 }
@@ -96,7 +102,15 @@ fn roundtrip_f32_nan_bits_preserved() {
 
 #[test]
 fn roundtrip_f64_normal() {
-    for v in [0.0_f64, -1.0, 1.0, f64::MIN, f64::MAX, f64::INFINITY, f64::NEG_INFINITY] {
+    for v in [
+        0.0_f64,
+        -1.0,
+        1.0,
+        f64::MIN,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
         assert_roundtrip(PrimValType::F64, &ComponentValue::F64(v));
     }
 }
@@ -201,11 +215,7 @@ fn lift_wrong_arity_zero() {
 
 #[test]
 fn lift_wrong_arity_two() {
-    let err = flat_lift(
-        &PrimValType::U32,
-        &[CoreValue::I32(1), CoreValue::I32(2)],
-    )
-    .unwrap_err();
+    let err = flat_lift(&PrimValType::U32, &[CoreValue::I32(1), CoreValue::I32(2)]).unwrap_err();
     assert_eq!(
         err,
         CanonError::FlatArityMismatch {

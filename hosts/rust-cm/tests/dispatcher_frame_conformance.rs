@@ -40,15 +40,14 @@ fn checked_in_fixtures_match_current_emitter_output() {
         let bin_name = format!("{name}.bin");
         let json_name = format!("{name}.json");
 
-        let want_bin =
-            fs::read(checked_in.join(&bin_name)).unwrap_or_else(|e| {
-                panic!(
-                    "missing checked-in fixture {}: {}. Run `cargo run --release \
+        let want_bin = fs::read(checked_in.join(&bin_name)).unwrap_or_else(|e| {
+            panic!(
+                "missing checked-in fixture {}: {}. Run `cargo run --release \
                      --bin emit_dispatcher_frame_fixtures -p wasmcm-cm-host-rust` \
                      to regenerate.",
-                    bin_name, e
-                )
-            });
+                bin_name, e
+            )
+        });
         let got_bin = fs::read(scratch.path().join(&bin_name)).expect("scratch bin");
         assert_eq!(
             got_bin, want_bin,
@@ -58,9 +57,8 @@ fn checked_in_fixtures_match_current_emitter_output() {
              -p wasmcm-cm-host-rust`."
         );
 
-        let want_json = fs::read_to_string(checked_in.join(&json_name)).unwrap_or_else(|e| {
-            panic!("missing checked-in fixture {}: {}", json_name, e)
-        });
+        let want_json = fs::read_to_string(checked_in.join(&json_name))
+            .unwrap_or_else(|e| panic!("missing checked-in fixture {}: {}", json_name, e));
         let got_json = fs::read_to_string(scratch.path().join(&json_name)).expect("scratch json");
         assert_eq!(
             got_json, want_json,

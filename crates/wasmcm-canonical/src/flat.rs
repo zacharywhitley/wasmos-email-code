@@ -37,9 +37,7 @@ use wasmcm_ir::PrimValType;
 
 use crate::core_ty::{CoreFlatType, CoreValue};
 use crate::error::CanonError;
-use crate::layout::{
-    flatten_variant, num_i32_flags, MAX_FLAT_PARAMS, MAX_FLAT_RESULTS,
-};
+use crate::layout::{flatten_variant, num_i32_flags, MAX_FLAT_PARAMS, MAX_FLAT_RESULTS};
 use crate::value::ComponentValue;
 
 /// Whether a function's params / results ride flat on the core wire or
@@ -127,10 +125,7 @@ pub fn flat_or_memory_results(
 /// - [`CanonError::InvalidBool`] / [`CanonError::InvalidChar`] on
 ///   invalid raw byte / codepoint patterns.
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-pub fn flat_lift(
-    t: &PrimValType,
-    core_vals: &[CoreValue],
-) -> Result<ComponentValue, CanonError> {
+pub fn flat_lift(t: &PrimValType, core_vals: &[CoreValue]) -> Result<ComponentValue, CanonError> {
     // Every scalar consumes exactly one flat slot in M3.
     if core_vals.len() != 1 {
         return Err(CanonError::FlatArityMismatch {
@@ -771,7 +766,11 @@ pub fn flat_lower_enum(
 /// `wasmcm-runtime`, module `plan`) invokes this per-slot when
 /// lifting variant / option / result payloads without going through
 /// [`flat_lift_variant`]'s callback shape.
-#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+#[allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap
+)]
 pub fn coerce_lift(
     joined: CoreFlatType,
     expected: CoreFlatType,
@@ -843,7 +842,11 @@ pub fn coerce_lift(
 /// runtime marshal plan lower variant / option / result payloads
 /// slot-by-slot without going through [`flat_lower_variant`]'s
 /// callback shape.
-#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+#[allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap
+)]
 pub fn coerce_lower(
     case_type: CoreFlatType,
     joined: CoreFlatType,
@@ -933,8 +936,7 @@ pub fn flat_lift_variant<F>(
 where
     F: FnMut(usize, &[CoreValue]) -> Result<ComponentValue, CanonError>,
 {
-    let case_flats: Vec<Option<&[CoreFlatType]>> =
-        cases.iter().map(|(_, f)| *f).collect();
+    let case_flats: Vec<Option<&[CoreFlatType]>> = cases.iter().map(|(_, f)| *f).collect();
     let joined = flatten_variant(&case_flats);
     // joined[0] is the discriminant I32; joined[1..] is the payload
     // region. The variant always consumes `joined.len()` slots.
@@ -1032,9 +1034,7 @@ where
     F: FnMut(usize, &ComponentValue) -> Result<Vec<CoreValue>, CanonError>,
 {
     let (case_label, payload) = match value {
-        ComponentValue::Variant {
-            case, payload, ..
-        } => (case.as_str(), payload.as_deref()),
+        ComponentValue::Variant { case, payload, .. } => (case.as_str(), payload.as_deref()),
         other => {
             return Err(CanonError::TypeMismatch {
                 expected: "variant",
@@ -1047,8 +1047,7 @@ where
     };
     let (_, case_flat) = cases[idx];
 
-    let case_flats: Vec<Option<&[CoreFlatType]>> =
-        cases.iter().map(|(_, f)| *f).collect();
+    let case_flats: Vec<Option<&[CoreFlatType]>> = cases.iter().map(|(_, f)| *f).collect();
     let joined = flatten_variant(&case_flats);
 
     let mut out: Vec<CoreValue> = Vec::with_capacity(joined.len());
@@ -1111,10 +1110,8 @@ pub fn flat_lift_option<F>(
 where
     F: FnMut(&[CoreValue]) -> Result<ComponentValue, CanonError>,
 {
-    let cases: [(&str, Option<&[CoreFlatType]>); 2] =
-        [("none", None), ("some", Some(some_flat))];
-    let lifted =
-        flat_lift_variant(&cases, core_vals, cursor, |_idx, slots| lift_some(slots))?;
+    let cases: [(&str, Option<&[CoreFlatType]>); 2] = [("none", None), ("some", Some(some_flat))];
+    let lifted = flat_lift_variant(&cases, core_vals, cursor, |_idx, slots| lift_some(slots))?;
     variant_to_option(lifted)
 }
 
@@ -1136,8 +1133,7 @@ where
     F: FnMut(&ComponentValue) -> Result<Vec<CoreValue>, CanonError>,
 {
     let variant = option_to_variant(value)?;
-    let cases: [(&str, Option<&[CoreFlatType]>); 2] =
-        [("none", None), ("some", Some(some_flat))];
+    let cases: [(&str, Option<&[CoreFlatType]>); 2] = [("none", None), ("some", Some(some_flat))];
     flat_lower_variant(&cases, &variant, |_idx, v| lower_some(v))
 }
 

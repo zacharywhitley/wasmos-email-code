@@ -247,7 +247,10 @@ mod tests {
         assert_eq!(component.types_by_idx.len(), 1);
 
         let TypeDef::Defined(DefValType::Record(fields)) = &component.types[0] else {
-            panic!("expected defined-record TypeDef, got {:?}", component.types[0]);
+            panic!(
+                "expected defined-record TypeDef, got {:?}",
+                component.types[0]
+            );
         };
         assert_eq!(fields.len(), 2);
         assert!(matches!(fields[0].ty, ValType::Prim(PrimValType::U32)));
@@ -344,9 +347,7 @@ mod tests {
                 ..
             }
             | ParseErrorKind::UnexpectedEof { .. } => {}
-            other => panic!(
-                "expected BadLeb128 {{ Truncated }} or UnexpectedEof, got {other:?}"
-            ),
+            other => panic!("expected BadLeb128 {{ Truncated }} or UnexpectedEof, got {other:?}"),
         }
     }
 
@@ -363,9 +364,7 @@ mod tests {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&COMPONENT_PREAMBLE);
         // Type section: (func) at type index 0
-        bytes.extend_from_slice(&[
-            0x07, 0x05, 0x01, 0x40, 0x00, 0x01, 0x00,
-        ]);
+        bytes.extend_from_slice(&[0x07, 0x05, 0x01, 0x40, 0x00, 0x01, 0x00]);
         // Import section with a bad UTF-8 name.
         bytes.extend_from_slice(&[
             0x0A, 0x06, // section id 10, payload size = 6
@@ -397,13 +396,9 @@ mod tests {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&COMPONENT_PREAMBLE);
         // Type section: (func) -> type 0
-        bytes.extend_from_slice(&[
-            0x07, 0x05, 0x01, 0x40, 0x00, 0x01, 0x00,
-        ]);
+        bytes.extend_from_slice(&[0x07, 0x05, 0x01, 0x40, 0x00, 0x01, 0x00]);
         // Import section: (import "f" (func (type 0)))
-        bytes.extend_from_slice(&[
-            0x0A, 0x06, 0x01, 0x00, 0x01, 0x66, 0x01, 0x00,
-        ]);
+        bytes.extend_from_slice(&[0x0A, 0x06, 0x01, 0x00, 0x01, 0x66, 0x01, 0x00]);
         // Start section: (start 0) with no args, no results
         bytes.extend_from_slice(&[
             0x09, 0x03, // section id 9, payload = 3 bytes
@@ -411,8 +406,7 @@ mod tests {
             0x00, // args count = 0
             0x00, // results = 0
         ]);
-        let artifacts = parse_full(&bytes)
-            .expect("start section with valid func_index parses");
+        let artifacts = parse_full(&bytes).expect("start section with valid func_index parses");
         assert_eq!(
             artifacts.deferred_starts.len(),
             1,
@@ -463,10 +457,7 @@ mod tests {
             "top-level core type body must live on Component::core_types"
         );
         let CoreType::Func { params, results } = &component.core_types[0] else {
-            panic!(
-                "expected CoreType::Func, got {:?}",
-                component.core_types[0]
-            );
+            panic!("expected CoreType::Func, got {:?}", component.core_types[0]);
         };
         assert_eq!(&params[..], &[CoreValType::I32]);
         assert_eq!(&results[..], &[CoreValType::I32]);

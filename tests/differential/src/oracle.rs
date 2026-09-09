@@ -195,8 +195,8 @@ pub fn execute_export(
     // the `component-model` feature is compiled in, so a bare default
     // Engine is enough.
     let engine = Engine::default();
-    let component = Component::new(&engine, bytes)
-        .map_err(|e| OracleError::Compile(format!("{e:#}")))?;
+    let component =
+        Component::new(&engine, bytes).map_err(|e| OracleError::Compile(format!("{e:#}")))?;
 
     let linker: Linker<()> = Linker::new(&engine);
     let mut store = Store::new(&engine, ());
@@ -232,9 +232,8 @@ pub fn execute_export(
     // function's declared parameter type as we go.
     let mut vals: Vec<Val> = Vec::with_capacity(args.len());
     for (i, (arg, (name, ty))) in args.iter().zip(params.iter()).enumerate() {
-        let v = wit_to_val(arg, ty).map_err(|msg| {
-            OracleError::TypeMismatch(format!("argument {i} `{name}`: {msg}"))
-        })?;
+        let v = wit_to_val(arg, ty)
+            .map_err(|msg| OracleError::TypeMismatch(format!("argument {i} `{name}`: {msg}")))?;
         vals.push(v);
     }
 
@@ -260,9 +259,8 @@ pub fn execute_export(
 
     let mut out: Vec<WitValue> = Vec::with_capacity(result_slots.len());
     for (i, v) in result_slots.into_iter().enumerate() {
-        let s = val_to_wit(&v).map_err(|msg| {
-            OracleError::TypeMismatch(format!("result {i}: {msg}"))
-        })?;
+        let s = val_to_wit(&v)
+            .map_err(|msg| OracleError::TypeMismatch(format!("result {i}: {msg}")))?;
         out.push(s);
     }
     Ok(out)
@@ -358,10 +356,7 @@ fn wit_to_val(v: &WitValue, expected: &Type) -> Result<Val, String> {
             let elem_ty = list_ty.ty();
             let mut out = Vec::with_capacity(elems.len());
             for (i, e) in elems.iter().enumerate() {
-                out.push(
-                    wit_to_val(e, &elem_ty)
-                        .map_err(|m| format!("list[{i}]: {m}"))?,
-                );
+                out.push(wit_to_val(e, &elem_ty).map_err(|m| format!("list[{i}]: {m}"))?);
             }
             Ok(Val::List(out))
         }
@@ -376,8 +371,7 @@ fn wit_to_val(v: &WitValue, expected: &Type) -> Result<Val, String> {
                 let ty = expected_fields
                     .get(name)
                     .ok_or_else(|| format!("record field `{name}` not in type"))?;
-                let v = wit_to_val(val, ty)
-                    .map_err(|m| format!("record field `{name}`: {m}"))?;
+                let v = wit_to_val(val, ty).map_err(|m| format!("record field `{name}`: {m}"))?;
                 out.push((name.clone(), v));
             }
             Ok(Val::Record(out))
@@ -393,10 +387,7 @@ fn wit_to_val(v: &WitValue, expected: &Type) -> Result<Val, String> {
             }
             let mut out = Vec::with_capacity(elems.len());
             for (i, (e, ty)) in elems.iter().zip(types.iter()).enumerate() {
-                out.push(
-                    wit_to_val(e, ty)
-                        .map_err(|m| format!("tuple[{i}]: {m}"))?,
-                );
+                out.push(wit_to_val(e, ty).map_err(|m| format!("tuple[{i}]: {m}"))?);
             }
             Ok(Val::Tuple(out))
         }
@@ -410,8 +401,7 @@ fn wit_to_val(v: &WitValue, expected: &Type) -> Result<Val, String> {
             let payload_val = match (payload, case_ty.ty) {
                 (None, None) => None,
                 (Some(p), Some(pty)) => Some(Box::new(
-                    wit_to_val(p, &pty)
-                        .map_err(|m| format!("variant `{case}` payload: {m}"))?,
+                    wit_to_val(p, &pty).map_err(|m| format!("variant `{case}` payload: {m}"))?,
                 )),
                 (Some(_), None) => {
                     return Err(format!(
@@ -442,8 +432,7 @@ fn wit_to_val(v: &WitValue, expected: &Type) -> Result<Val, String> {
                 Ok(inner) => match (inner, ok_ty.as_ref()) {
                     (None, None) => Ok(None),
                     (Some(p), Some(pty)) => Ok(Some(Box::new(
-                        wit_to_val(p, pty)
-                            .map_err(|m| format!("result ok payload: {m}"))?,
+                        wit_to_val(p, pty).map_err(|m| format!("result ok payload: {m}"))?,
                     ))),
                     (Some(_), None) => {
                         return Err(
@@ -451,27 +440,21 @@ fn wit_to_val(v: &WitValue, expected: &Type) -> Result<Val, String> {
                         );
                     }
                     (None, Some(_)) => {
-                        return Err(
-                            "result ok arm has a payload but none was supplied".into(),
-                        );
+                        return Err("result ok arm has a payload but none was supplied".into());
                     }
                 },
                 Err(inner) => match (inner, err_ty.as_ref()) {
                     (None, None) => Err(None),
                     (Some(p), Some(pty)) => Err(Some(Box::new(
-                        wit_to_val(p, pty)
-                            .map_err(|m| format!("result err payload: {m}"))?,
+                        wit_to_val(p, pty).map_err(|m| format!("result err payload: {m}"))?,
                     ))),
                     (Some(_), None) => {
                         return Err(
-                            "result err arm is payload-less but a payload was supplied"
-                                .into(),
+                            "result err arm is payload-less but a payload was supplied".into()
                         );
                     }
                     (None, Some(_)) => {
-                        return Err(
-                            "result err arm has a payload but none was supplied".into(),
-                        );
+                        return Err("result err arm has a payload but none was supplied".into());
                     }
                 },
             };
@@ -576,14 +559,9 @@ mod tests {
 
     #[test]
     fn oracle_add_u32() {
-        let bytes = std::fs::read(fixture("01-scalar"))
-            .expect("read 01-scalar/component.wasm");
-        let out = execute_export(
-            &bytes,
-            "add",
-            &[WitValue::U32(2), WitValue::U32(3)],
-        )
-        .expect("execute add(2,3)");
+        let bytes = std::fs::read(fixture("01-scalar")).expect("read 01-scalar/component.wasm");
+        let out = execute_export(&bytes, "add", &[WitValue::U32(2), WitValue::U32(3)])
+            .expect("execute add(2,3)");
         assert_eq!(out.len(), 1, "add returns exactly one result");
         match out[0] {
             WitValue::U32(5) => {}
@@ -593,22 +571,18 @@ mod tests {
 
     #[test]
     fn oracle_missing_export() {
-        let bytes = std::fs::read(fixture("01-scalar"))
-            .expect("read 01-scalar/component.wasm");
-        let err = execute_export(&bytes, "does-not-exist", &[])
-            .expect_err("missing export should error");
+        let bytes = std::fs::read(fixture("01-scalar")).expect("read 01-scalar/component.wasm");
+        let err =
+            execute_export(&bytes, "does-not-exist", &[]).expect_err("missing export should error");
         match err {
             OracleError::MissingExport(ref name) if name == "does-not-exist" => {}
-            other => panic!(
-                "expected MissingExport(\"does-not-exist\"), got {other:?}"
-            ),
+            other => panic!("expected MissingExport(\"does-not-exist\"), got {other:?}"),
         }
     }
 
     #[test]
     fn oracle_type_mismatch() {
-        let bytes = std::fs::read(fixture("01-scalar"))
-            .expect("read 01-scalar/component.wasm");
+        let bytes = std::fs::read(fixture("01-scalar")).expect("read 01-scalar/component.wasm");
         // `add` is `func(u32, u32) -> u32`; passing bools must be
         // classified as TypeMismatch, not wrapped as a generic wasmtime
         // error and not run as a call.

@@ -156,7 +156,10 @@ mod tests {
         let id = unsafe { register(cb) };
         assert!(unsafe { get(id) }.is_some());
         unsafe { clear() };
-        assert!(unsafe { get(id) }.is_none(), "cleared entries no longer visible");
+        assert!(
+            unsafe { get(id) }.is_none(),
+            "cleared entries no longer visible"
+        );
         // Second clear is a no-op.
         unsafe { clear() };
         assert!(unsafe { get(id) }.is_none());

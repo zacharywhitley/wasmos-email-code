@@ -40,7 +40,7 @@ fn wasi_p2_clocks_instantiates_with_host_callbacks() {
             provider_id: HostProviderId(1),
             num_funcs: 3,
             dispatch: dispatch_prims,
-        memory: None,
+            memory: None,
         },
     );
     imports.insert(
@@ -49,7 +49,7 @@ fn wasi_p2_clocks_instantiates_with_host_callbacks() {
             provider_id: HostProviderId(2),
             num_funcs: 0,
             dispatch: dispatch_poll,
-        memory: None,
+            memory: None,
         },
     );
 

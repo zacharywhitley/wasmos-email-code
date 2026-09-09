@@ -9,8 +9,8 @@ use wasmtime::{AsContextMut, Caller, Instance, Linker, Memory, Module, Val};
 
 use crate::errors::{
     HOST_ERR_COMPILE, HOST_ERR_INVALID, HOST_ERR_INVALID_HANDLE, HOST_ERR_IO, HOST_ERR_TRAP,
-    HOST_ERR_UNLINKABLE, HOST_ERR_UNSUPPORTED, HOST_TRAP_OTHER,
-    HOST_VT_F32, HOST_VT_F64, HOST_VT_I32, HOST_VT_I64,
+    HOST_ERR_UNLINKABLE, HOST_ERR_UNSUPPORTED, HOST_TRAP_OTHER, HOST_VT_F32, HOST_VT_F64,
+    HOST_VT_I32, HOST_VT_I64,
 };
 
 use super::callback::dispatch_m12c_callback;
@@ -46,13 +46,20 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
         WIT_TRANSPORT_MODULE,
         "host-compile",
         |mut caller: Caller<'_, HostState>, bytes_ptr: i32, bytes_len: i32, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let ret_ptr = ret_ptr as u32;
             let Some(bytes) = read_bytes(mem, &mut caller, bytes_ptr as u32, bytes_len as u32)
             else {
                 write_wit_err_result(
-                    &mut caller, mem, ret_ptr, 8,
-                    HOST_ERR_INVALID, "host-compile: bytes out of bounds", 0,
+                    &mut caller,
+                    mem,
+                    ret_ptr,
+                    8,
+                    HOST_ERR_INVALID,
+                    "host-compile: bytes out of bounds",
+                    0,
                 );
                 return;
             };
@@ -81,7 +88,9 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
         WIT_TRANSPORT_MODULE,
         "host-instantiate",
         |mut caller: Caller<'_, HostState>, mh: u64, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let ret_ptr = ret_ptr as u32;
             let Some(rec) = caller.data().modules.get(mh) else {
                 write_wit_invalid_handle(&mut caller, mem, ret_ptr, 8, "host-instantiate");
@@ -100,7 +109,13 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
                 Err(e) => {
                     let msg = format!("host-instantiate: {e}");
                     write_wit_err_result(
-                        &mut caller, mem, ret_ptr, 8, HOST_ERR_UNLINKABLE, &msg, 0,
+                        &mut caller,
+                        mem,
+                        ret_ptr,
+                        8,
+                        HOST_ERR_UNLINKABLE,
+                        &msg,
+                        0,
                     );
                 }
             }
@@ -275,12 +290,10 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-instance-export-func",
-        |mut caller: Caller<'_, HostState>,
-         ih: u64,
-         name_ptr: i32,
-         name_len: i32,
-         ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+        |mut caller: Caller<'_, HostState>, ih: u64, name_ptr: i32, name_len: i32, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let ret_ptr = ret_ptr as u32;
             let Some(inst) = caller.data().instances.get(ih) else {
                 write_wit_invalid_handle(&mut caller, mem, ret_ptr, 8, "host-instance-export-func");
@@ -288,8 +301,13 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
             };
             let Some(name) = read_string(mem, &mut caller, name_ptr as u32, name_len as u32) else {
                 write_wit_err_result(
-                    &mut caller, mem, ret_ptr, 8,
-                    HOST_ERR_INVALID, "host-instance-export-func: name out of bounds", 0,
+                    &mut caller,
+                    mem,
+                    ret_ptr,
+                    8,
+                    HOST_ERR_INVALID,
+                    "host-instance-export-func: name out of bounds",
+                    0,
                 );
                 return;
             };
@@ -322,23 +340,30 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-instance-export-memory",
-        |mut caller: Caller<'_, HostState>,
-         ih: u64,
-         name_ptr: i32,
-         name_len: i32,
-         ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+        |mut caller: Caller<'_, HostState>, ih: u64, name_ptr: i32, name_len: i32, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let ret_ptr = ret_ptr as u32;
             let Some(inst) = caller.data().instances.get(ih) else {
                 write_wit_invalid_handle(
-                    &mut caller, mem, ret_ptr, 8, "host-instance-export-memory",
+                    &mut caller,
+                    mem,
+                    ret_ptr,
+                    8,
+                    "host-instance-export-memory",
                 );
                 return;
             };
             let Some(name) = read_string(mem, &mut caller, name_ptr as u32, name_len as u32) else {
                 write_wit_err_result(
-                    &mut caller, mem, ret_ptr, 8,
-                    HOST_ERR_INVALID, "host-instance-export-memory: name out of bounds", 0,
+                    &mut caller,
+                    mem,
+                    ret_ptr,
+                    8,
+                    HOST_ERR_INVALID,
+                    "host-instance-export-memory: name out of bounds",
+                    0,
                 );
                 return;
             };
@@ -365,23 +390,30 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-instance-export-table",
-        |mut caller: Caller<'_, HostState>,
-         ih: u64,
-         name_ptr: i32,
-         name_len: i32,
-         ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+        |mut caller: Caller<'_, HostState>, ih: u64, name_ptr: i32, name_len: i32, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let ret_ptr = ret_ptr as u32;
             let Some(inst) = caller.data().instances.get(ih) else {
                 write_wit_invalid_handle(
-                    &mut caller, mem, ret_ptr, 8, "host-instance-export-table",
+                    &mut caller,
+                    mem,
+                    ret_ptr,
+                    8,
+                    "host-instance-export-table",
                 );
                 return;
             };
             let Some(name) = read_string(mem, &mut caller, name_ptr as u32, name_len as u32) else {
                 write_wit_err_result(
-                    &mut caller, mem, ret_ptr, 8,
-                    HOST_ERR_INVALID, "host-instance-export-table: name out of bounds", 0,
+                    &mut caller,
+                    mem,
+                    ret_ptr,
+                    8,
+                    HOST_ERR_INVALID,
+                    "host-instance-export-table: name out of bounds",
+                    0,
                 );
                 return;
             };
@@ -403,12 +435,14 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-call",
-        |mut caller: Caller<'_, HostState>,
-         fh: u64,
-         args_ptr: i32,
-         args_len: i32,
-         ret_ptr: i32| {
-            wit_host_call(&mut caller, fh, args_ptr as u32, args_len as u32, ret_ptr as u32);
+        |mut caller: Caller<'_, HostState>, fh: u64, args_ptr: i32, args_len: i32, ret_ptr: i32| {
+            wit_host_call(
+                &mut caller,
+                fh,
+                args_ptr as u32,
+                args_len as u32,
+                ret_ptr as u32,
+            );
         },
     )?;
 
@@ -429,12 +463,10 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-create-host-func",
-        |mut caller: Caller<'_, HostState>,
-         cb: u64,
-         _ty_ptr: i32,
-         _ty_len: i32,
-         ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+        |mut caller: Caller<'_, HostState>, cb: u64, _ty_ptr: i32, _ty_len: i32, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let handle = caller.data_mut().funcs.insert(FuncRec {
                 instance_handle: 0,
                 name: format!("m12c-callback:{cb}"),
@@ -442,7 +474,11 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
                 result_tags: Vec::new(),
             });
             // disc=0 (ok) at ret_ptr; u64 payload at ret_ptr+8
-            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
+            let _ = mem.write(
+                caller.as_context_mut(),
+                ret_ptr as usize,
+                &0u32.to_le_bytes(),
+            );
             let _ = mem.write(
                 caller.as_context_mut(),
                 (ret_ptr as u32 + 8) as usize,
@@ -457,19 +493,21 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-create-host-func-suspending",
-        |mut caller: Caller<'_, HostState>,
-         cb: u64,
-         _ty_ptr: i32,
-         _ty_len: i32,
-         ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+        |mut caller: Caller<'_, HostState>, cb: u64, _ty_ptr: i32, _ty_len: i32, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let handle = caller.data_mut().funcs.insert(FuncRec {
                 instance_handle: 0,
                 name: format!("m12c-callback:{cb}"),
                 param_tags: Vec::new(),
                 result_tags: Vec::new(),
             });
-            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
+            let _ = mem.write(
+                caller.as_context_mut(),
+                ret_ptr as usize,
+                &0u32.to_le_bytes(),
+            );
             let _ = mem.write(
                 caller.as_context_mut(),
                 (ret_ptr as u32 + 8) as usize,
@@ -493,7 +531,11 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
     // Returns 0 — no type descriptor bytes. Runtime-guest may not
     // introspect the type for async-lift callbacks that we minted with
     // empty param/result tags.
-    linker.func_wrap(WIT_TRANSPORT_MODULE, "host-func-type-size", |_: Caller<'_, HostState>, _fh: u64| -> u32 { 0 })?;
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-func-type-size",
+        |_: Caller<'_, HostState>, _fh: u64| -> u32 { 0 },
+    )?;
 
     // host-func-type-of: func(fh: u64) -> result<list<u8>, error>
     // Returns ok([]). See host-func-type-size rationale.
@@ -501,21 +543,43 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
         WIT_TRANSPORT_MODULE,
         "host-func-type-of",
         |mut caller: Caller<'_, HostState>, _fh: u64, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let ret_ptr = ret_ptr as u32;
-            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
-            let _ = mem.write(caller.as_context_mut(), (ret_ptr + 4) as usize, &0u32.to_le_bytes());
-            let _ = mem.write(caller.as_context_mut(), (ret_ptr + 8) as usize, &0u32.to_le_bytes());
+            let _ = mem.write(
+                caller.as_context_mut(),
+                ret_ptr as usize,
+                &0u32.to_le_bytes(),
+            );
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 4) as usize,
+                &0u32.to_le_bytes(),
+            );
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 8) as usize,
+                &0u32.to_le_bytes(),
+            );
         },
     )?;
 
     // host-engine-capabilities: func() -> u32
     // Return 0 — no advertised extended capabilities. Runtime-guest's
     // capability-based branches should fall through to sync-safe paths.
-    linker.func_wrap(WIT_TRANSPORT_MODULE, "host-engine-capabilities", |_: Caller<'_, HostState>| -> u64 { 0 })?;
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-engine-capabilities",
+        |_: Caller<'_, HostState>| -> u64 { 0 },
+    )?;
 
     // host-module-exports-count: func(mh: u64) -> u32
-    linker.func_wrap(WIT_TRANSPORT_MODULE, "host-module-exports-count", |_: Caller<'_, HostState>, _mh: u64| -> u32 { 0 })?;
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-module-exports-count",
+        |_: Caller<'_, HostState>, _mh: u64| -> u32 { 0 },
+    )?;
 
     // host-module-export-at: func(mh, index) -> result<...>. Stub as
     // err(invalid-handle) since we advertise zero exports above.
@@ -523,7 +587,9 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
         WIT_TRANSPORT_MODULE,
         "host-module-export-at",
         |mut caller: Caller<'_, HostState>, _mh: u64, _index: u32, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             write_wit_invalid_handle(&mut caller, mem, ret_ptr as u32, 4, "host-module-export-at");
         },
     )?;
@@ -533,8 +599,16 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
         WIT_TRANSPORT_MODULE,
         "host-instance-export-global",
         |mut caller: Caller<'_, HostState>, _ih: u64, _nptr: i32, _nlen: i32, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
-            write_wit_invalid_handle(&mut caller, mem, ret_ptr as u32, 8, "host-instance-export-global");
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
+            write_wit_invalid_handle(
+                &mut caller,
+                mem,
+                ret_ptr as u32,
+                8,
+                "host-instance-export-global",
+            );
         },
     )?;
 
@@ -543,24 +617,52 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
         WIT_TRANSPORT_MODULE,
         "host-memory-type-of",
         |mut caller: Caller<'_, HostState>, _mh: u64, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let ret_ptr = ret_ptr as u32;
-            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
-            let _ = mem.write(caller.as_context_mut(), (ret_ptr + 4) as usize, &0u32.to_le_bytes());
-            let _ = mem.write(caller.as_context_mut(), (ret_ptr + 8) as usize, &0u32.to_le_bytes());
+            let _ = mem.write(
+                caller.as_context_mut(),
+                ret_ptr as usize,
+                &0u32.to_le_bytes(),
+            );
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 4) as usize,
+                &0u32.to_le_bytes(),
+            );
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 8) as usize,
+                &0u32.to_le_bytes(),
+            );
         },
     )?;
 
     // host-memory-size-pages: func(mh: u64) -> u64
-    linker.func_wrap(WIT_TRANSPORT_MODULE, "host-memory-size-pages", |_: Caller<'_, HostState>, _mh: u64| -> u64 { 0 })?;
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-memory-size-pages",
+        |_: Caller<'_, HostState>, _mh: u64| -> u64 { 0 },
+    )?;
 
     // host-memory-grow: func(mh, delta_pages: u64) -> result<u64, error>
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-memory-grow",
         |mut caller: Caller<'_, HostState>, _mh: u64, _delta: u64, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
-            write_wit_err_result(&mut caller, mem, ret_ptr as u32, 8, HOST_ERR_UNSUPPORTED, "host-memory-grow: not wired on rust host (m12c-repro stub)", 0);
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
+            write_wit_err_result(
+                &mut caller,
+                mem,
+                ret_ptr as u32,
+                8,
+                HOST_ERR_UNSUPPORTED,
+                "host-memory-grow: not wired on rust host (m12c-repro stub)",
+                0,
+            );
         },
     )?;
 
@@ -569,55 +671,144 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
         WIT_TRANSPORT_MODULE,
         "host-table-type-of",
         |mut caller: Caller<'_, HostState>, _th: u64, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let ret_ptr = ret_ptr as u32;
-            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
-            let _ = mem.write(caller.as_context_mut(), (ret_ptr + 4) as usize, &0u32.to_le_bytes());
-            let _ = mem.write(caller.as_context_mut(), (ret_ptr + 8) as usize, &0u32.to_le_bytes());
+            let _ = mem.write(
+                caller.as_context_mut(),
+                ret_ptr as usize,
+                &0u32.to_le_bytes(),
+            );
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 4) as usize,
+                &0u32.to_le_bytes(),
+            );
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 8) as usize,
+                &0u32.to_le_bytes(),
+            );
         },
     )?;
-    linker.func_wrap(WIT_TRANSPORT_MODULE, "host-table-size", |_: Caller<'_, HostState>, _th: u64| -> u32 { 0 })?;
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-table-size",
+        |_: Caller<'_, HostState>, _th: u64| -> u32 { 0 },
+    )?;
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-table-grow",
-        |mut caller: Caller<'_, HostState>, _th: u64, _delta: u32, _init_tag: u32, _init_lo: u64, _init_hi: u64, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
-            write_wit_err_result(&mut caller, mem, ret_ptr as u32, 4, HOST_ERR_UNSUPPORTED, "host-table-grow: not wired (m12c-repro)", 0);
+        |mut caller: Caller<'_, HostState>,
+         _th: u64,
+         _delta: u32,
+         _init_tag: u32,
+         _init_lo: u64,
+         _init_hi: u64,
+         ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
+            write_wit_err_result(
+                &mut caller,
+                mem,
+                ret_ptr as u32,
+                4,
+                HOST_ERR_UNSUPPORTED,
+                "host-table-grow: not wired (m12c-repro)",
+                0,
+            );
         },
     )?;
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-table-get",
         |mut caller: Caller<'_, HostState>, _th: u64, _index: u32, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
-            write_wit_err_result(&mut caller, mem, ret_ptr as u32, 4, HOST_ERR_UNSUPPORTED, "host-table-get: not wired (m12c-repro)", 0);
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
+            write_wit_err_result(
+                &mut caller,
+                mem,
+                ret_ptr as u32,
+                4,
+                HOST_ERR_UNSUPPORTED,
+                "host-table-get: not wired (m12c-repro)",
+                0,
+            );
         },
     )?;
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-table-set",
-        |mut caller: Caller<'_, HostState>, _th: u64, _index: u32, _val_tag: u32, _val_lo: u64, _val_hi: u64, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
-            write_wit_err_result(&mut caller, mem, ret_ptr as u32, 4, HOST_ERR_UNSUPPORTED, "host-table-set: not wired (m12c-repro)", 0);
+        |mut caller: Caller<'_, HostState>,
+         _th: u64,
+         _index: u32,
+         _val_tag: u32,
+         _val_lo: u64,
+         _val_hi: u64,
+         ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
+            write_wit_err_result(
+                &mut caller,
+                mem,
+                ret_ptr as u32,
+                4,
+                HOST_ERR_UNSUPPORTED,
+                "host-table-set: not wired (m12c-repro)",
+                0,
+            );
         },
     )?;
 
     // host-global-type-of / -get / -set
-    linker.func_wrap(WIT_TRANSPORT_MODULE, "host-global-type-of", |_: Caller<'_, HostState>, _gh: u64| -> u64 { 0 })?;
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-global-type-of",
+        |_: Caller<'_, HostState>, _gh: u64| -> u64 { 0 },
+    )?;
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-global-get",
         |mut caller: Caller<'_, HostState>, _gh: u64, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
-            write_wit_err_result(&mut caller, mem, ret_ptr as u32, 4, HOST_ERR_UNSUPPORTED, "host-global-get: not wired (m12c-repro)", 0);
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
+            write_wit_err_result(
+                &mut caller,
+                mem,
+                ret_ptr as u32,
+                4,
+                HOST_ERR_UNSUPPORTED,
+                "host-global-get: not wired (m12c-repro)",
+                0,
+            );
         },
     )?;
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-global-set",
-        |mut caller: Caller<'_, HostState>, _gh: u64, _val_tag: u32, _val_lo: u64, _val_hi: u64, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
-            write_wit_err_result(&mut caller, mem, ret_ptr as u32, 4, HOST_ERR_UNSUPPORTED, "host-global-set: not wired (m12c-repro)", 0);
+        |mut caller: Caller<'_, HostState>,
+         _gh: u64,
+         _val_tag: u32,
+         _val_lo: u64,
+         _val_hi: u64,
+         ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
+            write_wit_err_result(
+                &mut caller,
+                mem,
+                ret_ptr as u32,
+                4,
+                HOST_ERR_UNSUPPORTED,
+                "host-global-set: not wired (m12c-repro)",
+                0,
+            );
         },
     )?;
 
@@ -635,9 +826,15 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
             WIT_TRANSPORT_MODULE,
             name,
             |mut caller: Caller<'_, HostState>, _h: u64, ret_ptr: i32| {
-                let Some(mem) = caller_memory(&mut caller) else { return; };
+                let Some(mem) = caller_memory(&mut caller) else {
+                    return;
+                };
                 // result<_, error> unit: disc=0 at ret_ptr, no body.
-                let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
+                let _ = mem.write(
+                    caller.as_context_mut(),
+                    ret_ptr as usize,
+                    &0u32.to_le_bytes(),
+                );
             },
         )?;
     }
@@ -647,12 +844,10 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-memory-read",
-        |mut caller: Caller<'_, HostState>,
-         mh: u64,
-         offset: u64,
-         length: u64,
-         ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+        |mut caller: Caller<'_, HostState>, mh: u64, offset: u64, length: u64, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let ret_ptr = ret_ptr as u32;
             let Some(target) = caller.data().memories.get(mh) else {
                 write_wit_invalid_handle(&mut caller, mem, ret_ptr, 4, "host-memory-read");
@@ -663,15 +858,25 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
                 let start = offset as usize;
                 let Some(end) = start.checked_add(length as usize) else {
                     write_wit_err_result(
-                        &mut caller, mem, ret_ptr, 4,
-                        HOST_ERR_INVALID, "host-memory-read: offset+length overflow", 0,
+                        &mut caller,
+                        mem,
+                        ret_ptr,
+                        4,
+                        HOST_ERR_INVALID,
+                        "host-memory-read: offset+length overflow",
+                        0,
                     );
                     return;
                 };
                 if end > data.len() {
                     write_wit_err_result(
-                        &mut caller, mem, ret_ptr, 4,
-                        HOST_ERR_INVALID, "host-memory-read: out of bounds", 0,
+                        &mut caller,
+                        mem,
+                        ret_ptr,
+                        4,
+                        HOST_ERR_INVALID,
+                        "host-memory-read: out of bounds",
+                        0,
                     );
                     return;
                 }
@@ -683,15 +888,28 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
             } else {
                 let Some(p) = guest_cabi_realloc(&mut caller, list_len, 1) else {
                     write_wit_err_result(
-                        &mut caller, mem, ret_ptr, 4,
-                        HOST_ERR_IO, "host-memory-read: cabi_realloc failed", 0,
+                        &mut caller,
+                        mem,
+                        ret_ptr,
+                        4,
+                        HOST_ERR_IO,
+                        "host-memory-read: cabi_realloc failed",
+                        0,
                     );
                     return;
                 };
-                if mem.write(caller.as_context_mut(), p as usize, &bytes).is_err() {
+                if mem
+                    .write(caller.as_context_mut(), p as usize, &bytes)
+                    .is_err()
+                {
                     write_wit_err_result(
-                        &mut caller, mem, ret_ptr, 4,
-                        HOST_ERR_IO, "host-memory-read: memory write failed", 0,
+                        &mut caller,
+                        mem,
+                        ret_ptr,
+                        4,
+                        HOST_ERR_IO,
+                        "host-memory-read: memory write failed",
+                        0,
                     );
                     return;
                 }
@@ -722,7 +940,9 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
          src_ptr: i32,
          src_len: i32,
          ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let ret_ptr = ret_ptr as u32;
             let Some(target) = caller.data().memories.get(mh) else {
                 write_wit_invalid_handle(&mut caller, mem, ret_ptr, 4, "host-memory-write");
@@ -730,8 +950,13 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
             };
             let Some(src) = read_bytes(mem, &mut caller, src_ptr as u32, src_len as u32) else {
                 write_wit_err_result(
-                    &mut caller, mem, ret_ptr, 4,
-                    HOST_ERR_INVALID, "host-memory-write: src out of bounds", 0,
+                    &mut caller,
+                    mem,
+                    ret_ptr,
+                    4,
+                    HOST_ERR_INVALID,
+                    "host-memory-write: src out of bounds",
+                    0,
                 );
                 return;
             };
@@ -833,10 +1058,16 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
         WIT_TRANSPORT_MODULE,
         "host-module-import-at",
         |mut caller: Caller<'_, HostState>, mh: u64, index: i32, ret_ptr: i32| {
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let ret_ptr = ret_ptr as u32;
             let write_empty = |caller: &mut Caller<'_, HostState>, mem: Memory| {
-                let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
+                let _ = mem.write(
+                    caller.as_context_mut(),
+                    ret_ptr as usize,
+                    &0u32.to_le_bytes(),
+                );
                 let _ = mem.write(
                     caller.as_context_mut(),
                     (ret_ptr + 4) as usize,
@@ -864,7 +1095,11 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
                     wasmtime::ExternType::Global(_) => 3,
                     wasmtime::ExternType::Tag(_) => 4,
                 };
-                (imp.module().as_bytes().to_vec(), imp.name().as_bytes().to_vec(), kind_tag)
+                (
+                    imp.module().as_bytes().to_vec(),
+                    imp.name().as_bytes().to_vec(),
+                    kind_tag,
+                )
             };
             let need = 16 + mod_bytes.len() + name_bytes.len();
             let need_u32 = u32::try_from(need).unwrap_or(0);
@@ -879,11 +1114,18 @@ pub(super) fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime:
             buf.extend_from_slice(&0u32.to_le_bytes());
             buf.extend_from_slice(&mod_bytes);
             buf.extend_from_slice(&name_bytes);
-            if mem.write(caller.as_context_mut(), list_ptr as usize, &buf).is_err() {
+            if mem
+                .write(caller.as_context_mut(), list_ptr as usize, &buf)
+                .is_err()
+            {
                 write_empty(&mut caller, mem);
                 return;
             }
-            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &list_ptr.to_le_bytes());
+            let _ = mem.write(
+                caller.as_context_mut(),
+                ret_ptr as usize,
+                &list_ptr.to_le_bytes(),
+            );
             let _ = mem.write(
                 caller.as_context_mut(),
                 (ret_ptr + 4) as usize,
@@ -912,7 +1154,9 @@ fn wit_host_call(
     args_len: u32,
     ret_ptr: u32,
 ) {
-    let Some(mem) = caller_memory(caller) else { return; };
+    let Some(mem) = caller_memory(caller) else {
+        return;
+    };
     let Some(rec) = caller.data().funcs.get(fh) else {
         write_wit_invalid_handle(caller, mem, ret_ptr, 4, "host-call");
         return;
@@ -926,15 +1170,25 @@ fn wit_host_call(
     if args_len != 0 {
         let Some(bytes) = read_bytes(mem, caller, args_ptr, args_len) else {
             write_wit_err_result(
-                caller, mem, ret_ptr, 4,
-                HOST_ERR_INVALID, "host-call: args frame out of bounds", 0,
+                caller,
+                mem,
+                ret_ptr,
+                4,
+                HOST_ERR_INVALID,
+                "host-call: args frame out of bounds",
+                0,
             );
             return;
         };
         if bytes.len() < 4 {
             write_wit_err_result(
-                caller, mem, ret_ptr, 4,
-                HOST_ERR_INVALID, "host-call: args frame too short", 0,
+                caller,
+                mem,
+                ret_ptr,
+                4,
+                HOST_ERR_INVALID,
+                "host-call: args frame too short",
+                0,
             );
             return;
         }
@@ -943,8 +1197,13 @@ fn wit_host_call(
             let base = 4 + i * 24;
             if base + 24 > bytes.len() {
                 write_wit_err_result(
-                    caller, mem, ret_ptr, 4,
-                    HOST_ERR_INVALID, "host-call: args frame truncated", 0,
+                    caller,
+                    mem,
+                    ret_ptr,
+                    4,
+                    HOST_ERR_INVALID,
+                    "host-call: args frame truncated",
+                    0,
                 );
                 return;
             }
@@ -957,8 +1216,13 @@ fn wit_host_call(
                 HOST_VT_F64 => Val::F64(lo),
                 _ => {
                     write_wit_err_result(
-                        caller, mem, ret_ptr, 4,
-                        HOST_ERR_UNSUPPORTED, "host-call: unsupported value tag", 0,
+                        caller,
+                        mem,
+                        ret_ptr,
+                        4,
+                        HOST_ERR_UNSUPPORTED,
+                        "host-call: unsupported value tag",
+                        0,
                     );
                     return;
                 }
@@ -982,7 +1246,15 @@ fn wit_host_call(
         .collect();
     if let Err(e) = func.call(caller.as_context_mut(), &args, &mut results) {
         let msg = format!("host-call: {e}");
-        write_wit_err_result(caller, mem, ret_ptr, 4, HOST_ERR_TRAP, &msg, HOST_TRAP_OTHER);
+        write_wit_err_result(
+            caller,
+            mem,
+            ret_ptr,
+            4,
+            HOST_ERR_TRAP,
+            &msg,
+            HOST_TRAP_OTHER,
+        );
         return;
     }
     // Encode result frame: u32 count | { u32 tag, u32 pad, u64 lo, u64 hi } × count.
@@ -993,8 +1265,13 @@ fn wit_host_call(
     } else {
         let Some(p) = guest_cabi_realloc(caller, frame_len_u32, 8) else {
             write_wit_err_result(
-                caller, mem, ret_ptr, 4,
-                HOST_ERR_IO, "host-call: cabi_realloc failed for result frame", 0,
+                caller,
+                mem,
+                ret_ptr,
+                4,
+                HOST_ERR_IO,
+                "host-call: cabi_realloc failed for result frame",
+                0,
             );
             return;
         };
@@ -1013,17 +1290,29 @@ fn wit_host_call(
             buf.extend_from_slice(&lo.to_le_bytes());
             buf.extend_from_slice(&0u64.to_le_bytes());
         }
-        if mem.write(caller.as_context_mut(), p as usize, &buf).is_err() {
+        if mem
+            .write(caller.as_context_mut(), p as usize, &buf)
+            .is_err()
+        {
             write_wit_err_result(
-                caller, mem, ret_ptr, 4,
-                HOST_ERR_IO, "host-call: result frame write failed", 0,
+                caller,
+                mem,
+                ret_ptr,
+                4,
+                HOST_ERR_IO,
+                "host-call: result frame write failed",
+                0,
             );
             return;
         }
         p
     };
     write_wit_ok_disc(mem, caller, ret_ptr);
-    let _ = mem.write(caller.as_context_mut(), (ret_ptr + 4) as usize, &list_ptr.to_le_bytes());
+    let _ = mem.write(
+        caller.as_context_mut(),
+        (ret_ptr + 4) as usize,
+        &list_ptr.to_le_bytes(),
+    );
     let _ = mem.write(
         caller.as_context_mut(),
         (ret_ptr + 8) as usize,

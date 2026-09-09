@@ -213,11 +213,10 @@ pub type SharedCapabilityRouter = Arc<dyn CapabilityRouter>;
 #[must_use]
 pub fn encode_translated_caps_frame(caps: &[TranslatedCap]) -> Vec<u8> {
     // Preallocate: 4 (count) + per-cap (4 name len + name + 4 body len + body).
-    let approx = 4
-        + caps
-            .iter()
-            .map(|c| 4 + c.resolved_name.len() + 4 + c.frame_bytes.len())
-            .sum::<usize>();
+    let approx = 4 + caps
+        .iter()
+        .map(|c| 4 + c.resolved_name.len() + 4 + c.frame_bytes.len())
+        .sum::<usize>();
     let mut out = Vec::with_capacity(approx);
     // Saturating cast — a caps.len() beyond u32::MAX is not a real
     // shape; a router deny would have fired long before this point.
@@ -302,15 +301,15 @@ mod tests {
         assert_eq!(&frame[8..8 + name_a.len()], name_a);
         let body_a_off = 8 + name_a.len();
         assert_eq!(&frame[body_a_off..body_a_off + 4], &3u32.to_le_bytes());
-        assert_eq!(&frame[body_a_off + 4..body_a_off + 4 + 3], &[0xAA, 0xBB, 0xCC]);
+        assert_eq!(
+            &frame[body_a_off + 4..body_a_off + 4 + 3],
+            &[0xAA, 0xBB, 0xCC]
+        );
         let cap_b_off = body_a_off + 4 + 3;
         let name_b = b"wasi:foo";
         let name_b_len = u32::try_from(name_b.len()).unwrap();
         assert_eq!(&frame[cap_b_off..cap_b_off + 4], &name_b_len.to_le_bytes());
-        assert_eq!(
-            &frame[cap_b_off + 4..cap_b_off + 4 + name_b.len()],
-            name_b
-        );
+        assert_eq!(&frame[cap_b_off + 4..cap_b_off + 4 + name_b.len()], name_b);
         let body_b_off = cap_b_off + 4 + name_b.len();
         assert_eq!(&frame[body_b_off..body_b_off + 4], &0u32.to_le_bytes());
         // No trailing bytes.

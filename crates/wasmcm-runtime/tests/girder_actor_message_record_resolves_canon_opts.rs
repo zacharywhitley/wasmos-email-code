@@ -189,15 +189,11 @@ fn girder_actor_message_record_resolves_canon_opts() {
             // Any other Unsupported diagnostic is fine — the scope
             // of THIS assertion is the cycle guard.  We can't proceed
             // to Stage 2 without an instance, so we return.
-            eprintln!(
-                "instantiate refused with non-recursion Unsupported (acceptable): {msg}"
-            );
+            eprintln!("instantiate refused with non-recursion Unsupported (acceptable): {msg}");
             return;
         }
         Err(other) => {
-            eprintln!(
-                "instantiate refused with non-Unsupported error (acceptable): {other:?}"
-            );
+            eprintln!("instantiate refused with non-Unsupported error (acceptable): {other:?}");
             return;
         }
     };
@@ -232,14 +228,10 @@ fn girder_actor_message_record_resolves_canon_opts() {
             );
             // Any other Unsupported diagnostic is acceptable — scope
             // of the test is the cycle guard.
-            eprintln!(
-                "call_export refused with non-recursion Unsupported (acceptable): {msg}"
-            );
+            eprintln!("call_export refused with non-recursion Unsupported (acceptable): {msg}");
         }
         Err(other) => {
-            eprintln!(
-                "call_export refused with non-Unsupported error (acceptable): {other:?}"
-            );
+            eprintln!("call_export refused with non-Unsupported error (acceptable): {other:?}");
         }
     }
 }

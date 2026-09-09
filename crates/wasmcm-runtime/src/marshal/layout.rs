@@ -17,26 +17,23 @@ use alloc::vec::Vec;
 
 use wasmcm_canonical::{
     align_up, alignment, alignment_list, alignment_of_enum, alignment_of_flags,
-    alignment_of_record, alignment_of_tuple, alignment_of_variant, discriminant_size,
-    flatten, flatten_enum, flatten_flags, flatten_list, flatten_record, flatten_tuple,
-    flatten_variant, size_of, size_of_enum, size_of_flags, size_of_list, size_of_record,
-    size_of_tuple, size_of_variant, CoreFlatType, FieldLayout,
+    alignment_of_record, alignment_of_tuple, alignment_of_variant, discriminant_size, flatten,
+    flatten_enum, flatten_flags, flatten_list, flatten_record, flatten_tuple, flatten_variant,
+    size_of, size_of_enum, size_of_flags, size_of_list, size_of_record, size_of_tuple,
+    size_of_variant, CoreFlatType, FieldLayout,
 };
 use wasmcm_ir::{
-    Component, DefValType, PrimValType, RecordField, TypeDef, TypeIdx, ValType,
-    VariantCase,
+    Component, DefValType, PrimValType, RecordField, TypeDef, TypeIdx, ValType, VariantCase,
 };
 
 use crate::RuntimeError;
 
+use super::flatten_vt_local;
 use super::guards::{
-    depth_error, recursion_error, resolve_local_or_outer,
-    FLATTEN_RECURSION_DEPTH_CAP, RefScope, RefVisited,
+    depth_error, recursion_error, resolve_local_or_outer, RefScope, RefVisited,
+    FLATTEN_RECURSION_DEPTH_CAP,
 };
 use super::layout_local::def_kind_str;
-use super::{
-    flatten_vt_local,
-};
 
 // -----------------------------------------------------------------------------
 // Type walker.
@@ -262,12 +259,8 @@ pub(super) fn size_of_def_guarded(
             Ok(size_of_variant(&payloads))
         }
         DefValType::Result { ok, err } => {
-            let payloads = result_case_layouts_guarded(
-                component,
-                ok.as_deref(),
-                err.as_deref(),
-                visited,
-            )?;
+            let payloads =
+                result_case_layouts_guarded(component, ok.as_deref(), err.as_deref(), visited)?;
             Ok(size_of_variant(&payloads))
         }
         // M6: `own<T>` and `borrow<T>` are a single-slot i32 handle on
@@ -315,12 +308,8 @@ pub(super) fn align_of_def_guarded(
             Ok(alignment_of_variant(&payloads))
         }
         DefValType::Result { ok, err } => {
-            let payloads = result_case_layouts_guarded(
-                component,
-                ok.as_deref(),
-                err.as_deref(),
-                visited,
-            )?;
+            let payloads =
+                result_case_layouts_guarded(component, ok.as_deref(), err.as_deref(), visited)?;
             Ok(alignment_of_variant(&payloads))
         }
         // M6: same shape as `size_of_def`.
@@ -387,8 +376,7 @@ pub(super) fn flatten_def(
                 None => None,
                 Some(v) => Some(flatten_vt(component, v)?),
             };
-            let borrowed: [Option<&[CoreFlatType]>; 2] =
-                [ok_flat.as_deref(), err_flat.as_deref()];
+            let borrowed: [Option<&[CoreFlatType]>; 2] = [ok_flat.as_deref(), err_flat.as_deref()];
             Ok(flatten_variant(&borrowed))
         }
         // M6: `own<T>` / `borrow<T>` flatten to a single i32 slot per

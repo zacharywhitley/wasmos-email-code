@@ -18,7 +18,10 @@ fn new_own_returns_distinct_handles_for_distinct_reps() {
     let mut t = table();
     let h1 = t.new_own(42).expect("first alloc");
     let h2 = t.new_own(99).expect("second alloc");
-    assert_ne!(h1, h2, "distinct allocations should return distinct handles");
+    assert_ne!(
+        h1, h2,
+        "distinct allocations should return distinct handles"
+    );
     assert_eq!(t.live_count(), 2);
 }
 
@@ -82,7 +85,7 @@ fn stale_rep_after_recycle_fails() {
     let h = t.new_own(1).expect("alloc");
     let _ = t.drop_own(h).expect("drop");
     let _ = t.new_own(2).expect("realloc"); // recycles the slot
-    // The old handle now points at a slot with a different generation.
+                                            // The old handle now points at a slot with a different generation.
     let err = t.rep(h).unwrap_err();
     assert!(matches!(err, ResourceError::StaleHandle { .. }));
 }

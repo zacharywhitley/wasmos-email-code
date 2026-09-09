@@ -55,7 +55,10 @@ fn fixture_path(name: &str) -> std::path::PathBuf {
 /// not have to re-derive it from the wire.
 const COUNTER_TYPE_IDX: TypeIdx = TypeIdx(0);
 
-fn instantiate_counter(rt: &mut Runtime<WasmtimeCoreEngine>, fix: &str) -> wasmcm_runtime::RuntimeInstance {
+fn instantiate_counter(
+    rt: &mut Runtime<WasmtimeCoreEngine>,
+    fix: &str,
+) -> wasmcm_runtime::RuntimeInstance {
     let bytes = std::fs::read(fixture_path(fix)).unwrap_or_else(|e| panic!("read {fix}: {e}"));
     let component = wasmcm_parser::parse(&bytes).expect("parse");
     rt.instantiate(Arc::new(component)).expect("instantiate")
@@ -159,7 +162,10 @@ fn transfer_own_moves_handle_between_instances() {
         .drop_resource(rt.engine_mut(), COUNTER_TYPE_IDX, handle_in_a)
         .expect_err("post-transfer drop on A must fail");
     assert!(
-        matches!(err, RuntimeError::Resource(ResourceError::StaleHandle { .. })),
+        matches!(
+            err,
+            RuntimeError::Resource(ResourceError::StaleHandle { .. })
+        ),
         "expected StaleHandle after transfer, got {err:?}"
     );
 
@@ -233,8 +239,12 @@ fn drop_while_borrowed_rejects_and_release_reallows_drop() {
         other => panic!("{other:?}"),
     };
     // Two nested borrows: num_lends becomes 2.
-    let _ = inst.begin_borrow(COUNTER_TYPE_IDX, handle).expect("lend #1");
-    let _ = inst.begin_borrow(COUNTER_TYPE_IDX, handle).expect("lend #2");
+    let _ = inst
+        .begin_borrow(COUNTER_TYPE_IDX, handle)
+        .expect("lend #1");
+    let _ = inst
+        .begin_borrow(COUNTER_TYPE_IDX, handle)
+        .expect("lend #2");
 
     // Drop while borrowed → OutstandingBorrows.
     let err = inst
@@ -246,7 +256,8 @@ fn drop_while_borrowed_rejects_and_release_reallows_drop() {
     }
 
     // Release the first lease — still one outstanding.
-    inst.end_borrow(COUNTER_TYPE_IDX, handle).expect("release #1");
+    inst.end_borrow(COUNTER_TYPE_IDX, handle)
+        .expect("release #1");
     let err = inst
         .drop_resource(rt.engine_mut(), COUNTER_TYPE_IDX, handle)
         .expect_err("still borrowed");
@@ -256,7 +267,8 @@ fn drop_while_borrowed_rejects_and_release_reallows_drop() {
     ));
 
     // Release the last lease — drop now succeeds.
-    inst.end_borrow(COUNTER_TYPE_IDX, handle).expect("release #2");
+    inst.end_borrow(COUNTER_TYPE_IDX, handle)
+        .expect("release #2");
     let _ = inst
         .drop_resource(rt.engine_mut(), COUNTER_TYPE_IDX, handle)
         .expect("drop after all leases released");
@@ -282,7 +294,10 @@ fn end_borrow_underflow_surfaces_borrow_underflow() {
         .end_borrow(COUNTER_TYPE_IDX, handle)
         .expect_err("end_borrow with no active lease must fail");
     assert!(
-        matches!(err, RuntimeError::Resource(ResourceError::BorrowUnderflow { .. })),
+        matches!(
+            err,
+            RuntimeError::Resource(ResourceError::BorrowUnderflow { .. })
+        ),
         "got {err:?}"
     );
     // Cleanup.

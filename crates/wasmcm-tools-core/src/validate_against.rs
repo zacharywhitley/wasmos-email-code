@@ -290,8 +290,24 @@ fn compare_interface(
     let (ir_members, ir_resources) = collect_ir_members(ctx.component, body);
 
     let mut diags = Vec::new();
-    check_resource_names(ctx, iface_id, iface_name, side_label, side, &ir_resources, &mut diags);
-    check_interface_members(ctx, iface_id, iface_name, side_label, side, &ir_members, &mut diags);
+    check_resource_names(
+        ctx,
+        iface_id,
+        iface_name,
+        side_label,
+        side,
+        &ir_resources,
+        &mut diags,
+    );
+    check_interface_members(
+        ctx,
+        iface_id,
+        iface_name,
+        side_label,
+        side,
+        &ir_members,
+        &mut diags,
+    );
 
     if diags.is_empty() {
         None
@@ -529,8 +545,14 @@ mod tests {
         let mut ctx = SubtypeCtx::new(&resolve, &component);
         let diag = compare_interface(&mut ctx, iface_id, &body, "x", Side::Export)
             .expect("resource-name mismatch must produce a diagnostic");
-        assert!(diag.contains("foo"), "diag should mention WIT name `foo`: {diag}");
-        assert!(diag.contains("bar"), "diag should mention IR name `bar`: {diag}");
+        assert!(
+            diag.contains("foo"),
+            "diag should mention WIT name `foo`: {diag}"
+        );
+        assert!(
+            diag.contains("bar"),
+            "diag should mention IR name `bar`: {diag}"
+        );
         assert!(
             diag.contains("resource"),
             "diag should be labelled a resource mismatch: {diag}",

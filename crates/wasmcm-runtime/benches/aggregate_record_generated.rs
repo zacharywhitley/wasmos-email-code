@@ -54,9 +54,7 @@ fn run_trial(policy: AdapterPolicy) -> (u128, usize, usize) {
     let engine = WasmtimeCoreEngine::new().expect("engine");
     let mut rt = Runtime::new(engine);
     rt.set_adapter_policy(policy);
-    let mut inst = rt
-        .instantiate(Arc::new(component))
-        .expect("instantiate");
+    let mut inst = rt.instantiate(Arc::new(component)).expect("instantiate");
 
     // The fixture's `set-perm` takes a single flags value packed into
     // one i32 slot. `ComponentValue::Flags` carries the labels that
@@ -71,14 +69,22 @@ fn run_trial(policy: AdapterPolicy) -> (u128, usize, usize) {
     // Warm-up.
     for _ in 0..500 {
         let _ = inst
-            .call_export(rt.engine_mut(), "set-perm", std::slice::from_ref(&flags_arg))
+            .call_export(
+                rt.engine_mut(),
+                "set-perm",
+                std::slice::from_ref(&flags_arg),
+            )
             .expect("warmup");
     }
 
     let start = Instant::now();
     for _ in 0..CALLS_PER_TRIAL {
         let _ = inst
-            .call_export(rt.engine_mut(), "set-perm", std::slice::from_ref(&flags_arg))
+            .call_export(
+                rt.engine_mut(),
+                "set-perm",
+                std::slice::from_ref(&flags_arg),
+            )
             .expect("call");
     }
     let elapsed_ns = start.elapsed().as_nanos();

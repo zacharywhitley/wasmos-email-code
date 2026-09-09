@@ -73,7 +73,11 @@ impl RuntimeInstance {
                 .map_err(|e| RuntimeError::Unsupported(alloc::format!("future_resolve: {e}")))?;
             reg.waitable_sets.sets_for(reader_handle)
         };
-        self.fire_wake_on_sets(&subscribed_sets, waitable_event::FUTURE_READ as u32, reader_handle);
+        self.fire_wake_on_sets(
+            &subscribed_sets,
+            waitable_event::FUTURE_READ as u32,
+            reader_handle,
+        );
         Ok(())
     }
 
@@ -148,9 +152,7 @@ impl RuntimeInstance {
         {
             let mut q = self.wake_queue.lock();
             for set in sets {
-                q.entry(*set)
-                    .or_default()
-                    .push_back((ordinal, payload, 0));
+                q.entry(*set).or_default().push_back((ordinal, payload, 0));
             }
         }
         if let Some(sink) = &self.wake_sink {
@@ -207,10 +209,7 @@ impl RuntimeInstance {
     /// # Errors
     ///
     /// - Stale / wrong-end handle → `Unsupported(StaleHandle | EndAlreadyDropped)`.
-    pub fn future_drop_reader(
-        &mut self,
-        reader: FutureHandle,
-    ) -> Result<(), RuntimeError> {
+    pub fn future_drop_reader(&mut self, reader: FutureHandle) -> Result<(), RuntimeError> {
         let mut reg = self.resources.registry.lock();
         reg.futures
             .drop_end(reader.as_u32(), true)
@@ -223,10 +222,7 @@ impl RuntimeInstance {
     /// # Errors
     ///
     /// - Stale / wrong-end handle → `Unsupported(StaleHandle | EndAlreadyDropped)`.
-    pub fn future_drop_writer(
-        &mut self,
-        writer: FutureHandle,
-    ) -> Result<(), RuntimeError> {
+    pub fn future_drop_writer(&mut self, writer: FutureHandle) -> Result<(), RuntimeError> {
         let mut reg = self.resources.registry.lock();
         reg.futures
             .drop_end(writer.as_u32(), false)

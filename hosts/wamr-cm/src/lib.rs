@@ -54,15 +54,15 @@ mod trampoline;
 
 pub use portable_runtime::WamrPortableRuntime;
 
+/// Re-export the module so lookups against `crate::proxy_inject::*`
+/// (e.g. the `NULL_FUNCREF_SENTINEL` constant used in
+/// `HostEngine::table_grow` / `table_set` routing) still resolve.
+pub use wasmcm_wamr_proxy as proxy_inject;
 /// Re-export of the ADR-016 proxy injector, split into
 /// `wasmcm-wamr-proxy` so consumer `build.rs` scripts can pull it
 /// without dragging `wamr-sys` / cmake.  The runtime-side use in
 /// [`WamrEngine::compile_with_proxies`] uses the same fn.
 pub use wasmcm_wamr_proxy::{inject_wamr_proxies, InjectError};
-/// Re-export the module so lookups against `crate::proxy_inject::*`
-/// (e.g. the `NULL_FUNCREF_SENTINEL` constant used in
-/// `HostEngine::table_grow` / `table_set` routing) still resolve.
-pub use wasmcm_wamr_proxy as proxy_inject;
 
 pub use dispatcher::{
     new_dispatcher_registry, ActiveDispatcher, CallbackEntry, CallbackTable, DispatcherPool,
@@ -77,7 +77,6 @@ use resources::{
 // HostEngine view (`WamrCallerEngine`) + the WAMR-facing helper functions
 // they need live in the sibling `trampoline` module. See
 // `src/trampoline.rs`.
-
 
 // ---------------------------------------------------------------------------
 // Tables — six generation-checked HandleTable slots, one per resource kind.
@@ -386,9 +385,7 @@ impl WamrEngine {
             .tables
             .borrow_mut()
             .funcs
-            .insert(WamrFunctionRef::Callback {
-                slot: slot as u32,
-            });
+            .insert(WamrFunctionRef::Callback { slot: slot as u32 });
         Ok(handle)
     }
 }
@@ -433,9 +430,9 @@ fn ffi_to_engine_err(e: ffi::FfiError) -> Error {
         ffi::FfiError::NotBuilt => Error::UnsupportedFeature(
             "hosts/wamr-cm built without --features wamr; enable it for this op".to_string(),
         ),
-        ffi::FfiError::WamrCall { call, detail } => Error::UnsupportedFeature(format!(
-            "WAMR C call {call} unavailable: {detail}"
-        )),
+        ffi::FfiError::WamrCall { call, detail } => {
+            Error::UnsupportedFeature(format!("WAMR C call {call} unavailable: {detail}"))
+        }
     }
 }
 

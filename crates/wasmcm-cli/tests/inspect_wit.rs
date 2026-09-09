@@ -16,8 +16,7 @@ use std::process::Command;
 /// The clocks component shipped by the sibling `wasi-rs` repo. If
 /// this file isn't there, the test bows out — this is the same
 /// no-CI-red pattern used by the differential-tests corpus sweep.
-const CLOCKS_FIXTURE: &str =
-    "/Users/zacharywhitley/git/wasi-rs/dist/wasi_p2_clocks.component.wasm";
+const CLOCKS_FIXTURE: &str = "/Users/zacharywhitley/git/wasi-rs/dist/wasi_p2_clocks.component.wasm";
 
 #[test]
 fn wit_output_names_world_and_clock_interfaces() {

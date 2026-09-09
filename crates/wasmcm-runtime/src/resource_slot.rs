@@ -139,8 +139,7 @@ pub(crate) fn resolve_resource_slot(
             // walk counts Type / Alias(sort=Type) / Export{ty:Type(bound)}
             // decls positionally, matching the wire's
             // `resolve_interface_func_slot`-style enumeration.
-            let mut local_types: alloc::vec::Vec<Option<TypeDef>> =
-                alloc::vec::Vec::new();
+            let mut local_types: alloc::vec::Vec<Option<TypeDef>> = alloc::vec::Vec::new();
             for decl in inst_body.decls.iter() {
                 match decl {
                     InstanceTypeDecl::Type(body) => {
@@ -163,8 +162,7 @@ pub(crate) fn resolve_resource_slot(
                         ..
                     } => match bound {
                         wasmcm_ir::TypeBound::Eq(target) => {
-                            let inner =
-                                local_types.get(target.0 as usize).and_then(Clone::clone);
+                            let inner = local_types.get(target.0 as usize).and_then(Clone::clone);
                             local_types.push(inner);
                         }
                         wasmcm_ir::TypeBound::SubResource => {
@@ -176,9 +174,7 @@ pub(crate) fn resolve_resource_slot(
             }
             for decl in inst_body.decls.iter() {
                 match decl {
-                    InstanceTypeDecl::Export { name, ty }
-                        if *name == wanted_name =>
-                    {
+                    InstanceTypeDecl::Export { name, ty } if *name == wanted_name => {
                         match ty {
                             wasmcm_ir::ComponentTypeExtern::Type(
                                 wasmcm_ir::TypeBound::SubResource,
@@ -188,9 +184,9 @@ pub(crate) fn resolve_resource_slot(
                                     source_name: wanted_name,
                                 });
                             }
-                            wasmcm_ir::ComponentTypeExtern::Type(
-                                wasmcm_ir::TypeBound::Eq(target),
-                            ) => {
+                            wasmcm_ir::ComponentTypeExtern::Type(wasmcm_ir::TypeBound::Eq(
+                                target,
+                            )) => {
                                 // `type (eq K)` — chase K in the local
                                 // type space.  When it resolves to an
                                 // inline `Type(Resource)` sibling
@@ -274,7 +270,10 @@ pub(crate) fn build_resource_id_index(
     component: &Component,
     owner: InstanceOwner,
     parent: Option<&ParentInstantiationContext>,
-) -> (BTreeMap<ResourceId, ResourceTable>, BTreeMap<u32, ResourceId>) {
+) -> (
+    BTreeMap<ResourceId, ResourceTable>,
+    BTreeMap<u32, ResourceId>,
+) {
     let mut tables: BTreeMap<ResourceId, ResourceTable> = BTreeMap::new();
     let mut type_idx_to_id: BTreeMap<u32, ResourceId> = BTreeMap::new();
     // Deduplicate synthetic ids for aliased/imported resources so N
@@ -314,8 +313,8 @@ pub(crate) fn build_resource_id_index(
                 // the shim would synthesize a fresh imported-scope
                 // id (`component_scope == u32::MAX`) and every host-
                 // facing method call would find an empty table.
-                if let Some(parent_id) = parent
-                    .and_then(|p| p.resource_id_for_import(component, source_import))
+                if let Some(parent_id) =
+                    parent.and_then(|p| p.resource_id_for_import(component, source_import))
                 {
                     type_idx_to_id.insert(key, parent_id);
                     continue;

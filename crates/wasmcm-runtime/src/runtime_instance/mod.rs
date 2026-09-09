@@ -243,7 +243,10 @@ impl core::fmt::Debug for RuntimeInstance {
             .field("export_count", &self.exports.len())
             .field("core_instances", &self.core_instances.len())
             .field("nested_instances", &self.nested_instances.len())
-            .field("post_return_invocation_count", &self.post_return_invocation_count)
+            .field(
+                "post_return_invocation_count",
+                &self.post_return_invocation_count,
+            )
             .field("adapter_generated_count", &self.adapter_generated_count)
             .field("adapter_used_count", &self.adapter_used_count)
             .field("wake_sink_attached", &self.wake_sink.is_some())

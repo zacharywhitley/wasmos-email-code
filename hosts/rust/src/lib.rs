@@ -85,7 +85,11 @@ impl HostedLinker {
         let store = Store::new(&engine, HostState::new(engine.clone()));
         let mut linker: Linker<HostState> = Linker::new(&engine);
         install_primitives(&mut linker)?;
-        Ok(Self { engine, store, linker })
+        Ok(Self {
+            engine,
+            store,
+            linker,
+        })
     }
 
     /// Instantiate the runtime-guest and register it on the host state

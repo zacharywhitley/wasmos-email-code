@@ -91,11 +91,7 @@ impl wasmcm_runtime_api::ComponentRuntime for WamrPortableRuntime {
         component: &Self::ComponentHandle,
         imports: &wasmcm_runtime_api::ImportBag,
     ) -> Result<Self::InstanceHandle, Self::Error> {
-        wasmcm_runtime_api::ComponentRuntime::instantiate(
-            &mut self.runtime,
-            component,
-            imports,
-        )
+        wasmcm_runtime_api::ComponentRuntime::instantiate(&mut self.runtime, component, imports)
     }
 
     fn get_export(

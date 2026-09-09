@@ -28,11 +28,7 @@ use crate::{ParseError, ParseErrorKind};
 /// `kind` names what was being counted (e.g. `"imports"`,
 /// `"canon entries"`) — surfaced in the error message so a user can
 /// see which index space overflowed.
-pub(crate) fn u32_index(
-    n: usize,
-    kind: &'static str,
-    loc: &Location,
-) -> Result<u32, ParseError> {
+pub(crate) fn u32_index(n: usize, kind: &'static str, loc: &Location) -> Result<u32, ParseError> {
     u32::try_from(n).map_err(|_| ParseError {
         kind: ParseErrorKind::Other({
             let mut s = String::from(kind);

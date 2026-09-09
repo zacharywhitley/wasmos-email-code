@@ -9,9 +9,7 @@ use alloc::vec::Vec;
 
 use wasmcm_host_api::{engine::HostFuncCallback, FuncHandle, HostEngine, Value};
 
-use crate::{
-    read_handle_u32_arg, read_ptr_len_args, InstanceResources, Runtime, RuntimeError,
-};
+use crate::{read_handle_u32_arg, read_ptr_len_args, InstanceResources, Runtime, RuntimeError};
 
 impl<E: HostEngine> Runtime<E> {
     /// Synthesise a `HostFuncCallback`-backed trampoline for
@@ -42,17 +40,14 @@ impl<E: HostEngine> Runtime<E> {
         resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
-            params: alloc::vec![
-                wasmcm_host_api::ValType::I32,
-                wasmcm_host_api::ValType::I32,
-            ],
+            params: alloc::vec![wasmcm_host_api::ValType::I32, wasmcm_host_api::ValType::I32,],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let (_msg_ptr, _msg_len) = read_ptr_len_args(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let (_msg_ptr, _msg_len) =
+                    read_ptr_len_args(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -94,17 +89,14 @@ impl<E: HostEngine> Runtime<E> {
         resources: &InstanceResources,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
-            params: alloc::vec![
-                wasmcm_host_api::ValType::I32,
-                wasmcm_host_api::ValType::I32,
-            ],
+            params: alloc::vec![wasmcm_host_api::ValType::I32, wasmcm_host_api::ValType::I32,],
             results: Vec::new(),
         };
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let (handle, _out_ptr) = read_ptr_len_args(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let (handle, _out_ptr) =
+                    read_ptr_len_args(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let reg = registry.try_lock().ok_or_else(|| {
@@ -115,9 +107,9 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 let _msg = reg.error_contexts.debug_message(handle).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon error-context.debug-message trampoline: {e}"),
-                    ))
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon error-context.debug-message trampoline: {e}"
+                    )))
                 })?;
                 // Payload lower into guest memory at `out_ptr` is the
                 // M12a.2 follow-up.  Today: no-op after the handle
@@ -149,8 +141,7 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let handle = read_handle_u32_arg(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let handle = read_handle_u32_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -161,9 +152,9 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 reg.error_contexts.drop_handle(handle).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon error-context.drop trampoline: {e}"),
-                    ))
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon error-context.drop trampoline: {e}"
+                    )))
                 })?;
                 Ok(Vec::new())
             },

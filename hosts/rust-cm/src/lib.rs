@@ -43,12 +43,11 @@ pub mod guest_dispatch;
 pub mod resources;
 
 pub use capability_router::{
-    encode_translated_caps_frame, AllowAllRouterTestOnly, CapabilityRouter,
-    RejectAllRouter, RouterError, SharedCapabilityRouter, TranslatedCap,
+    encode_translated_caps_frame, AllowAllRouterTestOnly, CapabilityRouter, RejectAllRouter,
+    RouterError, SharedCapabilityRouter, TranslatedCap,
 };
 pub use cm_hosted_linker::{
-    install_host_provider_dispatcher, CallbackRegistry, CmHostedLinker,
-    ProviderCallback,
+    install_host_provider_dispatcher, CallbackRegistry, CmHostedLinker, ProviderCallback,
 };
 
 /// wit-bindgen output for the aggregated `wasmcm-host-full` world.
@@ -68,7 +67,7 @@ use bindings::wasmcm::host::component_runtime as cr;
 use bindings::wasmcm::host::core_engine as ce;
 use bindings::wasmcm::host::types as crt;
 use component_runtime::{ComponentRes, InstanceRes, RuntimeGuest};
-use guest_dispatch::{encode_frame, decode_frame, frame_layout};
+use guest_dispatch::{decode_frame, encode_frame, frame_layout};
 pub use resources::{new_dispatcher_registry, ActiveDispatcher, DispatcherRegistry};
 use resources::{
     new_shared_store, CoreInstance, FunctionRef, GlobalRef, GuestDispatch, MemoryRef, Module,
@@ -133,7 +132,11 @@ pub fn add_to_linker<T: CoreEngineView + 'static>(linker: &mut Linker<T>) -> was
         let engine = state.engine().clone();
         let dispatcher = state.dispatcher_registry();
         let table = state.table();
-        CoreEngineHostView { engine, table, dispatcher }
+        CoreEngineHostView {
+            engine,
+            table,
+            dispatcher,
+        }
     })
 }
 
@@ -579,8 +582,10 @@ impl ce::Host for CoreEngineHostView<'_> {
         let func = fr.func;
         let Ok(s) = store.lock() else { return empty };
         let ty = func.ty(&*s);
-        let params: Vec<ce::CoreValType> = ty.params().filter_map(|t| val_type_to_core(&t)).collect();
-        let results: Vec<ce::CoreValType> = ty.results().filter_map(|t| val_type_to_core(&t)).collect();
+        let params: Vec<ce::CoreValType> =
+            ty.params().filter_map(|t| val_type_to_core(&t)).collect();
+        let results: Vec<ce::CoreValType> =
+            ty.results().filter_map(|t| val_type_to_core(&t)).collect();
         ce::FuncType { params, results }
     }
 
@@ -640,11 +645,7 @@ impl ce::Host for CoreEngineHostView<'_> {
         memory.size(&*s)
     }
 
-    fn memory_grow(
-        &mut self,
-        m: Resource<ce::Memory>,
-        delta_pages: u64,
-    ) -> Result<u64, ce::Error> {
+    fn memory_grow(&mut self, m: Resource<ce::Memory>, delta_pages: u64) -> Result<u64, ce::Error> {
         let key = to_wrapper::<ce::Memory, MemoryRef>(&m);
         let mr = self.table.get(&key).map_err(handle_err)?;
         let store = mr.store.clone();
@@ -724,12 +725,7 @@ impl ce::Host for CoreEngineHostView<'_> {
         Ok(f64::from_bits(self.memory_read_u64(m, o)?))
     }
 
-    fn memory_write_u8(
-        &mut self,
-        m: Resource<ce::Memory>,
-        o: u64,
-        v: u8,
-    ) -> Result<(), ce::Error> {
+    fn memory_write_u8(&mut self, m: Resource<ce::Memory>, o: u64, v: u8) -> Result<(), ce::Error> {
         self.memory_write(m, o, vec![v])
     }
     fn memory_write_u16(
@@ -787,8 +783,8 @@ impl ce::Host for CoreEngineHostView<'_> {
         let tbl = tr.table;
         let Ok(s) = store.lock() else { return default };
         let ty = tbl.ty(&*s);
-        let element = val_type_to_core(&ty.element().clone().into())
-            .unwrap_or(ce::CoreValType::Funcref);
+        let element =
+            val_type_to_core(&ty.element().clone().into()).unwrap_or(ce::CoreValType::Funcref);
         ce::TableType {
             element,
             min: ty.minimum() as u32,
@@ -863,16 +859,14 @@ impl ce::Host for CoreEngineHostView<'_> {
         };
         let store = gr.store.clone();
         let global = gr.global;
-        let Ok(mut s) = store.lock() else { return ce::CoreValue::I32(0) };
+        let Ok(mut s) = store.lock() else {
+            return ce::CoreValue::I32(0);
+        };
         let v = global.get(s.as_context_mut());
         val_to_value(&v).unwrap_or(ce::CoreValue::I32(0))
     }
 
-    fn global_set(
-        &mut self,
-        g: Resource<ce::Global>,
-        v: ce::CoreValue,
-    ) -> Result<(), ce::Error> {
+    fn global_set(&mut self, g: Resource<ce::Global>, v: ce::CoreValue) -> Result<(), ce::Error> {
         let key = to_wrapper::<ce::Global, GlobalRef>(&g);
         let gr = self.table.get(&key).map_err(handle_err)?;
         let store = gr.store.clone();
@@ -953,18 +947,14 @@ impl CoreEngineHostView<'_> {
                     .to_string(),
             )
         })?;
-        let active = registry
-            .lock()
-            .map_err(io_err)?
-            .clone()
-            .ok_or_else(|| {
-                unlinkable_err(
-                    "function-binding import requires a registered dispatcher — \
+        let active = registry.lock().map_err(io_err)?.clone().ok_or_else(|| {
+            unlinkable_err(
+                "function-binding import requires a registered dispatcher — \
                      call GuestDispatch::new(instance, \"wasmcm_dispatch\") before \
                      instantiate."
-                        .to_string(),
-                )
-            })?;
+                    .to_string(),
+            )
+        })?;
         // Look up the dispatcher's CoreInstance in the ResourceTable
         // and copy out the Instance handle + shared store.
         let key = from_wrapper::<(), CoreInstance>(active.instance_rep);
@@ -1030,9 +1020,11 @@ impl CoreEngineHostView<'_> {
                     wasmtime::Extern::Global(gr.global)
                 }
                 ce::ExternBinding::Function(fb) => {
-                    let dctx = dispatcher_ctx.ok_or_else(|| unlinkable_err(
-                        "function-binding import present but no dispatcher context".into(),
-                    ))?;
+                    let dctx = dispatcher_ctx.ok_or_else(|| {
+                        unlinkable_err(
+                            "function-binding import present but no dispatcher context".into(),
+                        )
+                    })?;
                     let func = build_dispatch_callback(
                         store,
                         dctx.instance,
@@ -1149,12 +1141,9 @@ fn invoke_dispatch(
 ) -> wasmtime::Result<()> {
     // wasmtime API surfaces its own error type; propagate directly
     // via `?` without an intermediate anyhow wrapper.
-    let alloc = dispatch_inst
-        .get_typed_func::<(u32, u32), u32>(&mut *caller, "wasmcm_alloc")?;
-    let dispatch = dispatch_inst
-        .get_typed_func::<(u64, u32), u32>(&mut *caller, export_name)?;
-    let free = dispatch_inst
-        .get_typed_func::<(u32, u32), ()>(&mut *caller, "wasmcm_free")?;
+    let alloc = dispatch_inst.get_typed_func::<(u32, u32), u32>(&mut *caller, "wasmcm_alloc")?;
+    let dispatch = dispatch_inst.get_typed_func::<(u64, u32), u32>(&mut *caller, export_name)?;
+    let free = dispatch_inst.get_typed_func::<(u32, u32), ()>(&mut *caller, "wasmcm_free")?;
     let memory = dispatch_inst
         .get_memory(&mut *caller, "memory")
         .ok_or_else(|| wasmtime::Error::msg("dispatcher missing memory export"))?;
@@ -1371,7 +1360,9 @@ impl cr::Host for ComponentRuntimeHostView<'_> {
             .map_err(component_runtime::compile_err)?;
         let key = self
             .table
-            .push(ComponentRes { component_handle: handle })
+            .push(ComponentRes {
+                component_handle: handle,
+            })
             .map_err(component_runtime::io_err)?;
         Ok(to_wrapper::<ComponentRes, cr::Component>(&key))
     }
@@ -1430,11 +1421,8 @@ impl cr::Host for ComponentRuntimeHostView<'_> {
             rg.instantiate_component(comp.component_handle)
                 .map_err(component_runtime::uninstantiable_err)?
         } else {
-            rg.instantiate_component_with_imports(
-                comp.component_handle,
-                &imports_frame,
-            )
-            .map_err(component_runtime::uninstantiable_err)?
+            rg.instantiate_component_with_imports(comp.component_handle, &imports_frame)
+                .map_err(component_runtime::uninstantiable_err)?
         };
         let key = self
             .table

@@ -122,7 +122,9 @@ fn m12c_stream_and_threads_still_refused_at_instantiate() {
 #[test]
 fn m12c_context_get_set_round_trips_through_public_api() {
     let mut rt = Runtime::new(MockEngine::new());
-    let mut inst = rt.instantiate(empty_component()).expect("empty instantiate");
+    let mut inst = rt
+        .instantiate(empty_component())
+        .expect("empty instantiate");
 
     // Unset reads zero (matches the CM spec's zero-init contract).
     assert_eq!(inst.context_get(0), 0);
@@ -270,10 +272,7 @@ mod parser_promotion {
     fn task_return_unit_result_promotes_to_concrete_arm() {
         // 0x09 = task.return, then `resultlist` (0x01 0x00 = no result
         // per wasmparser's read_resultlist), then opts (0x00 = empty).
-        let bytes = wrap_canon_section(
-            component_preamble(),
-            vec![0x01, 0x09, 0x01, 0x00, 0x00],
-        );
+        let bytes = wrap_canon_section(component_preamble(), vec![0x01, 0x09, 0x01, 0x00, 0x00]);
         let component = wasmcm_parser::parse(&bytes).expect("parse");
         assert_eq!(component.canon.len(), 1);
         match &component.canon[0] {

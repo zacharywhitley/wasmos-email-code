@@ -1,9 +1,9 @@
 //! `own` / `borrow` flat + memory-mode round-trips.
 
 use wasmcm_canonical::{
-    flat_lift_borrow, flat_lift_own, flat_lower, flat_lower_borrow, flat_lower_own,
-    load_borrow, load_own, store_borrow, store_own, store_scalar, CanonError,
-    ComponentValue, CoreValue, ResourceHandle,
+    flat_lift_borrow, flat_lift_own, flat_lower, flat_lower_borrow, flat_lower_own, load_borrow,
+    load_own, store_borrow, store_own, store_scalar, CanonError, ComponentValue, CoreValue,
+    ResourceHandle,
 };
 
 // -- flat round-trips ----------------------------------------------
@@ -52,9 +52,15 @@ fn flat_lower_borrow_arm_only() {
 #[test]
 fn flat_lift_own_rejects_wrong_arity() {
     let err = flat_lift_own(&[]).unwrap_err();
-    assert!(matches!(err, CanonError::FlatArityMismatch { expected: 1, .. }));
+    assert!(matches!(
+        err,
+        CanonError::FlatArityMismatch { expected: 1, .. }
+    ));
     let err = flat_lift_own(&[CoreValue::I32(0), CoreValue::I32(1)]).unwrap_err();
-    assert!(matches!(err, CanonError::FlatArityMismatch { expected: 1, .. }));
+    assert!(matches!(
+        err,
+        CanonError::FlatArityMismatch { expected: 1, .. }
+    ));
 }
 
 #[test]

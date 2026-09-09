@@ -80,7 +80,11 @@ fn install_primitives_on_linker_succeeds() {
 // -----------------------------------------------------------------------------
 
 fn ctx(memory: u64, realloc: u64, string_encoding: StringEncoding) -> ProviderMemoryContext {
-    ProviderMemoryContext { memory, realloc, string_encoding }
+    ProviderMemoryContext {
+        memory,
+        realloc,
+        string_encoding,
+    }
 }
 
 #[test]
@@ -102,8 +106,12 @@ fn attach_memory_populates_provider_slot() {
     let engine = Engine::default();
     let state = HostState::new(engine);
     let h = state.register_provider("wasi:cli/environment@0.2.0", 3);
-    let attached = state.attach_provider_memory(h, ctx(0xDEAD_BEEF, 0x1234_5678, StringEncoding::Utf8));
-    assert!(attached, "attach_provider_memory returns true on a live handle");
+    let attached =
+        state.attach_provider_memory(h, ctx(0xDEAD_BEEF, 0x1234_5678, StringEncoding::Utf8));
+    assert!(
+        attached,
+        "attach_provider_memory returns true on a live handle"
+    );
     let entry = state.providers.get(h).expect("provider entry still live");
     let mem_ctx = entry.memory.expect("memory slot now populated");
     assert_eq!(mem_ctx.memory, 0xDEAD_BEEF);
@@ -119,10 +127,7 @@ fn attach_memory_on_unknown_handle_returns_appropriate_error() {
     let engine = Engine::default();
     let state = HostState::new(engine);
     let unknown_handle: u64 = 42;
-    let attached = state.attach_provider_memory(
-        unknown_handle,
-        ctx(1, 2, StringEncoding::Utf16),
-    );
+    let attached = state.attach_provider_memory(unknown_handle, ctx(1, 2, StringEncoding::Utf16));
     assert!(!attached, "attach on an unknown handle returns false");
     // Registering a real provider and then freeing it must also surface
     // false (freed slot behaves identically to a never-live one).

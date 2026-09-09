@@ -756,10 +756,8 @@ pub mod reflection {
         }
         // SAFETY: both C calls take valid pointers by value + no
         // aliasing invariants.
-        let param_count =
-            unsafe { wamr_sys::wasm_func_get_param_count(func_ptr, instance_ptr) };
-        let result_count =
-            unsafe { wamr_sys::wasm_func_get_result_count(func_ptr, instance_ptr) };
+        let param_count = unsafe { wamr_sys::wasm_func_get_param_count(func_ptr, instance_ptr) };
+        let result_count = unsafe { wamr_sys::wasm_func_get_result_count(func_ptr, instance_ptr) };
         let mut params_raw = vec![0u8; param_count as usize];
         let mut results_raw = vec![0u8; result_count as usize];
         if param_count > 0 {
@@ -909,11 +907,7 @@ pub mod table {
     /// See [`super::upstream_status::TABLE_SET`] — this is a WAMR
     /// embedder-API limitation, not merely a v1.0.0 gap.
     #[allow(unused_variables)]
-    pub fn set(
-        table_ptr: *mut core::ffi::c_void,
-        index: u32,
-        value: u64,
-    ) -> Result<(), FfiError> {
+    pub fn set(table_ptr: *mut core::ffi::c_void, index: u32, value: u64) -> Result<(), FfiError> {
         Err(FfiError::WamrCall {
             call: "wasm_table_set",
             detail: super::upstream_status::TABLE_SET.into(),
@@ -925,11 +919,7 @@ pub mod table {
     /// See [`super::upstream_status::TABLE_GROW`] — this is a WAMR
     /// embedder-API limitation, not merely a v1.0.0 gap.
     #[allow(unused_variables)]
-    pub fn grow(
-        table_ptr: *mut core::ffi::c_void,
-        delta: u32,
-        init: u64,
-    ) -> Result<u32, FfiError> {
+    pub fn grow(table_ptr: *mut core::ffi::c_void, delta: u32, init: u64) -> Result<u32, FfiError> {
         Err(FfiError::WamrCall {
             call: "wasm_table_grow",
             detail: super::upstream_status::TABLE_GROW.into(),
@@ -1113,11 +1103,7 @@ pub mod native {
         // `symbols` to a `'static` reference so aliasing invariants
         // hold. `module_name.as_ptr()` is NUL-terminated by CStr.
         let ok = unsafe {
-            wamr_sys::wasm_runtime_register_natives(
-                module_name.as_ptr(),
-                symbols.as_mut_ptr(),
-                n,
-            )
+            wamr_sys::wasm_runtime_register_natives(module_name.as_ptr(), symbols.as_mut_ptr(), n)
         };
         if ok {
             Ok(())
@@ -1269,8 +1255,14 @@ mod tests_default_build {
         // Legend after WAMR gap-closing iterations: WIRED / WIRED
         // (funcref) / STILL SDK-GAP / WAMR-GAP.
         let all: &[(&str, &str)] = &[
-            ("INSTANCE_EXPORT_TABLE", upstream_status::INSTANCE_EXPORT_TABLE),
-            ("INSTANCE_EXPORT_GLOBAL", upstream_status::INSTANCE_EXPORT_GLOBAL),
+            (
+                "INSTANCE_EXPORT_TABLE",
+                upstream_status::INSTANCE_EXPORT_TABLE,
+            ),
+            (
+                "INSTANCE_EXPORT_GLOBAL",
+                upstream_status::INSTANCE_EXPORT_GLOBAL,
+            ),
             ("MEMORY_GROW", upstream_status::MEMORY_GROW),
             ("MEMORY_SIZE_PAGES", upstream_status::MEMORY_SIZE_PAGES),
             ("TABLE_GROW", upstream_status::TABLE_GROW),
@@ -1278,7 +1270,10 @@ mod tests_default_build {
             ("TABLE_SET", upstream_status::TABLE_SET),
             ("GLOBAL_SET", upstream_status::GLOBAL_SET),
             ("FUNC_TYPE_OF", upstream_status::FUNC_TYPE_OF),
-            ("NATIVE_SYMBOL_LIFECYCLE", upstream_status::NATIVE_SYMBOL_LIFECYCLE),
+            (
+                "NATIVE_SYMBOL_LIFECYCLE",
+                upstream_status::NATIVE_SYMBOL_LIFECYCLE,
+            ),
             ("V128_NATIVE_SYMBOL", upstream_status::V128_NATIVE_SYMBOL),
             ("MULTI_MEMORY", upstream_status::MULTI_MEMORY),
         ];
@@ -1376,7 +1371,9 @@ mod tests_wamr_feature {
             Err(FfiError::WamrCall { call, .. }) => {
                 assert_eq!(call, "wasm_runtime_get_export_table_inst");
             }
-            other => panic!("expected WamrCall naming wasm_runtime_get_export_table_inst, got {other:?}"),
+            other => {
+                panic!("expected WamrCall naming wasm_runtime_get_export_table_inst, got {other:?}")
+            }
         }
     }
 
@@ -1388,7 +1385,9 @@ mod tests_wamr_feature {
             Err(FfiError::WamrCall { call, .. }) => {
                 assert_eq!(call, "wasm_runtime_get_export_global_inst");
             }
-            other => panic!("expected WamrCall naming wasm_runtime_get_export_global_inst, got {other:?}"),
+            other => panic!(
+                "expected WamrCall naming wasm_runtime_get_export_global_inst, got {other:?}"
+            ),
         }
     }
 }

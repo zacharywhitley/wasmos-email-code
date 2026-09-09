@@ -42,11 +42,10 @@ use wasmcm_host_api::{
 };
 use wasmcm_ir::instances::{Origin, ResolvedRef};
 use wasmcm_ir::{
-    Alias, Canon, CanonOpts, Component, ComponentIdx, ComponentInstance,
-    ComponentInstantiateArg, ComponentTypeExtern, CoreFuncIdx, CoreInlineExport, CoreInstance,
-    CoreModule, Export, ExternAttribute, ExternName, ExternType, FuncIdx, FuncType, Import,
-    InstanceIdx, InstanceTypeBody, InstanceTypeDecl, PrimValType, SortIdx, SortTag, TypeDef,
-    TypeIdx, ValType,
+    Alias, Canon, CanonOpts, Component, ComponentIdx, ComponentInstance, ComponentInstantiateArg,
+    ComponentTypeExtern, CoreFuncIdx, CoreInlineExport, CoreInstance, CoreModule, Export,
+    ExternAttribute, ExternName, ExternType, FuncIdx, FuncType, Import, InstanceIdx,
+    InstanceTypeBody, InstanceTypeDecl, PrimValType, SortIdx, SortTag, TypeDef, TypeIdx, ValType,
 };
 use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance, Runtime};
 
@@ -281,9 +280,7 @@ fn build_composed_sandwich_component() -> Component {
         instance: 0,
         name: f_str,
     });
-    provider
-        .core_funcs
-        .push(ResolvedRef::new(Origin::Alias(0)));
+    provider.core_funcs.push(ResolvedRef::new(Origin::Alias(0)));
     provider.canon.push(Canon::Lift {
         core_func: CoreFuncIdx(0),
         opts: CanonOpts::default(),
@@ -366,9 +363,7 @@ fn build_composed_sandwich_component() -> Component {
         func: FuncIdx(0),
         opts: CanonOpts::default(),
     });
-    consumer
-        .core_funcs
-        .push(ResolvedRef::new(Origin::Canon(0)));
+    consumer.core_funcs.push(ResolvedRef::new(Origin::Canon(0)));
     let rename = consumer.strings.intern("wired-now");
     consumer
         .core_instances
@@ -466,9 +461,7 @@ fn wall_11_call_export_routes_through_imported_func_binding() {
     // `call_export_core`; post-fix it drives the full lower/call/lift
     // pipeline against the outer canon-lift's core func handle.
     let projected = "iface:test/clock@0.1.0#now";
-    let out = inst
-        .call_export(rt.engine_mut(), projected, &[])
-        .expect(
+    let out = inst.call_export(rt.engine_mut(), projected, &[]).expect(
         "Wall 11 (call_export routing): projected call must reach the \
          underlying canon-lift handle via the ImportedFunc's synthesised \
          LocalBinding view — regressed to Unsupported pre-fix",
@@ -503,18 +496,20 @@ fn wall_11_leaves_stub_hostcallback_fallback_intact_for_unresolvable_canon() {
     // Reference the imports/host wiring so the wall's dispatcher/
     // provider-id types stay used from this test (documents the wire
     // shape a real caller supplies).
-    let dispatch: HostCallbackDispatch =
-        Arc::new(|_idx, _args: &[ComponentValue]| Ok(vec![]));
+    let dispatch: HostCallbackDispatch = Arc::new(|_idx, _args: &[ComponentValue]| Ok(vec![]));
     let _ = (HostProviderId(0), dispatch);
     // Reference imported types used in the fixture to silence unused
     // warnings if the fallback branch above evolves.
-    let _ = (ImportKey {
-        module: String::new(),
-        name: String::new(),
-    }, ExternalType::Func(CoreFuncType {
-        params: vec![],
-        results: vec![],
-    }));
+    let _ = (
+        ImportKey {
+            module: String::new(),
+            name: String::new(),
+        },
+        ExternalType::Func(CoreFuncType {
+            params: vec![],
+            results: vec![],
+        }),
+    );
 }
 
 fn build_stub_canon_arg_outer() -> Component {

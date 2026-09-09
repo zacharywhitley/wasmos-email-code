@@ -20,7 +20,9 @@ pub struct HandleTable<T> {
 
 impl<T> Clone for HandleTable<T> {
     fn clone(&self) -> Self {
-        Self { inner: Arc::clone(&self.inner) }
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
     }
 }
 
@@ -41,7 +43,10 @@ impl<T> HandleTable<T> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            inner: Arc::new(Mutex::new(Inner { slots: vec![None], free: Vec::new() })),
+            inner: Arc::new(Mutex::new(Inner {
+                slots: vec![None],
+                free: Vec::new(),
+            })),
         }
     }
 

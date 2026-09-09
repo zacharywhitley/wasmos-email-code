@@ -178,8 +178,8 @@ fn instantiate_with_function_import_without_registry_errors_helpfully() {
         }),
     };
 
-    let err = <CoreEngineHostView as ce::Host>::instantiate(&mut view, module, vec![import])
-        .unwrap_err();
+    let err =
+        <CoreEngineHostView as ce::Host>::instantiate(&mut view, module, vec![import]).unwrap_err();
     let ce::Error::Unlinkable(msg) = err else {
         panic!("expected Unlinkable error, got: {err:?}");
     };
@@ -209,8 +209,7 @@ fn cross_instance_memory_binding_composes() {
     "#;
     let bytes_a = wat::parse_bytes(wat_a).unwrap().into_owned();
     let mod_a = <CoreEngineHostView as ce::Host>::compile(&mut view, bytes_a).unwrap();
-    let inst_a =
-        <CoreEngineHostView as ce::Host>::instantiate(&mut view, mod_a, vec![]).unwrap();
+    let inst_a = <CoreEngineHostView as ce::Host>::instantiate(&mut view, mod_a, vec![]).unwrap();
     let mem_a = <CoreEngineHostView as ce::Host>::instance_export_memory(
         &mut view,
         inst_a,
@@ -338,8 +337,7 @@ fn function_binding_callback_end_to_end() {
             call $cb))
     "#;
     let target_bytes = wat::parse_bytes(target_wat).unwrap().into_owned();
-    let target_mod =
-        <CoreEngineHostView as ce::Host>::compile(&mut view, target_bytes).unwrap();
+    let target_mod = <CoreEngineHostView as ce::Host>::compile(&mut view, target_bytes).unwrap();
 
     let cb_binding = ce::ExternImport {
         key: ce::ImportKey {
@@ -355,12 +353,9 @@ fn function_binding_callback_end_to_end() {
         }),
     };
 
-    let target_inst = <CoreEngineHostView as ce::Host>::instantiate(
-        &mut view,
-        target_mod,
-        vec![cb_binding],
-    )
-    .expect("instantiate target with function binding");
+    let target_inst =
+        <CoreEngineHostView as ce::Host>::instantiate(&mut view, target_mod, vec![cb_binding])
+            .expect("instantiate target with function binding");
 
     let use_cb = <CoreEngineHostView as ce::Host>::instance_export_func(
         &mut view,

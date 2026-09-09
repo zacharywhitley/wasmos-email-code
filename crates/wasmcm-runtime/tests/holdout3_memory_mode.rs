@@ -30,9 +30,9 @@ use wasmcm_host_api::TrapCode;
 use wasmcm_ir::instances::{Origin, ResolvedRef};
 use wasmcm_ir::{
     Alias, Canon, CanonOpts, Component, ComponentTypeExtern, CoreFuncIdx, CoreInlineExport,
-    CoreInstance, DefValType, ExternAttribute, ExternName, ExternType, FuncIdx, FuncType,
-    Import, InstanceTypeBody, InstanceTypeDecl, PrimValType, RecordField, SortIdx, SortTag,
-    TypeDef, TypeIdx, ValType,
+    CoreInstance, DefValType, ExternAttribute, ExternName, ExternType, FuncIdx, FuncType, Import,
+    InstanceTypeBody, InstanceTypeDecl, PrimValType, RecordField, SortIdx, SortTag, TypeDef,
+    TypeIdx, ValType,
 };
 use wasmcm_runtime::{
     HostCallbackDispatch, HostCallbackMemory, HostProviderId, ImportedInstance, Runtime,
@@ -49,10 +49,7 @@ use wasmcm_runtime::{
 /// stay tiny; call-order == address-order.
 fn scratch_memory_and_realloc(
     rt: &mut Runtime<MockEngine>,
-) -> (
-    wasmcm_host_api::MemoryHandle,
-    wasmcm_host_api::FuncHandle,
-) {
+) -> (wasmcm_host_api::MemoryHandle, wasmcm_host_api::FuncHandle) {
     use wasmcm_adapter_mock::ModuleDescriptor;
     let bump: Arc<Mutex<u32>> = Arc::new(Mutex::new(16));
     let bump_cb = Arc::clone(&bump);
@@ -198,8 +195,14 @@ fn list_u8_echo_roundtrip() {
     // Results-spill: core return list is empty; read the list header
     // from guest memory at retptr instead.
     assert!(out.is_empty(), "results-spill: core return must be empty");
-    let out_ptr = rt.engine_mut().memory_read_u32(memory, u64::from(retptr)).unwrap();
-    let out_len = rt.engine_mut().memory_read_u32(memory, u64::from(retptr + 4)).unwrap();
+    let out_ptr = rt
+        .engine_mut()
+        .memory_read_u32(memory, u64::from(retptr))
+        .unwrap();
+    let out_len = rt
+        .engine_mut()
+        .memory_read_u32(memory, u64::from(retptr + 4))
+        .unwrap();
     assert_eq!(out_len as usize, payload.len());
     let back = rt
         .engine_mut()
@@ -318,8 +321,14 @@ fn record_with_string_and_list_roundtrips() {
         .expect("holdout-3 memory-mode: record roundtrip trampoline call must succeed");
 
     assert!(out.is_empty(), "results-spill: core return must be empty");
-    let out_ptr = rt.engine_mut().memory_read_u32(memory, u64::from(retptr)).unwrap();
-    let out_len = rt.engine_mut().memory_read_u32(memory, u64::from(retptr + 4)).unwrap();
+    let out_ptr = rt
+        .engine_mut()
+        .memory_read_u32(memory, u64::from(retptr))
+        .unwrap();
+    let out_len = rt
+        .engine_mut()
+        .memory_read_u32(memory, u64::from(retptr + 4))
+        .unwrap();
     let bytes = rt
         .engine_mut()
         .memory_read(memory, u64::from(out_ptr), u64::from(out_len))
@@ -343,11 +352,8 @@ fn wasmos_host_http_fetch_synthesizes() {
     let (memory, realloc) = scratch_memory_and_realloc(&mut rt);
 
     // Dispatch is unreachable — the test never invokes the trampoline.
-    let dispatch: HostCallbackDispatch = Arc::new(|_, _| {
-        Err(wasmcm_runtime::RuntimeError::Unsupported(
-            "unused".into(),
-        ))
-    });
+    let dispatch: HostCallbackDispatch =
+        Arc::new(|_, _| Err(wasmcm_runtime::RuntimeError::Unsupported("unused".into())));
 
     let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
     imports.insert(
@@ -382,9 +388,10 @@ fn build_list_u8_echo_component() -> (Component, String) {
     let mut c = Component::empty(0);
 
     // Type 0: list<u8>
-    c.types.push(TypeDef::Defined(DefValType::List(Box::new(
-        ValType::Prim(PrimValType::U8),
-    ))));
+    c.types
+        .push(TypeDef::Defined(DefValType::List(Box::new(ValType::Prim(
+            PrimValType::U8,
+        )))));
     c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
 
     // Type 1: func (list<u8>) -> list<u8>
@@ -458,9 +465,10 @@ fn build_record_string_list_component() -> (Component, String) {
     let arg_name = c.strings.intern("payload");
 
     // Type 0: list<u32>
-    c.types.push(TypeDef::Defined(DefValType::List(Box::new(
-        ValType::Prim(PrimValType::U32),
-    ))));
+    c.types
+        .push(TypeDef::Defined(DefValType::List(Box::new(ValType::Prim(
+            PrimValType::U32,
+        )))));
     c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
 
     // Type 1: record { name: string, values: list<u32> }
@@ -491,18 +499,16 @@ fn build_record_string_list_component() -> (Component, String) {
             InstanceTypeDecl::Type(Box::new(TypeDef::Defined(DefValType::List(Box::new(
                 ValType::Prim(PrimValType::U32),
             ))))),
-            InstanceTypeDecl::Type(Box::new(TypeDef::Defined(DefValType::Record(Box::new(
-                [
-                    RecordField {
-                        name: name_name,
-                        ty: ValType::Prim(PrimValType::String),
-                    },
-                    RecordField {
-                        name: values_name,
-                        ty: ValType::Ref(TypeIdx(0)),
-                    },
-                ],
-            ))))),
+            InstanceTypeDecl::Type(Box::new(TypeDef::Defined(DefValType::Record(Box::new([
+                RecordField {
+                    name: name_name,
+                    ty: ValType::Prim(PrimValType::String),
+                },
+                RecordField {
+                    name: values_name,
+                    ty: ValType::Ref(TypeIdx(0)),
+                },
+            ]))))),
             InstanceTypeDecl::Type(Box::new(TypeDef::Func(FuncType {
                 params: Box::from([(arg_name, ValType::Ref(TypeIdx(1)))]),
                 result: Some(ValType::Prim(PrimValType::String)),
@@ -567,9 +573,10 @@ fn build_wasmos_http_fetch_component() -> (Component, String) {
     let n_arg = c.strings.intern("req");
 
     // Type 0: list<u8> (body / header-value)
-    c.types.push(TypeDef::Defined(DefValType::List(Box::new(
-        ValType::Prim(PrimValType::U8),
-    ))));
+    c.types
+        .push(TypeDef::Defined(DefValType::List(Box::new(ValType::Prim(
+            PrimValType::U8,
+        )))));
     c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
 
     // Type 1: tuple<string, list<u8>>
@@ -580,26 +587,51 @@ fn build_wasmos_http_fetch_component() -> (Component, String) {
     c.types_by_idx.push(ResolvedRef::new(Origin::Definition(1)));
 
     // Type 2: list<tuple<string, list<u8>>>
-    c.types.push(TypeDef::Defined(DefValType::List(Box::new(
-        ValType::Ref(TypeIdx(1)),
-    ))));
+    c.types
+        .push(TypeDef::Defined(DefValType::List(Box::new(ValType::Ref(
+            TypeIdx(1),
+        )))));
     c.types_by_idx.push(ResolvedRef::new(Origin::Definition(2)));
 
     // Type 3: request record
     c.types.push(TypeDef::Defined(DefValType::Record(Box::new([
-        RecordField { name: n_method, ty: ValType::Prim(PrimValType::String) },
-        RecordField { name: n_url, ty: ValType::Prim(PrimValType::String) },
-        RecordField { name: n_headers, ty: ValType::Ref(TypeIdx(2)) },
-        RecordField { name: n_body, ty: ValType::Ref(TypeIdx(0)) },
-        RecordField { name: n_timeout, ty: ValType::Prim(PrimValType::U64) },
+        RecordField {
+            name: n_method,
+            ty: ValType::Prim(PrimValType::String),
+        },
+        RecordField {
+            name: n_url,
+            ty: ValType::Prim(PrimValType::String),
+        },
+        RecordField {
+            name: n_headers,
+            ty: ValType::Ref(TypeIdx(2)),
+        },
+        RecordField {
+            name: n_body,
+            ty: ValType::Ref(TypeIdx(0)),
+        },
+        RecordField {
+            name: n_timeout,
+            ty: ValType::Prim(PrimValType::U64),
+        },
     ]))));
     c.types_by_idx.push(ResolvedRef::new(Origin::Definition(3)));
 
     // Type 4: response record
     c.types.push(TypeDef::Defined(DefValType::Record(Box::new([
-        RecordField { name: n_status, ty: ValType::Prim(PrimValType::U16) },
-        RecordField { name: n_headers, ty: ValType::Ref(TypeIdx(2)) },
-        RecordField { name: n_body, ty: ValType::Ref(TypeIdx(0)) },
+        RecordField {
+            name: n_status,
+            ty: ValType::Prim(PrimValType::U16),
+        },
+        RecordField {
+            name: n_headers,
+            ty: ValType::Ref(TypeIdx(2)),
+        },
+        RecordField {
+            name: n_body,
+            ty: ValType::Ref(TypeIdx(0)),
+        },
     ]))));
     c.types_by_idx.push(ResolvedRef::new(Origin::Definition(4)));
 

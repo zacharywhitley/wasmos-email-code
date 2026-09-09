@@ -98,9 +98,7 @@ impl DispatcherPool {
     /// Build an empty pool with [`POOL_SIZE`] free slots.
     #[must_use]
     pub fn new() -> Self {
-        let slots = (0..POOL_SIZE)
-            .map(|_| Slot { callback_id: None })
-            .collect();
+        let slots = (0..POOL_SIZE).map(|_| Slot { callback_id: None }).collect();
         Self {
             slots: RwLock::new(slots),
         }
@@ -138,9 +136,10 @@ impl DispatcherPool {
     /// - [`ReserveError::OutOfRange`] — `index` ≥ [`POOL_SIZE`].
     pub fn release(&self, index: usize) -> Result<(), ReserveError> {
         let mut slots = self.slots.write().map_err(|_| ReserveError::Poisoned)?;
-        let slot = slots
-            .get_mut(index)
-            .ok_or(ReserveError::OutOfRange { index, ceiling: POOL_SIZE })?;
+        let slot = slots.get_mut(index).ok_or(ReserveError::OutOfRange {
+            index,
+            ceiling: POOL_SIZE,
+        })?;
         slot.callback_id = None;
         Ok(())
     }
@@ -287,15 +286,18 @@ impl CallbackEntry {
 impl core::fmt::Debug for CallbackEntry {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Narrow { ty, .. } => {
-                f.debug_struct("CallbackEntry::Narrow").field("ty", ty).finish()
-            }
-            Self::Ext { ty, .. } => {
-                f.debug_struct("CallbackEntry::Ext").field("ty", ty).finish()
-            }
-            Self::Async { ty, .. } => {
-                f.debug_struct("CallbackEntry::Async").field("ty", ty).finish()
-            }
+            Self::Narrow { ty, .. } => f
+                .debug_struct("CallbackEntry::Narrow")
+                .field("ty", ty)
+                .finish(),
+            Self::Ext { ty, .. } => f
+                .debug_struct("CallbackEntry::Ext")
+                .field("ty", ty)
+                .finish(),
+            Self::Async { ty, .. } => f
+                .debug_struct("CallbackEntry::Async")
+                .field("ty", ty)
+                .finish(),
             Self::DispatcherId { ty, callback_id } => f
                 .debug_struct("CallbackEntry::DispatcherId")
                 .field("ty", ty)

@@ -31,12 +31,12 @@ use alloc::string::String;
 
 use wasmcm_host_api::{GlobalHandle, HostEngine, MemoryHandle, TableHandle};
 use wasmcm_ir::{
-    Alias, CanonOpts, Component, CoreGlobalIdx, CoreMemIdx, CoreTableIdx, FuncType,
-    Origin, SortTag, ValType,
+    Alias, CanonOpts, Component, CoreGlobalIdx, CoreMemIdx, CoreTableIdx, FuncType, Origin,
+    SortTag, ValType,
 };
 
 use crate::{
-    marshal, func_params_need_realloc, func_signature_needs_memory, is_scalar_prim,
+    func_params_need_realloc, func_signature_needs_memory, is_scalar_prim, marshal,
     ResolvedCanonOpts, Runtime, RuntimeCoreInstance, RuntimeError,
 };
 

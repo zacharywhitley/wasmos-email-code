@@ -51,8 +51,8 @@ fn transpile_06_record_embeds_component_bytes() {
         return;
     };
 
-    let output = wasmcm_transpile::transpile(&component_bytes, &runtime_guest)
-        .expect("transpile 06-record");
+    let output =
+        wasmcm_transpile::transpile(&component_bytes, &runtime_guest).expect("transpile 06-record");
     assert!(!output.wasm.is_empty(), "transpiled wasm is non-empty");
     assert_eq!(output.component_len, component_bytes.len() as u32);
 
@@ -86,10 +86,16 @@ fn verify_added_exports(wasm: &[u8], expected_ptr: u32, expected_len: u32) {
                 for ex in reader {
                     let ex = ex.expect("valid export");
                     match (ex.name, ex.kind) {
-                        (wasmcm_transpile::EXPORT_COMPONENT_PTR, wasmparser::ExternalKind::Global) => {
+                        (
+                            wasmcm_transpile::EXPORT_COMPONENT_PTR,
+                            wasmparser::ExternalKind::Global,
+                        ) => {
                             ptr_export_idx = Some(ex.index);
                         }
-                        (wasmcm_transpile::EXPORT_COMPONENT_LEN, wasmparser::ExternalKind::Global) => {
+                        (
+                            wasmcm_transpile::EXPORT_COMPONENT_LEN,
+                            wasmparser::ExternalKind::Global,
+                        ) => {
                             len_export_idx = Some(ex.index);
                         }
                         _ => {}
@@ -126,12 +132,7 @@ fn verify_added_exports(wasm: &[u8], expected_ptr: u32, expected_len: u32) {
     assert_eq!(len_value, expected_len);
 }
 
-fn verify_component_bytes_in_memory(
-    wasm: &[u8],
-    ptr: u32,
-    len: u32,
-    expected: &[u8],
-) {
+fn verify_component_bytes_in_memory(wasm: &[u8], ptr: u32, len: u32, expected: &[u8]) {
     use wasmtime::{Config, Engine, Linker, Module, Store};
 
     let mut config = Config::new();

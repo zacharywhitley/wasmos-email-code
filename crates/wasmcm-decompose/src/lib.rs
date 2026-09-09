@@ -208,14 +208,11 @@ pub fn compress(input: &[u8], algo: Compression) -> Result<Vec<u8>, DecomposeErr
             // level API — the higher-level `CompressorWriter` wants a
             // `Write` sink and gives us the same output.
             let mut writer = brotli::CompressorWriter::new(
-                &mut out,
-                4096, // buffer_size
+                &mut out, 4096, // buffer_size
                 11,   // quality (0..=11)
                 22,   // lgwin (10..=24)
             );
-            writer
-                .write_all(input)
-                .map_err(DecomposeError::Io)?;
+            writer.write_all(input).map_err(DecomposeError::Io)?;
             writer.flush().map_err(DecomposeError::Io)?;
             // `writer` still borrows `out`; drop to release the borrow.
             drop(writer);
@@ -359,8 +356,7 @@ pub fn decompose(component_bytes: &[u8]) -> Result<Decomposed, DecomposeError> {
                 // child's real index yet without a full component
                 // parser; approximate by using the number of children
                 // already emitted from this level. Diagnostic only.
-                let child_ord =
-                    u32::try_from(component_path.len()).unwrap_or(u32::MAX);
+                let child_ord = u32::try_from(component_path.len()).unwrap_or(u32::MAX);
                 component_path.push(child_ord);
             }
             Payload::End(_) => {
@@ -368,8 +364,7 @@ pub fn decompose(component_bytes: &[u8]) -> Result<Decomposed, DecomposeError> {
                 // an End for both core-module ends and component ends.
                 // The pop only makes sense when we're actually nested;
                 // ignore the outer End (empty stack).
-                if !component_path.is_empty()
-                    && per_component_counters.len() > component_path.len()
+                if !component_path.is_empty() && per_component_counters.len() > component_path.len()
                 {
                     component_path.pop();
                     per_component_counters.pop();
@@ -410,8 +405,7 @@ pub fn decompose(component_bytes: &[u8]) -> Result<Decomposed, DecomposeError> {
                 // just the body (v2 stripping will simply leave the
                 // header behind, which is a no-op for a wasmparser
                 // reader that treats it as an empty module).
-                let wire_section_start = if component_bytes.get(wire_section_start) == Some(&0x01)
-                {
+                let wire_section_start = if component_bytes.get(wire_section_start) == Some(&0x01) {
                     wire_section_start
                 } else {
                     start
@@ -625,14 +619,13 @@ pub fn build_stripped_bytes(
     // `checked_sub` to underflow on multi-module components.
     let mut splice_offsets_in_stripped: Vec<u32> = Vec::with_capacity(top_level.len());
     for (s, e, _) in &top_level {
-        splice_offsets_in_stripped.push(
-            u32::try_from(*s)
-                .map_err(|_| DecomposeError::RangeOutOfBounds {
-                    start: *s,
-                    end: *e,
-                    len: component_bytes.len(),
-                })?,
-        );
+        splice_offsets_in_stripped.push(u32::try_from(*s).map_err(|_| {
+            DecomposeError::RangeOutOfBounds {
+                start: *s,
+                end: *e,
+                len: component_bytes.len(),
+            }
+        })?);
     }
 
     // Build the marker custom section payload.
@@ -653,7 +646,10 @@ pub fn build_stripped_bytes(
     //   [id=0x00] [LEB payload_len] [LEB name_len] [name bytes] [data bytes]
     let name = STRIPPED_MARKER_NAME.as_bytes();
     let mut name_leb: Vec<u8> = Vec::new();
-    leb128_encode_u32(u32::try_from(name.len()).expect("marker name fits in u32"), &mut name_leb);
+    leb128_encode_u32(
+        u32::try_from(name.len()).expect("marker name fits in u32"),
+        &mut name_leb,
+    );
     let inner_len = name_leb.len() + name.len() + marker_payload.len();
     let mut inner_len_leb: Vec<u8> = Vec::new();
     leb128_encode_u32(
@@ -817,8 +813,7 @@ pub fn write_decomposed_with_compression(
 
     // Deduplicate sidecars by hash. Insertion order is preserved by
     // the vector; the map skips repeats.
-    let mut seen: std::collections::BTreeMap<[u8; 32], PathBuf> =
-        std::collections::BTreeMap::new();
+    let mut seen: std::collections::BTreeMap<[u8; 32], PathBuf> = std::collections::BTreeMap::new();
     let mut manifest_entries: Vec<ManifestCoreModule> = Vec::new();
     for entry in &decomposed.core_modules {
         if seen.contains_key(&entry.hash) {
@@ -1036,12 +1031,14 @@ mod tests {
             .iter()
             .map(|e| e.bytes.clone())
             .collect();
-        let hashes: Vec<[u8; 32]> =
-            decomposed.core_modules.iter().map(|e| e.hash).collect();
+        let hashes: Vec<[u8; 32]> = decomposed.core_modules.iter().map(|e| e.hash).collect();
 
         let stripped = build_stripped_bytes(&original, &decomposed).expect("stripped");
         let reconstructed = reconstruct_for_test(&stripped, |h| {
-            hashes.iter().position(|hh| hh == h).map(|i| bodies[i].clone())
+            hashes
+                .iter()
+                .position(|hh| hh == h)
+                .map(|i| bodies[i].clone())
         })
         .expect("reconstructs");
         assert_eq!(
@@ -1067,7 +1064,9 @@ mod tests {
         // module body is >>10 bytes. Sanity: stripped MUST NOT still
         // contain the original module body bytes.
         assert!(
-            !stripped.windows(module_bytes.len()).any(|w| w == module_bytes.as_slice()),
+            !stripped
+                .windows(module_bytes.len())
+                .any(|w| w == module_bytes.as_slice()),
             "stripped file still contains the module body bytes"
         );
 
@@ -1186,15 +1185,11 @@ mod tests {
             }
             out.extend_from_slice(&stripped[src_cursor..src_off]);
             src_cursor = src_off;
-            let body = lookup(hash).ok_or_else(|| {
-                format!(
-                    "no precompiled bytes for module hash {}",
-                    hex(hash),
-                )
-            })?;
+            let body = lookup(hash)
+                .ok_or_else(|| format!("no precompiled bytes for module hash {}", hex(hash),))?;
             out.push(0x01);
-            let body_len = u32::try_from(body.len())
-                .map_err(|_| "module body larger than u32".to_string())?;
+            let body_len =
+                u32::try_from(body.len()).map_err(|_| "module body larger than u32".to_string())?;
             let mut leb: Vec<u8> = Vec::new();
             leb128_encode_u32(body_len, &mut leb);
             out.extend_from_slice(&leb);
@@ -1203,8 +1198,7 @@ mod tests {
             // leb.len() + body.len(). Advance the "inserted so far"
             // running counter so the next offset is translated back to
             // the correct src_cursor.
-            let inserted =
-                1u32 + u32::try_from(leb.len()).unwrap() + body_len;
+            let inserted = 1u32 + u32::try_from(leb.len()).unwrap() + body_len;
             inserted_so_far = inserted_so_far
                 .checked_add(inserted)
                 .ok_or_else(|| "inserted-so-far overflow".to_string())?;
@@ -1314,13 +1308,9 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos()),
         ));
-        let manifest = write_decomposed_with_compression(
-            &decomposed,
-            &original,
-            &temp,
-            Compression::Brotli,
-        )
-        .expect("write_decomposed");
+        let manifest =
+            write_decomposed_with_compression(&decomposed, &original, &temp, Compression::Brotli)
+                .expect("write_decomposed");
 
         // Manifest schema.
         assert_eq!(manifest.version, 3);
@@ -1376,13 +1366,9 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos()),
         ));
-        let manifest = write_decomposed_with_compression(
-            &decomposed,
-            &original,
-            &temp,
-            Compression::Gzip,
-        )
-        .expect("write_decomposed");
+        let manifest =
+            write_decomposed_with_compression(&decomposed, &original, &temp, Compression::Gzip)
+                .expect("write_decomposed");
 
         assert_eq!(manifest.version, 3);
         assert_eq!(manifest.compression.as_deref(), Some("gzip"));
@@ -1422,13 +1408,9 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos()),
         ));
-        let manifest = write_decomposed_with_compression(
-            &decomposed,
-            &original,
-            &temp,
-            Compression::None,
-        )
-        .expect("write_decomposed");
+        let manifest =
+            write_decomposed_with_compression(&decomposed, &original, &temp, Compression::None)
+                .expect("write_decomposed");
         assert_eq!(manifest.version, 3);
         assert!(manifest.compression.is_none());
         assert!(manifest.stripped_compressed_path.is_none());
@@ -1468,8 +1450,7 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos()),
         ));
-        let manifest =
-            write_decomposed(&decomposed, &original, &temp).expect("write_decomposed");
+        let manifest = write_decomposed(&decomposed, &original, &temp).expect("write_decomposed");
         assert_eq!(manifest.version, 3);
         assert!(manifest.compression.is_none());
         let _ = std::fs::remove_dir_all(&temp);

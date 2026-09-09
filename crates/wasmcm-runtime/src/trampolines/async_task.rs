@@ -69,29 +69,28 @@ impl<E: HostEngine> Runtime<E> {
         // memfull-lift walker below never touches it (that field is
         // only relevant on lower paths).  Refuse when even `memory`
         // is missing.
-        let opts_derived_memory: Option<HostCallbackMemory> =
-            match opts.memory {
-                Some(mem_idx) => {
-                    let memory = self.resolve_core_mem(component, mem_idx, core_instances)?;
-                    let realloc = match opts.realloc {
-                        Some(realloc_idx) => {
-                            self.resolve_core_func(component, realloc_idx, core_instances)?
-                        }
-                        // Null-sentinel slot 0: task.return's lift path
-                        // never dereferences `realloc`. If a future
-                        // caller adds a lower-side task.* op that reuses
-                        // this trampoline shape, it must reject a
-                        // null-sentinel realloc explicitly.
-                        None => wasmcm_host_api::FuncHandle::new(0, 0),
-                    };
-                    Some(HostCallbackMemory {
-                        memory,
-                        realloc,
-                        string_encoding: opts.string_encoding,
-                    })
-                }
-                None => None,
-            };
+        let opts_derived_memory: Option<HostCallbackMemory> = match opts.memory {
+            Some(mem_idx) => {
+                let memory = self.resolve_core_mem(component, mem_idx, core_instances)?;
+                let realloc = match opts.realloc {
+                    Some(realloc_idx) => {
+                        self.resolve_core_func(component, realloc_idx, core_instances)?
+                    }
+                    // Null-sentinel slot 0: task.return's lift path
+                    // never dereferences `realloc`. If a future
+                    // caller adds a lower-side task.* op that reuses
+                    // this trampoline shape, it must reject a
+                    // null-sentinel realloc explicitly.
+                    None => wasmcm_host_api::FuncHandle::new(0, 0),
+                };
+                Some(HostCallbackMemory {
+                    memory,
+                    realloc,
+                    string_encoding: opts.string_encoding,
+                })
+            }
+            None => None,
+        };
         // Classify the result type into a param-shape / flat-length
         // pair.  `None` collapses to zero params — a same-task guest
         // whose async body returns unit still calls task.return with
@@ -288,9 +287,9 @@ impl<E: HostEngine> Runtime<E> {
                 })?;
                 drop(reg);
                 async_task.lock().set_return_value(value).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon task.return trampoline: {e}"),
-                    ))
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon task.return trampoline: {e}"
+                    )))
                 })?;
                 Ok(Vec::new())
             },
@@ -340,11 +339,13 @@ impl<E: HostEngine> Runtime<E> {
                 // AsyncTaskTable) something's re-writing it.
                 trace_record(9, 0, slot, raw);
                 let out = match ty {
-                    wasmcm_ir::ContextValType::I32 => {
+                    wasmcm_ir::ContextValType::I32 =>
+                    {
                         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
                         Value::I32(raw as u32 as i32)
                     }
-                    wasmcm_ir::ContextValType::I64 => {
+                    wasmcm_ir::ContextValType::I64 =>
+                    {
                         #[allow(clippy::cast_possible_wrap)]
                         Value::I64(raw as i64)
                     }

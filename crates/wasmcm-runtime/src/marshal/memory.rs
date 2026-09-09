@@ -21,44 +21,26 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use wasmcm_canonical::{
-    align_up, alignment, alignment_list, discriminant_size, flatten_list, size_of,
-    size_of_flags, size_of_list, variant_payload_offset, CanonError, ComponentValue,
-    CoreFlatType, CoreValue, FieldLayout, ResourceHandle, StringEncoding, UTF16_TAG,
+    align_up, alignment, alignment_list, discriminant_size, flatten_list, size_of, size_of_flags,
+    size_of_list, variant_payload_offset, CanonError, ComponentValue, CoreFlatType, CoreValue,
+    FieldLayout, ResourceHandle, StringEncoding, UTF16_TAG,
 };
 use wasmcm_host_api::{FuncHandle, HostEngine, MemoryHandle, Value};
-use wasmcm_ir::{
-    Component, DefValType, PrimValType, TypeDef, TypeIdx, ValType, VariantCase,
-};
+use wasmcm_ir::{Component, DefValType, PrimValType, TypeDef, TypeIdx, ValType, VariantCase};
 
 use crate::{CanonResourceRegistry, RuntimeError};
 
-use super::{
-    align_of_vt,
-    call_realloc,
-    decode_string,
-    encode_string,
-    field_layout_vt,
-    flatten_vt,
-    record_field_layouts,
-    resolve_def,
-    resolve_labels,
-    scalar_lower,
-    size_of_vt,
-    tuple_element_layouts,
-    type_mismatch,
-    unsupported_missing,
-    unsupported_overflow,
-    variant_case_flats,
-    variant_case_index,
-    variant_payload_layouts,
-    ResourceCtx,
-    WireKind,
-};
 use super::guards::{
-    depth_error, recursion_error, resolve_local_or_outer,
-    FLATTEN_RECURSION_DEPTH_CAP, RefScope, RefVisited,
+    depth_error, recursion_error, resolve_local_or_outer, RefScope, RefVisited,
+    FLATTEN_RECURSION_DEPTH_CAP,
 };
 use super::layout_local::{def_kind_str, label_of, size_of_vt_local};
+use super::{
+    align_of_vt, call_realloc, decode_string, encode_string, field_layout_vt, flatten_vt,
+    record_field_layouts, resolve_def, resolve_labels, scalar_lower, size_of_vt,
+    tuple_element_layouts, type_mismatch, unsupported_missing, unsupported_overflow,
+    variant_case_flats, variant_case_index, variant_payload_layouts, ResourceCtx, WireKind,
+};
 
 // -----------------------------------------------------------------------------
 // Memory-mode load / store (recursive; engine-mediated).
@@ -80,13 +62,15 @@ pub(crate) fn store_value_at(
     resources: &mut ResourceCtx<'_>,
 ) -> Result<(), RuntimeError> {
     if let ValType::Prim(p) = vt {
-        return store_prim_at(component, *p, value, engine, memory, offset, realloc, encoding);
+        return store_prim_at(
+            component, *p, value, engine, memory, offset, realloc, encoding,
+        );
     }
     let dvt = resolve_def(component, vt)?;
     match dvt {
-        DefValType::Prim(p) => {
-            store_prim_at(component, *p, value, engine, memory, offset, realloc, encoding)
-        }
+        DefValType::Prim(p) => store_prim_at(
+            component, *p, value, engine, memory, offset, realloc, encoding,
+        ),
         DefValType::Record(fields) => {
             let ComponentValue::Record(field_values) = value else {
                 return Err(type_mismatch("record", value));
@@ -140,8 +124,7 @@ pub(crate) fn store_value_at(
                 let elem_size = size_of_vt(component, elem_ty)?;
                 cursor = align_up(cursor, elem_align);
                 store_value_at(
-                    component, elem_ty, val, engine, memory, cursor, realloc, encoding,
-                    resources,
+                    component, elem_ty, val, engine, memory, cursor, realloc, encoding, resources,
                 )?;
                 cursor = cursor.saturating_add(elem_size);
             }
@@ -414,9 +397,7 @@ pub(super) fn store_option_or_result_variant(
     let idx = cases
         .iter()
         .position(|(l, _)| *l == case.as_str())
-        .ok_or_else(|| {
-            RuntimeError::Canonical(CanonError::UnknownVariantCase(case.clone()))
-        })?;
+        .ok_or_else(|| RuntimeError::Canonical(CanonError::UnknownVariantCase(case.clone())))?;
     let (_, case_ty) = cases[idx];
     match (payload.is_some(), case_ty.is_some()) {
         (true, true) | (false, false) => {}
@@ -578,9 +559,8 @@ pub(crate) fn load_value_at(
                 let elem_align = align_of_vt(component, elem)?;
                 let elem_size = size_of_vt(component, elem)?;
                 cursor = align_up(cursor, elem_align);
-                let val = load_value_at(
-                    component, elem, engine, memory, cursor, encoding, resources,
-                )?;
+                let val =
+                    load_value_at(component, elem, engine, memory, cursor, encoding, resources)?;
                 cursor = cursor.saturating_add(elem_size);
                 out.push(val);
             }
@@ -619,9 +599,9 @@ pub(crate) fn load_value_at(
                 component, elem_ty, engine, memory, ptr, count, encoding, resources,
             )
         }
-        DefValType::Variant(cases) => {
-            load_variant_at(component, cases, engine, memory, offset, encoding, resources)
-        }
+        DefValType::Variant(cases) => load_variant_at(
+            component, cases, engine, memory, offset, encoding, resources,
+        ),
         DefValType::Option(inner) => {
             // Despecialize option<T> to variant { none, some(T) }, load
             // as a variant, then reshape the resulting
@@ -660,15 +640,13 @@ pub(crate) fn load_value_at(
         // rule.
         DefValType::Own(target) => {
             let bytes = engine.memory_read(memory, u64::from(offset), 4)?;
-            let raw =
-                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let raw = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
             let handle = resources.adopt_wire_handle_by_ty(*target, raw)?;
             Ok(ComponentValue::Own(handle))
         }
         DefValType::Borrow(target) => {
             let bytes = engine.memory_read(memory, u64::from(offset), 4)?;
-            let raw =
-                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let raw = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
             let handle = resources.adopt_wire_handle_by_ty(*target, raw)?;
             Ok(ComponentValue::Borrow(handle))
         }

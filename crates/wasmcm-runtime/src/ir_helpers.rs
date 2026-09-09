@@ -126,9 +126,9 @@ pub(crate) fn parse_core_module_imports(
                                         "core-module import walk: compact2 name error: {e}"
                                     ))
                                 })?;
-                                if let Some((key, ext)) = extern_from_wasmparser_import(
-                                    module, name, ty, &func_types,
-                                ) {
+                                if let Some((key, ext)) =
+                                    extern_from_wasmparser_import(module, name, ty, &func_types)
+                                {
                                     imports.push((key, ext));
                                 }
                             }
@@ -249,11 +249,9 @@ pub(crate) fn detect_wasi_reactor_start_shim(bytes: &[u8]) -> Option<u32> {
     // Single/Compact1/Compact2 shapes for the various wasm binary
     // encodings). Rather than duplicate that dispatch, walk each
     // sub-form and count what kind of import it is.
-    let mut count_import_kind = |ty: wasmparser::TypeRef| {
-        match ty {
-            wasmparser::TypeRef::Func(_) => n_func_imports += 1,
-            _ => n_non_func_imports += 1,
-        }
+    let mut count_import_kind = |ty: wasmparser::TypeRef| match ty {
+        wasmparser::TypeRef::Func(_) => n_func_imports += 1,
+        _ => n_non_func_imports += 1,
     };
 
     for payload in Parser::new(0).parse_all(bytes) {
@@ -276,14 +274,20 @@ pub(crate) fn detect_wasi_reactor_start_shim(bytes: &[u8]) -> Option<u32> {
                             // All entries under Compact2 share the
                             // same TypeRef; multiply by the name count.
                             let mut n_names: u32 = 0;
-                            for _ in names { n_names += 1; }
-                            for _ in 0..n_names { count_import_kind(ty); }
+                            for _ in names {
+                                n_names += 1;
+                            }
+                            for _ in 0..n_names {
+                                count_import_kind(ty);
+                            }
                         }
                     }
                 }
             }
             Payload::ExportSection(reader) => {
-                for _ in reader { n_exports += 1; }
+                for _ in reader {
+                    n_exports += 1;
+                }
             }
             Payload::StartSection { func, .. } => {
                 start_func = Some(func);
@@ -300,11 +304,7 @@ pub(crate) fn detect_wasi_reactor_start_shim(bytes: &[u8]) -> Option<u32> {
     //     shim is a pure driver with nothing to offer)
     //   - the start function IS the imported one (index 0)
     if let Some(fn_idx) = start_func {
-        if n_func_imports == 1
-            && n_non_func_imports == 0
-            && n_exports == 0
-            && fn_idx == 0
-        {
+        if n_func_imports == 1 && n_non_func_imports == 0 && n_exports == 0 && fn_idx == 0 {
             return Some(fn_idx);
         }
     }
@@ -447,7 +447,10 @@ pub(crate) fn extern_binding_from_source(
 /// Returns `None` if any nested ref cannot be resolved to a defined
 /// value type — caller should treat that as "not eligible for the
 /// generated path" and fall back to the interpreter without caching.
-pub(crate) fn fingerprint_func_type(component: &Component, ty: &FuncType) -> Option<FuncTypeFingerprint> {
+pub(crate) fn fingerprint_func_type(
+    component: &Component,
+    ty: &FuncType,
+) -> Option<FuncTypeFingerprint> {
     let mut params = alloc::vec::Vec::with_capacity(ty.params.len());
     for (_, vt) in &ty.params {
         params.push(fingerprint_val_type(component, vt)?);
@@ -463,7 +466,10 @@ pub(crate) fn fingerprint_func_type(component: &Component, ty: &FuncType) -> Opt
     })
 }
 
-pub(crate) fn fingerprint_val_type(component: &Component, vt: &ValType) -> Option<DefValFingerprint> {
+pub(crate) fn fingerprint_val_type(
+    component: &Component,
+    vt: &ValType,
+) -> Option<DefValFingerprint> {
     match vt {
         ValType::Prim(p) => Some(DefValFingerprint::Prim(prim_tag(*p))),
         ValType::Ref(idx) => match resolve_type_def(component, *idx)? {
@@ -473,7 +479,10 @@ pub(crate) fn fingerprint_val_type(component: &Component, vt: &ValType) -> Optio
     }
 }
 
-pub(crate) fn fingerprint_def_val(component: &Component, dvt: &DefValType) -> Option<DefValFingerprint> {
+pub(crate) fn fingerprint_def_val(
+    component: &Component,
+    dvt: &DefValType,
+) -> Option<DefValFingerprint> {
     match dvt {
         DefValType::Prim(p) => Some(DefValFingerprint::Prim(prim_tag(*p))),
         DefValType::Record(fields) => {

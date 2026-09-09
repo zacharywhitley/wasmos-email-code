@@ -97,7 +97,9 @@ pub fn compare_one(path: &Path) -> Verdict {
 fn run_oracle(bytes: &[u8]) -> Result<(), String> {
     let features = wasmcm_validator::v01_features();
     let mut v = wasmparser::Validator::new_with_features(features);
-    v.validate_all(bytes).map(|_types| ()).map_err(|e| e.to_string())
+    v.validate_all(bytes)
+        .map(|_types| ())
+        .map_err(|e| e.to_string())
 }
 
 /// WasmCM's own parse + validate path. Both must succeed for a
@@ -237,22 +239,29 @@ pub fn run_corpus(root: &Path) -> CorpusReport {
                     report.totals.reject += 1;
                 }
             }
-            Verdict::Disagreed { who_accepted, rejected_msg } => match who_accepted {
+            Verdict::Disagreed {
+                who_accepted,
+                rejected_msg,
+            } => match who_accepted {
                 "oracle" => {
                     report.totals.false_neg += 1;
-                    report.disagreements.push(CorpusVerdict::WasmcmFalseNegative {
-                        path,
-                        oracle_ok: (),
-                        wasmcm_err: rejected_msg,
-                    });
+                    report
+                        .disagreements
+                        .push(CorpusVerdict::WasmcmFalseNegative {
+                            path,
+                            oracle_ok: (),
+                            wasmcm_err: rejected_msg,
+                        });
                 }
                 "wasmcm" => {
                     report.totals.false_pos += 1;
-                    report.disagreements.push(CorpusVerdict::WasmcmFalsePositive {
-                        path,
-                        oracle_err: rejected_msg,
-                        wasmcm_ok: (),
-                    });
+                    report
+                        .disagreements
+                        .push(CorpusVerdict::WasmcmFalsePositive {
+                            path,
+                            oracle_err: rejected_msg,
+                            wasmcm_ok: (),
+                        });
                 }
                 _ => unreachable!("compare_one only produces oracle/wasmcm as accepters"),
             },
@@ -301,28 +310,43 @@ pub fn format_report(report: &CorpusReport, cap_per_category: usize) -> String {
         }
     }
 
-    write_category(&mut out, "wasmcm false negatives (oracle accepts, wasmcm rejects)", &false_neg, cap_per_category);
-    write_category(&mut out, "wasmcm false positives (oracle rejects, wasmcm accepts)", &false_pos, cap_per_category);
+    write_category(
+        &mut out,
+        "wasmcm false negatives (oracle accepts, wasmcm rejects)",
+        &false_neg,
+        cap_per_category,
+    );
+    write_category(
+        &mut out,
+        "wasmcm false positives (oracle rejects, wasmcm accepts)",
+        &false_pos,
+        cap_per_category,
+    );
     write_category(&mut out, "I/O errors", &io_err, cap_per_category);
     out
 }
 
-fn write_category(
-    out: &mut String,
-    heading: &str,
-    entries: &[&CorpusVerdict],
-    cap: usize,
-) {
+fn write_category(out: &mut String, heading: &str, entries: &[&CorpusVerdict], cap: usize) {
     if entries.is_empty() {
         return;
     }
-    writeln!(out, "\n{heading}: {} entr{}", entries.len(), if entries.len() == 1 { "y" } else { "ies" }).unwrap();
+    writeln!(
+        out,
+        "\n{heading}: {} entr{}",
+        entries.len(),
+        if entries.len() == 1 { "y" } else { "ies" }
+    )
+    .unwrap();
     for v in entries.iter().take(cap) {
         match v {
-            CorpusVerdict::WasmcmFalseNegative { path, wasmcm_err, .. } => {
+            CorpusVerdict::WasmcmFalseNegative {
+                path, wasmcm_err, ..
+            } => {
                 writeln!(out, "  - {}\n      wasmcm: {}", path.display(), wasmcm_err).unwrap();
             }
-            CorpusVerdict::WasmcmFalsePositive { path, oracle_err, .. } => {
+            CorpusVerdict::WasmcmFalsePositive {
+                path, oracle_err, ..
+            } => {
                 writeln!(out, "  - {}\n      oracle: {}", path.display(), oracle_err).unwrap();
             }
             CorpusVerdict::IoError { path, error } => {
@@ -346,7 +370,9 @@ fn has_expect_reject_segment(path: &Path) -> bool {
 }
 
 fn walk_wasms_into(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -653,16 +679,18 @@ pub const M4_EXECUTION_FIXTURES: &[WitFixture] = &[
         fixture: "10-nested-records",
         export: "process",
         args: || {
-            vec![oracle::WitValue::List(vec![oracle::WitValue::Record(vec![
-                ("id".into(), oracle::WitValue::U32(1)),
-                (
-                    "payload".into(),
-                    oracle::WitValue::Record(vec![
-                        ("a".into(), oracle::WitValue::U32(2)),
-                        ("b".into(), oracle::WitValue::U32(3)),
-                    ]),
-                ),
-            ])])]
+            vec![oracle::WitValue::List(vec![oracle::WitValue::Record(
+                vec![
+                    ("id".into(), oracle::WitValue::U32(1)),
+                    (
+                        "payload".into(),
+                        oracle::WitValue::Record(vec![
+                            ("a".into(), oracle::WitValue::U32(2)),
+                            ("b".into(), oracle::WitValue::U32(3)),
+                        ]),
+                    ),
+                ],
+            )])]
         },
         expected: Some(Vec::new),
         known_failing: None,
@@ -716,8 +744,7 @@ pub fn execute_parity(
     args: &[oracle::WitValue],
 ) -> ParityVerdict {
     let oracle_result: Result<Vec<oracle::WitValue>, String> =
-        oracle::execute_export(component_bytes, func_name, args)
-            .map_err(|e| e.to_string());
+        oracle::execute_export(component_bytes, func_name, args).map_err(|e| e.to_string());
     let wasmcm_result: Result<Vec<oracle::WitValue>, String> =
         run_wasmcm_call(component_bytes, func_name, args);
 
@@ -825,8 +852,8 @@ pub fn execute_parity_three_way(
     func_name: &str,
     args: &[oracle::WitValue],
 ) -> TripleParityVerdict {
-    let oracle_result = oracle::execute_export(component_bytes, func_name, args)
-        .map_err(|e| e.to_string());
+    let oracle_result =
+        oracle::execute_export(component_bytes, func_name, args).map_err(|e| e.to_string());
     let wasmcm_result = run_wasmcm_call(component_bytes, func_name, args);
     let wasmos_result = run_wasmos_call(component_bytes, func_name, args);
 
@@ -925,9 +952,7 @@ fn run_wasmos_call(
 /// same reason as the canonical converter — the wire value doesn't
 /// carry the discriminant number.
 #[cfg(feature = "wasmos-backed")]
-fn wit_value_to_api_component_value(
-    v: &oracle::WitValue,
-) -> wasmcm_runtime_api::ComponentValue {
+fn wit_value_to_api_component_value(v: &oracle::WitValue) -> wasmcm_runtime_api::ComponentValue {
     use wasmcm_runtime_api::ComponentValue as A;
     match v {
         oracle::WitValue::Bool(x) => A::Bool(*x),
@@ -962,7 +987,10 @@ fn wit_value_to_api_component_value(
                 .as_ref()
                 .map(|p| Box::new(wit_value_to_api_component_value(p))),
         },
-        oracle::WitValue::Enum(case) => A::Enum { case: case.clone(), case_index: 0 },
+        oracle::WitValue::Enum(case) => A::Enum {
+            case: case.clone(),
+            case_index: 0,
+        },
         oracle::WitValue::Option(inner) => A::Option(
             inner
                 .as_ref()
@@ -1049,9 +1077,9 @@ fn api_component_value_to_wit_value(
         A::Flags(labels) => oracle::WitValue::Flags(labels.clone()),
         A::Own(_) | A::Borrow(_) => {
             return Err(format!(
-                "resource-handle ComponentValue arms are outside the M4 differential vocabulary: {}",
-                v.kind_str()
-            ))
+            "resource-handle ComponentValue arms are outside the M4 differential vocabulary: {}",
+            v.kind_str()
+        ))
         }
         // ComponentValue is #[non_exhaustive] — future arms
         // (streams, futures, etc.) surface as a converter error
@@ -1087,10 +1115,7 @@ fn run_wasmcm_call(
     let mut inst = rt
         .instantiate(std::sync::Arc::new(component))
         .map_err(|e| format!("instantiate: {e}"))?;
-    let cm_args: Vec<ComponentValue> = args
-        .iter()
-        .map(wit_value_to_component_value)
-        .collect();
+    let cm_args: Vec<ComponentValue> = args.iter().map(wit_value_to_component_value).collect();
     let results = inst
         .call_export(rt.engine_mut(), func_name, &cm_args)
         .map_err(|e| format!("call: {e}"))?;
@@ -1263,8 +1288,8 @@ fn wit_lists_equal(a: &[oracle::WitValue], b: &[oracle::WitValue]) -> bool {
 #[allow(clippy::match_same_arms)]
 fn wit_eq(a: &oracle::WitValue, b: &oracle::WitValue) -> bool {
     use oracle::WitValue::{
-        Bool, Char, Enum, Flags, List, Option as WOption, Record, Result as WResult, Str,
-        Tuple, Variant, F32, F64, S16, S32, S64, S8, U16, U32, U64, U8,
+        Bool, Char, Enum, Flags, List, Option as WOption, Record, Result as WResult, Str, Tuple,
+        Variant, F32, F64, S16, S32, S64, S8, U16, U32, U64, U8,
     };
     match (a, b) {
         (Bool(x), Bool(y)) => x == y,
@@ -1290,8 +1315,14 @@ fn wit_eq(a: &oracle::WitValue, b: &oracle::WitValue) -> bool {
         (Flags(x), Flags(y)) => x == y,
         (Enum(x), Enum(y)) => x == y,
         (
-            Variant { case: xc, payload: xp },
-            Variant { case: yc, payload: yp },
+            Variant {
+                case: xc,
+                payload: xp,
+            },
+            Variant {
+                case: yc,
+                payload: yp,
+            },
         ) => xc == yc && wit_opt_eq(xp.as_deref(), yp.as_deref()),
         (WOption(x), WOption(y)) => wit_opt_eq(x.as_deref(), y.as_deref()),
         (WResult(Ok(x)), WResult(Ok(y))) | (WResult(Err(x)), WResult(Err(y))) => {
@@ -1355,7 +1386,10 @@ mod tests {
         for entry in files {
             match compare_one(&entry) {
                 Verdict::AgreedAccept | Verdict::AgreedReject { .. } => {}
-                Verdict::Disagreed { who_accepted, rejected_msg } => {
+                Verdict::Disagreed {
+                    who_accepted,
+                    rejected_msg,
+                } => {
                     disagreements.push(format!(
                         "{}: {} accepted; other rejected: {}",
                         entry.display(),
@@ -1531,7 +1565,10 @@ mod tests {
                         }
                     }
                 }
-                ParityVerdict::AgreedError { oracle_msg, wasmcm_msg } => {
+                ParityVerdict::AgreedError {
+                    oracle_msg,
+                    wasmcm_msg,
+                } => {
                     // Fixture registered under M4 with the expectation
                     // both sides can execute it — agreed-error means
                     // the fixture shouldn't be in the set (or wasmtime
@@ -1584,17 +1621,18 @@ mod tests {
     /// 01-scalar fixture because it's already read by the sweep.
     #[test]
     fn parity_missing_export_is_agreed_error() {
-        let bytes = fs::read(fixture_component_path("01-scalar"))
-            .expect("read 01-scalar/component.wasm");
+        let bytes =
+            fs::read(fixture_component_path("01-scalar")).expect("read 01-scalar/component.wasm");
         let verdict = execute_parity(&bytes, "definitely-not-an-export", &[]);
         match verdict {
-            ParityVerdict::AgreedError { oracle_msg, wasmcm_msg } => {
+            ParityVerdict::AgreedError {
+                oracle_msg,
+                wasmcm_msg,
+            } => {
                 assert!(!oracle_msg.is_empty(), "oracle side must emit a message");
                 assert!(!wasmcm_msg.is_empty(), "wasmcm side must emit a message");
             }
-            other => panic!(
-                "missing export must yield AgreedError; got {other:?}"
-            ),
+            other => panic!("missing export must yield AgreedError; got {other:?}"),
         }
     }
 
@@ -1607,7 +1645,10 @@ mod tests {
             &Ok(vec![oracle::WitValue::U32(1)]),
             &Err("call: something exploded".to_string()),
         );
-        assert!(s.contains("99-fake::do-thing"), "should name fixture::export");
+        assert!(
+            s.contains("99-fake::do-thing"),
+            "should name fixture::export"
+        );
         assert!(s.contains("U32(7)"), "should print args");
         assert!(s.contains("Ok"), "should print oracle Ok(...)");
         assert!(s.contains("something exploded"), "should print wasmcm err");
@@ -1632,17 +1673,13 @@ mod tests {
         // payload at a leaf — the recursion has to keep the NaN
         // bit-pattern policy alive all the way down.
         let build = || {
-            oracle::WitValue::Record(vec![
-                (
-                    "outer".into(),
-                    oracle::WitValue::List(vec![
-                        oracle::WitValue::Tuple(vec![
-                            oracle::WitValue::U32(1),
-                            oracle::WitValue::F32(f32::from_bits(0x7fc0_1234)),
-                        ]),
-                    ]),
-                ),
-            ])
+            oracle::WitValue::Record(vec![(
+                "outer".into(),
+                oracle::WitValue::List(vec![oracle::WitValue::Tuple(vec![
+                    oracle::WitValue::U32(1),
+                    oracle::WitValue::F32(f32::from_bits(0x7fc0_1234)),
+                ])]),
+            )])
         };
         assert!(wit_eq(&build(), &build()));
 
@@ -1700,14 +1737,9 @@ mod tests {
     // -----------------------------------------------------------------
     #[test]
     fn adapter_gen_agrees_with_wasmtime_on_flags_fixture() {
-        use wasmcm_adapter_gen::{
-            generate_lift_adapter, NoTypeRefs, TypeResolver,
-        };
+        use wasmcm_adapter_gen::{generate_lift_adapter, NoTypeRefs, TypeResolver};
         use wasmcm_canonical::StringEncoding;
-        use wasmcm_ir::{
-            DefValType, FuncType, StringTable, TypeIdx,
-            ValType as IrValType,
-        };
+        use wasmcm_ir::{DefValType, FuncType, StringTable, TypeIdx, ValType as IrValType};
         use wasmtime::component::{Component, Linker, Val};
 
         // Hoisted above all `let` bindings to satisfy clippy's
@@ -1725,11 +1757,9 @@ mod tests {
             .expect("read 09-flags-enum/component.wasm");
 
         // --- 1. Oracle: wasmtime's Component API executes set-perm.
-        let engine =
-            wasmtime::Engine::new(wasmtime::Config::new().wasm_component_model(true))
-                .expect("wasmtime engine");
-        let component =
-            Component::from_binary(&engine, &bytes).expect("wasmtime accepts fixture");
+        let engine = wasmtime::Engine::new(wasmtime::Config::new().wasm_component_model(true))
+            .expect("wasmtime engine");
+        let component = Component::from_binary(&engine, &bytes).expect("wasmtime accepts fixture");
         let linker: Linker<()> = Linker::new(&engine);
         let mut store = wasmtime::Store::new(&engine, ());
         let instance = linker
@@ -1795,12 +1825,8 @@ mod tests {
         let mock_target = wasmtime::Func::wrap(&mut core_store, move |b: i32| {
             *seen_clone.lock().unwrap() = Some(b);
         });
-        let inst = wasmtime::Instance::new(
-            &mut core_store,
-            &module,
-            &[mock_target.into()],
-        )
-        .expect("adapter instantiates");
+        let inst = wasmtime::Instance::new(&mut core_store, &module, &[mock_target.into()])
+            .expect("adapter instantiates");
         let adapter_fn = inst
             .get_typed_func::<i32, ()>(&mut core_store, "adapter")
             .expect("adapter export has (i32) -> ()");

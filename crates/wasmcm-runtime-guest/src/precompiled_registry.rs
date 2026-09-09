@@ -138,16 +138,13 @@ pub fn insert_with_bytes(hash: &[u8], bytes: Arc<[u8]>, host_module_handle: u64)
     if guard.is_none() {
         *guard = Some(BTreeMap::new());
     }
-    guard
-        .as_mut()
-        .expect("just initialised")
-        .insert(
-            key,
-            Entry {
-                handle: host_module_handle,
-                bytes: Some(bytes),
-            },
-        );
+    guard.as_mut().expect("just initialised").insert(
+        key,
+        Entry {
+            handle: host_module_handle,
+            bytes: Some(bytes),
+        },
+    );
     true
 }
 
@@ -201,7 +198,10 @@ pub fn lookup_bytes(bytes: &[u8]) -> Option<u64> {
 #[must_use]
 pub fn lookup_bytes_by_hash(hash: &[u8; HASH_LEN]) -> Option<Arc<[u8]>> {
     let guard = REGISTRY.lock();
-    guard.as_ref().and_then(|m| m.get(hash)).and_then(|e| e.bytes.clone())
+    guard
+        .as_ref()
+        .and_then(|m| m.get(hash))
+        .and_then(|e| e.bytes.clone())
 }
 
 /// Number of registered entries. Diagnostic; used by tests.

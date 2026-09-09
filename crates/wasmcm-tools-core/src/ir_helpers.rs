@@ -143,10 +143,9 @@ pub fn imported_instance_resources(c: &Component, import_ord: u32) -> Vec<(Strin
             InstanceTypeDecl::Export { ty, .. } => {
                 if let ComponentTypeExtern::Type(bound) = ty {
                     let entry = match bound {
-                        TypeBound::Eq(target) => local_types
-                            .get(target.0 as usize)
-                            .copied()
-                            .flatten(),
+                        TypeBound::Eq(target) => {
+                            local_types.get(target.0 as usize).copied().flatten()
+                        }
                         TypeBound::SubResource => None,
                     };
                     local_types.push(entry);
@@ -182,11 +181,11 @@ pub fn imported_instance_resources(c: &Component, import_ord: u32) -> Vec<(Strin
         }
     }
     let _ = local_idx; // silence unused-mut when compiled without walker
-    // Second pass: walk `types_by_idx` for outer aliases into this
-    // import's instance body and collect the matching resource exports.
-    // A component may project the same resource under multiple outer
-    // TypeIdx values (aliasing chain); dedupe by name — first typeIdx
-    // wins so the emitted resources array is stable.
+                       // Second pass: walk `types_by_idx` for outer aliases into this
+                       // import's instance body and collect the matching resource exports.
+                       // A component may project the same resource under multiple outer
+                       // TypeIdx values (aliasing chain); dedupe by name — first typeIdx
+                       // wins so the emitted resources array is stable.
     let mut seen: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     let mut out: Vec<(String, u32)> = Vec::new();
     for (idx, resolved) in c.types_by_idx.iter().enumerate() {
@@ -719,14 +718,16 @@ mod tests {
     fn render_valtype_breaks_cycle_between_two_list_aliases() {
         let mut c = Component::empty(0);
         // TypeDef #0 = list<type-1>   (placeholder ValType filled after both are pushed)
-        c.types.push(TypeDef::Defined(DefValType::List(Box::new(
-            ValType::Ref(TypeIdx(1)),
-        ))));
+        c.types
+            .push(TypeDef::Defined(DefValType::List(Box::new(ValType::Ref(
+                TypeIdx(1),
+            )))));
         c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
         // TypeDef #1 = list<type-0>
-        c.types.push(TypeDef::Defined(DefValType::List(Box::new(
-            ValType::Ref(TypeIdx(0)),
-        ))));
+        c.types
+            .push(TypeDef::Defined(DefValType::List(Box::new(ValType::Ref(
+                TypeIdx(0),
+            )))));
         c.types_by_idx.push(ResolvedRef::new(Origin::Definition(1)));
 
         let mut out = String::new();
@@ -748,9 +749,10 @@ mod tests {
     #[test]
     fn render_valtype_breaks_direct_self_reference() {
         let mut c = Component::empty(0);
-        c.types.push(TypeDef::Defined(DefValType::List(Box::new(
-            ValType::Ref(TypeIdx(0)),
-        ))));
+        c.types
+            .push(TypeDef::Defined(DefValType::List(Box::new(ValType::Ref(
+                TypeIdx(0),
+            )))));
         c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
 
         let mut out = String::new();

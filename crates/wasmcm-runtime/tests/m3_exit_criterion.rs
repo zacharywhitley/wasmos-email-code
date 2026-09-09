@@ -42,7 +42,10 @@ fn fixture_path(name: &str) -> PathBuf {
 fn load(name: &str) -> Vec<u8> {
     let p = fixture_path(name);
     std::fs::read(&p).unwrap_or_else(|e| {
-        panic!("failed to read fixture {display}: {e}", display = p.display())
+        panic!(
+            "failed to read fixture {display}: {e}",
+            display = p.display()
+        )
     })
 }
 
@@ -118,7 +121,9 @@ fn call_missing_export_returns_missing_export_error() {
     let component = parse(&bytes).expect("parse");
     let engine = WasmtimeCoreEngine::new().expect("engine");
     let mut rt = Runtime::new(engine);
-    let mut inst = rt.instantiate(std::sync::Arc::new(component)).expect("instantiate");
+    let mut inst = rt
+        .instantiate(std::sync::Arc::new(component))
+        .expect("instantiate");
 
     let err = inst
         .call_scalar_export(rt.engine_mut(), "not_a_thing", &[])
@@ -137,15 +142,23 @@ fn call_with_wrong_arity_bails_with_unsupported() {
     let component = parse(&bytes).expect("parse");
     let engine = WasmtimeCoreEngine::new().expect("engine");
     let mut rt = Runtime::new(engine);
-    let mut inst = rt.instantiate(std::sync::Arc::new(component)).expect("instantiate");
+    let mut inst = rt
+        .instantiate(std::sync::Arc::new(component))
+        .expect("instantiate");
 
     let err = inst
         .call_scalar_export(rt.engine_mut(), "add", &[ComponentValue::U32(1)])
         .expect_err("arity mismatch should fail");
     match err {
         RuntimeError::Unsupported(msg) => {
-            assert!(msg.contains("arity"), "diagnostic should mention arity: {msg}");
-            assert!(msg.contains("add"), "diagnostic should name the export: {msg}");
+            assert!(
+                msg.contains("arity"),
+                "diagnostic should mention arity: {msg}"
+            );
+            assert!(
+                msg.contains("add"),
+                "diagnostic should name the export: {msg}"
+            );
         }
         other => panic!("expected Unsupported, got {other:?}"),
     }
@@ -171,8 +184,7 @@ fn string_in_bails_cleanly_at_call_time() {
     match rt.instantiate(std::sync::Arc::new(component)) {
         Ok(mut inst) => {
             // A string-in export is present; calling it must Unsupported.
-            let names: Vec<String> =
-                inst.export_names().into_iter().map(String::from).collect();
+            let names: Vec<String> = inst.export_names().into_iter().map(String::from).collect();
             assert!(
                 !names.is_empty(),
                 "03-string-in must expose at least one export we recognise"
@@ -203,7 +215,10 @@ fn string_in_bails_cleanly_at_call_time() {
         Err(RuntimeError::Unsupported(msg)) => {
             // Also acceptable: the fixture's realloc / memory canon
             // options put the core-instance arg shape outside M3.
-            assert!(!msg.is_empty(), "instantiate Unsupported must have a diagnostic");
+            assert!(
+                !msg.is_empty(),
+                "instantiate Unsupported must have a diagnostic"
+            );
         }
         Err(other) => panic!("unexpected error kind on 03-string-in: {other:?}"),
     }
@@ -214,10 +229,8 @@ fn string_in_bails_cleanly_at_call_time() {
 /// than round-tripping through the parser so the test is not
 /// coupled to a fixture-file layout change.
 mod ir_helpers {
-    use wasmcm_ir::{
-        Alias, Component, Feature, SortIdx, StringTable, TypeDef, ValType,
-    };
     use wasmcm_ir::instances::{Origin, ResolvedRef};
+    use wasmcm_ir::{Alias, Component, Feature, SortIdx, StringTable, TypeDef, ValType};
 
     /// Build a `Component` whose only distinguishing feature is a
     /// nested sub-component. Used to prove `instantiate` returns
@@ -277,7 +290,10 @@ fn instantiate_accepts_nested_component_definitions_after_m7() {
     let inst = rt
         .instantiate(std::sync::Arc::new(component))
         .expect("nested-component definition alone is not rejected after M7");
-    assert!(inst.export_names().is_empty(), "no exports in the outer scaffold");
+    assert!(
+        inst.export_names().is_empty(),
+        "no exports in the outer scaffold"
+    );
     assert_eq!(inst.satisfied_import_count(), 0);
 }
 

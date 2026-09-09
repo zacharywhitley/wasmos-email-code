@@ -121,9 +121,7 @@ pub use error::{Direction, GenError};
 pub use resolver::{NoTypeRefs, TypeResolver};
 
 use emit_basic::{build_code_section, build_import_section, build_type_section};
-use emit_fused::{
-    build_code_section_fused, build_import_section_fused, build_type_section_fused,
-};
+use emit_fused::{build_code_section_fused, build_import_section_fused, build_type_section_fused};
 use flatten::{flatten_shape, FlatShape};
 use fused_plan::{classify_fused_param, CopyPlan, FusedParamPlan};
 
@@ -523,7 +521,9 @@ fn generate_fused_lift_adapter_impl(
     opts: FusedOpts,
 ) -> Result<Vec<u8>, GenError> {
     if func_ty.is_async {
-        return Err(GenError::UnsupportedFeature { reason: "async lift" });
+        return Err(GenError::UnsupportedFeature {
+            reason: "async lift",
+        });
     }
     if opts.src_memory_idx == opts.tgt_memory_idx {
         return Err(GenError::UnsupportedFeature {
@@ -532,7 +532,9 @@ fn generate_fused_lift_adapter_impl(
         });
     }
     if opts.post_return_idx == Some(opts.core_target_idx) {
-        return Err(GenError::TargetAndPostReturnCollide { idx: opts.core_target_idx });
+        return Err(GenError::TargetAndPostReturnCollide {
+            idx: opts.core_target_idx,
+        });
     }
     if let Some(src_r) = opts.src_realloc_idx {
         if src_r == opts.tgt_realloc_idx {
@@ -574,7 +576,10 @@ fn generate_fused_lift_adapter_impl(
         match rp {
             FusedParamPlan::Passthrough { .. } => {}
             FusedParamPlan::Copy(cp) => match cp {
-                CopyPlan::Bytes | CopyPlan::Utf16 | CopyPlan::Latin1Utf16 | CopyPlan::List { .. } => {
+                CopyPlan::Bytes
+                | CopyPlan::Utf16
+                | CopyPlan::Latin1Utf16
+                | CopyPlan::List { .. } => {
                     if opts.src_realloc_idx.is_none() {
                         return Err(GenError::MemoryModeNotYetImplemented {
                             reason: "TODO(M10 R4.N): fused-mode return of string / list<T> \
@@ -624,7 +629,9 @@ fn generate_fused_lift_adapter_impl(
     );
     let adapter_func_idx = max_func_idx
         .checked_add(1)
-        .ok_or(GenError::UnsupportedFeature { reason: "func index space overflow" })?;
+        .ok_or(GenError::UnsupportedFeature {
+            reason: "func index space overflow",
+        })?;
 
     let mut functions = FunctionSection::new();
     functions.function(indices.adapter);
@@ -641,7 +648,8 @@ fn generate_fused_lift_adapter_impl(
         // Memory *indices* — memory imports occupy the two lowest
         // memory-space slots in the module we emit, in the order
         // `build_import_section_fused` declares them.
-        /* src memory space idx */ 0,
+        /* src memory space idx */
+        0,
         /* tgt memory space idx */ 1,
     )?;
 
@@ -656,4 +664,3 @@ fn generate_fused_lift_adapter_impl(
     module.section(&codes);
     Ok(module.finish())
 }
-

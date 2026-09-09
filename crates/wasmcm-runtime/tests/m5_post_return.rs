@@ -129,7 +129,10 @@ fn manual_mode_post_return_debt_observed_and_discharged() {
         .expect_err("call while debt outstanding must fail");
     match err {
         RuntimeError::PostReturnDebtViolation(msg) => {
-            assert!(msg.contains("hello"), "diagnostic names the debt owner: {msg}");
+            assert!(
+                msg.contains("hello"),
+                "diagnostic names the debt owner: {msg}"
+            );
         }
         other => panic!("expected PostReturnDebtViolation, got {other:?}"),
     }
@@ -140,7 +143,10 @@ fn manual_mode_post_return_debt_observed_and_discharged() {
         .expect_err("wrong-name discharge must fail");
     assert!(matches!(err, RuntimeError::PostReturnDebtViolation(_)));
     // The debt is preserved on the wrong-name refusal.
-    assert!(inst.pending_post_return().is_some(), "wrong-name discharge preserves debt");
+    assert!(
+        inst.pending_post_return().is_some(),
+        "wrong-name discharge preserves debt"
+    );
 
     // 5. Correct-name discharge fires the post-return and increments
     //    the counter.

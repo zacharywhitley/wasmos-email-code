@@ -447,7 +447,9 @@ pub fn add_component_runtime_to_wasmos_imports<H: ComponentRuntimeHost>(
 ) {
     // Erase to `Arc<dyn ComponentRuntimeHost>` at the boundary so the
     // #[host_iface]-marked adapter can stay non-generic (MVP constraint).
-    let adapter = HostAdapter { host: host as Arc<dyn ComponentRuntimeHost> };
+    let adapter = HostAdapter {
+        host: host as Arc<dyn ComponentRuntimeHost>,
+    };
     // Take-and-put shuffle: HostImports::register is a builder (moves
     // self), but our helper takes &mut for ergonomic call-site. Swap
     // in a fresh empty instance, register onto the owned value, put
@@ -475,7 +477,10 @@ mod tests {
                 payload: Some(Box::new(WValue::S32(-7))),
             }
         );
-        assert_eq!(WasmcmValue::from_value(wire).unwrap(), WasmcmValue::VI32(-7));
+        assert_eq!(
+            WasmcmValue::from_value(wire).unwrap(),
+            WasmcmValue::VI32(-7)
+        );
     }
 
     #[test]

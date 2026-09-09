@@ -29,11 +29,10 @@ use wasmcm_adapter_mock::MockEngine;
 use wasmcm_canonical::ComponentValue;
 use wasmcm_ir::instances::{Origin, ResolvedRef};
 use wasmcm_ir::{
-    Alias, Canon, CanonOpts, Component, ComponentIdx, ComponentInstance,
-    ComponentInstantiateArg, ComponentTypeExtern, CoreFuncIdx, CoreInlineExport, CoreInstance,
-    Export, ExternAttribute, ExternName, ExternType, FuncIdx, FuncType, Import,
-    InstanceIdx, InstanceTypeBody, InstanceTypeDecl, PrimValType, SortIdx, SortTag, TypeBound,
-    TypeDef, TypeIdx, ValType,
+    Alias, Canon, CanonOpts, Component, ComponentIdx, ComponentInstance, ComponentInstantiateArg,
+    ComponentTypeExtern, CoreFuncIdx, CoreInlineExport, CoreInstance, Export, ExternAttribute,
+    ExternName, ExternType, FuncIdx, FuncType, Import, InstanceIdx, InstanceTypeBody,
+    InstanceTypeDecl, PrimValType, SortIdx, SortTag, TypeBound, TypeDef, TypeIdx, ValType,
 };
 use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance, Runtime};
 
@@ -67,7 +66,7 @@ fn wall_10a_outer_import_flows_through_to_nested_instantiate_arg() {
             provider_id: HostProviderId(7),
             num_funcs: 1,
             dispatch,
-        memory: None,
+            memory: None,
         },
     );
     let inst = rt
@@ -224,7 +223,7 @@ fn wall_10b_interface_with_type_export_and_typed_result_instantiates() {
             provider_id: HostProviderId(11),
             num_funcs: 1,
             dispatch,
-        memory: None,
+            memory: None,
         },
     );
     let inst = rt
@@ -286,8 +285,7 @@ fn build_component_with_type_export_interface() -> Component {
         },
         ty: ExternType::Instance(TypeIdx(0)),
     });
-    c.instances_by_idx
-        .push(ResolvedRef::new(Origin::Import(0)));
+    c.instances_by_idx.push(ResolvedRef::new(Origin::Import(0)));
     c.aliases.push(Alias::InstanceExport {
         sort: SortTag::Func,
         instance: 0,

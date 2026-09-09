@@ -36,7 +36,9 @@ fn empty_component() -> Arc<Component> {
 #[test]
 fn m12e_alpha_new_and_drop_round_trip_via_public_api() {
     let mut rt = Runtime::new(MockEngine::new());
-    let mut inst = rt.instantiate(empty_component()).expect("empty instantiate");
+    let mut inst = rt
+        .instantiate(empty_component())
+        .expect("empty instantiate");
 
     let s = inst.waitable_set_new();
     assert_eq!(inst.waitable_set_live_count(), 1);
@@ -79,9 +81,7 @@ fn m12e_alpha_wait_on_live_set_traps_with_scheduler_pointer() {
     let mut inst = rt.instantiate(empty_component()).unwrap();
 
     let s = inst.waitable_set_new();
-    let err = inst
-        .waitable_set_wait(s)
-        .expect_err("alpha wait must trap");
+    let err = inst.waitable_set_wait(s).expect_err("alpha wait must trap");
     match err {
         RuntimeError::Unsupported(msg) => {
             assert!(
@@ -110,7 +110,9 @@ fn m12e_alpha_drop_non_empty_set_refuses_via_public_api() {
     match err {
         RuntimeError::Unsupported(msg) => {
             assert!(
-                msg.contains("still-joined") || msg.contains("non-empty") || msg.contains("waitables"),
+                msg.contains("still-joined")
+                    || msg.contains("non-empty")
+                    || msg.contains("waitables"),
                 "diagnostic must anchor on the non-empty condition, got: {msg}",
             );
         }
@@ -140,7 +142,9 @@ fn m12e_alpha_stale_handle_after_drop_trips_stale_diagnostic() {
         }
         other => panic!("expected Unsupported, got {other:?}"),
     }
-    let err = inst.waitable_set_drop(s).expect_err("double-drop must fail");
+    let err = inst
+        .waitable_set_drop(s)
+        .expect_err("double-drop must fail");
     assert!(matches!(err, RuntimeError::Unsupported(_)));
 }
 

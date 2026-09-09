@@ -17,20 +17,45 @@ use super::HostState;
 const EMBEDDER_API_EXPORT_MODULE: &str = "[export]wasmos:host/embedder-api@0.1.0";
 
 pub(super) fn install_module_introspection(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
-    linker.func_wrap("env", "host_module_imports_count", |caller: Caller<'_, HostState>, module_handle: u64| -> u32 {
-        caller.data().modules.get(module_handle).map_or(0, |r| u32::try_from(r.module.imports().len()).unwrap_or(0))
-    })?;
-    linker.func_wrap("env", "host_module_exports_count", |caller: Caller<'_, HostState>, module_handle: u64| -> u32 {
-        caller.data().modules.get(module_handle).map_or(0, |r| u32::try_from(r.module.exports().len()).unwrap_or(0))
-    })?;
+    linker.func_wrap(
+        "env",
+        "host_module_imports_count",
+        |caller: Caller<'_, HostState>, module_handle: u64| -> u32 {
+            caller
+                .data()
+                .modules
+                .get(module_handle)
+                .map_or(0, |r| u32::try_from(r.module.imports().len()).unwrap_or(0))
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "host_module_exports_count",
+        |caller: Caller<'_, HostState>, module_handle: u64| -> u32 {
+            caller
+                .data()
+                .modules
+                .get(module_handle)
+                .map_or(0, |r| u32::try_from(r.module.exports().len()).unwrap_or(0))
+        },
+    )?;
     linker.func_wrap(
         "env",
         "host_module_import_at",
-        |mut caller: Caller<'_, HostState>, module_handle: u64, index: u32, out_ptr: u32, out_cap: u32| -> u32 {
+        |mut caller: Caller<'_, HostState>,
+         module_handle: u64,
+         index: u32,
+         out_ptr: u32,
+         out_cap: u32|
+         -> u32 {
             let (mod_bytes, name_bytes, kind_tag): (Vec<u8>, Vec<u8>, u32) = {
-                let Some(rec) = caller.data().modules.get(module_handle) else { return 0; };
+                let Some(rec) = caller.data().modules.get(module_handle) else {
+                    return 0;
+                };
                 let imports: Vec<_> = rec.module.imports().collect();
-                let Some(imp) = imports.get(index as usize) else { return 0; };
+                let Some(imp) = imports.get(index as usize) else {
+                    return 0;
+                };
                 let kind_tag = match imp.ty() {
                     wasmtime::ExternType::Func(_) => 0,
                     wasmtime::ExternType::Memory(_) => 1,
@@ -38,7 +63,11 @@ pub(super) fn install_module_introspection(linker: &mut Linker<HostState>) -> wa
                     wasmtime::ExternType::Global(_) => 3,
                     wasmtime::ExternType::Tag(_) => 4,
                 };
-                (imp.module().as_bytes().to_vec(), imp.name().as_bytes().to_vec(), kind_tag)
+                (
+                    imp.module().as_bytes().to_vec(),
+                    imp.name().as_bytes().to_vec(),
+                    kind_tag,
+                )
             };
             let need = 16 + mod_bytes.len() + name_bytes.len();
             if need > out_cap as usize {
@@ -51,7 +80,9 @@ pub(super) fn install_module_introspection(linker: &mut Linker<HostState>) -> wa
             buf.extend_from_slice(&0u32.to_le_bytes());
             buf.extend_from_slice(&mod_bytes);
             buf.extend_from_slice(&name_bytes);
-            let Some(mem) = caller_memory(&mut caller) else { return 0; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return 0;
+            };
             if !write_bytes(mem, &mut caller, out_ptr, &buf) {
                 return 0;
             }
@@ -61,11 +92,20 @@ pub(super) fn install_module_introspection(linker: &mut Linker<HostState>) -> wa
     linker.func_wrap(
         "env",
         "host_module_export_at",
-        |mut caller: Caller<'_, HostState>, module_handle: u64, index: u32, out_ptr: u32, out_cap: u32| -> u32 {
+        |mut caller: Caller<'_, HostState>,
+         module_handle: u64,
+         index: u32,
+         out_ptr: u32,
+         out_cap: u32|
+         -> u32 {
             let (name_bytes, kind_tag): (Vec<u8>, u32) = {
-                let Some(rec) = caller.data().modules.get(module_handle) else { return 0; };
+                let Some(rec) = caller.data().modules.get(module_handle) else {
+                    return 0;
+                };
                 let exports: Vec<_> = rec.module.exports().collect();
-                let Some(exp) = exports.get(index as usize) else { return 0; };
+                let Some(exp) = exports.get(index as usize) else {
+                    return 0;
+                };
                 let kind_tag = match exp.ty() {
                     wasmtime::ExternType::Func(_) => 0,
                     wasmtime::ExternType::Memory(_) => 1,
@@ -84,7 +124,9 @@ pub(super) fn install_module_introspection(linker: &mut Linker<HostState>) -> wa
             buf.extend_from_slice(&kind_tag.to_le_bytes());
             buf.extend_from_slice(&0u32.to_le_bytes());
             buf.extend_from_slice(&name_bytes);
-            let Some(mem) = caller_memory(&mut caller) else { return 0; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return 0;
+            };
             if !write_bytes(mem, &mut caller, out_ptr, &buf) {
                 return 0;
             }
@@ -100,9 +142,15 @@ pub(super) fn install_module_introspection(linker: &mut Linker<HostState>) -> wa
     linker.func_wrap(
         "env",
         "wasmcm_host_call",
-        |_caller: Caller<'_, HostState>, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32, _g: u32| -> u32 {
-            0
-        },
+        |_caller: Caller<'_, HostState>,
+         _a: u32,
+         _b: u32,
+         _c: u32,
+         _d: u32,
+         _e: u32,
+         _f: u32,
+         _g: u32|
+         -> u32 { 0 },
     )?;
 
     // -------------------------------------------------------------------

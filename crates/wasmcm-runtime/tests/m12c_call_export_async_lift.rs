@@ -195,11 +195,8 @@ fn foo_result_resource_ok() {
 /// packaged into a resource returned via `Result<own<T>, string>`.
 #[test]
 fn foo_full_ok() {
-    let r = call(
-        "wasm-cm-test:m12c-call-export/fixture@0.1.0#foo-full",
-        &[],
-    )
-    .expect("call must succeed");
+    let r = call("wasm-cm-test:m12c-call-export/fixture@0.1.0#foo-full", &[])
+        .expect("call must succeed");
     assert_eq!(r.len(), 1);
     match &r[0] {
         ComponentValue::Result(Ok(Some(_))) => {}

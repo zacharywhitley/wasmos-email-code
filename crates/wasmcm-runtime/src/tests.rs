@@ -80,7 +80,8 @@ fn m12d_stream_table_observe_write_bufferfull_at_capacity() {
     let (_r, w) = t.allocate_with_capacity(TypeIdx(0), 2);
     // Free = 2.
     assert_eq!(t.observe_write(w).unwrap(), StreamWriteObs::Capacity(2));
-    t.push(w, [ComponentValue::U8(1), ComponentValue::U8(2)]).unwrap();
+    t.push(w, [ComponentValue::U8(1), ComponentValue::U8(2)])
+        .unwrap();
     // Full.
     assert_eq!(t.observe_write(w).unwrap(), StreamWriteObs::BufferFull);
 }
@@ -260,7 +261,8 @@ fn m12b_allocate_returns_distinct_reader_and_writer_handles() {
 fn m12b_resolve_then_read_round_trip_returns_the_value() {
     let mut t = FutureTable::default();
     let (r, w) = t.allocate(TypeIdx(0));
-    t.write(w, ComponentValue::U32(42)).expect("first write is single-shot ok");
+    t.write(w, ComponentValue::U32(42))
+        .expect("first write is single-shot ok");
     let out = t.read(r).expect("resolved slot reads clean");
     assert!(matches!(out, ComponentValue::U32(42)));
 }
@@ -273,7 +275,8 @@ fn m12b_read_on_pending_traps_with_read_pending_and_leaves_slot_intact() {
     assert!(matches!(err, FutureError::ReadPending));
     // The failed read must not have consumed the slot — a
     // subsequent write + read still succeeds.
-    t.write(w, ComponentValue::S64(-1)).expect("post-failed-read write ok");
+    t.write(w, ComponentValue::S64(-1))
+        .expect("post-failed-read write ok");
     let out = t.read(r).expect("post-resolve read ok");
     assert!(matches!(out, ComponentValue::S64(-1)));
 }
@@ -282,8 +285,11 @@ fn m12b_read_on_pending_traps_with_read_pending_and_leaves_slot_intact() {
 fn m12b_double_write_traps_with_already_resolved() {
     let mut t = FutureTable::default();
     let (_r, w) = t.allocate(TypeIdx(0));
-    t.write(w, ComponentValue::Bool(true)).expect("first write ok");
-    let err = t.write(w, ComponentValue::Bool(false)).expect_err("second write must fail");
+    t.write(w, ComponentValue::Bool(true))
+        .expect("first write ok");
+    let err = t
+        .write(w, ComponentValue::Bool(false))
+        .expect_err("second write must fail");
     assert!(matches!(err, FutureError::AlreadyResolved));
 }
 
@@ -332,7 +338,9 @@ fn m12b_wrong_end_used_for_write_fails() {
     let (r, _w) = t.allocate(TypeIdx(0));
     // Writing on the *reader* handle must fail — the low bit is
     // clear so the table refuses.
-    let err = t.write(r, ComponentValue::U32(1)).expect_err("reader-side write must fail");
+    let err = t
+        .write(r, ComponentValue::U32(1))
+        .expect_err("reader-side write must fail");
     assert!(matches!(
         err,
         FutureError::EndAlreadyDropped { readable: false }
@@ -461,7 +469,10 @@ fn m12e_alpha_wait_always_traps_with_wait_requires_scheduler_on_live_set() {
     }
     // Non-empty set: same trap.
     t.join(s, 0xDEAD_BEEF).unwrap();
-    assert!(matches!(t.wait(s), Err(WaitableSetError::WaitRequiresScheduler)));
+    assert!(matches!(
+        t.wait(s),
+        Err(WaitableSetError::WaitRequiresScheduler)
+    ));
 }
 
 #[test]
@@ -602,11 +613,15 @@ fn m12c_task_return_captures_and_take_clears() {
     let mut t = AsyncTaskTable::default();
     assert!(!t.task_return_completed());
     assert!(t.take_return_value().is_none());
-    t.set_return_value(ComponentValue::U32(0x1234)).expect("first capture ok");
+    t.set_return_value(ComponentValue::U32(0x1234))
+        .expect("first capture ok");
     assert!(t.task_return_completed());
     let out = t.take_return_value().expect("take after capture ok");
     assert!(matches!(out, ComponentValue::U32(0x1234)));
-    assert!(!t.task_return_completed(), "take must clear the completed flag");
+    assert!(
+        !t.task_return_completed(),
+        "take must clear the completed flag"
+    );
     assert!(t.take_return_value().is_none(), "second take yields None");
 }
 
@@ -627,9 +642,16 @@ fn m12c_double_task_return_traps_before_take() {
 fn m12c_take_then_capture_succeeds_for_next_task() {
     let mut t = AsyncTaskTable::default();
     t.set_return_value(ComponentValue::S64(-1)).unwrap();
-    assert!(matches!(t.take_return_value().unwrap(), ComponentValue::S64(-1)));
-    t.set_return_value(ComponentValue::S64(-2)).expect("post-take capture ok");
-    assert!(matches!(t.take_return_value().unwrap(), ComponentValue::S64(-2)));
+    assert!(matches!(
+        t.take_return_value().unwrap(),
+        ComponentValue::S64(-1)
+    ));
+    t.set_return_value(ComponentValue::S64(-2))
+        .expect("post-take capture ok");
+    assert!(matches!(
+        t.take_return_value().unwrap(),
+        ComponentValue::S64(-2)
+    ));
 }
 
 // -----------------------------------------------------------------
@@ -693,10 +715,10 @@ fn tier_b_context_survives_within_a_single_task_lifetime() {
     let mut t = AsyncTaskTable::default();
     t.begin_task();
     t.set_context(0, 0xC0FFEE_u64); // lift body stashes FutureState*
-    // ...between here and the callback read, the JS host may
-    // unwind the wasm-cm dispatch stack under JSPI; the guard
-    // is that we don't touch context on this table until the
-    // callback fires.
+                                    // ...between here and the callback read, the JS host may
+                                    // unwind the wasm-cm dispatch stack under JSPI; the guard
+                                    // is that we don't touch context on this table until the
+                                    // callback fires.
     assert_eq!(
         t.get_context(0),
         0xC0FFEE_u64,
@@ -756,11 +778,7 @@ fn tier_b_nested_begin_task_returns_existing_id_and_preserves_context() {
     // Outer end_task actually retires.
     t.end_task();
     assert!(t.current_task().is_none(), "outer end_task clears");
-    assert_eq!(
-        t.get_context(0),
-        0,
-        "context drops after outer retirement"
-    );
+    assert_eq!(t.get_context(0), 0, "context drops after outer retirement");
 }
 
 #[test]
@@ -956,9 +974,7 @@ fn wall11_extract_iface_func_names_orders_by_wire_export_order() {
     // must find them by index.
     use alloc::sync::Arc;
     use wasmcm_ir::instances::{Origin, ResolvedRef};
-    use wasmcm_ir::{
-        ComponentTypeExtern, Import, InstanceTypeBody, InstanceTypeDecl,
-    };
+    use wasmcm_ir::{ComponentTypeExtern, Import, InstanceTypeBody, InstanceTypeDecl};
     let mut c = Component::empty(0);
     // Placeholder func type (params/result irrelevant here).
     let func_ty = FuncType {
@@ -967,8 +983,7 @@ fn wall11_extract_iface_func_names_orders_by_wire_export_order() {
         is_async: false,
     };
     c.types.push(TypeDef::Func(func_ty.clone()));
-    c.types_by_idx
-        .push(ResolvedRef::new(Origin::Definition(0)));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
     let a_name = c.strings.intern("a-func");
     let b_name = c.strings.intern("b-func");
     let c_name = c.strings.intern("c-func");
@@ -989,8 +1004,7 @@ fn wall11_extract_iface_func_names_orders_by_wire_export_order() {
         ]),
     };
     c.types.push(TypeDef::Instance(iface_body));
-    c.types_by_idx
-        .push(ResolvedRef::new(Origin::Definition(1)));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(1)));
     // Register the import so component.imports is populated —
     // extract_iface_func_names only reads the type body, not
     // component.imports directly, but the outer instantiate path
@@ -1005,15 +1019,18 @@ fn wall11_extract_iface_func_names_orders_by_wire_export_order() {
     // Also register instance-space so the wire is internally
     // consistent (this happens naturally in production but we
     // reproduce it here so future test-side invariants stay stable).
-    c.instances_by_idx
-        .push(ResolvedRef::new(Origin::Import(0)));
+    c.instances_by_idx.push(ResolvedRef::new(Origin::Import(0)));
     // Silence Arc unused warning — extract_iface_func_names takes
     // a &Component reference; the Arc wrap mirrors production.
     let _ = Arc::new(&c);
     let names = extract_iface_func_names(&c, TypeIdx(1));
     assert_eq!(
         names,
-        alloc::vec!["a-func".to_string(), "b-func".to_string(), "c-func".to_string()],
+        alloc::vec![
+            "a-func".to_string(),
+            "b-func".to_string(),
+            "c-func".to_string()
+        ],
         "Wall 11: extract_iface_func_names must return func-export names in wire order"
     );
 }
@@ -1025,9 +1042,7 @@ fn wall11_extract_iface_func_names_skips_non_func_exports_and_types() {
     // provider only registers func slots, so only func-typed
     // exports count.
     use wasmcm_ir::instances::{Origin, ResolvedRef};
-    use wasmcm_ir::{
-        ComponentTypeExtern, InstanceTypeBody, InstanceTypeDecl, TypeBound,
-    };
+    use wasmcm_ir::{ComponentTypeExtern, InstanceTypeBody, InstanceTypeDecl, TypeBound};
     let mut c = Component::empty(0);
     let func_ty = FuncType {
         params: alloc::boxed::Box::from([] as [(wasmcm_ir::StringId, ValType); 0]),
@@ -1035,18 +1050,16 @@ fn wall11_extract_iface_func_names_skips_non_func_exports_and_types() {
         is_async: false,
     };
     c.types.push(TypeDef::Func(func_ty));
-    c.types_by_idx
-        .push(ResolvedRef::new(Origin::Definition(0)));
-    let variant_body = TypeDef::Defined(wasmcm_ir::DefValType::Variant(
-        alloc::boxed::Box::from([wasmcm_ir::VariantCase {
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+    let variant_body = TypeDef::Defined(wasmcm_ir::DefValType::Variant(alloc::boxed::Box::from([
+        wasmcm_ir::VariantCase {
             name: c.strings.intern("only-case"),
             ty: None,
             refines: None,
-        }]),
-    ));
+        },
+    ])));
     c.types.push(variant_body.clone());
-    c.types_by_idx
-        .push(ResolvedRef::new(Origin::Definition(1)));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(1)));
     let err_name = c.strings.intern("some-error");
     let f_name = c.strings.intern("only-func");
     let iface_body = InstanceTypeBody {
@@ -1068,8 +1081,7 @@ fn wall11_extract_iface_func_names_skips_non_func_exports_and_types() {
         ]),
     };
     c.types.push(TypeDef::Instance(iface_body));
-    c.types_by_idx
-        .push(ResolvedRef::new(Origin::Definition(2)));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(2)));
     let names = extract_iface_func_names(&c, TypeIdx(2));
     assert_eq!(
         names,
@@ -1117,8 +1129,8 @@ fn wall11_extract_iface_func_names_skips_non_func_exports_and_types() {
 fn wall_20_resolve_interface_func_slot_lifts_alias_instanceexport_onto_abstract_resource() {
     use wasmcm_ir::instances::{Origin, ResolvedRef};
     use wasmcm_ir::{
-        Alias, ComponentTypeExtern, DefValType, Import, InstanceTypeBody,
-        InstanceTypeDecl, TypeBound, TypeDef,
+        Alias, ComponentTypeExtern, DefValType, Import, InstanceTypeBody, InstanceTypeDecl,
+        TypeBound, TypeDef,
     };
     // Layout mirrors the wire wit-bindgen emits for wac-composed
     // host-side resource-returning imports (e.g.
@@ -1159,9 +1171,9 @@ fn wall_20_resolve_interface_func_slot_lifts_alias_instanceexport_onto_abstract_
                 name: session_name,
                 ty: ComponentTypeExtern::Type(TypeBound::SubResource),
             },
-            InstanceTypeDecl::Type(alloc::boxed::Box::new(TypeDef::Defined(
-                DefValType::Own(TypeIdx(0)),
-            ))),
+            InstanceTypeDecl::Type(alloc::boxed::Box::new(TypeDef::Defined(DefValType::Own(
+                TypeIdx(0),
+            )))),
             InstanceTypeDecl::Type(alloc::boxed::Box::new(TypeDef::Func(load_func_ty))),
             InstanceTypeDecl::Export {
                 name: load_name,
@@ -1170,8 +1182,7 @@ fn wall_20_resolve_interface_func_slot_lifts_alias_instanceexport_onto_abstract_
         ]),
     };
     c.types.push(TypeDef::Instance(iface_body));
-    c.types_by_idx
-        .push(ResolvedRef::new(Origin::Definition(0)));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
     c.imports.push(Import {
         name: wasmcm_ir::ExternName {
             name: "host:onnx-runtime/runtime".into(),
@@ -1179,8 +1190,7 @@ fn wall_20_resolve_interface_func_slot_lifts_alias_instanceexport_onto_abstract_
         },
         ty: ExternType::Instance(TypeIdx(0)),
     });
-    c.instances_by_idx
-        .push(ResolvedRef::new(Origin::Import(0)));
+    c.instances_by_idx.push(ResolvedRef::new(Origin::Import(0)));
     // Outer type-idx 1 — Alias::InstanceExport projecting the
     // interface's abstract `session` type export. This is the
     // outer preimage `build_resource_id_index` would key under
@@ -1248,8 +1258,8 @@ fn wall_20_resolve_interface_func_slot_lifts_alias_instanceexport_onto_abstract_
 fn m15_7g_resolve_interface_func_slot_layers_sentinel_preimage_on_unaliased_subresource() {
     use wasmcm_ir::instances::{Origin, ResolvedRef};
     use wasmcm_ir::{
-        ComponentTypeExtern, DefValType, Import, InstanceTypeBody,
-        InstanceTypeDecl, TypeBound, TypeDef,
+        ComponentTypeExtern, DefValType, Import, InstanceTypeBody, InstanceTypeDecl, TypeBound,
+        TypeDef,
     };
     // Layout mirrors the wall-20 fixture but OMITS the outer
     // `Alias::InstanceExport { sort: Type, name: "session" }` slot
@@ -1270,9 +1280,9 @@ fn m15_7g_resolve_interface_func_slot_layers_sentinel_preimage_on_unaliased_subr
                 name: session_name,
                 ty: ComponentTypeExtern::Type(TypeBound::SubResource),
             },
-            InstanceTypeDecl::Type(alloc::boxed::Box::new(TypeDef::Defined(
-                DefValType::Own(TypeIdx(0)),
-            ))),
+            InstanceTypeDecl::Type(alloc::boxed::Box::new(TypeDef::Defined(DefValType::Own(
+                TypeIdx(0),
+            )))),
             InstanceTypeDecl::Type(alloc::boxed::Box::new(TypeDef::Func(load_func_ty))),
             InstanceTypeDecl::Export {
                 name: load_name,
@@ -1281,8 +1291,7 @@ fn m15_7g_resolve_interface_func_slot_layers_sentinel_preimage_on_unaliased_subr
         ]),
     };
     c.types.push(TypeDef::Instance(iface_body));
-    c.types_by_idx
-        .push(ResolvedRef::new(Origin::Definition(0)));
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
     c.imports.push(Import {
         name: wasmcm_ir::ExternName {
             name: "browser:webgpu/gpu@0.8.0".into(),
@@ -1290,8 +1299,7 @@ fn m15_7g_resolve_interface_func_slot_layers_sentinel_preimage_on_unaliased_subr
         },
         ty: ExternType::Instance(TypeIdx(0)),
     });
-    c.instances_by_idx
-        .push(ResolvedRef::new(Origin::Import(0)));
+    c.instances_by_idx.push(ResolvedRef::new(Origin::Import(0)));
     // NB: no outer `Alias::InstanceExport { name: "session" }` slot
     // — the outer never touches the resource from Rust.
     let (func_slot, _func_ty, local_types, local_to_outer) =

@@ -26,8 +26,7 @@ use std::path::PathBuf;
 use wasmcm_differential::{execute_parity_three_way, oracle::WitValue, TripleParityVerdict};
 
 fn scalar_add_bytes() -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures/scalar-add.component.wasm");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/scalar-add.component.wasm");
     std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
@@ -47,13 +46,21 @@ fn scalar_add_agrees_across_all_three_providers() {
                 other => panic!("expected U32(12), got {other:?}"),
             }
         }
-        TripleParityVerdict::AgreedError { oracle_msg, wasmcm_msg, wasmos_msg } => {
+        TripleParityVerdict::AgreedError {
+            oracle_msg,
+            wasmcm_msg,
+            wasmos_msg,
+        } => {
             panic!(
                 "expected AgreedResults, got AgreedError:\n  oracle: {oracle_msg}\n  \
                  wasmcm:  {wasmcm_msg}\n  wasmos:  {wasmos_msg}"
             );
         }
-        TripleParityVerdict::Disagreed { oracle, wasmcm, wasmos } => {
+        TripleParityVerdict::Disagreed {
+            oracle,
+            wasmcm,
+            wasmos,
+        } => {
             panic!(
                 "three-way DISAGREEMENT — one or more providers diverged:\n  \
                  oracle: {oracle:?}\n  wasmcm: {wasmcm:?}\n  wasmos: {wasmos:?}"

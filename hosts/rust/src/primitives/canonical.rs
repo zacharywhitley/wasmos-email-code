@@ -38,8 +38,16 @@ pub const WIT_EMBEDDER_CALLBACKS_MODULE: &str = "wasmos:host/embedder-callbacks@
 ///
 /// Returns `None` when the runtime-guest instance isn't registered on
 /// [`HostState`], the export is missing, or the allocation surfaces 0.
-#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-pub(crate) fn guest_cabi_realloc(caller: &mut Caller<'_, HostState>, size: u32, align: u32) -> Option<u32> {
+#[allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap
+)]
+pub(crate) fn guest_cabi_realloc(
+    caller: &mut Caller<'_, HostState>,
+    size: u32,
+    align: u32,
+) -> Option<u32> {
     if size == 0 {
         return Some(0);
     }
@@ -48,14 +56,22 @@ pub(crate) fn guest_cabi_realloc(caller: &mut Caller<'_, HostState>, size: u32, 
         .get_typed_func::<(u32, u32, u32, u32), u32>(caller.as_context_mut(), "cabi_realloc")
         .ok()?;
     let ptr = f.call(caller.as_context_mut(), (0, 0, align, size)).ok()?;
-    if ptr == 0 { None } else { Some(ptr) }
+    if ptr == 0 {
+        None
+    } else {
+        Some(ptr)
+    }
 }
 
 /// Write the 16-byte `error` record at `record_ptr`. If `msg` is
 /// non-empty a copy is allocated inside the guest via `cabi_realloc`
 /// and its `(ptr, len)` recorded in the `message` field; on allocation
 /// failure the message is silently dropped (best-effort, tag preserved).
-#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+#[allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap
+)]
 pub(super) fn write_wit_error_record(
     caller: &mut Caller<'_, HostState>,
     mem: Memory,
@@ -70,7 +86,10 @@ pub(super) fn write_wit_error_record(
         let msg_bytes = msg.as_bytes();
         if let Some(p) = guest_cabi_realloc(caller, u32::try_from(msg_bytes.len()).unwrap_or(0), 1)
         {
-            if mem.write(caller.as_context_mut(), p as usize, msg_bytes).is_ok() {
+            if mem
+                .write(caller.as_context_mut(), p as usize, msg_bytes)
+                .is_ok()
+            {
                 msg_ptr = p;
                 msg_len = u32::try_from(msg_bytes.len()).unwrap_or(0);
             }
@@ -85,15 +104,27 @@ pub(super) fn write_wit_error_record(
 }
 
 /// Write the discriminant byte (padded to 4 bytes) for the ok branch.
-#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+#[allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap
+)]
 pub(super) fn write_wit_ok_disc(mem: Memory, caller: &mut Caller<'_, HostState>, ret_ptr: u32) {
-    let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
+    let _ = mem.write(
+        caller.as_context_mut(),
+        ret_ptr as usize,
+        &0u32.to_le_bytes(),
+    );
 }
 
 /// Write disc=1 + full error record. `body_offset` is where the error
 /// record lives relative to `ret_ptr` (4 for `result<_/u32/list<u8>, error>`,
 /// 8 for `result<u64, error>`).
-#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+#[allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap
+)]
 pub(super) fn write_wit_err_result(
     caller: &mut Caller<'_, HostState>,
     mem: Memory,
@@ -103,7 +134,11 @@ pub(super) fn write_wit_err_result(
     msg: &str,
     trap_sub: u32,
 ) {
-    let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &1u32.to_le_bytes());
+    let _ = mem.write(
+        caller.as_context_mut(),
+        ret_ptr as usize,
+        &1u32.to_le_bytes(),
+    );
     write_wit_error_record(caller, mem, ret_ptr + body_offset, tag, msg, trap_sub);
 }
 
@@ -118,5 +153,13 @@ pub(super) fn write_wit_invalid_handle(
 ) {
     use crate::errors::HOST_ERR_INVALID_HANDLE;
     let msg = format!("{site}: invalid handle");
-    write_wit_err_result(caller, mem, ret_ptr, body_offset, HOST_ERR_INVALID_HANDLE, &msg, 0);
+    write_wit_err_result(
+        caller,
+        mem,
+        ret_ptr,
+        body_offset,
+        HOST_ERR_INVALID_HANDLE,
+        &msg,
+        0,
+    );
 }

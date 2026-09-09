@@ -27,9 +27,7 @@ struct DispatchTable {
 
 impl DispatchTable {
     const fn new() -> Self {
-        Self {
-            slots: Vec::new(),
-        }
+        Self { slots: Vec::new() }
     }
 }
 

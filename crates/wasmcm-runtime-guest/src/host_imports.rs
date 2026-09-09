@@ -167,9 +167,7 @@ pub const HOST_ETK_GLOBAL: u32 = 4;
 mod wasm32_wrappers {
     #![allow(clippy::cast_possible_truncation, clippy::missing_safety_doc)]
 
-    use super::{
-        HOST_ERR_IO, HOST_ERR_TRAP, HOST_OK,
-    };
+    use super::{HOST_ERR_IO, HOST_ERR_TRAP, HOST_OK};
     use crate::allocator::dispatch_alloc;
     use crate::wit_bindings::wasmos::host::transport as t;
 
@@ -399,7 +397,11 @@ mod wasm32_wrappers {
                 }
                 let dest = dispatch_alloc(len, 4);
                 if dest.is_null() {
-                    write_local_err(out_err_ptr, HOST_ERR_IO, "dispatch scratch exhausted encoding host_call result");
+                    write_local_err(
+                        out_err_ptr,
+                        HOST_ERR_IO,
+                        "dispatch scratch exhausted encoding host_call result",
+                    );
                     return 0;
                 }
                 core::ptr::copy_nonoverlapping(bytes.as_ptr(), dest, len);
@@ -493,7 +495,11 @@ mod wasm32_wrappers {
         match t::host_memory_read(memory_handle, offset, length) {
             Ok(bytes) => {
                 if dest_ptr != 0 && !bytes.is_empty() {
-                    core::ptr::copy_nonoverlapping(bytes.as_ptr(), dest_ptr as *mut u8, bytes.len());
+                    core::ptr::copy_nonoverlapping(
+                        bytes.as_ptr(),
+                        dest_ptr as *mut u8,
+                        bytes.len(),
+                    );
                 }
                 0
             }
@@ -587,7 +593,13 @@ mod wasm32_wrappers {
         init_payload_hi: u64,
         out_err_ptr: u32,
     ) -> u32 {
-        match t::host_table_grow(table_handle, delta, init_tag, init_payload_lo, init_payload_hi) {
+        match t::host_table_grow(
+            table_handle,
+            delta,
+            init_tag,
+            init_payload_lo,
+            init_payload_hi,
+        ) {
             Ok(v) => v,
             Err(e) => {
                 write_err_slot(out_err_ptr, &e);

@@ -48,20 +48,14 @@ fn empty_resources() -> crate::InstanceResources {
         // Test-only synthesizer path — empty map is sufficient
         // (no imported-drop observers to fire in the plan-emit
         // tests here).
-        imported_drop_observers: Arc::new(
-            crate::nospin::Mutex::new(BTreeMap::new()),
-        ),
+        imported_drop_observers: Arc::new(crate::nospin::Mutex::new(BTreeMap::new())),
     }
 }
 
 /// Build a `FuncType` from raw `(label, ValType)` params + optional
 /// result, using `comp.strings` for label interning so the plan
 /// builder can resolve them at build time.
-fn func_ty(
-    comp: &mut Component,
-    params: &[(&str, ValType)],
-    result: Option<ValType>,
-) -> FuncType {
+fn func_ty(comp: &mut Component, params: &[(&str, ValType)], result: Option<ValType>) -> FuncType {
     let params_boxed: alloc::boxed::Box<[_]> = params
         .iter()
         .map(|(name, vt)| (comp.strings.intern(name), vt.clone()))
@@ -105,11 +99,9 @@ fn scalar_params_round_trip() {
         ComponentValue::F32(3.5),
         ComponentValue::Bool(true),
     ];
-    let lowered =
-        lower_via_plan(&plan, &inputs, &mut ctx).expect("lower_via_plan on scalars");
+    let lowered = lower_via_plan(&plan, &inputs, &mut ctx).expect("lower_via_plan on scalars");
     assert_eq!(lowered.len(), plan.params_flat_width());
-    let recovered =
-        lift_params_via_plan(&plan, &lowered, &mut ctx).expect("lift_params_via_plan");
+    let recovered = lift_params_via_plan(&plan, &lowered, &mut ctx).expect("lift_params_via_plan");
     assert_eq!(inputs, recovered, "scalar params round-trip must be exact");
 }
 
@@ -137,7 +129,9 @@ fn aggregate_params_round_trip() {
     ));
     comp.types.push(rec_ty);
     comp.types_by_idx
-        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(0)));
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            0,
+        )));
     let rec_idx = TypeIdx(0);
     // tuple<f64, u8>
     let tup_ty = TypeDef::Defined(DefValType::Tuple(
@@ -149,7 +143,9 @@ fn aggregate_params_round_trip() {
     ));
     comp.types.push(tup_ty);
     comp.types_by_idx
-        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(1)));
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            1,
+        )));
     let tup_idx = TypeIdx(1);
     // flags { r, w, x }
     let flag_r = comp.strings.intern("r");
@@ -160,7 +156,9 @@ fn aggregate_params_round_trip() {
     ));
     comp.types.push(flags_ty);
     comp.types_by_idx
-        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(2)));
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            2,
+        )));
     let flags_idx = TypeIdx(2);
     // enum { red, green, blue }
     let en_red = comp.strings.intern("red");
@@ -171,7 +169,9 @@ fn aggregate_params_round_trip() {
     ));
     comp.types.push(enum_ty);
     comp.types_by_idx
-        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(3)));
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            3,
+        )));
     let enum_idx = TypeIdx(3);
 
     let ft = func_ty(
@@ -209,11 +209,9 @@ fn aggregate_params_round_trip() {
         },
     ];
 
-    let lowered =
-        lower_via_plan(&plan, &inputs, &mut ctx).expect("lower_via_plan aggregates");
+    let lowered = lower_via_plan(&plan, &inputs, &mut ctx).expect("lower_via_plan aggregates");
     assert_eq!(lowered.len(), plan.params_flat_width());
-    let recovered =
-        lift_params_via_plan(&plan, &lowered, &mut ctx).expect("lift_params_via_plan");
+    let recovered = lift_params_via_plan(&plan, &lowered, &mut ctx).expect("lift_params_via_plan");
     assert_eq!(inputs, recovered, "aggregate round-trip must be exact");
 }
 
@@ -222,12 +220,14 @@ fn aggregate_params_round_trip() {
 #[test]
 fn option_result_round_trips() {
     let mut comp = Component::empty(0);
-    let opt_ty = TypeDef::Defined(DefValType::Option(alloc::boxed::Box::new(
-        ValType::Prim(PrimValType::U32),
-    )));
+    let opt_ty = TypeDef::Defined(DefValType::Option(alloc::boxed::Box::new(ValType::Prim(
+        PrimValType::U32,
+    ))));
     comp.types.push(opt_ty);
     comp.types_by_idx
-        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(0)));
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            0,
+        )));
     let opt_idx = TypeIdx(0);
     let ft = func_ty(
         &mut comp,
@@ -245,12 +245,10 @@ fn option_result_round_trips() {
 
     // arm — some(x)
     {
-        let arg =
-            ComponentValue::Option(Some(alloc::boxed::Box::new(ComponentValue::U32(7))));
-        let lowered =
-            lower_via_plan(&plan, &[arg.clone()], &mut ctx).expect("lower option-some");
-        let recovered = lift_params_via_plan(&plan, &lowered, &mut ctx)
-            .expect("lift option-some param");
+        let arg = ComponentValue::Option(Some(alloc::boxed::Box::new(ComponentValue::U32(7))));
+        let lowered = lower_via_plan(&plan, &[arg.clone()], &mut ctx).expect("lower option-some");
+        let recovered =
+            lift_params_via_plan(&plan, &lowered, &mut ctx).expect("lift option-some param");
         assert_eq!(recovered, vec![arg.clone()], "option-some param round-trip");
         // Also exercise the result direction.
         let lowered_r =
@@ -264,13 +262,12 @@ fn option_result_round_trips() {
     // arm — none
     {
         let arg = ComponentValue::Option(None);
-        let lowered =
-            lower_via_plan(&plan, &[arg.clone()], &mut ctx).expect("lower option-none");
-        let recovered = lift_params_via_plan(&plan, &lowered, &mut ctx)
-            .expect("lift option-none param");
+        let lowered = lower_via_plan(&plan, &[arg.clone()], &mut ctx).expect("lower option-none");
+        let recovered =
+            lift_params_via_plan(&plan, &lowered, &mut ctx).expect("lift option-none param");
         assert_eq!(recovered, vec![arg.clone()]);
-        let lowered_r = lower_result_via_plan(&plan, &arg, &mut ctx)
-            .expect("lower option-none result");
+        let lowered_r =
+            lower_result_via_plan(&plan, &arg, &mut ctx).expect("lower option-none result");
         let recovered_r = lift_via_plan(&plan, &lowered_r, &mut ctx)
             .expect("lift option-none result")
             .expect("plan result present");
@@ -289,7 +286,9 @@ fn result_shape_round_trip() {
     });
     comp.types.push(res_ty);
     comp.types_by_idx
-        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(0)));
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            0,
+        )));
     let res_idx = TypeIdx(0);
     let ft = func_ty(
         &mut comp,
@@ -309,13 +308,11 @@ fn result_shape_round_trip() {
         ComponentValue::Result(Ok(Some(alloc::boxed::Box::new(ComponentValue::U32(11))))),
         ComponentValue::Result(Err(Some(alloc::boxed::Box::new(ComponentValue::S32(-7))))),
     ] {
-        let lowered =
-            lower_via_plan(&plan, &[arg.clone()], &mut ctx).expect("lower result param");
-        let recovered_p = lift_params_via_plan(&plan, &lowered, &mut ctx)
-            .expect("lift result param");
+        let lowered = lower_via_plan(&plan, &[arg.clone()], &mut ctx).expect("lower result param");
+        let recovered_p =
+            lift_params_via_plan(&plan, &lowered, &mut ctx).expect("lift result param");
         assert_eq!(recovered_p, vec![arg.clone()], "result param round-trip");
-        let lowered_r = lower_result_via_plan(&plan, &arg, &mut ctx)
-            .expect("lower result result");
+        let lowered_r = lower_result_via_plan(&plan, &arg, &mut ctx).expect("lower result result");
         let recovered_r = lift_via_plan(&plan, &lowered_r, &mut ctx)
             .expect("lift result result")
             .expect("plan result present");
@@ -420,10 +417,9 @@ fn try_build_with_local_accepts_interface_scoped_ref() {
         other => panic!("unexpected error variant: {other:?}"),
     }
 
-    let plan =
-        MarshalPlan::try_build_with_local(&comp, &ft, Some(&local_types), None, None)
-            .expect("local-aware build must succeed")
-            .expect("local-aware build must produce a plan");
+    let plan = MarshalPlan::try_build_with_local(&comp, &ft, Some(&local_types), None, None)
+        .expect("local-aware build must succeed")
+        .expect("local-aware build must produce a plan");
     assert_eq!(plan.params_flat_width(), 2);
     assert_eq!(plan.result_flat_width(), 0);
 
@@ -505,10 +501,9 @@ fn try_build_with_local_prefers_local_over_outer() {
         .expect("outer plan covered");
     assert_eq!(outer_plan.params_flat_width(), 2);
 
-    let local_plan =
-        MarshalPlan::try_build_with_local(&comp, &ft, Some(&local_types), None, None)
-            .expect("local build succeeds")
-            .expect("local plan covered");
+    let local_plan = MarshalPlan::try_build_with_local(&comp, &ft, Some(&local_types), None, None)
+        .expect("local build succeeds")
+        .expect("local plan covered");
     assert_eq!(local_plan.params_flat_width(), 1);
 }
 
@@ -518,8 +513,7 @@ fn try_build_with_local_prefers_local_over_outer() {
 #[test]
 fn try_build_with_local_phase2_bakes_resource_id_for_local_own() {
     let mut comp = Component::empty(0);
-    let local_to_outer_res: Vec<Option<TypeIdx>> =
-        alloc::vec![Some(TypeIdx(SUBRES_SYNTH_BASE))];
+    let local_to_outer_res: Vec<Option<TypeIdx>> = alloc::vec![Some(TypeIdx(SUBRES_SYNTH_BASE))];
     let resources = empty_resources();
 
     let own_body = TypeDef::Defined(DefValType::Own(TypeIdx(0)));
@@ -584,9 +578,10 @@ fn register_list_u8(comp: &mut Component) -> TypeIdx {
         PrimValType::U8,
     ))));
     comp.types.push(list_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(idx),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            idx,
+        )));
     TypeIdx(idx)
 }
 
@@ -597,15 +592,16 @@ fn register_list_u8(comp: &mut Component) -> TypeIdx {
 fn try_build_memfull_accepts_option_with_list_u8_payload() {
     let mut comp = Component::empty(0);
     let list_idx = register_list_u8(&mut comp);
-    let opt_ty = TypeDef::Defined(DefValType::Option(alloc::boxed::Box::new(
-        ValType::Ref(list_idx),
-    )));
+    let opt_ty = TypeDef::Defined(DefValType::Option(alloc::boxed::Box::new(ValType::Ref(
+        list_idx,
+    ))));
     #[allow(clippy::cast_possible_truncation)]
     let opt_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(opt_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(opt_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            opt_idx.0,
+        )));
     let ft = func_ty(&mut comp, &[("in", ValType::Ref(opt_idx))], None);
 
     // Pre-R4.N (memfree): refuses.
@@ -639,9 +635,10 @@ fn try_build_memfull_accepts_result_with_list_u8_and_string() {
     #[allow(clippy::cast_possible_truncation)]
     let res_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(res_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(res_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            res_idx.0,
+        )));
     let ft = func_ty(
         &mut comp,
         &[("in", ValType::Ref(res_idx))],
@@ -679,9 +676,10 @@ fn try_build_memfull_accepts_list_string() {
     #[allow(clippy::cast_possible_truncation)]
     let list_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(list_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(list_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            list_idx.0,
+        )));
     let ft = func_ty(
         &mut comp,
         &[("names", ValType::Ref(list_idx))],
@@ -718,9 +716,10 @@ fn try_build_memfull_accepts_list_string_utf16() {
     #[allow(clippy::cast_possible_truncation)]
     let list_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(list_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(list_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            list_idx.0,
+        )));
     let ft = func_ty(&mut comp, &[("names", ValType::Ref(list_idx))], None);
     let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf16)
         .expect("plan build never errors on well-typed IR")
@@ -742,15 +741,16 @@ fn try_build_memfull_accepts_list_list_u8() {
     let mut comp = Component::empty(0);
     let inner_idx = register_list_u8(&mut comp);
     // list<list<u8>> — outer list over the inner list type.
-    let outer_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(
-        ValType::Ref(inner_idx),
-    )));
+    let outer_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
+        inner_idx,
+    ))));
     #[allow(clippy::cast_possible_truncation)]
     let outer_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(outer_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(outer_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            outer_idx.0,
+        )));
     let ft = func_ty(
         &mut comp,
         &[("batches", ValType::Ref(outer_idx))],
@@ -786,19 +786,21 @@ fn try_build_memfull_accepts_list_list_scalar() {
     #[allow(clippy::cast_possible_truncation)]
     let inner_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(inner_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(inner_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            inner_idx.0,
+        )));
     // Outer: list<list<u32>>
-    let outer_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(
-        ValType::Ref(inner_idx),
-    )));
+    let outer_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
+        inner_idx,
+    ))));
     #[allow(clippy::cast_possible_truncation)]
     let outer_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(outer_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(outer_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            outer_idx.0,
+        )));
     let ft = func_ty(&mut comp, &[("shapes", ValType::Ref(outer_idx))], None);
     let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
         .expect("plan build never errors")
@@ -820,19 +822,21 @@ fn try_build_memfull_accepts_list_list_string() {
     #[allow(clippy::cast_possible_truncation)]
     let inner_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(inner_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(inner_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            inner_idx.0,
+        )));
     // Outer: list<list<string>>
-    let outer_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(
-        ValType::Ref(inner_idx),
-    )));
+    let outer_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
+        inner_idx,
+    ))));
     #[allow(clippy::cast_possible_truncation)]
     let outer_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(outer_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(outer_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            outer_idx.0,
+        )));
     let ft = func_ty(&mut comp, &[("tags", ValType::Ref(outer_idx))], None);
     let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
         .expect("plan build never errors")
@@ -857,17 +861,19 @@ fn try_build_memfull_accepts_list_list_list_via_phase_4b() {
     #[allow(clippy::cast_possible_truncation)]
     let l1 = TypeIdx(comp.types.len() as u32);
     comp.types.push(l1_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(l1.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            l1.0,
+        )));
     // Outer: list<list<list<u8>>>
     let l2_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(l1))));
     #[allow(clippy::cast_possible_truncation)]
     let l2 = TypeIdx(comp.types.len() as u32);
     comp.types.push(l2_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(l2.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            l2.0,
+        )));
     let ft = func_ty(&mut comp, &[("triply", ValType::Ref(l2))], None);
     let plan = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
         .expect("plan build never errors on well-typed IR")
@@ -895,19 +901,20 @@ fn try_build_memfull_accepts_four_deep_list_of_scalar() {
     #[allow(clippy::cast_possible_truncation)]
     let mut cur = TypeIdx(comp.types.len() as u32);
     comp.types.push(inner_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(cur.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            cur.0,
+        )));
     // Wrap 3 more times → list<list<list<list<u32>>>>
     for _ in 0..3 {
-        let outer =
-            TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(cur))));
+        let outer = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(cur))));
         #[allow(clippy::cast_possible_truncation)]
         let outer_idx = TypeIdx(comp.types.len() as u32);
         comp.types.push(outer);
-        comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-            wasmcm_ir::Origin::Definition(outer_idx.0),
-        ));
+        comp.types_by_idx
+            .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+                outer_idx.0,
+            )));
         cur = outer_idx;
     }
     let ft = func_ty(&mut comp, &[("nested", ValType::Ref(cur))], None);
@@ -941,18 +948,20 @@ fn try_build_memfull_accepts_list_record_of_scalars() {
     #[allow(clippy::cast_possible_truncation)]
     let rec_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(rec_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(rec_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            rec_idx.0,
+        )));
     let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
         rec_idx,
     ))));
     #[allow(clippy::cast_possible_truncation)]
     let list_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(list_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(list_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            list_idx.0,
+        )));
     let ft = func_ty(&mut comp, &[("recs", ValType::Ref(list_idx))], None);
     assert!(
         MarshalPlan::try_build(&comp, &ft)
@@ -988,18 +997,20 @@ fn try_build_memfull_refuses_list_record_with_string_field() {
     #[allow(clippy::cast_possible_truncation)]
     let rec_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(rec_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(rec_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            rec_idx.0,
+        )));
     let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
         rec_idx,
     ))));
     #[allow(clippy::cast_possible_truncation)]
     let list_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(list_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(list_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            list_idx.0,
+        )));
     let ft = func_ty(&mut comp, &[("recs", ValType::Ref(list_idx))], None);
     let refused = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
         .expect("plan build never errors on well-typed IR");
@@ -1027,18 +1038,20 @@ fn try_build_memfull_accepts_list_tuple_of_scalars() {
     #[allow(clippy::cast_possible_truncation)]
     let tup_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(tup_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(tup_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            tup_idx.0,
+        )));
     let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
         tup_idx,
     ))));
     #[allow(clippy::cast_possible_truncation)]
     let list_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(list_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(list_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            list_idx.0,
+        )));
     let ft = func_ty(&mut comp, &[("tups", ValType::Ref(list_idx))], None);
     assert!(
         MarshalPlan::try_build(&comp, &ft)
@@ -1065,18 +1078,20 @@ fn try_build_memfull_refuses_list_tuple_with_string_element() {
     #[allow(clippy::cast_possible_truncation)]
     let tup_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(tup_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(tup_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            tup_idx.0,
+        )));
     let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
         tup_idx,
     ))));
     #[allow(clippy::cast_possible_truncation)]
     let list_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(list_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(list_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            list_idx.0,
+        )));
     let ft = func_ty(&mut comp, &[("tups", ValType::Ref(list_idx))], None);
     let refused = MarshalPlan::try_build_memfull(&comp, &ft, StringEncoding::Utf8)
         .expect("plan build never errors on well-typed IR");
@@ -1115,9 +1130,10 @@ fn try_build_memfull_accepts_variant_with_string_case() {
     #[allow(clippy::cast_possible_truncation)]
     let var_idx = TypeIdx(comp.types.len() as u32);
     comp.types.push(var_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(var_idx.0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            var_idx.0,
+        )));
     let ft = func_ty(&mut comp, &[("v", ValType::Ref(var_idx))], None);
 
     assert!(
@@ -1157,9 +1173,10 @@ fn register_defined_resource(comp: &mut Component, id_slot: u32) -> TypeIdx {
         dtor: None,
     }));
     comp.types.push(td);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(idx),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            idx,
+        )));
     TypeIdx(idx)
 }
 
@@ -1169,18 +1186,20 @@ fn register_list_own(comp: &mut Component, own_target: TypeIdx) -> TypeIdx {
     let own_idx = comp.types.len() as u32;
     let own_ty = TypeDef::Defined(DefValType::Own(own_target));
     comp.types.push(own_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(own_idx),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            own_idx,
+        )));
     #[allow(clippy::cast_possible_truncation)]
     let list_idx = comp.types.len() as u32;
     let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
         TypeIdx(own_idx),
     ))));
     comp.types.push(list_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(list_idx),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            list_idx,
+        )));
     TypeIdx(list_idx)
 }
 
@@ -1191,18 +1210,20 @@ fn register_list_borrow(comp: &mut Component, borrow_target: TypeIdx) -> TypeIdx
     let borrow_idx = comp.types.len() as u32;
     let borrow_ty = TypeDef::Defined(DefValType::Borrow(borrow_target));
     comp.types.push(borrow_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(borrow_idx),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            borrow_idx,
+        )));
     #[allow(clippy::cast_possible_truncation)]
     let list_idx = comp.types.len() as u32;
     let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
         TypeIdx(borrow_idx),
     ))));
     comp.types.push(list_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(list_idx),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            list_idx,
+        )));
     TypeIdx(list_idx)
 }
 
@@ -1292,17 +1313,19 @@ fn try_build_memfull_with_local_refuses_list_own_when_no_id_resolvable() {
     // outer resolution.
     let own_ty = TypeDef::Defined(DefValType::Own(TypeIdx(99)));
     comp.types.push(own_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            0,
+        )));
     // Type 1: list<own<99>>.
     let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
         TypeIdx(0),
     ))));
     comp.types.push(list_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(1),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            1,
+        )));
     let list_idx = TypeIdx(1);
     // local_types populated (activates the G7 baked-id path) but
     // no resource body at slot 99.
@@ -1342,10 +1365,7 @@ fn try_build_memfull_with_local_refuses_list_own_when_no_id_resolvable() {
 fn leaf_flat_width_list_family_is_two() {
     use wasmcm_ir::ResourceId;
     assert_eq!(leaf_flat_width(&LeafKind::ListU8), 2);
-    assert_eq!(
-        leaf_flat_width(&LeafKind::String(StringEncoding::Utf8)),
-        2
-    );
+    assert_eq!(leaf_flat_width(&LeafKind::String(StringEncoding::Utf8)), 2);
     assert_eq!(
         leaf_flat_width(&LeafKind::ListScalar {
             elem_prim: PrimValType::U32,
@@ -1515,17 +1535,19 @@ fn try_build_memfull_with_local_refuses_list_borrow_when_no_id_resolvable() {
     // outer resolution.
     let borrow_ty = TypeDef::Defined(DefValType::Borrow(TypeIdx(99)));
     comp.types.push(borrow_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            0,
+        )));
     // Type 1: list<borrow<99>>.
     let list_ty = TypeDef::Defined(DefValType::List(alloc::boxed::Box::new(ValType::Ref(
         TypeIdx(0),
     ))));
     comp.types.push(list_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(1),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            1,
+        )));
     let list_idx = TypeIdx(1);
     // local_types populated (activates the G7 baked-id path) but
     // no resource body at slot 99.
@@ -1560,13 +1582,14 @@ fn try_build_memfull_with_local_refuses_list_borrow_when_no_id_resolvable() {
 #[test]
 fn try_build_memfree_still_covers_memfree_variant_payloads() {
     let mut comp = Component::empty(0);
-    let opt_ty = TypeDef::Defined(DefValType::Option(alloc::boxed::Box::new(
-        ValType::Prim(PrimValType::U32),
-    )));
+    let opt_ty = TypeDef::Defined(DefValType::Option(alloc::boxed::Box::new(ValType::Prim(
+        PrimValType::U32,
+    ))));
     comp.types.push(opt_ty);
-    comp.types_by_idx.push(wasmcm_ir::ResolvedRef::new(
-        wasmcm_ir::Origin::Definition(0),
-    ));
+    comp.types_by_idx
+        .push(wasmcm_ir::ResolvedRef::new(wasmcm_ir::Origin::Definition(
+            0,
+        )));
     let opt_idx = TypeIdx(0);
     let ft = func_ty(&mut comp, &[("in", ValType::Ref(opt_idx))], None);
     let plan = MarshalPlan::try_build(&comp, &ft)

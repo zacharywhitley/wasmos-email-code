@@ -45,7 +45,9 @@ fn empty_component() -> Arc<Component> {
 #[test]
 fn m12d_write_then_read_round_trip_u32() {
     let mut rt = Runtime::new(MockEngine::new());
-    let mut inst = rt.instantiate(empty_component()).expect("empty instantiate");
+    let mut inst = rt
+        .instantiate(empty_component())
+        .expect("empty instantiate");
 
     let (r, w) = inst.stream_new_pair(TypeIdx(0));
     assert_eq!(inst.stream_live_count(), 1);
@@ -144,10 +146,7 @@ fn m12d_buffer_full_backpressure_short_count() {
 
     let (r, w) = inst.stream_new_pair_with_capacity(TypeIdx(0), 3);
     let accepted = inst
-        .stream_write_host(
-            w,
-            (0..5u32).map(ComponentValue::U32),
-        )
+        .stream_write_host(w, (0..5u32).map(ComponentValue::U32))
         .unwrap();
     assert_eq!(accepted, 3, "short-count reflects the capacity ceiling");
     assert_eq!(inst.stream_buffered_count(w), 3);
@@ -180,7 +179,10 @@ fn m12d_writer_drop_then_reader_observes_close() {
     // still drain the buffer, then observe CLOSED.
     inst.stream_drop_writer(w)
         .expect("drop writer with buffered items ok");
-    assert!(!inst.stream_is_closed(r), "buffered items keep the reader open");
+    assert!(
+        !inst.stream_is_closed(r),
+        "buffered items keep the reader open"
+    );
 
     // Drain what remains.
     let out = inst.stream_read_host(r, 10).unwrap();
@@ -189,7 +191,10 @@ fn m12d_writer_drop_then_reader_observes_close() {
     assert!(matches!(out[1], ComponentValue::U8(8)));
 
     // Buffer now empty AND writer dropped — is_closed flips true.
-    assert!(inst.stream_is_closed(r), "empty ring + dropped writer → closed");
+    assert!(
+        inst.stream_is_closed(r),
+        "empty ring + dropped writer → closed"
+    );
     // A subsequent read after CLOSED returns an empty vec (no more
     // items will arrive); it is not an error.
     let out = inst.stream_read_host(r, 10).unwrap();
@@ -296,7 +301,8 @@ fn m12d_double_drop_of_the_same_end_traps() {
         .stream_drop_reader(r)
         .expect_err("second reader drop must fail");
     assert!(matches!(err, RuntimeError::Unsupported(_)));
-    inst.stream_drop_writer(w).expect("writer drop retires slot");
+    inst.stream_drop_writer(w)
+        .expect("writer drop retires slot");
     assert_eq!(inst.stream_live_count(), 0);
     let err = inst
         .stream_drop_writer(w)

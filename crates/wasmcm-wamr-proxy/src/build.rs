@@ -217,16 +217,14 @@ mod tests {
 
     #[test]
     fn resolve_cdylib_from_out_dir_finds_sibling() {
-        let base =
-            std::env::temp_dir().join("wasmcm-wamr-proxy-resolvetest");
+        let base = std::env::temp_dir().join("wasmcm-wamr-proxy-resolvetest");
         let out_dir = base.join("target/debug/build/xxx/out");
         std::fs::create_dir_all(&out_dir).unwrap();
         let wasm = base.join("target/debug/myguest.wasm");
         std::fs::create_dir_all(wasm.parent().unwrap()).unwrap();
         std::fs::write(&wasm, b"\x00asm\x01\x00\x00\x00").unwrap();
 
-        let resolved =
-            resolve_cdylib_from_out_dir(&out_dir, "myguest").expect("find cdylib");
+        let resolved = resolve_cdylib_from_out_dir(&out_dir, "myguest").expect("find cdylib");
         assert_eq!(resolved, wasm);
     }
 }

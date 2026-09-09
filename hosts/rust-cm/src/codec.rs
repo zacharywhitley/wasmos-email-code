@@ -147,8 +147,12 @@ fn encode_value(buf: &mut Vec<u8>, v: &crt::Value) {
 fn decode_value(bytes: &[u8], cur: &mut usize) -> Result<crt::Value, ce::Error> {
     let tag = get_u32(bytes, cur)?;
     match tag {
-        TAG_S32 => Ok(crt::Value::VI32(i32::from_le_bytes(get_arr::<4>(bytes, cur)?))),
-        TAG_S64 => Ok(crt::Value::VI64(i64::from_le_bytes(get_arr::<8>(bytes, cur)?))),
+        TAG_S32 => Ok(crt::Value::VI32(i32::from_le_bytes(get_arr::<4>(
+            bytes, cur,
+        )?))),
+        TAG_S64 => Ok(crt::Value::VI64(i64::from_le_bytes(get_arr::<8>(
+            bytes, cur,
+        )?))),
         TAG_F32 => Ok(crt::Value::VF32(f32::from_bits(u32::from_le_bytes(
             get_arr::<4>(bytes, cur)?,
         )))),
@@ -178,9 +182,9 @@ fn decode_value(bytes: &[u8], cur: &mut usize) -> Result<crt::Value, ce::Error> 
         },
         TAG_S8 => Ok(crt::Value::VI32(i32::from(get_u8(bytes, cur)? as i8))),
         TAG_U8 => Ok(crt::Value::VI32(i32::from(get_u8(bytes, cur)?))),
-        TAG_U16 => Ok(crt::Value::VI32(i32::from(u16::from_le_bytes(get_arr::<2>(
-            bytes, cur,
-        )?)))),
+        TAG_U16 => Ok(crt::Value::VI32(i32::from(u16::from_le_bytes(
+            get_arr::<2>(bytes, cur)?,
+        )))),
         TAG_U32 => Ok(crt::Value::VI32(
             u32::from_le_bytes(get_arr::<4>(bytes, cur)?) as i32,
         )),

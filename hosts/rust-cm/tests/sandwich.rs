@@ -41,9 +41,7 @@ use std::time::Instant;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-use wasmcm_cm_host::embedder::{
-    EmbedderCallbacks, EmbedderRuntime, ErrorCode, ImportSatisfaction,
-};
+use wasmcm_cm_host::embedder::{EmbedderCallbacks, EmbedderRuntime, ErrorCode, ImportSatisfaction};
 
 // ---------------------------------------------------------------------------
 // Fixture discovery.
@@ -211,8 +209,7 @@ fn sandwich_sketch() {
         );
         return;
     };
-    let Some(component_bytes) = read_file_or_skip(&composed_path, "sandwich.component.wasm")
-    else {
+    let Some(component_bytes) = read_file_or_skip(&composed_path, "sandwich.component.wasm") else {
         return;
     };
 
@@ -254,9 +251,7 @@ fn sandwich_sketch() {
                 Ok(result_frame) => {
                     let elapsed = decode_single_u64_frame(&result_frame);
                     let calls = callbacks.clock_monotonic_calls();
-                    eprintln!(
-                        "WASMCM_SANDWICH_OK=elapsed={elapsed} clock_monotonic_calls={calls}"
-                    );
+                    eprintln!("WASMCM_SANDWICH_OK=elapsed={elapsed} clock_monotonic_calls={calls}");
                     assert!(
                         elapsed > 0,
                         "ADR-011 pass-through: elapsed must be >0 — wasmtime's native CM \
@@ -277,7 +272,10 @@ fn sandwich_sketch() {
                 ),
             }
         }
-        Err(e) if e.message.contains(wasmcm_cm_host::embedder::TRANSPORT_STUB_TAG) => {
+        Err(e)
+            if e.message
+                .contains(wasmcm_cm_host::embedder::TRANSPORT_STUB_TAG) =>
+        {
             // Retired sentinel (TASK45_TRANSPORT_STUB) — no
             // pass-through path emits this. Preserved as a
             // regression guard: firing here would mean a future

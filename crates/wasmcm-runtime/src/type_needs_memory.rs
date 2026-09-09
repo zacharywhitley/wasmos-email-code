@@ -39,7 +39,10 @@ use crate::{marshal, resolve_type_def, resolve_type_def_through_aliases, Runtime
 /// [`wasmcm_canonical::MAX_FLAT_PARAMS`] / [`MAX_FLAT_RESULTS`], the
 /// spill-into-memory convention kicks in and we'll need both memory
 /// and realloc for storing the tuple / loading the tuple.
-pub(crate) fn func_signature_needs_memory(component: &Component, ty: &FuncType) -> Result<bool, RuntimeError> {
+pub(crate) fn func_signature_needs_memory(
+    component: &Component,
+    ty: &FuncType,
+) -> Result<bool, RuntimeError> {
     for (_, vt) in &ty.params {
         if type_needs_memory(component, vt)? {
             return Ok(true);
@@ -89,7 +92,10 @@ pub(crate) fn func_signature_needs_memory(component: &Component, ty: &FuncType) 
 /// string-encoding=E (post-return N)` — with no `(realloc R)` — for
 /// read-only lifts like `() -> string`: no host-side allocation is
 /// ever on the path.
-pub(crate) fn func_params_need_realloc(component: &Component, ty: &FuncType) -> Result<bool, RuntimeError> {
+pub(crate) fn func_params_need_realloc(
+    component: &Component,
+    ty: &FuncType,
+) -> Result<bool, RuntimeError> {
     for (_, vt) in &ty.params {
         if type_needs_memory(component, vt)? {
             return Ok(true);
@@ -299,7 +305,13 @@ pub(crate) fn type_needs_memory_ref(
             wasmcm_ir::DefValType::List(_) => Ok(true),
             wasmcm_ir::DefValType::Record(fields) => {
                 for f in fields {
-                    if type_needs_memory_guarded(component, &f.ty, descent_scope, depth + 1, effective_visited)? {
+                    if type_needs_memory_guarded(
+                        component,
+                        &f.ty,
+                        descent_scope,
+                        depth + 1,
+                        effective_visited,
+                    )? {
                         return Ok(true);
                     }
                 }
@@ -307,7 +319,13 @@ pub(crate) fn type_needs_memory_ref(
             }
             wasmcm_ir::DefValType::Tuple(elements) => {
                 for e in elements {
-                    if type_needs_memory_guarded(component, e, descent_scope, depth + 1, effective_visited)? {
+                    if type_needs_memory_guarded(
+                        component,
+                        e,
+                        descent_scope,
+                        depth + 1,
+                        effective_visited,
+                    )? {
                         return Ok(true);
                     }
                 }
@@ -316,24 +334,46 @@ pub(crate) fn type_needs_memory_ref(
             wasmcm_ir::DefValType::Variant(cases) => {
                 for c in cases {
                     if let Some(ct) = &c.ty {
-                        if type_needs_memory_guarded(component, ct, descent_scope, depth + 1, effective_visited)? {
+                        if type_needs_memory_guarded(
+                            component,
+                            ct,
+                            descent_scope,
+                            depth + 1,
+                            effective_visited,
+                        )? {
                             return Ok(true);
                         }
                     }
                 }
                 Ok(false)
             }
-            wasmcm_ir::DefValType::Option(inner) => {
-                type_needs_memory_guarded(component, inner, descent_scope, depth + 1, effective_visited)
-            }
+            wasmcm_ir::DefValType::Option(inner) => type_needs_memory_guarded(
+                component,
+                inner,
+                descent_scope,
+                depth + 1,
+                effective_visited,
+            ),
             wasmcm_ir::DefValType::Result { ok, err } => {
                 if let Some(o) = ok {
-                    if type_needs_memory_guarded(component, o, descent_scope, depth + 1, effective_visited)? {
+                    if type_needs_memory_guarded(
+                        component,
+                        o,
+                        descent_scope,
+                        depth + 1,
+                        effective_visited,
+                    )? {
                         return Ok(true);
                     }
                 }
                 if let Some(e) = err {
-                    if type_needs_memory_guarded(component, e, descent_scope, depth + 1, effective_visited)? {
+                    if type_needs_memory_guarded(
+                        component,
+                        e,
+                        descent_scope,
+                        depth + 1,
+                        effective_visited,
+                    )? {
                         return Ok(true);
                     }
                 }

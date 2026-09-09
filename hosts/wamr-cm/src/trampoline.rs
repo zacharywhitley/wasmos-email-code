@@ -166,7 +166,9 @@ pub(crate) extern "C" fn wamr_dispatch_trampoline(
             ))),
         }
     } else {
-        engine.callback_table.dispatch(slot, &caller_view, &host_args)
+        engine
+            .callback_table
+            .dispatch(slot, &caller_view, &host_args)
     };
     let results = match result {
         Ok(v) => v,
@@ -446,7 +448,9 @@ impl HostEngine for WamrCallerEngine<'_> {
     }
     fn memory_read_u64(&self, m: MemoryHandle, offset: u64) -> Result<u64, Error> {
         let b = self.memory_read(m, offset, 8)?;
-        Ok(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+        Ok(u64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
     }
     fn memory_read_f32(&self, m: MemoryHandle, offset: u64) -> Result<f32, Error> {
         Ok(f32::from_bits(self.memory_read_u32(m, offset)?))
@@ -562,11 +566,8 @@ pub(crate) fn wamr_signature_of(ty: &FuncType) -> Result<std::ffi::CString, Erro
     for r in &ty.results {
         s.push(wamr_sig_letter(*r)?);
     }
-    std::ffi::CString::new(s).map_err(|e| {
-        Error::Invalid(format!(
-            "wamr_signature_of: CString conversion failed: {e}"
-        ))
-    })
+    std::ffi::CString::new(s)
+        .map_err(|e| Error::Invalid(format!("wamr_signature_of: CString conversion failed: {e}")))
 }
 
 /// Convert `ffi::reflection::ValKind` (wamr-side) to ADR-014 `ValType`.

@@ -304,9 +304,7 @@ impl<E: HostEngine> Runtime<E> {
             .iter()
             .map(|s| match s {
                 ValShape::Scalar(_) => 1,
-                ValShape::Aggregate { flat, .. } | ValShape::MemoryMode { flat, .. } => {
-                    flat.len()
-                }
+                ValShape::Aggregate { flat, .. } | ValShape::MemoryMode { flat, .. } => flat.len(),
             })
             .collect();
         let sum_param_flat: usize = param_flat_lens.iter().sum();
@@ -336,8 +334,7 @@ impl<E: HostEngine> Runtime<E> {
         // outer's canon-lift declared the func with these ValTypes
         // — we snapshot them once at synth time; the trampoline body
         // reaches for them by index.
-        let param_vts: Vec<ValType> =
-            func_ty.params.iter().map(|(_, vt)| vt.clone()).collect();
+        let param_vts: Vec<ValType> = func_ty.params.iter().map(|(_, vt)| vt.clone()).collect();
         // §16.9.3 (M16 wasi:nn wac-plug crossing fix, output-return
         // direction — scalar-borrow FAST-path translation): for each
         // param whose ValType resolves to `DefValType::Borrow(T)`,
@@ -431,7 +428,8 @@ impl<E: HostEngine> Runtime<E> {
                 let (param_args, result_retptr_guest) = if results_spilled {
                     let last = args.len() - 1;
                     let ptr = match args[last] {
-                        Value::I32(p) => {
+                        Value::I32(p) =>
+                        {
                             #[allow(clippy::cast_sign_loss)]
                             (p as u32)
                         }
@@ -491,8 +489,8 @@ impl<E: HostEngine> Runtime<E> {
                             if let Some(Value::I32(raw)) = out.get(slot).copied() {
                                 #[allow(clippy::cast_sign_loss)]
                                 let handle = wasmcm_canonical::ResourceHandle::new(raw as u32);
-                                if let Some(rep) = resources_ctx
-                                    .rep_of_handle_across_registry_pub(handle)
+                                if let Some(rep) =
+                                    resources_ctx.rep_of_handle_across_registry_pub(handle)
                                 {
                                     #[allow(
                                         clippy::cast_possible_truncation,
@@ -595,14 +593,14 @@ impl<E: HostEngine> Runtime<E> {
                     }
                     marshal::to_host_values(out)
                 };
-                let lift_out = engine_dyn.call(shim_handle_captured, &lift_args).map_err(
-                    |e| {
+                let lift_out = engine_dyn
+                    .call(shim_handle_captured, &lift_args)
+                    .map_err(|e| {
                         wasmcm_host_api::Error::Invalid(alloc::format!(
                             "wasmcm lift-to-lower adapter: shim's raw handle \
                              (`engine.call`) trapped: {e:?}"
                         ))
-                    },
-                )?;
+                    })?;
                 // Non-spilled result path: pass the LIFT flat return
                 // through as the LOWER flat return unchanged. The
                 // outer wall-6 check already agreed on the byte-
@@ -632,7 +630,8 @@ impl<E: HostEngine> Runtime<E> {
                     )));
                 }
                 let retptr_outer = match lift_out[0] {
-                    Value::I32(p) => {
+                    Value::I32(p) =>
+                    {
                         #[allow(clippy::cast_sign_loss)]
                         (p as u32)
                     }
@@ -669,12 +668,12 @@ impl<E: HostEngine> Runtime<E> {
                 })?;
                 // Wall 27: build the ctx unguarded — leaf ops lock
                 // briefly via `with_registry`.
-                let l2o_ref: Option<&[Option<TypeIdx>]> =
-                    if local_to_outer_res_captured.is_empty() {
-                        None
-                    } else {
-                        Some(&local_to_outer_res_captured)
-                    };
+                let l2o_ref: Option<&[Option<TypeIdx>]> = if local_to_outer_res_captured.is_empty()
+                {
+                    None
+                } else {
+                    Some(&local_to_outer_res_captured)
+                };
                 let mut resources_ctx = marshal::ResourceCtx {
                     resources: &resources_captured,
                     local_to_outer_res: l2o_ref,

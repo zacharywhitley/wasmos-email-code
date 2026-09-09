@@ -18,7 +18,9 @@ use wasmcm_ir::PrimValType;
 /// 64 KiB memory buffer. Shared with the writing memory via a `Cell`,
 /// which the realloc closure can borrow independently of the `&mut [u8]`
 /// that `store_string` takes for the target memory.
-fn make_realloc(next: &Cell<u32>) -> impl FnMut(u32, u32, u32, u32) -> Result<u32, CanonError> + '_ {
+fn make_realloc(
+    next: &Cell<u32>,
+) -> impl FnMut(u32, u32, u32, u32) -> Result<u32, CanonError> + '_ {
     move |_orig_ptr, _orig_size, align, new_size| {
         // Align the bump pointer, then reserve `new_size` bytes.
         let base = next.get();
@@ -185,14 +187,7 @@ fn latin1utf16_stores_tag_set_for_astral_codepoint() {
     let mut mem = vec![0u8; 4096];
     let next = Cell::new(64_u32);
     let mut realloc = make_realloc(&next);
-    store_string(
-        &mut mem,
-        &mut realloc,
-        StringEncoding::Latin1Utf16,
-        0,
-        "🦀",
-    )
-    .unwrap();
+    store_string(&mut mem, &mut realloc, StringEncoding::Latin1Utf16, 0, "🦀").unwrap();
     let tagged = u32::from_le_bytes([mem[4], mem[5], mem[6], mem[7]]);
     assert_ne!(tagged & UTF16_TAG, 0, "utf-16 branch, tag bit set");
     // Stripped, tagged is the code-unit count — CRAB is one surrogate
@@ -212,7 +207,13 @@ fn load_utf8_rejects_invalid_bytes() {
     mem[8] = 0xFF;
     let err = load_string(&mem, 0, StringEncoding::Utf8).unwrap_err();
     assert!(
-        matches!(err, CanonError::TypeMismatch { found: "invalid utf-8", .. }),
+        matches!(
+            err,
+            CanonError::TypeMismatch {
+                found: "invalid utf-8",
+                ..
+            }
+        ),
         "got {err:?}"
     );
 }
@@ -349,7 +350,6 @@ fn store_string_propagates_realloc_error() {
             have: 0,
         })
     };
-    let err = store_string(&mut mem, &mut fail_realloc, StringEncoding::Utf8, 0, "hi")
-        .unwrap_err();
+    let err = store_string(&mut mem, &mut fail_realloc, StringEncoding::Utf8, 0, "hi").unwrap_err();
     assert!(matches!(err, CanonError::OutOfBounds { .. }));
 }

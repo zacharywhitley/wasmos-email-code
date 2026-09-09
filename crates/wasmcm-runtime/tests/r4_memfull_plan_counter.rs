@@ -62,10 +62,7 @@ use wasmcm_runtime::{
 
 fn scratch_memory_and_realloc(
     rt: &mut Runtime<MockEngine>,
-) -> (
-    wasmcm_host_api::MemoryHandle,
-    wasmcm_host_api::FuncHandle,
-) {
+) -> (wasmcm_host_api::MemoryHandle, wasmcm_host_api::FuncHandle) {
     use wasmcm_adapter_mock::ModuleDescriptor;
     let bump: Arc<Mutex<u32>> = Arc::new(Mutex::new(16));
     let bump_cb = Arc::clone(&bump);
@@ -146,10 +143,7 @@ fn r4_list_u8_params_bumps_used_counter() {
                 // shows up only if the interpreter fallback fired.
                 // Both are legal per ADR-018 Option B — the CM value
                 // the dispatcher sees is the same content.
-                if !l
-                    .iter()
-                    .all(|e| matches!(e, ComponentValue::U8(_)))
-                {
+                if !l.iter().all(|e| matches!(e, ComponentValue::U8(_))) {
                     return Err(RuntimeError::Unsupported(
                         "expected list<u8> payload".into(),
                     ));

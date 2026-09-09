@@ -124,12 +124,8 @@ fn component_decl_eq(
     uni: &EqUniverse<'_>,
 ) -> bool {
     match (left, right) {
-        (ComponentTypeDecl::CoreType(lt), ComponentTypeDecl::CoreType(rt)) => {
-            core_type_eq(lt, rt)
-        }
-        (ComponentTypeDecl::Type(lt), ComponentTypeDecl::Type(rt)) => {
-            structural_eq(lt, rt, uni)
-        }
+        (ComponentTypeDecl::CoreType(lt), ComponentTypeDecl::CoreType(rt)) => core_type_eq(lt, rt),
+        (ComponentTypeDecl::Type(lt), ComponentTypeDecl::Type(rt)) => structural_eq(lt, rt, uni),
         (
             ComponentTypeDecl::Import { name: ln, ty: lty },
             ComponentTypeDecl::Import { name: rn, ty: rty },
@@ -149,12 +145,8 @@ fn instance_decl_eq(
     uni: &EqUniverse<'_>,
 ) -> bool {
     match (left, right) {
-        (InstanceTypeDecl::CoreType(lt), InstanceTypeDecl::CoreType(rt)) => {
-            core_type_eq(lt, rt)
-        }
-        (InstanceTypeDecl::Type(lt), InstanceTypeDecl::Type(rt)) => {
-            structural_eq(lt, rt, uni)
-        }
+        (InstanceTypeDecl::CoreType(lt), InstanceTypeDecl::CoreType(rt)) => core_type_eq(lt, rt),
+        (InstanceTypeDecl::Type(lt), InstanceTypeDecl::Type(rt)) => structural_eq(lt, rt, uni),
         (InstanceTypeDecl::Alias(la), InstanceTypeDecl::Alias(ra)) => la == ra,
         (
             InstanceTypeDecl::Export { name: ln, ty: lty },
@@ -209,8 +201,8 @@ fn resource_type_eq(left: &ResourceType, right: &ResourceType) -> bool {
 
 fn defvaltype_eq(left: &DefValType, right: &DefValType, uni: &EqUniverse<'_>) -> bool {
     use DefValType::{
-        Borrow, Enum, ErrorContext, FixedLengthList, Flags, Future, List, Map, Option as OptT,
-        Own, Prim, Record, Result as ResT, Stream, Tuple, Variant,
+        Borrow, Enum, ErrorContext, FixedLengthList, Flags, Future, List, Map, Option as OptT, Own,
+        Prim, Record, Result as ResT, Stream, Tuple, Variant,
     };
     match (left, right) {
         (Prim(lp), Prim(rp)) => lp == rp,
@@ -231,18 +223,19 @@ fn defvaltype_eq(left: &DefValType, right: &DefValType, uni: &EqUniverse<'_>) ->
         (List(lt), List(rt)) | (OptT(lt), OptT(rt)) => valtype_eq(lt, rt, uni),
         (Tuple(lt), Tuple(rt)) => {
             lt.len() == rt.len()
-                && lt.iter().zip(rt.iter()).all(|(lv, rv)| valtype_eq(lv, rv, uni))
+                && lt
+                    .iter()
+                    .zip(rt.iter())
+                    .all(|(lv, rv)| valtype_eq(lv, rv, uni))
         }
         (Flags(lf), Flags(rf)) | (Enum(lf), Enum(rf)) => {
             lf.len() == rf.len()
-                && lf.iter()
+                && lf
+                    .iter()
                     .zip(rf.iter())
                     .all(|(la, rb)| label_eq(*la, *rb, uni))
         }
-        (
-            ResT { ok: lo, err: le },
-            ResT { ok: ro, err: re },
-        ) => {
+        (ResT { ok: lo, err: le }, ResT { ok: ro, err: re }) => {
             option_valtype_eq(lo.as_deref(), ro.as_deref(), uni)
                 && option_valtype_eq(le.as_deref(), re.as_deref(), uni)
         }
@@ -256,14 +249,12 @@ fn defvaltype_eq(left: &DefValType, right: &DefValType, uni: &EqUniverse<'_>) ->
         (Stream(lo), Stream(ro)) | (Future(lo), Future(ro)) => {
             option_valtype_eq(lo.as_deref(), ro.as_deref(), uni)
         }
-        (
-            Map { key: lk, val: lv },
-            Map { key: rk, val: rv },
-        ) => valtype_eq(lk, rk, uni) && valtype_eq(lv, rv, uni),
-        (
-            FixedLengthList { elem: le, len: ll },
-            FixedLengthList { elem: re, len: rl },
-        ) => ll == rl && valtype_eq(le, re, uni),
+        (Map { key: lk, val: lv }, Map { key: rk, val: rv }) => {
+            valtype_eq(lk, rk, uni) && valtype_eq(lv, rv, uni)
+        }
+        (FixedLengthList { elem: le, len: ll }, FixedLengthList { elem: re, len: rl }) => {
+            ll == rl && valtype_eq(le, re, uni)
+        }
         (ErrorContext, ErrorContext) => true,
         _ => false,
     }
@@ -285,7 +276,11 @@ fn valtype_eq(left: &ValType, right: &ValType, uni: &EqUniverse<'_>) -> bool {
     }
 }
 
-fn option_valtype_eq(left: Option<&ValType>, right: Option<&ValType>, uni: &EqUniverse<'_>) -> bool {
+fn option_valtype_eq(
+    left: Option<&ValType>,
+    right: Option<&ValType>,
+    uni: &EqUniverse<'_>,
+) -> bool {
     match (left, right) {
         (None, None) => true,
         (Some(lv), Some(rv)) => valtype_eq(lv, rv, uni),

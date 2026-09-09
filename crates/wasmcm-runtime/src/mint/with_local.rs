@@ -18,10 +18,9 @@ use wasmcm_host_api::{engine::HostFuncCallback, FuncHandle, HostEngine, Value};
 use wasmcm_ir::{Component, TypeDef, TypeIdx, ValType};
 
 use crate::{
-    any_shape_needs_memory, component_func_ty_to_core, component_value_to_scalar,
-    marshal, plan, scalar_value_to_component,
-    HostCallbackDispatch, HostCallbackMemory, InstanceResources, LowerCoreSignature,
-    Runtime, RuntimeError, ValShape,
+    any_shape_needs_memory, component_func_ty_to_core, component_value_to_scalar, marshal, plan,
+    scalar_value_to_component, HostCallbackDispatch, HostCallbackMemory, InstanceResources,
+    LowerCoreSignature, Runtime, RuntimeError, ValShape,
 };
 
 impl<E: HostEngine> Runtime<E> {
@@ -115,8 +114,11 @@ impl<E: HostEngine> Runtime<E> {
         // memory-mode-classified result whose flat form exceeds
         // `MAX_FLAT_RESULTS` has been moved off the wire and reported
         // through a trailing `i32` retptr on `core_ty.params`.
-        let local_types_opt: Option<&[Option<TypeDef>]> =
-            if local_types.is_empty() { None } else { Some(local_types) };
+        let local_types_opt: Option<&[Option<TypeDef>]> = if local_types.is_empty() {
+            None
+        } else {
+            Some(local_types)
+        };
         let LowerCoreSignature {
             core_ty,
             param_shapes,
@@ -138,9 +140,8 @@ impl<E: HostEngine> Runtime<E> {
         // signature async trampoline; memory-mode + async is
         // deferred alongside a broader canon-async body walker.
         if let Some(cb_handle) = callback_handle {
-            let needs_memory = any_shape_needs_memory(
-                param_shapes.iter().chain(result_shape.iter()),
-            );
+            let needs_memory =
+                any_shape_needs_memory(param_shapes.iter().chain(result_shape.iter()));
             if needs_memory || params_spilled || results_spilled {
                 return Err(RuntimeError::Unsupported(
                     "canon-lower with opts.callback = Some(_) contains a memory-mode \
@@ -172,19 +173,19 @@ impl<E: HostEngine> Runtime<E> {
         // Delegate to the ext-callback path when a
         // `HostCallbackMemory` is available, otherwise refuse cleanly
         // with a diagnostic naming the offending leaf / spill.
-        let needs_memory = any_shape_needs_memory(
-            param_shapes.iter().chain(result_shape.iter()),
-        );
+        let needs_memory = any_shape_needs_memory(param_shapes.iter().chain(result_shape.iter()));
         if needs_memory || params_spilled || results_spilled {
             let Some(mem_ctx) = memory_ctx else {
                 let offender_desc: String = if params_spilled {
                     "params flat sequence exceeds MAX_FLAT_PARAMS — the \
                      canon-lower spill rule collapses all params into a single \
-                     i32 retptr into guest memory".to_string()
+                     i32 retptr into guest memory"
+                        .to_string()
                 } else if results_spilled {
                     "results flat sequence exceeds MAX_FLAT_RESULTS — the \
                      canon-lower spill rule appends a synthetic i32 retptr to \
-                     params and writes results into guest memory".to_string()
+                     params and writes results into guest memory"
+                        .to_string()
                 } else {
                     let offender = param_shapes
                         .iter()
@@ -332,12 +333,12 @@ impl<E: HostEngine> Runtime<E> {
                         n = args.len(),
                     )));
                 }
-                let l2o_ref: Option<&[Option<TypeIdx>]> =
-                    if local_to_outer_res_captured.is_empty() {
-                        None
-                    } else {
-                        Some(&local_to_outer_res_captured)
-                    };
+                let l2o_ref: Option<&[Option<TypeIdx>]> = if local_to_outer_res_captured.is_empty()
+                {
+                    None
+                } else {
+                    Some(&local_to_outer_res_captured)
+                };
                 // R3-Lower B1.2 (ADR-009 Phase 2) fast path — when
                 // `MarshalPlan::try_build` accepted this trampoline's
                 // signature at mint time, drive the flat wire through
@@ -366,17 +367,15 @@ impl<E: HostEngine> Runtime<E> {
                             resources: &resources_captured,
                             local_to_outer_res: l2o_ref,
                         };
-                        plan::lift_params_via_plan(plan, args, &mut resources_ctx).map_err(
-                            |e| {
-                                wasmcm_host_api::Error::Invalid(alloc::format!(
-                                    "wasmcm canon-lower trampoline: \
+                        plan::lift_params_via_plan(plan, args, &mut resources_ctx).map_err(|e| {
+                            wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline: \
                                      lift_params_via_plan: {e:?}"
-                                ))
-                            },
-                        )?
+                            ))
+                        })?
                     };
-                    let cm_out = (dispatch_captured)(func_idx_in_interface, &cm_args)
-                        .map_err(|e| {
+                    let cm_out =
+                        (dispatch_captured)(func_idx_in_interface, &cm_args).map_err(|e| {
                             wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
                                 alloc::format!(
                                     "wasmcm HostCallback dispatch \
@@ -391,17 +390,14 @@ impl<E: HostEngine> Runtime<E> {
                                 resources: &resources_captured,
                                 local_to_outer_res: l2o_ref,
                             };
-                            let cvs = plan::lower_result_via_plan(
-                                plan,
-                                &cm_out[0],
-                                &mut resources_ctx,
-                            )
-                            .map_err(|e| {
-                                wasmcm_host_api::Error::Invalid(alloc::format!(
-                                    "wasmcm canon-lower trampoline: \
+                            let cvs =
+                                plan::lower_result_via_plan(plan, &cm_out[0], &mut resources_ctx)
+                                    .map_err(|e| {
+                                    wasmcm_host_api::Error::Invalid(alloc::format!(
+                                        "wasmcm canon-lower trampoline: \
                                      lower_result_via_plan: {e:?}"
-                                ))
-                            })?;
+                                    ))
+                                })?;
                             if cvs.len() != result_flat_len {
                                 return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
                                     "wasmcm canon-lower trampoline (plan): lowered result \
@@ -467,14 +463,12 @@ impl<E: HostEngine> Runtime<E> {
                             }
                             ValShape::Aggregate { vt, .. } => {
                                 let slice = &args[off..off + *slot_count];
-                                let core_vals = marshal::from_host_values(slice).map_err(
-                                    |e| {
-                                        wasmcm_host_api::Error::Invalid(alloc::format!(
-                                            "wasmcm canon-lower trampoline: \
+                                let core_vals = marshal::from_host_values(slice).map_err(|e| {
+                                    wasmcm_host_api::Error::Invalid(alloc::format!(
+                                        "wasmcm canon-lower trampoline: \
                                              from_host_values: {e}"
-                                        ))
-                                    },
-                                )?;
+                                    ))
+                                })?;
                                 let mut cursor = 0usize;
                                 let local_ref: Option<&[Option<TypeDef>]> =
                                     if local_types_captured.is_empty() {

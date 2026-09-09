@@ -61,7 +61,10 @@ fn register_host_provider_returns_non_zero_stable_handle() {
 fn attach_host_provider_memory_accepts_stub_context_on_valid_handle() {
     let path = runtime_guest_path();
     if !path.exists() {
-        eprintln!("skipping: runtime-guest.wasm not present at {}", path.display());
+        eprintln!(
+            "skipping: runtime-guest.wasm not present at {}",
+            path.display()
+        );
         return;
     }
     let bytes = std::fs::read(&path).expect("read runtime-guest bytes");
@@ -76,7 +79,8 @@ fn attach_host_provider_memory_accepts_stub_context_on_valid_handle() {
     // provider. So arbitrary sentinel u64s here are fine for a
     // registration-round-trip proof.
     rt.attach_host_provider_memory(
-        h, /*memory_handle=*/ 0x0000_0000_0000_0001,
+        h,
+        /*memory_handle=*/ 0x0000_0000_0000_0001,
         /*realloc_handle=*/ 0x0000_0000_0000_0002,
         /*string_encoding_tag=*/ 0, // utf-8
     )
@@ -93,7 +97,10 @@ fn register_provider_callback_stores_closure_in_shared_registry() {
     // runtime-guest export call.
     let path = runtime_guest_path();
     if !path.exists() {
-        eprintln!("skipping: runtime-guest.wasm not present at {}", path.display());
+        eprintln!(
+            "skipping: runtime-guest.wasm not present at {}",
+            path.display()
+        );
         return;
     }
     let bytes = std::fs::read(&path).expect("read runtime-guest bytes");
@@ -107,8 +114,10 @@ fn register_provider_callback_stores_closure_in_shared_registry() {
     // `has-grant`. Sentinel body values so we can distinguish.
     let list_grants: ProviderCallback = Arc::new(|_args| Ok(vec![0xAA]));
     let has_grant: ProviderCallback = Arc::new(|_args| Ok(vec![0xBB]));
-    rt.register_provider_callback(h, 0, list_grants).expect("register 0");
-    rt.register_provider_callback(h, 1, has_grant).expect("register 1");
+    rt.register_provider_callback(h, 0, list_grants)
+        .expect("register 0");
+    rt.register_provider_callback(h, 1, has_grant)
+        .expect("register 1");
 
     let callbacks = rt.__callbacks();
     assert_eq!(callbacks.len(), 2);
@@ -139,7 +148,10 @@ fn register_provider_callback_stores_closure_in_shared_registry() {
 fn get_instance_core_export_handles_return_non_zero_on_named_exports() {
     let path = runtime_guest_path();
     if !path.exists() {
-        eprintln!("skipping: runtime-guest.wasm not present at {}", path.display());
+        eprintln!(
+            "skipping: runtime-guest.wasm not present at {}",
+            path.display()
+        );
         return;
     }
     let bytes = std::fs::read(&path).expect("read runtime-guest bytes");
@@ -214,7 +226,10 @@ fn get_instance_core_export_handles_return_non_zero_on_named_exports() {
 fn attach_host_provider_memory_rejects_invalid_string_encoding_tag() {
     let path = runtime_guest_path();
     if !path.exists() {
-        eprintln!("skipping: runtime-guest.wasm not present at {}", path.display());
+        eprintln!(
+            "skipping: runtime-guest.wasm not present at {}",
+            path.display()
+        );
         return;
     }
     let bytes = std::fs::read(&path).expect("read runtime-guest bytes");

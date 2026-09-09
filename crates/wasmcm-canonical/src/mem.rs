@@ -63,11 +63,7 @@ pub const UTF16_TAG: u32 = 1u32 << 31;
 ///   malformed byte patterns.
 /// - [`CanonError::TypeMismatch`] if `t` is `String` or
 ///   `ErrorContext` (aggregate / deferred; land in M4 / M6).
-pub fn load_scalar(
-    t: &PrimValType,
-    mem: &[u8],
-    offset: u32,
-) -> Result<ComponentValue, CanonError> {
+pub fn load_scalar(t: &PrimValType, mem: &[u8], offset: u32) -> Result<ComponentValue, CanonError> {
     // Reject the pointer-shaped primitives up front so callers that
     // pass them by mistake see a `TypeMismatch` regardless of whether
     // 8 / 4 bytes happen to be readable at `offset`.
@@ -107,24 +103,12 @@ pub fn load_scalar(
         }
         PrimValType::S8 => Ok(ComponentValue::S8(i8::from_le_bytes([bytes[0]]))),
         PrimValType::U8 => Ok(ComponentValue::U8(bytes[0])),
-        PrimValType::S16 => Ok(ComponentValue::S16(i16::from_le_bytes(
-            fixed::<2>(bytes),
-        ))),
-        PrimValType::U16 => Ok(ComponentValue::U16(u16::from_le_bytes(
-            fixed::<2>(bytes),
-        ))),
-        PrimValType::S32 => Ok(ComponentValue::S32(i32::from_le_bytes(
-            fixed::<4>(bytes),
-        ))),
-        PrimValType::U32 => Ok(ComponentValue::U32(u32::from_le_bytes(
-            fixed::<4>(bytes),
-        ))),
-        PrimValType::S64 => Ok(ComponentValue::S64(i64::from_le_bytes(
-            fixed::<8>(bytes),
-        ))),
-        PrimValType::U64 => Ok(ComponentValue::U64(u64::from_le_bytes(
-            fixed::<8>(bytes),
-        ))),
+        PrimValType::S16 => Ok(ComponentValue::S16(i16::from_le_bytes(fixed::<2>(bytes)))),
+        PrimValType::U16 => Ok(ComponentValue::U16(u16::from_le_bytes(fixed::<2>(bytes)))),
+        PrimValType::S32 => Ok(ComponentValue::S32(i32::from_le_bytes(fixed::<4>(bytes)))),
+        PrimValType::U32 => Ok(ComponentValue::U32(u32::from_le_bytes(fixed::<4>(bytes)))),
+        PrimValType::S64 => Ok(ComponentValue::S64(i64::from_le_bytes(fixed::<8>(bytes)))),
+        PrimValType::U64 => Ok(ComponentValue::U64(u64::from_le_bytes(fixed::<8>(bytes)))),
         PrimValType::F32 => {
             let bits = u32::from_le_bytes(fixed::<4>(bytes));
             // SPEC NOTE: `from_bits` preserves NaN payload; canonical
@@ -161,11 +145,7 @@ pub fn load_scalar(
 ///   [`ComponentValue`] arm in M3 has a scalar layout — but the
 ///   signature returns `Result` for M4 forward-compatibility where
 ///   aggregate arms will start to appear.
-pub fn store_scalar(
-    v: &ComponentValue,
-    mem: &mut [u8],
-    offset: u32,
-) -> Result<(), CanonError> {
+pub fn store_scalar(v: &ComponentValue, mem: &mut [u8], offset: u32) -> Result<(), CanonError> {
     match v {
         ComponentValue::Bool(b) => {
             let slot = write_slice(mem, offset, 1)?;
@@ -382,11 +362,7 @@ where
 ///
 /// [`CanonError::OutOfBounds`] if the load would read past the end of
 /// `mem`.
-pub fn load_flags(
-    labels: &[&str],
-    mem: &[u8],
-    offset: u32,
-) -> Result<ComponentValue, CanonError> {
+pub fn load_flags(labels: &[&str], mem: &[u8], offset: u32) -> Result<ComponentValue, CanonError> {
     #[allow(clippy::cast_possible_truncation)]
     let n = labels.len() as u32;
     let need = crate::layout::size_of_flags(n);
@@ -469,11 +445,7 @@ pub fn store_flags(
 ///   of `mem`.
 /// - [`CanonError::EnumDiscriminantOutOfRange`] if the raw
 ///   discriminant is ≥ `cases.len()`.
-pub fn load_enum(
-    cases: &[&str],
-    mem: &[u8],
-    offset: u32,
-) -> Result<ComponentValue, CanonError> {
+pub fn load_enum(cases: &[&str], mem: &[u8], offset: u32) -> Result<ComponentValue, CanonError> {
     #[allow(clippy::cast_possible_truncation)]
     let n_cases = cases.len() as u32;
     let width = discriminant_size(n_cases);
@@ -655,9 +627,7 @@ where
     F: FnMut(usize, &ComponentValue, &mut [u8], u32) -> Result<(), CanonError>,
 {
     let (case_label, payload) = match value {
-        ComponentValue::Variant {
-            case, payload, ..
-        } => (case.as_str(), payload.as_deref()),
+        ComponentValue::Variant { case, payload, .. } => (case.as_str(), payload.as_deref()),
         other => {
             return Err(CanonError::TypeMismatch {
                 expected: "variant",
@@ -761,8 +731,7 @@ pub fn load_option<F>(
 where
     F: FnMut(&[u8], u32) -> Result<ComponentValue, CanonError>,
 {
-    let cases: [(&str, Option<FieldLayout>); 2] =
-        [("none", None), ("some", Some(some_layout))];
+    let cases: [(&str, Option<FieldLayout>); 2] = [("none", None), ("some", Some(some_layout))];
     let variant = load_variant(&cases, mem, offset, |idx, m, off| {
         if idx == 1 {
             load_some(m, off)
@@ -797,8 +766,7 @@ where
     F: FnMut(&ComponentValue, &mut [u8], u32) -> Result<(), CanonError>,
 {
     let variant = crate::flat::option_to_variant(value)?;
-    let cases: [(&str, Option<FieldLayout>); 2] =
-        [("none", None), ("some", Some(some_layout))];
+    let cases: [(&str, Option<FieldLayout>); 2] = [("none", None), ("some", Some(some_layout))];
     store_variant(&cases, &variant, mem, offset, |_idx, v, m, o| {
         store_some(v, m, o)
     })
@@ -825,8 +793,7 @@ where
     F: FnMut(&[u8], u32) -> Result<ComponentValue, CanonError>,
     G: FnMut(&[u8], u32) -> Result<ComponentValue, CanonError>,
 {
-    let cases: [(&str, Option<FieldLayout>); 2] =
-        [("ok", ok_layout), ("err", err_layout)];
+    let cases: [(&str, Option<FieldLayout>); 2] = [("ok", ok_layout), ("err", err_layout)];
     let variant = load_variant(&cases, mem, offset, |idx, m, off| {
         if idx == 0 {
             load_ok(m, off)
@@ -859,8 +826,7 @@ where
     G: FnMut(&ComponentValue, &mut [u8], u32) -> Result<(), CanonError>,
 {
     let variant = crate::flat::result_to_variant(value)?;
-    let cases: [(&str, Option<FieldLayout>); 2] =
-        [("ok", ok_layout), ("err", err_layout)];
+    let cases: [(&str, Option<FieldLayout>); 2] = [("ok", ok_layout), ("err", err_layout)];
     store_variant(&cases, &variant, mem, offset, |idx, v, m, o| {
         if idx == 0 {
             store_ok(v, m, o)
@@ -869,7 +835,6 @@ where
         }
     })
 }
-
 
 // ---------------------------------------------------------------------
 // Resource-handle load / store.
@@ -902,11 +867,7 @@ pub fn load_own(mem: &[u8], offset: u32) -> Result<ComponentValue, CanonError> {
 ///   [`ComponentValue::Own`].
 /// - [`CanonError::OutOfBounds`] if the store would write past the end
 ///   of `mem`.
-pub fn store_own(
-    value: &ComponentValue,
-    mem: &mut [u8],
-    offset: u32,
-) -> Result<(), CanonError> {
+pub fn store_own(value: &ComponentValue, mem: &mut [u8], offset: u32) -> Result<(), CanonError> {
     let ComponentValue::Own(h) = value else {
         return Err(CanonError::TypeMismatch {
             expected: "own",
@@ -937,11 +898,7 @@ pub fn load_borrow(mem: &[u8], offset: u32) -> Result<ComponentValue, CanonError
 ///   [`ComponentValue::Borrow`].
 /// - [`CanonError::OutOfBounds`] if the store would write past the end
 ///   of `mem`.
-pub fn store_borrow(
-    value: &ComponentValue,
-    mem: &mut [u8],
-    offset: u32,
-) -> Result<(), CanonError> {
+pub fn store_borrow(value: &ComponentValue, mem: &mut [u8], offset: u32) -> Result<(), CanonError> {
     let ComponentValue::Borrow(h) = value else {
         return Err(CanonError::TypeMismatch {
             expected: "borrow",
@@ -1144,12 +1101,10 @@ fn resolve_tagged_code_units(
             } else {
                 // UTF-16 branch: strip tag, then 2 bytes per code unit.
                 let code_units = tagged ^ UTF16_TAG;
-                let byte_len = code_units
-                    .checked_mul(2)
-                    .ok_or(CanonError::TypeMismatch {
-                        expected: "utf-16 length fits in u32",
-                        found: "overflow",
-                    })?;
+                let byte_len = code_units.checked_mul(2).ok_or(CanonError::TypeMismatch {
+                    expected: "utf-16 length fits in u32",
+                    found: "overflow",
+                })?;
                 Ok((byte_len, StringEncoding::Utf16))
             }
         }
@@ -1178,9 +1133,8 @@ fn decode_bytes(bytes: &[u8], encoding: StringEncoding) -> Result<String, CanonE
                 .collect();
             let mut out = String::with_capacity(units.len());
             for r in core::char::decode_utf16(units) {
-                let c = r.map_err(|e| {
-                    CanonError::InvalidChar(u32::from(e.unpaired_surrogate()))
-                })?;
+                let c =
+                    r.map_err(|e| CanonError::InvalidChar(u32::from(e.unpaired_surrogate())))?;
                 out.push(c);
             }
             Ok(out)
@@ -1203,10 +1157,7 @@ fn decode_bytes(bytes: &[u8], encoding: StringEncoding) -> Result<String, CanonE
 
 /// Encode a `&str` into (payload bytes, tagged code-units word) for
 /// the target encoding.
-fn encode_string(
-    s: &str,
-    encoding: StringEncoding,
-) -> Result<(Vec<u8>, u32), CanonError> {
+fn encode_string(s: &str, encoding: StringEncoding) -> Result<(Vec<u8>, u32), CanonError> {
     match encoding {
         StringEncoding::Utf8 => {
             let bytes = s.as_bytes();
@@ -1442,20 +1393,16 @@ fn read_slice(mem: &[u8], offset: u32, need: u32) -> Result<&[u8], CanonError> {
 /// Write-side counterpart to [`read_slice`]. Same alignment contract:
 /// the caller `debug_assert!`s natural alignment at the typed store
 /// layer; this helper only bounds-checks.
-fn write_slice(
-    mem: &mut [u8],
-    offset: u32,
-    need: u32,
-) -> Result<&mut [u8], CanonError> {
+fn write_slice(mem: &mut [u8], offset: u32, need: u32) -> Result<&mut [u8], CanonError> {
     let start = usize_from(offset);
-    let end = start.checked_add(usize_from(need)).ok_or_else(|| {
-        CanonError::OutOfBounds {
+    let end = start
+        .checked_add(usize_from(need))
+        .ok_or_else(|| CanonError::OutOfBounds {
             offset,
             need,
             #[allow(clippy::cast_possible_truncation)]
             have: mem.len().min(u32::MAX as usize) as u32,
-        }
-    })?;
+        })?;
     let have_u32 = {
         #[allow(clippy::cast_possible_truncation)]
         let h = mem.len().min(u32::MAX as usize) as u32;

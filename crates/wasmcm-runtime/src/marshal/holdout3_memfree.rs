@@ -23,12 +23,12 @@ use wasmcm_ir::{Component, DefValType, PrimValType, TypeDef, ValType, VariantCas
 
 use crate::RuntimeError;
 
-use super::guards::{
-    depth_error, recursion_error, resolve_local_or_outer, FLATTEN_RECURSION_DEPTH_CAP,
-    RefScope, RefVisited,
-};
 #[cfg(feature = "runtime-guest-diag-recursion")]
 use super::guards::recursion_error_diag;
+use super::guards::{
+    depth_error, recursion_error, resolve_local_or_outer, RefScope, RefVisited,
+    FLATTEN_RECURSION_DEPTH_CAP,
+};
 use super::layout_local::{
     def_kind_str, label_of, resolve_resource_id_local, variant_case_flats_local,
 };
@@ -260,9 +260,7 @@ pub(super) fn flatten_vt_local_guarded(
             let local_hit = local_types
                 .and_then(|lts| lts.get(idx.0 as usize))
                 .and_then(Option::as_ref);
-            if local_hit.is_none()
-                && crate::resolve_resource_slot(component, *idx).is_some()
-            {
+            if local_hit.is_none() && crate::resolve_resource_slot(component, *idx).is_some() {
                 return Ok(vec![CoreFlatType::I32]);
             }
             let scope = if local_hit.is_some() {
@@ -320,8 +318,7 @@ pub(super) fn flatten_def_local_guarded(
     visited: &mut RefVisited,
 ) -> Result<Vec<CoreFlatType>, RuntimeError> {
     use wasmcm_canonical::{
-        flatten_enum, flatten_flags, flatten_list, flatten_record, flatten_tuple,
-        flatten_variant,
+        flatten_enum, flatten_flags, flatten_list, flatten_record, flatten_tuple, flatten_variant,
     };
     if visited.len() > FLATTEN_RECURSION_DEPTH_CAP {
         return Err(depth_error());
@@ -331,14 +328,24 @@ pub(super) fn flatten_def_local_guarded(
         DefValType::Record(fields) => {
             let mut flats: Vec<Vec<CoreFlatType>> = Vec::with_capacity(fields.len());
             for f in fields {
-                flats.push(flatten_vt_local_guarded(component, local_types, &f.ty, visited)?);
+                flats.push(flatten_vt_local_guarded(
+                    component,
+                    local_types,
+                    &f.ty,
+                    visited,
+                )?);
             }
             Ok(flatten_record(flats.iter().map(Vec::as_slice)))
         }
         DefValType::Tuple(elements) => {
             let mut flats: Vec<Vec<CoreFlatType>> = Vec::with_capacity(elements.len());
             for e in elements {
-                flats.push(flatten_vt_local_guarded(component, local_types, e, visited)?);
+                flats.push(flatten_vt_local_guarded(
+                    component,
+                    local_types,
+                    e,
+                    visited,
+                )?);
             }
             Ok(flatten_tuple(flats.iter().map(Vec::as_slice)))
         }
@@ -348,8 +355,7 @@ pub(super) fn flatten_def_local_guarded(
         DefValType::Enum(cases) => Ok(flatten_enum(cases.len() as u32)),
         DefValType::List(_) => Ok(flatten_list()),
         DefValType::Variant(cases) => {
-            let mut case_flats: Vec<Option<Vec<CoreFlatType>>> =
-                Vec::with_capacity(cases.len());
+            let mut case_flats: Vec<Option<Vec<CoreFlatType>>> = Vec::with_capacity(cases.len());
             for c in cases {
                 match &c.ty {
                     None => case_flats.push(None),
@@ -375,14 +381,23 @@ pub(super) fn flatten_def_local_guarded(
         DefValType::Result { ok, err } => {
             let ok_flat = match ok {
                 None => None,
-                Some(v) => Some(flatten_vt_local_guarded(component, local_types, v, visited)?),
+                Some(v) => Some(flatten_vt_local_guarded(
+                    component,
+                    local_types,
+                    v,
+                    visited,
+                )?),
             };
             let err_flat = match err {
                 None => None,
-                Some(v) => Some(flatten_vt_local_guarded(component, local_types, v, visited)?),
+                Some(v) => Some(flatten_vt_local_guarded(
+                    component,
+                    local_types,
+                    v,
+                    visited,
+                )?),
             };
-            let borrowed: [Option<&[CoreFlatType]>; 2] =
-                [ok_flat.as_deref(), err_flat.as_deref()];
+            let borrowed: [Option<&[CoreFlatType]>; 2] = [ok_flat.as_deref(), err_flat.as_deref()];
             Ok(flatten_variant(&borrowed))
         }
         DefValType::Own(_) | DefValType::Borrow(_) => Ok(vec![CoreFlatType::I32]),
@@ -568,10 +583,8 @@ pub(crate) fn lift_flat_component_value_memfree(
                 None => None,
                 Some(v) => Some(flatten_vt_local(component, local_types, v)?),
             };
-            let cases_for_lift: [(&str, Option<&[CoreFlatType]>); 2] = [
-                ("ok", ok_flat.as_deref()),
-                ("err", err_flat.as_deref()),
-            ];
+            let cases_for_lift: [(&str, Option<&[CoreFlatType]>); 2] =
+                [("ok", ok_flat.as_deref()), ("err", err_flat.as_deref())];
             let smuggled: core::cell::RefCell<Option<RuntimeError>> =
                 core::cell::RefCell::new(None);
             let mut sub_cursor = 0usize;
@@ -663,16 +676,14 @@ pub(super) fn lift_flat_variant_memfree(
         .iter()
         .map(|c| label_of(component, c.name).map(ToString::to_string))
         .collect::<Result<_, _>>()?;
-    let borrowed: Vec<Option<&[CoreFlatType]>> =
-        case_flats.iter().map(|o| o.as_deref()).collect();
+    let borrowed: Vec<Option<&[CoreFlatType]>> = case_flats.iter().map(|o| o.as_deref()).collect();
     let cases_for_lift: Vec<(&str, Option<&[CoreFlatType]>)> = labels
         .iter()
         .zip(borrowed.iter())
         .map(|(l, f)| (l.as_str(), *f))
         .collect();
 
-    let smuggled: core::cell::RefCell<Option<RuntimeError>> =
-        core::cell::RefCell::new(None);
+    let smuggled: core::cell::RefCell<Option<RuntimeError>> = core::cell::RefCell::new(None);
     let mut sub_cursor = 0usize;
     let out = wasmcm_canonical::flat_lift_variant(
         &cases_for_lift,
@@ -827,10 +838,8 @@ pub(crate) fn lower_flat_component_value_memfree(
         DefValType::Option(inner) => {
             let some_flat = flatten_vt_local(component, local_types, inner)?;
             let mut sub_err: Option<RuntimeError> = None;
-            let out = wasmcm_canonical::flat_lower_option(
-                &some_flat,
-                value,
-                |pv| match lower_flat_component_value_memfree(
+            let out = wasmcm_canonical::flat_lower_option(&some_flat, value, |pv| {
+                match lower_flat_component_value_memfree(
                     component,
                     local_types,
                     inner,
@@ -845,8 +854,8 @@ pub(crate) fn lower_flat_component_value_memfree(
                             found: "runtime error smuggled",
                         })
                     }
-                },
-            );
+                }
+            });
             if let Some(e) = sub_err {
                 return Err(e);
             }
@@ -865,10 +874,8 @@ pub(crate) fn lower_flat_component_value_memfree(
             let cases_for_lower: [(&str, Option<&[CoreFlatType]>); 2] =
                 [("ok", ok_flat.as_deref()), ("err", err_flat.as_deref())];
             let mut sub_err: Option<RuntimeError> = None;
-            let out = wasmcm_canonical::flat_lower_variant(
-                &cases_for_lower,
-                &variant,
-                |case_idx, pv| {
+            let out =
+                wasmcm_canonical::flat_lower_variant(&cases_for_lower, &variant, |case_idx, pv| {
                     let payload_ty = if case_idx == 0 {
                         ok.as_deref().ok_or(CanonError::TypeMismatch {
                             expected: "result ok payload declared",
@@ -896,8 +903,7 @@ pub(crate) fn lower_flat_component_value_memfree(
                             })
                         }
                     }
-                },
-            );
+                });
             if let Some(e) = sub_err {
                 return Err(e);
             }
@@ -944,8 +950,7 @@ pub(super) fn lower_flat_variant_memfree(
         .iter()
         .map(|c| label_of(component, c.name).map(ToString::to_string))
         .collect::<Result<_, _>>()?;
-    let borrowed: Vec<Option<&[CoreFlatType]>> =
-        case_flats.iter().map(|o| o.as_deref()).collect();
+    let borrowed: Vec<Option<&[CoreFlatType]>> = case_flats.iter().map(|o| o.as_deref()).collect();
     let cases_for_lower: Vec<(&str, Option<&[CoreFlatType]>)> = labels
         .iter()
         .zip(borrowed.iter())
@@ -953,35 +958,25 @@ pub(super) fn lower_flat_variant_memfree(
         .collect();
 
     let mut sub_err: Option<RuntimeError> = None;
-    let out = wasmcm_canonical::flat_lower_variant(
-        &cases_for_lower,
-        value,
-        |case_idx, pv| {
-            let payload_ty = cases[case_idx]
-                .ty
-                .as_ref()
-                .expect("callback only fires when case has payload");
-            match lower_flat_component_value_memfree(
-                component,
-                local_types,
-                payload_ty,
-                pv,
-                resources,
-            ) {
-                Ok(v) => Ok(v),
-                Err(e) => {
-                    sub_err = Some(e);
-                    Err(CanonError::TypeMismatch {
-                        expected: "runtime error smuggled",
-                        found: "runtime error smuggled",
-                    })
-                }
+    let out = wasmcm_canonical::flat_lower_variant(&cases_for_lower, value, |case_idx, pv| {
+        let payload_ty = cases[case_idx]
+            .ty
+            .as_ref()
+            .expect("callback only fires when case has payload");
+        match lower_flat_component_value_memfree(component, local_types, payload_ty, pv, resources)
+        {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                sub_err = Some(e);
+                Err(CanonError::TypeMismatch {
+                    expected: "runtime error smuggled",
+                    found: "runtime error smuggled",
+                })
             }
-        },
-    );
+        }
+    });
     if let Some(e) = sub_err {
         return Err(e);
     }
     Ok(out?)
 }
-

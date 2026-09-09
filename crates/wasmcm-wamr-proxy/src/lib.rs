@@ -214,8 +214,18 @@ pub fn inject_wamr_proxies(bytes: &[u8]) -> Result<Vec<u8>, InjectError> {
     };
     for target in &scan.funcref_table_targets {
         push(ProxyKind::Grow, GROW_PREFIX, target, &mut next_func_idx);
-        push(ProxyKind::SetFuncref, SET_PREFIX, target, &mut next_func_idx);
-        push(ProxyKind::GrowAt, GROW_AT_PREFIX, target, &mut next_func_idx);
+        push(
+            ProxyKind::SetFuncref,
+            SET_PREFIX,
+            target,
+            &mut next_func_idx,
+        );
+        push(
+            ProxyKind::GrowAt,
+            GROW_AT_PREFIX,
+            target,
+            &mut next_func_idx,
+        );
         push(ProxyKind::SetAt, SET_AT_PREFIX, target, &mut next_func_idx);
     }
     for target in &scan.externref_table_targets {
@@ -312,7 +322,11 @@ fn scan_module(bytes: &[u8]) -> Result<ScanResult, InjectError> {
                 for ty in reader.into_iter_err_on_gc_types() {
                     let ft = ty?;
                     types.push(FuncSig {
-                        params: ft.params().iter().map(convert_valtype).collect::<Result<_, _>>()?,
+                        params: ft
+                            .params()
+                            .iter()
+                            .map(convert_valtype)
+                            .collect::<Result<_, _>>()?,
                         results: ft
                             .results()
                             .iter()
@@ -523,11 +537,7 @@ fn set_externref_val_sig() -> FuncSig {
     }
 }
 
-fn rewrite(
-    bytes: &[u8],
-    scan: &ScanResult,
-    proxies: &[ProxyFunc],
-) -> Result<Vec<u8>, InjectError> {
+fn rewrite(bytes: &[u8], scan: &ScanResult, proxies: &[ProxyFunc]) -> Result<Vec<u8>, InjectError> {
     // Grow-family proxies (both `_grow` and `_grow_at_`) share the
     // `(i32, i32) -> i32` signature; set-family share `(i32, i32) -> ()`.
     // Externref proxies use the single-i32 signatures.  Reuse
@@ -537,10 +547,8 @@ fn rewrite(
     let set_type_idx = find_or_append(&mut extended_types, set_sig());
     let grow_externref_type_idx = find_or_append(&mut extended_types, grow_externref_sig());
     let set_externref_type_idx = find_or_append(&mut extended_types, set_externref_sig());
-    let grow_externref_val_type_idx =
-        find_or_append(&mut extended_types, grow_externref_val_sig());
-    let set_externref_val_type_idx =
-        find_or_append(&mut extended_types, set_externref_val_sig());
+    let grow_externref_val_type_idx = find_or_append(&mut extended_types, grow_externref_val_sig());
+    let set_externref_val_type_idx = find_or_append(&mut extended_types, set_externref_val_sig());
     let type_for = |kind: ProxyKind| match kind {
         ProxyKind::Grow | ProxyKind::GrowAt => grow_type_idx,
         ProxyKind::SetFuncref | ProxyKind::SetAt => set_type_idx,
@@ -679,7 +687,9 @@ fn rewrite(
     }
     // Start (verbatim).
     if let Some(func) = start_func {
-        module.section(&wasm_encoder::StartSection { function_index: func });
+        module.section(&wasm_encoder::StartSection {
+            function_index: func,
+        });
     }
     // Element (verbatim).
     if let Some(range) = element_range {
@@ -763,9 +773,7 @@ fn build_proxy_body(p: &ProxyFunc) -> Function {
         ProxyKind::Grow | ProxyKind::SetFuncref => build_null_or_table_get_body(p),
         ProxyKind::GrowAt | ProxyKind::SetAt => build_same_table_get_body(p),
         ProxyKind::GrowExternref | ProxyKind::SetExternref => build_externref_null_body(p),
-        ProxyKind::GrowExternrefVal | ProxyKind::SetExternrefVal => {
-            build_externref_val_body(p)
-        }
+        ProxyKind::GrowExternrefVal | ProxyKind::SetExternrefVal => build_externref_val_body(p),
     }
 }
 
@@ -923,9 +931,9 @@ fn build_externref_val_body(p: &ProxyFunc) -> Function {
             f.instruction(&Instruction::LocalGet(1));
             f.instruction(&Instruction::TableSet(p.table_idx));
         }
-        _ => unreachable!(
-            "build_externref_val_body only handles GrowExternrefVal / SetExternrefVal"
-        ),
+        _ => {
+            unreachable!("build_externref_val_body only handles GrowExternrefVal / SetExternrefVal")
+        }
     }
 
     f.instruction(&Instruction::End);
@@ -951,7 +959,9 @@ mod tests {
               (func (export "answer") (result i32) i32.const 42))"#,
         );
         let out = inject_wamr_proxies(&bytes).expect("inject");
-        wasmparser::Validator::new().validate_all(&out).expect("validate");
+        wasmparser::Validator::new()
+            .validate_all(&out)
+            .expect("validate");
     }
 
     #[test]
@@ -963,7 +973,9 @@ mod tests {
               (elem (i32.const 0) $answer))"#,
         );
         let out = inject_wamr_proxies(&bytes).expect("inject");
-        wasmparser::Validator::new().validate_all(&out).expect("validate");
+        wasmparser::Validator::new()
+            .validate_all(&out)
+            .expect("validate");
 
         // All four ADR-016 proxies (grow, set, grow_at, set_at) should
         // land — grow_at + set_at added post-a77088c for non-null
@@ -1017,7 +1029,9 @@ mod tests {
               (table (export "t") 1 externref))"#,
         );
         let out = inject_wamr_proxies(&bytes).expect("inject");
-        wasmparser::Validator::new().validate_all(&out).expect("validate");
+        wasmparser::Validator::new()
+            .validate_all(&out)
+            .expect("validate");
         // Externref tables get four proxies: null-init pair
         // (grow_externref, set_externref) + val pair
         // (grow_externref_val, set_externref_val).  Funcref

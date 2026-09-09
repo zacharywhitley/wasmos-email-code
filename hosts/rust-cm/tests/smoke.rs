@@ -55,8 +55,7 @@ fn compile_instantiate_call_answer_via_host_trait() {
     "#;
     let bytes = wat::parse_bytes(wat).unwrap().into_owned();
 
-    let module = <CoreEngineHostView as ce::Host>::compile(&mut view, bytes)
-        .expect("compile");
+    let module = <CoreEngineHostView as ce::Host>::compile(&mut view, bytes).expect("compile");
     let instance = <CoreEngineHostView as ce::Host>::instantiate(&mut view, module, vec![])
         .expect("instantiate");
     let func = <CoreEngineHostView as ce::Host>::instance_export_func(
@@ -66,8 +65,7 @@ fn compile_instantiate_call_answer_via_host_trait() {
     )
     .expect("instance_export_func")
     .expect("export present");
-    let results = <CoreEngineHostView as ce::Host>::call(&mut view, func, vec![])
-        .expect("call");
+    let results = <CoreEngineHostView as ce::Host>::call(&mut view, func, vec![]).expect("call");
     assert_eq!(results.len(), 1);
     match &results[0] {
         ce::CoreValue::I32(v) => assert_eq!(*v, 42),

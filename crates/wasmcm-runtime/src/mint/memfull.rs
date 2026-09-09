@@ -16,9 +16,8 @@ use wasmcm_host_api::{FuncHandle, HostEngine, Value};
 use wasmcm_ir::{Component, TypeDef, TypeIdx, ValType};
 
 use crate::{
-    component_value_to_scalar, marshal, plan, scalar_value_to_component,
-    HostCallbackDispatch, HostCallbackMemory, InstanceResources, Runtime, RuntimeError,
-    ValShape,
+    component_value_to_scalar, marshal, plan, scalar_value_to_component, HostCallbackDispatch,
+    HostCallbackMemory, InstanceResources, Runtime, RuntimeError, ValShape,
 };
 
 impl<E: HostEngine> Runtime<E> {
@@ -86,10 +85,8 @@ impl<E: HostEngine> Runtime<E> {
             let mut offsets = Vec::with_capacity(param_types.len());
             let mut cursor: u32 = 0;
             for vt in param_types.iter() {
-                let field_align =
-                    marshal::align_of_vt_local(component, local_types_opt, vt)?;
-                let field_size =
-                    marshal::size_of_vt_local(component, local_types_opt, vt)?;
+                let field_align = marshal::align_of_vt_local(component, local_types_opt, vt)?;
+                let field_size = marshal::size_of_vt_local(component, local_types_opt, vt)?;
                 cursor = wasmcm_canonical::align_up(cursor, field_align);
                 offsets.push(cursor);
                 cursor = cursor.saturating_add(field_size);
@@ -111,11 +108,8 @@ impl<E: HostEngine> Runtime<E> {
         // CM-level params (Flat) OR a single `i32` params-retptr
         // (Spill), plus (when results spill) one trailing `i32`
         // results-retptr. Canonical-ABI §Flattening.
-        let expected_arg_count: usize = if params_spilled {
-            1
-        } else {
-            sum_param_flat
-        } + usize::from(results_spilled);
+        let expected_arg_count: usize =
+            if params_spilled { 1 } else { sum_param_flat } + usize::from(results_spilled);
         // On the return side, the wire receives the full flat form
         // of the result — unless results spilled, in which case the
         // return list is empty (results have been written into guest
@@ -248,12 +242,12 @@ impl<E: HostEngine> Runtime<E> {
                         n = args.len(),
                     )));
                 }
-                let l2o_ref: Option<&[Option<TypeIdx>]> =
-                    if local_to_outer_res_captured.is_empty() {
-                        None
-                    } else {
-                        Some(&local_to_outer_res_captured)
-                    };
+                let l2o_ref: Option<&[Option<TypeIdx>]> = if local_to_outer_res_captured.is_empty()
+                {
+                    None
+                } else {
+                    Some(&local_to_outer_res_captured)
+                };
                 let memory = mem_ctx_captured.memory;
                 let realloc = mem_ctx_captured.realloc;
                 let encoding = mem_ctx_captured.string_encoding;
@@ -279,7 +273,8 @@ impl<E: HostEngine> Runtime<E> {
                     Option<u32>,
                 ) = if params_spilled {
                     let params_ptr = match args[0] {
-                        Value::I32(p) => {
+                        Value::I32(p) =>
+                        {
                             #[allow(clippy::cast_sign_loss)]
                             (p as u32)
                         }
@@ -292,7 +287,8 @@ impl<E: HostEngine> Runtime<E> {
                     };
                     let res_ptr = if results_spilled {
                         match args[1] {
-                            Value::I32(p) => {
+                            Value::I32(p) =>
+                            {
                                 #[allow(clippy::cast_sign_loss)]
                                 Some(p as u32)
                             }
@@ -310,7 +306,8 @@ impl<E: HostEngine> Runtime<E> {
                 } else if results_spilled {
                     let last = args.len() - 1;
                     let ptr = match args[last] {
-                        Value::I32(p) => {
+                        Value::I32(p) =>
+                        {
                             #[allow(clippy::cast_sign_loss)]
                             (p as u32)
                         }
@@ -354,15 +351,16 @@ impl<E: HostEngine> Runtime<E> {
                     let mut out: Vec<ComponentValue> =
                         Vec::with_capacity(param_types_captured.len());
                     for (i, vt) in param_types_captured.iter().enumerate() {
-                        let field_off = retptr
-                            .checked_add(param_offsets_captured[i])
-                            .ok_or_else(|| {
-                                wasmcm_host_api::Error::Invalid(alloc::format!(
-                                    "wasmcm canon-lower trampoline (memfull): params \
+                        let field_off =
+                            retptr
+                                .checked_add(param_offsets_captured[i])
+                                .ok_or_else(|| {
+                                    wasmcm_host_api::Error::Invalid(alloc::format!(
+                                        "wasmcm canon-lower trampoline (memfull): params \
                                      retptr={retptr:#x} + field offset={} overflows u32",
-                                    param_offsets_captured[i],
-                                ))
-                            })?;
+                                        param_offsets_captured[i],
+                                    ))
+                                })?;
                         let v = marshal::load_value_at_dyn(
                             engine_dyn,
                             &component_captured,
@@ -436,8 +434,9 @@ impl<E: HostEngine> Runtime<E> {
                     let mut out: Vec<ComponentValue> =
                         Vec::with_capacity(param_shapes_captured.len());
                     let mut off = 0usize;
-                    for (shape, slot_count) in
-                        param_shapes_captured.iter().zip(param_flat_lens_captured.iter())
+                    for (shape, slot_count) in param_shapes_captured
+                        .iter()
+                        .zip(param_flat_lens_captured.iter())
                     {
                         match shape {
                             ValShape::Scalar(k) => {
@@ -448,14 +447,12 @@ impl<E: HostEngine> Runtime<E> {
                             }
                             ValShape::Aggregate { vt, .. } => {
                                 let slice = &param_args[off..off + *slot_count];
-                                let core_vals = marshal::from_host_values(slice).map_err(
-                                    |e| {
-                                        wasmcm_host_api::Error::Invalid(alloc::format!(
-                                            "wasmcm canon-lower trampoline: \
+                                let core_vals = marshal::from_host_values(slice).map_err(|e| {
+                                    wasmcm_host_api::Error::Invalid(alloc::format!(
+                                        "wasmcm canon-lower trampoline: \
                                              from_host_values: {e}"
-                                        ))
-                                    },
-                                )?;
+                                    ))
+                                })?;
                                 let mut cursor = 0usize;
                                 let v = marshal::lift_flat_component_value_memfree(
                                     &component_captured,
@@ -475,14 +472,12 @@ impl<E: HostEngine> Runtime<E> {
                             }
                             ValShape::MemoryMode { vt, .. } => {
                                 let slice = &param_args[off..off + *slot_count];
-                                let core_vals = marshal::from_host_values(slice).map_err(
-                                    |e| {
-                                        wasmcm_host_api::Error::Invalid(alloc::format!(
-                                            "wasmcm canon-lower trampoline: \
+                                let core_vals = marshal::from_host_values(slice).map_err(|e| {
+                                    wasmcm_host_api::Error::Invalid(alloc::format!(
+                                        "wasmcm canon-lower trampoline: \
                                              from_host_values (memfull): {e}"
-                                        ))
-                                    },
-                                )?;
+                                    ))
+                                })?;
                                 let mut cursor = 0usize;
                                 let v = marshal::lift_flat_component_value_memfull(
                                     engine_dyn,
@@ -508,14 +503,12 @@ impl<E: HostEngine> Runtime<E> {
                     }
                     out
                 };
-                let cm_out = (dispatch_captured)(func_idx_in_interface, &cm_args).map_err(
-                    |e| wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!(
-                            "wasmcm HostCallback dispatch (memfull, func_idx={func_idx_in_interface}) \
+                let cm_out = (dispatch_captured)(func_idx_in_interface, &cm_args).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "wasmcm HostCallback dispatch (memfull, func_idx={func_idx_in_interface}) \
                              trapped: {e}",
-                        ),
-                    )),
-                )?;
+                    )))
+                })?;
                 // Results-spill path (retptr protocol): write the CM
                 // result into guest memory at the retptr we carved
                 // off `args` above, then return an empty flat vector
@@ -532,7 +525,8 @@ impl<E: HostEngine> Runtime<E> {
                                     return Err(wasmcm_host_api::Error::Invalid(
                                         "wasmcm canon-lower trampoline (memfull): \
                                          results_spilled=true but result_shape is Scalar — \
-                                         internal invariant violation".into(),
+                                         internal invariant violation"
+                                            .into(),
                                     ));
                                 }
                                 ValShape::Aggregate { vt, .. }
@@ -544,7 +538,8 @@ impl<E: HostEngine> Runtime<E> {
                             return Err(wasmcm_host_api::Error::Invalid(
                                 "wasmcm canon-lower trampoline (memfull): \
                                  results_spilled=true but result_shape is None — \
-                                 internal invariant violation".into(),
+                                 internal invariant violation"
+                                    .into(),
                             ));
                         }
                         (Some(_), n) => {
@@ -634,11 +629,7 @@ impl<E: HostEngine> Runtime<E> {
                                     mcx,
                                 )
                             } else {
-                                plan::lower_result_via_plan(
-                                    plan,
-                                    &cm_out[0],
-                                    &mut resources_ctx,
-                                )
+                                plan::lower_result_via_plan(plan, &cm_out[0], &mut resources_ctx)
                             };
                             let cvs = lower_res.map_err(|e| {
                                 wasmcm_host_api::Error::Invalid(alloc::format!(

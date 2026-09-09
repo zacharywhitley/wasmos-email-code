@@ -71,10 +71,17 @@ impl HostCallCtxImpl for StubCtx {
         // reads (store_id, handle_id) verbatim.
         let store_id = 0xCAFEu64;
         s.reps.insert((store_id, handle_id), rep);
-        Ok(Value::Resource { store_id, handle_id })
+        Ok(Value::Resource {
+            store_id,
+            handle_id,
+        })
     }
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
-        let Value::Resource { store_id, handle_id } = value else {
+        let Value::Resource {
+            store_id,
+            handle_id,
+        } = value
+        else {
             return Err(RuntimeError::msg(format!(
                 "stub resource_rep: expected Value::Resource, got {value:?}"
             )));
@@ -110,7 +117,9 @@ fn ctx_of(shared: &SharedStubCtxState) -> HostCallContext<'static> {
 /// shape must go through the same `new_host_resource` path the return
 /// values use so the reps stay consistent.
 fn mint_resource(shared: &SharedStubCtxState, rep: u32) -> Value {
-    let mut ctx = StubCtx { shared: shared.clone() };
+    let mut ctx = StubCtx {
+        shared: shared.clone(),
+    };
     ctx.new_host_resource("wasmcm:host/component-runtime", "component", rep)
         .expect("mint")
 }
@@ -138,7 +147,12 @@ struct FakeHost {
 
 impl FakeHost {
     fn new() -> Self {
-        Self { state: Mutex::new(FakeHostState { next_rep: 100, ..Default::default() }) }
+        Self {
+            state: Mutex::new(FakeHostState {
+                next_rep: 100,
+                ..Default::default()
+            }),
+        }
     }
     fn alloc(&self) -> u32 {
         let mut s = self.state.lock().unwrap();
@@ -226,7 +240,10 @@ async fn compile_returns_resource_component_carrying_the_rep() {
     // component handle. rep should be 100 (FakeHost's first alloc).
     assert_eq!(out.len(), 1);
     let (store_id, handle_id) = match &out[0] {
-        Value::Resource { store_id, handle_id } => (*store_id, *handle_id),
+        Value::Resource {
+            store_id,
+            handle_id,
+        } => (*store_id, *handle_id),
         other => panic!("expected Value::Resource, got {other:?}"),
     };
     let rep = shared.inner.lock().unwrap().reps[&(store_id, handle_id)];
@@ -247,7 +264,11 @@ async fn compile_error_bridges_via_from_wasmcm_error() {
 
     let mut ctx = ctx_of(&shared);
     let err = handler
-        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(Vec::<u8>::new()))])
+        .call(
+            &mut ctx,
+            "compile",
+            vec![Value::Bytes(Bytes::from(Vec::<u8>::new()))],
+        )
         .await
         .expect_err("empty bytes → Malformed");
     let msg = err.to_string();
@@ -272,7 +293,11 @@ async fn instantiate_round_trips_component_handle_and_capabilities() {
     // 1. compile something so the handler has a known rep.
     let mut ctx = ctx_of(&shared);
     let compile_out = handler
-        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![1u8]))])
+        .call(
+            &mut ctx,
+            "compile",
+            vec![Value::Bytes(Bytes::from(vec![1u8]))],
+        )
         .await
         .expect("compile");
     let c_handle = compile_out[0].clone();
@@ -295,7 +320,10 @@ async fn instantiate_round_trips_component_handle_and_capabilities() {
         .await
         .expect("instantiate");
     let (store_id, handle_id) = match &inst_out[0] {
-        Value::Resource { store_id, handle_id } => (*store_id, *handle_id),
+        Value::Resource {
+            store_id,
+            handle_id,
+        } => (*store_id, *handle_id),
         other => panic!("expected Value::Resource for instance, got {other:?}"),
     };
     let inst_rep = shared.inner.lock().unwrap().reps[&(store_id, handle_id)];
@@ -348,7 +376,11 @@ async fn invoke_round_trips_value_list_through_the_wire() {
     // Prep: compile + instantiate.
     let mut ctx = ctx_of(&shared);
     let c = handler
-        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![0u8]))])
+        .call(
+            &mut ctx,
+            "compile",
+            vec![Value::Bytes(Bytes::from(vec![0u8]))],
+        )
         .await
         .expect("compile")
         .remove(0);
@@ -411,7 +443,11 @@ async fn component_export_names_carries_the_component_rep() {
 
     let mut ctx = ctx_of(&shared);
     let c = handler
-        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![0u8]))])
+        .call(
+            &mut ctx,
+            "compile",
+            vec![Value::Bytes(Bytes::from(vec![0u8]))],
+        )
         .await
         .expect("compile")
         .remove(0);
@@ -437,7 +473,11 @@ async fn instance_export_names_carries_the_instance_rep() {
 
     let mut ctx = ctx_of(&shared);
     let c = handler
-        .call(&mut ctx, "compile", vec![Value::Bytes(Bytes::from(vec![0u8]))])
+        .call(
+            &mut ctx,
+            "compile",
+            vec![Value::Bytes(Bytes::from(vec![0u8]))],
+        )
         .await
         .expect("compile")
         .remove(0);

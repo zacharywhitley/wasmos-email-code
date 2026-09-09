@@ -51,7 +51,10 @@ pub(crate) type CallExportCoreOutcome = (Vec<ComponentValue>, Option<(FuncHandle
 
 /// Compute a func's params-tuple size + alignment for the memory-mode
 /// spill layout.
-pub(crate) fn params_tuple_layout(component: &Component, ty: &FuncType) -> Result<(u32, u32), RuntimeError> {
+pub(crate) fn params_tuple_layout(
+    component: &Component,
+    ty: &FuncType,
+) -> Result<(u32, u32), RuntimeError> {
     if ty.params.is_empty() {
         return Ok((0, 1));
     }

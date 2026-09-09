@@ -47,14 +47,18 @@ fn empty_component() -> Arc<Component> {
 #[test]
 fn m12b_resolve_then_read_round_trip_via_public_api() {
     let mut rt = Runtime::new(MockEngine::new());
-    let mut inst = rt.instantiate(empty_component()).expect("empty instantiate");
+    let mut inst = rt
+        .instantiate(empty_component())
+        .expect("empty instantiate");
 
     let (r, w) = inst.future_new_pair(TypeIdx(0));
     assert_eq!(inst.future_live_count(), 1);
 
     inst.future_resolve(w, ComponentValue::U32(0xDEAD_BEEF))
         .expect("first host-side resolve is single-shot ok");
-    let out = inst.future_take_ready(r).expect("resolved slot takes clean");
+    let out = inst
+        .future_take_ready(r)
+        .expect("resolved slot takes clean");
     assert!(matches!(out, ComponentValue::U32(0xDEAD_BEEF)));
 
     // Consumed — subsequent take fails.
@@ -133,7 +137,8 @@ fn m12b_double_drop_of_the_same_end_traps_and_stale_handle_fires() {
         .expect_err("second reader drop must fail");
     assert!(matches!(err, RuntimeError::Unsupported(_)));
     // Now retire the whole slot.
-    inst.future_drop_writer(w).expect("writer drop retires slot");
+    inst.future_drop_writer(w)
+        .expect("writer drop retires slot");
     assert_eq!(inst.future_live_count(), 0);
     // Any handle referring to the retired slot now trips
     // `StaleHandle` cleanly rather than aliasing a re-mint (tier A

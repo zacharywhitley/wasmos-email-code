@@ -211,8 +211,7 @@ impl WasmtimeNativeComponentRuntime {
     pub fn new() -> Result<Self, WasmtimeNativeError> {
         let mut cfg = Config::new();
         cfg.wasm_component_model(true);
-        let engine = Engine::new(&cfg)
-            .map_err(|e| WasmtimeNativeError::Setup(e.to_string()))?;
+        let engine = Engine::new(&cfg).map_err(|e| WasmtimeNativeError::Setup(e.to_string()))?;
         let linker: Linker<HostState> = Linker::new(&engine);
         let store = Store::new(&engine, HostState::default());
         Ok(Self {
@@ -347,16 +346,13 @@ impl ComponentRuntime for WasmtimeNativeComponentRuntime {
                 .components
                 .lock()
                 .map_err(|_| WasmtimeNativeError::LockPoisoned("components"))?;
-            components
-                .get(component.0)
-                .cloned()
-                .ok_or_else(|| {
-                    WasmtimeNativeError::InvalidHandle(format!(
-                        "component handle {} is not present in this provider — did it \
+            components.get(component.0).cloned().ok_or_else(|| {
+                WasmtimeNativeError::InvalidHandle(format!(
+                    "component handle {} is not present in this provider — did it \
                          come from a different WasmtimeNativeComponentRuntime?",
-                        component.0
-                    ))
-                })?
+                    component.0
+                ))
+            })?
         };
         let instance = {
             let mut store = self
@@ -423,10 +419,9 @@ impl ComponentRuntime for WasmtimeNativeComponentRuntime {
         // the func's declared result arity — query the func type,
         // then invoke.
         let result_arity = f.func.ty(&mut *store).results().len();
-        let mut wasmtime_results: Vec<Val> =
-            core::iter::repeat_with(|| Val::Bool(false))
-                .take(result_arity)
-                .collect();
+        let mut wasmtime_results: Vec<Val> = core::iter::repeat_with(|| Val::Bool(false))
+            .take(result_arity)
+            .collect();
         f.func
             .call(&mut *store, &wasmtime_args, &mut wasmtime_results)
             .map_err(|e| WasmtimeNativeError::Instantiate(format!("Func::call: {e}")))?;
@@ -514,13 +509,17 @@ fn api_to_val(v: &ComponentValue) -> Result<Val, &'static str> {
         }
         ComponentValue::Flags(labels) => Val::Flags(labels.clone()),
         ComponentValue::Own(_) | ComponentValue::Borrow(_) => {
-            return Err("resource handles (own/borrow) cannot be minted by a caller — the \
+            return Err(
+                "resource handles (own/borrow) cannot be minted by a caller — the \
                         wasmtime-native provider produces them only through actual export \
-                        return values");
+                        return values",
+            );
         }
         _ => {
-            return Err("unrecognized ComponentValue arm — new non_exhaustive variants \
-                        require an explicit lowering rule");
+            return Err(
+                "unrecognized ComponentValue arm — new non_exhaustive variants \
+                        require an explicit lowering rule",
+            );
         }
     })
 }
@@ -597,12 +596,16 @@ fn val_to_api(v: &Val) -> Result<ComponentValue, &'static str> {
         }
         Val::Flags(labels) => ComponentValue::Flags(labels.clone()),
         Val::Resource(_) => {
-            return Err("resource handles in results are not yet mapped through the \
-                        wasmtime-native ComponentRuntime::call boundary");
+            return Err(
+                "resource handles in results are not yet mapped through the \
+                        wasmtime-native ComponentRuntime::call boundary",
+            );
         }
         _ => {
-            return Err("unrecognized wasmtime::component::Val arm — future wasmtime \
-                        releases may add variants requiring an explicit lifting rule");
+            return Err(
+                "unrecognized wasmtime::component::Val arm — future wasmtime \
+                        releases may add variants requiring an explicit lifting rule",
+            );
         }
     })
 }

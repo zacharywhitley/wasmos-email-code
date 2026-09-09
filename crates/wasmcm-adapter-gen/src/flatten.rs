@@ -176,10 +176,9 @@ fn flatten_def_val_type(
         // R4 fused-mode surface where the source and target
         // components use *different* joined forms; that variant
         // stays deferred with R4.
-        DefValType::Variant(cases) => flatten_variant_cases(
-            cases.iter().map(|c| c.ty.as_ref()),
-            resolver,
-        ),
+        DefValType::Variant(cases) => {
+            flatten_variant_cases(cases.iter().map(|c| c.ty.as_ref()), resolver)
+        }
         DefValType::Option(inner) => {
             // Despecializes to variant { none, some(T) }.
             let some_flat = flatten_val_type(inner, resolver)?;
@@ -195,10 +194,7 @@ fn flatten_def_val_type(
                 Some(t) => Some(flatten_val_type(t, resolver)?),
                 None => None,
             };
-            let per_case: [Option<&[CoreFlatType]>; 2] = [
-                ok_flat.as_deref(),
-                err_flat.as_deref(),
-            ];
+            let per_case: [Option<&[CoreFlatType]>; 2] = [ok_flat.as_deref(), err_flat.as_deref()];
             Ok(flatten_variant(&per_case))
         }
         // Resource handles are a single i32 slot — same as any other

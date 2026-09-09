@@ -158,9 +158,7 @@ impl ComponentBuilder {
             core_instances_by_idx: self.core_instances_by_idx,
             strings: self.strings,
             // ADR-0026 F.6 (2026-08-10): always-present sidecar.
-            synthetic_type_store: alloc::sync::Arc::new(spin::Mutex::new(
-                alloc::vec::Vec::new(),
-            )),
+            synthetic_type_store: alloc::sync::Arc::new(spin::Mutex::new(alloc::vec::Vec::new())),
         }
     }
 }
@@ -236,7 +234,8 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
 
     for item in parser.parse_all(bytes) {
         let payload = item.map_err(|e| {
-            wp_to_parse_error(&e,
+            wp_to_parse_error(
+                &e,
                 current_section_ctx(&builder_stack, module_depth),
                 current_path.clone(),
             )
@@ -246,7 +245,8 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
         // (wrong section discriminants, out-of-range indices, etc.)
         // surface here.
         if let Err(e) = validator.payload(&payload) {
-            return Err(wp_to_parse_error(&e,
+            return Err(wp_to_parse_error(
+                &e,
                 current_section_ctx(&builder_stack, module_depth),
                 current_path.clone(),
             ));
@@ -341,11 +341,9 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
                     },
                 )?;
                 parent.components.push(finished);
-                parent
-                    .components_by_idx
-                    .push(ResolvedRef::new(wasmcm_ir::instances::Origin::Definition(
-                        idx,
-                    )));
+                parent.components_by_idx.push(ResolvedRef::new(
+                    wasmcm_ir::instances::Origin::Definition(idx),
+                ));
             }
 
             // -- Section events we absorb into the current builder. --
@@ -356,7 +354,8 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
                 let section_loc = || section_location(&current_path, section_id::COMPONENT_TYPE);
                 for entry in reader {
                     let entry = entry.map_err(|e| {
-                        wp_to_parse_error(&e,
+                        wp_to_parse_error(
+                            &e,
                             Some(SectionCtx {
                                 id: section_id::COMPONENT_TYPE,
                                 entry_index: None,
@@ -367,11 +366,9 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
                     let td = translate_component_type(&entry, builder);
                     let ordinal = u32_index(builder.types.len(), "types", &section_loc())?;
                     builder.types.push(td);
-                    builder
-                        .types_by_idx
-                        .push(ResolvedRef::new(wasmcm_ir::instances::Origin::Definition(
-                            ordinal,
-                        )));
+                    builder.types_by_idx.push(ResolvedRef::new(
+                        wasmcm_ir::instances::Origin::Definition(ordinal),
+                    ));
                 }
             }
             Payload::ComponentImportSection(reader) => {
@@ -381,7 +378,8 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
                 let section_loc = || section_location(&current_path, section_id::IMPORT);
                 for entry in reader {
                     let entry = entry.map_err(|e| {
-                        wp_to_parse_error(&e,
+                        wp_to_parse_error(
+                            &e,
                             Some(SectionCtx {
                                 id: section_id::IMPORT,
                                 entry_index: None,
@@ -398,7 +396,8 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
                 };
                 for entry in reader {
                     let entry = entry.map_err(|e| {
-                        wp_to_parse_error(&e,
+                        wp_to_parse_error(
+                            &e,
                             Some(SectionCtx {
                                 id: section_id::EXPORT,
                                 entry_index: None,
@@ -416,7 +415,8 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
                 let section_loc = || section_location(&current_path, section_id::CANON);
                 for entry in reader {
                     let entry = entry.map_err(|e| {
-                        wp_to_parse_error(&e,
+                        wp_to_parse_error(
+                            &e,
                             Some(SectionCtx {
                                 id: section_id::CANON,
                                 entry_index: None,
@@ -435,7 +435,8 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
                 let section_loc = || section_location(&current_path, section_id::ALIAS);
                 for entry in reader {
                     let entry = entry.map_err(|e| {
-                        wp_to_parse_error(&e,
+                        wp_to_parse_error(
+                            &e,
                             Some(SectionCtx {
                                 id: section_id::ALIAS,
                                 entry_index: None,
@@ -457,7 +458,8 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
                 let section_loc = || section_location(&current_path, section_id::CORE_INSTANCE);
                 for entry in reader {
                     let entry = entry.map_err(|e| {
-                        wp_to_parse_error(&e,
+                        wp_to_parse_error(
+                            &e,
                             Some(SectionCtx {
                                 id: section_id::CORE_INSTANCE,
                                 entry_index: None,
@@ -472,11 +474,9 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
                         &section_loc(),
                     )?;
                     builder.core_instances.push(ci);
-                    builder
-                        .core_instances_by_idx
-                        .push(ResolvedRef::new(wasmcm_ir::instances::Origin::Definition(
-                            ordinal,
-                        )));
+                    builder.core_instances_by_idx.push(ResolvedRef::new(
+                        wasmcm_ir::instances::Origin::Definition(ordinal),
+                    ));
                 }
             }
             Payload::ComponentInstanceSection(reader) => {
@@ -487,7 +487,8 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
                     || section_location(&current_path, section_id::COMPONENT_INSTANCE);
                 for entry in reader {
                     let entry = entry.map_err(|e| {
-                        wp_to_parse_error(&e,
+                        wp_to_parse_error(
+                            &e,
                             Some(SectionCtx {
                                 id: section_id::COMPONENT_INSTANCE,
                                 entry_index: None,
@@ -502,11 +503,9 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
                         &section_loc(),
                     )?;
                     builder.component_instances.push(ci);
-                    builder
-                        .instances_by_idx
-                        .push(ResolvedRef::new(wasmcm_ir::instances::Origin::Definition(
-                            ordinal,
-                        )));
+                    builder.instances_by_idx.push(ResolvedRef::new(
+                        wasmcm_ir::instances::Origin::Definition(ordinal),
+                    ));
                 }
             }
             Payload::CoreTypeSection(reader) => {
@@ -516,7 +515,8 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
                 let section_loc = || section_location(&current_path, section_id::CORE_TYPE);
                 for entry in reader {
                     let entry = entry.map_err(|e| {
-                        wp_to_parse_error(&e,
+                        wp_to_parse_error(
+                            &e,
                             Some(SectionCtx {
                                 id: section_id::CORE_TYPE,
                                 entry_index: None,
@@ -550,8 +550,7 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
                 // child's index in the parent for path tracking.
                 if let Some(parent) = builder_stack.last() {
                     let loc = section_location(&current_path, section_id::COMPONENT);
-                    let idx =
-                        u32_index(parent.components.len(), "nested components", &loc)?;
+                    let idx = u32_index(parent.components.len(), "nested components", &loc)?;
                     pending_nested_component_idx.push(idx);
                 } else {
                     pending_nested_component_idx.push(0);
@@ -619,11 +618,7 @@ pub(crate) fn parse_component_bytes(bytes: &[u8]) -> ParseResult<ParseArtifacts>
 }
 
 /// Grow the resolution table for whatever sort an alias projects into.
-fn grow_alias_index_space(
-    builder: &mut ComponentBuilder,
-    alias: &Alias,
-    alias_ordinal: u32,
-) {
+fn grow_alias_index_space(builder: &mut ComponentBuilder, alias: &Alias, alias_ordinal: u32) {
     use wasmcm_ir::instances::{Origin, ResolvedRef};
     let origin = Origin::Alias(alias_ordinal);
     let entry = ResolvedRef::new(origin);

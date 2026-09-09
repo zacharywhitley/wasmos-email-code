@@ -55,7 +55,6 @@ pub struct PendingPostReturn {
     pub flat_result_values: Vec<Value>,
 }
 
-
 /// nm3 (F2 landing): callback type for the "guest dropped an imported
 /// resource" observer surface. Fires from
 /// [`Runtime::synthesize_resource_drop_trampoline`] after a successful
@@ -71,8 +70,7 @@ pub struct PendingPostReturn {
 /// actual invocation happens outside the lock — see the fire site
 /// for the two-phase pattern that keeps the shared-registry lock
 /// contention story consistent with every other trampoline.
-pub type ImportedResourceDropObserver =
-    Arc<dyn Fn(ResourceHandle) + Send + Sync + 'static>;
+pub type ImportedResourceDropObserver = Arc<dyn Fn(ResourceHandle) + Send + Sync + 'static>;
 
 /// nm3 (F2 landing): shared map of registered observers, keyed by the
 /// stable [`ResourceId`] the runtime already speaks internally.
@@ -190,7 +188,10 @@ impl core::fmt::Debug for InstanceResources {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // `imported_drop_observers` reports its length rather than
         // its contents — a `dyn Fn` is not Debug.
-        let observer_count = self.imported_drop_observers.try_lock().map_or(0, |m| m.len());
+        let observer_count = self
+            .imported_drop_observers
+            .try_lock()
+            .map_or(0, |m| m.len());
         f.debug_struct("InstanceResources")
             .field("registry", &self.registry)
             .field("owner", &self.owner)

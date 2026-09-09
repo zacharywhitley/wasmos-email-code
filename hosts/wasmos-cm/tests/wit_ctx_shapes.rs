@@ -51,25 +51,36 @@ impl HostCallCtxImpl for StubCtx {
         rep: u32,
     ) -> RuntimeResult<Value> {
         let mut s = self.shared.inner.lock().unwrap();
-        s.creations.push((interface.to_string(), resource_name.to_string(), rep));
+        s.creations
+            .push((interface.to_string(), resource_name.to_string(), rep));
         let handle_id = s.next_handle;
         s.next_handle += 1;
         let store_id = 0xC0DEu64;
         s.reps.insert((store_id, handle_id), rep);
-        Ok(Value::Resource { store_id, handle_id })
+        Ok(Value::Resource {
+            store_id,
+            handle_id,
+        })
     }
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
-        let Value::Resource { store_id, handle_id } = value else {
+        let Value::Resource {
+            store_id,
+            handle_id,
+        } = value
+        else {
             return Err(RuntimeError::msg(format!(
                 "stub resource_rep: expected Value::Resource, got {value:?}"
             )));
         };
         let s = self.shared.inner.lock().unwrap();
-        s.reps.get(&(*store_id, *handle_id)).copied().ok_or_else(|| {
-            RuntimeError::msg(format!(
-                "stub resource_rep: no rep for (store_id={store_id}, handle_id={handle_id})"
-            ))
-        })
+        s.reps
+            .get(&(*store_id, *handle_id))
+            .copied()
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "stub resource_rep: no rep for (store_id={store_id}, handle_id={handle_id})"
+                ))
+            })
     }
 }
 
@@ -77,7 +88,9 @@ fn shared_state() -> SharedStubCtxState {
     SharedStubCtxState::default()
 }
 fn ctx_of(shared: &SharedStubCtxState) -> HostCallContext<'static> {
-    let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx { shared: shared.clone() }));
+    let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx {
+        shared: shared.clone(),
+    }));
     HostCallContext::new(boxed)
 }
 
@@ -112,7 +125,10 @@ fn extern_binding_memory_arm_marshals_resource_via_ctx() {
     let mut ctx = ctx_of(&shared);
     let wire = b.to_value_ctx(&mut ctx).expect("to_value_ctx");
     match &wire {
-        Value::Variant { discriminant, payload: Some(boxed) } => {
+        Value::Variant {
+            discriminant,
+            payload: Some(boxed),
+        } => {
             assert_eq!(discriminant, "memory");
             assert!(matches!(boxed.as_ref(), Value::Resource { .. }));
         }
@@ -120,7 +136,10 @@ fn extern_binding_memory_arm_marshals_resource_via_ctx() {
     }
     let creations = shared.inner.lock().unwrap().creations.clone();
     assert_eq!(creations.len(), 1);
-    assert_eq!(creations[0], ("wasmcm:host/core-engine".into(), "memory".into(), 0xAAAA));
+    assert_eq!(
+        creations[0],
+        ("wasmcm:host/core-engine".into(), "memory".into(), 0xAAAA)
+    );
     let back = ExternBinding::from_value_ctx(wire, &mut ctx).expect("from_value_ctx");
     match back {
         ExternBinding::Memory(h) => assert_eq!(h.handle(), 0xAAAA),
@@ -151,7 +170,10 @@ fn extern_binding_global_arm_uses_correct_wit_name() {
 #[test]
 fn extern_import_with_resource_binding_composes_end_to_end() {
     let imp = ExternImport {
-        key: ImportKey { module: "env".into(), name: "table".into() },
+        key: ImportKey {
+            module: "env".into(),
+            name: "table".into(),
+        },
         binding: ExternBinding::Table(Resource::<Table>::from_raw(9999, true)),
     };
     let shared = shared_state();
@@ -165,7 +187,10 @@ fn extern_import_with_resource_binding_composes_end_to_end() {
             assert!(matches!(pairs[0].1, Value::Record(_)));
             assert_eq!(pairs[1].0, "binding");
             match &pairs[1].1 {
-                Value::Variant { discriminant, payload: Some(boxed) } => {
+                Value::Variant {
+                    discriminant,
+                    payload: Some(boxed),
+                } => {
                     assert_eq!(discriminant, "table");
                     assert!(matches!(boxed.as_ref(), Value::Resource { .. }));
                 }
@@ -188,7 +213,10 @@ fn extern_import_with_resource_binding_composes_end_to_end() {
 #[test]
 fn extern_import_with_function_binding_no_ctx_allocation() {
     let imp = ExternImport {
-        key: ImportKey { module: "wasi".into(), name: "sum".into() },
+        key: ImportKey {
+            module: "wasi".into(),
+            name: "sum".into(),
+        },
         binding: ExternBinding::Function(FuncBinding {
             func_type: FuncType {
                 params: vec![CoreValType::I32, CoreValType::I32],
@@ -219,7 +247,10 @@ fn core_value_funcref_some_marshals_via_ctx() {
     let wire = v.to_value_ctx(&mut ctx).expect("to_value_ctx");
     // Wire shape: Variant("funcref", payload=Option(Some(Resource)))
     match &wire {
-        Value::Variant { discriminant, payload: Some(boxed) } => {
+        Value::Variant {
+            discriminant,
+            payload: Some(boxed),
+        } => {
             assert_eq!(discriminant, "funcref");
             match boxed.as_ref() {
                 Value::Option(Some(inner)) => {
@@ -233,7 +264,10 @@ fn core_value_funcref_some_marshals_via_ctx() {
     // Ctx recorded one function-resource creation.
     let creations = shared.inner.lock().unwrap().creations.clone();
     assert_eq!(creations.len(), 1);
-    assert_eq!(creations[0], ("wasmcm:host/core-engine".into(), "function".into(), 1234));
+    assert_eq!(
+        creations[0],
+        ("wasmcm:host/core-engine".into(), "function".into(), 1234)
+    );
     // Round-trip preserves the rep.
     let back = CoreValue::from_value_ctx(wire, &mut ctx).expect("from_value_ctx");
     match back {
@@ -282,11 +316,17 @@ fn vec_of_extern_import_marshals_via_wit_bridge_ctx() {
     // trip standalone via the container ctx impl.
     let imports = vec![
         ExternImport {
-            key: ImportKey { module: "env".into(), name: "m".into() },
+            key: ImportKey {
+                module: "env".into(),
+                name: "m".into(),
+            },
             binding: ExternBinding::Memory(Resource::<Memory>::from_raw(1, true)),
         },
         ExternImport {
-            key: ImportKey { module: "env".into(), name: "t".into() },
+            key: ImportKey {
+                module: "env".into(),
+                name: "t".into(),
+            },
             binding: ExternBinding::Table(Resource::<Table>::from_raw(2, true)),
         },
     ];

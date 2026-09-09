@@ -162,9 +162,10 @@ pub(crate) fn classify_fused_param(
         // elem_size / elem_align).
         return match trivially_copyable_layout(elem_ty, resolver) {
             Some((1, 1)) => Ok(FusedParamPlan::Copy(CopyPlan::Bytes)),
-            Some((elem_size, elem_align)) => {
-                Ok(FusedParamPlan::Copy(CopyPlan::List { elem_size, elem_align }))
-            }
+            Some((elem_size, elem_align)) => Ok(FusedParamPlan::Copy(CopyPlan::List {
+                elem_size,
+                elem_align,
+            })),
             None => Err(GenError::MemoryModeNotYetImplemented {
                 reason: "TODO(M10 R4.N-holdout): fused-mode list<T> for a T that carries \
                          out-of-line data (record / tuple / variant of payload-bearing \
@@ -181,7 +182,9 @@ pub(crate) fn classify_fused_param(
 fn list_element_type<'a>(ty: &ValType, resolver: &'a dyn TypeResolver) -> Option<&'a ValType> {
     let ValType::Ref(idx) = ty else { return None };
     let def = resolver.resolve(*idx)?;
-    let DefValType::List(elem) = def else { return None };
+    let DefValType::List(elem) = def else {
+        return None;
+    };
     Some(elem.as_ref())
 }
 
@@ -196,10 +199,7 @@ fn list_element_type<'a>(ty: &ValType, resolver: &'a dyn TypeResolver) -> Option
 /// `wasmcm_canonical::alignment_of_record`; that expansion stays
 /// R4.N because it needs additional resolver walks the current
 /// classifier does not exercise.
-fn trivially_copyable_layout(
-    ty: &ValType,
-    resolver: &dyn TypeResolver,
-) -> Option<(u32, u32)> {
+fn trivially_copyable_layout(ty: &ValType, resolver: &dyn TypeResolver) -> Option<(u32, u32)> {
     match ty {
         ValType::Prim(p) => trivially_copyable_prim(*p),
         // A `ValType::Ref` that resolves to a `DefValType::Prim` — the

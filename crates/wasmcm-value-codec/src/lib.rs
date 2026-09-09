@@ -27,6 +27,4 @@ pub use wasmcm_canonical::{ComponentValue, ResourceHandle};
 // Re-export the codec surface at the crate root — the common consumer
 // pattern is `use wasmcm_value_codec::{encode_frame, decode_frame,
 // ComponentValue}`.
-pub use codec::{
-    CodecError, decode_frame, decode_value, encode_frame, encode_value,
-};
+pub use codec::{decode_frame, decode_value, encode_frame, encode_value, CodecError};

@@ -47,9 +47,7 @@ fn run_trial(policy: AdapterPolicy) -> (u128, usize) {
     let engine = WasmtimeCoreEngine::new().expect("engine");
     let mut rt = Runtime::new(engine);
     rt.set_adapter_policy(policy);
-    let mut inst = rt
-        .instantiate(Arc::new(component))
-        .expect("instantiate");
+    let mut inst = rt.instantiate(Arc::new(component)).expect("instantiate");
 
     // Steady-state warm-up: a few calls to prime any lazy state in
     // the underlying engine before the timing loop.

@@ -181,7 +181,10 @@ impl core::fmt::Display for FutureError {
             ),
             Self::EndAlreadyDropped { readable } => {
                 let s = if *readable { "readable" } else { "writable" };
-                write!(f, "future.drop-{s} on a slot whose {s} end was already dropped")
+                write!(
+                    f,
+                    "future.drop-{s} on a slot whose {s} end was already dropped"
+                )
             }
         }
     }
@@ -246,9 +249,7 @@ impl FutureTable {
                 slot.payload = FuturePayload::Ready(value);
                 Ok(())
             }
-            FuturePayload::Ready(_) | FuturePayload::Consumed => {
-                Err(FutureError::AlreadyResolved)
-            }
+            FuturePayload::Ready(_) | FuturePayload::Consumed => Err(FutureError::AlreadyResolved),
         }
     }
 
@@ -484,10 +485,9 @@ impl core::fmt::Display for WaitableSetError {
                  today would degrade a functional call into a trap rather than a \
                  clean refusal.",
             ),
-            Self::JoinOnStaleSet { raw } => write!(
-                f,
-                "waitable.join on stale waitable-set handle 0x{raw:x}",
-            ),
+            Self::JoinOnStaleSet { raw } => {
+                write!(f, "waitable.join on stale waitable-set handle 0x{raw:x}",)
+            }
         }
     }
 }
@@ -515,11 +515,7 @@ impl WaitableSetTable {
     /// Beta.2: also records the reverse edge in [`Self::joined_index`]
     /// so the wake-side dispatch on `future.write` / `stream.push` /
     /// subtask completion can look up every subscribing set in O(1).
-    pub(crate) fn join(
-        &mut self,
-        set_handle: u32,
-        waitable: u32,
-    ) -> Result<(), WaitableSetError> {
+    pub(crate) fn join(&mut self, set_handle: u32, waitable: u32) -> Result<(), WaitableSetError> {
         let slot = self
             .slots
             .get_mut(set_handle as usize)
@@ -546,11 +542,7 @@ impl WaitableSetTable {
         };
         sets.iter()
             .copied()
-            .filter(|s| {
-                self.slots
-                    .get(*s as usize)
-                    .is_some_and(Option::is_some)
-            })
+            .filter(|s| self.slots.get(*s as usize).is_some_and(Option::is_some))
             .collect()
     }
 
@@ -562,10 +554,7 @@ impl WaitableSetTable {
     ///
     /// Kept as a method returning `Option` so beta can widen without
     /// moving the trampoline.
-    pub(crate) fn poll(
-        &self,
-        set_handle: u32,
-    ) -> Result<Option<(u32, u32)>, WaitableSetError> {
+    pub(crate) fn poll(&self, set_handle: u32) -> Result<Option<(u32, u32)>, WaitableSetError> {
         self.slots
             .get(set_handle as usize)
             .and_then(Option::as_ref)
@@ -789,7 +778,10 @@ impl core::fmt::Display for StreamError {
             ),
             Self::EndAlreadyDropped { readable } => {
                 let s = if *readable { "readable" } else { "writable" };
-                write!(f, "stream.drop-{s} on a slot whose {s} end was already dropped")
+                write!(
+                    f,
+                    "stream.drop-{s} on a slot whose {s} end was already dropped"
+                )
             }
             Self::WrongEnd { expected_writer } => {
                 if *expected_writer {
@@ -871,11 +863,7 @@ impl StreamTable {
     }
 
     /// Allocate a fresh stream with an explicit ring-buffer capacity.
-    pub(crate) fn allocate_with_capacity(
-        &mut self,
-        ty: TypeIdx,
-        capacity: usize,
-    ) -> (u32, u32) {
+    pub(crate) fn allocate_with_capacity(&mut self, ty: TypeIdx, capacity: usize) -> (u32, u32) {
         let slot = self.slots.len();
         self.slots.push(Some(StreamSlot {
             ty,
@@ -906,7 +894,9 @@ impl StreamTable {
             .and_then(Option::as_mut)
             .ok_or(StreamError::StaleHandle { raw })?;
         if !is_writer {
-            return Err(StreamError::WrongEnd { expected_writer: true });
+            return Err(StreamError::WrongEnd {
+                expected_writer: true,
+            });
         }
         if !slot.writer_alive {
             return Err(StreamError::WriterDropped);
@@ -928,11 +918,7 @@ impl StreamTable {
     /// A reader-side handle is required; a writer-side handle returns
     /// `WrongEnd { expected_writer: false }`. A dropped reader returns
     /// `ReaderDropped`; a stale slot returns `StaleHandle`.
-    pub(crate) fn pop(
-        &mut self,
-        raw: u32,
-        max: usize,
-    ) -> Result<Vec<ComponentValue>, StreamError> {
+    pub(crate) fn pop(&mut self, raw: u32, max: usize) -> Result<Vec<ComponentValue>, StreamError> {
         let (slot_idx, is_writer) = Self::unpack(raw);
         let slot = self
             .slots
@@ -940,7 +926,9 @@ impl StreamTable {
             .and_then(Option::as_mut)
             .ok_or(StreamError::StaleHandle { raw })?;
         if is_writer {
-            return Err(StreamError::WrongEnd { expected_writer: false });
+            return Err(StreamError::WrongEnd {
+                expected_writer: false,
+            });
         }
         if !slot.reader_alive {
             return Err(StreamError::ReaderDropped);
@@ -966,7 +954,9 @@ impl StreamTable {
             .and_then(Option::as_mut)
             .ok_or(StreamError::StaleHandle { raw })?;
         if is_writer {
-            return Err(StreamError::WrongEnd { expected_writer: false });
+            return Err(StreamError::WrongEnd {
+                expected_writer: false,
+            });
         }
         if !slot.reader_alive {
             return Err(StreamError::ReaderDropped);
@@ -993,7 +983,9 @@ impl StreamTable {
             .and_then(Option::as_mut)
             .ok_or(StreamError::StaleHandle { raw })?;
         if !is_writer {
-            return Err(StreamError::WrongEnd { expected_writer: true });
+            return Err(StreamError::WrongEnd {
+                expected_writer: true,
+            });
         }
         if !slot.writer_alive {
             return Err(StreamError::WriterDropped);
@@ -1666,10 +1658,8 @@ pub fn trace_dump(out: &mut [u8]) -> usize {
         let entries_bytes = TRACE_ENTRY_SIZE * TRACE_CAP;
         let total = entries_bytes + 4;
         let n = out.len().min(total);
-        let entries_slice = core::slice::from_raw_parts(
-            (&ring.entries as *const _) as *const u8,
-            entries_bytes,
-        );
+        let entries_slice =
+            core::slice::from_raw_parts((&ring.entries as *const _) as *const u8, entries_bytes);
         let copy_entries = entries_bytes.min(n);
         out[..copy_entries].copy_from_slice(&entries_slice[..copy_entries]);
         if n >= entries_bytes + 4 {
@@ -1784,7 +1774,6 @@ impl AsyncTaskTable {
         self.current_task
     }
 
-
     /// Bump the backpressure counter.  Saturating on `u32::MAX`.
     pub(crate) fn backpressure_inc(&mut self) {
         self.backpressure = self.backpressure.saturating_add(1);
@@ -1805,10 +1794,7 @@ impl AsyncTaskTable {
     /// Capture a `task.return` value.  Fails cleanly on a second
     /// call within the same task lifetime — that would either drop
     /// the earlier value silently or clobber it; both are wrong.
-    pub(crate) fn set_return_value(
-        &mut self,
-        value: ComponentValue,
-    ) -> Result<(), AsyncTaskError> {
+    pub(crate) fn set_return_value(&mut self, value: ComponentValue) -> Result<(), AsyncTaskError> {
         if self.completed {
             return Err(AsyncTaskError::TaskReturnAlreadySet);
         }

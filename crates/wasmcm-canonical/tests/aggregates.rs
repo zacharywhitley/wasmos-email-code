@@ -10,9 +10,9 @@
 
 use wasmcm_canonical::{
     flat_lift_enum, flat_lift_flags, flat_lift_record, flat_lift_tuple, flat_lower_enum,
-    flat_lower_flags, flat_lower_record, flat_lower_tuple, load_enum, load_flags,
-    load_record, load_scalar, load_tuple, store_enum, store_flags, store_record,
-    store_scalar, store_tuple, CanonError, ComponentValue, CoreValue, FieldLayout,
+    flat_lower_flags, flat_lower_record, flat_lower_tuple, load_enum, load_flags, load_record,
+    load_scalar, load_tuple, store_enum, store_flags, store_record, store_scalar, store_tuple,
+    CanonError, ComponentValue, CoreValue, FieldLayout,
 };
 use wasmcm_ir::PrimValType;
 
@@ -111,8 +111,12 @@ fn record_nested_round_trips_through_memory() {
         unreachable!()
     };
     let mut mem = vec![0u8; 16];
-    store_record(&outer_fields, outer_vals, &mut mem, 0, |idx, v, m, off| {
-        match idx {
+    store_record(
+        &outer_fields,
+        outer_vals,
+        &mut mem,
+        0,
+        |idx, v, m, off| match idx {
             0 | 2 => store_scalar(v, m, off),
             1 => {
                 let ComponentValue::Record(inner_vals) = v else {
@@ -123,8 +127,8 @@ fn record_nested_round_trips_through_memory() {
                 })
             }
             _ => unreachable!(),
-        }
-    })
+        },
+    )
     .unwrap();
     let loaded = load_record(&outer_fields, &mem, 0, |idx, m, off| match idx {
         0 => load_scalar(&PrimValType::S32, m, off),
@@ -182,10 +186,7 @@ fn tuple_i32_f64_stores_and_loads() {
         FieldLayout::from_prim(&PrimValType::S32),
         FieldLayout::from_prim(&PrimValType::F64),
     ];
-    let value = ComponentValue::Tuple(vec![
-        ComponentValue::S32(-99),
-        ComponentValue::F64(1.5),
-    ]);
+    let value = ComponentValue::Tuple(vec![ComponentValue::S32(-99), ComponentValue::F64(1.5)]);
     let ComponentValue::Tuple(vals) = &value else {
         unreachable!()
     };
@@ -226,8 +227,7 @@ fn flags_five_labels_packs_bits_into_one_byte() {
 fn flags_seventeen_labels_packs_into_four_bytes() {
     // Labels a..q. Set the last one — bit 16 — and one other.
     let labels: [&str; 17] = [
-        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p",
-        "q",
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q",
     ];
     let set: Vec<String> = vec!["a".into(), "q".into()];
     let mut mem = [0xFFu8; 4];
@@ -342,43 +342,36 @@ fn flat_record_two_i32_round_trips() {
         ("x".into(), ComponentValue::S32(-3)),
         ("y".into(), ComponentValue::S32(7)),
     ]);
-    let lowered = flat_lower_record(&value, |_idx, v| Ok(wasmcm_canonical::flat_lower(v)))
-        .unwrap();
+    let lowered = flat_lower_record(&value, |_idx, v| Ok(wasmcm_canonical::flat_lower(v))).unwrap();
     assert_eq!(lowered, vec![CoreValue::I32(-3), CoreValue::I32(7)]);
     let names = ["x", "y"];
     let types = [PrimValType::S32, PrimValType::S32];
     let mut cursor = 0;
-    let lifted =
-        flat_lift_record(&names, &lowered, &mut cursor, |idx, slots, cur| {
-            let start = *cur;
-            let end = start + 1; // scalars occupy one slot
-            *cur = end;
-            wasmcm_canonical::flat_lift(&types[idx], &slots[start..end])
-        })
-        .unwrap();
+    let lifted = flat_lift_record(&names, &lowered, &mut cursor, |idx, slots, cur| {
+        let start = *cur;
+        let end = start + 1; // scalars occupy one slot
+        *cur = end;
+        wasmcm_canonical::flat_lift(&types[idx], &slots[start..end])
+    })
+    .unwrap();
     assert_eq!(cursor, 2);
     assert_eq!(lifted, value);
 }
 
 #[test]
 fn flat_tuple_i32_f64_round_trips() {
-    let value = ComponentValue::Tuple(vec![
-        ComponentValue::S32(-11),
-        ComponentValue::F64(2.5),
-    ]);
-    let lowered = flat_lower_tuple(&value, |_idx, v| Ok(wasmcm_canonical::flat_lower(v)))
-        .unwrap();
+    let value = ComponentValue::Tuple(vec![ComponentValue::S32(-11), ComponentValue::F64(2.5)]);
+    let lowered = flat_lower_tuple(&value, |_idx, v| Ok(wasmcm_canonical::flat_lower(v))).unwrap();
     assert_eq!(lowered, vec![CoreValue::I32(-11), CoreValue::F64(2.5)]);
     let types = [PrimValType::S32, PrimValType::F64];
     let mut cursor = 0;
-    let lifted =
-        flat_lift_tuple(types.len(), &lowered, &mut cursor, |idx, slots, cur| {
-            let start = *cur;
-            let end = start + 1;
-            *cur = end;
-            wasmcm_canonical::flat_lift(&types[idx], &slots[start..end])
-        })
-        .unwrap();
+    let lifted = flat_lift_tuple(types.len(), &lowered, &mut cursor, |idx, slots, cur| {
+        let start = *cur;
+        let end = start + 1;
+        *cur = end;
+        wasmcm_canonical::flat_lift(&types[idx], &slots[start..end])
+    })
+    .unwrap();
     assert_eq!(cursor, 2);
     assert_eq!(lifted, value);
 }

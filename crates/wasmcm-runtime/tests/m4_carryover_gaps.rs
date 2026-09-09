@@ -113,7 +113,7 @@ fn inline_exports_canon_lower_host_callback_instantiates() {
             provider_id: HostProviderId(42),
             num_funcs: 1,
             dispatch,
-        memory: None,
+            memory: None,
         },
     );
     let inst = rt
@@ -294,7 +294,7 @@ fn core_instance_instantiate_with_args_binds_inline_export() {
             provider_id: HostProviderId(7),
             num_funcs: 1,
             dispatch,
-        memory: None,
+            memory: None,
         },
     );
     // The test is over the moment `instantiate_with_imports` returns

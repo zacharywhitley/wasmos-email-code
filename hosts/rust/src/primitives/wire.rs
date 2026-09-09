@@ -21,7 +21,13 @@ pub(crate) fn caller_memory(caller: &mut Caller<'_, HostState>) -> Option<Memory
 /// Write the error slot in caller memory.
 ///
 /// Layout: `u32 tag | u32 sub | u32 msg_ptr | u32 msg_len` (16 bytes).
-pub(crate) fn write_err(mem: Memory, caller: &mut Caller<'_, HostState>, err_ptr: u32, tag: u32, sub: u32) {
+pub(crate) fn write_err(
+    mem: Memory,
+    caller: &mut Caller<'_, HostState>,
+    err_ptr: u32,
+    tag: u32,
+    sub: u32,
+) {
     if err_ptr == 0 {
         return;
     }
@@ -37,7 +43,12 @@ pub(super) fn clear_err(mem: Memory, caller: &mut Caller<'_, HostState>, err_ptr
 }
 
 /// Read a byte slice out of caller memory as owned bytes.
-pub(super) fn read_bytes(mem: Memory, caller: &mut Caller<'_, HostState>, ptr: u32, len: u32) -> Option<Vec<u8>> {
+pub(super) fn read_bytes(
+    mem: Memory,
+    caller: &mut Caller<'_, HostState>,
+    ptr: u32,
+    len: u32,
+) -> Option<Vec<u8>> {
     let data = mem.data(&mut *caller);
     let start = ptr as usize;
     let end = start.checked_add(len as usize)?;
@@ -48,13 +59,24 @@ pub(super) fn read_bytes(mem: Memory, caller: &mut Caller<'_, HostState>, ptr: u
 }
 
 /// Read a UTF-8 string out of caller memory (owned).
-pub(super) fn read_string(mem: Memory, caller: &mut Caller<'_, HostState>, ptr: u32, len: u32) -> Option<String> {
+pub(super) fn read_string(
+    mem: Memory,
+    caller: &mut Caller<'_, HostState>,
+    ptr: u32,
+    len: u32,
+) -> Option<String> {
     read_bytes(mem, caller, ptr, len).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 /// Write bytes to caller memory.
-pub(super) fn write_bytes(mem: Memory, caller: &mut Caller<'_, HostState>, ptr: u32, src: &[u8]) -> bool {
-    mem.write(caller.as_context_mut(), ptr as usize, src).is_ok()
+pub(super) fn write_bytes(
+    mem: Memory,
+    caller: &mut Caller<'_, HostState>,
+    ptr: u32,
+    src: &[u8],
+) -> bool {
+    mem.write(caller.as_context_mut(), ptr as usize, src)
+        .is_ok()
 }
 
 /// Convert wasmtime `ValType` → `HOST_VT_*` tag.

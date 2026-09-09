@@ -213,7 +213,10 @@ impl<T, K: HandleKind> HandleTable<T, K> {
         // permanently unassignable — any real handle has slot >= 1 and
         // therefore a non-zero raw encoding.
         if self.slots.is_empty() {
-            self.slots.push(Slot { generation: 0, value: None });
+            self.slots.push(Slot {
+                generation: 0,
+                value: None,
+            });
         }
         if let Some(slot_idx) = self.free.pop() {
             debug_assert!(slot_idx != 0, "reserved slot 0 must never enter free list");
@@ -222,8 +225,8 @@ impl<T, K: HandleKind> HandleTable<T, K> {
             slot.value = Some(value);
             Handle::new(slot_idx, slot.generation)
         } else {
-            let slot_idx = u32::try_from(self.slots.len())
-                .expect("handle table exceeded u32::MAX slots");
+            let slot_idx =
+                u32::try_from(self.slots.len()).expect("handle table exceeded u32::MAX slots");
             self.slots.push(Slot {
                 generation: 0,
                 value: Some(value),

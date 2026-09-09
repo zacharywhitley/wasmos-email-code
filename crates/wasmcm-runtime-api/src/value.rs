@@ -265,9 +265,7 @@ impl fmt::Display for HostCallbackError {
 /// results or an error. `Send + Sync` because a runtime may in
 /// principle be shared across threads on non-wasm targets.
 pub type HostCallbackDispatch = Arc<
-    dyn Fn(u32, &[ComponentValue]) -> Result<Vec<ComponentValue>, HostCallbackError>
-        + Send
-        + Sync,
+    dyn Fn(u32, &[ComponentValue]) -> Result<Vec<ComponentValue>, HostCallbackError> + Send + Sync,
 >;
 
 /// Which flavour of satisfier resolves an instance-typed import.
@@ -487,14 +485,8 @@ mod tests {
             ComponentValue::String("hello".into()),
         );
         assert_eq!(
-            ComponentValue::List(alloc::vec![
-                ComponentValue::U8(1),
-                ComponentValue::U8(2)
-            ]),
-            ComponentValue::List(alloc::vec![
-                ComponentValue::U8(1),
-                ComponentValue::U8(2)
-            ]),
+            ComponentValue::List(alloc::vec![ComponentValue::U8(1), ComponentValue::U8(2)]),
+            ComponentValue::List(alloc::vec![ComponentValue::U8(1), ComponentValue::U8(2)]),
         );
         // f32 NaN-preserving equality: same bits → equal.
         let nan = f32::NAN;

@@ -92,8 +92,8 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let (waitable, set) = read_waitable_join_args(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let (waitable, set) =
+                    read_waitable_join_args(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Diagnostic entry — op=12 (waitable.join).
                 // task_id=set, slot=waitable so we can inspect both args.
                 trace_record(12, set, waitable, 0);
@@ -107,9 +107,9 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 reg.waitable_sets.join(set, waitable).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon waitable.join trampoline: {e}"),
-                    ))
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon waitable.join trampoline: {e}"
+                    )))
                 })?;
                 Ok(Vec::new())
             },
@@ -141,15 +141,15 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let (set, _addr) = read_waitable_set_mem_args(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let (set, _addr) =
+                    read_waitable_set_mem_args(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Diagnostic entry — op=13 (waitable-set.poll).
                 trace_record(13, set, 0, 0);
                 // Validate the set handle first via the state table.
                 {
                     // Wall 27: try_lock — see canon-lower memfree trampoline for
-                // the shared-registry re-entry story.
-                let reg = registry.try_lock().ok_or_else(|| {
+                    // the shared-registry re-entry story.
+                    let reg = registry.try_lock().ok_or_else(|| {
                     wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
                         alloc::string::String::from(
                             "wall27: canon-resource trampoline (ref): resource registry contended — outer marshalling holds the lock across a JSPI yield",
@@ -209,8 +209,8 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let (set, _addr) = read_waitable_set_mem_args(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let (set, _addr) =
+                    read_waitable_set_mem_args(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Diagnostic entry — op=14 (waitable-set.wait).
                 trace_record(14, set, 0, 0);
                 // Validate the set handle exists before consulting
@@ -218,8 +218,8 @@ impl<E: HostEngine> Runtime<E> {
                 // same crisp diagnostic as it did in alpha.
                 {
                     // Wall 27: try_lock — see canon-lower memfree trampoline for
-                // the shared-registry re-entry story.
-                let reg = registry.try_lock().ok_or_else(|| {
+                    // the shared-registry re-entry story.
+                    let reg = registry.try_lock().ok_or_else(|| {
                     wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
                         alloc::string::String::from(
                             "wall27: canon-resource trampoline (ref): resource registry contended — outer marshalling holds the lock across a JSPI yield",
@@ -239,7 +239,8 @@ impl<E: HostEngine> Runtime<E> {
                 #[cfg(feature = "scheduler-fiber")]
                 if crate::scheduler::sched::in_fiber() {
                     return match crate::scheduler::sched::wait_on_set(set) {
-                        Ok((ordinal, _payload)) => {
+                        Ok((ordinal, _payload)) =>
+                        {
                             #[allow(clippy::cast_possible_wrap)]
                             Ok(alloc::vec![Value::I32(ordinal as i32)])
                         }
@@ -278,8 +279,8 @@ impl<E: HostEngine> Runtime<E> {
         let registry = resources.registry.clone();
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let handle = read_waitable_set_handle_arg(args)
-                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let handle =
+                    read_waitable_set_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 // Diagnostic entry — op=15 (waitable-set.drop).
                 trace_record(15, handle, 0, 0);
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
@@ -292,9 +293,9 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 reg.waitable_sets.drop_set(handle).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon waitable-set.drop trampoline: {e}"),
-                    ))
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon waitable-set.drop trampoline: {e}"
+                    )))
                 })?;
                 Ok(Vec::new())
             },

@@ -11,7 +11,11 @@ use super::wire::{caller_memory, clear_err, write_err};
 use super::HostState;
 
 pub(super) fn install_global_ops(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
-    linker.func_wrap("env", "host_global_type_of", |_c: Caller<'_, HostState>, _h: u64| -> u64 { 0 })?;
+    linker.func_wrap(
+        "env",
+        "host_global_type_of",
+        |_c: Caller<'_, HostState>, _h: u64| -> u64 { 0 },
+    )?;
     linker.func_wrap(
         "env",
         "host_global_get",
@@ -23,15 +27,25 @@ pub(super) fn install_global_ops(linker: &mut Linker<HostState>) -> wasmtime::Re
                     buf[8..16].copy_from_slice(&u64::from(v as u32).to_le_bytes());
                 }
             }
-            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let Some(mem) = caller_memory(&mut caller) else {
+                return;
+            };
             let _ = mem.write(caller.as_context_mut(), out_val_ptr as usize, &buf);
         },
     )?;
     linker.func_wrap(
         "env",
         "host_global_set",
-        |mut caller: Caller<'_, HostState>, global_handle: u64, _tag: u32, lo: u64, _hi: u64, out_err_ptr: u32| -> u32 {
-            let Some(mem) = caller_memory(&mut caller) else { return 0; };
+        |mut caller: Caller<'_, HostState>,
+         global_handle: u64,
+         _tag: u32,
+         lo: u64,
+         _hi: u64,
+         out_err_ptr: u32|
+         -> u32 {
+            let Some(mem) = caller_memory(&mut caller) else {
+                return 0;
+            };
             clear_err(mem, &mut caller, out_err_ptr);
             let Some(g) = caller.data().globals.get(global_handle) else {
                 write_err(mem, &mut caller, out_err_ptr, HOST_ERR_INVALID_HANDLE, 0);

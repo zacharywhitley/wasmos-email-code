@@ -34,26 +34,21 @@
     clippy::items_after_statements,
 )]
 
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use alloc::collections::BTreeMap;
 
 use wasmcm_canonical::ComponentValue;
-use wasmcm_runtime::{
-    HostCallbackDispatch, HostProviderId, ImportedInstance, RuntimeError,
-};
+use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance, RuntimeError};
 
 use crate::allocator::{dispatch_alloc, dispatch_free};
 use crate::codec;
 use crate::host_imports as h;
-use crate::runtime_state::{
-    with_state, HostProviderEntry, HostProviderHandle,
-};
+use crate::runtime_state::{with_state, HostProviderEntry, HostProviderHandle};
 
 use super::entry_points::{err_of_runtime, write_err};
 use super::host_func_dispatch::err_of_engine;
-
 
 /// Register a host provider row in the per-guest provider table.
 ///
@@ -82,9 +77,8 @@ pub extern "C" fn wasmcm_register_host_provider(
     out_err_ptr: u32,
 ) -> u32 {
     // SAFETY: caller warrants the name buffer.
-    let name_bytes = unsafe {
-        core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
-    };
+    let name_bytes =
+        unsafe { core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize) };
     let Ok(name) = core::str::from_utf8(name_bytes) else {
         write_err(
             out_err_ptr,
@@ -228,9 +222,8 @@ pub extern "C" fn wasmcm_instance_get_memory_handle(
     out_err_ptr: u32,
 ) -> u64 {
     // SAFETY: caller warrants the name buffer.
-    let name_bytes = unsafe {
-        core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
-    };
+    let name_bytes =
+        unsafe { core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize) };
     let Ok(name) = core::str::from_utf8(name_bytes) else {
         write_err(
             out_err_ptr,
@@ -305,9 +298,8 @@ pub extern "C" fn wasmcm_instance_get_export_func_handle(
     out_err_ptr: u32,
 ) -> u64 {
     // SAFETY: caller warrants the name buffer.
-    let name_bytes = unsafe {
-        core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
-    };
+    let name_bytes =
+        unsafe { core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize) };
     let Ok(name) = core::str::from_utf8(name_bytes) else {
         write_err(
             out_err_ptr,
@@ -418,9 +410,8 @@ pub extern "C" fn wasmcm_provide_precompiled_module(
     out_err_ptr: u32,
 ) -> u32 {
     // SAFETY: caller warrants the hash buffer.
-    let hash_bytes = unsafe {
-        core::slice::from_raw_parts(hash_ptr as *const u8, hash_len as usize)
-    };
+    let hash_bytes =
+        unsafe { core::slice::from_raw_parts(hash_ptr as *const u8, hash_len as usize) };
     if hash_bytes.len() != crate::precompiled_registry::HASH_LEN {
         write_err(
             out_err_ptr,
@@ -505,9 +496,8 @@ pub extern "C" fn wasmcm_provide_precompiled_module_with_bytes(
     out_err_ptr: u32,
 ) -> u32 {
     // SAFETY: caller warrants the hash buffer.
-    let hash_bytes = unsafe {
-        core::slice::from_raw_parts(hash_ptr as *const u8, hash_len as usize)
-    };
+    let hash_bytes =
+        unsafe { core::slice::from_raw_parts(hash_ptr as *const u8, hash_len as usize) };
     if hash_bytes.len() != crate::precompiled_registry::HASH_LEN {
         write_err(
             out_err_ptr,
@@ -522,17 +512,12 @@ pub extern "C" fn wasmcm_provide_precompiled_module_with_bytes(
         return 0;
     }
     // SAFETY: caller warrants the module bytes buffer.
-    let module_bytes = unsafe {
-        core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize)
-    };
+    let module_bytes =
+        unsafe { core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize) };
     // Cheap-clone into an Arc<[u8]> so the reconstruction pass can
     // hand it to the parser without copying again.
     let arc: alloc::sync::Arc<[u8]> = alloc::sync::Arc::from(module_bytes);
-    let ok = crate::precompiled_registry::insert_with_bytes(
-        hash_bytes,
-        arc,
-        host_module_handle,
-    );
+    let ok = crate::precompiled_registry::insert_with_bytes(hash_bytes, arc, host_module_handle);
     if !ok {
         write_err(
             out_err_ptr,
@@ -688,8 +673,7 @@ pub extern "C" fn wasmcm_instantiate_with_imports_v2(
         let mut resolved: Vec<(String, u32, u32, Option<wasmcm_runtime::HostCallbackMemory>)> =
             Vec::with_capacity(imports.len());
         for row in &imports {
-            let Some(entry) = state.host_provider(HostProviderHandle(row.provider_handle))
-            else {
+            let Some(entry) = state.host_provider(HostProviderHandle(row.provider_handle)) else {
                 let msg = alloc::format!(
                     "imports frame references unknown host provider handle {} for '{}'",
                     row.provider_handle,
@@ -705,9 +689,17 @@ pub extern "C" fn wasmcm_instantiate_with_imports_v2(
             ));
         }
         let runtime_ptr: *mut _ = &mut state.runtime;
-        Ok(Prepared { component, resolved, runtime_ptr })
+        Ok(Prepared {
+            component,
+            resolved,
+            runtime_ptr,
+        })
     });
-    let Prepared { component, resolved, runtime_ptr } = match prep_result {
+    let Prepared {
+        component,
+        resolved,
+        runtime_ptr,
+    } = match prep_result {
         Ok(p) => p,
         Err((tag, msg, sub)) => {
             write_err(out_err_ptr, tag, &msg, sub);
@@ -722,10 +714,9 @@ pub extern "C" fn wasmcm_instantiate_with_imports_v2(
     // extern (no `with_state`).
     let mut import_map: BTreeMap<alloc::string::String, ImportedInstance<'_>> = BTreeMap::new();
     for (name, provider_handle, num_funcs, provider_memory) in resolved {
-        let dispatch: HostCallbackDispatch =
-            alloc::sync::Arc::new(move |func_idx, args| {
-                host_callback_dispatch(provider_handle, func_idx, args)
-            });
+        let dispatch: HostCallbackDispatch = alloc::sync::Arc::new(move |func_idx, args| {
+            host_callback_dispatch(provider_handle, func_idx, args)
+        });
         import_map.insert(
             name,
             ImportedInstance::HostCallback {
@@ -744,9 +735,8 @@ pub extern "C" fn wasmcm_instantiate_with_imports_v2(
     // SAFETY: `runtime_ptr` remains valid as long as `GLOBAL.inner` is
     // not cleared and `state.runtime` is not replaced. Both hold under
     // the re-entering call shapes the adopt pipeline exercises.
-    let instantiate_result = unsafe {
-        (*runtime_ptr).instantiate_with_imports(component.clone(), import_map)
-    };
+    let instantiate_result =
+        unsafe { (*runtime_ptr).instantiate_with_imports(component.clone(), import_map) };
 
     match instantiate_result {
         Ok(inst) => with_state(|state| state.register_instance(component, inst).0),
@@ -801,11 +791,7 @@ pub(super) fn host_callback_dispatch(
     // family in `crate::host_imports`.
     #[cfg(all(feature = "trampoline-inline", target_arch = "wasm32"))]
     {
-        return crate::wit_bindings::host_callback_dispatch_wit_v2(
-            provider_handle,
-            func_idx,
-            args,
-        );
+        return crate::wit_bindings::host_callback_dispatch_wit_v2(provider_handle, func_idx, args);
     }
 
     // Wall 28e diag: this is the raw-extern path (ADR-017 fast path);
@@ -869,7 +855,9 @@ pub(super) fn host_callback_dispatch(
         }
         // `args_ptr` points into the `args_frame` heap Vec — no
         // scratch pop; the Vec drops on scope exit.
-        return Err(host_error("dispatch scratch exhausted for callback out-slots"));
+        return Err(host_error(
+            "dispatch scratch exhausted for callback out-slots",
+        ));
     }
     // Zero the out-slots so a host that fails without writing them
     // does not leave dangling stack junk to be interpreted as a
@@ -936,9 +924,8 @@ pub(super) fn host_callback_dispatch(
         alloc::vec::Vec::new()
     } else {
         // SAFETY: host wrote a valid frame at this range (contract).
-        let bytes = unsafe {
-            core::slice::from_raw_parts(result_ptr as *const u8, result_len as usize)
-        };
+        let bytes =
+            unsafe { core::slice::from_raw_parts(result_ptr as *const u8, result_len as usize) };
         match codec::decode_frame(bytes) {
             Ok(v) => v,
             Err(e) => {
@@ -1004,7 +991,8 @@ pub(super) fn decode_imports_frame(
     let count = unsafe { core::ptr::read_unaligned(ptr as *const u32) };
     // Each row is (u32 name_ptr, u32 name_len, u32 provider_handle) = 12 bytes.
     const ROW_LEN: u32 = 12;
-    let expected = 4u32.checked_add(count.checked_mul(ROW_LEN).ok_or("row count overflow")?)
+    let expected = 4u32
+        .checked_add(count.checked_mul(ROW_LEN).ok_or("row count overflow")?)
         .ok_or("frame length overflow")?;
     if len < expected {
         return Err("imports frame shorter than declared count implies");
@@ -1017,9 +1005,8 @@ pub(super) fn decode_imports_frame(
         let name_len = unsafe { core::ptr::read_unaligned(row_ptr.add(4).cast::<u32>()) };
         let provider_handle = unsafe { core::ptr::read_unaligned(row_ptr.add(8).cast::<u32>()) };
         // SAFETY: name buffer inside guest memory per caller contract.
-        let name_bytes = unsafe {
-            core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
-        };
+        let name_bytes =
+            unsafe { core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize) };
         let name = core::str::from_utf8(name_bytes)
             .map_err(|_| "imports frame name is not valid utf-8")?;
         // Extend the borrow to `'static` — the imports table only
@@ -1027,7 +1014,10 @@ pub(super) fn decode_imports_frame(
         // borrow past `wasmcm_instantiate_with_imports_v2`'s return.
         // SAFETY: caller guarantees the name buffer outlives the call.
         let name: &'static str = unsafe { core::mem::transmute::<&str, &'static str>(name) };
-        out.push(ImportRow { name, provider_handle });
+        out.push(ImportRow {
+            name,
+            provider_handle,
+        });
     }
     Ok(out)
 }

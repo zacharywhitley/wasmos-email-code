@@ -16,38 +16,24 @@ use alloc::vec::Vec;
 
 use wasmcm_canonical::{
     align_up, alignment_list, discriminant_size, flatten_list, size_of_list,
-    variant_payload_offset, CanonError, ComponentValue, CoreFlatType, CoreValue,
-    ResourceHandle, StringEncoding,
+    variant_payload_offset, CanonError, ComponentValue, CoreFlatType, CoreValue, ResourceHandle,
+    StringEncoding,
 };
 use wasmcm_host_api::{FuncHandle, HostEngine, MemoryHandle, Value};
-use wasmcm_ir::{
-    Component, DefValType, PrimValType, TypeDef, TypeIdx, ValType, VariantCase,
-};
+use wasmcm_ir::{Component, DefValType, PrimValType, TypeDef, TypeIdx, ValType, VariantCase};
 
 use crate::{CanonResourceRegistry, RuntimeError};
 
-use super::{
-    call_realloc,
-    encode_string,
-    align_of_vt,
-    field_layout_vt,
-    flatten_vt,
-    record_field_layouts,
-    resolve_def,
-    size_of_vt,
-    store_value_at,
-    tuple_element_layouts,
-    variant_case_flats,
-    variant_case_index,
-    variant_payload_layouts,
-    ResourceCtx,
-    WireKind,
-};
 use super::guards::{
-    depth_error, recursion_error, resolve_local_or_outer,
-    FLATTEN_RECURSION_DEPTH_CAP, RefScope, RefVisited,
+    depth_error, recursion_error, resolve_local_or_outer, RefScope, RefVisited,
+    FLATTEN_RECURSION_DEPTH_CAP,
 };
 use super::layout_local::{def_kind_str, label_of, size_of_vt_local};
+use super::{
+    align_of_vt, call_realloc, encode_string, field_layout_vt, flatten_vt, record_field_layouts,
+    resolve_def, size_of_vt, store_value_at, tuple_element_layouts, variant_case_flats,
+    variant_case_index, variant_payload_layouts, ResourceCtx, WireKind,
+};
 
 // -----------------------------------------------------------------------------
 // Flat lowering — component value → core arg sequence.
@@ -71,12 +57,12 @@ pub(super) fn host_to_cv(v: Value) -> Result<CoreValue, RuntimeError> {
         Value::I64(x) => Ok(CoreValue::I64(x)),
         Value::F32(x) => Ok(CoreValue::F32(x)),
         Value::F64(x) => Ok(CoreValue::F64(x)),
-        Value::V128(_) | Value::FuncRef(_) | Value::ExternRef(_) => Err(RuntimeError::Canonical(
-            CanonError::TypeMismatch {
+        Value::V128(_) | Value::FuncRef(_) | Value::ExternRef(_) => {
+            Err(RuntimeError::Canonical(CanonError::TypeMismatch {
                 expected: "canonical flat scalar",
                 found: "non-flat core value (v128/funcref/externref)",
-            },
-        )),
+            }))
+        }
     }
 }
 
@@ -195,10 +181,8 @@ pub(crate) fn lower_flat_value(
                 if !matches!(&**elem_ty, ValType::Prim(PrimValType::U8)) {
                     return Err(type_mismatch("list", value));
                 }
-                let memory = memory
-                    .ok_or_else(|| unsupported_missing("list", "memory"))?;
-                let realloc = realloc
-                    .ok_or_else(|| unsupported_missing("list", "realloc"))?;
+                let memory = memory.ok_or_else(|| unsupported_missing("list", "memory"))?;
+                let realloc = realloc.ok_or_else(|| unsupported_missing("list", "realloc"))?;
                 let elem_align = align_of_vt(component, elem_ty)?;
                 #[allow(clippy::cast_possible_truncation)]
                 let count = bytes.len() as u32;
@@ -218,10 +202,8 @@ pub(crate) fn lower_flat_value(
             let ComponentValue::List(items) = value else {
                 return Err(type_mismatch("list", value));
             };
-            let memory =
-                memory.ok_or_else(|| unsupported_missing("list", "memory"))?;
-            let realloc = realloc
-                .ok_or_else(|| unsupported_missing("list", "realloc"))?;
+            let memory = memory.ok_or_else(|| unsupported_missing("list", "memory"))?;
+            let realloc = realloc.ok_or_else(|| unsupported_missing("list", "realloc"))?;
             let elem_size = size_of_vt(component, elem_ty)?;
             let elem_align = align_of_vt(component, elem_ty)?;
             #[allow(clippy::cast_possible_truncation)]
@@ -264,7 +246,10 @@ pub(crate) fn lower_flat_value(
                 ptr
             };
             #[allow(clippy::cast_possible_wrap)]
-            Ok(vec![CoreValue::I32(ptr as i32), CoreValue::I32(count as i32)])
+            Ok(vec![
+                CoreValue::I32(ptr as i32),
+                CoreValue::I32(count as i32),
+            ])
         }
         DefValType::Variant(cases) => lower_flat_variant(
             component, cases, value, engine, memory, realloc, encoding, resources,
@@ -307,12 +292,12 @@ pub(crate) fn lower_flat_value(
             let payload_slots: Vec<CoreValue> = match r {
                 Ok(None) | Err(None) => Vec::new(),
                 Ok(Some(pv)) => {
-                    let ok_ty = ok.as_deref().ok_or(RuntimeError::Canonical(
-                        CanonError::TypeMismatch {
-                            expected: "result type declares an ok payload",
-                            found: "value has ok payload but result type does not",
-                        },
-                    ))?;
+                    let ok_ty =
+                        ok.as_deref()
+                            .ok_or(RuntimeError::Canonical(CanonError::TypeMismatch {
+                                expected: "result type declares an ok payload",
+                                found: "value has ok payload but result type does not",
+                            }))?;
                     lower_flat_value(
                         component, ok_ty, pv, engine, memory, realloc, encoding, resources,
                     )?
@@ -333,10 +318,8 @@ pub(crate) fn lower_flat_value(
             // closure so we only borrow the pre-computed payload slots
             // once (using `flat_lower_result`'s two-closure API would
             // require two mutable borrows of the same `payload_slots`).
-            let cases_for_lower: [(&str, Option<&[CoreFlatType]>); 2] = [
-                ("ok", ok_flat.as_deref()),
-                ("err", err_flat.as_deref()),
-            ];
+            let cases_for_lower: [(&str, Option<&[CoreFlatType]>); 2] =
+                [("ok", ok_flat.as_deref()), ("err", err_flat.as_deref())];
             let variant = wasmcm_canonical::result_to_variant(value)?;
             let lowered = wasmcm_canonical::flat_lower_variant(
                 &cases_for_lower,
@@ -407,9 +390,9 @@ pub(super) fn lower_flat_variant(
         .collect::<Result<_, _>>()?;
     let idx = variant_case_index(component, cases, case.as_str())?;
     let payload_slots: Vec<CoreValue> = match (payload.as_deref(), cases[idx].ty.as_ref()) {
-        (Some(pv), Some(payload_ty)) => {
-            lower_flat_value(component, payload_ty, pv, engine, memory, realloc, encoding, resources)?
-        }
+        (Some(pv), Some(payload_ty)) => lower_flat_value(
+            component, payload_ty, pv, engine, memory, realloc, encoding, resources,
+        )?,
         (None, None) => Vec::new(),
         (Some(_), None) => {
             return Err(RuntimeError::Canonical(CanonError::TypeMismatch {
@@ -437,7 +420,10 @@ pub(super) fn lower_flat_variant(
     )?)
 }
 
-pub(super) fn scalar_lower(vt: &ValType, value: &ComponentValue) -> Result<Vec<CoreValue>, RuntimeError> {
+pub(super) fn scalar_lower(
+    vt: &ValType,
+    value: &ComponentValue,
+) -> Result<Vec<CoreValue>, RuntimeError> {
     let flat = wasmcm_canonical::flat_lower(value);
     if flat.is_empty() {
         return Err(RuntimeError::Canonical(CanonError::TypeMismatch {

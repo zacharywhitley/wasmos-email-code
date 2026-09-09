@@ -140,7 +140,9 @@ fn observer_fires_on_successful_drop_with_freed_handle() {
     let cb: ImportedResourceDropObserver = {
         let seen = seen.clone();
         Arc::new(move |h: ResourceHandle| {
-            seen.lock().expect("test-thread panic while holding lock").push(h.as_u32());
+            seen.lock()
+                .expect("test-thread panic while holding lock")
+                .push(h.as_u32());
         })
     };
     inst.set_imported_resource_drop_observer(COUNTER_TYPE_IDX, cb)

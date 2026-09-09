@@ -28,7 +28,11 @@ use super::HostState;
 /// Task #10: real body for the callback stub minted by
 /// `host-create-host-func`. See the module docstring for the full wire
 /// contract.
-#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
 pub(super) fn dispatch_m12c_callback(
     caller: &mut Caller<'_, HostState>,
     cb_id: u64,
@@ -46,19 +50,25 @@ pub(super) fn dispatch_m12c_callback(
             caller.as_context_mut(),
             "wasmcm_dispatch_host_func",
         )
-        .map_err(|e| wasmtime::Error::msg(format!(
-            "m12c-callback: runtime-guest missing wasmcm_dispatch_host_func: {e}"
-        )))?;
+        .map_err(|e| {
+            wasmtime::Error::msg(format!(
+                "m12c-callback: runtime-guest missing wasmcm_dispatch_host_func: {e}"
+            ))
+        })?;
     let alloc = rt_guest
         .get_typed_func::<(u32, u32), u32>(caller.as_context_mut(), "wasmcm_alloc")
-        .map_err(|e| wasmtime::Error::msg(format!(
-            "m12c-callback: runtime-guest missing wasmcm_alloc: {e}"
-        )))?;
+        .map_err(|e| {
+            wasmtime::Error::msg(format!(
+                "m12c-callback: runtime-guest missing wasmcm_alloc: {e}"
+            ))
+        })?;
     let mem = rt_guest
         .get_memory(caller.as_context_mut(), "memory")
-        .ok_or_else(|| wasmtime::Error::msg(
-            "m12c-callback: runtime-guest has no exported memory named 'memory'",
-        ))?;
+        .ok_or_else(|| {
+            wasmtime::Error::msg(
+                "m12c-callback: runtime-guest has no exported memory named 'memory'",
+            )
+        })?;
 
     // Encode value-frame from args.
     let count = args.len();
@@ -80,8 +90,7 @@ pub(super) fn dispatch_m12c_callback(
     }
 
     // Allocate args frame in guest memory.
-    let args_ptr = alloc
-        .call(caller.as_context_mut(), (frame_len as u32, 8))?;
+    let args_ptr = alloc.call(caller.as_context_mut(), (frame_len as u32, 8))?;
     if args_ptr == 0 {
         return Err(wasmtime::Error::msg(
             "m12c-callback: wasmcm_alloc returned null for args frame",
@@ -91,19 +100,14 @@ pub(super) fn dispatch_m12c_callback(
 
     // Allocate output slots: out_result_ptr (u32), out_result_len (u32), out_err (16 bytes) = 24 bytes.
     let out_slots_len: u32 = 24;
-    let out_slots_ptr = alloc
-        .call(caller.as_context_mut(), (out_slots_len, 4))?;
+    let out_slots_ptr = alloc.call(caller.as_context_mut(), (out_slots_len, 4))?;
     if out_slots_ptr == 0 {
         return Err(wasmtime::Error::msg(
             "m12c-callback: wasmcm_alloc returned null for output slots",
         ));
     }
     // Zero-init the slot region.
-    mem.write(
-        caller.as_context_mut(),
-        out_slots_ptr as usize,
-        &[0u8; 24],
-    )?;
+    mem.write(caller.as_context_mut(), out_slots_ptr as usize, &[0u8; 24])?;
     let out_result_ptr_slot = out_slots_ptr;
     let out_result_len_slot = out_slots_ptr + 4;
     let out_err_ptr = out_slots_ptr + 8;
@@ -141,9 +145,17 @@ pub(super) fn dispatch_m12c_callback(
 
     // Read out_result_ptr + out_result_len.
     let mut ptr_bytes = [0u8; 4];
-    mem.read(caller.as_context_mut(), out_result_ptr_slot as usize, &mut ptr_bytes)?;
+    mem.read(
+        caller.as_context_mut(),
+        out_result_ptr_slot as usize,
+        &mut ptr_bytes,
+    )?;
     let mut len_bytes = [0u8; 4];
-    mem.read(caller.as_context_mut(), out_result_len_slot as usize, &mut len_bytes)?;
+    mem.read(
+        caller.as_context_mut(),
+        out_result_len_slot as usize,
+        &mut len_bytes,
+    )?;
     let result_ptr = u32::from_le_bytes(ptr_bytes);
     let result_len = u32::from_le_bytes(len_bytes) as usize;
 
@@ -186,9 +198,11 @@ pub(super) fn dispatch_m12c_callback(
             HOST_VT_I64 => Val::I64(lo as i64),
             HOST_VT_F32 => Val::F32((lo & 0xffff_ffff) as u32),
             HOST_VT_F64 => Val::F64(lo),
-            other => return Err(wasmtime::Error::msg(format!(
-                "m12c-callback (cb={cb_id}): unsupported result tag {other} at row {i}"
-            ))),
+            other => {
+                return Err(wasmtime::Error::msg(format!(
+                    "m12c-callback (cb={cb_id}): unsupported result tag {other} at row {i}"
+                )))
+            }
         };
     }
 

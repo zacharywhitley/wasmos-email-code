@@ -18,8 +18,8 @@ use wasmcm_host_api::{FuncHandle, HostEngine, Value};
 use wasmcm_ir::{Component, TypeDef, TypeIdx};
 
 use crate::{
-    component_value_to_scalar, marshal, scalar_value_to_component,
-    HostCallbackDispatch, InstanceResources, Runtime, RuntimeError, ValShape,
+    component_value_to_scalar, marshal, scalar_value_to_component, HostCallbackDispatch,
+    InstanceResources, Runtime, RuntimeError, ValShape,
 };
 
 impl<E: HostEngine> Runtime<E> {
@@ -142,12 +142,12 @@ impl<E: HostEngine> Runtime<E> {
                 } else {
                     Some(&local_types_captured)
                 };
-                let l2o_ref: Option<&[Option<TypeIdx>]> =
-                    if local_to_outer_res_captured.is_empty() {
-                        None
-                    } else {
-                        Some(&local_to_outer_res_captured)
-                    };
+                let l2o_ref: Option<&[Option<TypeIdx>]> = if local_to_outer_res_captured.is_empty()
+                {
+                    None
+                } else {
+                    Some(&local_to_outer_res_captured)
+                };
                 // Lift each param off the flat wire — mirror of the
                 // memfree scalar/aggregate path in
                 // [`Self::mint_host_callback_handle_with_local`].
@@ -175,14 +175,12 @@ impl<E: HostEngine> Runtime<E> {
                             }
                             ValShape::Aggregate { vt, .. } => {
                                 let slice = &args[off..off + *slot_count];
-                                let core_vals = marshal::from_host_values(slice).map_err(
-                                    |e| {
-                                        wasmcm_host_api::Error::Invalid(alloc::format!(
-                                            "wasmcm canon-lower trampoline (async): \
+                                let core_vals = marshal::from_host_values(slice).map_err(|e| {
+                                    wasmcm_host_api::Error::Invalid(alloc::format!(
+                                        "wasmcm canon-lower trampoline (async): \
                                              from_host_values: {e}"
-                                        ))
-                                    },
-                                )?;
+                                    ))
+                                })?;
                                 let mut cursor = 0usize;
                                 let v = marshal::lift_flat_component_value_memfree(
                                     &component_captured,
@@ -227,14 +225,12 @@ impl<E: HostEngine> Runtime<E> {
                 };
                 // Fire the underlying host dispatch — this is the
                 // classic canon-lower call the sync path also performs.
-                let cm_out = (dispatch_captured)(func_idx_in_interface, &cm_args).map_err(
-                    |e| wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!(
-                            "wasmcm HostCallback dispatch (async, func_idx={func_idx_in_interface}) \
+                let cm_out = (dispatch_captured)(func_idx_in_interface, &cm_args).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "wasmcm HostCallback dispatch (async, func_idx={func_idx_in_interface}) \
                              trapped: {e}",
-                        ),
-                    )),
-                )?;
+                    )))
+                })?;
                 // Lower the dispatch's return value back onto the flat
                 // wire — mirror of the memfree path.
                 let out = match (&result_shape_captured, cm_out.len()) {
@@ -299,12 +295,10 @@ impl<E: HostEngine> Runtime<E> {
                     Value::I32(0), // payload — spec's context-word
                 ];
                 let _cb_out = engine_dyn.call(callback_handle, &cb_args).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!(
-                            "wasmcm canon-lower trampoline (async): opts.callback \
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "wasmcm canon-lower trampoline (async): opts.callback \
                              invocation failed: {e}"
-                        ),
-                    ))
+                    )))
                 })?;
                 Ok(out)
             },

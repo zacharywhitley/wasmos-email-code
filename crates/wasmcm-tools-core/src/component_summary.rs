@@ -47,8 +47,16 @@ pub fn render_summary(path_label: &str, size: usize, c: &Component) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "component {path_label}");
 
-    write_name_group(&mut out, "imports", c.imports.iter().map(|i| i.name.name.as_ref()));
-    write_name_group(&mut out, "exports", c.exports.iter().map(|e| e.name.name.as_ref()));
+    write_name_group(
+        &mut out,
+        "imports",
+        c.imports.iter().map(|i| i.name.name.as_ref()),
+    );
+    write_name_group(
+        &mut out,
+        "exports",
+        c.exports.iter().map(|e| e.name.name.as_ref()),
+    );
 
     let nested = c.components.len();
     let _ = writeln!(out, "  core-modules: {}", c.core_modules.len());

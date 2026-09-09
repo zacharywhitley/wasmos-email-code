@@ -29,7 +29,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use wasmcm_adapter_wasmtime_core::WasmtimeCoreEngine;
-use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance, Runtime, RuntimeError};
+use wasmcm_runtime::{
+    HostCallbackDispatch, HostProviderId, ImportedInstance, Runtime, RuntimeError,
+};
 
 const IMPORT_NAMES: &[&str] = &[
     "browser:crypto/random@0.1.0",
@@ -111,9 +113,7 @@ fn tesseract_browser_instantiate_clears_cross_scope_walker() {
                 "REGRESSION: ADR-0026 F.6 marshal fix regressed — walker \
                  re-tripped on tesseract-browser. Full msg: {msg}"
             );
-            println!(
-                "instantiate refused with Unsupported (non-recursion): {msg}"
-            );
+            println!("instantiate refused with Unsupported (non-recursion): {msg}");
         }
         Err(other) => {
             // Non-Unsupported errors (engine trap when the constructor
@@ -121,9 +121,7 @@ fn tesseract_browser_instantiate_clears_cross_scope_walker() {
             // expected post-fix outcome — the walker has cleared and
             // we've entered guest code that touched an import our stub
             // deliberately refuses. Log and pass.
-            println!(
-                "instantiate reached guest constructor before erroring (expected): {other}"
-            );
+            println!("instantiate reached guest constructor before erroring (expected): {other}");
         }
     }
 }

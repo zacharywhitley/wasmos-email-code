@@ -78,10 +78,7 @@ impl RuntimeInstance {
     /// - `Unsupported(StaleHandle)` for a released set handle.
     /// - `Unsupported(WaitRequiresScheduler)` when no scheduler is
     ///   on the stack.
-    pub fn waitable_set_wait(
-        &self,
-        set: WaitableSetHandle,
-    ) -> Result<(u32, u32), RuntimeError> {
+    pub fn waitable_set_wait(&self, set: WaitableSetHandle) -> Result<(u32, u32), RuntimeError> {
         // Handle validation first so a stale handle surfaces its own
         // crisp diagnostic regardless of scheduler context.
         {
@@ -95,9 +92,8 @@ impl RuntimeInstance {
         }
         #[cfg(feature = "scheduler-fiber")]
         if crate::scheduler::sched::in_fiber() {
-            return crate::scheduler::sched::wait_on_set(set.as_u32()).map_err(|e| {
-                RuntimeError::Unsupported(alloc::format!("waitable_set_wait: {e}"))
-            });
+            return crate::scheduler::sched::wait_on_set(set.as_u32())
+                .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_wait: {e}")));
         }
         Err(RuntimeError::Unsupported(alloc::format!(
             "waitable_set_wait: {}",
@@ -110,10 +106,7 @@ impl RuntimeInstance {
     /// # Errors
     /// - Stale set handle → `Unsupported(StaleHandle)`.
     /// - Non-empty set → `Unsupported(DropNonEmpty)`.
-    pub fn waitable_set_drop(
-        &mut self,
-        set: WaitableSetHandle,
-    ) -> Result<(), RuntimeError> {
+    pub fn waitable_set_drop(&mut self, set: WaitableSetHandle) -> Result<(), RuntimeError> {
         let mut reg = self.resources.registry.lock();
         reg.waitable_sets
             .drop_set(set.as_u32())
@@ -133,13 +126,10 @@ impl RuntimeInstance {
     ///
     /// # Errors
     /// - Stale set handle → `Unsupported(StaleHandle)`.
-    pub fn waitable_set_joined_count(
-        &self,
-        set: WaitableSetHandle,
-    ) -> Result<usize, RuntimeError> {
+    pub fn waitable_set_joined_count(&self, set: WaitableSetHandle) -> Result<usize, RuntimeError> {
         let reg = self.resources.registry.lock();
-        reg.waitable_sets
-            .joined_count(set.as_u32())
-            .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_joined_count: {e}")))
+        reg.waitable_sets.joined_count(set.as_u32()).map_err(|e| {
+            RuntimeError::Unsupported(alloc::format!("waitable_set_joined_count: {e}"))
+        })
     }
 }

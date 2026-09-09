@@ -56,7 +56,9 @@ pub(crate) fn translate_canon(
                     &mut builder.features_used,
                 )));
             }
-            builder.funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::Lift {
                 core_func: CoreFuncIdx(*core_func_index),
                 opts,
@@ -74,22 +76,30 @@ pub(crate) fn translate_canon(
                     &mut builder.features_used,
                 )));
             }
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::Lower {
                 func: FuncIdx(*func_index),
                 opts,
             }
         }
         CanonicalFunction::ResourceNew { resource } => {
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::ResourceNew(TypeIdx(*resource))
         }
         CanonicalFunction::ResourceDrop { resource } => {
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::ResourceDrop(TypeIdx(*resource))
         }
         CanonicalFunction::ResourceRep { resource } => {
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::ResourceRep(TypeIdx(*resource))
         }
         // M12a Error-Context: promote each of the three opcodes to a
@@ -104,18 +114,24 @@ pub(crate) fn translate_canon(
         CanonicalFunction::ErrorContextNew { options } => {
             let opts = translate_opts(options, &mut builder.features_used);
             builder.features_used.mark(Feature::ErrorContext);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::ErrorContextNew { opts }
         }
         CanonicalFunction::ErrorContextDebugMessage { options } => {
             let opts = translate_opts(options, &mut builder.features_used);
             builder.features_used.mark(Feature::ErrorContext);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::ErrorContextDebugMessage { opts }
         }
         CanonicalFunction::ErrorContextDrop => {
             builder.features_used.mark(Feature::ErrorContext);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::ErrorContextDrop
         }
 
@@ -137,13 +153,17 @@ pub(crate) fn translate_canon(
         // masked it; the executable path exposes it.
         CanonicalFunction::FutureNew { ty } => {
             builder.features_used.mark(Feature::Future);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::FutureNew(TypeIdx(*ty))
         }
         CanonicalFunction::FutureRead { ty, options } => {
             let opts = translate_opts(options, &mut builder.features_used);
             builder.features_used.mark(Feature::Future);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::FutureRead {
                 ty: TypeIdx(*ty),
                 opts,
@@ -152,7 +172,9 @@ pub(crate) fn translate_canon(
         CanonicalFunction::FutureWrite { ty, options } => {
             let opts = translate_opts(options, &mut builder.features_used);
             builder.features_used.mark(Feature::Future);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::FutureWrite {
                 ty: TypeIdx(*ty),
                 opts,
@@ -160,7 +182,9 @@ pub(crate) fn translate_canon(
         }
         CanonicalFunction::FutureCancelRead { ty, async_ } => {
             builder.features_used.mark(Feature::Future);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::FutureCancelRead {
                 ty: TypeIdx(*ty),
                 async_: *async_,
@@ -168,7 +192,9 @@ pub(crate) fn translate_canon(
         }
         CanonicalFunction::FutureCancelWrite { ty, async_ } => {
             builder.features_used.mark(Feature::Future);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::FutureCancelWrite {
                 ty: TypeIdx(*ty),
                 async_: *async_,
@@ -176,12 +202,16 @@ pub(crate) fn translate_canon(
         }
         CanonicalFunction::FutureDropReadable { ty } => {
             builder.features_used.mark(Feature::Future);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::FutureDropReadable(TypeIdx(*ty))
         }
         CanonicalFunction::FutureDropWritable { ty } => {
             builder.features_used.mark(Feature::Future);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::FutureDropWritable(TypeIdx(*ty))
         }
 
@@ -204,20 +234,32 @@ pub(crate) fn translate_canon(
         // for futures.
         CanonicalFunction::WaitableSetNew => {
             builder.features_used.mark(Feature::Async);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::WaitableSetNew
         }
-        CanonicalFunction::WaitableSetWait { cancellable, memory } => {
+        CanonicalFunction::WaitableSetWait {
+            cancellable,
+            memory,
+        } => {
             builder.features_used.mark(Feature::Async);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::WaitableSetWait {
                 cancellable: *cancellable,
                 memory: CoreMemIdx(*memory),
             }
         }
-        CanonicalFunction::WaitableSetPoll { cancellable, memory } => {
+        CanonicalFunction::WaitableSetPoll {
+            cancellable,
+            memory,
+        } => {
             builder.features_used.mark(Feature::Async);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::WaitableSetPoll {
                 cancellable: *cancellable,
                 memory: CoreMemIdx(*memory),
@@ -225,27 +267,37 @@ pub(crate) fn translate_canon(
         }
         CanonicalFunction::WaitableSetDrop => {
             builder.features_used.mark(Feature::Async);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::WaitableSetDrop
         }
         CanonicalFunction::WaitableJoin => {
             builder.features_used.mark(Feature::Async);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::WaitableJoin
         }
         CanonicalFunction::TaskCancel => {
             builder.features_used.mark(Feature::Async);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::TaskCancel
         }
         CanonicalFunction::SubtaskCancel { async_ } => {
             builder.features_used.mark(Feature::Async);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::SubtaskCancel { async_: *async_ }
         }
         CanonicalFunction::SubtaskDrop => {
             builder.features_used.mark(Feature::Async);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::SubtaskDrop
         }
 
@@ -260,13 +312,17 @@ pub(crate) fn translate_canon(
         // scoping.md` §M12d for the tier scope + boundaries.
         CanonicalFunction::StreamNew { ty } => {
             builder.features_used.mark(Feature::Stream);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::StreamNew(TypeIdx(*ty))
         }
         CanonicalFunction::StreamRead { ty, options } => {
             let opts = translate_opts(options, &mut builder.features_used);
             builder.features_used.mark(Feature::Stream);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::StreamRead {
                 ty: TypeIdx(*ty),
                 opts,
@@ -275,7 +331,9 @@ pub(crate) fn translate_canon(
         CanonicalFunction::StreamWrite { ty, options } => {
             let opts = translate_opts(options, &mut builder.features_used);
             builder.features_used.mark(Feature::Stream);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::StreamWrite {
                 ty: TypeIdx(*ty),
                 opts,
@@ -283,7 +341,9 @@ pub(crate) fn translate_canon(
         }
         CanonicalFunction::StreamCancelRead { ty, async_ } => {
             builder.features_used.mark(Feature::Stream);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::StreamCancelRead {
                 ty: TypeIdx(*ty),
                 async_: *async_,
@@ -291,7 +351,9 @@ pub(crate) fn translate_canon(
         }
         CanonicalFunction::StreamCancelWrite { ty, async_ } => {
             builder.features_used.mark(Feature::Stream);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::StreamCancelWrite {
                 ty: TypeIdx(*ty),
                 async_: *async_,
@@ -299,12 +361,16 @@ pub(crate) fn translate_canon(
         }
         CanonicalFunction::StreamDropReadable { ty } => {
             builder.features_used.mark(Feature::Stream);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::StreamDropReadable(TypeIdx(*ty))
         }
         CanonicalFunction::StreamDropWritable { ty } => {
             builder.features_used.mark(Feature::Stream);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::StreamDropWritable(TypeIdx(*ty))
         }
 
@@ -324,7 +390,9 @@ pub(crate) fn translate_canon(
             let opts = translate_opts(options, &mut builder.features_used);
             let result_ty = result.map(|t| translate_valtype(t, &mut builder.features_used));
             builder.features_used.mark(Feature::Async);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::TaskReturn {
                 result: result_ty,
                 opts,
@@ -333,7 +401,9 @@ pub(crate) fn translate_canon(
         CanonicalFunction::ContextGet { ty, slot } => {
             let ctx_ty = translate_context_valtype(*ty, loc)?;
             builder.features_used.mark(Feature::Async);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::ContextGet {
                 ty: ctx_ty,
                 slot: *slot,
@@ -342,7 +412,9 @@ pub(crate) fn translate_canon(
         CanonicalFunction::ContextSet { ty, slot } => {
             let ctx_ty = translate_context_valtype(*ty, loc)?;
             builder.features_used.mark(Feature::Async);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::ContextSet {
                 ty: ctx_ty,
                 slot: *slot,
@@ -350,12 +422,16 @@ pub(crate) fn translate_canon(
         }
         CanonicalFunction::BackpressureInc => {
             builder.features_used.mark(Feature::Async);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::BackpressureInc
         }
         CanonicalFunction::BackpressureDec => {
             builder.features_used.mark(Feature::Async);
-            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            builder
+                .core_funcs
+                .push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::BackpressureDec
         }
 
@@ -408,10 +484,7 @@ fn deferred_from_opts(
     }
 }
 
-fn translate_opts(
-    opts: &[CanonicalOption],
-    features: &mut wasmcm_ir::FeatureSet,
-) -> CanonOpts {
+fn translate_opts(opts: &[CanonicalOption], features: &mut wasmcm_ir::FeatureSet) -> CanonOpts {
     let mut out = CanonOpts::default();
     for o in opts {
         match o {
@@ -587,10 +660,7 @@ fn translate_deferred(
 /// admits `i32` / `i64` per the CanonicalABI validator; other core
 /// value types produce a [`crate::ParseError::Unsupported`] rather
 /// than being silently coerced.
-fn translate_context_valtype(
-    ty: CoreWpValType,
-    loc: &Location,
-) -> ParseResult<ContextValType> {
+fn translate_context_valtype(ty: CoreWpValType, loc: &Location) -> ParseResult<ContextValType> {
     match ty {
         CoreWpValType::I32 => Ok(ContextValType::I32),
         CoreWpValType::I64 => Ok(ContextValType::I64),
@@ -603,4 +673,3 @@ fn translate_context_valtype(
         }),
     }
 }
-

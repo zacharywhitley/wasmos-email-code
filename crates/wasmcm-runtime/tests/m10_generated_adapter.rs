@@ -49,7 +49,10 @@ fn fixture_path(name: &str) -> PathBuf {
 fn load(name: &str) -> Vec<u8> {
     let p = fixture_path(name);
     std::fs::read(&p).unwrap_or_else(|e| {
-        panic!("failed to read fixture {display}: {e}", display = p.display())
+        panic!(
+            "failed to read fixture {display}: {e}",
+            display = p.display()
+        )
     })
 }
 
@@ -331,11 +334,7 @@ fn memory_mode_call_falls_back_to_interpreter() {
     );
     for _ in 0..4 {
         let _ = inst
-            .call_export(
-                rt.engine_mut(),
-                "log",
-                &[ComponentValue::Str("hi".into())],
-            )
+            .call_export(rt.engine_mut(), "log", &[ComponentValue::Str("hi".into())])
             .expect("log");
     }
     assert_eq!(
@@ -370,8 +369,12 @@ fn r3_plan_and_interpreter_agree_on_flags() {
         let mut inst = rt
             .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
             .expect("instantiate");
-        inst.call_export(rt.engine_mut(), "set-perm", std::slice::from_ref(&flags_arg))
-            .expect("interpreter set-perm")
+        inst.call_export(
+            rt.engine_mut(),
+            "set-perm",
+            std::slice::from_ref(&flags_arg),
+        )
+        .expect("interpreter set-perm")
     };
     let with_plan = {
         let engine = WasmtimeCoreEngine::new().expect("engine");
@@ -381,7 +384,11 @@ fn r3_plan_and_interpreter_agree_on_flags() {
             .expect("instantiate");
         assert!(inst.adapter_generated_count() >= 1);
         let out = inst
-            .call_export(rt.engine_mut(), "set-perm", std::slice::from_ref(&flags_arg))
+            .call_export(
+                rt.engine_mut(),
+                "set-perm",
+                std::slice::from_ref(&flags_arg),
+            )
             .expect("plan set-perm");
         // R3 sanity: this call must have flowed through the plan-
         // bypass path, not through the compiled-adapter frame.
@@ -409,8 +416,12 @@ fn r3_plan_and_interpreter_agree_on_enum() {
         let mut inst = rt
             .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
             .expect("instantiate");
-        inst.call_export(rt.engine_mut(), "set-color", std::slice::from_ref(&enum_arg))
-            .expect("interpreter set-color")
+        inst.call_export(
+            rt.engine_mut(),
+            "set-color",
+            std::slice::from_ref(&enum_arg),
+        )
+        .expect("interpreter set-color")
     };
     let with_plan = {
         let engine = WasmtimeCoreEngine::new().expect("engine");
@@ -418,8 +429,12 @@ fn r3_plan_and_interpreter_agree_on_enum() {
         let mut inst = rt
             .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
             .expect("instantiate");
-        inst.call_export(rt.engine_mut(), "set-color", std::slice::from_ref(&enum_arg))
-            .expect("plan set-color")
+        inst.call_export(
+            rt.engine_mut(),
+            "set-color",
+            std::slice::from_ref(&enum_arg),
+        )
+        .expect("plan set-color")
     };
     assert_eq!(baseline, with_plan);
 }
