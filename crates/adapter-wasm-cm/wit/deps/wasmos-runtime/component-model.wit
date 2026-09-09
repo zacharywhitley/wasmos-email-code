@@ -55,7 +55,9 @@ interface component-model {
         /// backend-agnostic code.
         ///
         /// See docs/wasip3-plan.md §5.1 Option A for design rationale.
-        invoke-async: async func(export-name: string, args: list<value>)
+        /// Signature is sync in WIT — see central copy at
+        /// `wit/deps/wasmos-runtime/component-model.wit` for rationale.
+        invoke-async: func(export-name: string, args: list<value>)
             -> result<list<value>, error>;
     }
 }

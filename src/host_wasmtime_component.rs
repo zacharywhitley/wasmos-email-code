@@ -895,6 +895,24 @@ impl w::component::HostComponentFunc for HostState {
     async fn drop(&mut self, rep: Resource<HostComponentFunc>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
     }
+
+    /// Sibling of `call` with a distinct link name. Body delegates to
+    /// `call` — under this interface's `bindgen!` `async` config,
+    /// `call` already runs on `wasmtime::component::Func::call_async`,
+    /// so the wasmos host thread never blocks. The WIT surface exposes
+    /// two entry points so an adapter can advertise async intent to
+    /// the guest without changing dispatch semantics; a real
+    /// guest-observable subtask path lands when wit-bindgen +
+    /// wasm-tools converge on a canonical-ABI-legal async-method
+    /// encoding (see `wit/component.wit` docstring on this method).
+    async fn call_async(
+        &mut self,
+        self_: Resource<HostComponentFunc>,
+        store: Resource<HostStore>,
+        args: Vec<ComponentVal>,
+    ) -> std::result::Result<Vec<ComponentVal>, Error> {
+        self.call(self_, store, args).await
+    }
 }
 
 fn wt_type_to_kind(t: &wasmtime::component::Type) -> w::component::ValueKind {
@@ -947,59 +965,36 @@ fn offset_root_indices(roots: &mut [ComponentVal], by: u32) {
 impl w::component::Host for HostState {}
 
 // -----------------------------------------------------------------------------
-// HostWithStore — concurrent-store lane for guest-observable CM async
+// Guest-observable CM async — deferred (spec/tooling not yet convergent)
 // -----------------------------------------------------------------------------
 //
-// The WIT-level `call-async: async func(...)` on `host:wasmtime/component-func`
-// triggers wasmtime bindgen's `HostWithStore<T>` trait requirement on
-// this interface. The trait method uses the `Accessor<T, Self>` pattern
-// rather than `&mut self` so the guest may hold the returned future across
-// its own subtask boundary (per wasmtime concurrent-store semantics).
+// Earlier revisions of this file carried
+// `HostComponentFuncWithStore<T>` stub impls for `HostData` + `GuestData`
+// to satisfy wasmtime bindgen's `HostWithStore` requirement when
+// `call-async` was declared `async func(...)` in `wit/component.wit`.
+// Those impls have been removed alongside the WIT-level `async` marker:
 //
-// The current impls are stubs that return an "unsupported" Error. Real
-// concurrent-lane bodies require holding wasmtime store access across
-// the `Func::call_async` await, which the Accessor sync-callback API
-// doesn't offer directly — a future landing will either use
-// `Accessor::spawn` (once wasmtime exposes it in a stable form for
-// concurrent lanes) or bounce through a dedicated subtask scheduler.
+// wit-bindgen 0.41's `[async method]…` encoding for WIT `async func`
+// on a resource is rejected by the current canonical-ABI validator
+// (wasm-tools 1.254+) as non-kebab-case, so components carrying that
+// export failed `wasm-tools validate`. The interface's own
+// `bindgen!` `async` config on the runtime-host world means the
+// sync-WIT `call_async` sibling still runs on
+// `wasmtime::component::Func::call_async`; the wasmos host thread
+// never blocks. What's genuinely deferred is *guest-observable*
+// CM async (subtask / waitable-set from the adapter side), which is
+// waiting on TWO independent unblocks:
 //
-// Deferred by design, not by neglect: `wasmos:runtime/component-model.
-// instance.invoke-async` today routes through the sync `call` path,
-// which is ALREADY dispatched via `wasmtime::component::Func::call_async`
-// under this interface's `bindgen!` `async` config. The wasmos host
-// thread never blocks on a guest call. What `call-async` here unlocks
-// is *guest-side* concurrency: multiple outstanding subtasks per adapter
-// instance. No workload today asks for it — see docs/wasip3-plan.md §7.
-
-impl<T> w::component::HostComponentFuncWithStore<T> for crate::internal::HostData
-where
-    T: 'static,
-{
-    async fn call_async(
-        _accessor: &wasmtime::component::Accessor<T, Self>,
-        _self_: Resource<HostComponentFunc>,
-        _store: Resource<HostStore>,
-        _args: Vec<ComponentVal>,
-    ) -> std::result::Result<Vec<ComponentVal>, Error> {
-        Err(err(wasmtime::Error::msg(
-            "component-func.call-async: concurrent-lane body not implemented — \
-             use sync `call` (already dispatched via Func::call_async under bindgen! async)",
-        )))
-    }
-}
-
-impl<T> w::component::HostComponentFuncWithStore<T> for GuestData
-where
-    T: 'static,
-{
-    async fn call_async(
-        _accessor: &wasmtime::component::Accessor<T, Self>,
-        _self_: Resource<HostComponentFunc>,
-        _store: Resource<HostStore>,
-        _args: Vec<ComponentVal>,
-    ) -> std::result::Result<Vec<ComponentVal>, Error> {
-        Err(err(wasmtime::Error::msg(
-            "component-func.call-async: nested-store lane not implemented",
-        )))
-    }
-}
+//   1. wit-bindgen + wasm-tools convergence on a canonical-ABI-legal
+//      async-method name encoding.
+//   2. A wasmtime primitive that either makes `AccessorTask` /
+//      `JoinHandle` value-returning, or lets a Host trait impl
+//      `.await` a nested `Func::call_async(&mut store, …)` on the
+//      current store's concurrent lane. Wasmtime 48 offers neither
+//      (verified 2026-09-08 by reading `runtime/component/concurrent.rs`);
+//      `Accessor::with` explicitly disallows persisting store borrows
+//      across await points.
+//
+// No wasmos workload today asks for adapter-side concurrency.
+// Revisit at the `edge` adapter's next major bump. See
+// docs/wasip3-plan.md §7 for the roadmap.

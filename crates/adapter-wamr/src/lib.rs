@@ -53,7 +53,7 @@ mod component {
 
     use bindings::exports::wasmos::runtime::component_model::{
         self as export_component_model, Guest as ComponentModelGuest, GuestComponent,
-        GuestInstance, InstanceBorrow,
+        GuestInstance,
     };
     use bindings::exports::wasmos::runtime::core::{
         self as export_core, Guest as CoreGuest, GuestCoreInstance, GuestModule, GuestRuntime,
@@ -312,16 +312,13 @@ mod component {
             Ok(rets.into_iter().map(host_wamr_value_to_portable).collect())
         }
 
-        // Phase 4 (wasip3-plan §5.1 Option A): async sibling of `invoke`.
-        // WAMR doesn't expose an async invocation primitive, so we
-        // fall through to the sync `invoke` — semantics preserved,
-        // async intent is a no-op on this adapter.
-        fn invoke_async(
-            self_: InstanceBorrow<'_>,
-            export_name: String,
-            args: Vec<Value>,
-        ) -> Result<Vec<Value>, Error> {
-            self_.get::<InstanceRes>().invoke(export_name, args)
+        // Sibling of `invoke` with a distinct link name — see the
+        // adapter-wasmtime `invoke_async` docstring for the WIT-level
+        // async deferral rationale. WAMR has no native async
+        // invocation primitive; both entry points delegate to the
+        // same sync body.
+        fn invoke_async(&self, export_name: String, args: Vec<Value>) -> Result<Vec<Value>, Error> {
+            self.invoke(export_name, args)
         }
     }
 

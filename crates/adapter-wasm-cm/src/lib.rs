@@ -234,14 +234,12 @@ mod component {
             Ok(results.into_iter().map(cr_val_to_portable).collect())
         }
 
-        // Phase 4 (wasip3-plan §5.1 Option A): async sibling of `invoke`.
-        // wit-bindgen 0.60 (adapter-wasm-cm's pin, via the async-spawn
-        // feature) surfaces `async func` on a resource as a real
-        // `async fn(&self, ...)` — unlike wit-bindgen 0.41 in the other
-        // adapters which emits an associated fn taking `InstanceBorrow`.
-        // Delegates to sync `invoke` — wasm-cm has no native async
-        // primitive today, so async intent collapses to blocking here.
-        async fn invoke_async(
+        // Sibling of `invoke` with a distinct link name — see the
+        // adapter-wasmtime `invoke_async` docstring for the WIT-level
+        // async deferral rationale. wasm-cm's runtime-guest doesn't
+        // expose a native async primitive; both entry points share
+        // the same sync body.
+        fn invoke_async(
             &self,
             export_name: String,
             args: Vec<PortableValue>,

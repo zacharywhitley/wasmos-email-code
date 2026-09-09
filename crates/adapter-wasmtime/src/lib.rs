@@ -67,7 +67,7 @@ mod component {
 
     use bindings::exports::wasmos::runtime::component_model::{
         self as export_component_model, Guest as ComponentModelGuest, GuestComponent,
-        GuestInstance, InstanceBorrow,
+        GuestInstance,
     };
     use bindings::exports::wasmos::runtime::core::{
         self as export_core, Guest as CoreGuest, GuestCoreInstance, GuestModule, GuestRuntime,
@@ -374,6 +374,34 @@ mod component {
         }
 
         fn invoke(&self, export_name: String, args: Vec<Value>) -> Result<Vec<Value>, Error> {
+            self.invoke_via(export_name, args, /* async_call = */ false)
+        }
+
+        // Sibling of `invoke` — routes through
+        // `host:wasmtime/component-func.call-async` (Phase 7 primitive)
+        // rather than `.call`. On the host side, `call-async` is an
+        // `async fn` that dispatches to
+        // `wasmtime::component::Func::call_async().await` — so this
+        // path executes the guest as a real wasmtime async subtask
+        // without blocking the wasmos native host thread.
+        //
+        // The distinct WIT export names (both point at the same host
+        // primitive today) also give us a stable hook point for when
+        // guest-observable CM async unblocks: wit-bindgen +
+        // wasm-tools converging on `[async method]…` encoding AND a
+        // wasmtime API for holding store across a nested subtask.
+        fn invoke_async(&self, export_name: String, args: Vec<Value>) -> Result<Vec<Value>, Error> {
+            self.invoke_via(export_name, args, /* async_call = */ true)
+        }
+    }
+
+    impl InstanceRes {
+        fn invoke_via(
+            &self,
+            export_name: String,
+            args: Vec<Value>,
+            async_call: bool,
+        ) -> Result<Vec<Value>, Error> {
             // Try top-level lookup first. On miss, if the name has the
             // interface-qualified form `<iface>#<func>` (e.g.
             // `compose:dynlink/endpoint@0.1.0#handle`), split on the `#`
@@ -418,25 +446,14 @@ mod component {
                 .map(|(v, k)| portable_val_to_component_val_typed(v, *k))
                 .collect::<Result<Vec<_>, _>>()?;
 
-            let wt_results = func.call(&self.store, &wt_args).map_err(map_host_err)?;
+            let wt_results = if async_call {
+                func.call_async(&self.store, &wt_args)
+            } else {
+                func.call(&self.store, &wt_args)
+            }
+            .map_err(map_host_err)?;
             let result_kinds = func.result_kinds(&self.store);
             arena_results_to_portable(&wt_results, result_kinds.len())
-        }
-
-        // Phase 4 (wasip3-plan §5.1 Option A): async sibling of `invoke`.
-        // wit-bindgen 0.41 maps `async func` on a resource to an associated
-        // fn taking `InstanceBorrow<'_>` (sidesteps `&self`-across-await
-        // lifetime issues) — hence the different signature vs sync `invoke`.
-        // Phase 7 will delegate to a native `host:wasmtime` async invoke
-        // variant once that primitive exists on the host side; today we
-        // fall through to the sync `invoke` so callers get correct-but-
-        // blocking semantics.
-        fn invoke_async(
-            self_: InstanceBorrow<'_>,
-            export_name: String,
-            args: Vec<Value>,
-        ) -> Result<Vec<Value>, Error> {
-            self_.get::<InstanceRes>().invoke(export_name, args)
         }
     }
 

@@ -5,6 +5,7 @@ edition = "2024"
 description = "Portable WASM adapter — provides wasmos:runtime/component-model on top of ANY wasmos:runtime/core via wasm-cm's runtime-guest"
 
 [dependencies]
+
 # Streaming Layer-2 needs wit-bindgen 0.60 (stream/future returns via
 # `wit_stream::new` / `wit_future::new`, `wit_bindgen::spawn_local`).
 # cargo-component 0.21.1 pins wit-bindgen 0.41 internally, so this
@@ -13,6 +14,13 @@ description = "Portable WASM adapter — provides wasmos:runtime/component-model
 # in the workspace justfile) instead of `cargo component build`. The
 # `[package.metadata.component]` block below is retained as design
 # metadata but no longer drives the build.
+#
+# Target-gated: the entire `mod component` block that consumes the
+# wit-bindgen macro + runtime shim is `#[cfg(target_family = "wasm")]`,
+# so on native workspace builds these deps are unreferenced. Cargo's
+# unused_dependencies lint flags that as a false positive without the
+# gate.
+[target.'cfg(target_family = "wasm")'.dependencies]
 wit-bindgen = { workspace = true, features = ["async-spawn"] }
 wit-bindgen-rt = { workspace = true, features = ["bitflags", "async"] }
 

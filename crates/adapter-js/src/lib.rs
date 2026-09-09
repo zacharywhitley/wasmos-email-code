@@ -89,7 +89,7 @@ mod component {
 
     use bindings::exports::wasmos::runtime::component_model::{
         self as export_component_model, Guest as ComponentModelGuest, GuestComponent,
-        GuestInstance, InstanceBorrow,
+        GuestInstance,
     };
     use bindings::exports::wasmos::runtime::core::{
         self as export_core, Guest as CoreGuest, GuestCoreInstance, GuestModule, GuestRuntime,
@@ -366,17 +366,13 @@ mod component {
             }
         }
 
-        // Phase 4 (wasip3-plan §5.1 Option A): async sibling of `invoke`.
-        // Browser hosts route through JSPI where available and a polyfill
-        // otherwise (see wasmjs plan §5.3); Phase 7 will surface that on
-        // host:js. Today we fall through to sync `invoke` to keep the WIT
-        // contract satisfied on every adapter.
-        fn invoke_async(
-            self_: InstanceBorrow<'_>,
-            export_name: String,
-            args: Vec<Value>,
-        ) -> Result<Vec<Value>, Error> {
-            self_.get::<InstanceRes>().invoke(export_name, args)
+        // Sibling of `invoke` with a distinct link name — see the
+        // adapter-wasmtime `invoke_async` docstring for the WIT-level
+        // async deferral rationale. Browser hosts will route through
+        // JSPI where available (see wasmjs plan §5.3); that lands
+        // when the guest-observable-async encoding stabilises.
+        fn invoke_async(&self, export_name: String, args: Vec<Value>) -> Result<Vec<Value>, Error> {
+            self.invoke(export_name, args)
         }
     }
 

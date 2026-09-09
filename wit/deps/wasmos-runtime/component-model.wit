@@ -55,7 +55,18 @@ interface component-model {
         /// backend-agnostic code.
         ///
         /// See docs/wasip3-plan.md §5.1 Option A for design rationale.
-        invoke-async: async func(export-name: string, args: list<value>)
+        ///
+        /// **Signature is sync in WIT** — the `async func` shape emits
+        /// wit-bindgen 0.41's `[async method]…` link names, which the
+        /// current CM canonical-ABI validator (wasm-tools 1.254+)
+        /// rejects as non-kebab-case (`[async method]` contains a
+        /// space). Under this interface's host-side wasmtime
+        /// `bindgen!` `async` config the impl still runs on wasmtime's
+        /// concurrent-lane, so `.await` semantics on the host are
+        /// preserved without the guest-observable async marker.
+        /// Guest-observable async ships when wit-bindgen + wasm-tools
+        /// converge on a canonical-ABI-legal async-method encoding.
+        invoke-async: func(export-name: string, args: list<value>)
             -> result<list<value>, error>;
     }
 }
