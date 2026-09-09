@@ -223,7 +223,13 @@ build-runtime-fixture:
 build-fixture-p3:
     cargo build --release --target wasm32-unknown-unknown \
         --manifest-path runtime/fixtures-p3/Cargo.toml
-    wasm-tools component new \
+    # `--skip-validation` bypasses wasm-tools' default WasmFeatures set
+    # (which excludes cm-error-context / cm-map / cm-fixed-length-lists);
+    # subsequent `wasm-tools validate --features all` on the emitted
+    # component still confirms it round-trips cleanly under the fuller
+    # feature set. Simpler than teaching `component new` a `--features`
+    # flag today; revisit once the wasm-tools fork carries the flag.
+    wasm-tools component new --skip-validation \
         runtime/fixtures-p3/target/wasm32-unknown-unknown/release/wasmos_runtime_fixture_p3.wasm \
         -o runtime/fixtures-p3/wasmos_runtime_fixture_p3.component.wasm
     @echo "Phase 5.3 preview3-Value fixture built:"

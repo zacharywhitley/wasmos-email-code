@@ -144,6 +144,17 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
     // inventory.
     cfg.wasm_component_model(true);
 
+    // wasip3-adjacent Val flavours (Phase 5.3 in
+    // `runtime/wasmtime/v48/src/value.rs`) map to `Val::Future`,
+    // `Val::Stream`, and `Val::ErrorContext`, and error-context is
+    // gated behind an explicit engine flag. Enable it so components
+    // exporting `func() -> error-context` (see
+    // `runtime/fixtures-p3/wit/world.wit`) instantiate cleanly.
+    // Async component-model support is separately gated too — turn
+    // it on since streams+futures cross the same threshold.
+    cfg.wasm_component_model_async(true);
+    cfg.wasm_component_model_error_context(true);
+
     // Async support: in wasmtime 42+ `Config::async_support` is a
     // no-op — the store's async-ness is derived from the runtime
     // async-configured trait methods. `config.async_support` remains

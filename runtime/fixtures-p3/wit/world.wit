@@ -65,5 +65,15 @@ world fixture-p3 {
     // corresponding wasmtime engine config; the export line will
     // be re-enabled below when both land.
     //
+    // `error-context` export — wit-bindgen post-return fix is
+    // landed (tegmentum/wit-bindgen 324c4029), and wasmtime engine
+    // config now enables `component_model_async` +
+    // `component_model_error_context`. But calling
+    // `error-context.new` from the guest still trips wasmtime with
+    // "unknown handle index 1" — wasmtime v48's canon-intrinsic
+    // export apparently isn't wired for guest-side allocation of
+    // error-context handles from a top-level export. Deferred here
+    // pending investigation on the wasmtime side.
+    //
     //     export failure-context: func() -> error-context;
 }
