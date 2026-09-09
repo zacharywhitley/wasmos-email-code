@@ -150,6 +150,13 @@ pub(crate) struct AdapterHostState {
     /// adapters that implement the filter enforce it uniformly.
     #[allow(dead_code)]
     pub(crate) http_allowlist: Option<wasmos_runtime_api::HttpAllowlist>,
+
+    /// Owned WasiHttpHooks instance returned from
+    /// `WasiHttpView::http()`. Initialised from
+    /// `http_allowlist` at build time; `None` inside the hook
+    /// means pass-through (default behaviour), `Some(list)`
+    /// means gate every outbound request against the list.
+    pub(crate) http_hooks: crate::http_hooks::AllowlistHooks,
 }
 
 impl AdapterHostState {
@@ -182,6 +189,7 @@ impl AdapterHostState {
             preemption_slot: None,
             memory_limit_tripped: false,
             consumer_state,
+            http_hooks: crate::http_hooks::AllowlistHooks::new(http_allowlist.clone()),
             http_allowlist,
         })
     }
@@ -276,7 +284,7 @@ impl WasiHttpView for AdapterHostState {
         WasiHttpCtxView {
             ctx: &mut self.http,
             table: &mut self.table,
-            hooks: Default::default(),
+            hooks: &mut self.http_hooks,
         }
     }
 }

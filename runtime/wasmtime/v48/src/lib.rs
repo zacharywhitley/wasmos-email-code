@@ -44,6 +44,7 @@ mod core_import_ctx;
 mod error;
 mod host_imports;
 mod host_state;
+mod http_hooks;
 mod instance;
 mod preemption;
 mod runtime;
