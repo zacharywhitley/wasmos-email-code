@@ -32,6 +32,22 @@ use crate::{
 
 use super::{AsyncTaskGuard, RuntimeInstance};
 
+/// Wall 28h phase-bracket op codes emitted via `HostEngine::diag_probe`.
+/// Mirrors `wasmcm_runtime_guest::diag::op::{MARSHAL_LOWER_ENTER, ...}`
+/// (the guest owns the trace-ring taxonomy; the runtime crate is
+/// host-agnostic and cannot depend on the guest, so the numeric values
+/// are duplicated here — keep in sync).
+mod diag_op {
+    pub const MARSHAL_LOWER_ENTER: u32 = 110;
+    pub const MARSHAL_LOWER_EXIT: u32 = 111;
+    pub const ENGINE_CALL_ENTER: u32 = 112;
+    pub const ENGINE_CALL_EXIT: u32 = 113;
+    pub const MARSHAL_LIFT_ENTER: u32 = 114;
+    pub const MARSHAL_LIFT_EXIT: u32 = 115;
+    pub const POST_RETURN_ENTER: u32 = 116;
+    pub const POST_RETURN_EXIT: u32 = 117;
+}
+
 impl RuntimeInstance {
     /// Call a scalar-signatured component-model export by name.
     ///
@@ -168,24 +184,24 @@ impl RuntimeInstance {
         // plain (non-composed) components — the common case, e.g.
         // vtk-session. Saves one 50-60 char HashMap probe per invoke.
         if !self.nested_instances.is_empty() {
-        if let Some(delegate) = self.delegate_binding_for(name) {
-            let DelegateBinding {
-                nested_idx,
-                export_name,
-            } = delegate;
-            let nested = self.nested_instances.get_mut(nested_idx).ok_or_else(|| {
-                RuntimeError::Unsupported(alloc::format!(
-                    "export '{name}' delegates to nested instance #{nested_idx} which no \
+            if let Some(delegate) = self.delegate_binding_for(name) {
+                let DelegateBinding {
+                    nested_idx,
+                    export_name,
+                } = delegate;
+                let nested = self.nested_instances.get_mut(nested_idx).ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "export '{name}' delegates to nested instance #{nested_idx} which no \
                      longer exists (composition wiring corruption)"
-                ))
-            })?;
-            let prev = nested.post_return_invocation_count;
-            let results = nested.call_export(engine, &export_name, args)?;
-            let delta = nested.post_return_invocation_count.saturating_sub(prev);
-            self.post_return_invocation_count =
-                self.post_return_invocation_count.saturating_add(delta);
-            return Ok(results);
-        }
+                    ))
+                })?;
+                let prev = nested.post_return_invocation_count;
+                let results = nested.call_export(engine, &export_name, args)?;
+                let delta = nested.post_return_invocation_count.saturating_sub(prev);
+                self.post_return_invocation_count =
+                    self.post_return_invocation_count.saturating_add(delta);
+                return Ok(results);
+            }
         }
         // Wall 10c: per-func projection out of an instance-typed
         // export. When the requested name isn't itself an export slot
@@ -231,7 +247,9 @@ impl RuntimeInstance {
         };
         // Automatic mode: fire post-return inline, do NOT stash debt.
         if let Some((post_return_func, host_results)) = post_return_ctx {
+            engine.diag_probe(diag_op::POST_RETURN_ENTER, host_results.len() as u64, 0);
             engine.call(post_return_func, &host_results)?;
+            engine.diag_probe(diag_op::POST_RETURN_EXIT, 0, 0);
             self.post_return_invocation_count = self.post_return_invocation_count.saturating_add(1);
         }
         Ok(out)
@@ -639,6 +657,11 @@ impl RuntimeInstance {
             );
         }
 
+        // Wall 28h: phase brackets. See `diag_op` at the top of this
+        // module for the numeric taxonomy — mirrored in the guest's
+        // `wasmcm_runtime_guest::diag::op::MARSHAL_LOWER_ENTER` block.
+        engine.diag_probe(diag_op::MARSHAL_LOWER_ENTER, args.len() as u64, 0);
+
         // ---- Params ----
         //
         // Compute the func's flat-param sequence + tuple layout, then
@@ -697,8 +720,7 @@ impl RuntimeInstance {
                     })?;
                     let realloc = opts.realloc.ok_or_else(|| {
                         RuntimeError::Unsupported(
-                            "params spill to memory but no (realloc) canon opt was declared"
-                                .into(),
+                            "params spill to memory but no (realloc) canon opt was declared".into(),
                         )
                     })?;
                     let base = marshal::call_realloc(engine, realloc, align, size)?;
@@ -727,13 +749,19 @@ impl RuntimeInstance {
             }
         };
 
+        engine.diag_probe(diag_op::MARSHAL_LOWER_EXIT, host_args.len() as u64, 0);
+
         // ---- Call ----
         //
         // Wall 27: the marshalling walk never held a wasmcm-owned
         // guard across `engine.call`; guest-side canon-resource
         // trampolines can freely lock the registry during this call
         // without contending with an outer walker.
+        engine.diag_probe(diag_op::ENGINE_CALL_ENTER, host_args.len() as u64, 0);
         let host_results = engine.call(core_func, &host_args)?;
+        engine.diag_probe(diag_op::ENGINE_CALL_EXIT, host_results.len() as u64, 0);
+
+        engine.diag_probe(diag_op::MARSHAL_LIFT_ENTER, host_results.len() as u64, 0);
 
         // ---- Results ----
         let result_ty = func_ty.result.clone();
@@ -808,8 +836,7 @@ impl RuntimeInstance {
                 (Some(vt), ParamMode::Memory { .. }) => {
                     let memory = opts.memory.ok_or_else(|| {
                         RuntimeError::Unsupported(
-                            "result spills to memory but no (memory) canon opt was declared"
-                                .into(),
+                            "result spills to memory but no (memory) canon opt was declared".into(),
                         )
                     })?;
                     let ptr = match host_results.as_slice() {
@@ -839,6 +866,7 @@ impl RuntimeInstance {
                 }
             }
         };
+        engine.diag_probe(diag_op::MARSHAL_LIFT_EXIT, out.len() as u64, 0);
 
         // ---- M5 post-return (delegated to caller) ----
         //
@@ -1138,11 +1166,7 @@ impl RuntimeInstance {
                         Some((ordinal, waitable, payload_code)) => {
                             #[allow(clippy::cast_possible_wrap)]
                             {
-                                next_event = (
-                                    ordinal as i32,
-                                    waitable as i32,
-                                    payload_code as i32,
-                                );
+                                next_event = (ordinal as i32, waitable as i32, payload_code as i32);
                             }
                             consecutive_none = 0;
                         }

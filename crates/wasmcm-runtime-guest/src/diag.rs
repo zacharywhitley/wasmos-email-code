@@ -148,6 +148,147 @@ pub mod op {
     /// Returned from `RuntimeInstance::call_export` (Ok or Err). `data0`
     /// = instance_handle, `data1` = 1 if Ok else 0.
     pub const POST_CALL_EXPORT: u32 = 91;
+
+    /// A `dispatch_alloc` on a per-fiber `HeapScratch` region triggered a
+    /// `Vec::reserve` that MOVED the backing buffer to a new address.
+    /// Every raw pointer a prior `dispatch_alloc` handed out on this
+    /// region is now dangling. If this op fires while any earlier
+    /// dispatch pointer is still live (e.g. a `frame_ptr` written before
+    /// the second `dispatch_alloc` for `out_slots` inside
+    /// `HostEngineWasm::call`), the immediately-following host_call sees
+    /// garbage — and any Rust heap chunk adjacent to the old buffer that
+    /// gets subsequently freed can trip dlmalloc's `validate_size`.
+    ///
+    /// `data0` packs `(old_capacity as u32) | ((old_base as u32) << 32)`;
+    /// `data1` packs `(new_capacity as u32) | ((new_base as u32) << 32)`.
+    /// Both bases are wasm32 pointers so the truncation is exact.
+    pub const SCRATCH_GROW: u32 = 100;
+
+    /// Wall 28h phase brackets emitted by
+    /// `RuntimeInstance::call_export_core` via `HostEngine::diag_probe`.
+    /// Every ENTER has a matching EXIT UNLESS the phase trapped/panicked
+    /// — the phase whose ENTER is orphaned before `PANIC_HOOK` is the
+    /// corruption site. `data0` = phase-specific tag (see comments);
+    /// `data1` = phase-specific length / count.
+    ///
+    /// Lower params (walks args, may realloc into guest linear memory).
+    pub const MARSHAL_LOWER_ENTER: u32 = 110;
+    /// Paired exit for [`MARSHAL_LOWER_ENTER`].
+    pub const MARSHAL_LOWER_EXIT: u32 = 111;
+    /// Invoke core func (`engine.call(core_func, &host_args)`). This is
+    /// where JSPI suspension actually happens.
+    pub const ENGINE_CALL_ENTER: u32 = 112;
+    /// Paired exit for [`ENGINE_CALL_ENTER`].
+    pub const ENGINE_CALL_EXIT: u32 = 113;
+    /// Lift results (reads back core results, may load from guest
+    /// linear memory).
+    pub const MARSHAL_LIFT_ENTER: u32 = 114;
+    /// Paired exit for [`MARSHAL_LIFT_ENTER`].
+    pub const MARSHAL_LIFT_EXIT: u32 = 115;
+    /// Post-return callback (declared via `(post-return)` canon opt);
+    /// fires AFTER lift on the automatic-mode path in `call_export`.
+    pub const POST_RETURN_ENTER: u32 = 116;
+    /// Paired exit for [`POST_RETURN_ENTER`].
+    pub const POST_RETURN_EXIT: u32 = 117;
+    /// `codec::encode_frame(&results)` in `wasmcm_call_export_v2` after
+    /// `call_export` returns Ok(results). Allocates a Vec<u8>; the drop
+    /// of that Vec on the return path is where dlmalloc's `validate_size`
+    /// has been tripping in the facade-render-probe.
+    pub const ENCODE_FRAME_ENTER: u32 = 118;
+    /// Paired exit for [`ENCODE_FRAME_ENTER`].
+    pub const ENCODE_FRAME_EXIT: u32 = 119;
+
+    /// Wall 28i drop-probes: the trap window is the return-path Rust
+    /// destructor sequence in `wasmcm_call_export_v2`, AFTER
+    /// `CALL_EXPORT_EXIT_OK` fires. Rust drops locals in reverse order
+    /// of declaration; the surviving allocated Vecs at that point are
+    /// (in drop order) `frame`, `results`, `args`. Explicit `drop()`
+    /// calls bracketed by these ops let a post-mortem pin which Vec's
+    /// dlmalloc `free` trips `validate_size`. `data0` = probe stage
+    /// (see below); `data1` = 0.
+    pub const DROP_PROBE_PRE_FRAME: u32 = 120;
+    /// After `drop(frame)`; before `drop(results)`.
+    pub const DROP_PROBE_POST_FRAME: u32 = 121;
+    /// After `drop(results)`; before `drop(args)`.
+    pub const DROP_PROBE_POST_RESULTS: u32 = 122;
+    /// After `drop(args)`; final cleanup complete.
+    pub const DROP_PROBE_POST_ARGS: u32 = 123;
+
+    /// Wall 28i²: per-element bracket while draining `args` via
+    /// `Vec::pop()` before the empty shell's own drop. `data0` =
+    /// element index remaining in args after pop; `data1` =
+    /// [`ComponentValue`] tag byte (see `wasmcm_value_codec::codec`
+    /// TAG_* constants — Str=13, List=14, ListU8View=15, etc.).
+    /// If the trap fires between `ARG_ELEM_MID` and `ARG_ELEM_POST`
+    /// for a specific index, that element's INNER allocation is what
+    /// dlmalloc trips on.
+    pub const ARG_ELEM_MID: u32 = 124;
+    /// Paired post for [`ARG_ELEM_MID`].
+    pub const ARG_ELEM_POST: u32 = 125;
+    /// About to drop the drained (empty) `args` Vec shell.
+    pub const ARGS_SHELL_PRE: u32 = 126;
+    /// Shell drop completed — the `args.capacity()`-byte backing
+    /// buffer's `free` did not trip.
+    pub const ARGS_SHELL_POST: u32 = 127;
+    /// Snapshot at call entry of `args`'s fat pointer + capacity, so a
+    /// pre-drop comparison can detect if the Vec's own meta was
+    /// clobbered. `data0` = `args.as_ptr() as u32`;
+    /// `data1` = `(args.capacity() as u32) | ((args.len() as u32) << 32)`.
+    pub const ARGS_META_ENTRY: u32 = 128;
+    /// Same snapshot immediately before draining. If the values differ
+    /// from [`ARGS_META_ENTRY`], the Vec's fat pointer was mutated
+    /// (impossible via safe Rust; UB from raw-pointer aliasing).
+    pub const ARGS_META_PRE_DROP: u32 = 129;
+
+    /// Wall 28j: raw read of the 16 bytes immediately preceding
+    /// `args.as_ptr()`. dlmalloc places the chunk metadata (prev_size +
+    /// size+flags on 32-bit wasm = 8 bytes) at `ptr - 8`, and the tail
+    /// of the previous chunk sits at `ptr - 16` when the chunks are
+    /// contiguous. Comparing this reading at [`ARGS_META_ENTRY`] and at
+    /// [`ARGS_META_PRE_DROP`] shows whether the corruption is IN args's
+    /// header (data0 differs) or in the tail of the adjacent chunk
+    /// (data1 differs). Both intact but validate_size still trips ⇒
+    /// corruption is farther away in the chunk graph.
+    ///
+    /// `data0` = little-endian u64 at `args.as_ptr() - 8` (chunk hdr).
+    /// `data1` = little-endian u64 at `args.as_ptr() - 16` (prev tail).
+    pub const ARGS_CHUNK_HEADER_ENTRY: u32 = 130;
+    /// Paired reading at pre-drop time. See [`ARGS_CHUNK_HEADER_ENTRY`].
+    pub const ARGS_CHUNK_HEADER_PRE_DROP: u32 = 131;
+
+    /// Wall 28k: one u64 word from the neighborhood of `args.as_ptr()`
+    /// at CALL ENTRY time. `data0` low 32 = signed offset (bytes)
+    /// relative to `args.as_ptr()`; high 32 = 0. `data1` = the u64
+    /// read at that offset. A single call emits many of these to
+    /// dump a window on either side of args.
+    pub const NEIGHBOR_WORD_ENTRY: u32 = 132;
+    /// Paired reading at pre-drop. Diff vs [`NEIGHBOR_WORD_ENTRY`]
+    /// at the same offset pinpoints exactly which byte-window changed.
+    pub const NEIGHBOR_WORD_PRE_DROP: u32 = 133;
+    /// Snapshot AFTER per-element `args.pop() + drop(elem)` completes,
+    /// but BEFORE the empty shell drop. If an element's inner drop
+    /// mutates memory near args (e.g. UAF via aliased Vec), the diff
+    /// vs [`NEIGHBOR_WORD_PRE_DROP`] shows exactly which word changed.
+    pub const NEIGHBOR_WORD_POST_ELEMS: u32 = 134;
+
+    /// Wall 28m: dlmalloc chunk-graph walk. Starting at args's own
+    /// chunk (`args.as_ptr() - 8`), follow `next = current + (head & !7)`
+    /// forward up to N steps, one diag entry per chunk. `data0` low 32 =
+    /// signed byte offset from args's chunk to this chunk; high 32 = 0.
+    /// `data1` = the raw 8 bytes at this chunk's start: low 32 = prev_foot,
+    /// high 32 = head (size + flags). A chunk with `head & FLAG_BITS ==
+    /// 0` (mmapped-flagged) or a `head` size of zero means the walker
+    /// stops — usually the "top" chunk sentinel.
+    pub const CHUNK_WALK_FORWARD: u32 = 135;
+    /// Wall 28n: heap-wide chunk-graph walker that emits an entry ONLY
+    /// when a chunk header looks corrupt (size < 16 or size > 4 MiB).
+    /// This lets the walker cross many thousands of chunks without
+    /// flooding the ring. `data0` low 32 = offset from walk start;
+    /// `data1` = the raw 8 bytes at that chunk position.
+    pub const CHUNK_WALK_ANOMALY: u32 = 136;
+    /// Walker termination summary. `data0` = chunks visited;
+    /// `data1` = total bytes traversed (final offset).
+    pub const CHUNK_WALK_END: u32 = 137;
 }
 
 /// Ring capacity. Power of two; wraparound is legal (`seq` distinguishes).

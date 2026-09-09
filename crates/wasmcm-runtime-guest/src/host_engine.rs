@@ -196,7 +196,9 @@ struct ErrSlot {
 impl ErrSlot {
     fn new() -> Self {
         // Zero so a host that never writes reads back as HOST_OK.
-        Self { bytes: [0; ERR_OUT_LEN] }
+        Self {
+            bytes: [0; ERR_OUT_LEN],
+        }
     }
 
     fn ptr(&self) -> u32 {
@@ -222,9 +224,8 @@ impl ErrSlot {
         // SAFETY: the host promised a UTF-8 buffer of `payload_len`
         // bytes at `payload_ptr` in guest memory. If the host lies,
         // `from_utf8_lossy` degrades to replacement chars — no UB.
-        let bytes = unsafe {
-            core::slice::from_raw_parts(payload_ptr as *const u8, payload_len as usize)
-        };
+        let bytes =
+            unsafe { core::slice::from_raw_parts(payload_ptr as *const u8, payload_len as usize) };
         Some(String::from_utf8_lossy(bytes).into_owned())
     }
 }
@@ -311,6 +312,11 @@ fn encode_value(v: Value) -> (u32, u64, u64) {
 // ---------- HostEngine impl ----------
 
 impl HostEngine for HostEngineWasm {
+    fn diag_probe(&self, op: u32, data0: u64, data1: u64) {
+        // SAFETY: single-threaded wasm; leaf mutation of the diag ring.
+        unsafe { crate::diag::record(op, data0, data1) }
+    }
+
     fn engine_capabilities(&self) -> EngineCapabilities {
         // The host packs 13 booleans into the low 13 bits of a u64 in
         // the same order as the WIT record. Bit 11 (caller_mediated_call)
@@ -353,9 +359,7 @@ impl HostEngine for HostEngineWasm {
         }
         let err = ErrSlot::new();
         #[allow(clippy::cast_possible_truncation)]
-        let raw = unsafe {
-            h::host_compile(bytes.as_ptr() as u32, bytes.len() as u32, err.ptr())
-        };
+        let raw = unsafe { h::host_compile(bytes.as_ptr() as u32, bytes.len() as u32, err.ptr()) };
         if err.read_tag() != h::HOST_OK {
             return Err(decode_err(&err));
         }
@@ -406,7 +410,9 @@ impl HostEngine for HostEngineWasm {
         release(m.to_raw(), |h_, e| unsafe { h::host_release_module(h_, e) })
     }
     fn release_instance(&self, i: InstanceHandle) -> Result<(), Error> {
-        release(i.to_raw(), |h_, e| unsafe { h::host_release_instance(h_, e) })
+        release(i.to_raw(), |h_, e| unsafe {
+            h::host_release_instance(h_, e)
+        })
     }
     fn release_func(&self, f: FuncHandle) -> Result<(), Error> {
         release(f.to_raw(), |h_, e| unsafe { h::host_release_func(h_, e) })
@@ -733,12 +739,11 @@ impl HostEngine for HostEngineWasm {
         ty: FuncType,
         callback: HostFuncCallbackExt,
     ) -> Result<FuncHandle, Error> {
-        let bridged: HostFuncCallback = alloc::sync::Arc::new(
-            move |args: &[Value]| -> Result<Vec<Value>, Error> {
+        let bridged: HostFuncCallback =
+            alloc::sync::Arc::new(move |args: &[Value]| -> Result<Vec<Value>, Error> {
                 let engine = HostEngineWasm::new();
                 (callback)(&engine, args)
-            },
-        );
+            });
         self.create_host_func(ty, bridged)
     }
 
@@ -758,12 +763,11 @@ impl HostEngine for HostEngineWasm {
         // that yields. Wall-27b two-tier dispatch: routes through the
         // SUSPENDING extern so the host installs a suspender-carrying
         // dispatch entry (e.g. WebAssembly.promising on JSPI hosts).
-        let bridged: HostFuncCallback = alloc::sync::Arc::new(
-            move |args: &[Value]| -> Result<Vec<Value>, Error> {
+        let bridged: HostFuncCallback =
+            alloc::sync::Arc::new(move |args: &[Value]| -> Result<Vec<Value>, Error> {
                 let engine = HostEngineWasm::new();
                 (callback)(&engine, args)
-            },
-        );
+            });
         Self::create_host_func_common(ty, bridged, /* suspending: */ true)
     }
 
@@ -790,12 +794,11 @@ impl HostEngine for HostEngineWasm {
         ty: FuncType,
         callback: HostFuncCallbackExt,
     ) -> Result<FuncHandle, Error> {
-        let bridged: HostFuncCallback = alloc::sync::Arc::new(
-            move |args: &[Value]| -> Result<Vec<Value>, Error> {
+        let bridged: HostFuncCallback =
+            alloc::sync::Arc::new(move |args: &[Value]| -> Result<Vec<Value>, Error> {
                 let engine = HostEngineWasm::new();
                 (callback)(&engine, args)
-            },
-        );
+            });
         Self::create_host_func_common(ty, bridged, /* suspending: */ true)
     }
 
@@ -902,17 +905,18 @@ impl HostEngine for HostEngineWasm {
         }
         Ok(prev)
     }
-    fn memory_read(
-        &self,
-        m: MemoryHandle,
-        offset: u64,
-        length: u64,
-    ) -> Result<Vec<u8>, Error> {
+    fn memory_read(&self, m: MemoryHandle, offset: u64, length: u64) -> Result<Vec<u8>, Error> {
         let mut buf: Vec<u8> = alloc::vec![0u8; length as usize];
         let err = ErrSlot::new();
         #[allow(clippy::cast_possible_truncation)]
         let _ = unsafe {
-            h::host_memory_read(m.to_raw(), offset, length, buf.as_mut_ptr() as u32, err.ptr())
+            h::host_memory_read(
+                m.to_raw(),
+                offset,
+                length,
+                buf.as_mut_ptr() as u32,
+                err.ptr(),
+            )
         };
         if err.read_tag() != h::HOST_OK {
             return Err(decode_err(&err));
@@ -1174,7 +1178,9 @@ fn decode_result_frame(ptr: u32, len: u32) -> Result<Vec<Value>, Error> {
         return Ok(Vec::new());
     }
     if ptr == 0 {
-        return Err(Error::Io("host returned null result frame with non-zero length".into()));
+        return Err(Error::Io(
+            "host returned null result frame with non-zero length".into(),
+        ));
     }
     // Same layout as the args frame we send in: u32 count | entries[count].
     let base = ptr as *const u8;
@@ -1186,8 +1192,9 @@ fn decode_result_frame(ptr: u32, len: u32) -> Result<Vec<Value>, Error> {
         let lo = unsafe { core::ptr::read_unaligned(entry.add(8).cast::<u64>()) };
         let hi = unsafe { core::ptr::read_unaligned(entry.add(16).cast::<u64>()) };
         out.push(
-            decode_value(tag, lo, hi)
-                .ok_or_else(|| Error::Io(alloc::format!("host returned unknown value tag {tag}")))?,
+            decode_value(tag, lo, hi).ok_or_else(|| {
+                Error::Io(alloc::format!("host returned unknown value tag {tag}"))
+            })?,
         );
     }
     Ok(out)
@@ -1244,13 +1251,20 @@ fn decode_import_descriptor(buf: &[u8]) -> Option<(ImportKey, ExternalType)> {
     let kind = read_u32_le(buf, 8);
     let payload_len = read_u32_le(buf, 12) as usize;
     let mut off = 16usize;
-    let total = off.checked_add(mod_len)?.checked_add(name_len)?.checked_add(payload_len)?;
+    let total = off
+        .checked_add(mod_len)?
+        .checked_add(name_len)?
+        .checked_add(payload_len)?;
     if buf.len() < total {
         return None;
     }
-    let module = core::str::from_utf8(&buf[off..off + mod_len]).ok()?.to_string();
+    let module = core::str::from_utf8(&buf[off..off + mod_len])
+        .ok()?
+        .to_string();
     off += mod_len;
-    let name = core::str::from_utf8(&buf[off..off + name_len]).ok()?.to_string();
+    let name = core::str::from_utf8(&buf[off..off + name_len])
+        .ok()?
+        .to_string();
     off += name_len;
     let payload = &buf[off..off + payload_len];
     let ext = decode_extern_type(kind, payload)?;
@@ -1272,7 +1286,9 @@ fn decode_export_descriptor(buf: &[u8]) -> Option<(String, ExternalType)> {
     if buf.len() < total {
         return None;
     }
-    let name = core::str::from_utf8(&buf[off..off + name_len]).ok()?.to_string();
+    let name = core::str::from_utf8(&buf[off..off + name_len])
+        .ok()?
+        .to_string();
     off += name_len;
     let payload = &buf[off..off + payload_len];
     let ext = decode_extern_type(kind, payload)?;
@@ -1560,8 +1576,8 @@ mod tests {
         ];
         for (key, ext) in &fixtures {
             let bytes = encode_import_descriptor(key, ext);
-            let (back_key, back_ext) = decode_import_descriptor(&bytes)
-                .expect("import descriptor round-trip must decode");
+            let (back_key, back_ext) =
+                decode_import_descriptor(&bytes).expect("import descriptor round-trip must decode");
             assert_eq!(&back_key, key, "key mismatch for {ext:?}");
             assert_eq!(&back_ext, ext, "extern-type mismatch for {key:?}");
         }
@@ -1606,8 +1622,8 @@ mod tests {
         ];
         for (name, ext) in &fixtures {
             let bytes = encode_export_descriptor(name, ext);
-            let (back_name, back_ext) = decode_export_descriptor(&bytes)
-                .expect("export descriptor round-trip must decode");
+            let (back_name, back_ext) =
+                decode_export_descriptor(&bytes).expect("export descriptor round-trip must decode");
             assert_eq!(back_name.as_str(), *name);
             assert_eq!(&back_ext, ext);
         }

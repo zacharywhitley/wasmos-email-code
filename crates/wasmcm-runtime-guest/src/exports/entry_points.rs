@@ -25,28 +25,147 @@
     clippy::cast_sign_loss,
     clippy::cast_lossless,
     clippy::match_same_arms,
-    clippy::items_after_statements,
+    clippy::items_after_statements
 )]
 
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use alloc::collections::BTreeMap;
 
 use wasmcm_canonical::ComponentValue;
-use wasmcm_runtime::{
-    HostCallbackDispatch, HostProviderId, ImportedInstance, RuntimeError,
-};
+use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance, RuntimeError};
 
 use crate::allocator::{dispatch_alloc, dispatch_free};
 use crate::codec;
 use crate::host_imports as h;
-use crate::runtime_state::{
-    with_state, GrantRecord, HostProviderHandle,
-};
+use crate::runtime_state::{with_state, GrantRecord, HostProviderHandle};
 
 use super::sandwich;
 
+/// Wall 28k: dump 16 u64 words in a window around `base`, one diag
+/// record per word. Emits at signed byte offsets -64, -56, ..., -8,
+/// 0, 8, ..., 56 relative to `base`. `data0` = signed offset (low
+/// 32 bits are the i32 offset, high 32 = 0); `data1` = raw u64.
+///
+/// # Safety
+///
+/// `base` must be a live wasm pointer with 64 bytes of readable memory
+/// on each side. Called from `wasmcm_call_export_v2` where `base =
+/// args.as_ptr()` — the Rust heap chunk args lives in easily has that
+/// window headroom (args is far from wasm memory address 0, and dlmalloc
+/// carves adjacent chunks that keep the following window mapped too).
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+unsafe fn neighbor_dump(base: *const u8, op: u32) {
+    let offsets: [i32; 16] = [
+        -64, -56, -48, -40, -32, -24, -16, -8, 0, 8, 16, 24, 32, 40, 48, 56,
+    ];
+    for off in offsets {
+        let word =
+            unsafe { core::ptr::read_unaligned(base.wrapping_offset(off as isize).cast::<u64>()) };
+        let off_bits = off as u32 as u64;
+        unsafe { crate::diag::record(op, off_bits, word) };
+    }
+}
+
+/// Wall 28m: walk dlmalloc chunks forward from `chunk_start`, one diag
+/// entry per chunk, stopping when `head` size is 0 or non-INUSE
+/// (mmapped-flagged), or after `max_steps` iterations. `chunk_start`
+/// is the chunk pointer (i.e. `args.as_ptr() - 8`), not the user data
+/// pointer.
+///
+/// # Safety
+///
+/// `chunk_start` must be a valid dlmalloc chunk pointer. The walk
+/// dereferences at increasing offsets; if any chunk header is corrupt
+/// enough that `head & !7` overflows or leaves the mapped region, the
+/// next unaligned read will trap — that trap itself is a signal.
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+unsafe fn chunk_walk_forward(chunk_start: *const u8, max_steps: u32) {
+    // Bounds: stay within a 4 MiB window past `chunk_start`. A corrupt
+    // head that claims a bogus size larger than that stops the walk
+    // rather than OOB-trapping wasm on the next read.
+    let base = chunk_start as usize;
+    let mut cur = chunk_start;
+    let max_offset: usize = 4 * 1024 * 1024;
+    for _ in 0..max_steps {
+        let offset_now = (cur as usize).wrapping_sub(base);
+        if offset_now > max_offset {
+            break;
+        }
+        // Read 8 bytes: prev_foot (low 32) + head (high 32).
+        let word = unsafe { core::ptr::read_unaligned(cur.cast::<u64>()) };
+        let offset = offset_now as u32 as u64;
+        unsafe {
+            crate::diag::record(crate::diag::op::CHUNK_WALK_FORWARD, offset, word);
+        }
+        // Head is the high 32 bits: size + 3 flag bits.
+        let head = (word >> 32) as u32;
+        let size = (head & !0x7u32) as usize;
+        // A "reasonable" next-chunk size: at least min_chunk_size (16)
+        // and at most 1 MiB (any real chunk this walker will meet is
+        // way below that; larger values point to corruption).
+        if size < 16 || size > 1024 * 1024 {
+            break;
+        }
+        cur = cur.wrapping_add(size);
+    }
+}
+
+/// Wall 28n: heap-wide chunk walker that emits diag entries ONLY when
+/// a chunk header looks corrupt. This lets us cross many thousands of
+/// chunks without flooding the 2048-slot ring. Emits a final
+/// `CHUNK_WALK_END` summary with the total chunks visited + bytes
+/// traversed.
+///
+/// # Safety
+///
+/// Same contract as [`chunk_walk_forward`]. The walker terminates on
+/// out-of-range `head` values (< 16 or > 64 MiB) or after crossing a
+/// 128 MiB total window from `chunk_start`, whichever comes first.
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+unsafe fn chunk_walk_anomalies_only(chunk_start: *const u8) {
+    let base = chunk_start as usize;
+    let mut cur = chunk_start;
+    let max_offset: usize = 128 * 1024 * 1024;
+    let mut visited: u32 = 0;
+    loop {
+        let offset_now = (cur as usize).wrapping_sub(base);
+        if offset_now > max_offset {
+            break;
+        }
+        let word = unsafe { core::ptr::read_unaligned(cur.cast::<u64>()) };
+        let head = (word >> 32) as u32;
+        let size = (head & !0x7u32) as usize;
+        // Anomaly: size < 16 (below min_chunk_size) OR size > 4 MiB
+        // (any real chunk in this workload should be well under this).
+        if size < 16 || size > 4 * 1024 * 1024 {
+            unsafe {
+                crate::diag::record(
+                    crate::diag::op::CHUNK_WALK_ANOMALY,
+                    offset_now as u32 as u64,
+                    word,
+                );
+            }
+            break;
+        }
+        // Also break if the size looks truly bogus for a walker (> 64
+        // MiB is a chunk we shouldn't step into, even though it might
+        // be legitimate for very large allocations).
+        if size > 64 * 1024 * 1024 {
+            break;
+        }
+        visited += 1;
+        cur = cur.wrapping_add(size);
+    }
+    unsafe {
+        crate::diag::record(
+            crate::diag::op::CHUNK_WALK_END,
+            u64::from(visited),
+            (cur as usize).wrapping_sub(base) as u32 as u64,
+        );
+    }
+}
 
 /// Parse component bytes into a registered `ComponentHandle`.
 ///
@@ -67,9 +186,7 @@ use super::sandwich;
 #[no_mangle]
 pub extern "C" fn wasmcm_parse(bytes_ptr: u32, bytes_len: u32) -> u32 {
     // SAFETY: caller warrants the range.
-    let bytes = unsafe {
-        core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize)
-    };
+    let bytes = unsafe { core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize) };
     // v2 reconstruction pass is transparent to non-stripped inputs.
     // The v1 wire (this coarse `wasmcm_parse` shape, no err slot)
     // silently returns 0 on any reconstruction failure — the caller
@@ -141,9 +258,8 @@ pub extern "C" fn wasmcm_call_export(
     _arg_frame_ptr: u32,
 ) -> u32 {
     // SAFETY: caller warrants the name buffer.
-    let name_bytes = unsafe {
-        core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
-    };
+    let name_bytes =
+        unsafe { core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize) };
     let Ok(name) = core::str::from_utf8(name_bytes) else {
         return 0;
     };
@@ -399,9 +515,7 @@ pub(super) fn err_of_runtime(e: &RuntimeError) -> (u32, String, u32) {
 #[no_mangle]
 pub extern "C" fn wasmcm_parse_v2(bytes_ptr: u32, bytes_len: u32, out_err_ptr: u32) -> u32 {
     // SAFETY: caller warrants the range.
-    let bytes = unsafe {
-        core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize)
-    };
+    let bytes = unsafe { core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize) };
     // v2 reconstruction pass. On non-stripped inputs this returns a
     // fresh Vec that is a byte-copy of the input; the extra allocation
     // is one-time-per-parse and dwarfed by the parser's own IR
@@ -421,7 +535,12 @@ pub extern "C" fn wasmcm_parse_v2(bytes_ptr: u32, bytes_len: u32, out_err_ptr: u
     let parsed = match wasmcm_parser::parse(&reconstructed) {
         Ok(c) => c,
         Err(e) => {
-            write_err(out_err_ptr, h::HOST_ERR_MALFORMED, &alloc::format!("{e}"), 0);
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_MALFORMED,
+                &alloc::format!("{e}"),
+                0,
+            );
             return 0;
         }
     };
@@ -536,9 +655,11 @@ pub extern "C" fn wasmcm_instantiate_with_grants_v1(
             return 0;
         };
         match state.runtime.instantiate(component.clone()) {
-            Ok(inst) => state
-                .register_instance_with_grants(component, inst, grants)
-                .0,
+            Ok(inst) => {
+                state
+                    .register_instance_with_grants(component, inst, grants)
+                    .0
+            }
             Err(e) => {
                 let (tag, msg, sub) = err_of_runtime(&e);
                 write_err(out_err_ptr, tag, &msg, sub);
@@ -632,8 +753,7 @@ pub extern "C" fn wasmcm_instantiate_with_grants_and_imports_v1(
         let mut resolved: Vec<(String, u32, u32, Option<wasmcm_runtime::HostCallbackMemory>)> =
             Vec::with_capacity(imports.len());
         for row in &imports {
-            let Some(entry) = state.host_provider(HostProviderHandle(row.provider_handle))
-            else {
+            let Some(entry) = state.host_provider(HostProviderHandle(row.provider_handle)) else {
                 let msg = alloc::format!(
                     "imports frame references unknown host provider handle {} for '{}'",
                     row.provider_handle,
@@ -670,10 +790,9 @@ pub extern "C" fn wasmcm_instantiate_with_grants_and_imports_v1(
     // Build import map — mirror of _v2's construction.
     let mut import_map: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
     for (name, provider_handle, num_funcs, provider_memory) in resolved {
-        let dispatch: HostCallbackDispatch =
-            alloc::sync::Arc::new(move |func_idx, args| {
-                sandwich::host_callback_dispatch(provider_handle, func_idx, args)
-            });
+        let dispatch: HostCallbackDispatch = alloc::sync::Arc::new(move |func_idx, args| {
+            sandwich::host_callback_dispatch(provider_handle, func_idx, args)
+        });
         import_map.insert(
             name,
             ImportedInstance::HostCallback {
@@ -689,9 +808,8 @@ pub extern "C" fn wasmcm_instantiate_with_grants_and_imports_v1(
     // re-entry through host-callback constructor code.
     // SAFETY: runtime_ptr remains valid across the borrow gap as
     // long as GLOBAL.inner isn't cleared. Same discipline _v2 uses.
-    let instantiate_result = unsafe {
-        (*runtime_ptr).instantiate_with_imports(component.clone(), import_map)
-    };
+    let instantiate_result =
+        unsafe { (*runtime_ptr).instantiate_with_imports(component.clone(), import_map) };
 
     match instantiate_result {
         Ok(inst) => with_state(|state| {
@@ -720,9 +838,7 @@ fn decode_grants_frame(ptr: u32, len: u32) -> Result<Vec<GrantRecord>, &'static 
         return Err("grants frame too short for count header");
     }
     // SAFETY: caller warrants the buffer range.
-    let bytes = unsafe {
-        core::slice::from_raw_parts(ptr as *const u8, len as usize)
-    };
+    let bytes = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
     let count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     let mut out = Vec::with_capacity(count as usize);
     let mut off: usize = 4;
@@ -731,12 +847,9 @@ fn decode_grants_frame(ptr: u32, len: u32) -> Result<Vec<GrantRecord>, &'static 
         if off + 4 > bytes.len() {
             return Err("grants frame truncated at name length");
         }
-        let name_len = u32::from_le_bytes([
-            bytes[off],
-            bytes[off + 1],
-            bytes[off + 2],
-            bytes[off + 3],
-        ]) as usize;
+        let name_len =
+            u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+                as usize;
         off += 4;
         if off + name_len > bytes.len() {
             return Err("grants frame truncated at name bytes");
@@ -749,12 +862,9 @@ fn decode_grants_frame(ptr: u32, len: u32) -> Result<Vec<GrantRecord>, &'static 
         if off + 4 > bytes.len() {
             return Err("grants frame truncated at body length");
         }
-        let body_len = u32::from_le_bytes([
-            bytes[off],
-            bytes[off + 1],
-            bytes[off + 2],
-            bytes[off + 3],
-        ]) as usize;
+        let body_len =
+            u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+                as usize;
         off += 4;
         if off + body_len > bytes.len() {
             return Err("grants frame truncated at body bytes");
@@ -828,11 +938,10 @@ pub extern "C" fn wasmcm_read_grants_v1(
 
         // Encode the frame — exact layout mirror of
         // `wasmcm_cm_host::encode_translated_caps_frame`.
-        let approx = 4
-            + grants
-                .iter()
-                .map(|g| 4 + g.name.len() + 4 + g.body.len())
-                .sum::<usize>();
+        let approx = 4 + grants
+            .iter()
+            .map(|g| 4 + g.name.len() + 4 + g.body.len())
+            .sum::<usize>();
         let mut frame = Vec::with_capacity(approx);
         #[allow(clippy::cast_possible_truncation)]
         let count = grants.len() as u32;
@@ -921,9 +1030,8 @@ pub extern "C" fn wasmcm_call_export_v2(
     // we don't manage the region lifecycle here; we just allocate
     // return-frame bytes into whatever region is active.
     // SAFETY: caller warrants the name buffer.
-    let name_bytes = unsafe {
-        core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
-    };
+    let name_bytes =
+        unsafe { core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize) };
     let Ok(name) = core::str::from_utf8(name_bytes) else {
         write_err(
             out_err_ptr,
@@ -945,11 +1053,9 @@ pub extern "C" fn wasmcm_call_export_v2(
     let arg_bytes = if arg_frame_len == 0 {
         &[][..]
     } else {
-        unsafe {
-            core::slice::from_raw_parts(arg_frame_ptr as *const u8, arg_frame_len as usize)
-        }
+        unsafe { core::slice::from_raw_parts(arg_frame_ptr as *const u8, arg_frame_len as usize) }
     };
-    let args = match codec::decode_frame(arg_bytes) {
+    let mut args = match codec::decode_frame(arg_bytes) {
         Ok(a) => a,
         Err(e) => {
             write_err(out_err_ptr, h::HOST_ERR_INVALID, &e.to_string(), 0);
@@ -963,6 +1069,41 @@ pub extern "C" fn wasmcm_call_export_v2(
             return 0;
         }
     };
+
+    // Wall 28i²: pin `args`'s fat pointer + capacity at entry so a
+    // pre-drop comparison can detect any mutation of the Vec's meta.
+    let args_entry_ptr = args.as_ptr() as usize as u32;
+    #[allow(clippy::cast_possible_truncation)]
+    let args_entry_meta = (args.capacity() as u32 as u64) | ((args.len() as u32 as u64) << 32);
+    unsafe {
+        crate::diag::record(
+            crate::diag::op::ARGS_META_ENTRY,
+            u64::from(args_entry_ptr),
+            args_entry_meta,
+        );
+    }
+    // Wall 28j: raw 16-byte read immediately preceding args.as_ptr().
+    // See diag op ARGS_CHUNK_HEADER_ENTRY docs — this catches dlmalloc
+    // chunk-header corruption at its source. SAFETY: single-threaded
+    // wasm; args.as_ptr() is a live heap alloc, so ptr-8 and ptr-16
+    // are always inside the wasm linear memory (Rust heap starts far
+    // past address 16). The unaligned read tolerates ComponentValue
+    // enum's 8-byte alignment.
+    if !args.is_empty() {
+        let base = args.as_ptr() as *const u8;
+        let hdr = unsafe { core::ptr::read_unaligned(base.wrapping_sub(8).cast::<u64>()) };
+        let prev_tail = unsafe { core::ptr::read_unaligned(base.wrapping_sub(16).cast::<u64>()) };
+        unsafe {
+            crate::diag::record(crate::diag::op::ARGS_CHUNK_HEADER_ENTRY, hdr, prev_tail);
+        }
+        // Wall 28k: dump the 16 u64 words in the neighborhood of args.
+        // 8 words before ([-64,-8]) + 8 words after (payload + next
+        // chunk hdr [0..56]). data0 = signed byte offset (i32 in low
+        // 32 bits), data1 = the raw u64. See NEIGHBOR_WORD_ENTRY doc.
+        unsafe {
+            neighbor_dump(base, crate::diag::op::NEIGHBOR_WORD_ENTRY);
+        }
+    }
 
     // Wall 27 (JSPI re-entry safety): the `instance.call_export` below
     // can suspend the outer stack via JSPI (e.g., a host-callback
@@ -1073,6 +1214,18 @@ pub extern "C" fn wasmcm_call_export_v2(
     // become the active one. When the region's cursor rewinds to 0 AND
     // it is retired (by scratch_exit_call below), the allocator drops
     // it so the Vec's backing memory returns to the global allocator.
+    // Wall 28h: bracket the encode_frame + scratch copy so a post-mortem
+    // can distinguish "trap inside encode" from "trap on frame's drop
+    // after we returned". The frame Vec here is a routine dlmalloc heap
+    // allocation; its chunk header is what dlmalloc's validate_size trips
+    // on when a neighbour Vec earlier in the call clobbered the boundary.
+    unsafe {
+        crate::diag::record(
+            crate::diag::op::ENCODE_FRAME_ENTER,
+            u64::from(instance_handle),
+            results.len() as u64,
+        );
+    }
     let frame = codec::encode_frame(&results);
     let ptr = unsafe { dispatch_alloc(frame.len(), 4) };
     if ptr.is_null() {
@@ -1094,6 +1247,13 @@ pub extern "C" fn wasmcm_call_export_v2(
     unsafe {
         core::ptr::copy_nonoverlapping(frame.as_ptr(), ptr, frame.len());
     }
+    unsafe {
+        crate::diag::record(
+            crate::diag::op::ENCODE_FRAME_EXIT,
+            u64::from(instance_handle),
+            frame.len() as u64,
+        );
+    }
     // Region lifecycle is managed by the JS loader — it will call
     // `wasmcm_scratch_exit_call(handle)` after we return.
     unsafe {
@@ -1103,7 +1263,94 @@ pub extern "C" fn wasmcm_call_export_v2(
             ptr as usize as u64,
         );
     }
-    ptr as u32
+    // Wall 28i: explicit ordered drops of the three heap Vecs so a
+    // post-mortem pins which one's `free` trips `dlmalloc::validate_size`.
+    // Without these, Rust's implicit-drop-on-return runs the same
+    // sequence in reverse-declaration order but no diag entries land
+    // between them — meaning any trap looks like "somewhere in the
+    // return path". The `_ret` bind pushes the return-value computation
+    // ahead of the drops (Rust drops before returning normally); we
+    // read `ptr` into `_ret`, drop each Vec with a diag bracket, then
+    // return `_ret`.
+    #[allow(clippy::cast_possible_truncation)]
+    let _ret = ptr as u32;
+    unsafe { crate::diag::record(crate::diag::op::DROP_PROBE_PRE_FRAME, 0, 0) };
+    drop(frame);
+    unsafe { crate::diag::record(crate::diag::op::DROP_PROBE_POST_FRAME, 0, 0) };
+    drop(results);
+    unsafe { crate::diag::record(crate::diag::op::DROP_PROBE_POST_RESULTS, 0, 0) };
+    // Wall 28i²: instead of `drop(args)`, drain per-element with
+    // bracket probes. Trap → we see WHICH element index's inner drop
+    // trips `validate_size`. See diag op comments 124-129.
+    let args_meta_ptr = args.as_ptr() as usize as u32;
+    #[allow(clippy::cast_possible_truncation)]
+    let args_meta = (args.capacity() as u32 as u64) | ((args.len() as u32 as u64) << 32);
+    unsafe {
+        crate::diag::record(
+            crate::diag::op::ARGS_META_PRE_DROP,
+            u64::from(args_meta_ptr),
+            args_meta,
+        );
+        // Compile-time size + calculated dealloc layout — critical for
+        // reasoning about dlmalloc's `validate_size` when the chunk
+        // header we snapshot matches but the assertion still trips.
+        let cv_size = core::mem::size_of::<ComponentValue>() as u64;
+        let cv_align = core::mem::align_of::<ComponentValue>() as u64;
+        let dealloc_size = cv_size * (args.capacity() as u64);
+        crate::diag::record(
+            crate::diag::op::ARGS_META_PRE_DROP,
+            (cv_size << 32) | cv_align,
+            dealloc_size,
+        );
+    }
+    // Wall 28j: paired reading at pre-drop time. If either u64 changed
+    // from ARGS_CHUNK_HEADER_ENTRY, we've caught the corrupting write.
+    if !args.is_empty() {
+        let base = args.as_ptr() as *const u8;
+        let hdr = unsafe { core::ptr::read_unaligned(base.wrapping_sub(8).cast::<u64>()) };
+        let prev_tail = unsafe { core::ptr::read_unaligned(base.wrapping_sub(16).cast::<u64>()) };
+        unsafe {
+            crate::diag::record(crate::diag::op::ARGS_CHUNK_HEADER_PRE_DROP, hdr, prev_tail);
+        }
+        // Wall 28k: paired neighborhood dump. Diff with the ENTRY dump
+        // pinpoints exactly which 8-byte window changed.
+        unsafe {
+            neighbor_dump(base, crate::diag::op::NEIGHBOR_WORD_PRE_DROP);
+        }
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    while let Some(elem) = args.pop() {
+        let remaining = args.len() as u64;
+        unsafe { crate::diag::record(crate::diag::op::ARG_ELEM_MID, remaining, 0) };
+        drop(elem);
+        unsafe { crate::diag::record(crate::diag::op::ARG_ELEM_POST, remaining, 0) };
+    }
+    // Wall 28k²: snapshot AFTER element drops, BEFORE shell drop. If
+    // an element's drop wrote to args's chunk header (aliased UAF),
+    // diff vs NEIGHBOR_WORD_PRE_DROP catches it here — the shell drop
+    // is what's about to fail, so this is our last chance to see the
+    // corruption in flight. Guarded by capacity — an empty (never-
+    // allocated) `args` has a `NonNull::dangling()` pointer and reading
+    // -64 from it would land near address 0 and OOB-trap.
+    if args.capacity() > 0 {
+        let base = args_meta_ptr as *const u8;
+        unsafe {
+            neighbor_dump(base, crate::diag::op::NEIGHBOR_WORD_POST_ELEMS);
+            // Wall 28m: forward chunk-graph walk from args's chunk.
+            // Follows `next = current + (head & !7)` up to 32 steps.
+            chunk_walk_forward(base.wrapping_sub(8), 32);
+            // Wall 28n: heap-wide walk (anomalies only). Silent until
+            // a corrupt chunk header appears; then emits a single
+            // ANOMALY entry + END summary. Silent END = clean heap for
+            // 128 MiB after args.
+            chunk_walk_anomalies_only(base.wrapping_sub(8));
+        }
+    }
+    unsafe { crate::diag::record(crate::diag::op::ARGS_SHELL_PRE, 0, 0) };
+    drop(args);
+    unsafe { crate::diag::record(crate::diag::op::ARGS_SHELL_POST, 0, 0) };
+    unsafe { crate::diag::record(crate::diag::op::DROP_PROBE_POST_ARGS, 0, 0) };
+    _ret
 }
 
 /// Trap-recovery: reset every guest-side transient per-call state on
@@ -1204,7 +1451,9 @@ pub extern "C" fn wasmcm_reset_after_trap(instance_handle: u32) -> u32 {
         // Sweep any residual entries (from a deeper unwind). Bit 1
         // fires only if the per-instance clear above did NOT already
         // account for them.
-        let extra = state.runtime.force_release_all_reentry_entries_for_recovery();
+        let extra = state
+            .runtime
+            .force_release_all_reentry_entries_for_recovery();
         if extra > 0 {
             acc |= 2;
         }

@@ -69,12 +69,8 @@ pub type HostFuncCallback =
 /// [`HostEngine::create_host_func_ext`]. Adapters that do not
 /// participate (or that have not yet been ported to the widened
 /// surface) inherit the default `UnsupportedFeature` return.
-pub type HostFuncCallbackExt = Arc<
-    dyn Fn(&dyn HostEngine, &[Value]) -> Result<Vec<Value>, Error>
-        + Send
-        + Sync
-        + 'static,
->;
+pub type HostFuncCallbackExt =
+    Arc<dyn Fn(&dyn HostEngine, &[Value]) -> Result<Vec<Value>, Error> + Send + Sync + 'static>;
 
 /// Async-callback variant — the "async" cousin of
 /// [`HostFuncCallbackExt`], carrying the exact same per-call surface
@@ -107,12 +103,8 @@ pub type HostFuncCallbackExt = Arc<
 /// Adapters that participate in the async-callback bridge override
 /// [`HostEngine::create_host_func_async`]; adapters that do not
 /// inherit the default `UnsupportedFeature` return.
-pub type HostFuncCallbackAsync = Arc<
-    dyn Fn(&dyn HostEngine, &[Value]) -> Result<Vec<Value>, Error>
-        + Send
-        + Sync
-        + 'static,
->;
+pub type HostFuncCallbackAsync =
+    Arc<dyn Fn(&dyn HostEngine, &[Value]) -> Result<Vec<Value>, Error> + Send + Sync + 'static>;
 
 /// The complete host-facing core-Wasm engine interface.
 ///
@@ -225,6 +217,15 @@ pub trait HostEngine {
     fn release_global(&self, _g: GlobalHandle) -> Result<(), Error> {
         Err(Error::InvalidHandle)
     }
+
+    /// Diagnostic hook: record a `(op, data0, data1)` tuple into the
+    /// embedder's trace ring, if one is wired. Default is a no-op —
+    /// most engines have no ring, and callers on the interpreter's
+    /// hot path (`RuntimeInstance::call_export_core`) invoke this
+    /// unconditionally so the guest-side embedder can pin phase
+    /// boundaries into its Wall 28e diag stream. `op` is a
+    /// module-agnostic small integer; the guest defines the taxonomy.
+    fn diag_probe(&self, _op: u32, _data0: u64, _data1: u64) {}
 
     // -----------------------------------------------------------------
     // Instances.

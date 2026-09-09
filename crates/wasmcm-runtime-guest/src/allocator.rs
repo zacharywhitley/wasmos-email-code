@@ -223,7 +223,10 @@ fn heap_regions() -> &'static mut Vec<Option<HeapScratch>> {
 /// non-null return with a `dispatch_free(ptr, size)` in LIFO order per
 /// `docs/dispatcher-frame.md`.
 pub unsafe fn dispatch_alloc(size: usize, align: usize) -> *mut u8 {
-    assert!(align.is_power_of_two() && align <= 16, "dispatch align out of range");
+    assert!(
+        align.is_power_of_two() && align <= 16,
+        "dispatch align out of range"
+    );
     if size == 0 {
         return ptr::null_mut();
     }
@@ -257,7 +260,24 @@ pub unsafe fn dispatch_alloc(size: usize, align: usize) -> *mut u8 {
         // per-call overhead low.
         let needed = end - base;
         if needed > region.buf.capacity() {
+            // Wall 28g diag: growth here MOVES the Vec's backing buffer.
+            // Any pointer a prior `dispatch_alloc` on this region issued
+            // is now dangling — the pre-`HEAP_SCRATCH_INITIAL_CAPACITY`
+            // reservation is supposed to keep this event impossible in
+            // the common case. Record base+cap before/after so a
+            // post-mortem can prove/disprove the hazard fired for this
+            // fiber's session.
+            let old_cap = region.buf.capacity();
+            let old_base_u32 = region.buf.as_ptr() as usize as u32;
             region.buf.reserve(needed - region.buf.len() + 4096);
+            let new_cap = region.buf.capacity();
+            let new_base_u32 = region.buf.as_ptr() as usize as u32;
+            #[allow(clippy::cast_possible_truncation)]
+            crate::diag::record(
+                crate::diag::op::SCRATCH_GROW,
+                (old_cap as u64) | ((old_base_u32 as u64) << 32),
+                (new_cap as u64) | ((new_base_u32 as u64) << 32),
+            );
         }
         // SAFETY: we just reserved capacity ≥ `needed`. Extending len makes
         // the alignment padding + payload bytes valid to write. All bytes
@@ -407,11 +427,7 @@ pub unsafe fn dispatch_reset() -> usize {
 pub unsafe fn scratch_enter_call() -> u32 {
     let regions = heap_regions();
     // Find the first free slot for reuse; otherwise push a new one.
-    let idx = if let Some((i, slot)) = regions
-        .iter_mut()
-        .enumerate()
-        .find(|(_, s)| s.is_none())
-    {
+    let idx = if let Some((i, slot)) = regions.iter_mut().enumerate().find(|(_, s)| s.is_none()) {
         *slot = Some(HeapScratch::new());
         i
     } else {
