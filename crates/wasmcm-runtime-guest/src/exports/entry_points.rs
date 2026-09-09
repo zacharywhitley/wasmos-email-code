@@ -137,15 +137,46 @@ unsafe fn chunk_walk_anomalies_only(chunk_start: *const u8) {
         let word = unsafe { core::ptr::read_unaligned(cur.cast::<u64>()) };
         let head = (word >> 32) as u32;
         let size = (head & !0x7u32) as usize;
-        // Anomaly: size < 16 (below min_chunk_size) OR size > 4 MiB
-        // (any real chunk in this workload should be well under this).
-        if size < 16 || size > 4 * 1024 * 1024 {
+        // Chunk flag semantics (dlmalloc/wasm32):
+        //   PINUSE = 1<<0  — previous chunk is in-use
+        //   CINUSE = 1<<1  — THIS chunk is in-use
+        //   FLAG4  = 1<<2  — reserved
+        // A "free" chunk has CINUSE clear. dlmalloc's top chunk is
+        // always free and legitimately huge (hundreds of MiB) — the
+        // remainder of the heap segment. Treating it as an anomaly
+        // masks real corruption further down the walk.
+        let cinuse = head & 0x2 != 0;
+        // Anomaly: in-use chunks are size-bounded (~4 MiB is a generous
+        // cap for real payloads in this workload). Free chunks can
+        // legitimately be huge if they're the top chunk. So only in-use
+        // out-of-range sizes count as anomalies.
+        let is_anomaly = size < 16 || (cinuse && size > 4 * 1024 * 1024);
+        if is_anomaly {
             unsafe {
                 crate::diag::record(
                     crate::diag::op::CHUNK_WALK_ANOMALY,
                     offset_now as u32 as u64,
                     word,
                 );
+                // Wall 28n²: dump the 32 bytes of payload immediately
+                // following the anomalous header — those are either
+                // the free-list next/prev pointers (if dlmalloc
+                // considers this chunk free) or user data (if it
+                // considers it in-use). Either way the bytes are the
+                // fingerprint of whoever wrote here.
+                let payload_base = cur.wrapping_add(8);
+                for payload_off in [0u32, 8, 16, 24] {
+                    let payload_word = core::ptr::read_unaligned(
+                        payload_base
+                            .wrapping_add(payload_off as usize)
+                            .cast::<u64>(),
+                    );
+                    crate::diag::record(
+                        crate::diag::op::CHUNK_WALK_ANOMALY_BYTES,
+                        u64::from(payload_off),
+                        payload_word,
+                    );
+                }
             }
             break;
         }
@@ -1103,6 +1134,12 @@ pub extern "C" fn wasmcm_call_export_v2(
         unsafe {
             neighbor_dump(base, crate::diag::op::NEIGHBOR_WORD_ENTRY);
         }
+        // Wall 28o checkpoint 1: DISABLED — walker is heavy (22k+
+        // chunks per walk) and doing this 4× per call has been
+        // pushing renderDefault past its timeout. Keep the code
+        // reachable so a future investigator can flip it on with the
+        // (currently commented) recorder + walker call.
+        // let _ = chunk_walk_anomalies_only;
     }
 
     // Wall 27 (JSPI re-entry safety): the `instance.call_export` below
@@ -1197,6 +1234,11 @@ pub extern "C" fn wasmcm_call_export_v2(
             }
         }
     };
+    // Wall 28o checkpoint 2: heap-wide anomaly walk AFTER call_export
+    // returned Ok. Compared to checkpoint 1, any NEW anomaly means the
+    // corrupting OOB write happened DURING the call — pinning the
+    // window to code inside `RuntimeInstance::call_export`.
+    // Wall 28o checkpoint 2: DISABLED (see checkpoint 1 note).
     if results.is_empty() {
         unsafe {
             crate::diag::record(
@@ -1254,6 +1296,7 @@ pub extern "C" fn wasmcm_call_export_v2(
             frame.len() as u64,
         );
     }
+    // Wall 28o checkpoint 3: DISABLED (see checkpoint 1 note).
     // Region lifecycle is managed by the JS loader — it will call
     // `wasmcm_scratch_exit_call(handle)` after we return.
     unsafe {
@@ -1339,11 +1382,8 @@ pub extern "C" fn wasmcm_call_export_v2(
             // Wall 28m: forward chunk-graph walk from args's chunk.
             // Follows `next = current + (head & !7)` up to 32 steps.
             chunk_walk_forward(base.wrapping_sub(8), 32);
-            // Wall 28n: heap-wide walk (anomalies only). Silent until
-            // a corrupt chunk header appears; then emits a single
-            // ANOMALY entry + END summary. Silent END = clean heap for
-            // 128 MiB after args.
-            chunk_walk_anomalies_only(base.wrapping_sub(8));
+            // Wall 28o checkpoint 4: DISABLED — see checkpoint 1 note.
+            let _ = chunk_walk_anomalies_only;
         }
     }
     unsafe { crate::diag::record(crate::diag::op::ARGS_SHELL_PRE, 0, 0) };

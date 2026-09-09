@@ -289,6 +289,41 @@ pub mod op {
     /// Walker termination summary. `data0` = chunks visited;
     /// `data1` = total bytes traversed (final offset).
     pub const CHUNK_WALK_END: u32 = 137;
+
+    /// Wall 28n²: payload bytes of an anomalous chunk. Emitted right
+    /// after [`CHUNK_WALK_ANOMALY`] with 4 records covering the 32
+    /// bytes immediately following the corrupt chunk header (i.e. what
+    /// the chunk's user data or free-list pointers would be). Lets a
+    /// post-mortem pattern-match against known serialisations (codec
+    /// frame bytes, ComponentValue::Str payload, etc.) to identify
+    /// which Rust allocation is doing the OOB write.
+    ///
+    /// `data0` low 32 = payload offset (0, 8, 16, 24) relative to the
+    /// anomalous chunk's start; `data1` = raw 8 bytes at that offset.
+    pub const CHUNK_WALK_ANOMALY_BYTES: u32 = 138;
+
+    /// Wall 28o: heap-wide anomaly walk fired at a NAMED checkpoint
+    /// inside `wasmcm_call_export_v2`. `data0` low 32 = checkpoint id
+    /// (see below); `data1` = 0. Pairs with subsequent
+    /// [`CHUNK_WALK_ANOMALY`] / [`CHUNK_WALK_END`] records so a
+    /// post-mortem sees which call-phase introduced the corruption.
+    ///
+    /// Checkpoint IDs:
+    ///   1 = after `codec::decode_frame(arg_bytes)` — pre-call baseline
+    ///   2 = after `(*instance_ptr).call_export(...)` returns Ok(results)
+    ///   3 = after `codec::encode_frame(&results)`
+    ///   4 = right before `drop(args)` (the classic pre-drop checkpoint)
+    pub const CHUNK_WALK_CHECKPOINT: u32 = 139;
+
+    /// Wall 28p: right before we hand args to alloc::dealloc. `data0` =
+    /// args.as_ptr() as u32; `data1` = (layout_size as u32) |
+    /// ((layout_align as u32) << 32). The very last diag entry emitted
+    /// before dealloc is called. If the panic fires on the immediately
+    /// following free, these are the exact values passed.
+    pub const EXPLICIT_DEALLOC_ARGS: u32 = 140;
+    /// Fires AFTER the explicit dealloc returns. If we never see it,
+    /// the dealloc itself trapped.
+    pub const EXPLICIT_DEALLOC_DONE: u32 = 141;
 }
 
 /// Ring capacity. Power of two; wraparound is legal (`seq` distinguishes).
