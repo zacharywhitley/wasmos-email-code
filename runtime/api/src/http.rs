@@ -23,6 +23,75 @@
 
 use std::borrow::Cow;
 
+/// Per-instance outbound-HTTP allowlist. Adapters that wire
+/// `wasi:http/outgoing-handler` install a filter on
+/// `WasiHttpHooks::send_request` (or equivalent) that rejects any
+/// outbound request whose `(scheme, host, port)` tuple is not in
+/// [`Self::hosts`]. A miss surfaces to the guest as an HTTP
+/// protocol error, before opening a socket.
+///
+/// See [`crate::ExecutionContext::http_allowlist`] for the
+/// per-instance carrier. This type lives in `http.rs` alongside
+/// the incoming-request shape so the outbound + inbound HTTP
+/// surface stays co-located.
+#[derive(Debug, Clone, Default)]
+pub struct HttpAllowlist {
+    /// Allowed destinations. Empty list = deny-all outbound
+    /// (any request fails at the hook). Add via
+    /// [`Self::with_host`] or construct the vec directly.
+    pub hosts: Vec<HttpHost>,
+}
+
+impl HttpAllowlist {
+    /// Empty (deny-all) allowlist. Grant with [`Self::with_host`].
+    #[must_use]
+    pub fn deny_all() -> Self {
+        Self::default()
+    }
+
+    /// Append one host entry. Builder-style; returns self.
+    #[must_use]
+    pub fn with_host(mut self, host: HttpHost) -> Self {
+        self.hosts.push(host);
+        self
+    }
+
+    /// True if `(scheme, host, port)` matches any entry. Exact
+    /// match — hostname is compared case-insensitively, port must
+    /// match when the entry pins one.
+    #[must_use]
+    pub fn allows(&self, scheme: HttpAllowlistScheme, host: &str, port: Option<u16>) -> bool {
+        self.hosts.iter().any(|h| {
+            h.scheme == scheme
+                && h.host.eq_ignore_ascii_case(host)
+                && (h.port.is_none() || h.port == port)
+        })
+    }
+}
+
+/// One allowed HTTP destination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpHost {
+    /// URI scheme the request must use to match.
+    pub scheme: HttpAllowlistScheme,
+    /// Hostname. Compared case-insensitively. No wildcards in v1;
+    /// add a `wildcards: Vec<String>` field or a matcher enum
+    /// when a real deployment needs them.
+    pub host: String,
+    /// Port to match. `None` matches any port for the scheme.
+    pub port: Option<u16>,
+}
+
+/// URI scheme for [`HttpHost`]. HTTP/HTTPS only — wasi:http itself
+/// doesn't dispatch other schemes.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum HttpAllowlistScheme {
+    /// Plain HTTP.
+    Http,
+    /// TLS-wrapped HTTP.
+    Https,
+}
+
 /// One HTTP request to hand to a wasi:http/proxy guest via
 /// [`crate::runtime::Instance::call_wasi_http_incoming_handler`].
 ///
@@ -148,7 +217,10 @@ fn split_uri(uri: &str) -> (String, Option<String>, String) {
     let (authority, path_with_query) = if rest.starts_with('/') {
         (None, rest.to_string())
     } else if let Some(slash_idx) = rest.find('/') {
-        (Some(rest[..slash_idx].to_string()), rest[slash_idx..].to_string())
+        (
+            Some(rest[..slash_idx].to_string()),
+            rest[slash_idx..].to_string(),
+        )
     } else {
         // No path at all — legitimate for `OPTIONS *`, unusual
         // otherwise. Default the path to "/".

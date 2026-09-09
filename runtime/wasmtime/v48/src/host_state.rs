@@ -138,6 +138,18 @@ pub(crate) struct AdapterHostState {
     /// preemption methods return `CapabilityUnavailable`.
     /// See `preemption.rs`.
     pub(crate) preemption_slot: Option<crate::preemption::PreemptionCell>,
+
+    /// Per-instance outbound-HTTP allowlist plumbed from
+    /// [`wasmos_runtime_api::ExecutionContext::http_allowlist`].
+    /// `None` = no filter (adapter default WasiHttpHooks behaviour
+    /// applies — all outbound HTTP passes). `Some(list)` should be
+    /// consulted by a `WasiHttpHooks::send_request` override to
+    /// reject non-allowed hosts before opening a socket; that
+    /// override is a follow-up. The field lands now so consumers
+    /// can pass the allowlist through `ExecutionContext` and
+    /// adapters that implement the filter enforce it uniformly.
+    #[allow(dead_code)]
+    pub(crate) http_allowlist: Option<wasmos_runtime_api::HttpAllowlist>,
 }
 
 impl AdapterHostState {
@@ -149,6 +161,7 @@ impl AdapterHostState {
         env: Option<&WasiEnvironment>,
         limits: ExecutionLimits,
         consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
+        http_allowlist: Option<wasmos_runtime_api::HttpAllowlist>,
     ) -> RuntimeResult<Self> {
         let wasi = match env {
             None => WasiCtxBuilder::new().build(),
@@ -169,6 +182,7 @@ impl AdapterHostState {
             preemption_slot: None,
             memory_limit_tripped: false,
             consumer_state,
+            http_allowlist,
         })
     }
 

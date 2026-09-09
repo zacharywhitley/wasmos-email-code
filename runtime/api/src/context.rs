@@ -145,6 +145,23 @@ pub struct ExecutionContext {
     /// `T` is the caller's concrete state type; handlers do
     /// `ctx.consumer_state::<T>()` to downcast.
     pub consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
+
+    /// Per-instance outbound-HTTP allowlist. When `Some(list)`,
+    /// adapters that wire `wasi:http/outgoing-handler` should
+    /// install a `WasiHttpHooks::send_request` filter that
+    /// rejects any host not in `list`; a miss surfaces to the
+    /// guest as an HTTP protocol error, before opening a socket.
+    /// When `None` (the default), the adapter's default hook
+    /// behaviour applies — all outbound HTTP passes.
+    ///
+    /// Enforcement is per-adapter. Adapters that can't install
+    /// the filter SHOULD reject `Some(_)` with
+    /// [`crate::CapabilityError`] rather than silently drop
+    /// (per ADR §12 capability honesty). The wasmtime v48 adapter
+    /// accepts the field; the `send_request` override that turns
+    /// acceptance into a wire-level filter is a follow-up
+    /// tracked in THWSP's ADR-0003.
+    pub http_allowlist: Option<crate::HttpAllowlist>,
 }
 
 impl std::fmt::Debug for ExecutionContext {

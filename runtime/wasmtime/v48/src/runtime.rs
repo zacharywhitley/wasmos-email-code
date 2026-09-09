@@ -483,6 +483,7 @@ impl Runtime for WasmtimeV48Runtime {
             context.wasi.as_ref(),
             effective_limits.clone(),
             context.consumer_state.take(),
+            context.http_allowlist.clone(),
         )?;
 
         // Build a per-instance linker. Wire wasi:cli / filesystem /
