@@ -174,6 +174,27 @@ build-adapter-js:
 build-all-adapters: build-adapter-wasm-cm build-adapter-wamr build-adapter-endive build-adapter-js
     cargo test --test adapter_cross_backend_smoke
 
+# Rebuild the composed sync nested-CM fixture that
+# `tests/e2e_nested_cm.rs` consumes. Matches the shape of
+# `build-composed-nested-cm-async` — same two-step wac plug, same
+# rationale — but the outer guest calls `Instance::invoke` rather
+# than `invoke_async`. Needs the same portable-path linker wiring
+# in the test (see `tests/e2e_nested_cm.rs`).
+build-composed-nested-cm: build-adapter-wasm-cm
+    cargo component build --release \
+        --package guest-demo-nested-cm \
+        --package adapter-wasmtime
+    wac plug \
+        --plug target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm \
+        target/wasm32-wasip1/release/guest_demo_nested_cm.wasm \
+        -o /tmp/intermediate_cm_sync.wasm
+    wac plug \
+        --plug target/wasm32-wasip1/release/adapter_wasmtime.wasm \
+        /tmp/intermediate_cm_sync.wasm \
+        -o tests/e2e-fixtures/composed_nested_cm.wasm
+    @echo "composed nested-cm fixture built:"
+    @ls -la tests/e2e-fixtures/composed_nested_cm.wasm
+
 # wasip3-plan §Phase 4 acceptance — rebuild the composed async
 # nested-CM fixture that `tests/e2e_nested_cm_async.rs` consumes.
 # Guest calls `Instance::invoke_async` (Phase 7 real body wiring in

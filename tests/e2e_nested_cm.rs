@@ -39,9 +39,10 @@
 
 use std::path::PathBuf;
 
+use wasmos_runtime::internal::{caps, HostState};
+use wasmos_runtime::load_runtime_guest_bytes;
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::{caps, HostState};
 
 fn composed_fixture_path() -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -60,15 +61,30 @@ async fn e2e_nested_component_via_adapter_wasm_cm() {
     }
 
     let engine = Engine::default();
-    let component = Component::from_file(&engine, &fixture)
-        .expect("load composed nested-cm component");
+    let component =
+        Component::from_file(&engine, &fixture).expect("load composed nested-cm component");
+
+    let runtime_guest_bytes = load_runtime_guest_bytes()
+        .expect("load runtime-guest.wasm — build it in wasm-cm first");
 
     let mut linker: Linker<HostState> = Linker::new(&engine);
     wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
         .expect("wire host:wasmtime + host:bootstrap + host:caps + host:grants");
     caps::wasi_p2(&mut linker).expect("wire wasi:p2 for the adapter");
+    // Current adapter-wasm-cm imports `wasmcm:host/*` — the rebuild
+    // of `tests/e2e-fixtures/composed_nested_cm.wasm` on 2026-09-09
+    // picked up those imports. Same wiring as
+    // `e2e_nested_cm_portable.rs` and `e2e_nested_cm_async.rs`.
+    caps::wasmcm_host(&mut linker).expect("wire wasmcm:host/core-engine");
+    caps::wasmcm_component_runtime(&mut linker)
+        .expect("wire wasmcm:host/component-runtime");
 
-    let mut store = Store::new(&engine, HostState::new());
+    let state = HostState::new()
+        .with_engine(engine.clone())
+        .with_runtime_guest_bytes(&runtime_guest_bytes)
+        .expect("instantiate runtime-guest");
+
+    let mut store = Store::new(&engine, state);
 
     let instance = linker
         .instantiate_async(&mut store, &component)
@@ -88,8 +104,6 @@ async fn e2e_nested_component_via_adapter_wasm_cm() {
         -3 => panic!("Instance::invoke failed"),
         -84 => panic!("invoke returned empty result — codec dropped the return"),
         -85 => panic!("invoke returned unexpected shape — codec decode bug"),
-        other => panic!(
-            "unexpected result {other} — expected 42 from inner-noop's answer()"
-        ),
+        other => panic!("unexpected result {other} — expected 42 from inner-noop's answer()"),
     }
 }
