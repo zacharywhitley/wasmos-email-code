@@ -13,7 +13,7 @@ description = "Portable WASM adapter — provides wasmos:runtime/component-model
 # in the workspace justfile) instead of `cargo component build`. The
 # `[package.metadata.component]` block below is retained as design
 # metadata but no longer drives the build.
-wit-bindgen = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen = { workspace = true, features = ["async-spawn"] }
 wit-bindgen-rt = { workspace = true, features = ["bitflags", "async"] }
 
 [lib]

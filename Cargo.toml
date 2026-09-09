@@ -314,7 +314,10 @@ wasmtime = "48.0.1"
 wasmtime-wasi = "48.0.1"
 wasmparser = "0.253"
 wat = "1"
-wit-bindgen = "0.44"
+wit-bindgen = "0.60"
+# wit-bindgen-rt is versioned independently of the wit-bindgen macro
+# crate — 0.44.0 is the current published shape and pairs cleanly with
+# wit-bindgen 0.60 (adapter-wasm-cm has run this pairing since D2).
 wit-bindgen-rt = "0.44.0"
 # --- error / logging / serialization -----------------------------------
 anyhow = "1"
