@@ -1387,7 +1387,34 @@ pub extern "C" fn wasmcm_call_export_v2(
         }
     }
     unsafe { crate::diag::record(crate::diag::op::ARGS_SHELL_PRE, 0, 0) };
-    drop(args);
+    // Wall 28p (INTERIM MITIGATION): bypass Vec::drop and call
+    // alloc::dealloc explicitly. Empirically this succeeds where
+    // drop(args) trips dlmalloc validate_size — one clean end-to-end
+    // render vs deterministic panic. Kept as the shipping path while
+    // the underlying difference between Vec::drop's dealloc call and
+    // this direct call is investigated. Elements were already popped
+    // and dropped above, so no drop_in_place work is being skipped.
+    {
+        let cv_size = core::mem::size_of::<ComponentValue>();
+        let cv_align = core::mem::align_of::<ComponentValue>();
+        let cap = args.capacity();
+        let ptr = args.as_mut_ptr() as *mut u8;
+        core::mem::forget(args);
+        if cap > 0 {
+            let layout = unsafe {
+                core::alloc::Layout::from_size_align_unchecked(cv_size * cap, cv_align)
+            };
+            unsafe {
+                crate::diag::record(
+                    crate::diag::op::EXPLICIT_DEALLOC_ARGS,
+                    ptr as usize as u64,
+                    ((cv_size * cap) as u32 as u64) | ((cv_align as u32 as u64) << 32),
+                );
+                alloc::alloc::dealloc(ptr, layout);
+                crate::diag::record(crate::diag::op::EXPLICIT_DEALLOC_DONE, 0, 0);
+            }
+        }
+    }
     unsafe { crate::diag::record(crate::diag::op::ARGS_SHELL_POST, 0, 0) };
     unsafe { crate::diag::record(crate::diag::op::DROP_PROBE_POST_ARGS, 0, 0) };
     _ret
