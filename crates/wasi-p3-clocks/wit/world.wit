@@ -1,6 +1,6 @@
 // wit-bindgen world for wasi-p3-clocks's timers cap import.
 //
-// The plain crate exposes extern-C bounces for wasi:clocks@0.3.0's
+// The plain crate exposes extern-C bounces for wasi:clocks@0.3.1's
 // monotonic-clock methods (see src/lib.rs). Two of those — wait-until
 // and wait-for — need a host sleep primitive to be real. §5.4 of the
 // wasip3-plan keeps wasip2:host/primitives sync-only; sleep lives at

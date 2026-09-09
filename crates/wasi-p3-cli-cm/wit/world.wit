@@ -1,6 +1,6 @@
 // wit-bindgen world for wasi-p3-cli componentization.
 //
-// Exports wasi:cli@0.3.0's environment/exit/stdio triple, delegating
+// Exports wasi:cli@0.3.1's environment/exit/stdio triple, delegating
 // sync ops to wasip2:host/primitives and stream stdio via the
 // wit_stream::new pattern (see docs/wit-bindgen-stream-returns.md).
 
@@ -9,14 +9,14 @@ package tegmentum:wasi-p3-cli-cm;
 world adapter {
     import wasip2:host/primitives@0.1.0;
 
-    export wasi:cli/environment@0.3.0;
-    export wasi:cli/exit@0.3.0;
-    export wasi:cli/stdin@0.3.0;
-    export wasi:cli/stdout@0.3.0;
-    export wasi:cli/stderr@0.3.0;
-    export wasi:cli/terminal-input@0.3.0;
-    export wasi:cli/terminal-output@0.3.0;
-    export wasi:cli/terminal-stdin@0.3.0;
-    export wasi:cli/terminal-stdout@0.3.0;
-    export wasi:cli/terminal-stderr@0.3.0;
+    export wasi:cli/environment@0.3.1;
+    export wasi:cli/exit@0.3.1;
+    export wasi:cli/stdin@0.3.1;
+    export wasi:cli/stdout@0.3.1;
+    export wasi:cli/stderr@0.3.1;
+    export wasi:cli/terminal-input@0.3.1;
+    export wasi:cli/terminal-output@0.3.1;
+    export wasi:cli/terminal-stdin@0.3.1;
+    export wasi:cli/terminal-stdout@0.3.1;
+    export wasi:cli/terminal-stderr@0.3.1;
 }

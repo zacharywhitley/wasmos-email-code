@@ -1,6 +1,6 @@
 // wit-bindgen world for wasi-p3-clocks componentization.
 //
-// Exports wasi:clocks@0.3.0's monotonic-clock + system-clock on top
+// Exports wasi:clocks@0.3.1's monotonic-clock + system-clock on top
 // of wasip2:host/primitives (sync bounces for now / get-resolution)
 // and wasmos:runtime/timers (real sleep for wait-until / wait-for).
 //
@@ -14,6 +14,6 @@ world adapter {
     import wasip2:host/primitives@0.1.0;
     import wasmos:runtime/timers@0.2.0;
 
-    export wasi:clocks/monotonic-clock@0.3.0;
-    export wasi:clocks/system-clock@0.3.0;
+    export wasi:clocks/monotonic-clock@0.3.1;
+    export wasi:clocks/system-clock@0.3.1;
 }

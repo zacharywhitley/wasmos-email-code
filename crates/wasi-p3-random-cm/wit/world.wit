@@ -1,6 +1,6 @@
 // wit-bindgen world for the wasi-p3-random componentization pass.
 //
-// Exports wasi:random@0.3.0's three interfaces on top of the
+// Exports wasi:random@0.3.1's three interfaces on top of the
 // wasip2:host/primitives leaf-op boundary. Every export is sync
 // and bounces into a single primitive on the imported
 // wasip2:host/primitives interface.
@@ -10,7 +10,7 @@ package tegmentum:wasi-p3-random-cm;
 world adapter {
     import wasip2:host/primitives@0.1.0;
 
-    export wasi:random/random@0.3.0;
-    export wasi:random/insecure@0.3.0;
-    export wasi:random/insecure-seed@0.3.0;
+    export wasi:random/random@0.3.1;
+    export wasi:random/insecure@0.3.1;
+    export wasi:random/insecure-seed@0.3.1;
 }

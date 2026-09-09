@@ -1,6 +1,6 @@
 // wit-bindgen world for wasi-p3-http componentization.
 //
-// Exports wasi:http@0.3.0's types + handler. MVP: fields/request/response
+// Exports wasi:http@0.3.1's types + handler. MVP: fields/request/response
 // resources present at the WIT surface; stream<u8> / future<result>
 // wired via wit_stream::new / wit_future::new per
 // docs/wit-bindgen-stream-returns.md. handler.handle dispatches through
@@ -15,6 +15,6 @@ package tegmentum:wasi-p3-http-cm;
 world adapter {
     import wasmos:runtime/http@0.2.0;
 
-    export wasi:http/types@0.3.0;
-    export wasi:http/handler@0.3.0;
+    export wasi:http/types@0.3.1;
+    export wasi:http/handler@0.3.1;
 }
