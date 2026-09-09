@@ -20,9 +20,7 @@
 //! * [`observability`] — trace ring + stream + drop-observer + R3-Lower
 //!   A/B knob externs
 
-#![allow(
-    clippy::cast_possible_truncation,
-)]
+#![allow(clippy::cast_possible_truncation)]
 
 use crate::allocator::{
     dispatch_alloc, dispatch_free, scratch_enter_call, scratch_exit_call, scratch_get_active,
@@ -52,7 +50,6 @@ mod sandwich;
 pub extern "C" fn wasmcm_abi_version() -> u32 {
     ABI_VERSION
 }
-
 
 // -----------------------------------------------------------------------------
 // Graceful teardown.
@@ -204,7 +201,7 @@ pub extern "C" fn wasmcm_scratch_set_active(handle: u32) {
 #[no_mangle]
 pub extern "C" fn wasmcm_scratch_enter_call(capacity_hint: u32) -> u32 {
     let _ = capacity_hint; // reserved for a future pre-reserve optimisation
-    // SAFETY: single-threaded wasm; leaf mutation.
+                           // SAFETY: single-threaded wasm; leaf mutation.
     let h = unsafe { scratch_enter_call() };
     unsafe {
         crate::diag::record(crate::diag::op::SCRATCH_ENTER, u64::from(h), 0);
@@ -241,6 +238,11 @@ pub extern "C" fn wasmcm_scratch_exit_call(handle: u32) {
 pub extern "C" fn wasmcm_diag_enable() {
     // SAFETY: single-threaded wasm.
     unsafe { crate::diag::enable() };
+    // Wall 28f: enabling diag also arms the panic hook so any Rust
+    // panic that lands between now and a `wasmcm_reset_after_trap`
+    // records its message + file:line for JS to read via
+    // `wasmcm_diag_last_panic_message`. Cheap and idempotent.
+    crate::install_panic_hook();
 }
 
 /// Wall 28e diag: turn the recorder off (ring contents preserved).
@@ -288,6 +290,22 @@ pub extern "C" fn wasmcm_diag_dump(out_ptr: u32, out_cap: u32) -> u32 {
     #[allow(clippy::cast_possible_truncation)]
     unsafe {
         crate::diag::dump(out_ptr as *mut u8, out_cap as usize) as u32
+    }
+}
+
+/// Wall 28f: copy the last panic message the crate's panic hook
+/// captured into a caller-supplied buffer. Returns bytes written.
+/// Zero when no panic has fired since boot.
+///
+/// # Safety
+///
+/// `out_ptr` must reference a writable region of at least `out_cap`
+/// bytes. Single-threaded wasm.
+#[no_mangle]
+pub extern "C" fn wasmcm_diag_last_panic_message(out_ptr: u32, out_cap: u32) -> u32 {
+    #[allow(clippy::cast_possible_truncation)]
+    unsafe {
+        crate::diag::dump_panic_message(out_ptr as *mut u8, out_cap as usize) as u32
     }
 }
 

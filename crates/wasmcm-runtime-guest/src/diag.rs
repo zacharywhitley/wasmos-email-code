@@ -135,6 +135,19 @@ pub mod op {
     /// Wall 28b diag: `wasmcm_scratch_exit_call` fired. `data0` = handle
     /// being released. `data1` = 0.
     pub const SCRATCH_EXIT: u32 = 71;
+
+    /// Wall 28f: panic hook fired. `data0` = source-line hash (fnv-1a of
+    /// "file:line" string), `data1` = message-first-word hash. Actual
+    /// message goes to the panic-message ring (see [`crate::diag::last_panic_message`]).
+    pub const PANIC_HOOK: u32 = 80;
+
+    /// About to call `RuntimeInstance::call_export` from
+    /// `wasmcm_call_export_v2`. `data0` = instance_handle,
+    /// `data1` = method-name-first-8-chars-as-u64.
+    pub const PRE_CALL_EXPORT: u32 = 90;
+    /// Returned from `RuntimeInstance::call_export` (Ok or Err). `data0`
+    /// = instance_handle, `data1` = 1 if Ok else 0.
+    pub const POST_CALL_EXPORT: u32 = 91;
 }
 
 /// Ring capacity. Power of two; wraparound is legal (`seq` distinguishes).
@@ -232,6 +245,43 @@ pub unsafe fn dump(out_ptr: *mut u8, out_cap: usize) -> usize {
     }
     let _ = written;
     nonzero
+}
+
+/// Wall 28f: last panic message captured (best-effort; overwritten on
+/// each panic). 512-byte fixed buffer + used length so JS can read it
+/// via a dedicated export.
+static mut PANIC_MSG: [u8; 512] = [0; 512];
+static mut PANIC_MSG_LEN: usize = 0;
+
+/// Record a panic message so a later `wasmcm_diag_last_panic_message`
+/// dump can hand it back to the host. Called from the crate's panic
+/// hook. Safe on wasm32-unknown-unknown (single-threaded).
+///
+/// # Safety
+///
+/// Single-threaded wasm; mutates the module-local `PANIC_MSG` buffer.
+pub unsafe fn record_panic_message(msg: &str) {
+    let bytes = msg.as_bytes();
+    let n = core::cmp::min(bytes.len(), PANIC_MSG.len());
+    for i in 0..n {
+        PANIC_MSG[i] = bytes[i];
+    }
+    PANIC_MSG_LEN = n;
+}
+
+/// Copy the last panic message into a caller-supplied buffer. Returns
+/// the number of bytes written.
+///
+/// # Safety
+///
+/// `out_ptr` must reference a writable region of at least `out_cap`
+/// bytes. Single-threaded wasm.
+pub unsafe fn dump_panic_message(out_ptr: *mut u8, out_cap: usize) -> usize {
+    let n = core::cmp::min(PANIC_MSG_LEN, out_cap);
+    for i in 0..n {
+        *out_ptr.add(i) = PANIC_MSG[i];
+    }
+    n
 }
 
 /// Reset the ring to empty. Useful before a targeted repro run.
