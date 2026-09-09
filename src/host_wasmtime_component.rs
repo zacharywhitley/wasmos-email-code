@@ -292,7 +292,6 @@ impl w::wasi::Host for HostState {}
 // Component model
 // ---------------------------------------------------------------------------
 
-
 /// Lower one arena node to a `wasmtime::component::Val`, recursing through
 /// child indices for container cases.
 fn wit_to_comp_val(
@@ -634,10 +633,10 @@ impl w::component::HostComponentLinker for HostState {
         // call to `http_streaming_unsupported_err()`.  See the
         // `impl HostWithStore<T> for GuestData` block for the
         // unsupported-return body.
-        let _ = crate::wasmos::host::http_streaming::add_to_linker::<
-            GuestStoreState,
-            GuestData,
-        >(&mut linker, |s| s);
+        let _ = crate::wasmos::host::http_streaming::add_to_linker::<GuestStoreState, GuestData>(
+            &mut linker,
+            |s| s,
+        );
         let _ = crate::wasmos::host::websocket::add_to_linker::<GuestStoreState, GuestData>(
             &mut linker,
             |s| s,
@@ -946,3 +945,61 @@ fn offset_root_indices(roots: &mut [ComponentVal], by: u32) {
 }
 
 impl w::component::Host for HostState {}
+
+// -----------------------------------------------------------------------------
+// HostWithStore — concurrent-store lane for guest-observable CM async
+// -----------------------------------------------------------------------------
+//
+// The WIT-level `call-async: async func(...)` on `host:wasmtime/component-func`
+// triggers wasmtime bindgen's `HostWithStore<T>` trait requirement on
+// this interface. The trait method uses the `Accessor<T, Self>` pattern
+// rather than `&mut self` so the guest may hold the returned future across
+// its own subtask boundary (per wasmtime concurrent-store semantics).
+//
+// The current impls are stubs that return an "unsupported" Error. Real
+// concurrent-lane bodies require holding wasmtime store access across
+// the `Func::call_async` await, which the Accessor sync-callback API
+// doesn't offer directly — a future landing will either use
+// `Accessor::spawn` (once wasmtime exposes it in a stable form for
+// concurrent lanes) or bounce through a dedicated subtask scheduler.
+//
+// Deferred by design, not by neglect: `wasmos:runtime/component-model.
+// instance.invoke-async` today routes through the sync `call` path,
+// which is ALREADY dispatched via `wasmtime::component::Func::call_async`
+// under this interface's `bindgen!` `async` config. The wasmos host
+// thread never blocks on a guest call. What `call-async` here unlocks
+// is *guest-side* concurrency: multiple outstanding subtasks per adapter
+// instance. No workload today asks for it — see docs/wasip3-plan.md §7.
+
+impl<T> w::component::HostComponentFuncWithStore<T> for crate::internal::HostData
+where
+    T: 'static,
+{
+    async fn call_async(
+        _accessor: &wasmtime::component::Accessor<T, Self>,
+        _self_: Resource<HostComponentFunc>,
+        _store: Resource<HostStore>,
+        _args: Vec<ComponentVal>,
+    ) -> std::result::Result<Vec<ComponentVal>, Error> {
+        Err(err(wasmtime::Error::msg(
+            "component-func.call-async: concurrent-lane body not implemented — \
+             use sync `call` (already dispatched via Func::call_async under bindgen! async)",
+        )))
+    }
+}
+
+impl<T> w::component::HostComponentFuncWithStore<T> for GuestData
+where
+    T: 'static,
+{
+    async fn call_async(
+        _accessor: &wasmtime::component::Accessor<T, Self>,
+        _self_: Resource<HostComponentFunc>,
+        _store: Resource<HostStore>,
+        _args: Vec<ComponentVal>,
+    ) -> std::result::Result<Vec<ComponentVal>, Error> {
+        Err(err(wasmtime::Error::msg(
+            "component-func.call-async: nested-store lane not implemented",
+        )))
+    }
+}

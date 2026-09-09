@@ -183,7 +183,42 @@ interface component {
         /// For a call whose signature is entirely primitives (no containers),
         /// the arena has exactly N/M entries and no scratch — the phase-2.4
         /// shape still works unchanged.
+        ///
+        /// **Native-host async is transparent here.** The `bindgen!`
+        /// `async` config on this interface (see `src/lib.rs`
+        /// runtime-host world) dispatches this to
+        /// `wasmtime::component::Func::call_async` under the hood — the
+        /// wasmos host thread doesn't block while the guest runs. So
+        /// `wasmos:runtime/component-model.instance.invoke-async` in an
+        /// adapter is satisfied by routing through plain `call` here.
+        ///
+        /// **Guest-observable CM async** (future/subtask/waitable-set on
+        /// the adapter side) is a follow-up: it requires a WIT-level
+        /// `call-async: async func(...)` sibling plus `HostWithStore<T>`
+        /// impls (Accessor pattern) on both `HostData` and `GuestData`.
+        /// Not yet needed — every wasmos:runtime workload today runs a
+        /// single subtask at a time.
         call: func(
+            store: borrow<store>,
+            args: list<component-val>,
+        ) -> result<list<component-val>, error>;
+
+        /// Guest-observable async sibling of `call`. Identical arena/result
+        /// contract, but the WIT-level `async` marker propagates async
+        /// intent all the way to the adapter guest: `adapter-wasmtime`'s
+        /// `wasmos:runtime/component-model.instance.invoke-async` can
+        /// route through this rather than through sync `call`, so the
+        /// guest can drive multiple concurrent subtasks without
+        /// occupying a wasm frame per outstanding call.
+        ///
+        /// Runtime dispatch is `wasmtime::component::Func::call_async` —
+        /// same primitive `call` already awaits internally per this
+        /// interface's `bindgen!` `async` config. The difference at THIS
+        /// method is the WIT-level marker, which forces the Host impl to
+        /// use the `HostWithStore<T>` / `Accessor<T, Self>` pattern so
+        /// the concurrent-store lane is available while the guest holds
+        /// the future.
+        call-async: async func(
             store: borrow<store>,
             args: list<component-val>,
         ) -> result<list<component-val>, error>;

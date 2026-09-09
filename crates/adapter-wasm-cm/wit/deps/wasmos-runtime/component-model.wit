@@ -41,5 +41,21 @@ interface component-model {
         /// Invoke a named export. Argument and result types are
         /// opaque `value` — richer types are convention-encoded.
         invoke: func(export-name: string, args: list<value>) -> result<list<value>, error>;
+
+        /// Async sibling of `invoke`. Returns a `future` that resolves
+        /// when the guest completes (or errors). Enables invoking exports
+        /// declared `async` in WIT (wasip3-style, returning `future<T>`
+        /// or `stream<T>`) without blocking a host thread.
+        ///
+        /// Adapters MAY delegate to a backend's native async component
+        /// API (adapter-wasmtime → wasmtime::component async). Adapters
+        /// that lack native async support MUST return a future that
+        /// immediately resolves to `error::unsupported("invoke-async")`;
+        /// the future shape is still honored so callers write
+        /// backend-agnostic code.
+        ///
+        /// See docs/wasip3-plan.md §5.1 Option A for design rationale.
+        invoke-async: async func(export-name: string, args: list<value>)
+            -> result<list<value>, error>;
     }
 }

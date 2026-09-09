@@ -22,7 +22,13 @@
 //! two-step recipe lives in the workspace justfile under
 //! `build-adapter-wasm-cm`.
 
-#![allow(missing_docs, unsafe_code, unsafe_op_in_unsafe_fn, clippy::all, clippy::pedantic)]
+#![allow(
+    missing_docs,
+    unsafe_code,
+    unsafe_op_in_unsafe_fn,
+    clippy::all,
+    clippy::pedantic
+)]
 
 // -- provider-manifest custom-section carrier ---------------------------
 // ADR 0001 (Decided #3): the resolver reads `wasmos-provider-manifest`
@@ -70,8 +76,8 @@ mod component {
     use exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
     use exports::wasmos::runtime::timers::Guest as TimersGuest;
     use exports::wasmos::runtime::websocket::{
-        Connection as ExportedConnection, Frame as ExportedFrame,
-        Guest as WebsocketGuest, GuestConnection,
+        Connection as ExportedConnection, Frame as ExportedFrame, Guest as WebsocketGuest,
+        GuestConnection,
     };
     use tegmentum::common::errors::ErrorCategory;
     use wasmcm::host::component_runtime as cr;
@@ -82,7 +88,7 @@ mod component {
     use wasmos::host::websocket as host_ws;
     use wasmos::runtime::core::Runtime as PortableRuntime;
     use wit_bindgen::rt::async_support::StreamResult;
-    use wit_bindgen::{spawn_local, StreamReader};
+    use wit_bindgen::{StreamReader, spawn_local};
 
     fn err(category: ErrorCategory, message: impl Into<String>) -> Error {
         Error {
@@ -149,17 +155,23 @@ mod component {
 
     fn ce_error_to_portable(e: ce::Error) -> Error {
         match e {
-            ce::Error::Malformed(m) => err(ErrorCategory::InvalidArgument, format!("malformed: {m}")),
-            ce::Error::Invalid(m) => err(ErrorCategory::InvalidArgument, format!("invalid: {m}")),
-            ce::Error::Unlinkable(m) => err(ErrorCategory::InvalidArgument, format!("unlinkable: {m}")),
-            ce::Error::Uninstantiable(m) => {
-                err(ErrorCategory::InvalidArgument, format!("uninstantiable: {m}"))
+            ce::Error::Malformed(m) => {
+                err(ErrorCategory::InvalidArgument, format!("malformed: {m}"))
             }
+            ce::Error::Invalid(m) => err(ErrorCategory::InvalidArgument, format!("invalid: {m}")),
+            ce::Error::Unlinkable(m) => {
+                err(ErrorCategory::InvalidArgument, format!("unlinkable: {m}"))
+            }
+            ce::Error::Uninstantiable(m) => err(
+                ErrorCategory::InvalidArgument,
+                format!("uninstantiable: {m}"),
+            ),
             ce::Error::Compile(m) => err(ErrorCategory::InvalidArgument, format!("compile: {m}")),
             ce::Error::Trap(_) => err(ErrorCategory::Internal, "trap".to_string()),
-            ce::Error::UnsupportedFeature(m) => {
-                err(ErrorCategory::Unsupported, format!("unsupported-feature: {m}"))
-            }
+            ce::Error::UnsupportedFeature(m) => err(
+                ErrorCategory::Unsupported,
+                format!("unsupported-feature: {m}"),
+            ),
             ce::Error::InvalidHandle => err(ErrorCategory::NotFound, "invalid-handle".to_string()),
             ce::Error::Io(m) => err(ErrorCategory::Io, format!("io: {m}")),
         }
@@ -179,7 +191,9 @@ mod component {
             bytes: Vec<u8>,
         ) -> Result<export_component_model::Component, Error> {
             let c = cr::compile(&bytes).map_err(ce_error_to_portable)?;
-            Ok(export_component_model::Component::new(ComponentRes { inner: c }))
+            Ok(export_component_model::Component::new(ComponentRes {
+                inner: c,
+            }))
         }
 
         fn export_names(&self) -> Vec<String> {
@@ -204,7 +218,9 @@ mod component {
             let cr_caps: Vec<cr::Capability> = caps.into_iter().map(portable_cap_to_cr).collect();
             let component: &ComponentRes = component.get();
             let i = cr::instantiate(&component.inner, &cr_caps).map_err(ce_error_to_portable)?;
-            Ok(export_component_model::Instance::new(InstanceRes { inner: i }))
+            Ok(export_component_model::Instance::new(InstanceRes {
+                inner: i,
+            }))
         }
 
         fn invoke(
@@ -216,6 +232,21 @@ mod component {
             let results =
                 cr::invoke(&self.inner, &export_name, &cr_args).map_err(ce_error_to_portable)?;
             Ok(results.into_iter().map(cr_val_to_portable).collect())
+        }
+
+        // Phase 4 (wasip3-plan §5.1 Option A): async sibling of `invoke`.
+        // wit-bindgen 0.60 (adapter-wasm-cm's pin, via the async-spawn
+        // feature) surfaces `async func` on a resource as a real
+        // `async fn(&self, ...)` — unlike wit-bindgen 0.41 in the other
+        // adapters which emits an associated fn taking `InstanceBorrow`.
+        // Delegates to sync `invoke` — wasm-cm has no native async
+        // primitive today, so async intent collapses to blocking here.
+        async fn invoke_async(
+            &self,
+            export_name: String,
+            args: Vec<PortableValue>,
+        ) -> Result<Vec<PortableValue>, Error> {
+            self.invoke(export_name, args)
         }
     }
 
@@ -469,7 +500,8 @@ mod component {
             subprotocols: Option<Vec<String>>,
             headers: Option<Vec<(String, Vec<u8>)>>,
         ) -> Result<ExportedConnection, Error> {
-            let inner = host_ws::Connection::open(&url, subprotocols.as_deref(), headers.as_deref())?;
+            let inner =
+                host_ws::Connection::open(&url, subprotocols.as_deref(), headers.as_deref())?;
             Ok(ExportedConnection::new(WebsocketConnectionRes { inner }))
         }
 
