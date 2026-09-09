@@ -37,4 +37,23 @@ world fixture-p3 {
     /// wasm-tools' component-fixed-list feature is on by default,
     /// this can flip to a proper `map<string, u32>` return.
     export prime-ordinals: func() -> list<tuple<string, u32>>;
+
+    /// PROBE: `future<u32>` return — wasmos abstraction lifts to
+    /// `Value::Future { store_id, handle_id }` per Phase 5.3.
+    /// `wasi-p3-http-cm` uses `future<T>` returns and componentizes,
+    /// so this shape should work without wasm-tools feature flags
+    /// (unlike `list<T, N>` = `cm-fixed-length-lists` and
+    /// `map<K, V>` = `cm-map`).
+    export answered-future: func() -> future<u32>;
+
+    /// PROBE: `stream<u8>` return — wasmos abstraction lifts to
+    /// `Value::Stream { store_id, handle_id }`. Streaming payload is
+    /// a fixed 4-byte sequence for the smoke check.
+    export short-stream: func() -> stream<u8>;
+
+    // `error-context` return was probed 2026-09-09 and rejected —
+    // wit-bindgen 0.60's proc macro panics on `assertion failed:
+    // sig.retptr` for a plain `func() -> error-context`. Blocks
+    // Value::ErrorContext fixture coverage; deferred pending
+    // wit-bindgen upstream fix or a wit-bindgen version bump.
 }

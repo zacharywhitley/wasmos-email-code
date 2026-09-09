@@ -39,7 +39,7 @@ fn fixture_path() -> std::path::PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn prime_ordinals_round_trips_list_of_tuple_via_v48() {
+async fn preview3_val_shapes_round_trip_via_v48() {
     let fixture = fixture_path();
     if !fixture.exists() {
         eprintln!(
@@ -73,15 +73,14 @@ async fn prime_ordinals_round_trips_list_of_tuple_via_v48() {
         .await
         .expect("instantiate fixture-p3");
 
+    // -----------------------------------------------------------------
+    // prime-ordinals — Value::List + Value::Tuple + Value::String + Value::U32
+    // -----------------------------------------------------------------
     let results = instance
         .call_export("prime-ordinals", &[])
         .await
         .expect("call prime-ordinals");
 
-    // Expected shape: single result which is a
-    // `Value::List(Vec<Value::Tuple(Vec<Value::String, Value::U32>)>)`.
-    // Comparing structurally so the assertion carries what the check
-    // is proving in one place.
     let expected = Value::List(vec![
         Value::Tuple(vec![Value::String("two".into()), Value::U32(1)]),
         Value::Tuple(vec![Value::String("three".into()), Value::U32(2)]),
@@ -94,4 +93,44 @@ async fn prime_ordinals_round_trips_list_of_tuple_via_v48() {
          Value::List/Value::Tuple/Value::String/Value::U32 marshal \
          paths regress?"
     );
+
+    // -----------------------------------------------------------------
+    // answered-future — Value::Future { store_id, handle_id }
+    // -----------------------------------------------------------------
+    let results = instance
+        .call_export("answered-future", &[])
+        .await
+        .expect("call answered-future");
+    match results.as_slice() {
+        [Value::Future { store_id: _, handle_id: _ }] => {
+            // Shape-check only: `store_id` and `handle_id` are
+            // adapter-internal opaque handles (see
+            // `runtime/wasmtime/v48/src/host_state.rs::register_future`).
+            // Either can legitimately be 0 for the first-registered
+            // future on a fresh store; the invariant that matters
+            // is the outer variant.
+        }
+        other => panic!(
+            "answered-future returned unexpected shape {other:?} — \
+             expected [Value::Future {{ … }}]"
+        ),
+    }
+
+    // -----------------------------------------------------------------
+    // short-stream — Value::Stream { store_id, handle_id }
+    // -----------------------------------------------------------------
+    let results = instance
+        .call_export("short-stream", &[])
+        .await
+        .expect("call short-stream");
+    match results.as_slice() {
+        [Value::Stream { store_id: _, handle_id: _ }] => {
+            // Shape-check only — same rationale as `answered-future`
+            // above.
+        }
+        other => panic!(
+            "short-stream returned unexpected shape {other:?} — \
+             expected [Value::Stream {{ … }}]"
+        ),
+    }
 }

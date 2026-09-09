@@ -20,6 +20,13 @@
 
 #[cfg(target_family = "wasm")]
 mod component {
+    // wit-bindgen 0.60 generates a `.wit_map_len()` call on any
+    // `map<K, V>`-returning fn. The `WitMap` trait that provides
+    // that method must be in scope where the macro expands, or
+    // codegen fails E0599.
+    #[allow(unused_imports)]
+    use wit_bindgen::rt::WitMap;
+
     wit_bindgen::generate!({
         world: "fixture-p3",
         path: "wit",
@@ -44,6 +51,37 @@ mod component {
                 ("three".to_string(), 2),
                 ("five".to_string(), 3),
             ]
+        }
+
+        /// PROBE: `future<u32>` — wit-bindgen 0.60 emits this as
+        /// `FutureReader<u32>` on the guest side. `wit_future::new`
+        /// returns a `(FutureWriter, FutureReader)`. The writer must
+        /// be resolved via `spawn_local` (mirrors the wasi-p3-http-cm
+        /// pattern) so the CM async subtask machinery can drive it —
+        /// dropping the writer bare traps as `unreachable`.
+        /// Canonical-ABI lift produces `Val::Future(_)`, which the
+        /// wasmos v48 marshal turns into
+        /// `Value::Future { store_id, handle_id }` per Phase 5.3.
+        fn answered_future() -> wit_bindgen::FutureReader<u32> {
+            let (fw, fr) = wit_future::new::<u32>(|| 42u32);
+            wit_bindgen::spawn_local(async move {
+                _ = fw.write(42).await;
+            });
+            fr
+        }
+
+        /// PROBE: `stream<u8>` — wit-bindgen 0.60 emits this as
+        /// `StreamReader<u8>` on the guest side. Canonical-ABI lift
+        /// produces `Val::Stream(_)`, which the wasmos v48 marshal
+        /// turns into `Value::Stream { store_id, handle_id }` per
+        /// Phase 5.3. Same `spawn_local` requirement as
+        /// `answered_future` — dropping the writer bare traps.
+        fn short_stream() -> wit_bindgen::StreamReader<u8> {
+            let (mut sw, sr) = wit_stream::new::<u8>();
+            wit_bindgen::spawn_local(async move {
+                _ = sw.write_all(vec![1u8, 2, 3, 4]).await;
+            });
+            sr
         }
     }
 

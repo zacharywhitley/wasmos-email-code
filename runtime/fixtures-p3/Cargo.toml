@@ -20,8 +20,8 @@ crate-type = ["cdylib"]
 # `error-context`). Direct pin (not `workspace = true`) because
 # this crate is `[workspace.exclude]`-d — bare `cargo build` here
 # targets wasm32-unknown-unknown, not the workspace's native default.
-wit-bindgen = "0.60"
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+wit-bindgen = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }
 
 # Excluded from the root workspace so bare `cargo build --target
 # wasm32-unknown-unknown` here doesn't walk up into the parent
