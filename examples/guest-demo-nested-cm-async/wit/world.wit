@@ -1,0 +1,21 @@
+package guest:demo-nested-cm-async;
+
+/// Async sibling of `guest:demo-nested-cm`. Same nested-component
+/// pipeline (Runtime::new → Component::from_bytes →
+/// Instance::from_component) but the terminal invocation uses
+/// `Instance::invoke_async` rather than `invoke`. Exists so
+/// `tests/e2e_nested_cm_async.rs` can prove that the async
+/// primitive routes correctly through adapter-wasmtime and lands on
+/// `host:wasmtime/component-func.call-async` — the Phase 7 real body
+/// wiring — without regressing the sync path.
+///
+/// Success condition: `run() -> 42` (from `inner-noop.component.wasm`'s
+/// `answer: func() -> s32`). Negative sentinels identify a failing
+/// step per the `err_sentinel` convention documented in src/lib.rs.
+world demo-nested-cm-async {
+    import wasmos:runtime/types@0.3.0;
+    import wasmos:runtime/component-model@0.3.0;
+    import wasmos:runtime/core@0.3.0;
+
+    export run: func() -> s32;
+}

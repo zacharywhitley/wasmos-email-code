@@ -1,55 +1,117 @@
-//! End-to-end scaffold for `wasmos:runtime/component-model.instance.
-//! invoke-async` (docs/wasip3-plan.md §4 acceptance).
+//! End-to-end for `wasmos:runtime/component-model.instance.invoke-async`
+//! (docs/wasip3-plan.md §4 acceptance).
 //!
 //! Sibling of `e2e_nested_cm.rs`. That test drives a nested-CM guest
-//! through the sync `instance.invoke` path; this file lands the async
-//! sibling once its full stack is unblocked.
+//! through sync `Instance::invoke`; this test drives the same
+//! pipeline through `Instance::invoke_async`, which on adapter-wasmtime
+//! routes through `host:wasmtime/component-func.call-async` and lands
+//! on `wasmtime::component::Func::call_async` (Phase 7 real body per
+//! `crates/adapter-wasmtime/src/lib.rs::invoke_via`).
 //!
-//! ## Status: SCAFFOLD, tests `#[ignore]`
+//! Fixture rebuild recipe:
 //!
-//! The invoke-async WIT primitive lives on the adapter today (verify
-//! with `wasm-tools component wit target/wasm32-unknown-unknown/debug/
-//! adapter_wasmtime.wasm | grep invoke-async` — the method is
-//! exported by `wasmos:runtime/component-model.instance`). The
-//! adapter body delegates to sync `invoke`, which routes through
-//! `wasmtime::component::Func::call_async` under the runtime-host
-//! world's `bindgen!` `async` config — so the wasmos native host
-//! thread doesn't block regardless.
+//!   cargo component build --release \
+//!     --package guest-demo-nested-cm-async \
+//!     --package adapter-wasmtime
+//!   just build-adapter-wasm-cm
 //!
-//! What's missing for an actual `#[test]` body:
+//!   wac plug \
+//!     --plug target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm \
+//!     target/wasm32-wasip1/release/guest_demo_nested_cm_async.wasm \
+//!     -o /tmp/intermediate_cm_async.wasm
 //!
-//! 1. A `guest-demo-nested-cm-async` fixture crate that calls
-//!    `Instance::invoke_async` on an inner component instead of
-//!    the sync `Instance::invoke`. Same shape as
-//!    `examples/guest-demo-nested-cm/` but with the async guest
-//!    binding.
+//!   wac plug \
+//!     --plug target/wasm32-wasip1/release/adapter_wasmtime.wasm \
+//!     /tmp/intermediate_cm_async.wasm \
+//!     -o tests/e2e-fixtures/composed_nested_cm_async.wasm
 //!
-//! 2. A composed fixture wasm — same two-step `wac plug` recipe as
-//!    `e2e_nested_cm.rs` uses, targeting the async guest.
+//! The two-step compose is identical to `e2e_nested_cm.rs`'s reason
+//! — both adapters export component-model; a single wac invocation
+//! rejects the overlap, so wasm-cm satisfies component-model first
+//! and wasmtime plugs the remaining core.
 //!
-//! 3. When *guest-observable* CM async ships (blocked on both the
-//!    wit-bindgen / wasm-tools canonical-ABI async-method encoding
-//!    convergence AND on a wasmtime API primitive that lets a Host
-//!    trait impl `.await` a nested `Func::call_async(&mut store)` —
-//!    see `docs/wasip3-plan.md` §7 for both roadmaps), this test
-//!    exercises actual guest-side concurrency (multiple outstanding
-//!    subtasks per adapter instance).
-//!
-//! Landing this scaffold now so the follow-up work has a natural
-//! landing spot, and so the ignore attribute reads as "waiting for
-//! upstream" rather than "not yet designed."
+//! Return-code contract on the guest (mirrors the sync sibling):
+//!   +N (positive)  → inner component returned N (success)
+//!   -1x             → Component::from_bytes failed (category x)
+//!   -2x             → Instance::from_component failed
+//!   -3x             → Instance::invoke_async failed
+//!   -84             → invoke returned empty result
+//!   -85             → invoke returned unexpected shape
 
-#[test]
-#[ignore = "invoke-async fixture + guest-observable CM async are blocked on \
-    (1) a guest fixture calling Instance::invoke_async, \
-    (2) wit-bindgen/wasm-tools convergence on canonical-ABI-legal async-method \
-    encoding, and (3) a wasmtime API primitive for nested Func::call_async \
-    inside a Host trait impl (see wasip3-plan.md §7)."]
-fn e2e_nested_component_via_invoke_async() {
-    // Placeholder — flesh out following the shape of
-    // `e2e_nested_cm.rs::e2e_nested_component_via_adapter_wasm_cm`
-    // once the guest fixture + composed fixture ship.
-    unreachable!("scaffold — see file docstring");
+use std::path::PathBuf;
+
+use wasmos_runtime::internal::{caps, HostState};
+use wasmos_runtime::load_runtime_guest_bytes;
+use wasmtime::component::{Component, Linker};
+use wasmtime::{Engine, Store};
+
+fn composed_fixture_path() -> PathBuf {
+    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.push("tests/e2e-fixtures/composed_nested_cm_async.wasm");
+    p
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_nested_component_via_invoke_async() {
+    let fixture = composed_fixture_path();
+    if !fixture.exists() {
+        panic!(
+            "missing composed async fixture at {}. See file docstring for rebuild recipe.",
+            fixture.display()
+        );
+    }
+
+    let engine = Engine::default();
+    let component = Component::from_file(&engine, &fixture)
+        .expect("load composed nested-cm-async component");
+
+    let runtime_guest_bytes = load_runtime_guest_bytes()
+        .expect("load runtime-guest.wasm — build it in wasm-cm first");
+
+    let mut linker: Linker<HostState> = Linker::new(&engine);
+    wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
+        .expect("wire host:wasmtime + host:bootstrap + host:caps + host:grants");
+    caps::wasi_p2(&mut linker).expect("wire wasi:p2 for the adapter");
+    // Current adapter-wasm-cm imports `wasmcm:host/*` — same
+    // portable-path wiring as `e2e_nested_cm_portable.rs`. Requires
+    // HostState::with_engine + with_runtime_guest_bytes before
+    // wasmcm:host/component-runtime becomes real (otherwise
+    // Component::from_bytes returns Unsupported).
+    caps::wasmcm_host(&mut linker).expect("wire wasmcm:host/core-engine");
+    caps::wasmcm_component_runtime(&mut linker)
+        .expect("wire wasmcm:host/component-runtime");
+
+    let state = HostState::new()
+        .with_engine(engine.clone())
+        .with_runtime_guest_bytes(&runtime_guest_bytes)
+        .expect("instantiate runtime-guest");
+
+    let mut store = Store::new(&engine, state);
+
+    let instance = linker
+        .instantiate_async(&mut store, &component)
+        .await
+        .expect("instantiate composed nested-cm-async component");
+
+    let run = instance
+        .get_typed_func::<(), (i32,)>(&mut store, "run")
+        .expect("find `run` export");
+
+    let (result,) = run.call_async(&mut store, ()).await.expect("call run");
+
+    match result {
+        42 => { /* inner-noop's answer() = 42 — full loop closed */ }
+        -17..=-10 => panic!(
+            "Component::from_bytes failed with category offset {} \
+             (see err_sentinel in guest lib.rs)",
+            -result % 10
+        ),
+        -27..=-20 => panic!("Instance::from_component failed (offset {})", -result % 10),
+        -37..=-30 => panic!("Instance::invoke_async failed (offset {})", -result % 10),
+        -84 => panic!("invoke_async returned empty result — codec dropped the return"),
+        -85 => panic!("invoke_async returned unexpected shape — codec decode bug"),
+        other => panic!("unexpected result {other} — expected 42 from inner-noop's answer()"),
+    }
 }
 
 /// Static shape check: the compiled adapter-wasmtime.wasm exposes

@@ -174,6 +174,30 @@ build-adapter-js:
 build-all-adapters: build-adapter-wasm-cm build-adapter-wamr build-adapter-endive build-adapter-js
     cargo test --test adapter_cross_backend_smoke
 
+# wasip3-plan §Phase 4 acceptance — rebuild the composed async
+# nested-CM fixture that `tests/e2e_nested_cm_async.rs` consumes.
+# Guest calls `Instance::invoke_async` (Phase 7 real body wiring in
+# `crates/adapter-wasmtime/src/lib.rs::invoke_via`) rather than the
+# sync `invoke` sibling. Two-step wac plug (same rationale as
+# `e2e_nested_cm.rs`'s recipe): both adapter-wasm-cm and
+# adapter-wasmtime export component-model, so a single-step wac
+# rejects the overlap — wasm-cm satisfies component-model first,
+# then wasmtime plugs the remaining core.
+build-composed-nested-cm-async: build-adapter-wasm-cm
+    cargo component build --release \
+        --package guest-demo-nested-cm-async \
+        --package adapter-wasmtime
+    wac plug \
+        --plug target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm \
+        target/wasm32-wasip1/release/guest_demo_nested_cm_async.wasm \
+        -o /tmp/intermediate_cm_async.wasm
+    wac plug \
+        --plug target/wasm32-wasip1/release/adapter_wasmtime.wasm \
+        /tmp/intermediate_cm_async.wasm \
+        -o tests/e2e-fixtures/composed_nested_cm_async.wasm
+    @echo "composed nested-cm-async fixture built:"
+    @ls -la tests/e2e-fixtures/composed_nested_cm_async.wasm
+
 # ADR-0029 Phase 3b — build the positive-path cargo-component
 # conformance fixture (`runtime/fixtures/wasmos-runtime-fixture-add`).
 # Produces `runtime/fixtures/target/wasm32-wasip1/release/wasmos_runtime_fixture_add.wasm`,

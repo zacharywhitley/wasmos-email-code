@@ -1,0 +1,24 @@
+[package]
+name = "guest-demo-nested-cm-async"
+version = "0.1.0"
+edition = "2024"
+description = "Async sibling of guest-demo-nested-cm — exercises `Instance::invoke_async` on the wasmos:runtime/component-model surface (see docs/wasip3-plan.md §5.1 Option A). Composed via `wac plug` alongside adapter-wasm-cm + adapter-wasmtime; the resulting component is loaded by `tests/e2e_nested_cm_async.rs`."
+
+[dependencies]
+wit-bindgen-rt = { workspace = true, features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "guest:demo-nested-cm-async"
+
+[package.metadata.component.target]
+path = "wit"
+
+[package.metadata.component.target.dependencies]
+"wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }
+"tegmentum:common" = { path = "../../wit/deps/tegmentum-common" }
+
+[lints]
+workspace = true
