@@ -1,0 +1,120 @@
+package browser:fetch-async@0.3.0;
+
+/// Streaming-native sibling of `browser:fetch@0.2.0`. Same HTTP-client
+/// semantics, but request and response bodies flow as component-model
+/// `stream<u8>` values rather than `body-stream` resource handles.
+///
+/// Rationale (wasip3-plan.md §6):
+///   - `wasi:http@0.3.0` uses `stream<u8>` for bodies; browser-wit
+///     stays semantically compatible so a component targeting either
+///     runtime can layer the same body types.
+///   - `stream<u8>` cooperates with the component-model concurrency
+///     spec (subtasks, waitable-sets), which browser hosts natively
+///     support via JSPI (Chrome/Workers) or a polyfill scheduler
+///     elsewhere.
+///
+/// Coexists with `browser:fetch@0.2.0` — a component picks whichever
+/// world its host advertises. Migration is a per-consumer choice, not
+/// enforced.
+///
+/// This world stays interface-shape-only until wit-bindgen +
+/// wasm-tools stabilise the `[async method]…` canonical-ABI name
+/// encoding (see docs/wasip3-plan.md §7). `stream<u8>` returns from
+/// a plain `func` are ABI-legal on wasm-tools 1.254 today
+/// (validated on wasi-p3-http-cm.wasm), so this shape is
+/// componentization-viable without the async-method encoding fix.
+
+interface fetch-async {
+    /// HTTP method — reused from `browser:fetch@0.2.0`. The wire
+    /// representation intentionally matches so a host-side JS impl
+    /// can share method-parsing between the two interfaces.
+    variant method {
+        get,
+        head,
+        post,
+        put,
+        %delete,
+        patch,
+        options,
+        connect,
+        trace,
+        /// Custom method (WebDAV verbs, non-standard extensions).
+        /// Host uppercases per RFC 9110 before dispatch.
+        other(string),
+    }
+
+    /// One key/value header pair. Repeated headers are multiple
+    /// entries with the same key, matching Fetch API `Headers`
+    /// iteration order.
+    record header {
+        name: string,
+        value: string,
+    }
+
+    /// Response head — status + headers, decoupled from the body.
+    /// Mirrors `browser:fetch@0.2.0` for cross-interface parity.
+    record response-head {
+        status: u16,
+        headers: list<header>,
+    }
+
+    /// Categorized fetch failure. Same arm set as
+    /// `browser:fetch@0.2.0::fetch-error` for cross-interface
+    /// error-taxonomy parity.
+    variant fetch-error {
+        /// Generic network-level failure. String is host-formatted.
+        network(string),
+        /// DNS resolution failed. String is the queried host name.
+        dns(string),
+        /// TLS handshake or certificate validation failed. String is
+        /// host-formatted.
+        tls(string),
+        /// The request exceeded the host's or the caller's timeout.
+        timeout,
+        /// The request was aborted (AbortController fired, worker
+        /// terminated, page unloaded).
+        aborted,
+        /// Request body exceeded the host's size cap. u64 is the cap
+        /// in bytes when the host reports one.
+        body-too-large(option<u64>),
+        /// Response headers exceeded the browser's cap.
+        headers-too-large(string),
+        /// Malformed URL.
+        invalid-url,
+        /// The host cannot honour this request shape (unsupported
+        /// method, duplex-stream on a non-duplex host, etc.). String
+        /// names the missing capability.
+        unsupported(string),
+    }
+
+    /// A streaming HTTP request. `body` is a `stream<u8>` — the host
+    /// pulls chunks as the outbound wire consumes them. Pass an
+    /// empty stream (close immediately after construction) for
+    /// GET/HEAD.
+    record request {
+        method: method,
+        url: string,
+        headers: list<header>,
+        body: stream<u8>,
+        /// Timeout in nanoseconds. `none` = host default (typically
+        /// 30 s for Fetch API implementations).
+        timeout-ns: option<u64>,
+    }
+
+    /// Streaming send. Returns response head + response body stream
+    /// as soon as headers land; the body streams lazily until the
+    /// host closes it (EOF) or the caller drops the stream reader.
+    ///
+    /// Sync-shaped WIT signature (returning `result<tuple<...>,
+    /// fetch-error>` rather than an `async func`) — same rationale
+    /// as `wasmos:runtime/component-model.instance.invoke-async`:
+    /// wit-bindgen 0.41's `async func` encoding trips wasm-tools
+    /// validation until upstream converges on a canonical-ABI-legal
+    /// naming scheme. Host-side JSPI can still suspend inside the
+    /// impl.
+    send: func(req: request) -> result<tuple<response-head, stream<u8>>, fetch-error>;
+}
+
+world fetch-async-host {
+    export fetch-async;
+}
