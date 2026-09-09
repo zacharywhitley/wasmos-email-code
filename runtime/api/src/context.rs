@@ -162,6 +162,16 @@ pub struct ExecutionContext {
     /// acceptance into a wire-level filter is a follow-up
     /// tracked in THWSP's ADR-0003.
     pub http_allowlist: Option<crate::HttpAllowlist>,
+
+    /// Per-instance outbound-socket allowlist for raw wasi:sockets
+    /// authority. See [`crate::SocketAllowlist`]. When `None`
+    /// (the default), no filter is installed. Adapters that wire
+    /// `wasi:sockets/*` install a check via
+    /// `WasiCtxBuilder::socket_addr_check` (wasmtime v48) or the
+    /// equivalent hook; a connect/bind whose `SocketAddr` is not
+    /// in the list is refused before the syscall. THWSP consumes
+    /// this via its N3 network-level enforcement path.
+    pub socket_allowlist: Option<crate::SocketAllowlist>,
 }
 
 impl std::fmt::Debug for ExecutionContext {

@@ -92,6 +92,66 @@ pub enum HttpAllowlistScheme {
     Https,
 }
 
+/// Per-instance outbound-socket allowlist for raw wasi:sockets
+/// authority. Adapters that wire `wasi:sockets/*` install a
+/// filter on `WasiCtxBuilder::socket_addr_check` (or the
+/// equivalent) that rejects any connect/bind whose
+/// `SocketAddr` is not in this list.
+///
+/// See [`crate::ExecutionContext::socket_allowlist`] for the
+/// per-instance carrier. Companion to [`HttpAllowlist`] — the
+/// two cover the two axes of outbound authority (HTTP-layer
+/// host filter vs raw-socket address filter). Both are `None`
+/// by default (adapter default behaviour applies); operators
+/// opt into filtered access per-deployment.
+#[derive(Debug, Clone, Default)]
+pub struct SocketAllowlist {
+    /// Allowed destinations. Empty list = deny-all outbound
+    /// (any connect/bind fails at the check). Add via
+    /// [`Self::with_addr`] or construct the vec directly.
+    pub addrs: Vec<SocketAddrSpec>,
+}
+
+impl SocketAllowlist {
+    /// Empty (deny-all) allowlist.
+    #[must_use]
+    pub fn deny_all() -> Self {
+        Self::default()
+    }
+
+    /// Append one address entry. Builder-style.
+    #[must_use]
+    pub fn with_addr(mut self, addr: SocketAddrSpec) -> Self {
+        self.addrs.push(addr);
+        self
+    }
+
+    /// True when a connect/bind to `addr` is permitted.
+    /// The check compares `(ip, port)` exactly — hostnames are
+    /// out of scope (wasi:sockets accepts raw IP addresses, not
+    /// hostnames; DNS lookup is a separate WASI capability).
+    #[must_use]
+    pub fn allows(&self, addr: std::net::SocketAddr) -> bool {
+        self.addrs.iter().any(|a| a.matches(&addr))
+    }
+}
+
+/// One allowed socket destination. Compared exactly on
+/// `(ip, port)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SocketAddrSpec {
+    /// IP address the guest may connect to (or bind).
+    pub ip: std::net::IpAddr,
+    /// Port. `None` matches any port for the IP.
+    pub port: Option<u16>,
+}
+
+impl SocketAddrSpec {
+    fn matches(&self, addr: &std::net::SocketAddr) -> bool {
+        addr.ip() == self.ip && (self.port.is_none() || self.port == Some(addr.port()))
+    }
+}
+
 /// One HTTP request to hand to a wasi:http/proxy guest via
 /// [`crate::runtime::Instance::call_wasi_http_incoming_handler`].
 ///

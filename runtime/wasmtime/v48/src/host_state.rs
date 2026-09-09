@@ -169,10 +169,11 @@ impl AdapterHostState {
         limits: ExecutionLimits,
         consumer_state: Option<Box<dyn std::any::Any + Send + 'static>>,
         http_allowlist: Option<wasmos_runtime_api::HttpAllowlist>,
+        socket_allowlist: Option<wasmos_runtime_api::SocketAllowlist>,
     ) -> RuntimeResult<Self> {
         let wasi = match env {
             None => WasiCtxBuilder::new().build(),
-            Some(env) => build_wasi_ctx(env)?,
+            Some(env) => build_wasi_ctx(env, socket_allowlist.as_ref())?,
         };
         Ok(Self {
             wasi,
@@ -235,11 +236,7 @@ impl AdapterHostState {
         (self.store_id, id)
     }
 
-    pub(crate) fn take_error_context(
-        &mut self,
-        store_id: u64,
-        handle_id: u64,
-    ) -> Option<Val> {
+    pub(crate) fn take_error_context(&mut self, store_id: u64, handle_id: u64) -> Option<Val> {
         if store_id != self.store_id {
             return None;
         }
@@ -343,15 +340,35 @@ impl wasmtime::ResourceLimiter for AdapterHostState {
 
 impl WasiView for AdapterHostState {
     fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView { ctx: &mut self.wasi, table: &mut self.table }
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
     }
 }
 
 /// The one place [`WasiCtxBuilder`] is exercised. Every knob mapping
 /// here is deliberate — a wasmtime-wasi API change (see the 47→48
 /// `FsPerms` collapse) lands as an edit to this fn body only.
-fn build_wasi_ctx(env: &WasiEnvironment) -> RuntimeResult<WasiCtx> {
+fn build_wasi_ctx(
+    env: &WasiEnvironment,
+    socket_allowlist: Option<&wasmos_runtime_api::SocketAllowlist>,
+) -> RuntimeResult<WasiCtx> {
     let mut builder = WasiCtxBuilder::new();
+
+    // Per-instance socket allowlist (THWSP N3). When `Some(list)`,
+    // wire the check into the builder so wasi:sockets connect/bind
+    // consults it before the syscall. The closure holds an
+    // Arc-clone of the allowlist so it can outlive the builder
+    // context. Empty list = deny-all (default of `allows(_)` is
+    // false when `addrs` is empty).
+    if let Some(list) = socket_allowlist {
+        let list = list.clone();
+        builder.socket_addr_check(move |addr, _use| {
+            let allowed = list.allows(addr);
+            Box::pin(async move { allowed })
+        });
+    }
 
     // Args + env. The wasmtime-wasi builder accepts iterators.
     if !env.args.is_empty() {
@@ -402,7 +419,11 @@ fn build_wasi_ctx(env: &WasiEnvironment) -> RuntimeResult<WasiCtx> {
     // docs/design/runtime-abstraction/inventory-datalink.md for the
     // migration).
     for preopen in &env.preopens {
-        let perms = if preopen.read_only { FsPerms::ReadOnly } else { FsPerms::ReadWrite };
+        let perms = if preopen.read_only {
+            FsPerms::ReadOnly
+        } else {
+            FsPerms::ReadWrite
+        };
         builder
             .preopened_dir(&preopen.host_path, &preopen.guest_path, perms)
             .map_err(|e| internal(e, Some("preopen")))?;
@@ -538,4 +559,3 @@ impl wasmtime_wasi::cli::StdoutStream for SharedBufStdout {
         Box::new(self.clone())
     }
 }
-

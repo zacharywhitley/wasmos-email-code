@@ -79,7 +79,10 @@ pub use host_imports::{
     SyncMethodHandler, SyncTypedMethodEntry, SyncTypedMethodHandler, TypedHostArgs, TypedHostRet,
     TypedMethodFuture, TypedMethodHandler,
 };
-pub use http::{HttpAllowlist, HttpAllowlistScheme, HttpHost, HttpRequest, HttpResponse};
+pub use http::{
+    HttpAllowlist, HttpAllowlistScheme, HttpHost, HttpRequest, HttpResponse, SocketAddrSpec,
+    SocketAllowlist,
+};
 pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 pub use preemption::{
     BoxedPreemptionHandler, PreemptionHandler, PreemptionOutcome, PreemptionSlot,
