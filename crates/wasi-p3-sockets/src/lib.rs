@@ -29,6 +29,14 @@
 //! `error-code::*` in `wit/wasip3/sockets/types.wit` for the numeric
 //! contract the `-cm` layer applies.
 
+// Every public entry point in this crate is a `#[no_mangle] pub extern
+// "C" fn` that returns `ERRCODE_NOT_SUPPORTED` — the entire module is
+// a placeholder waiting on host-primitive socket leaves. Suppressing
+// `missing_docs` here rather than repeating "TBD — see module docs"
+// on 27 identical shims. When real bodies land the attribute goes
+// with them.
+#![allow(missing_docs)]
+
 // Positional error-code sentinels matching wit/wasip3/sockets/types.wit
 // (variant `error-code`).
 const ERRCODE_OK: u32 = 0;
