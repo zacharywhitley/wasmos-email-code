@@ -205,6 +205,29 @@ pub struct ExecutionLimits {
     /// as `memory_bytes`. Corresponds to `ResourceLimiter::table_growing`.
     pub table_elements: Option<u32>,
 
+    /// Wall-clock deadline for the compile + link phase — the
+    /// engine cranking cranelift, the wit-bindgen linker
+    /// resolving imports. Bounded before the guest runs a single
+    /// instruction. Requires the same
+    /// [`crate::capability::well_known::WASMOS_EPOCH_INTERRUPTION`]
+    /// capability as `execution_deadline`; adapters that support
+    /// the epoch mechanism SHOULD apply this as a per-compile
+    /// deadline on the compilation store (see the wasmtime v48
+    /// adapter for the reference implementation).
+    ///
+    /// Semantic distinction from `execution_deadline`: exceeding
+    /// this deadline traps during `compile_component` /
+    /// `instantiate` with a runtime error, before the guest
+    /// starts running. Operators use it to bound cold-JIT
+    /// latency separately from guest execution time — a
+    /// long-JIT clinical component vs a runaway clinical
+    /// component are different diagnostic stories.
+    ///
+    /// `None` = no limit. Adapters that don't implement it
+    /// treat `Some(_)` as an error via
+    /// [`crate::CapabilityError`] rather than silently drop.
+    pub compile_deadline: Option<Duration>,
+
     /// Wall-clock deadline for a single invocation. Requires
     /// [`crate::capability::well_known::WASMOS_EPOCH_INTERRUPTION`].
     /// Corresponds to girder's `set_epoch_deadline` + `epoch_deadline_callback`
