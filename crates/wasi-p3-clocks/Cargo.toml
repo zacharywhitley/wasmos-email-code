@@ -9,7 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [dependencies]
 wasi-p2-common = { path = "../wasi-p2-common" }
