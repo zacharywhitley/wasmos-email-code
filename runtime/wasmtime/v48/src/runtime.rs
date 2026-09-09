@@ -361,8 +361,29 @@ impl Runtime for WasmtimeV48Runtime {
 
             let component = match source {
                 ComponentSource::Bytes { bytes, .. } => {
-                    let c = wasmtime::component::Component::from_binary(&engine, &bytes)
-                        .map_err(|e| compilation(e, None))?;
+                    // Run cranelift on tokio's blocking pool so the
+                    // executor thread stays responsive and the outer
+                    // `tokio::time::timeout` (see compile_deadline)
+                    // fires even when from_binary is CPU-bound.
+                    // Caveat: on timeout the spawn_blocking task
+                    // keeps running to completion — wasmtime v48
+                    // has no async compile / cancellation hook, so
+                    // the leaked task consumes one blocking-pool
+                    // thread until cranelift finishes. See ADR-0001.
+                    let engine_c = engine.clone();
+                    let bytes_c = bytes.clone();
+                    let c = tokio::task::spawn_blocking(move || {
+                        wasmtime::component::Component::from_binary(&engine_c, &bytes_c)
+                    })
+                    .await
+                    .map_err(|e| {
+                        RuntimeError::Compilation(
+                            wasmos_runtime_api::error::CompilationError::new(format!(
+                                "spawn_blocking join error while compiling: {e}"
+                            )),
+                        )
+                    })?
+                    .map_err(|e| compilation(e, None))?;
                     write_to_cache(&engine, &bytes, cache_path).await?;
                     c
                 }
@@ -376,8 +397,22 @@ impl Runtime for WasmtimeV48Runtime {
                             .with_anchor(path.display().to_string()),
                         )
                     })?;
-                    let c = wasmtime::component::Component::from_binary(&engine, &bytes)
-                        .map_err(|e| compilation(e, Some(path.display().to_string())))?;
+                    let engine_c = engine.clone();
+                    let bytes_c = bytes.clone();
+                    let path_str = path.display().to_string();
+                    let c = tokio::task::spawn_blocking(move || {
+                        wasmtime::component::Component::from_binary(&engine_c, &bytes_c)
+                    })
+                    .await
+                    .map_err(|e| {
+                        RuntimeError::Compilation(
+                            wasmos_runtime_api::error::CompilationError::new(format!(
+                                "spawn_blocking join error while compiling {path_str}: {e}"
+                            ))
+                            .with_anchor(path_str.clone()),
+                        )
+                    })?
+                    .map_err(|e| compilation(e, Some(path_str)))?;
                     write_to_cache(&engine, &bytes, cache_path).await?;
                     c
                 }
