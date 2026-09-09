@@ -1,0 +1,40 @@
+/// ADR-0029 Phase 5.3 preview3-Value fixture.
+///
+/// Exports a single function returning a `list<tuple<string, u32>>` —
+/// the canonical WIT idiom for an ordered key-value collection.
+/// wasmtime's canonical-ABI lifts `map<K, V>` results into this same
+/// shape at the wire level; the wasmos abstraction's `Value::Map`
+/// variant is the corresponding portable form (see
+/// `runtime/api/src/value.rs` + Phase 5.3 marshal paths in
+/// `runtime/wasmtime/{v48,edge}/src/value.rs`).
+///
+/// The point of this fixture is to exercise the FULL marshal chain
+/// end-to-end against a real cargo-produced wasm — the existing
+/// Phase 5.3 unit tests at `runtime/wasmtime/v48/src/value.rs::tests`
+/// hand-construct `wasmtime::component::Val::Map` values and
+/// round-trip them, which validates the lift/lower code but doesn't
+/// confirm that a live guest can emit the value shape through the
+/// canonical ABI.
+///
+/// Deliberately narrow: one export, one preview3-adjacent Value
+/// flavour. Follow-up fixtures can extend to `stream<T>`,
+/// `error-context`, and eventually `list<T, N>` (blocked on
+/// wasm-tools's component-fixed-list feature not being on by default
+/// in 1.254) once tooling catches up.
+package wasmos:runtime-fixture-p3;
+
+world fixture-p3 {
+    /// Return a fixed set of `(prime, ordinal)` pairs — the first
+    /// three primes and their 1-based ordinals. Deliberately
+    /// value-typed (no resources, no async) so the check can compare
+    /// the lifted `Value` against a hand-built expected value.
+    ///
+    /// Note: `list<tuple<string, u32>>` is the canonical wire form
+    /// for map-shaped guest output at the wit-bindgen 0.60 surface;
+    /// the wasmos `Value::List(Vec<Value::Tuple([Value::String,
+    /// Value::U32])>)` chain exercises both the `Value::List` and
+    /// `Value::Tuple` marshal paths on the same round-trip. Once
+    /// wasm-tools' component-fixed-list feature is on by default,
+    /// this can flip to a proper `map<string, u32>` return.
+    export prime-ordinals: func() -> list<tuple<string, u32>>;
+}

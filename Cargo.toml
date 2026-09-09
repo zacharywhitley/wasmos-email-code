@@ -40,6 +40,15 @@ exclude = [
     # `crates/wasmos-audit-provider` — cargo-component expansion is
     # not part of `cargo build --workspace`.
     "runtime/fixtures",
+    # ADR-0029 Phase 5.3 preview3-Value fixture. Bare-cargo build
+    # (`cargo build --target wasm32-unknown-unknown` +
+    # `wasm-tools component new`) rather than cargo-component
+    # because it needs wit-bindgen 0.60 for `list<T, N>` /
+    # future/stream/error-context WIT surface — cargo-component
+    # 0.21.1's internal wit-bindgen 0.41 doesn't accept it. Same
+    # isolation shape as adapter-wasm-cm's build recipe. See
+    # `runtime/fixtures-p3/src/lib.rs` for the build recipe.
+    "runtime/fixtures-p3",
     # Isolated workspace root — the wasmos-chronos-admin-client crate
     # is a native rlib wrapping `wasmtime::component::bindgen!` for
     # ADR-0015 §Rollout S3b. Its own `[workspace]` block plus this

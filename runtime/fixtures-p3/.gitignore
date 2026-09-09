@@ -1,0 +1,4 @@
+# Built artefacts — reproducible via `just build-fixture-p3`.
+target/
+*.component.wasm
+Cargo.lock

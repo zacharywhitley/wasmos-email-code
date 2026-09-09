@@ -1,0 +1,29 @@
+[package]
+name = "wasmos-runtime-fixture-p3"
+version = "0.1.0"
+edition = "2024"
+description = "ADR-0029 Phase 5.3 preview3-Value fixture: a minimal wasm guest exporting a function returning `list<u32, 3>` (FixedLengthList). The conformance harness (or a dedicated integration test) loads the built .wasm and drives it through `Instance::call_export` to prove the abstraction handles a real preview3-adjacent Value flavour end-to-end (not just at the unit-marshal-test level). Sibling to `runtime/fixtures/` — that crate covers the WIT-primitives + resources positive path via cargo-component (wit-bindgen 0.41). This crate uses the bare-cargo + `wasm-tools component new` pipeline (like adapter-wasm-cm) because cargo-component 0.21.1's internal wit-bindgen 0.41 doesn't accept `list<T, N>` fixed-length WIT syntax."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+# `cdylib` for the wasm-guest output. The build recipe wraps this
+# with `wasm-tools component new` to produce the componentized
+# artefact the conformance path consumes.
+crate-type = ["cdylib"]
+
+[dependencies]
+# wit-bindgen 0.60 — matches adapter-wasm-cm, the workspace's other
+# bare-cargo wit-bindgen consumer. Needed because cargo-component
+# 0.21.1's internal wit-bindgen 0.41 does not accept the preview3
+# WIT surface (`list<T, N>`, `future<T>`, `stream<T>`, `map<K, V>`,
+# `error-context`). Direct pin (not `workspace = true`) because
+# this crate is `[workspace.exclude]`-d — bare `cargo build` here
+# targets wasm32-unknown-unknown, not the workspace's native default.
+wit-bindgen = "0.60"
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+# Excluded from the root workspace so bare `cargo build --target
+# wasm32-unknown-unknown` here doesn't walk up into the parent
+# workspace's native-default members list.
+[workspace]

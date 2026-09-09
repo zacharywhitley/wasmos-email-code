@@ -188,6 +188,23 @@ build-runtime-fixture:
     @echo "runtime-abstraction Phase 3b fixture built:"
     @ls -la runtime/fixtures/target/wasm32-wasip1/release/wasmos_runtime_fixture_add.wasm
 
+# ADR-0029 Phase 5.3 — build the preview3-Value conformance fixture
+# (`runtime/fixtures-p3/wasmos-runtime-fixture-p3`). Bare-cargo build
+# path (not cargo-component) because cargo-component 0.21.1's
+# internal wit-bindgen 0.41 doesn't accept the preview3 WIT surface;
+# this fixture uses wit-bindgen 0.60 directly (same shape as
+# `build-adapter-wasm-cm`). Produces `runtime/fixtures-p3/
+# wasmos_runtime_fixture_p3.component.wasm`, which
+# `runtime/wasmtime/v48/tests/preview3_val_fixture.rs` picks up.
+build-fixture-p3:
+    cargo build --release --target wasm32-unknown-unknown \
+        --manifest-path runtime/fixtures-p3/Cargo.toml
+    wasm-tools component new \
+        runtime/fixtures-p3/target/wasm32-unknown-unknown/release/wasmos_runtime_fixture_p3.wasm \
+        -o runtime/fixtures-p3/wasmos_runtime_fixture_p3.component.wasm
+    @echo "Phase 5.3 preview3-Value fixture built:"
+    @ls -la runtime/fixtures-p3/wasmos_runtime_fixture_p3.component.wasm
+
 # ADR-0029 §Phase-3a/Phase-3b — full conformance run. Builds the
 # Phase 3b fixture first (so the cargo-component checks run
 # instead of skipping), then walks the conformance suite against
