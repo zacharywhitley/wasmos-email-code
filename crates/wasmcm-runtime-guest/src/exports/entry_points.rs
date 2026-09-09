@@ -57,6 +57,11 @@ use super::sandwich;
 /// carves adjacent chunks that keep the following window mapped too).
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 unsafe fn neighbor_dump(base: *const u8, op: u32) {
+    // Fast-path: skip the 16 unaligned reads entirely when the diag
+    // ring is disabled. In production this is the common case.
+    if !unsafe { crate::diag::is_enabled() } {
+        return;
+    }
     let offsets: [i32; 16] = [
         -64, -56, -48, -40, -32, -24, -16, -8, 0, 8, 16, 24, 32, 40, 48, 56,
     ];
@@ -82,6 +87,10 @@ unsafe fn neighbor_dump(base: *const u8, op: u32) {
 /// next unaligned read will trap — that trap itself is a signal.
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 unsafe fn chunk_walk_forward(chunk_start: *const u8, max_steps: u32) {
+    // Fast-path: skip the walker loop entirely when diag is off.
+    if !unsafe { crate::diag::is_enabled() } {
+        return;
+    }
     // Bounds: stay within a 4 MiB window past `chunk_start`. A corrupt
     // head that claims a bogus size larger than that stops the walk
     // rather than OOB-trapping wasm on the next read.
@@ -125,6 +134,9 @@ unsafe fn chunk_walk_forward(chunk_start: *const u8, max_steps: u32) {
 /// 128 MiB total window from `chunk_start`, whichever comes first.
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 unsafe fn chunk_walk_anomalies_only(chunk_start: *const u8) {
+    if !unsafe { crate::diag::is_enabled() } {
+        return;
+    }
     let base = chunk_start as usize;
     let mut cur = chunk_start;
     let max_offset: usize = 128 * 1024 * 1024;
@@ -1120,7 +1132,7 @@ pub extern "C" fn wasmcm_call_export_v2(
     // are always inside the wasm linear memory (Rust heap starts far
     // past address 16). The unaligned read tolerates ComponentValue
     // enum's 8-byte alignment.
-    if !args.is_empty() {
+    if !args.is_empty() && unsafe { crate::diag::is_enabled() } {
         let base = args.as_ptr() as *const u8;
         let hdr = unsafe { core::ptr::read_unaligned(base.wrapping_sub(8).cast::<u64>()) };
         let prev_tail = unsafe { core::ptr::read_unaligned(base.wrapping_sub(16).cast::<u64>()) };
@@ -1348,7 +1360,7 @@ pub extern "C" fn wasmcm_call_export_v2(
     }
     // Wall 28j: paired reading at pre-drop time. If either u64 changed
     // from ARGS_CHUNK_HEADER_ENTRY, we've caught the corrupting write.
-    if !args.is_empty() {
+    if !args.is_empty() && unsafe { crate::diag::is_enabled() } {
         let base = args.as_ptr() as *const u8;
         let hdr = unsafe { core::ptr::read_unaligned(base.wrapping_sub(8).cast::<u64>()) };
         let prev_tail = unsafe { core::ptr::read_unaligned(base.wrapping_sub(16).cast::<u64>()) };
@@ -1361,6 +1373,10 @@ pub extern "C" fn wasmcm_call_export_v2(
             neighbor_dump(base, crate::diag::op::NEIGHBOR_WORD_PRE_DROP);
         }
     }
+    // Per-element pop drain is REQUIRED for correctness (Wall 28p's
+    // dealloc-shell path leaks inner Vec/String allocations if we
+    // don't drop elements first). The diag brackets around each pop
+    // are cheap (fast bail when disabled) so we don't gate them.
     #[allow(clippy::cast_possible_truncation)]
     while let Some(elem) = args.pop() {
         let remaining = args.len() as u64;
@@ -1401,9 +1417,8 @@ pub extern "C" fn wasmcm_call_export_v2(
         let ptr = args.as_mut_ptr() as *mut u8;
         core::mem::forget(args);
         if cap > 0 {
-            let layout = unsafe {
-                core::alloc::Layout::from_size_align_unchecked(cv_size * cap, cv_align)
-            };
+            let layout =
+                unsafe { core::alloc::Layout::from_size_align_unchecked(cv_size * cap, cv_align) };
             unsafe {
                 crate::diag::record(
                     crate::diag::op::EXPLICIT_DEALLOC_ARGS,

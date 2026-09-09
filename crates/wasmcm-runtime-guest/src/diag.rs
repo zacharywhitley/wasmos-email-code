@@ -362,6 +362,20 @@ pub unsafe fn disable() {
     DIAG_ENABLED = false;
 }
 
+/// Read whether recording is enabled. Zero-cost callers use this to
+/// short-circuit heavier probe work (neighbor dumps, chunk walkers,
+/// header snapshots) that would otherwise do real reads even when
+/// every downstream `record` call is a no-op.
+///
+/// # Safety
+///
+/// Single-threaded wasm; leaf read of the module-local bool.
+#[inline]
+#[must_use]
+pub unsafe fn is_enabled() -> bool {
+    DIAG_ENABLED
+}
+
 /// Record one event. Cheap and inlined-ish. No-op when disabled.
 ///
 /// # Safety

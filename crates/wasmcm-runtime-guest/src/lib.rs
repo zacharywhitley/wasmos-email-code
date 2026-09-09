@@ -75,6 +75,7 @@ pub mod allocator;
 pub use wasmcm_value_codec::codec;
 pub mod diag;
 pub mod dispatch;
+pub mod drop_safe;
 pub mod exports;
 pub mod host_engine;
 pub mod host_func_registry;
@@ -136,7 +137,10 @@ pub fn install_panic_hook() {
                     Ok(())
                 }
             }
-            let mut fmt = StackFmt { buf: [0; 512], used: 0 };
+            let mut fmt = StackFmt {
+                buf: [0; 512],
+                used: 0,
+            };
             if let Some(loc) = info.location() {
                 let _ = write!(&mut fmt, "{}:{}: ", loc.file(), loc.line());
             }

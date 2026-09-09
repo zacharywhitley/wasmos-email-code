@@ -304,9 +304,7 @@ impl GuestHostProvider for HostProviderImpl {
         };
         // SAFETY: leaf borrow, non-reentrant; no callback re-enters
         // the guest during a pure setter.
-        let _ = unsafe {
-            with_state(|state| state.attach_host_provider_memory(self.slot, ctx))
-        };
+        let _ = unsafe { with_state(|state| state.attach_host_provider_memory(self.slot, ctx)) };
     }
 }
 
@@ -409,8 +407,7 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
             ));
         }
 
-        let mut import_map: BTreeMap<alloc::string::String, ImportedInstance<'_>> =
-            BTreeMap::new();
+        let mut import_map: BTreeMap<alloc::string::String, ImportedInstance<'_>> = BTreeMap::new();
         for (name, provider_handle, num_funcs, provider_memory) in resolved {
             let dispatch: HostCallbackDispatch = Arc::new(move |func_idx, args| {
                 host_callback_dispatch_wit(provider_handle, func_idx, args)
@@ -460,28 +457,19 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
         // SAFETY: raw pointer to the singleton's `runtime` field.
         // Valid on wasm32-unknown-unknown as long as `GLOBAL.inner` is
         // not cleared during the call — no code path does that.
-        let instantiate_result = unsafe {
-            (*runtime_ptr).instantiate_with_imports(arc_parsed.clone(), import_map)
-        };
+        let instantiate_result =
+            unsafe { (*runtime_ptr).instantiate_with_imports(arc_parsed.clone(), import_map) };
         match instantiate_result {
             Ok(inst) => {
                 let handle = with_state(|state| state.register_instance(arc_parsed, inst));
                 unsafe {
-                    crate::diag::record(
-                        crate::diag::op::WIT_INSTANTIATE_EXIT,
-                        handle.0 as u64,
-                        1,
-                    );
+                    crate::diag::record(crate::diag::op::WIT_INSTANTIATE_EXIT, handle.0 as u64, 1);
                 }
                 Ok(RuntimeInstance::new(RuntimeInstanceImpl { slot: handle }))
             }
             Err(e) => {
                 unsafe {
-                    crate::diag::record(
-                        crate::diag::op::WIT_INSTANTIATE_EXIT,
-                        0,
-                        0,
-                    );
+                    crate::diag::record(crate::diag::op::WIT_INSTANTIATE_EXIT, 0, 0);
                 }
                 Err(map_runtime_err(&e))
             }
@@ -517,8 +505,7 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
         // not race a re-entering entry-point's `with_state` on the
         // RefCell. Mirrors `crate::exports::wasmcm_call_export_v2`.
         let lookup = with_state(|state| {
-            let Some((_, instance)) = state.instances.get_mut(slot).and_then(Option::as_mut)
-            else {
+            let Some((_, instance)) = state.instances.get_mut(slot).and_then(Option::as_mut) else {
                 return None;
             };
             let instance_ptr: *mut wasmcm_runtime::RuntimeInstance = instance;
@@ -528,9 +515,7 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
         let Some((instance_ptr, engine_ptr)) = lookup else {
             return Err(Error {
                 code: ErrorCode::Other,
-                message: alloc::string::String::from(
-                    "call-export: instance handle out of range",
-                ),
+                message: alloc::string::String::from("call-export: instance handle out of range"),
             });
         };
         // SAFETY: raw pointers remain valid on wasm32-unknown-unknown
@@ -559,9 +544,8 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
                 11, // tag: engine_ptr
             );
         }
-        let call_result = unsafe {
-            (*instance_ptr).call_export(&mut *engine_ptr, &name, &decoded_args)
-        };
+        let call_result =
+            unsafe { (*instance_ptr).call_export(&mut *engine_ptr, &name, &decoded_args) };
         let ok = call_result.is_ok();
         unsafe {
             crate::diag::record(
@@ -570,10 +554,16 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
                 if ok { 1 } else { 0 },
             );
         }
-        match call_result {
+        let out = match call_result {
             Ok(results) => Ok(codec::encode_frame(&results)),
             Err(e) => Err(map_runtime_err(&e)),
-        }
+        };
+        // Wall 28p mitigation: `drop(decoded_args)` at scope end can
+        // trip dlmalloc's `validate_size` — same trap-shape observed
+        // in `wasmcm_call_export_v2`'s return path. Route the drop
+        // through the safe helper. See `crate::drop_safe`.
+        crate::drop_safe::drop_component_value_vec(decoded_args);
+        out
     }
 
     /// Emit the instantiated component's WIT surface as a JSON manifest
@@ -795,7 +785,11 @@ fn decode_value_frame_wit(
     }
     let count = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
     let expected = 4usize
-        .checked_add((count as usize).checked_mul(24).ok_or("value frame overflow")?)
+        .checked_add(
+            (count as usize)
+                .checked_mul(24)
+                .ok_or("value frame overflow")?,
+        )
         .ok_or("value frame overflow")?;
     if frame.len() < expected {
         return Err("value frame shorter than declared count implies");
@@ -929,10 +923,9 @@ fn decode_wasm_value_wit(tag: u32, lo: u64, hi: u64) -> Option<wasmcm_host_api::
 #[cfg(target_arch = "wasm32")]
 fn err_of_engine_wit(e: &wasmcm_host_api::Error) -> Error {
     let (code, message) = match e {
-        wasmcm_host_api::Error::Trap(code) => (
-            ErrorCode::Trap,
-            alloc::format!("engine trap: {code:?}"),
-        ),
+        wasmcm_host_api::Error::Trap(code) => {
+            (ErrorCode::Trap, alloc::format!("engine trap: {code:?}"))
+        }
         wasmcm_host_api::Error::InvalidHandle => (
             ErrorCode::Other,
             alloc::string::String::from("engine: invalid handle"),
@@ -943,10 +936,7 @@ fn err_of_engine_wit(e: &wasmcm_host_api::Error) -> Error {
         | wasmcm_host_api::Error::Uninstantiable(s)
         | wasmcm_host_api::Error::Compile(s)
         | wasmcm_host_api::Error::UnsupportedFeature(s)
-        | wasmcm_host_api::Error::Io(s) => (
-            ErrorCode::Other,
-            alloc::format!("engine: {s}"),
-        ),
+        | wasmcm_host_api::Error::Io(s) => (ErrorCode::Other, alloc::format!("engine: {s}")),
     };
     Error { code, message }
 }
@@ -969,18 +959,16 @@ fn map_runtime_err(e: &wasmcm_runtime::RuntimeError) -> Error {
             export_name,
         } => (
             ErrorCode::UnsatisfiedImport,
-            alloc::format!(
-                "import '{import_name}' satisfier missing export '{export_name}'"
-            ),
+            alloc::format!("import '{import_name}' satisfier missing export '{export_name}'"),
         ),
-        RuntimeError::MissingExport(n) => {
-            (ErrorCode::MissingExport, alloc::format!("missing export: {n}"))
-        }
+        RuntimeError::MissingExport(n) => (
+            ErrorCode::MissingExport,
+            alloc::format!("missing export: {n}"),
+        ),
         RuntimeError::Engine(inner) => match inner {
-            wasmcm_host_api::Error::Malformed(s) | wasmcm_host_api::Error::Invalid(s) => (
-                ErrorCode::InvalidComponent,
-                alloc::format!("engine: {s}"),
-            ),
+            wasmcm_host_api::Error::Malformed(s) | wasmcm_host_api::Error::Invalid(s) => {
+                (ErrorCode::InvalidComponent, alloc::format!("engine: {s}"))
+            }
             wasmcm_host_api::Error::Trap(_) => {
                 (ErrorCode::Trap, alloc::format!("engine trap: {inner:?}"))
             }
