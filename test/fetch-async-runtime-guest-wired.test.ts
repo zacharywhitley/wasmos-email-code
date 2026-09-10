@@ -69,7 +69,15 @@ describe.skipIf(!SUITE_ENABLED)('fetch-async guest × factory router × fetchAsy
       'browser:fetch-async/fetch-async@0.3.0',
       6,
     )
-    const router = makeFetchAsyncTaggedWireRouter()
+    // Empirically-discovered layout in this tree-shaken fixture:
+    // resource-methods (alphabetical) → free-funcs → resource-drop.
+    const router = makeFetchAsyncTaggedWireRouter({
+      funcIdxMap: {
+        0: '[method]in-flight.head',
+        1: 'send-open',
+        2: '[resource-drop]in-flight',
+      },
+    })
     boot.driver.registerRouter(providerHandle, router)
 
     const componentHandle = boot.driver.parseComponent(componentBytes)

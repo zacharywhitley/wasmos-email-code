@@ -1,5 +1,5 @@
 /**
- * Unit tests for the `makeFetchAsyncTaggedWireRouter()` factory.
+ * Unit tests for the `makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })` factory.
  * Exercises each funcIdx path directly with synthetic value-frame
  * args — no runtime-guest boot required. Complements the integration
  * test that drives it through wasmos-browser's scaffold.
@@ -12,6 +12,18 @@ const realFetch = globalThis.fetch
 afterEach(() => {
   globalThis.fetch = realFetch
 })
+
+// Full 6-slot mapping — unit tests exercise every funcIdx path;
+// end-to-end tests over tree-shaken guests supply their guest's
+// specific tree-shaken subset.
+const FULL_MAP = {
+  0: 'send-open',
+  1: '[method]in-flight.error',
+  2: '[method]in-flight.head',
+  3: '[method]in-flight.inbound',
+  4: '[method]in-flight.outbound',
+  5: '[resource-drop]in-flight',
+} as const
 
 function requestHeadFrame(url: string, methodName = 'get'): Uint8Array {
   const rh: Value = {
@@ -42,7 +54,7 @@ describe('makeFetchAsyncTaggedWireRouter — funcIdx 0 (send-open)', () => {
       return new Response(new Uint8Array([1, 2, 3]), { status: 200 })
     }) as typeof fetch
 
-    const router = makeFetchAsyncTaggedWireRouter()
+    const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const frame = router(0, requestHeadFrame('https://example.test/x'))
     const values = decodeFrame(frame)
     expect(values.length).toBe(1)
@@ -54,7 +66,7 @@ describe('makeFetchAsyncTaggedWireRouter — funcIdx 0 (send-open)', () => {
 
   test('allocates sequential handles', () => {
     globalThis.fetch = (async () => new Response('')) as typeof fetch
-    const router = makeFetchAsyncTaggedWireRouter()
+    const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const h1 = decodeFrame(router(0, requestHeadFrame('https://a.test/')))[0]!
     const h2 = decodeFrame(router(0, requestHeadFrame('https://b.test/')))[0]!
     if (h1.kind !== 'own' || h2.kind !== 'own') throw new Error('expected own')
@@ -72,7 +84,7 @@ describe('makeFetchAsyncTaggedWireRouter — funcIdx 2 (head)', () => {
         resolveFetch = r
       })) as typeof fetch
 
-    const router = makeFetchAsyncTaggedWireRouter()
+    const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     router(0, requestHeadFrame('https://example.test/x'))
 
     // Before resolution: head returns option::none. Also gives the
@@ -102,7 +114,7 @@ describe('makeFetchAsyncTaggedWireRouter — funcIdx 1 (error)', () => {
       throw new TypeError('offline')
     }) as typeof fetch
 
-    const router = makeFetchAsyncTaggedWireRouter()
+    const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     router(0, requestHeadFrame('https://example.test/x'))
 
     // Before settle:
@@ -122,14 +134,14 @@ describe('makeFetchAsyncTaggedWireRouter — funcIdx 1 (error)', () => {
 
 describe('makeFetchAsyncTaggedWireRouter — funcIdx 3/4 (inbound/outbound stubs)', () => {
   test('inbound returns TAG_STREAM(0) (stub)', () => {
-    const router = makeFetchAsyncTaggedWireRouter()
+    const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const frame = router(3, ownHandleFrame(1))
     const vals = decodeFrame(frame)
     expect(vals[0]).toEqual({ kind: 'stream', handle: 0 })
   })
 
   test('outbound returns TAG_STREAM(0) (stub)', () => {
-    const router = makeFetchAsyncTaggedWireRouter()
+    const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const frame = router(4, ownHandleFrame(1))
     const vals = decodeFrame(frame)
     expect(vals[0]).toEqual({ kind: 'stream', handle: 0 })
@@ -139,7 +151,7 @@ describe('makeFetchAsyncTaggedWireRouter — funcIdx 3/4 (inbound/outbound stubs
 describe('makeFetchAsyncTaggedWireRouter — funcIdx 5 (resource-drop)', () => {
   test('frees the handle', () => {
     globalThis.fetch = (async () => new Response('')) as typeof fetch
-    const router = makeFetchAsyncTaggedWireRouter()
+    const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     router(0, requestHeadFrame('https://example.test/x'))
     expect(router.liveHandles()).toBe(1)
     router(5, ownHandleFrame(1))
@@ -147,7 +159,7 @@ describe('makeFetchAsyncTaggedWireRouter — funcIdx 5 (resource-drop)', () => {
   })
 
   test('empty drop payload is tolerated', () => {
-    const router = makeFetchAsyncTaggedWireRouter()
+    const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const empty = encodeFrame([])
     // Should not throw.
     router(5, empty)
@@ -157,7 +169,7 @@ describe('makeFetchAsyncTaggedWireRouter — funcIdx 5 (resource-drop)', () => {
 
 describe('makeFetchAsyncTaggedWireRouter — errors', () => {
   test('unknown funcIdx throws', () => {
-    const router = makeFetchAsyncTaggedWireRouter()
-    expect(() => router(99, encodeFrame([]))).toThrow(/unexpected funcIdx 99/)
+    const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
+    expect(() => router(99, encodeFrame([]))).toThrow(/no mapping for funcIdx 99/)
   })
 })

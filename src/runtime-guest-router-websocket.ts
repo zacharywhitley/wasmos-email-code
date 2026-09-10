@@ -58,6 +58,19 @@ interface ConnState {
   connection: WebsocketConnection | undefined
 }
 
+export type WebsocketAsyncMethod =
+  | 'connect'
+  | '[method]connection.close'
+  | '[method]connection.close-info'
+  | '[method]connection.inbound'
+  | '[method]connection.outbound'
+  | '[resource-drop]connection'
+
+export interface WebsocketAsyncRouterConfig {
+  /** See runtime-guest-router-fetch.ts §"funcIdx mapping" for how to discover. */
+  funcIdxMap: Record<number, WebsocketAsyncMethod>
+}
+
 export interface WebsocketAsyncTaggedWireRouter {
   (funcIdx: number, args: Uint8Array): Uint8Array
   awaitAll(): Promise<void>
@@ -131,14 +144,22 @@ function extractHandleArg(values: Value[]): number {
 // Factory
 // -----------------------------------------------------------------
 
-export function makeWebsocketAsyncTaggedWireRouter(): WebsocketAsyncTaggedWireRouter {
+export function makeWebsocketAsyncTaggedWireRouter(
+  config: WebsocketAsyncRouterConfig,
+): WebsocketAsyncTaggedWireRouter {
   const conns = new Map<number, ConnState>()
   let nextHandle = 1
+  const map = config.funcIdxMap
 
   const router = ((funcIdx: number, args: Uint8Array): Uint8Array => {
-    switch (funcIdx) {
-      case 0: {
-        // connect: [url, subprotocols, headers] -> result<own<connection>, connect-error>
+    const method = map[funcIdx]
+    if (!method) {
+      throw new Error(
+        `websocket-async router: no mapping for funcIdx ${funcIdx} — extend the funcIdxMap`,
+      )
+    }
+    switch (method) {
+      case 'connect': {
         const { url, subprotocols, headers } = decodeConnectArgs(args)
         const promise = websocketConnect({ url, subprotocols, headers })
         const handle = nextHandle++
@@ -160,8 +181,7 @@ export function makeWebsocketAsyncTaggedWireRouter(): WebsocketAsyncTaggedWireRo
         // WireConnection eager-return contract.
         return encodeFrame([{ kind: 'result', ok: true, payload: { kind: 'own', handle } }])
       }
-      case 1: {
-        // [method]connection.close: (option<u16>, option<string>) -> ()
+      case '[method]connection.close': {
         const values = decodeFrame(args)
         const handle = extractHandleArg(values)
         // Remaining args after the handle: option<u16>, option<string>.
@@ -177,8 +197,7 @@ export function makeWebsocketAsyncTaggedWireRouter(): WebsocketAsyncTaggedWireRo
         if (state?.connection) state.connection.close(code, reason)
         return emptyFrame()
       }
-      case 2: {
-        // [method]connection.close-info: () -> option<close-info>
+      case '[method]connection.close-info': {
         const values = decodeFrame(args)
         const handle = extractHandleArg(values)
         const state = conns.get(handle)
@@ -188,14 +207,11 @@ export function makeWebsocketAsyncTaggedWireRouter(): WebsocketAsyncTaggedWireRo
           { kind: 'option', payload: encodeCloseInfo(info.code, info.reason) },
         ])
       }
-      case 3:
-      case 4: {
-        // inbound / outbound — STUB. See runtime-guest-router-fetch.ts
-        // §"Streams" for the follow-up rationale.
+      case '[method]connection.inbound':
+      case '[method]connection.outbound': {
         return encodeFrame([{ kind: 'stream', handle: 0 }])
       }
-      case 5: {
-        // [resource-drop]connection: -> ()
+      case '[resource-drop]connection': {
         const values = decodeFrame(args)
         const first = values[0]
         if (first && first.kind === 'own') {
@@ -211,8 +227,6 @@ export function makeWebsocketAsyncTaggedWireRouter(): WebsocketAsyncTaggedWireRo
         void encodeConnectError
         return emptyFrame()
       }
-      default:
-        throw new Error(`websocket-async router: unexpected funcIdx ${funcIdx}`)
     }
   }) as WebsocketAsyncTaggedWireRouter
 

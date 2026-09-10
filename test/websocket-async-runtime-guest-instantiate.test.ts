@@ -87,7 +87,14 @@ describe.skipIf(!SUITE_ENABLED)('websocket-async guest × factory router', () =>
       'browser:websocket-async/websocket-async@0.3.0',
       6,
     )
-    const router = makeWebsocketAsyncTaggedWireRouter()
+    // Tree-shaken import order for guest_demo_websocket_async — just
+    // connect + resource-drop are actually imported by probe().
+    const router = makeWebsocketAsyncTaggedWireRouter({
+      funcIdxMap: {
+        0: 'connect',
+        1: '[resource-drop]connection',
+      },
+    })
     boot.driver.registerRouter(providerHandle, router)
 
     const componentHandle = boot.driver.parseComponent(componentBytes)

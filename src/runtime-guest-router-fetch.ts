@@ -3,33 +3,47 @@
  * `browser:fetch-async@0.3.0`, targeting the runtime-guest scaffold
  * shipped by [`@tegmentum/wasmos-browser`](https://github.com/tegmentum/wit-js-bindgen/tree/main/examples/wasmos-browser).
  *
- * Consumers wire it in via:
+ * The router speaks the `wasmcm-value-codec` frame protocol on the
+ * wire and drives the JS-native `fetchAsyncSend` reference impl.
+ * It handles six method identities:
+ *
+ *   - `send-open`                     — decode request-head, kick
+ *                                        off fetch, allocate an
+ *                                        in-flight handle
+ *   - `[method]in-flight.error`       — return `option<fetch-error>`
+ *   - `[method]in-flight.head`        — return `option<response-head>`
+ *   - `[method]in-flight.inbound`     — **stub** (see §"Streams")
+ *   - `[method]in-flight.outbound`    — **stub**
+ *   - `[resource-drop]in-flight`      — free the handle
+ *
+ * ## funcIdx mapping is guest-dependent
+ *
+ * `wasm-tools component new` tree-shakes unused interface methods
+ * out of the emitted core module, so a guest that only uses
+ * `send-open` + `head` will import THREE functions rather than the
+ * full six. Empirically, the wasm-cm runtime-guest orders the
+ * surviving imports as:
+ *
+ *   1. Resource methods in alphabetical order
+ *   2. Free functions in declaration order
+ *   3. `[resource-drop]<resource>` intrinsics
+ *
+ * So a guest that uses `send-open` + `head` + drop yields:
  *
  * ```ts
- * import { bootRuntimeGuestFromUrl } from '@tegmentum/wasmos-browser'
- * import { makeFetchAsyncTaggedWireRouter } from '@tegmentum/wasmos-host-js'
- *
- * const boot = await bootRuntimeGuestFromUrl(runtimeGuestUrl)
- * const providerHandle = boot.driver.registerHostProvider(
- *   'browser:fetch-async/fetch-async@0.3.0',
- *   6,
- * )
- * boot.driver.registerRouter(providerHandle, makeFetchAsyncTaggedWireRouter())
- * // ...parseComponent + instantiateWithImports + callExport as usual.
+ * const router = makeFetchAsyncTaggedWireRouter({
+ *   funcIdxMap: {
+ *     0: '[method]in-flight.head',
+ *     1: 'send-open',
+ *     2: '[resource-drop]in-flight',
+ *   },
+ * })
  * ```
  *
- * The router speaks the `wasmcm-value-codec` frame protocol on the
- * wire and drives the JS-native `fetchAsyncSend` reference impl. It
- * services these `funcIdx` paths:
- *
- *   0. `send-open`             — decode request-head, kick off fetch,
- *                                allocate a real in-flight handle
- *   1. `[method]in-flight.error` — return `option<fetch-error>`
- *   2. `[method]in-flight.head`  — return `option<response-head>`
- *   3. `[method]in-flight.inbound`  — **stub** (returns an
- *      option<stream>::none — see the "Streams" note below)
- *   4. `[method]in-flight.outbound` — **stub** (same)
- *   5. `[resource-drop]in-flight` — free the handle
+ * The reliable way to confirm: run `wasm-tools print <component.wasm>`
+ * and look at the `(import "..." "..." (func ...))` lines under the
+ * `browser:fetch-async/fetch-async@0.3.0` instance — their order
+ * matches funcIdx.
  *
  * ## Streams
  *
@@ -38,10 +52,10 @@
  * a stream handle in that runtime, forward bytes from
  * `fetchAsyncSend`'s `ReadableStream<Uint8Array>`, and satisfy
  * `stream.read` intrinsics. That's a separate module that layers on
- * top of this router — outside the current scope. The stubs here
- * return `TAG_STREAM(0)` (an invalid handle) so a guest that
- * accidentally reaches for the streams gets a clear failure at the
- * next intrinsic call rather than a silent hang.
+ * top of this router — outside the current scope. The stubs return
+ * `TAG_STREAM(0)` so a guest that accidentally reaches for the
+ * streams gets a clear failure at the next intrinsic call rather
+ * than a silent hang.
  *
  * @see ./browser-fetch-async.ts   (the JS-native impl)
  * @see ./tagged-wire-codec.ts     (frame encode/decode)
@@ -68,6 +82,24 @@ interface InFlightState {
   promise: Promise<FetchResult>
   settled: boolean
   result: FetchResult | undefined
+}
+
+/** WIT method identities on the browser:fetch-async interface. */
+export type FetchAsyncMethod =
+  | 'send-open'
+  | '[method]in-flight.error'
+  | '[method]in-flight.head'
+  | '[method]in-flight.inbound'
+  | '[method]in-flight.outbound'
+  | '[resource-drop]in-flight'
+
+export interface FetchAsyncRouterConfig {
+  /**
+   * Map from `funcIdx` (0-based, per the componentized wasm's actual
+   * import order) to the WIT method identity. See the file docstring
+   * for how to discover the mapping via `wasm-tools print`.
+   */
+  funcIdxMap: Record<number, FetchAsyncMethod>
 }
 
 export interface FetchAsyncTaggedWireRouter {
@@ -200,16 +232,25 @@ void METHOD_INDEX
 
 /**
  * Build a fetch-async tagged-wire router. Register it with
- * `boot.driver.registerRouter(providerHandle, router)`.
+ * `boot.driver.registerRouter(providerHandle, router)`. See the file
+ * docstring for how to construct `funcIdxMap`.
  */
-export function makeFetchAsyncTaggedWireRouter(): FetchAsyncTaggedWireRouter {
+export function makeFetchAsyncTaggedWireRouter(
+  config: FetchAsyncRouterConfig,
+): FetchAsyncTaggedWireRouter {
   const inFlight = new Map<number, InFlightState>()
   let nextHandle = 1
+  const map = config.funcIdxMap
 
   const router = ((funcIdx: number, args: Uint8Array): Uint8Array => {
-    switch (funcIdx) {
-      case 0: {
-        // send-open: [request-head] -> own<in-flight>
+    const method = map[funcIdx]
+    if (!method) {
+      throw new Error(
+        `fetch-async router: no mapping for funcIdx ${funcIdx} — extend the funcIdxMap`,
+      )
+    }
+    switch (method) {
+      case 'send-open': {
         const values = decodeFrame(args)
         if (values.length !== 1) throw new Error(`send-open: expected 1 arg, got ${values.length}`)
         const req = decodeRequestHead(values[0]!)
@@ -223,9 +264,7 @@ export function makeFetchAsyncTaggedWireRouter(): FetchAsyncTaggedWireRouter {
         })
         return encodeFrame([{ kind: 'own', handle }])
       }
-      case 1: {
-        // [method]in-flight.error: -> option<fetch-error>
-        // Args: [borrow<in-flight>]
+      case '[method]in-flight.error': {
         const values = decodeFrame(args)
         const handle = extractHandleArg(values, 'error')
         const state = inFlight.get(handle)
@@ -234,8 +273,7 @@ export function makeFetchAsyncTaggedWireRouter(): FetchAsyncTaggedWireRouter {
         }
         return encodeFrame([{ kind: 'option', payload: encodeErrorValue(state.result.error) }])
       }
-      case 2: {
-        // [method]in-flight.head: -> option<response-head>
+      case '[method]in-flight.head': {
         const values = decodeFrame(args)
         const handle = extractHandleArg(values, 'head')
         const state = inFlight.get(handle)
@@ -247,27 +285,19 @@ export function makeFetchAsyncTaggedWireRouter(): FetchAsyncTaggedWireRouter {
           { kind: 'option', payload: encodeHeadValue(head.status, head.headers) },
         ])
       }
-      case 3:
-      case 4: {
-        // inbound / outbound — STUB. See file docstring §"Streams".
-        // Return TAG_STREAM(0) — an invalid handle that surfaces at
-        // the next stream intrinsic rather than silently hanging.
+      case '[method]in-flight.inbound':
+      case '[method]in-flight.outbound': {
+        // STUB. See file docstring §"Streams".
         return encodeFrame([{ kind: 'stream', handle: 0 }])
       }
-      case 5: {
-        // [resource-drop]in-flight: -> ()
+      case '[resource-drop]in-flight': {
         const values = decodeFrame(args)
-        // The drop wire may deliver own<handle> or an empty payload
-        // depending on the runtime-guest's optimization pass; both
-        // are handled by trying the first value if present.
         const first = values[0]
         if (first && first.kind === 'own') {
           inFlight.delete(first.handle)
         }
         return emptyFrame()
       }
-      default:
-        throw new Error(`fetch-async router: unexpected funcIdx ${funcIdx}`)
     }
   }) as FetchAsyncTaggedWireRouter
 

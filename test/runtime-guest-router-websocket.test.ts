@@ -1,5 +1,5 @@
 /**
- * Unit tests for the `makeWebsocketAsyncTaggedWireRouter()` factory —
+ * Unit tests for the `makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })` factory —
  * sibling of `test/runtime-guest-router-fetch.test.ts`.
  */
 import { afterEach, describe, expect, test } from 'vitest'
@@ -74,6 +74,15 @@ afterEach(() => {
   ;(globalThis as { WebSocket?: unknown }).WebSocket = realWs
 })
 
+const FULL_MAP = {
+  0: 'connect',
+  1: '[method]connection.close',
+  2: '[method]connection.close-info',
+  3: '[method]connection.inbound',
+  4: '[method]connection.outbound',
+  5: '[resource-drop]connection',
+} as const
+
 function connectArgsFrame(
   url: string,
   subprotocols: string[] = [],
@@ -109,7 +118,7 @@ describe('makeWebsocketAsyncTaggedWireRouter — funcIdx 0 (connect)', () => {
     const stub = stubWebSocket({ autoOpen: true })
     ;(globalThis as { WebSocket?: unknown }).WebSocket = stub.Ctor
 
-    const router = makeWebsocketAsyncTaggedWireRouter()
+    const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const frame = router(0, connectArgsFrame('wss://example.test/'))
     const vals = decodeFrame(frame)
     expect(vals[0]?.kind).toBe('result')
@@ -126,7 +135,7 @@ describe('makeWebsocketAsyncTaggedWireRouter — funcIdx 1 (close)', () => {
     const stub = stubWebSocket({ autoOpen: true })
     ;(globalThis as { WebSocket?: unknown }).WebSocket = stub.Ctor
 
-    const router = makeWebsocketAsyncTaggedWireRouter()
+    const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     router(0, connectArgsFrame('wss://example.test/'))
     await router.awaitAll()
     await waitTicks(2)
@@ -149,7 +158,7 @@ describe('makeWebsocketAsyncTaggedWireRouter — funcIdx 2 (close-info)', () => 
     const stub = stubWebSocket({ autoOpen: true })
     ;(globalThis as { WebSocket?: unknown }).WebSocket = stub.Ctor
 
-    const router = makeWebsocketAsyncTaggedWireRouter()
+    const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     router(0, connectArgsFrame('wss://example.test/'))
     await router.awaitAll()
     await waitTicks(2)
@@ -167,12 +176,12 @@ describe('makeWebsocketAsyncTaggedWireRouter — funcIdx 2 (close-info)', () => 
 
 describe('makeWebsocketAsyncTaggedWireRouter — funcIdx 3/4 (stubs)', () => {
   test('inbound returns TAG_STREAM(0) (stub)', () => {
-    const router = makeWebsocketAsyncTaggedWireRouter()
+    const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const frame = router(3, ownHandleFrame(1))
     expect(decodeFrame(frame)[0]).toEqual({ kind: 'stream', handle: 0 })
   })
   test('outbound returns TAG_STREAM(0) (stub)', () => {
-    const router = makeWebsocketAsyncTaggedWireRouter()
+    const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const frame = router(4, ownHandleFrame(1))
     expect(decodeFrame(frame)[0]).toEqual({ kind: 'stream', handle: 0 })
   })
@@ -183,7 +192,7 @@ describe('makeWebsocketAsyncTaggedWireRouter — funcIdx 5 (resource-drop)', () 
     const stub = stubWebSocket({ autoOpen: true })
     ;(globalThis as { WebSocket?: unknown }).WebSocket = stub.Ctor
 
-    const router = makeWebsocketAsyncTaggedWireRouter()
+    const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     router(0, connectArgsFrame('wss://example.test/'))
     await router.awaitAll()
     await waitTicks(2)
@@ -196,7 +205,7 @@ describe('makeWebsocketAsyncTaggedWireRouter — funcIdx 5 (resource-drop)', () 
 
 describe('makeWebsocketAsyncTaggedWireRouter — errors', () => {
   test('unknown funcIdx throws', () => {
-    const router = makeWebsocketAsyncTaggedWireRouter()
-    expect(() => router(99, encodeFrame([]))).toThrow(/unexpected funcIdx 99/)
+    const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
+    expect(() => router(99, encodeFrame([]))).toThrow(/no mapping for funcIdx 99/)
   })
 })

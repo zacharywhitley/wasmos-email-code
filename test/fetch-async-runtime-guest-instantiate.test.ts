@@ -132,15 +132,18 @@ describe.skipIf(!SUITE_ENABLED)('fetch-async guest × wasmos-browser runtime-gue
     }
     let sawSendOpen = false
     let sawDrop = false
-    // Table: what funcIdx corresponds to what — order matches WIT
-    // (send-open, [method]in-flight.error, .head, .inbound, .outbound,
-    // [resource-drop]in-flight).
+    // Empirically-discovered funcIdx layout in the tree-shaken
+    // guest_demo_fetch_async component (resource-methods
+    // alphabetical → free-funcs → resource-drop):
+    //   0. [method]in-flight.head
+    //   1. send-open
+    //   2. [resource-drop]in-flight
     boot.driver.registerRouter(providerHandle, (funcIdx: number, _args: Uint8Array) => {
       switch (funcIdx) {
-        case 0: // send-open
+        case 1: // send-open
           sawSendOpen = true
           return encodeOwnHandleFrame(1)
-        case 5: // [resource-drop]in-flight
+        case 2: // [resource-drop]in-flight
           sawDrop = true
           return encodeEmptyFrame()
         default:
