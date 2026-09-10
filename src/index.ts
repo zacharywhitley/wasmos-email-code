@@ -38,3 +38,8 @@ export * from './cm-stream-bridge.js'
 // reference impl. Feeds the generator's `createImportBag` for
 // wasm components importing browser:fetch-async.
 export * from './fetch-async-wire.js'
+
+// Sibling of fetch-async-wire — same pattern for browser:websocket-async.
+// Feeds `createImportBag` for wasm components importing
+// browser:websocket-async.
+export * from './websocket-async-wire.js'
