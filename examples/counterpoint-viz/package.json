@@ -1,0 +1,17 @@
+{
+    "name": "@wasmos-examples/counterpoint-viz",
+    "version": "0.1.0",
+    "private": true,
+    "description": "CounterPoint execution visualizer — Phase 1 trace-driven local prototype. Fixed circular layout, animated Signal/Collect chords, playback controls. Reads a JSON telemetry trace; no live CounterPoint or WasmOS wiring yet (spec §50).",
+    "license": "(MIT OR Apache-2.0)",
+    "type": "module",
+    "scripts": {
+        "build": "vite build",
+        "start": "vite --host",
+        "dev": "vite --host",
+        "preview": "vite preview"
+    },
+    "devDependencies": {
+        "vite": "^6.4.3"
+    }
+}
