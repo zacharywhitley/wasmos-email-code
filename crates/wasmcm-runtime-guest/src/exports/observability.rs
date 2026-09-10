@@ -196,6 +196,177 @@ pub extern "C" fn wasmcm_stream_is_closed(instance_handle: u32, stream_handle: u
 }
 
 // -----------------------------------------------------------------------------
+// Host-produced stream<u8> sources.
+//
+// Complements `wasmcm_stream_read` (host reads a guest-produced
+// stream) with the mirror direction: host allocates a stream<u8>
+// pair, pushes raw bytes onto the writer end, and hands the reader
+// handle to the guest via a host-provider return value
+// (TAG_STREAM(reader_handle)). The guest consumes bytes via the
+// canonical `stream.read` intrinsic — same machinery as any other
+// stream, just with the writer end owned by the host instead of the
+// guest.
+//
+// This closes the "host produces streams for guest to consume" gap
+// that previously blocked wire-adapter routers for
+// browser:fetch-async's `inbound()` and browser:websocket-async's
+// `inbound()` methods.
+// -----------------------------------------------------------------------------
+
+/// Allocate a fresh `stream<u8>` pair. Returns
+/// `(writer_handle << 32) | reader_handle` — writer in the high 32
+/// bits, reader in the low 32 bits.
+///
+/// The caller keeps the writer handle and pushes bytes via
+/// [`wasmcm_stream_write_host_bytes`], closing with
+/// [`wasmcm_stream_close_writer_host`]. The reader handle should be
+/// handed back to the guest via a host-provider router return frame
+/// as `TAG_STREAM(reader_handle)` — the guest then consumes bytes
+/// through the canonical `stream.read` intrinsic.
+///
+/// Returns 0 on error (with err written to `out_err_ptr`).
+///
+/// # Safety
+///
+/// `out_err_ptr` must reference a 16-byte writable region or be
+/// zero.
+#[no_mangle]
+pub extern "C" fn wasmcm_stream_new_pair_host(instance_handle: u32, out_err_ptr: u32) -> u64 {
+    let instance_ptr = with_state(|state| {
+        state
+            .instances
+            .get_mut(instance_handle as usize)
+            .and_then(Option::as_mut)
+            .map(|(_, inst)| inst as *mut wasmcm_runtime::RuntimeInstance)
+    });
+    let Some(instance_ptr) = instance_ptr else {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID_HANDLE,
+            "stream_new_pair_host: instance handle out of range",
+            0,
+        );
+        return 0;
+    };
+    // TypeIdx(0) is fine — the ring buffer is element-agnostic;
+    // only the canon-ABI lift/lower path consults the type, and
+    // host-driven `stream_write_host` bypasses that path. Existing
+    // runtime tests use TypeIdx(0) for the same reason.
+    let (reader, writer) = unsafe { (*instance_ptr).stream_new_pair(wasmcm_ir::TypeIdx(0)) };
+    (u64::from(writer.as_u32()) << 32) | u64::from(reader.as_u32())
+}
+
+/// Push raw bytes into a host-produced `stream<u8>` via its writer
+/// handle. Bytes are appended one by one as `ComponentValue::U8` items
+/// on the underlying ring buffer.
+///
+/// Returns the number of bytes accepted (may be `< bytes_len` under
+/// back-pressure). Returns `u32::MAX` on error (with err written).
+///
+/// # Safety
+///
+/// `bytes_ptr` must reference `bytes_len` readable bytes; `out_err_ptr`
+/// as with `stream_new_pair_host`.
+#[no_mangle]
+pub extern "C" fn wasmcm_stream_write_host_bytes(
+    instance_handle: u32,
+    writer_handle: u32,
+    bytes_ptr: u32,
+    bytes_len: u32,
+    out_err_ptr: u32,
+) -> u32 {
+    let instance_ptr = with_state(|state| {
+        state
+            .instances
+            .get_mut(instance_handle as usize)
+            .and_then(Option::as_mut)
+            .map(|(_, inst)| inst as *mut wasmcm_runtime::RuntimeInstance)
+    });
+    let Some(instance_ptr) = instance_ptr else {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID_HANDLE,
+            "stream_write_host_bytes: instance handle out of range",
+            0,
+        );
+        return u32::MAX;
+    };
+    if bytes_ptr == 0 && bytes_len != 0 {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID,
+            "stream_write_host_bytes: null bytes_ptr with non-zero bytes_len",
+            0,
+        );
+        return u32::MAX;
+    }
+    // SAFETY: caller warrants the buffer per doc; wasm32 is single-
+    // threaded so nothing else is writing to it concurrently.
+    let src =
+        unsafe { core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize) };
+    let items = src.iter().map(|b| wasmcm_canonical::ComponentValue::U8(*b));
+    let handle = wasmcm_runtime::StreamHandle::new(writer_handle);
+    match unsafe { (*instance_ptr).stream_write_host(handle, items) } {
+        #[allow(clippy::cast_possible_truncation)]
+        Ok(n) => n as u32,
+        Err(RuntimeError::Unsupported(msg)) => {
+            write_err(out_err_ptr, h::HOST_ERR_INVALID_HANDLE, &msg, 0);
+            u32::MAX
+        }
+        Err(e) => {
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_IO,
+                &alloc::format!("stream_write_host_bytes: {e:?}"),
+                0,
+            );
+            u32::MAX
+        }
+    }
+}
+
+/// Drop the writer end of a host-produced stream, signalling
+/// end-of-stream. Items already in the ring buffer remain readable;
+/// [`wasmcm_stream_is_closed`] on the reader begins returning `1`
+/// once those items are drained.
+///
+/// # Safety
+///
+/// `out_err_ptr` as with `stream_new_pair_host`.
+#[no_mangle]
+pub extern "C" fn wasmcm_stream_close_writer_host(
+    instance_handle: u32,
+    writer_handle: u32,
+    out_err_ptr: u32,
+) {
+    let instance_ptr = with_state(|state| {
+        state
+            .instances
+            .get_mut(instance_handle as usize)
+            .and_then(Option::as_mut)
+            .map(|(_, inst)| inst as *mut wasmcm_runtime::RuntimeInstance)
+    });
+    let Some(instance_ptr) = instance_ptr else {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID_HANDLE,
+            "stream_close_writer_host: instance handle out of range",
+            0,
+        );
+        return;
+    };
+    let handle = wasmcm_runtime::StreamHandle::new(writer_handle);
+    if let Err(e) = unsafe { (*instance_ptr).stream_drop_writer(handle) } {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID_HANDLE,
+            &alloc::format!("stream_close_writer_host: {e:?}"),
+            0,
+        );
+    }
+}
+
+// -----------------------------------------------------------------------------
 // nm3 (F2 landing) — imported-resource-drop observer registration.
 //
 // Pairs with [`wasmcm_runtime::RuntimeInstance::set_imported_resource_drop_observer`]
