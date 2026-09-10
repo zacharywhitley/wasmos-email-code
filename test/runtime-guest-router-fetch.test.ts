@@ -166,11 +166,37 @@ describe('makeFetchAsyncTaggedWireRouter — funcIdx 3/4 (inbound/outbound)', ()
     expect(writerClosed).toBe(true)
   })
 
-  test('outbound returns TAG_STREAM(0) (stub; natural next arc)', () => {
+  test('outbound with no streamContext returns TAG_STREAM(0)', () => {
     const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const frame = router(4, ownHandleFrame(1))
     const vals = decodeFrame(frame)
     expect(vals[0]).toEqual({ kind: 'stream', handle: 0 })
+  })
+
+  test('outbound with streamContext returns writer handle + exposes reader', () => {
+    let allocCount = 0
+    const streams = {
+      newPair: () => {
+        allocCount++
+        return { writerHandle: 11, readerHandle: 10 }
+      },
+      writeBytes: () => {},
+      closeWriter: () => {},
+    }
+    globalThis.fetch = (async () => new Response('')) as typeof fetch
+    const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP, streams })
+    // send-open first to establish in-flight handle 1.
+    router(0, requestHeadFrame('https://example.test/post', 'post'))
+    // outbound: returns TAG_STREAM(writer=11), stashes reader=10.
+    const frame = router(4, ownHandleFrame(1))
+    const vals = decodeFrame(frame)
+    expect(vals[0]).toEqual({ kind: 'stream', handle: 11 })
+    expect(router.outboundReaderHandle(1)).toBe(10)
+    // Calling outbound() a second time returns the same handle
+    // (idempotent per WIT resource-method semantics).
+    const frame2 = router(4, ownHandleFrame(1))
+    expect(decodeFrame(frame2)[0]).toEqual({ kind: 'stream', handle: 11 })
+    expect(allocCount).toBe(1)
   })
 })
 

@@ -129,6 +129,71 @@ describe.skipIf(!SUITE_ENABLED)('fetch-async router × driver-bridged streams', 
   })
 })
 
+describe.skipIf(!SUITE_ENABLED)('fetch-async router × outbound direction', () => {
+  test('outbound returns a real writer handle whose stream can be drained via the reader', async () => {
+    globalThis.fetch = (async () => new Response(new Uint8Array([]))) as typeof fetch
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const loader: any = await import(LOADER_PATH)
+    const runtimeGuestBytes = new Uint8Array(readFileSync(RUNTIME_GUEST_PATH))
+    const componentBytes = new Uint8Array(readFileSync(GUEST_FIXTURE))
+    const boot = await loader.bootRuntimeGuest(runtimeGuestBytes)
+
+    const providerHandle = boot.driver.registerHostProvider(
+      'browser:fetch-async/fetch-async@0.3.0',
+      6,
+    )
+    const componentHandle = boot.driver.parseComponent(componentBytes)
+    const instanceHandle = await boot.driver.instantiateWithImports(componentHandle, [
+      {
+        interfaceName: 'browser:fetch-async/fetch-async@0.3.0',
+        providerHandle,
+      },
+    ])
+
+    const router = makeFetchAsyncTaggedWireRouter({
+      funcIdxMap: {
+        0: 'send-open',
+        1: '[method]in-flight.error',
+        2: '[method]in-flight.head',
+        3: '[method]in-flight.inbound',
+        4: '[method]in-flight.outbound',
+        5: '[resource-drop]in-flight',
+      },
+      streams: {
+        newPair: () => boot.driver.streamNewPairHost(instanceHandle),
+        writeBytes: (w, b) => boot.driver.streamWriteHostBytes(instanceHandle, w, b),
+        closeWriter: (w) => boot.driver.streamCloseWriterHost(instanceHandle, w),
+      },
+    })
+
+    // send-open + outbound to allocate the outbound pair.
+    router(0, requestHeadFrame('https://example.test/post'))
+    const outboundFrame = router(4, encodeFrame([{ kind: 'own', handle: 1 }]))
+    const outboundVals = decodeFrame(outboundFrame)
+    expect(outboundVals[0]?.kind).toBe('stream')
+    if (outboundVals[0]?.kind !== 'stream') throw new Error('expected stream')
+    const writerHandle = outboundVals[0].handle
+    const readerHandle = router.outboundReaderHandle(1)
+    expect(typeof readerHandle).toBe('number')
+
+    // Simulate the guest writing to the outbound stream: push bytes
+    // onto the writer handle. The reader (held by the host) drains
+    // them back — proving the same ring-buffer machinery works in
+    // both directions.
+    boot.driver.streamWriteHostBytes(
+      instanceHandle,
+      writerHandle,
+      new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+    )
+    boot.driver.streamCloseWriterHost(instanceHandle, writerHandle)
+    const readFrame = boot.driver.streamRead(instanceHandle, readerHandle!, 64)
+    const dv = new DataView(readFrame.buffer, readFrame.byteOffset, readFrame.byteLength)
+    expect(dv.getUint32(4, true)).toBe(4)
+    expect(boot.driver.streamIsClosed(instanceHandle, readerHandle!)).toBe(true)
+  })
+})
+
 describe('fetch-async-runtime-guest-inbound-stream preflight', () => {
   test('reports enablement state', () => {
     if (!SUITE_ENABLED) {

@@ -82,6 +82,8 @@ interface InFlightState {
   promise: Promise<FetchResult>
   settled: boolean
   result: FetchResult | undefined
+  outboundReaderHandle: number | undefined
+  outboundWriterHandle: number | undefined
 }
 
 /** WIT method identities on the browser:fetch-async interface. */
@@ -132,6 +134,13 @@ export interface FetchAsyncTaggedWireRouter {
   awaitAll(): Promise<void>
   /** For diagnostics — number of live in-flight handles. */
   liveHandles(): number
+  /**
+   * Return the runtime-guest stream reader handle for the outbound
+   * (request body) end of an in-flight, or `undefined` if the guest
+   * hasn't called `.outbound()` yet or `streams` isn't configured.
+   * Callers drain bytes via their driver's `streamRead(reader)`.
+   */
+  outboundReaderHandle(inFlightHandle: number): number | undefined
 }
 
 // -----------------------------------------------------------------
@@ -283,7 +292,13 @@ export function makeFetchAsyncTaggedWireRouter(
         const req = decodeRequestHead(values[0]!)
         const promise = fetchAsyncSend(req)
         const handle = nextHandle++
-        const state: InFlightState = { promise, settled: false, result: undefined }
+        const state: InFlightState = {
+          promise,
+          settled: false,
+          result: undefined,
+          outboundReaderHandle: undefined,
+          outboundWriterHandle: undefined,
+        }
         inFlight.set(handle, state)
         void promise.then((r) => {
           state.result = r
@@ -352,11 +367,28 @@ export function makeFetchAsyncTaggedWireRouter(
         return encodeFrame([{ kind: 'stream', handle: readerHandle }])
       }
       case '[method]in-flight.outbound': {
-        // STUB — outbound direction (guest writes → host reads) is a
-        // natural next arc. Return TAG_STREAM(0) so a guest that
-        // reaches for outbound fails at the next intrinsic rather
-        // than silently hanging.
-        return encodeFrame([{ kind: 'stream', handle: 0 }])
+        if (!streams) return encodeFrame([{ kind: 'stream', handle: 0 }])
+        const values = decodeFrame(args)
+        const handle = extractHandleArg(values, 'outbound')
+        const state = inFlight.get(handle)
+        // If the guest already called outbound() once, return the
+        // same writer handle — WIT resource methods are idempotent.
+        if (state?.outboundWriterHandle !== undefined) {
+          return encodeFrame([{ kind: 'stream', handle: state.outboundWriterHandle }])
+        }
+        const { writerHandle, readerHandle } = streams.newPair()
+        if (state) {
+          state.outboundWriterHandle = writerHandle
+          state.outboundReaderHandle = readerHandle
+        }
+        // Guest writes to `writerHandle`; the host retrieves the
+        // reader via `router.outboundReaderHandle(inFlightHandle)`
+        // and drains bytes with its driver's `streamRead(reader)`.
+        // Feeding those bytes into fetchAsyncSend's body stream at
+        // send-open time is a fundamental reshape (would need to
+        // pre-allocate the pair before firing the fetch) and is
+        // tracked as a follow-up.
+        return encodeFrame([{ kind: 'stream', handle: writerHandle }])
       }
       case '[resource-drop]in-flight': {
         const values = decodeFrame(args)
@@ -374,6 +406,7 @@ export function makeFetchAsyncTaggedWireRouter(
     await Promise.all(pumps.map((p) => p.catch(() => undefined)))
   }
   router.liveHandles = () => inFlight.size
+  router.outboundReaderHandle = (h) => inFlight.get(h)?.outboundReaderHandle
 
   return router
 }
