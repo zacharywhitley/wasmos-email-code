@@ -76,6 +76,8 @@ interface ConnState {
   settled: boolean
   result: WebsocketConnectResult | undefined
   connection: WebsocketConnection | undefined
+  outboundReaderHandle: number | undefined
+  outboundWriterHandle: number | undefined
 }
 
 export type WebsocketAsyncMethod =
@@ -114,6 +116,13 @@ export interface WebsocketAsyncTaggedWireRouter {
   (funcIdx: number, args: Uint8Array): Uint8Array
   awaitAll(): Promise<void>
   liveHandles(): number
+  /**
+   * Reader handle for the outbound (client-to-server) frame stream
+   * of `connHandle`, or `undefined`. Callers drain via
+   * `driver.streamRead(reader)` and decode the frame's TAG_VARIANT
+   * items back into websocket frames.
+   */
+  outboundReaderHandle(connHandle: number): number | undefined
 }
 
 // -----------------------------------------------------------------
@@ -209,6 +218,8 @@ export function makeWebsocketAsyncTaggedWireRouter(
           settled: false,
           result: undefined,
           connection: undefined,
+          outboundReaderHandle: undefined,
+          outboundWriterHandle: undefined,
         }
         conns.set(handle, state)
         void promise.then((r) => {
@@ -289,7 +300,27 @@ export function makeWebsocketAsyncTaggedWireRouter(
         return encodeFrame([{ kind: 'stream', handle: readerHandle }])
       }
       case '[method]connection.outbound': {
-        return encodeFrame([{ kind: 'stream', handle: 0 }])
+        if (!streams) return encodeFrame([{ kind: 'stream', handle: 0 }])
+        const values = decodeFrame(args)
+        const h = extractHandleArg(values)
+        const state = conns.get(h)
+        if (state?.outboundWriterHandle !== undefined) {
+          return encodeFrame([{ kind: 'stream', handle: state.outboundWriterHandle }])
+        }
+        const { writerHandle, readerHandle } = streams.newPair()
+        if (state) {
+          state.outboundWriterHandle = writerHandle
+          state.outboundReaderHandle = readerHandle
+        }
+        // Guest writes frame variants to `writerHandle`; the host
+        // retrieves the reader via
+        // `router.outboundReaderHandle(connHandle)` and drains
+        // variants with its driver's `streamRead`. Forwarding
+        // decoded frames onto the underlying WebsocketConnection's
+        // outbound WritableStream at connect-time is a fundamental
+        // reshape (would need a background drain task tied to the
+        // connection lifetime) and is tracked as a follow-up.
+        return encodeFrame([{ kind: 'stream', handle: writerHandle }])
       }
       case '[resource-drop]connection': {
         const values = decodeFrame(args)
@@ -315,6 +346,7 @@ export function makeWebsocketAsyncTaggedWireRouter(
     await Promise.all(pumps.map((p) => p.catch(() => undefined)))
   }
   router.liveHandles = () => conns.size
+  router.outboundReaderHandle = (h) => conns.get(h)?.outboundReaderHandle
 
   return router
 }

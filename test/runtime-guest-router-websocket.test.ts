@@ -214,10 +214,34 @@ describe('makeWebsocketAsyncTaggedWireRouter — funcIdx 3/4 (streams)', () => {
     expect(written.length).toBeGreaterThanOrEqual(1)
     expect(closed).toBe(7)
   })
-  test('outbound returns TAG_STREAM(0) (stub)', () => {
+  test('outbound without streamContext returns TAG_STREAM(0)', () => {
     const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const frame = router(4, ownHandleFrame(1))
     expect(decodeFrame(frame)[0]).toEqual({ kind: 'stream', handle: 0 })
+  })
+
+  test('outbound with streamContext returns writer handle + exposes reader', () => {
+    const stub = stubWebSocket({ autoOpen: true })
+    ;(globalThis as { WebSocket?: unknown }).WebSocket = stub.Ctor
+    let allocCount = 0
+    const streams = {
+      newPair: () => {
+        allocCount++
+        return { writerHandle: 21, readerHandle: 20 }
+      },
+      writeItems: () => {},
+      closeWriter: () => {},
+    }
+    const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP, streams })
+    router(0, connectArgsFrame('wss://example.test/'))
+    // First outbound: allocates the pair, returns writer=21.
+    const frame1 = router(4, ownHandleFrame(1))
+    expect(decodeFrame(frame1)[0]).toEqual({ kind: 'stream', handle: 21 })
+    expect(router.outboundReaderHandle(1)).toBe(20)
+    // Second outbound: same handle (idempotent).
+    const frame2 = router(4, ownHandleFrame(1))
+    expect(decodeFrame(frame2)[0]).toEqual({ kind: 'stream', handle: 21 })
+    expect(allocCount).toBe(1)
   })
 })
 
