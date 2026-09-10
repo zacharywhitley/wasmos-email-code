@@ -345,6 +345,12 @@ const b = await bootRuntimeGuest(bytes, { jspi: 'auto', transport })
   `@tegmentum/wasmos-host-js` on top) to get typed calls.
 - **No continuity workflow.** Same — see the `wasmos-host-js`
   `browser/continuity-only` export.
+- **No `browser:fetch-async` / `browser:websocket-async` impls.** Same
+  — those are in `@tegmentum/wasmos-host-js`, exposed as
+  `makeFetchAsyncWireImpl` / `makeWebsocketAsyncWireImpl`. Compose them
+  into the wit-js-bindgen impl bag alongside this scaffold's
+  runtime-guest imports. See wasmos-host-js's README §Usage for the
+  end-to-end wiring example.
 - **No jco transpilation.** By design. The runtime-guest is the
   portable executor; jco is not on this path.
 - **No Node fallback.** The `bootRuntimeGuestFromUrl` entry point
