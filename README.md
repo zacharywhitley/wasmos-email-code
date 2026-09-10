@@ -491,27 +491,37 @@ JS code only needs the factory.
 For a component whose imports are the runtime-guest's own protocol
 (as produced by `wasm-tools component new` on a wit-bindgen 0.60
 guest), the scaffold's tagged-wire host-provider path is the wiring
-target. Reference tests in this repo drive that path end-to-end:
+target. Reusable router factories — `makeFetchAsyncTaggedWireRouter`
++ `makeWebsocketAsyncTaggedWireRouter` in `src/runtime-guest-router-{fetch,websocket}.ts`
+— service all six funcIdx paths on both interfaces (send-open /
+connect, error, head / close-info, inbound, outbound,
+resource-drop), driving the JS-native `fetchAsyncSend` /
+`websocketConnect` reference impls end-to-end.
 
-- [`test/fetch-async-runtime-guest-instantiate.test.ts`](test/fetch-async-runtime-guest-instantiate.test.ts)
-  loads [`wasmos/examples/guest-demo-fetch-async`](https://github.com/tegmentum/wasmos/tree/main/examples/guest-demo-fetch-async)
-  through `bootRuntimeGuest` → `parseComponent` →
-  `registerHostProvider("browser:fetch-async/…", 6)` →
-  `driver.registerRouter(handle, (funcIdx, args) => …)` →
-  `instantiateWithImports` → `callExport("probe")` → verifies the
-  return frame decodes to `TAG_U32(42)`.
-- [`test/websocket-async-runtime-guest-instantiate.test.ts`](test/websocket-async-runtime-guest-instantiate.test.ts)
-  does the same for `browser:websocket-async` with the
-  [`wasmos/examples/guest-demo-websocket-async`](https://github.com/tegmentum/wasmos/tree/main/examples/guest-demo-websocket-async)
-  fixture, exercising the `result<connection, connect-error>` +
-  `TAG_OWN` return frame.
+Reference tests in this repo drive the full chain:
 
-The router bodies in those tests are stubs — they return
-canned `TAG_OWN` handles rather than driving the wire adapter's
-`fetchAsyncSend` / `websocketConnect` reference impl. Wiring the
-tagged-wire router to actually decode the incoming record/variant
-frames + invoke the JS-side impl + service the resource methods is
-the natural "close the last mile" step for a real HTTP round-trip.
+- [`test/fetch-async-runtime-guest-instantiate.test.ts`](test/fetch-async-runtime-guest-instantiate.test.ts) —
+  baseline `probe()` returns `TAG_U32(42)` through the tagged wire.
+- [`test/fetch-async-runtime-guest-head.test.ts`](test/fetch-async-runtime-guest-head.test.ts) —
+  guest calls `.head()`, router returns `option::some(status=200)`,
+  guest returns 200; option::none path returns 999.
+- [`test/fetch-async-runtime-guest-wired.test.ts`](test/fetch-async-runtime-guest-wired.test.ts) —
+  factory router driven by real `fetchAsyncSend` against stubbed
+  `globalThis.fetch`; verifies decoded URL reaches the impl.
+- [`test/fetch-async-runtime-guest-inbound-stream.test.ts`](test/fetch-async-runtime-guest-inbound-stream.test.ts) —
+  driver-bridged inbound stream: response body bytes pumped onto a
+  host-produced stream, drained via `driver.streamRead`. Also
+  exercises outbound both as raw handle exposure AND full body
+  reshape (guest-written bytes reach `globalThis.fetch` as the
+  request body).
+- [`test/websocket-async-runtime-guest-instantiate.test.ts`](test/websocket-async-runtime-guest-instantiate.test.ts) —
+  websocket sibling of the baseline test.
+- [`test/runtime-guest-host-stream.test.ts`](test/runtime-guest-host-stream.test.ts) —
+  smoke of the underlying `wasmcm_stream_new_pair_host` +
+  `_write_host_bytes` + `_close_writer_host` primitives.
+
+Both directions of both wire adapters are functional end-to-end;
+no remaining router stubs.
 
 ## Development
 
