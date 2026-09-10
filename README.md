@@ -47,6 +47,7 @@ requirements.
 | `browser:fetch@0.1.0` | `fetch` | `fetch()` + streaming response body |
 | `browser:fetch-async@0.3.0` | `fetch-async` | Streaming-native fetch — `stream<u8>` bodies both directions (request + response). Sibling of `browser:fetch@0.2.0`, aligned with `wasi:http@0.3.0`. See `docs/wasip3-plan.md` §6. |
 | `browser:web-stream@0.1.0` | `types` | Shared streaming vocabulary — WebSocket frames, backpressured chunks — reusable across future streaming browser APIs (websocket-async, mediastream). |
+| `browser:websocket-async@0.3.0` | `websocket-async` | WebSocket over `stream<frame>` — duplex frame streams, subprotocol negotiation, RFC 6455 close-info. First consumer of `browser:web-stream@0.1.0`'s `frame` vocabulary. |
 | `browser:process@0.1.0` | `args`, `env`, `exit` | Process args / env / exit — empty defaults on web, real on Deno/Bun/Node |
 | `browser:stdio@0.1.0` | `stdin`, `stdout`, `stderr` | Byte-level stdio; default binds to `console.log`/`console.error` |
 | `browser:filesystem@0.2.1` | `preopens`, `files` | Opaque-descriptor fs; OPFS on web, native fs on server-shaped hosts; 0.2.0 added `fs-readdir-{open,next,close}`, 0.2.1 adds `fs-{mkdir,unlink,rmdir,rename}-at` + positional `fs-p{read,write}` + `fs-set-times{,-at}` |
@@ -72,6 +73,7 @@ browser-wit/
 ├── fetch.wit                  browser:fetch@0.1.0
 ├── fetch-async.wit            browser:fetch-async@0.3.0
 ├── web-stream.wit             browser:web-stream@0.1.0
+├── websocket-async.wit        browser:websocket-async@0.3.0
 ├── process.wit                browser:process@0.1.0
 ├── stdio.wit                  browser:stdio@0.1.0
 ├── filesystem.wit             browser:filesystem@0.2.1
