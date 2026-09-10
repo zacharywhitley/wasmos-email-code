@@ -13,3 +13,9 @@ export * from './wasi-plumbing.js'
 // http-types is re-exported by host-js.js, but explicit re-export
 // here keeps the top-level surface obvious to consumers.
 export type { WasmosHostHttpRequest, WasmosHostHttpResponse } from './http-types.js'
+
+// Reference implementation of `browser:fetch-async@0.3.0`
+// (browser-wit/fetch-async.wit) — streaming-native fetch using
+// `ReadableStream<Uint8Array>` on both directions. Standalone
+// module, no wire dependency on the http-* SAB transports.
+export * from './browser-fetch-async.js'
