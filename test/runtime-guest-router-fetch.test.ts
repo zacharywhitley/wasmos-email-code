@@ -132,15 +132,41 @@ describe('makeFetchAsyncTaggedWireRouter — funcIdx 1 (error)', () => {
   })
 })
 
-describe('makeFetchAsyncTaggedWireRouter — funcIdx 3/4 (inbound/outbound stubs)', () => {
-  test('inbound returns TAG_STREAM(0) (stub)', () => {
+describe('makeFetchAsyncTaggedWireRouter — funcIdx 3/4 (inbound/outbound)', () => {
+  test('inbound with no streamContext returns TAG_STREAM(0)', () => {
     const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const frame = router(3, ownHandleFrame(1))
     const vals = decodeFrame(frame)
     expect(vals[0]).toEqual({ kind: 'stream', handle: 0 })
   })
 
-  test('outbound returns TAG_STREAM(0) (stub)', () => {
+  test('inbound with streamContext allocates a real pair + pumps body', async () => {
+    let seenBytes: number[] = []
+    let writerClosed = false
+    const streams = {
+      newPair: () => ({ writerHandle: 3, readerHandle: 2 }),
+      writeBytes: (_h: number, bytes: Uint8Array) => {
+        seenBytes.push(...bytes)
+      },
+      closeWriter: (_h: number) => {
+        writerClosed = true
+      },
+    }
+    globalThis.fetch = (async () => new Response(new Uint8Array([1, 2, 3]))) as typeof fetch
+    const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP, streams })
+    // send-open first — populates the handle table with handle=1.
+    router(0, requestHeadFrame('https://example.test/x'))
+    // inbound: returns TAG_STREAM(readerHandle=2), pump kicks off async.
+    const frame = router(3, ownHandleFrame(1))
+    const vals = decodeFrame(frame)
+    expect(vals[0]).toEqual({ kind: 'stream', handle: 2 })
+    // Wait for the pump to drain the response body.
+    await router.awaitAll()
+    expect(seenBytes).toEqual([1, 2, 3])
+    expect(writerClosed).toBe(true)
+  })
+
+  test('outbound returns TAG_STREAM(0) (stub; natural next arc)', () => {
     const router = makeFetchAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const frame = router(4, ownHandleFrame(1))
     const vals = decodeFrame(frame)

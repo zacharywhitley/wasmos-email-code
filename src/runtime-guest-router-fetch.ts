@@ -93,6 +93,23 @@ export type FetchAsyncMethod =
   | '[method]in-flight.outbound'
   | '[resource-drop]in-flight'
 
+/**
+ * Runtime-guest stream primitives the router uses to service
+ * `[method]in-flight.inbound` / `outbound`. Provided by
+ * `@tegmentum/wasmos-browser`'s driver — the caller wraps
+ * `driver.streamNewPairHost` / `streamWriteHostBytes` /
+ * `streamCloseWriterHost` for the current instance handle.
+ *
+ * When omitted, the router falls back to the pre-existing
+ * `TAG_STREAM(0)` stub for inbound/outbound — useful for guests that
+ * don't actually use those methods.
+ */
+export interface StreamContext {
+  newPair(): { writerHandle: number; readerHandle: number }
+  writeBytes(writerHandle: number, bytes: Uint8Array): void
+  closeWriter(writerHandle: number): void
+}
+
 export interface FetchAsyncRouterConfig {
   /**
    * Map from `funcIdx` (0-based, per the componentized wasm's actual
@@ -100,6 +117,13 @@ export interface FetchAsyncRouterConfig {
    * for how to discover the mapping via `wasm-tools print`.
    */
   funcIdxMap: Record<number, FetchAsyncMethod>
+  /**
+   * Optional bridge to the runtime-guest's host-produced-stream API.
+   * When present, `[method]in-flight.inbound` allocates a real stream
+   * pair and pipes `fetchAsyncSend`'s response body onto the writer
+   * end. When absent, `inbound` returns `TAG_STREAM(0)`.
+   */
+  streams?: StreamContext
 }
 
 export interface FetchAsyncTaggedWireRouter {
@@ -241,6 +265,9 @@ export function makeFetchAsyncTaggedWireRouter(
   const inFlight = new Map<number, InFlightState>()
   let nextHandle = 1
   const map = config.funcIdxMap
+  const streams = config.streams
+  // Track pumps in-flight so `awaitAll` waits for them too.
+  const pumps: Promise<void>[] = []
 
   const router = ((funcIdx: number, args: Uint8Array): Uint8Array => {
     const method = map[funcIdx]
@@ -285,9 +312,50 @@ export function makeFetchAsyncTaggedWireRouter(
           { kind: 'option', payload: encodeHeadValue(head.status, head.headers) },
         ])
       }
-      case '[method]in-flight.inbound':
+      case '[method]in-flight.inbound': {
+        if (!streams) return encodeFrame([{ kind: 'stream', handle: 0 }])
+        // Wire the response body from fetchAsyncSend onto a fresh
+        // host-produced stream. Return the reader handle to the
+        // guest immediately; pump bytes in the background.
+        const values = decodeFrame(args)
+        const handle = extractHandleArg(values, 'inbound')
+        const state = inFlight.get(handle)
+        const { writerHandle, readerHandle } = streams.newPair()
+        const pump = (async () => {
+          if (!state) {
+            streams.closeWriter(writerHandle)
+            return
+          }
+          const res = await state.promise
+          if (!res.ok) {
+            streams.closeWriter(writerHandle)
+            return
+          }
+          const reader = res.body.getReader()
+          try {
+            for (;;) {
+              const { done, value } = await reader.read()
+              if (done) break
+              if (value && value.byteLength > 0) {
+                streams.writeBytes(writerHandle, value)
+              }
+            }
+          } catch {
+            // Ignore body-read errors — closing the writer signals
+            // end-of-stream to the guest, which is the best we can do.
+          } finally {
+            reader.releaseLock()
+            streams.closeWriter(writerHandle)
+          }
+        })()
+        pumps.push(pump)
+        return encodeFrame([{ kind: 'stream', handle: readerHandle }])
+      }
       case '[method]in-flight.outbound': {
-        // STUB. See file docstring §"Streams".
+        // STUB — outbound direction (guest writes → host reads) is a
+        // natural next arc. Return TAG_STREAM(0) so a guest that
+        // reaches for outbound fails at the next intrinsic rather
+        // than silently hanging.
         return encodeFrame([{ kind: 'stream', handle: 0 }])
       }
       case '[resource-drop]in-flight': {
@@ -303,6 +371,7 @@ export function makeFetchAsyncTaggedWireRouter(
 
   router.awaitAll = async () => {
     await Promise.all([...inFlight.values()].map((s) => s.promise.catch(() => undefined)))
+    await Promise.all(pumps.map((p) => p.catch(() => undefined)))
   }
   router.liveHandles = () => inFlight.size
 
