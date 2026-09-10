@@ -68,7 +68,7 @@ if (!SuspensionBackends || typeof SuspensionBackends !== "object") {
 
 let observedArg = null;
 const impls = {
-    "async-double": async (x) => {
+    asyncDouble: async (x) => {
         observedArg = x;
         // Microtask tick to force the suspension path.
         await new Promise((r) => setTimeout(r, 1));

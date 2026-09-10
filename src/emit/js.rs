@@ -1342,7 +1342,11 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     if !impl_funcs.is_empty() {
         writeln!(out, "    _wasmImports[\"$root\"] = {{}};")?;
         for (name, f) in &impl_funcs {
-            let src_lookup = format!("impls[{}]", js_string(name));
+            // Impls-object key: match the `.d.ts` camelCase field. Wire-side
+            // (`_wasmImports[...][name]`) stays kebab — the runtime imports
+            // the wasm module by its WIT name.
+            let impl_key = js_string(&safe_ident(name));
+            let src_lookup = format!("impls[{impl_key}]");
             let jspi = ctx.options.async_imports.matches("$root", name);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };
             let (open, close) = suspending_wrap(jspi, impl_site);
@@ -1361,10 +1365,12 @@ fn emit_create_import_bag(ctx: &Ctx<'_>, out: &mut String) -> Result<()> {
     for g in &impl_ifaces {
         writeln!(out, "    _wasmImports[{}] = {{}};", js_string(&g.ns))?;
         for (fname, f) in &g.funcs {
+            // Impls-object key: camelCase (matches `.d.ts`); interface key
+            // stays raw (WIT namespace on the wire).
+            let impl_fkey = js_string(&safe_ident(fname));
             let src_lookup = format!(
-                "(impls[{}] ?? {{}})[{}]",
+                "(impls[{}] ?? {{}})[{impl_fkey}]",
                 js_string(&g.ns),
-                js_string(fname)
             );
             let jspi = ctx.options.async_imports.matches(&g.ns, fname);
             let prefix = if f.kind.is_async() || jspi { "async " } else { "" };

@@ -677,11 +677,11 @@ export function createImportBag(impls = {}, memoryProvider) {
     _wasmImports["local:demo/random"] = {};
     _wasmImports["local:demo/random"]["get-random-u64"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
-        return BigInt((((impls["local:demo/random"] ?? {})["get-random-u64"]) ?? (() => { throw new Error("missing import: local:demo/random.get-random-u64"); }))());
+        return BigInt((((impls["local:demo/random"] ?? {})["getRandomU64"]) ?? (() => { throw new Error("missing import: local:demo/random.get-random-u64"); }))());
     };
     _wasmImports["local:demo/random"]["get-random-bytes"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
-        const _r = (((impls["local:demo/random"] ?? {})["get-random-bytes"]) ?? (() => { throw new Error("missing import: local:demo/random.get-random-bytes"); }))((args[0] >>> 0));
+        const _r = (((impls["local:demo/random"] ?? {})["getRandomBytes"]) ?? (() => { throw new Error("missing import: local:demo/random.get-random-bytes"); }))((args[0] >>> 0));
         _lower_anon0(_memory, _realloc, args[1], _r);
     };
     return _wasmImports;

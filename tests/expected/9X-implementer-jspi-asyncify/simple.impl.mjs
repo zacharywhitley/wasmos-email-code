@@ -1021,7 +1021,7 @@ export function createImportBag(impls = {}, memoryProvider) {
     _wasmImports["$root"] = {};
     _wasmImports["$root"]["async-double"] = _mp.driver.suspend(async (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
-        return ((await ((impls["async-double"]) ?? (() => { throw new Error("missing import: async-double"); }))((args[0] >>> 0)))) | 0;
+        return ((await ((impls["asyncDouble"]) ?? (() => { throw new Error("missing import: async-double"); }))((args[0] >>> 0)))) | 0;
     });
     _wasmImports["$root"]["call"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;

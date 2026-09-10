@@ -671,11 +671,11 @@ export function createImportBag(impls = {}, memoryProvider) {
     _wasmImports["local:demo/time"] = {};
     _wasmImports["local:demo/time"]["now-ns"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
-        return BigInt((((impls["local:demo/time"] ?? {})["now-ns"]) ?? (() => { throw new Error("missing import: local:demo/time.now-ns"); }))());
+        return BigInt((((impls["local:demo/time"] ?? {})["nowNs"]) ?? (() => { throw new Error("missing import: local:demo/time.now-ns"); }))());
     };
     _wasmImports["local:demo/time"]["resolution-ns"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
-        return BigInt((((impls["local:demo/time"] ?? {})["resolution-ns"]) ?? (() => { throw new Error("missing import: local:demo/time.resolution-ns"); }))());
+        return BigInt((((impls["local:demo/time"] ?? {})["resolutionNs"]) ?? (() => { throw new Error("missing import: local:demo/time.resolution-ns"); }))());
     };
     return _wasmImports;
 }
