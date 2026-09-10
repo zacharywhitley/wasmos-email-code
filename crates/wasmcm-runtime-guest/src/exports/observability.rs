@@ -325,6 +325,89 @@ pub extern "C" fn wasmcm_stream_write_host_bytes(
     }
 }
 
+/// Push a batch of pre-encoded `ComponentValue` items onto a
+/// host-produced stream. Callers construct a value-frame using the
+/// same `wasmcm-value-codec` shape the router return frames use
+/// (`[u32 total | u32 count | value*]`) and pass its bytes here;
+/// this decodes them and pushes each item onto the ring buffer.
+///
+/// Generalises [`wasmcm_stream_write_host_bytes`] — bytes work for
+/// `stream<u8>`, but `stream<T>` for T other than `u8` (e.g.
+/// `stream<frame>` on browser:websocket-async) needs typed
+/// ComponentValues. Returns the count of items accepted; on decode
+/// failure returns `u32::MAX` with `err` set to malformed.
+///
+/// # Safety
+///
+/// `frame_ptr` must reference `frame_len` readable bytes.
+#[no_mangle]
+pub extern "C" fn wasmcm_stream_write_host_items(
+    instance_handle: u32,
+    writer_handle: u32,
+    frame_ptr: u32,
+    frame_len: u32,
+    out_err_ptr: u32,
+) -> u32 {
+    let instance_ptr = with_state(|state| {
+        state
+            .instances
+            .get_mut(instance_handle as usize)
+            .and_then(Option::as_mut)
+            .map(|(_, inst)| inst as *mut wasmcm_runtime::RuntimeInstance)
+    });
+    let Some(instance_ptr) = instance_ptr else {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID_HANDLE,
+            "stream_write_host_items: instance handle out of range",
+            0,
+        );
+        return u32::MAX;
+    };
+    if frame_ptr == 0 && frame_len != 0 {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID,
+            "stream_write_host_items: null frame_ptr with non-zero frame_len",
+            0,
+        );
+        return u32::MAX;
+    }
+    // SAFETY: caller warrants the buffer per doc.
+    let frame_bytes =
+        unsafe { core::slice::from_raw_parts(frame_ptr as *const u8, frame_len as usize) };
+    let values = match codec::decode_frame(frame_bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_MALFORMED,
+                &alloc::format!("stream_write_host_items: decode: {e:?}"),
+                0,
+            );
+            return u32::MAX;
+        }
+    };
+    let handle = wasmcm_runtime::StreamHandle::new(writer_handle);
+    match unsafe { (*instance_ptr).stream_write_host(handle, values) } {
+        #[allow(clippy::cast_possible_truncation)]
+        Ok(n) => n as u32,
+        Err(RuntimeError::Unsupported(msg)) => {
+            write_err(out_err_ptr, h::HOST_ERR_INVALID_HANDLE, &msg, 0);
+            u32::MAX
+        }
+        Err(e) => {
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_IO,
+                &alloc::format!("stream_write_host_items: {e:?}"),
+                0,
+            );
+            u32::MAX
+        }
+    }
+}
+
 /// Drop the writer end of a host-produced stream, signalling
 /// end-of-stream. Items already in the ring buffer remain readable;
 /// [`wasmcm_stream_is_closed`] on the reader begins returning `1`
