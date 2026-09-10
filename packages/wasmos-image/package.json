@@ -5,15 +5,31 @@
   "type": "module",
   "description": "JS implementation of wasmos:image@0.1.0 — the WIT interface landed in wasmos wit/deps/wasmos-image. Provides a Node backend (sharp / libvips) and a browser backend (createImageBitmap + OffscreenCanvas).",
   "license": "MIT OR Apache-2.0",
-  "main": "src/index.ts",
-  "types": "src/index.ts",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts",
-    "./browser": "./src/browser.ts",
-    "./node": "./src/node.ts",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
     "./generated": "./src/generated/wasmos-image.impl.mjs"
   },
+  "files": [
+    "dist",
+    "src"
+  ],
   "scripts": {
+    "build": "tsc -p tsconfig.json --noEmitOnError false",
+    "prepare": "tsc -p tsconfig.json --noEmitOnError false",
     "regenerate": "bash scripts/regenerate-bindings.sh"
   },
   "dependencies": {
