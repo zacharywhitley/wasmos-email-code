@@ -52,3 +52,7 @@ export * from './tagged-wire-codec.js'
 // targeting the runtime-guest scaffold in `@tegmentum/wasmos-browser`.
 // Drives fetchAsyncSend under the covers.
 export * from './runtime-guest-router-fetch.js'
+
+// Sibling router for `browser:websocket-async@0.3.0`. Drives
+// websocketConnect under the covers.
+export * from './runtime-guest-router-websocket.js'

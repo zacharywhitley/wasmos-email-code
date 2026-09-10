@@ -1,14 +1,21 @@
 /**
- * Sibling of `test/fetch-async-runtime-guest-instantiate.test.ts` for
- * `browser:websocket-async@0.3.0`. Loads
- * `guest_demo_websocket_async.component.wasm` via the wasmos-browser
- * runtime-guest scaffold, registers a stub router that returns
- * `result::ok(own<connection>=1)` from `connect`, and asserts
- * `probe()` returns 42 (the ok-arm sentinel).
+ * Integration: wire `makeWebsocketAsyncTaggedWireRouter` into a real
+ * wasmos-browser scaffold boot and call the cargo-built
+ * guest-demo-websocket-async's `probe()` export end-to-end.
+ *
+ * The router body decodes the connect args, kicks off
+ * websocketConnect (backed by a stubbed globalThis.WebSocket), and
+ * returns result::ok(own<connection>) with a real handle-table entry.
+ * The guest's probe drops the connection immediately and returns 42;
+ * the isolated unit tests in
+ * `test/runtime-guest-router-websocket.test.ts` cover the close /
+ * close-info / stream stub / resource-drop paths.
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
+import { makeWebsocketAsyncTaggedWireRouter } from '../src/runtime-guest-router-websocket.js'
+import { emptyFrame } from '../src/tagged-wire-codec.js'
 
 const LOADER_PATH = resolve(
   process.cwd(),
@@ -34,68 +41,54 @@ const GUEST_FIXTURE = resolve(
 )
 
 const SUITE_ENABLED =
-  existsSync(LOADER_PATH) &&
-  existsSync(RUNTIME_GUEST_PATH) &&
-  existsSync(GUEST_FIXTURE)
+  existsSync(LOADER_PATH) && existsSync(RUNTIME_GUEST_PATH) && existsSync(GUEST_FIXTURE)
 
-describe.skipIf(!SUITE_ENABLED)('websocket-async guest × wasmos-browser runtime-guest', () => {
-  test('callExport("probe") returns 42 through the tagged-wire pipeline', async () => {
+// Stub WebSocket that auto-opens on construction.
+const OPEN = 1
+const CLOSED = 3
+class StubWS {
+  static OPEN = OPEN
+  static CLOSED = CLOSED
+  readyState = 0
+  binaryType: 'blob' | 'arraybuffer' = 'blob'
+  protocol = ''
+  onopen: (() => void) | null = null
+  onmessage: ((ev: { data: unknown }) => void) | null = null
+  onerror: ((ev: unknown) => void) | null = null
+  onclose: ((ev: { code: number; reason: string }) => void) | null = null
+  constructor() {
+    queueMicrotask(() => {
+      this.readyState = OPEN
+      if (this.onopen) this.onopen()
+    })
+  }
+  send(): void {}
+  close(): void {
+    this.readyState = CLOSED
+  }
+}
+
+const realWs = (globalThis as { WebSocket?: unknown }).WebSocket
+afterEach(() => {
+  ;(globalThis as { WebSocket?: unknown }).WebSocket = realWs
+})
+
+describe.skipIf(!SUITE_ENABLED)('websocket-async guest × factory router', () => {
+  test('probe returns 42 through the wired router', async () => {
+    ;(globalThis as { WebSocket?: unknown }).WebSocket = StubWS
+
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const loader: any = await import(LOADER_PATH)
     const runtimeGuestBytes = new Uint8Array(readFileSync(RUNTIME_GUEST_PATH))
     const componentBytes = new Uint8Array(readFileSync(GUEST_FIXTURE))
-
     const boot = await loader.bootRuntimeGuest(runtimeGuestBytes)
-    // 6 imports: connect + 4 connection methods + resource-drop.
+
     const providerHandle = boot.driver.registerHostProvider(
       'browser:websocket-async/websocket-async@0.3.0',
       6,
     )
-
-    // Wire tags from wasm-cm-value-codec/src/codec.rs.
-    const TAG_RESULT = 18
-    const TAG_OWN = 21
-
-    // Encode result::ok(own<connection>=handle) as a single-value frame.
-    // Frame:  [u32 total_bytes | u32 count=1 | value]
-    // Value:  [u32 TAG_RESULT | u8 is_ok=1 | u8 has_payload=1 | value]
-    // Ok payload: [u32 TAG_OWN | u32 handle]
-    const encodeConnectOkFrame = (handle: number): Uint8Array => {
-      // Payload = 4 (TAG_OWN) + 4 (handle) = 8 bytes
-      // Value  = 4 (TAG_RESULT) + 1 (is_ok) + 1 (has_payload) + 8 = 14 bytes
-      // Frame  = 4 (total) + 4 (count) + 14 = 22 bytes
-      const buf = new Uint8Array(22)
-      const dv = new DataView(buf.buffer)
-      dv.setUint32(0, 22, true)
-      dv.setUint32(4, 1, true)
-      dv.setUint32(8, TAG_RESULT, true)
-      buf[12] = 1 // is_ok
-      buf[13] = 1 // has_payload
-      dv.setUint32(14, TAG_OWN, true)
-      dv.setUint32(18, handle >>> 0, true)
-      return buf
-    }
-    const encodeEmptyFrame = (): Uint8Array => {
-      const buf = new Uint8Array(8)
-      const dv = new DataView(buf.buffer)
-      dv.setUint32(0, 8, true)
-      dv.setUint32(4, 0, true)
-      return buf
-    }
-
-    let sawConnect = false
-    // Table: 0=connect, 1..4=connection methods, 5=resource-drop.
-    boot.driver.registerRouter(providerHandle, (funcIdx: number, _args: Uint8Array) => {
-      switch (funcIdx) {
-        case 0: // connect
-          sawConnect = true
-          return encodeConnectOkFrame(1)
-        case 5: // [resource-drop]connection
-          return encodeEmptyFrame()
-        default:
-          throw new Error(`router: unexpected funcIdx ${funcIdx}`)
-      }
-    })
+    const router = makeWebsocketAsyncTaggedWireRouter()
+    boot.driver.registerRouter(providerHandle, router)
 
     const componentHandle = boot.driver.parseComponent(componentBytes)
     const instanceHandle = await boot.driver.instantiateWithImports(
@@ -107,23 +100,17 @@ describe.skipIf(!SUITE_ENABLED)('websocket-async guest × wasmos-browser runtime
         },
       ],
     )
-
-    const emptyArgs = encodeEmptyFrame()
     const resultFrame = await boot.driver.callExport(
       instanceHandle,
       'probe',
-      emptyArgs,
+      emptyFrame(),
     )
-    expect(resultFrame).toBeInstanceOf(Uint8Array)
-    const dv = new DataView(
-      resultFrame.buffer,
-      resultFrame.byteOffset,
-      resultFrame.byteLength,
-    )
+    const dv = new DataView(resultFrame.buffer, resultFrame.byteOffset, resultFrame.byteLength)
     expect(dv.getUint32(4, true)).toBe(1) // count
     expect(dv.getUint32(8, true)).toBe(6) // TAG_U32
     expect(dv.getUint32(12, true)).toBe(42) // ok-arm sentinel
-    expect(sawConnect).toBe(true)
+
+    await router.awaitAll()
   })
 })
 
