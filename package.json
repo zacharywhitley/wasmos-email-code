@@ -27,6 +27,10 @@
       "types": "./dist/browser.d.ts",
       "import": "./dist/browser.js"
     },
+    "./browser/continuity-only": {
+      "types": "./dist/browser-continuity-only.d.ts",
+      "import": "./dist/browser-continuity-only.js"
+    },
     "./jspi": {
       "types": "./dist/jspi.d.ts",
       "import": "./dist/jspi.js"

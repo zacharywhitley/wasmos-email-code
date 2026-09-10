@@ -27,3 +27,23 @@ export {
 // format.
 export * from './http-protocol.js'
 export * from './websocket-protocol.js'
+
+// KV + continuity bindings — the in-memory reference impl is
+// runtime-agnostic, so this Node entry only adds the
+// Node-flavoured convenience factory name; the classes are shared
+// with the browser / jspi entries.
+export { makeInMemoryKvForNode } from './kv-node.js'
+export { makeContinuityBundleForNode } from './continuity-node.js'
+export type * from './kv-types.js'
+export type * from './continuity-types.js'
+export {
+  ContinuityKvProtocol,
+  FenceError,
+  FenceGuard,
+  KvProtocol,
+  SubstrateProtocol,
+  makeContinuityKvImports,
+  makeKvImports,
+  makeSubstrateImports,
+  type FenceState,
+} from './host-js.js'

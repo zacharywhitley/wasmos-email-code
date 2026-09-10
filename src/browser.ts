@@ -46,3 +46,23 @@ export {
 // format.
 export * from './http-protocol.js'
 export * from './websocket-protocol.js'
+
+// KV + continuity bindings — no browser-specific transport (in-memory
+// reference impl runs verbatim on every runtime), so the browser
+// entry re-exports the shared surface plus the convenience factory
+// with the browser-flavoured name.
+export { makeInMemoryKvForBrowser } from './kv-browser.js'
+export { makeContinuityBundleForBrowser } from './continuity-browser.js'
+export type * from './kv-types.js'
+export type * from './continuity-types.js'
+export {
+  ContinuityKvProtocol,
+  FenceError,
+  FenceGuard,
+  KvProtocol,
+  SubstrateProtocol,
+  makeContinuityKvImports,
+  makeKvImports,
+  makeSubstrateImports,
+  type FenceState,
+} from './host-js.js'

@@ -30,6 +30,18 @@
 
 import { isAcceptedCap, type CapGrant } from './caps.js'
 import { unwrapArgs, wrapResults } from './marshal.js'
+import {
+  KvProtocol,
+  makeKvImports as _makeKvImportsFromProtocol,
+} from './kv-protocol.js'
+import {
+  ContinuityKvProtocol,
+  SubstrateProtocol,
+  makeContinuityKvImports as _makeContinuityKvImportsFromProtocol,
+  makeSubstrateImports as _makeSubstrateImportsFromProtocol,
+} from './continuity-protocol.js'
+import { FenceGuard } from './continuity-fence.js'
+import type { Generation, WorkloadId } from './continuity-types.js'
 
 // -----------------------------------------------------------------------------
 // Configuration — populated by the outer loader (WasmOsBrowser.load)
@@ -395,6 +407,9 @@ export function makeHostJsImports(
     'wasmos:host/timers': makeTimersImports(),
     'wasmos:host/http': makeHttpImports(options),
     'wasmos:host/websocket': makeWebsocketImports(options),
+    'wasmos:host/kv': makeHostKvImports(),
+    'wasmos:continuity/substrate': makeContinuitySubstrateImports(),
+    'wasmos:continuity/kv': makeContinuityKvImports(),
     ...makeWorkersStubImports(),
   }
 }
@@ -929,3 +944,237 @@ async function defaultJspiWebsocketOpen(
     },
   }
 }
+
+// -----------------------------------------------------------------------------
+// wasmos:host/kv — Layer-1 KV primitive (in-memory reference impl).
+// -----------------------------------------------------------------------------
+//
+// Layer-1 primitive per ADR-0004. Every JS host provides this
+// interface uniformly; adapter-wasm-cm's Layer-2 continuity-KV
+// profile calls in here as its underlying store. Unlike http /
+// websocket the interface is purely sync (in-memory Map<> — no
+// I/O), so there is no SAB / JSPI transport split; the same
+// implementation works verbatim on every runtime.
+//
+// A module-level slot holds the active `KvProtocol` — mirrors the
+// `_httpFetchImpl` pattern so callers can swap in an alternate
+// backend (durable, remote, hybrid) via `setHostKvProtocol` without
+// rebuilding the outer imports bundle. Default is a fresh in-memory
+// instance eagerly constructed at first-use.
+
+let _hostKvProtocol: KvProtocol | undefined
+
+/**
+ * Replace the `wasmos:host/kv` protocol implementation. Idempotent
+ * — the last call wins. Pass `undefined` to reset to a fresh
+ * in-memory reference implementation.
+ *
+ * The bundle returned by `makeHostKvImports()` reads this slot
+ * fresh on each guest call, matching the `setHttpFetchImpl` pattern.
+ */
+export function setHostKvProtocol(protocol: KvProtocol | undefined): void {
+  _hostKvProtocol = protocol
+}
+
+/** Access the currently-installed `wasmos:host/kv` protocol. Constructs
+ * a fresh in-memory instance on first use if no swap has occurred. */
+export function getHostKvProtocol(): KvProtocol {
+  if (_hostKvProtocol === undefined) {
+    _hostKvProtocol = new KvProtocol()
+  }
+  return _hostKvProtocol
+}
+
+/**
+ * Build the `wasmos:host/kv` import bundle. Reads the module-level
+ * slot fresh on each call so a post-bundle `setHostKvProtocol` swap
+ * is picked up without rebuilding the outer imports.
+ */
+export function makeHostKvImports(): Record<string, unknown> {
+  // Getters over the raw bundle so each guest call re-reads the
+  // slot — matches how `_websocketConnectionCls` is exposed above.
+  return {
+    'create-namespace': (namespace: string) =>
+      getHostKvProtocol().createNamespace(namespace),
+    get: (
+      namespace: string,
+      key: string,
+      operationId: string,
+      idempotencyKey?: string,
+    ) => getHostKvProtocol().get(namespace, key, operationId, idempotencyKey),
+    put: (
+      namespace: string,
+      key: string,
+      value: Uint8Array,
+      operationId: string,
+      idempotencyKey?: string,
+    ) => getHostKvProtocol().put(namespace, key, value, operationId, idempotencyKey),
+    delete: (
+      namespace: string,
+      key: string,
+      operationId: string,
+      idempotencyKey?: string,
+    ) =>
+      getHostKvProtocol().delete(namespace, key, operationId, idempotencyKey),
+    'lookup-op': (operationId: string) =>
+      getHostKvProtocol().lookupOp(operationId),
+    'snapshot-namespace': (namespace: string) =>
+      getHostKvProtocol().snapshotNamespace(namespace),
+    'restore-namespace': (namespace: string, snapshot: Uint8Array) =>
+      getHostKvProtocol().restoreNamespace(namespace, snapshot),
+  }
+}
+
+// Re-export the maker used by the setter-agnostic path so callers who
+// want to eagerly bind a specific KvProtocol into their own imports
+// bundle (bypassing the module-level slot) can do so.
+export { _makeKvImportsFromProtocol as makeKvImports }
+export { KvProtocol } from './kv-protocol.js'
+
+// -----------------------------------------------------------------------------
+// wasmos:continuity/substrate — verify-active + emit-audit-event.
+// -----------------------------------------------------------------------------
+//
+// Substrate-facing continuity interface. Backed by a `FenceGuard`
+// (for `verify-active`) and an in-memory audit array (for
+// `emit-audit-event`). Both are held on a `SubstrateProtocol`
+// instance the caller injects via `setContinuitySubstrateProtocol`.
+//
+// The default protocol constructs a FenceGuard at the caller-
+// unspecified zero workload-id / zero generation. Consumers wiring
+// a real workload MUST replace it via `setContinuitySubstrateProtocol`
+// before any guest call — otherwise verify-active reports the wrong
+// generation and any handoff-time reconciliation would fail. Rather
+// than instantiate a default that silently returns wrong data, the
+// default protocol reports every verify-active as an internal error
+// naming the missing setup step.
+
+let _continuitySubstrateProtocol: SubstrateProtocol | undefined
+
+/**
+ * Replace the `wasmos:continuity/substrate` protocol implementation.
+ * Idempotent — the last call wins. Pass `undefined` to reset to the
+ * "not configured" default (whose verify-active always errors).
+ */
+export function setContinuitySubstrateProtocol(
+  protocol: SubstrateProtocol | undefined,
+): void {
+  _continuitySubstrateProtocol = protocol
+}
+
+/**
+ * Access the currently-installed continuity substrate protocol.
+ * Constructs a "not configured" placeholder on first use if no
+ * caller-supplied protocol has been installed — every method on
+ * the placeholder surfaces `continuity-error::internal` naming the
+ * missing setup step, so a misconfigured guest fails loudly rather
+ * than silently seeing wrong generations.
+ */
+export function getContinuitySubstrateProtocol(): SubstrateProtocol {
+  if (_continuitySubstrateProtocol === undefined) {
+    _continuitySubstrateProtocol = new SubstrateProtocol({
+      fence: new FenceGuard(
+        _placeholderWorkloadId(),
+        _placeholderGeneration(),
+      ),
+    })
+  }
+  return _continuitySubstrateProtocol
+}
+
+function _placeholderWorkloadId(): WorkloadId {
+  // All-zero id — visibly a placeholder in an audit log; also lets
+  // a caller assert-eq against it in tests when they DIDN'T intend
+  // to configure a real workload.
+  return { high: 0n, low: 0n }
+}
+
+function _placeholderGeneration(): Generation {
+  return { value: 0n }
+}
+
+/**
+ * Build the `wasmos:continuity/substrate` import bundle. Reads the
+ * module-level slot fresh on each call so a post-bundle
+ * `setContinuitySubstrateProtocol` swap is picked up without
+ * rebuilding the outer imports.
+ */
+export function makeContinuitySubstrateImports(): Record<string, unknown> {
+  return {
+    'emit-audit-event': (event: unknown) =>
+      // Cast: the guest hands us the WIT variant shape which matches
+      // ContinuityEvent by construction; adapter-wasm-cm's Layer-2 is
+      // responsible for the wire-side shape.
+      getContinuitySubstrateProtocol().emitAuditEvent(
+        event as Parameters<SubstrateProtocol['emitAuditEvent']>[0],
+      ),
+    'verify-active': () => getContinuitySubstrateProtocol().verifyActive(),
+  }
+}
+
+// Re-export the maker used by the setter-agnostic path.
+export { _makeSubstrateImportsFromProtocol as makeSubstrateImports }
+export { SubstrateProtocol } from './continuity-protocol.js'
+export { FenceError, FenceGuard, type FenceState } from './continuity-fence.js'
+
+// -----------------------------------------------------------------------------
+// wasmos:continuity/kv — Layer-2 continuity-KV profile.
+// -----------------------------------------------------------------------------
+//
+// Guest-facing profile that translates the primitive's outcomes
+// into `EffectStatus::Indeterminate` at the higher layer. Backed
+// by a `ContinuityKvProtocol` which itself delegates to a
+// `KvProtocol` — the default binds the profile to the module-level
+// `wasmos:host/kv` primitive so a caller who registers a single
+// primitive automatically gets a coherent profile view of the same
+// store.
+
+let _continuityKvProtocol: ContinuityKvProtocol | undefined
+
+/**
+ * Replace the `wasmos:continuity/kv` profile protocol. Idempotent
+ * — pass `undefined` to reset to the default (bound to the
+ * currently-installed host-KV primitive).
+ */
+export function setContinuityKvProtocol(
+  protocol: ContinuityKvProtocol | undefined,
+): void {
+  _continuityKvProtocol = protocol
+}
+
+/**
+ * Access the currently-installed continuity KV profile protocol.
+ * Constructs a default on first use bound to the shared
+ * `wasmos:host/kv` primitive — swap either the profile or the
+ * primitive via the corresponding setter to reconfigure.
+ */
+export function getContinuityKvProtocol(): ContinuityKvProtocol {
+  if (_continuityKvProtocol === undefined) {
+    _continuityKvProtocol = new ContinuityKvProtocol({
+      kv: getHostKvProtocol(),
+    })
+  }
+  return _continuityKvProtocol
+}
+
+/**
+ * Build the `wasmos:continuity/kv` import bundle. Reads the
+ * module-level slot fresh on each call so a post-bundle
+ * `setContinuityKvProtocol` swap is picked up without rebuilding
+ * the outer imports.
+ */
+export function makeContinuityKvImports(): Record<string, unknown> {
+  return {
+    'create-namespace': (namespace: string) =>
+      getContinuityKvProtocol().createNamespace(namespace),
+    apply: (op: unknown) =>
+      getContinuityKvProtocol().apply(
+        op as Parameters<ContinuityKvProtocol['apply']>[0],
+      ),
+    'lookup-op': (opId: string) => getContinuityKvProtocol().lookupOp(opId),
+  }
+}
+
+// Re-export the maker used by the setter-agnostic path.
+export { _makeContinuityKvImportsFromProtocol as makeContinuityKvImportsBound }
+export { ContinuityKvProtocol } from './continuity-protocol.js'

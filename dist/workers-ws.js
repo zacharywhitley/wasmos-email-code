@@ -1,9 +1,10 @@
 import {
   makeJspiWebsocketOpen
-} from "./chunk-BTYD6GU4.js";
+} from "./chunk-UKUNYG4A.js";
 import {
   makeHostJsImports
-} from "./chunk-BJCXT222.js";
+} from "./chunk-VYMKQ2FP.js";
+import "./chunk-Y2F37U4L.js";
 
 // src/websocket-workers.ts
 function enableWebsocketForJspiWorkers(options = {}) {

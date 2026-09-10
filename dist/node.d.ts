@@ -1,9 +1,11 @@
 import { Worker } from 'node:worker_threads';
-import { W as WasmosHostHttpRequest } from './http-types-B3ypCV_8.js';
-export { a as WasmosHostHttpResponse } from './http-types-B3ypCV_8.js';
+import { W as WasmosHostHttpRequest } from './host-js-7Iy_qwvO.js';
+export { a as WasmosHostHttpResponse, m as makeContinuityKvImports } from './host-js-7Iy_qwvO.js';
 import { W as WebsocketCtor } from './websocket-protocol-BHmCup1h.js';
 export { a as WS_CTRL_ERR_CODE, b as WS_CTRL_ERR_MSG_LEN, c as WS_CTRL_RESERVED_A, d as WS_CTRL_RESERVED_B, e as WS_CTRL_RESERVED_C, f as WS_CTRL_RES_1, g as WS_CTRL_RES_2, h as WS_CTRL_SIGNAL, i as WS_CTRL_SLOTS, j as WS_DATA_OFFSET, k as WS_DEFAULT_BUFFER_BYTES, l as WS_ERR_CLOSED, m as WS_ERR_INVALID_ARG, n as WS_ERR_NETWORK, o as WS_ERR_OK, p as WS_ERR_OTHER, q as WS_ERR_TIMEOUT, r as WS_ERR_TOO_LARGE, s as WS_ERR_UNSUPPORTED, t as WS_FRAME_BINARY, u as WS_FRAME_TEXT, v as WS_MIN_BUFFER_BYTES, w as WS_SIGNAL_PENDING, x as WS_SIGNAL_READY, y as WebsocketInstance, z as WsCloseRequestMessage, A as WsConnectionCls, B as WsConnectionInstance, C as WsFrame, D as WsOpenRequestMessage, E as WsRecvRequestMessage, F as WsRequestMessage, G as WsSendRequestMessage, H as decodeOpenResponse, I as decodeRecvResponse, J as decodeVoidResponse, K as encodeOpenSuccess, L as encodeRecvSuccess, M as encodeVoidSuccess, N as isWsRequestMessage, O as writeWsErrorInto } from './websocket-protocol-BHmCup1h.js';
-export { C as CTRL_BODY_LEN, a as CTRL_ERR_CODE, b as CTRL_ERR_MSG_LEN, c as CTRL_HEADERS_LEN, d as CTRL_NUM_HEADERS, e as CTRL_RESERVED, f as CTRL_SIGNAL, g as CTRL_SLOTS, h as CTRL_STATUS, D as DATA_OFFSET, i as DEFAULT_BUFFER_BYTES, E as ERR_INVALID_ARG, j as ERR_NETWORK, k as ERR_OK, l as ERR_OTHER, m as ERR_TIMEOUT, n as ERR_TOO_LARGE, o as ERR_UNSUPPORTED, H as HttpFetchRequestMessage, M as MIN_BUFFER_BYTES, S as SIGNAL_PENDING, p as SIGNAL_READY, q as decodeResponse, r as encodeResponseSuccess, s as isHttpFetchRequestMessage, w as writeErrorInto } from './http-protocol-ByuMRH1_.js';
+export { C as CTRL_BODY_LEN, a as CTRL_ERR_CODE, b as CTRL_ERR_MSG_LEN, c as CTRL_HEADERS_LEN, d as CTRL_NUM_HEADERS, e as CTRL_RESERVED, f as CTRL_SIGNAL, g as CTRL_SLOTS, h as CTRL_STATUS, D as DATA_OFFSET, i as DEFAULT_BUFFER_BYTES, E as ERR_INVALID_ARG, j as ERR_NETWORK, k as ERR_OK, l as ERR_OTHER, m as ERR_TIMEOUT, n as ERR_TOO_LARGE, o as ERR_UNSUPPORTED, H as HttpFetchRequestMessage, M as MIN_BUFFER_BYTES, S as SIGNAL_PENDING, p as SIGNAL_READY, q as decodeResponse, r as encodeResponseSuccess, s as isHttpFetchRequestMessage, w as writeErrorInto } from './http-protocol-i05hCZLt.js';
+import { K as KvProtocol, W as WorkloadId, G as Generation, F as FenceGuard, S as SubstrateProtocol, C as ContinuityKvProtocol } from './continuity-protocol-Bp5l414y.js';
+export { a as CapabilityRequirement, b as CompatibilityRequirement, c as ComponentDigest, d as ComponentIdentity, e as ContinuityEnvelope, f as ContinuityError, g as ContinuityEvent, h as ContinuityKvCommitted, i as ContinuityKvDeleteArgs, j as ContinuityKvError, k as ContinuityKvGetArgs, l as ContinuityKvOp, m as ContinuityKvOpKind, n as ContinuityKvOpOutcome, p as ContinuityKvPutArgs, q as ContinuityKvRejected, r as ContinuityKvResult, s as ContinuityKvUnitResult, t as ContinuityResult, D as DestinationAcceptedEvent, u as DestinationActivatedEvent, v as Disposition, E as EffectReconciledEvent, w as EffectState, x as EffectStatus, y as EnvelopeBody, z as FenceError, A as FenceState, B as FreezeRequestedEvent, H as GenerationRegressionInfo, I as HandoffInitiatedEvent, J as Integrity, L as KvCommittedOutcome, M as KvError, O as KvOpOutcome, P as KvRejectedOutcome, Q as KvResult, R as KvSnapshotJournalOutcome, T as KvSnapshotPayload, U as KvUnitResult, V as LogicalEncoding, X as LogicalState, Y as MigrationRejectedEvent, Z as ProfileVersion, _ as ReconciliationOutcome, $ as ReplayPolicy, a0 as ResourceReboundEvent, a1 as ResourceState, a2 as SafePointReachedEvent, a3 as SnapshotGeneratedEvent, a4 as SourceFencedEvent, a6 as UnsupportedVersionInfo, aa as makeKvImports, ab as makeSubstrateImports } from './continuity-protocol-Bp5l414y.js';
 
 /**
  * Node worker-threads transport for `wasmos:host/http`.
@@ -233,4 +235,63 @@ interface WebsocketNodeHandlerOptions {
  */
 declare function runWebsocketNodeMainHandler(worker: Worker, options?: WebsocketNodeHandlerOptions): () => void;
 
-export { type HttpNodeClientOptions, type HttpNodeHandlerOptions, WasmosHostHttpRequest, WebsocketCtor, type WebsocketNodeClientOptions, type WebsocketNodeHandlerOptions, enableHttpForNodeWorker, enableWebsocketForNodeWorker, runHttpNodeMainHandler, runWebsocketNodeMainHandler };
+/**
+ * Node-environment factory for the `wasmos:host/kv` binding.
+ *
+ * As with `kv-browser.ts`, the in-memory reference implementation
+ * has no platform surface to reach for on any specific runtime, so
+ * this module is a thin pass-through that exposes the shared
+ * `KvProtocol` under a Node-labelled entrypoint. Kept separate from
+ * the browser / jspi modules for file-layout parity with the http-*
+ * / websocket-* families.
+ *
+ * ## When to reach for a Node-specific KV backend
+ *
+ * A durable-KV backend (RocksDB, LMDB) would slot in here as an
+ * alternate factory. For the phase-4 handoff demo the in-memory
+ * default suffices — snapshots move state across the boundary, no
+ * persistent local store required.
+ */
+
+/**
+ * Convenience one-shot: construct a fresh in-memory KV backend and
+ * return both the `KvProtocol` handle and the import bundle. Mirrors
+ * `makeInMemoryKvForBrowser` — different name so IDE completion
+ * makes the intended platform obvious even though the body is
+ * identical.
+ */
+declare function makeInMemoryKvForNode(): {
+    readonly protocol: KvProtocol;
+    readonly imports: Record<string, unknown>;
+};
+
+/**
+ * Node-environment factory for the `wasmos:continuity/*` bindings.
+ *
+ * Body-identical to `continuity-browser.ts` — the in-memory
+ * continuity implementation has no platform-specific surface to
+ * reach for on either runtime, so this file is a thin factory
+ * wrapping the runtime-agnostic classes for file-layout parity
+ * with the http-* / websocket-* / kv-* families. Function names
+ * carry the `-ForNode` suffix so IDE completion makes the intended
+ * platform obvious even though the implementation is shared.
+ */
+
+/**
+ * Convenience one-shot for Node hosts. Same body as the browser /
+ * jspi variants; the platform-suffixed name keeps ambiguity out of
+ * caller code.
+ */
+declare function makeContinuityBundleForNode(options: {
+    readonly workloadId: WorkloadId;
+    readonly generation: Generation;
+    readonly kv: KvProtocol;
+}): {
+    readonly fence: FenceGuard;
+    readonly substrate: SubstrateProtocol;
+    readonly kvProtocol: ContinuityKvProtocol;
+    readonly substrateImports: Record<string, unknown>;
+    readonly kvImports: Record<string, unknown>;
+};
+
+export { ContinuityKvProtocol, FenceGuard, Generation, type HttpNodeClientOptions, type HttpNodeHandlerOptions, KvProtocol, SubstrateProtocol, WasmosHostHttpRequest, WebsocketCtor, type WebsocketNodeClientOptions, type WebsocketNodeHandlerOptions, WorkloadId, enableHttpForNodeWorker, enableWebsocketForNodeWorker, makeContinuityBundleForNode, makeInMemoryKvForNode, runHttpNodeMainHandler, runWebsocketNodeMainHandler };

@@ -1,6 +1,9 @@
-import { W as WasmosHostHttpRequest, a as WasmosHostHttpResponse } from './http-types-B3ypCV_8.js';
+import { W as WasmosHostHttpRequest, a as WasmosHostHttpResponse } from './host-js-7Iy_qwvO.js';
+export { m as makeContinuityKvImports } from './host-js-7Iy_qwvO.js';
 export { J as JspiConnection, W as WebsocketJspiOptions, e as enableWebsocketForJspi, m as makeJspiWebsocketClose, a as makeJspiWebsocketOpen, b as makeJspiWebsocketRecv, c as makeJspiWebsocketSend } from './websocket-jspi-BPrhmtLA.js';
 export { C as WsFrame } from './websocket-protocol-BHmCup1h.js';
+import { K as KvProtocol, W as WorkloadId, G as Generation, F as FenceGuard, S as SubstrateProtocol, C as ContinuityKvProtocol } from './continuity-protocol-Bp5l414y.js';
+export { a as CapabilityRequirement, b as CompatibilityRequirement, c as ComponentDigest, d as ComponentIdentity, e as ContinuityEnvelope, f as ContinuityError, g as ContinuityEvent, h as ContinuityKvCommitted, i as ContinuityKvDeleteArgs, j as ContinuityKvError, k as ContinuityKvGetArgs, l as ContinuityKvOp, m as ContinuityKvOpKind, n as ContinuityKvOpOutcome, p as ContinuityKvPutArgs, q as ContinuityKvRejected, r as ContinuityKvResult, s as ContinuityKvUnitResult, t as ContinuityResult, D as DestinationAcceptedEvent, u as DestinationActivatedEvent, v as Disposition, E as EffectReconciledEvent, w as EffectState, x as EffectStatus, y as EnvelopeBody, z as FenceError, A as FenceState, B as FreezeRequestedEvent, H as GenerationRegressionInfo, I as HandoffInitiatedEvent, J as Integrity, L as KvCommittedOutcome, M as KvError, O as KvOpOutcome, P as KvRejectedOutcome, Q as KvResult, R as KvSnapshotJournalOutcome, T as KvSnapshotPayload, U as KvUnitResult, V as LogicalEncoding, X as LogicalState, Y as MigrationRejectedEvent, Z as ProfileVersion, _ as ReconciliationOutcome, $ as ReplayPolicy, a0 as ResourceReboundEvent, a1 as ResourceState, a2 as SafePointReachedEvent, a3 as SnapshotGeneratedEvent, a4 as SourceFencedEvent, a6 as UnsupportedVersionInfo, aa as makeKvImports, ab as makeSubstrateImports } from './continuity-protocol-Bp5l414y.js';
 
 /**
  * JSPI (JavaScript Promise Integration) transport for `wasmos:host/http`.
@@ -120,4 +123,68 @@ declare function makeJspiHttpFetch(options?: HttpJspiOptions): (req: WasmosHostH
  */
 declare function enableHttpForJspi(options?: HttpJspiOptions): Record<string, Record<string, unknown>>;
 
-export { type HttpJspiOptions, WasmosHostHttpRequest, WasmosHostHttpResponse, enableHttpForJspi, makeJspiHttpFetch };
+/**
+ * JSPI-environment factory for the `wasmos:host/kv` binding.
+ *
+ * `wasmos:host/kv` is a purely-sync interface (no async I/O — the
+ * store is an in-memory Map<>), so there is no analogue to the
+ * JSPI wrapping the http / websocket transports need. The JSPI
+ * entry exists solely for symmetry with `@tegmentum/wasmos-host-js/jspi`
+ * so a consumer wiring the JSPI bundle for HTTP can pull KV from
+ * the same subpath.
+ *
+ * The bundle keys and marshaling shape are identical across every
+ * environment — jco / wit-js-bindgen produce sync bindings for KV
+ * regardless of transpile flags, so no `WebAssembly.Suspending` wrap
+ * is required. If a future async KV variant is introduced (large
+ * values, streaming, remote-KV bridge) it would land as a distinct
+ * capability sibling and get its own JSPI shape here.
+ */
+
+/**
+ * Convenience one-shot: construct a fresh in-memory KV backend and
+ * return both the `KvProtocol` handle and the import bundle. Same
+ * body as the browser / node convenience factories — kept per-file
+ * for symmetry with the sibling entry points.
+ */
+declare function makeInMemoryKvForJspi(): {
+    readonly protocol: KvProtocol;
+    readonly imports: Record<string, unknown>;
+};
+
+/**
+ * JSPI-environment factory for the `wasmos:continuity/*` bindings.
+ *
+ * Both continuity interfaces (`substrate`, `kv`) are purely sync —
+ * no async I/O sits behind any host method, so no
+ * `WebAssembly.Suspending` wrap is required. The JSPI entry exists
+ * only for symmetry with `@tegmentum/wasmos-host-js/jspi` so a
+ * consumer wiring the JSPI bundle for HTTP / WebSocket can pull
+ * continuity from the same subpath.
+ *
+ * If a future continuity variant introduces an async host method
+ * (e.g. a persistence-backed audit sink) it would land as a
+ * distinct capability sibling and take a JSPI shape at that seam;
+ * today the two share the same body as the browser / node
+ * factories.
+ */
+
+/**
+ * Convenience one-shot for JSPI hosts. Same body as the browser /
+ * node variants; the platform-suffixed name keeps ambiguity out of
+ * caller code even though the underlying protocol is transport-
+ * independent.
+ */
+declare function makeContinuityBundleForJspi(options: {
+    readonly workloadId: WorkloadId;
+    readonly generation: Generation;
+    readonly kv: KvProtocol;
+}): {
+    readonly fence: FenceGuard;
+    readonly substrate: SubstrateProtocol;
+    readonly kvProtocol: ContinuityKvProtocol;
+    readonly substrateImports: Record<string, unknown>;
+    readonly kvImports: Record<string, unknown>;
+};
+
+export { ContinuityKvProtocol, FenceGuard, Generation, type HttpJspiOptions, KvProtocol, SubstrateProtocol, WasmosHostHttpRequest, WasmosHostHttpResponse, WorkloadId, enableHttpForJspi, makeContinuityBundleForJspi, makeInMemoryKvForJspi, makeJspiHttpFetch };

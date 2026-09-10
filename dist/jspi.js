@@ -4,10 +4,21 @@ import {
   makeJspiWebsocketOpen,
   makeJspiWebsocketRecv,
   makeJspiWebsocketSend
-} from "./chunk-BTYD6GU4.js";
+} from "./chunk-UKUNYG4A.js";
 import {
+  makeContinuityKvImports as makeContinuityKvImports2,
   makeHostJsImports
-} from "./chunk-BJCXT222.js";
+} from "./chunk-VYMKQ2FP.js";
+import {
+  ContinuityKvProtocol,
+  FenceError,
+  FenceGuard,
+  KvProtocol,
+  SubstrateProtocol,
+  makeContinuityKvImports,
+  makeKvImports,
+  makeSubstrateImports
+} from "./chunk-Y2F37U4L.js";
 
 // src/http-jspi.ts
 function makeJspiHttpFetch(options = {}) {
@@ -127,13 +138,43 @@ function errText(e) {
   if (e instanceof Error) return e.message;
   return String(e);
 }
+
+// src/kv-jspi.ts
+function makeInMemoryKvForJspi() {
+  const protocol = new KvProtocol();
+  return { protocol, imports: makeKvImports(protocol) };
+}
+
+// src/continuity-jspi.ts
+function makeContinuityBundleForJspi(options) {
+  const fence = new FenceGuard(options.workloadId, options.generation);
+  const substrate = new SubstrateProtocol({ fence });
+  const kvProtocol = new ContinuityKvProtocol({ kv: options.kv });
+  return {
+    fence,
+    substrate,
+    kvProtocol,
+    substrateImports: makeSubstrateImports(substrate),
+    kvImports: makeContinuityKvImports(kvProtocol)
+  };
+}
 export {
+  ContinuityKvProtocol,
+  FenceError,
+  FenceGuard,
+  KvProtocol,
+  SubstrateProtocol,
   enableHttpForJspi,
   enableWebsocketForJspi,
+  makeContinuityBundleForJspi,
+  makeContinuityKvImports2 as makeContinuityKvImports,
+  makeInMemoryKvForJspi,
   makeJspiHttpFetch,
   makeJspiWebsocketClose,
   makeJspiWebsocketOpen,
   makeJspiWebsocketRecv,
-  makeJspiWebsocketSend
+  makeJspiWebsocketSend,
+  makeKvImports,
+  makeSubstrateImports
 };
 //# sourceMappingURL=jspi.js.map

@@ -1,3 +1,10 @@
+import {
+  ContinuityKvProtocol,
+  FenceGuard,
+  KvProtocol,
+  SubstrateProtocol
+} from "./chunk-Y2F37U4L.js";
+
 // src/caps.ts
 import { createPolyfill, createSafePolicy } from "@tegmentum/wasi-polyfill/wasip2";
 import { randomPlugin } from "@tegmentum/wasi-polyfill/wasip2/plugins/random";
@@ -365,6 +372,9 @@ function makeHostJsImports(options = {}) {
     "wasmos:host/timers": makeTimersImports(),
     "wasmos:host/http": makeHttpImports(options),
     "wasmos:host/websocket": makeWebsocketImports(options),
+    "wasmos:host/kv": makeHostKvImports(),
+    "wasmos:continuity/substrate": makeContinuitySubstrateImports(),
+    "wasmos:continuity/kv": makeContinuityKvImports2(),
     ...makeWorkersStubImports()
   };
 }
@@ -580,6 +590,82 @@ async function defaultJspiWebsocketOpen(url, subprotocols) {
     }
   };
 }
+var _hostKvProtocol;
+function setHostKvProtocol(protocol) {
+  _hostKvProtocol = protocol;
+}
+function getHostKvProtocol() {
+  if (_hostKvProtocol === void 0) {
+    _hostKvProtocol = new KvProtocol();
+  }
+  return _hostKvProtocol;
+}
+function makeHostKvImports() {
+  return {
+    "create-namespace": (namespace) => getHostKvProtocol().createNamespace(namespace),
+    get: (namespace, key, operationId, idempotencyKey) => getHostKvProtocol().get(namespace, key, operationId, idempotencyKey),
+    put: (namespace, key, value, operationId, idempotencyKey) => getHostKvProtocol().put(namespace, key, value, operationId, idempotencyKey),
+    delete: (namespace, key, operationId, idempotencyKey) => getHostKvProtocol().delete(namespace, key, operationId, idempotencyKey),
+    "lookup-op": (operationId) => getHostKvProtocol().lookupOp(operationId),
+    "snapshot-namespace": (namespace) => getHostKvProtocol().snapshotNamespace(namespace),
+    "restore-namespace": (namespace, snapshot) => getHostKvProtocol().restoreNamespace(namespace, snapshot)
+  };
+}
+var _continuitySubstrateProtocol;
+function setContinuitySubstrateProtocol(protocol) {
+  _continuitySubstrateProtocol = protocol;
+}
+function getContinuitySubstrateProtocol() {
+  if (_continuitySubstrateProtocol === void 0) {
+    _continuitySubstrateProtocol = new SubstrateProtocol({
+      fence: new FenceGuard(
+        _placeholderWorkloadId(),
+        _placeholderGeneration()
+      )
+    });
+  }
+  return _continuitySubstrateProtocol;
+}
+function _placeholderWorkloadId() {
+  return { high: 0n, low: 0n };
+}
+function _placeholderGeneration() {
+  return { value: 0n };
+}
+function makeContinuitySubstrateImports() {
+  return {
+    "emit-audit-event": (event) => (
+      // Cast: the guest hands us the WIT variant shape which matches
+      // ContinuityEvent by construction; adapter-wasm-cm's Layer-2 is
+      // responsible for the wire-side shape.
+      getContinuitySubstrateProtocol().emitAuditEvent(
+        event
+      )
+    ),
+    "verify-active": () => getContinuitySubstrateProtocol().verifyActive()
+  };
+}
+var _continuityKvProtocol;
+function setContinuityKvProtocol(protocol) {
+  _continuityKvProtocol = protocol;
+}
+function getContinuityKvProtocol() {
+  if (_continuityKvProtocol === void 0) {
+    _continuityKvProtocol = new ContinuityKvProtocol({
+      kv: getHostKvProtocol()
+    });
+  }
+  return _continuityKvProtocol;
+}
+function makeContinuityKvImports2() {
+  return {
+    "create-namespace": (namespace) => getContinuityKvProtocol().createNamespace(namespace),
+    apply: (op) => getContinuityKvProtocol().apply(
+      op
+    ),
+    "lookup-op": (opId) => getContinuityKvProtocol().lookupOp(opId)
+  };
+}
 
 export {
   ACCEPTED_CAPS,
@@ -601,6 +687,15 @@ export {
   setHttpFetchImpl,
   makeHttpImports,
   setWebsocketConnectionCls,
-  makeWebsocketImports
+  makeWebsocketImports,
+  setHostKvProtocol,
+  getHostKvProtocol,
+  makeHostKvImports,
+  setContinuitySubstrateProtocol,
+  getContinuitySubstrateProtocol,
+  makeContinuitySubstrateImports,
+  setContinuityKvProtocol,
+  getContinuityKvProtocol,
+  makeContinuityKvImports2 as makeContinuityKvImports
 };
-//# sourceMappingURL=chunk-BJCXT222.js.map
+//# sourceMappingURL=chunk-VYMKQ2FP.js.map

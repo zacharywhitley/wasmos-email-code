@@ -58,9 +58,20 @@ import {
   writeWsErrorInto
 } from "./chunk-LAT5ZY6A.js";
 import {
+  makeContinuityKvImports as makeContinuityKvImports2,
   setHttpFetchImpl,
   setWebsocketConnectionCls
-} from "./chunk-BJCXT222.js";
+} from "./chunk-VYMKQ2FP.js";
+import {
+  ContinuityKvProtocol,
+  FenceError,
+  FenceGuard,
+  KvProtocol,
+  SubstrateProtocol,
+  makeContinuityKvImports,
+  makeKvImports,
+  makeSubstrateImports
+} from "./chunk-Y2F37U4L.js";
 
 // src/http-node.ts
 import { parentPort, isMainThread } from "worker_threads";
@@ -652,6 +663,26 @@ function wake2(sab) {
   Atomics.store(ctrl, WS_CTRL_SIGNAL, WS_SIGNAL_READY);
   Atomics.notify(ctrl, WS_CTRL_SIGNAL, 1);
 }
+
+// src/kv-node.ts
+function makeInMemoryKvForNode() {
+  const protocol = new KvProtocol();
+  return { protocol, imports: makeKvImports(protocol) };
+}
+
+// src/continuity-node.ts
+function makeContinuityBundleForNode(options) {
+  const fence = new FenceGuard(options.workloadId, options.generation);
+  const substrate = new SubstrateProtocol({ fence });
+  const kvProtocol = new ContinuityKvProtocol({ kv: options.kv });
+  return {
+    fence,
+    substrate,
+    kvProtocol,
+    substrateImports: makeSubstrateImports(substrate),
+    kvImports: makeContinuityKvImports(kvProtocol)
+  };
+}
 export {
   CTRL_BODY_LEN,
   CTRL_ERR_CODE,
@@ -662,6 +693,7 @@ export {
   CTRL_SIGNAL,
   CTRL_SLOTS,
   CTRL_STATUS,
+  ContinuityKvProtocol,
   DATA_OFFSET,
   DEFAULT_BUFFER_BYTES,
   ERR_INVALID_ARG,
@@ -671,9 +703,13 @@ export {
   ERR_TIMEOUT,
   ERR_TOO_LARGE,
   ERR_UNSUPPORTED,
+  FenceError,
+  FenceGuard,
+  KvProtocol,
   MIN_BUFFER_BYTES,
   SIGNAL_PENDING,
   SIGNAL_READY,
+  SubstrateProtocol,
   WS_CTRL_ERR_CODE,
   WS_CTRL_ERR_MSG_LEN,
   WS_CTRL_RESERVED_A,
@@ -710,6 +746,11 @@ export {
   encodeVoidSuccess,
   isHttpFetchRequestMessage,
   isWsRequestMessage,
+  makeContinuityBundleForNode,
+  makeContinuityKvImports2 as makeContinuityKvImports,
+  makeInMemoryKvForNode,
+  makeKvImports,
+  makeSubstrateImports,
   runHttpNodeMainHandler,
   runWebsocketNodeMainHandler,
   writeErrorInto,

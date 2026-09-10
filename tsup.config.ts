@@ -27,10 +27,20 @@ export default defineConfig({
   // with a non-JSPI HTTP path (KV, service bindings) and shouldn't be
   // forced to pull HTTP-JSPI code they aren't using; also flags the
   // Workers-specific documentation to bundlers targeting workerd.
+  //
+  // `./browser/continuity-only` subpath entry ships ONLY the continuity
+  // + KV surface a nested-component embedder needs. Kept separate from
+  // `./browser` because the full entry re-exports `ComponentLinker` and
+  // friends from `host-js.ts`, which transitively pulls in `caps.ts` →
+  // `@tegmentum/wasi-polyfill` static imports (roughly 700 KB of dead
+  // surface for embedders that only wire continuity + KV). Cutting the
+  // import chain here lets those embedders drop the entire wasi-polyfill
+  // tree from their bundle.
   entry: [
     'src/index.ts',
     'src/node.ts',
     'src/browser.ts',
+    'src/browser-continuity-only.ts',
     'src/jspi.ts',
     'src/workers-ws.ts',
   ],

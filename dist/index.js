@@ -9,17 +9,36 @@ import {
   StubKvNamespace,
   buildImportsFromCaps,
   configureHostJs,
+  getContinuityKvProtocol,
+  getContinuitySubstrateProtocol,
+  getHostKvProtocol,
   isAcceptedCap,
+  makeContinuityKvImports as makeContinuityKvImports2,
+  makeContinuitySubstrateImports,
   makeHostJsImports,
+  makeHostKvImports,
   makeHttpImports,
   makeTimersImports,
   makeWebsocketImports,
   makeWorkersStubImports,
+  setContinuityKvProtocol,
+  setContinuitySubstrateProtocol,
+  setHostKvProtocol,
   setHttpFetchImpl,
   setWebsocketConnectionCls,
   unwrapArgs,
   wrapResults
-} from "./chunk-BJCXT222.js";
+} from "./chunk-VYMKQ2FP.js";
+import {
+  ContinuityKvProtocol,
+  FenceError,
+  FenceGuard,
+  KvProtocol,
+  SubstrateProtocol,
+  makeContinuityKvImports,
+  makeKvImports,
+  makeSubstrateImports
+} from "./chunk-Y2F37U4L.js";
 
 // src/wasi-plumbing.ts
 import {
@@ -104,27 +123,184 @@ function camelCaseMembers(iface) {
   }
   return out;
 }
+
+// src/browser-fetch-async.ts
+function hasDuplexFetch() {
+  try {
+    return typeof Request !== "undefined" && "duplex" in Request.prototype;
+  } catch {
+    return false;
+  }
+}
+var METHOD_WIRE = {
+  get: "GET",
+  head: "HEAD",
+  post: "POST",
+  put: "PUT",
+  delete: "DELETE",
+  patch: "PATCH",
+  options: "OPTIONS",
+  connect: "CONNECT",
+  trace: "TRACE"
+};
+function methodToWire(m) {
+  if (m.kind === "other") return m.name.toUpperCase();
+  return METHOD_WIRE[m.kind];
+}
+function classifyError(err, url) {
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  if (err instanceof DOMException && (err.name === "AbortError" || err.name === "TimeoutError")) {
+    if (err.name === "TimeoutError" || lower.includes("timeout")) {
+      return { kind: "timeout" };
+    }
+    return { kind: "aborted" };
+  }
+  if (lower.includes("timeout") || lower.includes("timed out")) {
+    return { kind: "timeout" };
+  }
+  if (lower.includes("dns") || lower.includes("enotfound") || lower.includes("name not resolved")) {
+    let host = url;
+    try {
+      host = new URL(url).host;
+    } catch {
+    }
+    return { kind: "dns", host };
+  }
+  if (lower.includes("tls") || lower.includes("ssl") || lower.includes("certificate") || lower.includes("cert_")) {
+    return { kind: "tls", message: msg };
+  }
+  if (lower.includes("invalid url") || err instanceof TypeError && lower.includes("url")) {
+    return { kind: "invalid-url" };
+  }
+  return { kind: "network", message: msg };
+}
+async function fetchAsyncSend(req) {
+  try {
+    new URL(req.url);
+  } catch {
+    return { ok: false, error: { kind: "invalid-url" } };
+  }
+  const timeoutMs = req.timeoutNs !== void 0 ? Number(req.timeoutNs / 1000000n) : 3e4;
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new DOMException("timeout", "TimeoutError")),
+    timeoutMs
+  );
+  const headers = new Headers();
+  for (const h of req.headers) {
+    headers.append(h.name, h.value);
+  }
+  const method = methodToWire(req.method);
+  const wantsBody = method !== "GET" && method !== "HEAD";
+  const init = {
+    method,
+    headers,
+    signal: controller.signal
+  };
+  if (wantsBody) {
+    if (hasDuplexFetch()) {
+      init.body = req.body;
+      init.duplex = "half";
+    } else {
+      const chunks = [];
+      const reader = req.body.getReader();
+      try {
+        for (; ; ) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) chunks.push(value);
+        }
+      } catch (err) {
+        clearTimeout(timer);
+        return { ok: false, error: classifyError(err, req.url) };
+      }
+      let total = 0;
+      for (const c of chunks) total += c.byteLength;
+      const buf = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) {
+        buf.set(c, offset);
+        offset += c.byteLength;
+      }
+      init.body = buf;
+    }
+  } else {
+    try {
+      const reader = req.body.getReader();
+      while (true) {
+        const { done } = await reader.read();
+        if (done) break;
+      }
+    } catch {
+    }
+  }
+  let response;
+  try {
+    response = await globalThis.fetch(req.url, init);
+  } catch (err) {
+    clearTimeout(timer);
+    return { ok: false, error: classifyError(err, req.url) };
+  }
+  clearTimeout(timer);
+  const respHeaders = [];
+  response.headers.forEach((value, name) => {
+    respHeaders.push({ name, value });
+  });
+  const head = {
+    status: response.status,
+    headers: respHeaders
+  };
+  const body = response.body ?? emptyStream();
+  return { ok: true, head, body };
+}
+function emptyStream() {
+  return new ReadableStream({
+    start(controller) {
+      controller.close();
+    }
+  });
+}
 export {
   ACCEPTED_CAPS,
   Component,
   ComponentFunc,
   ComponentInstance,
   ComponentLinker,
+  ContinuityKvProtocol,
   DEFAULT_WASI_INTERFACES,
   Engine,
+  FenceError,
+  FenceGuard,
+  KvProtocol,
   Store,
   StubKvNamespace,
+  SubstrateProtocol,
   buildDefaultPolyfill,
   buildFreshWasi,
   buildImportsFromCaps,
   camelCaseMembers,
   configureHostJs,
+  fetchAsyncSend,
+  getContinuityKvProtocol,
+  getContinuitySubstrateProtocol,
+  getHostKvProtocol,
+  hasDuplexFetch,
   isAcceptedCap,
+  makeContinuityKvImports2 as makeContinuityKvImports,
+  makeContinuityKvImports as makeContinuityKvImportsBound,
+  makeContinuitySubstrateImports,
   makeHostJsImports,
+  makeHostKvImports,
   makeHttpImports,
+  makeKvImports,
+  makeSubstrateImports,
   makeTimersImports,
   makeWebsocketImports,
   makeWorkersStubImports,
+  setContinuityKvProtocol,
+  setContinuitySubstrateProtocol,
+  setHostKvProtocol,
   setHttpFetchImpl,
   setWebsocketConnectionCls,
   unwrapArgs,

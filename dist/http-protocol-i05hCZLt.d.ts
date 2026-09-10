@@ -1,4 +1,4 @@
-import { W as WasmosHostHttpRequest, a as WasmosHostHttpResponse } from './http-types-B3ypCV_8.js';
+import { W as WasmosHostHttpRequest, a as WasmosHostHttpResponse } from './host-js-7Iy_qwvO.js';
 
 /**
  * Wire format for the SharedArrayBuffer-based sync HTTP bridge.

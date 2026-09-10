@@ -63,3 +63,22 @@ export type {
   WasmosHostHttpResponse,
 } from './http-types.js'
 export type { WsFrame } from './websocket-protocol.js'
+
+// KV + continuity bindings — both interfaces are purely sync (no
+// async I/O), so JSPI wrapping is a no-op; still exported here for
+// consumers who compose the JSPI entry into a single import subpath.
+export { makeInMemoryKvForJspi } from './kv-jspi.js'
+export { makeContinuityBundleForJspi } from './continuity-jspi.js'
+export type * from './kv-types.js'
+export type * from './continuity-types.js'
+export {
+  ContinuityKvProtocol,
+  FenceError,
+  FenceGuard,
+  KvProtocol,
+  SubstrateProtocol,
+  makeContinuityKvImports,
+  makeKvImports,
+  makeSubstrateImports,
+  type FenceState,
+} from './host-js.js'

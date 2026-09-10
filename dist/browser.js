@@ -1,4 +1,8 @@
 import {
+  makeContinuityBundleForBrowser,
+  makeInMemoryKvForBrowser
+} from "./chunk-WM2OIMYQ.js";
+import {
   CTRL_BODY_LEN,
   CTRL_ERR_CODE,
   CTRL_ERR_MSG_LEN,
@@ -58,9 +62,19 @@ import {
   writeWsErrorInto
 } from "./chunk-LAT5ZY6A.js";
 import {
+  makeContinuityKvImports,
   setHttpFetchImpl,
   setWebsocketConnectionCls
-} from "./chunk-BJCXT222.js";
+} from "./chunk-VYMKQ2FP.js";
+import {
+  ContinuityKvProtocol,
+  FenceError,
+  FenceGuard,
+  KvProtocol,
+  SubstrateProtocol,
+  makeKvImports,
+  makeSubstrateImports
+} from "./chunk-Y2F37U4L.js";
 
 // src/http-browser.ts
 function enableHttpForBrowserWorker(options) {
@@ -698,6 +712,7 @@ export {
   CTRL_SIGNAL,
   CTRL_SLOTS,
   CTRL_STATUS,
+  ContinuityKvProtocol,
   DATA_OFFSET,
   DEFAULT_BUFFER_BYTES,
   ERR_INVALID_ARG,
@@ -707,9 +722,13 @@ export {
   ERR_TIMEOUT,
   ERR_TOO_LARGE,
   ERR_UNSUPPORTED,
+  FenceError,
+  FenceGuard,
+  KvProtocol,
   MIN_BUFFER_BYTES,
   SIGNAL_PENDING,
   SIGNAL_READY,
+  SubstrateProtocol,
   WS_CTRL_ERR_CODE,
   WS_CTRL_ERR_MSG_LEN,
   WS_CTRL_RESERVED_A,
@@ -746,6 +765,11 @@ export {
   encodeVoidSuccess,
   isHttpFetchRequestMessage,
   isWsRequestMessage,
+  makeContinuityBundleForBrowser,
+  makeContinuityKvImports,
+  makeInMemoryKvForBrowser,
+  makeKvImports,
+  makeSubstrateImports,
   runHttpBrowserFetchWorker,
   runWebsocketBrowserWorker,
   writeErrorInto,
