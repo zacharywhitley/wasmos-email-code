@@ -2088,6 +2088,7 @@ function installShutdownOnBundle(bundle) {
     "streamIsClosed",
     "streamNewPairHost",
     "streamWriteHostBytes",
+    "streamWriteHostItems",
     "streamCloseWriterHost",
   ];
   for (const name of guardedMethods) {
@@ -3195,6 +3196,49 @@ class RuntimeGuestDriver {
       return accepted >>> 0;
     } finally {
       if (bytesPtr !== 0) this.free(bytesPtr, bytes.length);
+      this.free(errPtr, 16);
+    }
+  }
+
+  /**
+   * Drive `wasmcm_stream_write_host_items` — push a batch of typed
+   * ComponentValues (encoded as a value-frame via
+   * `@tegmentum/wasmos-host-js`'s tagged-wire codec) onto a
+   * host-produced stream. Generalises `streamWriteHostBytes` — bytes
+   * work for `stream<u8>` but `stream<frame>` (e.g. websocket-async's
+   * frame stream) needs typed variant items.
+   *
+   * @param {number} instanceHandle
+   * @param {number} writerHandle
+   * @param {Uint8Array} frameBytes  wire-encoded `[u32 total | u32 count | value*]`
+   * @returns {number} items accepted
+   */
+  streamWriteHostItems(instanceHandle, writerHandle, frameBytes) {
+    if (typeof this.ex.wasmcm_stream_write_host_items !== "function") {
+      throw new Error(
+        "RuntimeGuestDriver: missing wasmcm_stream_write_host_items export."
+      );
+    }
+    const errPtr = this.alloc(16, 4);
+    let framePtr = 0;
+    try {
+      new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      if (frameBytes.length > 0) {
+        framePtr = this.alloc(frameBytes.length, 1);
+        const mem = new Uint8Array(this.mem.memory.buffer);
+        mem.set(frameBytes, framePtr);
+      }
+      const accepted = this.ex.wasmcm_stream_write_host_items(
+        instanceHandle >>> 0,
+        writerHandle >>> 0,
+        framePtr >>> 0,
+        frameBytes.length >>> 0,
+        errPtr >>> 0
+      );
+      this.#checkErr(errPtr, "wasmcm_stream_write_host_items");
+      return accepted >>> 0;
+    } finally {
+      if (framePtr !== 0) this.free(framePtr, frameBytes.length);
       this.free(errPtr, 16);
     }
   }
