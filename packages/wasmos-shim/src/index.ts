@@ -13,7 +13,12 @@
  * sequence.
  */
 
-export { parseDigest, verifyDigest } from "./digest.js";
+export {
+  parseDigest,
+  verifyDigest,
+  computeDigest,
+  computeDigestHex,
+} from "./digest.js";
 export type { Digest, DigestAlgo } from "./digest.js";
 
 export { detectFeatures } from "./feature-detect.js";

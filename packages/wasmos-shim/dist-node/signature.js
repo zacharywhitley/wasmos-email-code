@@ -1,0 +1,169 @@
+/**
+ * D2 signature envelope verification, symmetric with the Rust
+ * `wasmos-manifest-codec::signature` module. RFC 7797 detached JWS
+ * with unencoded payload, RFC 8037 EdDSA (Ed25519).
+ *
+ * Envelope shape on the wire (`wasmos.manifest.json.sig`):
+ *
+ * ```json
+ * {
+ *   "protected": "<base64url of protected header JSON>",
+ *   "signature": "<base64url of Ed25519 signature>"
+ * }
+ * ```
+ *
+ * Protected header:
+ *
+ * ```json
+ * {
+ *   "alg":  "EdDSA",
+ *   "kid":  "<key id>",
+ *   "b64":  false,
+ *   "crit": ["b64"]
+ * }
+ * ```
+ *
+ * Signing input the verifier reconstructs:
+ *
+ * ```text
+ * ASCII(envelope.protected) || 0x2E || manifest_bytes
+ * ```
+ *
+ * Uses the platform SubtleCrypto Ed25519 implementation. Available
+ * in Node ≥ 18.17, Chrome ≥ 133, Safari ≥ 17, Firefox ≥ 129.
+ * Environments without it throw `runtime-unavailable` with an
+ * actionable message.
+ *
+ * ## Cross-language test vectors
+ *
+ * Verified against `tests/conformance/manifest-signing.json` at the
+ * workspace root — a byte-for-byte shared fixture the Rust codec
+ * emits and both `wasmos-manifest-codec::signature::tests` and
+ * `packages/wasmos-shim/src/signature.test.ts` iterate. See
+ * `tests/conformance/README.md` for the case shape, taxonomy, and
+ * regeneration recipe. Do not pin vectors here — the shared file
+ * wins on any drift.
+ */
+import { ShimError } from "./errors.js";
+/**
+ * Ed25519 public keys the verifier accepts, keyed by `kid`. Callers
+ * supply raw 32-byte keys; the module imports each via SubtleCrypto
+ * on demand. Rotation happens by re-instantiating the trust root
+ * with the new key set.
+ */
+export class TrustRoot {
+    #rawKeys = new Map();
+    #importCache = new Map();
+    /**
+     * Register a raw 32-byte Ed25519 public key under `kid`.
+     */
+    insert(kid, publicKey) {
+        if (publicKey.length !== 32) {
+            throw new ShimError("configuration-invalid", `Ed25519 public key must be 32 bytes; got ${publicKey.length}`);
+        }
+        this.#rawKeys.set(kid, new Uint8Array(publicKey));
+        this.#importCache.delete(kid);
+        return this;
+    }
+    has(kid) {
+        return this.#rawKeys.has(kid);
+    }
+    get size() {
+        return this.#rawKeys.size;
+    }
+    /** Internal: import (and cache) the SubtleCrypto CryptoKey for `kid`. */
+    async _importKey(kid) {
+        let cached = this.#importCache.get(kid);
+        if (cached)
+            return cached;
+        const raw = this.#rawKeys.get(kid);
+        if (!raw) {
+            throw new ShimError("policy-denied", `unknown key id \`${kid}\` — not in trust root`);
+        }
+        cached = crypto.subtle.importKey("raw", raw, { name: "Ed25519" }, false, ["verify"]);
+        this.#importCache.set(kid, cached);
+        return cached;
+    }
+}
+function base64UrlDecode(input) {
+    // Convert base64url to base64.
+    const b64 = input.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = b64.length % 4;
+    const padded = pad === 0 ? b64 : b64 + "=".repeat(4 - pad);
+    const binary = atob(padded);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+        out[i] = binary.charCodeAt(i);
+    }
+    return out;
+}
+function bytesConcat(a, sep, b) {
+    const out = new Uint8Array(a.length + 1 + b.length);
+    out.set(a, 0);
+    out[a.length] = sep;
+    out.set(b, a.length + 1);
+    return out;
+}
+/**
+ * Verify `envelope` was produced by the private key matching some
+ * `kid` in `trustRoot` over `manifestBytes`. Returns the `kid` the
+ * signature verified against.
+ *
+ * @throws {@link ShimError} on any failure. The tag reflects the
+ *   failure class per the bootstrap.wit error taxonomy:
+ *
+ *   - `configuration-invalid` — envelope shape, header shape,
+ *     unsupported alg, `b64`/`crit` violation, malformed base64
+ *   - `policy-denied` — signature does not verify OR unknown kid
+ *   - `runtime-unavailable` — SubtleCrypto Ed25519 unavailable
+ */
+export async function verifyManifestSignature(envelope, manifestBytes, trustRoot) {
+    if (typeof crypto === "undefined" || !crypto.subtle) {
+        throw new ShimError("runtime-unavailable", "crypto.subtle unavailable; cannot verify Ed25519 signatures");
+    }
+    if (typeof envelope?.protected !== "string" || typeof envelope?.signature !== "string") {
+        throw new ShimError("configuration-invalid", "envelope must have `protected` and `signature` string fields");
+    }
+    let header;
+    try {
+        const headerBytes = base64UrlDecode(envelope.protected);
+        header = JSON.parse(new TextDecoder("utf-8").decode(headerBytes));
+    }
+    catch (err) {
+        throw new ShimError("configuration-invalid", `protected header decode failed: ${err.message}`);
+    }
+    if (header.alg !== "EdDSA") {
+        throw new ShimError("configuration-invalid", `unsupported alg \`${header.alg}\`; only \`EdDSA\` supported at D2`);
+    }
+    if (header.b64 !== false) {
+        throw new ShimError("configuration-invalid", `protected header MUST set \`b64:false\` (RFC 7797); got ${header.b64}`);
+    }
+    if (!header.crit || !header.crit.includes("b64")) {
+        throw new ShimError("configuration-invalid", `protected header MUST include \`b64\` in \`crit\` (RFC 7797); got ${JSON.stringify(header.crit)}`);
+    }
+    if (typeof header.kid !== "string" || header.kid.length === 0) {
+        throw new ShimError("configuration-invalid", "protected header `kid` must be a non-empty string");
+    }
+    if (!trustRoot.has(header.kid)) {
+        throw new ShimError("policy-denied", `unknown key id \`${header.kid}\` — not in trust root`);
+    }
+    let sigBytes;
+    try {
+        sigBytes = base64UrlDecode(envelope.signature);
+    }
+    catch (err) {
+        throw new ShimError("configuration-invalid", `signature base64url decode failed: ${err.message}`);
+    }
+    if (sigBytes.length !== 64) {
+        throw new ShimError("configuration-invalid", `Ed25519 signature must be 64 bytes; got ${sigBytes.length}`);
+    }
+    const protectedBytes = new TextEncoder().encode(envelope.protected);
+    const signingInput = bytesConcat(protectedBytes, 0x2e /* '.' */, manifestBytes);
+    const key = await trustRoot._importKey(header.kid);
+    const ok = await crypto.subtle.verify({ name: "Ed25519" }, key, sigBytes, signingInput);
+    if (!ok) {
+        throw new ShimError("policy-denied", `signature does not verify against public key for kid \`${header.kid}\``);
+    }
+    return header.kid;
+}
+//# sourceMappingURL=signature.js.map

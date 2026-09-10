@@ -5,24 +5,57 @@
   "type": "module",
   "description": "Phase D1 (adopt side) of the WasmOS delivery layer (ADR-0017). Small JS entry point that feature-detects the host, fetches the runtime manifest, and satisfies the wasmos:bootstrap-host/artifact-source imports wasmos-init needs during boot. Delivered as a single content-addressed file; the only runtime dependency is @noble/hashes for the pure-JS blake3 verifier (bundled inline).",
   "license": "MIT OR Apache-2.0",
-  "main": "src/index.ts",
-  "types": "src/index.ts",
+  "main": "./dist-node/index.js",
+  "types": "./dist-node/index.d.ts",
+  "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts",
-    "./digest": "./src/digest.ts",
-    "./artifact-source": "./src/artifact-source.ts",
-    "./feature-detect": "./src/feature-detect.ts",
-    "./manifest": "./src/manifest.ts",
-    "./signature": "./src/signature.ts",
-    "./resolve": "./src/resolve.ts",
-    "./register-sw": "./src/register-sw.ts",
-    "./sw": "./src/sw.ts",
-    "./snapshot-cache": "./src/snapshot-cache.ts",
-    "./errors": "./src/errors.ts"
+    ".": {
+      "types": "./dist-node/index.d.ts",
+      "default": "./dist-node/index.js"
+    },
+    "./digest": {
+      "types": "./dist-node/digest.d.ts",
+      "default": "./dist-node/digest.js"
+    },
+    "./artifact-source": {
+      "types": "./dist-node/artifact-source.d.ts",
+      "default": "./dist-node/artifact-source.js"
+    },
+    "./feature-detect": {
+      "types": "./dist-node/feature-detect.d.ts",
+      "default": "./dist-node/feature-detect.js"
+    },
+    "./manifest": {
+      "types": "./dist-node/manifest.d.ts",
+      "default": "./dist-node/manifest.js"
+    },
+    "./signature": {
+      "types": "./dist-node/signature.d.ts",
+      "default": "./dist-node/signature.js"
+    },
+    "./resolve": {
+      "types": "./dist-node/resolve.d.ts",
+      "default": "./dist-node/resolve.js"
+    },
+    "./snapshot-cache": {
+      "types": "./dist-node/snapshot-cache.d.ts",
+      "default": "./dist-node/snapshot-cache.js"
+    },
+    "./errors": {
+      "types": "./dist-node/errors.d.ts",
+      "default": "./dist-node/errors.js"
+    }
   },
+  "files": [
+    "dist-node",
+    "dist",
+    "src"
+  ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "node build.mjs",
+    "build:node": "tsc -p tsconfig.build.json",
+    "build": "node build.mjs && tsc -p tsconfig.build.json",
+    "prepare": "tsc -p tsconfig.build.json",
     "test": "vitest run"
   },
   "dependencies": {

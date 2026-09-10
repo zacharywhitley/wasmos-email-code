@@ -144,3 +144,44 @@ export async function verifyDigest(
     );
   }
 }
+
+/**
+ * Compute a fresh digest of `content` using the given algorithm.
+ * Convenience for callers that need to build a `Digest` from raw
+ * bytes without first parsing a wire string — e.g. HuggingFace's
+ * non-LFS files where the `oid` is a git-blob SHA (not a content
+ * hash), so cognition hashes the bytes locally to get the real
+ * sha256 for the manifest.
+ *
+ * Both algorithms are supported: `sha256` via `crypto.subtle` (all
+ * modern JS runtimes), `blake3` via `@noble/hashes` (pure JS).
+ * Returns a `Digest` with the wire form
+ * `"<algo>:<lowercase-hex>"` — the same shape `parseDigest` accepts.
+ */
+export async function computeDigest(
+  algo: DigestAlgo,
+  content: ArrayBuffer | Uint8Array,
+): Promise<Digest> {
+  const bytes = await computeHash(algo, content);
+  const hex = hexEncode(bytes);
+  return {
+    algo,
+    bytes,
+    wire: `${algo}:${hex}`,
+  };
+}
+
+/**
+ * Compute the hex digest of `content` for the given algorithm.
+ * Convenience for callers that only need the hex string (e.g. to
+ * key an OPFS cache entry by content sha256), not the full
+ * `Digest` object.  For interop with a known digest use
+ * {@link verifyDigest}; for building a Digest use
+ * {@link computeDigest}.
+ */
+export async function computeDigestHex(
+  algo: DigestAlgo,
+  content: ArrayBuffer | Uint8Array,
+): Promise<string> {
+  return hexEncode(await computeHash(algo, content));
+}
