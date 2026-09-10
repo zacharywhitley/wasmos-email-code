@@ -174,11 +174,27 @@ describe('makeWebsocketAsyncTaggedWireRouter — funcIdx 2 (close-info)', () => 
   })
 })
 
-describe('makeWebsocketAsyncTaggedWireRouter — funcIdx 3/4 (stubs)', () => {
-  test('inbound returns TAG_STREAM(0) (stub)', () => {
+describe('makeWebsocketAsyncTaggedWireRouter — funcIdx 3/4 (streams)', () => {
+  test('inbound without streamContext returns TAG_STREAM(0)', () => {
     const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const frame = router(3, ownHandleFrame(1))
     expect(decodeFrame(frame)[0]).toEqual({ kind: 'stream', handle: 0 })
+  })
+  test('inbound with streamContext allocates a pair (writer immediately closed)', () => {
+    let closed: number | undefined
+    const streams = {
+      newPair: () => ({ writerHandle: 7, readerHandle: 6 }),
+      writeBytes: () => {},
+      closeWriter: (h: number) => {
+        closed = h
+      },
+    }
+    const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP, streams })
+    const frame = router(3, ownHandleFrame(1))
+    expect(decodeFrame(frame)[0]).toEqual({ kind: 'stream', handle: 6 })
+    // Writer end must be closed immediately — frame-typed pushes
+    // aren't supported yet, so the guest sees an empty stream.
+    expect(closed).toBe(7)
   })
   test('outbound returns TAG_STREAM(0) (stub)', () => {
     const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })

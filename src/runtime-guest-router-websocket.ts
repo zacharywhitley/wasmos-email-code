@@ -66,9 +66,34 @@ export type WebsocketAsyncMethod =
   | '[method]connection.outbound'
   | '[resource-drop]connection'
 
+/**
+ * Runtime-guest stream primitives — see `runtime-guest-router-fetch.ts`
+ * for the same interface's documentation.
+ *
+ * **Note.** websocket-async's inbound/outbound streams carry `frame`
+ * (a text/binary variant), not `u8`. The current
+ * `wasmcm_stream_write_host_bytes` export only pushes `U8`
+ * `ComponentValue` items, so the router uses `WebsocketStreamContext` here
+ * only to allocate the pair — the writer is closed immediately,
+ * yielding an empty inbound stream. Real frame pushing needs a new
+ * `wasmcm_stream_write_host_frames` (typed-variant push) in wasm-cm.
+ * Tracked as the next arc after the fetch inbound wiring.
+ */
+export interface WebsocketStreamContext {
+  newPair(): { writerHandle: number; readerHandle: number }
+  writeBytes(writerHandle: number, bytes: Uint8Array): void
+  closeWriter(writerHandle: number): void
+}
+
 export interface WebsocketAsyncRouterConfig {
   /** See runtime-guest-router-fetch.ts §"funcIdx mapping" for how to discover. */
   funcIdxMap: Record<number, WebsocketAsyncMethod>
+  /**
+   * Optional bridge to runtime-guest streams. Allocates the pair for
+   * inbound(); frame-typed writes not yet supported (see interface
+   * doc for the limitation).
+   */
+  streams?: WebsocketStreamContext
 }
 
 export interface WebsocketAsyncTaggedWireRouter {
@@ -150,6 +175,7 @@ export function makeWebsocketAsyncTaggedWireRouter(
   const conns = new Map<number, ConnState>()
   let nextHandle = 1
   const map = config.funcIdxMap
+  const streams = config.streams
 
   const router = ((funcIdx: number, args: Uint8Array): Uint8Array => {
     const method = map[funcIdx]
@@ -207,7 +233,16 @@ export function makeWebsocketAsyncTaggedWireRouter(
           { kind: 'option', payload: encodeCloseInfo(info.code, info.reason) },
         ])
       }
-      case '[method]connection.inbound':
+      case '[method]connection.inbound': {
+        if (!streams) return encodeFrame([{ kind: 'stream', handle: 0 }])
+        // Allocate a pair, close the writer immediately — the guest
+        // sees an empty inbound stream. Real frame-typed pushes need
+        // an additional wasm-cm export beyond what's currently
+        // available. See WebsocketStreamContext docs for the tracked follow-up.
+        const { writerHandle, readerHandle } = streams.newPair()
+        streams.closeWriter(writerHandle)
+        return encodeFrame([{ kind: 'stream', handle: readerHandle }])
+      }
       case '[method]connection.outbound': {
         return encodeFrame([{ kind: 'stream', handle: 0 }])
       }
