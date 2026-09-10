@@ -49,6 +49,24 @@ mod component {
             // on the wire, closing the round-trip.
             42
         }
+
+        /// Extended sibling — additionally invokes `.head()` on the
+        /// in-flight and returns the response status if the head
+        /// resolved, or 999 if `head()` returned none. Exercises the
+        /// `[method]in-flight.head` wire path end-to-end.
+        fn probe_head() -> u32 {
+            let req = RequestHead {
+                method: Method::Get,
+                url: "https://example.test/probe-head".to_string(),
+                headers: vec![],
+                timeout_ns: None,
+            };
+            let in_flight = send_open(&req);
+            match in_flight.head() {
+                Some(head) => head.status as u32,
+                None => 999,
+            }
+        }
     }
 
     export!(Component);

@@ -18,4 +18,11 @@ world fetch-async-guest {
     /// in-flight handle. Returns 42 to signal the export was
     /// callable end-to-end.
     export probe: func() -> u32;
+
+    /// Sibling of `probe` — additionally calls `.head()` on the
+    /// in-flight and returns the status code from the response head
+    /// if available. Returns 999 if `head()` returned none.
+    /// Exercises the router's `[method]in-flight.head` path
+    /// end-to-end from real cargo-built guest through the wire.
+    export probe-head: func() -> u32;
 }
