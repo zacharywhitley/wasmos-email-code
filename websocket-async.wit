@@ -78,10 +78,12 @@ interface websocket-async {
         network(string),
     }
 
-    /// A live WebSocket connection.
+    /// A live WebSocket connection. The two frame streams are
+    /// exposed as method returns so they stay outside aggregate
+    /// positions.
     ///
     /// - `outbound` — writer for frames going TO the server. The
-    ///   caller writes; the host flushes over the socket. Dropping
+    ///   caller writes; the host flushes over the socket. Closing
     ///   the writer triggers a graceful close with code 1000.
     /// - `inbound` — reader for frames coming FROM the server.
     ///   Yields until the server closes; `close-info` is available
@@ -92,6 +94,15 @@ interface websocket-async {
     /// Consumers using `wit_bindgen::spawn_local` on the guest side
     /// can drive both halves concurrently.
     resource connection {
+        /// The outbound frame stream — text or binary frames the
+        /// caller writes to send to the server.
+        outbound: func() -> stream<frame>;
+
+        /// The inbound frame stream — text or binary frames the
+        /// server sent. Closes when the server closes the socket
+        /// (graceful or error) — check `close-info` afterwards.
+        inbound: func() -> stream<frame>;
+
         /// Close the connection with a caller-supplied code + reason.
         /// If omitted (defaults 1000/""), same as dropping the
         /// resource — but with the explicit call the caller can
@@ -103,24 +114,27 @@ interface websocket-async {
         close-info: func() -> option<close-info>;
     }
 
-    /// Open a WebSocket to `url`. Returns the duplex stream pair
-    /// plus the resource handle that owns close-state.
+    /// Open a WebSocket to `url`. Returns a `connection` resource
+    /// whose method surface exposes the duplex frame streams and
+    /// the completion state.
     ///
-    /// Sync-shaped WIT signature (returning `result<...>` rather
-    /// than `async func`) — same wit-bindgen/wasm-tools
+    /// Streams live on the resource's method surface (not inside a
+    /// tuple return) so wit-js-bindgen 0.0.1 accepts the shape —
+    /// its Phase D "streams inside aggregates" support isn't there
+    /// yet.
+    ///
+    /// Sync-shaped WIT signature (returning a resource rather than
+    /// `async func`) — same wit-bindgen/wasm-tools
     /// convergence-blocker rationale as
     /// `wasmos:runtime/component-model.instance.invoke-async` and
-    /// `browser:fetch-async::send`. Host-side JSPI can suspend
+    /// `browser:fetch-async::send-open`. Host-side JSPI can suspend
     /// inside the impl during the handshake.
     connect:
         func(
             url: string,
             subprotocols: subprotocols,
             headers: list<header>,
-        ) -> result<
-            tuple<connection, stream<frame>, stream<frame>>,
-            connect-error
-        >;
+        ) -> result<connection, connect-error>;
 }
 
 world websocket-async-host {

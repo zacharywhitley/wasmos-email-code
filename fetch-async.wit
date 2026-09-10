@@ -87,32 +87,59 @@ interface fetch-async {
         unsupported(string),
     }
 
-    /// A streaming HTTP request. `body` is a `stream<u8>` — the host
-    /// pulls chunks as the outbound wire consumes them. Pass an
-    /// empty stream (close immediately after construction) for
-    /// GET/HEAD.
-    record request {
+    /// Request metadata (no body). The body flows through the
+    /// `outbound` resource returned from `send-open`.
+    ///
+    /// Split from a single "streaming request" record so
+    /// `stream<u8>` never appears inside an aggregate position —
+    /// wit-js-bindgen 0.0.1 rejects streams inside record/tuple/
+    /// variant/option/result/list (Phase D deferred).
+    record request-head {
         method: method,
         url: string,
         headers: list<header>,
-        body: stream<u8>,
         /// Timeout in nanoseconds. `none` = host default (typically
         /// 30 s for Fetch API implementations).
         timeout-ns: option<u64>,
     }
 
-    /// Streaming send. Returns response head + response body stream
-    /// as soon as headers land; the body streams lazily until the
-    /// host closes it (EOF) or the caller drops the stream reader.
+    /// In-flight fetch. `send-open` returns this immediately so
+    /// callers can attach `outbound` and `inbound` streams before
+    /// the transfer starts. `head` populates once the response
+    /// headers land — polling it is the "await headers" gate.
+    resource in-flight {
+        /// The outbound request body — write bytes here after
+        /// `send-open` returns. Close (drop the writer) to signal
+        /// end-of-body. GET/HEAD hosts drain and discard.
+        outbound: func() -> stream<u8>;
+
+        /// The inbound response body — read after `head` returns
+        /// `some`. Yields chunks lazily until the host closes it.
+        inbound: func() -> stream<u8>;
+
+        /// Response head, populated once the server's headers land.
+        /// `none` until then. Errors surface via `error`.
+        head: func() -> option<response-head>;
+
+        /// If the transfer failed (network, DNS, TLS, aborted, …)
+        /// this returns `some(fetch-error)`. `none` while the
+        /// transfer is in flight OR after a successful completion.
+        error: func() -> option<fetch-error>;
+    }
+
+    /// Open a streaming HTTP transfer. Returns immediately with an
+    /// `in-flight` resource carrying the outbound + inbound
+    /// streams and the response-head poll surface.
     ///
-    /// Sync-shaped WIT signature (returning `result<tuple<...>,
-    /// fetch-error>` rather than an `async func`) — same rationale
-    /// as `wasmos:runtime/component-model.instance.invoke-async`:
+    /// Sync-shaped WIT signature (returning a resource + inspection
+    /// funcs rather than `async func`) — same rationale as
+    /// `wasmos:runtime/component-model.instance.invoke-async`:
     /// wit-bindgen 0.41's `async func` encoding trips wasm-tools
     /// validation until upstream converges on a canonical-ABI-legal
     /// naming scheme. Host-side JSPI can still suspend inside the
-    /// impl.
-    send: func(req: request) -> result<tuple<response-head, stream<u8>>, fetch-error>;
+    /// impl. Streams are kept OUTSIDE aggregate return types so
+    /// wit-js-bindgen 0.0.1 accepts the shape.
+    send-open: func(req: request-head) -> in-flight;
 }
 
 world fetch-async-host {
