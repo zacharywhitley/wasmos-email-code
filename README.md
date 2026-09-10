@@ -486,6 +486,33 @@ methods (`pushOutboundByte`, `closeOutbound`, `pushOutboundFrame`,
 guest-side write half of `stream<u8>` / `stream<frame>`; consuming
 JS code only needs the factory.
 
+### End-to-end through the runtime-guest scaffold
+
+For a component whose imports are the runtime-guest's own protocol
+(as produced by `wasm-tools component new` on a wit-bindgen 0.60
+guest), the scaffold's tagged-wire host-provider path is the wiring
+target. Reference tests in this repo drive that path end-to-end:
+
+- [`test/fetch-async-runtime-guest-instantiate.test.ts`](test/fetch-async-runtime-guest-instantiate.test.ts)
+  loads [`wasmos/examples/guest-demo-fetch-async`](https://github.com/tegmentum/wasmos/tree/main/examples/guest-demo-fetch-async)
+  through `bootRuntimeGuest` → `parseComponent` →
+  `registerHostProvider("browser:fetch-async/…", 6)` →
+  `driver.registerRouter(handle, (funcIdx, args) => …)` →
+  `instantiateWithImports` → `callExport("probe")` → verifies the
+  return frame decodes to `TAG_U32(42)`.
+- [`test/websocket-async-runtime-guest-instantiate.test.ts`](test/websocket-async-runtime-guest-instantiate.test.ts)
+  does the same for `browser:websocket-async` with the
+  [`wasmos/examples/guest-demo-websocket-async`](https://github.com/tegmentum/wasmos/tree/main/examples/guest-demo-websocket-async)
+  fixture, exercising the `result<connection, connect-error>` +
+  `TAG_OWN` return frame.
+
+The router bodies in those tests are stubs — they return
+canned `TAG_OWN` handles rather than driving the wire adapter's
+`fetchAsyncSend` / `websocketConnect` reference impl. Wiring the
+tagged-wire router to actually decode the incoming record/variant
+frames + invoke the JS-side impl + service the resource methods is
+the natural "close the last mile" step for a real HTTP round-trip.
+
 ## Development
 
 ```bash
