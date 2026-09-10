@@ -18,7 +18,8 @@ interface StubWS {
   onmessage: ((ev: { data: unknown }) => void) | null
   onerror: ((ev: unknown) => void) | null
   onclose: ((ev: { code: number; reason: string }) => void) | null
-  send(_: string | ArrayBuffer | Uint8Array): void
+  sent: Array<string | Uint8Array>
+  send(data: string | ArrayBuffer | Uint8Array): void
   close(code?: number, reason?: string): void
   simulateOpen(): void
   simulateMessage(data: unknown): void
@@ -46,7 +47,12 @@ function stubWebSocket(opts: { autoOpen?: boolean } = {}): {
       last = this
       if (opts.autoOpen) queueMicrotask(() => this.simulateOpen())
     }
-    send(): void {}
+    sent: Array<string | Uint8Array> = []
+    send(data: string | ArrayBuffer | Uint8Array): void {
+      if (typeof data === 'string') this.sent.push(data)
+      else if (data instanceof Uint8Array) this.sent.push(new Uint8Array(data))
+      else this.sent.push(new Uint8Array(data))
+    }
     close(code?: number, reason?: string): void {
       const c = code ?? 1000
       const r = reason ?? ''
@@ -218,6 +224,75 @@ describe('makeWebsocketAsyncTaggedWireRouter — funcIdx 3/4 (streams)', () => {
     const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP })
     const frame = router(4, ownHandleFrame(1))
     expect(decodeFrame(frame)[0]).toEqual({ kind: 'stream', handle: 0 })
+  })
+
+  test('outbound with streamContext + read-primitives forwards frames to WebsocketConnection.outbound', async () => {
+    const stub = stubWebSocket({ autoOpen: true })
+    ;(globalThis as { WebSocket?: unknown }).WebSocket = stub.Ctor
+
+    // In-memory ring buffer standing in for the runtime-guest stream.
+    // Items are wire-encoded Values pushed via writeItems.
+    const buffer: import('../src/tagged-wire-codec.js').Value[] = []
+    let writerClosed = false
+    const codec = await import('../src/tagged-wire-codec.js')
+    const streams = {
+      newPair: () => ({ writerHandle: 100, readerHandle: 101 }),
+      writeItems: (_h: number, frameBytes: Uint8Array) => {
+        const items = codec.decodeFrame(frameBytes)
+        buffer.push(...items)
+      },
+      closeWriter: () => {
+        writerClosed = true
+      },
+      readItemsFrame: (_r: number, max: number) => {
+        const take = Math.min(max, buffer.length)
+        const items = buffer.splice(0, take)
+        return codec.encodeFrame(items)
+      },
+      isClosed: () => writerClosed && buffer.length === 0,
+    }
+
+    const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP, streams })
+    router(0, connectArgsFrame('wss://example.test/'))
+    await router.awaitAll()
+    await new Promise((r) => queueMicrotask(() => r(undefined)))
+
+    // outbound: kicks off the pump that reads from reader → forwards to WebsocketConnection.outbound.
+    router(4, ownHandleFrame(1))
+
+    // Simulate the guest calling stream.write on the writer:
+    // encode one text frame + one binary frame + close.
+    const frame1: import('../src/tagged-wire-codec.js').Value = {
+      kind: 'variant',
+      caseIndex: 0,
+      caseName: 'text',
+      payload: { kind: 'string', val: 'hello' },
+    }
+    const frame2: import('../src/tagged-wire-codec.js').Value = {
+      kind: 'variant',
+      caseIndex: 1,
+      caseName: 'binary',
+      payload: {
+        kind: 'list',
+        items: [
+          { kind: 'u8', val: 0x01 },
+          { kind: 'u8', val: 0x02 },
+        ],
+      },
+    }
+    streams.writeItems(100, codec.encodeFrame([frame1]))
+    streams.writeItems(100, codec.encodeFrame([frame2]))
+    streams.closeWriter(100)
+
+    await router.awaitAll()
+
+    // Frames should have reached WebsocketConnection.outbound, which
+    // in this stub means WebSocket.send() was called.
+    const sent = stub.last()!.sent
+    expect(sent.length).toBeGreaterThanOrEqual(2)
+    expect(sent[0]).toBe('hello')
+    expect(sent[1]).toBeInstanceOf(Uint8Array)
+    expect(Array.from(sent[1] as Uint8Array)).toEqual([0x01, 0x02])
   })
 
   test('outbound with streamContext returns writer handle + exposes reader', () => {

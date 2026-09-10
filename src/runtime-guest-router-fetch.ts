@@ -110,6 +110,19 @@ export interface StreamContext {
   newPair(): { writerHandle: number; readerHandle: number }
   writeBytes(writerHandle: number, bytes: Uint8Array): void
   closeWriter(writerHandle: number): void
+  /**
+   * Read up to `max` items off the reader end. Returns a wire-encoded
+   * value frame (`[u32 total | u32 count | value*]`). An empty frame
+   * (`count = 0`) means "no items right now, but writer still open" —
+   * callers combine with `isClosed` to detect end-of-stream.
+   *
+   * Optional — omit if the caller only produces streams (fetch
+   * inbound direction). Required for the fetch-outbound-body reshape
+   * that feeds guest-written bytes into fetchAsyncSend's request body.
+   */
+  readItemsFrame?(readerHandle: number, max: number): Uint8Array
+  /** Optional — required for the outbound-body reshape. */
+  isClosed?(readerHandle: number): boolean
 }
 
 export interface FetchAsyncRouterConfig {
@@ -289,16 +302,65 @@ export function makeFetchAsyncTaggedWireRouter(
       case 'send-open': {
         const values = decodeFrame(args)
         if (values.length !== 1) throw new Error(`send-open: expected 1 arg, got ${values.length}`)
-        const req = decodeRequestHead(values[0]!)
-        const promise = fetchAsyncSend(req)
+        const reqBase = decodeRequestHead(values[0]!)
         const handle = nextHandle++
         const state: InFlightState = {
-          promise,
+          promise: undefined as unknown as Promise<FetchResult>,
           settled: false,
           result: undefined,
           outboundReaderHandle: undefined,
           outboundWriterHandle: undefined,
         }
+
+        // For methods that carry a body AND when the caller supplied a
+        // stream context with read primitives, pre-allocate the
+        // outbound pair now and back the request body with a
+        // ReadableStream reading from it. The guest's later
+        // outbound() call returns the same writer handle.
+        let req = reqBase
+        const wantsBody =
+          reqBase.method.kind !== 'get' && reqBase.method.kind !== 'head'
+        if (
+          wantsBody &&
+          streams &&
+          typeof streams.readItemsFrame === 'function' &&
+          typeof streams.isClosed === 'function'
+        ) {
+          const pair = streams.newPair()
+          state.outboundWriterHandle = pair.writerHandle
+          state.outboundReaderHandle = pair.readerHandle
+          const reader = pair.readerHandle
+          const readItemsFrame = streams.readItemsFrame
+          const isClosed = streams.isClosed
+          const body = new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              for (;;) {
+                const frame = readItemsFrame(reader, 4096)
+                const items = decodeFrame(frame)
+                if (items.length > 0) {
+                  // Items are per-byte TAG_U8. Pack into a single Uint8Array.
+                  const buf = new Uint8Array(items.length)
+                  for (let i = 0; i < items.length; i++) {
+                    const it = items[i]!
+                    buf[i] = it.kind === 'u8' ? it.val & 0xff : 0
+                  }
+                  controller.enqueue(buf)
+                  return
+                }
+                if (isClosed(reader)) {
+                  controller.close()
+                  return
+                }
+                // Empty + writer alive → yield, then poll again.
+                await new Promise((r) => queueMicrotask(() => r(undefined)))
+              }
+            },
+          })
+          req = { ...reqBase, body }
+        }
+
+        const promise = fetchAsyncSend(req)
+        state.promise = promise
         inFlight.set(handle, state)
         void promise.then((r) => {
           state.result = r

@@ -98,6 +98,16 @@ export interface WebsocketStreamContext {
   newPair(): { writerHandle: number; readerHandle: number }
   writeItems(writerHandle: number, frameBytes: Uint8Array): void
   closeWriter(writerHandle: number): void
+  /**
+   * Read up to `max` frame items off the reader end. Returns a
+   * wire-encoded value frame — the router decodes `TAG_VARIANT`
+   * items back into websocket frames and forwards them onto
+   * `WebsocketConnection.outbound`. Optional; without it the
+   * outbound() writer is exposed for callers to drain themselves.
+   */
+  readItemsFrame?(readerHandle: number, max: number): Uint8Array
+  /** Optional — required to detect end-of-outbound. */
+  isClosed?(readerHandle: number): boolean
 }
 
 export interface WebsocketAsyncRouterConfig {
@@ -312,14 +322,52 @@ export function makeWebsocketAsyncTaggedWireRouter(
           state.outboundWriterHandle = writerHandle
           state.outboundReaderHandle = readerHandle
         }
-        // Guest writes frame variants to `writerHandle`; the host
-        // retrieves the reader via
-        // `router.outboundReaderHandle(connHandle)` and drains
-        // variants with its driver's `streamRead`. Forwarding
-        // decoded frames onto the underlying WebsocketConnection's
-        // outbound WritableStream at connect-time is a fundamental
-        // reshape (would need a background drain task tied to the
-        // connection lifetime) and is tracked as a follow-up.
+        // If the caller supplied read primitives, kick off a
+        // background drain task that pulls frame variants off the
+        // reader and forwards them onto WebsocketConnection.outbound.
+        // The task lives until the writer closes; callers that skip
+        // read primitives can drain the reader themselves via
+        // `router.outboundReaderHandle(connHandle)`.
+        const readItemsFrame = streams.readItemsFrame
+        const isClosed = streams.isClosed
+        if (
+          state &&
+          typeof readItemsFrame === 'function' &&
+          typeof isClosed === 'function'
+        ) {
+          const pump = (async () => {
+            const res = await state.promise
+            if (!res.ok) return
+            const writer = res.outbound.getWriter()
+            try {
+              for (;;) {
+                const frame = readItemsFrame(readerHandle, 64)
+                const items = decodeFrame(frame)
+                for (const it of items) {
+                  if (it.kind !== 'variant' || !it.payload) continue
+                  if (it.caseName === 'text' && it.payload.kind === 'string') {
+                    await writer.write({ kind: 'text', text: it.payload.val })
+                  } else if (it.caseName === 'binary' && it.payload.kind === 'list') {
+                    const bytes = new Uint8Array(it.payload.items.length)
+                    for (let i = 0; i < it.payload.items.length; i++) {
+                      const el = it.payload.items[i]!
+                      bytes[i] = el.kind === 'u8' ? el.val & 0xff : 0
+                    }
+                    await writer.write({ kind: 'binary', data: bytes })
+                  }
+                }
+                if (items.length === 0) {
+                  if (isClosed(readerHandle)) break
+                  await new Promise((r) => queueMicrotask(() => r(undefined)))
+                }
+              }
+              await writer.close().catch(() => undefined)
+            } finally {
+              writer.releaseLock()
+            }
+          })()
+          pumps.push(pump)
+        }
         return encodeFrame([{ kind: 'stream', handle: writerHandle }])
       }
       case '[resource-drop]connection': {

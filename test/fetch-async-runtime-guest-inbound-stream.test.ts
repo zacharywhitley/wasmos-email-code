@@ -129,7 +129,109 @@ describe.skipIf(!SUITE_ENABLED)('fetch-async router × driver-bridged streams', 
   })
 })
 
-describe.skipIf(!SUITE_ENABLED)('fetch-async router × outbound direction', () => {
+describe.skipIf(!SUITE_ENABLED)('fetch-async router × outbound-body → fetchAsyncSend', () => {
+  test('POST body written by guest reaches globalThis.fetch as the request body', async () => {
+    let receivedBody: unknown = undefined
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      receivedBody = init?.body
+      return new Response(new Uint8Array([]))
+    }) as typeof fetch
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const loader: any = await import(LOADER_PATH)
+    const runtimeGuestBytes = new Uint8Array(readFileSync(RUNTIME_GUEST_PATH))
+    const componentBytes = new Uint8Array(readFileSync(GUEST_FIXTURE))
+    const boot = await loader.bootRuntimeGuest(runtimeGuestBytes)
+
+    const providerHandle = boot.driver.registerHostProvider(
+      'browser:fetch-async/fetch-async@0.3.0',
+      6,
+    )
+    const componentHandle = boot.driver.parseComponent(componentBytes)
+    const instanceHandle = await boot.driver.instantiateWithImports(componentHandle, [
+      {
+        interfaceName: 'browser:fetch-async/fetch-async@0.3.0',
+        providerHandle,
+      },
+    ])
+
+    const router = makeFetchAsyncTaggedWireRouter({
+      funcIdxMap: {
+        0: 'send-open',
+        1: '[method]in-flight.error',
+        2: '[method]in-flight.head',
+        3: '[method]in-flight.inbound',
+        4: '[method]in-flight.outbound',
+        5: '[resource-drop]in-flight',
+      },
+      streams: {
+        newPair: () => boot.driver.streamNewPairHost(instanceHandle),
+        writeBytes: (w, b) => boot.driver.streamWriteHostBytes(instanceHandle, w, b),
+        closeWriter: (w) => boot.driver.streamCloseWriterHost(instanceHandle, w),
+        readItemsFrame: (r, max) => boot.driver.streamRead(instanceHandle, r, max),
+        isClosed: (r) => boot.driver.streamIsClosed(instanceHandle, r),
+      },
+    })
+
+    // POST with pre-allocated outbound body-stream. send-open kicks
+    // off fetchAsyncSend with a ReadableStream that pulls from the
+    // outbound reader end.
+    const postFrame = encodeFrame([
+      {
+        kind: 'record',
+        fields: {
+          method: { kind: 'variant', caseIndex: 2, caseName: 'post' },
+          url: { kind: 'string', val: 'https://example.test/post' },
+          headers: { kind: 'list', items: [] },
+          'timeout-ns': { kind: 'option' },
+        },
+      },
+    ])
+    router(0, postFrame)
+    // The router pre-allocated a pair — retrieve the writer handle.
+    // outbound() returns it (idempotent).
+    const outboundFrame = router(4, encodeFrame([{ kind: 'own', handle: 1 }]))
+    const oVals = decodeFrame(outboundFrame)
+    if (oVals[0]?.kind !== 'stream') throw new Error('expected stream')
+    const writerHandle = oVals[0].handle
+
+    // Simulate guest writing "OK" onto the outbound stream + closing.
+    boot.driver.streamWriteHostBytes(
+      instanceHandle,
+      writerHandle,
+      new Uint8Array([0x4f, 0x4b]),
+    )
+    boot.driver.streamCloseWriterHost(instanceHandle, writerHandle)
+
+    // Wait for fetchAsyncSend to consume the body (its buffered
+    // path drains the ReadableStream fully before invoking
+    // globalThis.fetch).
+    await router.awaitAll()
+
+    // The body arrived at globalThis.fetch. In Node with duplex-fetch
+    // support the body is a ReadableStream; in buffered mode it's a
+    // Uint8Array. Handle both.
+    let received: number[]
+    if (receivedBody instanceof Uint8Array) {
+      received = Array.from(receivedBody)
+    } else if (receivedBody && typeof (receivedBody as ReadableStream).getReader === 'function') {
+      const rs = receivedBody as ReadableStream<Uint8Array>
+      const rreader = rs.getReader()
+      const chunks: number[] = []
+      for (;;) {
+        const { done, value } = await rreader.read()
+        if (done) break
+        if (value) chunks.push(...value)
+      }
+      received = chunks
+    } else {
+      throw new Error(`unexpected body shape: ${typeof receivedBody}`)
+    }
+    expect(received).toEqual([0x4f, 0x4b])
+  })
+})
+
+describe.skipIf(!SUITE_ENABLED)('fetch-async router × outbound direction (raw handle)', () => {
   test('outbound returns a real writer handle whose stream can be drained via the reader', async () => {
     globalThis.fetch = (async () => new Response(new Uint8Array([]))) as typeof fetch
 
