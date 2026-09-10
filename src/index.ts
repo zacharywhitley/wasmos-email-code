@@ -32,3 +32,9 @@ export * from './browser-websocket-async.js'
 // and gives host code a place to convert between JS-native
 // streaming primitives and Scheduler-managed handles.
 export * from './cm-stream-bridge.js'
+
+// Wire adapter — maps the resource shape wit-js-bindgen emits for
+// `browser:fetch-async` onto the JS-native `fetchAsyncSend`
+// reference impl. Feeds the generator's `createImportBag` for
+// wasm components importing browser:fetch-async.
+export * from './fetch-async-wire.js'
