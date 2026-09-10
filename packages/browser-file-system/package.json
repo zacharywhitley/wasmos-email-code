@@ -1,0 +1,36 @@
+{
+  "name": "@tegmentum/browser-file-system",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "JS implementation of browser:file-system — the WIT interface for the File System Access API (OPFS + user-picker file / directory handles + read/write). Provides a browser backend (real navigator.storage.getDirectory + FileSystemFileHandle) and a Node backend (node:fs-backed impl for testing under wasmtime).",
+  "license": "MIT OR Apache-2.0",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepare": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  }
+}
