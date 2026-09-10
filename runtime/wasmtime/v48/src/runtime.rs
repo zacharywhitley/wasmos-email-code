@@ -1271,3 +1271,31 @@ impl Drop for EpochTicker {
         }
     }
 }
+
+/// Produce a runtime-private precompiled `.cwasm` artefact for the
+/// given source component bytes.
+///
+/// The resulting bytes are wasmtime-version-pinned to
+/// [`crate::WASMTIME_VERSION`] and are guaranteed to load via the
+/// [`ComponentSource::Precompiled`] arm on a runtime built by
+/// [`WasmtimeV48Runtime::new`] with the supplied `RuntimeConfig`
+/// (the same [`build_engine`] path). Callers should attach
+/// `("wasmtime", WASMTIME_VERSION)` as the `runtime` +
+/// `runtime_version` fields when they later build the
+/// `ComponentSource::Precompiled`.
+///
+/// This is a thin public wrapper over `wasmtime::Engine::precompile_component`
+/// with the adapter's engine configuration applied, so the artefact
+/// is portable across processes that use the same adapter version +
+/// same `RuntimeConfig`.
+///
+/// # Errors
+///
+/// Returns [`RuntimeError::Compilation`] on cranelift failure or if
+/// the engine can't be constructed from `config`.
+pub fn precompile_component(config: &RuntimeConfig, bytes: &[u8]) -> RuntimeResult<Vec<u8>> {
+    let engine = build_engine(config)?;
+    engine
+        .precompile_component(bytes)
+        .map_err(|e| compilation(e, None))
+}

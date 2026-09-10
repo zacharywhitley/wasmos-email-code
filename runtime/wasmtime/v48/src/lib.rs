@@ -56,7 +56,7 @@ pub mod sync_bridge_resource;
 pub mod sync_export_bridge;
 mod value;
 
-pub use runtime::WasmtimeV48Runtime;
+pub use runtime::{WasmtimeV48Runtime, precompile_component};
 
 /// The wasmtime crate version this adapter is built against. Reported
 /// via [`wasmos_runtime_api::RuntimeMetadata::implementation_version`].
