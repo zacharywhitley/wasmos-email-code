@@ -2086,6 +2086,9 @@ function installShutdownOnBundle(bundle) {
     "registerHostProvider",
     "streamRead",
     "streamIsClosed",
+    "streamNewPairHost",
+    "streamWriteHostBytes",
+    "streamCloseWriterHost",
   ];
   for (const name of guardedMethods) {
     const original = driver[name];
@@ -3110,6 +3113,118 @@ class RuntimeGuestDriver {
     return (
       this.ex.wasmcm_stream_is_closed(instanceHandle >>> 0, streamHandle >>> 0) !== 0
     );
+  }
+
+  /**
+   * Drive `wasmcm_stream_new_pair_host` — allocate a host-produced
+   * `stream<u8>` pair in the given instance. Returns
+   * `{ writerHandle, readerHandle }`.
+   *
+   * Host holds `writerHandle` and pushes bytes via `streamWriteHostBytes`,
+   * closes via `streamCloseWriterHost`. `readerHandle` is destined for
+   * the guest — return it from a host-provider router as
+   * `TAG_STREAM(readerHandle)` and the guest consumes bytes through
+   * the canonical `stream.read` intrinsic.
+   *
+   * Throws if the runtime-guest doesn't export the API (older bundled
+   * versions predate the host-produced-stream feature).
+   *
+   * @param {number} instanceHandle
+   * @returns {{ writerHandle: number, readerHandle: number }}
+   */
+  streamNewPairHost(instanceHandle) {
+    if (typeof this.ex.wasmcm_stream_new_pair_host !== "function") {
+      throw new Error(
+        "RuntimeGuestDriver: bundled runtime-guest predates host-produced " +
+          "streams (missing wasmcm_stream_new_pair_host export)."
+      );
+    }
+    const errPtr = this.alloc(16, 4);
+    try {
+      new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      const packed = this.ex.wasmcm_stream_new_pair_host(
+        instanceHandle >>> 0,
+        errPtr >>> 0
+      );
+      this.#checkErr(errPtr, "wasmcm_stream_new_pair_host");
+      // packed = (writer << 32) | reader. BigInt because JS numbers
+      // lose precision past 32 bits when shifted.
+      const packedBig = typeof packed === "bigint" ? packed : BigInt(packed);
+      const writerHandle = Number((packedBig >> 32n) & 0xffffffffn);
+      const readerHandle = Number(packedBig & 0xffffffffn);
+      return { writerHandle, readerHandle };
+    } finally {
+      this.free(errPtr, 16);
+    }
+  }
+
+  /**
+   * Drive `wasmcm_stream_write_host_bytes` — push raw bytes onto a
+   * host-produced stream via its writer handle. Returns the number of
+   * bytes actually accepted (may be `< bytes.length` under back-pressure;
+   * the caller can retry with the leftover slice).
+   *
+   * @param {number} instanceHandle
+   * @param {number} writerHandle
+   * @param {Uint8Array} bytes
+   * @returns {number}
+   */
+  streamWriteHostBytes(instanceHandle, writerHandle, bytes) {
+    if (typeof this.ex.wasmcm_stream_write_host_bytes !== "function") {
+      throw new Error(
+        "RuntimeGuestDriver: missing wasmcm_stream_write_host_bytes export."
+      );
+    }
+    const errPtr = this.alloc(16, 4);
+    let bytesPtr = 0;
+    try {
+      new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      if (bytes.length > 0) {
+        bytesPtr = this.alloc(bytes.length, 1);
+        const mem = new Uint8Array(this.mem.memory.buffer);
+        mem.set(bytes, bytesPtr);
+      }
+      const accepted = this.ex.wasmcm_stream_write_host_bytes(
+        instanceHandle >>> 0,
+        writerHandle >>> 0,
+        bytesPtr >>> 0,
+        bytes.length >>> 0,
+        errPtr >>> 0
+      );
+      this.#checkErr(errPtr, "wasmcm_stream_write_host_bytes");
+      return accepted >>> 0;
+    } finally {
+      if (bytesPtr !== 0) this.free(bytesPtr, bytes.length);
+      this.free(errPtr, 16);
+    }
+  }
+
+  /**
+   * Drive `wasmcm_stream_close_writer_host` — signal end-of-stream
+   * on a host-produced stream. Items already buffered remain
+   * readable; only new writes are refused.
+   *
+   * @param {number} instanceHandle
+   * @param {number} writerHandle
+   */
+  streamCloseWriterHost(instanceHandle, writerHandle) {
+    if (typeof this.ex.wasmcm_stream_close_writer_host !== "function") {
+      throw new Error(
+        "RuntimeGuestDriver: missing wasmcm_stream_close_writer_host export."
+      );
+    }
+    const errPtr = this.alloc(16, 4);
+    try {
+      new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      this.ex.wasmcm_stream_close_writer_host(
+        instanceHandle >>> 0,
+        writerHandle >>> 0,
+        errPtr >>> 0
+      );
+      this.#checkErr(errPtr, "wasmcm_stream_close_writer_host");
+    } finally {
+      this.free(errPtr, 16);
+    }
   }
 
   /**
