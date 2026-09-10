@@ -57,11 +57,50 @@ export class Renderer {
         this._layout = computeCircularLayout(ids);
     }
 
+    /**
+     * Renderer-side selection so the render() call can highlight
+     * without waiting for the reducer pass.
+     */
+    setSelection(selection) {
+        this._selection = selection;
+    }
+
     _resize() {
         const rect = this.canvas.getBoundingClientRect();
         this.canvas.width = rect.width * this.dpr;
         this.canvas.height = rect.height * this.dpr;
         this._rect = rect;
+    }
+
+    /**
+     * Hit-test a canvas-local (px, py) point against the last-
+     * rendered frame's nodes and in-flight messages. Returns a
+     * selection descriptor or null.
+     *
+     * Called by the inspector's click handler.
+     */
+    hitTest(px, py) {
+        // Nodes first — they win over overlapping message heads.
+        if (this._lastPositions) {
+            for (const [id, p] of this._lastPositions) {
+                if (dist(px, py, p.x, p.y) <= NODE_RADIUS + 3) {
+                    return { kind: "vertex", id };
+                }
+            }
+        }
+        if (this._lastMessageHeads) {
+            let best = null;
+            let bestD = Infinity;
+            for (const m of this._lastMessageHeads) {
+                const d = dist(px, py, m.head.x, m.head.y);
+                if (d < bestD && d < 8) {
+                    bestD = d;
+                    best = m;
+                }
+            }
+            if (best) return { kind: "signal", signal_id: best.signal_id };
+        }
+        return null;
     }
 
     /**
@@ -95,11 +134,75 @@ export class Renderer {
 
         if (!this._layout) return;
 
+        // Worker-ownership arcs (spec §27). Assign one arc per
+        // contiguous run of vertices belonging to the same worker.
+        // On a fixed circular layout with vertices declared in
+        // ring order, workers almost always occupy contiguous
+        // arcs, so this stays simple.
+        const workerColours = [
+            "#7fb3ff",
+            "#d97a66",
+            "#a2c3a4",
+            "#e8c07a",
+            "#c5a3e0",
+            "#7fd0d0",
+        ];
+        const workerBySlot = new Array(this._vertexIds.length).fill(null);
+        for (const [id, slot] of this._layout.byId) {
+            const n = state.nodes.get(id);
+            if (n && n.worker_id) workerBySlot[slot.angleIndex] = n.worker_id;
+        }
+        // Draw arcs for each contiguous run.
+        const uniqueWorkers = [...new Set(workerBySlot.filter(Boolean))];
+        if (uniqueWorkers.length > 1) {
+            const arcR = radius + 42;
+            const N = this._vertexIds.length;
+            const slotHalf = Math.PI / N; // half-slot angular width
+            for (let i = 0; i < N; i++) {
+                const w = workerBySlot[i];
+                if (!w) continue;
+                const wIdx = uniqueWorkers.indexOf(w);
+                const col = workerColours[wIdx % workerColours.length];
+                const theta = (2 * Math.PI * i) / N - Math.PI / 2;
+                ctx.strokeStyle = col;
+                ctx.globalAlpha = 0.55;
+                ctx.lineWidth = 5;
+                ctx.beginPath();
+                ctx.arc(cx, cy, arcR, theta - slotHalf, theta + slotHalf);
+                ctx.stroke();
+                ctx.globalAlpha = 1;
+            }
+            // Worker legend on the top-left of the canvas.
+            let lx = 10, ly = 14;
+            ctx.font = "11px ui-monospace, monospace";
+            ctx.textBaseline = "middle";
+            for (let i = 0; i < uniqueWorkers.length; i++) {
+                const col = workerColours[i % workerColours.length];
+                ctx.fillStyle = col;
+                ctx.beginPath();
+                ctx.arc(lx + 6, ly, 5, 0, 2 * Math.PI);
+                ctx.fill();
+                ctx.fillStyle = "#d8e2f0";
+                ctx.textAlign = "left";
+                ctx.fillText(uniqueWorkers[i], lx + 16, ly);
+                ly += 16;
+            }
+        }
+
         // Precompute vertex pixel positions.
         const positions = new Map();
         for (const [id, slot] of this._layout.byId) {
             positions.set(id, pixelPosition(slot.theta, cx, cy, radius));
         }
+        this._lastPositions = positions;
+        this._lastMessageHeads = [];
+        // Publish for the inspector: selected-vertex halo below.
+        const selectedVertexId =
+            this._selection?.kind === "vertex" ? this._selection.id : null;
+        const selectedSignalId =
+            this._selection?.kind === "signal"
+                ? this._selection.signal_id
+                : null;
 
         // Draw chords (in-flight messages). Signals in each
         // (source,dest) direction bow one way; reciprocal (dest,src)
@@ -138,10 +241,22 @@ export class Renderer {
             ctx.lineTo(head.x, head.y);
             ctx.stroke();
             // Head dot.
+            const isSelectedSignal = m.signal_id === selectedSignalId;
             ctx.fillStyle = m.cross_worker ? "#d97a66" : "#7fb3ff";
             ctx.beginPath();
-            ctx.arc(head.x, head.y, 2.6, 0, 2 * Math.PI);
+            ctx.arc(head.x, head.y, isSelectedSignal ? 4.5 : 2.6, 0, 2 * Math.PI);
             ctx.fill();
+            if (isSelectedSignal) {
+                ctx.strokeStyle = "#f4e9dc";
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.arc(head.x, head.y, 7, 0, 2 * Math.PI);
+                ctx.stroke();
+            }
+            this._lastMessageHeads.push({
+                signal_id: m.signal_id,
+                head,
+            });
         }
 
         // Draw nodes.
@@ -225,6 +340,17 @@ export class Renderer {
             ctx.fill();
             ctx.stroke();
 
+            // Selection halo (persistent, does not fade).
+            if (id === selectedVertexId) {
+                ctx.strokeStyle = "#f4e9dc";
+                ctx.lineWidth = 1.5;
+                ctx.setLineDash([3, 3]);
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, NODE_RADIUS + 6, 0, 2 * Math.PI);
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+
             // Core dot.
             ctx.fillStyle = coreColor;
             ctx.beginPath();
@@ -251,6 +377,12 @@ export class Renderer {
             ctx.fillText("QUIESCENT", cx, cy);
         }
     }
+}
+
+function dist(ax, ay, bx, by) {
+    const dx = ax - bx;
+    const dy = ay - by;
+    return Math.hypot(dx, dy);
 }
 
 function clamp01(v) {

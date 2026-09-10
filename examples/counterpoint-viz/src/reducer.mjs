@@ -41,17 +41,41 @@ export function reduce(events, cursorNs, meta) {
         activations: 0,
         collects: 0,
         state_changes: 0,
+        telemetry_events_dropped: 0,
     };
     let quiescent = false;
     let quiescentSince = null;
     const receiveByEventId = new Map(); // helper: unmatched receives
     const sentSignals = new Map(); // signal_id → { source, dest, sentAt, arrivedAt? }
     const logRows = [];
+    // Sequence-gap detection per worker (spec §12, §14.1). We
+    // expect worker_sequence to be a monotonic run starting at 0
+    // for each worker. Any gap counts as dropped telemetry.
+    const lastSeqByWorker = new Map();
+    let telemetryLoss = false;
 
     for (const evt of events) {
         if (evt.monotonic_ns > cursorNs) break;
         const t = evt.monotonic_ns;
         const p = evt.payload;
+
+        // Sequence-gap check: prev seq for this worker should be
+        // evt.worker_sequence - 1. A gap indicates dropped
+        // telemetry from between two received envelopes.
+        const prev = lastSeqByWorker.get(evt.worker_id);
+        if (prev !== undefined && evt.worker_sequence > prev + 1) {
+            const gap = evt.worker_sequence - prev - 1;
+            counters.telemetry_events_dropped += gap;
+            telemetryLoss = true;
+            logRows.push({
+                t,
+                kind: "LOSS",
+                who: evt.worker_id,
+                detail: `gap seq ${prev + 1}..${evt.worker_sequence - 1} (${gap} events)`,
+            });
+        }
+        lastSeqByWorker.set(evt.worker_id, evt.worker_sequence);
+
         switch (p.kind) {
             case EVENT_KIND.ComputationStarted: {
                 logRows.push({ t, kind: "STARTED", who: "", detail: p.workload_name });
@@ -236,6 +260,7 @@ export function reduce(events, cursorNs, meta) {
         counters,
         quiescent,
         quiescentSince,
+        telemetryLoss,
         totalDurationNs: meta?.totalDurationNs ?? 0,
         logRows,
     };

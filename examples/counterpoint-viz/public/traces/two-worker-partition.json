@@ -1,0 +1,3638 @@
+{
+  "schema_version": 1,
+  "computation_id": "demo-two-worker",
+  "vertex_count": 24,
+  "worker_count": 2,
+  "total_duration_ns": 1992000000,
+  "events": [
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 0,
+      "monotonic_ns": 0,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "computation_started",
+        "workload_name": "demo:two-worker-partition",
+        "vertex_count": 24,
+        "edge_count": 72,
+        "worker_count": 2,
+        "started_at": 0,
+        "metadata": {
+          "algorithm": "demo:mutation-wave",
+          "partition": "w0=0..11, w1=12..23"
+        }
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 1,
+      "monotonic_ns": 1,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 0,
+        "worker_id": "w0",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 2,
+      "monotonic_ns": 2,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 1,
+        "worker_id": "w0",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 3,
+      "monotonic_ns": 3,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 2,
+        "worker_id": "w0",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 4,
+      "monotonic_ns": 4,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 3,
+        "worker_id": "w0",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 5,
+      "monotonic_ns": 5,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 4,
+        "worker_id": "w0",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 6,
+      "monotonic_ns": 6,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 5,
+        "worker_id": "w0",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 7,
+      "monotonic_ns": 7,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 6,
+        "worker_id": "w0",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 8,
+      "monotonic_ns": 8,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 7,
+        "worker_id": "w0",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 9,
+      "monotonic_ns": 9,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 8,
+        "worker_id": "w0",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 10,
+      "monotonic_ns": 10,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 9,
+        "worker_id": "w0",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 11,
+      "monotonic_ns": 11,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 10,
+        "worker_id": "w0",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 12,
+      "monotonic_ns": 12,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 11,
+        "worker_id": "w0",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 0,
+      "monotonic_ns": 13,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 12,
+        "worker_id": "w1",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 1,
+      "monotonic_ns": 14,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 13,
+        "worker_id": "w1",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 2,
+      "monotonic_ns": 15,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 14,
+        "worker_id": "w1",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 3,
+      "monotonic_ns": 16,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 15,
+        "worker_id": "w1",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 4,
+      "monotonic_ns": 17,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 16,
+        "worker_id": "w1",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 5,
+      "monotonic_ns": 18,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 17,
+        "worker_id": "w1",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 6,
+      "monotonic_ns": 19,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 18,
+        "worker_id": "w1",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 7,
+      "monotonic_ns": 20,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 19,
+        "worker_id": "w1",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 8,
+      "monotonic_ns": 21,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 20,
+        "worker_id": "w1",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 9,
+      "monotonic_ns": 22,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 21,
+        "worker_id": "w1",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 10,
+      "monotonic_ns": 23,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 22,
+        "worker_id": "w1",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 11,
+      "monotonic_ns": 24,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_declared",
+        "vertex_id": 23,
+        "worker_id": "w1",
+        "initial_state_summary": "0.500",
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 13,
+      "monotonic_ns": 50,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 0,
+        "destination_vertex": 1,
+        "edge_id": 0,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 14,
+      "monotonic_ns": 51,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 0,
+        "destination_vertex": 23,
+        "edge_id": 1,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 15,
+      "monotonic_ns": 52,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 0,
+        "destination_vertex": 8,
+        "edge_id": 2,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 16,
+      "monotonic_ns": 53,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 1,
+        "destination_vertex": 2,
+        "edge_id": 3,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 17,
+      "monotonic_ns": 54,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 1,
+        "destination_vertex": 0,
+        "edge_id": 4,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 18,
+      "monotonic_ns": 55,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 1,
+        "destination_vertex": 9,
+        "edge_id": 5,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 19,
+      "monotonic_ns": 56,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 2,
+        "destination_vertex": 3,
+        "edge_id": 6,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 20,
+      "monotonic_ns": 57,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 2,
+        "destination_vertex": 1,
+        "edge_id": 7,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 21,
+      "monotonic_ns": 58,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 2,
+        "destination_vertex": 10,
+        "edge_id": 8,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 22,
+      "monotonic_ns": 59,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 3,
+        "destination_vertex": 4,
+        "edge_id": 9,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 23,
+      "monotonic_ns": 60,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 3,
+        "destination_vertex": 2,
+        "edge_id": 10,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 24,
+      "monotonic_ns": 61,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 3,
+        "destination_vertex": 11,
+        "edge_id": 11,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 25,
+      "monotonic_ns": 62,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 4,
+        "destination_vertex": 5,
+        "edge_id": 12,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 26,
+      "monotonic_ns": 63,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 4,
+        "destination_vertex": 3,
+        "edge_id": 13,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 27,
+      "monotonic_ns": 64,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 4,
+        "destination_vertex": 12,
+        "edge_id": 14,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 28,
+      "monotonic_ns": 65,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 5,
+        "destination_vertex": 6,
+        "edge_id": 15,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 29,
+      "monotonic_ns": 66,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 5,
+        "destination_vertex": 4,
+        "edge_id": 16,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 30,
+      "monotonic_ns": 67,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 5,
+        "destination_vertex": 13,
+        "edge_id": 17,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 31,
+      "monotonic_ns": 68,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 6,
+        "destination_vertex": 7,
+        "edge_id": 18,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 32,
+      "monotonic_ns": 69,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 6,
+        "destination_vertex": 5,
+        "edge_id": 19,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 33,
+      "monotonic_ns": 70,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 6,
+        "destination_vertex": 14,
+        "edge_id": 20,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 34,
+      "monotonic_ns": 71,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 7,
+        "destination_vertex": 8,
+        "edge_id": 21,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 35,
+      "monotonic_ns": 72,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 7,
+        "destination_vertex": 6,
+        "edge_id": 22,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 36,
+      "monotonic_ns": 73,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 7,
+        "destination_vertex": 15,
+        "edge_id": 23,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 37,
+      "monotonic_ns": 74,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 8,
+        "destination_vertex": 9,
+        "edge_id": 24,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 38,
+      "monotonic_ns": 75,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 8,
+        "destination_vertex": 7,
+        "edge_id": 25,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 39,
+      "monotonic_ns": 76,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 8,
+        "destination_vertex": 16,
+        "edge_id": 26,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 40,
+      "monotonic_ns": 77,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 9,
+        "destination_vertex": 10,
+        "edge_id": 27,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 41,
+      "monotonic_ns": 78,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 9,
+        "destination_vertex": 8,
+        "edge_id": 28,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 42,
+      "monotonic_ns": 79,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 9,
+        "destination_vertex": 17,
+        "edge_id": 29,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 43,
+      "monotonic_ns": 80,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 10,
+        "destination_vertex": 11,
+        "edge_id": 30,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 44,
+      "monotonic_ns": 81,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 10,
+        "destination_vertex": 9,
+        "edge_id": 31,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 45,
+      "monotonic_ns": 82,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 10,
+        "destination_vertex": 18,
+        "edge_id": 32,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 46,
+      "monotonic_ns": 83,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 11,
+        "destination_vertex": 12,
+        "edge_id": 33,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 47,
+      "monotonic_ns": 84,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 11,
+        "destination_vertex": 10,
+        "edge_id": 34,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 48,
+      "monotonic_ns": 85,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 11,
+        "destination_vertex": 19,
+        "edge_id": 35,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 12,
+      "monotonic_ns": 86,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 12,
+        "destination_vertex": 13,
+        "edge_id": 36,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 13,
+      "monotonic_ns": 87,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 12,
+        "destination_vertex": 11,
+        "edge_id": 37,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 14,
+      "monotonic_ns": 88,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 12,
+        "destination_vertex": 20,
+        "edge_id": 38,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 15,
+      "monotonic_ns": 89,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 13,
+        "destination_vertex": 14,
+        "edge_id": 39,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 16,
+      "monotonic_ns": 90,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 13,
+        "destination_vertex": 12,
+        "edge_id": 40,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 17,
+      "monotonic_ns": 91,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 13,
+        "destination_vertex": 21,
+        "edge_id": 41,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 18,
+      "monotonic_ns": 92,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 14,
+        "destination_vertex": 15,
+        "edge_id": 42,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 19,
+      "monotonic_ns": 93,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 14,
+        "destination_vertex": 13,
+        "edge_id": 43,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 20,
+      "monotonic_ns": 94,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 14,
+        "destination_vertex": 22,
+        "edge_id": 44,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 21,
+      "monotonic_ns": 95,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 15,
+        "destination_vertex": 16,
+        "edge_id": 45,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 22,
+      "monotonic_ns": 96,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 15,
+        "destination_vertex": 14,
+        "edge_id": 46,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 23,
+      "monotonic_ns": 97,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 15,
+        "destination_vertex": 23,
+        "edge_id": 47,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 24,
+      "monotonic_ns": 98,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 16,
+        "destination_vertex": 17,
+        "edge_id": 48,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 25,
+      "monotonic_ns": 99,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 16,
+        "destination_vertex": 15,
+        "edge_id": 49,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 26,
+      "monotonic_ns": 100,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 16,
+        "destination_vertex": 0,
+        "edge_id": 50,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 27,
+      "monotonic_ns": 101,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 17,
+        "destination_vertex": 18,
+        "edge_id": 51,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 28,
+      "monotonic_ns": 102,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 17,
+        "destination_vertex": 16,
+        "edge_id": 52,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 29,
+      "monotonic_ns": 103,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 17,
+        "destination_vertex": 1,
+        "edge_id": 53,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 30,
+      "monotonic_ns": 104,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 18,
+        "destination_vertex": 19,
+        "edge_id": 54,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 31,
+      "monotonic_ns": 105,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 18,
+        "destination_vertex": 17,
+        "edge_id": 55,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 32,
+      "monotonic_ns": 106,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 18,
+        "destination_vertex": 2,
+        "edge_id": 56,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 33,
+      "monotonic_ns": 107,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 19,
+        "destination_vertex": 20,
+        "edge_id": 57,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 34,
+      "monotonic_ns": 108,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 19,
+        "destination_vertex": 18,
+        "edge_id": 58,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 35,
+      "monotonic_ns": 109,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 19,
+        "destination_vertex": 3,
+        "edge_id": 59,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 36,
+      "monotonic_ns": 110,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 20,
+        "destination_vertex": 21,
+        "edge_id": 60,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 37,
+      "monotonic_ns": 111,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 20,
+        "destination_vertex": 19,
+        "edge_id": 61,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 38,
+      "monotonic_ns": 112,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 20,
+        "destination_vertex": 4,
+        "edge_id": 62,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 39,
+      "monotonic_ns": 113,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 21,
+        "destination_vertex": 22,
+        "edge_id": 63,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 40,
+      "monotonic_ns": 114,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 21,
+        "destination_vertex": 20,
+        "edge_id": 64,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 41,
+      "monotonic_ns": 115,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 21,
+        "destination_vertex": 5,
+        "edge_id": 65,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 42,
+      "monotonic_ns": 116,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 22,
+        "destination_vertex": 23,
+        "edge_id": 66,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 43,
+      "monotonic_ns": 117,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 22,
+        "destination_vertex": 21,
+        "edge_id": 67,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 44,
+      "monotonic_ns": 118,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 22,
+        "destination_vertex": 6,
+        "edge_id": 68,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 45,
+      "monotonic_ns": 119,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 23,
+        "destination_vertex": 0,
+        "edge_id": 69,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 46,
+      "monotonic_ns": 120,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 23,
+        "destination_vertex": 22,
+        "edge_id": 70,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 47,
+      "monotonic_ns": 121,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "edge_declared",
+        "source_vertex": 23,
+        "destination_vertex": 7,
+        "edge_id": 71,
+        "attributes": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 49,
+      "monotonic_ns": 400000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "quiescent",
+        "epoch": 0,
+        "logical_time": 0,
+        "metrics_snapshot": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 48,
+      "monotonic_ns": 400000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "quiescent",
+        "epoch": 0,
+        "logical_time": 0,
+        "metrics_snapshot": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 50,
+      "monotonic_ns": 1000000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "computation_resumed",
+        "computation_id": "demo-two-worker",
+        "reason": "mutation"
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 51,
+      "monotonic_ns": 1002000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 1,
+        "vertex_id": 0,
+        "input_kind": "mutation",
+        "source_vertex": null,
+        "source_worker": null,
+        "input_summary": "extern set 0.500 → 0.900",
+        "logical_time": 1000000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 52,
+      "monotonic_ns": 1004000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_material",
+        "event_id": 1,
+        "vertex_id": 0,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 53,
+      "monotonic_ns": 1006000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 2,
+        "vertex_id": 0,
+        "input_kind": "signal",
+        "source_vertex": null,
+        "source_worker": null,
+        "input_summary": "arrived @ v0",
+        "logical_time": 1006000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 54,
+      "monotonic_ns": 1010000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_material",
+        "event_id": 2,
+        "vertex_id": 0,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 55,
+      "monotonic_ns": 1014000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_activated",
+        "vertex_id": 0,
+        "activation_id": 1,
+        "cause_event_id": 2
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 56,
+      "monotonic_ns": 1020000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_started",
+        "vertex_id": 0,
+        "activation_id": 1,
+        "collect_id": 1,
+        "pending_input_count": 1
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 57,
+      "monotonic_ns": 1030000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "state_changed",
+        "vertex_id": 0,
+        "collect_id": 1,
+        "old_state_summary": "0.500",
+        "new_state_summary": "0.900",
+        "delta": 0.4
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 58,
+      "monotonic_ns": 1032000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_completed",
+        "vertex_id": 0,
+        "collect_id": 1,
+        "duration_ns": 16000000,
+        "state_changed": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 59,
+      "monotonic_ns": 1034000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "output_material",
+        "vertex_id": 0,
+        "collect_id": 1,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 60,
+      "monotonic_ns": 1038000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 1,
+        "source_vertex": 0,
+        "destination_vertex": 1,
+        "source_worker": "w0",
+        "destination_worker": "w0",
+        "payload_summary": "0.900",
+        "logical_time": 1038000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 61,
+      "monotonic_ns": 1046000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 2,
+        "source_vertex": 0,
+        "destination_vertex": 23,
+        "source_worker": "w0",
+        "destination_worker": "w1",
+        "payload_summary": "0.900",
+        "logical_time": 1046000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 62,
+      "monotonic_ns": 1054000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 3,
+        "source_vertex": 0,
+        "destination_vertex": 16,
+        "source_worker": "w0",
+        "destination_worker": "w1",
+        "payload_summary": "0.900",
+        "logical_time": 1054000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 63,
+      "monotonic_ns": 1118000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 1,
+        "destination_vertex": 1,
+        "destination_worker": "w0",
+        "receive_time": 1118000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 49,
+      "monotonic_ns": 1126000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 2,
+        "destination_vertex": 23,
+        "destination_worker": "w1",
+        "receive_time": 1126000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 50,
+      "monotonic_ns": 1134000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 3,
+        "destination_vertex": 16,
+        "destination_worker": "w1",
+        "receive_time": 1134000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 64,
+      "monotonic_ns": 1122000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 3,
+        "vertex_id": 1,
+        "input_kind": "signal",
+        "source_vertex": null,
+        "source_worker": null,
+        "input_summary": "arrived @ v1",
+        "logical_time": 1122000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 65,
+      "monotonic_ns": 1126000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_material",
+        "event_id": 3,
+        "vertex_id": 1,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 66,
+      "monotonic_ns": 1130000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_activated",
+        "vertex_id": 1,
+        "activation_id": 2,
+        "cause_event_id": 3
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 67,
+      "monotonic_ns": 1136000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_started",
+        "vertex_id": 1,
+        "activation_id": 2,
+        "collect_id": 2,
+        "pending_input_count": 1
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 68,
+      "monotonic_ns": 1146000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "state_changed",
+        "vertex_id": 1,
+        "collect_id": 2,
+        "old_state_summary": "0.500",
+        "new_state_summary": "0.660",
+        "delta": 0.16000000000000003
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 69,
+      "monotonic_ns": 1148000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_completed",
+        "vertex_id": 1,
+        "collect_id": 2,
+        "duration_ns": 16000000,
+        "state_changed": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 70,
+      "monotonic_ns": 1150000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "output_material",
+        "vertex_id": 1,
+        "collect_id": 2,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 71,
+      "monotonic_ns": 1154000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 4,
+        "source_vertex": 1,
+        "destination_vertex": 2,
+        "source_worker": "w0",
+        "destination_worker": "w0",
+        "payload_summary": "0.660",
+        "logical_time": 1154000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 72,
+      "monotonic_ns": 1162000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 5,
+        "source_vertex": 1,
+        "destination_vertex": 0,
+        "source_worker": "w0",
+        "destination_worker": "w0",
+        "payload_summary": "0.660",
+        "logical_time": 1162000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 73,
+      "monotonic_ns": 1170000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 6,
+        "source_vertex": 1,
+        "destination_vertex": 9,
+        "source_worker": "w0",
+        "destination_worker": "w0",
+        "payload_summary": "0.660",
+        "logical_time": 1170000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 51,
+      "monotonic_ns": 1142000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 4,
+        "vertex_id": 23,
+        "input_kind": "signal",
+        "source_vertex": null,
+        "source_worker": null,
+        "input_summary": "arrived @ v23",
+        "logical_time": 1142000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 52,
+      "monotonic_ns": 1146000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_material",
+        "event_id": 4,
+        "vertex_id": 23,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 53,
+      "monotonic_ns": 1150000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_activated",
+        "vertex_id": 23,
+        "activation_id": 3,
+        "cause_event_id": 4
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 54,
+      "monotonic_ns": 1156000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_started",
+        "vertex_id": 23,
+        "activation_id": 3,
+        "collect_id": 3,
+        "pending_input_count": 1
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 55,
+      "monotonic_ns": 1166000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "state_changed",
+        "vertex_id": 23,
+        "collect_id": 3,
+        "old_state_summary": "0.500",
+        "new_state_summary": "0.660",
+        "delta": 0.16000000000000003
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 56,
+      "monotonic_ns": 1168000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_completed",
+        "vertex_id": 23,
+        "collect_id": 3,
+        "duration_ns": 16000000,
+        "state_changed": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 57,
+      "monotonic_ns": 1170000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "output_material",
+        "vertex_id": 23,
+        "collect_id": 3,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 58,
+      "monotonic_ns": 1174000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 7,
+        "source_vertex": 23,
+        "destination_vertex": 22,
+        "source_worker": "w1",
+        "destination_worker": "w1",
+        "payload_summary": "0.660",
+        "logical_time": 1174000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 59,
+      "monotonic_ns": 1182000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 8,
+        "source_vertex": 23,
+        "destination_vertex": 0,
+        "source_worker": "w1",
+        "destination_worker": "w0",
+        "payload_summary": "0.660",
+        "logical_time": 1182000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 60,
+      "monotonic_ns": 1190000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 9,
+        "source_vertex": 23,
+        "destination_vertex": 7,
+        "source_worker": "w1",
+        "destination_worker": "w0",
+        "payload_summary": "0.660",
+        "logical_time": 1190000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 61,
+      "monotonic_ns": 1162000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 5,
+        "vertex_id": 16,
+        "input_kind": "signal",
+        "source_vertex": null,
+        "source_worker": null,
+        "input_summary": "arrived @ v16",
+        "logical_time": 1162000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 62,
+      "monotonic_ns": 1166000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_material",
+        "event_id": 5,
+        "vertex_id": 16,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 63,
+      "monotonic_ns": 1170000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_activated",
+        "vertex_id": 16,
+        "activation_id": 4,
+        "cause_event_id": 5
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 64,
+      "monotonic_ns": 1176000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_started",
+        "vertex_id": 16,
+        "activation_id": 4,
+        "collect_id": 4,
+        "pending_input_count": 1
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 65,
+      "monotonic_ns": 1186000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "state_changed",
+        "vertex_id": 16,
+        "collect_id": 4,
+        "old_state_summary": "0.500",
+        "new_state_summary": "0.620",
+        "delta": 0.12
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 66,
+      "monotonic_ns": 1188000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_completed",
+        "vertex_id": 16,
+        "collect_id": 4,
+        "duration_ns": 16000000,
+        "state_changed": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 67,
+      "monotonic_ns": 1190000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "output_material",
+        "vertex_id": 16,
+        "collect_id": 4,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 68,
+      "monotonic_ns": 1194000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 10,
+        "source_vertex": 16,
+        "destination_vertex": 17,
+        "source_worker": "w1",
+        "destination_worker": "w1",
+        "payload_summary": "0.620",
+        "logical_time": 1194000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 69,
+      "monotonic_ns": 1202000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 11,
+        "source_vertex": 16,
+        "destination_vertex": 15,
+        "source_worker": "w1",
+        "destination_worker": "w1",
+        "payload_summary": "0.620",
+        "logical_time": 1202000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 70,
+      "monotonic_ns": 1210000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 12,
+        "source_vertex": 16,
+        "destination_vertex": 0,
+        "source_worker": "w1",
+        "destination_worker": "w0",
+        "payload_summary": "0.620",
+        "logical_time": 1210000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 74,
+      "monotonic_ns": 1234000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 4,
+        "destination_vertex": 2,
+        "destination_worker": "w0",
+        "receive_time": 1234000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 75,
+      "monotonic_ns": 1242000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 5,
+        "destination_vertex": 0,
+        "destination_worker": "w0",
+        "receive_time": 1242000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 76,
+      "monotonic_ns": 1250000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 6,
+        "destination_vertex": 9,
+        "destination_worker": "w0",
+        "receive_time": 1250000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 71,
+      "monotonic_ns": 1254000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 7,
+        "destination_vertex": 22,
+        "destination_worker": "w1",
+        "receive_time": 1254000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 77,
+      "monotonic_ns": 1262000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 8,
+        "destination_vertex": 0,
+        "destination_worker": "w0",
+        "receive_time": 1262000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 78,
+      "monotonic_ns": 1270000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 9,
+        "destination_vertex": 7,
+        "destination_worker": "w0",
+        "receive_time": 1270000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 72,
+      "monotonic_ns": 1274000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 10,
+        "destination_vertex": 17,
+        "destination_worker": "w1",
+        "receive_time": 1274000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 73,
+      "monotonic_ns": 1282000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 11,
+        "destination_vertex": 15,
+        "destination_worker": "w1",
+        "receive_time": 1282000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 79,
+      "monotonic_ns": 1290000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 12,
+        "destination_vertex": 0,
+        "destination_worker": "w0",
+        "receive_time": 1290000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 80,
+      "monotonic_ns": 1242000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 13,
+        "source_vertex": 1,
+        "destination_vertex": 0,
+        "source_worker": "w0",
+        "destination_worker": "w0",
+        "payload_summary": "sub-tol",
+        "logical_time": 1242000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 81,
+      "monotonic_ns": 1322000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 13,
+        "destination_vertex": 0,
+        "destination_worker": "w0",
+        "receive_time": 1322000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 82,
+      "monotonic_ns": 1324000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 6,
+        "vertex_id": 0,
+        "input_kind": "signal",
+        "source_vertex": 1,
+        "source_worker": "w0",
+        "input_summary": "sub-tolerance from v1",
+        "logical_time": 1322000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 83,
+      "monotonic_ns": 1326000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_suppressed",
+        "event_id": 6,
+        "vertex_id": 0,
+        "material": false,
+        "criterion": "|Δpayload| ≤ tolerance",
+        "delta": 0.0004,
+        "threshold": 0.001
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 74,
+      "monotonic_ns": 1252000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 14,
+        "source_vertex": 23,
+        "destination_vertex": 0,
+        "source_worker": "w1",
+        "destination_worker": "w0",
+        "payload_summary": "sub-tol",
+        "logical_time": 1252000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 84,
+      "monotonic_ns": 1332000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 14,
+        "destination_vertex": 0,
+        "destination_worker": "w0",
+        "receive_time": 1332000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 85,
+      "monotonic_ns": 1334000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 7,
+        "vertex_id": 0,
+        "input_kind": "signal",
+        "source_vertex": 23,
+        "source_worker": "w1",
+        "input_summary": "sub-tolerance from v23",
+        "logical_time": 1332000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 86,
+      "monotonic_ns": 1336000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_suppressed",
+        "event_id": 7,
+        "vertex_id": 0,
+        "material": false,
+        "criterion": "|Δpayload| ≤ tolerance",
+        "delta": 0.0003,
+        "threshold": 0.001
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 75,
+      "monotonic_ns": 1262000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 15,
+        "source_vertex": 16,
+        "destination_vertex": 0,
+        "source_worker": "w1",
+        "destination_worker": "w0",
+        "payload_summary": "sub-tol",
+        "logical_time": 1262000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 87,
+      "monotonic_ns": 1342000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 15,
+        "destination_vertex": 0,
+        "destination_worker": "w0",
+        "receive_time": 1342000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 88,
+      "monotonic_ns": 1344000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 8,
+        "vertex_id": 0,
+        "input_kind": "signal",
+        "source_vertex": 16,
+        "source_worker": "w1",
+        "input_summary": "sub-tolerance from v16",
+        "logical_time": 1342000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 89,
+      "monotonic_ns": 1346000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_suppressed",
+        "event_id": 8,
+        "vertex_id": 0,
+        "material": false,
+        "criterion": "|Δpayload| ≤ tolerance",
+        "delta": 0.0004,
+        "threshold": 0.001
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 90,
+      "monotonic_ns": 1362000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 9,
+        "vertex_id": 2,
+        "input_kind": "signal",
+        "source_vertex": null,
+        "source_worker": null,
+        "input_summary": "arrived @ v2",
+        "logical_time": 1362000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 91,
+      "monotonic_ns": 1366000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_material",
+        "event_id": 9,
+        "vertex_id": 2,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 92,
+      "monotonic_ns": 1370000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_activated",
+        "vertex_id": 2,
+        "activation_id": 5,
+        "cause_event_id": 9
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 93,
+      "monotonic_ns": 1376000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_started",
+        "vertex_id": 2,
+        "activation_id": 5,
+        "collect_id": 5,
+        "pending_input_count": 1
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 94,
+      "monotonic_ns": 1386000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "state_changed",
+        "vertex_id": 2,
+        "collect_id": 5,
+        "old_state_summary": "0.500",
+        "new_state_summary": "0.550",
+        "delta": 0.050000000000000044
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 95,
+      "monotonic_ns": 1388000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_completed",
+        "vertex_id": 2,
+        "collect_id": 5,
+        "duration_ns": 16000000,
+        "state_changed": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 96,
+      "monotonic_ns": 1390000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "output_material",
+        "vertex_id": 2,
+        "collect_id": 5,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 97,
+      "monotonic_ns": 1394000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 16,
+        "source_vertex": 2,
+        "destination_vertex": 3,
+        "source_worker": "w0",
+        "destination_worker": "w0",
+        "payload_summary": "0.550",
+        "logical_time": 1394000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 76,
+      "monotonic_ns": 1382000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 10,
+        "vertex_id": 22,
+        "input_kind": "signal",
+        "source_vertex": null,
+        "source_worker": null,
+        "input_summary": "arrived @ v22",
+        "logical_time": 1382000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 77,
+      "monotonic_ns": 1386000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_material",
+        "event_id": 10,
+        "vertex_id": 22,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 78,
+      "monotonic_ns": 1390000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_activated",
+        "vertex_id": 22,
+        "activation_id": 6,
+        "cause_event_id": 10
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 79,
+      "monotonic_ns": 1396000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_started",
+        "vertex_id": 22,
+        "activation_id": 6,
+        "collect_id": 6,
+        "pending_input_count": 1
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 80,
+      "monotonic_ns": 1406000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "state_changed",
+        "vertex_id": 22,
+        "collect_id": 6,
+        "old_state_summary": "0.500",
+        "new_state_summary": "0.550",
+        "delta": 0.050000000000000044
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 81,
+      "monotonic_ns": 1408000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_completed",
+        "vertex_id": 22,
+        "collect_id": 6,
+        "duration_ns": 16000000,
+        "state_changed": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 82,
+      "monotonic_ns": 1410000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "output_material",
+        "vertex_id": 22,
+        "collect_id": 6,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 83,
+      "monotonic_ns": 1414000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 17,
+        "source_vertex": 22,
+        "destination_vertex": 21,
+        "source_worker": "w1",
+        "destination_worker": "w1",
+        "payload_summary": "0.550",
+        "logical_time": 1414000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 84,
+      "monotonic_ns": 1402000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 11,
+        "vertex_id": 17,
+        "input_kind": "signal",
+        "source_vertex": null,
+        "source_worker": null,
+        "input_summary": "arrived @ v17",
+        "logical_time": 1402000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 85,
+      "monotonic_ns": 1406000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_material",
+        "event_id": 11,
+        "vertex_id": 17,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 86,
+      "monotonic_ns": 1410000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "vertex_activated",
+        "vertex_id": 17,
+        "activation_id": 7,
+        "cause_event_id": 11
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 87,
+      "monotonic_ns": 1416000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_started",
+        "vertex_id": 17,
+        "activation_id": 7,
+        "collect_id": 7,
+        "pending_input_count": 1
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 88,
+      "monotonic_ns": 1426000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "state_changed",
+        "vertex_id": 17,
+        "collect_id": 7,
+        "old_state_summary": "0.500",
+        "new_state_summary": "0.550",
+        "delta": 0.050000000000000044
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 89,
+      "monotonic_ns": 1428000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "collect_completed",
+        "vertex_id": 17,
+        "collect_id": 7,
+        "duration_ns": 16000000,
+        "state_changed": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 90,
+      "monotonic_ns": 1430000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "output_material",
+        "vertex_id": 17,
+        "collect_id": 7,
+        "material": true
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 91,
+      "monotonic_ns": 1434000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 18,
+        "source_vertex": 17,
+        "destination_vertex": 18,
+        "source_worker": "w1",
+        "destination_worker": "w1",
+        "payload_summary": "0.550",
+        "logical_time": 1434000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 98,
+      "monotonic_ns": 1474000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 16,
+        "destination_vertex": 3,
+        "destination_worker": "w0",
+        "receive_time": 1474000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 92,
+      "monotonic_ns": 1494000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 17,
+        "destination_vertex": 21,
+        "destination_worker": "w1",
+        "receive_time": 1494000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 93,
+      "monotonic_ns": 1514000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 18,
+        "destination_vertex": 18,
+        "destination_worker": "w1",
+        "receive_time": 1514000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 99,
+      "monotonic_ns": 1462000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 19,
+        "source_vertex": 2,
+        "destination_vertex": 3,
+        "source_worker": "w0",
+        "destination_worker": "w0",
+        "payload_summary": "sub-tol",
+        "logical_time": 1462000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 100,
+      "monotonic_ns": 1542000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 19,
+        "destination_vertex": 3,
+        "destination_worker": "w0",
+        "receive_time": 1542000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 101,
+      "monotonic_ns": 1544000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 12,
+        "vertex_id": 3,
+        "input_kind": "signal",
+        "source_vertex": 2,
+        "source_worker": "w0",
+        "input_summary": "sub-tolerance from v2",
+        "logical_time": 1542000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 102,
+      "monotonic_ns": 1546000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_suppressed",
+        "event_id": 12,
+        "vertex_id": 3,
+        "material": false,
+        "criterion": "|Δpayload| ≤ tolerance",
+        "delta": 0.0002,
+        "threshold": 0.001
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 94,
+      "monotonic_ns": 1487000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 20,
+        "source_vertex": 22,
+        "destination_vertex": 21,
+        "source_worker": "w1",
+        "destination_worker": "w1",
+        "payload_summary": "sub-tol",
+        "logical_time": 1487000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 95,
+      "monotonic_ns": 1567000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 20,
+        "destination_vertex": 21,
+        "destination_worker": "w1",
+        "receive_time": 1567000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 96,
+      "monotonic_ns": 1569000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 13,
+        "vertex_id": 21,
+        "input_kind": "signal",
+        "source_vertex": 22,
+        "source_worker": "w1",
+        "input_summary": "sub-tolerance from v22",
+        "logical_time": 1567000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 97,
+      "monotonic_ns": 1571000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_suppressed",
+        "event_id": 13,
+        "vertex_id": 21,
+        "material": false,
+        "criterion": "|Δpayload| ≤ tolerance",
+        "delta": 0.0002,
+        "threshold": 0.001
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 98,
+      "monotonic_ns": 1512000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 21,
+        "source_vertex": 17,
+        "destination_vertex": 18,
+        "source_worker": "w1",
+        "destination_worker": "w1",
+        "payload_summary": "sub-tol",
+        "logical_time": 1512000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 99,
+      "monotonic_ns": 1592000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 21,
+        "destination_vertex": 18,
+        "destination_worker": "w1",
+        "receive_time": 1592000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 100,
+      "monotonic_ns": 1594000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 14,
+        "vertex_id": 18,
+        "input_kind": "signal",
+        "source_vertex": 17,
+        "source_worker": "w1",
+        "input_summary": "sub-tolerance from v17",
+        "logical_time": 1592000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 101,
+      "monotonic_ns": 1596000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_suppressed",
+        "event_id": 14,
+        "vertex_id": 18,
+        "material": false,
+        "criterion": "|Δpayload| ≤ tolerance",
+        "delta": 0.0002,
+        "threshold": 0.001
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 103,
+      "monotonic_ns": 1537000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 22,
+        "source_vertex": 9,
+        "destination_vertex": 10,
+        "source_worker": "w0",
+        "destination_worker": "w0",
+        "payload_summary": "sub-tol",
+        "logical_time": 1537000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 104,
+      "monotonic_ns": 1617000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 22,
+        "destination_vertex": 10,
+        "destination_worker": "w0",
+        "receive_time": 1617000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 105,
+      "monotonic_ns": 1619000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 15,
+        "vertex_id": 10,
+        "input_kind": "signal",
+        "source_vertex": 9,
+        "source_worker": "w0",
+        "input_summary": "sub-tolerance from v9",
+        "logical_time": 1617000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 106,
+      "monotonic_ns": 1621000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_suppressed",
+        "event_id": 15,
+        "vertex_id": 10,
+        "material": false,
+        "criterion": "|Δpayload| ≤ tolerance",
+        "delta": 0.0002,
+        "threshold": 0.001
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 107,
+      "monotonic_ns": 1562000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 23,
+        "source_vertex": 0,
+        "destination_vertex": 8,
+        "source_worker": "w0",
+        "destination_worker": "w0",
+        "payload_summary": "sub-tol",
+        "logical_time": 1562000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 108,
+      "monotonic_ns": 1642000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 23,
+        "destination_vertex": 8,
+        "destination_worker": "w0",
+        "receive_time": 1642000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 109,
+      "monotonic_ns": 1644000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 16,
+        "vertex_id": 8,
+        "input_kind": "signal",
+        "source_vertex": 0,
+        "source_worker": "w0",
+        "input_summary": "sub-tolerance from v0",
+        "logical_time": 1642000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 110,
+      "monotonic_ns": 1646000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_suppressed",
+        "event_id": 16,
+        "vertex_id": 8,
+        "material": false,
+        "criterion": "|Δpayload| ≤ tolerance",
+        "delta": 0.0002,
+        "threshold": 0.001
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 102,
+      "monotonic_ns": 1587000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_sent",
+        "signal_id": 24,
+        "source_vertex": 15,
+        "destination_vertex": 14,
+        "source_worker": "w1",
+        "destination_worker": "w1",
+        "payload_summary": "sub-tol",
+        "logical_time": 1587000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 103,
+      "monotonic_ns": 1667000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "signal_received",
+        "signal_id": 24,
+        "destination_vertex": 14,
+        "destination_worker": "w1",
+        "receive_time": 1667000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 104,
+      "monotonic_ns": 1669000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_event",
+        "event_id": 17,
+        "vertex_id": 14,
+        "input_kind": "signal",
+        "source_vertex": 15,
+        "source_worker": "w1",
+        "input_summary": "sub-tolerance from v15",
+        "logical_time": 1667000000
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 105,
+      "monotonic_ns": 1671000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "input_suppressed",
+        "event_id": 17,
+        "vertex_id": 14,
+        "material": false,
+        "criterion": "|Δpayload| ≤ tolerance",
+        "delta": 0.0002,
+        "threshold": 0.001
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w0",
+      "worker_sequence": 111,
+      "monotonic_ns": 1792000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "quiescent",
+        "epoch": 1,
+        "logical_time": 1792000000,
+        "metrics_snapshot": {}
+      }
+    },
+    {
+      "schema_version": 1,
+      "computation_id": "demo-two-worker",
+      "worker_id": "w1",
+      "worker_sequence": 106,
+      "monotonic_ns": 1792000000,
+      "wall_time": null,
+      "logical_epoch": null,
+      "payload": {
+        "kind": "quiescent",
+        "epoch": 1,
+        "logical_time": 1792000000,
+        "metrics_snapshot": {}
+      }
+    }
+  ]
+}

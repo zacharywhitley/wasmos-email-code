@@ -230,6 +230,10 @@
             #log-body .row.computation-started .kind {
                 color: var(--quiescent);
             }
+            #log-body .row.loss .kind {
+                color: var(--danger);
+                font-weight: 600;
+            }
             #log-body .t {
                 color: var(--muted);
             }
@@ -264,6 +268,22 @@
                     style="display: none"
                     >TELEMETRY LOSS</span
                 >
+                <span style="flex: 1"></span>
+                <label class="badge" style="cursor: pointer">
+                    fixture:
+                    <select id="fixture-select" style="background: transparent; border: none; color: var(--fg); font: inherit; margin-left: 4px">
+                        <option value="mutation-wave" selected>mutation-wave</option>
+                        <option value="two-worker">two-worker</option>
+                    </select>
+                </label>
+                <button
+                    id="btn-save"
+                    class="badge"
+                    style="cursor: pointer; color: var(--fg)"
+                    title="Download the current trace as JSON"
+                >
+                    Save .json
+                </button>
             </header>
 
             <section id="stage">
@@ -307,6 +327,8 @@
                         ><span class="v" id="m-state-changes">0</span>
                         <span class="k">In flight</span
                         ><span class="v" id="m-in-flight">0</span>
+                        <span class="k">Dropped</span
+                        ><span class="v" id="m-dropped">0</span>
                     </div>
                 </div>
                 <div class="panel" id="inspector">

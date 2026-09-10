@@ -21,6 +21,15 @@ import {
     PlaybackControls,
 } from "./ui.mjs";
 import { buildMutationWaveTrace } from "./traces/mutation-wave.mjs";
+import { buildTwoWorkerTrace } from "./traces/two-worker-partition.mjs";
+import {
+    downloadJson,
+    loadTraceFromFile,
+    loadTraceFromUrl,
+    normalizeTrace,
+    serializeTrace,
+} from "./trace.mjs";
+import { Inspector } from "./inspector.mjs";
 
 function extractVertexIds(events) {
     const ids = [];
@@ -41,48 +50,165 @@ function sortEvents(events) {
     });
 }
 
-function main() {
-    const trace = buildMutationWaveTrace();
-    const events = sortEvents(trace.events);
-    const vertexIds = extractVertexIds(events);
+/**
+ * The visualizer state — replaced whenever a new trace is loaded.
+ * The render loop reads `state.trace` and `state.controller` on
+ * every frame, so swapping this object is enough to switch traces
+ * without tearing down the DOM.
+ */
+const view = {
+    trace: null,           // normalized trace object
+    controller: null,      // PlaybackController
+    reducerState: null,    // last reduced snapshot (used by inspector)
+};
 
-    const canvas = document.getElementById("canvas");
-    const renderer = new Renderer(canvas);
+const canvas = document.getElementById("canvas");
+const renderer = new Renderer(canvas);
+const badges = new HeaderBadges();
+const metrics = new MetricsPanel(document);
+const eventLog = new EventLog(document.getElementById("log-body"));
+const inspector = new Inspector(
+    document.getElementById("inspector"),
+    canvas,
+    renderer,
+);
+
+// Escape clears selection.
+window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") inspector.clearSelection();
+});
+
+let controlsWrapper = null;
+
+function installTrace(rawTrace, opts = {}) {
+    const trace = rawTrace.events && rawTrace.totalDurationNs !== undefined
+        ? { ...rawTrace, events: sortEvents(rawTrace.events) }
+        : normalizeTrace(rawTrace, opts.sourceLabel ?? "?");
+
+    view.trace = trace;
+    const vertexIds = extractVertexIds(trace.events);
     renderer.setVertexIds(vertexIds);
 
     const controller = new PlaybackController(trace.totalDurationNs);
-    const badges = new HeaderBadges();
-    badges.setMode("TRACE");
-    badges.setRun(trace.computationId, trace.vertexCount);
+    view.controller = controller;
+
+    badges.setMode(opts.mode ?? "TRACE");
+    badges.setRun(
+        trace.computationId,
+        trace.vertexCount,
+    );
     badges.setLoss(false);
 
-    const metrics = new MetricsPanel(document);
-    const eventLog = new EventLog(document.getElementById("log-body"));
-    const controls = new PlaybackControls(controller);
+    if (!controlsWrapper) {
+        controlsWrapper = new PlaybackControls(controller);
+    } else {
+        controlsWrapper.replaceController(controller);
+    }
 
     controller.play();
+}
+
+const FIXTURES = {
+    "mutation-wave": {
+        label: "mutation-wave",
+        build: buildMutationWaveTrace,
+    },
+    "two-worker": {
+        label: "two-worker",
+        build: buildTwoWorkerTrace,
+    },
+};
+
+function main() {
+    // Fixture is always available as fallback.
+    const fixture = buildMutationWaveTrace();
+    installTrace(fixture, { sourceLabel: "in-page:mutation-wave" });
+
+    const fixtureSel = document.getElementById("fixture-select");
+    if (fixtureSel) {
+        fixtureSel.addEventListener("change", (e) => {
+            const key = e.target.value;
+            const spec = FIXTURES[key];
+            if (!spec) return;
+            const t = spec.build();
+            installTrace(t, { sourceLabel: `in-page:${spec.label}` });
+        });
+    }
+
+    // ?trace=<url> loads a JSON trace from an HTTP path.
+    const params = new URLSearchParams(window.location.search);
+    const traceUrl = params.get("trace");
+    if (traceUrl) {
+        loadTraceFromUrl(traceUrl)
+            .then((t) => installTrace(t, { sourceLabel: traceUrl }))
+            .catch((err) => {
+                console.error("[cpviz] load trace failed:", err);
+                badges.setRun(
+                    `load-failed: ${err.message || err}`,
+                    fixture.vertexCount,
+                );
+            });
+    }
+
+    // Drag-drop a .json file anywhere onto the page.
+    document.addEventListener("dragover", (e) => {
+        e.preventDefault();
+    });
+    document.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        const f = e.dataTransfer?.files?.[0];
+        if (!f) return;
+        try {
+            const t = await loadTraceFromFile(f);
+            installTrace(t, { sourceLabel: `drop:${f.name}` });
+        } catch (err) {
+            console.error("[cpviz] drop trace parse failed:", err);
+            badges.setRun(
+                `parse-failed: ${err.message || err}`,
+                fixture.vertexCount,
+            );
+        }
+    });
+
+    // "Save trace" button — appears in the header.
+    const saveBtn = document.getElementById("btn-save");
+    if (saveBtn) {
+        saveBtn.addEventListener("click", () => {
+            if (!view.trace) return;
+            const name = `${view.trace.computationId || "trace"}.json`;
+            downloadJson(name, serializeTrace(view.trace));
+        });
+    }
 
     function frame(now) {
+        const controller = view.controller;
+        const trace = view.trace;
+        if (!controller || !trace) {
+            requestAnimationFrame(frame);
+            return;
+        }
         controller.tick(now);
-        const state = reduce(events, controller.cursorNs, {
+        const state = reduce(trace.events, controller.cursorNs, {
             totalDurationNs: trace.totalDurationNs,
         });
+        view.reducerState = state;
+        renderer.setSelection(inspector.selection);
         renderer.render(state);
         metrics.update(state);
         eventLog.update(state.logRows);
         badges.setQuiescent(state.quiescent);
-        controls.update();
+        badges.setLoss(state.telemetryLoss);
+        controlsWrapper.update();
+        inspector.render(state, trace);
         requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
 
-    // Test hook — exposes the pieces so a Playwright test can
-    // assert the visualizer's behaviour without touching internals.
+    // Test hook.
     window.__cpviz = Object.freeze({
-        controller,
-        events,
-        totalDurationNs: trace.totalDurationNs,
-        vertexIds,
+        getController: () => view.controller,
+        getTrace: () => view.trace,
+        installTrace,
     });
     document.documentElement.setAttribute("data-cpviz-ready", "");
 }

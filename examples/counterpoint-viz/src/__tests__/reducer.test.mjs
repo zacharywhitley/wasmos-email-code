@@ -166,4 +166,28 @@ test("scrubbing backward yields the same counters as forward at the same cursor"
     assert.equal(a.messages.length, b.messages.length);
 });
 
+test("intact trace has no telemetry loss", () => {
+    const s = reduce(events, trace.totalDurationNs, {
+        totalDurationNs: trace.totalDurationNs,
+    });
+    assert.equal(s.telemetryLoss, false);
+    assert.equal(s.counters.telemetry_events_dropped, 0);
+});
+
+test("synthetic worker_sequence gap triggers loss detection", () => {
+    // Drop 5 middle events by omitting them; sequence gap on the
+    // remaining events must trigger the loss counter.
+    const chopped = events.slice(0, 50).concat(events.slice(55));
+    const s = reduce(chopped, trace.totalDurationNs, {
+        totalDurationNs: trace.totalDurationNs,
+    });
+    assert.equal(s.telemetryLoss, true);
+    assert.ok(
+        s.counters.telemetry_events_dropped >= 1,
+        `expected dropped counter to increase, got ${s.counters.telemetry_events_dropped}`,
+    );
+    // Log row for LOSS present.
+    assert.ok(s.logRows.some((r) => r.kind === "LOSS"), "no LOSS log row");
+});
+
 console.log("done");

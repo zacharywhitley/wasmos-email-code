@@ -14,6 +14,7 @@ export class MetricsPanel {
             collects: root.querySelector("#m-collects"),
             stateChanges: root.querySelector("#m-state-changes"),
             inFlight: root.querySelector("#m-in-flight"),
+            dropped: root.querySelector("#m-dropped"),
         };
     }
     update(state) {
@@ -24,6 +25,12 @@ export class MetricsPanel {
         this.els.collects.textContent = fmt(c.collects);
         this.els.stateChanges.textContent = fmt(c.state_changes);
         this.els.inFlight.textContent = fmt(state.messages.length);
+        if (this.els.dropped) {
+            this.els.dropped.textContent = fmt(c.telemetry_events_dropped);
+            this.els.dropped.style.color = c.telemetry_events_dropped > 0
+                ? "var(--danger)"
+                : "";
+        }
     }
 }
 
@@ -98,6 +105,7 @@ function kindCssClass(kind) {
         case "STARTED": return "computation-started";
         case "RESUMED": return "computation-started";
         case "MUTATION": return "activated";
+        case "LOSS": return "loss";
         default: return "";
     }
 }
@@ -119,6 +127,9 @@ export class PlaybackControls {
      */
     constructor(controller) {
         this.controller = controller;
+        // DOM binds once; the controller can be swapped later via
+        // replaceController() so trace-load doesn't require
+        // re-attaching every listener.
         this.playBtn = document.getElementById("btn-play");
         this.restartBtn = document.getElementById("btn-restart");
         this.stepBtn = document.getElementById("btn-step");
@@ -133,6 +144,10 @@ export class PlaybackControls {
         this.speedSel.addEventListener("change", (e) =>
             this.controller.setSpeed(e.target.value),
         );
+
+        // A late-binding indirection through `this.controller`
+        // means we can swap controllers on trace-load without
+        // rewiring every callback.
 
         window.addEventListener("keydown", (e) => {
             // Ignore modifier combinations.
@@ -176,6 +191,15 @@ export class PlaybackControls {
             }
         });
     }
+    replaceController(controller) {
+        this.controller = controller;
+        // Reflect the new controller's speed choice in the select.
+        const s = String(controller.speed);
+        if ([...this.speedSel.options].some((o) => o.value === s)) {
+            this.speedSel.value = s;
+        }
+    }
+
     update() {
         this.playBtn.textContent = this.controller.isPlaying ? "⏸" : "▶";
         const cur = (this.controller.cursorNs / S).toFixed(3);
