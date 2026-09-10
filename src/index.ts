@@ -43,3 +43,12 @@ export * from './fetch-async-wire.js'
 // Feeds `createImportBag` for wasm components importing
 // browser:websocket-async.
 export * from './websocket-async-wire.js'
+
+// Tagged-wire codec for the wasm-cm runtime-guest protocol —
+// encode/decode helpers for hand-authored host-provider routers.
+export * from './tagged-wire-codec.js'
+
+// Reference host-provider router for `browser:fetch-async@0.3.0`,
+// targeting the runtime-guest scaffold in `@tegmentum/wasmos-browser`.
+// Drives fetchAsyncSend under the covers.
+export * from './runtime-guest-router-fetch.js'
