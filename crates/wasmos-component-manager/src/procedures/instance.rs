@@ -18,9 +18,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 use wasmos_audit::{AuditEvent, Outcome};
-use wasmos_sql_types::procedures::{
-    InvocationContext, ProcedureError, ProcedureResult,
-};
+use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
 use wasmos_sql_types::Value;
 use wasmtime::component::Component;
 
@@ -85,12 +83,7 @@ pub(super) fn handle_instantiate<S: Send + 'static>(
         let record = match state.registry.find_component(component_id) {
             Some(r) => r,
             None => {
-                emit_instantiate_failure(
-                    cm,
-                    ctx,
-                    component_id,
-                    &ProcedureError::NotFound,
-                );
+                emit_instantiate_failure(cm, ctx, component_id, &ProcedureError::NotFound);
                 return Err(ProcedureError::NotFound);
             }
         };

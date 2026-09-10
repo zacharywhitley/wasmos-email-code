@@ -153,10 +153,7 @@ async fn scheduler_firing_surfaces_through_wasmos_workflow_status() {
         if firings.iter().any(|f| f.workflow_id == workflow_id) {
             break;
         }
-        assert!(
-            Instant::now() < deadline,
-            "firing did not appear within 5s"
-        );
+        assert!(Instant::now() < deadline, "firing did not appear within 5s");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
@@ -172,7 +169,10 @@ async fn scheduler_firing_surfaces_through_wasmos_workflow_status() {
         "status must return exactly one row for a known firing"
     );
     let Value::Json(row_json) = &status_out.rows[0][0] else {
-        panic!("status row must be a Value::Json cell; got {:?}", status_out.rows[0][0]);
+        panic!(
+            "status row must be a Value::Json cell; got {:?}",
+            status_out.rows[0][0]
+        );
     };
     // Every recorded firing is terminal-by-construction; target
     // procedure doesn't exist → summary is `err:not-found` →
@@ -278,15 +278,8 @@ async fn wasmos_workflow_cancel_on_recorded_firing_surfaces_already_terminal() {
         Trigger::Cron("* * * * *".into()),
         0,
     );
-    system
-        .scheduler()
-        .store()
-        .put_job(job)
-        .expect("put_job");
-    let workflow_id = system
-        .scheduler()
-        .trigger_now(job_id)
-        .expect("trigger_now");
+    system.scheduler().store().put_job(job).expect("put_job");
+    let workflow_id = system.scheduler().trigger_now(job_id).expect("trigger_now");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let firings = system
@@ -338,7 +331,10 @@ async fn cm_start_returns_cm_prefixed_workflow_id_and_records_completed() {
         .expect("wasmos.components.start must dispatch");
     // start returns a workflow-id row.
     let Value::String(workflow_id) = &start_out.rows[0][0] else {
-        panic!("start row 0 must be a workflow-id string; got {:?}", start_out.rows[0][0]);
+        panic!(
+            "start row 0 must be a workflow-id string; got {:?}",
+            start_out.rows[0][0]
+        );
     };
     let workflow_id = workflow_id.clone();
     assert!(
@@ -432,10 +428,7 @@ async fn cm_start_records_load_and_instantiate_steps() {
 
     // Describe should return the five-step history.
     let describe_call = format!("CALL wasmos.workflow.describe('{workflow_id}')");
-    let describe_out = system
-        .sql()
-        .execute(&describe_call)
-        .expect("describe");
+    let describe_out = system.sql().execute(&describe_call).expect("describe");
     assert_eq!(describe_out.rows.len(), 5);
 
     // Walk the step kinds — must be exactly the Slice-E sequence.
@@ -481,9 +474,7 @@ async fn cm_start_with_invalid_source_transitions_to_failed_but_returns_workflow
     let system = init().await.expect("init");
     let start_out = system
         .sql()
-        .execute(
-            "CALL wasmos.components.start('bad-source', 'not-valid-base64!', '{}')",
-        )
+        .execute("CALL wasmos.components.start('bad-source', 'not-valid-base64!', '{}')")
         .expect("CALL must succeed — workflow-class returns id even on failed load");
     let Value::String(workflow_id) = &start_out.rows[0][0] else {
         panic!("workflow-id");
@@ -507,10 +498,7 @@ async fn cm_start_with_invalid_source_transitions_to_failed_but_returns_workflow
     // error so operators can see WHY it failed without a second
     // CALL.
     let describe_call = format!("CALL wasmos.workflow.describe('{workflow_id}')");
-    let describe_out = system
-        .sql()
-        .execute(&describe_call)
-        .expect("describe");
+    let describe_out = system.sql().execute(&describe_call).expect("describe");
     let has_load_failed = describe_out.rows.iter().any(|r| match &r[0] {
         Value::Json(j) => j.contains("\"kind\":\"load-failed\""),
         _ => false,
@@ -588,7 +576,10 @@ async fn authority_bulk_grant_returns_auth_prefixed_workflow_id_and_completes() 
         .execute(&call)
         .expect("bulk-grant must dispatch");
     let Value::String(workflow_id) = &bulk_out.rows[0][0] else {
-        panic!("bulk-grant row 0 must be workflow-id string; got {:?}", bulk_out.rows[0][0]);
+        panic!(
+            "bulk-grant row 0 must be workflow-id string; got {:?}",
+            bulk_out.rows[0][0]
+        );
     };
     let workflow_id = workflow_id.clone();
     assert!(
@@ -604,7 +595,10 @@ async fn authority_bulk_grant_returns_auth_prefixed_workflow_id_and_completes() 
         .expect("status must dispatch");
     assert_eq!(status_out.rows.len(), 1);
     let Value::Json(row_json) = &status_out.rows[0][0] else {
-        panic!("status row must be Value::Json; got {:?}", status_out.rows[0][0]);
+        panic!(
+            "status row must be Value::Json; got {:?}",
+            status_out.rows[0][0]
+        );
     };
     assert!(
         row_json.contains(&format!("\"id\":\"{workflow_id}\"")),
@@ -681,10 +675,7 @@ async fn authority_bulk_grant_with_one_bad_entry_reports_failed_aggregate() {
     let workflow_id = workflow_id.clone();
 
     let status_call = format!("CALL wasmos.workflow.status('{workflow_id}')");
-    let status_out = system
-        .sql()
-        .execute(&status_call)
-        .expect("status dispatch");
+    let status_out = system.sql().execute(&status_call).expect("status dispatch");
     let Value::Json(row_json) = &status_out.rows[0][0] else {
         panic!("json row");
     };
@@ -696,10 +687,7 @@ async fn authority_bulk_grant_with_one_bad_entry_reports_failed_aggregate() {
     // Describe surfaces per-grant outcomes — one grant-applied +
     // one grant-failed.
     let describe_call = format!("CALL wasmos.workflow.describe('{workflow_id}')");
-    let describe_out = system
-        .sql()
-        .execute(&describe_call)
-        .expect("describe");
+    let describe_out = system.sql().execute(&describe_call).expect("describe");
     let mut applied = 0;
     let mut failed = 0;
     for row in &describe_out.rows {
@@ -733,9 +721,7 @@ async fn wasmos_workflow_wait_returns_immediately_on_terminal_workflow() {
     };
     let workflow_id = workflow_id.clone();
 
-    let call = format!(
-        "CALL wasmos.workflow.wait('{workflow_id}', 5000)",
-    );
+    let call = format!("CALL wasmos.workflow.wait('{workflow_id}', 5000)",);
     let started_at = std::time::Instant::now();
     let out = system.sql().execute(&call).expect("wait dispatch");
     let elapsed = started_at.elapsed();

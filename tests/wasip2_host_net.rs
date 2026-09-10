@@ -24,10 +24,10 @@
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use wasmos_runtime::wasip2_host::wasip2::host::primitives::{Host, HostError, NetEndpoint};
 use wasmos_runtime::internal::HostState;
 #[cfg(unix)]
 use wasmos_runtime::wasip2_host::net_wait_await;
+use wasmos_runtime::wasip2_host::wasip2::host::primitives::{Host, HostError, NetEndpoint};
 
 const LOCAL_V4: &[u8] = &[127, 0, 0, 1];
 
@@ -164,7 +164,8 @@ fn tcp_sockopt_send_buffer_round_trip() {
 
     // listen-backlog-size (opt 7) — we track it manually since the
     // kernel doesn't expose readback.
-    host.net_tcp_bind(sock, 0, 0, LOCAL_V4.to_vec()).expect("bind");
+    host.net_tcp_bind(sock, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind");
     host.net_tcp_listen(sock, 42).expect("listen");
     let bl = host
         .net_tcp_getsockopt(sock, 7)
@@ -181,8 +182,10 @@ fn udp_connected_send_recv_round_trip() {
     let a = host.net_udp_create(0).expect("create a");
     let b = host.net_udp_create(0).expect("create b");
 
-    host.net_udp_bind(a, 0, 0, LOCAL_V4.to_vec()).expect("bind a");
-    host.net_udp_bind(b, 0, 0, LOCAL_V4.to_vec()).expect("bind b");
+    host.net_udp_bind(a, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind a");
+    host.net_udp_bind(b, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind b");
 
     let a_addr = host.net_udp_local_addr(a).expect("local a");
     let b_addr = host.net_udp_local_addr(b).expect("local b");
@@ -229,8 +232,10 @@ fn udp_unconnected_send_to_recv_from_round_trip() {
     let a = host.net_udp_create(0).expect("create a");
     let b = host.net_udp_create(0).expect("create b");
 
-    host.net_udp_bind(a, 0, 0, LOCAL_V4.to_vec()).expect("bind a");
-    host.net_udp_bind(b, 0, 0, LOCAL_V4.to_vec()).expect("bind b");
+    host.net_udp_bind(a, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind a");
+    host.net_udp_bind(b, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind b");
 
     let a_addr = host.net_udp_local_addr(a).expect("local a");
     let b_addr = host.net_udp_local_addr(b).expect("local b");
@@ -500,17 +505,13 @@ async fn net_wait_wakes_when_readable_event_fires() {
 
     let mut host = HostState::new();
     let server = host.net_tcp_create(0).expect("create server");
-    host.net_tcp_bind(server, 0, 0, LOCAL_V4.to_vec()).expect("bind");
+    host.net_tcp_bind(server, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind");
     host.net_tcp_listen(server, 4).expect("listen");
     let port = host.net_tcp_local_addr(server).expect("local").port;
 
     // Extract server raw fd once and hand it to the wait task.
-    let server_raw = match host
-        .wasip2_fs
-        .fds
-        .get(&server)
-        .expect("fd present")
-    {
+    let server_raw = match host.wasip2_fs.fds.get(&server).expect("fd present") {
         wasmos_runtime::wasip2_host::FdEntry::TcpSocket(e) => e.socket.as_raw_fd(),
         _ => panic!("expected TcpSocket entry"),
     };
@@ -530,9 +531,10 @@ async fn net_wait_wakes_when_readable_event_fires() {
 
     // Now spawn the real wait, then trigger a connect. The wait must
     // resolve with the readable bit within the total-elapsed budget.
-    let wait_handle = tokio::spawn(async move {
-        net_wait_await(server_raw, tokio::io::Interest::READABLE).await
-    });
+    let wait_handle =
+        tokio::spawn(
+            async move { net_wait_await(server_raw, tokio::io::Interest::READABLE).await },
+        );
 
     // Give the wait time to register before firing the event.
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -582,9 +584,12 @@ fn udp_disconnect_kernel_level_clears_peer_association() {
     let a = host.net_udp_create(0).expect("create a");
     let b = host.net_udp_create(0).expect("create b");
     let c = host.net_udp_create(0).expect("create c");
-    host.net_udp_bind(a, 0, 0, LOCAL_V4.to_vec()).expect("bind a");
-    host.net_udp_bind(b, 0, 0, LOCAL_V4.to_vec()).expect("bind b");
-    host.net_udp_bind(c, 0, 0, LOCAL_V4.to_vec()).expect("bind c");
+    host.net_udp_bind(a, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind a");
+    host.net_udp_bind(b, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind b");
+    host.net_udp_bind(c, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind c");
     let a_addr = host.net_udp_local_addr(a).expect("local a");
     let b_addr = host.net_udp_local_addr(b).expect("local b");
 

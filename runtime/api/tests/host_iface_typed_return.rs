@@ -8,7 +8,7 @@
 use std::any::Any;
 
 use wasmos_runtime_api::{
-    host_iface, HostCall, HostCallContext, HostCallCtxImpl, RuntimeError, RuntimeResult, Value,
+    HostCall, HostCallContext, HostCallCtxImpl, RuntimeError, RuntimeResult, Value, host_iface,
 };
 
 struct StubCtx;
@@ -162,7 +162,10 @@ async fn unit_return_wraps_as_empty_vec() {
     let b = TypedReturns;
     let mut ctx = stub_ctx();
     let out = b.call(&mut ctx, "void-method", vec![]).await.expect("call");
-    assert!(out.is_empty(), "unit return must map to empty vec, got {out:?}");
+    assert!(
+        out.is_empty(),
+        "unit return must map to empty vec, got {out:?}"
+    );
 }
 
 #[tokio::test]

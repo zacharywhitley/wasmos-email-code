@@ -16,9 +16,8 @@ use wasmos_audit::{AuditEvent, Outcome};
 
 use crate::store::InsertResult;
 use crate::types::{
-    ConcurrencyPolicy, Datetime, Execution, ExecutionError, ExecutionResult, ExecutionState,
-    Job, Occurrence, OccurrenceState, PageRequest, QueueOverflowPolicy, QueuePolicy,
-    SchedulerError,
+    ConcurrencyPolicy, Datetime, Execution, ExecutionError, ExecutionResult, ExecutionState, Job,
+    Occurrence, OccurrenceState, PageRequest, QueueOverflowPolicy, QueuePolicy, SchedulerError,
 };
 
 use super::helpers::principal_subject;
@@ -149,9 +148,7 @@ impl Dispatcher {
                     return Err(SchedulerError::Conflict(format!(
                         "resume_from_migration: destination has execution {} at attempt {}, \
                          migration carries attempt {} — refusing to overwrite",
-                        request.execution_id,
-                        existing.attempt_count,
-                        request.attempt_number,
+                        request.execution_id, existing.attempt_count, request.attempt_number,
                     )));
                 }
                 (existing, true)
@@ -182,16 +179,16 @@ impl Dispatcher {
                     // duplicate. Re-fetch so we return the row the
                     // store actually holds.
                     InsertResult::AlreadyExists => {
-                        let existing = self
-                            .store
-                            .get_execution(request.execution_id)?
-                            .ok_or_else(|| {
-                                SchedulerError::InternalError(format!(
-                                    "resume_from_migration: insert reported AlreadyExists \
+                        let existing =
+                            self.store
+                                .get_execution(request.execution_id)?
+                                .ok_or_else(|| {
+                                    SchedulerError::InternalError(format!(
+                                        "resume_from_migration: insert reported AlreadyExists \
                                      but the row is now missing (execution {})",
-                                    request.execution_id,
-                                ))
-                            })?;
+                                        request.execution_id,
+                                    ))
+                                })?;
                         (existing, true)
                     }
                 }
@@ -327,8 +324,7 @@ impl Dispatcher {
                 self.apply_replace_policy(&job, now)?;
             }
             ConcurrencyPolicy::Queue(qp) => {
-                let dispatched =
-                    self.apply_queue_policy(&job, occ, qp, now)?;
+                let dispatched = self.apply_queue_policy(&job, occ, qp, now)?;
                 if !dispatched {
                     // Overflow policy handled the occurrence (marked
                     // Skipped or otherwise); nothing more to do here.
@@ -337,12 +333,11 @@ impl Dispatcher {
             }
         }
         // Create the first execution.
-        let exec = self
-            .store
-            .create_execution(occ.id, job.id, 1, None, now)?;
+        let exec = self.store.create_execution(occ.id, job.id, 1, None, now)?;
         report.executions_started += 1;
         report.occurrences_dispatched += 1;
-        self.store.set_occurrence_state(occ.id, OccurrenceState::Running)?;
+        self.store
+            .set_occurrence_state(occ.id, OccurrenceState::Running)?;
         self.run_execution(&exec, occ, &job, now, report)
     }
 
@@ -362,11 +357,7 @@ impl Dispatcher {
     /// side-effects it was going to). Real cooperative cancellation
     /// waits for push-based revocation notifications from the
     /// capability authority — a filed follow-up.
-    fn apply_replace_policy(
-        &self,
-        job: &Job,
-        now: Datetime,
-    ) -> Result<(), SchedulerError> {
+    fn apply_replace_policy(&self, job: &Job, now: Datetime) -> Result<(), SchedulerError> {
         let active = self.store.list_active_executions_for_job(job.id)?;
         for exec in active {
             // Best-effort: an execution that raced to terminal state
@@ -404,8 +395,7 @@ impl Dispatcher {
                         return Err(e);
                     }
                 }
-                Err(SchedulerError::NotFound(_))
-                | Err(SchedulerError::InvalidPolicy(_)) => {
+                Err(SchedulerError::NotFound(_)) | Err(SchedulerError::InvalidPolicy(_)) => {
                     // Raced to terminal — nothing to do.
                 }
                 Err(e) => return Err(e),
@@ -518,7 +508,9 @@ impl Dispatcher {
                     log::info!(
                         "chronos dispatcher: coalesced occurrence {} into {} \
                          (queue overflow, coalesced_count now {})",
-                        occ.id, target.id, updated.coalesced_count,
+                        occ.id,
+                        target.id,
+                        updated.coalesced_count,
                     );
                     self.store
                         .set_occurrence_state(occ.id, OccurrenceState::Skipped)?;
@@ -534,7 +526,8 @@ impl Dispatcher {
                     log::info!(
                         "chronos dispatcher: coalesce overflow found no Pending peer for job {}; \
                          skipping occurrence {}",
-                        job.id, occ.id,
+                        job.id,
+                        occ.id,
                     );
                     self.store
                         .set_occurrence_state(occ.id, OccurrenceState::Skipped)?;
@@ -559,39 +552,37 @@ impl Dispatcher {
             return Ok(());
         }
         let Some(job) = self.store.get_job(exec.job_id)? else {
-            self.store
-                .complete_execution(
-                    exec.id,
-                    ExecutionState::Cancelled,
-                    ExecutionResult::Failure(ExecutionError {
-                        domain: "chronos.dispatch".into(),
-                        code: "job-missing".into(),
-                        message: "job deleted while execution was pending".into(),
-                        retryable: false,
-                        retry_after: None,
-                        details: vec![],
-                    }),
-                    now,
-                )?;
+            self.store.complete_execution(
+                exec.id,
+                ExecutionState::Cancelled,
+                ExecutionResult::Failure(ExecutionError {
+                    domain: "chronos.dispatch".into(),
+                    code: "job-missing".into(),
+                    message: "job deleted while execution was pending".into(),
+                    retryable: false,
+                    retry_after: None,
+                    details: vec![],
+                }),
+                now,
+            )?;
             return Ok(());
         };
         let Some(occ) = self.store.get_occurrence(exec.occurrence_id)? else {
             // Should not happen — occurrences are retained until
             // retention compaction. Log and give up.
-            self.store
-                .complete_execution(
-                    exec.id,
-                    ExecutionState::Cancelled,
-                    ExecutionResult::Failure(ExecutionError {
-                        domain: "chronos.dispatch".into(),
-                        code: "occurrence-missing".into(),
-                        message: "occurrence missing for pending execution".into(),
-                        retryable: false,
-                        retry_after: None,
-                        details: vec![],
-                    }),
-                    now,
-                )?;
+            self.store.complete_execution(
+                exec.id,
+                ExecutionState::Cancelled,
+                ExecutionResult::Failure(ExecutionError {
+                    domain: "chronos.dispatch".into(),
+                    code: "occurrence-missing".into(),
+                    message: "occurrence missing for pending execution".into(),
+                    retryable: false,
+                    retry_after: None,
+                    details: vec![],
+                }),
+                now,
+            )?;
             return Ok(());
         };
         report.executions_started += 1;

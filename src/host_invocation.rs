@@ -574,8 +574,14 @@ mod tests {
 
         let ctx = <HostState as invocation_context_wit::Host>::current(&mut state);
         assert_eq!(ctx.producer, "", "producer must be empty when unbound");
-        assert_eq!(ctx.invocation_id, "", "invocation-id must be empty when unbound");
-        assert!(ctx.capability_id.is_none(), "capability-id must be None when unbound");
+        assert_eq!(
+            ctx.invocation_id, "",
+            "invocation-id must be empty when unbound"
+        );
+        assert!(
+            ctx.capability_id.is_none(),
+            "capability-id must be None when unbound"
+        );
 
         let sid = <HostState as audit_scope_wit::Host>::current_stream_id(&mut state);
         assert_eq!(sid, "", "stream-id must be empty when unbound");
@@ -791,7 +797,10 @@ mod tests {
         // `default:audit:<producer>` is legible even on the boot
         // path when no per-tenant config is present.
         let state = HostState::new();
-        assert_eq!(state.audit_tenant(), crate::audit_boot::DEFAULT_AUDIT_TENANT);
+        assert_eq!(
+            state.audit_tenant(),
+            crate::audit_boot::DEFAULT_AUDIT_TENANT
+        );
     }
 
     #[test]
@@ -834,8 +843,7 @@ mod tests {
         // divergence (e.g. one drifting to a different stream_id
         // format).
         let state = HostState::new().with_audit_tenant("t7");
-        let via_wrapper =
-            super::mint_scope_with_current_tenant(&state, "wasmos.example", None);
+        let via_wrapper = super::mint_scope_with_current_tenant(&state, "wasmos.example", None);
         let via_base = super::mint_invocation_scope("wasmos.example", "t7", None);
         assert_eq!(via_wrapper.producer, via_base.producer);
         assert_eq!(via_wrapper.stream_id, via_base.stream_id);

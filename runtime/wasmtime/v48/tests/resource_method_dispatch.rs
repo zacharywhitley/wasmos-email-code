@@ -78,7 +78,10 @@ impl HostCall for StubBackend {
         // wasmtime's linker dispatches through here. This will fire
         // per guest call at runtime; at instantiate time we don't
         // expect any dispatch — instantiate only wires the linker.
-        eprintln!("[stub-backend] method = {method:?}; arg count = {}", args.len());
+        eprintln!(
+            "[stub-backend] method = {method:?}; arg count = {}",
+            args.len()
+        );
         // Return an empty result — the guest is unlikely to actually
         // call in this instantiate-only smoke test, but if it does,
         // return something plausible.
@@ -90,7 +93,10 @@ impl HostCall for StubBackend {
 async fn compose_dynlink_linker_instantiate_via_hostimports() {
     let path = deep_harness_path();
     if !path.exists() {
-        eprintln!("[skip] {} not present; skipping resource-method dispatch experiment", path.display());
+        eprintln!(
+            "[skip] {} not present; skipping resource-method dispatch experiment",
+            path.display()
+        );
         return;
     }
 
@@ -100,7 +106,10 @@ async fn compose_dynlink_linker_instantiate_via_hostimports() {
     let bytes = Bytes::from(std::fs::read(&path).expect("read deep-harness.wasm"));
     let component = runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("deep-harness".into()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("deep-harness".into()),
+            },
             Default::default(),
         )
         .await
@@ -122,7 +131,10 @@ async fn compose_dynlink_linker_instantiate_via_hostimports() {
             host_imports = host_imports.register(iface, Arc::new(StubBackend));
         }
     }
-    eprintln!("[hostimports] registered handlers for {} interfaces", host_imports.len());
+    eprintln!(
+        "[hostimports] registered handlers for {} interfaces",
+        host_imports.len()
+    );
 
     let result = runtime
         .instantiate(
@@ -135,7 +147,9 @@ async fn compose_dynlink_linker_instantiate_via_hostimports() {
 
     match result {
         Ok(_instance) => {
-            eprintln!("[verdict] instantiate SUCCEEDED — current adapter serves the resource-method shape");
+            eprintln!(
+                "[verdict] instantiate SUCCEEDED — current adapter serves the resource-method shape"
+            );
         }
         Err(e) => {
             let msg = e.to_string();
@@ -143,7 +157,9 @@ async fn compose_dynlink_linker_instantiate_via_hostimports() {
             // Categorise the error so a future reader can decide if
             // the failure is the resource-type gap or something else.
             if msg.contains("resource") || msg.contains("Resource") {
-                eprintln!("  ↳ resource-related error — likely the missing resource-type registration gap");
+                eprintln!(
+                    "  ↳ resource-related error — likely the missing resource-type registration gap"
+                );
             } else if msg.contains("import") || msg.contains("Missing") {
                 eprintln!("  ↳ generic import error — could be a method name mismatch");
             } else {

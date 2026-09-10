@@ -30,7 +30,10 @@ fn unit_from_value_wrong_variant_errors() {
     let e = <()>::from_value(Value::U32(1)).unwrap_err();
     let msg = e.to_string();
     assert!(msg.contains("Value::Unit"), "err missing expected: {msg}");
-    assert!(msg.contains("()") || msg.contains("Unit"), "err missing type: {msg}");
+    assert!(
+        msg.contains("()") || msg.contains("Unit"),
+        "err missing type: {msg}"
+    );
 }
 
 // ─── Result<T, E> round-trip — both payloaded ───────────────
@@ -50,7 +53,10 @@ fn result_primitives_ok_round_trips() {
 fn result_primitives_err_round_trips() {
     let r: Result<u32, String> = Err("boom".into());
     let v = r.to_value();
-    assert_eq!(v, Value::Result(Err(Some(Box::new(Value::String("boom".into()))))));
+    assert_eq!(
+        v,
+        Value::Result(Err(Some(Box::new(Value::String("boom".into())))))
+    );
     assert_eq!(
         <Result<u32, String>>::from_value(v).unwrap(),
         Err::<u32, String>("boom".to_string())
@@ -66,7 +72,10 @@ fn result_of_wit_enum_composes() {
     }
     let r: Result<Kind, u32> = Ok(Kind::Beta);
     let v = r.to_value();
-    assert_eq!(v, Value::Result(Ok(Some(Box::new(Value::Enum("beta".into()))))));
+    assert_eq!(
+        v,
+        Value::Result(Ok(Some(Box::new(Value::Enum("beta".into())))))
+    );
     assert_eq!(<Result<Kind, u32>>::from_value(v).unwrap(), Ok(Kind::Beta));
 }
 
@@ -133,10 +142,7 @@ fn result_err_from_none_lifts_when_err_type_is_unit() {
 #[test]
 fn result_wrong_outer_variant_errors() {
     let e = <Result<u32, String>>::from_value(Value::U32(1)).unwrap_err();
-    assert!(
-        e.to_string().contains("Value::Result"),
-        "err: {e}"
-    );
+    assert!(e.to_string().contains("Value::Result"), "err: {e}");
 }
 
 // ─── Nested composition in a WitRecord field ────────────────
@@ -164,8 +170,16 @@ fn wit_record_with_result_field_round_trips() {
         ack: (),
     };
     let v = s.to_value();
-    let Value::Record(pairs) = &v else { panic!("expected Record") };
-    let find = |name: &str| pairs.iter().find(|(n, _)| n == name).map(|(_, v)| v).unwrap();
+    let Value::Record(pairs) = &v else {
+        panic!("expected Record")
+    };
+    let find = |name: &str| {
+        pairs
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v)
+            .unwrap()
+    };
     assert_eq!(
         find("outcome"),
         &Value::Result(Ok(Some(Box::new(Value::Enum("high".into())))))

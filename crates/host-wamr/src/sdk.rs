@@ -20,9 +20,9 @@
 //! at instantiation time.
 
 use crate::deferred_natives;
-use crate::{WamrFunction, WamrInstance, WamrModule, WamrRuntime};
 #[cfg(feature = "wamr")]
 use crate::{ensure_thread_env, GlobalRuntime, GLOBAL_RUNTIME};
+use crate::{WamrFunction, WamrInstance, WamrModule, WamrRuntime};
 
 // -----------------------------------------------------------------------------
 // runtime.wit — WAMR runtime lifecycle
@@ -183,7 +183,9 @@ pub fn module_import_names(_module: &WamrModule) -> Vec<String> {
                 let fld_s = if it.name.is_null() {
                     String::new()
                 } else {
-                    std::ffi::CStr::from_ptr(it.name).to_string_lossy().into_owned()
+                    std::ffi::CStr::from_ptr(it.name)
+                        .to_string_lossy()
+                        .into_owned()
                 };
                 out.push(format!("{mod_s}/{fld_s}"));
             }
@@ -218,8 +220,8 @@ pub fn instance_new(
             .expect("runtime_new must run before instance_new")
             .0;
         let stack = stack_size.unwrap_or(65536);
-        let inst = wamr_rust_sdk::instance::Instance::new(rt, &module.inner, stack)
-            .map_err(map_err)?;
+        let inst =
+            wamr_rust_sdk::instance::Instance::new(rt, &module.inner, stack).map_err(map_err)?;
         Ok(WamrInstance { inner: inst })
     }
     #[cfg(not(feature = "wamr"))]
@@ -288,12 +290,11 @@ pub fn function_call(
                 // pair.
                 WamrValue::Bytes(_) | WamrValue::String(_) => {
                     return Err(WamrError {
-                        message:
-                            "function_call: Bytes/String args are not supported for wasm \
+                        message: "function_call: Bytes/String args are not supported for wasm \
                              invocation — allocate guest memory yourself and pass I32 \
                              offset+len primitives (only the host-callback dispatch \
                              trampoline decodes these variants)"
-                                .into(),
+                            .into(),
                         code: None,
                     });
                 }
@@ -303,8 +304,7 @@ pub fn function_call(
             argv.push(0);
         }
         let ok = unsafe {
-            let exec_env =
-                wamr_sys::wasm_runtime_get_exec_env_singleton(function.inst_ptr as _);
+            let exec_env = wamr_sys::wasm_runtime_get_exec_env_singleton(function.inst_ptr as _);
             if exec_env.is_null() {
                 return Err(WamrError {
                     message: "wasm_runtime_get_exec_env_singleton returned NULL".into(),
@@ -334,15 +334,17 @@ pub fn function_call(
             // _start anyway, and this preserves the guest's chosen
             // status instead of dropping it into an internal error.
             if msg.contains("wasi proc exit") {
-                let code = unsafe {
-                    wamr_sys::wasm_runtime_get_wasi_exit_code(function.inst_ptr as _)
-                };
+                let code =
+                    unsafe { wamr_sys::wasm_runtime_get_wasi_exit_code(function.inst_ptr as _) };
                 unsafe {
                     wamr_sys::wasm_runtime_clear_exception(function.inst_ptr as _);
                 }
                 return Ok(vec![WamrValue::I32(code as i32)]);
             }
-            return Err(WamrError { message: msg, code: None });
+            return Err(WamrError {
+                message: msg,
+                code: None,
+            });
         }
         // Decode results per WAMR's result-type reflection. Each
         // result claims 1 or 2 argv u32 slots depending on width:
@@ -352,10 +354,7 @@ pub fn function_call(
         // wasm_runtime_call_wasm — args and returns share it. Slots
         // are consumed sequentially from index 0.
         let result_count = unsafe {
-            wamr_sys::wasm_func_get_result_count(
-                function.inner_raw(),
-                function.inst_ptr as _,
-            )
+            wamr_sys::wasm_func_get_result_count(function.inner_raw(), function.inst_ptr as _)
         };
         if result_count == 0 {
             return Ok(Vec::new());
@@ -431,7 +430,6 @@ impl WamrFunction {
     }
 }
 
-
 /// Portable value mirror. Wire-compatible with the WIT `types.value`
 /// variant for the four primitive variants; the `Bytes` and `String`
 /// variants extend the shape for host-callback dispatch (the trampoline
@@ -496,8 +494,11 @@ pub fn module_set_wasi_ctx(module: &mut WamrModule, ctx: WasiCtx) -> Result<(), 
             b = b.set_arguments(refs);
         }
         if !ctx.env_vars.is_empty() {
-            let joined: Vec<String> =
-                ctx.env_vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            let joined: Vec<String> = ctx
+                .env_vars
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
             let refs: Vec<&str> = joined.iter().map(|s| s.as_str()).collect();
             b = b.set_env_vars(refs);
         }

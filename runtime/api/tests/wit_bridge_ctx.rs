@@ -59,25 +59,36 @@ impl HostCallCtxImpl for StubCtx {
         rep: u32,
     ) -> RuntimeResult<Value> {
         let mut s = self.shared.inner.lock().unwrap();
-        s.creations.push((interface.to_string(), resource_name.to_string(), rep));
+        s.creations
+            .push((interface.to_string(), resource_name.to_string(), rep));
         let handle_id = s.next_handle;
         s.next_handle += 1;
         let store_id = 0xBEE5u64;
         s.reps.insert((store_id, handle_id), rep);
-        Ok(Value::Resource { store_id, handle_id })
+        Ok(Value::Resource {
+            store_id,
+            handle_id,
+        })
     }
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
-        let Value::Resource { store_id, handle_id } = value else {
+        let Value::Resource {
+            store_id,
+            handle_id,
+        } = value
+        else {
             return Err(RuntimeError::msg(format!(
                 "stub resource_rep: expected Value::Resource, got {value:?}"
             )));
         };
         let s = self.shared.inner.lock().unwrap();
-        s.reps.get(&(*store_id, *handle_id)).copied().ok_or_else(|| {
-            RuntimeError::msg(format!(
-                "stub resource_rep: no rep for (store_id={store_id}, handle_id={handle_id})"
-            ))
-        })
+        s.reps
+            .get(&(*store_id, *handle_id))
+            .copied()
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "stub resource_rep: no rep for (store_id={store_id}, handle_id={handle_id})"
+                ))
+            })
     }
 }
 
@@ -86,7 +97,9 @@ fn shared_state() -> SharedStubCtxState {
 }
 
 fn ctx_of(shared: &SharedStubCtxState) -> HostCallContext<'static> {
-    let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx { shared: shared.clone() }));
+    let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx {
+        shared: shared.clone(),
+    }));
     HostCallContext::new(boxed)
 }
 
@@ -132,7 +145,10 @@ fn wit_enum_via_blanket_matches_no_ctx_shape() {
     let mut ctx = ctx_of(&shared);
     let ctx_wire = e.to_value_ctx(&mut ctx).expect("to_value_ctx");
     let plain_wire = <Kind as WitBridge>::to_value(&e);
-    assert_eq!(ctx_wire, plain_wire, "ctx and no-ctx paths must produce identical Value shapes");
+    assert_eq!(
+        ctx_wire, plain_wire,
+        "ctx and no-ctx paths must produce identical Value shapes"
+    );
     assert_eq!(ctx_wire, Value::Enum("high".into()));
     assert_eq!(
         <Kind as WitBridgeCtx>::from_value_ctx(ctx_wire, &mut ctx).unwrap(),
@@ -148,7 +164,10 @@ fn wit_record_via_blanket_round_trips() {
     let wire = p.to_value_ctx(&mut ctx).expect("to_value_ctx");
     // Blanket forwards to WitBridge::to_value; shape matches.
     assert_eq!(wire, <Point as WitBridge>::to_value(&p));
-    assert_eq!(<Point as WitBridgeCtx>::from_value_ctx(wire, &mut ctx).unwrap(), p);
+    assert_eq!(
+        <Point as WitBridgeCtx>::from_value_ctx(wire, &mut ctx).unwrap(),
+        p
+    );
 }
 
 #[test]
@@ -158,7 +177,10 @@ fn wit_variant_via_blanket_round_trips() {
         let mut ctx = ctx_of(&shared);
         let wire = m.to_value_ctx(&mut ctx).expect("to_value_ctx");
         assert_eq!(wire, <Msg as WitBridge>::to_value(&m));
-        assert_eq!(<Msg as WitBridgeCtx>::from_value_ctx(wire, &mut ctx).unwrap(), m);
+        assert_eq!(
+            <Msg as WitBridgeCtx>::from_value_ctx(wire, &mut ctx).unwrap(),
+            m
+        );
     }
 }
 
@@ -200,14 +222,17 @@ fn resource_direct_impl_round_trips_rep_through_ctx() {
         other => panic!("expected Value::Resource, got {other:?}"),
     }
     // Now lift it back. Rep should survive.
-    let recovered: Resource<Handle> = Resource::<Handle>::from_value_ctx(wire, &mut ctx)
-        .expect("from_value_ctx");
+    let recovered: Resource<Handle> =
+        Resource::<Handle>::from_value_ctx(wire, &mut ctx).expect("from_value_ctx");
     assert_eq!(recovered.handle(), 42);
     // Ctx should have recorded exactly one creation on the right
     // (interface, name) pair with the right rep.
     let creations = shared.inner.lock().unwrap().creations.clone();
     assert_eq!(creations.len(), 1);
-    assert_eq!(creations[0], ("test:bridge-ctx/api".into(), "handle".into(), 42));
+    assert_eq!(
+        creations[0],
+        ("test:bridge-ctx/api".into(), "handle".into(), 42)
+    );
 }
 
 #[test]
@@ -253,7 +278,11 @@ fn resource_multiple_reps_get_distinct_handle_ids() {
     let mut sorted = ids.clone();
     sorted.sort_unstable();
     sorted.dedup();
-    assert_eq!(sorted.len(), ids.len(), "handle_ids must be unique: {ids:?}");
+    assert_eq!(
+        sorted.len(),
+        ids.len(),
+        "handle_ids must be unique: {ids:?}"
+    );
 }
 
 #[test]
@@ -273,7 +302,10 @@ fn resource_from_value_ctx_errors_on_unknown_handle() {
     // A Value::Resource that the ctx has never registered — its
     // typed_resource_rep bottoms out at the stub's "no rep for..."
     // error.
-    let ghost = Value::Resource { store_id: 0xBEE5, handle_id: 99999 };
+    let ghost = Value::Resource {
+        store_id: 0xBEE5,
+        handle_id: 99999,
+    };
     let err = Resource::<Handle>::from_value_ctx(ghost, &mut ctx).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("no rep"), "err: {msg}");

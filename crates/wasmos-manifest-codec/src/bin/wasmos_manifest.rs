@@ -127,16 +127,15 @@ fn run_expand(args: &[String]) -> Result<(), String> {
 
     let registry_bytes = fs::read(&args.registry)
         .map_err(|e| format!("reading {}: {e}", args.registry.display()))?;
-    let registry = BundleRegistry::from_json(&registry_bytes)
-        .map_err(|e| format!("parsing registry: {e}"))?;
+    let registry =
+        BundleRegistry::from_json(&registry_bytes).map_err(|e| format!("parsing registry: {e}"))?;
 
     let bundle_refs: Vec<&str> = args.bundles.iter().map(String::as_str).collect();
     let expanded =
         expand_bundles(&base, &registry, &bundle_refs).map_err(|e| format!("expanding: {e}"))?;
 
     let out_bytes = to_json_pretty(&expanded).map_err(|e| format!("serializing: {e}"))?;
-    fs::write(&args.out, &out_bytes)
-        .map_err(|e| format!("writing {}: {e}", args.out.display()))?;
+    fs::write(&args.out, &out_bytes).map_err(|e| format!("writing {}: {e}", args.out.display()))?;
 
     Ok(())
 }

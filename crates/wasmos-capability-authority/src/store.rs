@@ -213,7 +213,17 @@ pub(crate) fn sql_to_u64(v: i64) -> u64 {
 pub(crate) fn grant_to_row_tuple(
     g: &Grant,
 ) -> Result<
-    (String, String, String, String, Option<i64>, String, i64, Option<i64>, Option<String>),
+    (
+        String,
+        String,
+        String,
+        String,
+        Option<i64>,
+        String,
+        i64,
+        Option<i64>,
+        Option<String>,
+    ),
     StoreError,
 > {
     let principal_json = serde_json::to_string(&g.principal)
@@ -248,8 +258,8 @@ pub(crate) fn row_tuple_to_grant(
     revoked_at: Option<i64>,
     provenance: Option<String>,
 ) -> Result<Grant, StoreError> {
-    let grant_id = Uuid::parse_str(id_str)
-        .map_err(|e| StoreError::Codec(format!("grant_id: {e}")))?;
+    let grant_id =
+        Uuid::parse_str(id_str).map_err(|e| StoreError::Codec(format!("grant_id: {e}")))?;
     let principal = serde_json::from_str(principal_json)
         .map_err(|e| StoreError::Codec(format!("principal: {e}")))?;
     let capability = wasmos_capability::CapabilityId::new(cap_str)
@@ -362,14 +372,8 @@ mod tests {
     #[test]
     fn list_filters_by_capability_and_principal() {
         let store = SqliteGrantStore::open_in_memory().unwrap();
-        let a = mk_grant(
-            "wasmos:component-manager/load",
-            Principal::user("alice"),
-        );
-        let b = mk_grant(
-            "wasmos:component-manager/load",
-            Principal::user("bob"),
-        );
+        let a = mk_grant("wasmos:component-manager/load", Principal::user("alice"));
+        let b = mk_grant("wasmos:component-manager/load", Principal::user("bob"));
         let c = mk_grant(
             "wasmos:capability-authority/admin",
             Principal::user("alice"),
@@ -435,8 +439,8 @@ mod tests {
     fn open_missing_parent_dir_returns_io_error() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let missing = tmp.path().join("nope").join("grants.sqlite3");
-        let err = SqliteGrantStore::open(&missing)
-            .expect_err("open with missing parent must error");
+        let err =
+            SqliteGrantStore::open(&missing).expect_err("open with missing parent must error");
         match err {
             StoreError::Io(io) => {
                 assert_eq!(io.kind(), std::io::ErrorKind::NotFound);
@@ -465,7 +469,12 @@ mod tests {
             revoked_at: Some(60),
             ..mk_grant("wasmos:component-manager/load", Principal::user("d"))
         };
-        for g in [&live_no_ttl, &expiring_soon, &expiring_later, &already_revoked] {
+        for g in [
+            &live_no_ttl,
+            &expiring_soon,
+            &expiring_later,
+            &already_revoked,
+        ] {
             store.put(g).unwrap();
         }
 

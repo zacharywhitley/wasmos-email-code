@@ -42,14 +42,10 @@ use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
+use wasmos_scheduler::{install, Firing, InMemoryStore, SchedulerEngine, SchedulerStore};
 use wasmos_sql::SqlService;
-use wasmos_scheduler::{
-    install, Firing, InMemoryStore, SchedulerEngine, SchedulerStore,
-};
 use wasmos_sql_types::dispatcher::ProcedureDispatcher;
-use wasmos_sql_types::procedures::{
-    InvocationContext, ProcedureError, ProcedureResult,
-};
+use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
 use wasmos_sql_types::Value;
 
 /// Build an `SqlService` with a `SchedulerProcedureProvider`
@@ -94,11 +90,10 @@ impl ProcedureDispatcher for CapturingDispatcher {
         arguments: &[Value],
         _context: &InvocationContext,
     ) -> Result<ProcedureResult, ProcedureError> {
-        self.calls.lock().unwrap().push((
-            schema.into(),
-            procedure.into(),
-            arguments.to_vec(),
-        ));
+        self.calls
+            .lock()
+            .unwrap()
+            .push((schema.into(), procedure.into(), arguments.to_vec()));
         Ok(ProcedureResult::Void)
     }
 }
@@ -252,8 +247,7 @@ fn call_schedule_then_list_sees_fabricated_handle() {
         // `list` emits rows as `Value::Json`; the fallback string
         // arm exists so a future serializer change surfaces here
         // rather than silently panicking.
-        wasmos_sql_types::Value::String(s)
-        | wasmos_sql_types::Value::Json(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) | wasmos_sql_types::Value::Json(s) => s.clone(),
         other => panic!("expected string/json row, got {other:?}"),
     };
     assert!(
@@ -281,8 +275,7 @@ fn call_describe_returns_the_job_row() {
     // history is empty until Slice S2 arms triggers).
     assert_eq!(out.rows.len(), 1);
     let row_json = match &out.rows[0][0] {
-        wasmos_sql_types::Value::String(s)
-        | wasmos_sql_types::Value::Json(s) => s.clone(),
+        wasmos_sql_types::Value::String(s) | wasmos_sql_types::Value::Json(s) => s.clone(),
         other => panic!("expected json row, got {other:?}"),
     };
     assert!(row_json.contains(&handle));
@@ -363,7 +356,11 @@ async fn trigger_now_fires_via_dispatcher_and_records_firing() {
     // Wait for the off-thread dispatch task to record the firing.
     let calls = wait_for(|| {
         let c = dispatcher.calls();
-        if c.is_empty() { None } else { Some(c) }
+        if c.is_empty() {
+            None
+        } else {
+            Some(c)
+        }
     })
     .await;
     assert_eq!(calls.len(), 1, "dispatcher must be called once");
@@ -385,13 +382,11 @@ async fn trigger_now_fires_via_dispatcher_and_records_firing() {
             return None;
         }
         let job_row = match &out.rows[0][0] {
-            wasmos_sql_types::Value::String(s)
-            | wasmos_sql_types::Value::Json(s) => s.clone(),
+            wasmos_sql_types::Value::String(s) | wasmos_sql_types::Value::Json(s) => s.clone(),
             _ => return None,
         };
         let firing_row = match &out.rows[1][0] {
-            wasmos_sql_types::Value::String(s)
-            | wasmos_sql_types::Value::Json(s) => s.clone(),
+            wasmos_sql_types::Value::String(s) | wasmos_sql_types::Value::Json(s) => s.clone(),
             _ => return None,
         };
         Some((job_row, firing_row))
@@ -447,7 +442,11 @@ async fn schedule_with_at_trigger_fires_at_time_via_driver_task() {
     // dispatched task to complete.
     let calls = wait_for(|| {
         let c = dispatcher.calls();
-        if c.is_empty() { None } else { Some(c) }
+        if c.is_empty() {
+            None
+        } else {
+            Some(c)
+        }
     })
     .await;
     assert_eq!(calls.len(), 1, "driver must fire the at-trigger once");
@@ -457,7 +456,11 @@ async fn schedule_with_at_trigger_fires_at_time_via_driver_task() {
     // The firing must be recorded on the job.
     let firings: Vec<Firing> = wait_for(|| {
         let f = store.list_firings(id).unwrap();
-        if f.is_empty() { None } else { Some(f) }
+        if f.is_empty() {
+            None
+        } else {
+            Some(f)
+        }
     })
     .await;
     assert_eq!(firings.len(), 1);

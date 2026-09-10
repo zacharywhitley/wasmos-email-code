@@ -15,8 +15,8 @@
 //!   4. `#[host_iface]` accepts a WitVariant type as arg + return.
 
 use wasmos_runtime_api::{
-    host_iface, HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value, WitBridge,
-    WitEnum, WitRecord, WitVariant,
+    HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value, WitBridge, WitEnum,
+    WitRecord, WitVariant, host_iface,
 };
 
 struct StubCtx;
@@ -92,7 +92,10 @@ fn variant_unit_case_round_trips() {
             payload: None,
         }
     );
-    assert_eq!(ExtensionRequest::from_value(v).unwrap(), ExtensionRequest::Shutdown);
+    assert_eq!(
+        ExtensionRequest::from_value(v).unwrap(),
+        ExtensionRequest::Shutdown
+    );
 }
 
 #[test]
@@ -159,20 +162,32 @@ fn variant_named_field_case_round_trips() {
 fn variant_named_field_case_with_nested_wit_record_field() {
     let e = ExtensionRequest::Annotate {
         target: "connection".into(),
-        fields: Fields { key: "k".into(), value: "v".into() },
+        fields: Fields {
+            key: "k".into(),
+            value: "v".into(),
+        },
     };
     let v = e.to_value();
-    let Value::Variant { discriminant, payload } = &v else {
+    let Value::Variant {
+        discriminant,
+        payload,
+    } = &v
+    else {
         panic!("expected Value::Variant, got {v:?}");
     };
     assert_eq!(discriminant, "annotate");
-    let Some(boxed) = payload else { panic!("payload missing") };
+    let Some(boxed) = payload else {
+        panic!("payload missing")
+    };
     let Value::Record(pairs) = boxed.as_ref() else {
         panic!("payload not a Record");
     };
     // `fields` field is itself a Value::Record — recursed WitBridge.
     let fields_v = &pairs.iter().find(|(n, _)| n == "fields").unwrap().1;
-    assert!(matches!(fields_v, Value::Record(_)), "fields not a nested Record: {fields_v:?}");
+    assert!(
+        matches!(fields_v, Value::Record(_)),
+        "fields not a nested Record: {fields_v:?}"
+    );
     // Round-trip.
     let lifted = ExtensionRequest::from_value(v).unwrap();
     assert_eq!(lifted, e);
@@ -209,7 +224,10 @@ fn variant_wrong_outer_value_errors_naming_type() {
     let e = ExtensionRequest::from_value(Value::U32(1)).unwrap_err();
     let msg = e.to_string();
     assert!(msg.contains("ExtensionRequest"), "err missing type: {msg}");
-    assert!(msg.contains("Value::Variant"), "err missing expected variant: {msg}");
+    assert!(
+        msg.contains("Value::Variant"),
+        "err missing expected variant: {msg}"
+    );
 }
 
 #[test]
@@ -220,10 +238,16 @@ fn variant_unknown_case_names_expected_set() {
     };
     let e = ExtensionRequest::from_value(v).unwrap_err();
     let msg = e.to_string();
-    assert!(msg.contains("unknown-case"), "err missing offending case: {msg}");
+    assert!(
+        msg.contains("unknown-case"),
+        "err missing offending case: {msg}"
+    );
     // Expected set should list several of the known cases.
     assert!(msg.contains("shutdown"), "err missing expected set: {msg}");
-    assert!(msg.contains("log-fields"), "err missing expected set: {msg}");
+    assert!(
+        msg.contains("log-fields"),
+        "err missing expected set: {msg}"
+    );
 }
 
 #[test]
@@ -235,7 +259,10 @@ fn variant_payloaded_case_missing_payload_errors() {
     let e = ExtensionRequest::from_value(v).unwrap_err();
     let msg = e.to_string();
     assert!(msg.contains("log"), "err missing case name: {msg}");
-    assert!(msg.contains("payload"), "err missing payload context: {msg}");
+    assert!(
+        msg.contains("payload"),
+        "err missing payload context: {msg}"
+    );
 }
 
 #[test]
@@ -247,7 +274,10 @@ fn variant_unit_case_with_unexpected_payload_errors() {
     let e = ExtensionRequest::from_value(v).unwrap_err();
     let msg = e.to_string();
     assert!(msg.contains("shutdown"), "err missing case: {msg}");
-    assert!(msg.contains("unit case"), "err missing unit-case context: {msg}");
+    assert!(
+        msg.contains("unit case"),
+        "err missing unit-case context: {msg}"
+    );
 }
 
 #[test]
@@ -332,7 +362,10 @@ async fn host_iface_wit_variant_named_field_case_round_trips() {
             ("message".into(), Value::String("boom".into())),
         ]))),
     };
-    let out = b.call(&mut ctx, "handle", vec![inp.clone()]).await.expect("call");
+    let out = b
+        .call(&mut ctx, "handle", vec![inp.clone()])
+        .await
+        .expect("call");
     assert_eq!(out, vec![inp]);
 }
 

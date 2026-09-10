@@ -153,7 +153,9 @@ fn run_case(case: &Case) {
         assert!(
             exported_interfaces.iter().any(|n| n == want),
             "{}: expected export {:?}, found {:?}",
-            case.name, want, exported_interfaces
+            case.name,
+            want,
+            exported_interfaces
         );
     }
 
@@ -167,25 +169,39 @@ fn run_case(case: &Case) {
         assert!(
             imported_interfaces.iter().any(|n| n == want),
             "{}: expected import {:?}, found {:?}",
-            case.name, want, imported_interfaces
+            case.name,
+            want,
+            imported_interfaces
         );
     }
 }
 
 #[test]
-fn smoke_wasi_p3_random_cm() { run_case(&CASES[0]); }
+fn smoke_wasi_p3_random_cm() {
+    run_case(&CASES[0]);
+}
 
 #[test]
-fn smoke_wasi_p3_clocks_cm() { run_case(&CASES[1]); }
+fn smoke_wasi_p3_clocks_cm() {
+    run_case(&CASES[1]);
+}
 
 #[test]
-fn smoke_wasi_p3_cli_cm() { run_case(&CASES[2]); }
+fn smoke_wasi_p3_cli_cm() {
+    run_case(&CASES[2]);
+}
 
 #[test]
-fn smoke_wasi_p3_filesystem_cm() { run_case(&CASES[3]); }
+fn smoke_wasi_p3_filesystem_cm() {
+    run_case(&CASES[3]);
+}
 
 #[test]
-fn smoke_wasi_p3_sockets_cm() { run_case(&CASES[4]); }
+fn smoke_wasi_p3_sockets_cm() {
+    run_case(&CASES[4]);
+}
 
 #[test]
-fn smoke_wasi_p3_http_cm() { run_case(&CASES[5]); }
+fn smoke_wasi_p3_http_cm() {
+    run_case(&CASES[5]);
+}

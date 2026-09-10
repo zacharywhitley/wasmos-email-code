@@ -55,7 +55,7 @@ use std::sync::Arc;
 use wasmos_runtime_api::{
     HostCallContext, HostCallCtxImpl, RuntimeError, RuntimeResult, SyncHostCall, Value,
 };
-use wasmtime::component::{types::ComponentItem, Component, Linker, Val};
+use wasmtime::component::{Component, Linker, Val, types::ComponentItem};
 
 use crate::error::instantiation;
 
@@ -137,13 +137,12 @@ pub fn install_stateless_host_call<S: Send + 'static>(
 
                     let mut stub = StatelessNoResourceCtx;
                     let mut ctx = HostCallContext::new(&mut stub);
-                    let out =
-                        handler.call(&mut ctx, &method_name, args).map_err(|e| {
-                            wasmtime::Error::msg(format!(
-                                "host handler for {}.{} failed: {e}",
-                                iface_name_owned, method_name
-                            ))
-                        })?;
+                    let out = handler.call(&mut ctx, &method_name, args).map_err(|e| {
+                        wasmtime::Error::msg(format!(
+                            "host handler for {}.{} failed: {e}",
+                            iface_name_owned, method_name
+                        ))
+                    })?;
 
                     if out.len() != wt_results.len() {
                         return Err(wasmtime::Error::msg(format!(
@@ -346,7 +345,10 @@ pub(crate) fn lower_value_no_resource(v: &Value) -> RuntimeResult<Val> {
             }
             Val::Tuple(out)
         }
-        Value::Variant { discriminant, payload } => Val::Variant(
+        Value::Variant {
+            discriminant,
+            payload,
+        } => Val::Variant(
             discriminant.clone(),
             match payload {
                 Some(p) => Some(Box::new(lower_value_no_resource(p)?)),
@@ -388,12 +390,7 @@ mod tests {
     // — mirrors what the sync bridge feeds at dispatch time.
     struct TestNoResourceCtx;
     impl HostCallCtxImpl for TestNoResourceCtx {
-        fn new_host_resource(
-            &mut self,
-            _i: &str,
-            _r: &str,
-            _rep: u32,
-        ) -> RuntimeResult<Value> {
+        fn new_host_resource(&mut self, _i: &str, _r: &str, _rep: u32) -> RuntimeResult<Value> {
             Err(RuntimeError::msg("test: no resources"))
         }
         fn resource_rep(&mut self, _: &Value) -> RuntimeResult<u32> {
@@ -403,7 +400,10 @@ mod tests {
 
     #[test]
     fn lift_primitives_round_trip() {
-        assert_eq!(lift_val_no_resource(&Val::Bool(true)).unwrap(), Value::Bool(true));
+        assert_eq!(
+            lift_val_no_resource(&Val::Bool(true)).unwrap(),
+            Value::Bool(true)
+        );
         assert_eq!(lift_val_no_resource(&Val::U32(42)).unwrap(), Value::U32(42));
         assert_eq!(
             lift_val_no_resource(&Val::String("x".into())).unwrap(),
@@ -424,8 +424,8 @@ mod tests {
 
     #[test]
     fn lower_result_ok_and_err_shapes() {
-        let ok = lower_value_no_resource(&Value::Result(Ok(Some(Box::new(Value::U32(7))))))
-            .unwrap();
+        let ok =
+            lower_value_no_resource(&Value::Result(Ok(Some(Box::new(Value::U32(7)))))).unwrap();
         assert!(matches!(ok, Val::Result(Ok(Some(_)))));
         let err = lower_value_no_resource(&Value::Result(Err(Some(Box::new(Value::String(
             "oops".into(),
@@ -442,7 +442,10 @@ mod tests {
         ))
         .unwrap();
         match v {
-            Value::Variant { discriminant, payload } => {
+            Value::Variant {
+                discriminant,
+                payload,
+            } => {
                 assert_eq!(discriminant, "invalidargument");
                 assert!(matches!(payload, Some(_)));
             }
@@ -456,8 +459,11 @@ mod tests {
         // in a test without a Store — but the lift branch matches on the
         // enum variant, so any Val::Resource errors regardless of payload.
         // Cover via the lower path instead which needs no adapter state.
-        let e = lower_value_no_resource(&Value::Resource { store_id: 1, handle_id: 2 })
-            .unwrap_err();
+        let e = lower_value_no_resource(&Value::Resource {
+            store_id: 1,
+            handle_id: 2,
+        })
+        .unwrap_err();
         let msg = e.to_string();
         assert!(msg.contains("stateless bridge"), "err: {msg}");
         assert!(msg.contains("resource-aware bridge"), "err: {msg}");
@@ -470,7 +476,10 @@ mod tests {
         let e = ctx.new_host_resource("i", "r", 0).unwrap_err();
         assert!(e.to_string().contains("stateless bridge"));
         let e = ctx
-            .resource_rep(&Value::Resource { store_id: 0, handle_id: 0 })
+            .resource_rep(&Value::Resource {
+                store_id: 0,
+                handle_id: 0,
+            })
             .unwrap_err();
         assert!(e.to_string().contains("stateless bridge"));
     }

@@ -18,65 +18,64 @@
 #[cfg(target_family = "wasm")]
 mod component {
 
-#[allow(warnings)]
-mod bindings {
-    // include! is relative to this source file (lib.rs), so it picks up
-    // src/bindings.rs even though we're nested inside `mod component`.
-    include!("bindings.rs");
-}
-
-use bindings::sys::compose::{emit, plan};
-use bindings::sys::compose::types::{
-    Capability, CapabilityLevel, DeterminismMode, LinkageMode, Policy, ResourceLimits,
-};
-
-struct Component;
-
-impl bindings::Guest for Component {
-    fn run() -> i32 {
-        let p = plan::PlanV1 {
-            version: "1".into(),
-            root: "root".into(),
-            components: vec![plan::ComponentSpec {
-                id: "root".into(),
-                digest: vec![0u8; 32],
-                source: None,
-            }],
-            bindings: vec![],
-            secrets: vec![],
-            policy: Policy {
-                determinism: DeterminismMode::Strict,
-                capabilities: vec![Capability {
-                    name: "wasi-p2".into(),
-                    level: CapabilityLevel::Required,
-                }],
-                tenant: None,
-                limits: ResourceLimits {
-                    cpu_ms: None,
-                    memory_bytes: None,
-                    io_ops: None,
-                },
-            },
-            linkage: LinkageMode::Static,
-            explicit_exports: vec![],
-        };
-
-        let digest = match plan::compute_digest(&p) {
-            Ok(d) => d,
-            Err(_) => return -1,
-        };
-
-        // Filesystem-backed round-trip: check_cache walks the
-        // /emit-cache preopen. A fresh preopen must return None;
-        // a hit implies leaked state across runs.
-        if emit::check_cache(&digest).is_some() {
-            return -2;
-        }
-
-        digest.len() as i32
+    #[allow(warnings)]
+    mod bindings {
+        // include! is relative to this source file (lib.rs), so it picks up
+        // src/bindings.rs even though we're nested inside `mod component`.
+        include!("bindings.rs");
     }
-}
 
-bindings::export!(Component with_types_in bindings);
+    use bindings::sys::compose::types::{
+        Capability, CapabilityLevel, DeterminismMode, LinkageMode, Policy, ResourceLimits,
+    };
+    use bindings::sys::compose::{emit, plan};
 
+    struct Component;
+
+    impl bindings::Guest for Component {
+        fn run() -> i32 {
+            let p = plan::PlanV1 {
+                version: "1".into(),
+                root: "root".into(),
+                components: vec![plan::ComponentSpec {
+                    id: "root".into(),
+                    digest: vec![0u8; 32],
+                    source: None,
+                }],
+                bindings: vec![],
+                secrets: vec![],
+                policy: Policy {
+                    determinism: DeterminismMode::Strict,
+                    capabilities: vec![Capability {
+                        name: "wasi-p2".into(),
+                        level: CapabilityLevel::Required,
+                    }],
+                    tenant: None,
+                    limits: ResourceLimits {
+                        cpu_ms: None,
+                        memory_bytes: None,
+                        io_ops: None,
+                    },
+                },
+                linkage: LinkageMode::Static,
+                explicit_exports: vec![],
+            };
+
+            let digest = match plan::compute_digest(&p) {
+                Ok(d) => d,
+                Err(_) => return -1,
+            };
+
+            // Filesystem-backed round-trip: check_cache walks the
+            // /emit-cache preopen. A fresh preopen must return None;
+            // a hit implies leaked state across runs.
+            if emit::check_cache(&digest).is_some() {
+                return -2;
+            }
+
+            digest.len() as i32
+        }
+    }
+
+    bindings::export!(Component with_types_in bindings);
 } // mod component

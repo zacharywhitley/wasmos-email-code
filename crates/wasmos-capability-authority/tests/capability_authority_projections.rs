@@ -20,11 +20,10 @@
 use std::sync::Arc;
 
 use wasmos_capability_authority::{
-    install, install_projections, CapabilityAuthority, GenesisPolicy, GrantStore,
-    SqliteGrantStore,
+    install, install_projections, CapabilityAuthority, GenesisPolicy, GrantStore, SqliteGrantStore,
 };
-use wasmos_sql_types::Value;
 use wasmos_sql::SqlService;
+use wasmos_sql_types::Value;
 
 /// Build an `SqlService` with both the CALL-side authority provider
 /// AND its Slice-S4 projection sibling registered. Refresh materializes
@@ -33,9 +32,8 @@ use wasmos_sql::SqlService;
 fn service_with_projections() -> (SqlService, Arc<CapabilityAuthority>) {
     let store: Arc<dyn GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().expect("open in-mem store"));
-    let authority = Arc::new(
-        CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"),
-    );
+    let authority =
+        Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"));
     let mut svc = SqlService::new().expect("open in-memory SqlService");
     svc.register_procedure_provider(install(authority.clone()));
     svc.register_provider(install_projections(authority.clone()));
@@ -198,9 +196,7 @@ fn revoked_grants_appear_in_wasmos_grants_with_revoked_at_set() {
     let (svc, _auth) = service_with_projections();
 
     let grant_out = svc
-        .execute(
-            "CALL wasmos.capabilities.grant('user:carol', 'wasmos:scheduler/read', '[]')",
-        )
+        .execute("CALL wasmos.capabilities.grant('user:carol', 'wasmos:scheduler/read', '[]')")
         .expect("CALL grant");
     let handle = match &grant_out.rows[0][0] {
         Value::String(s) => s.clone(),
@@ -255,7 +251,11 @@ fn three_projection_relations_register_alongside_procedure_surface() {
     // stale; caught during ADR-0029 Phase 4.4 when this test's
     // dev-dep on wasmos-runtime was swapped for wasmos-sql and the
     // full test suite ran cleanly for the first time in a while.
-    assert_eq!(cap_procs.len(), 6, "CALL surface must expose all 6 wasmos.capabilities.* procs");
+    assert_eq!(
+        cap_procs.len(),
+        6,
+        "CALL surface must expose all 6 wasmos.capabilities.* procs"
+    );
 
     // Relations visible via SELECT.
     for (schema, relation) in [
@@ -264,9 +264,9 @@ fn three_projection_relations_register_alongside_procedure_surface() {
         ("wasmos.grants", "grants"),
     ] {
         let sql = format!("SELECT * FROM \"{schema}.{relation}\"");
-        let out = svc.execute(&sql).unwrap_or_else(|e| {
-            panic!("SELECT against {schema}.{relation} must succeed: {e:?}")
-        });
+        let out = svc
+            .execute(&sql)
+            .unwrap_or_else(|e| panic!("SELECT against {schema}.{relation} must succeed: {e:?}"));
         assert!(
             out.rows.is_empty(),
             "empty authority: {schema}.{relation} must be empty"

@@ -153,7 +153,10 @@ impl ActorTargetDispatcher for NullActorTargetDispatcher {
             retryable: false,
             retry_after: None,
             details: vec![
-                KeyValue { key: "actor".into(), value: target.actor.clone() },
+                KeyValue {
+                    key: "actor".into(),
+                    value: target.actor.clone(),
+                },
                 KeyValue {
                     key: "message-type".into(),
                     value: target.message_type.clone(),

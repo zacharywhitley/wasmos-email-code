@@ -4,12 +4,10 @@
 use std::sync::{Arc, Mutex};
 
 use wasmos_runtime::procedures::{
-    ExecutionClass, InvocationContext, ProcedureDefinition, ProcedureError,
-    ProcedureProvider, ProcedureResult,
+    ExecutionClass, InvocationContext, ProcedureDefinition, ProcedureError, ProcedureProvider,
+    ProcedureResult,
 };
-use wasmos_runtime::projections::{
-    ProjectionProvider, SystemProjections, Value,
-};
+use wasmos_runtime::projections::{ProjectionProvider, SystemProjections, Value};
 use wasmos_runtime::sql::{SqlError, SqlService};
 
 // ---------------------------------------------------------------------
@@ -47,8 +45,7 @@ fn call_intrinsic_refresh_re_materializes_projection_data() {
     impl ProjectionProvider for MutableProvider {
         fn schemas(&self) -> Vec<wasmos_runtime::projections::SchemaDefinition> {
             use wasmos_runtime::projections::{
-                ColumnDefinition, ColumnType, RelationDefinition, RelationKind,
-                SchemaDefinition,
+                ColumnDefinition, ColumnType, RelationDefinition, RelationKind, SchemaDefinition,
             };
             vec![SchemaDefinition {
                 schema_name: "wasmos.test".into(),
@@ -105,7 +102,8 @@ fn call_intrinsic_refresh_re_materializes_projection_data() {
     assert!(matches!(&out.rows[0][0], Value::S64(0)));
 
     // CALL refresh → new value visible.
-    svc.execute("CALL wasmos.system.refresh()").expect("CALL refresh");
+    svc.execute("CALL wasmos.system.refresh()")
+        .expect("CALL refresh");
     let out = svc
         .execute("SELECT value FROM \"wasmos.test.counter\"")
         .expect("SELECT round 3 post-refresh");
@@ -156,9 +154,9 @@ impl ProcedureProvider for MockProvider {
         match procedure {
             "ping" => Ok(ProcedureResult::Void),
             "echo" => match arguments.first() {
-                Some(Value::String(s)) => Ok(ProcedureResult::Rows(vec![Value::String(
-                    format!("echo: {s}"),
-                )])),
+                Some(Value::String(s)) => Ok(ProcedureResult::Rows(vec![Value::String(format!(
+                    "echo: {s}"
+                ))])),
                 _ => Err(ProcedureError::InvalidArgument(
                     "echo needs one string arg".into(),
                 )),
@@ -184,9 +182,7 @@ fn call_external_procedure_provider_dispatches() {
     assert_eq!(*mock.call_count.lock().unwrap(), 1);
 
     // Rows return with a string arg.
-    let out = svc
-        .execute("CALL mock.demo.echo('hello')")
-        .expect("echo");
+    let out = svc.execute("CALL mock.demo.echo('hello')").expect("echo");
     assert_eq!(out.column_names, vec!["result"]);
     assert_eq!(out.rows.len(), 1);
     assert!(matches!(&out.rows[0][0], Value::String(s) if s == "echo: hello"));

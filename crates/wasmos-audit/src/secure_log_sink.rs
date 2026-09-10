@@ -233,11 +233,7 @@ impl<L: SecureLogBackend> SecureLogSink<L> {
     /// [`AuditSink::record`] fail-closed contract (ADR-0016
     /// §Load-bearing invariants #4).
     pub fn record_with_context(&self, event: &AuditEvent, ctx: &AuditContext) -> AuditId {
-        let payload = encode_payload(
-            event,
-            &ctx.invocation_id,
-            ctx.capability_id.as_deref(),
-        );
+        let payload = encode_payload(event, &ctx.invocation_id, ctx.capability_id.as_deref());
         let req = AppendRequest {
             payload,
             payload_encoding: PAYLOAD_ENCODING_TAG.to_string(),
@@ -287,9 +283,7 @@ impl<L: SecureLogBackend> AuditSink for SecureLogSink<L> {
     fn record(&self, event: AuditEvent) -> AuditId {
         let ctx = AuditContext::current();
         if ctx.invocation_id.is_empty()
-            && !self
-                .warned_missing_context
-                .swap(true, Ordering::Relaxed)
+            && !self.warned_missing_context.swap(true, Ordering::Relaxed)
         {
             log::warn!(
                 "wasmos-audit: SecureLogSink recorded an event ({}) with no ambient \
@@ -406,8 +400,8 @@ mod tests {
     #[test]
     fn record_composes_the_expected_append_tuple() {
         let sink = sample_sink();
-        let event = AuditEvent::new("wasmos.test.event", "act", Outcome::Success)
-            .with_subject("user:bob");
+        let event =
+            AuditEvent::new("wasmos.test.event", "act", Outcome::Success).with_subject("user:bob");
         let id = AuditContext::scope(
             AuditContext::new("inv-abc").with_capability_id("cap-xyz"),
             || sink.record(event.clone()),
@@ -504,7 +498,10 @@ mod tests {
         let entries = sink.backend.entries();
         assert_eq!(entries.len(), 1);
         assert!(
-            entries[0].payload.windows(13).any(|w| w == b"invocation-id"),
+            entries[0]
+                .payload
+                .windows(13)
+                .any(|w| w == b"invocation-id"),
             "invocation-id key must always be present (empty string value is OK v0.1)"
         );
     }

@@ -17,7 +17,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use wasmos_runtime_api::{
-    host_iface, HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, SyncHostCall, Value,
+    HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, SyncHostCall, Value, host_iface,
 };
 
 // ── Shape 1: sync mode, generic on the state type T ──────────────
@@ -61,7 +61,9 @@ struct CounterHost<T> {
 
 impl<T> CounterHost<T> {
     fn new() -> Self {
-        Self { _marker: PhantomData }
+        Self {
+            _marker: PhantomData,
+        }
     }
 }
 
@@ -94,7 +96,9 @@ where
     T: Countable + Send + Sync + 'static,
 {
     fn new() -> Self {
-        Self { _marker: PhantomData }
+        Self {
+            _marker: PhantomData,
+        }
     }
 }
 
@@ -120,12 +124,7 @@ struct StateCtx<'a, T: 'static + Send> {
 }
 
 impl<T: 'static + Send> HostCallCtxImpl for StateCtx<'_, T> {
-    fn new_host_resource(
-        &mut self,
-        _iface: &str,
-        _name: &str,
-        _rep: u32,
-    ) -> RuntimeResult<Value> {
+    fn new_host_resource(&mut self, _iface: &str, _name: &str, _rep: u32) -> RuntimeResult<Value> {
         unreachable!()
     }
     fn resource_rep(&mut self, _v: &Value) -> RuntimeResult<u32> {
@@ -199,12 +198,7 @@ impl PlainHost {
 fn non_generic_impl_still_compiles_and_dispatches() {
     struct EmptyCtx;
     impl HostCallCtxImpl for EmptyCtx {
-        fn new_host_resource(
-            &mut self,
-            _i: &str,
-            _n: &str,
-            _r: u32,
-        ) -> RuntimeResult<Value> {
+        fn new_host_resource(&mut self, _i: &str, _n: &str, _r: u32) -> RuntimeResult<Value> {
             unreachable!()
         }
         fn resource_rep(&mut self, _v: &Value) -> RuntimeResult<u32> {

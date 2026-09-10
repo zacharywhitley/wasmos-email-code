@@ -80,27 +80,18 @@ impl ProjectionProvider for AnalyticsProjections {
                         relation_name: "audit_events".into(),
                         columns: vec![
                             ColumnDefinition::required("event_id", ColumnType::String),
-                            ColumnDefinition::required(
-                                "timestamp",
-                                ColumnType::TimestampNs,
-                            ),
+                            ColumnDefinition::required("timestamp", ColumnType::TimestampNs),
                             ColumnDefinition::required("principal", ColumnType::String),
                             ColumnDefinition::required("action", ColumnType::String),
                             ColumnDefinition::required("resource", ColumnType::String),
                             ColumnDefinition::required("decision", ColumnType::String),
                             ColumnDefinition::required("result", ColumnType::String),
-                            ColumnDefinition::nullable(
-                                "correlation_id",
-                                ColumnType::String,
-                            ),
+                            ColumnDefinition::nullable("correlation_id", ColumnType::String),
                             // details_digest is a content hash of a
                             // separately-retrievable detail blob;
                             // access to the blob itself gates on a
                             // distinct capability per spec §16.7.
-                            ColumnDefinition::nullable(
-                                "details_digest",
-                                ColumnType::String,
-                            ),
+                            ColumnDefinition::nullable("details_digest", ColumnType::String),
                         ],
                         kind: RelationKind::EventLog,
                     },
@@ -111,19 +102,10 @@ impl ProjectionProvider for AnalyticsProjections {
                         relation_name: "instance_events".into(),
                         columns: vec![
                             ColumnDefinition::required("event_id", ColumnType::String),
-                            ColumnDefinition::required(
-                                "timestamp",
-                                ColumnType::TimestampNs,
-                            ),
-                            ColumnDefinition::required(
-                                "instance_id",
-                                ColumnType::String,
-                            ),
+                            ColumnDefinition::required("timestamp", ColumnType::TimestampNs),
+                            ColumnDefinition::required("instance_id", ColumnType::String),
                             ColumnDefinition::required("event_type", ColumnType::String),
-                            ColumnDefinition::nullable(
-                                "details",
-                                ColumnType::Json,
-                            ),
+                            ColumnDefinition::nullable("details", ColumnType::Json),
                         ],
                         kind: RelationKind::EventLog,
                     },

@@ -132,14 +132,9 @@ async fn call_with_cap(
     let body = axum::body::Bytes::from(
         serde_json::to_vec(&json!({ "args": args })).expect("serialize call body"),
     );
-    let resp = call_procedure(
-        State(state),
-        Path(name.to_string()),
-        bearer(&token),
-        body,
-    )
-    .await
-    .into_response();
+    let resp = call_procedure(State(state), Path(name.to_string()), bearer(&token), body)
+        .await
+        .into_response();
     read_json(resp).await
 }
 
@@ -180,11 +175,7 @@ async fn call_load_then_list_shows_the_new_component() {
         state.clone(),
         "wasmos.components.load",
         "wasmos:component-manager/load",
-        vec![
-            json!("demo"),
-            json!(tiny_component_b64()),
-            json!("{}"),
-        ],
+        vec![json!("demo"), json!(tiny_component_b64()), json!("{}")],
     )
     .await;
     assert_eq!(status, StatusCode::OK, "load body: {body}");
@@ -217,7 +208,10 @@ async fn call_load_then_list_shows_the_new_component() {
         .expect("ok is array");
     assert_eq!(rows.len(), 1, "one component loaded");
     let row = &rows[0];
-    assert_eq!(row.get("id").and_then(JsonValue::as_str), Some(handle.as_str()));
+    assert_eq!(
+        row.get("id").and_then(JsonValue::as_str),
+        Some(handle.as_str())
+    );
     assert_eq!(row.get("name").and_then(JsonValue::as_str), Some("demo"));
 }
 
@@ -233,11 +227,7 @@ async fn call_unknown_procedure_returns_404_not_found_envelope() {
     // the handler surfaces `NotFound` before running the scope
     // check so this reports 404 rather than 403. See the handler's
     // "procedure lookup before auth-scope" ordering note.
-    let token = mint_grant(
-        &state,
-        "user:test-caller",
-        "wasmos:component-manager/read",
-    );
+    let token = mint_grant(&state, "user:test-caller", "wasmos:component-manager/read");
     let resp = call_procedure(
         State(state),
         Path("wasmos.components.nope".into()),
@@ -249,7 +239,9 @@ async fn call_unknown_procedure_returns_404_not_found_envelope() {
     let (status, body) = read_json(resp).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(
-        body.get("error").and_then(|e| e.get("code")).and_then(JsonValue::as_str),
+        body.get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_str),
         Some("not-found")
     );
 }
@@ -274,7 +266,9 @@ async fn call_bare_name_without_schema_returns_400_bad_request() {
     let (status, body) = read_json(resp).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        body.get("error").and_then(|e| e.get("code")).and_then(JsonValue::as_str),
+        body.get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_str),
         Some("bad-request")
     );
 }
@@ -298,7 +292,9 @@ async fn call_load_with_wrong_arity_surfaces_invalid_argument() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        body.get("error").and_then(|e| e.get("code")).and_then(JsonValue::as_str),
+        body.get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_str),
         Some("invalid-argument")
     );
 }

@@ -63,16 +63,16 @@
 //! ADR-0029 §27 scan test's `V48_ADAPTER_ESCAPE_HATCH_FILES` allowlist.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use wasmos_runtime_api::{
     HostCallContext, HostCallCtxImpl, RuntimeError, RuntimeResult, SyncHostCall, Value,
 };
-use wasmtime::component::{
-    types::ComponentItem, Component, Linker, ResourceAny, ResourceDynamic, ResourceType, Val,
-};
 use wasmtime::AsContextMut;
+use wasmtime::component::{
+    Component, Linker, ResourceAny, ResourceDynamic, ResourceType, Val, types::ComponentItem,
+};
 
 use crate::error::instantiation;
 
@@ -152,9 +152,8 @@ pub fn install_host_call<S: Send + 'static>(
                 // `&mut ExtensionStoreState` from ctx to release the
                 // handle's side-table entry against the actual store
                 // state.
-                let mut stub = BridgeCtx::new(Some(
-                    store.data_mut() as &mut (dyn std::any::Any + Send),
-                ));
+                let mut stub =
+                    BridgeCtx::new(Some(store.data_mut() as &mut (dyn std::any::Any + Send)));
                 let mut ctx = HostCallContext::new(&mut stub);
                 dtor_handler
                     .on_resource_drop(&mut ctx, &dtor_resource_name, rep)
@@ -214,9 +213,8 @@ pub fn install_host_call<S: Send + 'static>(
                     // borrow of `store.data_mut()` (via consumer_state)
                     // drops before the lower pass reclaims the store
                     // for `as_context_mut()`.
-                    let mut stub = BridgeCtx::new(Some(
-                        store.data_mut() as &mut (dyn std::any::Any + Send),
-                    ));
+                    let mut stub =
+                        BridgeCtx::new(Some(store.data_mut() as &mut (dyn std::any::Any + Send)));
                     let out = {
                         let mut ctx = HostCallContext::new(&mut stub);
                         handler.call(&mut ctx, &method_name, args).map_err(|e| {
@@ -243,14 +241,13 @@ pub fn install_host_call<S: Send + 'static>(
                         )));
                     }
                     for (i, v) in out.into_iter().enumerate() {
-                        wt_results[i] =
-                            lower_value(&v, store.as_context_mut(), &discs, &name_map)
-                                .map_err(|e| {
-                                    wasmtime::Error::msg(format!(
-                                        "host return marshalling failed for {}.{}: {e}",
-                                        iface_name_owned, method_name
-                                    ))
-                                })?;
+                        wt_results[i] = lower_value(&v, store.as_context_mut(), &discs, &name_map)
+                            .map_err(|e| {
+                                wasmtime::Error::msg(format!(
+                                    "host return marshalling failed for {}.{}: {e}",
+                                    iface_name_owned, method_name
+                                ))
+                            })?;
                     }
                     Ok(())
                 },
@@ -329,7 +326,10 @@ struct BridgeCtx<'store> {
 
 impl<'store> BridgeCtx<'store> {
     fn new(consumer_state: Option<&'store mut (dyn std::any::Any + Send)>) -> Self {
-        Self { consumer_state, name_map: Vec::new() }
+        Self {
+            consumer_state,
+            name_map: Vec::new(),
+        }
     }
 }
 
@@ -356,7 +356,11 @@ impl<'store> HostCallCtxImpl for BridgeCtx<'store> {
     }
 
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
-        let Value::Resource { store_id, handle_id } = value else {
+        let Value::Resource {
+            store_id,
+            handle_id,
+        } = value
+        else {
             return Err(RuntimeError::msg(format!(
                 "bridge resource_rep: expected Value::Resource, got {value:?}"
             )));
@@ -471,11 +475,13 @@ fn lift_val<S: Send + 'static>(
             // Extract the rep by canonicalising to a ResourceDynamic
             // in the store's frame. `try_into_resource_dynamic` returns
             // the type + rep the guest last handed us.
-            let rd = ra.try_into_resource_dynamic(store.as_context_mut()).map_err(|e| {
-                RuntimeError::msg(format!(
-                    "bridge lift: try_into_resource_dynamic failed: {e}"
-                ))
-            })?;
+            let rd = ra
+                .try_into_resource_dynamic(store.as_context_mut())
+                .map_err(|e| {
+                    RuntimeError::msg(format!(
+                        "bridge lift: try_into_resource_dynamic failed: {e}"
+                    ))
+                })?;
             Value::Resource {
                 store_id: BRIDGE_STORE_ID,
                 handle_id: rd.rep() as u64,
@@ -515,7 +521,12 @@ fn lower_value<S: Send + 'static>(
         Value::List(items) => {
             let mut out = Vec::with_capacity(items.len());
             for it in items {
-                out.push(lower_value(it, store.as_context_mut(), resource_discs, name_map)?);
+                out.push(lower_value(
+                    it,
+                    store.as_context_mut(),
+                    resource_discs,
+                    name_map,
+                )?);
             }
             Val::List(out)
         }
@@ -529,37 +540,71 @@ fn lower_value<S: Send + 'static>(
         Value::Record(fields) => {
             let mut out = Vec::with_capacity(fields.len());
             for (name, val) in fields {
-                out.push((name.clone(), lower_value(val, store.as_context_mut(), resource_discs, name_map)?));
+                out.push((
+                    name.clone(),
+                    lower_value(val, store.as_context_mut(), resource_discs, name_map)?,
+                ));
             }
             Val::Record(out)
         }
         Value::Tuple(items) => {
             let mut out = Vec::with_capacity(items.len());
             for it in items {
-                out.push(lower_value(it, store.as_context_mut(), resource_discs, name_map)?);
+                out.push(lower_value(
+                    it,
+                    store.as_context_mut(),
+                    resource_discs,
+                    name_map,
+                )?);
             }
             Val::Tuple(out)
         }
-        Value::Variant { discriminant, payload } => Val::Variant(
+        Value::Variant {
+            discriminant,
+            payload,
+        } => Val::Variant(
             discriminant.clone(),
             match payload {
-                Some(p) => Some(Box::new(lower_value(p, store.as_context_mut(), resource_discs, name_map)?)),
+                Some(p) => Some(Box::new(lower_value(
+                    p,
+                    store.as_context_mut(),
+                    resource_discs,
+                    name_map,
+                )?)),
                 None => None,
             },
         ),
         Value::Enum(disc) => Val::Enum(disc.clone()),
         Value::Option(inner) => Val::Option(match inner {
-            Some(v) => Some(Box::new(lower_value(v, store.as_context_mut(), resource_discs, name_map)?)),
+            Some(v) => Some(Box::new(lower_value(
+                v,
+                store.as_context_mut(),
+                resource_discs,
+                name_map,
+            )?)),
             None => None,
         }),
         Value::Result(inner) => Val::Result(match inner {
-            Ok(Some(v)) => Ok(Some(Box::new(lower_value(v, store.as_context_mut(), resource_discs, name_map)?))),
+            Ok(Some(v)) => Ok(Some(Box::new(lower_value(
+                v,
+                store.as_context_mut(),
+                resource_discs,
+                name_map,
+            )?))),
             Ok(None) => Ok(None),
-            Err(Some(v)) => Err(Some(Box::new(lower_value(v, store.as_context_mut(), resource_discs, name_map)?))),
+            Err(Some(v)) => Err(Some(Box::new(lower_value(
+                v,
+                store.as_context_mut(),
+                resource_discs,
+                name_map,
+            )?))),
             Err(None) => Err(None),
         }),
         Value::Flags(names) => Val::Flags(names.clone()),
-        Value::Resource { store_id, handle_id } => {
+        Value::Resource {
+            store_id,
+            handle_id,
+        } => {
             if *store_id != BRIDGE_STORE_ID {
                 return Err(RuntimeError::msg(format!(
                     "bridge lower: Value::Resource carries store_id {store_id:#x}, expected \
@@ -595,12 +640,13 @@ fn lower_value<S: Send + 'static>(
             })?;
             let rd = ResourceDynamic::new_own(rep, disc);
             let ra: ResourceAny =
-                rd.try_into_resource_any(store.as_context_mut()).map_err(|e| {
-                    RuntimeError::msg(format!(
-                        "bridge lower: try_into_resource_any for {resource_name:?} \
+                rd.try_into_resource_any(store.as_context_mut())
+                    .map_err(|e| {
+                        RuntimeError::msg(format!(
+                            "bridge lower: try_into_resource_any for {resource_name:?} \
                          failed: {e}"
-                    ))
-                })?;
+                        ))
+                    })?;
             Val::Resource(ra)
         }
         other => {
@@ -629,7 +675,10 @@ mod tests {
             .new_host_resource("duckdb:extension/file-lock", "lock-handle", 42)
             .expect("new_host_resource");
         match v {
-            Value::Resource { store_id, handle_id } => {
+            Value::Resource {
+                store_id,
+                handle_id,
+            } => {
                 assert_eq!(store_id, BRIDGE_STORE_ID);
                 // First mint → name_index=0, rep=42 → handle_id=0x0000_0000_0000_002A.
                 assert_eq!(handle_id, 42);
@@ -659,7 +708,10 @@ mod tests {
         // resource_rep returns handle_id as u32.
         let mut c = BridgeCtx::new(None);
         let mut ctx = HostCallContext::new(&mut c);
-        let v = Value::Resource { store_id: BRIDGE_STORE_ID, handle_id: 99 };
+        let v = Value::Resource {
+            store_id: BRIDGE_STORE_ID,
+            handle_id: 99,
+        };
         let rep = ctx.resource_rep(&v).expect("resource_rep");
         assert_eq!(rep, 99);
     }
@@ -675,7 +727,14 @@ mod tests {
         let _ = ctx.new_host_resource("iface", "callback-b", 2).unwrap();
         let _ = ctx.new_host_resource("iface", "callback-a", 3).unwrap();
         drop(ctx);
-        assert_eq!(c.name_map, vec!["callback-a".to_string(), "callback-b".to_string(), "callback-a".to_string()]);
+        assert_eq!(
+            c.name_map,
+            vec![
+                "callback-a".to_string(),
+                "callback-b".to_string(),
+                "callback-a".to_string()
+            ]
+        );
     }
 
     #[test]
@@ -688,9 +747,7 @@ mod tests {
             counter: u32,
         }
         let mut state = FakeStoreState { counter: 7 };
-        let mut c = BridgeCtx::new(Some(
-            &mut state as &mut (dyn std::any::Any + Send),
-        ));
+        let mut c = BridgeCtx::new(Some(&mut state as &mut (dyn std::any::Any + Send)));
         let mut ctx = HostCallContext::new(&mut c);
 
         let recovered = ctx
@@ -722,7 +779,10 @@ mod tests {
     fn bridge_ctx_rejects_cross_bridge_resource() {
         let mut c = BridgeCtx::new(None);
         let mut ctx = HostCallContext::new(&mut c);
-        let v = Value::Resource { store_id: 0xDEAD_BEEFu64, handle_id: 0 };
+        let v = Value::Resource {
+            store_id: 0xDEAD_BEEFu64,
+            handle_id: 0,
+        };
         let e = ctx.resource_rep(&v).expect_err("cross-bridge must error");
         let msg = e.to_string();
         assert!(msg.contains("cross-store"), "err: {msg}");

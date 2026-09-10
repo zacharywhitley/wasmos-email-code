@@ -51,7 +51,13 @@ where
         let err = HandoffError::ContextIncomplete {
             field: field.to_string(),
         };
-        emit(&mut context.log, Severity::Error, &name, "context-incomplete", &err);
+        emit(
+            &mut context.log,
+            Severity::Error,
+            &name,
+            "context-incomplete",
+            &err,
+        );
         return Err(err);
     }
 
@@ -145,7 +151,13 @@ where
         let err = HandoffError::ContextIncomplete {
             field: field.to_string(),
         };
-        emit(&mut context.log, Severity::Error, &name, "context-incomplete", &err);
+        emit(
+            &mut context.log,
+            Severity::Error,
+            &name,
+            "context-incomplete",
+            &err,
+        );
         return Err(err);
     }
 

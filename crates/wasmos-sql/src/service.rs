@@ -75,20 +75,18 @@ use sqlite_component_core::db::{
     Connection as SqliteConn, Error as SqliteError, StepResult, Value as SqliteValue,
 };
 
-use wasmos_sql_types::procedures::{
-    ExecutionClass, InvocationContext, ProcedureDefinition, ProcedureError,
-    ProcedureProvider, ProcedureResult, ReturnShape,
-};
-use wasmos_sql_types::projections::{
-    ColumnType, ProjectionError, ProjectionProvider, ScanRequest,
-};
-use wasmos_sql_types::Value;
+use crate::types::{engine_for_schema, Engine, QueryResult, SqlError};
 use crate::SqlExtensionLifecycle;
 use wasmos_audit::{AuditEvent, AuditSink, NullAuditSink, Outcome};
 use wasmos_capability_authority::{
     CapabilityAuthority, CapabilityId, Decision, Principal, PrincipalKind,
 };
-use crate::types::{engine_for_schema, Engine, QueryResult, SqlError};
+use wasmos_sql_types::procedures::{
+    ExecutionClass, InvocationContext, ProcedureDefinition, ProcedureError, ProcedureProvider,
+    ProcedureResult, ReturnShape,
+};
+use wasmos_sql_types::projections::{ColumnType, ProjectionError, ProjectionProvider, ScanRequest};
+use wasmos_sql_types::Value;
 
 use crate::duckdb_adapter::{
     build_create_table_sql_duckdb, column_type_duckdb, duckdb_to_value, map_duckdb_err,
@@ -101,8 +99,8 @@ use crate::helpers::{
 use crate::parser::{is_call_statement, parse_call, parse_call_args};
 use crate::shape::{extract_quoted_refs, looks_like_select_or_metadata};
 use crate::sqlite_adapter::{
-    build_create_table_sql, build_insert_sql, column_type_sqlite, map_sqlite_err,
-    sqlite_to_value, value_to_sqlite,
+    build_create_table_sql, build_insert_sql, column_type_sqlite, map_sqlite_err, sqlite_to_value,
+    value_to_sqlite,
 };
 
 /// SQL service that fronts BOTH SQLite (for wasmos.*) and DuckDB
@@ -329,10 +327,7 @@ impl SqlService {
     /// caller assumes registration is infallible; the switch to the
     /// fallible surface is deferred to the S7 rollout of boot-error
     /// telemetry.
-    pub fn register_procedure_provider(
-        &mut self,
-        provider: Arc<dyn ProcedureProvider>,
-    ) {
+    pub fn register_procedure_provider(&mut self, provider: Arc<dyn ProcedureProvider>) {
         if let Err(e) = self.try_register_procedure_provider(provider) {
             panic!("register_procedure_provider: {e}");
         }
@@ -615,10 +610,7 @@ impl SqlService {
             for schema in provider.schemas() {
                 let engine = engine_for_schema(&schema.schema_name);
                 for relation in schema.relations {
-                    let qualified = format!(
-                        "{}.{}",
-                        schema.schema_name, relation.relation_name
-                    );
+                    let qualified = format!("{}.{}", schema.schema_name, relation.relation_name);
                     let scan_req = ScanRequest {
                         schema_name: schema.schema_name.clone(),
                         relation_name: relation.relation_name.clone(),
@@ -627,20 +619,15 @@ impl SqlService {
                         principal: self.principal.clone(),
                         capabilities: self.capabilities.clone(),
                     };
-                    let stream =
-                        provider.scan(&scan_req).map_err(map_projection_err)?;
+                    let stream = provider.scan(&scan_req).map_err(map_projection_err)?;
                     work.push((qualified, engine, relation.columns, stream.rows));
                 }
             }
         }
         for (qualified, engine, columns, rows) in work {
             match engine {
-                Engine::Sqlite => {
-                    self.materialize_sqlite(&qualified, &columns, rows)?
-                }
-                Engine::DuckDb => {
-                    self.materialize_duckdb(&qualified, &columns, rows)?
-                }
+                Engine::Sqlite => self.materialize_sqlite(&qualified, &columns, rows)?,
+                Engine::DuckDb => self.materialize_duckdb(&qualified, &columns, rows)?,
             }
             engines_map.insert(qualified.clone(), engine);
             schemas_map.insert(qualified, columns);
@@ -655,18 +642,20 @@ impl SqlService {
         rows: Vec<wasmos_sql_types::projections::Row>,
     ) -> Result<(), SqlError> {
         let drop_sql = format!("DROP TABLE IF EXISTS \"{qualified}\";");
-        self.sqlite.execute_batch(&drop_sql).map_err(map_sqlite_err)?;
+        self.sqlite
+            .execute_batch(&drop_sql)
+            .map_err(map_sqlite_err)?;
         let create_sql = build_create_table_sql(qualified, columns);
-        self.sqlite.execute_batch(&create_sql).map_err(map_sqlite_err)?;
+        self.sqlite
+            .execute_batch(&create_sql)
+            .map_err(map_sqlite_err)?;
         if rows.is_empty() {
             return Ok(());
         }
         let insert_sql = build_insert_sql(qualified, columns.len());
         for row in rows {
-            let mut stmt =
-                self.sqlite.prepare(&insert_sql).map_err(map_sqlite_err)?;
-            let params: Vec<SqliteValue> =
-                row.columns.into_iter().map(value_to_sqlite).collect();
+            let mut stmt = self.sqlite.prepare(&insert_sql).map_err(map_sqlite_err)?;
+            let params: Vec<SqliteValue> = row.columns.into_iter().map(value_to_sqlite).collect();
             stmt.bind_all(&params).map_err(map_sqlite_err)?;
             match stmt.step().map_err(map_sqlite_err)? {
                 StepResult::Done => {}
@@ -691,14 +680,15 @@ impl SqlService {
         let drop_sql = format!("DROP TABLE IF EXISTS \"{qualified}\"");
         self.duckdb.execute(&drop_sql, []).map_err(map_duckdb_err)?;
         let create_sql = build_create_table_sql_duckdb(qualified, columns);
-        self.duckdb.execute(&create_sql, []).map_err(map_duckdb_err)?;
+        self.duckdb
+            .execute(&create_sql, [])
+            .map_err(map_duckdb_err)?;
         if rows.is_empty() {
             return Ok(());
         }
         let insert_sql = build_insert_sql(qualified, columns.len());
         for row in rows {
-            let params: Vec<DuckValue> =
-                row.columns.into_iter().map(value_to_duckdb).collect();
+            let params: Vec<DuckValue> = row.columns.into_iter().map(value_to_duckdb).collect();
             self.duckdb
                 .execute(&insert_sql, duckdb::params_from_iter(params))
                 .map_err(map_duckdb_err)?;
@@ -912,10 +902,7 @@ impl SqlService {
         // the sqlparser adoption in slice 9b or later.
         let is_query = looks_like_select_or_metadata(sql);
         if !is_query {
-            let affected = self
-                .duckdb
-                .execute(sql, [])
-                .map_err(map_duckdb_err)?;
+            let affected = self.duckdb.execute(sql, []).map_err(map_duckdb_err)?;
             return Ok(QueryResult {
                 column_names: Vec::new(),
                 rows: Vec::new(),
@@ -1029,18 +1016,15 @@ impl SqlService {
                                 )
                                 .with_subject(self.principal.clone())
                                 .with_resource(format!("call:{schema}.{procedure}"))
-                                .with_field(
-                                    "required-capability",
-                                    def.required_capability.clone(),
-                                )
+                                .with_field("required-capability", def.required_capability.clone())
                                 .with_field("deny-reason", reason.clone()),
                             );
                             return Err(SqlError::PermissionDenied(reason));
                         }
                     }
-                    let result = p.invoke(&procedure, &args, &ctx).map_err(|e| {
-                        map_procedure_err(e, &fqn)
-                    })?;
+                    let result = p
+                        .invoke(&procedure, &args, &ctx)
+                        .map_err(|e| map_procedure_err(e, &fqn))?;
                     return Ok(procedure_result_to_query_result(result));
                 }
             }
@@ -1154,11 +1138,7 @@ impl SqlService {
     /// with an empty constraint set. Once typed parameters land, the
     /// InvocationContext will carry a `Vec<Constraint>` and this
     /// helper will forward it.
-    fn check_capability(
-        &self,
-        def: &ProcedureDefinition,
-        _ctx: &InvocationContext,
-    ) -> Decision {
+    fn check_capability(&self, def: &ProcedureDefinition, _ctx: &InvocationContext) -> Decision {
         let authority = match &self.authority {
             Some(a) => a,
             None => {
@@ -1192,7 +1172,6 @@ impl SqlService {
     }
 }
 
-
 /// RAII guard that drops a side-materialized temp table when it
 /// falls out of scope. Kept alive across the primary-engine
 /// execute() so the temp survives the query lifetime.
@@ -1220,4 +1199,3 @@ impl Drop for TempTableGuard<'_> {
         }
     }
 }
-

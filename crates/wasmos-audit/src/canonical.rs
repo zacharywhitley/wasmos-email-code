@@ -96,11 +96,7 @@ pub fn encode_payload(
 /// Build the envelope `Value::Map` with keys in RFC 8949 §4.2.1
 /// sorted order. Kept separate from [`encode_payload`] so tests can
 /// inspect the intermediate structure.
-fn build_envelope(
-    event: &AuditEvent,
-    invocation_id: &str,
-    capability_id: Option<&str>,
-) -> Value {
+fn build_envelope(event: &AuditEvent, invocation_id: &str, capability_id: Option<&str>) -> Value {
     // Envelope key sort order (see module docs):
     //   "event"          — 0x65 65 76 65 6e 74
     //   "schema"         — 0x66 73 63 68 65 6d 61
@@ -148,10 +144,7 @@ fn build_event(event: &AuditEvent) -> Value {
         Value::Text(outcome_str(event.outcome).into()),
     ));
     if let Some(subject) = &event.subject {
-        entries.push((
-            Value::Text("subject".into()),
-            Value::Text(subject.clone()),
-        ));
+        entries.push((Value::Text("subject".into()), Value::Text(subject.clone())));
     }
     if let Some(resource) = &event.resource {
         entries.push((

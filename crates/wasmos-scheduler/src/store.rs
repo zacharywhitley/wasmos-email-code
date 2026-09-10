@@ -236,9 +236,7 @@ impl SchedulerStore for InMemoryStore {
 /// mutex means an earlier `put_job`/`transition` panicked mid-write
 /// and observing partial state is unsafe.
 fn poisoned<T>(_e: std::sync::PoisonError<T>) -> StoreError {
-    StoreError::Internal(
-        "scheduler: store mutex poisoned (a prior invoke panicked)".into(),
-    )
+    StoreError::Internal("scheduler: store mutex poisoned (a prior invoke panicked)".into())
 }
 
 #[cfg(test)]

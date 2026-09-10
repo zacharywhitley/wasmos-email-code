@@ -73,9 +73,9 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
+use wasmos_runtime::internal::HostState;
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::internal::HostState;
 
 /// Locate the built `adapter_endive.component.wasm` component. Since
 /// commit 841f7b8 the adapter-endive build recipe (`just
@@ -96,9 +96,8 @@ fn adapter_endive_path() -> PathBuf {
     // canonical output dir; the `release/` fallback covers users
     // with a stale pre-profile build.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let wasm_release = root.join(
-        "target/wasm32-unknown-unknown/wasm-release/adapter_endive.component.wasm",
-    );
+    let wasm_release =
+        root.join("target/wasm32-unknown-unknown/wasm-release/adapter_endive.component.wasm");
     if wasm_release.exists() {
         return wasm_release;
     }
@@ -176,7 +175,10 @@ fn build_open_args(url: &str) -> Vec<Val> {
 }
 
 fn text_frame(s: &str) -> Val {
-    Val::Variant("text".to_string(), Some(Box::new(Val::String(s.to_string()))))
+    Val::Variant(
+        "text".to_string(),
+        Some(Box::new(Val::String(s.to_string()))),
+    )
 }
 
 fn binary_frame(bytes: &[u8]) -> Val {

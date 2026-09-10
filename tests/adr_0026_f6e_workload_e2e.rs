@@ -135,13 +135,11 @@ async fn workload_actually_calls_grants_introspect_from_inside_the_sandbox() {
         eprintln!("skipping: wasmcm_runtime_guest.wasm not built");
         return;
     };
-    let workload_bytes =
-        std::fs::read(&workload_path).expect("read workload fixture bytes");
+    let workload_bytes = std::fs::read(&workload_path).expect("read workload fixture bytes");
 
     // Build the RuntimeGuest — Arc-shared so the callback registry
     // survives beyond scope.
-    let runtime_guest =
-        RuntimeGuest::new(&runtime_guest_bytes).expect("construct RuntimeGuest");
+    let runtime_guest = RuntimeGuest::new(&runtime_guest_bytes).expect("construct RuntimeGuest");
 
     // Grants: two granted. Probe 2 in the workload asks about
     // `wasmos:host/audit/append` — deliberately NOT in this set.
@@ -155,8 +153,7 @@ async fn workload_actually_calls_grants_introspect_from_inside_the_sandbox() {
             frame_bytes: Vec::new(),
         },
     ];
-    let grants_frame =
-        wasmcm_cm_host::encode_translated_caps_frame(&translated);
+    let grants_frame = wasmcm_cm_host::encode_translated_caps_frame(&translated);
 
     // Parse the workload.
     let component_handle = runtime_guest
@@ -172,11 +169,8 @@ async fn workload_actually_calls_grants_introspect_from_inside_the_sandbox() {
             body: t.frame_bytes.clone(),
         })
         .collect();
-    let provider = grants_introspect_provider::register(
-        &runtime_guest,
-        guest_grants,
-    )
-    .expect("register grants-introspect provider");
+    let provider = grants_introspect_provider::register(&runtime_guest, guest_grants)
+        .expect("register grants-introspect provider");
 
     // Imports frame naming the provider handle for the WIT slot.
     let imports_frame = runtime_guest
@@ -205,8 +199,7 @@ async fn workload_actually_calls_grants_introspect_from_inside_the_sandbox() {
     // re-opens Gap 2, the failure surfaces with the documented
     // trap shape rather than an opaque diff, and the panic message
     // points the next investigator at the right file.
-    let call_result =
-        runtime_guest.call_export(instance_handle, EXPORT_NAME, &[]);
+    let call_result = runtime_guest.call_export(instance_handle, EXPORT_NAME, &[]);
 
     match call_result {
         Ok(frame) => {
@@ -214,10 +207,10 @@ async fn workload_actually_calls_grants_introspect_from_inside_the_sandbox() {
             // wire (raw-extern with `trampoline-inline`, WIT-wire
             // by default) routes the workload's canon-lower into
             // the provider closure end-to-end.
-            let frame = frame
-                .expect("call_export must produce a result frame on the positive path");
-            let payload = decode_result_string_frame(&frame)
-                .expect("decode result<string, string> frame");
+            let frame =
+                frame.expect("call_export must produce a result frame on the positive path");
+            let payload =
+                decode_result_string_frame(&frame).expect("decode result<string, string> frame");
             match payload {
                 Ok(s) => {
                     assert_eq!(
@@ -287,8 +280,7 @@ fn decode_result_string_frame(frame: &[u8]) -> Result<Result<String, String>, St
             "expected has_payload=1 (both arms carry a string), got {has_payload}"
         ));
     }
-    let inner_tag =
-        u32::from_le_bytes(frame[14..18].try_into().unwrap());
+    let inner_tag = u32::from_le_bytes(frame[14..18].try_into().unwrap());
     if inner_tag != 12 {
         return Err(format!("expected inner TAG_STRING=12, got {inner_tag}"));
     }

@@ -36,19 +36,13 @@ pub(crate) fn resolve_desired_system(
     for w in &graph.warnings {
         log.warn(
             "plan",
-            alloc::format!(
-                "preferred `{}` unsatisfied: {}",
-                w.capability, w.message
-            ),
+            alloc::format!("preferred `{}` unsatisfied: {}", w.capability, w.message),
         );
     }
     for s in &graph.skipped {
         log.info(
             "plan",
-            alloc::format!(
-                "skipped `{}` ({:?}): {}",
-                s.capability, s.class, s.reason
-            ),
+            alloc::format!("skipped `{}` ({:?}): {}", s.capability, s.class, s.reason),
         );
     }
     for n in &graph.nodes {
@@ -56,7 +50,9 @@ pub(crate) fn resolve_desired_system(
             "plan",
             alloc::format!(
                 "resolved `{}` → `{}` ({})",
-                n.capability, n.provider.id, n.provenance
+                n.capability,
+                n.provider.id,
+                n.provenance
             ),
         );
     }

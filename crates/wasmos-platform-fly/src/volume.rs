@@ -202,11 +202,16 @@ impl FlyVolumeCatalog {
             }
             let mut cols = line.split_whitespace();
             let Some(device) = cols.next() else { continue };
-            let Some(mount_point) = cols.next() else { continue };
+            let Some(mount_point) = cols.next() else {
+                continue;
+            };
             if !VOLUME_DEVICE_PREFIXES.iter().any(|p| device.starts_with(p)) {
                 continue;
             }
-            if !CONVENTIONAL_MOUNT_ROOTS.iter().any(|p| mount_point.starts_with(p)) {
+            if !CONVENTIONAL_MOUNT_ROOTS
+                .iter()
+                .any(|p| mount_point.starts_with(p))
+            {
                 continue;
             }
             let name = PathBuf::from(mount_point)
@@ -295,10 +300,8 @@ mod tests {
     fn list_volumes_parses_env_convention() {
         // The doc'd shape: `name1:/mount1,name2:/mount2`. Both entries
         // must survive with their exact name + mount point.
-        let cat = FlyVolumeCatalog::from_manifest(
-            "wasmos_state:/var/lib/wasmos,data:/data",
-            Some("iad"),
-        );
+        let cat =
+            FlyVolumeCatalog::from_manifest("wasmos_state:/var/lib/wasmos,data:/data", Some("iad"));
         assert_eq!(cat.len(), 2);
         assert_eq!(cat.list_volumes()[0].name, "wasmos_state");
         assert_eq!(
@@ -387,10 +390,8 @@ overlay /var/lib/overlay overlay rw 0 0
 
     #[test]
     fn get_volume_by_name_returns_expected_metadata() {
-        let cat = FlyVolumeCatalog::from_manifest(
-            "wasmos_state:/var/lib/wasmos,data:/data",
-            Some("iad"),
-        );
+        let cat =
+            FlyVolumeCatalog::from_manifest("wasmos_state:/var/lib/wasmos,data:/data", Some("iad"));
         let v = cat.get_volume("data").expect("data volume present");
         assert_eq!(v.name, "data");
         assert_eq!(v.mount_point, PathBuf::from("/data"));

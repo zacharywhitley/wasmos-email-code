@@ -12,25 +12,24 @@
 #[cfg(target_family = "wasm")]
 mod component {
 
-#[allow(warnings)]
-mod bindings {
-    // include! is relative to this source file (lib.rs), so it picks up
-    // src/bindings.rs even though we're nested inside `mod component`.
-    include!("bindings.rs");
-}
-
-struct Component;
-
-impl bindings::Guest for Component {
-    fn handle(method: String, payload: Vec<u8>) -> Vec<u8> {
-        // Real byte-forwarding round-trip. Concat method + ':' + payload.
-        let mut out = method.into_bytes();
-        out.push(b':');
-        out.extend_from_slice(&payload);
-        out
+    #[allow(warnings)]
+    mod bindings {
+        // include! is relative to this source file (lib.rs), so it picks up
+        // src/bindings.rs even though we're nested inside `mod component`.
+        include!("bindings.rs");
     }
-}
 
-bindings::export!(Component with_types_in bindings);
+    struct Component;
 
+    impl bindings::Guest for Component {
+        fn handle(method: String, payload: Vec<u8>) -> Vec<u8> {
+            // Real byte-forwarding round-trip. Concat method + ':' + payload.
+            let mut out = method.into_bytes();
+            out.push(b':');
+            out.extend_from_slice(&payload);
+            out
+        }
+    }
+
+    bindings::export!(Component with_types_in bindings);
 } // mod component

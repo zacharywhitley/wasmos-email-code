@@ -113,11 +113,10 @@ mod component {
                 None => return -9,
             };
 
-            let install_index =
-                match outer_table.grow(&store, 1, Val::VFuncref(inner_main)) {
-                    Ok(prev) => prev,
-                    Err(_) => return -10,
-                };
+            let install_index = match outer_table.grow(&store, 1, Val::VFuncref(inner_main)) {
+                Ok(prev) => prev,
+                Err(_) => return -10,
+            };
 
             // Only ever expected to be 1 (WAT-declared table min-size).
             if install_index > i32::MAX as u64 {
@@ -128,5 +127,4 @@ mod component {
     }
 
     bindings::export!(Component with_types_in bindings);
-
 } // mod component

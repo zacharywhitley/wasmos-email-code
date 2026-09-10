@@ -13,8 +13,7 @@ use std::process::ExitCode;
 use wasmos_runtime_dep_check::{WasmtimeConsumers, enforce, load_workspace};
 
 fn main() -> ExitCode {
-    let workspace_root =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
     let metadata = match load_workspace(&workspace_root) {
         Ok(m) => m,
         Err(e) => {
@@ -24,7 +23,10 @@ fn main() -> ExitCode {
     };
 
     let consumers = WasmtimeConsumers::find(&metadata);
-    println!("Observed wasmtime consumers ({}):", consumers.consumers.len());
+    println!(
+        "Observed wasmtime consumers ({}):",
+        consumers.consumers.len()
+    );
     for (name, path) in &consumers.consumers {
         println!("  {name}: {path}");
     }

@@ -32,8 +32,8 @@ use uuid::Uuid;
 use wasmos_audit::{AuditEvent, AuditSink, NullAuditSink, Outcome};
 use wasmos_metrics::{DenialCounter, NullDenialCounter};
 use wasmos_sql_types::procedures::{
-    ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition,
-    ProcedureError, ProcedureProvider, ProcedureResult, ReturnShape,
+    ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition, ProcedureError,
+    ProcedureProvider, ProcedureResult, ReturnShape,
 };
 use wasmos_sql_types::Value;
 use wasmtime::Engine;
@@ -306,11 +306,7 @@ impl<S: Send + 'static + Default> ComponentManager<S> {
         config: Config,
         audit: Arc<dyn AuditSink>,
     ) -> Result<Self, EngineInitError> {
-        Self::new_with_linker_and_audit(
-            config,
-            Arc::new(NullLinkerBuilder::<S>::new()),
-            audit,
-        )
+        Self::new_with_linker_and_audit(config, Arc::new(NullLinkerBuilder::<S>::new()), audit)
     }
 }
 
@@ -379,8 +375,7 @@ impl<S: Send + 'static> ComponentManager<S> {
     ) -> Result<Self, EngineInitError> {
         let mut wt = wasmtime::Config::new();
         wt.wasm_component_model(true);
-        let engine =
-            Engine::new(&wt).map_err(|e| EngineInitError(format!("{e:#}")))?;
+        let engine = Engine::new(&wt).map_err(|e| EngineInitError(format!("{e:#}")))?;
         Ok(Self {
             config,
             engine,
@@ -391,9 +386,7 @@ impl<S: Send + 'static> ComponentManager<S> {
             tenant: String::new(),
             linker_builder: builder,
             lane_dispatcher,
-            workflow_state: Arc::new(
-                crate::workflow_provider::WorkflowState::new(),
-            ),
+            workflow_state: Arc::new(crate::workflow_provider::WorkflowState::new()),
             idle_sweeper: Mutex::new(None),
         })
     }
@@ -522,11 +515,7 @@ impl<S: Send + 'static> ComponentManager<S> {
     /// production sinks that panic on commit will surface via the
     /// task's `JoinHandle` on shutdown; day-to-day operation with
     /// a healthy sink is unaffected.
-    pub fn sweep_expired_instances(
-        &self,
-        now_ns: u64,
-        ttl_secs: u64,
-    ) -> Vec<Uuid> {
+    pub fn sweep_expired_instances(&self, now_ns: u64, ttl_secs: u64) -> Vec<Uuid> {
         let reaped: Vec<Uuid> = {
             let mut state = match self.state.lock() {
                 Ok(s) => s,
@@ -935,10 +924,8 @@ mod tests {
         use wasmos_capability::CapabilityId;
 
         let cm = ComponentManager::<()>::default();
-        let re = Regex::new(
-            r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$",
-        )
-        .expect("grammar regex compiles");
+        let re = Regex::new(r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$")
+            .expect("grammar regex compiles");
 
         for def in cm.procedures() {
             assert!(
@@ -1038,9 +1025,7 @@ mod tests {
     use std::sync::atomic::Ordering;
     use uuid::Uuid;
     use wasmos_audit::{AuditEvent, AuditId, AuditSink, Outcome};
-    use wasmos_sql_types::procedures::{
-        InvocationContext, ProcedureResult,
-    };
+    use wasmos_sql_types::procedures::{InvocationContext, ProcedureResult};
 
     #[derive(Debug, Default)]
     struct RecorderSink(Mutex<Vec<AuditEvent>>);
@@ -1207,8 +1192,7 @@ mod tests {
         assert_eq!(reaped, vec![iid]);
 
         // Post-sweep the instance is gone from the CALL-side listing.
-        let ProcedureResult::Rows(rows) =
-            cm.invoke("instances", &[], &ctx()).expect("instances")
+        let ProcedureResult::Rows(rows) = cm.invoke("instances", &[], &ctx()).expect("instances")
         else {
             panic!()
         };
@@ -1219,8 +1203,7 @@ mod tests {
             sink.events()
                 .iter()
                 .any(|e| e.kind == "wasmos.components.instance.expired"
-                    && e.resource.as_deref()
-                        == Some(format!("instance:{iid}").as_str())),
+                    && e.resource.as_deref() == Some(format!("instance:{iid}").as_str())),
             "audit chain must contain the expired event; got {:?}",
             sink.events(),
         );

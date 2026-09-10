@@ -65,9 +65,7 @@ use wasmos_capability::{Provider, ProviderRegistry};
 /// or foreign call runs while the guard is held. The `.expect(..)` is
 /// there to document the invariant, not to guard a real failure mode.
 #[must_use]
-pub fn build_provider_registry(
-    rows: Vec<Provider>,
-) -> Arc<Mutex<ProviderRegistry>> {
+pub fn build_provider_registry(rows: Vec<Provider>) -> Arc<Mutex<ProviderRegistry>> {
     let registry = Arc::new(Mutex::new(ProviderRegistry::new()));
     {
         // Scoped guard drop — no `.await`s here, so the Mutex is
@@ -121,9 +119,7 @@ pub fn build_provider_registry(
 /// pipeline this is unreachable — nothing else takes the lock. The
 /// `.expect(..)` documents the invariant.
 #[must_use]
-pub fn registry_to_json(
-    registry: &Arc<Mutex<ProviderRegistry>>,
-) -> serde_json::Value {
+pub fn registry_to_json(registry: &Arc<Mutex<ProviderRegistry>>) -> serde_json::Value {
     let guard = registry
         .lock()
         .expect("provider registry mutex poisoned during JSON render");
@@ -146,8 +142,7 @@ pub fn registry_to_json(
 mod tests {
     use super::*;
     use wasmos_capability::{
-        CapabilityId, ProviderId, ProviderProvenance, ProviderTrust,
-        TrustProperty,
+        CapabilityId, ProviderId, ProviderProvenance, ProviderTrust, TrustProperty,
     };
 
     fn synth_row(cap: &str, prov: &str) -> Provider {
@@ -213,8 +208,7 @@ mod tests {
         assert_eq!(rows_json.len(), 5);
         for row in rows_json {
             let obj = row.as_object().expect("row is an object");
-            let keys: std::collections::BTreeSet<&str> =
-                obj.keys().map(String::as_str).collect();
+            let keys: std::collections::BTreeSet<&str> = obj.keys().map(String::as_str).collect();
             let expected: std::collections::BTreeSet<&str> =
                 ["provider_id", "capability"].into_iter().collect();
             assert_eq!(

@@ -72,9 +72,7 @@ async fn init_with_enforce_flag_flips_svc() {
     // event.
     let out = system
         .sql()
-        .execute(
-            "SELECT COUNT(*) FROM \"wasmos.system.events.boot_events\"",
-        )
+        .execute("SELECT COUNT(*) FROM \"wasmos.system.events.boot_events\"")
         .expect("count boot events");
     assert!(
         matches!(&out.rows[0][0], Value::S64(11)),

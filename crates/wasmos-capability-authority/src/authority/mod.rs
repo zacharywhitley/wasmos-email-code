@@ -51,11 +51,11 @@ mod index;
 mod tests;
 
 pub use decision::{Clock, Decision, GenesisPolicy, SystemClock};
+pub(crate) use definitions::build_definitions;
 pub use handle::CapabilityAuthority;
 pub use helpers::{constraints_satisfy, identity_pattern_matches, network_grant_matches};
-pub use index::{AuthorityError, SweepReport};
-pub(crate) use definitions::build_definitions;
 pub(crate) use index::GrantIndex;
+pub use index::{AuthorityError, SweepReport};
 
 /// Schema every procedure this provider publishes lives under.
 ///
@@ -136,4 +136,3 @@ pub const NETWORK_CONNECT_PROTOCOL_KEY: &str = "protocol";
 /// the authority's own capabilities so genesis replay + enforce=true
 /// can bootstrap (see [`CapabilityAuthority::check`]).
 pub const BOOTSTRAP_SERVICE_ID: &str = "wasmos-runtime";
-

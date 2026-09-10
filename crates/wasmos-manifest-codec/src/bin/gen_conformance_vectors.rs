@@ -309,8 +309,7 @@ fn parse_reject(name: &str, description: &str, input: &str) -> Value {
 }
 
 fn build_manifest_parse_cases() -> Value {
-    let minimal =
-        serde_json::to_string(&minimal_manifest()).expect("minimal manifest serializes");
+    let minimal = serde_json::to_string(&minimal_manifest()).expect("minimal manifest serializes");
     let full = serde_json::to_string(&full_manifest()).expect("full manifest serializes");
     json!([
         parse_ok(
@@ -619,7 +618,13 @@ fn write_pretty(path: &Path, value: &impl Serialize) {
 fn main() {
     let dir = conformance_dir();
     write_pretty(&dir.join("manifest-signing.json"), &build_signing_cases());
-    write_pretty(&dir.join("manifest-parse.json"), &build_manifest_parse_cases());
+    write_pretty(
+        &dir.join("manifest-parse.json"),
+        &build_manifest_parse_cases(),
+    );
     write_pretty(&dir.join("digest-parse.json"), &build_digest_parse_cases());
-    write_pretty(&dir.join("manifest-walk.json"), &build_manifest_walk_cases());
+    write_pretty(
+        &dir.join("manifest-walk.json"),
+        &build_manifest_walk_cases(),
+    );
 }

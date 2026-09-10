@@ -133,16 +133,20 @@ async fn write_then_read_round_trips_via_ctx() {
         .expect("compile");
 
     let core_imports = CoreImports::new()
-        .register("env", "write_at", Arc::new(WriteAt) as Arc<dyn CoreImportFn>)
+        .register(
+            "env",
+            "write_at",
+            Arc::new(WriteAt) as Arc<dyn CoreImportFn>,
+        )
         .register("env", "read_at", Arc::new(ReadAt) as Arc<dyn CoreImportFn>);
     let mut ctx = ExecutionContext::new();
     ctx.core_imports = core_imports;
-    let mut instance = rt.instantiate_module(&compiled, ctx).await.expect("instantiate");
-
-    let out = instance
-        .call_function("run", &[])
+    let mut instance = rt
+        .instantiate_module(&compiled, ctx)
         .await
-        .expect("call run");
+        .expect("instantiate");
+
+    let out = instance.call_function("run", &[]).await.expect("call run");
     assert_eq!(out, vec![CoreValue::I32(0xDEADBEEFu32 as i32)]);
 }
 
@@ -161,7 +165,10 @@ async fn missing_guest_memory_errors_cleanly() {
     let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("runtime");
     let compiled = rt
         .compile_module(
-            ComponentSource::Bytes { bytes: Bytes::from(wasm), name: None },
+            ComponentSource::Bytes {
+                bytes: Bytes::from(wasm),
+                name: None,
+            },
             CompileOptions::default(),
         )
         .await
@@ -195,7 +202,10 @@ async fn missing_guest_memory_errors_cleanly() {
     // obscured behind wasmtime's error wrapping. Assert only that
     // the call fails — the specific error propagation is
     // wasmtime's business, not the ctx's.
-    let _err = instance.call_function("run", &[]).await.expect_err("must error");
+    let _err = instance
+        .call_function("run", &[])
+        .await
+        .expect_err("must error");
 }
 
 /// Phase 6.13 perf follow-up — `with_guest_memory_mut` gives
@@ -223,7 +233,10 @@ async fn with_guest_memory_mut_writes_zero_copy() {
     let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("runtime");
     let compiled = rt
         .compile_module(
-            ComponentSource::Bytes { bytes: Bytes::from(wasm), name: None },
+            ComponentSource::Bytes {
+                bytes: Bytes::from(wasm),
+                name: None,
+            },
             CompileOptions::default(),
         )
         .await
@@ -292,7 +305,10 @@ async fn with_guest_memory_reads_without_alloc() {
     let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("runtime");
     let compiled = rt
         .compile_module(
-            ComponentSource::Bytes { bytes: Bytes::from(wasm), name: None },
+            ComponentSource::Bytes {
+                bytes: Bytes::from(wasm),
+                name: None,
+            },
             CompileOptions::default(),
         )
         .await
@@ -325,8 +341,11 @@ async fn with_guest_memory_reads_without_alloc() {
         }
     }
 
-    let core_imports = CoreImports::new()
-        .register("env", "sum_bytes", Arc::new(SumBytes) as Arc<dyn CoreImportFn>);
+    let core_imports = CoreImports::new().register(
+        "env",
+        "sum_bytes",
+        Arc::new(SumBytes) as Arc<dyn CoreImportFn>,
+    );
     let mut execution_ctx = ExecutionContext::new();
     execution_ctx.core_imports = core_imports;
     let mut instance = rt
@@ -482,7 +501,10 @@ async fn register_static_and_dynamic_coexist_in_same_core_imports() {
     let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("rt");
     let compiled = rt
         .compile_module(
-            ComponentSource::Bytes { bytes: Bytes::from(wasm), name: None },
+            ComponentSource::Bytes {
+                bytes: Bytes::from(wasm),
+                name: None,
+            },
             CompileOptions::default(),
         )
         .await
@@ -521,7 +543,10 @@ async fn guest_memory_size_returns_bytes() {
     let rt = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("runtime");
     let compiled = rt
         .compile_module(
-            ComponentSource::Bytes { bytes: Bytes::from(wasm), name: None },
+            ComponentSource::Bytes {
+                bytes: Bytes::from(wasm),
+                name: None,
+            },
             CompileOptions::default(),
         )
         .await

@@ -12,12 +12,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use wasmos_runtime_api::capability::well_known::{
-    WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
-    WASMOS_EPOCH_INTERRUPTION, WASMOS_POOLING_ALLOCATOR, WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS,
-    WASMOS_COOPERATIVE_PREEMPTION, WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS,
-    WASM_BULK_MEMORY, WASM_COMPONENT_MODEL,
-    WASM_EXCEPTIONS, WASM_GC,
-    WASM_REFERENCE_TYPES, WASM_THREADS,
+    WASI_FILESYSTEM, WASI_HTTP, WASI_P2, WASM_BULK_MEMORY, WASM_COMPONENT_MODEL, WASM_EXCEPTIONS,
+    WASM_GC, WASM_REFERENCE_TYPES, WASM_THREADS, WASMOS_ASYNC, WASMOS_COMPILE_CACHE,
+    WASMOS_COOPERATIVE_PREEMPTION, WASMOS_EPOCH_INTERRUPTION, WASMOS_POOLING_ALLOCATOR,
+    WASMOS_PROFILING, WASMOS_RESOURCE_LIMITS, WASMOS_SHARED_MEMORY, WASMOS_SHARED_MEMORY_IMPORTS,
 };
 use wasmos_runtime_api::component::{CompiledComponent, CompiledModule, ComponentSource};
 use wasmos_runtime_api::config::{CompileOptions, OptimizationLevel, RuntimeConfig};
@@ -25,9 +23,7 @@ use wasmos_runtime_api::context::ExecutionContext;
 use wasmos_runtime_api::error::CapabilityError;
 use wasmos_runtime_api::metadata::RuntimeChannel;
 use wasmos_runtime_api::runtime::{Instance, Runtime};
-use wasmos_runtime_api::shared_memory::{
-    SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl,
-};
+use wasmos_runtime_api::shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl};
 use wasmos_runtime_api::{
     API_VERSION, RuntimeCapabilities, RuntimeError, RuntimeMetadata, RuntimeResult,
 };
@@ -65,7 +61,10 @@ impl std::fmt::Debug for WasmtimeEdgeRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WasmtimeEdgeRuntime")
             .field("adapter", &self.metadata.adapter)
-            .field("implementation_version", &self.metadata.implementation_version)
+            .field(
+                "implementation_version",
+                &self.metadata.implementation_version,
+            )
             .finish_non_exhaustive()
     }
 }
@@ -216,18 +215,14 @@ fn build_engine(config: &RuntimeConfig) -> RuntimeResult<wasmtime::Engine> {
     // wrapped so the capability declaration stays truthful without
     // exposing the wasmtime type upward).
     let wt_strategy = match config.profiling {
-        wasmos_runtime_api::config::ProfilingStrategy::None => {
-            wasmtime::ProfilingStrategy::None
-        }
+        wasmos_runtime_api::config::ProfilingStrategy::None => wasmtime::ProfilingStrategy::None,
         wasmos_runtime_api::config::ProfilingStrategy::PerfMap => {
             wasmtime::ProfilingStrategy::PerfMap
         }
         wasmos_runtime_api::config::ProfilingStrategy::JitDump => {
             wasmtime::ProfilingStrategy::JitDump
         }
-        wasmos_runtime_api::config::ProfilingStrategy::VTune => {
-            wasmtime::ProfilingStrategy::VTune
-        }
+        wasmos_runtime_api::config::ProfilingStrategy::VTune => wasmtime::ProfilingStrategy::VTune,
     };
     cfg.profiler(wt_strategy);
 
@@ -264,7 +259,7 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASI_HTTP, // Phase 8a — add_only_http_to_linker_async wired
         // WasmOS-owned semantic capabilities — each is genuinely
         // implemented as of the phase named in its adjacent comment:
-        WASMOS_ASYNC, // Phase 2b — `add_to_linker_async`, `call_async`
+        WASMOS_ASYNC,                 // Phase 2b — `add_to_linker_async`, `call_async`
         WASMOS_COMPILE_CACHE, // Phase 8b — try_load_from_cache + write_to_cache in compile_component
         WASMOS_EPOCH_INTERRUPTION, // Phase 6.2 — Store::set_epoch_deadline
         WASMOS_POOLING_ALLOCATOR, // Phase 8d — Config::allocation_strategy from portable AllocationStrategy + PoolingConfig
@@ -273,40 +268,40 @@ fn default_capabilities() -> RuntimeCapabilities {
         WASMOS_SHARED_MEMORY, // Phase 8e — SharedMemory::new via create_shared_memory
         WASMOS_SHARED_MEMORY_IMPORTS, // Phase 6.11 Session 4 — wire host-allocated SharedMemory to guest via Linker::define
         WASMOS_COOPERATIVE_PREEMPTION, // Phase 6.10 D1 Session 2 — yield-import trampoline + typed-trap catch (see preemption.rs)
-        //
-        // Deliberately NOT declared (Phase 7 capability-honesty
-        // cleanup, ADR §12):
-        //
-        // - WASI_P3           — edge adapter's job when wasmtime-wasi
-        //                       exposes stable p3 bindings.
-        // - WASM_MULTI_MEMORY — not verified across the inventory yet.
-        // - WASI_HTTP: was here through Phase 7; Phase 8a landed the
-        //   wasmtime-wasi-http dep + add_only_http_to_linker_async
-        //   wiring + WasiHttpView impl on AdapterHostState. Now
-        //   declared in the enabled list above.
-        // - WASMOS_FUEL       — zero inventory consumers per Phase 0.
-        //                       Store::set_fuel wiring is in place
-        //                       (runtime.rs), but the capability is
-        //                       gated on a consumer asking.
-        // - WASMOS_COMPILE_CACHE: was here through Phase 7; Phase 8b
-        //   landed try_load_from_cache + write_to_cache using
-        //   CompileOptions::cache_hint. Now declared in the enabled
-        //   list above.
-        // - WASMOS_POOLING_ALLOCATOR: was here through Phase 7;
-        //   Phase 8d landed a portable AllocationStrategy enum in
-        //   the api crate + Config::allocation_strategy mapping in
-        //   build_engine. Now declared in the enabled list above.
-        // - WASMOS_PROFILING: was here through Phase 7; Phase 8c
-        //   landed a portable ProfilingStrategy enum in the api
-        //   crate + Config::profiler mapping in build_engine. Now
-        //   declared in the enabled list above.
-        // - WASMOS_SHARED_MEMORY: was here through Phase 8d; Phase 8e
-        //   landed portable SharedMemoryDescriptor + SharedMemory
-        //   opaque handle in the api crate + Runtime::create_shared_memory
-        //   implementation below (SharedMemory::new(&engine,
-        //   MemoryType::shared(...))). Requires the `threads` feature
-        //   on wasmtime — added in Cargo.toml. Now declared in the
-        //   enabled list above.
+                                       //
+                                       // Deliberately NOT declared (Phase 7 capability-honesty
+                                       // cleanup, ADR §12):
+                                       //
+                                       // - WASI_P3           — edge adapter's job when wasmtime-wasi
+                                       //                       exposes stable p3 bindings.
+                                       // - WASM_MULTI_MEMORY — not verified across the inventory yet.
+                                       // - WASI_HTTP: was here through Phase 7; Phase 8a landed the
+                                       //   wasmtime-wasi-http dep + add_only_http_to_linker_async
+                                       //   wiring + WasiHttpView impl on AdapterHostState. Now
+                                       //   declared in the enabled list above.
+                                       // - WASMOS_FUEL       — zero inventory consumers per Phase 0.
+                                       //                       Store::set_fuel wiring is in place
+                                       //                       (runtime.rs), but the capability is
+                                       //                       gated on a consumer asking.
+                                       // - WASMOS_COMPILE_CACHE: was here through Phase 7; Phase 8b
+                                       //   landed try_load_from_cache + write_to_cache using
+                                       //   CompileOptions::cache_hint. Now declared in the enabled
+                                       //   list above.
+                                       // - WASMOS_POOLING_ALLOCATOR: was here through Phase 7;
+                                       //   Phase 8d landed a portable AllocationStrategy enum in
+                                       //   the api crate + Config::allocation_strategy mapping in
+                                       //   build_engine. Now declared in the enabled list above.
+                                       // - WASMOS_PROFILING: was here through Phase 7; Phase 8c
+                                       //   landed a portable ProfilingStrategy enum in the api
+                                       //   crate + Config::profiler mapping in build_engine. Now
+                                       //   declared in the enabled list above.
+                                       // - WASMOS_SHARED_MEMORY: was here through Phase 8d; Phase 8e
+                                       //   landed portable SharedMemoryDescriptor + SharedMemory
+                                       //   opaque handle in the api crate + Runtime::create_shared_memory
+                                       //   implementation below (SharedMemory::new(&engine,
+                                       //   MemoryType::shared(...))). Requires the `threads` feature
+                                       //   on wasmtime — added in Cargo.toml. Now declared in the
+                                       //   enabled list above.
     ])
 }
 
@@ -367,7 +362,12 @@ impl Runtime for WasmtimeEdgeRuntime {
                 write_to_cache(&self.engine, &bytes, cache_path).await?;
                 c
             }
-            ComponentSource::Precompiled { bytes, runtime, runtime_version, .. } => {
+            ComponentSource::Precompiled {
+                bytes,
+                runtime,
+                runtime_version,
+                ..
+            } => {
                 // ADR section 21 — reject cross-runtime precompiled
                 // artefacts before attempting deserialisation. Note
                 // that a version mismatch within the same runtime
@@ -395,10 +395,10 @@ impl Runtime for WasmtimeEdgeRuntime {
 
         let handle: Arc<dyn wasmos_runtime_api::component::CompiledComponentImpl> =
             Arc::new(WasmtimeCompiledComponent {
-                        inner: component,
-                        name,
-                        engine: self.engine.clone(),
-                    });
+                inner: component,
+                name,
+                engine: self.engine.clone(),
+            });
         Ok(CompiledComponent::from_impl(handle))
     }
 
@@ -441,7 +441,10 @@ impl Runtime for WasmtimeEdgeRuntime {
         };
 
         let handle: Arc<dyn wasmos_runtime_api::component::CompiledModuleImpl> =
-            Arc::new(WasmtimeCompiledModule { inner: module, name });
+            Arc::new(WasmtimeCompiledModule {
+                inner: module,
+                name,
+            });
         Ok(CompiledModule::from_impl(handle))
     }
 
@@ -493,7 +496,8 @@ impl Runtime for WasmtimeEdgeRuntime {
         // `p2::add_to_linker_async` already covered), so the two calls
         // together give the full wasi p2 + http surface without
         // double-adding any interface.
-        wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).map_err(instantiation)?;
+        wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)
+            .map_err(instantiation)?;
         wire_host_imports(
             &self.engine,
             &mut linker,
@@ -529,7 +533,9 @@ impl Runtime for WasmtimeEdgeRuntime {
         // environment, matching v48's gate (fixed at
         // `runtime/wasmtime/v48/src/runtime.rs:562-566`).
         if context.wasi.is_none() {
-            linker.define_unknown_imports_as_traps(wt_component).map_err(instantiation)?;
+            linker
+                .define_unknown_imports_as_traps(wt_component)
+                .map_err(instantiation)?;
         }
 
         // Store::new; the async-configured engine (default for this
@@ -595,16 +601,14 @@ impl Runtime for WasmtimeEdgeRuntime {
             store.epoch_deadline_callback(move |mut ctx| {
                 let consumer_state: Option<&mut (dyn std::any::Any + Send)> =
                     ctx.data_mut().consumer_state.as_deref_mut();
-                let decision = callback.on_tick(consumer_state).map_err(|e| {
-                    wasmtime::Error::msg(format!("epoch callback: {e}"))
-                })?;
+                let decision = callback
+                    .on_tick(consumer_state)
+                    .map_err(|e| wasmtime::Error::msg(format!("epoch callback: {e}")))?;
                 match decision {
                     wasmos_runtime_api::EpochDecision::YieldAndUpdate(delta) => {
                         Ok(wasmtime::UpdateDeadline::Yield(delta))
                     }
-                    wasmos_runtime_api::EpochDecision::Trap(msg) => {
-                        Err(wasmtime::Error::msg(msg))
-                    }
+                    wasmos_runtime_api::EpochDecision::Trap(msg) => Err(wasmtime::Error::msg(msg)),
                 }
             });
             None
@@ -716,9 +720,11 @@ impl Runtime for WasmtimeEdgeRuntime {
         let wt_module = module
             .as_any()
             .downcast_ref::<crate::compiled::WasmtimeCompiledModule>()
-            .ok_or_else(|| RuntimeError::msg(
-                "instantiate_module: CompiledModule did not come from this adapter",
-            ))?;
+            .ok_or_else(|| {
+                RuntimeError::msg(
+                    "instantiate_module: CompiledModule did not come from this adapter",
+                )
+            })?;
 
         let mut store = wasmtime::Store::new(&self.engine, ());
         store.set_epoch_deadline(u64::MAX / 2);
@@ -727,20 +733,17 @@ impl Runtime for WasmtimeEdgeRuntime {
 
         // Phase 6.5.a — install registered core imports.
         if !context.core_imports.is_empty() {
-            let module_imports: std::collections::BTreeMap<
-                (String, String),
-                wasmtime::FuncType,
-            > = wt_module
-                .inner
-                .imports()
-                .filter_map(|imp| match imp.ty() {
-                    wasmtime::ExternType::Func(ft) => Some((
-                        (imp.module().to_string(), imp.name().to_string()),
-                        ft,
-                    )),
-                    _ => None,
-                })
-                .collect();
+            let module_imports: std::collections::BTreeMap<(String, String), wasmtime::FuncType> =
+                wt_module
+                    .inner
+                    .imports()
+                    .filter_map(|imp| match imp.ty() {
+                        wasmtime::ExternType::Func(ft) => {
+                            Some(((imp.module().to_string(), imp.name().to_string()), ft))
+                        }
+                        _ => None,
+                    })
+                    .collect();
             // Typed path first — sync dispatch, no Vec<CoreValue>
             // boxing, no Pin<Box<Future>> construction. See
             // v48/src/core_import_bridge.rs for the full rationale;
@@ -827,19 +830,17 @@ impl Runtime for WasmtimeEdgeRuntime {
                                 .iter()
                                 .map(crate::instance::wasmtime_val_to_core)
                                 .collect::<Result<Vec<_>, wasmos_runtime_api::RuntimeError>>()
-                                .map_err(|e| wasmtime::Error::msg(format!(
-                                    "core import ({mod_name}, {fn_name}) arg lift: {e}"
-                                )));
+                                .map_err(|e| {
+                                    wasmtime::Error::msg(format!(
+                                        "core import ({mod_name}, {fn_name}) arg lift: {e}"
+                                    ))
+                                });
                             Box::new(async move {
                                 let args = lifted?;
                                 let mut adapter_ctx =
-                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new(
-                                        &mut caller,
-                                    );
+                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new(&mut caller);
                                 let mut ctx =
-                                    ::wasmos_runtime_api::CoreImportContext::new(
-                                        &mut adapter_ctx,
-                                    );
+                                    ::wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
                                 let out = handler.call(&mut ctx, args).await.map_err(|e| {
                                     wasmtime::Error::msg(format!(
                                         "core import ({mod_name}, {fn_name}) failed: {e}"
@@ -891,23 +892,19 @@ impl Runtime for WasmtimeEdgeRuntime {
                                 .iter()
                                 .map(crate::instance::wasmtime_val_to_core)
                                 .collect::<Result<Vec<_>, wasmos_runtime_api::RuntimeError>>()
-                                .map_err(|e| wasmtime::Error::msg(format!(
-                                    "core import ({mod_name}, {fn_name}) arg lift: {e}"
-                                )));
+                                .map_err(|e| {
+                                    wasmtime::Error::msg(format!(
+                                        "core import ({mod_name}, {fn_name}) arg lift: {e}"
+                                    ))
+                                });
                             Box::new(async move {
                                 let args = lifted?;
                                 let mut adapter_ctx =
-                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new(
-                                        &mut caller,
-                                    );
+                                    crate::core_import_ctx::WasmtimeCoreImportCtx::new(&mut caller);
                                 let mut ctx =
-                                    ::wasmos_runtime_api::CoreImportContext::new(
-                                        &mut adapter_ctx,
-                                    );
-                                let out = static_import
-                                    .call(&mut ctx, args)
-                                    .await
-                                    .map_err(|e| {
+                                    ::wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
+                                let out =
+                                    static_import.call(&mut ctx, args).await.map_err(|e| {
                                         wasmtime::Error::msg(format!(
                                             "core import ({mod_name}, {fn_name}) failed: {e}"
                                         ))
@@ -952,7 +949,9 @@ impl Runtime for WasmtimeEdgeRuntime {
             }
         }
 
-        linker.define_unknown_imports_as_traps(&wt_module.inner).map_err(instantiation)?;
+        linker
+            .define_unknown_imports_as_traps(&wt_module.inner)
+            .map_err(instantiation)?;
 
         let instance = linker
             .instantiate_async(&mut store, &wt_module.inner)
@@ -1025,17 +1024,17 @@ async fn write_to_cache(
         return Ok(());
     };
     let precompiled = engine.precompile_component(source_bytes).map_err(|e| {
-        compilation(e, Some(format!("precompile for cache at {}", path.display())))
+        compilation(
+            e,
+            Some(format!("precompile for cache at {}", path.display())),
+        )
     })?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                RuntimeError::Compilation(
-                    wasmos_runtime_api::error::CompilationError::new(format!(
-                        "failed to create cache dir {}: {e}",
-                        parent.display()
-                    )),
-                )
+                RuntimeError::Compilation(wasmos_runtime_api::error::CompilationError::new(
+                    format!("failed to create cache dir {}: {e}", parent.display()),
+                ))
             })?;
         }
     }
@@ -1066,8 +1065,12 @@ fn merge_limits(
     wasmos_runtime_api::ExecutionLimits {
         fuel: per_instance.fuel.or(runtime_default.fuel),
         memory_bytes: per_instance.memory_bytes.or(runtime_default.memory_bytes),
-        table_elements: per_instance.table_elements.or(runtime_default.table_elements),
-        execution_deadline: per_instance.execution_deadline.or(runtime_default.execution_deadline),
+        table_elements: per_instance
+            .table_elements
+            .or(runtime_default.table_elements),
+        execution_deadline: per_instance
+            .execution_deadline
+            .or(runtime_default.execution_deadline),
     }
 }
 
@@ -1077,12 +1080,10 @@ fn extract_component(handle: &CompiledComponent) -> RuntimeResult<&wasmtime::com
         .downcast_ref::<WasmtimeCompiledComponent>()
         .map(|c| &c.inner)
         .ok_or_else(|| {
-            RuntimeError::Instantiation(
-                wasmos_runtime_api::error::InstantiationError::new(
-                    "CompiledComponent was not produced by wasmos-runtime-wasmtime-v48 \
+            RuntimeError::Instantiation(wasmos_runtime_api::error::InstantiationError::new(
+                "CompiledComponent was not produced by wasmos-runtime-wasmtime-v48 \
                      — passing an artefact between adapters is not supported",
-                ),
-            )
+            ))
         })
 }
 
@@ -1096,10 +1097,7 @@ pub(crate) struct EpochTicker {
 }
 
 impl EpochTicker {
-    pub(crate) fn spawn(
-        engine: wasmtime::Engine,
-        period: std::time::Duration,
-    ) -> Self {
+    pub(crate) fn spawn(engine: wasmtime::Engine, period: std::time::Duration) -> Self {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_clone = Arc::clone(&stop);
         let handle = std::thread::Builder::new()
@@ -1114,7 +1112,10 @@ impl EpochTicker {
                 }
             })
             .expect("wasmos-edge: spawn epoch ticker thread");
-        Self { stop, handle: std::sync::Mutex::new(Some(handle)) }
+        Self {
+            stop,
+            handle: std::sync::Mutex::new(Some(handle)),
+        }
     }
 }
 

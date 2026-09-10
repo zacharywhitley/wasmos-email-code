@@ -59,9 +59,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
-use wasmos_sql_types::procedures::{
-    InvocationContext, ProcedureError, ProcedureResult,
-};
+use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
 use wasmos_sql_types::Value;
 
 use crate::audit::{hash_args_body, RequestAuditRecord};
@@ -180,8 +178,7 @@ pub async fn call_procedure(
             Ok(g) => g,
             Err(_poisoned) => {
                 let resp = internal_error(
-                    "runtime System mutex poisoned (a prior handler panicked)"
-                        .into(),
+                    "runtime System mutex poisoned (a prior handler panicked)".into(),
                 );
                 return finalize(&state, request_ctx, None, started, resp);
             }
@@ -243,13 +240,14 @@ pub async fn call_procedure(
             Ok(g) => g,
             Err(_poisoned) => {
                 let resp = internal_error(
-                    "runtime System mutex poisoned (a prior handler panicked)"
-                        .into(),
+                    "runtime System mutex poisoned (a prior handler panicked)".into(),
                 );
                 return finalize(&state, request_ctx, Some(&resolved), started, resp);
             }
         };
-        guard.sql().dispatch_procedure(&schema, &procedure, &args, &ctx)
+        guard
+            .sql()
+            .dispatch_procedure(&schema, &procedure, &args, &ctx)
     };
 
     let resp = match dispatch_result {
@@ -367,10 +365,9 @@ fn finalize(
     // multi-worker migration caveat in AuditContext::scope's docs
     // doesn't apply.
     let correlation_id = uuid::Uuid::now_v7().to_string();
-    wasmos_audit::AuditContext::scope(
-        wasmos_audit::AuditContext::new(correlation_id),
-        || auditor.record_request(&record),
-    );
+    wasmos_audit::AuditContext::scope(wasmos_audit::AuditContext::new(correlation_id), || {
+        auditor.record_request(&record)
+    });
     resp
 }
 
@@ -502,21 +499,11 @@ fn error_response(fqn: &str, err: ProcedureError) -> Response {
             "not-found",
             format!("no procedure `{fqn}`"),
         ),
-        ProcedureError::Unauthorized => (
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            err.to_string(),
-        ),
-        ProcedureError::InvalidArgument(_) => (
-            StatusCode::BAD_REQUEST,
-            "invalid-argument",
-            err.to_string(),
-        ),
-        ProcedureError::Conflict(_) => (
-            StatusCode::CONFLICT,
-            "conflict",
-            err.to_string(),
-        ),
+        ProcedureError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", err.to_string()),
+        ProcedureError::InvalidArgument(_) => {
+            (StatusCode::BAD_REQUEST, "invalid-argument", err.to_string())
+        }
+        ProcedureError::Conflict(_) => (StatusCode::CONFLICT, "conflict", err.to_string()),
         ProcedureError::Internal(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
@@ -675,7 +662,10 @@ mod tests {
     #[test]
     fn json_to_value_covers_scalars_and_containers() {
         assert!(matches!(json_to_value(json!(null)).unwrap(), Value::Null));
-        assert!(matches!(json_to_value(json!(true)).unwrap(), Value::Bool(true)));
+        assert!(matches!(
+            json_to_value(json!(true)).unwrap(),
+            Value::Bool(true)
+        ));
         assert!(matches!(json_to_value(json!(42)).unwrap(), Value::S32(42)));
         assert!(matches!(
             json_to_value(json!(9_000_000_000i64)).unwrap(),
@@ -711,11 +701,12 @@ mod tests {
 
     #[test]
     fn procedure_result_shapes() {
-        assert_eq!(procedure_result_to_json(ProcedureResult::Void), JsonValue::Null);
         assert_eq!(
-            procedure_result_to_json(ProcedureResult::Rows(vec![Value::String(
-                "hello".into()
-            )])),
+            procedure_result_to_json(ProcedureResult::Void),
+            JsonValue::Null
+        );
+        assert_eq!(
+            procedure_result_to_json(ProcedureResult::Rows(vec![Value::String("hello".into())])),
             json!(["hello"])
         );
         assert_eq!(

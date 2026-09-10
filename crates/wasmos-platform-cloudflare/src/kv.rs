@@ -58,10 +58,7 @@ impl CloudflareKv {
     ///
     /// Returns [`PlatformError::BadUrl`] wrapping the reqwest builder
     /// failure if the shared client cannot be constructed.
-    pub fn new(
-        worker_url: impl Into<String>,
-        binding: impl Into<String>,
-    ) -> PlatformResult<Self> {
+    pub fn new(worker_url: impl Into<String>, binding: impl Into<String>) -> PlatformResult<Self> {
         Ok(Self {
             worker_url: worker_url.into(),
             binding: binding.into(),
@@ -188,8 +185,8 @@ pub struct ListResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::encode_base64_body;
     use crate::testutil::{run_mock_worker, MockRequest, MockResponse};
+    use crate::transport::encode_base64_body;
 
     #[tokio::test]
     async fn put_forwards_key_binding_and_ttl() {
@@ -282,15 +279,16 @@ mod tests {
         };
         let (worker_url, _guard) = run_mock_worker(handler).await;
         let client = CloudflareKv::new(worker_url, "MY_KV").unwrap();
-        client.put("permakey", b"data".to_vec(), None).await.unwrap();
+        client
+            .put("permakey", b"data".to_vec(), None)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
     async fn list_final_page_reports_list_complete() {
         let handler = |_req: MockRequest| {
-            MockResponse::json(
-                r#"{"keys": ["only"], "list_complete": true}"#.to_string(),
-            )
+            MockResponse::json(r#"{"keys": ["only"], "list_complete": true}"#.to_string())
         };
         let (worker_url, _guard) = run_mock_worker(handler).await;
         let client = CloudflareKv::new(worker_url, "MY_KV").unwrap();

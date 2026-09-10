@@ -154,16 +154,20 @@ fn parse_bool(v: Option<&String>) -> Result<bool, ConfigError> {
 }
 
 fn parse_trust(raw: Option<&str>) -> Result<Vec<(String, [u8; 32])>, ConfigError> {
-    let Some(raw) = raw else { return Ok(Vec::new()) };
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
     let mut out = Vec::new();
     for entry in raw.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
         let entry = entry.trim();
         if entry.is_empty() {
             continue;
         }
-        let (kid, hex_str) = entry.split_once('=').ok_or_else(|| ConfigError::TrustFormat {
-            entry: entry.to_string(),
-        })?;
+        let (kid, hex_str) = entry
+            .split_once('=')
+            .ok_or_else(|| ConfigError::TrustFormat {
+                entry: entry.to_string(),
+            })?;
         let bytes = hex::decode(hex_str).map_err(|e| ConfigError::TrustHex {
             kid: kid.to_string(),
             msg: e.to_string(),
@@ -306,8 +310,14 @@ mod tests {
         let bc = cfg.into_boot_config();
         assert_eq!(bc.manifest_url, "https://ex/m.json");
         assert_eq!(bc.cas_origin, "https://cas.example.test");
-        assert_eq!(bc.cache_dir.as_deref(), Some(PathBuf::from("/state/cas").as_path()));
-        assert_eq!(bc.snapshot_dir.as_deref(), Some(PathBuf::from("/state/snap").as_path()));
+        assert_eq!(
+            bc.cache_dir.as_deref(),
+            Some(PathBuf::from("/state/cas").as_path())
+        );
+        assert_eq!(
+            bc.snapshot_dir.as_deref(),
+            Some(PathBuf::from("/state/snap").as_path())
+        );
         assert!(bc.allow_unsigned);
         assert_eq!(bc.signature_url.as_deref(), Some("https://ex/other.sig"));
     }

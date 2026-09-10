@@ -150,7 +150,11 @@ pub fn malformed_bytes() -> Bytes {
 /// not produce the bytes. Payload bytes are irrelevant — they're
 /// never read.
 pub fn precompiled_from_wrong_runtime() -> (Bytes, &'static str, &'static str) {
-    (Bytes::from_static(b"pretend-precompiled-bytes"), "wasmer", "6.0.0")
+    (
+        Bytes::from_static(b"pretend-precompiled-bytes"),
+        "wasmer",
+        "6.0.0",
+    )
 }
 
 /// A minimal component that exports `add(u32, u32) -> u32` via a

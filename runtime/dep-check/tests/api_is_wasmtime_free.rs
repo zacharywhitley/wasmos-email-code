@@ -32,7 +32,9 @@ fn runtime_api_has_zero_wasmtime_deps() {
 fn runtime_conformance_has_zero_wasmtime_deps() {
     let consumers = observed_consumers();
     assert!(
-        !consumers.consumers.contains_key("wasmos-runtime-conformance"),
+        !consumers
+            .consumers
+            .contains_key("wasmos-runtime-conformance"),
         "wasmos-runtime-conformance MUST be wasmtime-free; observed a wasmtime dep \
          chain. The conformance suite is the executable specification of the \
          runtime contract — it exercises every operation without naming a wasmtime \

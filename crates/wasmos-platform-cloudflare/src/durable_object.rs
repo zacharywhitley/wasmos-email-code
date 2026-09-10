@@ -57,10 +57,7 @@ impl CloudflareDurableObject {
     ///
     /// Returns [`PlatformError::BadUrl`] wrapping the reqwest builder
     /// failure if the shared client cannot be constructed.
-    pub fn new(
-        worker_url: impl Into<String>,
-        binding: impl Into<String>,
-    ) -> PlatformResult<Self> {
+    pub fn new(worker_url: impl Into<String>, binding: impl Into<String>) -> PlatformResult<Self> {
         Ok(Self {
             worker_url: worker_url.into(),
             binding: binding.into(),
@@ -83,26 +80,14 @@ impl CloudflareDurableObject {
     /// Any [`PlatformError`] the wire transport surfaces, plus
     /// [`PlatformError::BadResponse`] if the DO response envelope
     /// cannot be decoded.
-    pub async fn fetch(
-        &self,
-        id: &str,
-        request: DoRequest,
-    ) -> PlatformResult<DoResponse> {
+    pub async fn fetch(&self, id: &str, request: DoRequest) -> PlatformResult<DoResponse> {
         let url = platform_url(&self.worker_url, SEGMENT, &self.binding, Some(id))?;
         let wire_req = WireRequest {
             method: request.method,
             path: request.path,
-            body_base64: request
-                .body
-                .as_ref()
-                .map(|b| encode_base64_body(b)),
+            body_base64: request.body.as_ref().map(|b| encode_base64_body(b)),
         };
-        let response = self
-            .client
-            .post(url)
-            .json(&wire_req)
-            .send()
-            .await?;
+        let response = self.client.post(url).json(&wire_req).send().await?;
         let wire_resp: WireResponse = decode_json_body(response).await?;
         let body = match wire_resp.body_base64 {
             Some(b) if !b.is_empty() => decode_base64_body(&b)?,
@@ -210,13 +195,13 @@ mod tests {
             assert_eq!(envelope["method"], "POST");
             assert_eq!(envelope["path"], "/actions/tick");
             // `body_base64` is base64 of `payload_clone`.
-            let b64 = envelope["body_base64"].as_str().expect("body_base64 present");
+            let b64 = envelope["body_base64"]
+                .as_str()
+                .expect("body_base64 present");
             let decoded = crate::transport::decode_base64_body(b64).unwrap();
             assert_eq!(decoded, payload_clone);
             // Reply as the DO would.
-            MockResponse::json(
-                r#"{"status": 202, "body_base64": "b2s="}"#.to_string(),
-            )
+            MockResponse::json(r#"{"status": 202, "body_base64": "b2s="}"#.to_string())
         };
         let (worker_url, _guard) = run_mock_worker(handler).await;
         let client = CloudflareDurableObject::new(worker_url, "MY_DO").unwrap();

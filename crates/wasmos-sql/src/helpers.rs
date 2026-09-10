@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 
+use wasmos_audit::{AuditSink, NullAuditSink};
+use wasmos_capability_authority::{Principal, PrincipalKind};
 use wasmos_sql_types::procedures::{
     ExecutionClass, ProcedureDefinition, ProcedureError, ProcedureResult, ReturnShape,
 };
 use wasmos_sql_types::Value;
-use wasmos_audit::{AuditSink, NullAuditSink};
-use wasmos_capability_authority::{Principal, PrincipalKind};
 
 use super::types::{Engine, QueryResult, SqlError};
 
@@ -142,9 +142,7 @@ pub(crate) fn procedure_result_to_query_result(r: ProcedureResult) -> QueryResul
 pub(crate) fn map_procedure_err(e: ProcedureError, fqn: &str) -> SqlError {
     match e {
         ProcedureError::NotFound => SqlError::NotFound(format!("procedure: {fqn}")),
-        ProcedureError::Unauthorized => {
-            SqlError::Unauthorized(format!("procedure: {fqn}"))
-        }
+        ProcedureError::Unauthorized => SqlError::Unauthorized(format!("procedure: {fqn}")),
         ProcedureError::InvalidArgument(s) => SqlError::InvalidArgument(s),
         ProcedureError::Conflict(s) => SqlError::Conflict(s),
         ProcedureError::Internal(s) => SqlError::Internal(s),

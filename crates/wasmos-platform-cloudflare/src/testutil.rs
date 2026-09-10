@@ -144,10 +144,7 @@ where
     )
 }
 
-async fn dispatch<F>(
-    req: Request<Incoming>,
-    handler: Arc<F>,
-) -> Response<Full<Bytes>>
+async fn dispatch<F>(req: Request<Incoming>, handler: Arc<F>) -> Response<Full<Bytes>>
 where
     F: Fn(MockRequest) -> MockResponse + Send + Sync + 'static,
 {

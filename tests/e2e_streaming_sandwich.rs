@@ -68,12 +68,12 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 
+use wasmos_runtime::{caps, HostState};
 use wasmtime::component::{
     types::ComponentItem, Accessor, Component, Linker, Source, StreamConsumer, StreamReader,
     StreamResult, Val,
 };
 use wasmtime::{Engine, Store, StoreContextMut};
-use wasmos_runtime::{caps, HostState};
 
 fn adapter_wasm_cm_path() -> PathBuf {
     if let Ok(v) = std::env::var("WASMOS_ADAPTER_WASM_CM") {
@@ -83,9 +83,8 @@ fn adapter_wasm_cm_path() -> PathBuf {
     // `wasm-release/` is the canonical output dir. The `release/`
     // fallback covers users with a stale pre-profile build.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let wasm_release = root.join(
-        "target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm",
-    );
+    let wasm_release =
+        root.join("target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm");
     if wasm_release.exists() {
         return wasm_release;
     }
@@ -119,8 +118,7 @@ async fn streaming_adapter_exports_http_streaming_interface() {
     }
 
     let engine = Engine::default();
-    let component =
-        Component::from_file(&engine, &adapter).expect("load adapter-wasm-cm");
+    let component = Component::from_file(&engine, &adapter).expect("load adapter-wasm-cm");
 
     let ty = component.component_type();
     let exports: Vec<String> = ty
@@ -197,8 +195,7 @@ async fn streaming_middle_layer_instantiates() {
     }
 
     let engine = Engine::default();
-    let component =
-        Component::from_file(&engine, &adapter).expect("load adapter-wasm-cm");
+    let component = Component::from_file(&engine, &adapter).expect("load adapter-wasm-cm");
 
     let mut linker: Linker<HostState> = Linker::new(&engine);
     // Trap-stub the imports we don't care about here (wasmos:runtime/
@@ -228,12 +225,8 @@ async fn streaming_middle_layer_instantiates() {
 
     // Keep the helper reachable so it doesn't warn as unused (it's
     // exercised by the incremental-chunks test below).
-    let _placeholder = build_val_streaming_request(
-        "GET",
-        "http://127.0.0.1:0/unused",
-        vec![],
-        5_000_000_000,
-    );
+    let _placeholder =
+        build_val_streaming_request("GET", "http://127.0.0.1:0/unused", vec![], 5_000_000_000);
 }
 
 // -----------------------------------------------------------------
@@ -307,7 +300,9 @@ async fn handle_chunking(
                     .send(Ok(Frame::data(Bytes::from_static(b"chunk-2|"))))
                     .await;
                 sleep(Duration::from_millis(30)).await;
-                let _ = tx.send(Ok(Frame::data(Bytes::from_static(b"chunk-3")))).await;
+                let _ = tx
+                    .send(Ok(Frame::data(Bytes::from_static(b"chunk-3"))))
+                    .await;
             });
             let body_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
             let body = BodyExt::boxed(StreamBody::new(body_stream));
@@ -411,104 +406,108 @@ async fn streaming_sandwich_incremental_chunks() {
     // adapter's `spawn_local` response-body pump can drain into our
     // TimingConsumer. See the section header at the top of this test.
     let (status, header_x_source, headers_at) = store
-        .run_concurrent(async |accessor: &Accessor<HostState>| -> wasmtime::Result<_> {
-            // Empty request-body stream host-side (GET has no body).
-            // `StreamReader<u8>::new` with `iter::empty::<u8>()` gives a
-            // reader that yields `Dropped` on the first read.
-            let empty_body_reader = accessor.with(|mut access| {
-                StreamReader::<u8>::new(&mut access, std::iter::empty::<u8>())
-            })?;
-            let empty_body_any = accessor
-                .with(|mut access| empty_body_reader.try_into_stream_any(&mut access))?;
-            let empty_body_val = Val::Stream(empty_body_any);
+        .run_concurrent(
+            async |accessor: &Accessor<HostState>| -> wasmtime::Result<_> {
+                // Empty request-body stream host-side (GET has no body).
+                // `StreamReader<u8>::new` with `iter::empty::<u8>()` gives a
+                // reader that yields `Dropped` on the first read.
+                let empty_body_reader = accessor.with(|mut access| {
+                    StreamReader::<u8>::new(&mut access, std::iter::empty::<u8>())
+                })?;
+                let empty_body_any = accessor
+                    .with(|mut access| empty_body_reader.try_into_stream_any(&mut access))?;
+                let empty_body_val = Val::Stream(empty_body_any);
 
-            let t_start = Instant::now();
-            let mut results = vec![Val::Bool(false)];
-            fetch
-                .call_concurrent(accessor, &[req_val, empty_body_val], &mut results)
-                .await?;
-            let headers_at = t_start.elapsed();
+                let t_start = Instant::now();
+                let mut results = vec![Val::Bool(false)];
+                fetch
+                    .call_concurrent(accessor, &[req_val, empty_body_val], &mut results)
+                    .await?;
+                let headers_at = t_start.elapsed();
 
-            // Unwrap `result<streaming-response, error>`.
-            let Val::Result(inner) = &results[0] else {
-                panic!("expected Val::Result, got {:?}", results[0]);
-            };
-            let resp = match inner {
-                Ok(Some(v)) => v.as_ref().clone(),
-                Ok(None) => panic!("fetch returned ok(none)"),
-                Err(Some(e)) => panic!("fetch returned err: {e:?}"),
-                Err(None) => panic!("fetch returned err(none)"),
-            };
-            let Val::Record(fields) = resp else {
-                panic!("expected record<streaming-response>, got {resp:?}");
-            };
+                // Unwrap `result<streaming-response, error>`.
+                let Val::Result(inner) = &results[0] else {
+                    panic!("expected Val::Result, got {:?}", results[0]);
+                };
+                let resp = match inner {
+                    Ok(Some(v)) => v.as_ref().clone(),
+                    Ok(None) => panic!("fetch returned ok(none)"),
+                    Err(Some(e)) => panic!("fetch returned err: {e:?}"),
+                    Err(None) => panic!("fetch returned err(none)"),
+                };
+                let Val::Record(fields) = resp else {
+                    panic!("expected record<streaming-response>, got {resp:?}");
+                };
 
-            let status = fields
-                .iter()
-                .find_map(|(k, v)| (k == "status").then_some(v.clone()))
-                .expect("status field");
-            let Val::U16(status) = status else {
-                panic!("status not u16: {status:?}");
-            };
+                let status = fields
+                    .iter()
+                    .find_map(|(k, v)| (k == "status").then_some(v.clone()))
+                    .expect("status field");
+                let Val::U16(status) = status else {
+                    panic!("status not u16: {status:?}");
+                };
 
-            // Pull x-source header for the eager-headers assertion.
-            let headers = fields
-                .iter()
-                .find_map(|(k, v)| (k == "headers").then_some(v.clone()))
-                .expect("headers field");
-            let mut x_source: Option<Vec<u8>> = None;
-            if let Val::List(hdr_vals) = headers {
-                for h in hdr_vals {
-                    if let Val::Tuple(kv) = h {
-                        if let (Val::String(name), Val::List(bytes_vals)) =
-                            (&kv[0], &kv[1])
-                        {
-                            if name.eq_ignore_ascii_case("x-source") {
-                                x_source = Some(
-                                    bytes_vals
-                                        .iter()
-                                        .filter_map(|v| {
-                                            if let Val::U8(b) = v { Some(*b) } else { None }
-                                        })
-                                        .collect(),
-                                );
+                // Pull x-source header for the eager-headers assertion.
+                let headers = fields
+                    .iter()
+                    .find_map(|(k, v)| (k == "headers").then_some(v.clone()))
+                    .expect("headers field");
+                let mut x_source: Option<Vec<u8>> = None;
+                if let Val::List(hdr_vals) = headers {
+                    for h in hdr_vals {
+                        if let Val::Tuple(kv) = h {
+                            if let (Val::String(name), Val::List(bytes_vals)) = (&kv[0], &kv[1]) {
+                                if name.eq_ignore_ascii_case("x-source") {
+                                    x_source = Some(
+                                        bytes_vals
+                                            .iter()
+                                            .filter_map(|v| {
+                                                if let Val::U8(b) = v {
+                                                    Some(*b)
+                                                } else {
+                                                    None
+                                                }
+                                            })
+                                            .collect(),
+                                    );
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // Extract the body stream from the response record and
-            // convert the dynamic StreamAny back to a typed
-            // StreamReader<u8>. Pipe it to the timing consumer, then
-            // wait for the adapter's spawn_local pump to finish
-            // draining the reqwest bytes_stream.
-            let body_val = fields
-                .into_iter()
-                .find_map(|(k, v)| (k == "body").then_some(v))
-                .expect("body field");
-            let Val::Stream(body_any) = body_val else {
-                panic!("body field not a stream: {body_val:?}");
-            };
-            let body_reader = StreamReader::<u8>::try_from_stream_any(body_any)
-                .expect("body stream is stream<u8>");
-            accessor.with(|mut access| {
-                body_reader.pipe(
-                    &mut access,
-                    TimingConsumer {
-                        chunks: chunks_capture,
-                        t_start,
-                    },
-                )
-            })?;
+                // Extract the body stream from the response record and
+                // convert the dynamic StreamAny back to a typed
+                // StreamReader<u8>. Pipe it to the timing consumer, then
+                // wait for the adapter's spawn_local pump to finish
+                // draining the reqwest bytes_stream.
+                let body_val = fields
+                    .into_iter()
+                    .find_map(|(k, v)| (k == "body").then_some(v))
+                    .expect("body field");
+                let Val::Stream(body_any) = body_val else {
+                    panic!("body field not a stream: {body_val:?}");
+                };
+                let body_reader = StreamReader::<u8>::try_from_stream_any(body_any)
+                    .expect("body stream is stream<u8>");
+                accessor.with(|mut access| {
+                    body_reader.pipe(
+                        &mut access,
+                        TimingConsumer {
+                            chunks: chunks_capture,
+                            t_start,
+                        },
+                    )
+                })?;
 
-            // Wait for the adapter's spawn_local response-body pump
-            // to run to completion. When it does, all "interesting
-            // tasks" for the store are done and this returns Ready.
-            std::future::poll_fn(|cx| accessor.poll_no_interesting_tasks(cx)).await;
+                // Wait for the adapter's spawn_local response-body pump
+                // to run to completion. When it does, all "interesting
+                // tasks" for the store are done and this returns Ready.
+                std::future::poll_fn(|cx| accessor.poll_no_interesting_tasks(cx)).await;
 
-            Ok((status, x_source, headers_at))
-        })
+                Ok((status, x_source, headers_at))
+            },
+        )
         .await
         .expect("run_concurrent outer")
         .expect("run_concurrent inner");

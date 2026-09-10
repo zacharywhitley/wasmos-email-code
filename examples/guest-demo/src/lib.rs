@@ -12,29 +12,29 @@
 #[cfg(target_family = "wasm")]
 mod component {
 
-#[allow(warnings)]
-mod bindings {
-    // include! is relative to this source file (lib.rs), so it picks up
-    // src/bindings.rs even though we're nested inside `mod component`.
-    include!("bindings.rs");
-}
+    #[allow(warnings)]
+    mod bindings {
+        // include! is relative to this source file (lib.rs), so it picks up
+        // src/bindings.rs even though we're nested inside `mod component`.
+        include!("bindings.rs");
+    }
 
-use bindings::Guest;
-use bindings::host::wasmtime::engine::Engine;
-use bindings::host::wasmtime::instance::Instance;
-use bindings::host::wasmtime::module::Module;
-use bindings::host::wasmtime::module_wat;
-use bindings::host::wasmtime::store::Store;
-use bindings::host::wasmtime::refs::Val;
+    use bindings::Guest;
+    use bindings::host::wasmtime::engine::Engine;
+    use bindings::host::wasmtime::instance::Instance;
+    use bindings::host::wasmtime::module::Module;
+    use bindings::host::wasmtime::module_wat;
+    use bindings::host::wasmtime::refs::Val;
+    use bindings::host::wasmtime::store::Store;
 
-struct Component;
+    struct Component;
 
-impl Guest for Component {
-    fn run() -> u32 {
-        let engine = Engine::new();
-        let store = Store::new(&engine);
+    impl Guest for Component {
+        fn run() -> u32 {
+            let engine = Engine::new();
+            let store = Store::new(&engine);
 
-        let wat = r#"
+            let wat = r#"
             (module
                 (func (export "add") (param i32 i32) (result i32)
                     local.get 0
@@ -42,26 +42,25 @@ impl Guest for Component {
                     i32.add))
         "#;
 
-        let module: Module = module_wat::from_wat(&engine, wat)
-            .expect("host:wasmtime should compile a valid WAT module");
-        let instance = Instance::instantiate(&store, &module)
-            .expect("nested module has no imports so instantiation must succeed");
+            let module: Module = module_wat::from_wat(&engine, wat)
+                .expect("host:wasmtime should compile a valid WAT module");
+            let instance = Instance::instantiate(&store, &module)
+                .expect("nested module has no imports so instantiation must succeed");
 
-        let add = instance
-            .get_func(&store, "add")
-            .expect("module exports `add`");
+            let add = instance
+                .get_func(&store, "add")
+                .expect("module exports `add`");
 
-        let out = add
-            .call(&store, vec![Val::VI32(20), Val::VI32(22)])
-            .expect("add(20,22) shouldn't trap");
+            let out = add
+                .call(&store, vec![Val::VI32(20), Val::VI32(22)])
+                .expect("add(20,22) shouldn't trap");
 
-        match out.as_slice() {
-            [Val::VI32(x)] => *x as u32,
-            _ => panic!("unexpected result shape"),
+            match out.as_slice() {
+                [Val::VI32(x)] => *x as u32,
+                _ => panic!("unexpected result shape"),
+            }
         }
     }
-}
 
-bindings::export!(Component with_types_in bindings);
-
+    bindings::export!(Component with_types_in bindings);
 } // mod component

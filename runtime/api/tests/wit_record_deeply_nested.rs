@@ -33,7 +33,10 @@ fn option_of_vec_round_trips() {
     let back = OptionOfVec::from_value(v).unwrap();
     assert_eq!(back, some);
 
-    let none = OptionOfVec { xs: None, name: "n".into() };
+    let none = OptionOfVec {
+        xs: None,
+        name: "n".into(),
+    };
     let v = none.to_value();
     let back = OptionOfVec::from_value(v).unwrap();
     assert_eq!(back, none);

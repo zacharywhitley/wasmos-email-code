@@ -184,12 +184,13 @@ async fn http_fetch(req: HttpRequest) -> std::result::Result<HttpResponse, Wasmo
             let mut builder = client.request(method, &req.url);
 
             for (name, value) in req.headers.into_iter() {
-                let hname = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(
-                    |e| WasmosError {
-                        category: WasmosErrCat::InvalidArgument,
-                        message: format!("invalid header name {name:?}: {e}"),
-                    },
-                )?;
+                let hname =
+                    reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|e| {
+                        WasmosError {
+                            category: WasmosErrCat::InvalidArgument,
+                            message: format!("invalid header name {name:?}: {e}"),
+                        }
+                    })?;
                 let hval =
                     reqwest::header::HeaderValue::from_bytes(&value).map_err(|e| WasmosError {
                         category: WasmosErrCat::InvalidArgument,
@@ -232,19 +233,13 @@ async fn http_fetch(req: HttpRequest) -> std::result::Result<HttpResponse, Wasmo
 }
 
 impl crate::wasmos::host::http::Host for HostState {
-    async fn fetch(
-        &mut self,
-        req: HttpRequest,
-    ) -> std::result::Result<HttpResponse, WasmosError> {
+    async fn fetch(&mut self, req: HttpRequest) -> std::result::Result<HttpResponse, WasmosError> {
         http_fetch(req).await
     }
 }
 
 impl crate::wasmos::host::http::Host for GuestStoreState {
-    async fn fetch(
-        &mut self,
-        req: HttpRequest,
-    ) -> std::result::Result<HttpResponse, WasmosError> {
+    async fn fetch(&mut self, req: HttpRequest) -> std::result::Result<HttpResponse, WasmosError> {
         http_fetch(req).await
     }
 }
@@ -267,9 +262,9 @@ impl crate::wasmos::host::http::Host for GuestStoreState {
 // for GuestStoreState so nested components can use WebSocket too.
 // ---------------------------------------------------------------------------
 
+use crate::wasmos::host::websocket::{Frame as HostWsFrame, HostConnection as HostWsConnection};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
-use crate::wasmos::host::websocket::{Frame as HostWsFrame, HostConnection as HostWsConnection};
 
 type WsSocket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
 type WsSocketArc = std::sync::Arc<std::sync::Mutex<WsSocket>>;
@@ -307,19 +302,21 @@ async fn ws_open(
     let outcome = tokio::task::spawn_blocking(
         move || -> std::result::Result<HostWebsocketConnection, WasmosError> {
             use tungstenite::client::IntoClientRequest;
-            let mut req = url.as_str().into_client_request().map_err(ws_classify_err)?;
+            let mut req = url
+                .as_str()
+                .into_client_request()
+                .map_err(ws_classify_err)?;
             // Subprotocols surface as a comma-separated
             // `Sec-WebSocket-Protocol` header per RFC 6455 §4.1.
             if let Some(protos) = subprotocols {
                 if !protos.is_empty() {
                     let joined = protos.join(", ");
-                    let val =
-                        tungstenite::http::HeaderValue::from_str(&joined).map_err(|e| {
-                            WasmosError {
-                                category: WasmosErrCat::InvalidArgument,
-                                message: format!("invalid subprotocol list {joined:?}: {e}"),
-                            }
-                        })?;
+                    let val = tungstenite::http::HeaderValue::from_str(&joined).map_err(|e| {
+                        WasmosError {
+                            category: WasmosErrCat::InvalidArgument,
+                            message: format!("invalid subprotocol list {joined:?}: {e}"),
+                        }
+                    })?;
                     req.headers_mut().insert("sec-websocket-protocol", val);
                 }
             }
@@ -427,9 +424,7 @@ async fn ws_close(
         let close_frame = match (code, reason) {
             (None, None) => None,
             (code, reason) => Some(tungstenite::protocol::CloseFrame {
-                code: tungstenite::protocol::frame::coding::CloseCode::from(
-                    code.unwrap_or(1000),
-                ),
+                code: tungstenite::protocol::frame::coding::CloseCode::from(code.unwrap_or(1000)),
                 reason: reason.unwrap_or_default().into(),
             }),
         };
@@ -518,10 +513,7 @@ impl HostWsConnection for HostState {
         ws_close(arc, code, reason).await
     }
 
-    async fn drop(
-        &mut self,
-        rep: Resource<HostWebsocketConnection>,
-    ) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostWebsocketConnection>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
@@ -588,10 +580,7 @@ impl HostWsConnection for GuestStoreState {
         ws_close(arc, code, reason).await
     }
 
-    async fn drop(
-        &mut self,
-        rep: Resource<HostWebsocketConnection>,
-    ) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostWebsocketConnection>) -> wasmtime::Result<()> {
         self.wasi_p2_table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
@@ -654,9 +643,7 @@ impl crate::wasmos::host::http_streaming::Host for GuestStoreState {}
 // asynchronously. Dropping the consumer (writer closed / instance
 // disposed) drops the mpsc sender and signals EOF to reqwest.
 struct RequestBodyConsumer {
-    tx: tokio::sync::mpsc::UnboundedSender<
-        std::result::Result<bytes::Bytes, std::io::Error>,
-    >,
+    tx: tokio::sync::mpsc::UnboundedSender<std::result::Result<bytes::Bytes, std::io::Error>>,
 }
 
 impl<D> wasmtime::component::StreamConsumer<D> for RequestBodyConsumer {
@@ -699,10 +686,7 @@ impl<D> wasmtime::component::StreamConsumer<D> for RequestBodyConsumer {
 // mid-body errors through stream cancellation, not the outer result.
 struct ResponseBodyProducer {
     body: std::pin::Pin<
-        Box<
-            dyn futures_core::Stream<Item = std::result::Result<bytes::Bytes, WasmosError>>
-                + Send,
-        >,
+        Box<dyn futures_core::Stream<Item = std::result::Result<bytes::Bytes, WasmosError>> + Send>,
     >,
 }
 
@@ -742,9 +726,7 @@ impl<D> wasmtime::component::StreamProducer<D> for ResponseBodyProducer {
                 // stream half, not the outer result.
                 std::task::Poll::Ready(Ok(StreamResult::Dropped))
             }
-            std::task::Poll::Ready(None) => {
-                std::task::Poll::Ready(Ok(StreamResult::Dropped))
-            }
+            std::task::Poll::Ready(None) => std::task::Poll::Ready(Ok(StreamResult::Dropped)),
             std::task::Poll::Pending if finish => {
                 std::task::Poll::Ready(Ok(StreamResult::Cancelled))
             }
@@ -782,10 +764,9 @@ where
         // Convert the mpsc receiver into a futures::Stream reqwest's
         // Body::wrap_stream can consume. `stream::unfold` closes the
         // stream when `rx.recv()` returns `None` (all senders dropped).
-        let req_body_stream =
-            futures_util::stream::unfold(rx, |mut rx| async move {
-                rx.recv().await.map(|item| (item, rx))
-            });
+        let req_body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
 
         // Layer-1 primitive call. Runs the request end-to-end; returns
         // as soon as response headers land. Body chunks continue to
@@ -809,9 +790,7 @@ where
         // guest can drain.
         let producer = ResponseBodyProducer { body: resp.body };
         let response_body_reader = accessor
-            .with(|mut access| {
-                wasmtime::component::StreamReader::new(&mut access, producer)
-            })
+            .with(|mut access| wasmtime::component::StreamReader::new(&mut access, producer))
             .map_err(|e| WasmosError {
                 category: WasmosErrCat::Io,
                 message: format!("StreamReader::new(response body): {e}"),

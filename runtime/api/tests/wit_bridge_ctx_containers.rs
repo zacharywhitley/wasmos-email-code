@@ -56,25 +56,36 @@ impl HostCallCtxImpl for StubCtx {
         rep: u32,
     ) -> RuntimeResult<Value> {
         let mut s = self.shared.inner.lock().unwrap();
-        s.creations.push((interface.to_string(), resource_name.to_string(), rep));
+        s.creations
+            .push((interface.to_string(), resource_name.to_string(), rep));
         let handle_id = s.next_handle;
         s.next_handle += 1;
         let store_id = 0xF00Du64;
         s.reps.insert((store_id, handle_id), rep);
-        Ok(Value::Resource { store_id, handle_id })
+        Ok(Value::Resource {
+            store_id,
+            handle_id,
+        })
     }
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
-        let Value::Resource { store_id, handle_id } = value else {
+        let Value::Resource {
+            store_id,
+            handle_id,
+        } = value
+        else {
             return Err(RuntimeError::msg(format!(
                 "stub resource_rep: expected Value::Resource, got {value:?}"
             )));
         };
         let s = self.shared.inner.lock().unwrap();
-        s.reps.get(&(*store_id, *handle_id)).copied().ok_or_else(|| {
-            RuntimeError::msg(format!(
-                "stub resource_rep: no rep for (store_id={store_id}, handle_id={handle_id})"
-            ))
-        })
+        s.reps
+            .get(&(*store_id, *handle_id))
+            .copied()
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "stub resource_rep: no rep for (store_id={store_id}, handle_id={handle_id})"
+                ))
+            })
     }
 }
 

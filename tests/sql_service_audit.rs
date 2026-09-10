@@ -24,8 +24,8 @@ use wasmos_capability_authority::{
     install, CapabilityAuthority, GenesisPolicy, GrantStore, SqliteGrantStore,
 };
 use wasmos_runtime::procedures::{
-    ExecutionClass, InvocationContext, ProcedureDefinition, ProcedureError,
-    ProcedureProvider, ProcedureResult,
+    ExecutionClass, InvocationContext, ProcedureDefinition, ProcedureError, ProcedureProvider,
+    ProcedureResult,
 };
 use wasmos_runtime::projections::Value;
 use wasmos_runtime::sql::SqlService;
@@ -87,16 +87,14 @@ impl ProcedureProvider for AlwaysOkProvider {
 /// real `CapabilityAuthority` (so `check_capability` has a live
 /// target under enforce=true), and one always-ok external procedure
 /// provider registered.
-fn build_svc_with_recorder() -> (SqlService, Arc<CapabilityAuthority>, Arc<RecorderSink>)
-{
+fn build_svc_with_recorder() -> (SqlService, Arc<CapabilityAuthority>, Arc<RecorderSink>) {
     let recorder = Arc::new(RecorderSink::default());
     let sink: Arc<dyn AuditSink> = Arc::clone(&recorder) as Arc<dyn AuditSink>;
 
     let store: Arc<dyn GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().expect("open store"));
-    let authority = Arc::new(
-        CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"),
-    );
+    let authority =
+        Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"));
 
     let mut svc = SqlService::new().expect("open SqlService").with_audit(sink);
     // Register the authority so `wasmos.capabilities.list` resolves
@@ -203,9 +201,7 @@ fn successful_call_emits_zero_audit_events_from_sql_service_layer() {
     );
 
     // ---- (2) enforce=true + matching grant path --------------------
-    use wasmos_capability_authority::{
-        CapabilityId, Grant, Principal, PrincipalKind,
-    };
+    use wasmos_capability_authority::{CapabilityId, Grant, Principal, PrincipalKind};
     let recorder2 = Arc::new(RecorderSink::default());
     let sink2: Arc<dyn AuditSink> = Arc::clone(&recorder2) as Arc<dyn AuditSink>;
 
@@ -230,12 +226,12 @@ fn successful_call_emits_zero_audit_events_from_sql_service_layer() {
             provenance: Some("test-seed".into()),
         })
         .expect("seed grant");
-    let authority = Arc::new(
-        CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"),
-    );
+    let authority =
+        Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"));
 
-    let mut svc2 =
-        SqlService::new().expect("open SqlService").with_audit(sink2);
+    let mut svc2 = SqlService::new()
+        .expect("open SqlService")
+        .with_audit(sink2);
     svc2.register_procedure_provider(Arc::new(AlwaysOkProvider));
     svc2.attach_authority(authority);
     svc2.set_principal("user:alice".to_string());

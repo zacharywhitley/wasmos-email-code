@@ -29,9 +29,7 @@ async fn sql_mut_exposes_service_for_principal_override() {
     let err = system
         .sql()
         .execute("CALL wasmos.capabilities.list()")
-        .expect_err(
-            "enforce=true + no grants + user:mallory principal must deny",
-        );
+        .expect_err("enforce=true + no grants + user:mallory principal must deny");
     match err {
         SqlError::PermissionDenied(reason) => {
             assert!(

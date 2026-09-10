@@ -36,7 +36,10 @@ fn option_of_string_round_trips() {
     let a: Option<String> = Some("hi".into());
     let v = a.to_value();
     assert_eq!(v, Value::Option(Some(Box::new(Value::String("hi".into())))));
-    assert_eq!(Option::<String>::from_value(v).unwrap(), Some("hi".to_string()));
+    assert_eq!(
+        Option::<String>::from_value(v).unwrap(),
+        Some("hi".to_string())
+    );
 }
 
 #[test]
@@ -56,10 +59,7 @@ fn vec_of_string_round_trips() {
     let out = v.to_value();
     assert_eq!(
         out,
-        Value::List(vec![
-            Value::String("a".into()),
-            Value::String("b".into()),
-        ])
+        Value::List(vec![Value::String("a".into()), Value::String("b".into()),])
     );
     assert_eq!(
         Vec::<String>::from_value(out).unwrap(),
@@ -139,13 +139,13 @@ enum Priority {
 #[derive(Debug, PartialEq, WitRecord)]
 struct Message {
     subject: String,
-    tags: Vec<String>,             // ← Vec<primitive> field
-    attachments: Vec<Bytes>,       // ← Vec of blob fields (nested container)
-    priorities: Vec<Priority>,     // ← Vec of WitEnum
-    reply_to: Option<String>,      // ← Option<primitive>
-    parent_id: Option<u64>,        // ← Option<primitive> (different variant)
-    payload: Bytes,                // ← blob field (Value::Bytes shape)
-    checksum: Vec<u8>,             // ← list-of-U8 shape (Value::List)
+    tags: Vec<String>,         // ← Vec<primitive> field
+    attachments: Vec<Bytes>,   // ← Vec of blob fields (nested container)
+    priorities: Vec<Priority>, // ← Vec of WitEnum
+    reply_to: Option<String>,  // ← Option<primitive>
+    parent_id: Option<u64>,    // ← Option<primitive> (different variant)
+    payload: Bytes,            // ← blob field (Value::Bytes shape)
+    checksum: Vec<u8>,         // ← list-of-U8 shape (Value::List)
 }
 
 #[test]
@@ -161,9 +161,17 @@ fn wit_record_with_container_fields_round_trips() {
         checksum: vec![0xBE, 0xEF],
     };
     let v = m.to_value();
-    let Value::Record(pairs) = &v else { panic!("expected Record") };
+    let Value::Record(pairs) = &v else {
+        panic!("expected Record")
+    };
 
-    let find = |name: &str| pairs.iter().find(|(n, _)| n == name).map(|(_, v)| v).unwrap();
+    let find = |name: &str| {
+        pairs
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v)
+            .unwrap()
+    };
 
     // Cross-check per-field wire shape.
     assert_eq!(find("subject"), &Value::String("Hi".into()));
@@ -216,7 +224,10 @@ fn wit_record_field_missing_error_still_names_field() {
     let e = Message::from_value(v).unwrap_err();
     let msg = e.to_string();
     assert!(msg.contains("Message"), "err missing type: {msg}");
-    assert!(msg.contains("tags") || msg.contains("payload"), "err naming missing field: {msg}");
+    assert!(
+        msg.contains("tags") || msg.contains("payload"),
+        "err naming missing field: {msg}"
+    );
 }
 
 #[test]

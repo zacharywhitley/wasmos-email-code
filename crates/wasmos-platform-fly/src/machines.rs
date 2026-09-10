@@ -211,12 +211,7 @@ impl FlyMachinesClient {
     /// Any [`PlatformError`] the wire transport surfaces.
     pub async fn list_machines(&self) -> PlatformResult<Vec<FlyMachine>> {
         let url = self.route(&["v1", "apps", &self.app_name, "machines"], None)?;
-        let response = self
-            .client
-            .get(url)
-            .bearer_auth(&self.token)
-            .send()
-            .await?;
+        let response = self.client.get(url).bearer_auth(&self.token).send().await?;
         decode_json_body(response).await
     }
 
@@ -227,10 +222,7 @@ impl FlyMachinesClient {
     /// # Errors
     ///
     /// Any [`PlatformError`] the wire transport surfaces.
-    pub async fn start_machine(
-        &self,
-        config: FlyMachineConfig,
-    ) -> PlatformResult<FlyMachine> {
+    pub async fn start_machine(&self, config: FlyMachineConfig) -> PlatformResult<FlyMachine> {
         let url = self.route(&["v1", "apps", &self.app_name, "machines"], None)?;
         let response = self
             .client
@@ -272,10 +264,7 @@ impl FlyMachinesClient {
     ///
     /// Any [`PlatformError`] the wire transport surfaces.
     pub async fn destroy_machine(&self, id: &str) -> PlatformResult<()> {
-        let url = self.route(
-            &["v1", "apps", &self.app_name, "machines", id],
-            None,
-        )?;
+        let url = self.route(&["v1", "apps", &self.app_name, "machines", id], None)?;
         let response = self
             .client
             .delete(url)
@@ -383,14 +372,16 @@ mod tests {
             // wire body has the required fields; unspecified fields
             // (name, region) are `skip_serializing_if = Option::is_none`,
             // so a `.new("image")` config produces a lean body.
-            let body: serde_json::Value =
-                serde_json::from_slice(&req.body).expect("body is json");
+            let body: serde_json::Value = serde_json::from_slice(&req.body).expect("body is json");
             assert_eq!(
                 body["config"]["image"].as_str(),
                 Some("registry.fly.io/wasmos-daemon:latest"),
             );
             assert!(body.get("name").is_none(), "unset name should be omitted");
-            assert!(body.get("region").is_none(), "unset region should be omitted");
+            assert!(
+                body.get("region").is_none(),
+                "unset region should be omitted"
+            );
             MockResponse::json(response_body.to_string())
         };
         let (api_base, _guard) = run_mock_worker(handler).await;
@@ -405,8 +396,7 @@ mod tests {
     async fn start_machine_serializes_optional_name_and_region_when_set() {
         let response_body = r#"{"id": "x", "state": "started"}"#;
         let handler = move |req: MockRequest| {
-            let body: serde_json::Value =
-                serde_json::from_slice(&req.body).expect("body is json");
+            let body: serde_json::Value = serde_json::from_slice(&req.body).expect("body is json");
             assert_eq!(body["name"].as_str(), Some("peer-42"));
             assert_eq!(body["region"].as_str(), Some("sjc"));
             assert_eq!(body["config"]["image"].as_str(), Some("img"));
@@ -483,7 +473,8 @@ mod tests {
     #[tokio::test]
     async fn bad_json_shape_produces_bad_response() {
         // Missing the `id` field — required for `FlyMachine`.
-        let handler = |_req: MockRequest| MockResponse::json(r#"[{"state": "started"}]"#.to_string());
+        let handler =
+            |_req: MockRequest| MockResponse::json(r#"[{"state": "started"}]"#.to_string());
         let (api_base, _guard) = run_mock_worker(handler).await;
         let client = FlyMachinesClient::new(api_base, TEST_TOKEN, TEST_APP).unwrap();
         let err = client.list_machines().await.unwrap_err();
@@ -542,12 +533,9 @@ mod tests {
     fn route_normalizes_trailing_slash_on_api_base() {
         // A trailing slash on api_base must not produce a double slash
         // in the URL path.
-        let client = FlyMachinesClient::new(
-            "http://_api.internal:4280/",
-            TEST_TOKEN,
-            "wasmos-daemon",
-        )
-        .unwrap();
+        let client =
+            FlyMachinesClient::new("http://_api.internal:4280/", TEST_TOKEN, "wasmos-daemon")
+                .unwrap();
         let url = client
             .route(&["v1", "apps", "wasmos-daemon", "machines"], None)
             .unwrap();

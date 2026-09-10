@@ -162,17 +162,14 @@ where
     // backs `body`.
     let reqwest_body = reqwest::Body::wrap_stream(body);
 
-    let mut builder = client
-        .request(method, &req.url)
-        .body(reqwest_body);
+    let mut builder = client.request(method, &req.url).body(reqwest_body);
 
     for (name, value) in req.headers.into_iter() {
-        let hname = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|e| {
-            WasmosError {
+        let hname =
+            reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|e| WasmosError {
                 category: WasmosErrCat::InvalidArgument,
                 message: format!("invalid header name {name:?}: {e}"),
-            }
-        })?;
+            })?;
         let hval = reqwest::header::HeaderValue::from_bytes(&value).map_err(|e| WasmosError {
             category: WasmosErrCat::InvalidArgument,
             message: format!("invalid header value for {name:?}: {e}"),
@@ -206,7 +203,8 @@ where
     // requires.
     let body_stream = {
         use futures_util::stream::StreamExt;
-        resp.bytes_stream().map(|res| res.map_err(classify_reqwest_err))
+        resp.bytes_stream()
+            .map(|res| res.map_err(classify_reqwest_err))
     };
 
     Ok(StreamingResponse {

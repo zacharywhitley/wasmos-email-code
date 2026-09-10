@@ -94,7 +94,10 @@ fn env_path_provider_wins_when_set_and_valid() {
     let discovery = system.discovery();
     assert_eq!(discovery.len(), 1);
     assert_eq!(discovery[0].candidate, "env-path");
-    assert!(matches!(discovery[0].outcome, DiscoveryAttemptOutcome::Selected));
+    assert!(matches!(
+        discovery[0].outcome,
+        DiscoveryAttemptOutcome::Selected
+    ));
 
     // guest-config-provider-embedded ships with configuration_id =
     // "embedded-default". Matches both the system description and
@@ -120,9 +123,15 @@ fn env_path_nonexistent_falls_through_to_hardcoded_default() {
     let discovery = system.discovery();
     assert_eq!(discovery.len(), 2);
     assert_eq!(discovery[0].candidate, "env-path");
-    assert!(matches!(discovery[0].outcome, DiscoveryAttemptOutcome::Skipped(_)));
+    assert!(matches!(
+        discovery[0].outcome,
+        DiscoveryAttemptOutcome::Skipped(_)
+    ));
     assert_eq!(discovery[1].candidate, "hardcoded-default");
-    assert!(matches!(discovery[1].outcome, DiscoveryAttemptOutcome::Selected));
+    assert!(matches!(
+        discovery[1].outcome,
+        DiscoveryAttemptOutcome::Selected
+    ));
 
     // System still boots Ready — fallback worked.
     assert_eq!(system.state(), SystemState::Ready);
@@ -148,9 +157,15 @@ fn env_path_garbage_bytes_falls_through_with_failed_attempt() {
     let discovery = system.discovery();
     assert_eq!(discovery.len(), 2);
     assert_eq!(discovery[0].candidate, "env-path");
-    assert!(matches!(discovery[0].outcome, DiscoveryAttemptOutcome::Failed(_)));
+    assert!(matches!(
+        discovery[0].outcome,
+        DiscoveryAttemptOutcome::Failed(_)
+    ));
     assert_eq!(discovery[1].candidate, "hardcoded-default");
-    assert!(matches!(discovery[1].outcome, DiscoveryAttemptOutcome::Selected));
+    assert!(matches!(
+        discovery[1].outcome,
+        DiscoveryAttemptOutcome::Selected
+    ));
 
     // Fallback still gets us to Ready.
     assert_eq!(system.state(), SystemState::Ready);
@@ -169,9 +184,15 @@ fn no_env_var_uses_hardcoded_default_as_first_and_only_attempt() {
     let discovery = system.discovery();
     assert_eq!(discovery.len(), 1);
     assert_eq!(discovery[0].candidate, "hardcoded-default");
-    assert!(matches!(discovery[0].outcome, DiscoveryAttemptOutcome::Selected));
+    assert!(matches!(
+        discovery[0].outcome,
+        DiscoveryAttemptOutcome::Selected
+    ));
 
     assert_eq!(system.state(), SystemState::Ready);
     assert_eq!(system.description().configuration_id, "embedded-default");
-    assert_eq!(system.description().active_profile.as_deref(), Some("default"));
+    assert_eq!(
+        system.description().active_profile.as_deref(),
+        Some("default")
+    );
 }

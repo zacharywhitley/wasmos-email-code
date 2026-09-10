@@ -66,9 +66,7 @@ impl HostNetworkService {
 
     fn connection_for(&self, rep: u32) -> Option<Arc<Mutex<Box<dyn NetworkConnection>>>> {
         let g = self.inner.lock().unwrap();
-        g.connections
-            .get(&rep)
-            .map(|s| Arc::clone(&s.connection))
+        g.connections.get(&rep).map(|s| Arc::clone(&s.connection))
     }
 }
 

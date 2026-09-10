@@ -28,10 +28,7 @@ use crate::tpm::summary_to_json;
 /// Any error from `wasmos_delivery_boot::run_boot`, returned as a short
 /// human-readable string. The bin surfaces this on stderr and exits
 /// with code 1.
-pub fn boot_node(
-    config: NodeConfig,
-    fetcher: &dyn ManifestFetcher,
-) -> Result<BootSummary, String> {
+pub fn boot_node(config: NodeConfig, fetcher: &dyn ManifestFetcher) -> Result<BootSummary, String> {
     // Confirm the Phase-11 seam even at scaffold — if this ever fails
     // to compile / link, the Nanos node has drifted from the accepted
     // RuntimeProvider architecture.
@@ -230,23 +227,14 @@ mod tests {
         let vars = m(&[
             ("WASMOS_MANIFEST_URL", "http://ex.test/m.json"),
             ("WASMOS_CAS_ORIGIN", "http://ex.test/cas"),
-            (
-                "WASMOS_CACHE_DIR",
-                cache_dir.to_string_lossy().as_ref(),
-            ),
-            (
-                "WASMOS_SNAPSHOT_DIR",
-                snap_dir.to_string_lossy().as_ref(),
-            ),
-            (
-                "WASMOS_TRUST_KID",
-                format!("{kid}={hex_pub}").as_str(),
-            ),
+            ("WASMOS_CACHE_DIR", cache_dir.to_string_lossy().as_ref()),
+            ("WASMOS_SNAPSHOT_DIR", snap_dir.to_string_lossy().as_ref()),
+            ("WASMOS_TRUST_KID", format!("{kid}={hex_pub}").as_str()),
         ]);
 
         let cfg = NodeConfig::from_map(&vars).expect("env parse");
-        let err = boot_node(cfg, &fetcher)
-            .expect_err("resolve must fail — no live CAS in this test");
+        let err =
+            boot_node(cfg, &fetcher).expect_err("resolve must fail — no live CAS in this test");
         // The failure is the resolve step (post-signature). Anything
         // earlier would mean a config-parse or verify regression.
         assert!(
@@ -291,8 +279,7 @@ mod tests {
             digest_count: 0,
             total_bytes: 0,
         };
-        let parsed: serde_json::Value =
-            serde_json::from_str(&render_json(&summary)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&render_json(&summary)).unwrap();
         assert!(parsed.get("tpm").is_none());
     }
 
@@ -311,9 +298,10 @@ mod tests {
             digest_count: 0,
             total_bytes: 0,
         };
-        let parsed: serde_json::Value =
-            serde_json::from_str(&render_json(&summary)).unwrap();
-        let tpm = parsed.get("tpm").expect("nanos-tpm feature must emit tpm field");
+        let parsed: serde_json::Value = serde_json::from_str(&render_json(&summary)).unwrap();
+        let tpm = parsed
+            .get("tpm")
+            .expect("nanos-tpm feature must emit tpm field");
         assert_eq!(tpm["present"], false);
         assert_eq!(tpm["provider_count"], 0);
         assert_eq!(tpm["health"], "absent");
@@ -339,8 +327,7 @@ mod tests {
             digest_count: 0,
             total_bytes: 0,
         };
-        let parsed: serde_json::Value =
-            serde_json::from_str(&render_json(&summary)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&render_json(&summary)).unwrap();
         assert!(parsed.get("providers").is_none());
     }
 
@@ -363,8 +350,7 @@ mod tests {
             digest_count: 0,
             total_bytes: 0,
         };
-        let parsed: serde_json::Value =
-            serde_json::from_str(&render_json(&summary)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&render_json(&summary)).unwrap();
         assert_eq!(parsed["tpm"]["present"], false);
         assert!(
             parsed.get("providers").is_none(),

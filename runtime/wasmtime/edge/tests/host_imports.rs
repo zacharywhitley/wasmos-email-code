@@ -77,15 +77,22 @@ async fn host_import_handler_receives_guest_call() {
     let bytes = Bytes::from(wat::parse_str(CALLER_COMPONENT_WAT).expect("wat parse"));
     let component = runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("caller".into()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("caller".into()),
+            },
             Default::default(),
         )
         .await
         .expect("compile");
 
     let calls = Arc::new(AtomicU32::new(0));
-    let imports = HostImports::new()
-        .register("example:host/echo", Arc::new(BumpHandler { calls: Arc::clone(&calls) }));
+    let imports = HostImports::new().register(
+        "example:host/echo",
+        Arc::new(BumpHandler {
+            calls: Arc::clone(&calls),
+        }),
+    );
 
     let mut instance = runtime
         .instantiate(
@@ -98,13 +105,22 @@ async fn host_import_handler_receives_guest_call() {
         .expect("instantiate");
 
     // Guest's `run(v)` calls host `bump(v)` which returns v + 100.
-    let results =
-        instance.call_export("run", &[Value::U32(41)]).await.expect("call");
+    let results = instance
+        .call_export("run", &[Value::U32(41)])
+        .await
+        .expect("call");
     assert_eq!(results, vec![Value::U32(141)]);
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "host handler should have been called once");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "host handler should have been called once"
+    );
 
     // Second call — same handler, incrementing counter.
-    let results = instance.call_export("run", &[Value::U32(0)]).await.expect("call");
+    let results = instance
+        .call_export("run", &[Value::U32(0)])
+        .await
+        .expect("call");
     assert_eq!(results, vec![Value::U32(100)]);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
@@ -130,7 +146,10 @@ async fn missing_host_import_registration_traps_at_call_time() {
     let bytes = Bytes::from(wat::parse_str(CALLER_COMPONENT_WAT).expect("wat parse"));
     let component = runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("no-handler".into()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("no-handler".into()),
+            },
             Default::default(),
         )
         .await
@@ -153,9 +172,7 @@ async fn missing_host_import_registration_traps_at_call_time() {
     // Trap fired — wasmtime surfaces this as "error while executing
     // at wasm backtrace" (the trap-stub raises via the import call).
     assert!(
-        msg.contains("wasm backtrace")
-            || msg.contains("unknown import")
-            || msg.contains("trap"),
+        msg.contains("wasm backtrace") || msg.contains("unknown import") || msg.contains("trap"),
         "expected a wasm-trap error on the unbound import call; got {msg}"
     );
 }

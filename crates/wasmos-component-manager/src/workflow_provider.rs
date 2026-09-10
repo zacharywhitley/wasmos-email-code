@@ -36,8 +36,7 @@ use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
 use wasmos_workflow::{
-    StepRecord, WorkflowDescriptor, WorkflowError, WorkflowId, WorkflowProvider,
-    WorkflowStatus,
+    StepRecord, WorkflowDescriptor, WorkflowError, WorkflowId, WorkflowProvider, WorkflowStatus,
 };
 
 /// Prefix this provider claims. Matches ADR-0014 §Provider-prefix
@@ -170,12 +169,7 @@ impl WorkflowState {
     /// registered.
     ///
     /// [`handle_start`]: crate::procedures::handle_start
-    pub fn append_step_at_running(
-        &self,
-        id: Uuid,
-        now_ns: u64,
-        step: StepRecord,
-    ) -> bool {
+    pub fn append_step_at_running(&self, id: Uuid, now_ns: u64, step: StepRecord) -> bool {
         let Ok(mut lock) = self.workflows.lock() else {
             return false;
         };
@@ -303,9 +297,7 @@ impl WorkflowProvider for ComponentManagerWorkflowProvider {
 /// operators typically hit this when they paste a malformed id.
 fn parse_tail(tail: &str) -> Result<Uuid, WorkflowError> {
     Uuid::parse_str(tail).map_err(|e| {
-        WorkflowError::WrongProvider(format!(
-            "cm workflow tail must be a UUIDv7: {e}"
-        ))
+        WorkflowError::WrongProvider(format!("cm workflow tail must be a UUIDv7: {e}"))
     })
 }
 
@@ -321,7 +313,11 @@ mod tests {
             status,
             started_at_ns: 100,
             updated_at_ns: 200,
-            completed_at_ns: if status.is_terminal() { Some(200) } else { None },
+            completed_at_ns: if status.is_terminal() {
+                Some(200)
+            } else {
+                None
+            },
             steps: Vec::new(),
         }
     }

@@ -369,9 +369,7 @@ impl ProjectionProvider for ChronosProjectionProvider {
                 scan_job_revisions(self.store.as_ref(), limit, filter, auth.as_ref())
             }
             RELATION_ATTEMPTS => scan_attempts(filter),
-            RELATION_FAILURES => {
-                scan_failures(self.store.as_ref(), limit, filter, auth.as_ref())
-            }
+            RELATION_FAILURES => scan_failures(self.store.as_ref(), limit, filter, auth.as_ref()),
             _ => Err(ProjectionError::RelationNotFound),
         }
     }
@@ -386,7 +384,5 @@ mod tests;
 
 use auth::parse_principal_wire;
 use scan::{
-    scan_attempts, scan_executions, scan_failures, scan_job_revisions, scan_jobs,
-    scan_occurrences,
+    scan_attempts, scan_executions, scan_failures, scan_job_revisions, scan_jobs, scan_occurrences,
 };
-

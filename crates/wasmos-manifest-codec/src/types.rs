@@ -236,8 +236,8 @@ mod tests {
 
         fn load() -> Vec<Case> {
             let path = vectors_path();
-            let bytes = std::fs::read(&path)
-                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            let bytes =
+                std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
             serde_json::from_slice(&bytes)
                 .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
         }

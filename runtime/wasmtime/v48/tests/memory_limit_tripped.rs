@@ -35,8 +35,7 @@ const GROW_WAT: &str = r#"
 "#;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn memory_limit_trip_flag_set_after_veto()
--> Result<(), Box<dyn std::error::Error>> {
+async fn memory_limit_trip_flag_set_after_veto() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = WasmtimeV48Runtime::new(RuntimeConfig {
         epoch_tick_period: Some(Duration::from_millis(10)),
         ..Default::default()
@@ -64,7 +63,10 @@ async fn memory_limit_trip_flag_set_after_veto()
     let mut instance = runtime.instantiate(&compiled, ctx).await?;
 
     // Pre-call: no trip yet.
-    assert!(!instance.memory_limit_tripped(), "trip flag must be false pre-call");
+    assert!(
+        !instance.memory_limit_tripped(),
+        "trip flag must be false pre-call"
+    );
 
     let result = instance.call_export("hog", &[]).await;
 

@@ -102,11 +102,9 @@ pub(super) fn symlink_impl(target: &str, link: &Path) -> Result<(), HostError> {
         .map(|m| m.is_dir())
         .unwrap_or(false);
     if target_is_dir {
-        std::os::windows::fs::symlink_dir(target, link)
-            .map_err(|e| map_io_kind(&e))
+        std::os::windows::fs::symlink_dir(target, link).map_err(|e| map_io_kind(&e))
     } else {
-        std::os::windows::fs::symlink_file(target, link)
-            .map_err(|e| map_io_kind(&e))
+        std::os::windows::fs::symlink_file(target, link).map_err(|e| map_io_kind(&e))
     }
 }
 
@@ -131,10 +129,9 @@ pub(super) fn symlink_impl(_target: &str, _link: &Path) -> Result<(), HostError>
 pub(super) fn link_at_impl(from: &Path, to: &Path, follow_symlinks: bool) -> Result<(), HostError> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-    let from_c = CString::new(from.as_os_str().as_bytes())
-        .map_err(|_| HostError::InvalidArgument)?;
-    let to_c = CString::new(to.as_os_str().as_bytes())
-        .map_err(|_| HostError::InvalidArgument)?;
+    let from_c =
+        CString::new(from.as_os_str().as_bytes()).map_err(|_| HostError::InvalidArgument)?;
+    let to_c = CString::new(to.as_os_str().as_bytes()).map_err(|_| HostError::InvalidArgument)?;
     let flags: libc::c_int = if follow_symlinks {
         libc::AT_SYMLINK_FOLLOW
     } else {
@@ -160,7 +157,11 @@ pub(super) fn link_at_impl(from: &Path, to: &Path, follow_symlinks: bool) -> Res
 }
 
 #[cfg(not(unix))]
-pub(super) fn link_at_impl(from: &Path, to: &Path, _follow_symlinks: bool) -> Result<(), HostError> {
+pub(super) fn link_at_impl(
+    from: &Path,
+    to: &Path,
+    _follow_symlinks: bool,
+) -> Result<(), HostError> {
     // Windows stdlib doesn't expose AT_SYMLINK_FOLLOW; hard_link
     // uses whatever the platform default is. Guest sees the
     // documented caveat via the module-level docs.
@@ -191,4 +192,3 @@ pub(super) fn pwrite_impl(
     let _ = file.seek(SeekFrom::Start(saved));
     Ok(u32::try_from(n).unwrap_or(u32::MAX))
 }
-

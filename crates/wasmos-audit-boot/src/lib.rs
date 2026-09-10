@@ -394,10 +394,7 @@ pub struct AuditWiring {
 /// with a `SystemConfiguration`-taking `build_audit_wiring(cfg)`
 /// convenience helper that extracts + forwards.
 #[must_use]
-pub fn build_audit_wiring_from_parts(
-    tenant: String,
-    storage_path: Option<String>,
-) -> AuditWiring {
+pub fn build_audit_wiring_from_parts(tenant: String, storage_path: Option<String>) -> AuditWiring {
     let (base_sink, backend, source): (
         Arc<dyn AuditSink>,
         Option<Arc<dyn SecureLogBackend>>,
@@ -514,7 +511,9 @@ mod tests {
     // taking wrapper in wasmos-runtime's audit_boot shim gets
     // covered by that crate's own tests + tests/audit_e2e_seal_and_read.
 
-    fn body(s: &str) -> Vec<u8> { s.as_bytes().to_vec() }
+    fn body(s: &str) -> Vec<u8> {
+        s.as_bytes().to_vec()
+    }
 
     #[test]
     fn stream_id_formats_as_expected() {
@@ -530,13 +529,11 @@ mod tests {
 
     #[test]
     fn storage_path_absent_is_none() {
-        assert!(
-            resolve_audit_storage_path(
-                &body(r#"{"metadata":{"profile":"default"}}"#),
-                "application/json",
-            )
-            .is_none()
-        );
+        assert!(resolve_audit_storage_path(
+            &body(r#"{"metadata":{"profile":"default"}}"#),
+            "application/json",
+        )
+        .is_none());
     }
 
     #[test]
@@ -558,13 +555,11 @@ mod tests {
 
     #[test]
     fn storage_path_empty_string_collapses_to_none() {
-        assert!(
-            resolve_audit_storage_path(
-                &body(r#"{"audit":{"storage_path":"   "}}"#),
-                "application/json",
-            )
-            .is_none()
-        );
+        assert!(resolve_audit_storage_path(
+            &body(r#"{"audit":{"storage_path":"   "}}"#),
+            "application/json",
+        )
+        .is_none());
     }
 
     #[test]
@@ -607,10 +602,8 @@ mod tests {
         // migrations) rather than colliding with a stale file.
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("audit.sqlite3");
-        let wiring = build_audit_wiring_from_parts(
-            "acme".to_string(),
-            Some(path.display().to_string()),
-        );
+        let wiring =
+            build_audit_wiring_from_parts("acme".to_string(), Some(path.display().to_string()));
         assert_eq!(wiring.source, AuditSinkSource::SecureLogSqlite);
         assert!(wiring.backend.is_some(), "backend must be present");
         assert_eq!(wiring.storage_path.as_deref(), Some(path.to_str().unwrap()));
@@ -678,7 +671,10 @@ mod tests {
     #[test]
     fn audit_sink_source_label_is_stable() {
         assert_eq!(AuditSinkSource::NullNoConfig.label(), "null-no-config");
-        assert_eq!(AuditSinkSource::SecureLogSqlite.label(), "secure-log-sqlite");
+        assert_eq!(
+            AuditSinkSource::SecureLogSqlite.label(),
+            "secure-log-sqlite"
+        );
         assert_eq!(
             AuditSinkSource::NullSecureLogInitFailed("any".into()).label(),
             "null-secure-log-init-failed"

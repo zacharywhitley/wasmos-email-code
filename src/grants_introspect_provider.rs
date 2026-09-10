@@ -214,12 +214,7 @@ fn decode_single_string_arg(bytes: &[u8]) -> Result<String, String> {
     if cur + 4 > bytes.len() {
         return Err("args-frame truncated at value tag".into());
     }
-    let tag = u32::from_le_bytes([
-        bytes[cur],
-        bytes[cur + 1],
-        bytes[cur + 2],
-        bytes[cur + 3],
-    ]);
+    let tag = u32::from_le_bytes([bytes[cur], bytes[cur + 1], bytes[cur + 2], bytes[cur + 3]]);
     cur += 4;
     if tag != TAG_STRING {
         return Err(format!("expected TAG_STRING={TAG_STRING}, got tag={tag}"));
@@ -227,12 +222,8 @@ fn decode_single_string_arg(bytes: &[u8]) -> Result<String, String> {
     if cur + 4 > bytes.len() {
         return Err("args-frame truncated at string length".into());
     }
-    let len = u32::from_le_bytes([
-        bytes[cur],
-        bytes[cur + 1],
-        bytes[cur + 2],
-        bytes[cur + 3],
-    ]) as usize;
+    let len =
+        u32::from_le_bytes([bytes[cur], bytes[cur + 1], bytes[cur + 2], bytes[cur + 3]]) as usize;
     cur += 4;
     if cur + len > bytes.len() {
         return Err("args-frame truncated at string bytes".into());
@@ -301,7 +292,8 @@ mod tests {
         //     [u32 name_len=4] "name" [u32 TAG_STRING=12] [u32 str_len=14] "wasmos:host/kv"
         //     [u32 name_len=4] "body" [u32 TAG_LIST_U8_VIEW=25] [u32 body_len=2] 0xAA 0xBB
         let expected_body_prefix = &[
-            /* count */ 1u32, TAG_LIST, /*list_len*/ 1, TAG_RECORD, /*field_count*/ 2,
+            /* count */ 1u32, TAG_LIST, /*list_len*/ 1, TAG_RECORD,
+            /*field_count*/ 2,
         ];
         // Verify count + LIST prefix.
         let count = u32::from_le_bytes(out[4..8].try_into().unwrap());
@@ -328,23 +320,20 @@ mod tests {
 
         // Field 2: "body" -> [0xAA, 0xBB]
         let field2_start = 40 + 14;
-        let name2_len = u32::from_le_bytes(
-            out[field2_start..field2_start + 4].try_into().unwrap(),
-        ) as usize;
+        let name2_len =
+            u32::from_le_bytes(out[field2_start..field2_start + 4].try_into().unwrap()) as usize;
         assert_eq!(name2_len, 4);
         assert_eq!(&out[field2_start + 4..field2_start + 8], b"body");
-        let tag_lu8 = u32::from_le_bytes(
-            out[field2_start + 8..field2_start + 12].try_into().unwrap(),
-        );
+        let tag_lu8 =
+            u32::from_le_bytes(out[field2_start + 8..field2_start + 12].try_into().unwrap());
         assert_eq!(tag_lu8, TAG_LIST_U8_VIEW);
         let body_len = u32::from_le_bytes(
-            out[field2_start + 12..field2_start + 16].try_into().unwrap(),
+            out[field2_start + 12..field2_start + 16]
+                .try_into()
+                .unwrap(),
         ) as usize;
         assert_eq!(body_len, 2);
-        assert_eq!(
-            &out[field2_start + 16..field2_start + 18],
-            &[0xAA, 0xBB]
-        );
+        assert_eq!(&out[field2_start + 16..field2_start + 18], &[0xAA, 0xBB]);
 
         // Verify total_bytes header matches the actual length.
         let total = u32::from_le_bytes(out[0..4].try_into().unwrap()) as usize;
@@ -355,7 +344,10 @@ mod tests {
     fn encode_two_grants_length_sane() {
         let grants = vec![g("cap:a", b""), g("cap:bb", b"\x01\x02\x03")];
         let out = encode_list_grants_frame(&grants);
-        assert!(out.len() > 40, "two grants must produce a substantial frame");
+        assert!(
+            out.len() > 40,
+            "two grants must produce a substantial frame"
+        );
         let total = u32::from_le_bytes(out[0..4].try_into().unwrap()) as usize;
         assert_eq!(total, out.len(), "total_bytes header must match buf len");
         let list_len = u32::from_le_bytes(out[12..16].try_into().unwrap());

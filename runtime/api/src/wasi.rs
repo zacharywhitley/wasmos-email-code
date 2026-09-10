@@ -256,11 +256,19 @@ pub struct Preopen {
 impl Preopen {
     /// Construct a read-write preopen.
     pub fn read_write(host_path: impl Into<PathBuf>, guest_path: impl Into<String>) -> Self {
-        Self { host_path: host_path.into(), guest_path: guest_path.into(), read_only: false }
+        Self {
+            host_path: host_path.into(),
+            guest_path: guest_path.into(),
+            read_only: false,
+        }
     }
     /// Construct a read-only preopen.
     pub fn read_only(host_path: impl Into<PathBuf>, guest_path: impl Into<String>) -> Self {
-        Self { host_path: host_path.into(), guest_path: guest_path.into(), read_only: true }
+        Self {
+            host_path: host_path.into(),
+            guest_path: guest_path.into(),
+            read_only: true,
+        }
     }
 }
 

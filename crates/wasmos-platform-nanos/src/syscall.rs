@@ -97,7 +97,9 @@ impl core::fmt::Display for TpmSyscallError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::InvalidArgument => f.write_str("malformed argument (EINVAL)"),
-            Self::NotSupported => f.write_str("TPM not initialised or syscall unavailable (ENOTSUP)"),
+            Self::NotSupported => {
+                f.write_str("TPM not initialised or syscall unavailable (ENOTSUP)")
+            }
             Self::TimedOut => f.write_str("TPM command deadline exceeded (ETIMEDOUT)"),
             Self::Io => f.write_str("TPM transport / hardware failure (EIO)"),
             Self::Again => f.write_str("TPM driver busy (EAGAIN)"),
@@ -341,7 +343,11 @@ fn errno_to_error(raw: libc::c_long) -> TpmSyscallError {
     // that today's Nanos targets don't need it.
     #[allow(clippy::useless_conversion)]
     let raw_i64: i64 = raw.into();
-    let errno: i64 = if raw_i64 < 0 { raw_i64.wrapping_neg() } else { raw_i64 };
+    let errno: i64 = if raw_i64 < 0 {
+        raw_i64.wrapping_neg()
+    } else {
+        raw_i64
+    };
     #[allow(clippy::cast_possible_truncation)]
     match errno as libc::c_int {
         libc::EINVAL => TpmSyscallError::InvalidArgument,
@@ -360,8 +366,7 @@ fn errno_to_error(raw: libc::c_long) -> TpmSyscallError {
 #[cfg(feature = "nanos-syscall")]
 mod imp {
     use super::{
-        errno_to_error, NanosTpmStatusAbi, TpmSyscallError, SYSCALL_TPM_COMMAND,
-        SYSCALL_TPM_STATUS,
+        errno_to_error, NanosTpmStatusAbi, TpmSyscallError, SYSCALL_TPM_COMMAND, SYSCALL_TPM_STATUS,
     };
     use core::time::Duration;
 
@@ -412,9 +417,7 @@ mod imp {
         let mut out = NanosTpmStatusAbi::default();
         // SAFETY: `out` is a valid `&mut` local; the kernel writes
         // exactly one `NanosTpmStatusAbi` and returns.
-        let raw = unsafe {
-            libc::syscall(SYSCALL_TPM_STATUS, &mut out as *mut NanosTpmStatusAbi)
-        };
+        let raw = unsafe { libc::syscall(SYSCALL_TPM_STATUS, &mut out as *mut NanosTpmStatusAbi) };
         if raw < 0 {
             Err(errno_to_error(raw))
         } else {
@@ -528,11 +531,26 @@ mod tests {
 
     #[test]
     fn errno_map_covers_every_named_variant_from_5_2() {
-        assert_eq!(errno_to_error(-libc::c_long::from(libc::EINVAL)), TpmSyscallError::InvalidArgument);
-        assert_eq!(errno_to_error(-libc::c_long::from(libc::ENOTSUP)), TpmSyscallError::NotSupported);
-        assert_eq!(errno_to_error(-libc::c_long::from(libc::ETIMEDOUT)), TpmSyscallError::TimedOut);
-        assert_eq!(errno_to_error(-libc::c_long::from(libc::EIO)), TpmSyscallError::Io);
-        assert_eq!(errno_to_error(-libc::c_long::from(libc::EAGAIN)), TpmSyscallError::Again);
+        assert_eq!(
+            errno_to_error(-libc::c_long::from(libc::EINVAL)),
+            TpmSyscallError::InvalidArgument
+        );
+        assert_eq!(
+            errno_to_error(-libc::c_long::from(libc::ENOTSUP)),
+            TpmSyscallError::NotSupported
+        );
+        assert_eq!(
+            errno_to_error(-libc::c_long::from(libc::ETIMEDOUT)),
+            TpmSyscallError::TimedOut
+        );
+        assert_eq!(
+            errno_to_error(-libc::c_long::from(libc::EIO)),
+            TpmSyscallError::Io
+        );
+        assert_eq!(
+            errno_to_error(-libc::c_long::from(libc::EAGAIN)),
+            TpmSyscallError::Again
+        );
         // Any other errno lands in Unknown with the raw value preserved.
         let mystery = -12345_i64;
         match errno_to_error(mystery as libc::c_long) {
@@ -616,9 +634,8 @@ mod tests {
         // rather than link-failing or panicking.
         let cmd = [0u8; 12];
         let mut resp = [0u8; 64];
-        let err = tpm_command(&cmd, &mut resp, Duration::from_millis(10)).expect_err(
-            "non-nanos target must reject tpm_command",
-        );
+        let err = tpm_command(&cmd, &mut resp, Duration::from_millis(10))
+            .expect_err("non-nanos target must reject tpm_command");
         assert_eq!(err, TpmSyscallError::NotSupported);
         let err = tpm_status().expect_err("non-nanos target must reject tpm_status");
         assert_eq!(err, TpmSyscallError::NotSupported);

@@ -41,8 +41,8 @@ use clap::{Parser, Subcommand};
 
 use wasmos_runtime_api::wasi::WasiEnvironment;
 use wasmos_runtime_select::{
-    ComponentSource, ExecutionContext, Runtime, RuntimeConfig, SelectedRuntime,
-    SELECTED_ADAPTER_LABEL,
+    ComponentSource, ExecutionContext, Runtime, RuntimeConfig, SELECTED_ADAPTER_LABEL,
+    SelectedRuntime,
 };
 
 /// The `wasmos-runtime` operator CLI. See ADR-0029 §38.
@@ -110,9 +110,12 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Info => run_info().await,
-        Command::Run { component, inherit_stdio, allow_network, bootstrap_artifacts } => {
-            run_component(component, inherit_stdio, allow_network, bootstrap_artifacts).await
-        }
+        Command::Run {
+            component,
+            inherit_stdio,
+            allow_network,
+            bootstrap_artifacts,
+        } => run_component(component, inherit_stdio, allow_network, bootstrap_artifacts).await,
         Command::Conform => run_conform().await,
     }
 }
@@ -143,7 +146,10 @@ async fn run_component(
     let source = ComponentSource::Bytes {
         bytes: Bytes::from(bytes),
         name: Some(
-            path.file_name().and_then(|n| n.to_str()).unwrap_or("component").to_string(),
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("component")
+                .to_string(),
         ),
     };
     let component = runtime
@@ -170,18 +176,20 @@ async fn run_component(
         let mut bootstrap = wasmos_runtime_bootstrap_host::BootstrapHost::new();
         for spec in &bootstrap_artifacts {
             let entry = parse_artifact_spec(spec)?;
-            let bytes = std::fs::read(&entry.path).map_err(|e| anyhow::anyhow!(
-                "reading --bootstrap-artifact {} at {}: {e}",
-                entry.name, entry.path.display()))?;
-            bootstrap = bootstrap.with_artifact(
-                entry.name.clone(),
-                entry.role,
-                entry.digest,
-                bytes,
-            );
+            let bytes = std::fs::read(&entry.path).map_err(|e| {
+                anyhow::anyhow!(
+                    "reading --bootstrap-artifact {} at {}: {e}",
+                    entry.name,
+                    entry.path.display()
+                )
+            })?;
+            bootstrap =
+                bootstrap.with_artifact(entry.name.clone(), entry.role, entry.digest, bytes);
         }
-        let imports = wasmos_runtime_api::HostImports::new()
-            .register("host:bootstrap/bootstrap@0.1.0", std::sync::Arc::new(bootstrap));
+        let imports = wasmos_runtime_api::HostImports::new().register(
+            "host:bootstrap/bootstrap@0.1.0",
+            std::sync::Arc::new(bootstrap),
+        );
         ctx = ctx.with_host_imports(imports);
     }
 
@@ -214,12 +222,15 @@ struct ArtifactSpec {
 /// matches the operator-CLI simplicity of `wasmtime run --dir` and
 /// similar flags.
 fn parse_artifact_spec(spec: &str) -> Result<ArtifactSpec> {
-    let (name, rest) = spec.split_once('=')
-        .ok_or_else(|| anyhow::anyhow!(
-            "--bootstrap-artifact {spec:?}: expected `name=path[:role[:digest]]`"))?;
+    let (name, rest) = spec.split_once('=').ok_or_else(|| {
+        anyhow::anyhow!("--bootstrap-artifact {spec:?}: expected `name=path[:role[:digest]]`")
+    })?;
     let parts: Vec<&str> = rest.splitn(3, ':').collect();
     let path = PathBuf::from(parts[0]);
-    let role = parts.get(1).map(|s| s.to_string()).unwrap_or_else(|| "artifact".to_string());
+    let role = parts
+        .get(1)
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "artifact".to_string());
     let digest = parts.get(2).map(|s| s.to_string()).unwrap_or_default();
     Ok(ArtifactSpec {
         name: name.to_string(),

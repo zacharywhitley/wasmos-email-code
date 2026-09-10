@@ -451,11 +451,7 @@ impl ObjectStoreImportHost for ZerofsHostState {
         Ok(out)
     }
 
-    async fn copy(
-        &mut self,
-        source: String,
-        dest: String,
-    ) -> std::result::Result<(), StoreError> {
+    async fn copy(&mut self, source: String, dest: String) -> std::result::Result<(), StoreError> {
         let store = self.store.clone();
         store
             .copy_opts(
@@ -480,15 +476,10 @@ impl ObjectStoreImportHost for ZerofsHostState {
 ///
 /// Propagates any wasmtime linker registration failure (duplicate
 /// registration, etc.).
-pub fn add_object_store_to_linker(
-    linker: &mut Linker<ZerofsHostState>,
-) -> Result<()> {
-    zerofs::component::object_store::add_to_linker::<_, HasSelf<ZerofsHostState>>(
-        linker,
-        |s| s,
-    )
-    .map_err(anyhow::Error::from)
-    .context("adding zerofs:component/object-store to linker")
+pub fn add_object_store_to_linker(linker: &mut Linker<ZerofsHostState>) -> Result<()> {
+    zerofs::component::object_store::add_to_linker::<_, HasSelf<ZerofsHostState>>(linker, |s| s)
+        .map_err(anyhow::Error::from)
+        .context("adding zerofs:component/object-store to linker")
 }
 
 // ---------------------------------------------------------------------------

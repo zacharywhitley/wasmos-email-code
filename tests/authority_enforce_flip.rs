@@ -31,17 +31,16 @@
 use std::sync::Arc;
 
 use wasmos_capability_authority::{
-    install, CapabilityAuthority, CapabilityId, GenesisPolicy, Grant, GrantStore,
-    Principal, PrincipalKind, SqliteGrantStore,
+    install, CapabilityAuthority, CapabilityId, GenesisPolicy, Grant, GrantStore, Principal,
+    PrincipalKind, SqliteGrantStore,
 };
 use wasmos_runtime::sql::{SqlError, SqlService};
 
 fn build(principal: &str) -> (SqlService, Arc<CapabilityAuthority>) {
     let store: Arc<dyn GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().expect("open store"));
-    let authority = Arc::new(
-        CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"),
-    );
+    let authority =
+        Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"));
     let mut svc = SqlService::new().expect("open SqlService");
     svc.register_procedure_provider(install(authority.clone()));
     svc.set_principal(principal.to_string());
@@ -76,9 +75,8 @@ fn enforce_true_without_authority_fails_closed() {
     // check target.
     let store: Arc<dyn GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().expect("open store"));
-    let authority = Arc::new(
-        CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"),
-    );
+    let authority =
+        Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"));
     svc.register_procedure_provider(install(authority));
     // Deliberately DO NOT attach_authority.
     svc.set_enforce_capabilities(true);
@@ -131,8 +129,8 @@ fn enforce_true_permits_call_with_matching_grant() {
     let store: Arc<dyn GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().expect("open store"));
 
-    let admin_cap = CapabilityId::new("wasmos:capability-authority/admin")
-        .expect("well-formed cap");
+    let admin_cap =
+        CapabilityId::new("wasmos:capability-authority/admin").expect("well-formed cap");
     let principal = Principal::new(PrincipalKind::User, "bob");
     let granted_by = Principal::new(PrincipalKind::Boot, "test-genesis");
     let grant = Grant {
@@ -150,9 +148,8 @@ fn enforce_true_permits_call_with_matching_grant() {
 
     // Open the authority AFTER seeding so the grant is in the index
     // at open time.
-    let authority = Arc::new(
-        CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"),
-    );
+    let authority =
+        Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"));
 
     let mut svc = SqlService::new().expect("open SqlService");
     svc.register_procedure_provider(install(authority.clone()));
@@ -184,9 +181,8 @@ fn enforce_true_permits_bootstrap_paradox_service_principal_via_call() {
     // itself on the very first call.
     let store: Arc<dyn GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().expect("open store"));
-    let authority = Arc::new(
-        CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"),
-    );
+    let authority =
+        Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"));
 
     let mut svc = SqlService::new().expect("open SqlService");
     svc.register_procedure_provider(install(authority.clone()));
@@ -197,10 +193,10 @@ fn enforce_true_permits_bootstrap_paradox_service_principal_via_call() {
     // No grants seeded. The paradox seed alone must let this land.
     // Constraints arg is `'[]'` (empty JSON array) so the Slice-11
     // CALL parser (which splits on `,`) sees exactly three args.
-    svc.execute(
-        "CALL wasmos.capabilities.grant('user:alice', 'some:cap/action', '[]')",
-    )
-    .expect("bootstrap-paradox seed must permit grant() from wasmos-runtime with no prior grants");
+    svc.execute("CALL wasmos.capabilities.grant('user:alice', 'some:cap/action', '[]')")
+        .expect(
+            "bootstrap-paradox seed must permit grant() from wasmos-runtime with no prior grants",
+        );
 
     // The grant landed — verify it's visible via the projection
     // (list also gates on admin, which the seed permits).

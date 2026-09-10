@@ -124,7 +124,10 @@ pub struct CompilationError {
 impl CompilationError {
     /// Construct with just a message.
     pub fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into(), anchor: None }
+        Self {
+            message: message.into(),
+            anchor: None,
+        }
     }
     /// Attach an anchor.
     pub fn with_anchor(mut self, anchor: impl Into<String>) -> Self {
@@ -146,7 +149,9 @@ pub struct InstantiationError {
 impl InstantiationError {
     /// Construct with a message.
     pub fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into() }
+        Self {
+            message: message.into(),
+        }
     }
 }
 
@@ -169,7 +174,10 @@ pub struct TrapError {
 impl TrapError {
     /// Construct with a message only.
     pub fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into(), backtrace: None }
+        Self {
+            message: message.into(),
+            backtrace: None,
+        }
     }
     /// Attach a backtrace.
     pub fn with_backtrace(mut self, backtrace: impl Into<String>) -> Self {
@@ -194,11 +202,17 @@ pub struct MissingImportError {
 impl MissingImportError {
     /// Construct for an interface with no specific method.
     pub fn interface(interface: impl Into<String>) -> Self {
-        Self { interface: interface.into(), method: None }
+        Self {
+            interface: interface.into(),
+            method: None,
+        }
     }
     /// Construct for a specific method within an interface.
     pub fn method(interface: impl Into<String>, method: impl Into<String>) -> Self {
-        Self { interface: interface.into(), method: Some(method.into()) }
+        Self {
+            interface: interface.into(),
+            method: Some(method.into()),
+        }
     }
 }
 
@@ -222,7 +236,10 @@ impl CapabilityError {
     /// Construct with a required capability and the current runtime
     /// capability set.
     pub fn new(required: CapabilityId, available: Vec<CapabilityId>) -> Self {
-        Self { required, available }
+        Self {
+            required,
+            available,
+        }
     }
 }
 

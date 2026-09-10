@@ -49,10 +49,7 @@ struct Adapter {
 const ADAPTERS: &[Adapter] = &[
     Adapter {
         package: "adapter-wasm-cm",
-        expected_exports_any: &[
-            "wasmos:runtime/component-model",
-            "wasmos:runtime/info",
-        ],
+        expected_exports_any: &["wasmos:runtime/component-model", "wasmos:runtime/info"],
     },
     Adapter {
         package: "adapter-wamr",
@@ -109,7 +106,10 @@ fn validate_and_export_names(path: &PathBuf) -> Vec<String> {
                 path.display())
     });
     let ct = component.component_type();
-    ct.exports(&engine).map(|(name, _item)| name.to_string()).collect::<Vec<_>>().into_iter()
+    ct.exports(&engine)
+        .map(|(name, _item)| name.to_string())
+        .collect::<Vec<_>>()
+        .into_iter()
         .filter(|_| {
             // Filter out non-interface item shapes if needed.  For
             // now, keep everything — the expected-substring match

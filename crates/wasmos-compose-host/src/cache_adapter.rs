@@ -341,7 +341,10 @@ mod tests {
 
         // The sidecar file exists at <root>/<emit-key-hex>.
         let sidecar_path = base.path().join(hex::encode(&emit_key));
-        assert!(sidecar_path.is_file(), "sidecar file missing at {sidecar_path:?}");
+        assert!(
+            sidecar_path.is_file(),
+            "sidecar file missing at {sidecar_path:?}"
+        );
 
         // Its contents are the digest hex.
         let file_content = std::fs::read_to_string(&sidecar_path).unwrap();

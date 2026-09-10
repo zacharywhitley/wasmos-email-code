@@ -107,15 +107,10 @@ pub(crate) fn map_duckdb_err(e: duckdb::Error) -> SqlError {
     {
         return SqlError::NotFound(m);
     }
-    if m.contains("syntax error")
-        || m.contains("Parser Error")
-        || m.contains("unrecognized")
-    {
+    if m.contains("syntax error") || m.contains("Parser Error") || m.contains("unrecognized") {
         return SqlError::Syntax(m);
     }
-    if m.contains("Type Error")
-        || m.contains("Conversion Error")
-        || m.contains("Constraint Error")
+    if m.contains("Type Error") || m.contains("Conversion Error") || m.contains("Constraint Error")
     {
         return SqlError::InvalidArgument(m);
     }
@@ -124,12 +119,8 @@ pub(crate) fn map_duckdb_err(e: duckdb::Error) -> SqlError {
 
 pub(crate) fn map_projection_err(e: ProjectionError) -> SqlError {
     match e {
-        ProjectionError::SchemaNotFound => {
-            SqlError::NotFound("schema not found".into())
-        }
-        ProjectionError::RelationNotFound => {
-            SqlError::NotFound("relation not found".into())
-        }
+        ProjectionError::SchemaNotFound => SqlError::NotFound("schema not found".into()),
+        ProjectionError::RelationNotFound => SqlError::NotFound("relation not found".into()),
         ProjectionError::Unauthorized => {
             SqlError::Unauthorized("projection provider denied".into())
         }

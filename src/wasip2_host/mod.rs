@@ -273,9 +273,7 @@ wasmtime::component::bindgen!({
     },
 });
 
-use wasip2::host::primitives::{
-    self as prim, FsKind, FsStatResult, HostError, NetEndpoint,
-};
+use wasip2::host::primitives::{self as prim, FsKind, FsStatResult, HostError, NetEndpoint};
 
 // ---------------------------------------------------------------------
 // Small helpers.
@@ -319,9 +317,7 @@ impl prim::Host for HostState {
     }
 
     fn args_get(&mut self, index: u32) -> String {
-        std::env::args()
-            .nth(index as usize)
-            .unwrap_or_default()
+        std::env::args().nth(index as usize).unwrap_or_default()
     }
 
     fn env_count(&mut self) -> u32 {
@@ -329,9 +325,7 @@ impl prim::Host for HostState {
     }
 
     fn env_get_at(&mut self, index: u32) -> (String, String) {
-        std::env::vars()
-            .nth(index as usize)
-            .unwrap_or_default()
+        std::env::vars().nth(index as usize).unwrap_or_default()
     }
 
     fn env_lookup(&mut self, name: String) -> Option<String> {
@@ -430,12 +424,7 @@ impl prim::Host for HostState {
     // `filetime` / Windows-symlink-kind-guess details.
     // -----------------------------------------------------------------
 
-    fn fs_open(
-        &mut self,
-        dir: u32,
-        path: String,
-        open_flags: u32,
-    ) -> Result<u32, HostError> {
+    fn fs_open(&mut self, dir: u32, path: String, open_flags: u32) -> Result<u32, HostError> {
         let root = self.wasip2_fs.preopen_root(dir)?.to_path_buf();
         let full = resolve_under(&root, &path)?;
         // Stat first so we can dispatch to a Dir entry when the
@@ -461,7 +450,11 @@ impl prim::Host for HostState {
         // Guest that asks for no access at all: default to read-only.
         // Matches POSIX open(O_RDONLY) semantics — the "no flag" case
         // isn't error-worthy.
-        let (r, w) = if !read && !write { (true, false) } else { (read, write) };
+        let (r, w) = if !read && !write {
+            (true, false)
+        } else {
+            (read, write)
+        };
         let file = std::fs::OpenOptions::new()
             .read(r)
             .write(w)
@@ -618,21 +611,11 @@ impl prim::Host for HostState {
         std::fs::rename(&from_full, &to_full).map_err(|e| map_io_kind(&e))
     }
 
-    fn fs_pread(
-        &mut self,
-        fd: u32,
-        offset: u64,
-        max_len: u32,
-    ) -> Result<Vec<u8>, HostError> {
+    fn fs_pread(&mut self, fd: u32, offset: u64, max_len: u32) -> Result<Vec<u8>, HostError> {
         pread_impl(self, fd, offset, max_len)
     }
 
-    fn fs_pwrite(
-        &mut self,
-        fd: u32,
-        offset: u64,
-        bytes: Vec<u8>,
-    ) -> Result<u32, HostError> {
+    fn fs_pwrite(&mut self, fd: u32, offset: u64, bytes: Vec<u8>) -> Result<u32, HostError> {
         pwrite_impl(self, fd, offset, &bytes)
     }
 
@@ -681,12 +664,7 @@ impl prim::Host for HostState {
             .map_err(|_| HostError::InvalidArgument)
     }
 
-    fn fs_set_times(
-        &mut self,
-        fd: u32,
-        atime_ns: u64,
-        mtime_ns: u64,
-    ) -> Result<(), HostError> {
+    fn fs_set_times(&mut self, fd: u32, atime_ns: u64, mtime_ns: u64) -> Result<(), HostError> {
         let entry = self
             .wasip2_fs
             .fds
@@ -795,10 +773,7 @@ impl prim::Host for HostState {
     ) -> Result<(), HostError> {
         let entry = tcp_entry_mut(self, sock)?;
         let sockaddr = decode_sockaddr(family, port, &addr)?;
-        entry
-            .socket
-            .bind(&sockaddr)
-            .map_err(|e| map_io_kind(&e))?;
+        entry.socket.bind(&sockaddr).map_err(|e| map_io_kind(&e))?;
         entry.role = TcpRole::Bound;
         Ok(())
     }
@@ -884,9 +859,7 @@ impl prim::Host for HostState {
         }
         match entry.socket.send(&bytes) {
             Ok(n) => Ok(u32::try_from(n).unwrap_or(u32::MAX)),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                Err(HostError::WouldBlock)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(HostError::WouldBlock),
             Err(e) => Err(map_io_kind(&e)),
         }
     }
@@ -907,9 +880,7 @@ impl prim::Host for HostState {
                     .collect();
                 Ok(init)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                Err(HostError::WouldBlock)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(HostError::WouldBlock),
             Err(e) => Err(map_io_kind(&e)),
         }
     }
@@ -945,10 +916,7 @@ impl prim::Host for HostState {
         let entry = tcp_entry_ref(self, sock)?;
         match opt {
             OPT_KEEPALIVE_ENABLED => Ok(u64::from(
-                entry
-                    .socket
-                    .keepalive()
-                    .map_err(|e| map_io_kind(&e))?,
+                entry.socket.keepalive().map_err(|e| map_io_kind(&e))?,
             )),
             OPT_LISTEN_BACKLOG_SIZE => Ok(u64::from(entry.backlog)),
             OPT_RECV_BUFFER_SIZE => entry
@@ -965,12 +933,7 @@ impl prim::Host for HostState {
         }
     }
 
-    fn net_tcp_setsockopt(
-        &mut self,
-        sock: u32,
-        opt: u32,
-        value: u64,
-    ) -> Result<(), HostError> {
+    fn net_tcp_setsockopt(&mut self, sock: u32, opt: u32, value: u64) -> Result<(), HostError> {
         let entry = tcp_entry_mut(self, sock)?;
         match opt {
             OPT_KEEPALIVE_ENABLED => entry
@@ -1062,29 +1025,19 @@ impl prim::Host for HostState {
         }
     }
 
-    fn net_udp_send_connected(
-        &mut self,
-        sock: u32,
-        bytes: Vec<u8>,
-    ) -> Result<u32, HostError> {
+    fn net_udp_send_connected(&mut self, sock: u32, bytes: Vec<u8>) -> Result<u32, HostError> {
         let entry = udp_entry_mut(self, sock)?;
         if !entry.connected {
             return Err(HostError::InvalidArgument);
         }
         match entry.socket.send(&bytes) {
             Ok(n) => Ok(u32::try_from(n).unwrap_or(u32::MAX)),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                Err(HostError::WouldBlock)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(HostError::WouldBlock),
             Err(e) => Err(map_io_kind(&e)),
         }
     }
 
-    fn net_udp_recv_connected(
-        &mut self,
-        sock: u32,
-        max_len: u32,
-    ) -> Result<Vec<u8>, HostError> {
+    fn net_udp_recv_connected(&mut self, sock: u32, max_len: u32) -> Result<Vec<u8>, HostError> {
         let entry = udp_entry_mut(self, sock)?;
         let mut buf = vec![std::mem::MaybeUninit::new(0u8); max_len as usize];
         match entry.socket.recv(&mut buf) {
@@ -1092,9 +1045,7 @@ impl prim::Host for HostState {
                 .iter()
                 .map(|b| unsafe { b.assume_init() })
                 .collect()),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                Err(HostError::WouldBlock)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(HostError::WouldBlock),
             Err(e) => Err(map_io_kind(&e)),
         }
     }
@@ -1116,12 +1067,7 @@ impl prim::Host for HostState {
         }
     }
 
-    fn net_udp_setsockopt(
-        &mut self,
-        sock: u32,
-        opt: u32,
-        value: u64,
-    ) -> Result<(), HostError> {
+    fn net_udp_setsockopt(&mut self, sock: u32, opt: u32, value: u64) -> Result<(), HostError> {
         let entry = udp_entry_mut(self, sock)?;
         match opt {
             OPT_RECV_BUFFER_SIZE => entry
@@ -1185,9 +1131,7 @@ impl prim::Host for HostState {
         let entry = udp_entry_mut(self, sock)?;
         match entry.socket.send_to(&bytes, &sockaddr) {
             Ok(n) => Ok(u32::try_from(n).unwrap_or(u32::MAX)),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                Err(HostError::WouldBlock)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(HostError::WouldBlock),
             Err(e) => Err(map_io_kind(&e)),
         }
     }
@@ -1211,9 +1155,7 @@ impl prim::Host for HostState {
                     .ok_or(HostError::InvalidArgument)?;
                 Ok((bytes, ep))
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                Err(HostError::WouldBlock)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(HostError::WouldBlock),
             Err(e) => Err(map_io_kind(&e)),
         }
     }
@@ -1241,13 +1183,12 @@ impl prim::Host for HostState {
 
 mod filesystem;
 mod sockets;
-pub use sockets::{
-    OPT_HOP_LIMIT, OPT_KEEPALIVE_COUNT, OPT_KEEPALIVE_ENABLED, OPT_KEEPALIVE_IDLE_NS,
-    OPT_KEEPALIVE_INTERVAL_NS, OPT_LISTEN_BACKLOG_SIZE, OPT_RECV_BUFFER_SIZE,
-    OPT_SEND_BUFFER_SIZE,
-};
 use filesystem::*;
 use sockets::*;
+pub use sockets::{
+    OPT_HOP_LIMIT, OPT_KEEPALIVE_COUNT, OPT_KEEPALIVE_ENABLED, OPT_KEEPALIVE_IDLE_NS,
+    OPT_KEEPALIVE_INTERVAL_NS, OPT_LISTEN_BACKLOG_SIZE, OPT_RECV_BUFFER_SIZE, OPT_SEND_BUFFER_SIZE,
+};
 
 // ---------------------------------------------------------------------
 // wasip2:host/primitives.net-wait — HostWithStore impl.
@@ -1280,8 +1221,7 @@ impl<T> prim::HostWithStore<T> for HostData {
         mut host: wasmtime::component::Access<'_, T, Self>,
         sock: u32,
         interest: u32,
-    ) -> wasmtime::Result<wasmtime::component::FutureReader<Result<u32, HostError>>>
-    {
+    ) -> wasmtime::Result<wasmtime::component::FutureReader<Result<u32, HostError>>> {
         // Extract the raw fd BEFORE the async block so the future
         // captures only a scalar. If the socket is closed between
         // now and the future running, the dup() below will fail
@@ -1289,19 +1229,16 @@ impl<T> prim::HostWithStore<T> for HostData {
         let raw_fd_result: Result<std::os::fd::RawFd, HostError> = {
             let state = host.get();
             match state.wasip2_fs.fds.get(&sock) {
-                Some(entry) => {
-                    raw_socket_fd(entry).ok_or(HostError::InvalidArgument)
-                }
+                Some(entry) => raw_socket_fd(entry).ok_or(HostError::InvalidArgument),
                 None => Err(HostError::InvalidArgument),
             }
         };
         let raw_fd = match raw_fd_result {
             Ok(fd) => fd,
             Err(e) => {
-                return wasmtime::component::FutureReader::new(
-                    &mut host,
-                    async move { wasmtime::error::Ok(Err(e)) },
-                );
+                return wasmtime::component::FutureReader::new(&mut host, async move {
+                    wasmtime::error::Ok(Err(e))
+                });
             }
         };
 
@@ -1328,10 +1265,9 @@ impl<T> prim::HostWithStore<T> for HostData {
         // for. Return immediately with a zero bitmask — matches the
         // "you asked for nothing, here's nothing" contract.
         let Some(tokio_interest) = tokio_interest else {
-            return wasmtime::component::FutureReader::new(
-                &mut host,
-                async move { wasmtime::error::Ok(Ok(0u32)) },
-            );
+            return wasmtime::component::FutureReader::new(&mut host, async move {
+                wasmtime::error::Ok(Ok(0u32))
+            });
         };
 
         wasmtime::component::FutureReader::new(&mut host, async move {
@@ -1360,9 +1296,7 @@ pub async fn net_wait_await(
     // Safety: we own dup_fd (returned by dup); AsyncFd takes ownership
     // and closes on drop, so the fd lifetime is bounded by the
     // AsyncFd's lifetime.
-    let owned_fd = unsafe {
-        <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(dup_fd)
-    };
+    let owned_fd = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(dup_fd) };
     let async_fd = tokio::io::unix::AsyncFd::with_interest(owned_fd, tokio_interest)
         .map_err(|e| map_io_kind(&e))?;
     let guard = async_fd
@@ -1391,8 +1325,7 @@ impl<T> prim::HostWithStore<T> for HostData {
         mut host: wasmtime::component::Access<'_, T, Self>,
         _sock: u32,
         _interest: u32,
-    ) -> wasmtime::Result<wasmtime::component::FutureReader<Result<u32, HostError>>>
-    {
+    ) -> wasmtime::Result<wasmtime::component::FutureReader<Result<u32, HostError>>> {
         wasmtime::component::FutureReader::new(&mut host, async {
             wasmtime::error::Ok(Err(HostError::Internal(
                 "net-wait: real impl requires tokio::io::unix::AsyncFd \

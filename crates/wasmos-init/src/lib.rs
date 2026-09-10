@@ -162,7 +162,10 @@ mod wire;
 pub use wire::decode_config;
 // Tests + `wizer_initialize` (wasm32+wizer) still reach for the wire
 // constants — keep them addressable at the crate root.
-#[cfg_attr(not(all(target_arch = "wasm32", feature = "wizer")), allow(unused_imports))]
+#[cfg_attr(
+    not(all(target_arch = "wasm32", feature = "wizer")),
+    allow(unused_imports)
+)]
 pub(crate) use wire::{CONFIG_MAGIC, CONFIG_VERSION};
 
 // ---------------------------------------------------------------------
@@ -488,9 +491,8 @@ pub extern "C" fn init(config_ptr: u32, config_len: u32) -> u32 {
     // Safety: the host promises `config_ptr..config_ptr+config_len` is
     // a valid readable region of guest linear memory. The bootstrap
     // floor requires the host to honor this before invoking `init`.
-    let bytes = unsafe {
-        core::slice::from_raw_parts(config_ptr as *const u8, config_len as usize)
-    };
+    let bytes =
+        unsafe { core::slice::from_raw_parts(config_ptr as *const u8, config_len as usize) };
 
     // Wizer-frozen fast path.
     if let Some(status) = post_boot::POST_BOOT.lookup(bytes) {
@@ -628,9 +630,7 @@ pub extern "C" fn wasmos_init_post_boot_hits() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasmos_capability::{
-        Provider, ProviderId, ProviderProvenance, RequirementClass,
-    };
+    use wasmos_capability::{Provider, ProviderId, ProviderProvenance, RequirementClass};
     use wasmos_machine::{BootstrapCapabilities, StaticProbeSource, WasmFeature};
 
     fn cap(id: &str) -> CapabilityId {
@@ -675,7 +675,10 @@ mod tests {
         let cfg = decode_config(&bytes).unwrap();
         let rt = cfg.runtime.expect("runtime");
         assert_eq!(rt.provider.as_deref(), Some("wasmtime"));
-        assert_eq!(rt.features_wanted, alloc::vec![String::from("simd"), String::from("threads")]);
+        assert_eq!(
+            rt.features_wanted,
+            alloc::vec![String::from("simd"), String::from("threads")]
+        );
         assert!(rt.allow_provisioning);
         assert_eq!(cfg.desired_system.len(), 2);
         assert_eq!(cfg.desired_system[0].capability.as_str(), "component-model");
@@ -743,13 +746,21 @@ mod tests {
         // Resolver folded the required binding into the resolved graph
         // and logged it via the planning stanza.
         assert_eq!(result.resolved.nodes.len(), 1);
-        assert_eq!(result.resolved.nodes[0].capability.as_str(), "component-model");
+        assert_eq!(
+            result.resolved.nodes[0].capability.as_str(),
+            "component-model"
+        );
         assert_eq!(
             result.resolved.nodes[0].provider.id.as_str(),
             "wasmtime-native-cm"
         );
         assert!(result.resolved.warnings.is_empty());
-        let messages: Vec<&str> = result.log.events().iter().map(|e| e.message.as_str()).collect();
+        let messages: Vec<&str> = result
+            .log
+            .events()
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect();
         assert!(messages.contains(&"WasmOS bootstrap entered"));
         assert!(messages.contains(&"state → RUNNING"));
         assert!(messages.contains(&"system running"));
@@ -776,7 +787,10 @@ mod tests {
         assert_eq!(err.cause, InitErrorCause::UnsatisfiedRequirement);
         assert_eq!(err.requirement.as_deref(), Some("component-model"));
         assert_eq!(err.subsystem.as_deref(), Some("component-model"));
-        assert_eq!(err.status_code(), InitErrorCause::UnsatisfiedRequirement.status_code());
+        assert_eq!(
+            err.status_code(),
+            InitErrorCause::UnsatisfiedRequirement.status_code()
+        );
     }
 
     // Gated for the same reason as the sibling `..._resolver_binds_...`
@@ -817,7 +831,10 @@ mod tests {
         assert_eq!(result.state, InitState::Running);
 
         assert_eq!(result.resolved.nodes.len(), 1);
-        assert_eq!(result.resolved.nodes[0].capability.as_str(), "component-model");
+        assert_eq!(
+            result.resolved.nodes[0].capability.as_str(),
+            "component-model"
+        );
 
         // Preferred cap surfaces on `warnings`.
         assert_eq!(result.resolved.warnings.len(), 1);
@@ -832,10 +849,13 @@ mod tests {
         assert_eq!(s.class, RequirementClass::Optional);
 
         // The bootstrap log echoes both non-fatal diagnostics.
-        let messages: Vec<&str> = result.log.events().iter().map(|e| e.message.as_str()).collect();
-        assert!(messages
+        let messages: Vec<&str> = result
+            .log
+            .events()
             .iter()
-            .any(|m| m.contains("preferred `telemetry`")));
+            .map(|e| e.message.as_str())
+            .collect();
+        assert!(messages.iter().any(|m| m.contains("preferred `telemetry`")));
         assert!(messages
             .iter()
             .any(|m| m.contains("skipped `scratch-cache`")));
@@ -847,7 +867,10 @@ mod tests {
         assert_eq!(InitErrorCause::ProbeFailure.status_code(), 2);
         assert_eq!(InitErrorCause::UnsatisfiedRequirement.status_code(), 3);
         assert_eq!(InitErrorCause::PolicyForbidden.status_code(), 4);
-        assert_eq!(InitErrorCause::ProviderInstantiationFailure.status_code(), 5);
+        assert_eq!(
+            InitErrorCause::ProviderInstantiationFailure.status_code(),
+            5
+        );
         assert_eq!(InitErrorCause::HandoffFailure.status_code(), 6);
         assert_eq!(InitErrorCause::Other.status_code(), 255);
     }
@@ -904,7 +927,12 @@ mod tests {
         assert!(result.cm_info.is_none());
 
         // The skip is logged so operator UX can surface it.
-        let msgs: Vec<&str> = result.log.events().iter().map(|e| e.message.as_str()).collect();
+        let msgs: Vec<&str> = result
+            .log
+            .events()
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect();
         assert!(
             msgs.iter().any(|m| m.contains("skipping selector")),
             "expected selector-skipped log line; got {msgs:?}"
@@ -919,7 +947,8 @@ mod tests {
     fn run_bootstrap_populates_cm_selection_when_provider_available() {
         let mut caps = BootstrapCapabilities::empty();
         caps.core_wasm_features.push(WasmFeature::CoreWasm);
-        caps.core_wasm_features.push(WasmFeature::NativeComponentModel);
+        caps.core_wasm_features
+            .push(WasmFeature::NativeComponentModel);
         let probe = StaticProbeSource::new(caps);
 
         let cfg = decode_config(&encode_config(&[(0x0200, b"component-model")])).unwrap();
@@ -934,15 +963,24 @@ mod tests {
         let result = run_bootstrap(cfg, &probe, "wasmtime-test", providers)
             .expect("boot with wasmtime-native must succeed");
         assert_eq!(result.state, InitState::Running);
-        assert!(result.cm_selection.is_some(), "cm_selection must be populated");
+        assert!(
+            result.cm_selection.is_some(),
+            "cm_selection must be populated"
+        );
         let info = result.cm_info.expect("cm_info must mirror cm_selection");
         assert_eq!(info.name, "wasmtime-native");
         assert_eq!(info.kind, wasmcm_runtime_api::ProviderKind::Native);
 
         // The selection lands in the log so operator UX sees it.
-        let msgs: Vec<&str> = result.log.events().iter().map(|e| e.message.as_str()).collect();
+        let msgs: Vec<&str> = result
+            .log
+            .events()
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect();
         assert!(
-            msgs.iter().any(|m| m.contains("selected provider = wasmtime-native")),
+            msgs.iter()
+                .any(|m| m.contains("selected provider = wasmtime-native")),
             "expected selection log line; got {msgs:?}"
         );
     }
@@ -977,7 +1015,10 @@ mod tests {
     // fails and the boot maps that onto `ProviderInstantiationFailure`
     // at `InitState::Instantiating` — the same slot the previous
     // `wasmos_cm_selector::run_bootstrap_with_cm` used.
-    #[cfg(all(feature = "cm-selector", not(any(feature = "wasmtime-core", feature = "wasmtime-native"))))]
+    #[cfg(all(
+        feature = "cm-selector",
+        not(any(feature = "wasmtime-core", feature = "wasmtime-native"))
+    ))]
     #[test]
     fn run_bootstrap_errors_at_instantiating_when_cm_requested_but_no_provider_compiled_in() {
         let mut caps = BootstrapCapabilities::empty();
@@ -1163,17 +1204,15 @@ mod tests {
             name: String::from("my-real-orchestrator"),
             accepted: false,
         };
-        let result = run_bootstrap_with_orchestrator(
-            cfg,
-            &probe,
-            "wasmtime-test",
-            providers,
-            &mut orch,
-        )
-        .expect("boot with real orchestrator must succeed");
+        let result =
+            run_bootstrap_with_orchestrator(cfg, &probe, "wasmtime-test", providers, &mut orch)
+                .expect("boot with real orchestrator must succeed");
         assert!(orch.accepted);
         assert_eq!(
-            result.handoff_report.expect("report populated").orchestrator_name,
+            result
+                .handoff_report
+                .expect("report populated")
+                .orchestrator_name,
             "my-real-orchestrator",
         );
     }
@@ -1213,20 +1252,18 @@ mod tests {
         let providers = seed_provider_registry();
 
         let mut orch = RejectingOrchestrator;
-        let err = run_bootstrap_with_orchestrator(
-            cfg,
-            &probe,
-            "wasmtime-test",
-            providers,
-            &mut orch,
-        )
-        .expect_err("rejecting orchestrator must abort");
+        let err =
+            run_bootstrap_with_orchestrator(cfg, &probe, "wasmtime-test", providers, &mut orch)
+                .expect_err("rejecting orchestrator must abort");
 
         assert_eq!(err.phase, InitState::Handoff);
         assert_eq!(err.cause, InitErrorCause::HandoffFailure);
         assert_eq!(err.subsystem.as_deref(), Some("control-plane.orchestrator"));
         assert!(err.explanation.contains("policy denies"));
-        assert_eq!(err.status_code(), InitErrorCause::HandoffFailure.status_code());
+        assert_eq!(
+            err.status_code(),
+            InitErrorCause::HandoffFailure.status_code()
+        );
     }
 
     #[cfg(all(feature = "handoff", feature = "wasmtime-native"))]
@@ -1265,7 +1302,8 @@ mod tests {
 
         let mut caps = BootstrapCapabilities::empty();
         caps.core_wasm_features.push(WasmFeature::CoreWasm);
-        caps.core_wasm_features.push(WasmFeature::NativeComponentModel);
+        caps.core_wasm_features
+            .push(WasmFeature::NativeComponentModel);
         let probe = StaticProbeSource::new(caps);
 
         let cfg = decode_config(&encode_config(&[(0x0200, b"component-model")])).unwrap();
@@ -1280,14 +1318,9 @@ mod tests {
             captured_name: None,
             captured_kind: None,
         };
-        let result = run_bootstrap_with_orchestrator(
-            cfg,
-            &probe,
-            "wasmtime-test",
-            providers,
-            &mut orch,
-        )
-        .expect("both features + native provider must succeed");
+        let result =
+            run_bootstrap_with_orchestrator(cfg, &probe, "wasmtime-test", providers, &mut orch)
+                .expect("both features + native provider must succeed");
 
         assert_eq!(orch.captured_name.as_deref(), Some("wasmtime-native"));
         assert_eq!(

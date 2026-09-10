@@ -14,5 +14,5 @@
 
 pub use wasmos_sql::{
     engine_for_schema, is_call_statement, parse_call, parse_call_args, Engine, QueryResult,
-    SqlExtensionLifecycle, SqlError, SqlService,
+    SqlError, SqlExtensionLifecycle, SqlService,
 };

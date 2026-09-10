@@ -183,9 +183,7 @@ pub fn tpm_providers_from(details: &TpmDetails) -> Vec<Provider> {
         // resolver rank a TPM+RNG boot above a TPM-only boot without
         // rejecting either.
         if primary.as_str() == caps::SIGN {
-            p = p.with_optional_requires(
-                CapabilityId::new(caps::RANDOM).expect("static cap id"),
-            );
+            p = p.with_optional_requires(CapabilityId::new(caps::RANDOM).expect("static cap id"));
         }
         out.push(p);
     }
@@ -255,8 +253,8 @@ pub fn pkcs11_providers_from(details: &Pkcs11Details) -> Vec<Provider> {
         // than any URI bytes, so it always satisfies `ProviderId::new`'s
         // grammar (which forbids whitespace, empties, etc.) regardless
         // of what the URI carries.
-        let id = ProviderId::new(format!("fc-pkcs11-key-{n}"))
-            .expect("bounded numeric provider id");
+        let id =
+            ProviderId::new(format!("fc-pkcs11-key-{n}")).expect("bounded numeric provider id");
         let trust = ProviderTrust::only(TrustProperty::HardwareBacked)
             .with(TrustProperty::NonExtractableKey)
             .with(TrustProperty::Persistent);
@@ -286,22 +284,15 @@ pub fn pkcs11_providers_from(details: &Pkcs11Details) -> Vec<Provider> {
             sign = sign.with_configuration(config_keys::PKCS11_MODULE_URL, url);
         }
         if let Some(slot) = details.slot_index {
-            sign = sign.with_configuration(
-                config_keys::PKCS11_SLOT_INDEX,
-                format!("{slot}"),
-            );
+            sign = sign.with_configuration(config_keys::PKCS11_SLOT_INDEX, format!("{slot}"));
         }
         if let Some(c) = pub_ct {
-            sign = sign.with_configuration(
-                config_keys::PKCS11_OBJECT_COUNT_PUBLIC_KEY,
-                format!("{c}"),
-            );
+            sign = sign
+                .with_configuration(config_keys::PKCS11_OBJECT_COUNT_PUBLIC_KEY, format!("{c}"));
         }
         if let Some(c) = cert_ct {
-            sign = sign.with_configuration(
-                config_keys::PKCS11_OBJECT_COUNT_CERTIFICATE,
-                format!("{c}"),
-            );
+            sign = sign
+                .with_configuration(config_keys::PKCS11_OBJECT_COUNT_CERTIFICATE, format!("{c}"));
         }
         out.push(sign);
     }
@@ -350,22 +341,13 @@ fn pkcs11_aggregate_rows(details: &Pkcs11Details) -> Vec<Provider> {
             p = p.with_configuration(config_keys::PKCS11_MODULE_URL, url);
         }
         if let Some(slot) = slot_index {
-            p = p.with_configuration(
-                config_keys::PKCS11_SLOT_INDEX,
-                format!("{slot}"),
-            );
+            p = p.with_configuration(config_keys::PKCS11_SLOT_INDEX, format!("{slot}"));
         }
         if let Some(c) = pub_ct {
-            p = p.with_configuration(
-                config_keys::PKCS11_OBJECT_COUNT_PUBLIC_KEY,
-                format!("{c}"),
-            );
+            p = p.with_configuration(config_keys::PKCS11_OBJECT_COUNT_PUBLIC_KEY, format!("{c}"));
         }
         if let Some(c) = cert_ct {
-            p = p.with_configuration(
-                config_keys::PKCS11_OBJECT_COUNT_CERTIFICATE,
-                format!("{c}"),
-            );
+            p = p.with_configuration(config_keys::PKCS11_OBJECT_COUNT_CERTIFICATE, format!("{c}"));
         }
         for e in extras {
             p = p.with_provides(CapabilityId::new(*e).expect("static cap id"));

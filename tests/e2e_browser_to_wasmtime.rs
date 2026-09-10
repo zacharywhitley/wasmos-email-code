@@ -63,13 +63,12 @@ use uuid::Uuid;
 
 use wasm_continuity::{
     CapabilityRequirement as WcCapabilityRequirement,
-    CompatibilityRequirement as WcCompatibilityRequirement,
-    ComponentDigest as WcComponentDigest, ComponentIdentity as WcComponentIdentity,
-    ContinuityEnvelope as WcContinuityEnvelope, Disposition as WcDisposition,
-    EffectState as WcEffectState, EffectStatus as WcEffectStatus, EnvelopeBody as WcEnvelopeBody,
-    Generation as WcGeneration, Integrity as WcIntegrity, LogicalEncoding as WcLogicalEncoding,
-    LogicalState as WcLogicalState, ReplayPolicy as WcReplayPolicy,
-    ResourceState as WcResourceState, WorkloadId as WcWorkloadId,
+    CompatibilityRequirement as WcCompatibilityRequirement, ComponentDigest as WcComponentDigest,
+    ComponentIdentity as WcComponentIdentity, ContinuityEnvelope as WcContinuityEnvelope,
+    Disposition as WcDisposition, EffectState as WcEffectState, EffectStatus as WcEffectStatus,
+    EnvelopeBody as WcEnvelopeBody, Generation as WcGeneration, Integrity as WcIntegrity,
+    LogicalEncoding as WcLogicalEncoding, LogicalState as WcLogicalState,
+    ReplayPolicy as WcReplayPolicy, ResourceState as WcResourceState, WorkloadId as WcWorkloadId,
 };
 use wasm_continuity_transport_http::{HandoffAck, HttpServer};
 
@@ -157,8 +156,7 @@ fn resolve_guest_wasm() -> PathBuf {
                 .join("wasm32-unknown-unknown/wasm-release/guest_continuity_counter.wasm"),
         );
         candidates.push(
-            PathBuf::from(t)
-                .join("wasm32-unknown-unknown/release/guest_continuity_counter.wasm"),
+            PathBuf::from(t).join("wasm32-unknown-unknown/release/guest_continuity_counter.wasm"),
         );
     }
     candidates.push(
@@ -330,7 +328,11 @@ fn wc_envelope_body_to_wit(b: &WcEnvelopeBody) -> counter_types::EnvelopeBody {
         component: wc_component_identity_to_wit(&b.component),
         graph_id: b.graph_id.clone(),
         logical_state: wc_logical_state_to_wit(&b.logical_state),
-        resource_state: b.resource_state.iter().map(wc_resource_state_to_wit).collect(),
+        resource_state: b
+            .resource_state
+            .iter()
+            .map(wc_resource_state_to_wit)
+            .collect(),
         effect_state: b.effect_state.iter().map(wc_effect_state_to_wit).collect(),
         capability_requirements: b
             .capability_requirements
@@ -357,8 +359,7 @@ fn wc_envelope_to_wit(e: &WcContinuityEnvelope) -> counter_types::ContinuityEnve
 // ---------------------------------------------------------------------------
 
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/e2e-browser-to-wasmtime")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/e2e-browser-to-wasmtime")
 }
 
 fn ensure_node_modules_installed(fixture: &Path) {
@@ -372,7 +373,10 @@ fn ensure_node_modules_installed(fixture: &Path) {
             .join("wasmos-host-js")
             .join("package.json"),
         node_modules.join("esbuild").join("package.json"),
-        node_modules.join("@playwright").join("test").join("package.json"),
+        node_modules
+            .join("@playwright")
+            .join("test")
+            .join("package.json"),
     ];
     if sentinels.iter().all(|p| p.exists()) {
         return;
@@ -537,7 +541,9 @@ fn spawn_static_server(roots: StaticServerRoots) -> (SocketAddr, tokio::runtime:
 /// (`*` origin + all methods + all headers) is fine here because the
 /// server only ever runs on 127.0.0.1 during a single test — production
 /// deployment would tighten these to the site origin.
-fn with_common_headers(mut builder: hyper::http::response::Builder) -> hyper::http::response::Builder {
+fn with_common_headers(
+    mut builder: hyper::http::response::Builder,
+) -> hyper::http::response::Builder {
     builder = builder
         .header("access-control-allow-origin", "*")
         .header("access-control-allow-methods", "GET, POST, OPTIONS")
@@ -633,13 +639,9 @@ async fn proxy_to_handoff(
     let body_bytes = match req.into_body().collect().await {
         Ok(c) => c.to_bytes(),
         Err(e) => {
-            return with_common_headers(
-                HyperResp::builder().status(StatusCode::BAD_REQUEST),
-            )
-            .body(Full::new(Bytes::from(format!(
-                "read request body: {e}"
-            ))))
-            .expect("build 400 response");
+            return with_common_headers(HyperResp::builder().status(StatusCode::BAD_REQUEST))
+                .body(Full::new(Bytes::from(format!("read request body: {e}"))))
+                .expect("build 400 response");
         }
     };
 
@@ -659,13 +661,9 @@ async fn proxy_to_handoff(
     let mut stream = match TcpStream::connect(handoff_addr).await {
         Ok(s) => s,
         Err(e) => {
-            return with_common_headers(
-                HyperResp::builder().status(StatusCode::BAD_GATEWAY),
-            )
-            .body(Full::new(Bytes::from(format!(
-                "connect handoff: {e}"
-            ))))
-            .expect("build 502 response");
+            return with_common_headers(HyperResp::builder().status(StatusCode::BAD_GATEWAY))
+                .body(Full::new(Bytes::from(format!("connect handoff: {e}"))))
+                .expect("build 502 response");
         }
     };
     if let Err(e) = stream.write_all(request.as_bytes()).await {
@@ -688,10 +686,7 @@ async fn proxy_to_handoff(
     }
 
     // Split status line + headers from body at the first \r\n\r\n.
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|i| i + 4);
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4);
     let (status_code, resp_body) = match split {
         Some(header_end) => {
             let header_bytes = &raw[..header_end];
@@ -803,7 +798,10 @@ fn cross_runtime_handoff_browser_to_wasmtime() {
         .arg("playwright")
         .arg("test")
         .arg("--reporter=list")
-        .env("BROWSER_HANDOFF_STATIC_PORT", static_addr.port().to_string())
+        .env(
+            "BROWSER_HANDOFF_STATIC_PORT",
+            static_addr.port().to_string(),
+        )
         .env("BROWSER_HANDOFF_URL", &browser_visible_handoff_url)
         .env("BROWSER_HANDOFF_EXPECTED", expected_value.to_string())
         .current_dir(&fixture)

@@ -48,10 +48,7 @@ fn emit_libvips_link_search() {
     // guess where they live.
     #[cfg(target_os = "macos")]
     {
-        for path in &[
-            "/opt/homebrew/lib",
-            "/usr/local/lib",
-        ] {
+        for path in &["/opt/homebrew/lib", "/usr/local/lib"] {
             if std::path::Path::new(path).exists() {
                 println!("cargo:rustc-link-search=native={path}");
             }

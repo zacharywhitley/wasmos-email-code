@@ -32,9 +32,7 @@ fn fixture_wasm_path() -> PathBuf {
     // tree. We check both `debug/` and `release/` — a CI job
     // that builds `--release` should still see its artifact
     // picked up here.
-    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..");
+    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     for profile in ["debug", "release"] {
         let p = workspace_root
             .join("target")

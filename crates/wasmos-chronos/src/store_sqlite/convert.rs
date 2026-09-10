@@ -36,13 +36,10 @@ pub(super) fn opt_dt_to_ns(dt: Option<Datetime>) -> Option<i64> {
 // ---------------------------------------------------------------------
 
 pub(super) fn to_blob<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, SchedulerError> {
-    serde_json::to_vec(value)
-        .map_err(|e| SchedulerError::InternalError(format!("serialize: {e}")))
+    serde_json::to_vec(value).map_err(|e| SchedulerError::InternalError(format!("serialize: {e}")))
 }
 
-pub(super) fn from_blob<T: serde::de::DeserializeOwned>(
-    bytes: &[u8],
-) -> Result<T, SchedulerError> {
+pub(super) fn from_blob<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, SchedulerError> {
     serde_json::from_slice(bytes)
         .map_err(|e| SchedulerError::InternalError(format!("deserialize: {e}")))
 }

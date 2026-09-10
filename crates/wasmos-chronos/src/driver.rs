@@ -196,11 +196,7 @@ impl ChronosDriver {
     /// implementation calls [`tokio::runtime::Handle::current`] to
     /// spawn on the ambient runtime.
     #[must_use]
-    pub fn spawn(
-        planner: Arc<Planner>,
-        dispatcher: Arc<Dispatcher>,
-        config: DriverConfig,
-    ) -> Self {
+    pub fn spawn(planner: Arc<Planner>, dispatcher: Arc<Dispatcher>, config: DriverConfig) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let metrics = Arc::new(MetricsInner::default());
         let planner_for_task = Arc::clone(&planner);
@@ -391,8 +387,7 @@ mod tests {
     fn build_driver_pair() -> (Arc<Planner>, Arc<Dispatcher>) {
         let store: Arc<dyn ChronosStore> = Arc::new(InMemoryStore::new());
         let clock: Arc<dyn Clock> = Arc::new(VirtualClock::new());
-        let procedure_dispatcher: Arc<dyn ProcedureDispatcher> =
-            Arc::new(NoopDispatcher);
+        let procedure_dispatcher: Arc<dyn ProcedureDispatcher> = Arc::new(NoopDispatcher);
         let planner = Arc::new(Planner::with_default_config(
             Arc::clone(&store),
             Arc::clone(&clock),
@@ -462,11 +457,7 @@ mod tests {
             },
         );
 
-        let outcome = tokio::time::timeout(
-            Duration::from_millis(500),
-            driver.shutdown(),
-        )
-        .await;
+        let outcome = tokio::time::timeout(Duration::from_millis(500), driver.shutdown()).await;
         assert!(outcome.is_ok(), "shutdown did not complete within 500ms");
         outcome.unwrap().expect("shutdown returned err");
     }
@@ -497,7 +488,11 @@ mod tests {
 
         let m = driver.metrics();
         assert_eq!(m.planner_ticks, 1, "planner_ticks={}", m.planner_ticks);
-        assert_eq!(m.dispatcher_ticks, 1, "dispatcher_ticks={}", m.dispatcher_ticks);
+        assert_eq!(
+            m.dispatcher_ticks, 1,
+            "dispatcher_ticks={}",
+            m.dispatcher_ticks
+        );
 
         driver.shutdown().await.expect("shutdown");
     }

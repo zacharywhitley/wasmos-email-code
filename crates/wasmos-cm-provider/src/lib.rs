@@ -114,12 +114,8 @@ pub const WASMCM_RUNTIME_GUEST_VERSION: &str = "0.0.1";
 ///   refuse engines with the feature disabled.
 ///
 /// Order is stable; the resolver may hash the list for its rank pass.
-pub const WASMCM_RUNTIME_GUEST_REQUIRES: &[&str] = &[
-    "core-wasm",
-    "reference-types",
-    "bulk-memory",
-    "multi-value",
-];
+pub const WASMCM_RUNTIME_GUEST_REQUIRES: &[&str] =
+    &["core-wasm", "reference-types", "bulk-memory", "multi-value"];
 
 // ---------------------------------------------------------------------
 // Factory: WasmCM synthesized provider
@@ -370,7 +366,11 @@ mod tests {
         reg.register(native_cm_component_model_provider("wasmtime"));
 
         let cm = reg.providers_for(&cap(COMPONENT_MODEL));
-        assert_eq!(cm.len(), 2, "both providers registered under component-model");
+        assert_eq!(
+            cm.len(),
+            2,
+            "both providers registered under component-model"
+        );
 
         // Insertion order preserved — WasmCM first, native second.
         assert_eq!(cm[0].id.as_str(), WASMCM_PROVIDER_ID);

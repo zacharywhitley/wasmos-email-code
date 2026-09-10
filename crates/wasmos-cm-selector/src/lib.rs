@@ -94,9 +94,9 @@ use alloc::string::String;
 use wasmos_capability::ProviderRegistry;
 #[cfg(feature = "compat-shim")]
 use wasmos_init::{run_bootstrap, BootResult, InitConfig, InitError};
-use wasmos_machine::{BootstrapCapabilities, MachineGraph};
 #[cfg(feature = "compat-shim")]
 use wasmos_machine::ProbeSource;
+use wasmos_machine::{BootstrapCapabilities, MachineGraph};
 
 // Re-exports so downstream consumers pick everything up from one
 // crate. `wasmos-inspect` and operator UX code never has to know
@@ -269,8 +269,8 @@ pub fn run_bootstrap_with_cm<S: ProbeSource>(
             // Effective mode: explicit override wins; otherwise use
             // the same machine-derived default `run_bootstrap`
             // applied on the first pass.
-            let effective_mode = mode
-                .unwrap_or_else(|| select_from_machine_default(&boot.machine).mode);
+            let effective_mode =
+                mode.unwrap_or_else(|| select_from_machine_default(&boot.machine).mode);
             let mut config = SelectionConfig::new(effective_mode);
             if let Some(name) = prefer {
                 config = config.with_preference(name);
@@ -278,16 +278,16 @@ pub fn run_bootstrap_with_cm<S: ProbeSource>(
             match select(config) {
                 Ok(sel) => {
                     let info = describe_selection(&sel);
-                    boot.log.info(
-                        "component-model",
-                        render_selection_log_line(&info).as_str(),
-                    );
+                    boot.log
+                        .info("component-model", render_selection_log_line(&info).as_str());
                     boot.cm_info = Some(info);
                     boot.cm_selection = Some(sel);
                 }
                 Err(err) => {
-                    boot.log
-                        .error("component-model", format!("selector failed: {err}").as_str());
+                    boot.log.error(
+                        "component-model",
+                        format!("selector failed: {err}").as_str(),
+                    );
                     return Err(map_selection_error(err));
                 }
             }
@@ -309,7 +309,10 @@ pub fn run_bootstrap_with_cm<S: ProbeSource>(
 // by wasmcm-selector to keep default-features builds warning-free).
 // This shim mirrors that gating so the mode-override re-selection
 // above type-checks in every combination.
-#[cfg(all(feature = "compat-shim", any(feature = "wasmtime-core", feature = "wasmtime-native")))]
+#[cfg(all(
+    feature = "compat-shim",
+    any(feature = "wasmtime-core", feature = "wasmtime-native")
+))]
 fn describe_selection(sel: &SelectionResult) -> ProviderInfo {
     sel.describe()
 }
@@ -543,8 +546,7 @@ mod tests {
             .expect_err("no providers registered — selection must fail");
         // Portable with no providers is `NoProviderRegistered`.
         match err {
-            SelectionError::NoProviderRegistered
-            | SelectionError::NoProviderForMode { .. } => {}
+            SelectionError::NoProviderRegistered | SelectionError::NoProviderForMode { .. } => {}
             other => panic!("unexpected error variant: {other:?}"),
         }
     }

@@ -37,7 +37,9 @@ pub struct SharedMemoryImports {
 impl SharedMemoryImports {
     /// Construct an empty set.
     pub fn new() -> Self {
-        Self { memories: BTreeMap::new() }
+        Self {
+            memories: BTreeMap::new(),
+        }
     }
 
     /// Register a shared-memory handle for a `(module, name)` pair.

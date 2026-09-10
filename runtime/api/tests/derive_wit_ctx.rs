@@ -52,25 +52,36 @@ impl HostCallCtxImpl for StubCtx {
         rep: u32,
     ) -> RuntimeResult<Value> {
         let mut s = self.shared.inner.lock().unwrap();
-        s.creations.push((interface.to_string(), resource_name.to_string(), rep));
+        s.creations
+            .push((interface.to_string(), resource_name.to_string(), rep));
         let handle_id = s.next_handle;
         s.next_handle += 1;
         let store_id = 0xCAFEu64;
         s.reps.insert((store_id, handle_id), rep);
-        Ok(Value::Resource { store_id, handle_id })
+        Ok(Value::Resource {
+            store_id,
+            handle_id,
+        })
     }
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
-        let Value::Resource { store_id, handle_id } = value else {
+        let Value::Resource {
+            store_id,
+            handle_id,
+        } = value
+        else {
             return Err(RuntimeError::msg(format!(
                 "stub resource_rep: expected Value::Resource, got {value:?}"
             )));
         };
         let s = self.shared.inner.lock().unwrap();
-        s.reps.get(&(*store_id, *handle_id)).copied().ok_or_else(|| {
-            RuntimeError::msg(format!(
-                "stub resource_rep: no rep for (store_id={store_id}, handle_id={handle_id})"
-            ))
-        })
+        s.reps
+            .get(&(*store_id, *handle_id))
+            .copied()
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "stub resource_rep: no rep for (store_id={store_id}, handle_id={handle_id})"
+                ))
+            })
     }
 }
 
@@ -78,7 +89,9 @@ fn shared_state() -> SharedStubCtxState {
     SharedStubCtxState::default()
 }
 fn ctx_of(shared: &SharedStubCtxState) -> HostCallContext<'static> {
-    let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx { shared: shared.clone() }));
+    let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx {
+        shared: shared.clone(),
+    }));
     HostCallContext::new(boxed)
 }
 
@@ -102,7 +115,10 @@ struct PureRecord {
 
 #[test]
 fn wit_ctx_record_pure_value_round_trips() {
-    let r = PureRecord { a: 42, b: "hi".into() };
+    let r = PureRecord {
+        a: 42,
+        b: "hi".into(),
+    };
     let shared = shared_state();
     let mut ctx = ctx_of(&shared);
     let wire = r.to_value_ctx(&mut ctx).expect("to_value_ctx");
@@ -140,7 +156,10 @@ struct RecordWithResource {
 
 #[test]
 fn wit_ctx_record_with_resource_field_round_trips_via_ctx() {
-    let r = RecordWithResource { tag: 7, handle: Resource::<Handle>::from_raw(1234, true) };
+    let r = RecordWithResource {
+        tag: 7,
+        handle: Resource::<Handle>::from_raw(1234, true),
+    };
     let shared = shared_state();
     let mut ctx = ctx_of(&shared);
     let wire = r.to_value_ctx(&mut ctx).expect("to_value_ctx");
@@ -160,7 +179,10 @@ fn wit_ctx_record_with_resource_field_round_trips_via_ctx() {
     // the right (interface, name, rep).
     let creations = shared.inner.lock().unwrap().creations.clone();
     assert_eq!(creations.len(), 1);
-    assert_eq!(creations[0], ("test:wit-ctx/api".to_string(), "handle".to_string(), 1234));
+    assert_eq!(
+        creations[0],
+        ("test:wit-ctx/api".to_string(), "handle".to_string(), 1234)
+    );
 
     // Lift back → rep survives.
     let back = RecordWithResource::from_value_ctx(wire, &mut ctx).unwrap();
@@ -191,7 +213,10 @@ fn wit_ctx_variant_unit_case_round_trips() {
             payload: None,
         }
     );
-    assert_eq!(PureVariant::from_value_ctx(wire, &mut ctx).unwrap(), PureVariant::Nothing);
+    assert_eq!(
+        PureVariant::from_value_ctx(wire, &mut ctx).unwrap(),
+        PureVariant::Nothing
+    );
 }
 
 #[test]
@@ -215,12 +240,18 @@ fn wit_ctx_variant_single_payload_case_round_trips() {
 
 #[test]
 fn wit_ctx_variant_named_field_case_round_trips() {
-    let v = PureVariant::Fields { a: 7, b: "x".into() };
+    let v = PureVariant::Fields {
+        a: 7,
+        b: "x".into(),
+    };
     let shared = shared_state();
     let mut ctx = ctx_of(&shared);
     let wire = v.to_value_ctx(&mut ctx).unwrap();
     match &wire {
-        Value::Variant { discriminant, payload: Some(boxed) } => {
+        Value::Variant {
+            discriminant,
+            payload: Some(boxed),
+        } => {
             assert_eq!(discriminant, "fields");
             match boxed.as_ref() {
                 Value::Record(pairs) => assert_eq!(pairs.len(), 2),
@@ -231,7 +262,10 @@ fn wit_ctx_variant_named_field_case_round_trips() {
     }
     assert_eq!(
         PureVariant::from_value_ctx(wire, &mut ctx).unwrap(),
-        PureVariant::Fields { a: 7, b: "x".into() },
+        PureVariant::Fields {
+            a: 7,
+            b: "x".into()
+        },
     );
 }
 
@@ -253,7 +287,10 @@ fn wit_ctx_variant_with_resource_payload_round_trips() {
     let mut ctx = ctx_of(&shared);
     let wire = v.to_value_ctx(&mut ctx).unwrap();
     match &wire {
-        Value::Variant { discriminant, payload: Some(boxed) } => {
+        Value::Variant {
+            discriminant,
+            payload: Some(boxed),
+        } => {
             assert_eq!(discriminant, "handle");
             assert!(matches!(boxed.as_ref(), Value::Resource { .. }));
         }

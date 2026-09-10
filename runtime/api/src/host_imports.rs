@@ -405,7 +405,9 @@ pub struct HostImports {
 impl HostImports {
     /// Construct an empty set.
     pub fn new() -> Self {
-        Self { interfaces: BTreeMap::new() }
+        Self {
+            interfaces: BTreeMap::new(),
+        }
     }
 
     /// Register a callback for a WIT interface. Every method the
@@ -429,11 +431,7 @@ impl HostImports {
     ///
     /// Same silent-override semantics as [`Self::register`] on
     /// duplicate interface registration.
-    pub fn register_sync<S: SyncHostCall>(
-        mut self,
-        iface: impl Into<String>,
-        handler: S,
-    ) -> Self {
+    pub fn register_sync<S: SyncHostCall>(mut self, iface: impl Into<String>, handler: S) -> Self {
         self.interfaces.insert(
             iface.into(),
             Arc::new(SyncHostCallAdapter::new(handler)) as Arc<dyn HostCall>,
@@ -526,8 +524,7 @@ use std::pin::Pin;
 /// Future returned by a method handler registered on
 /// [`HostCallBuilder`]. `Send` because wasmtime's async host-call
 /// surface requires the returned future to be Send.
-pub type MethodFuture<'a> =
-    Pin<Box<dyn Future<Output = RuntimeResult<Vec<Value>>> + Send + 'a>>;
+pub type MethodFuture<'a> = Pin<Box<dyn Future<Output = RuntimeResult<Vec<Value>>> + Send + 'a>>;
 
 /// A single method's dispatch handler. Consumers usually register
 /// closures; a blanket impl below covers that shape.
@@ -638,11 +635,7 @@ impl HostCallBuilder {
     /// Typed methods dispatch BEFORE untyped [`Self::method`]
     /// registrations for the same name. Same silent-override
     /// contract as the sync builder.
-    pub fn method_typed<H, Args, Ret>(
-        mut self,
-        name: impl Into<String>,
-        handler: H,
-    ) -> Self
+    pub fn method_typed<H, Args, Ret>(mut self, name: impl Into<String>, handler: H) -> Self
     where
         H: TypedMethodHandler<Args, Ret>,
         Args: TypedHostArgs,
@@ -962,11 +955,7 @@ impl SyncHostCallBuilder {
     /// Ergonomic gain today; a follow-up slice can teach adapters
     /// (v48 async_bridge / sync_bridge) to route directly to a
     /// typed handler without a `Vec<Value>` build.
-    pub fn method_typed<H, Args, Ret>(
-        mut self,
-        name: impl Into<String>,
-        handler: H,
-    ) -> Self
+    pub fn method_typed<H, Args, Ret>(mut self, name: impl Into<String>, handler: H) -> Self
     where
         H: SyncTypedMethodHandler<Args, Ret>,
         Args: TypedHostArgs,
@@ -1138,10 +1127,7 @@ pub trait SyncTypedMethodHandler<Args, Ret>: Send + Sync + 'static {
 
 impl<F, Args, Ret> SyncTypedMethodHandler<Args, Ret> for F
 where
-    F: Fn(&mut HostCallContext<'_>, Args) -> RuntimeResult<Ret>
-        + Send
-        + Sync
-        + 'static,
+    F: Fn(&mut HostCallContext<'_>, Args) -> RuntimeResult<Ret> + Send + Sync + 'static,
     Args: TypedHostArgs,
     Ret: TypedHostRet,
 {
@@ -1180,7 +1166,8 @@ impl SyncTypedMethodEntry {
 
 impl std::fmt::Debug for SyncTypedMethodEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SyncTypedMethodEntry").finish_non_exhaustive()
+        f.debug_struct("SyncTypedMethodEntry")
+            .finish_non_exhaustive()
     }
 }
 
@@ -1358,9 +1345,7 @@ where
         }
         match vals.pop().unwrap() {
             Value::Option(None) => Ok(None),
-            Value::Option(Some(inner)) => {
-                Ok(Some(T::from_values(vec![*inner])?))
-            }
+            Value::Option(Some(inner)) => Ok(Some(T::from_values(vec![*inner])?)),
             other => Err(crate::RuntimeError::msg(format!(
                 "expected [Value::Option], got {other:?}"
             ))),
@@ -1450,9 +1435,8 @@ typed_host_tuple_impl!(A 0, B 1, C 2, D 3, E 4, F 5);
 /// The Future type returned by a [`TypedMethodHandler::call`].
 /// Sibling of [`MethodFuture`] but the output is a typed `Ret`
 /// rather than `Vec<Value>`.
-pub type TypedMethodFuture<'a, Ret> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = RuntimeResult<Ret>> + Send + 'a>,
->;
+pub type TypedMethodFuture<'a, Ret> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = RuntimeResult<Ret>> + Send + 'a>>;
 
 /// Async sibling of [`SyncTypedMethodHandler`]. Dispatch returns
 /// a boxed future because Rust's async-in-trait + closure blanket
@@ -1546,16 +1530,16 @@ impl AsyncTypedMethodEntry {
         &'a self,
         ctx: &'a mut HostCallContext<'_>,
         args: Vec<Value>,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = RuntimeResult<Vec<Value>>> + Send + 'a>,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RuntimeResult<Vec<Value>>> + Send + 'a>>
+    {
         (self.invoke)(&*self.handler, ctx, args)
     }
 }
 
 impl std::fmt::Debug for AsyncTypedMethodEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AsyncTypedMethodEntry").finish_non_exhaustive()
+        f.debug_struct("AsyncTypedMethodEntry")
+            .finish_non_exhaustive()
     }
 }
 
@@ -1589,7 +1573,10 @@ mod builder_tests {
     #[tokio::test]
     async fn builder_dispatches_registered_method() {
         let host_call = HostCallBuilder::new()
-            .method("echo", crate::method_handler!(|_ctx, args| async move { Ok(args) }))
+            .method(
+                "echo",
+                crate::method_handler!(|_ctx, args| async move { Ok(args) }),
+            )
             .method(
                 "count",
                 crate::method_handler!(|_ctx, args| async move {
@@ -1756,15 +1743,11 @@ mod sync_builder_tests {
         let host_call = SyncHostCallBuilder::new()
             .method(
                 "dup",
-                crate::sync_method_handler!(|_ctx, _args| Ok(vec![Value::String(
-                    "first".into()
-                )])),
+                crate::sync_method_handler!(|_ctx, _args| Ok(vec![Value::String("first".into())])),
             )
             .method(
                 "dup",
-                crate::sync_method_handler!(|_ctx, _args| Ok(vec![Value::String(
-                    "second".into()
-                )])),
+                crate::sync_method_handler!(|_ctx, _args| Ok(vec![Value::String("second".into())])),
             )
             .build();
 
@@ -1809,9 +1792,7 @@ mod sync_builder_tests {
         };
         let imports = HostImports::new().register_sync("test:sync/backend", backend);
 
-        let handler = imports
-            .get("test:sync/backend")
-            .expect("iface registered");
+        let handler = imports.get("test:sync/backend").expect("iface registered");
         let mut stub = StubCtx;
         let mut ctx = HostCallContext::new(&mut stub);
 

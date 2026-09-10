@@ -113,10 +113,7 @@ impl std::fmt::Debug for KvStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Match the sibling `InMemoryStore` Debug shape: report the
         // job count without dumping every record.
-        let cached = self
-            .cache
-            .lock()
-            .map_or(usize::MAX, |g| g.len());
+        let cached = self.cache.lock().map_or(usize::MAX, |g| g.len());
         f.debug_struct("KvStore")
             .field("namespace", &KV_NAMESPACE)
             .field("cached_jobs", &cached)
@@ -149,9 +146,7 @@ impl KvStore {
             let id = match Uuid::parse_str(id_str) {
                 Ok(id) => id,
                 Err(e) => {
-                    log::warn!(
-                        "scheduler.KvStore: dropping bad UUID in index ({id_str}): {e}"
-                    );
+                    log::warn!("scheduler.KvStore: dropping bad UUID in index ({id_str}): {e}");
                     continue;
                 }
             };
@@ -265,10 +260,7 @@ impl SchedulerStore for KvStore {
         // fails, the cached record is unchanged (mutation happens
         // on the clone). Only after write_job returns Ok do we
         // insert the mutated clone back into the cache.
-        let mut updated = cache
-            .get(&id)
-            .cloned()
-            .ok_or(StoreError::NotFound(id))?;
+        let mut updated = cache.get(&id).cloned().ok_or(StoreError::NotFound(id))?;
         let next = updated
             .state
             .next_after(target)
@@ -281,10 +273,7 @@ impl SchedulerStore for KvStore {
 
     fn append_firing(&self, id: Uuid, firing: Firing) -> Result<(), StoreError> {
         let mut cache = self.cache.lock().map_err(poisoned)?;
-        let mut updated = cache
-            .get(&id)
-            .cloned()
-            .ok_or(StoreError::NotFound(id))?;
+        let mut updated = cache.get(&id).cloned().ok_or(StoreError::NotFound(id))?;
         // Same ordering as InMemoryStore — stamp last_firing_at
         // first so a debugger inspecting the record mid-append never
         // sees a firing pushed onto the history without the
@@ -388,16 +377,14 @@ fn kv_delete(kv: &BackendStore, key: &str) -> Result<(), StoreError> {
 fn read_index(kv: &BackendStore) -> Result<Vec<String>, StoreError> {
     match kv_get(kv, INDEX_JOBS_KEY)? {
         None => Ok(Vec::new()),
-        Some(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
-            StoreError::Internal(format!("scheduler.KvStore: index decode: {e}"))
-        }),
+        Some(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| StoreError::Internal(format!("scheduler.KvStore: index decode: {e}"))),
     }
 }
 
 fn write_index(kv: &BackendStore, ids: &[String]) -> Result<(), StoreError> {
-    let bytes = serde_json::to_vec(ids).map_err(|e| {
-        StoreError::Internal(format!("scheduler.KvStore: index encode: {e}"))
-    })?;
+    let bytes = serde_json::to_vec(ids)
+        .map_err(|e| StoreError::Internal(format!("scheduler.KvStore: index encode: {e}")))?;
     kv_put(kv, INDEX_JOBS_KEY, bytes)
 }
 
@@ -406,9 +393,7 @@ fn read_job(kv: &BackendStore, id: Uuid) -> Result<Option<Job>, StoreError> {
         None => Ok(None),
         Some(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
-            .map_err(|e| {
-                StoreError::Internal(format!("scheduler.KvStore: job {id} decode: {e}"))
-            }),
+            .map_err(|e| StoreError::Internal(format!("scheduler.KvStore: job {id} decode: {e}"))),
     }
 }
 
@@ -428,9 +413,7 @@ fn backend_err(e: BackendError) -> StoreError {
 }
 
 fn poisoned<T>(_e: std::sync::PoisonError<T>) -> StoreError {
-    StoreError::Internal(
-        "scheduler.KvStore: cache mutex poisoned (a prior write panicked)".into(),
-    )
+    StoreError::Internal("scheduler.KvStore: cache mutex poisoned (a prior write panicked)".into())
 }
 
 #[cfg(test)]
@@ -480,8 +463,7 @@ mod tests {
         s.put_job(mk_job("b")).unwrap();
         s.put_job(mk_job("c")).unwrap();
         assert_eq!(s.len().unwrap(), 3);
-        let mut names: Vec<String> =
-            s.list_jobs().unwrap().into_iter().map(|j| j.name).collect();
+        let mut names: Vec<String> = s.list_jobs().unwrap().into_iter().map(|j| j.name).collect();
         names.sort();
         assert_eq!(names, vec!["a", "b", "c"]);
     }

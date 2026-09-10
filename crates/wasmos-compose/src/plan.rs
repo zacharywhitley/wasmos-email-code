@@ -435,16 +435,8 @@ fn opt_field(
 fn resource_limits_to_cbor(l: &ResourceLimits) -> ciborium::value::Value {
     // Keys sorted lexicographically: cpu-ms, io-ops, memory-bytes.
     let mut m: Vec<(ciborium::value::Value, ciborium::value::Value)> = Vec::new();
-    opt_field(
-        &mut m,
-        "cpu-ms",
-        l.cpu_ms.map(ciborium::value::Value::from),
-    );
-    opt_field(
-        &mut m,
-        "io-ops",
-        l.io_ops.map(ciborium::value::Value::from),
-    );
+    opt_field(&mut m, "cpu-ms", l.cpu_ms.map(ciborium::value::Value::from));
+    opt_field(&mut m, "io-ops", l.io_ops.map(ciborium::value::Value::from));
     opt_field(
         &mut m,
         "memory-bytes",
@@ -455,12 +447,16 @@ fn resource_limits_to_cbor(l: &ResourceLimits) -> ciborium::value::Value {
 
 fn capability_to_cbor(c: &Capability) -> ciborium::value::Value {
     // Keys sorted: level, name.
-    sorted_map(vec![(s("level"), s(c.level.as_str())), (s("name"), s(&c.name))])
+    sorted_map(vec![
+        (s("level"), s(c.level.as_str())),
+        (s("name"), s(&c.name)),
+    ])
 }
 
 fn policy_to_cbor(p: &Policy) -> ciborium::value::Value {
     // Keys sorted: capabilities, determinism, limits, tenant.
-    let caps = ciborium::value::Value::Array(p.capabilities.iter().map(capability_to_cbor).collect());
+    let caps =
+        ciborium::value::Value::Array(p.capabilities.iter().map(capability_to_cbor).collect());
     let mut m: Vec<(ciborium::value::Value, ciborium::value::Value)> = Vec::new();
     m.push((s("capabilities"), caps));
     m.push((s("determinism"), s(p.determinism.as_str())));
@@ -517,7 +513,9 @@ fn plan_to_cbor(p: &PlanV1) -> ciborium::value::Value {
         ),
         (
             s("components"),
-            ciborium::value::Value::Array(p.components.iter().map(component_spec_to_cbor).collect()),
+            ciborium::value::Value::Array(
+                p.components.iter().map(component_spec_to_cbor).collect(),
+            ),
         ),
         (
             s("explicit-exports"),
@@ -586,12 +584,9 @@ fn as_bytes(v: &Value, ctx: &str) -> Result<Vec<u8>, Error> {
 
 fn as_u64(v: &Value, ctx: &str) -> Result<u64, Error> {
     match v {
-        Value::Integer(i) => (*i).try_into().map_err(|_| {
-            Error::new(
-                ErrorCode::PlanInvalidSchema,
-                format!("{ctx}: expected u64"),
-            )
-        }),
+        Value::Integer(i) => (*i)
+            .try_into()
+            .map_err(|_| Error::new(ErrorCode::PlanInvalidSchema, format!("{ctx}: expected u64"))),
         _ => Err(Error::new(
             ErrorCode::PlanInvalidSchema,
             format!("{ctx}: expected integer"),
@@ -632,7 +627,10 @@ fn resource_limits_from_cbor(v: &Value) -> Result<ResourceLimits, Error> {
 
 fn capability_from_cbor(v: &Value) -> Result<Capability, Error> {
     let m = as_map(v, "capability")?;
-    let level_str = as_text(require_field(&m, "level", "capability")?, "capability.level")?;
+    let level_str = as_text(
+        require_field(&m, "level", "capability")?,
+        "capability.level",
+    )?;
     let level = CapabilityLevel::parse(&level_str).ok_or_else(|| {
         Error::new(
             ErrorCode::PlanInvalidSchema,
@@ -657,10 +655,13 @@ fn policy_from_cbor(v: &Value) -> Result<Policy, Error> {
             format!("policy.determinism: unknown {dm_str:?}"),
         )
     })?;
-    let caps = as_array(require_field(&m, "capabilities", "policy")?, "policy.capabilities")?
-        .iter()
-        .map(capability_from_cbor)
-        .collect::<Result<Vec<_>, _>>()?;
+    let caps = as_array(
+        require_field(&m, "capabilities", "policy")?,
+        "policy.capabilities",
+    )?
+    .iter()
+    .map(capability_from_cbor)
+    .collect::<Result<Vec<_>, _>>()?;
     let limits = resource_limits_from_cbor(require_field(&m, "limits", "policy")?)?;
     let tenant = take_field(&m, "tenant")
         .map(|v| as_text(v, "policy.tenant"))
@@ -676,7 +677,10 @@ fn policy_from_cbor(v: &Value) -> Result<Policy, Error> {
 fn component_spec_from_cbor(v: &Value) -> Result<ComponentSpec, Error> {
     let m = as_map(v, "component-spec")?;
     Ok(ComponentSpec {
-        id: as_text(require_field(&m, "id", "component-spec")?, "component-spec.id")?,
+        id: as_text(
+            require_field(&m, "id", "component-spec")?,
+            "component-spec.id",
+        )?,
         digest: as_bytes(
             require_field(&m, "digest", "component-spec")?,
             "component-spec.digest",
@@ -1057,9 +1061,7 @@ mod tests {
         // byte-substring check catches an accidental encoding.
         for key in &["source", "consumer-id", "rename", "tenant"] {
             assert!(
-                !bytes
-                    .windows(key.len())
-                    .any(|w| w == key.as_bytes()),
+                !bytes.windows(key.len()).any(|w| w == key.as_bytes()),
                 "elided key {key:?} appeared in encoded plan",
             );
         }

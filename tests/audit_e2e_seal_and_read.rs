@@ -130,13 +130,18 @@ fn scoped_sinks_seal_records_that_read_back_via_secure_log() {
         ("grant_revoked", &grant_revoked),
     ] {
         assert_eq!(id.len(), 32, "{label} audit_id must be 32 bytes");
-        assert_ne!(*id, vec![0u8; 32], "{label} must not be NullAuditSink zeros");
+        assert_ne!(
+            *id,
+            vec![0u8; 32],
+            "{label} must not be NullAuditSink zeros"
+        );
     }
     // All four ids distinct — different content → different chain
     // position → different entry_hash.
-    let unique: std::collections::HashSet<&Vec<u8>> = [&job_created, &job_updated, &grant_created, &grant_revoked]
-        .into_iter()
-        .collect();
+    let unique: std::collections::HashSet<&Vec<u8>> =
+        [&job_created, &job_updated, &grant_created, &grant_revoked]
+            .into_iter()
+            .collect();
     assert_eq!(unique.len(), 4, "every seal must return a unique id");
 
     // Drop the writer's SecureLogBackend Arc so the SQLite handle
@@ -169,7 +174,10 @@ fn scoped_sinks_seal_records_that_read_back_via_secure_log() {
     // namespace (secure-log's stream_id is a *label*, not a per-
     // stream numbering axis). The two heads therefore point at
     // different positions in the same monotonic sequence.
-    assert_ne!(chronos_head, authority_head, "distinct streams → distinct heads");
+    assert_ne!(
+        chronos_head, authority_head,
+        "distinct streams → distinct heads"
+    );
 
     // Read every entry across both streams and count per stream +
     // check the ADR-0016 shape.
@@ -219,7 +227,10 @@ fn scoped_sinks_seal_records_that_read_back_via_secure_log() {
     // link. Success here proves the SHA-256 hash chain the
     // secure-log core stamps is intact across everything the
     // adapter sealed.
-    for (stream, head) in [(&chronos_stream, chronos_head), (&authority_stream, authority_head)] {
+    for (stream, head) in [
+        (&chronos_stream, chronos_head),
+        (&authority_stream, authority_head),
+    ] {
         reader
             .verify_chain(stream, 1, head)
             .unwrap_or_else(|e| panic!("verify_chain failed on {stream}: {e}"));

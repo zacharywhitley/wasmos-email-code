@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 use wasmos_runtime_api::capability::well_known::{
-    WASMOS_ASYNC, WASMOS_SHARED_MEMORY, WASM_COMPONENT_MODEL, WASM_THREADS,
+    WASM_COMPONENT_MODEL, WASM_THREADS, WASMOS_ASYNC, WASMOS_SHARED_MEMORY,
 };
 use wasmos_runtime_api::component::ComponentSource;
 use wasmos_runtime_api::shared_memory::SharedMemoryDescriptor;
@@ -92,7 +92,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mem = runtime
         .create_shared_memory(SharedMemoryDescriptor::new(1, 1))
         .await?;
-    println!("shared memory: {} pages = {} bytes", mem.size_pages(), mem.data_size_bytes());
+    println!(
+        "shared memory: {} pages = {} bytes",
+        mem.size_pages(),
+        mem.data_size_bytes()
+    );
 
     let bytes = wat::parse_str(GIRDER_SHAPE_WAT)?;
     let module = runtime
@@ -134,8 +138,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("ALL PRIMITIVES COMPOSED CORRECTLY — girder-shape ready");
         Ok(())
     } else {
-        Err("girder-shape composite check failed — see per-primitive lines above"
-            .to_string()
-            .into())
+        Err(
+            "girder-shape composite check failed — see per-primitive lines above"
+                .to_string()
+                .into(),
+        )
     }
 }

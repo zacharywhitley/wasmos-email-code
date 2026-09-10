@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use wasmos_runtime_api::{
-    host_iface, HostCall, HostCallContext, HostCallCtxImpl, HostResourceType, Resource,
-    RuntimeError, RuntimeResult, Value, WitEnum, WitRecord,
+    HostCall, HostCallContext, HostCallCtxImpl, HostResourceType, Resource, RuntimeError,
+    RuntimeResult, Value, WitEnum, WitRecord, host_iface,
 };
 
 // ── Ctx that tracks resource creation / rep lookup ────────────────
@@ -45,20 +45,30 @@ impl HostCallCtxImpl for StubCtx {
         s.next_handle += 1;
         let store_id = 0xBEEFu64;
         s.reps.insert((store_id, handle_id), rep);
-        Ok(Value::Resource { store_id, handle_id })
+        Ok(Value::Resource {
+            store_id,
+            handle_id,
+        })
     }
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
-        let Value::Resource { store_id, handle_id } = value else {
+        let Value::Resource {
+            store_id,
+            handle_id,
+        } = value
+        else {
             return Err(RuntimeError::msg(format!(
                 "stub resource_rep: expected Value::Resource, got {value:?}"
             )));
         };
         let s = self.shared.inner.lock().unwrap();
-        s.reps.get(&(*store_id, *handle_id)).copied().ok_or_else(|| {
-            RuntimeError::msg(format!(
-                "stub resource_rep: no rep for (store_id={store_id}, handle_id={handle_id})"
-            ))
-        })
+        s.reps
+            .get(&(*store_id, *handle_id))
+            .copied()
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "stub resource_rep: no rep for (store_id={store_id}, handle_id={handle_id})"
+                ))
+            })
     }
 }
 
@@ -67,7 +77,9 @@ fn shared_state() -> SharedStubCtxState {
 }
 
 fn ctx_of(shared: &SharedStubCtxState) -> HostCallContext<'static> {
-    let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx { shared: shared.clone() }));
+    let boxed: &'static mut StubCtx = Box::leak(Box::new(StubCtx {
+        shared: shared.clone(),
+    }));
     HostCallContext::new(boxed)
 }
 
@@ -104,7 +116,10 @@ impl Backend {
     }
 
     async fn some_entry(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Option<Entry>> {
-        Ok(Some(Entry { id: 42, label: "answer".into() }))
+        Ok(Some(Entry {
+            id: 42,
+            label: "answer".into(),
+        }))
     }
 
     async fn some_handle(
@@ -195,7 +210,10 @@ async fn option_resource_some_wires_via_ctx() {
     // Inner should be a Value::Resource whose rep is 77.
     match &out[0] {
         Value::Option(Some(boxed)) => match boxed.as_ref() {
-            Value::Resource { store_id, handle_id } => {
+            Value::Resource {
+                store_id,
+                handle_id,
+            } => {
                 let rep = shared.inner.lock().unwrap().reps[&(*store_id, *handle_id)];
                 assert_eq!(rep, 77);
             }
@@ -256,7 +274,10 @@ async fn arg_option_wit_record_some_lifts() {
     let b = Backend;
     // Build a Value::Record via WitBridge to match the expected shape.
     use wasmos_runtime_api::WitBridge;
-    let entry = Entry { id: 99, label: "x".into() };
+    let entry = Entry {
+        id: 99,
+        label: "x".into(),
+    };
     let out = b
         .call(
             &mut ctx,
@@ -272,7 +293,9 @@ async fn arg_option_wit_record_some_lifts() {
 async fn arg_option_resource_some_lifts_via_ctx() {
     let shared = shared_state();
     // Pre-mint a Value::Resource carrying rep=12345.
-    let mut ctx_setup = StubCtx { shared: shared.clone() };
+    let mut ctx_setup = StubCtx {
+        shared: shared.clone(),
+    };
     let handle_v = ctx_setup
         .new_host_resource("test:option-resource/api", "handle", 12345)
         .unwrap();
@@ -295,11 +318,7 @@ async fn arg_option_resource_none_lifts() {
     let mut ctx = ctx_of(&shared);
     let b = Backend;
     let out = b
-        .call(
-            &mut ctx,
-            "extract-handle-rep",
-            vec![Value::Option(None)],
-        )
+        .call(&mut ctx, "extract-handle-rep", vec![Value::Option(None)])
         .await
         .expect("call");
     assert_eq!(out, vec![Value::U32(0)]);
@@ -316,5 +335,8 @@ async fn arg_option_wrong_outer_errors() {
         .expect_err("wrong outer");
     let msg = e.to_string();
     assert!(msg.contains("Value::Option"), "err: {msg}");
-    assert!(msg.contains("echo-opt-kind"), "err missing method name: {msg}");
+    assert!(
+        msg.contains("echo-opt-kind"),
+        "err missing method name: {msg}"
+    );
 }

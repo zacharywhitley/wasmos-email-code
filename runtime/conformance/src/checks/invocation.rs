@@ -8,8 +8,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use wasmos_runtime_api::wasi::WasiEnvironment;
 use wasmos_runtime_api::{
-    ComponentSource, CoreImportFn, CoreImports, CoreValue, ExecutionContext, Runtime,
-    RuntimeError, RuntimeResult, Value,
+    ComponentSource, CoreImportFn, CoreImports, CoreValue, ExecutionContext, Runtime, RuntimeError,
+    RuntimeResult, Value,
 };
 
 use crate::fixtures;
@@ -81,7 +81,10 @@ async fn call_wasi_command_on_empty_guest_missing_import<R: Runtime>(
             "expected RuntimeError::MissingImport; got {other:?}"
         )),
     };
-    report.record("invocation.call_wasi_command_on_empty_guest_missing_import", outcome);
+    report.record(
+        "invocation.call_wasi_command_on_empty_guest_missing_import",
+        outcome,
+    );
 }
 
 /// Positive-path: `call_export` on a valid function returns the
@@ -93,7 +96,10 @@ async fn call_export_returns_expected_result<R: Runtime>(
     let instance = match instantiate_add(runtime).await {
         Ok(i) => i,
         Err(msg) => {
-            report.record("invocation.call_export_returns_expected_result", Outcome::Skipped(msg));
+            report.record(
+                "invocation.call_export_returns_expected_result",
+                Outcome::Skipped(msg),
+            );
             return;
         }
     };
@@ -111,8 +117,10 @@ async fn call_export_missing_name_yields_missing_import<R: Runtime>(
     let mut instance = match instantiate_add(runtime).await {
         Ok(i) => i,
         Err(msg) => {
-            report
-                .record("invocation.call_export_missing_name_yields_missing_import", Outcome::Skipped(msg));
+            report.record(
+                "invocation.call_export_missing_name_yields_missing_import",
+                Outcome::Skipped(msg),
+            );
             return;
         }
     };
@@ -127,7 +135,10 @@ async fn call_export_missing_name_yields_missing_import<R: Runtime>(
         Ok(_) => Outcome::Failed("nonexistent export succeeded".to_string()),
         Err(other) => Outcome::Failed(format!("expected MissingImport; got {other:?}")),
     };
-    report.record("invocation.call_export_missing_name_yields_missing_import", outcome);
+    report.record(
+        "invocation.call_export_missing_name_yields_missing_import",
+        outcome,
+    );
 }
 
 /// A scalar argument round-trips loss-free through the
@@ -141,13 +152,18 @@ async fn call_export_round_trips_scalar_argument<R: Runtime>(
     let instance = match instantiate_add(runtime).await {
         Ok(i) => i,
         Err(msg) => {
-            report
-                .record("invocation.call_export_round_trips_scalar_argument", Outcome::Skipped(msg));
+            report.record(
+                "invocation.call_export_round_trips_scalar_argument",
+                Outcome::Skipped(msg),
+            );
             return;
         }
     };
     let outcome = call_add(instance, 0xCAFEBABE, 0, 0xCAFEBABE).await;
-    report.record("invocation.call_export_round_trips_scalar_argument", outcome);
+    report.record(
+        "invocation.call_export_round_trips_scalar_argument",
+        outcome,
+    );
 }
 
 /// `get_export` + `call_export_handle` round-trips: lookup once,
@@ -155,14 +171,14 @@ async fn call_export_round_trips_scalar_argument<R: Runtime>(
 /// Guards adapters that override the ExportHandle default (v48 +
 /// edge) — the synthetic-handle default would trivially pass
 /// because it just delegates to `call_export`.
-async fn export_handle_round_trips<R: Runtime>(
-    runtime: &R,
-    report: &mut ConformanceReport,
-) {
+async fn export_handle_round_trips<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     let mut instance = match instantiate_add(runtime).await {
         Ok(i) => i,
         Err(msg) => {
-            report.record("invocation.export_handle_round_trips", Outcome::Skipped(msg));
+            report.record(
+                "invocation.export_handle_round_trips",
+                Outcome::Skipped(msg),
+            );
             return;
         }
     };
@@ -225,9 +241,7 @@ async fn export_handle_round_trips<R: Runtime>(
 /// Set up the `add` component instance. Split so the several checks
 /// that need it don't repeat the setup + Skipped-on-failure
 /// boilerplate.
-async fn instantiate_add<R: Runtime>(
-    runtime: &R,
-) -> Result<wasmos_runtime_api::Instance, String> {
+async fn instantiate_add<R: Runtime>(runtime: &R) -> Result<wasmos_runtime_api::Instance, String> {
     let source = ComponentSource::Bytes {
         bytes: fixtures::add_component(),
         name: Some("add-fixture".into()),
@@ -237,7 +251,10 @@ async fn instantiate_add<R: Runtime>(
         .await
         .map_err(|e| format!("compile prerequisite failed: {e}"))?;
     runtime
-        .instantiate(&component, ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()))
+        .instantiate(
+            &component,
+            ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()),
+        )
         .await
         .map_err(|e| format!("instantiate prerequisite failed: {e}"))
 }
@@ -250,7 +267,10 @@ async fn call_add(
     b: u32,
     expected: u32,
 ) -> Outcome {
-    match instance.call_export("add", &[Value::U32(a), Value::U32(b)]).await {
+    match instance
+        .call_export("add", &[Value::U32(a), Value::U32(b)])
+        .await
+    {
         Ok(results) => {
             if results == vec![Value::U32(expected)] {
                 Outcome::Passed
@@ -279,9 +299,7 @@ async fn call_function_round_trips_core_module_i32<R: Runtime>(
         Err(RuntimeError::CapabilityUnavailable(_)) => {
             report.record(
                 "invocation.call_function_round_trips_core_module_i32",
-                Outcome::Skipped(
-                    "runtime does not support core modules; skipping".to_string(),
-                ),
+                Outcome::Skipped("runtime does not support core modules; skipping".to_string()),
             );
             return;
         }
@@ -323,13 +341,14 @@ async fn call_function_round_trips_core_module_i32<R: Runtime>(
     {
         Ok(results) => match results.as_slice() {
             [CoreValue::I32(7)] => Outcome::Passed,
-            other => Outcome::Failed(format!(
-                "add(2, 5) expected [I32(7)], got {other:?}"
-            )),
+            other => Outcome::Failed(format!("add(2, 5) expected [I32(7)], got {other:?}")),
         },
         Err(e) => Outcome::Failed(format!("call_function add: {e}")),
     };
-    report.record("invocation.call_function_round_trips_core_module_i32", outcome);
+    report.record(
+        "invocation.call_function_round_trips_core_module_i32",
+        outcome,
+    );
 }
 
 async fn call_function_round_trips_core_module_i64<R: Runtime>(
@@ -357,7 +376,10 @@ async fn call_function_round_trips_core_module_i64<R: Runtime>(
             return;
         }
     };
-    let mut instance = match runtime.instantiate_module(&module, ExecutionContext::new()).await {
+    let mut instance = match runtime
+        .instantiate_module(&module, ExecutionContext::new())
+        .await
+    {
         Ok(i) => i,
         Err(RuntimeError::CapabilityUnavailable(_)) => {
             report.record(
@@ -376,7 +398,10 @@ async fn call_function_round_trips_core_module_i64<R: Runtime>(
     };
     // Big enough to require i64 (would overflow i32).
     let outcome = match instance
-        .call_function("mul", &[CoreValue::I64(1_000_000), CoreValue::I64(1_000_000)])
+        .call_function(
+            "mul",
+            &[CoreValue::I64(1_000_000), CoreValue::I64(1_000_000)],
+        )
         .await
     {
         Ok(results) => match results.as_slice() {
@@ -385,7 +410,10 @@ async fn call_function_round_trips_core_module_i64<R: Runtime>(
         },
         Err(e) => Outcome::Failed(format!("call_function mul: {e}")),
     };
-    report.record("invocation.call_function_round_trips_core_module_i64", outcome);
+    report.record(
+        "invocation.call_function_round_trips_core_module_i64",
+        outcome,
+    );
 }
 
 async fn call_function_missing_name_yields_missing_import<R: Runtime>(
@@ -413,7 +441,10 @@ async fn call_function_missing_name_yields_missing_import<R: Runtime>(
             return;
         }
     };
-    let mut instance = match runtime.instantiate_module(&module, ExecutionContext::new()).await {
+    let mut instance = match runtime
+        .instantiate_module(&module, ExecutionContext::new())
+        .await
+    {
         Ok(i) => i,
         Err(RuntimeError::CapabilityUnavailable(_)) => {
             report.record(
@@ -432,9 +463,7 @@ async fn call_function_missing_name_yields_missing_import<R: Runtime>(
     };
     let outcome = match instance.call_function("nonexistent", &[]).await {
         Err(RuntimeError::MissingImport(_)) => Outcome::Passed,
-        Err(e) => Outcome::Failed(format!(
-            "expected MissingImport, got {e:?}"
-        )),
+        Err(e) => Outcome::Failed(format!("expected MissingImport, got {e:?}")),
         Ok(vals) => Outcome::Failed(format!("expected error, got Ok({vals:?})")),
     };
     report.record(
@@ -519,9 +548,7 @@ async fn core_imports_dispatch_to_registered_host_fn<R: Runtime>(
     {
         Ok(results) => match results.as_slice() {
             [CoreValue::I32(42)] => Outcome::Passed,
-            other => Outcome::Failed(format!(
-                "call-double(21) expected [I32(42)], got {other:?}"
-            )),
+            other => Outcome::Failed(format!("call-double(21) expected [I32(42)], got {other:?}")),
         },
         Err(e) => Outcome::Failed(format!("call-double failed: {e}")),
     };

@@ -125,14 +125,10 @@ impl ExtensionInstance {
     ///   `/opt/wasmos/extensions/reverse.wasm` the name is `reverse`.
     /// - If the stem is missing or non-UTF-8, `"unnamed"` is used
     ///   and a debug log records the coarser identity.
-    pub fn load(
-        path: impl Into<PathBuf>,
-        config: ExtensionConfig,
-    ) -> Result<Self, ExtensionError> {
+    pub fn load(path: impl Into<PathBuf>, config: ExtensionConfig) -> Result<Self, ExtensionError> {
         let path = path.into();
-        let meta = std::fs::metadata(&path).map_err(|e| {
-            ExtensionError::NotFound(format!("{}: {e}", path.display()))
-        })?;
+        let meta = std::fs::metadata(&path)
+            .map_err(|e| ExtensionError::NotFound(format!("{}: {e}", path.display())))?;
         if !meta.is_file() {
             return Err(ExtensionError::LoadFailed(format!(
                 "not a regular file: {}",
@@ -144,7 +140,9 @@ impl ExtensionInstance {
             .clone()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
-                path.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string())
+                path.file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_string())
             })
             .unwrap_or_else(|| {
                 log::debug!(
@@ -240,8 +238,7 @@ mod tests {
     fn load_records_metadata_from_disk() {
         let tmp = std::env::temp_dir();
         let path = write_stub_wasm(&tmp, "wasmos-9c2b-loadmeta.wasm");
-        let inst = ExtensionInstance::load(&path, ExtensionConfig::default())
-            .expect("load");
+        let inst = ExtensionInstance::load(&path, ExtensionConfig::default()).expect("load");
         assert_eq!(inst.name(), "wasmos-9c2b-loadmeta");
         assert_eq!(inst.path(), path);
         assert!(inst.size_bytes() > 0);

@@ -365,14 +365,13 @@ pub fn install_all(
     // Procedure provider — new_with_registry so it shares the
     // registry with the dispatcher, closing the cooperative-cancel
     // loop that a plain `new` would silently break.
-    let procedure_provider: Arc<dyn ProcedureProvider> = Arc::new(
-        ChronosProcedureProvider::new_with_registry_and_audit(
+    let procedure_provider: Arc<dyn ProcedureProvider> =
+        Arc::new(ChronosProcedureProvider::new_with_registry_and_audit(
             Arc::clone(&store),
             Arc::clone(&clock),
             Arc::clone(&cancellation),
             Arc::clone(&audit),
-        ),
-    );
+        ));
 
     // Projection provider — read surface, independent of the
     // registry/dispatcher plumbing. Optionally wired against a
@@ -449,16 +448,9 @@ pub fn install_all(
 
     // Driver — spawns on the current tokio runtime. Panics here
     // (no ambient runtime) are documented in the fn-level `# Panics`.
-    let driver = ChronosDriver::spawn(
-        planner,
-        dispatcher,
-        options.driver.unwrap_or_default(),
-    );
+    let driver = ChronosDriver::spawn(planner, dispatcher, options.driver.unwrap_or_default());
 
-    let retention_driver = spawn_retention(
-        compactor,
-        options.retention.unwrap_or_default(),
-    );
+    let retention_driver = spawn_retention(compactor, options.retention.unwrap_or_default());
 
     ChronosHandles {
         procedure_provider,
@@ -509,9 +501,7 @@ mod tests {
     use std::time::Duration;
 
     use wasmos_sql_types::dispatcher::ProcedureDispatcher;
-    use wasmos_sql_types::procedures::{
-        InvocationContext, ProcedureError, ProcedureResult,
-    };
+    use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
     use wasmos_sql_types::value::Value;
     use wasmos_time::VirtualClock;
 
@@ -671,11 +661,7 @@ mod tests {
 
         // Shutdown completes cleanly within a bounded time. Long
         // periods above mean this races the pending sleeps.
-        let outcome = tokio::time::timeout(
-            Duration::from_secs(5),
-            handles.driver.shutdown(),
-        )
-        .await;
+        let outcome = tokio::time::timeout(Duration::from_secs(5), handles.driver.shutdown()).await;
         assert!(
             matches!(outcome, Ok(Ok(()))),
             "driver.shutdown() should complete cleanly: {outcome:?}",
@@ -692,8 +678,8 @@ mod tests {
         // options struct.
         use wasmos_capability::CapabilityId as AuthCapabilityId;
         use wasmos_capability_authority::{
-            CapabilityAuthority as Auth, Constraint as AuthConstraint,
-            GenesisPolicy, Grant, Principal as AuthPrincipal, SqliteGrantStore,
+            CapabilityAuthority as Auth, Constraint as AuthConstraint, GenesisPolicy, Grant,
+            Principal as AuthPrincipal, SqliteGrantStore,
         };
         use wasmos_sql_types::projections::ScanRequest;
 
@@ -720,9 +706,8 @@ mod tests {
         };
         let grant_store: Arc<dyn wasmos_capability_authority::GrantStore> =
             Arc::new(SqliteGrantStore::open_in_memory().unwrap());
-        let authority: Arc<Auth> = Arc::new(
-            Auth::open(grant_store, GenesisPolicy::Config(vec![grant])).unwrap(),
-        );
+        let authority: Arc<Auth> =
+            Arc::new(Auth::open(grant_store, GenesisPolicy::Config(vec![grant])).unwrap());
 
         let handles = install_all(
             Arc::clone(&store) as Arc<dyn ChronosStore>,
@@ -874,13 +859,15 @@ mod tests {
             slot.dispatch(&target, &ctx, &policy)
                 .expect("swapped dispatcher must succeed");
         }
-        assert_eq!(actor_rec.0.lock().unwrap().as_slice(), &["worker-9".to_string()]);
+        assert_eq!(
+            actor_rec.0.lock().unwrap().as_slice(),
+            &["worker-9".to_string()]
+        );
 
         // 3. Late-swap component dispatcher likewise.
         let comp_rec = Arc::new(RecordingComponent(Mutex::new(Vec::new())));
-        handles.set_component_dispatcher(
-            Arc::clone(&comp_rec) as Arc<dyn ComponentTargetDispatcher>,
-        );
+        handles
+            .set_component_dispatcher(Arc::clone(&comp_rec) as Arc<dyn ComponentTargetDispatcher>);
         {
             let slot = handles.component_dispatcher_slot.lock().unwrap();
             let ctx = PInvocationContext {
@@ -1031,17 +1018,16 @@ mod tests {
             },
         );
         let ctx = caller_ctx();
-        let stub = handles
-            .procedure_dispatcher_slot
-            .lock()
-            .unwrap()
-            .clone();
+        let stub = handles.procedure_dispatcher_slot.lock().unwrap().clone();
         let err = stub
             .dispatch("wasmos.components", "start", &[], &ctx)
             .expect_err("BootStubDispatcher must not succeed");
         match err {
             ProcedureError::Internal(msg) => {
-                assert!(msg.contains("not yet attached"), "unexpected message: {msg}");
+                assert!(
+                    msg.contains("not yet attached"),
+                    "unexpected message: {msg}"
+                );
             }
             other => panic!("expected Internal, got {other:?}"),
         }
@@ -1071,19 +1057,13 @@ mod tests {
         );
 
         let recorder = Arc::new(RecordingDispatcher::default());
-        handles.set_procedure_dispatcher(
-            Arc::clone(&recorder) as Arc<dyn ProcedureDispatcher>,
-        );
+        handles.set_procedure_dispatcher(Arc::clone(&recorder) as Arc<dyn ProcedureDispatcher>);
 
         // Read the swapped-in dispatcher via the shared slot and
         // exercise it. In the real boot ordering, the Dispatcher
         // (owned by ChronosDriver, not accessible from handles) would
         // do this on its next tick.
-        let installed = handles
-            .procedure_dispatcher_slot
-            .lock()
-            .unwrap()
-            .clone();
+        let installed = handles.procedure_dispatcher_slot.lock().unwrap().clone();
         let ctx = caller_ctx();
         installed
             .dispatch("wasmos.system", "refresh", &[], &ctx)
@@ -1131,10 +1111,7 @@ mod tests {
         handles.set_leader_view(Arc::new(FollowerView) as Arc<dyn LeaderView>);
         {
             let slot = handles.leader_view_slot.lock().unwrap();
-            assert!(
-                !slot.is_leader(),
-                "post-swap slot must report follower",
-            );
+            assert!(!slot.is_leader(), "post-swap slot must report follower",);
         }
 
         // Swap back to null so tests can prove the swap channel is

@@ -52,7 +52,10 @@ fn ten_chronos_procedures_enumerate_alongside_intrinsics() {
         chronos.len(),
         10,
         "expected 10 wasmos.chronos.* procedures, got: {:#?}",
-        chronos.iter().map(|p| &p.procedure_name).collect::<Vec<_>>()
+        chronos
+            .iter()
+            .map(|p| &p.procedure_name)
+            .collect::<Vec<_>>()
     );
     for expected in [
         "create-job",
@@ -67,9 +70,7 @@ fn ten_chronos_procedures_enumerate_alongside_intrinsics() {
         "cancel-execution",
     ] {
         assert!(
-            chronos
-                .iter()
-                .any(|p| p.procedure_name == expected),
+            chronos.iter().any(|p| p.procedure_name == expected),
             "missing procedure wasmos.chronos.{expected}"
         );
     }

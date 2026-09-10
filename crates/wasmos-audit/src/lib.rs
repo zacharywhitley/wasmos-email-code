@@ -180,11 +180,7 @@ impl AuditEvent {
     /// fields. Consumers can chain `.with_subject(...)`,
     /// `.with_resource(...)`, `.with_field(...)` to populate.
     #[must_use]
-    pub fn new(
-        kind: impl Into<String>,
-        action: impl Into<String>,
-        outcome: Outcome,
-    ) -> Self {
+    pub fn new(kind: impl Into<String>, action: impl Into<String>, outcome: Outcome) -> Self {
         Self {
             kind: kind.into(),
             action: action.into(),
@@ -211,11 +207,7 @@ impl AuditEvent {
 
     /// Append one structured field.
     #[must_use]
-    pub fn with_field(
-        mut self,
-        key: impl Into<String>,
-        value: impl Into<String>,
-    ) -> Self {
+    pub fn with_field(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.fields.push(Field::new(key, value));
         self
     }
@@ -276,10 +268,7 @@ impl NullAuditSink {
 
 impl AuditSink for NullAuditSink {
     fn record(&self, event: AuditEvent) -> AuditId {
-        if !self
-            .warned
-            .swap(true, std::sync::atomic::Ordering::Relaxed)
-        {
+        if !self.warned.swap(true, std::sync::atomic::Ordering::Relaxed) {
             log::warn!(
                 "wasmos-audit: NullAuditSink discarded an event ({}). \
                  This is only safe in tests or before the runtime installs \
@@ -374,7 +363,9 @@ impl ScopedAuditSink {
 impl AuditSink for ScopedAuditSink {
     fn record(&self, mut event: AuditEvent) -> AuditId {
         if !event.fields.iter().any(|f| f.key == "producer") {
-            event.fields.push(Field::new("producer", self.producer.clone()));
+            event
+                .fields
+                .push(Field::new("producer", self.producer.clone()));
         }
         self.inner.record(event)
     }
@@ -404,9 +395,18 @@ mod tests {
 
     #[test]
     fn outcome_serializes_kebab_case() {
-        assert_eq!(serde_json::to_string(&Outcome::Success).unwrap(), r#""success""#);
-        assert_eq!(serde_json::to_string(&Outcome::Failure).unwrap(), r#""failure""#);
-        assert_eq!(serde_json::to_string(&Outcome::Denied).unwrap(), r#""denied""#);
+        assert_eq!(
+            serde_json::to_string(&Outcome::Success).unwrap(),
+            r#""success""#
+        );
+        assert_eq!(
+            serde_json::to_string(&Outcome::Failure).unwrap(),
+            r#""failure""#
+        );
+        assert_eq!(
+            serde_json::to_string(&Outcome::Denied).unwrap(),
+            r#""denied""#
+        );
     }
 
     #[test]
@@ -464,13 +464,16 @@ mod tests {
         let capture = Arc::new(CapturingSink::default());
         let capture_ref: Arc<dyn AuditSink> = capture.clone();
         let scoped = ScopedAuditSink::new(capture_ref, "wasmos.chronos");
-        let pre = AuditEvent::new("k", "a", Outcome::Success)
-            .with_field("producer", "wasmos.override");
+        let pre =
+            AuditEvent::new("k", "a", Outcome::Success).with_field("producer", "wasmos.override");
         let _ = scoped.record(pre);
         let events = capture.events.lock().unwrap();
         // Idempotent: only one producer field, and it's the caller's.
-        let producers: Vec<&Field> =
-            events[0].fields.iter().filter(|f| f.key == "producer").collect();
+        let producers: Vec<&Field> = events[0]
+            .fields
+            .iter()
+            .filter(|f| f.key == "producer")
+            .collect();
         assert_eq!(producers.len(), 1);
         assert_eq!(producers[0].value, "wasmos.override");
     }

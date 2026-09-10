@@ -568,9 +568,8 @@ pub(crate) mod deferred_natives {
                         ));
                         return;
                     }
-                    let native = unsafe {
-                        wamr_sys::wasm_runtime_addr_app_to_native(module_inst, offset)
-                    };
+                    let native =
+                        unsafe { wamr_sys::wasm_runtime_addr_app_to_native(module_inst, offset) };
                     if native.is_null() {
                         set_exc(format!(
                             "host-wamr: dispatch arg {arg_idx} addr_app_to_native \
@@ -610,9 +609,8 @@ pub(crate) mod deferred_natives {
                         ));
                         return;
                     }
-                    let native = unsafe {
-                        wamr_sys::wasm_runtime_addr_app_to_native(module_inst, offset)
-                    };
+                    let native =
+                        unsafe { wamr_sys::wasm_runtime_addr_app_to_native(module_inst, offset) };
                     if native.is_null() {
                         set_exc(format!(
                             "host-wamr: dispatch arg {arg_idx} addr_app_to_native \
@@ -644,9 +642,7 @@ pub(crate) mod deferred_natives {
         let result = match std::panic::catch_unwind(call) {
             Ok(r) => r,
             Err(_) => {
-                set_exc(format!(
-                    "host-wamr callback (CallbackId {cid}) panicked"
-                ));
+                set_exc(format!("host-wamr callback (CallbackId {cid}) panicked"));
                 return;
             }
         };
@@ -859,9 +855,8 @@ pub(crate) mod dispatch {
     /// `Send + Sync` because WAMR may invoke on any OS thread (tokio
     /// worker migration); `'static` because entries outlive individual
     /// calls.
-    pub type HostCallback = Arc<
-        dyn Fn(&[WamrValue]) -> Result<Vec<WamrValue>, WamrError> + Send + Sync + 'static,
-    >;
+    pub type HostCallback =
+        Arc<dyn Fn(&[WamrValue]) -> Result<Vec<WamrValue>, WamrError> + Send + Sync + 'static>;
 
     /// One dispatch entry. `Clone` because `get()` clones the entry out
     /// under the read lock and hands the clone to the trampoline; only
@@ -883,7 +878,13 @@ pub(crate) mod dispatch {
     /// Install (or replace) the entry for `id`.
     pub(crate) fn install(id: CallbackId, sig: NativeSignature, cb: HostCallback) {
         let mut g = TABLE.write().expect("dispatch table poisoned");
-        g.insert(id, Entry { signature: sig, callback: cb });
+        g.insert(
+            id,
+            Entry {
+                signature: sig,
+                callback: cb,
+            },
+        );
     }
 
     /// Remove the entry for `id`. Returns whether an entry existed.
@@ -900,7 +901,11 @@ pub(crate) mod dispatch {
     /// retain the fn for identical shape but never call it.
     #[cfg_attr(not(feature = "wamr"), allow(dead_code))]
     pub(crate) fn get(id: CallbackId) -> Option<Entry> {
-        TABLE.read().expect("dispatch table poisoned").get(&id).cloned()
+        TABLE
+            .read()
+            .expect("dispatch table poisoned")
+            .get(&id)
+            .cloned()
     }
 
     #[cfg(test)]
@@ -910,7 +915,10 @@ pub(crate) mod dispatch {
 
     #[cfg(test)]
     pub(crate) fn contains(id: CallbackId) -> bool {
-        TABLE.read().expect("dispatch table poisoned").contains_key(&id)
+        TABLE
+            .read()
+            .expect("dispatch table poisoned")
+            .contains_key(&id)
     }
 
     #[cfg(test)]

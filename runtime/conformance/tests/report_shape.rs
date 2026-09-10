@@ -8,9 +8,7 @@
 use std::borrow::Cow;
 
 use wasmos_runtime_api::capability::well_known::WASM_COMPONENT_MODEL;
-use wasmos_runtime_api::{
-    API_VERSION, RuntimeCapabilities, RuntimeChannel, RuntimeMetadata,
-};
+use wasmos_runtime_api::{API_VERSION, RuntimeCapabilities, RuntimeChannel, RuntimeMetadata};
 use wasmos_runtime_conformance::{ConformanceReport, Outcome};
 
 fn fake_metadata() -> RuntimeMetadata {

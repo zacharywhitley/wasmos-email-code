@@ -8,8 +8,8 @@
 use std::sync::Arc;
 
 use wasmos_runtime_api::{
-    CoreImportContext, CoreImportCtxImpl, CoreImports, CoreValue, RuntimeError,
-    RuntimeResult, TypedCoreArgs, TypedCoreRet,
+    CoreImportContext, CoreImportCtxImpl, CoreImports, CoreValue, RuntimeError, RuntimeResult,
+    TypedCoreArgs, TypedCoreRet,
 };
 
 /// Stub ctx that never populates guest memory — the tests here
@@ -24,22 +24,13 @@ impl CoreImportCtxImpl for StubCtx {
     ) -> RuntimeResult<()> {
         Err(RuntimeError::msg("no guest memory in stub ctx"))
     }
-    fn guest_memory_write(
-        &mut self,
-        _name: &str,
-        _offset: u64,
-        _src: &[u8],
-    ) -> RuntimeResult<()> {
+    fn guest_memory_write(&mut self, _name: &str, _offset: u64, _src: &[u8]) -> RuntimeResult<()> {
         Err(RuntimeError::msg("no guest memory in stub ctx"))
     }
     fn guest_memory_size(&mut self, _name: &str) -> RuntimeResult<u64> {
         Err(RuntimeError::msg("no guest memory in stub ctx"))
     }
-    fn guest_memory_grow(
-        &mut self,
-        _name: &str,
-        _delta: u64,
-    ) -> RuntimeResult<u64> {
+    fn guest_memory_grow(&mut self, _name: &str, _delta: u64) -> RuntimeResult<u64> {
         Err(RuntimeError::msg("no guest memory in stub ctx"))
     }
     fn with_guest_memory(
@@ -95,16 +86,14 @@ fn unit_arg_lifts_from_empty_vec_and_lowers_to_empty_vec() {
 #[test]
 fn tuple_i32_i32_arg_lifts_from_two_i32_values() {
     let vals = vec![CoreValue::I32(3), CoreValue::I32(4)];
-    let (a, b): (i32, i32) =
-        TypedCoreArgs::from_core_values(vals).expect("lift (i32, i32)");
+    let (a, b): (i32, i32) = TypedCoreArgs::from_core_values(vals).expect("lift (i32, i32)");
     assert_eq!((a, b), (3, 4));
 }
 
 #[test]
 fn tuple_i64_i32_arg_mixed_scalars() {
     let vals = vec![CoreValue::I64(0xdead), CoreValue::I32(0xbeef)];
-    let (a, b): (i64, i32) =
-        TypedCoreArgs::from_core_values(vals).expect("lift (i64, i32)");
+    let (a, b): (i64, i32) = TypedCoreArgs::from_core_values(vals).expect("lift (i64, i32)");
     assert_eq!(a, 0xdead);
     assert_eq!(b, 0xbeef);
 }
@@ -124,7 +113,10 @@ fn wrong_arity_errors_with_shape_diagnostic() {
     // Handler declared (i32, i32) — vec has 3.
     let vals = vec![CoreValue::I32(1), CoreValue::I32(2), CoreValue::I32(3)];
     let e = <(i32, i32) as TypedCoreArgs>::from_core_values(vals).unwrap_err();
-    assert!(e.to_string().contains("expected 2 values, got 3"), "err: {e}");
+    assert!(
+        e.to_string().contains("expected 2 values, got 3"),
+        "err: {e}"
+    );
 }
 
 #[test]
@@ -132,7 +124,10 @@ fn wrong_variant_errors_with_expected_variant_named() {
     // Handler declared i32 — vec has an i64.
     let vals = vec![CoreValue::I64(0)];
     let e = <i32 as TypedCoreArgs>::from_core_values(vals).unwrap_err();
-    assert!(e.to_string().contains("expected [CoreValue::I32]"), "err: {e}");
+    assert!(
+        e.to_string().contains("expected [CoreValue::I32]"),
+        "err: {e}"
+    );
 }
 
 // ── End-to-end: register_typed + dispatch through TypedCoreImport ──
@@ -202,8 +197,10 @@ fn is_empty_and_len_account_for_typed_registrations() {
             Ok(vec![])
         }
     }
-    let both = one
-        .clone()
-        .register("env", "noop", Arc::new(DynFn) as Arc<dyn wasmos_runtime_api::CoreImportFn>);
+    let both = one.clone().register(
+        "env",
+        "noop",
+        Arc::new(DynFn) as Arc<dyn wasmos_runtime_api::CoreImportFn>,
+    );
     assert_eq!(both.len(), 2);
 }

@@ -40,21 +40,17 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use wasmos_capability_authority::{
-    CapabilityAuthority, CapabilityId, GenesisPolicy, Grant, Principal,
-    SqliteGrantStore, BOOTSTRAP_SERVICE_ID,
+    CapabilityAuthority, CapabilityId, GenesisPolicy, Grant, Principal, SqliteGrantStore,
+    BOOTSTRAP_SERVICE_ID,
 };
 use wasmos_component_manager::{
     ComponentManager, Config as CmConfig, LaneDispatcher, LinkerBuilder,
 };
 use wasmos_runtime::capability_translation::WasmosCapabilityRouter;
-use wasmos_runtime::component_manager_boot::{
-    RuntimeLaneDispatcher, RuntimeLinkerBuilder,
-};
+use wasmos_runtime::component_manager_boot::{RuntimeLaneDispatcher, RuntimeLinkerBuilder};
 use wasmos_runtime::internal::HostState;
 use wasmos_runtime::load_runtime_guest_bytes;
-use wasmos_sql_types::procedures::{
-    InvocationContext, ProcedureProvider, ProcedureResult,
-};
+use wasmos_sql_types::procedures::{InvocationContext, ProcedureProvider, ProcedureResult};
 use wasmos_sql_types::Value;
 
 /// Component that declares an import for
@@ -87,8 +83,7 @@ fn wat_component_importing_grants_introspect() -> Vec<u8> {
 }
 
 fn fixture_component_b64() -> String {
-    base64::engine::general_purpose::STANDARD
-        .encode(wat_component_importing_grants_introspect())
+    base64::engine::general_purpose::STANDARD.encode(wat_component_importing_grants_introspect())
 }
 
 fn ctx() -> InvocationContext {
@@ -121,9 +116,7 @@ fn seed_grant(cap_string: &str) -> Grant {
 
 fn authority_granting_many(cap_strings: &[&str]) -> Arc<CapabilityAuthority> {
     let seeds: Vec<Grant> = cap_strings.iter().map(|c| seed_grant(c)).collect();
-    let store = Arc::new(
-        SqliteGrantStore::open_in_memory().expect("in-memory store opens"),
-    );
+    let store = Arc::new(SqliteGrantStore::open_in_memory().expect("in-memory store opens"));
     Arc::new(
         CapabilityAuthority::open(store, GenesisPolicy::Config(seeds))
             .expect("authority opens on seeded policy"),
@@ -190,23 +183,20 @@ fn string_arg_frame(name: &str) -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires wasmcm_runtime_guest.wasm; run via `cargo test --test adr_0026_f6e_step5_e2e -- --ignored`"]
-async fn wasmcm_arm_registers_grants_introspect_provider_and_serves_router_grants(
-) {
+async fn wasmcm_arm_registers_grants_introspect_provider_and_serves_router_grants() {
     // Fixture guard — skip cleanly on a fresh clone.
     let Ok(runtime_guest_bytes) = load_runtime_guest_bytes() else {
         eprintln!("skipping: wasmcm_runtime_guest.wasm not built");
         return;
     };
-    let runtime_guest =
-        wasmcm_cm_host::component_runtime::RuntimeGuest::new(&runtime_guest_bytes)
-            .expect("construct RuntimeGuest from bytes");
+    let runtime_guest = wasmcm_cm_host::component_runtime::RuntimeGuest::new(&runtime_guest_bytes)
+        .expect("construct RuntimeGuest from bytes");
 
     // Snapshot the shared registry so we can diff after the F.4b arm
     // fires. Callbacks is Arc-shared with the runtime-guest instance
     // — cloning here does not detach from later registrations.
     let callbacks = runtime_guest.__callbacks();
-    let keys_before: std::collections::HashSet<(u32, u32)> =
-        callbacks.keys().into_iter().collect();
+    let keys_before: std::collections::HashSet<(u32, u32)> = callbacks.keys().into_iter().collect();
 
     // Two granted caps; the F.4b arm will translate both and hand
     // them to the per-instance grants-introspect provider.
@@ -235,25 +225,21 @@ async fn wasmcm_arm_registers_grants_introspect_provider_and_serves_router_grant
 
     // Diff the registry — F.4b registered a fresh provider handle
     // with exactly two callbacks (list-grants=0, has-grant=1).
-    let keys_after: std::collections::HashSet<(u32, u32)> =
-        callbacks.keys().into_iter().collect();
-    let new_keys: Vec<(u32, u32)> =
-        keys_after.difference(&keys_before).copied().collect();
+    let keys_after: std::collections::HashSet<(u32, u32)> = callbacks.keys().into_iter().collect();
+    let new_keys: Vec<(u32, u32)> = keys_after.difference(&keys_before).copied().collect();
     assert_eq!(
         new_keys.len(),
         2,
         "F.4b arm must register exactly 2 new callbacks; got {new_keys:?}"
     );
-    let handles: std::collections::HashSet<u32> =
-        new_keys.iter().map(|(h, _)| *h).collect();
+    let handles: std::collections::HashSet<u32> = new_keys.iter().map(|(h, _)| *h).collect();
     assert_eq!(
         handles.len(),
         1,
         "both new callbacks must share one provider handle; got handles {handles:?}"
     );
     let provider_handle = *handles.iter().next().unwrap();
-    let func_idxs: std::collections::HashSet<u32> =
-        new_keys.iter().map(|(_, f)| *f).collect();
+    let func_idxs: std::collections::HashSet<u32> = new_keys.iter().map(|(_, f)| *f).collect();
     let expected: std::collections::HashSet<u32> = [0u32, 1u32].into();
     assert_eq!(
         func_idxs, expected,
@@ -264,18 +250,14 @@ async fn wasmcm_arm_registers_grants_introspect_provider_and_serves_router_grant
     let has_cb = callbacks
         .lookup(provider_handle, 1)
         .expect("has-grant callback must be registered");
-    let true_frame = has_cb(&string_arg_frame(granted[0]))
-        .expect("has-grant on a granted cap must succeed");
+    let true_frame =
+        has_cb(&string_arg_frame(granted[0])).expect("has-grant on a granted cap must succeed");
     assert_bool_result_frame(&true_frame, true, "granted cap must yield true");
 
     // has-grant(ungranted_name) — should return false.
-    let false_frame = has_cb(&string_arg_frame(ungranted))
-        .expect("has-grant on an ungranted cap must succeed");
-    assert_bool_result_frame(
-        &false_frame,
-        false,
-        "ungranted cap must yield false",
-    );
+    let false_frame =
+        has_cb(&string_arg_frame(ungranted)).expect("has-grant on an ungranted cap must succeed");
+    assert_bool_result_frame(&false_frame, false, "ungranted cap must yield false");
 
     // Lookup + invoke list-grants() with an empty args-frame —
     // returns a well-formed `[hdr][count=1][TAG_LIST][list_len=2]`

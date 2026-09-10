@@ -24,7 +24,9 @@
 //! runtime), so all tests in this file serialize through `TEST_LOCK` and
 //! call `host_wamr_test_reset` at their top.
 
-use host_wamr::{dispatch_install, dispatch_remove, CallbackId, NativeSignature, ValType, WamrValue};
+use host_wamr::{
+    dispatch_install, dispatch_remove, CallbackId, NativeSignature, ValType, WamrValue,
+};
 // These are only reached from the `#[cfg(feature = "wamr")]` arm of
 // register_with_dispatch_returns_ok_on_fresh_registry; skeleton builds
 // would otherwise warn about the unused imports.
@@ -84,7 +86,10 @@ fn dispatch_install_makes_entry_visible_and_invokable() {
         hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(vec![WamrValue::I32(1729)])
     });
-    assert!(dispatch_remove(100), "install replaced -> remove reports true");
+    assert!(
+        dispatch_remove(100),
+        "install replaced -> remove reports true"
+    );
 }
 
 #[test]
@@ -122,14 +127,9 @@ fn register_with_dispatch_returns_ok_on_fresh_registry() {
     #[cfg(feature = "wamr")]
     {
         let rt: WamrRuntime = host_wamr::runtime_new(host_wamr::ExecMode::Interpreter, None, None);
-        native_symbol_register_with_dispatch(
-            &rt,
-            "env",
-            "answer",
-            sig_no_args_i32(),
-            42,
-            |_| Ok(vec![WamrValue::I32(42)]),
-        )
+        native_symbol_register_with_dispatch(&rt, "env", "answer", sig_no_args_i32(), 42, |_| {
+            Ok(vec![WamrValue::I32(42)])
+        })
         .expect("register succeeds pre-drain");
 
         // Rollback: a duplicate id on the SAME registry succeeds again
@@ -149,10 +149,7 @@ fn register_with_dispatch_returns_ok_on_fresh_registry() {
 fn dispatch_install_closure_bounds_are_send_sync_static() {
     fn assert_bounds<F>(_: &F)
     where
-        F: Fn(&[WamrValue]) -> Result<Vec<WamrValue>, host_wamr::WamrError>
-            + Send
-            + Sync
-            + 'static,
+        F: Fn(&[WamrValue]) -> Result<Vec<WamrValue>, host_wamr::WamrError> + Send + Sync + 'static,
     {
     }
     let f = |_: &[WamrValue]| -> Result<Vec<WamrValue>, host_wamr::WamrError> {
@@ -287,11 +284,9 @@ fn parse_signature_string_public_reexport_round_trips_extended_codes() {
     assert!(matches!(sig.params[0], ValType::Bytes));
     assert!(matches!(sig.params[1], ValType::String));
 
-    let err = host_wamr::parse_signature_string("(*)")
-        .expect_err("`*` without `~` must fail");
+    let err = host_wamr::parse_signature_string("(*)").expect_err("`*` without `~` must fail");
     assert!(err.message.contains("`*` must be followed by `~`"));
 
-    let err = host_wamr::parse_signature_string("($~)")
-        .expect_err("`~` after `$` must fail");
+    let err = host_wamr::parse_signature_string("($~)").expect_err("`~` after `$` must fail");
     assert!(err.message.contains("`~` only valid after `*`"));
 }

@@ -16,8 +16,8 @@
 //!      dispatches correctly.
 
 use wasmos_runtime_api::{
-    host_iface, HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value, WitBridge,
-    WitEnum,
+    HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value, WitBridge, WitEnum,
+    host_iface,
 };
 
 struct StubCtx;
@@ -117,7 +117,10 @@ fn derive_error_names_type_and_expected_set() {
     let err = Loglevel::from_value(Value::Enum("panic".into())).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("Loglevel"), "err missing type name: {msg}");
-    assert!(msg.contains("panic"), "err missing offending variant: {msg}");
+    assert!(
+        msg.contains("panic"),
+        "err missing offending variant: {msg}"
+    );
     assert!(
         msg.contains("info") && msg.contains("error"),
         "err missing expected set: {msg}"
@@ -175,10 +178,7 @@ impl EnumHost {
         Ok(())
     }
 
-    async fn get_scope(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-    ) -> RuntimeResult<SettingScope> {
+    async fn get_scope(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<SettingScope> {
         Ok(SettingScope::LocalAndGlobal)
     }
 }
@@ -205,8 +205,14 @@ async fn host_iface_wit_enum_arg_error_propagates_via_question_mark() {
         .await
         .expect_err("must error");
     let msg = e.to_string();
-    assert!(msg.contains("Loglevel"), "err missing WitEnum type name: {msg}");
-    assert!(msg.contains("Value::Enum"), "err missing expected variant: {msg}");
+    assert!(
+        msg.contains("Loglevel"),
+        "err missing WitEnum type name: {msg}"
+    );
+    assert!(
+        msg.contains("Value::Enum"),
+        "err missing expected variant: {msg}"
+    );
 }
 
 #[tokio::test]
@@ -230,10 +236,7 @@ async fn host_iface_wit_enum_mixed_with_primitive_arg() {
         .call(
             &mut ctx,
             "log-named",
-            vec![
-                Value::Enum("warn".into()),
-                Value::String("system".into()),
-            ],
+            vec![Value::Enum("warn".into()), Value::String("system".into())],
         )
         .await
         .expect("call");
@@ -264,9 +267,6 @@ async fn host_iface_multi_word_wit_enum_arg_lifts_kebab() {
 async fn host_iface_multi_word_wit_enum_return_lowers_kebab() {
     let b = EnumHost;
     let mut ctx = stub_ctx();
-    let out = b
-        .call(&mut ctx, "get-scope", vec![])
-        .await
-        .expect("call");
+    let out = b.call(&mut ctx, "get-scope", vec![]).await.expect("call");
     assert_eq!(out, vec![Value::Enum("local-and-global".to_string())]);
 }

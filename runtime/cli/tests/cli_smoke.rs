@@ -18,7 +18,10 @@ fn cli_binary() -> std::path::PathBuf {
 
 #[test]
 fn info_prints_the_adr_38_format() {
-    let output = Command::new(cli_binary()).arg("info").output().expect("run wasmos-runtime info");
+    let output = Command::new(cli_binary())
+        .arg("info")
+        .output()
+        .expect("run wasmos-runtime info");
     assert!(output.status.success(), "info exited non-zero: {output:?}");
     let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
     // ADR §38 markers — the metadata's Display impl produces this
@@ -38,7 +41,10 @@ fn info_prints_the_adr_38_format() {
 
 #[test]
 fn conform_prints_all_passed_and_exits_zero() {
-    let output = Command::new(cli_binary()).arg("conform").output().expect("run conform");
+    let output = Command::new(cli_binary())
+        .arg("conform")
+        .output()
+        .expect("run conform");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
@@ -49,8 +55,14 @@ fn conform_prints_all_passed_and_exits_zero() {
     assert!(stdout.contains("Total:"), "{stdout}");
     assert!(stdout.contains("Passed:"), "{stdout}");
     // No FAIL / SKIP rows.
-    assert!(!stdout.contains("FAIL"), "unexpected FAIL in conform output:\n{stdout}");
-    assert!(!stdout.contains("SKIP"), "unexpected SKIP in conform output:\n{stdout}");
+    assert!(
+        !stdout.contains("FAIL"),
+        "unexpected FAIL in conform output:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("SKIP"),
+        "unexpected SKIP in conform output:\n{stdout}"
+    );
 }
 
 #[test]
@@ -59,15 +71,23 @@ fn run_missing_component_reports_error_and_exits_nonzero() {
         .args(["run", "--component", "/nonexistent-path-for-cli-test"])
         .output()
         .expect("run wasmos-runtime run");
-    assert!(!output.status.success(), "run should exit non-zero on missing file");
+    assert!(
+        !output.status.success(),
+        "run should exit non-zero on missing file"
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("failed to read"), "expected read-error message, got: {stderr}");
+    assert!(
+        stderr.contains("failed to read"),
+        "expected read-error message, got: {stderr}"
+    );
 }
 
 #[test]
 fn help_lists_all_subcommands() {
-    let output =
-        Command::new(cli_binary()).arg("--help").output().expect("run wasmos-runtime --help");
+    let output = Command::new(cli_binary())
+        .arg("--help")
+        .output()
+        .expect("run wasmos-runtime --help");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("info"), "{stdout}");

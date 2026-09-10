@@ -71,20 +71,13 @@ impl GrantIndex {
     /// capability)`, in insertion order. Returns an empty slice if
     /// the pair has never been granted. `check(...)` reads through
     /// this to enumerate candidates.
-    pub(crate) fn ids_for(
-        &self,
-        principal: &Principal,
-        capability: &CapabilityId,
-    ) -> &[Uuid] {
+    pub(crate) fn ids_for(&self, principal: &Principal, capability: &CapabilityId) -> &[Uuid] {
         // HashMap::get keyed on a tuple requires an owned tuple —
         // clones here are cheap (Principal + CapabilityId are both
         // shallow structs over `String`) and confined to the S3
         // check path.
         let key = (principal.clone(), capability.clone());
-        self.by_pk
-            .get(&key)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.by_pk.get(&key).map(Vec::as_slice).unwrap_or(&[])
     }
 }
 

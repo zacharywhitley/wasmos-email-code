@@ -14,8 +14,8 @@ use wasmos_runtime_dep_check::{enforce, load_workspace};
 #[test]
 fn workspace_dep_boundary_matches_policy() {
     let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
-    let metadata = load_workspace(&workspace_root)
-        .expect("cargo metadata against the wasmos workspace");
+    let metadata =
+        load_workspace(&workspace_root).expect("cargo metadata against the wasmos workspace");
 
     match enforce(&metadata) {
         Ok(()) => {}

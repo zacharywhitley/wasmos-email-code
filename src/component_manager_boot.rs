@@ -104,10 +104,7 @@ impl LinkerBuilder<HostState> for RuntimeLinkerBuilder {
     /// matches the shape the outer store uses), then folds in
     /// `wasmos:host/network` from ADR-0025 §S1c which
     /// `add_all_to_linker` does not know about.
-    fn add_to_linker(
-        &self,
-        linker: &mut Linker<HostState>,
-    ) -> wasmtime::Result<()> {
+    fn add_to_linker(&self, linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
         crate::add_all_to_linker(linker, |s| s)?;
         caps::host_network(linker, |s| s)?;
         Ok(())
@@ -212,10 +209,7 @@ impl LinkerBuilder<HostState> for RuntimeLinkerBuilder {
     /// arm on Permit so the `wasmos:host/grants-introspect` impl
     /// on `HostState` returns the router-resolved grants to the
     /// guest via `list-grants()` / `has-grant()`.
-    fn build_store_state_with_grants(
-        &self,
-        grants: Vec<(String, Vec<u8>)>,
-    ) -> HostState {
+    fn build_store_state_with_grants(&self, grants: Vec<(String, Vec<u8>)>) -> HostState {
         let guest_grants = grants
             .into_iter()
             .map(|(name, body)| crate::grants_introspect::GuestGrant { name, body })
@@ -244,9 +238,8 @@ impl LinkerBuilder<HostState> for RuntimeLinkerBuilder {
 // -----------------------------------------------------------------
 
 use wasmos_component_manager::{
-    instantiate_component, instantiate_component_scoped,
-    instantiate_component_scoped_with_grants, loader as cm_loader,
-    InstantiateResult, LaneDispatcher, LaneHint,
+    instantiate_component, instantiate_component_scoped, instantiate_component_scoped_with_grants,
+    loader as cm_loader, InstantiateResult, LaneDispatcher, LaneHint,
     LinkerBuilder as CmLinkerBuilder, WasmCmInstance,
 };
 use wasmtime::component::Component;
@@ -347,8 +340,7 @@ pub struct RuntimeLaneDispatcher {
     /// `Arc<Mutex<HostedLinker>>` per wasmcm-cm-host), so storing
     /// it inline is cheap; clones share the underlying serialized
     /// runtime-guest state.
-    wasmcm_runtime_guest:
-        Option<wasmcm_cm_host::component_runtime::RuntimeGuest>,
+    wasmcm_runtime_guest: Option<wasmcm_cm_host::component_runtime::RuntimeGuest>,
     /// ADR-0026 §Rollout F.4b — optional
     /// [`crate::capability_translation::WasmosCapabilityRouter`]
     /// the WasmCm + Native arms consult when the caller-supplied
@@ -674,8 +666,7 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                 let caps: &[wasmos_component_manager::RequestedCap] =
                     match self.admission_controller.as_ref() {
                         Some(ac) => {
-                            admitted_storage =
-                                run_admission(ac.as_ref(), source_envelope, caps)?;
+                            admitted_storage = run_admission(ac.as_ref(), source_envelope, caps)?;
                             &admitted_storage
                         }
                         None => caps,
@@ -701,10 +692,8 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                 // (name, body) pairs through to the store state via
                 // `build_store_state_with_grants` so the guest sees
                 // them via `wasmos:host/grants-introspect`.
-                let allowed_names: Vec<String> = translated
-                    .iter()
-                    .map(|t| t.resolved_name.clone())
-                    .collect();
+                let allowed_names: Vec<String> =
+                    translated.iter().map(|t| t.resolved_name.clone()).collect();
                 let grant_pairs: Vec<(String, Vec<u8>)> = translated
                     .into_iter()
                     .map(|t| (t.resolved_name, t.frame_bytes))
@@ -737,13 +726,11 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                 // Production dispatchers can memoise the parse result
                 // by component-id; the scaffold keeps it simple.
                 let bytes = cm_loader::resolve_source(source_envelope)?;
-                let component_handle = runtime_guest
-                    .parse_component(&bytes)
-                    .map_err(|e| {
-                        cm_loader::LoaderError::Instantiate(format!(
-                            "wasmcm: RuntimeGuest::parse_component: {e:#}"
-                        ))
-                    })?;
+                let component_handle = runtime_guest.parse_component(&bytes).map_err(|e| {
+                    cm_loader::LoaderError::Instantiate(format!(
+                        "wasmcm: RuntimeGuest::parse_component: {e:#}"
+                    ))
+                })?;
                 // ADR-0026 §Rollout F.4b + F.6a — consult the router
                 // for each caller-supplied cap; Deny/Unknown aborts
                 // with the router's diagnostic. On Permit F.6a threads
@@ -779,8 +766,7 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                 let caps: &[wasmos_component_manager::RequestedCap] =
                     match self.admission_controller.as_ref() {
                         Some(ac) => {
-                            admitted_storage =
-                                run_admission(ac.as_ref(), source_envelope, caps)?;
+                            admitted_storage = run_admission(ac.as_ref(), source_envelope, caps)?;
                             &admitted_storage
                         }
                         None => caps,
@@ -814,8 +800,7 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                 };
                 bind_router_principal(router.as_ref(), principal);
                 let translated = translate_caps(router.as_ref(), caps)?;
-                let grants_frame =
-                    wasmcm_cm_host::encode_translated_caps_frame(&translated);
+                let grants_frame = wasmcm_cm_host::encode_translated_caps_frame(&translated);
 
                 // ADR-0026 §F.6e step 4 (2026-08-12): if the
                 // component declares an import for
@@ -842,23 +827,20 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                     // a fresh handle; the closure captures its own
                     // `Vec<GuestGrant>` snapshot converted from the
                     // router-resolved TranslatedCap set.
-                    let guest_grants: Vec<crate::grants_introspect::GuestGrant> =
-                        translated
-                            .iter()
-                            .map(|t| crate::grants_introspect::GuestGrant {
-                                name: t.resolved_name.clone(),
-                                body: t.frame_bytes.clone(),
-                            })
-                            .collect();
-                    let provider = crate::grants_introspect_provider::register(
-                        runtime_guest,
-                        guest_grants,
-                    )
-                    .map_err(|e| {
-                        cm_loader::LoaderError::Instantiate(format!(
-                            "wasmcm: grants_introspect_provider::register: {e:#}"
-                        ))
-                    })?;
+                    let guest_grants: Vec<crate::grants_introspect::GuestGrant> = translated
+                        .iter()
+                        .map(|t| crate::grants_introspect::GuestGrant {
+                            name: t.resolved_name.clone(),
+                            body: t.frame_bytes.clone(),
+                        })
+                        .collect();
+                    let provider =
+                        crate::grants_introspect_provider::register(runtime_guest, guest_grants)
+                            .map_err(|e| {
+                                cm_loader::LoaderError::Instantiate(format!(
+                                    "wasmcm: grants_introspect_provider::register: {e:#}"
+                                ))
+                            })?;
                     let imports_frame = runtime_guest
                         .build_imports_frame(&[(
                             crate::grants_introspect_provider::INTERFACE_NAME,
@@ -875,23 +857,19 @@ impl LaneDispatcher<HostState> for RuntimeLaneDispatcher {
                         &imports_frame,
                     )
                 } else {
-                    runtime_guest.instantiate_component_with_grants(
-                        component_handle,
-                        &grants_frame,
-                    )
+                    runtime_guest.instantiate_component_with_grants(component_handle, &grants_frame)
                 }
                 .map_err(|e| {
                     cm_loader::LoaderError::Instantiate(format!(
                         "wasmcm: RuntimeGuest::instantiate_component_with_grants{}: {e:#}",
-                        if wants_grants_introspect { "_and_imports" } else { "" }
+                        if wants_grants_introspect {
+                            "_and_imports"
+                        } else {
+                            ""
+                        }
                     ))
                 })?;
-                build_wasmcm_result(
-                    runtime_guest,
-                    component_handle,
-                    instance_handle,
-                    builder,
-                )
+                build_wasmcm_result(runtime_guest, component_handle, instance_handle, builder)
             }
         }
     }
@@ -965,10 +943,9 @@ mod tests {
         // the bootstrap wires; the compiled component is the trivial
         // (component) fixture that has zero imports.
         let e = engine();
-        let bytes =
-            wat::parse_str("(component)").expect("wat parses empty component");
-        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
-            .expect("component compiles");
+        let bytes = wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled =
+            wasmtime::component::Component::from_binary(&e, &bytes).expect("component compiles");
         let dispatcher = RuntimeLaneDispatcher::new();
         let builder = RuntimeLinkerBuilder::new();
         let result = dispatcher
@@ -984,10 +961,9 @@ mod tests {
         // Slice-A load path today produces LaneHint::Unresolved and
         // must not error at instantiate.
         let e = engine();
-        let bytes =
-            wat::parse_str("(component)").expect("wat parses empty component");
-        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
-            .expect("component compiles");
+        let bytes = wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled =
+            wasmtime::component::Component::from_binary(&e, &bytes).expect("component compiles");
         let dispatcher = RuntimeLaneDispatcher::new();
         let builder = RuntimeLinkerBuilder::new();
         let _ = dispatcher
@@ -1003,10 +979,9 @@ mod tests {
         // dispatcher's "not attached — install a real LaneDispatcher"
         // message.
         let e = engine();
-        let bytes =
-            wat::parse_str("(component)").expect("wat parses empty component");
-        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
-            .expect("component compiles");
+        let bytes = wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled =
+            wasmtime::component::Component::from_binary(&e, &bytes).expect("component compiles");
         let dispatcher = RuntimeLaneDispatcher::new();
         let builder = RuntimeLinkerBuilder::new();
         let err = dispatcher
@@ -1031,10 +1006,9 @@ mod tests {
         // without a router wired must fail-fast rather than silently
         // ignore the gate.
         let e = engine();
-        let bytes =
-            wat::parse_str("(component)").expect("wat parses empty component");
-        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
-            .expect("component compiles");
+        let bytes = wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled =
+            wasmtime::component::Component::from_binary(&e, &bytes).expect("component compiles");
         let dispatcher = RuntimeLaneDispatcher::new();
         let builder = RuntimeLinkerBuilder::new();
         let caps = vec![wasmos_component_manager::RequestedCap::new(
@@ -1054,8 +1028,7 @@ mod tests {
     fn empty_authority() -> std::sync::Arc<wasmos_capability_authority::CapabilityAuthority> {
         let store: std::sync::Arc<dyn wasmos_capability_authority::GrantStore> =
             std::sync::Arc::new(
-                wasmos_capability_authority::SqliteGrantStore::open_in_memory()
-                    .expect("store"),
+                wasmos_capability_authority::SqliteGrantStore::open_in_memory().expect("store"),
             );
         std::sync::Arc::new(
             wasmos_capability_authority::CapabilityAuthority::open(
@@ -1070,8 +1043,8 @@ mod tests {
         cap: &str,
     ) -> std::sync::Arc<wasmos_capability_authority::CapabilityAuthority> {
         use wasmos_capability_authority::{
-            CapabilityAuthority, CapabilityId, GenesisPolicy, Grant,
-            GrantStore, Principal, SqliteGrantStore, BOOTSTRAP_SERVICE_ID,
+            CapabilityAuthority, CapabilityId, GenesisPolicy, Grant, GrantStore, Principal,
+            SqliteGrantStore, BOOTSTRAP_SERVICE_ID,
         };
         let seed = Grant {
             grant_id: uuid::Uuid::now_v7(),
@@ -1084,12 +1057,10 @@ mod tests {
             revoked_at: None,
             provenance: None,
         };
-        let store: std::sync::Arc<dyn GrantStore> = std::sync::Arc::new(
-            SqliteGrantStore::open_in_memory().expect("store"),
-        );
+        let store: std::sync::Arc<dyn GrantStore> =
+            std::sync::Arc::new(SqliteGrantStore::open_in_memory().expect("store"));
         std::sync::Arc::new(
-            CapabilityAuthority::open(store, GenesisPolicy::Config(vec![seed]))
-                .expect("authority"),
+            CapabilityAuthority::open(store, GenesisPolicy::Config(vec![seed])).expect("authority"),
         )
     }
 
@@ -1098,17 +1069,12 @@ mod tests {
         // Router says no → native arm surfaces LoaderError::Instantiate
         // with the router's diagnostic. Empty-authority router denies
         // every cap for every principal.
-        let router =
-            crate::capability_translation::WasmosCapabilityRouter::arc(
-                empty_authority(),
-            );
+        let router = crate::capability_translation::WasmosCapabilityRouter::arc(empty_authority());
         let e = engine();
-        let bytes =
-            wat::parse_str("(component)").expect("wat parses empty component");
-        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
-            .expect("component compiles");
-        let dispatcher =
-            RuntimeLaneDispatcher::new().with_capability_router(router);
+        let bytes = wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled =
+            wasmtime::component::Component::from_binary(&e, &bytes).expect("component compiles");
+        let dispatcher = RuntimeLaneDispatcher::new().with_capability_router(router);
         let builder = RuntimeLinkerBuilder::new();
         let caps = vec![wasmos_component_manager::RequestedCap::new(
             "wasmos:host/timers/now",
@@ -1137,17 +1103,14 @@ mod tests {
         // ADR-0026 §Rollout F.6c — on a Permit the resolved grants
         // land on the store state's `instance_grants` field so a
         // guest can read them via `wasmos:host/grants-introspect`.
-        let router =
-            crate::capability_translation::WasmosCapabilityRouter::arc(
-                authority_granting_boot("wasmos:host/timers/now"),
-            );
+        let router = crate::capability_translation::WasmosCapabilityRouter::arc(
+            authority_granting_boot("wasmos:host/timers/now"),
+        );
         let e = engine();
-        let bytes =
-            wat::parse_str("(component)").expect("wat parses empty component");
-        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
-            .expect("component compiles");
-        let dispatcher =
-            RuntimeLaneDispatcher::new().with_capability_router(router);
+        let bytes = wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled =
+            wasmtime::component::Component::from_binary(&e, &bytes).expect("component compiles");
+        let dispatcher = RuntimeLaneDispatcher::new().with_capability_router(router);
         let builder = RuntimeLinkerBuilder::new();
         let caps = vec![wasmos_component_manager::RequestedCap::new(
             "wasmos:host/timers/now",
@@ -1178,8 +1141,7 @@ mod tests {
                 // Body is JSON emitted by WasmosCapabilityRouter —
                 // verify it decodes and carries the cap-string.
                 let body: serde_json::Value =
-                    serde_json::from_slice(&grants[0].body)
-                        .expect("router body parses as JSON");
+                    serde_json::from_slice(&grants[0].body).expect("router body parses as JSON");
                 assert_eq!(body["cap_string"], "wasmos:host/timers/now");
             }
             other => panic!("expected Native, got {other:?}"),
@@ -1192,17 +1154,14 @@ mod tests {
         // arm proceeds with the standard instantiate_component_scoped.
         // The observable proof is: the call succeeds and yields a
         // live InstantiateResult.
-        let router =
-            crate::capability_translation::WasmosCapabilityRouter::arc(
-                authority_granting_boot("wasmos:host/timers/now"),
-            );
+        let router = crate::capability_translation::WasmosCapabilityRouter::arc(
+            authority_granting_boot("wasmos:host/timers/now"),
+        );
         let e = engine();
-        let bytes =
-            wat::parse_str("(component)").expect("wat parses empty component");
-        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
-            .expect("component compiles");
-        let dispatcher =
-            RuntimeLaneDispatcher::new().with_capability_router(router);
+        let bytes = wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled =
+            wasmtime::component::Component::from_binary(&e, &bytes).expect("component compiles");
+        let dispatcher = RuntimeLaneDispatcher::new().with_capability_router(router);
         let builder = RuntimeLinkerBuilder::new();
         let caps = vec![wasmos_component_manager::RequestedCap::new(
             "wasmos:host/timers/now",
@@ -1263,11 +1222,8 @@ mod tests {
         let e = engine();
         let mut linker: Linker<HostState> = Linker::new(&e);
         let b = RuntimeLinkerBuilder::new();
-        b.add_to_linker_scoped(
-            &mut linker,
-            &allowed(&["wasmos:host/kv/get"]),
-        )
-        .expect("sub-path resolved name must match its cap-string prefix");
+        b.add_to_linker_scoped(&mut linker, &allowed(&["wasmos:host/kv/get"]))
+            .expect("sub-path resolved name must match its cap-string prefix");
     }
 
     #[test]
@@ -1341,9 +1297,8 @@ mod tests {
         );
 
         let (_e, mut without) = scoped_linker_with("wasmos:host/timers");
-        caps::host_http_streaming(&mut without, |s| s).expect(
-            "http-streaming must NOT be pre-registered when only timers is granted",
-        );
+        caps::host_http_streaming(&mut without, |s| s)
+            .expect("http-streaming must NOT be pre-registered when only timers is granted");
     }
 
     #[test]
@@ -1397,10 +1352,9 @@ mod tests {
         // clear diagnostic naming with_capability_router (rather than
         // silently ignoring the caps).
         let e = engine();
-        let bytes =
-            wat::parse_str("(component)").expect("wat parses empty component");
-        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
-            .expect("component compiles");
+        let bytes = wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled =
+            wasmtime::component::Component::from_binary(&e, &bytes).expect("component compiles");
         // Attach a dummy runtime-guest slot: we cannot construct a
         // real RuntimeGuest here without a runtime-guest.wasm fixture,
         // so this test relies on the guard being checked BEFORE the
@@ -1446,8 +1400,7 @@ mod tests {
             ),
             wasmos_component_manager::RequestedCap::new("wasi:network", None),
         ];
-        let translated =
-            translate_caps(&router, &caps).expect("allow-all router must succeed");
+        let translated = translate_caps(&router, &caps).expect("allow-all router must succeed");
         assert_eq!(translated.len(), caps.len());
         assert_eq!(translated[0].resolved_name, "wasi:filesystem");
         assert_eq!(translated[1].resolved_name, "wasi:network");
@@ -1474,12 +1427,8 @@ mod tests {
 
     #[test]
     fn with_capability_router_records_the_router_on_the_dispatcher() {
-        let router =
-            crate::capability_translation::WasmosCapabilityRouter::arc(
-                empty_authority(),
-            );
-        let dispatcher =
-            RuntimeLaneDispatcher::new().with_capability_router(router);
+        let router = crate::capability_translation::WasmosCapabilityRouter::arc(empty_authority());
+        let dispatcher = RuntimeLaneDispatcher::new().with_capability_router(router);
         assert!(
             dispatcher.capability_router.is_some(),
             "router must be stored on the dispatcher after with_capability_router"
@@ -1503,15 +1452,13 @@ mod tests {
 
     #[test]
     fn runtime_lane_dispatcher_shared_yields_arc_dyn() {
-        let b: Arc<dyn LaneDispatcher<HostState>> =
-            RuntimeLaneDispatcher::shared();
+        let b: Arc<dyn LaneDispatcher<HostState>> = RuntimeLaneDispatcher::shared();
         // Trait-object dispatch: the bootstrap-side call site hands
         // this to ComponentManager::new_with_linker_lane_and_audit.
         let e = engine();
-        let bytes =
-            wat::parse_str("(component)").expect("wat parses empty component");
-        let compiled = wasmtime::component::Component::from_binary(&e, &bytes)
-            .expect("component compiles");
+        let bytes = wat::parse_str("(component)").expect("wat parses empty component");
+        let compiled =
+            wasmtime::component::Component::from_binary(&e, &bytes).expect("component compiles");
         let builder = RuntimeLinkerBuilder::new();
         let _ = b
             .instantiate(LaneHint::Native, &e, &compiled, "", &builder, &[], "")

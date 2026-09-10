@@ -18,16 +18,22 @@ async fn empty_component_without_wasi<R: Runtime>(runtime: &R, report: &mut Conf
     let component = match compile_empty(runtime, "no-wasi").await {
         Ok(c) => c,
         Err(msg) => {
-            report.record("instantiation.empty_component_without_wasi", Outcome::Skipped(msg));
+            report.record(
+                "instantiation.empty_component_without_wasi",
+                Outcome::Skipped(msg),
+            );
             return;
         }
     };
 
-    let outcome = match runtime.instantiate(&component, ExecutionContext::new()).await {
+    let outcome = match runtime
+        .instantiate(&component, ExecutionContext::new())
+        .await
+    {
         Ok(_) => Outcome::Passed,
-        Err(e) => {
-            Outcome::Failed(format!("empty component should instantiate with no wasi; got {e}"))
-        }
+        Err(e) => Outcome::Failed(format!(
+            "empty component should instantiate with no wasi; got {e}"
+        )),
     };
     report.record("instantiation.empty_component_without_wasi", outcome);
 }
@@ -39,8 +45,10 @@ async fn empty_component_with_sandboxed_wasi<R: Runtime>(
     let component = match compile_empty(runtime, "sandboxed-wasi").await {
         Ok(c) => c,
         Err(msg) => {
-            report
-                .record("instantiation.empty_component_with_sandboxed_wasi", Outcome::Skipped(msg));
+            report.record(
+                "instantiation.empty_component_with_sandboxed_wasi",
+                Outcome::Skipped(msg),
+            );
             return;
         }
     };
@@ -62,13 +70,18 @@ async fn empty_component_preserves_source_name<R: Runtime>(
     let component = match compile_empty(runtime, "named-source").await {
         Ok(c) => c,
         Err(msg) => {
-            report
-                .record("instantiation.empty_component_preserves_source_name", Outcome::Skipped(msg));
+            report.record(
+                "instantiation.empty_component_preserves_source_name",
+                Outcome::Skipped(msg),
+            );
             return;
         }
     };
 
-    let instance = match runtime.instantiate(&component, ExecutionContext::new()).await {
+    let instance = match runtime
+        .instantiate(&component, ExecutionContext::new())
+        .await
+    {
         Ok(i) => i,
         Err(e) => {
             report.record(
@@ -86,7 +99,10 @@ async fn empty_component_preserves_source_name<R: Runtime>(
             instance.name()
         ))
     };
-    report.record("instantiation.empty_component_preserves_source_name", outcome);
+    report.record(
+        "instantiation.empty_component_preserves_source_name",
+        outcome,
+    );
 }
 
 /// Small helper: compile the empty component with `name` and return
@@ -96,8 +112,10 @@ async fn compile_empty<R: Runtime>(
     runtime: &R,
     name: &str,
 ) -> Result<wasmos_runtime_api::CompiledComponent, String> {
-    let source =
-        ComponentSource::Bytes { bytes: fixtures::empty_component(), name: Some(name.into()) };
+    let source = ComponentSource::Bytes {
+        bytes: fixtures::empty_component(),
+        name: Some(name.into()),
+    };
     runtime
         .compile_component(source, Default::default())
         .await

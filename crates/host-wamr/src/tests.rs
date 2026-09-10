@@ -326,10 +326,8 @@ mod signature_tests {
     fn writer_rejects_bytes_or_string_in_result_slot() {
         // The dispatch surface returns primitives only — output buffers
         // are a caller-supplied convention. Writer must reject.
-        let err =
-            deferred_natives::signature_string(&params_ret(vec![], ValType::Bytes)).expect_err(
-                "writer must reject Bytes in result slot",
-            );
+        let err = deferred_natives::signature_string(&params_ret(vec![], ValType::Bytes))
+            .expect_err("writer must reject Bytes in result slot");
         assert!(
             err.message.contains("parameter-only"),
             "unexpected err: {}",
@@ -349,8 +347,7 @@ mod signature_tests {
         // The classic exercise: (*~$) — one Bytes param followed by one
         // String param, no return. Establishes the parity between what
         // the writer emits and what the parser accepts.
-        let sig = deferred_natives::parse_signature_string("(*~$)")
-            .expect("parser accepts (*~$)");
+        let sig = deferred_natives::parse_signature_string("(*~$)").expect("parser accepts (*~$)");
         assert_eq!(sig.params, vec![ValType::Bytes, ValType::String]);
         assert!(sig.results.is_empty(), "no return type expected");
     }
@@ -371,8 +368,7 @@ mod signature_tests {
             results: vec![ValType::F32],
         };
         let s = deferred_natives::signature_string(&original).expect("writer");
-        let parsed =
-            deferred_natives::parse_signature_string(s.to_str().unwrap()).expect("parser");
+        let parsed = deferred_natives::parse_signature_string(s.to_str().unwrap()).expect("parser");
         assert_eq!(parsed.params, original.params);
         assert_eq!(parsed.results, original.results);
     }
@@ -382,8 +378,7 @@ mod signature_tests {
         // `*` without a following `~` is the guidance's canonical
         // grammar error; the message must call out that `*` must pair
         // with `~` so a caller doesn't guess.
-        let err = deferred_natives::parse_signature_string("(*)")
-            .expect_err("bare `*` must fail");
+        let err = deferred_natives::parse_signature_string("(*)").expect_err("bare `*` must fail");
         assert!(
             err.message.contains("`*` must be followed by `~`"),
             "unexpected err: {}",
@@ -396,15 +391,14 @@ mod signature_tests {
         // A `~` in any position other than immediately after `*` is a
         // grammar violation. Two placements to test: leading (before
         // any `*`) and trailing (after some other code).
-        let err = deferred_natives::parse_signature_string("(~)")
-            .expect_err("bare `~` must fail");
+        let err = deferred_natives::parse_signature_string("(~)").expect_err("bare `~` must fail");
         assert!(
             err.message.contains("`~` only valid after `*`"),
             "unexpected err: {}",
             err.message,
         );
-        let err = deferred_natives::parse_signature_string("($~)")
-            .expect_err("`~` after `$` must fail");
+        let err =
+            deferred_natives::parse_signature_string("($~)").expect_err("`~` after `$` must fail");
         assert!(
             err.message.contains("`~` only valid after `*`"),
             "unexpected err: {}",
@@ -437,8 +431,7 @@ mod signature_tests {
         // `r` is deferred (no adapter-wamr caller); the parser must
         // surface a clear "not supported" message rather than silently
         // producing garbage.
-        let err = deferred_natives::parse_signature_string("(r)")
-            .expect_err("`r` must fail");
+        let err = deferred_natives::parse_signature_string("(r)").expect_err("`r` must fail");
         assert!(
             err.message.contains("externref"),
             "unexpected err: {}",
@@ -456,8 +449,7 @@ mod signature_tests {
 
     #[test]
     fn parser_accepts_empty_params_and_no_return() {
-        let sig = deferred_natives::parse_signature_string("()")
-            .expect("empty sig must parse");
+        let sig = deferred_natives::parse_signature_string("()").expect("empty sig must parse");
         assert!(sig.params.is_empty());
         assert!(sig.results.is_empty());
     }

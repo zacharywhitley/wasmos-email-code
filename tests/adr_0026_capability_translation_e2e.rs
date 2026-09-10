@@ -35,21 +35,17 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use wasmos_capability_authority::{
-    CapabilityAuthority, CapabilityId, GenesisPolicy, Grant, Principal,
-    SqliteGrantStore, BOOTSTRAP_SERVICE_ID,
+    CapabilityAuthority, CapabilityId, GenesisPolicy, Grant, Principal, SqliteGrantStore,
+    BOOTSTRAP_SERVICE_ID,
 };
 use wasmos_component_manager::{
     ComponentManager, Config as CmConfig, LaneDispatcher, LinkerBuilder,
 };
 use wasmos_runtime::capability_translation::WasmosCapabilityRouter;
-use wasmos_runtime::component_manager_boot::{
-    RuntimeLaneDispatcher, RuntimeLinkerBuilder,
-};
-use wasmos_runtime::load_runtime_guest_bytes;
+use wasmos_runtime::component_manager_boot::{RuntimeLaneDispatcher, RuntimeLinkerBuilder};
 use wasmos_runtime::internal::HostState;
-use wasmos_sql_types::procedures::{
-    InvocationContext, ProcedureProvider, ProcedureResult,
-};
+use wasmos_runtime::load_runtime_guest_bytes;
+use wasmos_sql_types::procedures::{InvocationContext, ProcedureProvider, ProcedureResult};
 use wasmos_sql_types::Value;
 
 fn tiny_component_bytes() -> Vec<u8> {
@@ -77,9 +73,7 @@ fn ctx() -> InvocationContext {
 }
 
 fn empty_authority() -> Arc<CapabilityAuthority> {
-    let store = Arc::new(
-        SqliteGrantStore::open_in_memory().expect("in-memory store opens"),
-    );
+    let store = Arc::new(SqliteGrantStore::open_in_memory().expect("in-memory store opens"));
     Arc::new(
         CapabilityAuthority::open(store, GenesisPolicy::None)
             .expect("authority opens on empty policy"),
@@ -90,10 +84,7 @@ fn authority_granting(cap_string: &str) -> Arc<CapabilityAuthority> {
     authority_granting_to(Principal::service(BOOTSTRAP_SERVICE_ID), cap_string)
 }
 
-fn authority_granting_to(
-    principal: Principal,
-    cap_string: &str,
-) -> Arc<CapabilityAuthority> {
+fn authority_granting_to(principal: Principal, cap_string: &str) -> Arc<CapabilityAuthority> {
     let cap = CapabilityId::new(cap_string).expect("valid cap-string");
     let seed = Grant {
         grant_id: uuid::Uuid::now_v7(),
@@ -106,9 +97,7 @@ fn authority_granting_to(
         revoked_at: None,
         provenance: Some("adr-0026-e2e".into()),
     };
-    let store = Arc::new(
-        SqliteGrantStore::open_in_memory().expect("in-memory store opens"),
-    );
+    let store = Arc::new(SqliteGrantStore::open_in_memory().expect("in-memory store opens"));
     Arc::new(
         CapabilityAuthority::open(store, GenesisPolicy::Config(vec![seed]))
             .expect("authority opens on seeded policy"),
@@ -260,9 +249,7 @@ async fn native_lane_instantiate_with_ungranted_cap_is_denied() {
             "instantiate",
             &[
                 Value::String(cid.clone()),
-                Value::String(
-                    r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into(),
-                ),
+                Value::String(r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into()),
             ],
             &ctx(),
         )
@@ -279,9 +266,7 @@ async fn native_lane_instantiate_with_ungranted_cap_is_denied() {
 /// above, but bypasses the runtime-guest fixture entirely.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_lane_instantiate_with_granted_cap_is_permitted() {
-    let router = WasmosCapabilityRouter::arc(authority_granting(
-            "wasmos:host/timers/now",
-        ));
+    let router = WasmosCapabilityRouter::arc(authority_granting("wasmos:host/timers/now"));
     let dispatcher = RuntimeLaneDispatcher::new().with_capability_router(router);
     let dispatcher_arc: Arc<dyn LaneDispatcher<HostState>> = Arc::new(dispatcher);
     let builder: Arc<dyn LinkerBuilder<HostState>> = RuntimeLinkerBuilder::shared();
@@ -315,9 +300,7 @@ async fn native_lane_instantiate_with_granted_cap_is_permitted() {
             "instantiate",
             &[
                 Value::String(cid.clone()),
-                Value::String(
-                    r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into(),
-                ),
+                Value::String(r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into()),
             ],
             &ctx(),
         )
@@ -383,9 +366,7 @@ async fn f6c_grants_reach_the_store_state_via_the_cm_call_surface() {
         "instantiate",
         &[
             Value::String(cid.clone()),
-            Value::String(
-                r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into(),
-            ),
+            Value::String(r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into()),
         ],
         &alice_ctx,
     )
@@ -417,10 +398,8 @@ async fn f6c_grants_reach_the_store_state_via_the_cm_call_surface() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_lane_per_invocation_principal_gates_the_check() {
     let alice = Principal::user("alice");
-    let router = WasmosCapabilityRouter::arc(authority_granting_to(
-        alice,
-        "wasmos:host/timers/now",
-    ));
+    let router =
+        WasmosCapabilityRouter::arc(authority_granting_to(alice, "wasmos:host/timers/now"));
     let dispatcher = RuntimeLaneDispatcher::new().with_capability_router(router);
     let dispatcher_arc: Arc<dyn LaneDispatcher<HostState>> = Arc::new(dispatcher);
     let builder: Arc<dyn LinkerBuilder<HostState>> = RuntimeLinkerBuilder::shared();
@@ -459,9 +438,7 @@ async fn native_lane_per_invocation_principal_gates_the_check() {
             "instantiate",
             &[
                 Value::String(cid.clone()),
-                Value::String(
-                    r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into(),
-                ),
+                Value::String(r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into()),
             ],
             &alice_ctx,
         )
@@ -477,9 +454,7 @@ async fn native_lane_per_invocation_principal_gates_the_check() {
             "instantiate",
             &[
                 Value::String(cid.clone()),
-                Value::String(
-                    r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into(),
-                ),
+                Value::String(r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into()),
             ],
             &ctx(),
         )
@@ -502,11 +477,10 @@ async fn native_lane_per_invocation_principal_gates_the_check() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires wasmcm_runtime_guest.wasm; run via `cargo test --test adr_0026_capability_translation_e2e -- --ignored`"]
 async fn instantiate_with_ungranted_cap_is_denied_by_router() {
-    let runtime_guest_bytes = load_runtime_guest_bytes()
-        .expect("wasmcm_runtime_guest.wasm — build it in wasm-cm first");
-    let runtime_guest =
-        wasmcm_cm_host::component_runtime::RuntimeGuest::new(&runtime_guest_bytes)
-            .expect("construct RuntimeGuest from bytes");
+    let runtime_guest_bytes =
+        load_runtime_guest_bytes().expect("wasmcm_runtime_guest.wasm — build it in wasm-cm first");
+    let runtime_guest = wasmcm_cm_host::component_runtime::RuntimeGuest::new(&runtime_guest_bytes)
+        .expect("construct RuntimeGuest from bytes");
 
     let cm = build_cm_with_router_and_guest(empty_authority(), runtime_guest);
     let cid = load_wasmcm(&cm, "adr26-deny-fixture");
@@ -516,9 +490,7 @@ async fn instantiate_with_ungranted_cap_is_denied_by_router() {
             "instantiate",
             &[
                 Value::String(cid),
-                Value::String(
-                    r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into(),
-                ),
+                Value::String(r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into()),
             ],
             &ctx(),
         )
@@ -547,11 +519,10 @@ async fn instantiate_with_ungranted_cap_is_denied_by_router() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires wasmcm_runtime_guest.wasm; run via `cargo test --test adr_0026_capability_translation_e2e -- --ignored`"]
 async fn f6d_host_side_reads_back_grants_stored_at_instantiate() {
-    let runtime_guest_bytes = load_runtime_guest_bytes()
-        .expect("wasmcm_runtime_guest.wasm — build it in wasm-cm first");
-    let runtime_guest =
-        wasmcm_cm_host::component_runtime::RuntimeGuest::new(&runtime_guest_bytes)
-            .expect("construct RuntimeGuest from bytes");
+    let runtime_guest_bytes =
+        load_runtime_guest_bytes().expect("wasmcm_runtime_guest.wasm — build it in wasm-cm first");
+    let runtime_guest = wasmcm_cm_host::component_runtime::RuntimeGuest::new(&runtime_guest_bytes)
+        .expect("construct RuntimeGuest from bytes");
 
     // Instantiate directly through the runtime-guest so we get the
     // raw instance handle to hand to read_grants — bypasses the CM
@@ -609,11 +580,10 @@ async fn f6d_host_side_reads_back_grants_stored_at_instantiate() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires wasmcm_runtime_guest.wasm; run via `cargo test --test adr_0026_capability_translation_e2e -- --ignored`"]
 async fn instantiate_with_granted_cap_translates_through_router() {
-    let runtime_guest_bytes = load_runtime_guest_bytes()
-        .expect("wasmcm_runtime_guest.wasm — build it in wasm-cm first");
-    let runtime_guest =
-        wasmcm_cm_host::component_runtime::RuntimeGuest::new(&runtime_guest_bytes)
-            .expect("construct RuntimeGuest from bytes");
+    let runtime_guest_bytes =
+        load_runtime_guest_bytes().expect("wasmcm_runtime_guest.wasm — build it in wasm-cm first");
+    let runtime_guest = wasmcm_cm_host::component_runtime::RuntimeGuest::new(&runtime_guest_bytes)
+        .expect("construct RuntimeGuest from bytes");
 
     let authority = authority_granting("wasmos:host/timers/now");
     let cm = build_cm_with_router_and_guest(authority, runtime_guest);
@@ -624,9 +594,7 @@ async fn instantiate_with_granted_cap_translates_through_router() {
             "instantiate",
             &[
                 Value::String(cid.clone()),
-                Value::String(
-                    r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into(),
-                ),
+                Value::String(r#"{"caps":[{"name":"wasmos:host/timers/now"}]}"#.into()),
             ],
             &ctx(),
         )

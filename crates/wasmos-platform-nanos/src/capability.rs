@@ -203,7 +203,11 @@ pub fn probe_manufacturer_with_timeout(timeout: Duration) -> Result<String, TpmC
     // probe: the follow-up GetCapability will surface the real problem
     // in a more actionable form (unexpected tag, TPM_RC, etc).
     let mut startup_response = [0u8; RESPONSE_BUFFER];
-    let _ = send_and_check_startup(&commands::STARTUP_CLEAR_COMMAND, &mut startup_response, timeout);
+    let _ = send_and_check_startup(
+        &commands::STARTUP_CLEAR_COMMAND,
+        &mut startup_response,
+        timeout,
+    );
 
     let mut response = [0u8; RESPONSE_BUFFER];
     let written = syscall::tpm_command(
@@ -297,7 +301,13 @@ pub fn parse_manufacturer_response(bytes: &[u8]) -> Result<String, TpmCapability
 fn normalise_manufacturer(raw: &[u8; 4]) -> String {
     let mut chars = [0u8; 4];
     for (i, b) in raw.iter().copied().enumerate() {
-        chars[i] = if (0x20..=0x7E).contains(&b) { b } else if b == 0x00 { 0x00 } else { b'.' };
+        chars[i] = if (0x20..=0x7E).contains(&b) {
+            b
+        } else if b == 0x00 {
+            0x00
+        } else {
+            b'.'
+        };
     }
     // Trim only trailing NUL / space so a real embedded '.' from the
     // replacement above survives.
@@ -423,7 +433,10 @@ mod tests {
         // Flip the capability field to some other value.
         bytes[11..15].copy_from_slice(&0x0000_0007u32.to_be_bytes());
         let err = parse_manufacturer_response(&bytes).unwrap_err();
-        assert!(matches!(err, TpmCapabilityError::UnexpectedCapability(0x0000_0007)));
+        assert!(matches!(
+            err,
+            TpmCapabilityError::UnexpectedCapability(0x0000_0007)
+        ));
     }
 
     #[test]
@@ -439,7 +452,10 @@ mod tests {
         let mut bytes = build_success_response([0x53, 0x57, 0x00, 0x00]);
         bytes[19..23].copy_from_slice(&0x0000_0106u32.to_be_bytes());
         let err = parse_manufacturer_response(&bytes).unwrap_err();
-        assert!(matches!(err, TpmCapabilityError::UnexpectedProperty(0x0000_0106)));
+        assert!(matches!(
+            err,
+            TpmCapabilityError::UnexpectedProperty(0x0000_0106)
+        ));
     }
 
     #[test]
@@ -464,18 +480,42 @@ mod tests {
         // Byte-exact anchor so a rename / editor mis-touch surfaces as
         // a test break rather than a subtle wire-format regression.
         assert_eq!(commands::GET_CAPABILITY_MANUFACTURER_COMMAND.len(), 22);
-        assert_eq!(&commands::GET_CAPABILITY_MANUFACTURER_COMMAND[0..2], &[0x80, 0x01]);
-        assert_eq!(&commands::GET_CAPABILITY_MANUFACTURER_COMMAND[2..6], &22u32.to_be_bytes());
-        assert_eq!(&commands::GET_CAPABILITY_MANUFACTURER_COMMAND[6..10], &0x0000_017Au32.to_be_bytes());
-        assert_eq!(&commands::GET_CAPABILITY_MANUFACTURER_COMMAND[10..14], &0x0000_0006u32.to_be_bytes());
-        assert_eq!(&commands::GET_CAPABILITY_MANUFACTURER_COMMAND[14..18], &0x0000_0105u32.to_be_bytes());
-        assert_eq!(&commands::GET_CAPABILITY_MANUFACTURER_COMMAND[18..22], &1u32.to_be_bytes());
+        assert_eq!(
+            &commands::GET_CAPABILITY_MANUFACTURER_COMMAND[0..2],
+            &[0x80, 0x01]
+        );
+        assert_eq!(
+            &commands::GET_CAPABILITY_MANUFACTURER_COMMAND[2..6],
+            &22u32.to_be_bytes()
+        );
+        assert_eq!(
+            &commands::GET_CAPABILITY_MANUFACTURER_COMMAND[6..10],
+            &0x0000_017Au32.to_be_bytes()
+        );
+        assert_eq!(
+            &commands::GET_CAPABILITY_MANUFACTURER_COMMAND[10..14],
+            &0x0000_0006u32.to_be_bytes()
+        );
+        assert_eq!(
+            &commands::GET_CAPABILITY_MANUFACTURER_COMMAND[14..18],
+            &0x0000_0105u32.to_be_bytes()
+        );
+        assert_eq!(
+            &commands::GET_CAPABILITY_MANUFACTURER_COMMAND[18..22],
+            &1u32.to_be_bytes()
+        );
 
         assert_eq!(commands::STARTUP_CLEAR_COMMAND.len(), 12);
         assert_eq!(&commands::STARTUP_CLEAR_COMMAND[0..2], &[0x80, 0x01]);
         assert_eq!(&commands::STARTUP_CLEAR_COMMAND[2..6], &12u32.to_be_bytes());
-        assert_eq!(&commands::STARTUP_CLEAR_COMMAND[6..10], &0x0000_0144u32.to_be_bytes());
-        assert_eq!(&commands::STARTUP_CLEAR_COMMAND[10..12], &0u16.to_be_bytes());
+        assert_eq!(
+            &commands::STARTUP_CLEAR_COMMAND[6..10],
+            &0x0000_0144u32.to_be_bytes()
+        );
+        assert_eq!(
+            &commands::STARTUP_CLEAR_COMMAND[10..12],
+            &0u16.to_be_bytes()
+        );
     }
 
     #[test]
@@ -484,7 +524,10 @@ mod tests {
         // wrapper short-circuits to NotSupported and the probe
         // surfaces that verbatim through the Syscall variant.
         let err = probe_manufacturer().unwrap_err();
-        assert!(matches!(err, TpmCapabilityError::Syscall(TpmSyscallError::NotSupported)));
+        assert!(matches!(
+            err,
+            TpmCapabilityError::Syscall(TpmSyscallError::NotSupported)
+        ));
     }
 
     #[test]

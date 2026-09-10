@@ -135,16 +135,11 @@ mod cap_id_serde {
     use serde::{de::Error as _, Deserialize, Deserializer, Serializer};
     use wasmos_capability::CapabilityId;
 
-    pub fn serialize<S: Serializer>(
-        id: &CapabilityId,
-        s: S,
-    ) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer>(id: &CapabilityId, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(id.as_str())
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        d: D,
-    ) -> Result<CapabilityId, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<CapabilityId, D::Error> {
         let s = String::deserialize(d)?;
         CapabilityId::new(s).map_err(|e| D::Error::custom(format!("{e}")))
     }
@@ -158,8 +153,7 @@ mod tests {
         Grant {
             grant_id: Uuid::now_v7(),
             principal: Principal::user("alice"),
-            capability: CapabilityId::new("wasmos:capability-authority/admin")
-                .expect("cap id"),
+            capability: CapabilityId::new("wasmos:capability-authority/admin").expect("cap id"),
             constraints: vec![
                 Constraint::new("scope", serde_json::json!("workspace-1")),
                 Constraint::new("verbs", serde_json::json!(["read", "grant"])),
@@ -197,9 +191,8 @@ mod tests {
             "revoked_at":null,
             "provenance":null
         }"#;
-        let err = serde_json::from_str::<Grant>(bad_json).expect_err(
-            "CapabilityId::new must reject whitespace at deserialize time",
-        );
+        let err = serde_json::from_str::<Grant>(bad_json)
+            .expect_err("CapabilityId::new must reject whitespace at deserialize time");
         assert!(
             err.to_string().contains("whitespace"),
             "error must mention grammar violation: {err}"

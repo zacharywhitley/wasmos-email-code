@@ -35,11 +35,9 @@ pub fn resolve_manifest(
     let mut resolved = HashMap::with_capacity(digests.len());
 
     for digest_str in digests {
-        let digest = Digest::parse(&digest_str).map_err(|source| {
-            ResolveError::InvalidDigest {
-                digest: digest_str.clone(),
-                source,
-            }
+        let digest = Digest::parse(&digest_str).map_err(|source| ResolveError::InvalidDigest {
+            digest: digest_str.clone(),
+            source,
         })?;
         let bytes = source
             .fetch(&digest)

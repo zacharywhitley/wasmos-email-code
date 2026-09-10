@@ -89,19 +89,13 @@ mod tests {
 
     #[test]
     fn returns_none_when_value_not_string() {
-        let cfg = cfg_with_body(
-            r#"{"chronos":{"storage_path":42}}"#,
-            "application/json",
-        );
+        let cfg = cfg_with_body(r#"{"chronos":{"storage_path":42}}"#, "application/json");
         assert!(load_chronos_storage_path(&cfg).is_none());
     }
 
     #[test]
     fn returns_none_when_value_empty_string() {
-        let cfg = cfg_with_body(
-            r#"{"chronos":{"storage_path":"   "}}"#,
-            "application/json",
-        );
+        let cfg = cfg_with_body(r#"{"chronos":{"storage_path":"   "}}"#, "application/json");
         assert!(load_chronos_storage_path(&cfg).is_none());
     }
 

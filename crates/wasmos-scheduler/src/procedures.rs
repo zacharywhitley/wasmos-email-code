@@ -114,9 +114,7 @@ fn handle_schedule(
     // decodes to Value list at dispatch time.
     let arguments_value: serde_json::Value =
         serde_json::from_str(&arguments_json).map_err(|e| {
-            ProcedureError::InvalidArgument(format!(
-                "arguments: expected JSON array: {e}"
-            ))
+            ProcedureError::InvalidArgument(format!("arguments: expected JSON array: {e}"))
         })?;
     if !arguments_value.is_array() {
         return Err(ProcedureError::InvalidArgument(
@@ -140,7 +138,9 @@ fn handle_schedule(
     // S1 shape) simply has no driver, and the persisted job still
     // survives.
     engine.notify_job_registered(job_id);
-    Ok(ProcedureResult::Rows(vec![Value::String(job_id.to_string())]))
+    Ok(ProcedureResult::Rows(vec![Value::String(
+        job_id.to_string(),
+    )]))
 }
 
 // ---------------------------------------------------------------------
@@ -404,9 +404,9 @@ fn firing_row_json(f: &Firing) -> String {
 fn store_err(e: StoreError) -> ProcedureError {
     match e {
         StoreError::NotFound(_) => ProcedureError::NotFound,
-        StoreError::IllegalTransition { from, to } => ProcedureError::Conflict(format!(
-            "illegal state transition: {from:?} -> {to:?}"
-        )),
+        StoreError::IllegalTransition { from, to } => {
+            ProcedureError::Conflict(format!("illegal state transition: {from:?} -> {to:?}"))
+        }
         StoreError::Internal(msg) => ProcedureError::Internal(msg),
     }
 }
@@ -442,10 +442,7 @@ mod tests {
         ))
     }
 
-    fn schedule_once(
-        p: &crate::provider::SchedulerProcedureProvider,
-        name: &str,
-    ) -> Uuid {
+    fn schedule_once(p: &crate::provider::SchedulerProcedureProvider, name: &str) -> Uuid {
         let out = p
             .invoke(
                 "schedule",
@@ -709,10 +706,7 @@ mod tests {
         let out = p
             .invoke(
                 "purge-history",
-                &[
-                    Value::String(id.to_string()),
-                    Value::String("PT1H".into()),
-                ],
+                &[Value::String(id.to_string()), Value::String("PT1H".into())],
                 &ctx(),
             )
             .expect("purge-history");

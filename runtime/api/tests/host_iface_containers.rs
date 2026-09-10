@@ -10,7 +10,7 @@
 //! guard the rejection.
 
 use wasmos_runtime_api::{
-    host_iface, Bytes, HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value,
+    Bytes, HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value, host_iface,
 };
 
 struct StubCtx;
@@ -39,59 +39,35 @@ struct Containers;
 impl Containers {
     // ─── Returns ───────────────────────────────────────────────
 
-    async fn opt_none(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-    ) -> RuntimeResult<Option<u32>> {
+    async fn opt_none(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Option<u32>> {
         Ok(None)
     }
 
-    async fn opt_some(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-    ) -> RuntimeResult<Option<u32>> {
+    async fn opt_some(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Option<u32>> {
         Ok(Some(42))
     }
 
-    async fn opt_value_none(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-    ) -> RuntimeResult<Option<Value>> {
+    async fn opt_value_none(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Option<Value>> {
         Ok(None)
     }
 
-    async fn opt_value_some(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-    ) -> RuntimeResult<Option<Value>> {
+    async fn opt_value_some(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Option<Value>> {
         Ok(Some(Value::String("hi".into())))
     }
 
-    async fn opt_string(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-    ) -> RuntimeResult<Option<String>> {
+    async fn opt_string(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Option<String>> {
         Ok(Some("hello".into()))
     }
 
-    async fn make_bytes(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-    ) -> RuntimeResult<Vec<u8>> {
+    async fn make_bytes(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Vec<u8>> {
         Ok(vec![0xDE, 0xAD, 0xBE, 0xEF])
     }
 
-    async fn make_u32_list(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-    ) -> RuntimeResult<Vec<u32>> {
+    async fn make_u32_list(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Vec<u32>> {
         Ok(vec![1, 2, 3])
     }
 
-    async fn make_string_list(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-    ) -> RuntimeResult<Vec<String>> {
+    async fn make_string_list(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Vec<String>> {
         Ok(vec!["a".into(), "b".into()])
     }
 
@@ -113,11 +89,7 @@ impl Containers {
         Ok(v.unwrap_or(Value::Unit))
     }
 
-    async fn accept_bytes(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        v: Vec<u8>,
-    ) -> RuntimeResult<u32> {
+    async fn accept_bytes(&self, _ctx: &mut HostCallContext<'_>, v: Vec<u8>) -> RuntimeResult<u32> {
         Ok(v.iter().map(|b| *b as u32).sum())
     }
 
@@ -160,7 +132,10 @@ async fn return_option_some_primitive_wraps_correctly() {
 async fn return_option_value_none() {
     let b = Containers;
     let mut ctx = stub_ctx();
-    let out = b.call(&mut ctx, "opt-value-none", vec![]).await.expect("call");
+    let out = b
+        .call(&mut ctx, "opt-value-none", vec![])
+        .await
+        .expect("call");
     assert_eq!(out, vec![Value::Option(None)]);
 }
 
@@ -168,7 +143,10 @@ async fn return_option_value_none() {
 async fn return_option_value_some_passes_value_through() {
     let b = Containers;
     let mut ctx = stub_ctx();
-    let out = b.call(&mut ctx, "opt-value-some", vec![]).await.expect("call");
+    let out = b
+        .call(&mut ctx, "opt-value-some", vec![])
+        .await
+        .expect("call");
     assert_eq!(
         out,
         vec![Value::Option(Some(Box::new(Value::String("hi".into()))))]
@@ -203,7 +181,10 @@ async fn return_vec_u8_becomes_value_bytes_not_list() {
 async fn return_vec_of_primitive_becomes_value_list() {
     let b = Containers;
     let mut ctx = stub_ctx();
-    let out = b.call(&mut ctx, "make-u32-list", vec![]).await.expect("call");
+    let out = b
+        .call(&mut ctx, "make-u32-list", vec![])
+        .await
+        .expect("call");
     assert_eq!(
         out,
         vec![Value::List(vec![
@@ -218,7 +199,10 @@ async fn return_vec_of_primitive_becomes_value_list() {
 async fn return_vec_of_string() {
     let b = Containers;
     let mut ctx = stub_ctx();
-    let out = b.call(&mut ctx, "make-string-list", vec![]).await.expect("call");
+    let out = b
+        .call(&mut ctx, "make-string-list", vec![])
+        .await
+        .expect("call");
     assert_eq!(
         out,
         vec![Value::List(vec![

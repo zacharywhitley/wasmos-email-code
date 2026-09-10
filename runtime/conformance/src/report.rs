@@ -73,7 +73,10 @@ impl ConformanceReport {
     /// Construct a fresh empty report tagged with the runtime under
     /// test.
     pub fn new(runtime: RuntimeMetadata) -> Self {
-        Self { runtime, checks: Vec::new() }
+        Self {
+            runtime,
+            checks: Vec::new(),
+        }
     }
 
     /// Record a check outcome. Called from every `checks::*::run`
@@ -89,7 +92,10 @@ impl ConformanceReport {
 
     /// Count of checks that failed.
     pub fn failed_count(&self) -> usize {
-        self.checks.iter().filter(|c| matches!(c.outcome, Outcome::Failed(_))).count()
+        self.checks
+            .iter()
+            .filter(|c| matches!(c.outcome, Outcome::Failed(_)))
+            .count()
     }
 
     /// Count of checks skipped for a REGRESSION-relevant reason
@@ -98,7 +104,10 @@ impl ConformanceReport {
     /// conformance tests reads this to catch declaration
     /// regressions without tripping on a missing fixture wasm.
     pub fn skipped_count(&self) -> usize {
-        self.checks.iter().filter(|c| matches!(c.outcome, Outcome::Skipped(_))).count()
+        self.checks
+            .iter()
+            .filter(|c| matches!(c.outcome, Outcome::Skipped(_)))
+            .count()
     }
 
     /// Count of checks skipped because an external prerequisite
@@ -127,13 +136,19 @@ impl ConformanceReport {
     /// Iterator over the failed checks. Useful for CI to print only
     /// the interesting rows.
     pub fn failures(&self) -> impl Iterator<Item = &Check> {
-        self.checks.iter().filter(|c| matches!(c.outcome, Outcome::Failed(_)))
+        self.checks
+            .iter()
+            .filter(|c| matches!(c.outcome, Outcome::Failed(_)))
     }
 }
 
 impl fmt::Display for ConformanceReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "Conformance report — {} {}", self.runtime.implementation, self.runtime.implementation_version)?;
+        writeln!(
+            f,
+            "Conformance report — {} {}",
+            self.runtime.implementation, self.runtime.implementation_version
+        )?;
         writeln!(f, "Adapter: {}", self.runtime.adapter)?;
         writeln!(f, "API version: {}", self.runtime.api_version)?;
         writeln!(f, "Channel: {}", self.runtime.channel)?;

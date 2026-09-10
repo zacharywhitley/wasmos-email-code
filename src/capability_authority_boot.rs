@@ -72,16 +72,14 @@ use crate::configuration::SystemConfiguration;
 /// source fallback when the configuration-provider body does not
 /// carry a `capability_authority.genesis_grants` array. See
 /// [`load_genesis_policy`].
-pub const CAPABILITY_AUTHORITY_GENESIS_ENV_VAR: &str =
-    "WASMOS_CAPABILITY_AUTHORITY_GENESIS_JSON";
+pub const CAPABILITY_AUTHORITY_GENESIS_ENV_VAR: &str = "WASMOS_CAPABILITY_AUTHORITY_GENESIS_JSON";
 
 /// Env-var fallback for the ADR-0011 §Rollout S7 enforcement flip.
 /// Truthy values (`"true"` / `"1"`, case-insensitive) turn the
 /// central capability check on when the configuration-provider body
 /// does not carry `capability_authority.enforce`. See
 /// [`load_enforce_flag`] for the resolution order.
-pub const CAPABILITY_AUTHORITY_ENFORCE_ENV_VAR: &str =
-    "WASMOS_CAPABILITY_AUTHORITY_ENFORCE";
+pub const CAPABILITY_AUTHORITY_ENFORCE_ENV_VAR: &str = "WASMOS_CAPABILITY_AUTHORITY_ENFORCE";
 
 /// Parse the `capability_authority.genesis_grants` array out of a
 /// configuration-provider JSON body.
@@ -114,10 +112,7 @@ pub const CAPABILITY_AUTHORITY_ENFORCE_ENV_VAR: &str =
 /// capability at the source drops that entry rather than crashing
 /// the boot.
 #[must_use]
-pub fn parse_genesis_from_body(
-    body: &[u8],
-    content_type: &str,
-) -> Option<Vec<Grant>> {
+pub fn parse_genesis_from_body(body: &[u8], content_type: &str) -> Option<Vec<Grant>> {
     if content_type != "application/json" {
         return None;
     }
@@ -190,9 +185,7 @@ pub fn load_genesis_policy(cfg: &SystemConfiguration) -> GenesisPolicy {
 /// Returns [`InitError::ServiceInitializationFailed`] if the store
 /// can't open (essentially "sqlite lib broken" territory) or if
 /// [`CapabilityAuthority::open`] rejects the genesis vector.
-pub fn open_authority(
-    genesis: GenesisPolicy,
-) -> Result<Arc<CapabilityAuthority>, InitError> {
+pub fn open_authority(genesis: GenesisPolicy) -> Result<Arc<CapabilityAuthority>, InitError> {
     open_authority_with_metrics(genesis, None)
 }
 
@@ -249,20 +242,15 @@ pub fn open_authority_with_metrics_and_audit(
     metrics: Option<(Arc<dyn wasmos_metrics::DenialCounter>, String)>,
     audit: Option<Arc<dyn AuditSink>>,
 ) -> Result<Arc<CapabilityAuthority>, InitError> {
-    let store: Arc<dyn GrantStore> =
-        Arc::new(SqliteGrantStore::open_in_memory().map_err(|e| {
-            InitError::ServiceInitializationFailed(format!(
-                "capability-authority store: {e}"
-            ))
-        })?);
+    let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().map_err(|e| {
+        InitError::ServiceInitializationFailed(format!("capability-authority store: {e}"))
+    })?);
     let mut authority = match audit {
         Some(sink) => CapabilityAuthority::open_with_audit(store, genesis, sink),
         None => CapabilityAuthority::open(store, genesis),
     }
     .map_err(|e| {
-        InitError::ServiceInitializationFailed(format!(
-            "capability-authority open: {e}"
-        ))
+        InitError::ServiceInitializationFailed(format!("capability-authority open: {e}"))
     })?;
     if let Some((counter, tenant)) = metrics {
         authority = authority.with_metrics(counter, tenant);
@@ -383,8 +371,7 @@ mod tests {
             }
         })
         .to_string();
-        let parsed =
-            parse_genesis_from_body(body.as_bytes(), "application/json").unwrap();
+        let parsed = parse_genesis_from_body(body.as_bytes(), "application/json").unwrap();
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].grant_id, grant.grant_id);
     }
@@ -433,8 +420,7 @@ mod tests {
             ]}}}}"#,
             serde_json::to_string(&good).unwrap()
         );
-        let parsed =
-            parse_genesis_from_body(body.as_bytes(), "application/json").unwrap();
+        let parsed = parse_genesis_from_body(body.as_bytes(), "application/json").unwrap();
         assert_eq!(parsed.len(), 1, "bad entry must drop, good one survives");
         assert_eq!(parsed[0].grant_id, good.grant_id);
     }
@@ -448,8 +434,8 @@ mod tests {
     #[test]
     fn open_authority_with_config_replays_grants() {
         let grant = sample_grant();
-        let auth = open_authority(GenesisPolicy::Config(vec![grant.clone()]))
-            .expect("open with genesis");
+        let auth =
+            open_authority(GenesisPolicy::Config(vec![grant.clone()])).expect("open with genesis");
         assert_eq!(auth.grant_count(), 1);
     }
 
@@ -479,11 +465,10 @@ mod tests {
     #[test]
     fn enforce_from_body_returns_none_on_missing_or_non_bool() {
         assert!(parse_enforce_from_body(b"{}", "application/json").is_none());
-        assert!(parse_enforce_from_body(
-            br#"{"capability_authority":{}}"#,
-            "application/json"
-        )
-        .is_none());
+        assert!(
+            parse_enforce_from_body(br#"{"capability_authority":{}}"#, "application/json")
+                .is_none()
+        );
         // Wrong type — not a boolean.
         assert!(parse_enforce_from_body(
             br#"{"capability_authority":{"enforce":"true"}}"#,

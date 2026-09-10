@@ -27,11 +27,12 @@ pub fn walk_digests(manifest: &DeploymentManifest) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
 
-    let push = |digest: &str, out: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
-        if seen.insert(digest.to_string()) {
-            out.push(digest.to_string());
-        }
-    };
+    let push =
+        |digest: &str, out: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
+            if seen.insert(digest.to_string()) {
+                out.push(digest.to_string());
+            }
+        };
 
     push(&manifest.control_plane.digest, &mut out, &mut seen);
     push(&manifest.controller.digest, &mut out, &mut seen);
@@ -95,8 +96,8 @@ mod tests {
                 },
             ],
             composition: vec![CompositionStep::Plug(PlugStep {
-                plug_digest: "blake3:c1".into(), // already seen
-                socket_digest: "blake3:cp".into(), // already seen
+                plug_digest: "blake3:c1".into(),    // already seen
+                socket_digest: "blake3:cp".into(),  // already seen
                 output_digest: "blake3:out".into(), // new
             })],
             workloads: vec![WorkloadRef {
@@ -159,8 +160,8 @@ mod tests {
 
         fn load() -> Vec<Case> {
             let path = vectors_path();
-            let bytes = std::fs::read(&path)
-                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            let bytes =
+                std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
             serde_json::from_slice(&bytes)
                 .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
         }
@@ -171,11 +172,7 @@ mod tests {
             assert!(!cases.is_empty(), "manifest-walk.json must not be empty");
             for c in &cases {
                 let got = walk_digests(&c.manifest);
-                assert_eq!(
-                    got, c.expected,
-                    "case `{}`: walk order mismatch",
-                    c.name
-                );
+                assert_eq!(got, c.expected, "case `{}`: walk order mismatch", c.name);
             }
         }
     }

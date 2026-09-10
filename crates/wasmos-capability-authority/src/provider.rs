@@ -11,8 +11,7 @@
 //! [`crate::authority::CapabilityAuthority::check`].
 
 use wasmos_sql_types::procedures::{
-    InvocationContext, ProcedureDefinition, ProcedureError, ProcedureProvider,
-    ProcedureResult,
+    InvocationContext, ProcedureDefinition, ProcedureError, ProcedureProvider, ProcedureResult,
 };
 use wasmos_sql_types::Value;
 

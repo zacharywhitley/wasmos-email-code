@@ -51,8 +51,16 @@ async fn bootstrap_registers_providers_starts_with_baseline() {
 async fn system_register_providers_returns_count() {
     let system = init().await.expect("init");
     let rows = vec![
-        mk_provider("mock-a", "crypto.sign", ProviderProvenance::SoftwareFallback),
-        mk_provider("mock-b", "crypto.sign", ProviderProvenance::SoftwareFallback),
+        mk_provider(
+            "mock-a",
+            "crypto.sign",
+            ProviderProvenance::SoftwareFallback,
+        ),
+        mk_provider(
+            "mock-b",
+            "crypto.sign",
+            ProviderProvenance::SoftwareFallback,
+        ),
         mk_provider(
             "mock-c",
             "crypto.attestation",
@@ -60,7 +68,10 @@ async fn system_register_providers_returns_count() {
         ),
     ];
     let n = system.register_providers(rows);
-    assert_eq!(n, 3, "register_providers must return the number of rows added");
+    assert_eq!(
+        n, 3,
+        "register_providers must return the number of rows added"
+    );
     // The shared registry reflects the mutation.
     let reg = system.provider_registry();
     let guard = reg.lock().unwrap();
@@ -99,7 +110,11 @@ async fn providers_discovered_projection_returns_registered_rows() {
                 .with(TrustProperty::NonExtractableKey),
         )
         .with_configuration("device", "/dev/tpmrm0"),
-        mk_provider("fc-signer-sw", "crypto.sign", ProviderProvenance::SoftwareFallback),
+        mk_provider(
+            "fc-signer-sw",
+            "crypto.sign",
+            ProviderProvenance::SoftwareFallback,
+        ),
     ];
     let n = system.register_providers(rows);
     assert_eq!(n, 2);

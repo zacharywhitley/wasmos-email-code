@@ -86,9 +86,13 @@ fn apply_field(cfg: &mut InitConfig, field_id: u32, payload: &[u8]) -> Result<()
         }
         0x0102 => {
             if payload.len() != 1 {
-                return Err(config_decode_err("runtime.allow_provisioning must be 1 byte"));
+                return Err(config_decode_err(
+                    "runtime.allow_provisioning must be 1 byte",
+                ));
             }
-            cfg.runtime.get_or_insert(RuntimeIntent::default()).allow_provisioning = payload[0] != 0;
+            cfg.runtime
+                .get_or_insert(RuntimeIntent::default())
+                .allow_provisioning = payload[0] != 0;
         }
         0x0200..=0x0203 => {
             let class = match field_id {
@@ -142,12 +146,7 @@ fn read_u32(bytes: &[u8], cur: &mut usize, what: &'static str) -> Result<u32, In
 fn read_utf8(bytes: &[u8], what: &'static str) -> Result<String, InitError> {
     core::str::from_utf8(bytes)
         .map(String::from)
-        .map_err(|_| {
-            config_decode_err(init_msg!(
-                "invalid utf-8",
-                "invalid utf-8 in {what}",
-            ))
-        })
+        .map_err(|_| config_decode_err(init_msg!("invalid utf-8", "invalid utf-8 in {what}",)))
 }
 
 fn config_decode_err(msg: impl Into<String>) -> InitError {

@@ -143,8 +143,10 @@ fn call_load_then_list_sees_fabricated_handle() {
     // Slice B: `load` now actually compiles the resolved bytes, so
     // we pass base64-encoded real component bytes rather than the
     // Slice-A opaque `'{}'` literal.
-    let sql =
-        format!("CALL wasmos.components.load('demo', '{}', '{{}}')", tiny_component_b64());
+    let sql = format!(
+        "CALL wasmos.components.load('demo', '{}', '{{}}')",
+        tiny_component_b64()
+    );
     let out = svc.execute(&sql).expect("CALL load");
     assert_eq!(out.rows.len(), 1, "load returns one scalar row");
     let cell = &out.rows[0][0];
@@ -189,8 +191,10 @@ fn call_load_then_list_sees_fabricated_handle() {
 #[test]
 fn call_load_then_instantiate_then_instances_shows_row() {
     let (svc, _mgr) = service_with_component_manager();
-    let load_sql =
-        format!("CALL wasmos.components.load('c1', '{}', '{{}}')", tiny_component_b64());
+    let load_sql = format!(
+        "CALL wasmos.components.load('c1', '{}', '{{}}')",
+        tiny_component_b64()
+    );
     let load = svc.execute(&load_sql).expect("load");
     let component_id = match &load.rows[0][0] {
         wasmos_sql_types::Value::String(s) => s.clone(),
@@ -199,9 +203,7 @@ fn call_load_then_instantiate_then_instances_shows_row() {
 
     // The CALL argument parser accepts single-quoted strings only,
     // so we splice the fabricated id inline.
-    let inst_sql = format!(
-        "CALL wasmos.components.instantiate('{component_id}', '{{}}')"
-    );
+    let inst_sql = format!("CALL wasmos.components.instantiate('{component_id}', '{{}}')");
     let inst = svc.execute(&inst_sql).expect("instantiate");
     assert_eq!(inst.rows.len(), 1);
     let instance_id = match &inst.rows[0][0] {
@@ -267,10 +269,7 @@ fn call_unknown_component_procedure_returns_not_found() {
     // SqlService::execute_call wraps ProcedureError::NotFound as
     // SqlError::NotFound with the FQN preserved in the payload.
     assert!(
-        matches!(
-            err,
-            wasmos_sql::SqlError::NotFound(_)
-        ),
+        matches!(err, wasmos_sql::SqlError::NotFound(_)),
         "got {err:?}"
     );
 }
@@ -304,8 +303,10 @@ fn load_real_component_populates_sha256_and_size() {
     assert!(row_json.contains(&handle), "row: {row_json}");
     // sha256 field is a 64-char lowercase hex string.
     let sha_marker = r#""sha256":""#;
-    let sha_start =
-        row_json.find(sha_marker).expect("row must carry sha256 field") + sha_marker.len();
+    let sha_start = row_json
+        .find(sha_marker)
+        .expect("row must carry sha256 field")
+        + sha_marker.len();
     let sha_end = sha_start
         + row_json[sha_start..]
             .find('"')
@@ -313,7 +314,9 @@ fn load_real_component_populates_sha256_and_size() {
     let sha_hex = &row_json[sha_start..sha_end];
     assert_eq!(sha_hex.len(), 64, "sha256 hex is 64 chars: {sha_hex}");
     assert!(
-        sha_hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+        sha_hex
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
         "lowercase hex only: {sha_hex}"
     );
     // size field matches the input byte length.
@@ -347,9 +350,7 @@ fn instantiate_real_component_returns_instance_id() {
         other => panic!("string handle expected, got {other:?}"),
     };
 
-    let inst_sql = format!(
-        "CALL wasmos.components.instantiate('{component_id}', '{{}}')"
-    );
+    let inst_sql = format!("CALL wasmos.components.instantiate('{component_id}', '{{}}')");
     let inst = svc.execute(&inst_sql).expect("instantiate");
     assert_eq!(inst.rows.len(), 1, "instantiate returns one scalar row");
     let instance_id = match &inst.rows[0][0] {
@@ -380,9 +381,7 @@ fn stop_removes_instance_from_registry() {
         wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("{other:?}"),
     };
-    let inst_sql = format!(
-        "CALL wasmos.components.instantiate('{component_id}', '{{}}')"
-    );
+    let inst_sql = format!("CALL wasmos.components.instantiate('{component_id}', '{{}}')");
     let inst = svc.execute(&inst_sql).expect("instantiate");
     let instance_id = match &inst.rows[0][0] {
         wasmos_sql_types::Value::String(s) => s.clone(),
@@ -398,10 +397,8 @@ fn stop_removes_instance_from_registry() {
     assert_eq!(pre.rows.len(), 1, "pre-stop: one instance");
 
     // Stop it.
-    svc.execute(&format!(
-        "CALL wasmos.components.stop('{instance_id}')"
-    ))
-    .expect("stop");
+    svc.execute(&format!("CALL wasmos.components.stop('{instance_id}')"))
+        .expect("stop");
 
     // Post-stop: zero rows.
     let post = svc
@@ -445,8 +442,7 @@ fn load_invalid_bytes_returns_invalid_argument() {
     // `ProcedureError::InvalidArgument`, which SqlService surfaces
     // as `SqlError::InvalidArgument`.
     let (svc, _mgr) = service_with_component_manager();
-    let garbage_b64 =
-        base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
+    let garbage_b64 = base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
     let sql = format!("CALL wasmos.components.load('bad', '{garbage_b64}', '{{}}')");
     let err = svc.execute(&sql).expect_err("garbage must not compile");
     assert!(

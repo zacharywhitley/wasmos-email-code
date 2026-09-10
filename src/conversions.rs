@@ -29,8 +29,8 @@
 
 use wasmtime::component::ResourceTable;
 
-use crate::GuestStoreState;
 use crate::host::wasmtime as w;
+use crate::GuestStoreState;
 use w::refs::Val;
 use w::trap::{BacktraceFrame, TrapCode};
 use w::types::{Error, Mutability, ValType};
@@ -271,7 +271,9 @@ pub(crate) fn default_val_for(t: &wasmtime::ValType) -> wasmtime::Val {
 
 /// Convert a WIT gc-heap field-storage descriptor into the wasmtime
 /// `StorageType` a `wasmtime::FieldType` accepts.
-pub(crate) fn wit_field_storage_to_wasmtime(fs: &w::gc_heap::FieldStorage) -> wasmtime::StorageType {
+pub(crate) fn wit_field_storage_to_wasmtime(
+    fs: &w::gc_heap::FieldStorage,
+) -> wasmtime::StorageType {
     match fs {
         w::gc_heap::FieldStorage::StI8 => wasmtime::StorageType::I8,
         w::gc_heap::FieldStorage::StI16 => wasmtime::StorageType::I16,

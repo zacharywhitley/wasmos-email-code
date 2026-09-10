@@ -22,7 +22,12 @@ fn all_false_emits_empty_flags() {
 
 #[test]
 fn every_true_emits_all_flag_names_in_declaration_order() {
-    let m = FileMode { read: true, write: true, execute: true, shared: true };
+    let m = FileMode {
+        read: true,
+        write: true,
+        execute: true,
+        shared: true,
+    };
     assert_eq!(
         m.to_value(),
         Value::Flags(vec![
@@ -36,7 +41,12 @@ fn every_true_emits_all_flag_names_in_declaration_order() {
 
 #[test]
 fn partial_set_only_emits_the_true_names() {
-    let m = FileMode { read: true, write: false, execute: true, shared: false };
+    let m = FileMode {
+        read: true,
+        write: false,
+        execute: true,
+        shared: false,
+    };
     assert_eq!(
         m.to_value(),
         Value::Flags(vec!["read".into(), "execute".into()])
@@ -45,8 +55,15 @@ fn partial_set_only_emits_the_true_names() {
 
 #[test]
 fn explicit_wit_flag_override_wins() {
-    let m = FileMode { read: false, write: false, execute: false, shared: true };
-    let Value::Flags(names) = m.to_value() else { panic!() };
+    let m = FileMode {
+        read: false,
+        write: false,
+        execute: false,
+        shared: true,
+    };
+    let Value::Flags(names) = m.to_value() else {
+        panic!()
+    };
     assert_eq!(names, vec!["shared-lock".to_string()]);
     // Default kebab form ("shared") is NOT emitted.
     assert!(!names.contains(&"shared".to_string()));
@@ -59,7 +76,10 @@ fn snake_case_field_kebabs_on_wire() {
         can_read: bool,
         can_write: bool,
     }
-    let m = Modes { can_read: true, can_write: true };
+    let m = Modes {
+        can_read: true,
+        can_write: true,
+    };
     assert_eq!(
         m.to_value(),
         Value::Flags(vec!["can-read".into(), "can-write".into()])
@@ -74,7 +94,12 @@ fn from_value_flips_matching_fields_true() {
     let m = FileMode::from_value(v).unwrap();
     assert_eq!(
         m,
-        FileMode { read: true, write: false, execute: true, shared: false }
+        FileMode {
+            read: true,
+            write: false,
+            execute: true,
+            shared: false
+        }
     );
 }
 
@@ -94,7 +119,15 @@ fn from_value_all_flags_set_gives_all_true() {
         "shared-lock".into(),
     ]);
     let m = FileMode::from_value(v).unwrap();
-    assert_eq!(m, FileMode { read: true, write: true, execute: true, shared: true });
+    assert_eq!(
+        m,
+        FileMode {
+            read: true,
+            write: true,
+            execute: true,
+            shared: true
+        }
+    );
 }
 
 #[test]
@@ -104,7 +137,12 @@ fn from_value_wire_order_ignored_because_flags_are_a_set() {
     let m = FileMode::from_value(v).unwrap();
     assert_eq!(
         m,
-        FileMode { read: true, write: false, execute: true, shared: false }
+        FileMode {
+            read: true,
+            write: false,
+            execute: true,
+            shared: false
+        }
     );
 }
 
@@ -136,7 +174,10 @@ fn from_value_unknown_flag_errors_naming_expected_set() {
     assert!(msg.contains("unknown-flag"), "err missing offending: {msg}");
     // Expected set should list at least a few known names.
     assert!(msg.contains("read"), "err missing expected set: {msg}");
-    assert!(msg.contains("shared-lock"), "err missing expected set: {msg}");
+    assert!(
+        msg.contains("shared-lock"),
+        "err missing expected set: {msg}"
+    );
 }
 
 // ─── Composition inside WitRecord ────────────────────────────
@@ -151,15 +192,19 @@ struct FileEntry {
 fn wit_flags_composes_inside_wit_record() {
     let e = FileEntry {
         name: "foo.txt".into(),
-        mode: FileMode { read: true, write: true, execute: false, shared: false },
+        mode: FileMode {
+            read: true,
+            write: true,
+            execute: false,
+            shared: false,
+        },
     };
     let v = e.to_value();
-    let Value::Record(pairs) = &v else { panic!("expected Record") };
+    let Value::Record(pairs) = &v else {
+        panic!("expected Record")
+    };
     let mode_v = &pairs.iter().find(|(n, _)| n == "mode").unwrap().1;
-    assert_eq!(
-        mode_v,
-        &Value::Flags(vec!["read".into(), "write".into()])
-    );
+    assert_eq!(mode_v, &Value::Flags(vec!["read".into(), "write".into()]));
     let lifted = FileEntry::from_value(v).unwrap();
     assert_eq!(lifted, e);
 }

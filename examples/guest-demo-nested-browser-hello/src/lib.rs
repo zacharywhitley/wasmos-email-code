@@ -21,26 +21,25 @@
 #[cfg(target_family = "wasm")]
 mod component {
 
-#[allow(warnings)]
-mod bindings {
-    // include! is relative to this source file (lib.rs), so it picks up
-    // src/bindings.rs even though we're nested inside `mod component`.
-    include!("bindings.rs");
-}
-
-use bindings::browser::console::console::{log, LogLevel};
-
-struct Component;
-
-impl bindings::Guest for Component {
-    fn add(a: i32, b: i32) -> i32 {
-        // The exact text the Playwright test asserts against. Keep in
-        // sync with wasmbrowsers/test/e2e/browser-caps.spec.ts.
-        log(LogLevel::Info, "hello from nested browser guest");
-        a + b
+    #[allow(warnings)]
+    mod bindings {
+        // include! is relative to this source file (lib.rs), so it picks up
+        // src/bindings.rs even though we're nested inside `mod component`.
+        include!("bindings.rs");
     }
-}
 
-bindings::export!(Component with_types_in bindings);
+    use bindings::browser::console::console::{LogLevel, log};
 
+    struct Component;
+
+    impl bindings::Guest for Component {
+        fn add(a: i32, b: i32) -> i32 {
+            // The exact text the Playwright test asserts against. Keep in
+            // sync with wasmbrowsers/test/e2e/browser-caps.spec.ts.
+            log(LogLevel::Info, "hello from nested browser guest");
+            a + b
+        }
+    }
+
+    bindings::export!(Component with_types_in bindings);
 } // mod component

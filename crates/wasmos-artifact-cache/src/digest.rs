@@ -272,8 +272,8 @@ mod tests {
 
         fn load() -> Cases {
             let path = vectors_path();
-            let bytes = std::fs::read(&path)
-                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            let bytes =
+                std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
             serde_json::from_slice(&bytes)
                 .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
         }
@@ -281,7 +281,10 @@ mod tests {
         #[test]
         fn digest_parse_vectors() {
             let cases = load();
-            assert!(!cases.parse.is_empty(), "digest-parse.json parse[] must not be empty");
+            assert!(
+                !cases.parse.is_empty(),
+                "digest-parse.json parse[] must not be empty"
+            );
 
             for c in &cases.parse {
                 match &c.expected {
@@ -299,10 +302,9 @@ mod tests {
                         let result = Digest::parse(&c.input);
                         match result {
                             Err(FetchError::InvalidArgument(_)) => { /* mapped */ }
-                            other => panic!(
-                                "case `{}`: expected InvalidArgument, got {other:?}",
-                                c.name
-                            ),
+                            other => {
+                                panic!("case `{}`: expected InvalidArgument, got {other:?}", c.name)
+                            }
                         }
                     }
                 }
@@ -312,7 +314,10 @@ mod tests {
         #[test]
         fn digest_verify_vectors() {
             let cases = load();
-            assert!(!cases.verify.is_empty(), "digest-parse.json verify[] must not be empty");
+            assert!(
+                !cases.verify.is_empty(),
+                "digest-parse.json verify[] must not be empty"
+            );
 
             for c in &cases.verify {
                 let d = Digest::parse(&c.digest).unwrap_or_else(|e| {
@@ -320,9 +325,7 @@ mod tests {
                 });
                 let content = B64_STANDARD
                     .decode(c.content_base64.as_bytes())
-                    .unwrap_or_else(|e| {
-                        panic!("case `{}`: contentBase64 decode: {e}", c.name)
-                    });
+                    .unwrap_or_else(|e| panic!("case `{}`: contentBase64 decode: {e}", c.name));
                 let result = d.verify(&content);
                 match c.expected.verify.as_str() {
                     "ok" => {

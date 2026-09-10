@@ -15,8 +15,10 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
 }
 
 async fn empty_component_bytes<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
-    let source =
-        ComponentSource::Bytes { bytes: fixtures::empty_component(), name: Some("empty".into()) };
+    let source = ComponentSource::Bytes {
+        bytes: fixtures::empty_component(),
+        name: Some("empty".into()),
+    };
     let outcome = match runtime.compile_component(source, Default::default()).await {
         Ok(c) => {
             if c.name() == "empty" {
@@ -85,7 +87,10 @@ async fn malformed_bytes_yield_compilation_error<R: Runtime>(
             "malformed bytes should surface as RuntimeError::Compilation; got {other:?}"
         )),
     };
-    report.record("compilation.malformed_bytes_yield_compilation_error", outcome);
+    report.record(
+        "compilation.malformed_bytes_yield_compilation_error",
+        outcome,
+    );
 }
 
 async fn precompiled_cross_runtime_rejected<R: Runtime>(

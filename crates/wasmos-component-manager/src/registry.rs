@@ -363,10 +363,7 @@ impl<S: Send + 'static> Registry<S> {
     ///
     /// [`RegistryError::ComponentNotLoaded`] when `record.component_id`
     /// is not present in the components map.
-    pub fn insert_instance(
-        &mut self,
-        record: InstanceRecord<S>,
-    ) -> Result<(), RegistryError> {
+    pub fn insert_instance(&mut self, record: InstanceRecord<S>) -> Result<(), RegistryError> {
         if !self.components.contains_key(&record.component_id) {
             return Err(RegistryError::ComponentNotLoaded(record.component_id));
         }
@@ -530,11 +527,7 @@ impl<S: Send + 'static> Registry<S> {
     /// wall-clock skew across the sweep task and the touch site can
     /// briefly produce it; the saturating subtract collapses to `0`
     /// and the instance is treated as freshly-touched.
-    pub fn sweep_expired_instances(
-        &mut self,
-        now_ns: u64,
-        ttl_secs: u64,
-    ) -> Vec<Uuid> {
+    pub fn sweep_expired_instances(&mut self, now_ns: u64, ttl_secs: u64) -> Vec<Uuid> {
         if ttl_secs == 0 {
             return Vec::new();
         }
@@ -856,7 +849,8 @@ mod tests {
         let iid = Uuid::now_v7();
         let mut r: Registry<()> = Registry::new();
         r.insert_component(mk_component(cid, "c"));
-        r.insert_instance(mk_live_instance(iid, cid)).expect("insert");
+        r.insert_instance(mk_live_instance(iid, cid))
+            .expect("insert");
         // mk_live_instance seeds last_used_ns to 0; touch() must
         // stamp a real wall-clock ns > 0 on any post-1970 host.
         let before = r
@@ -930,7 +924,8 @@ mod tests {
         let cid = Uuid::now_v7();
         r.insert_component(mk_component(cid, "c"));
         let iid = Uuid::now_v7();
-        r.insert_instance(mk_live_instance(iid, cid)).expect("insert");
+        r.insert_instance(mk_live_instance(iid, cid))
+            .expect("insert");
         let now_ns: u64 = 10_000_000_000_000;
         let reaped = r.sweep_expired_instances(now_ns, 0);
         assert!(reaped.is_empty(), "ttl=0 must reap nothing");

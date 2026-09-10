@@ -14,8 +14,8 @@
 //!      and a return — same classifier fallback as WitEnum.
 
 use wasmos_runtime_api::{
-    host_iface, HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value, WitBridge,
-    WitEnum, WitRecord,
+    HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value, WitBridge, WitEnum,
+    WitRecord, host_iface,
 };
 
 struct StubCtx;
@@ -52,9 +52,9 @@ struct Logfield {
 struct PendingSetting {
     name: String,
     description: String,
-    default_value: String,      // → "default-value"
+    default_value: String, // → "default-value"
     #[wit_field("scope-override")]
-    scope: String,               // ← explicit override
+    scope: String, // ← explicit override
 }
 
 /// Nested WitEnum inside a WitRecord — the load-bearing shape
@@ -69,7 +69,7 @@ enum Loglevel {
 
 #[derive(Debug, PartialEq, WitRecord)]
 struct LogRecord {
-    level: Loglevel,            // ← nested WitBridge via WitEnum
+    level: Loglevel, // ← nested WitBridge via WitEnum
     message: String,
     priority: u32,
 }
@@ -85,14 +85,17 @@ struct Address {
 struct Person {
     name: String,
     age: u32,
-    address: Address,           // ← nested WitBridge via WitRecord
+    address: Address, // ← nested WitBridge via WitRecord
 }
 
 // ─── Derive-only unit tests ───────────────────────────────────
 
 #[test]
 fn derive_to_value_produces_value_record_with_kebab_names() {
-    let f = Logfield { key: "k".into(), value: "v".into() };
+    let f = Logfield {
+        key: "k".into(),
+        value: "v".into(),
+    };
     assert_eq!(
         f.to_value(),
         Value::Record(vec![
@@ -110,7 +113,10 @@ fn derive_from_value_lifts_record_by_name() {
     ]);
     assert_eq!(
         Logfield::from_value(v).unwrap(),
-        Logfield { key: "k1".into(), value: "v1".into() }
+        Logfield {
+            key: "k1".into(),
+            value: "v1".into()
+        }
     );
 }
 
@@ -123,9 +129,14 @@ fn derive_snake_case_fields_kebab_on_wire() {
         scope: "s".into(),
     };
     let v = s.to_value();
-    let Value::Record(pairs) = v else { panic!("expected Record") };
+    let Value::Record(pairs) = v else {
+        panic!("expected Record")
+    };
     let names: Vec<&str> = pairs.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, vec!["name", "description", "default-value", "scope-override"]);
+    assert_eq!(
+        names,
+        vec!["name", "description", "default-value", "scope-override"]
+    );
 }
 
 #[test]
@@ -139,7 +150,10 @@ fn derive_field_order_agnostic_on_lift() {
     ]);
     assert_eq!(
         Logfield::from_value(v).unwrap(),
-        Logfield { key: "k".into(), value: "v".into() }
+        Logfield {
+            key: "k".into(),
+            value: "v".into()
+        }
     );
 }
 
@@ -188,7 +202,10 @@ fn derive_extra_fields_silently_ignored() {
     ]);
     assert_eq!(
         Logfield::from_value(v).unwrap(),
-        Logfield { key: "k".into(), value: "v".into() }
+        Logfield {
+            key: "k".into(),
+            value: "v".into()
+        }
     );
 }
 
@@ -226,10 +243,14 @@ fn nested_wit_record_inside_wit_record_round_trips() {
         },
     };
     let v = p.to_value();
-    let Value::Record(top) = &v else { panic!("expected Record") };
+    let Value::Record(top) = &v else {
+        panic!("expected Record")
+    };
     // The address field itself must be a Value::Record.
     let addr_v = &top.iter().find(|(n, _)| n == "address").unwrap().1;
-    let Value::Record(_) = addr_v else { panic!("address must be Record") };
+    let Value::Record(_) = addr_v else {
+        panic!("address must be Record")
+    };
     let lifted = Person::from_value(v).unwrap();
     assert_eq!(lifted, p);
 }
@@ -242,20 +263,12 @@ struct RecordHost;
 impl RecordHost {
     // Custom struct as an arg + return — reaches the classifier's
     // Custom fallback via the WitBridge trait.
-    async fn echo(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        f: Logfield,
-    ) -> RuntimeResult<Logfield> {
+    async fn echo(&self, _ctx: &mut HostCallContext<'_>, f: Logfield) -> RuntimeResult<Logfield> {
         Ok(f)
     }
 
     // Nested WitEnum-in-WitRecord end-to-end via #[host_iface].
-    async fn log(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        r: LogRecord,
-    ) -> RuntimeResult<u32> {
+    async fn log(&self, _ctx: &mut HostCallContext<'_>, r: LogRecord) -> RuntimeResult<u32> {
         Ok(r.priority.saturating_mul(10))
     }
 
@@ -266,7 +279,10 @@ impl RecordHost {
         setting: PendingSetting,
         enabled: bool,
     ) -> RuntimeResult<String> {
-        Ok(format!("{}={} enabled={enabled}", setting.name, setting.default_value))
+        Ok(format!(
+            "{}={} enabled={enabled}",
+            setting.name, setting.default_value
+        ))
     }
 }
 
@@ -304,9 +320,10 @@ async fn host_iface_wit_record_arg_error_propagates_via_question_mark() {
         .call(
             &mut ctx,
             "echo",
-            vec![Value::Record(vec![
-                ("key".to_string(), Value::String("k".into())),
-            ])],
+            vec![Value::Record(vec![(
+                "key".to_string(),
+                Value::String("k".into()),
+            )])],
         )
         .await
         .expect_err("must error");

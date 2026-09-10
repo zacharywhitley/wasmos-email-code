@@ -14,9 +14,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tempfile::TempDir;
-use wasmos_artifact_cache::{
-    ArtifactSource, Composed, Digest, FetchError, FsCache, MemoryCache,
-};
+use wasmos_artifact_cache::{ArtifactSource, Composed, Digest, FetchError, FsCache, MemoryCache};
 
 #[test]
 fn fs_miss_falls_through_to_memory() {
@@ -64,7 +62,10 @@ fn invalid_argument_is_fatal_for_chain() {
 fn empty_chain_reports_not_found() {
     let composed = Composed::new();
     let digest = Digest::blake3_of(b"anything");
-    assert!(matches!(composed.fetch(&digest), Err(FetchError::NotFound(_))));
+    assert!(matches!(
+        composed.fetch(&digest),
+        Err(FetchError::NotFound(_))
+    ));
 }
 
 /// The load-bearing test for the populate-backwards feature: a
@@ -195,6 +196,8 @@ fn populate_failure_is_non_fatal() {
         .with_cache(Box::new(AlwaysFailPut))
         .with_source(Box::new(CannedSource(content.clone())));
 
-    let got = composed.fetch(&digest).expect("populate error must not fail the fetch");
+    let got = composed
+        .fetch(&digest)
+        .expect("populate error must not fail the fetch");
     assert_eq!(got, content);
 }

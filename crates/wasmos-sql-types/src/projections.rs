@@ -208,10 +208,7 @@ pub trait ProjectionProvider: Send + Sync {
     ///
     /// Default impl returns [`ProjectionError::Unsupported`]; real
     /// impls surface their own subset of [`ProjectionError`].
-    fn subscribe(
-        &self,
-        _request: &SubscriptionRequest,
-    ) -> Result<EventStream, ProjectionError> {
+    fn subscribe(&self, _request: &SubscriptionRequest) -> Result<EventStream, ProjectionError> {
         Err(ProjectionError::Unsupported(
             "subscribe() not implemented by this provider".into(),
         ))

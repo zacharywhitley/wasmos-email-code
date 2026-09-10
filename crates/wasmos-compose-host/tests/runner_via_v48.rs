@@ -88,9 +88,7 @@ use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 fn fixture_wasm_path() -> PathBuf {
     // From `crates/wasmos-compose-host/tests/` up to the
     // workspace root, then into the wasm32-wasip2 target tree.
-    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..");
+    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     for profile in ["debug", "release"] {
         let p = workspace_root
             .join("target")
@@ -239,8 +237,7 @@ async fn fixture_composes_end_to_end_when_blob_store_carries_root() {
     // keyed by its SHA-256. The composer will look up the digest
     // the fixture declares, verify bytes-vs-digest, then hand
     // them to wac-graph for the (single-node) composition.
-    let mut blobs: std::collections::HashMap<Vec<u8>, Vec<u8>> =
-        std::collections::HashMap::new();
+    let mut blobs: std::collections::HashMap<Vec<u8>, Vec<u8>> = std::collections::HashMap::new();
     blobs.insert(root_digest.clone(), root_bytes.clone());
 
     let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("engine");
@@ -264,8 +261,7 @@ async fn fixture_composes_end_to_end_when_blob_store_carries_root() {
     // Pass the target digest to the fixture via WASI env. The
     // fixture reads `COMPOSE_ROOT_DIGEST` in `run()` and slots
     // the decoded bytes into `plan.components[0].digest`.
-    let wasi = WasiEnvironment::sandboxed()
-        .with_env("COMPOSE_ROOT_DIGEST", &root_digest_hex);
+    let wasi = WasiEnvironment::sandboxed().with_env("COMPOSE_ROOT_DIGEST", &root_digest_hex);
 
     let mut instance = runtime
         .instantiate(
@@ -277,10 +273,7 @@ async fn fixture_composes_end_to_end_when_blob_store_carries_root() {
         .await
         .expect("instantiate fixture");
 
-    let results = instance
-        .call_export("run", &[])
-        .await
-        .expect("call run");
+    let results = instance.call_export("run", &[]).await.expect("call run");
 
     match results.as_slice() {
         [Value::S32(sentinel)] => {
@@ -339,8 +332,7 @@ async fn install_sys_compose_matching_reads_component_imports() {
         h.update(&root_bytes);
         h.finalize().to_vec()
     };
-    let mut blobs: std::collections::HashMap<Vec<u8>, Vec<u8>> =
-        std::collections::HashMap::new();
+    let mut blobs: std::collections::HashMap<Vec<u8>, Vec<u8>> = std::collections::HashMap::new();
     blobs.insert(root_digest.clone(), root_bytes.clone());
 
     let full_component = runtime
@@ -379,7 +371,9 @@ async fn install_sys_compose_matching_reads_component_imports() {
     let mut instance = runtime
         .instantiate(
             &full_component,
-            ExecutionContext::new().with_wasi(wasi).with_host_imports(imports),
+            ExecutionContext::new()
+                .with_wasi(wasi)
+                .with_host_imports(imports),
         )
         .await
         .expect("instantiate with matcher-produced imports");
@@ -402,8 +396,7 @@ async fn install_sys_compose_matching_reads_component_imports() {
         .await
         .expect("compile bare component");
 
-    let empty_blobs: std::collections::HashMap<Vec<u8>, Vec<u8>> =
-        std::collections::HashMap::new();
+    let empty_blobs: std::collections::HashMap<Vec<u8>, Vec<u8>> = std::collections::HashMap::new();
     let (bare_imports, report_bare) = install_sys_compose_matching(
         HostImports::new(),
         &bare_component,

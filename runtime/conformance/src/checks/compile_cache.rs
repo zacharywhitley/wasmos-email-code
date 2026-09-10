@@ -18,9 +18,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use wasmos_runtime_api::capability::well_known::WASMOS_COMPILE_CACHE;
 use wasmos_runtime_api::wasi::WasiEnvironment;
-use wasmos_runtime_api::{
-    CompileOptions, ComponentSource, ExecutionContext, Runtime, Value,
-};
+use wasmos_runtime_api::{CompileOptions, ComponentSource, ExecutionContext, Runtime, Value};
 
 use crate::fixtures;
 use crate::report::{ConformanceReport, Outcome};
@@ -44,16 +42,15 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
 /// was written (that's a filesystem-observability concern the
 /// abstraction deliberately hides). Verifies the semantic contract:
 /// same source + same cache_hint → equivalent behaviour.
-async fn round_trip_via_cache_hint<R: Runtime>(
-    runtime: &R,
-    report: &mut ConformanceReport,
-) {
-    if !runtime.metadata().capabilities().contains(&WASMOS_COMPILE_CACHE) {
+async fn round_trip_via_cache_hint<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASMOS_COMPILE_CACHE)
+    {
         report.record(
             "compile_cache.round_trip_via_cache_hint",
-            Outcome::Skipped(
-                "runtime does not declare wasmos:compile-cache".to_string(),
-            ),
+            Outcome::Skipped("runtime does not declare wasmos:compile-cache".to_string()),
         );
         return;
     }
@@ -87,9 +84,7 @@ async fn round_trip_via_cache_hint<R: Runtime>(
             let _ = std::fs::remove_file(&cache_path);
             report.record(
                 "compile_cache.round_trip_via_cache_hint",
-                Outcome::Failed(format!(
-                    "first compile (cache-miss path) failed: {e}"
-                )),
+                Outcome::Failed(format!("first compile (cache-miss path) failed: {e}")),
             );
             return;
         }
@@ -103,9 +98,7 @@ async fn round_trip_via_cache_hint<R: Runtime>(
             let _ = std::fs::remove_file(&cache_path);
             report.record(
                 "compile_cache.round_trip_via_cache_hint",
-                Outcome::Failed(format!(
-                    "second compile (cache-hit path) failed: {e}"
-                )),
+                Outcome::Failed(format!("second compile (cache-hit path) failed: {e}")),
             );
             return;
         }
@@ -113,7 +106,10 @@ async fn round_trip_via_cache_hint<R: Runtime>(
 
     // Verify the cache-loaded component actually works.
     let mut instance = match runtime
-        .instantiate(&second, ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()))
+        .instantiate(
+            &second,
+            ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()),
+        )
         .await
     {
         Ok(i) => i,
@@ -121,15 +117,16 @@ async fn round_trip_via_cache_hint<R: Runtime>(
             let _ = std::fs::remove_file(&cache_path);
             report.record(
                 "compile_cache.round_trip_via_cache_hint",
-                Outcome::Failed(format!(
-                    "instantiate of cache-loaded component failed: {e}"
-                )),
+                Outcome::Failed(format!("instantiate of cache-loaded component failed: {e}")),
             );
             return;
         }
     };
 
-    let outcome = match instance.call_export("add", &[Value::U32(7), Value::U32(11)]).await {
+    let outcome = match instance
+        .call_export("add", &[Value::U32(7), Value::U32(11)])
+        .await
+    {
         Ok(r) if r == vec![Value::U32(18)] => Outcome::Passed,
         Ok(r) => Outcome::Failed(format!(
             "cache-loaded component returned unexpected result: {r:?}"

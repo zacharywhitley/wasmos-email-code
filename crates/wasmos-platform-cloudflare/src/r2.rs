@@ -66,10 +66,7 @@ impl CloudflareR2 {
     ///
     /// Returns [`PlatformError::BadUrl`] wrapping the reqwest builder
     /// failure if the shared client cannot be constructed.
-    pub fn new(
-        worker_url: impl Into<String>,
-        binding: impl Into<String>,
-    ) -> PlatformResult<Self> {
+    pub fn new(worker_url: impl Into<String>, binding: impl Into<String>) -> PlatformResult<Self> {
         Ok(Self {
             worker_url: worker_url.into(),
             binding: binding.into(),
@@ -192,8 +189,8 @@ pub struct ListResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::encode_base64_body;
     use crate::testutil::{run_mock_worker, MockRequest, MockResponse};
+    use crate::transport::encode_base64_body;
 
     #[tokio::test]
     async fn put_sends_bytes_to_the_expected_url() {
@@ -258,9 +255,7 @@ mod tests {
             assert_eq!(req.path, "/platform/r2/MY_BUCKET");
             // The prefix rides as a query string.
             assert_eq!(req.query.as_deref(), Some("prefix=foo%2F"));
-            MockResponse::json(
-                r#"{"keys": ["foo/a", "foo/b"], "truncated": true}"#.to_string(),
-            )
+            MockResponse::json(r#"{"keys": ["foo/a", "foo/b"], "truncated": true}"#.to_string())
         };
         let (worker_url, _guard) = run_mock_worker(handler).await;
         let client = CloudflareR2::new(worker_url, "MY_BUCKET").unwrap();
@@ -276,9 +271,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_present_without_value_base64_is_bad_response() {
-        let handler = |_req: MockRequest| {
-            MockResponse::json(r#"{"present": true}"#.to_string())
-        };
+        let handler = |_req: MockRequest| MockResponse::json(r#"{"present": true}"#.to_string());
         let (worker_url, _guard) = run_mock_worker(handler).await;
         let client = CloudflareR2::new(worker_url, "MY_BUCKET").unwrap();
         let err = client.get("blob").await.unwrap_err();

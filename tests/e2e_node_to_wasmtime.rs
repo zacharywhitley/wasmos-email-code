@@ -47,13 +47,12 @@ use uuid::Uuid;
 
 use wasm_continuity::{
     CapabilityRequirement as WcCapabilityRequirement,
-    CompatibilityRequirement as WcCompatibilityRequirement,
-    ComponentDigest as WcComponentDigest, ComponentIdentity as WcComponentIdentity,
-    ContinuityEnvelope as WcContinuityEnvelope, Disposition as WcDisposition,
-    EffectState as WcEffectState, EffectStatus as WcEffectStatus, EnvelopeBody as WcEnvelopeBody,
-    Generation as WcGeneration, Integrity as WcIntegrity, LogicalEncoding as WcLogicalEncoding,
-    LogicalState as WcLogicalState, ReplayPolicy as WcReplayPolicy,
-    ResourceState as WcResourceState, WorkloadId as WcWorkloadId,
+    CompatibilityRequirement as WcCompatibilityRequirement, ComponentDigest as WcComponentDigest,
+    ComponentIdentity as WcComponentIdentity, ContinuityEnvelope as WcContinuityEnvelope,
+    Disposition as WcDisposition, EffectState as WcEffectState, EffectStatus as WcEffectStatus,
+    EnvelopeBody as WcEnvelopeBody, Generation as WcGeneration, Integrity as WcIntegrity,
+    LogicalEncoding as WcLogicalEncoding, LogicalState as WcLogicalState,
+    ReplayPolicy as WcReplayPolicy, ResourceState as WcResourceState, WorkloadId as WcWorkloadId,
 };
 
 use wasm_continuity_transport_http::{HandoffAck, HttpServer};
@@ -138,8 +137,7 @@ fn resolve_guest_wasm() -> PathBuf {
                 .join("wasm32-unknown-unknown/wasm-release/guest_continuity_counter.wasm"),
         );
         candidates.push(
-            PathBuf::from(t)
-                .join("wasm32-unknown-unknown/release/guest_continuity_counter.wasm"),
+            PathBuf::from(t).join("wasm32-unknown-unknown/release/guest_continuity_counter.wasm"),
         );
     }
     candidates.push(
@@ -316,7 +314,11 @@ fn wc_envelope_body_to_wit(b: &WcEnvelopeBody) -> counter_types::EnvelopeBody {
         component: wc_component_identity_to_wit(&b.component),
         graph_id: b.graph_id.clone(),
         logical_state: wc_logical_state_to_wit(&b.logical_state),
-        resource_state: b.resource_state.iter().map(wc_resource_state_to_wit).collect(),
+        resource_state: b
+            .resource_state
+            .iter()
+            .map(wc_resource_state_to_wit)
+            .collect(),
         effect_state: b.effect_state.iter().map(wc_effect_state_to_wit).collect(),
         capability_requirements: b
             .capability_requirements
@@ -343,8 +345,7 @@ fn wc_envelope_to_wit(e: &WcContinuityEnvelope) -> counter_types::ContinuityEnve
 // ---------------------------------------------------------------------------
 
 fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/e2e-node-to-wasmtime")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/e2e-node-to-wasmtime")
 }
 
 fn ensure_node_modules_installed(fixture: &Path) {
@@ -605,4 +606,3 @@ fn run_destination(guest_wasm: &Path, envelope: &WcContinuityEnvelope) -> Result
         .map_err(|e| format!("host-side counter.value failed: {e}"))?;
     Ok(value)
 }
-

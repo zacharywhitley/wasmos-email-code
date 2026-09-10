@@ -23,8 +23,8 @@
 
 use std::path::PathBuf;
 
-use wasmos_runtime::wasip2_host::wasip2::host::primitives::{FsKind, Host, HostError};
 use wasmos_runtime::internal::HostState;
+use wasmos_runtime::wasip2_host::wasip2::host::primitives::{FsKind, Host, HostError};
 
 fn fresh_tmp() -> tempfile::TempDir {
     tempfile::tempdir().expect("mktemp")
@@ -59,9 +59,7 @@ fn write_close_reopen_read_round_trip() {
         "expected allocated fd >= FD_TABLE_BASE(1024), got {fd}"
     );
 
-    let n = host
-        .fs_write(fd, b"hello wasmos".to_vec())
-        .expect("write");
+    let n = host.fs_write(fd, b"hello wasmos".to_vec()).expect("write");
     assert_eq!(n, 12);
     host.fs_sync(fd).expect("sync");
     host.fs_close(fd).expect("close");
@@ -89,23 +87,17 @@ fn pread_and_pwrite_preserve_current_position() {
         .expect("open positional.bin");
 
     // Sequential write establishes a current position.
-    let n = host
-        .fs_write(fd, b"AAAA".to_vec())
-        .expect("initial write");
+    let n = host.fs_write(fd, b"AAAA".to_vec()).expect("initial write");
     assert_eq!(n, 4);
 
     // pwrite at offset 8 (past current position 4). Should NOT move
     // the current position.
-    let n = host
-        .fs_pwrite(fd, 8, b"BBBB".to_vec())
-        .expect("pwrite");
+    let n = host.fs_pwrite(fd, 8, b"BBBB".to_vec()).expect("pwrite");
     assert_eq!(n, 4);
 
     // Fill the gap by writing at the current position (which is
     // still 4 — pwrite must not have moved it).
-    let n = host
-        .fs_write(fd, b"----".to_vec())
-        .expect("gap write");
+    let n = host.fs_write(fd, b"----".to_vec()).expect("gap write");
     assert_eq!(n, 4);
 
     // Now the file should read AAAA----BBBB.
@@ -203,9 +195,7 @@ fn stat_at_returns_regular_file_kind_for_a_written_file() {
     let tmp = fresh_tmp();
     let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
 
-    let fd = host
-        .fs_open(0, "s.bin".into(), 0b1110)
-        .expect("open s.bin");
+    let fd = host.fs_open(0, "s.bin".into(), 0b1110).expect("open s.bin");
     host.fs_write(fd, vec![0u8; 7]).expect("write 7");
     host.fs_close(fd).expect("close");
 
@@ -275,9 +265,7 @@ fn link_at_follow_symlinks_true_hardlinks_the_target() {
     let tmp = fresh_tmp();
     let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
 
-    let fd = host
-        .fs_open(0, "orig".into(), 0b1110)
-        .expect("open orig");
+    let fd = host.fs_open(0, "orig".into(), 0b1110).expect("open orig");
     host.fs_write(fd, b"v1".to_vec()).expect("write v1");
     host.fs_close(fd).expect("close");
 
@@ -290,15 +278,11 @@ fn link_at_follow_symlinks_true_hardlinks_the_target() {
 
     // Rewrite orig; hardlink must observe the change (proves it's
     // the same inode).
-    let fd = host
-        .fs_open(0, "orig".into(), 0b1110)
-        .expect("reopen orig");
+    let fd = host.fs_open(0, "orig".into(), 0b1110).expect("reopen orig");
     host.fs_write(fd, b"v2".to_vec()).expect("write v2");
     host.fs_close(fd).expect("close");
 
-    let fd = host
-        .fs_open(0, "hard".into(), 0b0001)
-        .expect("open hard");
+    let fd = host.fs_open(0, "hard".into(), 0b0001).expect("open hard");
     let got = host.fs_read(fd, 8).expect("read hard");
     assert_eq!(&got, b"v2");
     host.fs_close(fd).expect("close hard");
@@ -351,9 +335,7 @@ fn link_at_creates_a_hard_link_that_shares_content() {
     let tmp = fresh_tmp();
     let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
 
-    let fd = host
-        .fs_open(0, "src.txt".into(), 0b1110)
-        .expect("open src");
+    let fd = host.fs_open(0, "src.txt".into(), 0b1110).expect("open src");
     host.fs_write(fd, b"shared".to_vec()).expect("write src");
     host.fs_close(fd).expect("close src");
 
@@ -382,9 +364,7 @@ fn set_times_and_set_times_at_round_trip() {
     let tmp = fresh_tmp();
     let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
 
-    let fd = host
-        .fs_open(0, "t.txt".into(), 0b1110)
-        .expect("open t.txt");
+    let fd = host.fs_open(0, "t.txt".into(), 0b1110).expect("open t.txt");
     host.fs_write(fd, b"body".to_vec()).expect("write");
 
     // Pick a fixed timestamp — 2001-09-09 01:46:40 UTC (1_000_000_000
@@ -481,9 +461,7 @@ fn dir_fd_rejects_file_ops() {
 
     // Different return types so the checks stay per-call rather than
     // trying to jam them in one iterable.
-    let e = host
-        .fs_read(d_fd, 1)
-        .expect_err("read on Dir fd must fail");
+    let e = host.fs_read(d_fd, 1).expect_err("read on Dir fd must fail");
     assert!(
         matches!(e, HostError::InvalidArgument),
         "read on Dir fd expected invalid-argument, got {e:?}"

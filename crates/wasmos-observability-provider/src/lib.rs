@@ -193,7 +193,11 @@ pub fn otlp_provider(options: OtlpOptions) -> Vec<Provider> {
         .with_configuration("wire", OTLP_VERSION)
         .with_configuration(
             "buffer",
-            if options.buffer_to_disk { "disk" } else { "memory" },
+            if options.buffer_to_disk {
+                "disk"
+            } else {
+                "memory"
+            },
         );
         for e in extras {
             p = p.with_provides(cap(e));
@@ -314,9 +318,7 @@ pub struct ObservabilityDiscoveryOptions {
 /// fidelity provider by default, and the software fallback stays
 /// available as a last-resort pick.
 #[must_use]
-pub fn discover_observability_providers(
-    options: ObservabilityDiscoveryOptions,
-) -> Vec<Provider> {
+pub fn discover_observability_providers(options: ObservabilityDiscoveryOptions) -> Vec<Provider> {
     let mut out = Vec::new();
     if options.otlp_present {
         out.extend(otlp_provider(options.otlp));
@@ -412,7 +414,9 @@ mod tests {
 
     #[test]
     fn otlp_buffer_to_disk_flips_trust_and_adds_filesystem_req() {
-        let rows = otlp_provider(OtlpOptions { buffer_to_disk: true });
+        let rows = otlp_provider(OtlpOptions {
+            buffer_to_disk: true,
+        });
         for r in &rows {
             assert!(r.trust.contains(TrustProperty::Persistent));
             assert!(!r.trust.contains(TrustProperty::Ephemeral));
@@ -420,7 +424,10 @@ mod tests {
                 r.requires.iter().any(|c| c.as_str() == REQ_WASI_FILESYSTEM),
                 "buffer_to_disk row must declare wasi.filesystem prerequisite",
             );
-            assert_eq!(r.configuration.get("buffer").map(String::as_str), Some("disk"));
+            assert_eq!(
+                r.configuration.get("buffer").map(String::as_str),
+                Some("disk")
+            );
         }
     }
 
@@ -429,7 +436,10 @@ mod tests {
         let rows = otlp_provider(OtlpOptions::default());
         for r in &rows {
             assert!(!r.requires.iter().any(|c| c.as_str() == REQ_WASI_FILESYSTEM));
-            assert_eq!(r.configuration.get("buffer").map(String::as_str), Some("memory"));
+            assert_eq!(
+                r.configuration.get("buffer").map(String::as_str),
+                Some("memory")
+            );
         }
     }
 
@@ -484,7 +494,8 @@ mod tests {
         ] {
             let rows = discover_observability_providers(opts);
             assert!(
-                rows.iter().any(|r| r.id.as_str() == STDERR_LOGGER_PROVIDER_ID),
+                rows.iter()
+                    .any(|r| r.id.as_str() == STDERR_LOGGER_PROVIDER_ID),
                 "stderr fallback missing (opts={opts:?})",
             );
         }
@@ -518,7 +529,9 @@ mod tests {
         let opts = ObservabilityDiscoveryOptions {
             otlp_present: true,
             prometheus_present: true,
-            otlp: OtlpOptions { buffer_to_disk: true },
+            otlp: OtlpOptions {
+                buffer_to_disk: true,
+            },
         };
         let a = discover_observability_providers(opts);
         let b = discover_observability_providers(opts);
@@ -529,8 +542,14 @@ mod tests {
     fn provenance_matrix_matches_task_77() {
         let otlp = otlp_provider(OtlpOptions::default());
         assert_eq!(otlp[0].provenance, ProviderProvenance::HostInterface);
-        assert_eq!(prometheus_provider().provenance, ProviderProvenance::HostNative);
-        assert_eq!(stderr_logger_provider().provenance, ProviderProvenance::WasmosService);
+        assert_eq!(
+            prometheus_provider().provenance,
+            ProviderProvenance::HostNative
+        );
+        assert_eq!(
+            stderr_logger_provider().provenance,
+            ProviderProvenance::WasmosService
+        );
     }
 
     #[test]

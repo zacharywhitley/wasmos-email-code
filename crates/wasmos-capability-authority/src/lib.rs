@@ -127,18 +127,16 @@ use wasmos_sql_types::procedures::ProcedureProvider;
 use wasmos_sql_types::projections::ProjectionProvider;
 
 pub use authority::{
-    constraints_satisfy, identity_pattern_matches, network_grant_matches,
-    AuthorityError, CapabilityAuthority, Clock, Decision, GenesisPolicy,
-    SweepReport, SystemClock, BOOTSTRAP_SERVICE_ID, CAP_ADMIN,
-    CAP_AUTHORITY_PREFIX, CAP_NETWORK_CONNECT, CAP_NETWORK_RECV,
-    CAP_NETWORK_SEND, CAP_READ, NETWORK_CONNECT_IDENTITY_KEY,
-    NETWORK_CONNECT_PROTOCOL_KEY, SCHEMA,
+    constraints_satisfy, identity_pattern_matches, network_grant_matches, AuthorityError,
+    CapabilityAuthority, Clock, Decision, GenesisPolicy, SweepReport, SystemClock,
+    BOOTSTRAP_SERVICE_ID, CAP_ADMIN, CAP_AUTHORITY_PREFIX, CAP_NETWORK_CONNECT, CAP_NETWORK_RECV,
+    CAP_NETWORK_SEND, CAP_READ, NETWORK_CONNECT_IDENTITY_KEY, NETWORK_CONNECT_PROTOCOL_KEY, SCHEMA,
 };
 pub use grant::{Constraint, Grant};
 pub use principal::{Principal, PrincipalKind};
 pub use projections::{
-    AuthorityProjections, RELATION_CAPABILITIES, RELATION_GRANTS,
-    RELATION_PRINCIPALS, SCHEMA_CAPABILITIES, SCHEMA_GRANTS, SCHEMA_PRINCIPALS,
+    AuthorityProjections, RELATION_CAPABILITIES, RELATION_GRANTS, RELATION_PRINCIPALS,
+    SCHEMA_CAPABILITIES, SCHEMA_GRANTS, SCHEMA_PRINCIPALS,
 };
 pub use store::{GrantFilter, GrantStore, SqliteGrantStore, StoreError};
 
@@ -170,8 +168,6 @@ pub fn install(authority: Arc<CapabilityAuthority>) -> Arc<dyn ProcedureProvider
 ///
 /// ADR-0011 Slice-S4.
 #[must_use]
-pub fn install_projections(
-    authority: Arc<CapabilityAuthority>,
-) -> Arc<dyn ProjectionProvider> {
+pub fn install_projections(authority: Arc<CapabilityAuthority>) -> Arc<dyn ProjectionProvider> {
     Arc::new(AuthorityProjections::new(authority))
 }

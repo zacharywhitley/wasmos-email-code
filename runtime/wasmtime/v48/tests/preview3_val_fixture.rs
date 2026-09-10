@@ -102,7 +102,12 @@ async fn preview3_val_shapes_round_trip_via_v48() {
         .await
         .expect("call answered-future");
     match results.as_slice() {
-        [Value::Future { store_id: _, handle_id: _ }] => {
+        [
+            Value::Future {
+                store_id: _,
+                handle_id: _,
+            },
+        ] => {
             // Shape-check only: `store_id` and `handle_id` are
             // adapter-internal opaque handles (see
             // `runtime/wasmtime/v48/src/host_state.rs::register_future`).
@@ -124,7 +129,12 @@ async fn preview3_val_shapes_round_trip_via_v48() {
         .await
         .expect("call short-stream");
     match results.as_slice() {
-        [Value::Stream { store_id: _, handle_id: _ }] => {
+        [
+            Value::Stream {
+                store_id: _,
+                handle_id: _,
+            },
+        ] => {
             // Shape-check only — same rationale as `answered-future`
             // above.
         }

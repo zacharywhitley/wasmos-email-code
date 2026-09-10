@@ -208,10 +208,7 @@ impl SystemProjections {
     /// Populates `wasmos.configuration.attempts` on next
     /// materialization.
     #[must_use]
-    pub fn with_discovery_attempts(
-        mut self,
-        attempts: Vec<ConfigurationAttemptRecord>,
-    ) -> Self {
+    pub fn with_discovery_attempts(mut self, attempts: Vec<ConfigurationAttemptRecord>) -> Self {
         self.discovery_attempts = attempts;
         self
     }
@@ -219,10 +216,7 @@ impl SystemProjections {
     /// Attach the selected configuration's provenance chain.
     /// Populates `wasmos.configuration.sources`.
     #[must_use]
-    pub fn with_configuration_sources(
-        mut self,
-        sources: Vec<ConfigurationSourceRecord>,
-    ) -> Self {
+    pub fn with_configuration_sources(mut self, sources: Vec<ConfigurationSourceRecord>) -> Self {
         self.configuration_sources = sources;
         self
     }
@@ -261,10 +255,7 @@ impl SystemProjections {
 
     /// Replace the host-features map. Tests use this to inject
     /// specific feature rows.
-    pub fn with_host_features(
-        mut self,
-        features: BTreeMap<String, HostFeature>,
-    ) -> Self {
+    pub fn with_host_features(mut self, features: BTreeMap<String, HostFeature>) -> Self {
         self.host_features = features;
         self
     }
@@ -298,9 +289,9 @@ impl SystemProjections {
                 Value::String(self.runtime_provider_version.clone()),
                 Value::String("wasmtime".into()),
                 Value::String("running".into()),
-                Value::Bool(true),  // native_component_model
-                Value::Bool(true),  // supports_aot
-                Value::Bool(true),  // supports_runtime_compilation
+                Value::Bool(true), // native_component_model
+                Value::Bool(true), // supports_aot
+                Value::Bool(true), // supports_runtime_compilation
             ],
         }
     }
@@ -473,10 +464,7 @@ impl ProjectionProvider for SystemProjections {
                             ColumnDefinition::required("provider_version", ColumnType::String),
                             ColumnDefinition::required("engine_type", ColumnType::String),
                             ColumnDefinition::required("state", ColumnType::String),
-                            ColumnDefinition::required(
-                                "native_component_model",
-                                ColumnType::Bool,
-                            ),
+                            ColumnDefinition::required("native_component_model", ColumnType::Bool),
                             ColumnDefinition::required("supports_aot", ColumnType::Bool),
                             ColumnDefinition::required(
                                 "supports_runtime_compilation",
@@ -523,19 +511,10 @@ impl ProjectionProvider for SystemProjections {
                     RelationDefinition {
                         relation_name: "attempts".into(),
                         columns: vec![
-                            ColumnDefinition::required(
-                                "attempt_index",
-                                ColumnType::S32,
-                            ),
+                            ColumnDefinition::required("attempt_index", ColumnType::S32),
                             ColumnDefinition::required("candidate", ColumnType::String),
-                            ColumnDefinition::required(
-                                "outcome_kind",
-                                ColumnType::String,
-                            ),
-                            ColumnDefinition::required(
-                                "outcome_detail",
-                                ColumnType::String,
-                            ),
+                            ColumnDefinition::required("outcome_kind", ColumnType::String),
+                            ColumnDefinition::required("outcome_detail", ColumnType::String),
                         ],
                         // Snapshot per boot — the walk finalizes
                         // before init() returns and never mutates
@@ -546,18 +525,9 @@ impl ProjectionProvider for SystemProjections {
                         relation_name: "sources".into(),
                         columns: vec![
                             ColumnDefinition::required("source_id", ColumnType::String),
-                            ColumnDefinition::required(
-                                "source_type",
-                                ColumnType::String,
-                            ),
-                            ColumnDefinition::required(
-                                "source_reference",
-                                ColumnType::String,
-                            ),
-                            ColumnDefinition::required(
-                                "source_digest",
-                                ColumnType::String,
-                            ),
+                            ColumnDefinition::required("source_type", ColumnType::String),
+                            ColumnDefinition::required("source_reference", ColumnType::String),
+                            ColumnDefinition::required("source_digest", ColumnType::String),
                             ColumnDefinition::required("priority", ColumnType::S32),
                             ColumnDefinition::nullable("signer", ColumnType::String),
                         ],
@@ -620,14 +590,15 @@ impl ProjectionProvider for SystemProjections {
             ("wasmos.system.events", "boot_events") => Ok(RowStream {
                 rows: self.boot_events_rows(),
             }),
-            (schema, _) if !matches!(
-                schema,
-                "wasmos.system"
-                    | "wasmos.system.events"
-                    | "wasmos.runtime"
-                    | "wasmos.components"
-                    | "wasmos.configuration"
-            ) =>
+            (schema, _)
+                if !matches!(
+                    schema,
+                    "wasmos.system"
+                        | "wasmos.system.events"
+                        | "wasmos.runtime"
+                        | "wasmos.components"
+                        | "wasmos.configuration"
+                ) =>
             {
                 Err(ProjectionError::SchemaNotFound)
             }

@@ -17,9 +17,9 @@
 
 use std::path::PathBuf;
 
+use wasmos_runtime::internal::{caps, HostState};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::internal::{caps, HostState};
 
 fn guest_fixture_path() -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -39,8 +39,8 @@ async fn e2e_jit_loader_installs_inner_funcref_into_outer_table() {
     }
 
     let engine = Engine::default();
-    let component = Component::from_file(&engine, &fixture)
-        .expect("load guest-demo-jit-loader component");
+    let component =
+        Component::from_file(&engine, &fixture).expect("load guest-demo-jit-loader component");
 
     let mut linker: Linker<HostState> = Linker::new(&engine);
     wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)

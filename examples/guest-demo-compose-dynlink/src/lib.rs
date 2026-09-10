@@ -26,38 +26,37 @@
 #[cfg(target_family = "wasm")]
 mod component {
 
-#[allow(warnings)]
-mod bindings {
-    // include! is relative to this source file (lib.rs), so it picks up
-    // src/bindings.rs even though we're nested inside `mod component`.
-    include!("bindings.rs");
-}
+    #[allow(warnings)]
+    mod bindings {
+        // include! is relative to this source file (lib.rs), so it picks up
+        // src/bindings.rs even though we're nested inside `mod component`.
+        include!("bindings.rs");
+    }
 
-use bindings::compose::dynlink::linker;
+    use bindings::compose::dynlink::linker;
 
-struct Component;
+    struct Component;
 
-impl bindings::Guest for Component {
-    fn run() -> i32 {
-        // Resolve by id — the adapter treats this as a bootstrap
-        // artifact name in MVP. Real registry lookup would happen
-        // in production trust-verified deployments.
-        let instance = match linker::resolve_by_id(&"nested".to_string()) {
-            Ok(i) => i,
-            Err(_) => return -1,
-        };
+    impl bindings::Guest for Component {
+        fn run() -> i32 {
+            // Resolve by id — the adapter treats this as a bootstrap
+            // artifact name in MVP. Real registry lookup would happen
+            // in production trust-verified deployments.
+            let instance = match linker::resolve_by_id(&"nested".to_string()) {
+                Ok(i) => i,
+                Err(_) => return -1,
+            };
 
-        // Send a message. compose:dynlink/endpoint contract:
-        // `handle(method, payload) -> result<list<u8>, error>`. Bytes
-        // are opaque to the linker — they're an application concern.
-        let response = instance.invoke(&"echo".to_string(), b"hello");
-        match response {
-            Ok(bytes) => bytes.len() as i32,
-            Err(_) => -2,
+            // Send a message. compose:dynlink/endpoint contract:
+            // `handle(method, payload) -> result<list<u8>, error>`. Bytes
+            // are opaque to the linker — they're an application concern.
+            let response = instance.invoke(&"echo".to_string(), b"hello");
+            match response {
+                Ok(bytes) => bytes.len() as i32,
+                Err(_) => -2,
+            }
         }
     }
-}
 
-bindings::export!(Component with_types_in bindings);
-
+    bindings::export!(Component with_types_in bindings);
 } // mod component

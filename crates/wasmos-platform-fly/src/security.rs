@@ -274,15 +274,21 @@ mod tests {
             Some("peer-machine"),
         );
         assert_eq!(
-            row.configuration.get(config_keys::API_BASE).map(String::as_str),
+            row.configuration
+                .get(config_keys::API_BASE)
+                .map(String::as_str),
             Some(DEFAULT_API_BASE),
         );
         assert_eq!(
-            row.configuration.get(config_keys::APP_NAME).map(String::as_str),
+            row.configuration
+                .get(config_keys::APP_NAME)
+                .map(String::as_str),
             Some("wasmos-daemon"),
         );
         assert_eq!(
-            row.configuration.get(config_keys::REGION).map(String::as_str),
+            row.configuration
+                .get(config_keys::REGION)
+                .map(String::as_str),
             Some("iad"),
         );
     }
@@ -290,8 +296,8 @@ mod tests {
     #[test]
     fn platform_fly_volume_row_shape() {
         let env = volume_env();
-        let volume = FlyVolumeInfo::new("wasmos_state", PathBuf::from("/var/lib/wasmos"))
-            .with_region("iad");
+        let volume =
+            FlyVolumeInfo::new("wasmos_state", PathBuf::from("/var/lib/wasmos")).with_region("iad");
         let row = build_volume_provider(&env, &volume);
         assert_eq!(row.id.as_str(), VOLUME_PROVIDER_ID);
         assert_eq!(row.capability.as_str(), caps::LOCAL_VOLUME);
@@ -305,23 +311,33 @@ mod tests {
             Some("local-volume"),
         );
         assert_eq!(
-            row.configuration.get(config_keys::VOLUME_NAME).map(String::as_str),
+            row.configuration
+                .get(config_keys::VOLUME_NAME)
+                .map(String::as_str),
             Some("wasmos_state"),
         );
         assert_eq!(
-            row.configuration.get(config_keys::MOUNT_POINT).map(String::as_str),
+            row.configuration
+                .get(config_keys::MOUNT_POINT)
+                .map(String::as_str),
             Some("/var/lib/wasmos"),
         );
         assert_eq!(
-            row.configuration.get(config_keys::DETECTION_SOURCE).map(String::as_str),
+            row.configuration
+                .get(config_keys::DETECTION_SOURCE)
+                .map(String::as_str),
             Some("env-manifest"),
         );
         assert_eq!(
-            row.configuration.get(config_keys::APP_NAME).map(String::as_str),
+            row.configuration
+                .get(config_keys::APP_NAME)
+                .map(String::as_str),
             Some("wasmos-daemon"),
         );
         assert_eq!(
-            row.configuration.get(config_keys::REGION).map(String::as_str),
+            row.configuration
+                .get(config_keys::REGION)
+                .map(String::as_str),
             Some("iad"),
         );
     }
@@ -340,7 +356,9 @@ mod tests {
         let volume = FlyVolumeInfo::new("wasmos", PathBuf::from("/var/lib/wasmos"));
         let row = build_volume_provider(&env, &volume);
         assert_eq!(
-            row.configuration.get(config_keys::DETECTION_SOURCE).map(String::as_str),
+            row.configuration
+                .get(config_keys::DETECTION_SOURCE)
+                .map(String::as_str),
             Some("proc-mounts"),
         );
     }

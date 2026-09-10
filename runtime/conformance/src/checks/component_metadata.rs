@@ -25,7 +25,11 @@ async fn imported_instance_names_of_a_no_imports_component_is_empty<R: Runtime>(
     // The check inherently requires component-model support —
     // compiles a component + inspects imports. Adapters without
     // CM (WAMR core-only, browser subsets) legitimately skip.
-    if !runtime.metadata().capabilities().contains(&WASM_COMPONENT_MODEL) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASM_COMPONENT_MODEL)
+    {
         report.record(
             "component_metadata.imported_instance_names_of_a_no_imports_component_is_empty",
             Outcome::Skipped(
@@ -57,7 +61,10 @@ async fn imported_instance_names_of_a_no_imports_component_is_empty<R: Runtime>(
         }
         Err(e) => Outcome::Failed(format!("compile of add_component failed: {e}")),
     };
-    report.record("component_metadata.imported_instance_names_of_a_no_imports_component_is_empty", outcome);
+    report.record(
+        "component_metadata.imported_instance_names_of_a_no_imports_component_is_empty",
+        outcome,
+    );
 }
 
 async fn imported_instance_names_returns_wit_canonical_names<R: Runtime>(
@@ -65,7 +72,11 @@ async fn imported_instance_names_returns_wit_canonical_names<R: Runtime>(
     report: &mut ConformanceReport,
 ) {
     // Same CM guard as the sibling check.
-    if !runtime.metadata().capabilities().contains(&WASM_COMPONENT_MODEL) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASM_COMPONENT_MODEL)
+    {
         report.record(
             "component_metadata.imported_instance_names_returns_wit_canonical_names",
             Outcome::Skipped(
@@ -109,7 +120,12 @@ async fn imported_instance_names_returns_wit_canonical_names<R: Runtime>(
                 Outcome::Passed
             }
         }
-        Err(e) => Outcome::Failed(format!("compile of imports-example-host component failed: {e}")),
+        Err(e) => Outcome::Failed(format!(
+            "compile of imports-example-host component failed: {e}"
+        )),
     };
-    report.record("component_metadata.imported_instance_names_returns_wit_canonical_names", outcome);
+    report.record(
+        "component_metadata.imported_instance_names_returns_wit_canonical_names",
+        outcome,
+    );
 }

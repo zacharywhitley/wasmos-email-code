@@ -125,19 +125,15 @@ fn fence_err_to_wit(e: FenceError) -> types_wit::ContinuityError {
     match e {
         FenceError::Quiescing { .. } => types_wit::ContinuityError::NotAtSafePoint,
         FenceError::Fenced { at_generation } => {
-            let destination = at_generation
-                .next()
-                .unwrap_or(at_generation);
-            types_wit::ContinuityError::GenerationRegression(
-                types_wit::GenerationRegressionInfo {
-                    envelope: types_wit::Generation {
-                        value: at_generation.get(),
-                    },
-                    destination: types_wit::Generation {
-                        value: destination.get(),
-                    },
+            let destination = at_generation.next().unwrap_or(at_generation);
+            types_wit::ContinuityError::GenerationRegression(types_wit::GenerationRegressionInfo {
+                envelope: types_wit::Generation {
+                    value: at_generation.get(),
                 },
-            )
+                destination: types_wit::Generation {
+                    value: destination.get(),
+                },
+            })
         }
         FenceError::InvalidTransition { .. } => {
             types_wit::ContinuityError::Internal(format!("invalid fence transition: {e}"))

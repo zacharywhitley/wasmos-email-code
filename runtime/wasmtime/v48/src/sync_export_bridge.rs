@@ -60,8 +60,8 @@
 use std::collections::HashMap;
 
 use wasmos_runtime_api::{RuntimeError, RuntimeResult, Value};
-use wasmtime::component::{types::ComponentItem, Instance, Val};
 use wasmtime::AsContextMut;
+use wasmtime::component::{Instance, Val, types::ComponentItem};
 
 /// Dispatch an exported function on `instance` by name, with wasmos
 /// `Value` args + returns.
@@ -132,18 +132,22 @@ pub fn call_export<S: Send + 'static>(
                     "sync_export_bridge: {iface_name:?}/{method:?} export is not a function"
                 )));
             }
-            instance.get_func(store.as_context_mut(), &method_idx).ok_or_else(|| {
-                RuntimeError::msg(format!(
-                    "sync_export_bridge: get_func for {iface_name:?}/{method:?} \
+            instance
+                .get_func(store.as_context_mut(), &method_idx)
+                .ok_or_else(|| {
+                    RuntimeError::msg(format!(
+                        "sync_export_bridge: get_func for {iface_name:?}/{method:?} \
                      returned None despite export lookup succeeding — internal bug"
-                ))
-            })?
+                    ))
+                })?
         }
-        None => instance.get_func(store.as_context_mut(), method).ok_or_else(|| {
-            RuntimeError::msg(format!(
-                "sync_export_bridge: method {method:?} not exported by the component root"
-            ))
-        })?,
+        None => instance
+            .get_func(store.as_context_mut(), method)
+            .ok_or_else(|| {
+                RuntimeError::msg(format!(
+                    "sync_export_bridge: method {method:?} not exported by the component root"
+                ))
+            })?,
     };
 
     // Size the results slot from the func's declared results count.
@@ -191,21 +195,20 @@ pub fn call_export<S: Send + 'static>(
     let mut wt_results: Vec<Val> = vec![Val::Bool(false); results_count];
     func.call(store.as_context_mut(), &wt_args, &mut wt_results)
         .map_err(|e| {
-            RuntimeError::msg(format!(
-                "sync_export_bridge: {method:?} call failed: {e}"
-            ))
+            RuntimeError::msg(format!("sync_export_bridge: {method:?} call failed: {e}"))
         })?;
 
     // Lift results: wasmtime Val → wasmos Value.
     let mut out: Vec<Value> = Vec::with_capacity(wt_results.len());
     for (i, v) in wt_results.iter().enumerate() {
         out.push(
-            crate::sync_bridge_resource::lift_val_for_export(v, store.as_context_mut())
-                .map_err(|e| {
+            crate::sync_bridge_resource::lift_val_for_export(v, store.as_context_mut()).map_err(
+                |e| {
                     RuntimeError::msg(format!(
                         "sync_export_bridge: lift result[{i}] of {method:?} failed: {e}"
                     ))
-                })?,
+                },
+            )?,
         );
     }
     Ok(out)

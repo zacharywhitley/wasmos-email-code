@@ -30,10 +30,7 @@ fn fixed_length_list_of_string_round_trips() {
     let v = arr.to_value();
     assert_eq!(
         v,
-        Value::FixedLengthList(vec![
-            Value::String("a".into()),
-            Value::String("b".into()),
-        ])
+        Value::FixedLengthList(vec![Value::String("a".into()), Value::String("b".into()),])
     );
     let back: [String; 2] = WitBridge::from_value(v).unwrap();
     assert_eq!(back, arr);
@@ -52,8 +49,7 @@ fn fixed_length_list_zero_length_is_valid() {
 
 #[test]
 fn wrong_arity_names_expected_and_observed_counts() {
-    let too_short =
-        Value::FixedLengthList(vec![Value::U32(1), Value::U32(2)]);
+    let too_short = Value::FixedLengthList(vec![Value::U32(1), Value::U32(2)]);
     let err = <[u32; 3] as WitBridge>::from_value(too_short).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("expected 3"), "err: {msg}");
@@ -78,10 +74,7 @@ fn wrong_value_variant_names_expected_variant() {
     // Value::List (not FixedLengthList) must not silently accept.
     let list = Value::List(vec![Value::U32(1), Value::U32(2), Value::U32(3)]);
     let err = <[u32; 3] as WitBridge>::from_value(list).unwrap_err();
-    assert!(
-        err.to_string().contains("FixedLengthList"),
-        "err: {err}"
-    );
+    assert!(err.to_string().contains("FixedLengthList"), "err: {err}");
 }
 
 // ─── Compose as a WitRecord field ─────────────────────────────

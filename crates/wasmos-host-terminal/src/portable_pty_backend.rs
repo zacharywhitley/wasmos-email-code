@@ -176,10 +176,7 @@ impl PtySession for Session {
         if self.closed {
             return Err(TerminalError::Closed);
         }
-        let writer = self
-            .writer
-            .as_mut()
-            .ok_or(TerminalError::Closed)?;
+        let writer = self.writer.as_mut().ok_or(TerminalError::Closed)?;
         writer
             .write_all(data)
             .map_err(|e| TerminalError::Io(format!("write: {e}")))?;
@@ -354,7 +351,11 @@ mod tests {
         let backend = PortablePtyBackend::new();
         let mut session = backend
             .spawn(SpawnOptions {
-                argv: vec!["/bin/sh".to_string(), "-c".to_string(), "exit 7".to_string()],
+                argv: vec![
+                    "/bin/sh".to_string(),
+                    "-c".to_string(),
+                    "exit 7".to_string(),
+                ],
                 cwd: None,
                 env: Vec::new(),
                 cols: 80,

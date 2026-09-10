@@ -57,9 +57,7 @@
 //! [`wasmos_platform_nanos::security::build_row`]).
 
 #[cfg(feature = "nanos-tpm")]
-use wasmos_platform_nanos::{
-    security::{config_keys, NanosSecurityProbe, PROVIDER_ID},
-};
+use wasmos_platform_nanos::security::{config_keys, NanosSecurityProbe, PROVIDER_ID};
 
 /// Boot-summary condensed view of the TPM probe result.
 ///
@@ -207,8 +205,7 @@ pub fn probe_tpm() -> Option<TpmSummary> {
 /// [`NanosSecurityProbe::probe`]: wasmos_platform_nanos::NanosSecurityProbe::probe
 #[cfg(feature = "nanos-tpm")]
 #[must_use]
-pub fn probe_tpm_rows_and_summary(
-) -> Option<(Vec<wasmos_capability::Provider>, TpmSummary)> {
+pub fn probe_tpm_rows_and_summary() -> Option<(Vec<wasmos_capability::Provider>, TpmSummary)> {
     let rows = NanosSecurityProbe::new().probe();
     if rows.is_empty() {
         return Some((rows, TpmSummary::absent()));
@@ -300,8 +297,7 @@ mod tests {
         let s = TpmSummary::absent();
         let v = summary_to_json(&s);
         let obj = v.as_object().expect("summary must be a JSON object");
-        let keys: std::collections::BTreeSet<&str> =
-            obj.keys().map(String::as_str).collect();
+        let keys: std::collections::BTreeSet<&str> = obj.keys().map(String::as_str).collect();
         let expected: std::collections::BTreeSet<&str> = [
             "present",
             "provider_count",

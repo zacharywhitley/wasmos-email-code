@@ -8,9 +8,11 @@ use async_trait::async_trait;
 
 use wasmos_runtime_api::error::MissingImportError;
 use wasmos_runtime_api::preemption::{
-    cooperative_preemption_unavailable, BoxedPreemptionHandler, PreemptionOutcome,
+    BoxedPreemptionHandler, PreemptionOutcome, cooperative_preemption_unavailable,
 };
-use wasmos_runtime_api::runtime::{ExportHandle, ExportHandleImpl, InstanceImpl, ModuleInstanceImpl};
+use wasmos_runtime_api::runtime::{
+    ExportHandle, ExportHandleImpl, InstanceImpl, ModuleInstanceImpl,
+};
 use wasmos_runtime_api::{CoreValue, RuntimeError, RuntimeResult, Value};
 use wasmtime::Store;
 use wasmtime::component::{Func, Instance};
@@ -18,7 +20,7 @@ use wasmtime_wasi::p2::bindings::Command;
 
 use crate::error::internal;
 use crate::host_state::AdapterHostState;
-use crate::preemption::{swap_handler, PreemptionRequestedTrap};
+use crate::preemption::{PreemptionRequestedTrap, swap_handler};
 use crate::value::{value_to_wasmtime, wasmtime_to_value};
 
 /// The `WasmtimeV48Runtime`'s concrete [`InstanceImpl`]. Owns the
@@ -72,10 +74,7 @@ impl InstanceImpl for WasmtimeInstance {
 
     async fn call_wasi_command(&mut self) -> RuntimeResult<Result<(), ()>> {
         let command = self.command.as_ref().ok_or_else(|| {
-            RuntimeError::MissingImport(MissingImportError::method(
-                "wasi:cli/run@0.2.0",
-                "run",
-            ))
+            RuntimeError::MissingImport(MissingImportError::method("wasi:cli/run@0.2.0", "run"))
         })?;
 
         let result = command
@@ -87,18 +86,16 @@ impl InstanceImpl for WasmtimeInstance {
         Ok(result)
     }
 
-    async fn call_export(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> RuntimeResult<Vec<Value>> {
+    async fn call_export(&mut self, name: &str, args: &[Value]) -> RuntimeResult<Vec<Value>> {
         let func = resolve_export(&self.raw, &mut self.store, name)?;
         invoke_func(func, &mut self.store, args).await
     }
 
     async fn get_export(&mut self, name: &str) -> RuntimeResult<ExportHandle> {
         let func = resolve_export(&self.raw, &mut self.store, name)?;
-        Ok(ExportHandle::from_impl(Arc::new(WasmtimeExportHandle { func })))
+        Ok(ExportHandle::from_impl(Arc::new(WasmtimeExportHandle {
+            func,
+        })))
     }
 
     async fn call_export_handle(
@@ -161,9 +158,13 @@ impl InstanceImpl for WasmtimeInstance {
             wt_args.push(value_to_wasmtime(v, self.store.data_mut())?);
         }
         let results_len = func.ty(&self.store).results().len();
-        let mut wt_results: Vec<wasmtime::component::Val> =
-            (0..results_len).map(|_| wasmtime::component::Val::Bool(false)).collect();
-        match func.call_async(&mut self.store, &wt_args, &mut wt_results).await {
+        let mut wt_results: Vec<wasmtime::component::Val> = (0..results_len)
+            .map(|_| wasmtime::component::Val::Bool(false))
+            .collect();
+        match func
+            .call_async(&mut self.store, &wt_args, &mut wt_results)
+            .await
+        {
             Ok(()) => {
                 let mut out = Vec::with_capacity(wt_results.len());
                 for v in &wt_results {
@@ -175,7 +176,10 @@ impl InstanceImpl for WasmtimeInstance {
                 if e.downcast_ref::<PreemptionRequestedTrap>().is_some() {
                     Ok(PreemptionOutcome::Preempted)
                 } else {
-                    Ok(PreemptionOutcome::Trapped(internal(e, Some("call_export_preemptible"))))
+                    Ok(PreemptionOutcome::Trapped(internal(
+                        e,
+                        Some("call_export_preemptible"),
+                    )))
                 }
             }
         }
@@ -199,11 +203,14 @@ fn resolve_export(
     name: &str,
 ) -> RuntimeResult<Func> {
     if let Some((iface, method)) = name.split_once('#') {
-        let iface_idx = instance.get_export_index(&mut *store, None, iface).ok_or_else(|| {
-            RuntimeError::MissingImport(MissingImportError::interface(iface.to_string()))
-        })?;
-        let method_idx =
-            instance.get_export_index(&mut *store, Some(&iface_idx), method).ok_or_else(|| {
+        let iface_idx = instance
+            .get_export_index(&mut *store, None, iface)
+            .ok_or_else(|| {
+                RuntimeError::MissingImport(MissingImportError::interface(iface.to_string()))
+            })?;
+        let method_idx = instance
+            .get_export_index(&mut *store, Some(&iface_idx), method)
+            .ok_or_else(|| {
                 RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
             })?;
         instance.get_func(&mut *store, &method_idx).ok_or_else(|| {
@@ -226,8 +233,9 @@ async fn invoke_func(
         wt_args.push(value_to_wasmtime(v, store.data_mut())?);
     }
     let results_len = func.ty(&*store).results().len();
-    let mut wt_results: Vec<wasmtime::component::Val> =
-        (0..results_len).map(|_| wasmtime::component::Val::Bool(false)).collect();
+    let mut wt_results: Vec<wasmtime::component::Val> = (0..results_len)
+        .map(|_| wasmtime::component::Val::Bool(false))
+        .collect();
     func.call_async(&mut *store, &wt_args, &mut wt_results)
         .await
         .map_err(|e| internal(e, Some("call_export")))?;
@@ -263,9 +271,12 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
         name: &str,
         args: &[CoreValue],
     ) -> RuntimeResult<Vec<CoreValue>> {
-        let func = self.instance.get_func(&mut self.store, name).ok_or_else(|| {
-            RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
-        })?;
+        let func = self
+            .instance
+            .get_func(&mut self.store, name)
+            .ok_or_else(|| {
+                RuntimeError::MissingImport(MissingImportError::interface(name.to_string()))
+            })?;
         let ty = func.ty(&self.store);
 
         // Marshal args CoreValue → wasmtime::Val.
@@ -281,10 +292,7 @@ impl ModuleInstanceImpl for WasmtimeModuleInstance {
         }
 
         // Prepare results buffer sized per signature.
-        let mut results: Vec<wasmtime::Val> = ty
-            .results()
-            .map(|vt| default_val_for(vt))
-            .collect();
+        let mut results: Vec<wasmtime::Val> = ty.results().map(|vt| default_val_for(vt)).collect();
 
         func.call_async(&mut self.store, &params, &mut results)
             .await

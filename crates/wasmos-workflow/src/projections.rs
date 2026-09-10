@@ -99,12 +99,8 @@ impl WorkflowsProjection {
                         Value::String(desc.origin.clone()),
                         Value::String(desc.principal.clone()),
                         Value::String(desc.status.as_str().to_string()),
-                        Value::S64(
-                            i64::try_from(desc.started_at_ns).unwrap_or(i64::MAX),
-                        ),
-                        Value::S64(
-                            i64::try_from(desc.updated_at_ns).unwrap_or(i64::MAX),
-                        ),
+                        Value::S64(i64::try_from(desc.started_at_ns).unwrap_or(i64::MAX)),
+                        Value::S64(i64::try_from(desc.updated_at_ns).unwrap_or(i64::MAX)),
                         match desc.completed_at_ns {
                             Some(v) => Value::S64(i64::try_from(v).unwrap_or(i64::MAX)),
                             None => Value::Null,

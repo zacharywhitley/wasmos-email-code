@@ -19,7 +19,7 @@
 #![cfg(feature = "wamr")]
 
 use wasmos_runtime_api::RuntimeConfig;
-use wasmos_runtime_differential::{run_differential_with, DiffMode};
+use wasmos_runtime_differential::{DiffMode, run_differential_with};
 use wasmos_runtime_wamr::WamrRuntime;
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 

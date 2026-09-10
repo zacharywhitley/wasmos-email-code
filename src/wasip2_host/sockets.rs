@@ -288,8 +288,8 @@ pub(super) fn net_poll_impl(fd: std::os::fd::RawFd) -> Result<u32, HostError> {
 #[cfg(windows)]
 pub(super) fn net_poll_impl(sock: std::os::windows::io::RawSocket) -> Result<u32, HostError> {
     use windows_sys::Win32::Networking::WinSock::{
-        WSAPoll, POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, SOCKET,
-        SOCKET_ERROR, WSAPOLLFD,
+        WSAPoll, POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, SOCKET, SOCKET_ERROR,
+        WSAPOLLFD,
     };
     let mut pfd = WSAPOLLFD {
         fd: sock as SOCKET,

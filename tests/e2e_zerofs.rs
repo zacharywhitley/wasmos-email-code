@@ -74,8 +74,7 @@ async fn e2e_stdfs_over_zerofs_in_memory() {
 
     // Provision the composed component + a fresh in-memory backing.
     let provisioned: ProvisionedZerofs =
-        provision_zerofs(&fixture, &ZerofsBackingConfig::memory())
-            .expect("provision zerofs");
+        provision_zerofs(&fixture, &ZerofsBackingConfig::memory()).expect("provision zerofs");
     let backing = provisioned.store.clone();
 
     // The `stdfs-consumer` component talks to stdout/stderr through
@@ -85,8 +84,7 @@ async fn e2e_stdfs_over_zerofs_in_memory() {
     let component = provisioned.component.clone();
     let mut linker: wasmtime::component::Linker<ZerofsHostState> =
         wasmtime::component::Linker::new(&engine);
-    wasmtime_wasi::p2::add_to_linker_async(&mut linker)
-        .expect("wasi:p2 linker registration");
+    wasmtime_wasi::p2::add_to_linker_async(&mut linker).expect("wasi:p2 linker registration");
     add_object_store_to_linker(&mut linker).expect("object-store linker registration");
 
     let wasi = wasmtime_wasi::WasiCtxBuilder::new()
@@ -149,8 +147,8 @@ fn make_object_store_memory_backing_is_writable() {
         .build()
         .expect("build tokio rt");
     rt.block_on(async {
-        let store = make_object_store(&ZerofsBackingConfig::memory())
-            .expect("make in-memory store");
+        let store =
+            make_object_store(&ZerofsBackingConfig::memory()).expect("make in-memory store");
         let path = object_store::path::Path::from("smoke/test.txt");
         store
             .put(&path, object_store::PutPayload::from(b"hello".to_vec()))

@@ -22,9 +22,9 @@
 
 use std::path::PathBuf;
 
+use wasmos_runtime::{caps, HostState};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::{caps, HostState};
 
 fn composed_fixture_path() -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -43,8 +43,8 @@ async fn e2e_nested_cm_u32_signature_coerces() {
     }
 
     let engine = Engine::default();
-    let component = Component::from_file(&engine, &fixture)
-        .expect("load composed nested-cm-u32 component");
+    let component =
+        Component::from_file(&engine, &fixture).expect("load composed nested-cm-u32 component");
 
     let mut linker: Linker<HostState> = Linker::new(&engine);
     wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
@@ -72,8 +72,6 @@ async fn e2e_nested_cm_u32_signature_coerces() {
         -37 => panic!("Instance::invoke returned Internal — coercion still missing"),
         -84 => panic!("invoke returned empty result — codec dropped the return"),
         -85 => panic!("invoke returned unexpected shape — codec decode bug"),
-        other => panic!(
-            "unexpected result {other} — expected 12 from add(5,7)"
-        ),
+        other => panic!("unexpected result {other} — expected 12 from add(5,7)"),
     }
 }

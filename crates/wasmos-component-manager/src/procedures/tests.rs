@@ -7,7 +7,9 @@ fn parse_requested_caps_empty_and_absent_are_empty_vec() {
     assert!(parse_requested_caps("").unwrap().is_empty());
     assert!(parse_requested_caps("   ").unwrap().is_empty());
     assert!(parse_requested_caps("{}").unwrap().is_empty());
-    assert!(parse_requested_caps(r#"{"other":"field"}"#).unwrap().is_empty());
+    assert!(parse_requested_caps(r#"{"other":"field"}"#)
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -41,18 +43,13 @@ fn parse_requested_caps_rejects_ill_shaped_inputs() {
     // Non-string name.
     assert!(parse_requested_caps(r#"{"caps":[{"name":42}]}"#).is_err());
     // Non-string / non-null scope.
-    assert!(parse_requested_caps(
-        r#"{"caps":[{"name":"x","scope":42}]}"#
-    )
-    .is_err());
+    assert!(parse_requested_caps(r#"{"caps":[{"name":"x","scope":42}]}"#).is_err());
 }
 
 #[test]
 fn parse_requested_caps_null_scope_is_none() {
-    let caps = parse_requested_caps(
-        r#"{"caps":[{"name":"wasmos:host/timers/now","scope":null}]}"#,
-    )
-    .unwrap();
+    let caps = parse_requested_caps(r#"{"caps":[{"name":"wasmos:host/timers/now","scope":null}]}"#)
+        .unwrap();
     assert_eq!(caps.len(), 1);
     assert_eq!(caps[0].scope, None);
 }
@@ -154,8 +151,7 @@ fn load_bad_bytes_surfaces_invalid_argument() {
     // `loader_err`. Pass base64 of 3-byte garbage — resolves,
     // then wasmtime rejects on parse.
     let cm = ComponentManager::<()>::default();
-    let b64 =
-        base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
+    let b64 = base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
     let err = cm
         .invoke(
             "load",
@@ -169,12 +165,13 @@ fn load_bad_bytes_surfaces_invalid_argument() {
         .expect_err("must reject");
     assert!(matches!(err, ProcedureError::InvalidArgument(_)), "{err:?}");
     // And no partial registry row.
-    let ProcedureResult::Rows(rows) =
-        cm.invoke("list", &[], &ctx(None)).unwrap()
-    else {
+    let ProcedureResult::Rows(rows) = cm.invoke("list", &[], &ctx(None)).unwrap() else {
         panic!()
     };
-    assert!(rows.is_empty(), "failed load must not leave a row: {rows:?}");
+    assert!(
+        rows.is_empty(),
+        "failed load must not leave a row: {rows:?}"
+    );
 }
 
 #[test]
@@ -239,11 +236,7 @@ fn instantiate_returns_uuidv7_and_registers_live_instance() {
 
     // instances(cid) shows the row.
     let ProcedureResult::Rows(inst_list) = cm
-        .invoke(
-            "instances",
-            &[Value::String(cid.clone())],
-            &ctx(None),
-        )
+        .invoke("instances", &[Value::String(cid.clone())], &ctx(None))
         .expect("instances")
     else {
         panic!("expected Rows from instances")
@@ -320,7 +313,7 @@ fn instances_row_carries_grants_field_from_policy_json_caps() {
                     {"name":"wasmos:host/timers/now"},
                     {"name":"wasmos:host/kv/get","scope":"key=user/*"}
                 ]}"#
-                    .into(),
+                .into(),
             ),
         ],
         &ctx(None),
@@ -340,7 +333,12 @@ fn instances_row_carries_grants_field_from_policy_json_caps() {
             _ => None,
         })
         .map(|s| serde_json::from_str::<serde_json::Value>(&s).unwrap())
-        .find(|r| r["grants"].as_array().map(|a| !a.is_empty()).unwrap_or(false))
+        .find(|r| {
+            r["grants"]
+                .as_array()
+                .map(|a| !a.is_empty())
+                .unwrap_or(false)
+        })
         .expect("one instance must carry non-empty grants");
     let grants = with_grants["grants"].as_array().unwrap();
     assert_eq!(grants.len(), 2);
@@ -393,9 +391,7 @@ fn stop_removes_live_instance() {
         other => panic!("expected Void, got {other:?}"),
     }
 
-    let ProcedureResult::Rows(list) = cm
-        .invoke("instances", &[], &ctx(None))
-        .expect("instances")
+    let ProcedureResult::Rows(list) = cm.invoke("instances", &[], &ctx(None)).expect("instances")
     else {
         panic!()
     };
@@ -439,9 +435,7 @@ fn unload_cascades_and_stop_removes_instance() {
     // stop the instance
     cm.invoke("stop", &[Value::String(iid.clone())], &ctx(None))
         .expect("stop");
-    let ProcedureResult::Rows(list) =
-        cm.invoke("instances", &[], &ctx(None)).unwrap()
-    else {
+    let ProcedureResult::Rows(list) = cm.invoke("instances", &[], &ctx(None)).unwrap() else {
         panic!("Rows");
     };
     assert!(list.is_empty(), "stop must remove the instance");
@@ -449,9 +443,7 @@ fn unload_cascades_and_stop_removes_instance() {
     // unload the component; cascades if we had left an instance.
     cm.invoke("unload", &[Value::String(cid.clone())], &ctx(None))
         .expect("unload");
-    let ProcedureResult::Rows(list) =
-        cm.invoke("list", &[], &ctx(None)).unwrap()
-    else {
+    let ProcedureResult::Rows(list) = cm.invoke("list", &[], &ctx(None)).unwrap() else {
         panic!("Rows");
     };
     assert!(list.is_empty(), "unload must remove the component");
@@ -497,9 +489,7 @@ fn instances_filter_by_component_id() {
     instantiate(&c2);
 
     let count = |arg: Vec<Value>| {
-        let ProcedureResult::Rows(rows) =
-            cm.invoke("instances", &arg, &ctx(None)).unwrap()
-        else {
+        let ProcedureResult::Rows(rows) = cm.invoke("instances", &arg, &ctx(None)).unwrap() else {
             panic!()
         };
         rows.len()
@@ -543,9 +533,7 @@ fn start_runs_real_load_and_instantiate_and_records_component_plus_instance() {
     // instance. Guards against a regression where Slice E's
     // instantiate step gets dropped and start reverts to
     // load-only.
-    let ProcedureResult::Rows(components) =
-        cm.invoke("list", &[], &ctx(None)).unwrap()
-    else {
+    let ProcedureResult::Rows(components) = cm.invoke("list", &[], &ctx(None)).unwrap() else {
         panic!("Rows expected from list")
     };
     assert_eq!(
@@ -553,10 +541,7 @@ fn start_runs_real_load_and_instantiate_and_records_component_plus_instance() {
         1,
         "start must register exactly one component"
     );
-    let ProcedureResult::Rows(instances) = cm
-        .invoke("instances", &[], &ctx(None))
-        .unwrap()
-    else {
+    let ProcedureResult::Rows(instances) = cm.invoke("instances", &[], &ctx(None)).unwrap() else {
         panic!("Rows expected from instances")
     };
     assert_eq!(
@@ -626,10 +611,7 @@ fn wasm_cm_lane_tag_still_routes_through_linker_builder() {
         counter: Arc<AtomicUsize>,
     }
     impl crate::LinkerBuilder<()> for CountingBuilder {
-        fn add_to_linker(
-            &self,
-            _linker: &mut Linker<()>,
-        ) -> wasmtime::Result<()> {
+        fn add_to_linker(&self, _linker: &mut Linker<()>) -> wasmtime::Result<()> {
             self.counter.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
@@ -661,10 +643,9 @@ fn wasm_cm_lane_tag_still_routes_through_linker_builder() {
     }
 
     let counter = Arc::new(AtomicUsize::new(0));
-    let builder: Arc<dyn crate::LinkerBuilder<()>> =
-        Arc::new(CountingBuilder {
-            counter: Arc::clone(&counter),
-        });
+    let builder: Arc<dyn crate::LinkerBuilder<()>> = Arc::new(CountingBuilder {
+        counter: Arc::clone(&counter),
+    });
     let cm = ComponentManager::<()>::new_with_lane_dispatcher(
         crate::provider::Config::default(),
         builder,
@@ -722,10 +703,7 @@ fn wasm_cm_lane_tag_still_routes_through_linker_builder() {
     // that `handle_instantiate` still calls the LinkerBuilder.
     cm.invoke(
         "instantiate",
-        &[
-            Value::String(cid_str.clone()),
-            Value::String("{}".into()),
-        ],
+        &[Value::String(cid_str.clone()), Value::String("{}".into())],
         &ctx(None),
     )
     .expect("instantiate must succeed even with WasmCm-tagged record");
@@ -784,10 +762,7 @@ fn null_lane_dispatcher_errors_on_wasm_cm_tagged_record() {
     let err = cm
         .invoke(
             "instantiate",
-            &[
-                Value::String(cid_str.clone()),
-                Value::String("{}".into()),
-            ],
+            &[Value::String(cid_str.clone()), Value::String("{}".into())],
             &ctx(None),
         )
         .expect_err("null dispatcher must error on WasmCm-tagged record");
@@ -916,8 +891,7 @@ fn load_failure_emits_failure_audit_event() {
     // `Outcome::Failure` audit event (NOT Denied — a bad-bytes
     // rejection is a system failure, not a policy denial).
     let (sink, cm) = make_manager_with_audit();
-    let b64 =
-        base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
+    let b64 = base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
     let err = cm
         .invoke(
             "load",
@@ -945,10 +919,7 @@ fn load_failure_emits_failure_audit_event() {
     assert_eq!(e.subject.as_deref(), Some("test-principal"));
     // No component-id was assigned; resource shape references the
     // attempted name so auditors can still pivot on the target.
-    assert_eq!(
-        e.resource.as_deref(),
-        Some("component:name=bad"),
-    );
+    assert_eq!(e.resource.as_deref(), Some("component:name=bad"),);
     let name = e
         .fields
         .iter()
@@ -1027,7 +998,10 @@ fn unload_not_found_emits_failure_audit_event() {
         Outcome::Failure,
         "NotFound from the registry is a system Failure, not a Denied",
     );
-    assert_eq!(e.resource.as_deref(), Some(format!("component:{bogus}").as_str()));
+    assert_eq!(
+        e.resource.as_deref(),
+        Some(format!("component:{bogus}").as_str())
+    );
     assert!(
         e.fields.iter().any(|f| f.key == "error"),
         "failure event must carry an `error` field",
@@ -1067,7 +1041,10 @@ fn instantiate_success_emits_expected_audit_event() {
     let inst_out = cm
         .invoke(
             "instantiate",
-            &[Value::String(component_id.clone()), Value::String("{}".into())],
+            &[
+                Value::String(component_id.clone()),
+                Value::String("{}".into()),
+            ],
             &ctx(None),
         )
         .expect("instantiate");
@@ -1280,16 +1257,10 @@ impl RecorderCounter {
     }
 }
 
-fn make_manager_with_metrics(
-    counter: Arc<RecorderCounter>,
-    tenant: &str,
-) -> ComponentManager<()> {
+fn make_manager_with_metrics(counter: Arc<RecorderCounter>, tenant: &str) -> ComponentManager<()> {
     ComponentManager::<()>::new(Config::default())
         .expect("engine construction infallible in practice")
-        .with_metrics(
-            counter as Arc<dyn wasmos_metrics::DenialCounter>,
-            tenant,
-        )
+        .with_metrics(counter as Arc<dyn wasmos_metrics::DenialCounter>, tenant)
 }
 
 #[test]
@@ -1367,8 +1338,7 @@ fn handler_load_bad_bytes_does_not_bump_denial_counter() {
     // helper.
     let counter = Arc::new(RecorderCounter::default());
     let cm = make_manager_with_metrics(Arc::clone(&counter), "default");
-    let b64 =
-        base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
+    let b64 = base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
     let err = cm
         .invoke(
             "load",
@@ -1426,10 +1396,7 @@ fn make_manager_with_audit_and_metrics(
         Arc::clone(&sink) as Arc<dyn AuditSink>,
     )
     .expect("engine construction infallible in practice")
-    .with_metrics(
-        counter as Arc<dyn wasmos_metrics::DenialCounter>,
-        tenant,
-    )
+    .with_metrics(counter as Arc<dyn wasmos_metrics::DenialCounter>, tenant)
 }
 
 #[test]
@@ -1447,11 +1414,8 @@ fn emit_load_failure_denied_outcome_routes_to_denied_and_bumps() {
     // than shipping silently until the enforcement flip lands.
     let sink = Arc::new(RecorderSink::default());
     let counter = Arc::new(RecorderCounter::default());
-    let cm = make_manager_with_audit_and_metrics(
-        Arc::clone(&sink),
-        Arc::clone(&counter),
-        "acme-prod",
-    );
+    let cm =
+        make_manager_with_audit_and_metrics(Arc::clone(&sink), Arc::clone(&counter), "acme-prod");
 
     emit_load_failure(
         &cm,
@@ -1508,11 +1472,8 @@ fn emit_load_failure_non_unauthorized_still_routes_to_failure() {
     // above pins, from the opposite side.
     let sink = Arc::new(RecorderSink::default());
     let counter = Arc::new(RecorderCounter::default());
-    let cm = make_manager_with_audit_and_metrics(
-        Arc::clone(&sink),
-        Arc::clone(&counter),
-        "acme-prod",
-    );
+    let cm =
+        make_manager_with_audit_and_metrics(Arc::clone(&sink), Arc::clone(&counter), "acme-prod");
 
     emit_load_failure(
         &cm,

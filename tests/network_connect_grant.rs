@@ -26,14 +26,13 @@ use std::sync::{Arc, Mutex};
 
 use wasmos_audit::{AuditEvent, AuditId, AuditSink, Field, Outcome};
 use wasmos_capability_authority::{
-    CapabilityAuthority, CapabilityId, GenesisPolicy, GrantStore, Principal,
-    SqliteGrantStore, CAP_NETWORK_CONNECT, NETWORK_CONNECT_IDENTITY_KEY,
-    NETWORK_CONNECT_PROTOCOL_KEY,
+    CapabilityAuthority, CapabilityId, GenesisPolicy, GrantStore, Principal, SqliteGrantStore,
+    CAP_NETWORK_CONNECT, NETWORK_CONNECT_IDENTITY_KEY, NETWORK_CONNECT_PROTOCOL_KEY,
 };
 use wasmos_runtime::host_invocation::InvocationScope;
 use wasmos_runtime::host_network::{
-    network_wit, BoxConnection, Connection, HostNetworkCtx, NetworkError,
-    TransportProvider, TransportRegistry,
+    network_wit, BoxConnection, Connection, HostNetworkCtx, NetworkError, TransportProvider,
+    TransportRegistry,
 };
 use wasmos_runtime::internal::HostState;
 
@@ -72,21 +71,18 @@ impl TransportProvider for TestTransport {
         _protocol: &'a str,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<
-                    Output = Option<Result<BoxConnection, NetworkError>>,
-                > + Send
+            dyn std::future::Future<Output = Option<Result<BoxConnection, NetworkError>>>
+                + Send
                 + 'a,
         >,
     > {
         let behaviour = self.0;
         Box::pin(async move {
             match behaviour {
-                Behaviour::Succeed => {
-                    Some(Ok(Box::new(FakeConnection) as BoxConnection))
+                Behaviour::Succeed => Some(Ok(Box::new(FakeConnection) as BoxConnection)),
+                Behaviour::FailTransport => {
+                    Some(Err(NetworkError::Transport("canned-transport-fail".into())))
                 }
-                Behaviour::FailTransport => Some(Err(NetworkError::Transport(
-                    "canned-transport-fail".into(),
-                ))),
                 Behaviour::Decline => None,
             }
         })
@@ -102,27 +98,20 @@ impl Connection for FakeConnection {
     fn send<'a>(
         &'a self,
         _data: &'a [u8],
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<(), NetworkError>> + Send + 'a>,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), NetworkError>> + Send + 'a>>
+    {
         Box::pin(async { Ok(()) })
     }
 
     fn recv<'a>(
         &'a self,
     ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<Vec<u8>, NetworkError>>
-                + Send
-                + 'a,
-        >,
+        Box<dyn std::future::Future<Output = Result<Vec<u8>, NetworkError>> + Send + 'a>,
     > {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    fn close<'a>(
-        &'a self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    fn close<'a>(&'a self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(async {})
     }
 }
@@ -154,28 +143,20 @@ impl AuditSink for RecordingSink {
 fn empty_authority() -> Arc<CapabilityAuthority> {
     let store: Arc<dyn GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().expect("open in-mem store"));
-    Arc::new(
-        CapabilityAuthority::open(store, GenesisPolicy::None)
-            .expect("open authority"),
-    )
+    Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"))
 }
 
 /// Open an authority pre-seeded with a set of grants. Because the
 /// authority hydrates its in-memory index from the store on `open`,
 /// seeding through the raw [`GrantStore`] BEFORE constructing the
 /// authority is the honest shape for a test.
-fn open_and_seed(
-    grants: &[wasmos_capability_authority::Grant],
-) -> Arc<CapabilityAuthority> {
+fn open_and_seed(grants: &[wasmos_capability_authority::Grant]) -> Arc<CapabilityAuthority> {
     let store: Arc<dyn GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().expect("open in-mem store"));
     for g in grants {
         store.put(g).expect("seed grant");
     }
-    Arc::new(
-        CapabilityAuthority::open(store, GenesisPolicy::None)
-            .expect("open authority"),
-    )
+    Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"))
 }
 
 fn network_grant(
@@ -194,10 +175,7 @@ fn network_grant(
                 NETWORK_CONNECT_IDENTITY_KEY,
                 serde_json::json!(identity_pattern),
             ),
-            Constraint::new(
-                NETWORK_CONNECT_PROTOCOL_KEY,
-                serde_json::json!(protocol),
-            ),
+            Constraint::new(NETWORK_CONNECT_PROTOCOL_KEY, serde_json::json!(protocol)),
         ],
         expires_at: None,
         granted_by: Principal::service("wasmos-runtime"),
@@ -248,9 +226,7 @@ async fn call_connect(
     peer: &str,
     protocol: &str,
 ) -> Result<(), NetworkError> {
-    let res =
-        <HostState as network_wit::Host>::connect(state, peer.into(), protocol.into())
-            .await;
+    let res = <HostState as network_wit::Host>::connect(state, peer.into(), protocol.into()).await;
     match res {
         Ok(_resource) => Ok(()),
         Err(e) => Err(e),
@@ -286,8 +262,7 @@ fn matching_identity_and_protocol_returns_accepted_and_audits() {
     )]);
     let audit: Arc<RecordingSink> = Arc::new(RecordingSink::default());
     let audit_dyn: Arc<dyn AuditSink> = audit.clone();
-    let mut state =
-        host_state_with(Behaviour::Succeed, Some(auth), Some(audit_dyn), "comp-1");
+    let mut state = host_state_with(Behaviour::Succeed, Some(auth), Some(audit_dyn), "comp-1");
 
     let rt = tokio_runtime();
     let outcome = rt.block_on(call_connect(
@@ -301,9 +276,18 @@ fn matching_identity_and_protocol_returns_accepted_and_audits() {
     assert_eq!(events.len(), 1, "one audit record per connect outcome");
     assert_eq!(events[0].kind, "wasmos.host.network.connect");
     assert_eq!(events[0].outcome, Outcome::Success);
-    assert_eq!(field(&events[0], "peer").as_deref(), Some("wasmos:actor/customer-123/cart"));
-    assert_eq!(field(&events[0], "protocol").as_deref(), Some("chronos.replay/1"));
-    assert_eq!(field(&events[0], "provider-names").as_deref(), Some("test-transport"));
+    assert_eq!(
+        field(&events[0], "peer").as_deref(),
+        Some("wasmos:actor/customer-123/cart")
+    );
+    assert_eq!(
+        field(&events[0], "protocol").as_deref(),
+        Some("chronos.replay/1")
+    );
+    assert_eq!(
+        field(&events[0], "provider-names").as_deref(),
+        Some("test-transport")
+    );
     assert!(
         field(&events[0], "grant-id").is_some(),
         "accepted record MUST stamp the matched grant id (ADR-0018 threading)"
@@ -316,8 +300,7 @@ fn missing_grant_returns_unauthorized_and_audits_denied() {
     let auth = empty_authority();
     let audit: Arc<RecordingSink> = Arc::new(RecordingSink::default());
     let audit_dyn: Arc<dyn AuditSink> = audit.clone();
-    let mut state =
-        host_state_with(Behaviour::Succeed, Some(auth), Some(audit_dyn), "comp-1");
+    let mut state = host_state_with(Behaviour::Succeed, Some(auth), Some(audit_dyn), "comp-1");
 
     let rt = tokio_runtime();
     let err = rt
@@ -333,8 +316,14 @@ fn missing_grant_returns_unauthorized_and_audits_denied() {
     assert_eq!(events.len(), 1, "denied path emits exactly one record");
     assert_eq!(events[0].kind, "wasmos.host.network.connect");
     assert_eq!(events[0].outcome, Outcome::Denied);
-    assert_eq!(field(&events[0], "peer").as_deref(), Some("wasmos:actor/customer-123/cart"));
-    assert_eq!(field(&events[0], "protocol").as_deref(), Some("chronos.replay/1"));
+    assert_eq!(
+        field(&events[0], "peer").as_deref(),
+        Some("wasmos:actor/customer-123/cart")
+    );
+    assert_eq!(
+        field(&events[0], "protocol").as_deref(),
+        Some("chronos.replay/1")
+    );
     assert!(
         field(&events[0], "reason").is_some(),
         "denied record must carry the authority's operator-facing reason"
@@ -354,8 +343,7 @@ fn wildcard_identity_pattern_matches_specific_peer() {
     )]);
     let audit: Arc<RecordingSink> = Arc::new(RecordingSink::default());
     let audit_dyn: Arc<dyn AuditSink> = audit.clone();
-    let mut state =
-        host_state_with(Behaviour::Succeed, Some(auth), Some(audit_dyn), "comp-1");
+    let mut state = host_state_with(Behaviour::Succeed, Some(auth), Some(audit_dyn), "comp-1");
 
     let rt = tokio_runtime();
     rt.block_on(call_connect(
@@ -378,8 +366,7 @@ fn wildcard_protocol_matches_specific_protocol_string() {
     )]);
     let audit: Arc<RecordingSink> = Arc::new(RecordingSink::default());
     let audit_dyn: Arc<dyn AuditSink> = audit.clone();
-    let mut state =
-        host_state_with(Behaviour::Succeed, Some(auth), Some(audit_dyn), "comp-1");
+    let mut state = host_state_with(Behaviour::Succeed, Some(auth), Some(audit_dyn), "comp-1");
 
     let rt = tokio_runtime();
     rt.block_on(call_connect(
@@ -391,7 +378,10 @@ fn wildcard_protocol_matches_specific_protocol_string() {
 
     let events = audit.events();
     assert_eq!(events[0].outcome, Outcome::Success);
-    assert_eq!(field(&events[0], "protocol").as_deref(), Some("kv.stream/1"));
+    assert_eq!(
+        field(&events[0], "protocol").as_deref(),
+        Some("kv.stream/1")
+    );
 }
 
 #[test]
@@ -405,8 +395,7 @@ fn non_matching_pattern_rejects() {
     )]);
     let audit: Arc<RecordingSink> = Arc::new(RecordingSink::default());
     let audit_dyn: Arc<dyn AuditSink> = audit.clone();
-    let mut state =
-        host_state_with(Behaviour::Succeed, Some(auth), Some(audit_dyn), "comp-1");
+    let mut state = host_state_with(Behaviour::Succeed, Some(auth), Some(audit_dyn), "comp-1");
 
     let rt = tokio_runtime();
     let err = rt
@@ -420,7 +409,10 @@ fn non_matching_pattern_rejects() {
 
     let events = audit.events();
     assert_eq!(events[0].outcome, Outcome::Denied);
-    assert_eq!(field(&events[0], "peer").as_deref(), Some("wasmos:actor/other-tenant/cart"));
+    assert_eq!(
+        field(&events[0], "peer").as_deref(),
+        Some("wasmos:actor/other-tenant/cart")
+    );
 }
 
 #[test]
@@ -454,8 +446,14 @@ fn transport_failure_after_grant_check_emits_failed_audit() {
     let events = audit.events();
     assert_eq!(events.len(), 1, "failed path emits exactly one record");
     assert_eq!(events[0].outcome, Outcome::Failure);
-    assert_eq!(field(&events[0], "error-variant").as_deref(), Some("transport"));
-    assert_eq!(field(&events[0], "peer").as_deref(), Some("wasmos:actor/customer-123/cart"));
+    assert_eq!(
+        field(&events[0], "error-variant").as_deref(),
+        Some("transport")
+    );
+    assert_eq!(
+        field(&events[0], "peer").as_deref(),
+        Some("wasmos:actor/customer-123/cart")
+    );
 }
 
 #[test]
@@ -465,8 +463,7 @@ fn no_authority_wired_is_permissive_and_still_audits() {
     // pre-flip stance the SqlService central check uses.
     let audit: Arc<RecordingSink> = Arc::new(RecordingSink::default());
     let audit_dyn: Arc<dyn AuditSink> = audit.clone();
-    let mut state =
-        host_state_with(Behaviour::Succeed, None, Some(audit_dyn), "comp-1");
+    let mut state = host_state_with(Behaviour::Succeed, None, Some(audit_dyn), "comp-1");
 
     let rt = tokio_runtime();
     rt.block_on(call_connect(
@@ -496,8 +493,7 @@ fn no_invocation_scope_falls_back_to_wasmos_runtime_service_principal() {
     )]);
     let audit: Arc<RecordingSink> = Arc::new(RecordingSink::default());
     let audit_dyn: Arc<dyn AuditSink> = audit.clone();
-    let mut state =
-        host_state_with(Behaviour::Succeed, Some(auth), Some(audit_dyn), "");
+    let mut state = host_state_with(Behaviour::Succeed, Some(auth), Some(audit_dyn), "");
 
     let rt = tokio_runtime();
     rt.block_on(call_connect(

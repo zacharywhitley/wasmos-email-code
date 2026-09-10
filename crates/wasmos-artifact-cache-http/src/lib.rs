@@ -77,9 +77,7 @@ impl HttpSource {
     #[must_use]
     pub fn with_options(origin: impl Into<String>, options: &HttpSourceOptions) -> Self {
         let origin = origin.into().trim_end_matches('/').to_string();
-        let agent = ureq::AgentBuilder::new()
-            .timeout(options.timeout)
-            .build();
+        let agent = ureq::AgentBuilder::new().timeout(options.timeout).build();
         Self {
             origin,
             agent,
@@ -146,10 +144,9 @@ impl ArtifactSource for HttpSource {
             }
         }
 
-        let mut reader = response.into_reader().take(
-            self.max_bytes
-                .map_or(u64::MAX, |cap| cap.saturating_add(1)),
-        );
+        let mut reader = response
+            .into_reader()
+            .take(self.max_bytes.map_or(u64::MAX, |cap| cap.saturating_add(1)));
         let mut bytes = Vec::new();
         reader
             .read_to_end(&mut bytes)

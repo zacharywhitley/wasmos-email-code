@@ -65,10 +65,10 @@
 #![deny(missing_docs)]
 #![warn(rust_2018_idioms)]
 
-mod error;
 pub mod async_bridge;
 pub mod core_import_bridge;
 pub(crate) mod core_import_ctx;
+mod error;
 pub mod sync_bridge;
 pub mod sync_bridge_resource;
 pub mod sync_export_bridge;
@@ -82,4 +82,5 @@ pub const WASMTIME_VERSION: &str = "46.0.1";
 /// The adapter crate identity string, used for
 /// [`wasmos_runtime_api::RuntimeMetadata::adapter`] when the full
 /// runtime lands.
-pub const ADAPTER_IDENTITY: &str = concat!("wasmos-runtime-wasmtime-v46 ", env!("CARGO_PKG_VERSION"));
+pub const ADAPTER_IDENTITY: &str =
+    concat!("wasmos-runtime-wasmtime-v46 ", env!("CARGO_PKG_VERSION"));

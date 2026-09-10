@@ -66,8 +66,8 @@
 use std::sync::Arc;
 
 use wasmos_sql_types::projections::{
-    ColumnDefinition, ColumnType, ProjectionError, ProjectionProvider,
-    RelationDefinition, RelationKind, Row, RowStream, ScanRequest, SchemaDefinition,
+    ColumnDefinition, ColumnType, ProjectionError, ProjectionProvider, RelationDefinition,
+    RelationKind, Row, RowStream, ScanRequest, SchemaDefinition,
 };
 use wasmos_sql_types::Value;
 
@@ -227,19 +227,17 @@ impl<S: Send + 'static> ProjectionProvider for ComponentManagerProjections<S> {
         // SystemProjections posture; per-provider pushdown lands when
         // the SQL planner learns to hand across structured predicates.
         match (request.schema_name.as_str(), request.relation_name.as_str()) {
-            (SCHEMA_COMPONENTS, RELATION_COMPONENTS) => {
-                Ok(RowStream { rows: self.components_rows()? })
-            }
-            (SCHEMA_INSTANCES, RELATION_INSTANCES) => {
-                Ok(RowStream { rows: self.instances_rows()? })
-            }
+            (SCHEMA_COMPONENTS, RELATION_COMPONENTS) => Ok(RowStream {
+                rows: self.components_rows()?,
+            }),
+            (SCHEMA_INSTANCES, RELATION_INSTANCES) => Ok(RowStream {
+                rows: self.instances_rows()?,
+            }),
             // Unknown schema — surface `SchemaNotFound`. Order of
             // the guards matters: unknown schemas are reported before
             // wrong relations, matching AuthorityProjections /
             // SystemProjections conventions.
-            (schema, _)
-                if !matches!(schema, SCHEMA_COMPONENTS | SCHEMA_INSTANCES) =>
-            {
+            (schema, _) if !matches!(schema, SCHEMA_COMPONENTS | SCHEMA_INSTANCES) => {
                 Err(ProjectionError::SchemaNotFound)
             }
             _ => Err(ProjectionError::RelationNotFound),
@@ -459,7 +457,8 @@ mod tests {
             Value::String(s) => {
                 assert_eq!(s.len(), 64, "sha256 hex is 64 chars: {s}");
                 assert!(
-                    s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                    s.chars()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
                     "lowercase hex only: {s}"
                 );
             }
@@ -606,8 +605,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
 
-        let projections =
-            ComponentManagerProjections::new(manager.clone());
+        let projections = ComponentManagerProjections::new(manager.clone());
         // Pre-stop: one row.
         let pre = projections
             .scan(&empty_scan(SCHEMA_INSTANCES, RELATION_INSTANCES))
@@ -623,7 +621,11 @@ mod tests {
         let post = projections
             .scan(&empty_scan(SCHEMA_INSTANCES, RELATION_INSTANCES))
             .unwrap();
-        assert!(post.rows.is_empty(), "stop must drop the row: {:?}", post.rows);
+        assert!(
+            post.rows.is_empty(),
+            "stop must drop the row: {:?}",
+            post.rows
+        );
     }
 
     #[test]
@@ -664,6 +666,10 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(ids(&first), ids(&second), "scan output must be deterministic");
+        assert_eq!(
+            ids(&first),
+            ids(&second),
+            "scan output must be deterministic"
+        );
     }
 }

@@ -48,7 +48,10 @@ pub(super) fn principal_kind_str(kind: &PrincipalKind) -> &'static str {
 pub(super) fn derive_dispatch_capability(target: &InvocationTarget) -> String {
     match target {
         InvocationTarget::Service(s) => {
-            format!("wasmos:chronos/dispatch@target={}/{}", s.service, s.operation)
+            format!(
+                "wasmos:chronos/dispatch@target={}/{}",
+                s.service, s.operation
+            )
         }
         InvocationTarget::Component(c) => format!(
             "wasmos:chronos/dispatch@target=component:{}/{}",

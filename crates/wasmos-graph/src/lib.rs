@@ -289,10 +289,7 @@ impl ResolvedGraph {
 
     /// The structured explanation for `capability`, if a node exists.
     #[must_use]
-    pub fn explanation_for(
-        &self,
-        capability: &CapabilityId,
-    ) -> Option<&ResolutionExplanation> {
+    pub fn explanation_for(&self, capability: &CapabilityId) -> Option<&ResolutionExplanation> {
         self.nodes
             .iter()
             .find(|n| &n.capability == capability)
@@ -526,21 +523,14 @@ impl RunningGraph {
     /// the moment `perform_handoff` transitions — see
     /// `wasmos_handoff::perform_handoff` for the wire.
     #[must_use]
-    pub fn from_resolved_at_handoff(
-        resolved: &ResolvedGraph,
-        started_at_seq: u64,
-    ) -> Self {
+    pub fn from_resolved_at_handoff(resolved: &ResolvedGraph, started_at_seq: u64) -> Self {
         Self::mirror_resolved(resolved, NodeState::Healthy, started_at_seq)
     }
 
     // Shared node population for the two constructors. Private — the
     // asymmetry between "stub" and "handoff" is at the type-level, not
     // a knob callers should tune.
-    fn mirror_resolved(
-        resolved: &ResolvedGraph,
-        state: NodeState,
-        started_at_seq: u64,
-    ) -> Self {
+    fn mirror_resolved(resolved: &ResolvedGraph, state: NodeState, started_at_seq: u64) -> Self {
         let mut nodes = Vec::with_capacity(resolved.nodes.len());
         for n in &resolved.nodes {
             // capability ids are non-empty + whitespace-free by
@@ -685,21 +675,13 @@ impl RunningGraph {
     /// Phase-6.10: record a runtime capability grant from `from` to
     /// `to` for `cap`. Idempotent — a duplicate grant is deduped so the
     /// system-edge list stays operator-legible.
-    pub fn record_capability_grant(
-        &mut self,
-        from: &NodeId,
-        to: &NodeId,
-        cap: &CapabilityId,
-    ) {
+    pub fn record_capability_grant(&mut self, from: &NodeId, to: &NodeId, cap: &CapabilityId) {
         let edge = SystemEdge {
             from: from.clone(),
             to: to.clone(),
             kind: SystemEdgeKind::CapabilityGrant,
             label: alloc::format!("grants {cap}"),
-            attributes: alloc::vec![(
-                String::from("capability"),
-                cap.as_str().to_string(),
-            )],
+            attributes: alloc::vec![(String::from("capability"), cap.as_str().to_string(),)],
         };
         if !self.system_edges.contains(&edge) {
             self.system_edges.push(edge);
@@ -773,11 +755,7 @@ impl SystemNode {
 
     /// Append one attribute pair (chainable).
     #[must_use]
-    pub fn with_attribute(
-        mut self,
-        key: impl Into<String>,
-        value: impl Into<String>,
-    ) -> Self {
+    pub fn with_attribute(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.attributes.push((key.into(), value.into()));
         self
     }
@@ -831,12 +809,7 @@ pub struct SystemEdge {
 impl SystemEdge {
     /// Convenience constructor with an empty attribute bag.
     #[must_use]
-    pub fn new(
-        from: NodeId,
-        to: NodeId,
-        kind: SystemEdgeKind,
-        label: impl Into<String>,
-    ) -> Self {
+    pub fn new(from: NodeId, to: NodeId, kind: SystemEdgeKind, label: impl Into<String>) -> Self {
         Self {
             from,
             to,
@@ -921,9 +894,7 @@ impl GraphSet {
     #[must_use]
     pub fn explain(&self, node_id: &NodeId) -> Option<ResolutionExplanation> {
         let running = self.running.get(node_id)?;
-        self.resolved
-            .explanation_for(&running.capability)
-            .cloned()
+        self.resolved.explanation_for(&running.capability).cloned()
     }
 
     /// List every mismatch between the resolved and running graphs.
@@ -961,7 +932,8 @@ impl GraphSet {
                             kind: DivergenceKind::ProviderMismatch,
                             detail: alloc::format!(
                                 "resolver picked `{}`, running `{}`",
-                                r.provider.id, rn.provider
+                                r.provider.id,
+                                rn.provider
                             ),
                         });
                     }
@@ -972,7 +944,8 @@ impl GraphSet {
                                 kind: DivergenceKind::Unhealthy,
                                 detail: alloc::format!(
                                     "running node `{}` in state {}",
-                                    rn.id, rn.state
+                                    rn.id,
+                                    rn.state
                                 ),
                             });
                         }
@@ -1025,7 +998,8 @@ impl GraphSet {
                     kind: DivergenceKind::Unexpected,
                     detail: alloc::format!(
                         "running node `{}` (provider `{}`) has no resolved binding",
-                        rn.id, rn.provider
+                        rn.id,
+                        rn.provider
                     ),
                 });
             }
@@ -1182,8 +1156,16 @@ mod tests {
     #[test]
     fn running_graph_stub_mirrors_resolved_with_absent_state() {
         let resolved = mock_resolved(&[
-            ("component-model", "wasmtime-native-cm", ProviderProvenance::RuntimeNative),
-            ("audit-log", "wasmos-audit-log", ProviderProvenance::WasmosService),
+            (
+                "component-model",
+                "wasmtime-native-cm",
+                ProviderProvenance::RuntimeNative,
+            ),
+            (
+                "audit-log",
+                "wasmos-audit-log",
+                ProviderProvenance::WasmosService,
+            ),
         ]);
         let running = RunningGraph::from_resolved_stub(&resolved);
         assert_eq!(running.started_at_seq, 0);
@@ -1229,12 +1211,10 @@ mod tests {
             RequirementClass::Required,
             Some(pid("wasmcm-runtime-guest")),
             "picked wasmcm; native-cm rejected",
-            vec![
-                (
-                    pid("wasmtime-native-cm"),
-                    String::from("needs [wasm.native-component-model]"),
-                ),
-            ],
+            vec![(
+                pid("wasmtime-native-cm"),
+                String::from("needs [wasm.native-component-model]"),
+            )],
         );
         assert_eq!(ex.requested_class, RequirementClass::Required);
         assert_eq!(
@@ -1281,12 +1261,7 @@ mod tests {
             ProviderProvenance::RuntimeNative,
         )]);
         let running = RunningGraph::from_resolved_stub(&resolved);
-        let set = GraphSet::new(
-            DesiredGraph::new(),
-            mock_machine(),
-            resolved,
-            running,
-        );
+        let set = GraphSet::new(DesiredGraph::new(), mock_machine(), resolved, running);
 
         let id = NodeId::new("component-model").unwrap();
         let ex = set.explain(&id).expect("running node has an explanation");
@@ -1313,8 +1288,16 @@ mod tests {
     #[test]
     fn graph_set_divergence_flags_missing_and_unexpected() {
         let resolved = mock_resolved(&[
-            ("component-model", "wasmtime-native-cm", ProviderProvenance::RuntimeNative),
-            ("audit-log", "wasmos-audit-log", ProviderProvenance::WasmosService),
+            (
+                "component-model",
+                "wasmtime-native-cm",
+                ProviderProvenance::RuntimeNative,
+            ),
+            (
+                "audit-log",
+                "wasmos-audit-log",
+                ProviderProvenance::WasmosService,
+            ),
         ]);
         // Running: audit-log missing, plus an unexpected extra node.
         let running = RunningGraph {
@@ -1394,10 +1377,7 @@ mod tests {
         )]);
         let running = RunningGraph::from_resolved_stub(&resolved);
         let set = GraphSet::new(
-            DesiredGraph::from_init(
-                vec![Requirement::required(cap("component-model"))],
-                &[],
-            ),
+            DesiredGraph::from_init(vec![Requirement::required(cap("component-model"))], &[]),
             mock_machine(),
             resolved,
             running,
@@ -1473,7 +1453,11 @@ mod tests {
                 "wasmtime-native-cm",
                 ProviderProvenance::RuntimeNative,
             ),
-            ("audit-log", "wasmos-audit-log", ProviderProvenance::WasmosService),
+            (
+                "audit-log",
+                "wasmos-audit-log",
+                ProviderProvenance::WasmosService,
+            ),
         ]);
         let running = RunningGraph::from_resolved_at_handoff(&resolved, 123);
         assert_eq!(running.started_at_seq, 123);
@@ -1520,11 +1504,7 @@ mod tests {
     // Unhealthy).
     #[test]
     fn divergence_reports_one_entry_per_node_state_axis() {
-        let resolved = mock_resolved(&[(
-            "cap-a",
-            "prov-a",
-            ProviderProvenance::HostNative,
-        )]);
+        let resolved = mock_resolved(&[("cap-a", "prov-a", ProviderProvenance::HostNative)]);
         let id = NodeId::new("cap-a").unwrap();
 
         // Healthy — silent.
@@ -1580,12 +1560,7 @@ mod tests {
         // Replaced (with matching provider) — Unhealthy (self-report).
         let mut running = RunningGraph::from_resolved_at_handoff(&resolved, 1);
         running.mark_node(&id, NodeState::Replaced);
-        let set = GraphSet::new(
-            DesiredGraph::new(),
-            mock_machine(),
-            resolved,
-            running,
-        );
+        let set = GraphSet::new(DesiredGraph::new(), mock_machine(), resolved, running);
         let d = set.divergence();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].kind, DivergenceKind::Unhealthy);
@@ -1602,15 +1577,14 @@ mod tests {
                 "wasmtime-native-cm",
                 ProviderProvenance::RuntimeNative,
             ),
-            ("audit-log", "wasmos-audit-log", ProviderProvenance::WasmosService),
+            (
+                "audit-log",
+                "wasmos-audit-log",
+                ProviderProvenance::WasmosService,
+            ),
         ]);
         let running = RunningGraph::from_resolved_stub(&resolved);
-        let set = GraphSet::new(
-            DesiredGraph::new(),
-            mock_machine(),
-            resolved,
-            running,
-        );
+        let set = GraphSet::new(DesiredGraph::new(), mock_machine(), resolved, running);
         let d = set.divergence();
         assert_eq!(d.len(), 2);
         assert!(d.iter().all(|x| x.kind == DivergenceKind::Missing));
@@ -1653,17 +1627,9 @@ mod tests {
     fn record_component_replaced_drops_old_and_records_edge() {
         let mut running = RunningGraph::new();
         let old_id = NodeId::new("cmp-old").unwrap();
-        let old = SystemNode::new(
-            old_id.clone(),
-            SystemNodeKind::Component,
-            "old",
-        );
+        let old = SystemNode::new(old_id.clone(), SystemNodeKind::Component, "old");
         let new_id = NodeId::new("cmp-new").unwrap();
-        let new = SystemNode::new(
-            new_id.clone(),
-            SystemNodeKind::ReplacedInstance,
-            "new",
-        );
+        let new = SystemNode::new(new_id.clone(), SystemNodeKind::ReplacedInstance, "new");
         running.record_component_loaded(old);
         running.record_component_replaced(&old_id, new);
         assert_eq!(running.system_nodes().len(), 1);
@@ -1671,11 +1637,7 @@ mod tests {
         assert_eq!(running.system_edges().len(), 1);
         assert_eq!(running.system_edges()[0].kind, SystemEdgeKind::Replaces);
         // Idempotent: repeating the same replace yields no new edge.
-        let new_again = SystemNode::new(
-            new_id.clone(),
-            SystemNodeKind::ReplacedInstance,
-            "new",
-        );
+        let new_again = SystemNode::new(new_id.clone(), SystemNodeKind::ReplacedInstance, "new");
         running.record_component_replaced(&old_id, new_again);
         assert_eq!(running.system_edges().len(), 1);
     }
@@ -1703,12 +1665,7 @@ mod tests {
             .any(|(k, v)| k == "failure.reason" && v == "disk full"));
 
         // Divergence math flags the failed node.
-        let set = GraphSet::new(
-            DesiredGraph::new(),
-            mock_machine(),
-            resolved,
-            running,
-        );
+        let set = GraphSet::new(DesiredGraph::new(), mock_machine(), resolved, running);
         let d = set.divergence();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].kind, DivergenceKind::Unhealthy);

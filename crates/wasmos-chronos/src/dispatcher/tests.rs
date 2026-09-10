@@ -13,11 +13,11 @@ use wasmos_time::VirtualClock;
 
 use crate::store::InMemoryStore;
 use crate::types::{
-    occurrence_id, ActorTarget, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy,
-    DeliveryPolicy, ExecutionIdentity, ExecutionResult, InvocationTarget, JobPolicies, JobSpec,
-    LocalityPolicy, MisfirePolicy, OnceSchedule, Occurrence, OccurrenceState, PlacementFallback,
-    PlacementPolicy, PrincipalKind, PrincipalRef, QueueOverflowPolicy, RetentionPolicy,
-    RetryPolicy, Schedule, ServiceTarget, TimeoutPolicy,
+    occurrence_id, ActorTarget, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, DeliveryPolicy,
+    ExecutionIdentity, ExecutionResult, InvocationTarget, JobPolicies, JobSpec, LocalityPolicy,
+    MisfirePolicy, Occurrence, OccurrenceState, OnceSchedule, PlacementFallback, PlacementPolicy,
+    PrincipalKind, PrincipalRef, QueueOverflowPolicy, RetentionPolicy, RetryPolicy, Schedule,
+    ServiceTarget, TimeoutPolicy,
 };
 
 struct MockDispatcher {
@@ -247,9 +247,10 @@ fn tick_component_target_default_null_dispatcher_yields_runtime_unavailable() {
             // Details carry interface + function for operator
             // triage — mirrors the actor path's actor+message-type
             // detail shape.
-            let has_iface = err.details.iter().any(|kv| {
-                kv.key == "interface" && kv.value == "wasmos:x/y"
-            });
+            let has_iface = err
+                .details
+                .iter()
+                .any(|kv| kv.key == "interface" && kv.value == "wasmos:x/y");
             assert!(has_iface, "expected 'interface' detail present");
         }
         other => panic!("expected Failure result, got {other:?}"),
@@ -313,9 +314,10 @@ fn tick_actor_target_default_null_dispatcher_yields_runtime_unavailable() {
             assert_eq!(err.domain, "chronos.actor");
             assert_eq!(err.code, ACTOR_RUNTIME_UNAVAILABLE_CODE);
             assert!(!err.retryable);
-            let has_actor = err.details.iter().any(|kv| {
-                kv.key == "actor" && kv.value == "printer-42"
-            });
+            let has_actor = err
+                .details
+                .iter()
+                .any(|kv| kv.key == "actor" && kv.value == "printer-42");
             assert!(has_actor, "expected 'actor' detail present");
         }
         other => panic!("expected Failure result, got {other:?}"),
@@ -424,7 +426,11 @@ fn tick_actor_target_routes_through_installed_dispatcher() {
         stub_actor.last_call(),
         Some(("worker-7".into(), "Backup".into()))
     );
-    assert_eq!(mock.call_count(), 0, "service dispatcher must not be reached");
+    assert_eq!(
+        mock.call_count(),
+        0,
+        "service dispatcher must not be reached"
+    );
 
     let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
     assert_eq!(fetched.state, OccurrenceState::Succeeded);
@@ -685,9 +691,7 @@ fn tick_queue_coalesces_when_full_and_overflow_is_coalesce() {
     let filler_exec = inmem
         .create_execution(bystander_occ_id, job.id, 1, None, now)
         .unwrap();
-    inmem
-        .mark_execution_running(filler_exec.id, now)
-        .unwrap();
+    inmem.mark_execution_running(filler_exec.id, now).unwrap();
     assert_eq!(inmem.count_active_executions_for_job(job.id).unwrap(), 1);
 
     // Incoming occurrence: Pending, eligible NOW at t=1_100.
@@ -737,11 +741,7 @@ fn tick_queue_coalesces_when_full_and_overflow_is_coalesce() {
 
 struct AllowingChecker;
 impl CapabilityChecker for AllowingChecker {
-    fn check_dispatch(
-        &self,
-        _principal: &PrincipalRef,
-        _capability: &str,
-    ) -> Result<(), String> {
+    fn check_dispatch(&self, _principal: &PrincipalRef, _capability: &str) -> Result<(), String> {
         Ok(())
     }
 }
@@ -750,11 +750,7 @@ struct DenyingChecker {
     reason: String,
 }
 impl CapabilityChecker for DenyingChecker {
-    fn check_dispatch(
-        &self,
-        _principal: &PrincipalRef,
-        _capability: &str,
-    ) -> Result<(), String> {
+    fn check_dispatch(&self, _principal: &PrincipalRef, _capability: &str) -> Result<(), String> {
         Err(self.reason.clone())
     }
 }
@@ -796,7 +792,11 @@ fn tick_blocks_occurrence_when_checker_denies_and_skips_invocation() {
     let (_job, occ) = seed_pending_occurrence(&inmem);
     let report = dis.tick().unwrap();
     assert_eq!(report.executions_failed, 1);
-    assert_eq!(mock.call_count(), 0, "denied dispatch must not reach target");
+    assert_eq!(
+        mock.call_count(),
+        0,
+        "denied dispatch must not reach target"
+    );
     let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
     assert_eq!(fetched.state, OccurrenceState::Blocked);
     // Verify the execution recorded the capability failure.
@@ -816,9 +816,7 @@ fn tick_blocks_occurrence_when_checker_denies_and_skips_invocation() {
 
 #[test]
 fn derive_dispatch_capability_produces_adr_0012_grammar() {
-    use crate::types::{
-        ActorTarget, ComponentReference, ComponentTarget, ServiceTarget,
-    };
+    use crate::types::{ActorTarget, ComponentReference, ComponentTarget, ServiceTarget};
     let s = InvocationTarget::Service(ServiceTarget {
         service: "wasmos.components".into(),
         operation: "start".into(),
@@ -854,9 +852,7 @@ fn tick_does_not_retry_when_delivery_is_at_most_once() {
     vclock.set_unix(1_100);
     // Retryable failure — with at-least-once this would create a
     // retry; at-most-once it should terminate.
-    let mock = MockDispatcher::with_script(vec![Err(ProcedureError::Internal(
-        "transient".into(),
-    ))]);
+    let mock = MockDispatcher::with_script(vec![Err(ProcedureError::Internal("transient".into()))]);
     let dis = make_dispatcher(&inmem, &vclock, &mock);
 
     let now = Datetime::from_unix_secs(1_000);
@@ -946,7 +942,13 @@ fn tick_skips_new_occurrence_when_forbid_overlap_and_active_execution_exists() {
     // attempt is mid-retry). Different occurrence-id than `occ`.
     let prior_occ_id = uuid::Uuid::now_v7();
     inmem
-        .create_execution(prior_occ_id, job.id, 1, None, Datetime::from_unix_secs(1_050))
+        .create_execution(
+            prior_occ_id,
+            job.id,
+            1,
+            None,
+            Datetime::from_unix_secs(1_050),
+        )
         .unwrap();
 
     let report = dis.tick().unwrap();
@@ -1232,7 +1234,10 @@ fn tick_skips_pre_invoke_when_execution_signalled_cancelled() {
         0,
         "target must not be invoked when cancellation was signalled before tick",
     );
-    assert_eq!(report.executions_failed, 1, "cancelled counts toward failed");
+    assert_eq!(
+        report.executions_failed, 1,
+        "cancelled counts toward failed"
+    );
     assert_eq!(report.executions_succeeded, 0);
 
     let after_exec = inmem.get_execution(exec.id).unwrap().unwrap();
@@ -1500,7 +1505,11 @@ fn tick_emits_execution_blocked_audit_event_when_checker_denies() {
     // ADR-0016 §Field conventions shape.
     let report = dis.tick().unwrap();
     assert_eq!(report.executions_failed, 1);
-    assert_eq!(mock.call_count(), 0, "denied dispatch must not reach target");
+    assert_eq!(
+        mock.call_count(),
+        0,
+        "denied dispatch must not reach target"
+    );
 
     let events = sink.events();
     assert_eq!(events.len(), 1, "one audit event per blocked execution");
@@ -1533,14 +1542,20 @@ fn tick_emits_execution_blocked_audit_event_when_checker_denies() {
     // For a service target the derived capability follows ADR-0012
     // grammar: wasmos:chronos/dispatch@target=<schema>/<procedure>.
     assert!(
-        cap_field.value.starts_with("wasmos:chronos/dispatch@target="),
+        cap_field
+            .value
+            .starts_with("wasmos:chronos/dispatch@target="),
         "required-capability must be the derived ADR-0012 string, got {}",
         cap_field.value,
     );
     let reason = e.fields.iter().find(|f| f.key == "reason").unwrap();
     assert_eq!(reason.value, "grant-revoked-or-missing");
     // And the checker's message is carried along for operator context.
-    let checker_msg = e.fields.iter().find(|f| f.key == "checker-message").unwrap();
+    let checker_msg = e
+        .fields
+        .iter()
+        .find(|f| f.key == "checker-message")
+        .unwrap();
     assert!(checker_msg.value.contains("grant revoked"));
 
     // Sanity: the job identity in seed_pending_occurrence is
@@ -1635,7 +1650,9 @@ fn tick_bumps_execution_blocked_metric_when_checker_denies() {
     assert_eq!(keys[0].kind, "wasmos.chronos.execution.blocked");
     assert_eq!(keys[0].tenant, "acme-prod");
     assert!(
-        keys[0].capability.starts_with("wasmos:chronos/dispatch@target="),
+        keys[0]
+            .capability
+            .starts_with("wasmos:chronos/dispatch@target="),
         "capability must be the derived ADR-0012 string, got {}",
         keys[0].capability,
     );
@@ -1743,7 +1760,9 @@ fn build_destination_and_migration_payload(
     // Third attempt in flight — the SAME number must survive the
     // migration boundary.
     let source_exec = source_store
-        .create_execution(occ.id, job.id, /* attempt_count = */ 3, None, source_now)
+        .create_execution(
+            occ.id, job.id, /* attempt_count = */ 3, None, source_now,
+        )
         .unwrap();
     // Simulate the freeze: build the resume payload from the
     // source execution.
@@ -1911,17 +1930,24 @@ fn resume_from_migration_preserves_execution_id_and_attempt_and_dispatches_once(
     assert_eq!(resumed_events.len(), 1);
     let event = &resumed_events[0];
     assert!(
-        event.fields.iter().any(|kv| kv.key == "execution-id"
-            && kv.value == migrated_exec_id.to_string()),
+        event
+            .fields
+            .iter()
+            .any(|kv| kv.key == "execution-id" && kv.value == migrated_exec_id.to_string()),
         "resume audit event must carry the migrated execution-id",
     );
     assert!(
-        event.fields.iter().any(|kv| kv.key == "attempt-number"
-            && kv.value == migrated_attempt.to_string()),
+        event
+            .fields
+            .iter()
+            .any(|kv| kv.key == "attempt-number" && kv.value == migrated_attempt.to_string()),
         "resume audit event must carry the migrated attempt-number",
     );
     assert!(
-        event.fields.iter().any(|kv| kv.key == "duplicate" && kv.value == "false"),
+        event
+            .fields
+            .iter()
+            .any(|kv| kv.key == "duplicate" && kv.value == "false"),
         "first resume must set duplicate=false",
     );
 }
@@ -1996,8 +2022,7 @@ fn resume_from_migration_rejects_terminal_state() {
     // there is nothing to resume. Reject up front with
     // `InvalidPolicy` so callers can distinguish this from a
     // transient store / network failure.
-    let (dis, _store, _mock, _sink, mut migration) =
-        build_destination_and_migration_payload(false);
+    let (dis, _store, _mock, _sink, mut migration) = build_destination_and_migration_payload(false);
     migration.state = ExecutionState::Succeeded;
     let err = dis
         .resume_from_migration(migration)

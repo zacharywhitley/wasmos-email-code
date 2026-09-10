@@ -262,9 +262,8 @@ mod tests {
             &'a self,
             _: &'a str,
             _: &'a str,
-        ) -> Pin<
-            Box<dyn Future<Output = Option<Result<BoxConnection, NetworkError>>> + Send + 'a>,
-        > {
+        ) -> Pin<Box<dyn Future<Output = Option<Result<BoxConnection, NetworkError>>> + Send + 'a>>
+        {
             Box::pin(async { Some(Ok(Box::new(ImmediatelyClosedConn) as BoxConnection)) })
         }
     }

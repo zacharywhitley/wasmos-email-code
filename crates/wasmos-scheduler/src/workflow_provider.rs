@@ -35,8 +35,7 @@
 use std::sync::Arc;
 
 use wasmos_workflow::{
-    StepRecord, WorkflowDescriptor, WorkflowError, WorkflowId, WorkflowProvider,
-    WorkflowStatus,
+    StepRecord, WorkflowDescriptor, WorkflowError, WorkflowId, WorkflowProvider, WorkflowStatus,
 };
 
 use crate::jobs::{Firing, Job};
@@ -118,9 +117,7 @@ impl WorkflowProvider for SchedulerWorkflowProvider {
 
     fn status(&self, id: &WorkflowId) -> Result<WorkflowDescriptor, WorkflowError> {
         let wire_id = id.wire_form();
-        let (job, firing) = self
-            .find_firing(&wire_id)
-            .ok_or(WorkflowError::NotFound)?;
+        let (job, firing) = self.find_firing(&wire_id).ok_or(WorkflowError::NotFound)?;
         let status = Self::classify_status(&firing.result_summary);
         Ok(WorkflowDescriptor {
             id: id.clone(),
@@ -153,9 +150,7 @@ impl WorkflowProvider for SchedulerWorkflowProvider {
 
     fn describe(&self, id: &WorkflowId) -> Result<Vec<StepRecord>, WorkflowError> {
         let wire_id = id.wire_form();
-        let (_job, firing) = self
-            .find_firing(&wire_id)
-            .ok_or(WorkflowError::NotFound)?;
+        let (_job, firing) = self.find_firing(&wire_id).ok_or(WorkflowError::NotFound)?;
         let terminal_kind = if firing.result_summary.starts_with("err:") {
             "failed"
         } else {
@@ -391,13 +386,22 @@ mod tests {
         let a2 = format!("sched:{}", Uuid::now_v7());
         let b1 = format!("sched:{}", Uuid::now_v7());
         store
-            .append_firing(job_a, Firing::new(job_a, a1.clone(), 1, 2, "ok:void".into()))
+            .append_firing(
+                job_a,
+                Firing::new(job_a, a1.clone(), 1, 2, "ok:void".into()),
+            )
             .unwrap();
         store
-            .append_firing(job_a, Firing::new(job_a, a2.clone(), 3, 4, "ok:void".into()))
+            .append_firing(
+                job_a,
+                Firing::new(job_a, a2.clone(), 3, 4, "ok:void".into()),
+            )
             .unwrap();
         store
-            .append_firing(job_b, Firing::new(job_b, b1.clone(), 5, 6, "ok:void".into()))
+            .append_firing(
+                job_b,
+                Firing::new(job_b, b1.clone(), 5, 6, "ok:void".into()),
+            )
             .unwrap();
         let provider = SchedulerWorkflowProvider::new(store);
         let ids: Vec<String> = provider

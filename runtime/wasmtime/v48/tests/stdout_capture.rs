@@ -43,7 +43,10 @@ async fn wasi_environment_with_stdout_capture_wires_a_shared_buffer() {
     // exercise lands with the ducklink DynState migration test in
     // Phase 6.2.d.1.
     let (env, stdout) = WasiEnvironment::sandboxed().with_stdout_capture();
-    assert!(env.capture_stdout.is_some(), "capture_stdout should be Some after with_stdout_capture");
+    assert!(
+        env.capture_stdout.is_some(),
+        "capture_stdout should be Some after with_stdout_capture"
+    );
 
     // The returned Arc<Mutex<Vec<u8>>> and env.capture_stdout should
     // be clones of the same shared buffer.
@@ -55,7 +58,15 @@ async fn wasi_environment_with_stdout_capture_wires_a_shared_buffer() {
     let (env2, stderr) = WasiEnvironment::sandboxed().with_stderr_capture();
     assert!(env2.capture_stderr.is_some());
     stderr.lock().unwrap().extend_from_slice(b"err");
-    assert_eq!(env2.capture_stderr.as_ref().unwrap().lock().unwrap().clone(), b"err");
+    assert_eq!(
+        env2.capture_stderr
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .clone(),
+        b"err"
+    );
     let _ = wat_that_prints(); // placeholder; used in the next test
 }
 
@@ -74,7 +85,10 @@ async fn capture_stdout_survives_instance_construction() {
     let bytes = Bytes::from(std::fs::read(&path).expect("read"));
     let component = runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("cap".into()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("cap".into()),
+            },
             Default::default(),
         )
         .await

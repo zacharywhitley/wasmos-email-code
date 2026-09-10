@@ -379,7 +379,10 @@ mod tests {
         assert!(p.trust.contains(TrustProperty::Ephemeral));
         assert_eq!(p.requires.len(), 1);
         assert_eq!(p.requires[0].as_str(), REQ_RUNTIME_WORKERD);
-        assert_eq!(p.configuration.get("lane").map(String::as_str), Some("cf-workers"));
+        assert_eq!(
+            p.configuration.get("lane").map(String::as_str),
+            Some("cf-workers")
+        );
     }
 
     #[test]
@@ -430,9 +433,18 @@ mod tests {
 
     #[test]
     fn provenance_matrix_matches_task_77() {
-        assert_eq!(cf_workers_http_provider().provenance, ProviderProvenance::HostInterface);
-        assert_eq!(wasi_http_provider().provenance, ProviderProvenance::HostNative);
-        assert_eq!(hyper_wasmtime_provider().provenance, ProviderProvenance::HostNative);
+        assert_eq!(
+            cf_workers_http_provider().provenance,
+            ProviderProvenance::HostInterface
+        );
+        assert_eq!(
+            wasi_http_provider().provenance,
+            ProviderProvenance::HostNative
+        );
+        assert_eq!(
+            hyper_wasmtime_provider().provenance,
+            ProviderProvenance::HostNative
+        );
     }
 
     #[test]
@@ -460,7 +472,11 @@ mod tests {
 
     #[test]
     fn http_providers_are_deterministic() {
-        for h in [RuntimeHint::Wasmtime, RuntimeHint::Workerd, RuntimeHint::Browser] {
+        for h in [
+            RuntimeHint::Wasmtime,
+            RuntimeHint::Workerd,
+            RuntimeHint::Browser,
+        ] {
             let a = http_providers(h);
             let b = http_providers(h);
             assert_eq!(a, b);
@@ -505,7 +521,11 @@ mod tests {
         // If someone adds a fourth RuntimeHint variant, http_providers
         // won't compile without a decision on its behaviour — that's
         // by design. This test just documents the current three.
-        for h in [RuntimeHint::Wasmtime, RuntimeHint::Browser, RuntimeHint::Workerd] {
+        for h in [
+            RuntimeHint::Wasmtime,
+            RuntimeHint::Browser,
+            RuntimeHint::Workerd,
+        ] {
             let _ = http_providers(h);
         }
     }

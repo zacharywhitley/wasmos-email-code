@@ -21,8 +21,8 @@
 use std::sync::{Arc, Mutex};
 
 use wasmos_runtime_api::{
-    host_iface, ComponentSource, ExecutionContext, HostCall, HostCallContext, HostImports,
-    Runtime, RuntimeError, RuntimeResult,
+    ComponentSource, ExecutionContext, HostCall, HostCallContext, HostImports, Runtime,
+    RuntimeError, RuntimeResult, host_iface,
 };
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
@@ -83,12 +83,15 @@ async fn consumer_state_plumbs_through_wasmos_native_instantiate()
         .await?;
 
     let observed = Arc::new(Mutex::new(0u32));
-    let counter = Counter { n: Arc::clone(&observed) };
+    let counter = Counter {
+        n: Arc::clone(&observed),
+    };
 
     let ctx = ExecutionContext::default()
-        .with_host_imports(
-            HostImports::new().register("test:iface/ping@0.1.0", Arc::new(PingHost) as Arc<dyn HostCall>),
-        )
+        .with_host_imports(HostImports::new().register(
+            "test:iface/ping@0.1.0",
+            Arc::new(PingHost) as Arc<dyn HostCall>,
+        ))
         .with_consumer_state(counter);
 
     let mut instance = runtime.instantiate(&compiled, ctx).await?;
@@ -123,9 +126,10 @@ async fn missing_consumer_state_returns_none() -> Result<(), Box<dyn std::error:
         )
         .await?;
 
-    let ctx = ExecutionContext::default().with_host_imports(
-        HostImports::new().register("test:iface/ping@0.1.0", Arc::new(PingHost) as Arc<dyn HostCall>),
-    );
+    let ctx = ExecutionContext::default().with_host_imports(HostImports::new().register(
+        "test:iface/ping@0.1.0",
+        Arc::new(PingHost) as Arc<dyn HostCall>,
+    ));
 
     let mut instance = runtime.instantiate(&compiled, ctx).await?;
     // Handler returns Err — wasmos surfaces this via a runtime

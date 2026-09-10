@@ -82,8 +82,7 @@ impl WasiHttpHooks for AllowlistHooks {
         // as the crate's built-in impl does.
         Box::new(async move {
             use http_body_util::BodyExt;
-            let (res, io) =
-                wasmtime_wasi_http::default_send_request(request, options).await?;
+            let (res, io) = wasmtime_wasi_http::default_send_request(request, options).await?;
             Ok((
                 res.map(BodyExt::boxed_unsync),
                 Box::new(io) as Box<dyn Future<Output = _> + Send>,
@@ -99,14 +98,13 @@ mod tests {
 
     fn empty_body() -> WasiBody {
         use http_body_util::{BodyExt, Empty};
-        Empty::<bytes::Bytes>::new().map_err(|_| unreachable!()).boxed_unsync()
+        Empty::<bytes::Bytes>::new()
+            .map_err(|_| unreachable!())
+            .boxed_unsync()
     }
 
     fn req(uri: &str) -> Request<WasiBody> {
-        Request::builder()
-            .uri(uri)
-            .body(empty_body())
-            .unwrap()
+        Request::builder().uri(uri).body(empty_body()).unwrap()
     }
 
     #[test]

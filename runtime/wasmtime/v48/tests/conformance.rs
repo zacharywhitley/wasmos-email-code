@@ -28,8 +28,8 @@ use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 /// too many checks skip (would spuriously pass otherwise).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v48_passes_the_conformance_suite() {
-    let runtime = WasmtimeV48Runtime::new(RuntimeConfig::default())
-        .expect("construct default LTS runtime");
+    let runtime =
+        WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("construct default LTS runtime");
     let report = run_conformance(&runtime).await;
 
     // Print the report so a failure surfaces the specific
@@ -70,7 +70,12 @@ async fn v48_conformance_report_carries_adapter_identity() {
         WasmtimeV48Runtime::new(RuntimeConfig::default()).expect("construct default LTS runtime");
     let report = run_conformance(&runtime).await;
 
-    assert!(report.runtime.adapter.starts_with("wasmos-runtime-wasmtime-v48 "));
+    assert!(
+        report
+            .runtime
+            .adapter
+            .starts_with("wasmos-runtime-wasmtime-v48 ")
+    );
     assert_eq!(&*report.runtime.implementation, "wasmtime");
     assert_eq!(&*report.runtime.implementation_version, "48.0.1");
 }

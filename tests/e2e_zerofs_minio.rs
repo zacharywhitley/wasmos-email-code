@@ -209,8 +209,7 @@ async fn e2e_stdfs_over_zerofs_minio() {
     let component = provisioned.component.clone();
     let mut linker: wasmtime::component::Linker<ZerofsHostState> =
         wasmtime::component::Linker::new(&engine);
-    wasmtime_wasi::p2::add_to_linker_async(&mut linker)
-        .expect("wasi:p2 linker registration");
+    wasmtime_wasi::p2::add_to_linker_async(&mut linker).expect("wasi:p2 linker registration");
     add_object_store_to_linker(&mut linker).expect("object-store linker registration");
 
     let wasi = wasmtime_wasi::WasiCtxBuilder::new()
@@ -266,12 +265,10 @@ async fn e2e_stdfs_over_zerofs_minio() {
     // Cleanup: leave the bucket empty for the next run. Best-effort
     // — a failure here doesn't invalidate the assertions above.
     match wipe_bucket(&backing).await {
-        Ok(cleaned) => eprintln!(
-            "e2e_stdfs_over_zerofs_minio: post-test wipe removed {cleaned} objects"
-        ),
-        Err(e) => eprintln!(
-            "e2e_stdfs_over_zerofs_minio: post-test wipe failed (non-fatal): {e}"
-        ),
+        Ok(cleaned) => {
+            eprintln!("e2e_stdfs_over_zerofs_minio: post-test wipe removed {cleaned} objects")
+        }
+        Err(e) => eprintln!("e2e_stdfs_over_zerofs_minio: post-test wipe failed (non-fatal): {e}"),
     }
 }
 

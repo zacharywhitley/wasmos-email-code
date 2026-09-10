@@ -24,16 +24,14 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::Value as JsonValue;
-use wasmos_audit::{
-    AuditSink, InMemoryBackend, SecureLogBackend, SecureLogSink,
-};
+use wasmos_audit::{AuditSink, InMemoryBackend, SecureLogBackend, SecureLogSink};
+use wasmos_audit_boot::stream_id;
 use wasmos_daemon::audit::{
-    hash_args_body, RequestAuditor, AUDIT_PATH_ENV_VAR, DAEMON_COMPONENT_ID,
-    DEFAULT_TENANT, REQUEST_EVENT_KIND,
+    hash_args_body, RequestAuditor, AUDIT_PATH_ENV_VAR, DAEMON_COMPONENT_ID, DEFAULT_TENANT,
+    REQUEST_EVENT_KIND,
 };
 use wasmos_daemon::procedures::call_procedure;
 use wasmos_daemon::server::AppState;
-use wasmos_audit_boot::stream_id;
 use wasmos_runtime::bootstrap;
 use wasmos_sql_types::procedures::{InvocationContext, ProcedureResult};
 use wasmos_sql_types::Value;
@@ -51,8 +49,7 @@ use wasmos_sql_types::Value;
 /// mid-test value and either open a stale tempdir path or hit
 /// `table secure_log already exists` on the sibling test's fresh DB.
 /// Serialize instead.
-async fn fresh_state_with_capturing_auditor(
-) -> (AppState, Arc<InMemoryBackend>) {
+async fn fresh_state_with_capturing_auditor() -> (AppState, Arc<InMemoryBackend>) {
     let _env_guard = ENV_LOCK.lock().expect("ENV_LOCK poisoned");
     let system = bootstrap::init()
         .await
@@ -123,9 +120,8 @@ async fn read_json(resp: axum::response::Response) -> (StatusCode, JsonValue) {
         .await
         .expect("body collect")
         .to_bytes();
-    let parsed: JsonValue = serde_json::from_slice(&body).unwrap_or_else(|e| {
-        panic!("body not JSON ({e}): {}", String::from_utf8_lossy(&body))
-    });
+    let parsed: JsonValue = serde_json::from_slice(&body)
+        .unwrap_or_else(|e| panic!("body not JSON ({e}): {}", String::from_utf8_lossy(&body)));
     (status, parsed)
 }
 
@@ -147,7 +143,10 @@ async fn emits_audit_record_for_authenticated_procedure_call() {
     assert_eq!(status, StatusCode::OK, "unexpected status: {envelope}");
     // Response envelope shape stability check — G4 must not have
     // changed the wire contract while adding audit emission.
-    assert!(envelope.get("ok").is_some(), "missing `ok` field: {envelope}");
+    assert!(
+        envelope.get("ok").is_some(),
+        "missing `ok` field: {envelope}"
+    );
 
     let entries = backend.entries();
     assert!(
@@ -179,7 +178,10 @@ async fn emits_audit_record_for_authenticated_procedure_call() {
         "resolved principal absent from CBOR payload",
     );
     assert!(
-        entry.payload.windows(grant_id.len()).any(|w| w == grant_id.as_bytes()),
+        entry
+            .payload
+            .windows(grant_id.len())
+            .any(|w| w == grant_id.as_bytes()),
         "grant-id absent from CBOR payload",
     );
     assert!(
@@ -276,9 +278,7 @@ fn resolve_audit_path_precedence_env_over_cli() {
     unsafe {
         std::env::set_var(AUDIT_PATH_ENV_VAR, "/from/env.db");
     }
-    let resolved = wasmos_daemon::audit::resolve_audit_path(Some(
-        PathBuf::from("/from/cli.db"),
-    ));
+    let resolved = wasmos_daemon::audit::resolve_audit_path(Some(PathBuf::from("/from/cli.db")));
     assert_eq!(resolved, PathBuf::from("/from/env.db"));
     unsafe {
         match previous {
@@ -313,9 +313,7 @@ fn resolve_audit_path_precedence_env_over_cli() {
 #[test]
 fn null_sink_warning_from_audit_boot_goes_quiet_when_audit_path_is_set() {
     use tempfile::tempdir;
-    use wasmos_audit_boot::{
-        build_audit_wiring, AuditSinkSource, AUDIT_STORAGE_PATH_ENV_VAR,
-    };
+    use wasmos_audit_boot::{build_audit_wiring, AuditSinkSource, AUDIT_STORAGE_PATH_ENV_VAR};
     use wasmos_runtime::configuration::SystemConfiguration;
 
     let _guard = ENV_LOCK.lock().expect("ENV_LOCK poisoned");

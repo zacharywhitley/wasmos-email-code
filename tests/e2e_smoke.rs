@@ -16,9 +16,9 @@
 
 use std::path::PathBuf;
 
+use wasmos_runtime::internal::{caps, HostState};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::internal::{caps, HostState};
 
 fn composed_fixture_path() -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -41,8 +41,7 @@ async fn e2e_guest_portable_runs_via_adapter_wasmtime() {
     }
 
     let engine = Engine::default();
-    let component = Component::from_file(&engine, &fixture)
-        .expect("load composed component");
+    let component = Component::from_file(&engine, &fixture).expect("load composed component");
 
     let mut linker: Linker<HostState> = Linker::new(&engine);
     wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)

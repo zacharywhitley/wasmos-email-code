@@ -6,8 +6,8 @@
 //! call. When the full [`wasmos_runtime_api::Runtime`] impl lands on
 //! v46, port the rest of v48's `error.rs` verbatim.
 
-use wasmos_runtime_api::error::InstantiationError;
 use wasmos_runtime_api::RuntimeError;
+use wasmos_runtime_api::error::InstantiationError;
 
 /// Map a wasmtime instantiation failure into
 /// [`wasmos_runtime_api::RuntimeError::Instantiation`]. Preserves the

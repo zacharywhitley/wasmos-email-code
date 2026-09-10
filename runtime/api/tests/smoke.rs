@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 
 use wasmos_runtime_api::capability::well_known::{
-    WASI_HTTP, WASI_P2, WASMOS_ASYNC, WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL, WASM_COMPONENT_MODEL,
+    WASI_HTTP, WASI_P2, WASM_COMPONENT_MODEL, WASMOS_ASYNC, WASMOS_EPOCH_INTERRUPTION, WASMOS_FUEL,
 };
 use wasmos_runtime_api::{
     API_VERSION, CapabilityError, CapabilityId, ExecutionContext, ExecutionLimits,
@@ -131,7 +131,10 @@ fn execution_context_builder() {
 
     assert_eq!(ctx.limits.fuel, Some(1_000_000));
     assert_eq!(ctx.limits.memory_bytes, Some(64 * 1024 * 1024));
-    assert_eq!(ctx.limits.execution_deadline, Some(std::time::Duration::from_secs(10)));
+    assert_eq!(
+        ctx.limits.execution_deadline,
+        Some(std::time::Duration::from_secs(10))
+    );
     assert_eq!(ctx.limits.table_elements, None);
 }
 

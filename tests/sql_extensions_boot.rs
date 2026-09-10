@@ -37,9 +37,9 @@ use wasmos_runtime::configuration::BootContext;
 use wasmos_runtime::projections::Value;
 use wasmos_runtime::sql::SqlService;
 use wasmos_runtime::sql_extensions::{
-    discover_sql_extensions, parse_sql_extensions_from_body, ConfigError,
-    ConfigValue, DiscoveredExtension, ExtensionConfig, ExtensionInstance,
-    ExtensionServices, SqlExtensionSpec, EXTENSIONS_ENV_VAR,
+    discover_sql_extensions, parse_sql_extensions_from_body, ConfigError, ConfigValue,
+    DiscoveredExtension, ExtensionConfig, ExtensionInstance, ExtensionServices, SqlExtensionSpec,
+    EXTENSIONS_ENV_VAR,
 };
 
 // ---------------------------------------------------------------------
@@ -118,12 +118,12 @@ fn boot_with_empty_extensions_smoke() {
 #[test]
 fn boot_with_one_placeholder_extension_tracks_it() {
     let ext_path = write_stub_wasm("wasmos-9c2a-boot-one.wasm");
-    let inst = ExtensionInstance::load(&ext_path, ExtensionConfig::default())
-        .expect("load placeholder");
+    let inst =
+        ExtensionInstance::load(&ext_path, ExtensionConfig::default()).expect("load placeholder");
     // Phase 4.3.a: SqlService now holds `Vec<Arc<dyn SqlExtensionLifecycle>>`
     // (wasmos-sql's portable trait); ExtensionInstance impls it.
     let svc = SqlService::with_extensions(vec![
-        std::sync::Arc::new(inst) as std::sync::Arc<dyn wasmos_sql::SqlExtensionLifecycle>,
+        std::sync::Arc::new(inst) as std::sync::Arc<dyn wasmos_sql::SqlExtensionLifecycle>
     ])
     .expect("open sql service");
     let _ = std::fs::remove_file(&ext_path);
@@ -145,12 +145,12 @@ fn boot_with_one_placeholder_extension_tracks_it() {
 #[test]
 fn register_extension_and_install_lands_the_same_way() {
     let ext_path = write_stub_wasm("wasmos-9c2a-register.wasm");
-    let inst = ExtensionInstance::load(&ext_path, ExtensionConfig::default())
-        .expect("load placeholder");
+    let inst =
+        ExtensionInstance::load(&ext_path, ExtensionConfig::default()).expect("load placeholder");
     let mut svc = SqlService::new().expect("open sql service");
     // Phase 4.3.a: register_extension takes Arc<dyn SqlExtensionLifecycle>.
     svc.register_extension(
-        std::sync::Arc::new(inst) as std::sync::Arc<dyn wasmos_sql::SqlExtensionLifecycle>,
+        std::sync::Arc::new(inst) as std::sync::Arc<dyn wasmos_sql::SqlExtensionLifecycle>
     );
     assert_eq!(svc.extensions_len(), 1);
     svc.install_extensions().expect("install stub");
@@ -249,8 +249,9 @@ fn boot_event_records_missing_env_path_as_discovery_failure() {
             (code, msg)
         })
         .collect();
-    assert!(events.iter().any(|(c, m)| c == "sql.extensions.discovered"
-        && m.contains("failed=1")));
+    assert!(events
+        .iter()
+        .any(|(c, m)| c == "sql.extensions.discovered" && m.contains("failed=1")));
     assert!(events
         .iter()
         .any(|(c, m)| c == "sql.extensions.discovery_failed" && m.contains(missing)));
@@ -333,14 +334,8 @@ fn config_provider_body_flows_into_sqlhostservices_getters() {
         svc.get_string("greeting").expect("get_string"),
         Some("hello-9c2b".to_string()),
     );
-    assert_eq!(
-        svc.get_bool("strict").expect("get_bool"),
-        Some(true),
-    );
-    assert_eq!(
-        svc.get_i64("max_len").expect("get_i64"),
-        Some(1024),
-    );
+    assert_eq!(svc.get_bool("strict").expect("get_bool"), Some(true),);
+    assert_eq!(svc.get_i64("max_len").expect("get_i64"), Some(1024),);
     assert_eq!(
         svc.get_string_list("hosts").expect("get_string_list"),
         Some(vec!["a".to_string(), "b".to_string(), "c".to_string()]),
@@ -424,10 +419,7 @@ fn typed_config_values_flow_end_to_end_through_services() {
         specs[0].config.get("strict"),
         Some(&ConfigValue::Bool(true)),
     );
-    assert_eq!(
-        specs[0].config.get("port"),
-        Some(&ConfigValue::I64(5432)),
-    );
+    assert_eq!(specs[0].config.get("port"), Some(&ConfigValue::I64(5432)),);
     assert_eq!(
         specs[0].config.get("hosts"),
         Some(&ConfigValue::List(vec!["a".into(), "b".into(), "c".into()])),

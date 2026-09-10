@@ -31,8 +31,8 @@
 //!   site inside the adapter, resolving on first poll).
 
 use wasmos_runtime_api::{
-    host_iface, HostCallContext, HostCallCtxImpl, HostImports, RuntimeResult, SyncHostCall,
-    SyncHostCallAdapter, Value,
+    HostCallContext, HostCallCtxImpl, HostImports, RuntimeResult, SyncHostCall,
+    SyncHostCallAdapter, Value, host_iface,
 };
 
 /// No-op stub — mirror of the async test file's `StubCtx`. Sync
@@ -66,21 +66,13 @@ struct EchoBackend {
 #[host_iface(sync)]
 impl EchoBackend {
     /// Auto-kebab: `read_config` → `read-config`.
-    fn read_config(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        key: String,
-    ) -> RuntimeResult<String> {
+    fn read_config(&self, _ctx: &mut HostCallContext<'_>, key: String) -> RuntimeResult<String> {
         Ok(format!("{}::{key}", self.prefix))
     }
 
     /// Manual override; also proves `#[method]` works in sync mode.
     #[method("do-count")]
-    fn count(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        args: Vec<Value>,
-    ) -> RuntimeResult<u32> {
+    fn count(&self, _ctx: &mut HostCallContext<'_>, args: Vec<Value>) -> RuntimeResult<u32> {
         Ok(u32::try_from(args.len()).unwrap_or(u32::MAX))
     }
 
@@ -162,10 +154,7 @@ async fn sync_iface_plugs_into_host_imports_via_adapter() {
 /// `SyncHostCallAdapter::new(...)`).
 #[tokio::test]
 async fn sync_iface_via_register_sync() {
-    let imports = HostImports::new().register_sync(
-        "test:sync/echo2",
-        EchoBackend { prefix: 100 },
-    );
+    let imports = HostImports::new().register_sync("test:sync/echo2", EchoBackend { prefix: 100 });
 
     let handler = imports.get("test:sync/echo2").expect("registered");
     let mut ctx = stub_ctx();

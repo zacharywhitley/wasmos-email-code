@@ -36,10 +36,10 @@
 
 use std::path::PathBuf;
 
+use wasmos_runtime::internal::{caps, HostState};
+use wasmos_runtime::load_runtime_guest_bytes;
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::load_runtime_guest_bytes;
-use wasmos_runtime::internal::{caps, HostState};
 
 fn composed_fixture_path() -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -61,16 +61,15 @@ async fn e2e_nested_component_via_wit_level_portable_path() {
     let component =
         Component::from_file(&engine, &fixture).expect("load composed portable component");
 
-    let runtime_guest_bytes = load_runtime_guest_bytes()
-        .expect("load runtime-guest.wasm — build it in wasm-cm first");
+    let runtime_guest_bytes =
+        load_runtime_guest_bytes().expect("load runtime-guest.wasm — build it in wasm-cm first");
 
     let mut linker: Linker<HostState> = Linker::new(&engine);
     wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
         .expect("wire host:wasmtime + host:bootstrap + host:caps + host:grants");
     caps::wasi_p2(&mut linker).expect("wire wasi:p2 for the adapter");
     caps::wasmcm_host(&mut linker).expect("wire wasmcm:host/core-engine");
-    caps::wasmcm_component_runtime(&mut linker)
-        .expect("wire wasmcm:host/component-runtime");
+    caps::wasmcm_component_runtime(&mut linker).expect("wire wasmcm:host/component-runtime");
 
     let state = HostState::new()
         .with_engine(engine.clone())

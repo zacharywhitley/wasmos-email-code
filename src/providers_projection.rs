@@ -156,9 +156,7 @@ fn trust_string(trust: wasmos_capability::ProviderTrust) -> String {
 /// Never fails: `serde_json::to_string` over a
 /// `BTreeMap<String, String>` cannot error at runtime. On the
 /// theoretical error path we return `"{}"` so the row still lands.
-fn configuration_json(
-    configuration: &std::collections::BTreeMap<String, String>,
-) -> String {
+fn configuration_json(configuration: &std::collections::BTreeMap<String, String>) -> String {
     serde_json::to_string(configuration).unwrap_or_else(|_| "{}".to_string())
 }
 
@@ -188,10 +186,7 @@ impl ProjectionProvider for DiscoveredProvidersProjection {
                     // ordinary TEXT storage, matching the
                     // capability-authority `constraints` column
                     // convention.
-                    ColumnDefinition::required(
-                        "configuration_json",
-                        ColumnType::String,
-                    ),
+                    ColumnDefinition::required("configuration_json", ColumnType::String),
                 ],
                 kind: RelationKind::Snapshot,
             }],
@@ -203,9 +198,7 @@ impl ProjectionProvider for DiscoveredProvidersProjection {
             (SCHEMA_PROVIDERS, RELATION_DISCOVERED) => Ok(RowStream {
                 rows: self.discovered_rows()?,
             }),
-            (schema, _) if schema != SCHEMA_PROVIDERS => {
-                Err(ProjectionError::SchemaNotFound)
-            }
+            (schema, _) if schema != SCHEMA_PROVIDERS => Err(ProjectionError::SchemaNotFound),
             _ => Err(ProjectionError::RelationNotFound),
         }
     }
@@ -215,8 +208,7 @@ impl ProjectionProvider for DiscoveredProvidersProjection {
 mod tests {
     use super::*;
     use wasmos_capability::{
-        CapabilityId, Provider, ProviderId, ProviderProvenance, ProviderTrust,
-        TrustProperty,
+        CapabilityId, Provider, ProviderId, ProviderProvenance, ProviderTrust, TrustProperty,
     };
 
     fn empty_scan() -> ScanRequest {

@@ -38,9 +38,7 @@
 use uuid::Uuid;
 use wasmos_audit::{AuditEvent, Outcome};
 use wasmos_capability::CapabilityId;
-use wasmos_sql_types::procedures::{
-    InvocationContext, ProcedureError, ProcedureResult,
-};
+use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
 use wasmos_sql_types::Value;
 
 use crate::authority::{AuthorityError, CapabilityAuthority, Decision};
@@ -106,12 +104,11 @@ fn handle_bulk_grant(
             )));
         }
     };
-    let entries: Vec<serde_json::Value> = serde_json::from_str(grants_json)
-        .map_err(|e| {
-            ProcedureError::InvalidArgument(format!(
-                "bulk-grant: grants_json must be a JSON array: {e}"
-            ))
-        })?;
+    let entries: Vec<serde_json::Value> = serde_json::from_str(grants_json).map_err(|e| {
+        ProcedureError::InvalidArgument(format!(
+            "bulk-grant: grants_json must be a JSON array: {e}"
+        ))
+    })?;
 
     // Mint the workflow id + register the Pending record BEFORE
     // touching the store — a poisoned lock on the workflow state
@@ -131,9 +128,7 @@ fn handle_bulk_grant(
                 seq: 0,
                 timestamp_ns: start_ns,
                 kind: "pending".into(),
-                payload: Some(
-                    serde_json::json!({ "grant_count": entries.len() }).to_string(),
-                ),
+                payload: Some(serde_json::json!({ "grant_count": entries.len() }).to_string()),
                 correlation_id: Some(ctx.correlation_id.clone()),
             }],
         });
@@ -213,9 +208,7 @@ fn handle_bulk_grant(
             seq,
             timestamp_ns: complete_ns,
             kind: terminal_kind.into(),
-            payload: Some(
-                serde_json::json!({ "grant_count": entries.len() }).to_string(),
-            ),
+            payload: Some(serde_json::json!({ "grant_count": entries.len() }).to_string()),
             correlation_id: Some(ctx.correlation_id.clone()),
         },
     );
@@ -237,9 +230,9 @@ fn apply_single_grant(
     ctx: &InvocationContext,
     entry: &serde_json::Value,
 ) -> Result<Uuid, String> {
-    let obj = entry.as_object().ok_or_else(|| {
-        "bulk-grant entry must be a JSON object".to_string()
-    })?;
+    let obj = entry
+        .as_object()
+        .ok_or_else(|| "bulk-grant entry must be a JSON object".to_string())?;
     let principal_str = obj
         .get("principal")
         .and_then(|v| v.as_str())
@@ -264,8 +257,8 @@ fn apply_single_grant(
         .map_err(|e| format!("constraints: {e}"))?;
 
     let granted_at = auth.clock().now_unix();
-    let expires_at = ttl_secs
-        .map(|s| granted_at.saturating_add(u64::from(s).saturating_mul(1_000_000_000)));
+    let expires_at =
+        ttl_secs.map(|s| granted_at.saturating_add(u64::from(s).saturating_mul(1_000_000_000)));
     let granted_by = ctx_principal(&ctx.principal);
     let grant = Grant {
         grant_id: Uuid::now_v7(),
@@ -657,15 +650,16 @@ fn handle_sweep_expired(
     // — projections (wasmos.grants.revoked_at) carry the same
     // timestamp per-grant, and stapling both fields to a scalar
     // return would break the single-column shape S8 assumes.
-    Ok(ProcedureResult::Rows(vec![Value::S64(i64::from(report.swept))]))
+    Ok(ProcedureResult::Rows(vec![Value::S64(i64::from(
+        report.swept,
+    ))]))
 }
 
 fn sweep_err_to_procedure_err(e: AuthorityError) -> ProcedureError {
     match e {
         AuthorityError::Sweep(inner) => store_err_to_procedure_err(inner),
         AuthorityError::SweepPoisoned => ProcedureError::Internal(
-            "capability-authority: index mutex poisoned (a prior invoke panicked)"
-                .into(),
+            "capability-authority: index mutex poisoned (a prior invoke panicked)".into(),
         ),
         // The other AuthorityError variants only surface from
         // open() paths; sweep_expired cannot produce them, but map
@@ -687,13 +681,10 @@ fn decode_principal(v: &Value, name: &str) -> Result<Principal, ProcedureError> 
     // "kind:id" is the wire form. Kind is kebab-case (matches the
     // serde tag on PrincipalKind).
     let (kind, id) = s.split_once(':').ok_or_else(|| {
-        ProcedureError::InvalidArgument(format!(
-            "{name}: expected 'kind:id', got {s:?}"
-        ))
+        ProcedureError::InvalidArgument(format!("{name}: expected 'kind:id', got {s:?}"))
     })?;
-    let kind = parse_kind(kind).ok_or_else(|| {
-        ProcedureError::InvalidArgument(format!("{name}: unknown kind {kind:?}"))
-    })?;
+    let kind = parse_kind(kind)
+        .ok_or_else(|| ProcedureError::InvalidArgument(format!("{name}: unknown kind {kind:?}")))?;
     if id.is_empty() {
         return Err(ProcedureError::InvalidArgument(format!(
             "{name}: id must not be empty"
@@ -715,9 +706,7 @@ fn parse_kind(s: &str) -> Option<PrincipalKind> {
 
 fn decode_capability(v: &Value, name: &str) -> Result<CapabilityId, ProcedureError> {
     let s = string_arg(v, name)?;
-    CapabilityId::new(s).map_err(|e| {
-        ProcedureError::InvalidArgument(format!("{name}: {e}"))
-    })
+    CapabilityId::new(s).map_err(|e| ProcedureError::InvalidArgument(format!("{name}: {e}")))
 }
 
 fn decode_constraints(v: &Value, name: &str) -> Result<Vec<Constraint>, ProcedureError> {
@@ -728,9 +717,8 @@ fn decode_constraints(v: &Value, name: &str) -> Result<Vec<Constraint>, Procedur
     if s.is_empty() || s == "null" {
         return Ok(Vec::new());
     }
-    serde_json::from_str::<Vec<Constraint>>(&s).map_err(|e| {
-        ProcedureError::InvalidArgument(format!("{name}: {e}"))
-    })
+    serde_json::from_str::<Vec<Constraint>>(&s)
+        .map_err(|e| ProcedureError::InvalidArgument(format!("{name}: {e}")))
 }
 
 fn decode_optional_u32(v: &Value, name: &str) -> Result<Option<u32>, ProcedureError> {
@@ -741,9 +729,9 @@ fn decode_optional_u32(v: &Value, name: &str) -> Result<Option<u32>, ProcedureEr
             Ok(Some(u32::try_from(*i).unwrap_or(0)))
         }
         Value::String(s) => {
-            let parsed: u32 = s.parse().map_err(|e| {
-                ProcedureError::InvalidArgument(format!("{name}: {e}"))
-            })?;
+            let parsed: u32 = s
+                .parse()
+                .map_err(|e| ProcedureError::InvalidArgument(format!("{name}: {e}")))?;
             Ok(Some(parsed))
         }
         other => Err(ProcedureError::InvalidArgument(format!(
@@ -806,17 +794,11 @@ fn ctx_principal(raw: &str) -> Principal {
 fn store_err_to_procedure_err(e: StoreError) -> ProcedureError {
     match e {
         StoreError::NotFound(_) => ProcedureError::NotFound,
-        StoreError::IdConflict(id) => {
-            ProcedureError::Conflict(format!("grant id conflict: {id}"))
-        }
-        StoreError::InvalidFilter(msg) => {
-            ProcedureError::InvalidArgument(format!("filter: {msg}"))
-        }
+        StoreError::IdConflict(id) => ProcedureError::Conflict(format!("grant id conflict: {id}")),
+        StoreError::InvalidFilter(msg) => ProcedureError::InvalidArgument(format!("filter: {msg}")),
         StoreError::Codec(msg) => ProcedureError::Internal(format!("codec: {msg}")),
         StoreError::Sqlite(err) => ProcedureError::Internal(format!("sqlite: {err}")),
-        StoreError::Poisoned => {
-            ProcedureError::Internal("store mutex poisoned".into())
-        }
+        StoreError::Poisoned => ProcedureError::Internal("store mutex poisoned".into()),
         // `Io` only surfaces from `SqliteGrantStore::open(path)` at
         // authority construction time, never from a CRUD call — but
         // the enum is exhaustive so map defensively rather than
@@ -843,8 +825,7 @@ mod tests {
     use wasmos_sql_types::procedures::ProcedureProvider;
 
     fn open() -> Arc<CapabilityAuthority> {
-        let store: Arc<dyn GrantStore> =
-            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().unwrap());
         Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).unwrap())
     }
 
@@ -883,9 +864,7 @@ mod tests {
         assert_eq!(id.get_version_num(), 7);
 
         // list sees the grant.
-        let ProcedureResult::Rows(list_rows) =
-            auth.invoke("list", &[], &ctx()).unwrap()
-        else {
+        let ProcedureResult::Rows(list_rows) = auth.invoke("list", &[], &ctx()).unwrap() else {
             panic!("Rows");
         };
         assert_eq!(list_rows.len(), 1);
@@ -918,9 +897,7 @@ mod tests {
         };
         auth.invoke("revoke", &[Value::String(id.clone())], &ctx())
             .expect("revoke");
-        let ProcedureResult::Rows(list_rows) =
-            auth.invoke("list", &[], &ctx()).unwrap()
-        else {
+        let ProcedureResult::Rows(list_rows) = auth.invoke("list", &[], &ctx()).unwrap() else {
             panic!("Rows");
         };
         assert_eq!(list_rows.len(), 1, "soft-revoke keeps the row visible");
@@ -994,7 +971,10 @@ mod tests {
                 &ctx(),
             )
             .unwrap();
-        match out { ProcedureResult::Rows(rows) => assert_eq!(rows, vec![Value::Bool(true)]), other => panic!("expected Rows, got {other:?}") }
+        match out {
+            ProcedureResult::Rows(rows) => assert_eq!(rows, vec![Value::Bool(true)]),
+            other => panic!("expected Rows, got {other:?}"),
+        }
 
         // Revoke it.
         auth.invoke("revoke", &[Value::String(id.clone())], &ctx())
@@ -1012,7 +992,10 @@ mod tests {
                 &ctx(),
             )
             .unwrap();
-        match out { ProcedureResult::Rows(rows) => assert_eq!(rows, vec![Value::Bool(false)]), other => panic!("expected Rows, got {other:?}") }
+        match out {
+            ProcedureResult::Rows(rows) => assert_eq!(rows, vec![Value::Bool(false)]),
+            other => panic!("expected Rows, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1024,9 +1007,7 @@ mod tests {
             &[
                 Value::String("user:gina".into()),
                 Value::String("wasmos:component-manager/instantiate".into()),
-                Value::String(
-                    serde_json::json!([{"key":"env","value":"prod"}]).to_string(),
-                ),
+                Value::String(serde_json::json!([{"key":"env","value":"prod"}]).to_string()),
             ],
             &ctx(),
         )
@@ -1039,14 +1020,15 @@ mod tests {
                 &[
                     Value::String("user:gina".into()),
                     Value::String("wasmos:component-manager/instantiate".into()),
-                    Value::String(
-                        serde_json::json!([{"key":"env","value":"staging"}]).to_string(),
-                    ),
+                    Value::String(serde_json::json!([{"key":"env","value":"staging"}]).to_string()),
                 ],
                 &ctx(),
             )
             .unwrap();
-        match out { ProcedureResult::Rows(rows) => assert_eq!(rows, vec![Value::Bool(false)]), other => panic!("expected Rows, got {other:?}") }
+        match out {
+            ProcedureResult::Rows(rows) => assert_eq!(rows, vec![Value::Bool(false)]),
+            other => panic!("expected Rows, got {other:?}"),
+        }
 
         // Ask with prod → true.
         let out = auth
@@ -1055,14 +1037,15 @@ mod tests {
                 &[
                     Value::String("user:gina".into()),
                     Value::String("wasmos:component-manager/instantiate".into()),
-                    Value::String(
-                        serde_json::json!([{"key":"env","value":"prod"}]).to_string(),
-                    ),
+                    Value::String(serde_json::json!([{"key":"env","value":"prod"}]).to_string()),
                 ],
                 &ctx(),
             )
             .unwrap();
-        match out { ProcedureResult::Rows(rows) => assert_eq!(rows, vec![Value::Bool(true)]), other => panic!("expected Rows, got {other:?}") }
+        match out {
+            ProcedureResult::Rows(rows) => assert_eq!(rows, vec![Value::Bool(true)]),
+            other => panic!("expected Rows, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1271,16 +1254,10 @@ mod tests {
     }
 
     fn open_with_recorder() -> (Arc<CapabilityAuthority>, Arc<RecorderSink>) {
-        let store: Arc<dyn GrantStore> =
-            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().unwrap());
         let sink = RecorderSink::new();
         let auth = Arc::new(
-            CapabilityAuthority::open_with_audit(
-                store,
-                GenesisPolicy::None,
-                sink.clone(),
-            )
-            .unwrap(),
+            CapabilityAuthority::open_with_audit(store, GenesisPolicy::None, sink.clone()).unwrap(),
         );
         (auth, sink)
     }
@@ -1574,8 +1551,7 @@ mod tests {
         // observable through granted_at / expires_at (via the emitted
         // audit row's expires-at field), and the injected sink
         // receives the event.
-        let store: Arc<dyn GrantStore> =
-            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().unwrap());
         let sink = RecorderSink::new();
         let clock = TestClock::at(1_000_000);
         let auth = Arc::new(

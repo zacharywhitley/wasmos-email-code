@@ -73,8 +73,8 @@ impl ChronosStore for SqliteStore {
     ) -> Result<Job, SchedulerError> {
         let conn = self.lock()?;
         let tx = Tx::begin(&conn)?;
-        let existing = read_job(&conn, id)?
-            .ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?;
+        let existing =
+            read_job(&conn, id)?.ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?;
         if existing.revision != expected_revision {
             return Err(SchedulerError::Conflict(format!(
                 "job {} revision is {} not {}",
@@ -121,8 +121,7 @@ impl ChronosStore for SqliteStore {
         let mut del = conn
             .prepare("DELETE FROM chronos_jobs WHERE job_id = ?1")
             .map_err(convert_err)?;
-        del.bind_text_ref(1, &id.to_string())
-            .map_err(convert_err)?;
+        del.bind_text_ref(1, &id.to_string()).map_err(convert_err)?;
         let _ = del.step().map_err(convert_err)?;
         insert_job(&conn, &new_job)?;
         insert_revision(&conn, &new_job)?;
@@ -157,8 +156,8 @@ impl ChronosStore for SqliteStore {
     ) -> Result<Job, SchedulerError> {
         let conn = self.lock()?;
         let tx = Tx::begin(&conn)?;
-        let existing = read_job(&conn, id)?
-            .ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?;
+        let existing =
+            read_job(&conn, id)?.ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?;
         if existing.revision != expected_revision {
             return Err(SchedulerError::Conflict(format!(
                 "job {} revision is {} not {}",
@@ -188,7 +187,8 @@ impl ChronosStore for SqliteStore {
             .map_err(convert_err)?;
         stmt.bind(3, &SqliteValue::Integer(dt_to_ns(now)))
             .map_err(convert_err)?;
-        stmt.bind_blob_ref(4, &updated_by_blob).map_err(convert_err)?;
+        stmt.bind_blob_ref(4, &updated_by_blob)
+            .map_err(convert_err)?;
         stmt.bind_text_ref(5, &id_str).map_err(convert_err)?;
         let _ = stmt.step().map_err(convert_err)?;
         insert_revision(&conn, &updated)?;
@@ -199,8 +199,8 @@ impl ChronosStore for SqliteStore {
     fn delete_job(&self, id: JobId, expected_revision: u64) -> Result<(), SchedulerError> {
         let conn = self.lock()?;
         let tx = Tx::begin(&conn)?;
-        let existing = read_job(&conn, id)?
-            .ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?;
+        let existing =
+            read_job(&conn, id)?.ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?;
         if existing.revision != expected_revision {
             return Err(SchedulerError::Conflict(format!(
                 "job {} revision is {} not {}",
@@ -435,7 +435,9 @@ impl ChronosStore for SqliteStore {
             .prepare("UPDATE chronos_jobs SET next_fire_at = ?1 WHERE job_id = ?2")
             .map_err(convert_err)?;
         match opt_dt_to_ns(new_next_fire) {
-            Some(v) => stmt.bind(1, &SqliteValue::Integer(v)).map_err(convert_err)?,
+            Some(v) => stmt
+                .bind(1, &SqliteValue::Integer(v))
+                .map_err(convert_err)?,
             None => stmt.bind(1, &SqliteValue::Null).map_err(convert_err)?,
         }
         stmt.bind_text_ref(2, &job_id.to_string())
@@ -963,10 +965,7 @@ impl ChronosStore for SqliteStore {
         Ok(out)
     }
 
-    fn has_active_execution_for_job(
-        &self,
-        job_id: JobId,
-    ) -> Result<bool, SchedulerError> {
+    fn has_active_execution_for_job(&self, job_id: JobId) -> Result<bool, SchedulerError> {
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare(
@@ -1010,10 +1009,7 @@ impl ChronosStore for SqliteStore {
         Ok(out)
     }
 
-    fn count_active_executions_for_job(
-        &self,
-        job_id: JobId,
-    ) -> Result<usize, SchedulerError> {
+    fn count_active_executions_for_job(&self, job_id: JobId) -> Result<usize, SchedulerError> {
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare(
@@ -1033,10 +1029,7 @@ impl ChronosStore for SqliteStore {
         }
     }
 
-    fn scan_all_occurrences(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<Occurrence>, SchedulerError> {
+    fn scan_all_occurrences(&self, limit: u32) -> Result<Vec<Occurrence>, SchedulerError> {
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare(
@@ -1083,10 +1076,7 @@ impl ChronosStore for SqliteStore {
         Ok(out)
     }
 
-    fn scan_all_executions(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<Execution>, SchedulerError> {
+    fn scan_all_executions(&self, limit: u32) -> Result<Vec<Execution>, SchedulerError> {
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare(
@@ -1116,7 +1106,8 @@ impl ChronosStore for SqliteStore {
         let mut stmt = conn
             .prepare("SELECT state FROM chronos_executions WHERE execution_id = ?1")
             .map_err(convert_err)?;
-        stmt.bind_text_ref(1, &id.to_string()).map_err(convert_err)?;
+        stmt.bind_text_ref(1, &id.to_string())
+            .map_err(convert_err)?;
         let state = match stmt.step().map_err(convert_err)? {
             StepResult::Done => {
                 return Err(SchedulerError::NotFound(format!("execution {id}")));
@@ -1148,7 +1139,8 @@ impl ChronosStore for SqliteStore {
         let mut stmt = conn
             .prepare("SELECT state FROM chronos_occurrences WHERE occurrence_id = ?1")
             .map_err(convert_err)?;
-        stmt.bind_text_ref(1, &id.to_string()).map_err(convert_err)?;
+        stmt.bind_text_ref(1, &id.to_string())
+            .map_err(convert_err)?;
         let state = match stmt.step().map_err(convert_err)? {
             StepResult::Done => {
                 return Err(SchedulerError::NotFound(format!("occurrence {id}")));
@@ -1188,10 +1180,7 @@ impl ChronosStore for SqliteStore {
         Ok(())
     }
 
-    fn scan_all_job_revisions(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<JobRevision>, SchedulerError> {
+    fn scan_all_job_revisions(&self, limit: u32) -> Result<Vec<JobRevision>, SchedulerError> {
         let conn = self.lock()?;
         // Same decode as `get_revision`, but cross-job and ordered by
         // `effective_at DESC`. Tiebreak on `(job_id, revision)` DESC

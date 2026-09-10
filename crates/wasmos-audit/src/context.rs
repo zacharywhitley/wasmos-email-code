@@ -141,9 +141,7 @@ mod tests {
     fn current_outside_scope_is_default() {
         // A fresh thread has no scope on the stack; current() is
         // the zero context.
-        let c = std::thread::spawn(AuditContext::current)
-            .join()
-            .unwrap();
+        let c = std::thread::spawn(AuditContext::current).join().unwrap();
         assert_eq!(c, AuditContext::default());
     }
 

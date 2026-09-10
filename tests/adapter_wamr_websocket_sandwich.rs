@@ -64,9 +64,9 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
+use wasmos_runtime::internal::HostState;
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::internal::HostState;
 
 /// Locate the built `adapter_wamr.component.wasm` component. Since
 /// commit 841f7b8 the adapter-wamr build recipe (`just
@@ -165,7 +165,10 @@ fn build_open_args(url: &str) -> Vec<Val> {
 }
 
 fn text_frame(s: &str) -> Val {
-    Val::Variant("text".to_string(), Some(Box::new(Val::String(s.to_string()))))
+    Val::Variant(
+        "text".to_string(),
+        Some(Box::new(Val::String(s.to_string()))),
+    )
 }
 
 fn binary_frame(bytes: &[u8]) -> Val {

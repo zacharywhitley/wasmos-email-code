@@ -25,9 +25,9 @@
 
 use std::path::PathBuf;
 
+use wasmos_runtime::internal::{caps, HostState};
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Config, Engine, Store};
-use wasmos_runtime::internal::{caps, HostState};
 
 fn wasip3_target_dir() -> PathBuf {
     if let Ok(v) = std::env::var("WASI_RS_TARGET") {
@@ -72,13 +72,9 @@ fn make_engine() -> Engine {
     Engine::new(&config).expect("engine")
 }
 
-fn wire_wasip3_imports(
-    engine: &Engine,
-    include_timers: bool,
-) -> Linker<HostState> {
+fn wire_wasip3_imports(engine: &Engine, include_timers: bool) -> Linker<HostState> {
     let mut linker: Linker<HostState> = Linker::new(engine);
-    caps::wasip2_host(&mut linker, |s| s)
-        .expect("wire wasip2:host/primitives natively");
+    caps::wasip2_host(&mut linker, |s| s).expect("wire wasip2:host/primitives natively");
     if include_timers {
         caps::wasmos_runtime_timers(&mut linker, |s| s)
             .expect("wire wasmos:runtime/timers natively");
@@ -100,8 +96,8 @@ async fn wasi_p3_sockets_cm_links_and_instantiates() {
     }
 
     let engine = make_engine();
-    let component = Component::from_file(&engine, &path)
-        .expect("load wasi_p3_sockets_cm.component.wasm");
+    let component =
+        Component::from_file(&engine, &path).expect("load wasi_p3_sockets_cm.component.wasm");
     let linker = wire_wasip3_imports(&engine, true);
     let mut store = Store::new(&engine, HostState::new());
 
@@ -136,8 +132,8 @@ async fn wasi_p3_filesystem_cm_links_and_instantiates() {
     }
 
     let engine = make_engine();
-    let component = Component::from_file(&engine, &path)
-        .expect("load wasi_p3_filesystem_cm.component.wasm");
+    let component =
+        Component::from_file(&engine, &path).expect("load wasi_p3_filesystem_cm.component.wasm");
     // filesystem-cm imports wasip2:host/primitives only (no timers —
     // fs ops in the WIT are blocking, no would-block yield loop).
     let linker = wire_wasip3_imports(&engine, false);
@@ -146,9 +142,8 @@ async fn wasi_p3_filesystem_cm_links_and_instantiates() {
     // reaches our native `fs-preopen-count` / `fs-preopen-name`
     // impls and returns a non-empty list.
     let tmp = tempfile::tempdir().expect("mktemp preopen");
-    let host = HostState::new().with_preopens(vec![
-        ("/preopen".to_string(), tmp.path().to_path_buf()),
-    ]);
+    let host =
+        HostState::new().with_preopens(vec![("/preopen".to_string(), tmp.path().to_path_buf())]);
     let mut store = Store::new(&engine, host);
 
     let instance = linker
@@ -172,11 +167,7 @@ async fn wasi_p3_filesystem_cm_links_and_instantiates() {
     // preopen names round-trip through wit-bindgen canonical-ABI
     // lift/lower AND our fs-preopen-name Host impl.
     let get_dirs_ix = instance
-        .get_export_index(
-            &mut store,
-            Some(&preopens_ix),
-            "get-directories",
-        )
+        .get_export_index(&mut store, Some(&preopens_ix), "get-directories")
         .expect("find preopens.get-directories");
     let get_dirs = instance
         .get_func(&mut store, get_dirs_ix)
@@ -191,12 +182,7 @@ async fn wasi_p3_filesystem_cm_links_and_instantiates() {
         Val::List(v) => v,
         other => panic!("expected List, got {other:?}"),
     };
-    assert_eq!(
-        items.len(),
-        1,
-        "expected 1 preopen, got {}",
-        items.len()
-    );
+    assert_eq!(items.len(), 1, "expected 1 preopen, got {}", items.len());
     // Each item is a (descriptor, string) tuple.
     let name = match &items[0] {
         Val::Tuple(t) => match &t[1] {
@@ -222,8 +208,8 @@ async fn wasi_p3_clocks_cm_links_and_instantiates() {
     }
 
     let engine = make_engine();
-    let component = Component::from_file(&engine, &path)
-        .expect("load wasi_p3_clocks_cm.component.wasm");
+    let component =
+        Component::from_file(&engine, &path).expect("load wasi_p3_clocks_cm.component.wasm");
     // clocks-cm imports wasip2:host/primitives AND timers (async
     // sleep-until surface backs `subscribe-instant`).
     let linker = wire_wasip3_imports(&engine, true);
@@ -244,9 +230,7 @@ async fn wasi_p3_clocks_cm_links_and_instantiates() {
     let now_ix = instance
         .get_export_index(&mut store, Some(&mono_iface), "now")
         .expect("find monotonic-clock.now");
-    let now = instance
-        .get_func(&mut store, now_ix)
-        .expect("get now func");
+    let now = instance.get_func(&mut store, now_ix).expect("get now func");
     let mut out = vec![Val::U64(0)];
     now.call_async(&mut store, &[], &mut out)
         .await
@@ -286,8 +270,8 @@ async fn wasi_p3_random_cm_links_and_instantiates() {
     }
 
     let engine = make_engine();
-    let component = Component::from_file(&engine, &path)
-        .expect("load wasi_p3_random_cm.component.wasm");
+    let component =
+        Component::from_file(&engine, &path).expect("load wasi_p3_random_cm.component.wasm");
     // random-cm imports only wasip2:host/primitives.
     let linker = wire_wasip3_imports(&engine, false);
     let mut store = Store::new(&engine, HostState::new());

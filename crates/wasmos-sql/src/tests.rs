@@ -23,10 +23,8 @@ use wasmos_capability_authority::CapabilityId;
 
 #[test]
 fn every_required_capability_matches_adr_0012_grammar() {
-    let re = Regex::new(
-        r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$",
-    )
-    .expect("grammar regex compiles");
+    let re = Regex::new(r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$")
+        .expect("grammar regex compiles");
 
     let mut violations: Vec<String> = Vec::new();
     for def in intrinsic_procedures() {

@@ -2453,6 +2453,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-demo-nested-cm-async"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "guest-demo-nested-cm-u32"
 version = "0.1.0"
 dependencies = [

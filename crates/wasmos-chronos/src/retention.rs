@@ -480,10 +480,9 @@ mod tests {
     use crate::store::{ChronosStore, InMemoryStore};
     use crate::types::{
         ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, DeliveryPolicy, ExecutionIdentity,
-        ExecutionResult, ExponentialBackoff, InvocationTarget, JitterPolicy, JobPolicies,
-        JobSpec, LocalityPolicy, MisfirePolicy, PlacementFallback, PlacementPolicy,
+        ExecutionResult, ExponentialBackoff, InvocationTarget, JitterPolicy, JobPolicies, JobSpec,
+        LocalityPolicy, MisfirePolicy, OnceSchedule, PlacementFallback, PlacementPolicy,
         PrincipalKind, PrincipalRef, RetryPolicy, Schedule, ServiceTarget, TimeoutPolicy,
-        OnceSchedule,
     };
 
     fn creator() -> PrincipalRef {
@@ -553,7 +552,14 @@ mod tests {
     /// Build a store + clock + compactor with `now = 1_800_000_000`.
     /// Returns (store, clock, compactor) so tests can mutate the store
     /// through the concrete `InMemoryStore` handle.
-    fn setup(retention: RetentionPolicy) -> (Arc<InMemoryStore>, Arc<VirtualClock>, RetentionCompactor, JobId) {
+    fn setup(
+        retention: RetentionPolicy,
+    ) -> (
+        Arc<InMemoryStore>,
+        Arc<VirtualClock>,
+        RetentionCompactor,
+        JobId,
+    ) {
         let store = Arc::new(InMemoryStore::new());
         let clock = Arc::new(VirtualClock::new());
         clock.set_unix(1_800_000_000);
@@ -579,7 +585,13 @@ mod tests {
     ) -> Uuid {
         let occ_id = Uuid::now_v7();
         let exec = store
-            .create_execution(occ_id, job_id, 1, None, Datetime::from_unix_secs(completed_secs - 1))
+            .create_execution(
+                occ_id,
+                job_id,
+                1,
+                None,
+                Datetime::from_unix_secs(completed_secs - 1),
+            )
             .unwrap();
         store
             .complete_execution(

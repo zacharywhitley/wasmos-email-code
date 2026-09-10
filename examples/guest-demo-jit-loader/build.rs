@@ -17,15 +17,11 @@ fn main() {
     "#;
 
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");
-    let outer_bytes =
-        wat::parse_str(outer_wat).expect("outer.wat parse — check literal");
-    let inner_bytes =
-        wat::parse_str(inner_wat).expect("inner.wat parse — check literal");
+    let outer_bytes = wat::parse_str(outer_wat).expect("outer.wat parse — check literal");
+    let inner_bytes = wat::parse_str(inner_wat).expect("inner.wat parse — check literal");
 
-    std::fs::write(format!("{}/outer.wasm", out_dir), &outer_bytes)
-        .expect("write outer.wasm");
-    std::fs::write(format!("{}/inner.wasm", out_dir), &inner_bytes)
-        .expect("write inner.wasm");
+    std::fs::write(format!("{}/outer.wasm", out_dir), &outer_bytes).expect("write outer.wasm");
+    std::fs::write(format!("{}/inner.wasm", out_dir), &inner_bytes).expect("write inner.wasm");
 
     println!("cargo:rerun-if-changed=build.rs");
 }

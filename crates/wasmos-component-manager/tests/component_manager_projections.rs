@@ -26,8 +26,8 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use wasmos_component_manager::{install, install_projections, ComponentManager};
-use wasmos_sql_types::Value;
 use wasmos_sql::SqlService;
+use wasmos_sql_types::Value;
 
 /// Minimum viable component bytes — the same hermetic 10-byte
 /// `wat::parse_str("(component)")` fixture the sibling CALL-surface
@@ -121,7 +121,8 @@ fn select_from_wasmos_components_reflects_load() {
     };
     assert_eq!(sha.len(), 64, "sha256 hex is 64 chars: {sha}");
     assert!(
-        sha.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+        sha.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
         "lowercase hex only: {sha}"
     );
     // size — 10-byte fixture.
@@ -162,9 +163,7 @@ fn select_from_wasmos_instances_reflects_instantiate_and_stop() {
     // the config JSON comma-free by passing `'{}'` — the row-shape
     // assertion below still validates the projected column carries
     // the literal we passed.
-    let inst_sql = format!(
-        "CALL wasmos.components.instantiate('{component_id}', '{{}}')"
-    );
+    let inst_sql = format!("CALL wasmos.components.instantiate('{component_id}', '{{}}')");
     let inst = svc.execute(&inst_sql).expect("CALL instantiate");
     let instance_id = match &inst.rows[0][0] {
         Value::String(s) => s.clone(),
@@ -269,9 +268,9 @@ fn two_projection_relations_register_alongside_procedure_surface() {
         ("wasmos.instances", "instances"),
     ] {
         let sql = format!("SELECT * FROM \"{schema}.{relation}\"");
-        let out = svc.execute(&sql).unwrap_or_else(|e| {
-            panic!("SELECT against {schema}.{relation} must succeed: {e:?}")
-        });
+        let out = svc
+            .execute(&sql)
+            .unwrap_or_else(|e| panic!("SELECT against {schema}.{relation} must succeed: {e:?}"));
         assert!(
             out.rows.is_empty(),
             "empty registry: {schema}.{relation} must be empty"
@@ -290,18 +289,15 @@ fn multiple_loads_produce_deterministic_row_order() {
             "CALL wasmos.components.load('{name}', '{}', '{{}}')",
             tiny_component_b64()
         );
-        svc.execute(&sql).unwrap_or_else(|e| panic!("load {name}: {e:?}"));
+        svc.execute(&sql)
+            .unwrap_or_else(|e| panic!("load {name}: {e:?}"));
     }
     refresh(&svc);
     let first = svc
-        .execute(
-            "SELECT component_id FROM \"wasmos.components.components\" ORDER BY loaded_at",
-        )
+        .execute("SELECT component_id FROM \"wasmos.components.components\" ORDER BY loaded_at")
         .expect("SELECT #1");
     let second = svc
-        .execute(
-            "SELECT component_id FROM \"wasmos.components.components\" ORDER BY loaded_at",
-        )
+        .execute("SELECT component_id FROM \"wasmos.components.components\" ORDER BY loaded_at")
         .expect("SELECT #2");
     assert_eq!(first.rows.len(), 3);
     let ids = |rs: &wasmos_sql::QueryResult| -> Vec<String> {
@@ -313,5 +309,9 @@ fn multiple_loads_produce_deterministic_row_order() {
             })
             .collect()
     };
-    assert_eq!(ids(&first), ids(&second), "SELECT output must be deterministic");
+    assert_eq!(
+        ids(&first),
+        ids(&second),
+        "SELECT output must be deterministic"
+    );
 }

@@ -168,10 +168,7 @@ pub struct SqlExtensionSpec {
 /// non-empty `name` and a non-empty `path`. A dropped entry is
 /// invisible to the boot record — it just doesn't discover as an
 /// extension.
-pub fn parse_sql_extensions_from_body(
-    body: &[u8],
-    content_type: &str,
-) -> Vec<SqlExtensionSpec> {
+pub fn parse_sql_extensions_from_body(body: &[u8], content_type: &str) -> Vec<SqlExtensionSpec> {
     if content_type != "application/json" {
         return Vec::new();
     }

@@ -39,9 +39,7 @@ use crate::engine::Clock;
 pub fn parse_cron(expr: &str) -> Result<cron::Schedule, ProcedureError> {
     let normalised = normalise_expr(expr);
     cron::Schedule::from_str(&normalised).map_err(|e| {
-        ProcedureError::InvalidArgument(format!(
-            "cron expression {expr:?} is not valid: {e}"
-        ))
+        ProcedureError::InvalidArgument(format!("cron expression {expr:?} is not valid: {e}"))
     })
 }
 
@@ -59,10 +57,7 @@ pub fn next_fire_from(expr: &str, clock: &std::sync::Arc<dyn Clock>) -> Option<I
     // `chrono::DateTime<Utc>::from_timestamp` clamps to a valid
     // representable range; a wildly future clock (past year 262144)
     // returns None and we skip the arming.
-    let now_dt = chrono::DateTime::<chrono::Utc>::from_timestamp(
-        i64::try_from(now_unix).ok()?,
-        0,
-    )?;
+    let now_dt = chrono::DateTime::<chrono::Utc>::from_timestamp(i64::try_from(now_unix).ok()?, 0)?;
     let next = schedule.after(&now_dt).next()?;
     let next_secs = u64::try_from(next.timestamp()).ok()?;
     // Anchor the tokio Instant on `now_unix()` + delta rather than

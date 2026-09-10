@@ -116,8 +116,7 @@ fn install_dynamic_import<S: Send + 'static>(
                     let args = lifted?;
                     let mut adapter_ctx =
                         crate::core_import_ctx::WasmtimeCoreImportCtx::new(&mut caller);
-                    let mut ctx =
-                        wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
+                    let mut ctx = wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
                     let out = handler.call(&mut ctx, args).await.map_err(|e| {
                         wasmtime::Error::msg(format!(
                             "core import ({mod_name}, {fn_name}) failed: {e}"
@@ -175,8 +174,7 @@ fn install_typed_import<S: Send + 'static>(
                     })?;
                 let mut adapter_ctx =
                     crate::core_import_ctx::WasmtimeCoreImportCtx::new(&mut caller);
-                let mut ctx =
-                    wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
+                let mut ctx = wasmos_runtime_api::CoreImportContext::new(&mut adapter_ctx);
                 let out = typed.call(&mut ctx, args).map_err(|e| {
                     wasmtime::Error::msg(format!(
                         "typed core import ({mod_name_owned}, {fn_name_owned}) failed: {e}"

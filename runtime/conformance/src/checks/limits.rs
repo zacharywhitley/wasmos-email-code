@@ -40,7 +40,11 @@ async fn memory_growth_is_bounded_when_capped<R: Runtime>(
 ) {
     // Skip if the runtime doesn't declare it will enforce limits —
     // the check would be a false failure.
-    if !runtime.metadata().capabilities().contains(&WASMOS_RESOURCE_LIMITS) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASMOS_RESOURCE_LIMITS)
+    {
         report.record(
             "limits.memory_growth_is_bounded_when_capped",
             Outcome::Skipped(
@@ -89,9 +93,7 @@ async fn memory_growth_is_bounded_when_capped<R: Runtime>(
                 "guest.grow(32) should have failed (returned -1) under a 128 KiB memory cap; \
                  got previous={previous}"
             )),
-            other => Outcome::Failed(format!(
-                "unexpected result shape from grow: {other:?}"
-            )),
+            other => Outcome::Failed(format!("unexpected result shape from grow: {other:?}")),
         },
         Err(e) => Outcome::Failed(format!("call_export(grow) failed: {e}")),
     };
@@ -142,9 +144,7 @@ async fn memory_growth_succeeds_when_uncapped<R: Runtime>(
                  growth that should succeed"
                     .to_string(),
             ),
-            other => Outcome::Failed(format!(
-                "unexpected result shape from grow: {other:?}"
-            )),
+            other => Outcome::Failed(format!("unexpected result shape from grow: {other:?}")),
         },
         Err(e) => Outcome::Failed(format!("call_export(grow) failed: {e}")),
     };
@@ -162,7 +162,11 @@ async fn execution_deadline_traps_infinite_spin<R: Runtime>(
     report: &mut ConformanceReport,
 ) {
     // Skip if the runtime doesn't declare deadline enforcement.
-    if !runtime.metadata().capabilities().contains(&WASMOS_EPOCH_INTERRUPTION) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASMOS_EPOCH_INTERRUPTION)
+    {
         report.record(
             "limits.execution_deadline_traps_infinite_spin",
             Outcome::Skipped(

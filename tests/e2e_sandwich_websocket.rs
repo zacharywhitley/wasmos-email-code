@@ -30,9 +30,9 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
+use wasmos_runtime::internal::{caps, HostState};
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::internal::{caps, HostState};
 
 fn adapter_wasm_cm_path() -> PathBuf {
     if let Ok(v) = std::env::var("WASMOS_ADAPTER_WASM_CM") {
@@ -42,9 +42,8 @@ fn adapter_wasm_cm_path() -> PathBuf {
     // `wasm-release/` is the canonical output dir. The `release/`
     // fallback covers users with a stale pre-profile build.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let wasm_release = root.join(
-        "target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm",
-    );
+    let wasm_release =
+        root.join("target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm");
     if wasm_release.exists() {
         return wasm_release;
     }
@@ -123,7 +122,10 @@ fn build_open_args(url: &str) -> Vec<Val> {
 }
 
 fn text_frame(s: &str) -> Val {
-    Val::Variant("text".to_string(), Some(Box::new(Val::String(s.to_string()))))
+    Val::Variant(
+        "text".to_string(),
+        Some(Box::new(Val::String(s.to_string()))),
+    )
 }
 
 fn binary_frame(bytes: &[u8]) -> Val {
@@ -161,8 +163,7 @@ async fn websocket_sandwich_roundtrips_text_and_binary_frames() {
     let url = format!("ws://{addr}/");
 
     let engine = Engine::default();
-    let component =
-        Component::from_file(&engine, &adapter).expect("load adapter-wasm-cm");
+    let component = Component::from_file(&engine, &adapter).expect("load adapter-wasm-cm");
 
     // Same linker recipe as the HTTP sandwich test — trap-stub anything
     // the WebSocket path doesn't functionally touch, then layer the
@@ -296,7 +297,11 @@ async fn websocket_sandwich_roundtrips_text_and_binary_frames() {
     close
         .call_async(
             &mut store,
-            &[conn, Val::Option(Some(Box::new(Val::U16(1000)))), Val::Option(None)],
+            &[
+                conn,
+                Val::Option(Some(Box::new(Val::U16(1000)))),
+                Val::Option(None),
+            ],
             &mut out,
         )
         .await

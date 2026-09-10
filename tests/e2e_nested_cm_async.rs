@@ -62,11 +62,11 @@ async fn e2e_nested_component_via_invoke_async() {
     }
 
     let engine = Engine::default();
-    let component = Component::from_file(&engine, &fixture)
-        .expect("load composed nested-cm-async component");
+    let component =
+        Component::from_file(&engine, &fixture).expect("load composed nested-cm-async component");
 
-    let runtime_guest_bytes = load_runtime_guest_bytes()
-        .expect("load runtime-guest.wasm — build it in wasm-cm first");
+    let runtime_guest_bytes =
+        load_runtime_guest_bytes().expect("load runtime-guest.wasm — build it in wasm-cm first");
 
     let mut linker: Linker<HostState> = Linker::new(&engine);
     wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
@@ -78,8 +78,7 @@ async fn e2e_nested_component_via_invoke_async() {
     // wasmcm:host/component-runtime becomes real (otherwise
     // Component::from_bytes returns Unsupported).
     caps::wasmcm_host(&mut linker).expect("wire wasmcm:host/core-engine");
-    caps::wasmcm_component_runtime(&mut linker)
-        .expect("wire wasmcm:host/component-runtime");
+    caps::wasmcm_component_runtime(&mut linker).expect("wire wasmcm:host/component-runtime");
 
     let state = HostState::new()
         .with_engine(engine.clone())

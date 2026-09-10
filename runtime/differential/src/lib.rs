@@ -152,10 +152,7 @@ impl fmt::Display for DifferentialReport {
 /// `assert!(report.is_equivalent())` to gate CI on the two adapters
 /// staying in sync. Backward-compat wrapper over
 /// [`run_differential_with`].
-pub async fn run_differential<L: Runtime, R: Runtime>(
-    left: &L,
-    right: &R,
-) -> DifferentialReport {
+pub async fn run_differential<L: Runtime, R: Runtime>(left: &L, right: &R) -> DifferentialReport {
     run_differential_with(left, right, DiffMode::Strict).await
 }
 
@@ -204,8 +201,11 @@ pub fn diff_with(
     // extended after one adapter was built) in Strict mode; under
     // IntersectionOnly it's treated the same as a Skipped
     // outcome (not applicable).
-    let all_names: std::collections::BTreeSet<&str> =
-        left_by_name.keys().chain(right_by_name.keys()).copied().collect();
+    let all_names: std::collections::BTreeSet<&str> = left_by_name
+        .keys()
+        .chain(right_by_name.keys())
+        .copied()
+        .collect();
 
     for name in all_names {
         match (left_by_name.get(name), right_by_name.get(name)) {
@@ -214,10 +214,7 @@ pub fn diff_with(
                     agreements += 1;
                 } else if mode == DiffMode::IntersectionOnly
                     && (matches!(l, Outcome::Skipped(_) | Outcome::SkippedPrerequisite(_))
-                        || matches!(
-                            r,
-                            Outcome::Skipped(_) | Outcome::SkippedPrerequisite(_)
-                        ))
+                        || matches!(r, Outcome::Skipped(_) | Outcome::SkippedPrerequisite(_)))
                 {
                     // Under IntersectionOnly, either-side-Skipped
                     // (regression-relevant OR prerequisite-missing)
@@ -251,8 +248,7 @@ pub fn diff_with(
                 }
             }
             (None, Some(r)) => {
-                let synthesized_left =
-                    Outcome::Skipped("check absent on left adapter".to_string());
+                let synthesized_left = Outcome::Skipped("check absent on left adapter".to_string());
                 if mode == DiffMode::IntersectionOnly {
                     agreements += 1;
                     excluded += 1;

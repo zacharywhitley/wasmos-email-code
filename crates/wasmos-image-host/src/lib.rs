@@ -117,10 +117,7 @@ impl HasData for HostImageData {
 ///
 /// `get` extracts a `&mut HostImageCtx` from the host state; wire
 /// it up to whichever field on `T` owns the context.
-pub fn add_to_linker<T>(
-    linker: &mut Linker<T>,
-    get: fn(&mut T) -> &mut HostImageCtx,
-) -> Result<()>
+pub fn add_to_linker<T>(linker: &mut Linker<T>, get: fn(&mut T) -> &mut HostImageCtx) -> Result<()>
 where
     T: 'static + Send,
 {
@@ -307,10 +304,7 @@ mod libvips_backend {
         // explicit ImageFormat arm is ignored (libvips handles all
         // v0.1 formats via magic; passing a format hint via
         // option_str is possible but adds no value here).
-        let img = map_err(
-            VipsImage::new_from_buffer(bytes, ""),
-            "new_from_buffer",
-        )?;
+        let img = map_err(VipsImage::new_from_buffer(bytes, ""), "new_from_buffer")?;
         // Ensure sRGB colorspace (libvips may load as any interp);
         // then cast to uchar so downstream tensor extraction sees
         // uint8 pixels.
@@ -318,20 +312,13 @@ mod libvips_backend {
             vops::colourspace(&img, vops::Interpretation::Srgb),
             "colourspace(sRGB)",
         )?;
-        let uchar = map_err(
-            vops::cast(&srgb, vops::BandFormat::Uchar),
-            "cast(Uchar)",
-        )?;
+        let uchar = map_err(vops::cast(&srgb, vops::BandFormat::Uchar), "cast(Uchar)")?;
         // libvips gives us either 3 or 4 bands depending on source
         // alpha; project to RGB (drop alpha).
         let bands = uchar.get_bands();
         let rgb = if bands >= 3 {
             map_err(
-                vops::extract_band_with_opts(
-                    &uchar,
-                    0,
-                    &vops::ExtractBandOptions { n: 3 },
-                ),
+                vops::extract_band_with_opts(&uchar, 0, &vops::ExtractBandOptions { n: 3 }),
                 "extract_band(RGB)",
             )?
         } else {
@@ -343,7 +330,9 @@ mod libvips_backend {
     pub fn resize(src: &ImageRes, w: u32, h: u32, f: Filter) -> Result<ImageRes, ImageError> {
         let _ = app()?;
         if w == 0 || h == 0 {
-            return Err(ImageError::InvalidSpec("resize dims must be non-zero".into()));
+            return Err(ImageError::InvalidSpec(
+                "resize dims must be non-zero".into(),
+            ));
         }
         let img = image_from_res(src)?;
         let hscale = w as f64 / src.width as f64;
@@ -461,21 +450,11 @@ use image_backend as backend;
 fn decode_impl(bytes: &[u8], format: ImageFormat) -> Result<ImageRes, ImageError> {
     let img = match format {
         ImageFormat::Auto => image::load_from_memory(bytes),
-        ImageFormat::Png => {
-            image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-        }
-        ImageFormat::Jpeg => {
-            image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)
-        }
-        ImageFormat::Webp => {
-            image::load_from_memory_with_format(bytes, image::ImageFormat::WebP)
-        }
-        ImageFormat::Bmp => {
-            image::load_from_memory_with_format(bytes, image::ImageFormat::Bmp)
-        }
-        ImageFormat::Tiff => {
-            image::load_from_memory_with_format(bytes, image::ImageFormat::Tiff)
-        }
+        ImageFormat::Png => image::load_from_memory_with_format(bytes, image::ImageFormat::Png),
+        ImageFormat::Jpeg => image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg),
+        ImageFormat::Webp => image::load_from_memory_with_format(bytes, image::ImageFormat::WebP),
+        ImageFormat::Bmp => image::load_from_memory_with_format(bytes, image::ImageFormat::Bmp),
+        ImageFormat::Tiff => image::load_from_memory_with_format(bytes, image::ImageFormat::Tiff),
     }
     .map_err(|e| ImageError::DecodeFailed(e.to_string()))?;
 
@@ -496,14 +475,11 @@ fn decode_impl(bytes: &[u8], format: ImageFormat) -> Result<ImageRes, ImageError
     })
 }
 
-fn resize_impl(
-    src: &ImageRes,
-    w: u32,
-    h: u32,
-    filter: Filter,
-) -> Result<ImageRes, ImageError> {
+fn resize_impl(src: &ImageRes, w: u32, h: u32, filter: Filter) -> Result<ImageRes, ImageError> {
     if w == 0 || h == 0 {
-        return Err(ImageError::InvalidSpec("resize dimensions must be non-zero".into()));
+        return Err(ImageError::InvalidSpec(
+            "resize dimensions must be non-zero".into(),
+        ));
     }
     if src.dtype != PixelDtype::Uint8 {
         return Err(ImageError::Unsupported(
@@ -586,14 +562,24 @@ fn to_rgba_image(src: &ImageRes) -> Result<image::RgbaImage, ImageError> {
     for (i, px) in out.pixels_mut().enumerate() {
         let base = i * src_c;
         let (r, g, b, a) = match src.layout {
-            PixelLayout::Rgb => (src.bytes[base], src.bytes[base + 1], src.bytes[base + 2], 255),
+            PixelLayout::Rgb => (
+                src.bytes[base],
+                src.bytes[base + 1],
+                src.bytes[base + 2],
+                255,
+            ),
             PixelLayout::Rgba => (
                 src.bytes[base],
                 src.bytes[base + 1],
                 src.bytes[base + 2],
                 src.bytes[base + 3],
             ),
-            PixelLayout::Bgr => (src.bytes[base + 2], src.bytes[base + 1], src.bytes[base], 255),
+            PixelLayout::Bgr => (
+                src.bytes[base + 2],
+                src.bytes[base + 1],
+                src.bytes[base],
+                255,
+            ),
             PixelLayout::Bgra => (
                 src.bytes[base + 2],
                 src.bytes[base + 1],
@@ -624,9 +610,7 @@ fn to_tensor_impl(src: &ImageRes, spec: TensorSpec) -> Result<TensorPayload, Ima
     let n = (w * h * c) as usize;
 
     // 3. Validate normalization arity matches channel count.
-    if spec.normalization.mean.len() as u32 != c
-        || spec.normalization.std.len() as u32 != c
-    {
+    if spec.normalization.mean.len() as u32 != c || spec.normalization.std.len() as u32 != c {
         return Err(ImageError::InvalidSpec(format!(
             "normalization mean/std length must match channel count {}",
             c

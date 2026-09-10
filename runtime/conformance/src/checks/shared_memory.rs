@@ -48,11 +48,12 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
 
 /// The primary positive-path check: create a 2..4-page shared memory
 /// and verify size queries return the right values.
-async fn create_and_query_shared_memory<R: Runtime>(
-    runtime: &R,
-    report: &mut ConformanceReport,
-) {
-    if !runtime.metadata().capabilities().contains(&WASMOS_SHARED_MEMORY) {
+async fn create_and_query_shared_memory<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASMOS_SHARED_MEMORY)
+    {
         report.record(
             "shared_memory.create_and_query_shared_memory",
             Outcome::Skipped(
@@ -64,7 +65,10 @@ async fn create_and_query_shared_memory<R: Runtime>(
         return;
     }
 
-    let outcome = match runtime.create_shared_memory(SharedMemoryDescriptor::new(2, 4)).await {
+    let outcome = match runtime
+        .create_shared_memory(SharedMemoryDescriptor::new(2, 4))
+        .await
+    {
         Ok(handle) => {
             if handle.size_pages() != 2 {
                 Outcome::Failed(format!(
@@ -91,21 +95,23 @@ async fn create_and_query_shared_memory<R: Runtime>(
 /// `clone_handle` must return a second handle pointing at the same
 /// allocation. Girder relies on this: one shared region, N guest
 /// handles, all sharing the underlying memory.
-async fn clone_handle_shares_the_backing<R: Runtime>(
-    runtime: &R,
-    report: &mut ConformanceReport,
-) {
-    if !runtime.metadata().capabilities().contains(&WASMOS_SHARED_MEMORY) {
+async fn clone_handle_shares_the_backing<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASMOS_SHARED_MEMORY)
+    {
         report.record(
             "shared_memory.clone_handle_shares_the_backing",
-            Outcome::Skipped(
-                "runtime does not declare wasmos:shared-memory".to_string(),
-            ),
+            Outcome::Skipped("runtime does not declare wasmos:shared-memory".to_string()),
         );
         return;
     }
 
-    let outcome = match runtime.create_shared_memory(SharedMemoryDescriptor::new(1, 2)).await {
+    let outcome = match runtime
+        .create_shared_memory(SharedMemoryDescriptor::new(1, 2))
+        .await
+    {
         Ok(h1) => {
             let h2 = h1.clone_handle();
             let p1 = h1.as_any() as *const _ as *const ();
@@ -126,9 +132,9 @@ async fn clone_handle_shares_the_backing<R: Runtime>(
                 Outcome::Passed
             }
         }
-        Err(e) => {
-            Outcome::Failed(format!("create_shared_memory failed during clone check: {e}"))
-        }
+        Err(e) => Outcome::Failed(format!(
+            "create_shared_memory failed during clone check: {e}"
+        )),
     };
     report.record("shared_memory.clone_handle_shares_the_backing", outcome);
 }
@@ -138,21 +144,23 @@ async fn clone_handle_shares_the_backing<R: Runtime>(
 /// CapabilityUnavailable vs a runtime-specific variant) is
 /// adapter-specific — the check only guards against the false-positive
 /// where a broken descriptor silently produces a working handle.
-async fn invalid_descriptor_is_rejected<R: Runtime>(
-    runtime: &R,
-    report: &mut ConformanceReport,
-) {
-    if !runtime.metadata().capabilities().contains(&WASMOS_SHARED_MEMORY) {
+async fn invalid_descriptor_is_rejected<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASMOS_SHARED_MEMORY)
+    {
         report.record(
             "shared_memory.invalid_descriptor_is_rejected",
-            Outcome::Skipped(
-                "runtime does not declare wasmos:shared-memory".to_string(),
-            ),
+            Outcome::Skipped("runtime does not declare wasmos:shared-memory".to_string()),
         );
         return;
     }
 
-    let outcome = match runtime.create_shared_memory(SharedMemoryDescriptor::new(4, 2)).await {
+    let outcome = match runtime
+        .create_shared_memory(SharedMemoryDescriptor::new(4, 2))
+        .await
+    {
         Ok(_) => Outcome::Failed(
             "descriptor with max_pages (2) < min_pages (4) was accepted; the adapter must \
              reject invalid bounds"
@@ -170,21 +178,23 @@ async fn invalid_descriptor_is_rejected<R: Runtime>(
 /// place (the trait defaults return a not-implemented error), that
 /// reads see prior writes, and that out-of-bounds accesses surface
 /// as errors rather than panicking or silently truncating.
-async fn host_read_write_round_trip<R: Runtime>(
-    runtime: &R,
-    report: &mut ConformanceReport,
-) {
-    if !runtime.metadata().capabilities().contains(&WASMOS_SHARED_MEMORY) {
+async fn host_read_write_round_trip<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASMOS_SHARED_MEMORY)
+    {
         report.record(
             "shared_memory.host_read_write_round_trip",
-            Outcome::Skipped(
-                "runtime does not declare wasmos:shared-memory".to_string(),
-            ),
+            Outcome::Skipped("runtime does not declare wasmos:shared-memory".to_string()),
         );
         return;
     }
 
-    let mem = match runtime.create_shared_memory(SharedMemoryDescriptor::new(1, 1)).await {
+    let mem = match runtime
+        .create_shared_memory(SharedMemoryDescriptor::new(1, 1))
+        .await
+    {
         Ok(m) => m,
         Err(e) => {
             report.record(
@@ -294,7 +304,11 @@ async fn shared_memory_import_backs_module_memory<R: Runtime>(
     // read/write but not the wire-as-guest-import path (WAMR)
     // declare WASMOS_SHARED_MEMORY without the -imports variant
     // and skip here.
-    if !runtime.metadata().capabilities().contains(&WASMOS_SHARED_MEMORY_IMPORTS) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASMOS_SHARED_MEMORY_IMPORTS)
+    {
         report.record(
             "shared_memory.shared_memory_import_backs_module_memory",
             Outcome::Skipped(
@@ -310,7 +324,10 @@ async fn shared_memory_import_backs_module_memory<R: Runtime>(
     // fixture WAT declares `(memory 1 1 shared)`; wasm-threads
     // validation refuses a memory whose declared bounds don't match
     // the runtime-provided memory's bounds.
-    let mem = match runtime.create_shared_memory(SharedMemoryDescriptor::new(1, 1)).await {
+    let mem = match runtime
+        .create_shared_memory(SharedMemoryDescriptor::new(1, 1))
+        .await
+    {
         Ok(m) => m,
         Err(e) => {
             report.record(
@@ -495,7 +512,11 @@ async fn girder_shape_composite_end_to_end<R: Runtime>(
     // Same gate as `shared_memory_import_backs_module_memory` —
     // this composite check depends on the wire-as-guest-import
     // half of the shared-memory primitive.
-    if !runtime.metadata().capabilities().contains(&WASMOS_SHARED_MEMORY_IMPORTS) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASMOS_SHARED_MEMORY_IMPORTS)
+    {
         report.record(
             "shared_memory.girder_shape_composite_end_to_end",
             Outcome::Skipped(
@@ -533,7 +554,10 @@ async fn girder_shape_composite_end_to_end<R: Runtime>(
         }
     }
 
-    let mem = match runtime.create_shared_memory(SharedMemoryDescriptor::new(1, 1)).await {
+    let mem = match runtime
+        .create_shared_memory(SharedMemoryDescriptor::new(1, 1))
+        .await
+    {
         Ok(m) => m,
         Err(e) => {
             report.record(
@@ -568,7 +592,7 @@ async fn girder_shape_composite_end_to_end<R: Runtime>(
 
     let capture = NotifyCapture::default();
     let capture_view = capture.clone(); // for post-run inspection
-    let host_view = mem.clone_handle();  // for post-run byte read
+    let host_view = mem.clone_handle(); // for post-run byte read
 
     let ctx = ExecutionContext::new()
         .with_shared_memory_import("env", "mem", mem)
@@ -592,7 +616,10 @@ async fn girder_shape_composite_end_to_end<R: Runtime>(
     };
 
     // (a) direct-call return path.
-    let ret = match instance.call_function("process", &[CoreValue::I32(21)]).await {
+    let ret = match instance
+        .call_function("process", &[CoreValue::I32(21)])
+        .await
+    {
         Ok(v) => v,
         Err(e) => {
             report.record(

@@ -46,18 +46,27 @@ async fn selected_runtime_compiles_and_invokes() {
     );
     let component = runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("id".into()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("id".into()),
+            },
             Default::default(),
         )
         .await
         .expect("compile");
 
     let mut instance = runtime
-        .instantiate(&component, ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()))
+        .instantiate(
+            &component,
+            ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()),
+        )
         .await
         .expect("instantiate");
 
-    let out = instance.call_export("id", &[Value::U32(0xDEADBEEF)]).await.expect("call");
+    let out = instance
+        .call_export("id", &[Value::U32(0xDEADBEEF)])
+        .await
+        .expect("call");
     assert_eq!(out, vec![Value::U32(0xDEADBEEF)]);
 }
 

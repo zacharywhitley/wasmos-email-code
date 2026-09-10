@@ -57,7 +57,10 @@ impl HostCall for MintingBackend {
         let value = ctx.new_host_resource(iface, res, rep)?;
         // Verify the returned shape.
         match &value {
-            Value::Resource { store_id: _, handle_id: _ } => {}
+            Value::Resource {
+                store_id: _,
+                handle_id: _,
+            } => {}
             other => panic!("new_host_resource returned non-Resource: {other:?}"),
         }
         // resolve-by-id returns `result<instance, error>` — wrap.
@@ -83,14 +86,20 @@ async fn new_host_resource_allocates_a_valid_value_resource() {
     let bytes = Bytes::from(std::fs::read(&path).expect("read"));
     let component = runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("dh".into()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("dh".into()),
+            },
             Default::default(),
         )
         .await
         .expect("compile");
 
     let minted = Arc::new(AtomicU32::new(0));
-    let backend = Arc::new(MintingBackend { minted_reps: Arc::clone(&minted), bogus_key: None });
+    let backend = Arc::new(MintingBackend {
+        minted_reps: Arc::clone(&minted),
+        bogus_key: None,
+    });
 
     let mut imports = HostImports::new();
     for iface in component.imported_instance_names() {
@@ -131,7 +140,10 @@ async fn new_host_resource_missing_type_returns_clean_error() {
     let bytes = Bytes::from(std::fs::read(&path).expect("read"));
     let component = runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("dh-bogus".into()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("dh-bogus".into()),
+            },
             Default::default(),
         )
         .await

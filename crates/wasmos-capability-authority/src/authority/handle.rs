@@ -19,9 +19,9 @@ use crate::store::{GrantStore, StoreError};
 
 use super::helpers::{default_null_audit_sink, display_principal, principal_kind_str};
 use super::{
-    build_definitions, constraints_satisfy, network_grant_matches, AuthorityError,
-    BOOTSTRAP_SERVICE_ID, CAP_AUTHORITY_PREFIX, CAP_NETWORK_CONNECT, CAP_NETWORK_RECV,
-    CAP_NETWORK_SEND, Clock, Decision, GenesisPolicy, GrantIndex, SweepReport, SystemClock,
+    build_definitions, constraints_satisfy, network_grant_matches, AuthorityError, Clock, Decision,
+    GenesisPolicy, GrantIndex, SweepReport, SystemClock, BOOTSTRAP_SERVICE_ID,
+    CAP_AUTHORITY_PREFIX, CAP_NETWORK_CONNECT, CAP_NETWORK_RECV, CAP_NETWORK_SEND,
 };
 
 /// The authority handle. Wrap in `Arc` before handing to
@@ -197,9 +197,7 @@ impl CapabilityAuthority {
             tenant: String::new(),
             index: Mutex::new(index),
             definitions,
-            workflow_state: Arc::new(
-                crate::workflow_provider::WorkflowState::new(),
-            ),
+            workflow_state: Arc::new(crate::workflow_provider::WorkflowState::new()),
         })
     }
 
@@ -283,18 +281,13 @@ impl CapabilityAuthority {
     /// needs a grant, so genesis replay under enforce=true can never
     /// bootstrap.
     #[must_use]
-    pub fn is_bootstrap_paradox(
-        &self,
-        principal: &Principal,
-        capability: &CapabilityId,
-    ) -> bool {
+    pub fn is_bootstrap_paradox(&self, principal: &Principal, capability: &CapabilityId) -> bool {
         let principal_ok = match principal.kind {
             PrincipalKind::Boot => true,
             PrincipalKind::Service => principal.id == BOOTSTRAP_SERVICE_ID,
             _ => false,
         };
-        principal_ok
-            && capability.as_str().starts_with(CAP_AUTHORITY_PREFIX)
+        principal_ok && capability.as_str().starts_with(CAP_AUTHORITY_PREFIX)
     }
 
     /// Real capability check — Slice S3.
@@ -378,9 +371,7 @@ impl CapabilityAuthority {
             // index means a prior mutator panicked, so we refuse to
             // vend a decision from possibly-partial state.
             Err(_) => {
-                return Decision::Deny(
-                    "capability-authority: index mutex poisoned".into(),
-                );
+                return Decision::Deny("capability-authority: index mutex poisoned".into());
             }
         };
 
@@ -452,10 +443,7 @@ impl CapabilityAuthority {
     /// projection instead (Slice S4).
     #[must_use]
     pub fn grant_count(&self) -> usize {
-        self.index
-            .lock()
-            .map(|i| i.by_id.len())
-            .unwrap_or_default()
+        self.index.lock().map(|i| i.by_id.len()).unwrap_or_default()
     }
 
     /// TTL sweep — Slice S8.
@@ -690,9 +678,7 @@ impl CapabilityAuthority {
         let index = match self.index.lock() {
             Ok(g) => g,
             Err(_) => {
-                return Decision::Deny(
-                    "capability-authority: index mutex poisoned".into(),
-                );
+                return Decision::Deny("capability-authority: index mutex poisoned".into());
             }
         };
         let ids = index.ids_for(principal, &capability);

@@ -29,8 +29,7 @@ fn catches_wasmtime_in_pub_fn_return() {
             pub fn engine() -> &'static wasmtime::Engine { todo!() }
         "#,
     )]);
-    let violations =
-        scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
+    let violations = scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
     assert_eq!(violations.len(), 1);
     assert!(violations[0].item.contains("pub fn engine"));
     assert!(violations[0].path.contains("wasmtime"));
@@ -46,8 +45,7 @@ fn catches_wasmtime_in_pub_struct_field() {
             }
         "#,
     )]);
-    let violations =
-        scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
+    let violations = scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
     assert_eq!(violations.len(), 1);
     assert!(violations[0].item.contains("pub struct Runtime"));
 }
@@ -62,9 +60,11 @@ fn ignores_wasmtime_in_private_field() {
             }
         "#,
     )]);
-    let violations =
-        scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
-    assert!(violations.is_empty(), "private field should not be reported");
+    let violations = scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
+    assert!(
+        violations.is_empty(),
+        "private field should not be reported"
+    );
 }
 
 #[test]
@@ -78,9 +78,11 @@ fn ignores_wasmtime_in_pub_fn_body() {
             }
         "#,
     )]);
-    let violations =
-        scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
-    assert!(violations.is_empty(), "wasmtime in fn body should not be reported");
+    let violations = scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
+    assert!(
+        violations.is_empty(),
+        "wasmtime in fn body should not be reported"
+    );
 }
 
 #[test]
@@ -91,8 +93,7 @@ fn catches_pub_use_of_wasmtime() {
             pub use wasmtime::Engine;
         "#,
     )]);
-    let violations =
-        scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
+    let violations = scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
     assert_eq!(violations.len(), 1);
     assert!(violations[0].item.contains("pub use"));
 }
@@ -105,8 +106,7 @@ fn catches_wasmtime_wasi() {
             pub fn ctx() -> wasmtime_wasi::WasiCtx { todo!() }
         "#,
     )]);
-    let violations =
-        scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
+    let violations = scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
     assert_eq!(violations.len(), 1);
     assert!(violations[0].path.contains("wasmtime_wasi"));
 }
@@ -121,8 +121,7 @@ fn catches_wasmtime_in_nested_pub_module() {
             }
         "#,
     )]);
-    let violations =
-        scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
+    let violations = scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
     assert_eq!(violations.len(), 1);
     assert!(violations[0].item.contains("pub fn leak"));
 }
@@ -133,8 +132,11 @@ fn walks_subdirectories_of_src() {
     let src = dir.path().join("src");
     let inner = src.join("inner");
     fs::create_dir_all(&inner).expect("mkdir inner");
-    fs::write(inner.join("mod.rs"), "pub fn leak() -> wasmtime::Engine { todo!() }")
-        .expect("write");
+    fs::write(
+        inner.join("mod.rs"),
+        "pub fn leak() -> wasmtime::Engine { todo!() }",
+    )
+    .expect("write");
     fs::write(src.join("lib.rs"), "pub mod inner;").expect("write lib.rs");
 
     let violations = scan_pub_wasmtime_types(&src).expect("scan");
@@ -177,19 +179,19 @@ fn generalised_scan_catches_configured_prefix_only() {
     )]);
     // A scan for wasmtime finds nothing — the source deliberately
     // has no wasmtime reference.
-    let wasmtime_violations =
-        scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
+    let wasmtime_violations = scan_pub_wasmtime_types(&dir.path().join("src")).expect("scan");
     assert!(
         wasmtime_violations.is_empty(),
         "wasmtime scan should ignore wamr_rust_sdk"
     );
     // A scan for wamr_rust_sdk catches the leak.
-    let wamr_violations = scan_pub_leaks(
-        &dir.path().join("src"),
-        &["wamr_rust_sdk"],
-    )
-    .expect("scan");
-    assert_eq!(wamr_violations.len(), 1, "one leak expected: {wamr_violations:?}");
+    let wamr_violations =
+        scan_pub_leaks(&dir.path().join("src"), &["wamr_rust_sdk"]).expect("scan");
+    assert_eq!(
+        wamr_violations.len(),
+        1,
+        "one leak expected: {wamr_violations:?}"
+    );
     assert!(wamr_violations[0].item.contains("pub fn engine"));
     assert!(wamr_violations[0].path.contains("wamr_rust_sdk"));
 }
@@ -204,12 +206,12 @@ fn generalised_scan_pub_use_matches_forbidden_prefix() {
             pub use wamr_rust_sdk::runtime::Runtime;
         "#,
     )]);
-    let violations = scan_pub_leaks(
-        &dir.path().join("src"),
-        &["wamr_rust_sdk"],
-    )
-    .expect("scan");
-    assert_eq!(violations.len(), 1, "pub use should be caught: {violations:?}");
+    let violations = scan_pub_leaks(&dir.path().join("src"), &["wamr_rust_sdk"]).expect("scan");
+    assert_eq!(
+        violations.len(),
+        1,
+        "pub use should be caught: {violations:?}"
+    );
     assert!(violations[0].item.contains("pub use wamr_rust_sdk"));
 }
 
@@ -229,9 +231,16 @@ fn generalised_scan_accepts_multiple_prefixes() {
         &["wamr_rust_sdk", "other_forbidden"],
     )
     .expect("scan");
-    assert_eq!(violations.len(), 2, "two leaks expected; tokio allowed: {violations:?}");
+    assert_eq!(
+        violations.len(),
+        2,
+        "two leaks expected; tokio allowed: {violations:?}"
+    );
     let items: Vec<_> = violations.iter().map(|v| v.item.as_str()).collect();
     assert!(items.iter().any(|i| i.contains("pub fn a")));
     assert!(items.iter().any(|i| i.contains("pub fn b")));
-    assert!(!items.iter().any(|i| i.contains("pub fn c")), "tokio should be untouched");
+    assert!(
+        !items.iter().any(|i| i.contains("pub fn c")),
+        "tokio should be untouched"
+    );
 }

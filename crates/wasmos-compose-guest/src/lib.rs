@@ -79,8 +79,8 @@
 
 #[cfg(target_arch = "wasm32")]
 #[allow(missing_docs)] // Docs can't be attached to macro-emitted
-    // variants / fields; the WIT files themselves are the
-    // canonical documentation for those.
+                       // variants / fields; the WIT files themselves are the
+                       // canonical documentation for those.
 mod component {
     // `generate_all` pulls in every world-referenced interface
     // (both `plan` and `emit` in `wit/world.wit`, plus the
@@ -107,8 +107,8 @@ mod component {
 // through `bindings::sys::compose::...`.
 #[cfg(target_arch = "wasm32")]
 pub use component::emit::{
-    check_cache as check_cache_raw, compose as compose_raw,
-    get_artifact as get_artifact_raw, CompositionResult,
+    check_cache as check_cache_raw, compose as compose_raw, get_artifact as get_artifact_raw,
+    CompositionResult,
 };
 #[cfg(target_arch = "wasm32")]
 pub use component::plan::{
@@ -118,8 +118,8 @@ pub use component::plan::{
 };
 #[cfg(target_arch = "wasm32")]
 pub use component::types::{
-    Capability, CapabilityLevel, DeterminismMode, Digest, Error, ErrorCode, LinkageMode,
-    Policy, ResourceLimits,
+    Capability, CapabilityLevel, DeterminismMode, Digest, Error, ErrorCode, LinkageMode, Policy,
+    ResourceLimits,
 };
 
 // -----------------------------------------------------------------
@@ -345,7 +345,8 @@ mod tests {
         let crate_files = read_dir_sorted(&crate_dir);
         let workspace_files = read_dir_sorted(&workspace_dir);
         assert_eq!(
-            crate_files, workspace_files,
+            crate_files,
+            workspace_files,
             "sys-compose WIT file lists differ between crate-local \
              copy ({}) and workspace copy ({}) — mirror any added \
              or removed file",
@@ -357,7 +358,8 @@ mod tests {
             let a = fs::read_to_string(crate_dir.join(name)).unwrap();
             let b = fs::read_to_string(workspace_dir.join(name)).unwrap();
             assert_eq!(
-                a, b,
+                a,
+                b,
                 "{name}: crate-local copy ({}) has drifted from \
                  workspace copy ({}) — re-mirror the file",
                 crate_dir.display(),

@@ -55,9 +55,7 @@ pub use services::SqlHostServices;
 /// the sink's methods (which are trait methods on
 /// [`SqlHostServices`]) without a direct `ducklink-runtime`
 /// dependency. Same shape the crate has for `wasmtime` types elsewhere.
-pub use ducklink_runtime::extension::{
-    ConfigError, ExtensionServices, LogField, LogLevel,
-};
+pub use ducklink_runtime::extension::{ConfigError, ExtensionServices, LogField, LogLevel};
 
 /// Failure taxonomy for extension discovery + installation. Distinct
 /// from `SqlError` because extension failures are recoverable at boot

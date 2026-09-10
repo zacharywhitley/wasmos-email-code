@@ -129,7 +129,10 @@ mod tests {
             backend.lookup("./foo", ""),
             Err(ArtifactError::Internal(_))
         ));
-        assert!(matches!(backend.lookup("", ""), Err(ArtifactError::NotFound)));
+        assert!(matches!(
+            backend.lookup("", ""),
+            Err(ArtifactError::NotFound)
+        ));
     }
 
     #[test]

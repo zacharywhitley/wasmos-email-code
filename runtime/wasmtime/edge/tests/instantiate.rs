@@ -26,9 +26,7 @@
 use bytes::Bytes;
 
 use wasmos_runtime_api::wasi::WasiEnvironment;
-use wasmos_runtime_api::{
-    ComponentSource, ExecutionContext, Runtime, RuntimeConfig, RuntimeError,
-};
+use wasmos_runtime_api::{ComponentSource, ExecutionContext, Runtime, RuntimeConfig, RuntimeError};
 use wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
 
 /// End-to-end: compile an empty component, instantiate under a
@@ -40,14 +38,20 @@ async fn instantiate_empty_component_then_missing_command() {
     let bytes = Bytes::from(wat::parse_str("(component)").unwrap());
     let component = runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("empty".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("empty".to_string()),
+            },
             Default::default(),
         )
         .await
         .expect("compile empty component");
 
     let mut instance = runtime
-        .instantiate(&component, ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()))
+        .instantiate(
+            &component,
+            ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()),
+        )
         .await
         .expect("instantiate empty component under sandboxed wasi");
 
@@ -79,7 +83,10 @@ async fn instantiate_without_wasi_is_allowed() {
     let bytes = Bytes::from(wat::parse_str("(component)").unwrap());
     let component = runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("pure".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("pure".to_string()),
+            },
             Default::default(),
         )
         .await
@@ -114,14 +121,20 @@ async fn cross_engine_component_handle_rejected() {
     let bytes = Bytes::from(wat::parse_str("(component)").unwrap());
     let component = runtime1
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("shared".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("shared".to_string()),
+            },
             Default::default(),
         )
         .await
         .expect("compile on runtime 1");
 
     let err = runtime2
-        .instantiate(&component, ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()))
+        .instantiate(
+            &component,
+            ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()),
+        )
         .await
         .expect_err("cross-engine instantiate should fail");
 
@@ -155,7 +168,10 @@ async fn wasi_environment_builder_reads_cleanly() {
     // Just verify the environment can be constructed and passed —
     // we don't need to actually run a component to prove the
     // builder API is well-shaped.
-    assert_eq!(wasi.args, vec!["hello-world".to_string(), "--verbose".to_string()]);
+    assert_eq!(
+        wasi.args,
+        vec!["hello-world".to_string(), "--verbose".to_string()]
+    );
     assert_eq!(wasi.env.len(), 2);
     assert!(wasi.allow_network);
     assert!(wasi.allow_ip_name_lookup);
@@ -164,7 +180,10 @@ async fn wasi_environment_builder_reads_cleanly() {
     let bytes = Bytes::from(wat::parse_str("(component)").unwrap());
     let component = runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("stdio".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("stdio".to_string()),
+            },
             Default::default(),
         )
         .await

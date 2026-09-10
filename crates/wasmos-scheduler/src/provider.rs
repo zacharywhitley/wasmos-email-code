@@ -14,8 +14,8 @@
 use std::sync::Arc;
 
 use wasmos_sql_types::procedures::{
-    ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition,
-    ProcedureError, ProcedureProvider, ProcedureResult, ReturnShape,
+    ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition, ProcedureError,
+    ProcedureProvider, ProcedureResult, ReturnShape,
 };
 use wasmos_sql_types::Value;
 
@@ -308,10 +308,8 @@ mod tests {
         use wasmos_capability::CapabilityId;
 
         let p = provider();
-        let re = Regex::new(
-            r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$",
-        )
-        .expect("grammar regex compiles");
+        let re = Regex::new(r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$")
+            .expect("grammar regex compiles");
 
         for def in p.procedures() {
             assert!(

@@ -8,28 +8,25 @@
 
 use std::sync::Arc;
 
-use wasmos_runtime::projections::{
-    HostFeature, ProjectionProvider, SystemProjections, Value,
-};
+use wasmos_runtime::projections::{HostFeature, ProjectionProvider, SystemProjections, Value};
 use wasmos_runtime::sql::{SqlError, SqlService};
 
 fn probe_service() -> SqlService {
     let mut svc = SqlService::new().expect("open sql service");
-    let projections: Arc<dyn ProjectionProvider> =
-        Arc::new(SystemProjections::new(
-            "sys-sql-test",
-            "boot-sql-test",
-            "ready",
-            "cfg-1",
-            "1.0.0",
-            "sha256:cfg-1",
-            "wasmtime",
-            "47.0.2",
-            "native",
-            1_700_000_000_000_000_000,
-            Some(1_700_000_000_500_000_000),
-            false,
-        ));
+    let projections: Arc<dyn ProjectionProvider> = Arc::new(SystemProjections::new(
+        "sys-sql-test",
+        "boot-sql-test",
+        "ready",
+        "cfg-1",
+        "1.0.0",
+        "sha256:cfg-1",
+        "wasmtime",
+        "47.0.2",
+        "native",
+        1_700_000_000_000_000_000,
+        Some(1_700_000_000_500_000_000),
+        false,
+    ));
     svc.register_provider(projections);
     svc.refresh().expect("refresh materialization");
     svc
@@ -41,7 +38,10 @@ fn select_star_from_system_info_returns_one_row() {
     let out = svc
         .execute("SELECT system_id, boot_id, state, degraded FROM \"wasmos.system.info\"")
         .expect("select");
-    assert_eq!(out.column_names, vec!["system_id", "boot_id", "state", "degraded"]);
+    assert_eq!(
+        out.column_names,
+        vec!["system_id", "boot_id", "state", "degraded"]
+    );
     assert_eq!(out.rows.len(), 1);
     let row = &out.rows[0];
     assert!(matches!(&row[0], Value::String(s) if s == "sys-sql-test"));

@@ -65,20 +65,20 @@ use std::borrow::Cow;
 
 use async_trait::async_trait;
 
-use wasmos_runtime_api::capability::well_known::{
-    WASMOS_ASYNC, WASMOS_SHARED_MEMORY, WASM_COMPONENT_MODEL,
-};
 #[cfg(feature = "wamr-sdk")]
 use wasmos_runtime_api::capability::well_known::{
     WASM_BULK_MEMORY, WASM_REFERENCE_TYPES, WASM_THREADS,
 };
-use wasmos_runtime_api::{
-    CapabilityId, CompileOptions, CompiledComponent, CompiledModule, ComponentSource,
-    ExecutionContext, Instance, ModuleInstance, Runtime, RuntimeApiVersion,
-    RuntimeCapabilities, RuntimeChannel, RuntimeError, RuntimeMetadata, RuntimeResult,
-    SharedMemory, SharedMemoryDescriptor,
+use wasmos_runtime_api::capability::well_known::{
+    WASM_COMPONENT_MODEL, WASMOS_ASYNC, WASMOS_SHARED_MEMORY,
 };
 use wasmos_runtime_api::error::CapabilityError;
+use wasmos_runtime_api::{
+    CapabilityId, CompileOptions, CompiledComponent, CompiledModule, ComponentSource,
+    ExecutionContext, Instance, ModuleInstance, Runtime, RuntimeApiVersion, RuntimeCapabilities,
+    RuntimeChannel, RuntimeError, RuntimeMetadata, RuntimeResult, SharedMemory,
+    SharedMemoryDescriptor,
+};
 
 #[cfg(feature = "wamr-sdk")]
 mod sdk;
@@ -167,10 +167,7 @@ impl WamrRuntime {
                 implementation_version: Cow::Borrowed("0.0.0-skeleton"),
                 channel: RuntimeChannel::Dev,
                 capabilities: caps,
-                adapter: Cow::Borrowed(concat!(
-                    "wasmos-runtime-wamr ",
-                    env!("CARGO_PKG_VERSION"),
-                )),
+                adapter: Cow::Borrowed(concat!("wasmos-runtime-wamr ", env!("CARGO_PKG_VERSION"),)),
             },
         }
     }
@@ -226,7 +223,6 @@ impl Default for WamrRuntime {
         Self::new()
     }
 }
-
 
 #[async_trait]
 impl Runtime for WamrRuntime {
@@ -353,7 +349,11 @@ mod tests {
         assert!(!caps.contains(&WASMOS_SHARED_MEMORY));
         assert!(!caps.contains(&CapabilityId::from("wasm:core-wasm")));
         assert!(!caps.contains(&CapabilityId::from("wasmos:fuel")));
-        assert_eq!(caps.len(), 1, "skeleton should claim exactly one cap; got: {caps:?}");
+        assert_eq!(
+            caps.len(),
+            1,
+            "skeleton should claim exactly one cap; got: {caps:?}"
+        );
     }
 
     /// With `wamr-sdk` ON: claims the four capabilities Session
@@ -384,7 +384,10 @@ mod tests {
         let rt = WamrRuntime::new();
         let err = rt
             .compile_component(
-                ComponentSource::Bytes { bytes: bytes_stub(), name: None },
+                ComponentSource::Bytes {
+                    bytes: bytes_stub(),
+                    name: None,
+                },
                 CompileOptions::default(),
             )
             .await
@@ -405,7 +408,10 @@ mod tests {
         let rt = WamrRuntime::new();
         let err = rt
             .compile_module(
-                ComponentSource::Bytes { bytes: bytes_stub(), name: None },
+                ComponentSource::Bytes {
+                    bytes: bytes_stub(),
+                    name: None,
+                },
                 CompileOptions::default(),
             )
             .await
@@ -484,7 +490,7 @@ mod tests {
                     other => {
                         return Err(RuntimeError::msg(format!(
                             "AddOne: unexpected args: {other:?}"
-                        )))
+                        )));
                     }
                 };
                 Ok(vec![CoreValue::I32(x + 1)])
@@ -558,14 +564,16 @@ mod tests {
         let wasm: Vec<u8> = wat::parse_str(wat).expect("wat");
         let compiled = rt
             .compile_module(
-                ComponentSource::Bytes { bytes: Bytes::from(wasm), name: None },
+                ComponentSource::Bytes {
+                    bytes: Bytes::from(wasm),
+                    name: None,
+                },
                 CompileOptions::default(),
             )
             .await
             .expect("compile");
         let handler: Arc<dyn CoreImportFn> = Arc::new(NeverCalled);
-        let core_imports =
-            CoreImports::new().register("env", "unused_import", handler);
+        let core_imports = CoreImports::new().register("env", "unused_import", handler);
         let mut ctx = ExecutionContext::new();
         ctx.core_imports = core_imports;
         let mut instance = rt
@@ -591,7 +599,10 @@ mod tests {
         let bytes: Vec<u8> = wat::parse_str(wat).expect("wat");
         let compiled = rt
             .compile_module(
-                ComponentSource::Bytes { bytes: Bytes::from(bytes), name: None },
+                ComponentSource::Bytes {
+                    bytes: Bytes::from(bytes),
+                    name: None,
+                },
                 CompileOptions::default(),
             )
             .await

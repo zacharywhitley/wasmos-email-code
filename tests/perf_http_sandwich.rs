@@ -33,9 +33,9 @@ use hyper::{Request as HyperReq, Response as HyperResp};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
+use wasmos_runtime::{caps, HostState};
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::{caps, HostState};
 
 // -----------------------------------------------------------------
 // Artefact discovery — mirrors e2e_sandwich_http.rs
@@ -50,9 +50,8 @@ fn adapter_wasm_cm_path() -> PathBuf {
     // `wasm-release/` is the canonical output dir. The `release/`
     // fallback covers users with a stale pre-profile build.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let wasm_release = root.join(
-        "target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm",
-    );
+    let wasm_release =
+        root.join("target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm");
     if wasm_release.exists() {
         return wasm_release;
     }
@@ -151,9 +150,14 @@ struct Stats {
 
 impl Stats {
     fn new(label: &'static str, capacity: usize) -> Self {
-        Self { label, samples: Vec::with_capacity(capacity) }
+        Self {
+            label,
+            samples: Vec::with_capacity(capacity),
+        }
     }
-    fn push(&mut self, d: Duration) { self.samples.push(d); }
+    fn push(&mut self, d: Duration) {
+        self.samples.push(d);
+    }
     fn summary(&self) -> String {
         let mut xs: Vec<Duration> = self.samples.clone();
         xs.sort();
@@ -278,8 +282,7 @@ async fn perf_http_sandwich_vs_native() {
     // ---------------- sandwich instantiation ----------------
     // Measure one-shot instantiate cost.
     let engine = Engine::default();
-    let component =
-        Component::from_file(&engine, &adapter).expect("load adapter-wasm-cm");
+    let component = Component::from_file(&engine, &adapter).expect("load adapter-wasm-cm");
 
     let mut inst_stats = Stats::new("sandwich_instantiate", 5);
     for _ in 0..5 {
@@ -309,8 +312,7 @@ async fn perf_http_sandwich_vs_native() {
     linker
         .define_unknown_imports_as_traps(&component)
         .expect("trap-stub imports (baseline)");
-    wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
-        .expect("wire wasmos:host/*");
+    wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s).expect("wire wasmos:host/*");
     let _ = caps::wasi_p2(&mut linker);
 
     let state = HostState::new().with_engine(engine.clone());
@@ -372,14 +374,11 @@ async fn perf_http_sandwich_vs_native() {
     let native_median = native_stats.median();
     let sandwich_median = sandwich_stats.median();
 
-    let overhead_us_mean =
-        sandwich_mean.as_secs_f64() * 1e6 - native_mean.as_secs_f64() * 1e6;
+    let overhead_us_mean = sandwich_mean.as_secs_f64() * 1e6 - native_mean.as_secs_f64() * 1e6;
     let overhead_us_median =
         sandwich_median.as_secs_f64() * 1e6 - native_median.as_secs_f64() * 1e6;
-    let overhead_pct_mean =
-        (overhead_us_mean / (native_mean.as_secs_f64() * 1e6)) * 100.0;
-    let overhead_pct_median =
-        (overhead_us_median / (native_median.as_secs_f64() * 1e6)) * 100.0;
+    let overhead_pct_mean = (overhead_us_mean / (native_mean.as_secs_f64() * 1e6)) * 100.0;
+    let overhead_pct_median = (overhead_us_median / (native_median.as_secs_f64() * 1e6)) * 100.0;
 
     eprintln!();
     eprintln!(
@@ -394,6 +393,12 @@ async fn perf_http_sandwich_vs_native() {
     eprintln!();
 
     // Sanity: fetch actually worked (non-zero latency, sub-second).
-    assert!(sandwich_mean > Duration::from_micros(1), "unrealistically fast");
-    assert!(sandwich_mean < Duration::from_secs(1), "unrealistically slow");
+    assert!(
+        sandwich_mean > Duration::from_micros(1),
+        "unrealistically fast"
+    );
+    assert!(
+        sandwich_mean < Duration::from_secs(1),
+        "unrealistically slow"
+    );
 }

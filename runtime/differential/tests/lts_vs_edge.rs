@@ -29,5 +29,9 @@ async fn lts_and_edge_agree_on_every_conformance_check() {
     );
     // Sanity — at least the number of checks the suite currently
     // has. Guards against a silently-empty run.
-    assert!(report.agreements >= 20, "too few agreements: {}", report.agreements);
+    assert!(
+        report.agreements >= 20,
+        "too few agreements: {}",
+        report.agreements
+    );
 }

@@ -149,7 +149,9 @@ impl PreemptionSlot {
     /// Construct a slot naming the yield import's `(module,
     /// name)` pair.
     pub fn new(module: impl Into<String>, name: impl Into<String>) -> Self {
-        Self { yield_import: (module.into(), name.into()) }
+        Self {
+            yield_import: (module.into(), name.into()),
+        }
     }
 }
 
@@ -163,7 +165,9 @@ impl std::fmt::Debug for PreemptionSlot {
 
 impl Clone for PreemptionSlot {
     fn clone(&self) -> Self {
-        Self { yield_import: self.yield_import.clone() }
+        Self {
+            yield_import: self.yield_import.clone(),
+        }
     }
 }
 
@@ -174,9 +178,7 @@ impl Clone for PreemptionSlot {
 /// error shape.
 ///
 /// [`WASMOS_COOPERATIVE_PREEMPTION`]: crate::capability::well_known::WASMOS_COOPERATIVE_PREEMPTION
-pub fn cooperative_preemption_unavailable(
-    available: Vec<crate::CapabilityId>,
-) -> RuntimeError {
+pub fn cooperative_preemption_unavailable(available: Vec<crate::CapabilityId>) -> RuntimeError {
     RuntimeError::CapabilityUnavailable(crate::CapabilityError::new(
         crate::capability::well_known::WASMOS_COOPERATIVE_PREEMPTION,
         available,

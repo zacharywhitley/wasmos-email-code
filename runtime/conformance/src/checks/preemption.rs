@@ -49,7 +49,11 @@ fn reports_cooperative_preemption_capability<R: Runtime>(
     runtime: &R,
     report: &mut ConformanceReport,
 ) {
-    let outcome = if runtime.metadata().capabilities().contains(&WASMOS_COOPERATIVE_PREEMPTION) {
+    let outcome = if runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASMOS_COOPERATIVE_PREEMPTION)
+    {
         Outcome::Passed
     } else {
         Outcome::Skipped(
@@ -58,7 +62,10 @@ fn reports_cooperative_preemption_capability<R: Runtime>(
                 .to_string(),
         )
     };
-    report.record("preemption.reports_cooperative_preemption_capability", outcome);
+    report.record(
+        "preemption.reports_cooperative_preemption_capability",
+        outcome,
+    );
 }
 
 /// **Adapter-facing helper.** Verify an unavailable-preemption
@@ -77,9 +84,7 @@ pub fn assert_preemption_unavailable(err: &RuntimeError, context: &str) {
                 ce.required,
             );
         }
-        other => panic!(
-            "{context}: expected RuntimeError::CapabilityUnavailable, got {other:?}"
-        ),
+        other => panic!("{context}: expected RuntimeError::CapabilityUnavailable, got {other:?}"),
     }
 }
 
@@ -95,12 +100,14 @@ async fn always_continue_completes_the_guest_call<R: Runtime>(
     report: &mut ConformanceReport,
 ) {
     let name = "preemption.always_continue_completes_the_guest_call";
-    if !runtime.metadata().capabilities().contains(&WASMOS_COOPERATIVE_PREEMPTION) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASMOS_COOPERATIVE_PREEMPTION)
+    {
         report.record(
             name,
-            Outcome::Skipped(
-                "runtime does not declare wasmos:cooperative-preemption".to_string(),
-            ),
+            Outcome::Skipped("runtime does not declare wasmos:cooperative-preemption".to_string()),
         );
         return;
     }
@@ -120,7 +127,10 @@ async fn always_continue_completes_the_guest_call<R: Runtime>(
     let mut instance = match runtime.instantiate(&compiled, ctx).await {
         Ok(i) => i,
         Err(e) => {
-            report.record(name, Outcome::Skipped(format!("instantiate prerequisite: {e}")));
+            report.record(
+                name,
+                Outcome::Skipped(format!("instantiate prerequisite: {e}")),
+            );
             return;
         }
     };
@@ -128,9 +138,10 @@ async fn always_continue_completes_the_guest_call<R: Runtime>(
         .install_preemption_handler("demo:yield/hook", "yield", AlwaysContinue)
         .await
     {
-        report.record(name, Outcome::Failed(format!(
-            "install_preemption_handler failed: {e}"
-        )));
+        report.record(
+            name,
+            Outcome::Failed(format!("install_preemption_handler failed: {e}")),
+        );
         return;
     }
     let outcome = match instance
@@ -139,9 +150,12 @@ async fn always_continue_completes_the_guest_call<R: Runtime>(
     {
         Ok(o) => o,
         Err(e) => {
-            report.record(name, Outcome::Failed(format!(
-                "call_export_preemptible errored (should have returned Ok(Completed)): {e}"
-            )));
+            report.record(
+                name,
+                Outcome::Failed(format!(
+                    "call_export_preemptible errored (should have returned Ok(Completed)): {e}"
+                )),
+            );
             return;
         }
     };
@@ -177,12 +191,14 @@ async fn request_freeze_yields_preempted_outcome<R: Runtime>(
     report: &mut ConformanceReport,
 ) {
     let name = "preemption.request_freeze_yields_preempted_outcome";
-    if !runtime.metadata().capabilities().contains(&WASMOS_COOPERATIVE_PREEMPTION) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASMOS_COOPERATIVE_PREEMPTION)
+    {
         report.record(
             name,
-            Outcome::Skipped(
-                "runtime does not declare wasmos:cooperative-preemption".to_string(),
-            ),
+            Outcome::Skipped("runtime does not declare wasmos:cooperative-preemption".to_string()),
         );
         return;
     }
@@ -202,7 +218,10 @@ async fn request_freeze_yields_preempted_outcome<R: Runtime>(
     let mut instance = match runtime.instantiate(&compiled, ctx).await {
         Ok(i) => i,
         Err(e) => {
-            report.record(name, Outcome::Skipped(format!("instantiate prerequisite: {e}")));
+            report.record(
+                name,
+                Outcome::Skipped(format!("instantiate prerequisite: {e}")),
+            );
             return;
         }
     };
@@ -210,9 +229,10 @@ async fn request_freeze_yields_preempted_outcome<R: Runtime>(
         .install_preemption_handler("demo:yield/hook", "yield", FreezeAfterN::new(3))
         .await
     {
-        report.record(name, Outcome::Failed(format!(
-            "install_preemption_handler failed: {e}"
-        )));
+        report.record(
+            name,
+            Outcome::Failed(format!("install_preemption_handler failed: {e}")),
+        );
         return;
     }
     let outcome = match instance
@@ -221,9 +241,10 @@ async fn request_freeze_yields_preempted_outcome<R: Runtime>(
     {
         Ok(o) => o,
         Err(e) => {
-            report.record(name, Outcome::Failed(format!(
-                "call_export_preemptible errored: {e}"
-            )));
+            report.record(
+                name,
+                Outcome::Failed(format!("call_export_preemptible errored: {e}")),
+            );
             return;
         }
     };
@@ -252,12 +273,14 @@ async fn non_preemption_trap_yields_trapped_outcome<R: Runtime>(
     report: &mut ConformanceReport,
 ) {
     let name = "preemption.non_preemption_trap_yields_trapped_outcome";
-    if !runtime.metadata().capabilities().contains(&WASMOS_COOPERATIVE_PREEMPTION) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASMOS_COOPERATIVE_PREEMPTION)
+    {
         report.record(
             name,
-            Outcome::Skipped(
-                "runtime does not declare wasmos:cooperative-preemption".to_string(),
-            ),
+            Outcome::Skipped("runtime does not declare wasmos:cooperative-preemption".to_string()),
         );
         return;
     }
@@ -277,7 +300,10 @@ async fn non_preemption_trap_yields_trapped_outcome<R: Runtime>(
     let mut instance = match runtime.instantiate(&compiled, ctx).await {
         Ok(i) => i,
         Err(e) => {
-            report.record(name, Outcome::Skipped(format!("instantiate prerequisite: {e}")));
+            report.record(
+                name,
+                Outcome::Skipped(format!("instantiate prerequisite: {e}")),
+            );
             return;
         }
     };
@@ -285,20 +311,21 @@ async fn non_preemption_trap_yields_trapped_outcome<R: Runtime>(
         .install_preemption_handler("demo:yield/hook", "yield", AlwaysContinue)
         .await
     {
-        report.record(name, Outcome::Failed(format!(
-            "install_preemption_handler failed: {e}"
-        )));
+        report.record(
+            name,
+            Outcome::Failed(format!("install_preemption_handler failed: {e}")),
+        );
         return;
     }
-    let outcome = match instance
-        .call_export_preemptible("trap", &[])
-        .await
-    {
+    let outcome = match instance.call_export_preemptible("trap", &[]).await {
         Ok(o) => o,
         Err(e) => {
-            report.record(name, Outcome::Failed(format!(
-                "call_export_preemptible errored (should have returned Ok(Trapped)): {e}"
-            )));
+            report.record(
+                name,
+                Outcome::Failed(format!(
+                    "call_export_preemptible errored (should have returned Ok(Trapped)): {e}"
+                )),
+            );
             return;
         }
     };

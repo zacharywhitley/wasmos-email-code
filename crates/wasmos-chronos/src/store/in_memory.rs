@@ -161,7 +161,9 @@ impl ChronosStore for InMemoryStore {
             created_by,
             None,
         );
-        state.revisions.insert((id, 1), Self::snapshot_revision(&job));
+        state
+            .revisions
+            .insert((id, 1), Self::snapshot_revision(&job));
         state.names.insert(key, id);
         state.jobs.insert(id, job.clone());
         Ok(job)
@@ -226,7 +228,9 @@ impl ChronosStore for InMemoryStore {
             updated_by,
             existing.next_fire_at,
         );
-        state.revisions.insert((id, new_revision), Self::snapshot_revision(&job));
+        state
+            .revisions
+            .insert((id, new_revision), Self::snapshot_revision(&job));
         if new_key != old_key {
             state.names.remove(&old_key);
             state.names.insert(new_key, id);
@@ -347,10 +351,7 @@ impl ChronosStore for InMemoryStore {
             .jobs
             .values()
             .filter(|j| j.state == JobState::Enabled)
-            .filter(|j| {
-                j.next_fire_at
-                    .is_some_and(|t| datetime_le(t, before))
-            })
+            .filter(|j| j.next_fire_at.is_some_and(|t| datetime_le(t, before)))
             .collect();
         due.sort_by(|a, b| a.next_fire_at.cmp(&b.next_fire_at));
         Ok(due
@@ -423,8 +424,12 @@ impl ChronosStore for InMemoryStore {
             .values()
             .filter(|o| o.job_id == job_id)
             .collect();
-        matching.sort_by(|a, b| b.scheduled_at.seconds.cmp(&a.scheduled_at.seconds)
-            .then(b.scheduled_at.nanoseconds.cmp(&a.scheduled_at.nanoseconds)));
+        matching.sort_by(|a, b| {
+            b.scheduled_at
+                .seconds
+                .cmp(&a.scheduled_at.seconds)
+                .then(b.scheduled_at.nanoseconds.cmp(&a.scheduled_at.nanoseconds))
+        });
         let start = page
             .cursor
             .as_ref()
@@ -439,7 +444,10 @@ impl ChronosStore for InMemoryStore {
             None
         };
         Ok(OccurrencePage {
-            occurrences: slice.iter().map(|o| Self::to_occurrence_summary(o)).collect(),
+            occurrences: slice
+                .iter()
+                .map(|o| Self::to_occurrence_summary(o))
+                .collect(),
             page: PageInfo { next_cursor },
         })
     }
@@ -586,10 +594,7 @@ impl ChronosStore for InMemoryStore {
             .executions
             .values()
             .filter(|e| e.state == ExecutionState::Pending)
-            .filter(|e| {
-                e.next_attempt_at
-                    .is_none_or(|t| datetime_le(t, before))
-            })
+            .filter(|e| e.next_attempt_at.is_none_or(|t| datetime_le(t, before)))
             .collect();
         // Sort by next_attempt_at (None first — ready immediately).
         matching.sort_by(|a, b| a.next_attempt_at.cmp(&b.next_attempt_at));
@@ -615,18 +620,13 @@ impl ChronosStore for InMemoryStore {
         Ok(matching)
     }
 
-    fn has_active_execution_for_job(
-        &self,
-        job_id: JobId,
-    ) -> Result<bool, SchedulerError> {
+    fn has_active_execution_for_job(&self, job_id: JobId) -> Result<bool, SchedulerError> {
         let state = self.state.lock().map_err(|_| poisoned())?;
         Ok(state.executions.values().any(|e| {
             e.job_id == job_id
                 && matches!(
                     e.state,
-                    ExecutionState::Pending
-                        | ExecutionState::Claimed
-                        | ExecutionState::Running
+                    ExecutionState::Pending | ExecutionState::Claimed | ExecutionState::Running
                 )
         }))
     }
@@ -643,19 +643,14 @@ impl ChronosStore for InMemoryStore {
                 e.job_id == job_id
                     && matches!(
                         e.state,
-                        ExecutionState::Pending
-                            | ExecutionState::Claimed
-                            | ExecutionState::Running
+                        ExecutionState::Pending | ExecutionState::Claimed | ExecutionState::Running
                     )
             })
             .cloned()
             .collect())
     }
 
-    fn count_active_executions_for_job(
-        &self,
-        job_id: JobId,
-    ) -> Result<usize, SchedulerError> {
+    fn count_active_executions_for_job(&self, job_id: JobId) -> Result<usize, SchedulerError> {
         let state = self.state.lock().map_err(|_| poisoned())?;
         Ok(state
             .executions
@@ -664,18 +659,13 @@ impl ChronosStore for InMemoryStore {
                 e.job_id == job_id
                     && matches!(
                         e.state,
-                        ExecutionState::Pending
-                            | ExecutionState::Claimed
-                            | ExecutionState::Running
+                        ExecutionState::Pending | ExecutionState::Claimed | ExecutionState::Running
                     )
             })
             .count())
     }
 
-    fn scan_all_occurrences(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<Occurrence>, SchedulerError> {
+    fn scan_all_occurrences(&self, limit: u32) -> Result<Vec<Occurrence>, SchedulerError> {
         let state = self.state.lock().map_err(|_| poisoned())?;
         let mut all: Vec<Occurrence> = state.occurrences.values().cloned().collect();
         all.sort_by(|a, b| b.scheduled_at.cmp(&a.scheduled_at));
@@ -683,10 +673,7 @@ impl ChronosStore for InMemoryStore {
         Ok(all)
     }
 
-    fn scan_all_executions(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<Execution>, SchedulerError> {
+    fn scan_all_executions(&self, limit: u32) -> Result<Vec<Execution>, SchedulerError> {
         let state = self.state.lock().map_err(|_| poisoned())?;
         let mut all: Vec<Execution> = state.executions.values().cloned().collect();
         // Sort by started_at DESC NULLS LAST; break ties by execution
@@ -702,10 +689,7 @@ impl ChronosStore for InMemoryStore {
         Ok(all)
     }
 
-    fn scan_all_job_revisions(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<JobRevision>, SchedulerError> {
+    fn scan_all_job_revisions(&self, limit: u32) -> Result<Vec<JobRevision>, SchedulerError> {
         let state = self.state.lock().map_err(|_| poisoned())?;
         let mut all: Vec<JobRevision> = state.revisions.values().cloned().collect();
         // Descending effective_at; tiebreak on (job_id, revision) DESC

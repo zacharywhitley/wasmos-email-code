@@ -66,8 +66,7 @@ mod component {
     }
 
     use bindings::exports::wasmos::runtime::component_model::{
-        self as export_component_model, Guest as ComponentModelGuest, GuestComponent,
-        GuestInstance,
+        self as export_component_model, Guest as ComponentModelGuest, GuestComponent, GuestInstance,
     };
     use bindings::exports::wasmos::runtime::core::{
         self as export_core, Guest as CoreGuest, GuestCoreInstance, GuestModule, GuestRuntime,

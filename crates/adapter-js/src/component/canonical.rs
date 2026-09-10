@@ -52,29 +52,29 @@ use super::hb::component::{ComponentVal, RecordField, VariantNode};
 
 // ── Wire tags — one per ComponentValue arm in wasm-cm ────────────────
 
-pub const TAG_BOOL:    u32 = 0;
-pub const TAG_S8:      u32 = 1;
-pub const TAG_U8:      u32 = 2;
-pub const TAG_S16:     u32 = 3;
-pub const TAG_U16:     u32 = 4;
-pub const TAG_S32:     u32 = 5;
-pub const TAG_U32:     u32 = 6;
-pub const TAG_S64:     u32 = 7;
-pub const TAG_U64:     u32 = 8;
-pub const TAG_F32:     u32 = 9;
-pub const TAG_F64:     u32 = 10;
-pub const TAG_CHAR:    u32 = 11;
-pub const TAG_STRING:  u32 = 12;
-pub const TAG_LIST:    u32 = 13;
-pub const TAG_RECORD:  u32 = 14;
-pub const TAG_TUPLE:   u32 = 15;
+pub const TAG_BOOL: u32 = 0;
+pub const TAG_S8: u32 = 1;
+pub const TAG_U8: u32 = 2;
+pub const TAG_S16: u32 = 3;
+pub const TAG_U16: u32 = 4;
+pub const TAG_S32: u32 = 5;
+pub const TAG_U32: u32 = 6;
+pub const TAG_S64: u32 = 7;
+pub const TAG_U64: u32 = 8;
+pub const TAG_F32: u32 = 9;
+pub const TAG_F64: u32 = 10;
+pub const TAG_CHAR: u32 = 11;
+pub const TAG_STRING: u32 = 12;
+pub const TAG_LIST: u32 = 13;
+pub const TAG_RECORD: u32 = 14;
+pub const TAG_TUPLE: u32 = 15;
 pub const TAG_VARIANT: u32 = 16;
-pub const TAG_OPTION:  u32 = 17;
-pub const TAG_RESULT:  u32 = 18;
-pub const TAG_FLAGS:   u32 = 19;
-pub const TAG_ENUM:    u32 = 20;
-pub const TAG_OWN:     u32 = 21;
-pub const TAG_BORROW:  u32 = 22;
+pub const TAG_OPTION: u32 = 17;
+pub const TAG_RESULT: u32 = 18;
+pub const TAG_FLAGS: u32 = 19;
+pub const TAG_ENUM: u32 = 20;
+pub const TAG_OWN: u32 = 21;
+pub const TAG_BORROW: u32 = 22;
 
 // ── Error type ───────────────────────────────────────────────────────
 
@@ -95,13 +95,16 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(buf: &'a [u8]) -> Self { Self { buf, pos: 0 } }
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
 
     fn need(&self, n: usize) -> Result<(), CanonError> {
         if self.pos.saturating_add(n) > self.buf.len() {
             Err(CanonError(format!(
                 "truncated: need {n} bytes at offset {} (len {})",
-                self.pos, self.buf.len()
+                self.pos,
+                self.buf.len()
             )))
         } else {
             Ok(())
@@ -180,16 +183,16 @@ fn decode_value(
     let tag = r.u32()?;
     Ok(match tag {
         TAG_BOOL => ComponentVal::CvBool(r.u8()? != 0),
-        TAG_S8   => ComponentVal::CvS8(r.u8()? as i8),
-        TAG_U8   => ComponentVal::CvU8(r.u8()?),
-        TAG_S16  => ComponentVal::CvS16(r.u16()? as i16),
-        TAG_U16  => ComponentVal::CvU16(r.u16()?),
-        TAG_S32  => ComponentVal::CvS32(r.u32()? as i32),
-        TAG_U32  => ComponentVal::CvU32(r.u32()?),
-        TAG_S64  => ComponentVal::CvS64(r.u64()? as i64),
-        TAG_U64  => ComponentVal::CvU64(r.u64()?),
-        TAG_F32  => ComponentVal::CvF32(f32::from_bits(r.u32()?)),
-        TAG_F64  => ComponentVal::CvF64(f64::from_bits(r.u64()?)),
+        TAG_S8 => ComponentVal::CvS8(r.u8()? as i8),
+        TAG_U8 => ComponentVal::CvU8(r.u8()?),
+        TAG_S16 => ComponentVal::CvS16(r.u16()? as i16),
+        TAG_U16 => ComponentVal::CvU16(r.u16()?),
+        TAG_S32 => ComponentVal::CvS32(r.u32()? as i32),
+        TAG_U32 => ComponentVal::CvU32(r.u32()?),
+        TAG_S64 => ComponentVal::CvS64(r.u64()? as i64),
+        TAG_U64 => ComponentVal::CvU64(r.u64()?),
+        TAG_F32 => ComponentVal::CvF32(f32::from_bits(r.u32()?)),
+        TAG_F64 => ComponentVal::CvF64(f64::from_bits(r.u64()?)),
 
         TAG_CHAR => {
             let cp = r.u32()?;
@@ -212,12 +215,20 @@ fn decode_value(
             let start = r.pos;
             let mut all_u8 = count > 0;
             for _ in 0..count {
-                if r.buf.len() < r.pos + 5 { all_u8 = false; break; }
+                if r.buf.len() < r.pos + 5 {
+                    all_u8 = false;
+                    break;
+                }
                 let item_tag = u32::from_le_bytes([
-                    r.buf[r.pos], r.buf[r.pos + 1],
-                    r.buf[r.pos + 2], r.buf[r.pos + 3],
+                    r.buf[r.pos],
+                    r.buf[r.pos + 1],
+                    r.buf[r.pos + 2],
+                    r.buf[r.pos + 3],
                 ]);
-                if item_tag != TAG_U8 { all_u8 = false; break; }
+                if item_tag != TAG_U8 {
+                    all_u8 = false;
+                    break;
+                }
                 r.pos += 5; // skip [u32 tag][u8 byte]
             }
             r.pos = start;
@@ -332,7 +343,12 @@ fn decode_value(
             )));
         }
 
-        _ => return Err(CanonError(format!("unknown canonical tag {tag} at offset {}", r.pos - 4))),
+        _ => {
+            return Err(CanonError(format!(
+                "unknown canonical tag {tag} at offset {}",
+                r.pos - 4
+            )));
+        }
     })
 }
 
@@ -343,11 +359,21 @@ struct Writer {
 }
 
 impl Writer {
-    fn new() -> Self { Self { buf: Vec::new() } }
-    fn u8(&mut self, v: u8) { self.buf.push(v); }
-    fn u16(&mut self, v: u16) { self.buf.extend_from_slice(&v.to_le_bytes()); }
-    fn u32(&mut self, v: u32) { self.buf.extend_from_slice(&v.to_le_bytes()); }
-    fn u64(&mut self, v: u64) { self.buf.extend_from_slice(&v.to_le_bytes()); }
+    fn new() -> Self {
+        Self { buf: Vec::new() }
+    }
+    fn u8(&mut self, v: u8) {
+        self.buf.push(v);
+    }
+    fn u16(&mut self, v: u16) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32(&mut self, v: u32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
     fn bytes(&mut self, bs: &[u8]) {
         self.u32(bs.len() as u32);
         self.buf.extend_from_slice(bs);
@@ -366,19 +392,58 @@ pub fn encode_from_arena(root: &ComponentVal, arena: &[ComponentVal]) -> Vec<u8>
 
 fn encode_value(w: &mut Writer, v: &ComponentVal, arena: &[ComponentVal]) {
     match v {
-        ComponentVal::CvBool(x)   => { w.u32(TAG_BOOL); w.u8(if *x { 1 } else { 0 }); }
-        ComponentVal::CvS8(x)     => { w.u32(TAG_S8);   w.u8(*x as u8); }
-        ComponentVal::CvU8(x)     => { w.u32(TAG_U8);   w.u8(*x); }
-        ComponentVal::CvS16(x)    => { w.u32(TAG_S16);  w.u16(*x as u16); }
-        ComponentVal::CvU16(x)    => { w.u32(TAG_U16);  w.u16(*x); }
-        ComponentVal::CvS32(x)    => { w.u32(TAG_S32);  w.u32(*x as u32); }
-        ComponentVal::CvU32(x)    => { w.u32(TAG_U32);  w.u32(*x); }
-        ComponentVal::CvS64(x)    => { w.u32(TAG_S64);  w.u64(*x as u64); }
-        ComponentVal::CvU64(x)    => { w.u32(TAG_U64);  w.u64(*x); }
-        ComponentVal::CvF32(x)    => { w.u32(TAG_F32);  w.u32(x.to_bits()); }
-        ComponentVal::CvF64(x)    => { w.u32(TAG_F64);  w.u64(x.to_bits()); }
-        ComponentVal::CvChar(x)   => { w.u32(TAG_CHAR); w.u32(*x as u32); }
-        ComponentVal::CvString(s) => { w.u32(TAG_STRING); w.bytes(s.as_bytes()); }
+        ComponentVal::CvBool(x) => {
+            w.u32(TAG_BOOL);
+            w.u8(if *x { 1 } else { 0 });
+        }
+        ComponentVal::CvS8(x) => {
+            w.u32(TAG_S8);
+            w.u8(*x as u8);
+        }
+        ComponentVal::CvU8(x) => {
+            w.u32(TAG_U8);
+            w.u8(*x);
+        }
+        ComponentVal::CvS16(x) => {
+            w.u32(TAG_S16);
+            w.u16(*x as u16);
+        }
+        ComponentVal::CvU16(x) => {
+            w.u32(TAG_U16);
+            w.u16(*x);
+        }
+        ComponentVal::CvS32(x) => {
+            w.u32(TAG_S32);
+            w.u32(*x as u32);
+        }
+        ComponentVal::CvU32(x) => {
+            w.u32(TAG_U32);
+            w.u32(*x);
+        }
+        ComponentVal::CvS64(x) => {
+            w.u32(TAG_S64);
+            w.u64(*x as u64);
+        }
+        ComponentVal::CvU64(x) => {
+            w.u32(TAG_U64);
+            w.u64(*x);
+        }
+        ComponentVal::CvF32(x) => {
+            w.u32(TAG_F32);
+            w.u32(x.to_bits());
+        }
+        ComponentVal::CvF64(x) => {
+            w.u32(TAG_F64);
+            w.u64(x.to_bits());
+        }
+        ComponentVal::CvChar(x) => {
+            w.u32(TAG_CHAR);
+            w.u32(*x as u32);
+        }
+        ComponentVal::CvString(s) => {
+            w.u32(TAG_STRING);
+            w.bytes(s.as_bytes());
+        }
 
         // list<u8> ships as CvListU8 on host:js — encode as a list of
         // TAG_U8 items to stay wire-compatible with the codec's generic
@@ -395,28 +460,52 @@ fn encode_value(w: &mut Writer, v: &ComponentVal, arena: &[ComponentVal]) {
         // Typed list fast paths — encode each element with its native
         // TAG_* so the decoder rebuilds the right ComponentVal shape.
         ComponentVal::CvListS32(vs) => {
-            w.u32(TAG_LIST); w.u32(vs.len() as u32);
-            for &x in vs { w.u32(TAG_S32); w.u32(x as u32); }
+            w.u32(TAG_LIST);
+            w.u32(vs.len() as u32);
+            for &x in vs {
+                w.u32(TAG_S32);
+                w.u32(x as u32);
+            }
         }
         ComponentVal::CvListU32(vs) => {
-            w.u32(TAG_LIST); w.u32(vs.len() as u32);
-            for &x in vs { w.u32(TAG_U32); w.u32(x); }
+            w.u32(TAG_LIST);
+            w.u32(vs.len() as u32);
+            for &x in vs {
+                w.u32(TAG_U32);
+                w.u32(x);
+            }
         }
         ComponentVal::CvListS64(vs) => {
-            w.u32(TAG_LIST); w.u32(vs.len() as u32);
-            for &x in vs { w.u32(TAG_S64); w.u64(x as u64); }
+            w.u32(TAG_LIST);
+            w.u32(vs.len() as u32);
+            for &x in vs {
+                w.u32(TAG_S64);
+                w.u64(x as u64);
+            }
         }
         ComponentVal::CvListU64(vs) => {
-            w.u32(TAG_LIST); w.u32(vs.len() as u32);
-            for &x in vs { w.u32(TAG_U64); w.u64(x); }
+            w.u32(TAG_LIST);
+            w.u32(vs.len() as u32);
+            for &x in vs {
+                w.u32(TAG_U64);
+                w.u64(x);
+            }
         }
         ComponentVal::CvListString(ss) => {
-            w.u32(TAG_LIST); w.u32(ss.len() as u32);
-            for s in ss { w.u32(TAG_STRING); w.bytes(s.as_bytes()); }
+            w.u32(TAG_LIST);
+            w.u32(ss.len() as u32);
+            for s in ss {
+                w.u32(TAG_STRING);
+                w.bytes(s.as_bytes());
+            }
         }
         ComponentVal::CvKvStrings(ss) => {
-            w.u32(TAG_LIST); w.u32(ss.len() as u32);
-            for s in ss { w.u32(TAG_STRING); w.bytes(s.as_bytes()); }
+            w.u32(TAG_LIST);
+            w.u32(ss.len() as u32);
+            for s in ss {
+                w.u32(TAG_STRING);
+                w.bytes(s.as_bytes());
+            }
         }
 
         // Generic list-of-arena-indices — recurse for each child.
@@ -449,31 +538,51 @@ fn encode_value(w: &mut Writer, v: &ComponentVal, arena: &[ComponentVal]) {
             w.u32(0);
             w.bytes(vn.case.as_bytes());
             match vn.payload {
-                Some(idx) => { w.u8(1); encode_value(w, &arena[idx as usize], arena); }
-                None      => { w.u8(0); }
+                Some(idx) => {
+                    w.u8(1);
+                    encode_value(w, &arena[idx as usize], arena);
+                }
+                None => {
+                    w.u8(0);
+                }
             }
         }
         ComponentVal::CvOption(maybe) => {
             w.u32(TAG_OPTION);
             match maybe {
-                Some(idx) => { w.u8(1); encode_value(w, &arena[*idx as usize], arena); }
-                None      => { w.u8(0); }
+                Some(idx) => {
+                    w.u8(1);
+                    encode_value(w, &arena[*idx as usize], arena);
+                }
+                None => {
+                    w.u8(0);
+                }
             }
         }
         ComponentVal::CvResultOk(maybe) => {
             w.u32(TAG_RESULT);
             w.u8(1);
             match maybe {
-                Some(idx) => { w.u8(1); encode_value(w, &arena[*idx as usize], arena); }
-                None      => { w.u8(0); }
+                Some(idx) => {
+                    w.u8(1);
+                    encode_value(w, &arena[*idx as usize], arena);
+                }
+                None => {
+                    w.u8(0);
+                }
             }
         }
         ComponentVal::CvResultErr(maybe) => {
             w.u32(TAG_RESULT);
             w.u8(0);
             match maybe {
-                Some(idx) => { w.u8(1); encode_value(w, &arena[*idx as usize], arena); }
-                None      => { w.u8(0); }
+                Some(idx) => {
+                    w.u8(1);
+                    encode_value(w, &arena[*idx as usize], arena);
+                }
+                None => {
+                    w.u8(0);
+                }
             }
         }
         ComponentVal::CvEnum(name) => {
@@ -484,7 +593,9 @@ fn encode_value(w: &mut Writer, v: &ComponentVal, arena: &[ComponentVal]) {
         ComponentVal::CvFlags(labels) => {
             w.u32(TAG_FLAGS);
             w.u32(labels.len() as u32);
-            for label in labels { w.bytes(label.as_bytes()); }
+            for label in labels {
+                w.bytes(label.as_bytes());
+            }
         }
     }
 }
@@ -496,10 +607,14 @@ fn encode_value(w: &mut Writer, v: &ComponentVal, arena: &[ComponentVal]) {
 pub fn is_container(v: &ComponentVal) -> bool {
     matches!(
         v,
-        ComponentVal::CvList(_)      | ComponentVal::CvRecord(_)  |
-        ComponentVal::CvTuple(_)     | ComponentVal::CvVariant(_) |
-        ComponentVal::CvOption(_)    | ComponentVal::CvResultOk(_) |
-        ComponentVal::CvResultErr(_) | ComponentVal::CvEnum(_)     |
-        ComponentVal::CvFlags(_)
+        ComponentVal::CvList(_)
+            | ComponentVal::CvRecord(_)
+            | ComponentVal::CvTuple(_)
+            | ComponentVal::CvVariant(_)
+            | ComponentVal::CvOption(_)
+            | ComponentVal::CvResultOk(_)
+            | ComponentVal::CvResultErr(_)
+            | ComponentVal::CvEnum(_)
+            | ComponentVal::CvFlags(_)
     )
 }

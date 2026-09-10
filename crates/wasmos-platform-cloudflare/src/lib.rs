@@ -122,7 +122,7 @@ pub use durable_object::CloudflareDurableObject;
 pub use kv::CloudflareKv;
 pub use r2::CloudflareR2;
 pub use security::{
-    discover_providers, DO_PROVIDER_ID, KV_PROVIDER_ID, PlatformConfig, PROVIDER_VERSION,
+    discover_providers, PlatformConfig, DO_PROVIDER_ID, KV_PROVIDER_ID, PROVIDER_VERSION,
     R2_PROVIDER_ID,
 };
 pub use transport::{PlatformError, PlatformResult};

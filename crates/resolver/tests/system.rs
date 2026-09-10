@@ -245,9 +245,7 @@ fn forbidden_capability_is_rejected_even_when_provider_exists() {
 
     assert!(graph.nodes.is_empty());
     assert_eq!(graph.skipped.len(), 1);
-    assert!(graph.skipped[0]
-        .reason
-        .contains("wasmtime-native-cm"));
+    assert!(graph.skipped[0].reason.contains("wasmtime-native-cm"));
 }
 
 #[test]
@@ -363,10 +361,14 @@ fn machine_capability_set_translates_features() {
 
 #[test]
 fn provenance_rank_matches_design_priority() {
-    assert!(provenance_rank(ProviderProvenance::RuntimeNative)
-        < provenance_rank(ProviderProvenance::Synthesized));
-    assert!(provenance_rank(ProviderProvenance::HardwareBacked)
-        < provenance_rank(ProviderProvenance::SoftwareFallback));
+    assert!(
+        provenance_rank(ProviderProvenance::RuntimeNative)
+            < provenance_rank(ProviderProvenance::Synthesized)
+    );
+    assert!(
+        provenance_rank(ProviderProvenance::HardwareBacked)
+            < provenance_rank(ProviderProvenance::SoftwareFallback)
+    );
 }
 
 #[test]

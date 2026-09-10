@@ -69,9 +69,9 @@ use hyper::{Request as HyperReq, Response as HyperResp};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
+use wasmos_runtime::{caps, HostState};
 use wasmtime::component::{types::ComponentItem, Component, Linker, Val};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::{caps, HostState};
 
 // -----------------------------------------------------------------
 // Artefact discovery
@@ -91,9 +91,8 @@ fn adapter_wasm_cm_path() -> PathBuf {
     // `wasm-release/` is the canonical output dir. The `release/`
     // fallback covers users with a stale pre-profile build.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let wasm_release = root.join(
-        "target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm",
-    );
+    let wasm_release =
+        root.join("target/wasm32-unknown-unknown/wasm-release/adapter_wasm_cm.component.wasm");
     if wasm_release.exists() {
         return wasm_release;
     }
@@ -125,11 +124,7 @@ fn skip_if_missing(path: &PathBuf, name: &str, build_cmd: &str) -> bool {
 
 /// Compose adapter-wasm-cm (plug) into wasi-p3-http-cm (socket) via
 /// the `wac` binary. Skips the test if `wac` isn't on PATH.
-fn compose_sandwich(
-    adapter: &PathBuf,
-    wasi_http: &PathBuf,
-    out: &PathBuf,
-) -> Result<(), String> {
+fn compose_sandwich(adapter: &PathBuf, wasi_http: &PathBuf, out: &PathBuf) -> Result<(), String> {
     let status = Command::new("wac")
         .arg("plug")
         .arg("--plug")
@@ -177,8 +172,7 @@ async fn sandwich_composes_and_instantiates() {
     }
 
     let engine = Engine::default();
-    let component =
-        Component::from_file(&engine, &tmp).expect("load composed sandwich");
+    let component = Component::from_file(&engine, &tmp).expect("load composed sandwich");
 
     // Interfaces the sandwich should still export at the outer world.
     let ty = component.component_type();
@@ -220,8 +214,7 @@ async fn sandwich_composes_and_instantiates() {
         .expect("wire host:wasmtime + host:bootstrap + host:caps + host:grants + wasmos:host/*");
     caps::wasi_p2(&mut linker).expect("wire wasi:p2 for adapter");
     caps::wasmcm_host(&mut linker).expect("wire wasmcm:host/core-engine");
-    caps::wasmcm_component_runtime(&mut linker)
-        .expect("wire wasmcm:host/component-runtime");
+    caps::wasmcm_component_runtime(&mut linker).expect("wire wasmcm:host/component-runtime");
 
     // HostState needs an engine so the wasmcm caps can hand out
     // component-runtime state, even if unused on the handle path.
@@ -321,8 +314,7 @@ async fn middle_layer_fetch_roundtrips_via_reqwest() {
     let url = format!("http://{addr}/echo");
 
     let engine = Engine::default();
-    let component =
-        Component::from_file(&engine, &adapter).expect("load adapter-wasm-cm");
+    let component = Component::from_file(&engine, &adapter).expect("load adapter-wasm-cm");
 
     let mut linker: Linker<HostState> = Linker::new(&engine);
     // Enable shadowing so trap-stubs form the baseline and the real

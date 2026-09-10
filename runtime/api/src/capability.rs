@@ -83,7 +83,9 @@ pub struct RuntimeCapabilities {
 impl RuntimeCapabilities {
     /// Construct an empty set.
     pub fn new() -> Self {
-        Self { caps: BTreeSet::new() }
+        Self {
+            caps: BTreeSet::new(),
+        }
     }
 
     /// Construct from an iterator of capability ids.
@@ -91,7 +93,9 @@ impl RuntimeCapabilities {
     where
         I: IntoIterator<Item = CapabilityId>,
     {
-        Self { caps: iter.into_iter().collect() }
+        Self {
+            caps: iter.into_iter().collect(),
+        }
     }
 
     /// Add a capability. Returns `true` if it was newly inserted.

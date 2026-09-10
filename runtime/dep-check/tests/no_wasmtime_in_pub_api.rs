@@ -63,16 +63,18 @@ fn edge_adapter_src() -> PathBuf {
 ///   the consumer already holds a wasmtime Instance, this bridge
 ///   just gives them a wasmos-typed way to call methods on it).
 ///   See `phase-6-2-i-export-migration.md`.
-const V48_ADAPTER_ESCAPE_HATCH_FILES: &[&str] =
-    &["sync_bridge.rs", "sync_bridge_resource.rs", "sync_export_bridge.rs"];
+const V48_ADAPTER_ESCAPE_HATCH_FILES: &[&str] = &[
+    "sync_bridge.rs",
+    "sync_bridge_resource.rs",
+    "sync_export_bridge.rs",
+];
 
 #[test]
 fn v48_adapter_pub_api_has_zero_wasmtime_types() {
     let src = adapter_src();
     assert!(src.exists(), "adapter src not found at {}", src.display());
 
-    let all_violations =
-        scan_pub_wasmtime_types(&src).expect("scan runtime/wasmtime/v48/src");
+    let all_violations = scan_pub_wasmtime_types(&src).expect("scan runtime/wasmtime/v48/src");
 
     // Split the raw scan output into (allowed escape-hatch, gate
     // violation) buckets. Escape-hatch entries must (a) live in one of
@@ -80,14 +82,9 @@ fn v48_adapter_pub_api_has_zero_wasmtime_types() {
     // adapter — a stale entry pointing at a since-renamed file is a
     // meaningful maintenance signal, not a silent pass, so surface it.
     let mut real_violations = Vec::new();
-    let mut hit_hatches: std::collections::BTreeSet<&str> =
-        std::collections::BTreeSet::new();
+    let mut hit_hatches: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for v in &all_violations {
-        let filename = v
-            .file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
+        let filename = v.file.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if let Some(name) = V48_ADAPTER_ESCAPE_HATCH_FILES
             .iter()
             .find(|&&f| f == filename)
@@ -167,7 +164,11 @@ fn runtime_conformance_pub_api_has_zero_wasmtime_types() {
 #[test]
 fn edge_adapter_pub_api_has_zero_wasmtime_types() {
     let src = edge_adapter_src();
-    assert!(src.exists(), "edge adapter src not found at {}", src.display());
+    assert!(
+        src.exists(),
+        "edge adapter src not found at {}",
+        src.display()
+    );
 
     let violations = scan_pub_wasmtime_types(&src).expect("scan runtime/wasmtime/edge/src");
 
@@ -203,7 +204,11 @@ fn wamr_adapter_pub_api_has_zero_wasmtime_types() {
     // yet either); the assertion tightens naturally as Sessions
     // 2-4 wire real WAMR calls.
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../wamr/src");
-    assert!(src.exists(), "wamr adapter src not found at {}", src.display());
+    assert!(
+        src.exists(),
+        "wamr adapter src not found at {}",
+        src.display()
+    );
     let violations = scan_pub_wasmtime_types(&src).expect("scan runtime/wamr/src");
     assert!(
         violations.is_empty(),

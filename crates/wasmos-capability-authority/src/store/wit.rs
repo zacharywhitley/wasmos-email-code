@@ -83,10 +83,12 @@ impl SqliteGrantStore {
         let path_str = path
             .as_ref()
             .to_str()
-            .ok_or_else(|| StoreError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "path is not valid UTF-8",
-            )))?
+            .ok_or_else(|| {
+                StoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "path is not valid UTF-8",
+                ))
+            })?
             .to_string();
         let conn = WitConnection::new(&path_str, WitOpenMode::ReadWriteCreate);
         Self::initialize(&conn)?;
@@ -257,10 +259,7 @@ impl GrantStore for SqliteGrantStore {
             WitValue::Integer(u64_to_sql(revoked_at_ns)),
         ];
         let exec = conn
-            .execute_with_params(
-                "UPDATE grants SET revoked_at = ?2 WHERE id = ?1",
-                &params,
-            )
+            .execute_with_params("UPDATE grants SET revoked_at = ?2 WHERE id = ?1", &params)
             .map_err(convert_err)?;
         if exec.changes == 0 {
             return Err(StoreError::NotFound(grant_id));
@@ -284,8 +283,8 @@ impl GrantStore for SqliteGrantStore {
         let mut out = Vec::with_capacity(result.rows.len());
         for row in &result.rows {
             let s = read_text(&row.columns[0])?;
-            let id = Uuid::parse_str(&s)
-                .map_err(|e| StoreError::Codec(format!("grant_id: {e}")))?;
+            let id =
+                Uuid::parse_str(&s).map_err(|e| StoreError::Codec(format!("grant_id: {e}")))?;
             out.push(id);
         }
         Ok(out)
@@ -306,11 +305,11 @@ impl GrantStore for SqliteGrantStore {
             wheres.push(format!("capability = ?{}", params.len()));
         }
         if let Some(principal) = filter.principal {
-            let (kind, id) = principal
-                .split_once(':')
-                .ok_or_else(|| StoreError::InvalidFilter(
-                    format!("principal filter must be 'kind:id', got {principal:?}"),
-                ))?;
+            let (kind, id) = principal.split_once(':').ok_or_else(|| {
+                StoreError::InvalidFilter(format!(
+                    "principal filter must be 'kind:id', got {principal:?}"
+                ))
+            })?;
             let blob = serde_json::to_string(&crate::principal::Principal {
                 kind: parse_principal_kind(kind)?,
                 id: id.to_string(),
@@ -324,9 +323,7 @@ impl GrantStore for SqliteGrantStore {
             sql.push_str(&wheres.join(" AND "));
         }
         sql.push_str(" ORDER BY granted_at ASC, id ASC");
-        let result = conn
-            .query_with_params(&sql, &params)
-            .map_err(convert_err)?;
+        let result = conn.query_with_params(&sql, &params).map_err(convert_err)?;
         let mut out = Vec::with_capacity(result.rows.len());
         for row in &result.rows {
             let cols = &row.columns;

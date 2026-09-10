@@ -18,38 +18,37 @@
 #[cfg(target_family = "wasm")]
 mod component {
 
-#[allow(warnings)]
-mod bindings {
-    // include! is relative to this source file (lib.rs), so it picks up
-    // src/bindings.rs even though we're nested inside `mod component`.
-    include!("bindings.rs");
-}
+    #[allow(warnings)]
+    mod bindings {
+        // include! is relative to this source file (lib.rs), so it picks up
+        // src/bindings.rs even though we're nested inside `mod component`.
+        include!("bindings.rs");
+    }
 
-use bindings::host::bootstrap::bootstrap;
-use bindings::wasmos::runtime::run as run_iface;
-use bindings::wasmos::runtime::types::Value;
+    use bindings::host::bootstrap::bootstrap;
+    use bindings::wasmos::runtime::run as run_iface;
+    use bindings::wasmos::runtime::types::Value;
 
-struct Component;
+    struct Component;
 
-impl bindings::Guest for Component {
-    fn run() -> i32 {
-        // Fetch the workload from bootstrap. The embedder is expected
-        // to have supplied `--artifact workload=./path/to/workload.wasm`.
-        let bytes = match bootstrap::get_artifact("workload") {
-            Ok(b) => b,
-            Err(_) => return -1,
-        };
+    impl bindings::Guest for Component {
+        fn run() -> i32 {
+            // Fetch the workload from bootstrap. The embedder is expected
+            // to have supplied `--artifact workload=./path/to/workload.wasm`.
+            let bytes = match bootstrap::get_artifact("workload") {
+                Ok(b) => b,
+                Err(_) => return -1,
+            };
 
-        // Hand the workload to the portable runtime. No caps — the
-        // demo workload is pure computation.
-        match run_iface::exec(&bytes, &[]) {
-            Ok(Value::VI32(n)) => n,
-            Ok(_) => -3,
-            Err(_) => -2,
+            // Hand the workload to the portable runtime. No caps — the
+            // demo workload is pure computation.
+            match run_iface::exec(&bytes, &[]) {
+                Ok(Value::VI32(n)) => n,
+                Ok(_) => -3,
+                Err(_) => -2,
+            }
         }
     }
-}
 
-bindings::export!(Component with_types_in bindings);
-
+    bindings::export!(Component with_types_in bindings);
 } // mod component

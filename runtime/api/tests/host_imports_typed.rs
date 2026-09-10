@@ -17,12 +17,7 @@ use wasmos_runtime_api::{
 /// allocate resources.
 struct StubCtx;
 impl HostCallCtxImpl for StubCtx {
-    fn new_host_resource(
-        &mut self,
-        _iface: &str,
-        _res: &str,
-        _rep: u32,
-    ) -> RuntimeResult<Value> {
+    fn new_host_resource(&mut self, _iface: &str, _res: &str, _rep: u32) -> RuntimeResult<Value> {
         Err(RuntimeError::msg("stub ctx: no resource allocation"))
     }
     fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
@@ -101,10 +96,7 @@ fn tuple_i32_i32_lifts_from_two_s32_values() {
     let vals = vec![Value::S32(3), Value::S32(4)];
     let (a, b): (i32, i32) = TypedHostArgs::from_values(vals).unwrap();
     assert_eq!((a, b), (3, 4));
-    assert_eq!(
-        (a, b).to_values(),
-        vec![Value::S32(3), Value::S32(4)]
-    );
+    assert_eq!((a, b).to_values(), vec![Value::S32(3), Value::S32(4)]);
 }
 
 #[test]
@@ -118,8 +110,7 @@ fn tuple_string_u32_bool_arity_3() {
 fn tuple_arity_6_round_trip() {
     let inp: (i32, i64, u32, u64, f32, f64) = (1, 2, 3, 4, 5.0, 6.0);
     let lowered = inp.to_values();
-    let back: (i32, i64, u32, u64, f32, f64) =
-        TypedHostArgs::from_values(lowered).unwrap();
+    let back: (i32, i64, u32, u64, f32, f64) = TypedHostArgs::from_values(lowered).unwrap();
     assert_eq!(back, inp);
 }
 
@@ -129,10 +120,7 @@ fn tuple_arity_6_round_trip() {
 fn option_none_and_some_i32() {
     let none: Option<i32> = TypedHostArgs::from_values(vec![Value::Option(None)]).unwrap();
     assert_eq!(none, None);
-    assert_eq!(
-        Option::<i32>::None.to_values(),
-        vec![Value::Option(None)]
-    );
+    assert_eq!(Option::<i32>::None.to_values(), vec![Value::Option(None)]);
 
     let some: Option<i32> =
         TypedHostArgs::from_values(vec![Value::Option(Some(Box::new(Value::S32(9))))]).unwrap();
@@ -148,7 +136,10 @@ fn option_none_and_some_i32() {
 #[test]
 fn wrong_arity_names_expected_count() {
     let e = <(i32, i32) as TypedHostArgs>::from_values(vec![Value::S32(1)]).unwrap_err();
-    assert!(e.to_string().contains("expected 2 values, got 1"), "err: {e}");
+    assert!(
+        e.to_string().contains("expected 2 values, got 1"),
+        "err: {e}"
+    );
 }
 
 #[test]
@@ -258,7 +249,10 @@ async fn unknown_method_lists_both_untyped_and_typed_registrations() {
         .unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("missing"), "err: {msg}");
-    assert!(msg.contains("known"), "diagnostic should list untyped 'known'; got: {msg}");
+    assert!(
+        msg.contains("known"),
+        "diagnostic should list untyped 'known'; got: {msg}"
+    );
     assert!(
         msg.contains("typed_known"),
         "diagnostic should list typed 'typed_known'; got: {msg}"
@@ -284,5 +278,8 @@ async fn unknown_method_diagnostic_when_only_typed_registrations_exist() {
         .await
         .unwrap_err();
     let msg = err.to_string();
-    assert!(msg.contains("only_typed"), "err should list typed-only registrations; got: {msg}");
+    assert!(
+        msg.contains("only_typed"),
+        "err should list typed-only registrations; got: {msg}"
+    );
 }

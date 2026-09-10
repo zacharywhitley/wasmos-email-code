@@ -17,9 +17,7 @@
 //! `mod.rs`.
 
 use uuid::Uuid;
-use wasmos_sql_types::procedures::{
-    InvocationContext, ProcedureError, ProcedureResult,
-};
+use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
 use wasmos_sql_types::Value;
 
 use crate::loader;
@@ -362,9 +360,7 @@ fn fail_workflow_now<S: Send + 'static>(
             seq,
             timestamp_ns: now_ns,
             kind: kind.into(),
-            payload: Some(
-                serde_json::json!({ "error": err }).to_string(),
-            ),
+            payload: Some(serde_json::json!({ "error": err }).to_string()),
             correlation_id: Some(correlation_id.to_string()),
         },
     );

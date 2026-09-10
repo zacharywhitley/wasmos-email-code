@@ -14,8 +14,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use wasmos_runtime_api::{
-    CoreImportContext, CoreImportFn, CoreImports, CoreValue, RuntimeError,
-    RuntimeResult,
+    CoreImportContext, CoreImportFn, CoreImports, CoreValue, RuntimeError, RuntimeResult,
 };
 use wasmos_runtime_wasmtime_v48::core_import_bridge;
 use wasmtime::{Config, Engine, Linker, Module, Store};
@@ -127,8 +126,7 @@ impl CoreImportFn for WrongTypeFn {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn consumer_state_wrong_type_returns_none()
--> Result<(), Box<dyn std::error::Error>> {
+async fn consumer_state_wrong_type_returns_none() -> Result<(), Box<dyn std::error::Error>> {
     let wat = r#"
         (module
             (import "state" "probe" (func $probe (result i32)))

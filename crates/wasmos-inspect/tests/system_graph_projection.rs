@@ -228,25 +228,21 @@ fn all_four_populators_project_together_without_loss() {
 
     // 1) load two components
     for id in ["cmp-a", "cmp-b"] {
-        running.record_component_loaded(SystemNode::new(
-            nid(id),
-            SystemNodeKind::Component,
-            id,
-        ));
+        running.record_component_loaded(SystemNode::new(nid(id), SystemNodeKind::Component, id));
     }
     // 2) replace cmp-a with cmp-a-v2
     running.record_component_replaced(
         &nid("cmp-a"),
-        SystemNode::new(nid("cmp-a-v2"), SystemNodeKind::ReplacedInstance, "successor"),
+        SystemNode::new(
+            nid("cmp-a-v2"),
+            SystemNodeKind::ReplacedInstance,
+            "successor",
+        ),
     );
     // 3) fail cmp-b
     running.record_component_failed(&nid("cmp-b"), "panic");
     // 4) grant a capability from cmp-a-v2 → cmp-b
-    running.record_capability_grant(
-        &nid("cmp-a-v2"),
-        &nid("cmp-b"),
-        &cap("wasi.filesystem"),
-    );
+    running.record_capability_grant(&nid("cmp-a-v2"), &nid("cmp-b"), &cap("wasi.filesystem"));
 
     let set = graph_set_with(running);
     let registry = ProviderRegistry::new();
@@ -264,11 +260,7 @@ fn all_four_populators_project_together_without_loss() {
     assert!(!ids.contains(&"cmp-a"), "old predecessor retracted");
 
     // Edges: one Replaces + one CapabilityGrant.
-    let kinds: Vec<WitGraphEdgeKind> = projection
-        .system_edges
-        .iter()
-        .map(|e| e.kind)
-        .collect();
+    let kinds: Vec<WitGraphEdgeKind> = projection.system_edges.iter().map(|e| e.kind).collect();
     assert!(kinds.contains(&WitGraphEdgeKind::Replaces));
     assert!(kinds.contains(&WitGraphEdgeKind::CapabilityGrant));
     assert_eq!(projection.system_edges.len(), 2);

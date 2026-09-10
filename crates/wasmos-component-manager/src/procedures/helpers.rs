@@ -40,9 +40,7 @@ use crate::registry::{ComponentRecord, InstanceRecord, RegistryError};
 // Argument decode helpers.
 // ---------------------------------------------------------------------
 
-pub(super) fn decode_load_args(
-    args: &[Value],
-) -> Result<(String, String, String), ProcedureError> {
+pub(super) fn decode_load_args(args: &[Value]) -> Result<(String, String, String), ProcedureError> {
     if args.len() != 3 {
         return Err(ProcedureError::InvalidArgument(format!(
             "expected 3 arguments (name, source, provenance|config), got {}",
@@ -73,15 +71,15 @@ pub(super) fn decode_load_args(
 ///
 /// All errors surface as [`ProcedureError::InvalidArgument`] so
 /// operator mistakes fail the CALL before the dispatcher runs.
-pub(super) fn parse_requested_caps(config: &str) -> Result<Vec<crate::RequestedCap>, ProcedureError> {
+pub(super) fn parse_requested_caps(
+    config: &str,
+) -> Result<Vec<crate::RequestedCap>, ProcedureError> {
     let trimmed = config.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
     let parsed: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
-        ProcedureError::InvalidArgument(format!(
-            "instantiate config: not valid JSON: {e}"
-        ))
+        ProcedureError::InvalidArgument(format!("instantiate config: not valid JSON: {e}"))
     })?;
     let obj = match parsed {
         serde_json::Value::Object(m) => m,
@@ -136,9 +134,7 @@ pub(super) fn parse_requested_caps(config: &str) -> Result<Vec<crate::RequestedC
     Ok(out)
 }
 
-pub(super) fn decode_instantiate_args(
-    args: &[Value],
-) -> Result<(Uuid, String), ProcedureError> {
+pub(super) fn decode_instantiate_args(args: &[Value]) -> Result<(Uuid, String), ProcedureError> {
     if args.len() != 2 {
         return Err(ProcedureError::InvalidArgument(format!(
             "expected 2 arguments (component_id, config), got {}",
@@ -355,9 +351,7 @@ pub(super) fn maybe_bump_denied<S: Send + 'static>(
 pub(super) fn registry_err(e: RegistryError) -> ProcedureError {
     match e {
         RegistryError::NotFound { .. } => ProcedureError::NotFound,
-        RegistryError::ComponentNotLoaded(_) => {
-            ProcedureError::InvalidArgument(format!("{e}"))
-        }
+        RegistryError::ComponentNotLoaded(_) => ProcedureError::InvalidArgument(format!("{e}")),
     }
 }
 

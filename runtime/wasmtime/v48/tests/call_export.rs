@@ -39,14 +39,20 @@ async fn call_export_add_returns_sum() {
     let bytes = Bytes::from(wat::parse_str(ADD_COMPONENT_WAT).expect("wat::parse_str"));
     let component = runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("add".into()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("add".into()),
+            },
             Default::default(),
         )
         .await
         .expect("compile add");
 
     let mut instance = runtime
-        .instantiate(&component, ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()))
+        .instantiate(
+            &component,
+            ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()),
+        )
         .await
         .expect("instantiate add");
 
@@ -64,14 +70,20 @@ async fn call_export_missing_name_yields_missing_import() {
     let bytes = Bytes::from(wat::parse_str(ADD_COMPONENT_WAT).expect("wat::parse_str"));
     let component = runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("add".into()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("add".into()),
+            },
             Default::default(),
         )
         .await
         .expect("compile");
 
     let mut instance = runtime
-        .instantiate(&component, ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()))
+        .instantiate(
+            &component,
+            ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()),
+        )
         .await
         .expect("instantiate");
 
@@ -103,14 +115,20 @@ async fn call_export_round_trips_scalar_value() {
     let bytes = Bytes::from(wat::parse_str(ADD_COMPONENT_WAT).expect("wat::parse_str"));
     let component = runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("echo-via-add".into()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("echo-via-add".into()),
+            },
             Default::default(),
         )
         .await
         .expect("compile");
 
     let mut instance = runtime
-        .instantiate(&component, ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()))
+        .instantiate(
+            &component,
+            ExecutionContext::new().with_wasi(WasiEnvironment::sandboxed()),
+        )
         .await
         .expect("instantiate");
 

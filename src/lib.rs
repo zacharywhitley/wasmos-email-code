@@ -41,7 +41,6 @@
 // External callers still see the warnings normally; this attribute
 // only affects the current crate.
 #![allow(deprecated)]
-
 // libc::poll / socket / dup / WSAPoll FFI in src/wasip2_host.rs;
 // std::env::{set,remove}_var in src/sql_extensions/discover.rs
 // (2024-edition unsafe wrappers). See workspace Cargo.toml
@@ -622,7 +621,6 @@ pub mod seed {
     });
 }
 
-
 /// State the outer `wasmtime::Store<HostState>` carries around.
 ///
 /// ADR-0027 §Rollout Step 4d — real definition + inherent impl live in
@@ -641,8 +639,7 @@ pub use crate::internal::HostState;
 // keep working unchanged.
 mod state;
 pub use state::{
-    BootstrapArtifact, BootstrapCtx, CapsCtx, Constraint, EffectiveGrant, GrantsCtx,
-    InterfaceId,
+    BootstrapArtifact, BootstrapCtx, CapsCtx, Constraint, EffectiveGrant, GrantsCtx, InterfaceId,
 };
 
 /// Marker used to plumb `&mut HostState` through `bindgen!`'s `HasData` layer.
@@ -777,7 +774,6 @@ pub fn add_bootstrap_infra_to_linker<T: Send + 'static>(
     note = "Use bootstrap::init_with(BootstrapOptions::default().with_linker_builder(...)) for supported embedding, or wasmos_runtime::internal::caps for the permanent low-level API (call caps::* from inside your LinkerBuilder::add_to_linker impl). See ADR-0027."
 )]
 pub use crate::internal::caps;
-
 
 /// Locate runtime-guest.wasm on disk.
 ///

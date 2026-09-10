@@ -144,9 +144,9 @@ pub fn platform_url(
     // path_segments_mut is a fluent builder — extend one segment at a
     // time so each one is percent-encoded independently.
     {
-        let mut segs = url
-            .path_segments_mut()
-            .map_err(|()| PlatformError::BadUrl(format!("worker_url is not path-capable: {base}")))?;
+        let mut segs = url.path_segments_mut().map_err(|()| {
+            PlatformError::BadUrl(format!("worker_url is not path-capable: {base}"))
+        })?;
         // Clear any residual empty trailing segment from trim_end_matches
         // so the first push doesn't produce `//platform`.
         segs.pop_if_empty();
@@ -262,13 +262,7 @@ mod tests {
 
     #[test]
     fn platform_url_omits_key_when_not_supplied() {
-        let url = platform_url(
-            "http://worker.local",
-            "kv",
-            "NAMESPACE",
-            None,
-        )
-        .unwrap();
+        let url = platform_url("http://worker.local", "kv", "NAMESPACE", None).unwrap();
         assert_eq!(url.as_str(), "http://worker.local/platform/kv/NAMESPACE");
     }
 
@@ -278,13 +272,7 @@ mod tests {
         // slash in the path. Real deployments hit this with URLs like
         // `https://wasmos-daemon.<account>.workers.dev/` (that trailing
         // `/` is what you get by copy-pasting from the CF dashboard).
-        let url = platform_url(
-            "http://worker.local/",
-            "kv",
-            "NAMESPACE",
-            Some("k"),
-        )
-        .unwrap();
+        let url = platform_url("http://worker.local/", "kv", "NAMESPACE", Some("k")).unwrap();
         assert_eq!(url.as_str(), "http://worker.local/platform/kv/NAMESPACE/k");
     }
 

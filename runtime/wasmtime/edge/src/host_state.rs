@@ -189,11 +189,7 @@ impl AdapterHostState {
         (self.store_id, id)
     }
 
-    pub(crate) fn take_error_context(
-        &mut self,
-        store_id: u64,
-        handle_id: u64,
-    ) -> Option<Val> {
+    pub(crate) fn take_error_context(&mut self, store_id: u64, handle_id: u64) -> Option<Val> {
         if store_id != self.store_id {
             return None;
         }
@@ -291,7 +287,10 @@ impl wasmtime::ResourceLimiter for AdapterHostState {
 
 impl WasiView for AdapterHostState {
     fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView { ctx: &mut self.wasi, table: &mut self.table }
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
     }
 }
 
@@ -328,10 +327,14 @@ fn build_wasi_ctx(env: &WasiEnvironment) -> RuntimeResult<WasiCtx> {
     // Arc<Mutex<Vec<u8>>>. Precedence over inherit_stdout /
     // inherit_stderr: capture wins.
     if let Some(buf) = env.capture_stdout.as_ref() {
-        builder.stdout(SharedBufStdout { buffer: std::sync::Arc::clone(buf) });
+        builder.stdout(SharedBufStdout {
+            buffer: std::sync::Arc::clone(buf),
+        });
     }
     if let Some(buf) = env.capture_stderr.as_ref() {
-        builder.stderr(SharedBufStdout { buffer: std::sync::Arc::clone(buf) });
+        builder.stderr(SharedBufStdout {
+            buffer: std::sync::Arc::clone(buf),
+        });
     }
 
     // Preopens. Read/write mode maps to the collapsed FsPerms
@@ -339,7 +342,11 @@ fn build_wasi_ctx(env: &WasiEnvironment) -> RuntimeResult<WasiCtx> {
     // docs/design/runtime-abstraction/inventory-datalink.md for the
     // migration).
     for preopen in &env.preopens {
-        let perms = if preopen.read_only { FsPerms::ReadOnly } else { FsPerms::ReadWrite };
+        let perms = if preopen.read_only {
+            FsPerms::ReadOnly
+        } else {
+            FsPerms::ReadWrite
+        };
         builder
             .preopened_dir(&preopen.host_path, &preopen.guest_path, perms)
             .map_err(|e| internal(e, Some("preopen")))?;
@@ -386,7 +393,10 @@ struct SharedBufStdout {
 #[async_trait::async_trait]
 impl wasmtime_wasi::p2::OutputStream for SharedBufStdout {
     fn write(&mut self, bytes: bytes::Bytes) -> Result<(), wasmtime_wasi::p2::StreamError> {
-        self.buffer.lock().unwrap().extend_from_slice(bytes.as_ref());
+        self.buffer
+            .lock()
+            .unwrap()
+            .extend_from_slice(bytes.as_ref());
         Ok(())
     }
     fn flush(&mut self) -> Result<(), wasmtime_wasi::p2::StreamError> {
@@ -445,4 +455,3 @@ impl wasmtime_wasi::cli::StdoutStream for SharedBufStdout {
         Box::new(self.clone())
     }
 }
-

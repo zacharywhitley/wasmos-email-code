@@ -347,10 +347,7 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
     /// True if the job has any execution currently in an active state
     /// (`Pending`, `Claimed`, or `Running`). Used by the dispatcher
     /// to enforce concurrency policies like `ForbidOverlap`.
-    fn has_active_execution_for_job(
-        &self,
-        job_id: JobId,
-    ) -> Result<bool, SchedulerError>;
+    fn has_active_execution_for_job(&self, job_id: JobId) -> Result<bool, SchedulerError>;
 
     /// All active executions for a job — those in `Pending`, `Claimed`,
     /// or `Running`. Used by the dispatcher's `Replace` concurrency
@@ -369,10 +366,7 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
     /// dispatcher's `Queue` concurrency path to compare against
     /// `QueuePolicy::maximum_depth` without materializing the full
     /// list of executions.
-    fn count_active_executions_for_job(
-        &self,
-        job_id: JobId,
-    ) -> Result<usize, SchedulerError>;
+    fn count_active_executions_for_job(&self, job_id: JobId) -> Result<usize, SchedulerError>;
 
     // --- Cross-job scans (projections) ---
 
@@ -380,10 +374,7 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
     /// first (ordered by `scheduled_at DESC`). Used by the
     /// `wasmos.chronos.occurrences` projection relation. State-agnostic:
     /// returns rows in every lifecycle state.
-    fn scan_all_occurrences(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<Occurrence>, SchedulerError>;
+    fn scan_all_occurrences(&self, limit: u32) -> Result<Vec<Occurrence>, SchedulerError>;
 
     /// Scan up to `limit` executions across all jobs, most-recent
     /// first (ordered by `started_at DESC NULLS LAST`, then by
@@ -391,10 +382,7 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
     /// executions still sort by newest first). Used by the
     /// `wasmos.chronos.executions` projection relation. State-agnostic:
     /// returns rows in every lifecycle state.
-    fn scan_all_executions(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<Execution>, SchedulerError>;
+    fn scan_all_executions(&self, limit: u32) -> Result<Vec<Execution>, SchedulerError>;
 
     /// Scan up to `limit` job-revisions across all jobs, most-recent
     /// first (ordered by `effective_at DESC`). Used by the
@@ -402,10 +390,7 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
     /// historical revisions are returned — the projection exposes the
     /// full revision timeline so operators can audit `update_job`
     /// history.
-    fn scan_all_job_revisions(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<JobRevision>, SchedulerError>;
+    fn scan_all_job_revisions(&self, limit: u32) -> Result<Vec<JobRevision>, SchedulerError>;
 
     // --- Retention (compactor) ---
 
@@ -441,7 +426,6 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
     /// Returns [`SchedulerError::NotFound`] if the id is unknown.
     fn delete_occurrence(&self, id: OccurrenceId) -> Result<(), SchedulerError>;
 }
-
 
 mod in_memory;
 pub use in_memory::InMemoryStore;

@@ -40,7 +40,7 @@
 
 use wasmos_runtime_api::preemption::{AlwaysContinue, FreezeAfterN, PreemptionOutcome};
 use wasmos_runtime_api::{
-    ComponentSource, ExecutionContext, PreemptionHandler, Runtime, RuntimeError, RuntimeConfig,
+    ComponentSource, ExecutionContext, PreemptionHandler, Runtime, RuntimeConfig, RuntimeError,
     Value, YieldDecision,
 };
 use wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
@@ -194,7 +194,10 @@ async fn non_preemption_trap_yields_trapped_outcome() {
             // distinguishing Trapped from Preempted (which
             // would carry no error at all).
             let msg = err.to_string();
-            assert!(!msg.is_empty(), "trap message must be non-empty; got: {msg:?}");
+            assert!(
+                !msg.is_empty(),
+                "trap message must be non-empty; got: {msg:?}"
+            );
         }
         other => panic!("expected Trapped(err), got {other:?}"),
     }
@@ -210,7 +213,8 @@ struct CountingContinue {
 
 impl PreemptionHandler for CountingContinue {
     fn on_yield(&mut self) -> YieldDecision {
-        self.count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         YieldDecision::Continue
     }
 }
@@ -223,7 +227,9 @@ async fn handler_actually_fires_per_yield() {
         .install_preemption_handler(
             "demo:yield/hook",
             "yield",
-            CountingContinue { count: count.clone() },
+            CountingContinue {
+                count: count.clone(),
+            },
         )
         .await
         .expect("install");

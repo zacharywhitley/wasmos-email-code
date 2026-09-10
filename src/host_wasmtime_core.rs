@@ -21,8 +21,8 @@
 use wasmtime::component::Resource;
 
 use crate::conversions::{
-    default_val_for, err, wasmtime_ref_to_wit, wasmtime_val_to_wit,
-    wasmtime_val_type_to_wit, wit_val_to_wasmtime, wit_val_to_wasmtime_ref, wt_err,
+    default_val_for, err, wasmtime_ref_to_wit, wasmtime_val_to_wit, wasmtime_val_type_to_wit,
+    wit_val_to_wasmtime, wit_val_to_wasmtime_ref, wt_err,
 };
 use crate::host::wasmtime as w;
 use crate::internal::{GuestStoreState, HostState};

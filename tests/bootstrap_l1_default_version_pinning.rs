@@ -81,11 +81,7 @@ fn default_version_pinned_caps_dedupes_shadowing_providers() {
     // regardless of how many providers surface it.
     let procs = vec![
         proc("wasmos.scheduler", "admin", "wasmos:scheduler/admin"),
-        proc(
-            "wasmos.scheduler.compat",
-            "admin",
-            "wasmos:scheduler/admin",
-        ),
+        proc("wasmos.scheduler.compat", "admin", "wasmos:scheduler/admin"),
         proc("wasmos.scheduler", "read", "wasmos:scheduler/read"),
     ];
 
@@ -134,7 +130,11 @@ fn default_version_pinned_caps_empty_when_all_versioned() {
     // bootstrap emitter stays quiet (no log line). Guards against a
     // future refactor accidentally logging the empty list.
     let procs = vec![
-        proc("wasmos.components", "load", "wasmos:component-manager/load@1.0.0"),
+        proc(
+            "wasmos.components",
+            "load",
+            "wasmos:component-manager/load@1.0.0",
+        ),
         proc("wasmos.scheduler", "admin", "wasmos:scheduler/admin@2.0.0"),
     ];
     assert!(default_version_pinned_caps(&procs).is_empty());

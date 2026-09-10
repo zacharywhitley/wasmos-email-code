@@ -90,9 +90,7 @@ impl WorkflowId {
     /// explicitly rather than relying on parse-side leniency.
     pub fn parse(wire: &str) -> Result<Self, WorkflowError> {
         let (prefix, tail) = wire.split_once(':').ok_or_else(|| {
-            WorkflowError::WrongProvider(format!(
-                "workflow-id missing `:` separator: {wire:?}"
-            ))
+            WorkflowError::WrongProvider(format!("workflow-id missing `:` separator: {wire:?}"))
         })?;
         if prefix.is_empty() {
             return Err(WorkflowError::WrongProvider(format!(
@@ -399,8 +397,8 @@ impl WorkflowProvider for NullWorkflowProvider {
 
 use std::sync::Arc;
 use wasmos_sql_types::procedures::{
-    ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition,
-    ProcedureError, ProcedureProvider, ProcedureResult, ReturnShape,
+    ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition, ProcedureError,
+    ProcedureProvider, ProcedureResult, ReturnShape,
 };
 use wasmos_sql_types::Value;
 
@@ -466,15 +464,11 @@ impl WorkflowSubstrate {
     ///   collides with an already-registered one. Callers surface
     ///   this in boot logs; the SqlService itself never sees the
     ///   error path.
-    pub fn install_workflow(
-        &self,
-        provider: Arc<dyn WorkflowProvider>,
-    ) -> Result<(), String> {
+    pub fn install_workflow(&self, provider: Arc<dyn WorkflowProvider>) -> Result<(), String> {
         let prefix = provider.provider_prefix().to_string();
         if prefix.is_empty() {
             return Err(
-                "workflow provider registered an empty prefix; must be lowercase-kebab"
-                    .into(),
+                "workflow provider registered an empty prefix; must be lowercase-kebab".into(),
             );
         }
         let mut lock = self
@@ -506,16 +500,12 @@ impl WorkflowSubstrate {
     /// Closure receives an `Arc<dyn WorkflowProvider>` so it can
     /// hold the borrow across method calls without keeping the
     /// substrate's outer lock.
-    fn each_provider<T, F: FnMut(Arc<dyn WorkflowProvider>) -> T>(
-        &self,
-        mut f: F,
-    ) -> Vec<T> {
+    fn each_provider<T, F: FnMut(Arc<dyn WorkflowProvider>) -> T>(&self, mut f: F) -> Vec<T> {
         let lock = match self.providers.lock() {
             Ok(l) => l,
             Err(_) => return Vec::new(),
         };
-        let snapshot: Vec<Arc<dyn WorkflowProvider>> =
-            lock.iter().map(Arc::clone).collect();
+        let snapshot: Vec<Arc<dyn WorkflowProvider>> = lock.iter().map(Arc::clone).collect();
         drop(lock);
         snapshot.into_iter().map(&mut f).collect()
     }
@@ -525,9 +515,7 @@ impl WorkflowSubstrate {
     /// re-uses the lookup path.
     pub(crate) fn provider_for(&self, prefix: &str) -> Option<Arc<dyn WorkflowProvider>> {
         let lock = self.providers.lock().ok()?;
-        lock.iter()
-            .find(|p| p.provider_prefix() == prefix)
-            .cloned()
+        lock.iter().find(|p| p.provider_prefix() == prefix).cloned()
     }
 }
 
@@ -792,7 +780,9 @@ fn handle_status(
 ) -> Result<ProcedureResult, ProcedureError> {
     let wire = extract_workflow_id_arg(args)?;
     let (id, provider) = resolve_provider_for_id(substrate, wire)?;
-    let desc = provider.status(&id).map_err(workflow_err_to_procedure_err)?;
+    let desc = provider
+        .status(&id)
+        .map_err(workflow_err_to_procedure_err)?;
     Ok(ProcedureResult::Rows(vec![descriptor_row(&desc)]))
 }
 
@@ -805,9 +795,7 @@ fn handle_describe(
     let steps = provider
         .describe(&id)
         .map_err(workflow_err_to_procedure_err)?;
-    Ok(ProcedureResult::Rows(
-        steps.iter().map(step_row).collect(),
-    ))
+    Ok(ProcedureResult::Rows(steps.iter().map(step_row).collect()))
 }
 
 fn handle_cancel(
@@ -855,9 +843,7 @@ fn handle_list(
         let ids = provider.list_ids(principal_filter.as_deref());
         ids.into_iter()
             .filter_map(|id| provider.status(&id).ok())
-            .filter(|desc| {
-                parsed_status_filter.map_or(true, |want| desc.status == want)
-            })
+            .filter(|desc| parsed_status_filter.map_or(true, |want| desc.status == want))
             .map(|d| descriptor_row(&d))
             .collect::<Vec<Value>>()
     });
@@ -918,9 +904,9 @@ fn handle_wait(
     let timeout_ms: u64 = match args.get(1) {
         None => WAIT_DEFAULT_TIMEOUT_MS,
         Some(Value::S64(v)) if *v > 0 => u64::try_from(*v).unwrap_or(WAIT_DEFAULT_TIMEOUT_MS),
-        Some(Value::String(s)) if !s.is_empty() => s
-            .parse::<u64>()
-            .unwrap_or(WAIT_DEFAULT_TIMEOUT_MS),
+        Some(Value::String(s)) if !s.is_empty() => {
+            s.parse::<u64>().unwrap_or(WAIT_DEFAULT_TIMEOUT_MS)
+        }
         _ => WAIT_DEFAULT_TIMEOUT_MS,
     };
 
@@ -931,7 +917,9 @@ fn handle_wait(
     let start = std::time::Instant::now();
     let deadline = start + std::time::Duration::from_millis(timeout_ms);
     loop {
-        let desc = provider.status(&id).map_err(workflow_err_to_procedure_err)?;
+        let desc = provider
+            .status(&id)
+            .map_err(workflow_err_to_procedure_err)?;
         if desc.status.is_terminal() {
             return Ok(ProcedureResult::Rows(vec![descriptor_row(&desc)]));
         }
@@ -1105,7 +1093,10 @@ mod tests {
         let err = sub
             .install_workflow(Arc::new(NullWorkflowProvider::with_prefix("")))
             .expect_err("empty prefix must be rejected");
-        assert!(err.contains("empty prefix"), "error must name the condition");
+        assert!(
+            err.contains("empty prefix"),
+            "error must name the condition"
+        );
     }
 
     #[test]
@@ -1173,7 +1164,10 @@ mod tests {
         let ProcedureError::InvalidArgument(msg) = err else {
             panic!("expected InvalidArgument, got {err:?}");
         };
-        assert!(msg.contains("workflow-id"), "error must name the missing arg");
+        assert!(
+            msg.contains("workflow-id"),
+            "error must name the missing arg"
+        );
     }
 
     #[test]
@@ -1318,10 +1312,7 @@ mod tests {
         let out = sub
             .invoke(
                 "wait",
-                &[
-                    Value::String(id.wire_form()),
-                    Value::S64(200),
-                ],
+                &[Value::String(id.wire_form()), Value::S64(200)],
                 &test_ctx(),
             )
             .expect("wait on stuck workflow must not error");
@@ -1360,11 +1351,7 @@ mod tests {
     fn substrate_wait_on_unknown_prefix_returns_invalid_argument() {
         let sub = WorkflowSubstrate::new();
         let err = sub
-            .invoke(
-                "wait",
-                &[Value::String("nowhere:xyz".into())],
-                &test_ctx(),
-            )
+            .invoke("wait", &[Value::String("nowhere:xyz".into())], &test_ctx())
             .expect_err("unknown prefix");
         assert!(matches!(err, ProcedureError::InvalidArgument(_)));
     }

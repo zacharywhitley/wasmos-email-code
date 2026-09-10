@@ -144,11 +144,7 @@ impl Planner {
     /// caller swaps in a consensus-backed view via
     /// [`Planner::with_leader_view_slot`] or later
     /// [`Planner::set_leader_view`].
-    pub fn new(
-        store: Arc<dyn ChronosStore>,
-        clock: Arc<dyn Clock>,
-        config: PlannerConfig,
-    ) -> Self {
+    pub fn new(store: Arc<dyn ChronosStore>, clock: Arc<dyn Clock>, config: PlannerConfig) -> Self {
         Self {
             store,
             clock,
@@ -158,10 +154,7 @@ impl Planner {
     }
 
     /// Construct a planner with [`PlannerConfig::default`].
-    pub fn with_default_config(
-        store: Arc<dyn ChronosStore>,
-        clock: Arc<dyn Clock>,
-    ) -> Self {
+    pub fn with_default_config(store: Arc<dyn ChronosStore>, clock: Arc<dyn Clock>) -> Self {
         Self::new(store, clock, PlannerConfig::default())
     }
 
@@ -270,9 +263,7 @@ impl Planner {
         let mut instants: Vec<Datetime> = Vec::new();
         let grace = job.policies.misfire_grace_period;
         let misfire_boundary = subtract_duration_saturating(now, grace);
-        let mut cursor = job
-            .next_fire_at
-            .unwrap_or_else(|| initial_from(job));
+        let mut cursor = job.next_fire_at.unwrap_or_else(|| initial_from(job));
         let fallback_anchor = job.created_at;
 
         // Walk the schedule forward, ending in one of three paths:
@@ -305,9 +296,8 @@ impl Planner {
         };
 
         // Split into misfires (< misfire_boundary) and on-time.
-        let (misfires, on_time): (Vec<_>, Vec<_>) = instants
-            .into_iter()
-            .partition(|t| *t < misfire_boundary);
+        let (misfires, on_time): (Vec<_>, Vec<_>) =
+            instants.into_iter().partition(|t| *t < misfire_boundary);
 
         let mut occurrences: Vec<Occurrence> = Vec::new();
         let mut misfires_handled = 0usize;
@@ -332,12 +322,9 @@ impl Planner {
             occurrences.push(build_occurrence(job, occ_time, now, 1));
         }
 
-        let results = self.store.materialize_occurrences(
-            job.id,
-            job.revision,
-            occurrences,
-            new_cursor,
-        )?;
+        let results =
+            self.store
+                .materialize_occurrences(job.id, job.revision, occurrences, new_cursor)?;
         let materialized = results
             .iter()
             .filter(|r| matches!(r, InsertResult::Inserted))
@@ -433,7 +420,9 @@ fn build_occurrence(
 }
 
 fn add_duration_saturating(t: Datetime, d: Duration) -> Datetime {
-    let total_secs = t.seconds.saturating_add(i64::try_from(d.seconds).unwrap_or(i64::MAX));
+    let total_secs = t
+        .seconds
+        .saturating_add(i64::try_from(d.seconds).unwrap_or(i64::MAX));
     let total_nanos = t.nanoseconds.saturating_add(d.nanoseconds);
     let overflow_secs = i64::from(total_nanos / 1_000_000_000);
     Datetime {
@@ -865,9 +854,8 @@ mod tests {
         let store = Arc::new(InMemoryStore::new());
         let clock = Arc::new(VirtualClock::new());
         clock.set_unix(1_100);
-        let follower_view: Arc<dyn crate::leader::LeaderView> = Arc::new(FixedLeaderView(
-            std::sync::atomic::AtomicBool::new(false),
-        ));
+        let follower_view: Arc<dyn crate::leader::LeaderView> =
+            Arc::new(FixedLeaderView(std::sync::atomic::AtomicBool::new(false)));
         let planner = Planner::with_default_config(store.clone(), clock.clone())
             .with_leader_view_slot(crate::leader::new_leader_view_slot(follower_view));
 
@@ -901,7 +889,13 @@ mod tests {
         let job_after = store.get_job(job.id).unwrap().unwrap();
         assert_eq!(job_after.next_fire_at, next_before);
         let occurrences = store
-            .list_occurrences(job.id, PageRequest { cursor: None, limit: 200 })
+            .list_occurrences(
+                job.id,
+                PageRequest {
+                    cursor: None,
+                    limit: 200,
+                },
+            )
             .unwrap();
         assert!(
             occurrences.occurrences.is_empty(),
@@ -926,8 +920,7 @@ mod tests {
                 self.0.load(std::sync::atomic::Ordering::Acquire)
             }
         }
-        let view: Arc<dyn crate::leader::LeaderView> =
-            Arc::new(SharedView(Arc::clone(&flag)));
+        let view: Arc<dyn crate::leader::LeaderView> = Arc::new(SharedView(Arc::clone(&flag)));
         let planner = Planner::with_default_config(store.clone(), clock.clone())
             .with_leader_view_slot(crate::leader::new_leader_view_slot(view));
 

@@ -14,10 +14,9 @@
 //! shouting.
 
 use wasmos_security::{
-    caps, config_keys, discover_security_providers, pkcs11_meta,
-    pkcs11_providers_from, render_pkcs11_objects, software_providers,
-    Pkcs11Details, Pkcs11Key, Pkcs11Object, Pkcs11ObjectClass, Pkcs11Presence,
-    Pkcs11Walker, StaticPkcs11Walker, StaticProbe,
+    caps, config_keys, discover_security_providers, pkcs11_meta, pkcs11_providers_from,
+    render_pkcs11_objects, software_providers, Pkcs11Details, Pkcs11Key, Pkcs11Object,
+    Pkcs11ObjectClass, Pkcs11Presence, Pkcs11Walker, StaticPkcs11Walker, StaticProbe,
 };
 
 #[test]
@@ -30,7 +29,10 @@ fn accessors_are_reachable_from_downstream_crates() {
         .with_slot_index(11);
     let rows = pkcs11_providers_from(&details);
     let sign = &rows[0];
-    assert_eq!(pkcs11_meta::module_url(sign), Some("file:///opt/hsm/mod.so"));
+    assert_eq!(
+        pkcs11_meta::module_url(sign),
+        Some("file:///opt/hsm/mod.so")
+    );
     assert_eq!(pkcs11_meta::slot_index(sign), Some(11));
     assert_eq!(pkcs11_meta::uri(sign), None);
     assert_eq!(pkcs11_meta::algorithm(sign), None);
@@ -54,7 +56,10 @@ fn per_key_accessors_round_trip_through_details_and_row() {
     assert_eq!(pkcs11_meta::uri(sign), Some("pkcs11:object=signer-α"));
     assert_eq!(pkcs11_meta::algorithm(sign), Some("PS256"));
     assert_eq!(pkcs11_meta::kid(sign), Some("kid-α"));
-    assert_eq!(pkcs11_meta::module_url(sign), Some("file:///opt/hsm/mod.so"));
+    assert_eq!(
+        pkcs11_meta::module_url(sign),
+        Some("file:///opt/hsm/mod.so")
+    );
     assert_eq!(pkcs11_meta::slot_index(sign), Some(2));
 }
 
@@ -114,12 +119,10 @@ fn render_pkcs11_objects_is_diagnostic_only_and_omits_secrets() {
     // Sanity: the renderer must never emit anything shaped like a
     // private-material dump. It writes labels, class tags, hex CKA_ID,
     // and constructed URIs — nothing else.
-    let rendered = render_pkcs11_objects(&[
-        Pkcs11Object::new(Pkcs11ObjectClass::PublicKey)
-            .with_label("op-signer")
-            .with_id(vec![0x01, 0x02, 0x03])
-            .with_uri("pkcs11:object=op-signer"),
-    ]);
+    let rendered = render_pkcs11_objects(&[Pkcs11Object::new(Pkcs11ObjectClass::PublicKey)
+        .with_label("op-signer")
+        .with_id(vec![0x01, 0x02, 0x03])
+        .with_uri("pkcs11:object=op-signer")]);
     assert!(rendered.contains("[public-key] op-signer"));
     assert!(rendered.contains("id=010203"));
     assert!(rendered.contains("uri=pkcs11:object=op-signer"));

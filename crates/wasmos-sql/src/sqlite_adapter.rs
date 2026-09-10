@@ -128,10 +128,7 @@ pub(crate) fn map_sqlite_err(e: SqliteError) -> SqlError {
         return SqlError::Syntax(m);
     }
     // Type / constraint issues surface as InvalidArgument.
-    if m.contains("datatype mismatch")
-        || m.contains("constraint failed")
-        || m.contains("misuse")
-    {
+    if m.contains("datatype mismatch") || m.contains("constraint failed") || m.contains("misuse") {
         return SqlError::InvalidArgument(m);
     }
     // Everything else falls through as Internal with the SQLite

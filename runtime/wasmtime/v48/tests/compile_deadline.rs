@@ -25,9 +25,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 
-use wasmos_runtime_api::{
-    ComponentSource, ExecutionLimits, Runtime, RuntimeConfig, RuntimeError,
-};
+use wasmos_runtime_api::{ComponentSource, ExecutionLimits, Runtime, RuntimeConfig, RuntimeError};
 use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
 const TINY_COMPONENT_WAT: &str = r#"

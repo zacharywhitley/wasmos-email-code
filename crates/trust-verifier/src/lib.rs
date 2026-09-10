@@ -427,12 +427,10 @@ fn op_verify(payload: Vec<u8>) -> Result<Vec<u8>, Error> {
         cert_preimage.extend_from_slice(&cert.valid_until.to_le_bytes());
         cert_preimage.extend_from_slice(&current_key);
 
-        let issuer_vk = VerificationKey::from_bytes(Algorithm::Ed25519, &current_key)
-            .map_err(|e| Error {
+        let issuer_vk =
+            VerificationKey::from_bytes(Algorithm::Ed25519, &current_key).map_err(|e| Error {
                 code: ErrorCode::TrustVerificationFailed,
-                message: format!(
-                    "verify: cert[{i}] issuer verification-key parse failed: {e:?}"
-                ),
+                message: format!("verify: cert[{i}] issuer verification-key parse failed: {e:?}"),
                 context: None,
             })?;
         bindings::tegmentum::crypto::signatures::verify(
@@ -452,12 +450,10 @@ fn op_verify(payload: Vec<u8>) -> Result<Vec<u8>, Error> {
 
     // Leaf message verify. current_key is the keyring entry pubkey
     // if the chain was empty, else the last cert's subject.
-    let leaf_vk = VerificationKey::from_bytes(Algorithm::Ed25519, &current_key)
-        .map_err(|e| Error {
+    let leaf_vk =
+        VerificationKey::from_bytes(Algorithm::Ed25519, &current_key).map_err(|e| Error {
             code: ErrorCode::TrustVerificationFailed,
-            message: format!(
-                "verify: leaf verification-key parse failed: {e:?}"
-            ),
+            message: format!("verify: leaf verification-key parse failed: {e:?}"),
             context: None,
         })?;
 
@@ -469,13 +465,12 @@ fn op_verify(payload: Vec<u8>) -> Result<Vec<u8>, Error> {
     msg_preimage.extend_from_slice(&req.expires_at.to_le_bytes());
     msg_preimage.extend_from_slice(&req.key_id.to_le_bytes());
 
-    bindings::tegmentum::crypto::signatures::verify(&leaf_vk, &msg_preimage, &req.signature).map_err(
-        |e| Error {
+    bindings::tegmentum::crypto::signatures::verify(&leaf_vk, &msg_preimage, &req.signature)
+        .map_err(|e| Error {
             code: ErrorCode::TrustVerificationFailed,
             message: format!("verify: Ed25519 verify failed: {e:?}"),
             context: None,
-        },
-    )?;
+        })?;
 
     Ok(Vec::new())
 }

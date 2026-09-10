@@ -504,10 +504,7 @@ impl ReferenceOrchestrator {
     ///   graph. (Reloading a component with the same id under
     ///   `SystemNodeKind::Component` is allowed and upserts — that's a
     ///   reload, not a clash.)
-    pub fn load_component(
-        &mut self,
-        node: SystemNode,
-    ) -> Result<NodeId, ControlPlaneError> {
+    pub fn load_component(&mut self, node: SystemNode) -> Result<NodeId, ControlPlaneError> {
         self.require_accepted("load")?;
         {
             let graphs = self.graphs.borrow();
@@ -641,10 +638,7 @@ impl ReferenceOrchestrator {
         // never had a registry row, so `remove` is a no-op for them.
         self.registry.remove(node);
 
-        self.audit(
-            "fail.complete",
-            &format!("failed '{node}': {reason}"),
-        );
+        self.audit("fail.complete", &format!("failed '{node}': {reason}"));
         Ok(())
     }
 
@@ -821,11 +815,7 @@ mod tests {
         }
         GraphSet::new(
             DesiredGraph::new(),
-            MachineGraph::from_capabilities(
-                "test",
-                None,
-                &BootstrapCapabilities::empty(),
-            ),
+            MachineGraph::from_capabilities("test", None, &BootstrapCapabilities::empty()),
             resolved,
             RunningGraph::new(),
         )
@@ -851,12 +841,7 @@ mod tests {
     ) -> HandoffContext<GraphSetBridge> {
         let mut log = ConcreteBootstrapLog::new();
         log.info("boot", "test");
-        let ctx = HandoffContext::new(
-            BootstrapCapabilities::empty(),
-            registry,
-            graphs_bridge,
-            log,
-        );
+        let ctx = HandoffContext::new(BootstrapCapabilities::empty(), registry, graphs_bridge, log);
         if let Some(records) = audit_sink {
             let audit: Box<dyn AuditLog> = Box::new(CapturingAudit { records });
             ctx.with_audit_log(audit)
@@ -1079,10 +1064,7 @@ mod tests {
 
         let graphs = orch.graphs();
         let g = graphs.borrow();
-        assert_eq!(
-            g.running.nodes.len(),
-            DEFAULT_REQUIRED_CAPABILITIES.len()
-        );
+        assert_eq!(g.running.nodes.len(), DEFAULT_REQUIRED_CAPABILITIES.len());
         assert!(g
             .running
             .nodes

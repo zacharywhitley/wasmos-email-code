@@ -16,8 +16,8 @@
 //!   4. Element decode error surfaces cleanly via `?`.
 
 use wasmos_runtime_api::{
-    host_iface, HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value, WitEnum,
-    WitRecord, WitVariant,
+    HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value, WitEnum, WitRecord,
+    WitVariant, host_iface,
 };
 
 struct StubCtx;
@@ -70,8 +70,14 @@ impl Backend {
 
     async fn make_caps(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Vec<Cap>> {
         Ok(vec![
-            Cap { name: "a".into(), scope: Some("s".into()) },
-            Cap { name: "b".into(), scope: None },
+            Cap {
+                name: "a".into(),
+                scope: Some("s".into()),
+            },
+            Cap {
+                name: "b".into(),
+                scope: None,
+            },
         ])
     }
 
@@ -101,11 +107,7 @@ impl Backend {
         Ok(v.into_iter().next().map(|c| c.name).unwrap_or_default())
     }
 
-    async fn count_pings(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        v: Vec<Msg>,
-    ) -> RuntimeResult<u32> {
+    async fn count_pings(&self, _ctx: &mut HostCallContext<'_>, v: Vec<Msg>) -> RuntimeResult<u32> {
         Ok(v.iter().filter(|m| matches!(m, Msg::Ping)).count() as u32)
     }
 }
@@ -150,7 +152,10 @@ async fn return_vec_of_wit_variant_lowers_via_bridge() {
     assert_eq!(
         out,
         vec![Value::List(vec![
-            Value::Variant { discriminant: "ping".into(), payload: None },
+            Value::Variant {
+                discriminant: "ping".into(),
+                payload: None
+            },
             Value::Variant {
                 discriminant: "echo".into(),
                 payload: Some(Box::new(Value::String("hi".into()))),
@@ -192,7 +197,10 @@ async fn arg_vec_of_wit_enum_lifts_via_bridge() {
 async fn arg_vec_of_wit_record_lifts_via_bridge() {
     let b = Backend;
     let mut ctx = stub_ctx();
-    let cap = Cap { name: "first".into(), scope: Some("s".into()) };
+    let cap = Cap {
+        name: "first".into(),
+        scope: Some("s".into()),
+    };
     // Round-trip: use WitBridge itself to build the wire arg.
     use wasmos_runtime_api::WitBridge;
     let out = b
@@ -215,12 +223,18 @@ async fn arg_vec_of_wit_variant_lifts_via_bridge() {
             &mut ctx,
             "count-pings",
             vec![Value::List(vec![
-                Value::Variant { discriminant: "ping".into(), payload: None },
+                Value::Variant {
+                    discriminant: "ping".into(),
+                    payload: None,
+                },
                 Value::Variant {
                     discriminant: "echo".into(),
                     payload: Some(Box::new(Value::String("x".into()))),
                 },
-                Value::Variant { discriminant: "ping".into(), payload: None },
+                Value::Variant {
+                    discriminant: "ping".into(),
+                    payload: None,
+                },
             ])],
         )
         .await
@@ -257,5 +271,8 @@ async fn arg_vec_of_custom_wrong_outer_shape_errors() {
         .expect_err("wrong outer");
     let msg = e.to_string();
     assert!(msg.contains("Value::List"), "err: {msg}");
-    assert!(msg.contains("count-levels"), "err missing method name: {msg}");
+    assert!(
+        msg.contains("count-levels"),
+        "err missing method name: {msg}"
+    );
 }

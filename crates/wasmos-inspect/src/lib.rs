@@ -65,9 +65,9 @@ use wasmos_capability::{
     ProviderTrust, RequirementClass, TrustProperty,
 };
 use wasmos_graph::{
-    Divergence, DivergenceKind, GraphSet, NodeId, NodeState, ResolutionExplanation,
-    ResolvedGraph, ResolvedNode, RunningGraph, RunningNode, SystemEdge, SystemEdgeKind,
-    SystemNode, SystemNodeKind,
+    Divergence, DivergenceKind, GraphSet, NodeId, NodeState, ResolutionExplanation, ResolvedGraph,
+    ResolvedNode, RunningGraph, RunningNode, SystemEdge, SystemEdgeKind, SystemNode,
+    SystemNodeKind,
 };
 use wasmos_machine::{MachineGraph, WasmFeature};
 
@@ -164,7 +164,11 @@ impl From<&MachineGraph> for WitMachineGraph {
         Self {
             runtime_name: g.runtime_name.clone(),
             runtime_version: g.runtime_version.clone(),
-            features_present: g.features_present.iter().map(WitWasmFeature::from).collect(),
+            features_present: g
+                .features_present
+                .iter()
+                .map(WitWasmFeature::from)
+                .collect(),
             features_absent: g.features_absent.iter().map(WitWasmFeature::from).collect(),
             host_features: g.host_features.clone(),
             native_interfaces: g.native_interfaces.clone(),
@@ -610,10 +614,7 @@ impl From<&ResolutionExplanation> for WitResolutionExplanation {
         Self {
             capability: e.capability.as_str().to_string(),
             requested_class: e.requested_class.into(),
-            selected_provider: e
-                .selected_provider
-                .as_ref()
-                .map(|p| p.as_str().to_string()),
+            selected_provider: e.selected_provider.as_ref().map(|p| p.as_str().to_string()),
             reason: e.reason.clone(),
             rejected_candidates: e
                 .rejected_candidates

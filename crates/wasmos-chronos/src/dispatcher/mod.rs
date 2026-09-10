@@ -158,11 +158,7 @@ pub trait CapabilityChecker: Send + Sync {
     /// Check whether `principal` may dispatch `capability`. On deny
     /// the returned reason is stapled onto the Occurrence's
     /// `blocked_reason` and logged.
-    fn check_dispatch(
-        &self,
-        principal: &PrincipalRef,
-        capability: &str,
-    ) -> Result<(), String>;
+    fn check_dispatch(&self, principal: &PrincipalRef, capability: &str) -> Result<(), String>;
 }
 
 /// Dispatcher configuration.
@@ -288,10 +284,10 @@ pub use procedure_slot::{
 
 mod target_seams;
 pub use target_seams::{
-    new_actor_target_dispatcher_slot, new_component_target_dispatcher_slot,
-    ActorTargetDispatcher, ActorTargetDispatcherSlot, ComponentTargetDispatcher,
-    ComponentTargetDispatcherSlot, NullActorTargetDispatcher, NullComponentTargetDispatcher,
-    ACTOR_RUNTIME_UNAVAILABLE_CODE, COMPONENT_RUNTIME_UNAVAILABLE_CODE,
+    new_actor_target_dispatcher_slot, new_component_target_dispatcher_slot, ActorTargetDispatcher,
+    ActorTargetDispatcherSlot, ComponentTargetDispatcher, ComponentTargetDispatcherSlot,
+    NullActorTargetDispatcher, NullComponentTargetDispatcher, ACTOR_RUNTIME_UNAVAILABLE_CODE,
+    COMPONENT_RUNTIME_UNAVAILABLE_CODE,
 };
 
 mod helpers;
@@ -412,9 +408,7 @@ impl Dispatcher {
             audit: Arc::new(NullAuditSink::new()),
             metrics: Arc::new(NullDenialCounter::new()),
             tenant: String::new(),
-            actor_dispatcher: new_actor_target_dispatcher_slot(Arc::new(
-                NullActorTargetDispatcher,
-            )),
+            actor_dispatcher: new_actor_target_dispatcher_slot(Arc::new(NullActorTargetDispatcher)),
             component_dispatcher: new_component_target_dispatcher_slot(Arc::new(
                 NullComponentTargetDispatcher,
             )),
@@ -462,10 +456,7 @@ impl Dispatcher {
     /// the default [`NullComponentTargetDispatcher`]. Chainable
     /// builder. Symmetric with [`Self::with_actor_dispatcher`].
     #[must_use]
-    pub fn with_component_dispatcher(
-        self,
-        component: Arc<dyn ComponentTargetDispatcher>,
-    ) -> Self {
+    pub fn with_component_dispatcher(self, component: Arc<dyn ComponentTargetDispatcher>) -> Self {
         Self {
             component_dispatcher: new_component_target_dispatcher_slot(component),
             ..self
@@ -513,7 +504,12 @@ impl Dispatcher {
         clock: Arc<dyn Clock>,
         procedure_dispatcher: Arc<dyn ProcedureDispatcher>,
     ) -> Self {
-        Self::new(store, clock, procedure_dispatcher, DispatcherConfig::default())
+        Self::new(
+            store,
+            clock,
+            procedure_dispatcher,
+            DispatcherConfig::default(),
+        )
     }
 
     /// Enable dispatch-time capability enforcement. Without this
@@ -580,5 +576,4 @@ impl Dispatcher {
         self.tenant = tenant.into();
         self
     }
-
 }

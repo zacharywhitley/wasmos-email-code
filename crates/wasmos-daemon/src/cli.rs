@@ -116,16 +116,14 @@ pub fn resolve_token(
                 origin: "bootstrap-file",
             })
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!(
-                    "no --token, no ${TOKEN_ENV_VAR}, and no bootstrap file at {}; \
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "no --token, no ${TOKEN_ENV_VAR}, and no bootstrap file at {}; \
                      start the daemon first",
-                    bootstrap_path.display()
-                ),
-            ))
-        }
+                bootstrap_path.display()
+            ),
+        )),
         Err(e) => Err(e),
     }
 }
@@ -168,12 +166,9 @@ pub async fn post_json_unix(
          \r\n",
         len = body_bytes.len(),
     );
-    let mut stream = UnixStream::connect(socket).await.map_err(|e| {
-        std::io::Error::new(
-            e.kind(),
-            format!("connect {}: {e}", socket.display()),
-        )
-    })?;
+    let mut stream = UnixStream::connect(socket)
+        .await
+        .map_err(|e| std::io::Error::new(e.kind(), format!("connect {}: {e}", socket.display())))?;
     stream.write_all(req.as_bytes()).await?;
     stream.write_all(&body_bytes).await?;
     stream.flush().await?;
@@ -216,10 +211,7 @@ fn parse_http_response(raw: &[u8]) -> std::io::Result<(u16, JsonValue)> {
         )
     })?;
     let status_line = head_str.lines().next().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "empty HTTP response",
-        )
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "empty HTTP response")
     })?;
     // Status line: `HTTP/1.1 <code> <reason>`. Split on whitespace
     // and take the middle token.
@@ -227,15 +219,12 @@ fn parse_http_response(raw: &[u8]) -> std::io::Result<(u16, JsonValue)> {
     parts.next().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidData, "no HTTP version token")
     })?;
-    let code: u16 = parts
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("unparseable status line: {status_line}"),
-            )
-        })?;
+    let code: u16 = parts.next().and_then(|s| s.parse().ok()).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("unparseable status line: {status_line}"),
+        )
+    })?;
     // Body — every daemon response is JSON. Empty body is a
     // legitimate shape only when the response carried an
     // application-level failure envelope; the JSON parse must
@@ -279,11 +268,7 @@ pub async fn issue_grant(
     capability: &str,
     ttl_secs: Option<u64>,
 ) -> std::io::Result<String> {
-    let mut args = vec![
-        json!(principal_wire),
-        json!(capability),
-        json!("[]"),
-    ];
+    let mut args = vec![json!(principal_wire), json!(capability), json!("[]")];
     if let Some(ttl) = ttl_secs {
         // `wasmos.capabilities.grant` accepts ttl as u32 (or its
         // string form). Serialize as a JSON number so the daemon's
@@ -311,9 +296,7 @@ pub async fn issue_grant(
         .and_then(JsonValue::as_str)
         .map(str::to_string)
         .ok_or_else(|| {
-            std::io::Error::other(format!(
-                "issue-token: unexpected response shape: {body}"
-            ))
+            std::io::Error::other(format!("issue-token: unexpected response shape: {body}"))
         })
 }
 
@@ -324,11 +307,7 @@ pub async fn issue_grant(
 /// # Errors
 ///
 /// [`std::io::Error`] on transport failure or non-2xx response.
-pub async fn revoke_grant(
-    socket: &Path,
-    token: &str,
-    grant_id: &str,
-) -> std::io::Result<()> {
+pub async fn revoke_grant(socket: &Path, token: &str, grant_id: &str) -> std::io::Result<()> {
     let body = json!({ "args": [grant_id] });
     let (status, body) = post_json_unix(
         socket,

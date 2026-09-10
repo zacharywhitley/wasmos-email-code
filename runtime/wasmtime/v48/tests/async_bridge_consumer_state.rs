@@ -73,7 +73,11 @@ impl HostCall for BumpHandler {
         assert_eq!(method, "bump");
         let n = match args.as_slice() {
             [Value::U32(v)] => *v,
-            other => return Err(RuntimeError::msg(format!("bump: expected [U32], got {other:?}"))),
+            other => {
+                return Err(RuntimeError::msg(format!(
+                    "bump: expected [U32], got {other:?}"
+                )));
+            }
         };
         // The whole point: pull the consumer's per-actor state
         // through the ctx slot the async_bridge populates at
@@ -97,8 +101,8 @@ async fn consumer_state_reaches_wasmtime_store_data_through_async_bridge()
     let engine = Engine::new(&config)?;
     let component = Component::new(&engine, CALLER_COMPONENT_WAT)?;
 
-    let imports = HostImports::new()
-        .register("example:host/echo", std::sync::Arc::new(BumpHandler));
+    let imports =
+        HostImports::new().register("example:host/echo", std::sync::Arc::new(BumpHandler));
 
     // Consumer-owned Linker<CounterState>. The async_bridge threads
     // `store.data_mut()` into the ctx's consumer_state slot per
@@ -163,8 +167,8 @@ async fn consumer_state_wrong_type_returns_none_through_async_bridge()
     let engine = Engine::new(&config)?;
     let component = Component::new(&engine, CALLER_COMPONENT_WAT)?;
 
-    let imports = HostImports::new()
-        .register("example:host/echo", std::sync::Arc::new(WrongTypeHandler));
+    let imports =
+        HostImports::new().register("example:host/echo", std::sync::Arc::new(WrongTypeHandler));
 
     let mut linker: Linker<CounterState> = Linker::new(&engine);
     async_bridge::install_host_imports(&engine, &mut linker, &component, &imports)?;

@@ -33,7 +33,7 @@ use std::sync::Arc;
 use wasmos_runtime_api::{
     HostCall, HostCallContext, HostCallCtxImpl, HostImports, RuntimeError, RuntimeResult, Value,
 };
-use wasmtime::component::{types::ComponentItem, Component, Linker, Val};
+use wasmtime::component::{Component, Linker, Val, types::ComponentItem};
 
 use crate::error::instantiation;
 
@@ -122,18 +122,19 @@ pub fn install_stateless_host_call<S: Send + 'static>(
                         // consumer_state; see the v48 sibling for
                         // rationale.
                         let mut stub = StatelessNoResourceCtx::new(Some(
-                            store.data_mut() as &mut (dyn std::any::Any + Send),
+                            store.data_mut() as &mut (dyn std::any::Any + Send)
                         ));
                         let mut ctx = HostCallContext::new(&mut stub);
-                        let out = handler
-                            .call(&mut ctx, &method_name, args)
-                            .await
-                            .map_err(|e| {
-                                wasmtime::Error::msg(format!(
-                                    "host handler for {}.{} failed: {e}",
-                                    iface_name_owned, method_name
-                                ))
-                            })?;
+                        let out =
+                            handler
+                                .call(&mut ctx, &method_name, args)
+                                .await
+                                .map_err(|e| {
+                                    wasmtime::Error::msg(format!(
+                                        "host handler for {}.{} failed: {e}",
+                                        iface_name_owned, method_name
+                                    ))
+                                })?;
 
                         if out.len() != wt_results.len() {
                             return Err(wasmtime::Error::msg(format!(

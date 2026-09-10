@@ -58,7 +58,11 @@ pub async fn run<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     // Every check here inherently needs component-model. Adapters
     // without CM (WAMR core-only, browser subsets) short-circuit
     // with a single Skipped record per check.
-    if !runtime.metadata().capabilities().contains(&WASM_COMPONENT_MODEL) {
+    if !runtime
+        .metadata()
+        .capabilities()
+        .contains(&WASM_COMPONENT_MODEL)
+    {
         for name in CHECK_NAMES {
             report.record(
                 name,
@@ -101,8 +105,8 @@ fn fixture_wasm_path() -> Option<PathBuf> {
     // The fixture crate has its OWN [workspace] block (per
     // `runtime/fixtures/Cargo.toml`), so cargo puts its build output
     // under the crate's own `target/` — not the root workspace's.
-    let path = root
-        .join("runtime/fixtures/target/wasm32-wasip1/release/wasmos_runtime_fixture_add.wasm");
+    let path =
+        root.join("runtime/fixtures/target/wasm32-wasip1/release/wasmos_runtime_fixture_add.wasm");
     path.exists().then_some(path)
 }
 
@@ -149,7 +153,10 @@ async fn add_component_produced_by_cargo_component_returns_s32_sum<R: Runtime>(
 
     let compiled = match runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("wasmos-runtime-fixture-add".to_string()),
+            },
             CompileOptions::default(),
         )
         .await
@@ -205,9 +212,9 @@ async fn add_component_produced_by_cargo_component_returns_s32_sum<R: Runtime>(
                             "add(i32::MAX, 1) returned unexpected shape: {other:?}"
                         )),
                     },
-                    Err(e) => Outcome::Failed(format!(
-                        "second call_export (wrap-around) failed: {e}"
-                    )),
+                    Err(e) => {
+                        Outcome::Failed(format!("second call_export (wrap-around) failed: {e}"))
+                    }
                 }
             }
             [Value::S32(other)] => {
@@ -263,7 +270,10 @@ async fn sum_list_round_trips_a_list_of_s32_through_value_marshalling<R: Runtime
 
     let compiled = match runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("wasmos-runtime-fixture-add".to_string()),
+            },
             CompileOptions::default(),
         )
         .await
@@ -387,7 +397,10 @@ async fn divide_round_trips_result_ok_and_err_arms<R: Runtime>(
 
     let compiled = match runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("wasmos-runtime-fixture-add".to_string()),
+            },
             CompileOptions::default(),
         )
         .await
@@ -436,7 +449,9 @@ async fn divide_round_trips_result_ok_and_err_arms<R: Runtime>(
             [other] => Some(format!(
                 "divide(20, 4) returned {other:?}, expected Value::Result(Ok(Some(Value::S32(5))))"
             )),
-            other => Some(format!("divide(20, 4) returned {other:?} — unexpected shape")),
+            other => Some(format!(
+                "divide(20, 4) returned {other:?} — unexpected shape"
+            )),
         },
         Err(e) => Some(format!("call_export('divide', [20, 4]) failed: {e}")),
     };
@@ -470,7 +485,9 @@ async fn divide_round_trips_result_ok_and_err_arms<R: Runtime>(
             [other] => Outcome::Failed(format!(
                 "divide(7, 0) returned {other:?}, expected Value::Result(Err(Some(Value::String(\"...\"))))"
             )),
-            other => Outcome::Failed(format!("divide(7, 0) returned {other:?} — unexpected shape")),
+            other => Outcome::Failed(format!(
+                "divide(7, 0) returned {other:?} — unexpected shape"
+            )),
         },
         Err(e) => Outcome::Failed(format!("call_export('divide', [7, 0]) failed: {e}")),
     };
@@ -518,7 +535,10 @@ async fn find_round_trips_option_some_and_none_arms<R: Runtime>(
 
     let compiled = match runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("wasmos-runtime-fixture-add".to_string()),
+            },
             CompileOptions::default(),
         )
         .await
@@ -651,7 +671,10 @@ async fn translate_round_trips_a_two_field_record_both_directions<R: Runtime>(
 
     let compiled = match runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("wasmos-runtime-fixture-add".to_string()),
+            },
             CompileOptions::default(),
         )
         .await
@@ -700,7 +723,9 @@ async fn translate_round_trips_a_two_field_record_both_directions<R: Runtime>(
             )),
             other => Some(format!("translate returned {other:?} — unexpected shape")),
         },
-        Err(e) => Some(format!("call_export('translate', [(3,4), 10, 20]) failed: {e}")),
+        Err(e) => Some(format!(
+            "call_export('translate', [(3,4), 10, 20]) failed: {e}"
+        )),
     };
     if let Some(msg) = outcome_happy {
         report.record(
@@ -725,9 +750,7 @@ async fn translate_round_trips_a_two_field_record_both_directions<R: Runtime>(
         Ok(vals) => match vals.as_slice() {
             [Value::Record(fields)] => match check_point(fields, i32::MIN, i32::MAX) {
                 Ok(()) => Outcome::Passed,
-                Err(e) => Outcome::Failed(format!(
-                    "translate((i32::MAX, i32::MIN), 1, -1): {e}"
-                )),
+                Err(e) => Outcome::Failed(format!("translate((i32::MAX, i32::MIN), 1, -1): {e}")),
             },
             [other] => Outcome::Failed(format!(
                 "translate(…) returned {other:?}, expected Value::Record(…)"
@@ -748,11 +771,7 @@ async fn translate_round_trips_a_two_field_record_both_directions<R: Runtime>(
 /// the canonical-ABI marshal shape wasmtime produces; a
 /// permutation would signal a real regression in the adapter's
 /// Value round-trip.
-fn check_point(
-    fields: &[(String, Value)],
-    expected_x: i32,
-    expected_y: i32,
-) -> Result<(), String> {
+fn check_point(fields: &[(String, Value)], expected_x: i32, expected_y: i32) -> Result<(), String> {
     if fields.len() != 2 {
         return Err(format!("expected 2 fields, got {}", fields.len()));
     }
@@ -827,7 +846,10 @@ async fn area_round_trips_variant_arms_with_scalar_and_tuple_payloads<R: Runtime
 
     let compiled = match runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("wasmos-runtime-fixture-add".to_string()),
+            },
             CompileOptions::default(),
         )
         .await
@@ -989,7 +1011,10 @@ async fn describe_day_round_trips_enum_char_u8_and_bool_primitives<R: Runtime>(
 
     let compiled = match runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("wasmos-runtime-fixture-add".to_string()),
+            },
             CompileOptions::default(),
         )
         .await
@@ -1031,12 +1056,18 @@ async fn describe_day_round_trips_enum_char_u8_and_bool_primitives<R: Runtime>(
         match instance.call_export("describe-day", &[arg]).await {
             Ok(vals) => match vals.as_slice() {
                 [Value::Tuple(fields)] => match fields.as_slice() {
-                    [Value::U8(got_n), Value::Char(got_ini), Value::Bool(got_weekend)]
-                        if *got_n == n && *got_ini == ini && *got_weekend == weekend =>
-                    {
+                    [
+                        Value::U8(got_n),
+                        Value::Char(got_ini),
+                        Value::Bool(got_weekend),
+                    ] if *got_n == n && *got_ini == ini && *got_weekend == weekend => {
                         continue;
                     }
-                    [Value::U8(got_n), Value::Char(got_ini), Value::Bool(got_weekend)] => {
+                    [
+                        Value::U8(got_n),
+                        Value::Char(got_ini),
+                        Value::Bool(got_weekend),
+                    ] => {
                         report.record(
                             "cargo_component_fixture.describe_day_round_trips_enum_char_u8_and_bool_primitives",
                             Outcome::Failed(format!(
@@ -1141,7 +1172,10 @@ async fn mix_numeric_round_trips_remaining_integer_and_float_widths<R: Runtime>(
 
     let compiled = match runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("wasmos-runtime-fixture-add".to_string()),
+            },
             CompileOptions::default(),
         )
         .await
@@ -1221,9 +1255,7 @@ async fn mix_numeric_round_trips_remaining_integer_and_float_widths<R: Runtime>(
             [other] => Outcome::Failed(format!(
                 "mix-numeric returned {other:?}, expected Value::Tuple(_)"
             )),
-            other => {
-                Outcome::Failed(format!("mix-numeric returned {other:?} — unexpected shape"))
-            }
+            other => Outcome::Failed(format!("mix-numeric returned {other:?} — unexpected shape")),
         },
         Err(e) => Outcome::Failed(format!("call_export('mix-numeric', …) failed: {e}")),
     };
@@ -1296,7 +1328,10 @@ async fn counter_resource_round_trips_construct_call_and_consume<R: Runtime>(
 
     let compiled = match runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("wasmos-runtime-fixture-add".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("wasmos-runtime-fixture-add".to_string()),
+            },
             CompileOptions::default(),
         )
         .await
@@ -1333,7 +1368,12 @@ async fn counter_resource_round_trips_construct_call_and_consume<R: Runtime>(
         .await
     {
         Ok(vals) => match vals.as_slice() {
-            [Value::Resource { store_id, handle_id }] => (*store_id, *handle_id),
+            [
+                Value::Resource {
+                    store_id,
+                    handle_id,
+                },
+            ] => (*store_id, *handle_id),
             [other] => {
                 report.record(
                     "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
@@ -1354,7 +1394,9 @@ async fn counter_resource_round_trips_construct_call_and_consume<R: Runtime>(
         Err(e) => {
             report.record(
                 "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
-                Outcome::Failed(format!("call_export('counters#make-counter', 10) failed: {e}")),
+                Outcome::Failed(format!(
+                    "call_export('counters#make-counter', 10) failed: {e}"
+                )),
             );
             return;
         }
@@ -1367,7 +1409,12 @@ async fn counter_resource_round_trips_construct_call_and_consume<R: Runtime>(
         .await
     {
         Ok(vals) => match vals.as_slice() {
-            [Value::Resource { store_id, handle_id }] => {
+            [
+                Value::Resource {
+                    store_id,
+                    handle_id,
+                },
+            ] => {
                 if *store_id != first.0 {
                     report.record(
                         "cargo_component_fixture.counter_resource_round_trips_construct_call_and_consume",
@@ -1416,8 +1463,14 @@ async fn counter_resource_round_trips_construct_call_and_consume<R: Runtime>(
         .call_export(
             "counters#sum-counters",
             &[
-                Value::Resource { store_id: first.0, handle_id: first.1 },
-                Value::Resource { store_id: second.0, handle_id: second.1 },
+                Value::Resource {
+                    store_id: first.0,
+                    handle_id: first.1,
+                },
+                Value::Resource {
+                    store_id: second.0,
+                    handle_id: second.1,
+                },
             ],
         )
         .await
@@ -1459,8 +1512,14 @@ async fn counter_resource_round_trips_construct_call_and_consume<R: Runtime>(
         .call_export(
             "counters#sum-counters",
             &[
-                Value::Resource { store_id: first.0, handle_id: first.1 },
-                Value::Resource { store_id: second.0, handle_id: second.1 },
+                Value::Resource {
+                    store_id: first.0,
+                    handle_id: first.1,
+                },
+                Value::Resource {
+                    store_id: second.0,
+                    handle_id: second.1,
+                },
             ],
         )
         .await
@@ -1522,7 +1581,9 @@ struct EchoProviderHost {
 
 impl EchoProviderHost {
     fn new() -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(EchoBackendState::default()) })
+        Arc::new(Self {
+            state: Mutex::new(EchoBackendState::default()),
+        })
     }
 }
 
@@ -1576,7 +1637,9 @@ impl HostCall for EchoProviderHost {
                 match id {
                     Some(_) => {
                         // Echo backend: return payload verbatim.
-                        Ok(vec![Value::Result(Ok(Some(Box::new(Value::Bytes(payload)))))])
+                        Ok(vec![Value::Result(Ok(Some(Box::new(Value::Bytes(
+                            payload,
+                        )))))])
                     }
                     None => Ok(vec![Value::Result(Err(Some(Box::new(Value::String(
                         format!("no handle registered at rep={rep}"),
@@ -1629,7 +1692,10 @@ async fn drive_provider_round_trips_host_resource_via_hostimports<R: Runtime>(
 
     let component = match runtime
         .compile_component(
-            ComponentSource::Bytes { bytes, name: Some("drive-provider".to_string()) },
+            ComponentSource::Bytes {
+                bytes,
+                name: Some("drive-provider".to_string()),
+            },
             CompileOptions::default(),
         )
         .await
@@ -1644,8 +1710,7 @@ async fn drive_provider_round_trips_host_resource_via_hostimports<R: Runtime>(
         }
     };
 
-    let host_imports =
-        HostImports::new().register("provider", EchoProviderHost::new());
+    let host_imports = HostImports::new().register("provider", EchoProviderHost::new());
 
     let mut instance = match runtime
         .instantiate(
@@ -1686,12 +1751,12 @@ async fn drive_provider_round_trips_host_resource_via_hostimports<R: Runtime>(
                     "drive-provider returned non-bytes Ok payload: {other:?}"
                 )),
             },
-            [Value::Result(Err(Some(err)))] => Outcome::Failed(format!(
-                "drive-provider returned Err: {err:?}"
-            )),
-            [Value::Result(Ok(None))] => {
-                Outcome::Failed("drive-provider returned Ok(None); expected Ok(Some(bytes))".to_string())
+            [Value::Result(Err(Some(err)))] => {
+                Outcome::Failed(format!("drive-provider returned Err: {err:?}"))
             }
+            [Value::Result(Ok(None))] => Outcome::Failed(
+                "drive-provider returned Ok(None); expected Ok(Some(bytes))".to_string(),
+            ),
             [Value::Result(Err(None))] => {
                 Outcome::Failed("drive-provider returned Err(None)".to_string())
             }

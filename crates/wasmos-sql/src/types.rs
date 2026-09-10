@@ -27,9 +27,7 @@ pub enum Engine {
 /// analytical namespaces means growing the DuckDb arm rather than
 /// changing the routing model.
 pub fn engine_for_schema(schema_name: &str) -> Engine {
-    if schema_name.starts_with("wasmos_history")
-        || schema_name.starts_with("telemetry")
-    {
+    if schema_name.starts_with("wasmos_history") || schema_name.starts_with("telemetry") {
         Engine::DuckDb
     } else {
         Engine::Sqlite

@@ -59,7 +59,9 @@ pub struct BootstrapHost {
 impl BootstrapHost {
     /// Construct an empty bootstrap host — no artifacts, no args.
     /// Extend via [`Self::with_artifact`] + [`Self::with_args`].
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// Register one artifact. Overwrites any prior entry with the
     /// same `name` — same "last registration wins" convention as
@@ -111,10 +113,10 @@ impl HostCall for BootstrapHost {
                     .iter()
                     .map(|(name, a)| {
                         Value::Record(vec![
-                            ("name".into(),   Value::String(name.clone())),
-                            ("role".into(),   Value::String(a.role.clone())),
+                            ("name".into(), Value::String(name.clone())),
+                            ("role".into(), Value::String(a.role.clone())),
                             ("digest".into(), Value::String(a.digest.clone())),
-                            ("size".into(),   Value::U64(a.bytes.len() as u64)),
+                            ("size".into(), Value::U64(a.bytes.len() as u64)),
                         ])
                     })
                     .collect();
@@ -123,15 +125,17 @@ impl HostCall for BootstrapHost {
             "get-artifact" => {
                 let name = match args.as_slice() {
                     [Value::String(s)] => s.clone(),
-                    other => return Err(RuntimeError::msg(format!(
-                        "get-artifact: expected [String], got {other:?}"
-                    ))),
+                    other => {
+                        return Err(RuntimeError::msg(format!(
+                            "get-artifact: expected [String], got {other:?}"
+                        )));
+                    }
                 };
                 let result = match self.artifacts.get(&name) {
                     Some(a) => Ok(Some(Box::new(Value::Bytes(a.bytes.clone())))),
-                    None => Err(Some(Box::new(Value::String(
-                        format!("no artifact named {name:?}"),
-                    )))),
+                    None => Err(Some(Box::new(Value::String(format!(
+                        "no artifact named {name:?}"
+                    ))))),
                 };
                 Ok(vec![Value::Result(result)])
             }
@@ -142,12 +146,7 @@ impl HostCall for BootstrapHost {
                         args.len()
                     )));
                 }
-                let list = self
-                    .args
-                    .iter()
-                    .cloned()
-                    .map(Value::String)
-                    .collect();
+                let list = self.args.iter().cloned().map(Value::String).collect();
                 Ok(vec![Value::List(list)])
             }
             other => Err(RuntimeError::msg(format!(

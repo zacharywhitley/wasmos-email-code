@@ -8,18 +8,13 @@
 //! quality on shape mismatch.
 
 use wasmos_runtime_api::{
-    typed_method_handler, HostCallBuilder, HostCallContext, HostCallCtxImpl,
-    RuntimeError, RuntimeResult, Value,
+    HostCallBuilder, HostCallContext, HostCallCtxImpl, RuntimeError, RuntimeResult, Value,
+    typed_method_handler,
 };
 
 struct StubCtx;
 impl HostCallCtxImpl for StubCtx {
-    fn new_host_resource(
-        &mut self,
-        _iface: &str,
-        _res: &str,
-        _rep: u32,
-    ) -> RuntimeResult<Value> {
+    fn new_host_resource(&mut self, _iface: &str, _res: &str, _rep: u32) -> RuntimeResult<Value> {
         Err(RuntimeError::msg("stub ctx: no resource allocation"))
     }
     fn resource_rep(&mut self, _value: &Value) -> RuntimeResult<u32> {
@@ -34,15 +29,16 @@ async fn async_method_typed_scalar_dispatches_end_to_end() {
     let hc = HostCallBuilder::new()
         .method_typed(
             "double",
-            typed_method_handler!(|_ctx, n: i32| -> i32 {
-                Ok(n * 2)
-            }),
+            typed_method_handler!(|_ctx, n: i32| -> i32 { Ok(n * 2) }),
         )
         .build();
 
     let mut stub = StubCtx;
     let mut ctx = HostCallContext::new(&mut stub);
-    let out = hc.call(&mut ctx, "double", vec![Value::S32(21)]).await.unwrap();
+    let out = hc
+        .call(&mut ctx, "double", vec![Value::S32(21)])
+        .await
+        .unwrap();
     assert_eq!(out, vec![Value::S32(42)]);
 }
 
@@ -73,7 +69,11 @@ async fn async_method_typed_returns_option_string() {
         .method_typed(
             "maybe_greet",
             typed_method_handler!(|_ctx, name: String| -> Option<String> {
-                Ok(if name.is_empty() { None } else { Some(format!("hi, {name}")) })
+                Ok(if name.is_empty() {
+                    None
+                } else {
+                    Some(format!("hi, {name}"))
+                })
             }),
         )
         .build();
@@ -87,7 +87,9 @@ async fn async_method_typed_returns_option_string() {
         .unwrap();
     assert_eq!(
         some,
-        vec![Value::Option(Some(Box::new(Value::String("hi, zw".into()))))]
+        vec![Value::Option(Some(Box::new(Value::String(
+            "hi, zw".into()
+        ))))]
     );
 
     let none = hc
@@ -141,7 +143,10 @@ async fn async_method_typed_shape_mismatch_error() {
 
     let mut stub = StubCtx;
     let mut ctx = HostCallContext::new(&mut stub);
-    let err = hc.call(&mut ctx, "add", vec![Value::S32(1)]).await.unwrap_err();
+    let err = hc
+        .call(&mut ctx, "add", vec![Value::S32(1)])
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("expected 2 values"), "err: {err}");
 }
 
@@ -189,5 +194,8 @@ async fn async_unknown_method_lists_all_registrations() {
     let msg = err.to_string();
     assert!(msg.contains("missing"), "err: {msg}");
     assert!(msg.contains("known"), "err should list 'known'; got: {msg}");
-    assert!(msg.contains("typed_known"), "err should list 'typed_known'; got: {msg}");
+    assert!(
+        msg.contains("typed_known"),
+        "err should list 'typed_known'; got: {msg}"
+    );
 }

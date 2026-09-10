@@ -39,7 +39,9 @@
 // pattern (see wasmos-init, wasmos-chronos allowlist entries).
 #![allow(unsafe_code)]
 
+pub mod async_bridge;
 mod compiled;
+pub mod core_import_bridge;
 mod core_import_ctx;
 mod error;
 mod host_imports;
@@ -49,8 +51,6 @@ mod instance;
 mod preemption;
 mod runtime;
 mod shared_memory;
-pub mod async_bridge;
-pub mod core_import_bridge;
 pub mod sync_bridge;
 pub mod sync_bridge_resource;
 pub mod sync_export_bridge;
@@ -69,4 +69,5 @@ pub const WASMTIME_VERSION: &str = "48.0.1";
 /// The adapter crate identity string, used for
 /// [`wasmos_runtime_api::RuntimeMetadata::adapter`]. Includes the
 /// version so bug reports carry both.
-pub const ADAPTER_IDENTITY: &str = concat!("wasmos-runtime-wasmtime-v48 ", env!("CARGO_PKG_VERSION"));
+pub const ADAPTER_IDENTITY: &str =
+    concat!("wasmos-runtime-wasmtime-v48 ", env!("CARGO_PKG_VERSION"));

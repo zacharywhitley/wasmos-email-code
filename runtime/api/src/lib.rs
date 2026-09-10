@@ -59,8 +59,8 @@ pub mod runtime;
 pub mod shared_memory;
 pub mod shared_memory_imports;
 pub mod value;
-pub mod wit_enum;
 pub mod wasi;
+pub mod wit_enum;
 
 // Flat re-exports for the ergonomic surface consumers use most.
 pub use capability::{CapabilityId, RuntimeCapabilities};
@@ -74,10 +74,10 @@ pub use core_imports::{
 pub use epoch::{EpochCallback, EpochDecision};
 pub use error::{CapabilityError, RuntimeError, RuntimeResult};
 pub use host_imports::{
-    AsyncTypedMethodEntry, HostCall, HostCallBuilder, HostCallContext, HostCallCtxImpl, HostImports,
-    MethodFuture, MethodHandler, SyncHostCall, SyncHostCallAdapter, SyncHostCallBuilder,
-    SyncMethodHandler, SyncTypedMethodEntry, SyncTypedMethodHandler, TypedHostArgs, TypedHostRet,
-    TypedMethodFuture, TypedMethodHandler,
+    AsyncTypedMethodEntry, HostCall, HostCallBuilder, HostCallContext, HostCallCtxImpl,
+    HostImports, MethodFuture, MethodHandler, SyncHostCall, SyncHostCallAdapter,
+    SyncHostCallBuilder, SyncMethodHandler, SyncTypedMethodEntry, SyncTypedMethodHandler,
+    TypedHostArgs, TypedHostRet, TypedMethodFuture, TypedMethodHandler,
 };
 pub use http::{
     HttpAllowlist, HttpAllowlistScheme, HttpHost, HttpRequest, HttpResponse, SocketAddrSpec,
@@ -85,8 +85,7 @@ pub use http::{
 };
 pub use metadata::{RuntimeApiVersion, RuntimeChannel, RuntimeMetadata};
 pub use preemption::{
-    BoxedPreemptionHandler, PreemptionHandler, PreemptionOutcome, PreemptionSlot,
-    YieldDecision,
+    BoxedPreemptionHandler, PreemptionHandler, PreemptionOutcome, PreemptionSlot, YieldDecision,
 };
 pub use resource::{HostResourceType, Resource, ResourceAny, ResourceTable};
 pub use runtime::{
@@ -114,7 +113,7 @@ pub use bytes::Bytes;
 // proc-macro crate is a cargo-mechanics detail, not a namespace
 // consumers should feel.
 pub use wasmos_runtime_api_macros::{
-    host_iface, HostResourceType, WitEnum, WitFlags, WitRecord, WitVariant,
+    HostResourceType, WitEnum, WitFlags, WitRecord, WitVariant, host_iface,
 };
 
 /// The runtime API version this crate implements. Applications declare

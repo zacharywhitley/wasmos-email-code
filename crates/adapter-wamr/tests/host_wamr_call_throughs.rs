@@ -48,8 +48,7 @@ fn adapter_wamr_path() -> PathBuf {
     let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     root.pop(); // crates/
     root.pop(); // workspace root
-    let wasm_release =
-        root.join("target/wasm32-unknown-unknown/wasm-release/adapter_wamr.wasm");
+    let wasm_release = root.join("target/wasm32-unknown-unknown/wasm-release/adapter_wamr.wasm");
     if wasm_release.exists() {
         return wasm_release;
     }

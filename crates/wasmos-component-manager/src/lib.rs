@@ -132,14 +132,13 @@ use wasmos_sql_types::procedures::ProcedureProvider;
 use wasmos_sql_types::projections::ProjectionProvider;
 
 pub use loader::{
-    instantiate_component, instantiate_component_async,
-    instantiate_component_scoped, instantiate_component_scoped_with_grants,
-    InstantiateResult, LaneDispatcher, LinkerBuilder, NullLaneDispatcher,
-    NullLinkerBuilder, RequestedCap, WasmCmInstance,
+    instantiate_component, instantiate_component_async, instantiate_component_scoped,
+    instantiate_component_scoped_with_grants, InstantiateResult, LaneDispatcher, LinkerBuilder,
+    NullLaneDispatcher, NullLinkerBuilder, RequestedCap, WasmCmInstance,
 };
 pub use projections::{
-    ComponentManagerProjections, RELATION_COMPONENTS, RELATION_INSTANCES,
-    SCHEMA_COMPONENTS, SCHEMA_INSTANCES,
+    ComponentManagerProjections, RELATION_COMPONENTS, RELATION_INSTANCES, SCHEMA_COMPONENTS,
+    SCHEMA_INSTANCES,
 };
 pub use provider::{ComponentManager, Config, EngineInitError};
 pub use registry::{CmStoreState, ComponentRecord, InstanceRecord, LaneHint};
@@ -160,9 +159,7 @@ pub use registry::{CmStoreState, ComponentRecord, InstanceRecord, LaneHint};
 /// helper as an unparameterised `ComponentManager` (`S = ()`) —
 /// the trait-object erasure hides `S`.
 #[must_use]
-pub fn install<S: Send + 'static>(
-    manager: Arc<ComponentManager<S>>,
-) -> Arc<dyn ProcedureProvider> {
+pub fn install<S: Send + 'static>(manager: Arc<ComponentManager<S>>) -> Arc<dyn ProcedureProvider> {
     manager
 }
 

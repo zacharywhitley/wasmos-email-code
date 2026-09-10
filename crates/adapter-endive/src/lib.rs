@@ -65,8 +65,8 @@ mod component {
     }
 
     use bindings::exports::wasmos::runtime::websocket::{
-        Connection as ExportedWsConnection, Frame as ExportedWsFrame,
-        Guest as WebsocketGuest, GuestConnection as WsGuestConnection,
+        Connection as ExportedWsConnection, Frame as ExportedWsFrame, Guest as WebsocketGuest,
+        GuestConnection as WsGuestConnection,
     };
     // wasmos:host/websocket — Layer-1 uniform WebSocket primitive per
     // ADR-0007. The JVM/Endive host provides the native side via
@@ -180,5 +180,4 @@ mod component {
     ];
 
     bindings::export!(Component with_types_in bindings);
-
 } // mod component

@@ -284,10 +284,8 @@ mod tests {
 
     fn load_cases() -> Vec<Case> {
         let path = conformance_path();
-        let bytes = std::fs::read(&path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        serde_json::from_slice(&bytes)
-            .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
     }
 
     fn parse_public_key(hex: &str) -> VerifyingKey {

@@ -9,9 +9,9 @@ use wasmos_capability::ProviderRegistry;
 use wasmos_graph::ResolvedGraph;
 use wasmos_machine::MachineGraph;
 
-use crate::{CmProviderSummary, InitError, InitErrorCause, InitState};
 #[cfg(feature = "cm-selector")]
 use crate::CmProviderInfo;
+use crate::{CmProviderSummary, InitError, InitErrorCause, InitState};
 
 /// Phase-9 handoff outcome, published on
 /// [`crate::BootResult::handoff_report`] when the `handoff` feature is
@@ -75,12 +75,8 @@ where
     let ctx_graphs = stub_graphs_from_resolved(resolved);
     let ctx_log = log.clone();
 
-    let base_context = wasmos_handoff::HandoffContext::new(
-        ctx_machine,
-        ctx_providers,
-        ctx_graphs,
-        ctx_log,
-    );
+    let base_context =
+        wasmos_handoff::HandoffContext::new(ctx_machine, ctx_providers, ctx_graphs, ctx_log);
 
     #[cfg(feature = "cm-selector")]
     let cm_summary_for_report: Option<CmProviderSummary> =
@@ -122,10 +118,7 @@ where
             })
         }
         Err(err) => {
-            log.error(
-                "handoff",
-                alloc::format!("handoff failed: {err}").as_str(),
-            );
+            log.error("handoff", alloc::format!("handoff failed: {err}").as_str());
             Err(map_handoff_error(err))
         }
     }

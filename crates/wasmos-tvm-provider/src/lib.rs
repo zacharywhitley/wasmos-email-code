@@ -252,9 +252,8 @@ pub fn tvm_memory_provider_persistent() -> Provider {
     // builder. Kept as a Vec so the builder's ownership shape stays
     // trivial; the merge is O(base + extra) at construction and does
     // not recur on the hot path.
-    let mut all_requires: Vec<&str> = Vec::with_capacity(
-        TVM_BASE_REQUIRES.len() + TVM_SPILL_EXTRA_REQUIRES.len(),
-    );
+    let mut all_requires: Vec<&str> =
+        Vec::with_capacity(TVM_BASE_REQUIRES.len() + TVM_SPILL_EXTRA_REQUIRES.len());
     all_requires.extend_from_slice(TVM_BASE_REQUIRES);
     all_requires.extend_from_slice(TVM_SPILL_EXTRA_REQUIRES);
 
@@ -318,8 +317,7 @@ pub fn tvm_spill_provider() -> Provider {
 
     let mut p = Provider::new(id, cap, ProviderProvenance::WasmosService)
         .with_trust(
-            ProviderTrust::only(TrustProperty::SoftwareBacked)
-                .with(TrustProperty::Persistent),
+            ProviderTrust::only(TrustProperty::SoftwareBacked).with(TrustProperty::Persistent),
         )
         .with_version(TVM_VERSION)
         .with_configuration(CONFIG_VARIANT, "wasmtime-host");
@@ -468,7 +466,10 @@ mod tests {
             assert!(requires.contains(base), "missing base requirement {base}");
         }
         for extra in TVM_SPILL_EXTRA_REQUIRES {
-            assert!(requires.contains(extra), "missing spill requirement {extra}");
+            assert!(
+                requires.contains(extra),
+                "missing spill requirement {extra}"
+            );
         }
     }
 
@@ -532,7 +533,11 @@ mod tests {
             // other, never both, never neither.
             let pers = p.trust.contains(TrustProperty::Persistent);
             let eph = p.trust.contains(TrustProperty::Ephemeral);
-            assert!(pers ^ eph, "provider {} trust must be Persistent XOR Ephemeral", p.id);
+            assert!(
+                pers ^ eph,
+                "provider {} trust must be Persistent XOR Ephemeral",
+                p.id
+            );
         }
     }
 
@@ -557,8 +562,14 @@ mod tests {
 
     #[test]
     fn factories_are_deterministic() {
-        assert_eq!(tvm_memory_provider_persistent(), tvm_memory_provider_persistent());
-        assert_eq!(tvm_memory_provider_ephemeral(), tvm_memory_provider_ephemeral());
+        assert_eq!(
+            tvm_memory_provider_persistent(),
+            tvm_memory_provider_persistent()
+        );
+        assert_eq!(
+            tvm_memory_provider_ephemeral(),
+            tvm_memory_provider_ephemeral()
+        );
         assert_eq!(tvm_pin_provider(), tvm_pin_provider());
         assert_eq!(tvm_spill_provider(), tvm_spill_provider());
     }

@@ -14,8 +14,8 @@ use wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
 /// The wasmtime edge adapter satisfies every conformance check.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn edge_passes_the_conformance_suite() {
-    let runtime = WasmtimeEdgeRuntime::new(RuntimeConfig::default())
-        .expect("construct default edge runtime");
+    let runtime =
+        WasmtimeEdgeRuntime::new(RuntimeConfig::default()).expect("construct default edge runtime");
     let report = run_conformance(&runtime).await;
 
     // Print the report so a failure surfaces the specific
@@ -53,8 +53,16 @@ async fn edge_conformance_report_carries_adapter_identity() {
         WasmtimeEdgeRuntime::new(RuntimeConfig::default()).expect("construct default edge runtime");
     let report = run_conformance(&runtime).await;
 
-    assert!(report.runtime.adapter.starts_with("wasmos-runtime-wasmtime-edge "));
+    assert!(
+        report
+            .runtime
+            .adapter
+            .starts_with("wasmos-runtime-wasmtime-edge ")
+    );
     assert_eq!(&*report.runtime.implementation, "wasmtime");
     assert_eq!(&*report.runtime.implementation_version, "48.0.1");
-    assert_eq!(report.runtime.channel, wasmos_runtime_api::RuntimeChannel::Edge);
+    assert_eq!(
+        report.runtime.channel,
+        wasmos_runtime_api::RuntimeChannel::Edge
+    );
 }

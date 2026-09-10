@@ -72,10 +72,7 @@ impl SqliteGrantStore {
             if !parent.as_os_str().is_empty() && !parent.exists() {
                 return Err(StoreError::Io(std::io::Error::new(
                     std::io::ErrorKind::NotFound,
-                    format!(
-                        "parent directory does not exist: {}",
-                        parent.display()
-                    ),
+                    format!("parent directory does not exist: {}", parent.display()),
                 )));
             }
         }
@@ -198,11 +195,11 @@ impl GrantStore for SqliteGrantStore {
             params_dyn.push(Box::new(cap.to_string()));
         }
         if let Some(principal) = filter.principal {
-            let (kind, id) = principal
-                .split_once(':')
-                .ok_or_else(|| StoreError::InvalidFilter(
-                    format!("principal filter must be 'kind:id', got {principal:?}"),
-                ))?;
+            let (kind, id) = principal.split_once(':').ok_or_else(|| {
+                StoreError::InvalidFilter(format!(
+                    "principal filter must be 'kind:id', got {principal:?}"
+                ))
+            })?;
             let blob = serde_json::to_string(&crate::principal::Principal {
                 kind: parse_principal_kind(kind)?,
                 id: id.to_string(),
@@ -217,8 +214,7 @@ impl GrantStore for SqliteGrantStore {
         }
         sql.push_str(" ORDER BY granted_at ASC, id ASC");
         let mut stmt = conn.prepare(&sql)?;
-        let refs: Vec<&dyn rusqlite::ToSql> =
-            params_dyn.iter().map(|b| b.as_ref()).collect();
+        let refs: Vec<&dyn rusqlite::ToSql> = params_dyn.iter().map(|b| b.as_ref()).collect();
         let rows = stmt
             .query_map(refs.as_slice(), row_to_grant)?
             .collect::<Result<Vec<_>, _>>()?;

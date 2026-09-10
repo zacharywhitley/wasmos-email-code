@@ -46,9 +46,7 @@
 use std::path::PathBuf;
 
 use wasmos_machine::{BootstrapCapabilities, WasmFeature};
-use wasmos_runtime_provider::{
-    AdoptOnlyRuntimeProvider, RuntimeProvider, RuntimeSnapshot,
-};
+use wasmos_runtime_provider::{AdoptOnlyRuntimeProvider, RuntimeProvider, RuntimeSnapshot};
 
 /// Default CAS cache directory on Nanos. Overridable via
 /// `WASMOS_CACHE_DIR`.
@@ -111,7 +109,8 @@ pub fn nanos_runtime_provider() -> Box<dyn RuntimeProvider> {
 pub fn placeholder_snapshot() -> RuntimeSnapshot {
     let mut caps = BootstrapCapabilities::empty();
     caps.core_wasm_features.push(WasmFeature::CoreWasm);
-    caps.core_wasm_features.push(WasmFeature::NativeComponentModel);
+    caps.core_wasm_features
+        .push(WasmFeature::NativeComponentModel);
     RuntimeSnapshot::new(INTENDED_RUNTIME, caps).with_version(INTENDED_RUNTIME_VERSION)
 }
 
@@ -134,6 +133,9 @@ mod tests {
         assert_eq!(p.name(), INTENDED_RUNTIME);
         let snap = p.inspect().expect("inspect must succeed on either variant");
         assert_eq!(snap.runtime_name, INTENDED_RUNTIME);
-        assert_eq!(snap.runtime_version.as_deref(), Some(INTENDED_RUNTIME_VERSION));
+        assert_eq!(
+            snap.runtime_version.as_deref(),
+            Some(INTENDED_RUNTIME_VERSION)
+        );
     }
 }

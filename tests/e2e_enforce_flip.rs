@@ -63,8 +63,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use uuid::Uuid;
 use wasmos_capability_authority::{
-    install, CapabilityAuthority, CapabilityId, GenesisPolicy, Grant, GrantStore,
-    Principal, PrincipalKind, SqliteGrantStore,
+    install, CapabilityAuthority, CapabilityId, GenesisPolicy, Grant, GrantStore, Principal,
+    PrincipalKind, SqliteGrantStore,
 };
 use wasmos_runtime::bootstrap::{init, System, SystemState};
 use wasmos_runtime::sql::{SqlError, SqlService};
@@ -124,8 +124,7 @@ impl EnvGuard {
     }
 
     fn set_genesis(&self, grants: &[Grant]) {
-        let json =
-            serde_json::to_string(grants).expect("grants serialize to JSON");
+        let json = serde_json::to_string(grants).expect("grants serialize to JSON");
         unsafe {
             std::env::set_var(GENESIS_ENV, json);
         }
@@ -165,10 +164,7 @@ fn make_grant(principal: Principal, capability: &str) -> Grant {
         capability: CapabilityId::new(capability).expect("well-formed cap"),
         constraints: Vec::new(),
         expires_at: None,
-        granted_by: Principal::new(
-            PrincipalKind::Boot,
-            "configuration://e2e-enforce-flip-test",
-        ),
+        granted_by: Principal::new(PrincipalKind::Boot, "configuration://e2e-enforce-flip-test"),
         granted_at: 0,
         revoked_at: None,
         provenance: Some("e2e-enforce-flip-test".into()),
@@ -212,7 +208,9 @@ fn operator_grants(principal: Principal) -> Vec<Grant> {
 async fn boot_with_grants(guard: &EnvGuard, grants: &[Grant]) -> System {
     guard.set_genesis(grants);
     guard.set_enforce_on();
-    init().await.expect("init must succeed under enforce=true with genesis grants")
+    init()
+        .await
+        .expect("init must succeed under enforce=true with genesis grants")
 }
 
 // ---------------------------------------------------------------------
@@ -301,13 +299,10 @@ async fn scheduler_list_call_succeeds_with_scheduler_read_grant() {
     let grants = operator_grants(runtime_service_principal());
     let system = boot_with_grants(&guard, &grants).await;
 
-    let out = system
-        .sql()
-        .execute("CALL wasmos.scheduler.list()")
-        .expect(
-            "scheduler.list must permit under enforce=true with \
+    let out = system.sql().execute("CALL wasmos.scheduler.list()").expect(
+        "scheduler.list must permit under enforce=true with \
              wasmos:scheduler/read grant",
-        );
+    );
     assert!(
         out.rows.is_empty(),
         "fresh boot has zero scheduler jobs; got {} rows",
@@ -426,12 +421,10 @@ fn capabilities_check_returns_unauthorized_without_read_grant() {
     // fresh CapabilityAuthority with GenesisPolicy::None, install()
     // for the CALL surface, attach + enforce=true — just without
     // the sibling providers we don't need for this one CALL.
-    let store: std::sync::Arc<dyn GrantStore> = std::sync::Arc::new(
-        SqliteGrantStore::open_in_memory().expect("open store"),
-    );
+    let store: std::sync::Arc<dyn GrantStore> =
+        std::sync::Arc::new(SqliteGrantStore::open_in_memory().expect("open store"));
     let authority = std::sync::Arc::new(
-        CapabilityAuthority::open(store, GenesisPolicy::None)
-            .expect("open authority"),
+        CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"),
     );
     let mut svc = SqlService::new().expect("open SqlService");
     svc.register_procedure_provider(install(authority.clone()));

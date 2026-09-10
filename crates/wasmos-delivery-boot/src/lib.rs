@@ -180,10 +180,7 @@ impl ManifestFetcher for HttpManifestFetcher {
 /// - snapshot-store open failure
 /// - signature verify failure (when trust is configured)
 /// - digest walk / resolve failure
-pub fn run_boot(
-    config: &BootConfig,
-    fetcher: &dyn ManifestFetcher,
-) -> Result<BootSummary, String> {
+pub fn run_boot(config: &BootConfig, fetcher: &dyn ManifestFetcher) -> Result<BootSummary, String> {
     // ---- 1. fetch manifest ---------------------------------------------
     let manifest_bytes = fetcher
         .fetch_manifest(&config.manifest_url)
@@ -198,7 +195,9 @@ pub fn run_boot(
         .transpose()?;
     let snapshot_key = SnapshotKey::from_manifest_bytes(&manifest_bytes);
     let cached = if let Some(store) = &snapshot_store {
-        store.get(&snapshot_key).map_err(|e| format!("snapshot get: {e}"))?
+        store
+            .get(&snapshot_key)
+            .map_err(|e| format!("snapshot get: {e}"))?
     } else {
         None
     };
@@ -231,14 +230,17 @@ pub fn run_boot(
                     .put(&snapshot_key, &snap)
                     .map_err(|e| format!("snapshot put: {e}"))?;
             }
-            let outcome = if snapshot_store.is_some() { "miss" } else { "disabled" };
+            let outcome = if snapshot_store.is_some() {
+                "miss"
+            } else {
+                "disabled"
+            };
             (verified, digests, outcome)
         };
 
     // ---- 4. resolve digest closure -------------------------------------
     let source = build_source(config.cache_dir.as_ref(), &config.cas_origin)?;
-    let resolved =
-        resolve_manifest(&manifest, &*source).map_err(|e| format!("resolve: {e}"))?;
+    let resolved = resolve_manifest(&manifest, &*source).map_err(|e| format!("resolve: {e}"))?;
     let digest_count = digests.len().max(resolved.len());
     let total_bytes: usize = resolved.values().map(Vec::len).sum();
 
@@ -263,8 +265,7 @@ pub fn run_boot(
 pub fn build_trust_root(pairs: &[(String, [u8; 32])]) -> Result<TrustRoot, String> {
     let mut trust = TrustRoot::new();
     for (kid, key_bytes) in pairs {
-        let key = VerifyingKey::from_bytes(key_bytes)
-            .map_err(|e| format!("kid `{kid}`: {e}"))?;
+        let key = VerifyingKey::from_bytes(key_bytes).map_err(|e| format!("kid `{kid}`: {e}"))?;
         trust.insert(kid.clone(), key);
     }
     Ok(trust)
@@ -283,13 +284,11 @@ fn verify_or_policy(
             return Ok(None);
         }
         return Err(
-            "signature required but no trust key was configured (or pass allow-unsigned)"
-                .into(),
+            "signature required but no trust key was configured (or pass allow-unsigned)".into(),
         );
     }
 
-    let sig_url = signature_url
-        .map_or_else(|| format!("{manifest_url}.sig"), str::to_string);
+    let sig_url = signature_url.map_or_else(|| format!("{manifest_url}.sig"), str::to_string);
     let sig_bytes = match fetcher.fetch_signature(&sig_url) {
         Ok(b) => b,
         Err(e) if allow_unsigned => {

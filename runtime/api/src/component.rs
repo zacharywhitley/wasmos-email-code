@@ -83,9 +83,9 @@ impl ComponentSource {
     /// `"<unnamed>"` when unset.
     pub fn name(&self) -> &str {
         match self {
-            Self::Bytes { name, .. }
-            | Self::Path { name, .. }
-            | Self::Precompiled { name, .. } => name.as_deref().unwrap_or("<unnamed>"),
+            Self::Bytes { name, .. } | Self::Path { name, .. } | Self::Precompiled { name, .. } => {
+                name.as_deref().unwrap_or("<unnamed>")
+            }
         }
     }
 }
@@ -142,7 +142,9 @@ impl CompiledComponent {
 
 impl std::fmt::Debug for CompiledComponent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CompiledComponent").field("name", &self.name()).finish_non_exhaustive()
+        f.debug_struct("CompiledComponent")
+            .field("name", &self.name())
+            .finish_non_exhaustive()
     }
 }
 
@@ -222,7 +224,9 @@ impl CompiledModule {
 
 impl std::fmt::Debug for CompiledModule {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CompiledModule").field("name", &self.name()).finish_non_exhaustive()
+        f.debug_struct("CompiledModule")
+            .field("name", &self.name())
+            .finish_non_exhaustive()
     }
 }
 

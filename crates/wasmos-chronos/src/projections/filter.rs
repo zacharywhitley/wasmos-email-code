@@ -26,9 +26,7 @@ use crate::types::{AttemptOutcome, ExecutionState, JobState, OccurrenceState};
 /// cases the value is returned as an owned `String` — callers that
 /// need a typed value (e.g. `u64` for `revision`) parse it themselves.
 /// Malformed input yields [`ProjectionError::UnsupportedFilter`].
-pub(super) fn parse_filter_clauses(
-    filter: &str,
-) -> Result<Vec<(String, String)>, ProjectionError> {
+pub(super) fn parse_filter_clauses(filter: &str) -> Result<Vec<(String, String)>, ProjectionError> {
     let bytes = filter.as_bytes();
     let mut pos = 0usize;
     let mut clauses = Vec::new();
@@ -190,7 +188,6 @@ pub(super) fn parse_attempt_outcome(s: &str) -> Result<AttemptOutcome, Projectio
 }
 
 pub(super) fn parse_uuid(s: &str) -> Result<Uuid, ProjectionError> {
-    Uuid::parse_str(s).map_err(|e| {
-        ProjectionError::UnsupportedFilter(format!("invalid UUID '{s}': {e}"))
-    })
+    Uuid::parse_str(s)
+        .map_err(|e| ProjectionError::UnsupportedFilter(format!("invalid UUID '{s}': {e}")))
 }

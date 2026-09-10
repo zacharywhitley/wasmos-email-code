@@ -122,9 +122,9 @@ impl WasmtimeConsumers {
                     .deps
                     .iter()
                     .filter(|d| {
-                        d.dep_kinds
-                            .iter()
-                            .any(|k| matches!(k.kind, DependencyKind::Normal | DependencyKind::Build))
+                        d.dep_kinds.iter().any(|k| {
+                            matches!(k.kind, DependencyKind::Normal | DependencyKind::Build)
+                        })
                     })
                     .map(|d| &d.pkg)
                     .collect();
@@ -180,12 +180,19 @@ fn shortest_path_to_wasmtime(
     let mut queue: std::collections::VecDeque<(PackageId, Vec<String>, usize)> =
         std::collections::VecDeque::new();
     let mut seen: BTreeSet<PackageId> = BTreeSet::new();
-    let start_name = package_by_id.get(start).map(|p| p.name.to_string()).unwrap_or_default();
+    let start_name = package_by_id
+        .get(start)
+        .map(|p| p.name.to_string())
+        .unwrap_or_default();
     queue.push_back((start.clone(), vec![start_name], 0));
     seen.insert(start.clone());
 
     while let Some((node, path, distance)) = queue.pop_front() {
-        let edges = if distance == 0 { all_deps_by_id } else { prod_deps_by_id };
+        let edges = if distance == 0 {
+            all_deps_by_id
+        } else {
+            prod_deps_by_id
+        };
         if let Some(deps) = edges.get(&node) {
             for dep in deps {
                 if !seen.insert((*dep).clone()) {
@@ -284,6 +291,13 @@ pub fn enforce(metadata: &Metadata) -> Result<(), Violation> {
         .map(|e| e.to_string())
         .collect();
 
-    let violation = Violation { unexpected, obsolete_exceptions };
-    if violation.is_clean() { Ok(()) } else { Err(violation) }
+    let violation = Violation {
+        unexpected,
+        obsolete_exceptions,
+    };
+    if violation.is_clean() {
+        Ok(())
+    } else {
+        Err(violation)
+    }
 }

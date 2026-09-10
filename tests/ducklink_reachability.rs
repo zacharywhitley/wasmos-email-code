@@ -19,9 +19,7 @@
 
 // Prove the crate's public API surface is reachable — these
 // imports would fail at compile time if the dep wasn't wired.
-use ducklink_runtime::{
-    CONTRACT_MAJOR, CONTRACT_MINOR, CONTRACT_VERSION,
-};
+use ducklink_runtime::{CONTRACT_MAJOR, CONTRACT_MINOR, CONTRACT_VERSION};
 
 #[test]
 fn ducklink_runtime_public_constants_are_reachable() {

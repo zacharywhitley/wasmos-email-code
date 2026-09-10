@@ -727,11 +727,8 @@ mod tests {
         }
         let base = HostImports::new().register_sync("example:marker/iface", Marker);
         let blobs: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
-        let imports = super::install_full_sys_compose_surface(
-            base,
-            blobs,
-            InMemoryArtifactCache::default(),
-        );
+        let imports =
+            super::install_full_sys_compose_surface(base, blobs, InMemoryArtifactCache::default());
         assert!(
             imports.get("example:marker/iface").is_some(),
             "pre-existing registration must survive the bundler"
@@ -803,7 +800,9 @@ mod tests {
             .call(
                 &mut c,
                 "get-artifact",
-                vec![Value::List(b"digest-x".iter().map(|b| Value::U8(*b)).collect())],
+                vec![Value::List(
+                    b"digest-x".iter().map(|b| Value::U8(*b)).collect(),
+                )],
             )
             .expect("dispatch");
         match out.as_slice() {
@@ -864,7 +863,9 @@ mod tests {
             .call(
                 &mut c,
                 "check-cache",
-                vec![Value::List(b"the-key".iter().map(|b| Value::U8(*b)).collect())],
+                vec![Value::List(
+                    b"the-key".iter().map(|b| Value::U8(*b)).collect(),
+                )],
             )
             .expect("dispatch");
         match out.as_slice() {
@@ -891,11 +892,7 @@ mod tests {
         let handler = HostSysComposeEmit::new(blobs, InMemoryArtifactCache::default());
         let mut c = ctx();
         let out = handler
-            .call(
-                &mut c,
-                "check-cache",
-                vec![Value::List(vec![Value::U8(0)])],
-            )
+            .call(&mut c, "check-cache", vec![Value::List(vec![Value::U8(0)])])
             .expect("dispatch");
         match out.as_slice() {
             [Value::Option(None)] => {}
@@ -1130,6 +1127,9 @@ mod tests {
         let h2 = HostSysComposeEmit::new(blobs2, InMemoryArtifactCache::default());
         let key_b = extract_emit_key(&h2);
 
-        assert_eq!(key_a, key_b, "emit-key must be deterministic across handlers");
+        assert_eq!(
+            key_a, key_b,
+            "emit-key must be deterministic across handlers"
+        );
     }
 }

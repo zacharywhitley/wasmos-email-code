@@ -413,16 +413,14 @@ impl SchedulerEngine {
         })?;
         let (tx, rx) = oneshot::channel();
         cmd_tx
-            .send(Command::FireNow { job_id, response: tx })
-            .map_err(|_| {
-                ProcedureError::Internal("scheduler driver task is not running".into())
-            })?;
-        block_recv(rx)
-            .map_err(|_| {
-                ProcedureError::Internal(
-                    "scheduler driver dropped the reply channel".into(),
-                )
-            })?
+            .send(Command::FireNow {
+                job_id,
+                response: tx,
+            })
+            .map_err(|_| ProcedureError::Internal("scheduler driver task is not running".into()))?;
+        block_recv(rx).map_err(|_| {
+            ProcedureError::Internal("scheduler driver dropped the reply channel".into())
+        })?
     }
 
     /// Sync-invoke bridge for `schedule`. Notifies the driver that a
@@ -442,7 +440,10 @@ impl SchedulerEngine {
         // when the driver observed the new job for the `schedule`
         // handler to return.
         let (tx, _rx) = oneshot::channel();
-        let _ = cmd_tx.send(Command::RegisterJob { job_id, response: tx });
+        let _ = cmd_tx.send(Command::RegisterJob {
+            job_id,
+            response: tx,
+        });
     }
 
     /// Blocking variant of [`Self::notify_job_registered`] — waits
@@ -457,7 +458,10 @@ impl SchedulerEngine {
         let cmd_tx = self.cmd_tx.as_ref().ok_or(EngineError::DriverClosed)?;
         let (tx, rx) = oneshot::channel();
         cmd_tx
-            .send(Command::RegisterJob { job_id, response: tx })
+            .send(Command::RegisterJob {
+                job_id,
+                response: tx,
+            })
             .map_err(|_| EngineError::DriverClosed)?;
         block_recv(rx).map_err(|_| EngineError::DriverClosed)
     }
@@ -476,9 +480,10 @@ impl SchedulerEngine {
         // below (a re-entrant shutdown from another thread would
         // then just observe None and return Ok).
         let join = {
-            let mut guard = self.driver_handle.lock().map_err(|_| {
-                EngineError::DriverClosed
-            })?;
+            let mut guard = self
+                .driver_handle
+                .lock()
+                .map_err(|_| EngineError::DriverClosed)?;
             guard.take()
         };
         let Some(join) = join else {
@@ -492,9 +497,7 @@ impl SchedulerEngine {
         }
         // Wait for the driver to join within `drain`.
         let outcome = block_in_multi_thread(|| {
-            Handle::current().block_on(async move {
-                tokio::time::timeout(drain, join).await
-            })
+            Handle::current().block_on(async move { tokio::time::timeout(drain, join).await })
         });
         match outcome {
             Ok(Ok(())) => Ok(()),
@@ -660,7 +663,10 @@ fn rebuild_heap(
     };
     for job in jobs {
         if let Some(instant) = next_fire_instant(&job, clock) {
-            heap.push(HeapEntry { instant, job_id: job.id });
+            heap.push(HeapEntry {
+                instant,
+                job_id: job.id,
+            });
         }
     }
 }
@@ -759,7 +765,13 @@ fn run_dispatch(
     let outcome = dispatcher.dispatch(&schema, &procedure, &arguments, &context);
     let completed_at = clock.now_ns();
     let summary = summarize(&outcome);
-    let firing = Firing::new(job_id, workflow_id.clone(), started_at, completed_at, summary);
+    let firing = Firing::new(
+        job_id,
+        workflow_id.clone(),
+        started_at,
+        completed_at,
+        summary,
+    );
     if let Err(e) = store.append_firing(job_id, firing) {
         log::warn!("scheduler: append_firing({job_id}, wf={workflow_id}) failed: {e}");
     }
@@ -834,13 +846,10 @@ fn parse_arguments(arguments_json: &str) -> Result<Vec<Value>, ProcedureError> {
     // - `[]` -> empty args
     // - `["s", 1, null, true]` -> String/S64/Null/Bool cells
     // - `[{"k":"v"}]` -> Json cell (preserved as JSON string)
-    let parsed: serde_json::Value = serde_json::from_str(arguments_json).map_err(|e| {
-        ProcedureError::InvalidArgument(format!("arguments_json: {e}"))
-    })?;
+    let parsed: serde_json::Value = serde_json::from_str(arguments_json)
+        .map_err(|e| ProcedureError::InvalidArgument(format!("arguments_json: {e}")))?;
     let arr = parsed.as_array().ok_or_else(|| {
-        ProcedureError::InvalidArgument(
-            "arguments_json: expected JSON array".into(),
-        )
+        ProcedureError::InvalidArgument("arguments_json: expected JSON array".into())
     })?;
     arr.iter().map(json_value_to_cell).collect()
 }
@@ -882,7 +891,10 @@ impl Ord for HeapEntry {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         // Reverse: earlier deadlines are "greater" so BinaryHeap's
         // `pop` returns them first.
-        other.instant.cmp(&self.instant).then_with(|| self.job_id.cmp(&other.job_id))
+        other
+            .instant
+            .cmp(&self.instant)
+            .then_with(|| self.job_id.cmp(&other.job_id))
     }
 }
 
@@ -937,9 +949,7 @@ fn block_recv<T>(rx: oneshot::Receiver<T>) -> Result<T, oneshot::error::RecvErro
 /// and is called out in ADR-0013 §Consequences.
 fn block_in_multi_thread<T>(f: impl FnOnce() -> T) -> T {
     match Handle::try_current() {
-        Ok(handle)
-            if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
-        {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(f)
         }
         _ => f(),
@@ -971,11 +981,10 @@ mod tests {
             arguments: &[Value],
             _context: &InvocationContext,
         ) -> Result<ProcedureResult, ProcedureError> {
-            self.calls.lock().unwrap().push((
-                schema.into(),
-                procedure.into(),
-                arguments.to_vec(),
-            ));
+            self.calls
+                .lock()
+                .unwrap()
+                .push((schema.into(), procedure.into(), arguments.to_vec()));
             self.outcome
                 .lock()
                 .unwrap()
@@ -1095,18 +1104,20 @@ mod tests {
 
         // Cross-thread trigger-now via the sync bridge.
         let engine_clone = engine.clone();
-        let wf = tokio::task::spawn_blocking(move || {
-            engine_clone.trigger_now(id).unwrap()
-        })
-        .await
-        .unwrap();
+        let wf = tokio::task::spawn_blocking(move || engine_clone.trigger_now(id).unwrap())
+            .await
+            .unwrap();
         assert!(wf.starts_with("sched:"));
 
         // Poll until the dispatched task lands the firing (spawned
         // off-thread so we cannot deterministically join it here).
         let calls = wait_for(|| {
             let c = dispatcher.calls();
-            if c.is_empty() { None } else { Some(c) }
+            if c.is_empty() {
+                None
+            } else {
+                Some(c)
+            }
         })
         .await;
         assert_eq!(calls.len(), 1);
@@ -1115,7 +1126,11 @@ mod tests {
 
         let firings = wait_for(|| {
             let f = store.list_firings(id).unwrap();
-            if f.is_empty() { None } else { Some(f) }
+            if f.is_empty() {
+                None
+            } else {
+                Some(f)
+            }
         })
         .await;
         assert_eq!(firings.len(), 1);
@@ -1128,10 +1143,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_stops_driver_task() {
         let store: Arc<dyn SchedulerStore> = Arc::new(InMemoryStore::new());
-        let dispatcher: Arc<dyn ProcedureDispatcher> =
-            Arc::new(TestDispatcher::default());
-        let engine =
-            SchedulerEngine::spawn(Handle::current(), store, dispatcher);
+        let dispatcher: Arc<dyn ProcedureDispatcher> = Arc::new(TestDispatcher::default());
+        let engine = SchedulerEngine::spawn(Handle::current(), store, dispatcher);
         engine.shutdown(Duration::from_secs(2)).unwrap();
         // A second shutdown is idempotent — no error.
         engine.shutdown(Duration::from_secs(1)).unwrap();

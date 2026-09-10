@@ -11,9 +11,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use wasmos_runtime_api::{
-    CoreImportContext, CoreImportFn, CoreImports, CoreValue, RuntimeResult,
-};
+use wasmos_runtime_api::{CoreImportContext, CoreImportFn, CoreImports, CoreValue, RuntimeResult};
 use wasmos_runtime_wasmtime_v48::core_import_bridge;
 use wasmtime::{Config, Engine, Linker, Module, Store};
 
@@ -64,6 +62,9 @@ async fn install_core_imports_end_to_end() -> Result<(), Box<dyn std::error::Err
     let instance = linker.instantiate_async(&mut store, &module).await?;
     let run = instance.get_typed_func::<i32, i32>(&mut store, "run")?;
     let out = run.call_async(&mut store, 21).await?;
-    assert_eq!(out, 42, "guest export should return doubled input via imported host fn");
+    assert_eq!(
+        out, 42,
+        "guest export should return doubled input via imported host fn"
+    );
     Ok(())
 }

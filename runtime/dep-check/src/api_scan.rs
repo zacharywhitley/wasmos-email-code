@@ -54,7 +54,13 @@ pub struct ApiViolation {
 
 impl std::fmt::Display for ApiViolation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}  in `{}`  ({})", self.item, self.path, self.file.display())
+        write!(
+            f,
+            "{}  in `{}`  ({})",
+            self.item,
+            self.path,
+            self.file.display()
+        )
     }
 }
 
@@ -179,8 +185,15 @@ impl<'v> PubLeakVisitor<'v> {
     }
 
     fn record(&mut self, path: String) {
-        let item = self.enclosing_item.clone().unwrap_or_else(|| "<unknown>".to_string());
-        self.found.push(ApiViolation { file: self.file.clone(), item, path });
+        let item = self
+            .enclosing_item
+            .clone()
+            .unwrap_or_else(|| "<unknown>".to_string());
+        self.found.push(ApiViolation {
+            file: self.file.clone(),
+            item,
+            path,
+        });
     }
 }
 

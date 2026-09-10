@@ -113,7 +113,11 @@ impl InitError {
 
 impl fmt::Display for InitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "init failed at {} ({:?}): {}", self.phase, self.cause, self.explanation)?;
+        write!(
+            f,
+            "init failed at {} ({:?}): {}",
+            self.phase, self.cause, self.explanation
+        )?;
         if let Some(sub) = &self.subsystem {
             write!(f, " [subsystem={sub}]")?;
         }

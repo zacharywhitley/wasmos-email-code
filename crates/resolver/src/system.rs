@@ -266,7 +266,10 @@ impl<'a> SystemResolver<'a> {
     /// by an empty-check on the `viable` set. The panic path exists
     /// only to bubble a bug in a future edit that inverted the guard.
     #[allow(clippy::too_many_lines)]
-    pub fn resolve(&self, desired_system: &[Requirement]) -> Result<ResolvedGraph, ResolveInitError> {
+    pub fn resolve(
+        &self,
+        desired_system: &[Requirement],
+    ) -> Result<ResolvedGraph, ResolveInitError> {
         // Build the base availability set from the machine snapshot.
         // Nodes we resolve get their `provides` capabilities folded in
         // too — a provider that satisfies X can enable a follow-on
@@ -472,8 +475,10 @@ impl<'a> SystemResolver<'a> {
                 Vec::with_capacity(prereq_rejections.len() + policy_rejections.len());
             for (id, missing) in &prereq_rejections {
                 let names: Vec<String> = missing.iter().map(ToString::to_string).collect();
-                rejected_candidates
-                    .push((id.clone(), format!("unmet prerequisites: [{}]", names.join(", "))));
+                rejected_candidates.push((
+                    id.clone(),
+                    format!("unmet prerequisites: [{}]", names.join(", ")),
+                ));
             }
             for (id, why) in &policy_rejections {
                 rejected_candidates.push((id.clone(), format!("policy-denied: {why}")));
@@ -563,17 +568,17 @@ impl<'a> SystemResolver<'a> {
                         ResolvePhase::Planning,
                     )
                 } else if prereq_rejections.is_empty() {
-                    (ResolveInitErrorCause::PolicyForbidden, ResolvePhase::Validating)
+                    (
+                        ResolveInitErrorCause::PolicyForbidden,
+                        ResolvePhase::Validating,
+                    )
                 } else {
                     (
                         ResolveInitErrorCause::UnsatisfiedRequirement,
                         ResolvePhase::Planning,
                     )
                 };
-                let mut msg = format!(
-                    "required `{}` has no viable provider",
-                    req.capability
-                );
+                let mut msg = format!("required `{}` has no viable provider", req.capability);
                 if !prereq_summary.is_empty() {
                     let _ = write!(msg, "; unmet prerequisites: {prereq_summary}");
                 }
@@ -614,10 +619,7 @@ impl<'a> SystemResolver<'a> {
                 graph.skipped.push(SkippedRequirement {
                     capability: req.capability.clone(),
                     class: RequirementClass::Optional,
-                    reason: format!(
-                        "optional `{}` skipped — no viable provider",
-                        req.capability
-                    ),
+                    reason: format!("optional `{}` skipped — no viable provider", req.capability),
                 });
                 Ok(())
             }

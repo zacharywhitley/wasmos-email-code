@@ -44,12 +44,7 @@ impl<T> CoreImportCtxImpl for WasmtimeCoreImportCtx<'_, '_, T>
 where
     T: Send + 'static,
 {
-    fn guest_memory_read(
-        &mut self,
-        name: &str,
-        offset: u64,
-        dest: &mut [u8],
-    ) -> RuntimeResult<()> {
+    fn guest_memory_read(&mut self, name: &str, offset: u64, dest: &mut [u8]) -> RuntimeResult<()> {
         let mem = self.memory(name)?;
         let src = mem.data(&*self.caller);
         let start = usize::try_from(offset).map_err(|_| {
@@ -75,12 +70,7 @@ where
         Ok(())
     }
 
-    fn guest_memory_write(
-        &mut self,
-        name: &str,
-        offset: u64,
-        src: &[u8],
-    ) -> RuntimeResult<()> {
+    fn guest_memory_write(&mut self, name: &str, offset: u64, src: &[u8]) -> RuntimeResult<()> {
         let mem = self.memory(name)?;
         let dest = mem.data_mut(&mut *self.caller);
         let start = usize::try_from(offset).map_err(|_| {
@@ -111,11 +101,7 @@ where
         Ok(mem.data_size(&*self.caller) as u64)
     }
 
-    fn guest_memory_grow(
-        &mut self,
-        name: &str,
-        delta_pages: u64,
-    ) -> RuntimeResult<u64> {
+    fn guest_memory_grow(&mut self, name: &str, delta_pages: u64) -> RuntimeResult<u64> {
         let mem = self.memory(name)?;
         mem.grow(&mut *self.caller, delta_pages).map_err(|e| {
             RuntimeError::msg(format!(

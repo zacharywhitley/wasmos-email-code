@@ -298,7 +298,10 @@ mod env_tests {
 
     #[test]
     fn non_empty_trims_whitespace_and_rejects_blank() {
-        assert_eq!(non_empty("  hello  ".to_string()), Some("hello".to_string()));
+        assert_eq!(
+            non_empty("  hello  ".to_string()),
+            Some("hello".to_string())
+        );
         assert_eq!(non_empty(String::new()), None);
         assert_eq!(non_empty("   ".to_string()), None);
     }

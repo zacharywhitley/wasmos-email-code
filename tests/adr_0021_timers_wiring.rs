@@ -81,19 +81,15 @@ async fn instantiate_and_call_monotonic_now_nanos_returns_real_value() {
     // that exercises the linker path.
     let builder: Arc<dyn LinkerBuilder<HostState>> = RuntimeLinkerBuilder::shared();
     let cm: ComponentManager<HostState> =
-        ComponentManager::<HostState>::new_with_linker(
-            CmConfig::default(),
-            Arc::clone(&builder),
-        )
-        .expect("component-manager engine construction infallible in practice");
+        ComponentManager::<HostState>::new_with_linker(CmConfig::default(), Arc::clone(&builder))
+            .expect("component-manager engine construction infallible in practice");
 
     // Compile the wat fixture against the CM's own engine so the
     // resulting `Component` is compatible with the store the loader
     // will build. `Component::from_binary` takes the raw bytes
     // `wat::parse_str` hands back.
     let bytes = wat::parse_str(RUN_MONOTONIC_WAT).expect("wat parses");
-    let compiled =
-        Component::from_binary(cm.engine(), &bytes).expect("component compiles");
+    let compiled = Component::from_binary(cm.engine(), &bytes).expect("component compiles");
 
     // Instantiate via the async loader helper — the runtime's
     // `wasmos:host/timers` Host impl is `async fn` per the
@@ -199,14 +195,10 @@ fn instantiate_invocation_context_importing_component_after_c2c_wire() {
     "#;
     let builder: Arc<dyn LinkerBuilder<HostState>> = RuntimeLinkerBuilder::shared();
     let cm: ComponentManager<HostState> =
-        ComponentManager::<HostState>::new_with_linker(
-            CmConfig::default(),
-            Arc::clone(&builder),
-        )
-        .expect("component-manager engine construction infallible in practice");
+        ComponentManager::<HostState>::new_with_linker(CmConfig::default(), Arc::clone(&builder))
+            .expect("component-manager engine construction infallible in practice");
     let bytes = wat::parse_str(IMPORT_ONLY_WAT).expect("wat parses");
-    let compiled =
-        Component::from_binary(cm.engine(), &bytes).expect("component compiles");
+    let compiled = Component::from_binary(cm.engine(), &bytes).expect("component compiles");
     // Sync loader helper — invocation-context is not async-marked
     // in the runtime's `bindgen!` block, so `instantiate` (not
     // `instantiate_async`) is the right path.
@@ -225,8 +217,7 @@ fn instantiate_invocation_context_importing_component_after_c2c_wire() {
 async fn null_linker_builder_leaves_timers_import_unresolved() {
     let cm = ComponentManager::<()>::default();
     let bytes = wat::parse_str(RUN_MONOTONIC_WAT).expect("wat parses");
-    let compiled =
-        Component::from_binary(cm.engine(), &bytes).expect("component compiles");
+    let compiled = Component::from_binary(cm.engine(), &bytes).expect("component compiles");
     let null_builder = wasmos_component_manager::NullLinkerBuilder::<()>::new();
     let err = instantiate_component_async(cm.engine(), &compiled, &null_builder)
         .await

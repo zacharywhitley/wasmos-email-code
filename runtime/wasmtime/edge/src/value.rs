@@ -29,10 +29,7 @@ use crate::host_state::AdapterHostState;
 /// the fn calls `state.take_resource(...)` (single-consume) and
 /// wraps the yielded `ResourceAny` in a `Val::Resource`. All other
 /// variants ignore `state`; nested collections thread it through.
-pub(crate) fn value_to_wasmtime(
-    value: &Value,
-    state: &mut AdapterHostState,
-) -> RuntimeResult<Val> {
+pub(crate) fn value_to_wasmtime(value: &Value, state: &mut AdapterHostState) -> RuntimeResult<Val> {
     Ok(match value {
         Value::Unit => Val::Tuple(Vec::new()),
         Value::Bool(b) => Val::Bool(*b),
@@ -79,7 +76,10 @@ pub(crate) fn value_to_wasmtime(
             }
             Val::Tuple(out)
         }
-        Value::Variant { discriminant, payload } => {
+        Value::Variant {
+            discriminant,
+            payload,
+        } => {
             let inner = match payload {
                 None => None,
                 Some(v) => Some(Box::new(value_to_wasmtime(v, state)?)),
@@ -98,7 +98,10 @@ pub(crate) fn value_to_wasmtime(
             Err(Some(v)) => Val::Result(Err(Some(Box::new(value_to_wasmtime(v, state)?)))),
         },
         Value::Flags(names) => Val::Flags(names.clone()),
-        Value::Resource { store_id, handle_id } => {
+        Value::Resource {
+            store_id,
+            handle_id,
+        } => {
             // Phase 5.2 — id-mediated resource marshal. Single-
             // consume: take_resource removes the entry, so a
             // subsequent lower of a clone of this Value::Resource
@@ -134,7 +137,10 @@ pub(crate) fn value_to_wasmtime(
             }
             Val::FixedLengthList(out)
         }
-        Value::ErrorContext { store_id, handle_id } => state
+        Value::ErrorContext {
+            store_id,
+            handle_id,
+        } => state
             .take_error_context(*store_id, *handle_id)
             .ok_or_else(|| {
                 RuntimeError::msg(format!(
@@ -142,22 +148,24 @@ pub(crate) fn value_to_wasmtime(
                      not registered in this store — cross-store misuse or double-consume"
                 ))
             })?,
-        Value::Future { store_id, handle_id } => {
-            state.take_future(*store_id, *handle_id).ok_or_else(|| {
-                RuntimeError::msg(format!(
-                    "Value::Future {{ store_id: {store_id}, handle_id: {handle_id} }} \
+        Value::Future {
+            store_id,
+            handle_id,
+        } => state.take_future(*store_id, *handle_id).ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "Value::Future {{ store_id: {store_id}, handle_id: {handle_id} }} \
                      not registered in this store — cross-store misuse or double-consume"
-                ))
-            })?
-        }
-        Value::Stream { store_id, handle_id } => {
-            state.take_stream(*store_id, *handle_id).ok_or_else(|| {
-                RuntimeError::msg(format!(
-                    "Value::Stream {{ store_id: {store_id}, handle_id: {handle_id} }} \
+            ))
+        })?,
+        Value::Stream {
+            store_id,
+            handle_id,
+        } => state.take_stream(*store_id, *handle_id).ok_or_else(|| {
+            RuntimeError::msg(format!(
+                "Value::Stream {{ store_id: {store_id}, handle_id: {handle_id} }} \
                      not registered in this store — cross-store misuse or double-consume"
-                ))
-            })?
-        }
+            ))
+        })?,
     })
 }
 
@@ -167,10 +175,7 @@ pub(crate) fn value_to_wasmtime(
 ///
 /// The dual of [`value_to_wasmtime`]; the two round-trip cleanly for
 /// every non-resource shape.
-pub(crate) fn wasmtime_to_value(
-    val: &Val,
-    state: &mut AdapterHostState,
-) -> RuntimeResult<Value> {
+pub(crate) fn wasmtime_to_value(val: &Val, state: &mut AdapterHostState) -> RuntimeResult<Value> {
     Ok(match val {
         Val::Bool(b) => Value::Bool(*b),
         Val::S8(v) => Value::S8(*v),
@@ -250,7 +255,10 @@ pub(crate) fn wasmtime_to_value(
             // subsequent value_to_wasmtime consumes it (or the store
             // drops).
             let (store_id, handle_id) = state.register_resource(*ra);
-            Value::Resource { store_id, handle_id }
+            Value::Resource {
+                store_id,
+                handle_id,
+            }
         }
         // Phase 5.3 — preview3-adjacent Val flavours. Two are
         // structural (Map + FixedLengthList); three are opaque
@@ -276,15 +284,24 @@ pub(crate) fn wasmtime_to_value(
             // for why the inner `ErrorContextAny` type is unnameable
             // outside wasmtime).
             let (store_id, handle_id) = state.register_error_context(val.clone());
-            Value::ErrorContext { store_id, handle_id }
+            Value::ErrorContext {
+                store_id,
+                handle_id,
+            }
         }
         Val::Future(_) => {
             let (store_id, handle_id) = state.register_future(val.clone());
-            Value::Future { store_id, handle_id }
+            Value::Future {
+                store_id,
+                handle_id,
+            }
         }
         Val::Stream(_) => {
             let (store_id, handle_id) = state.register_stream(val.clone());
-            Value::Stream { store_id, handle_id }
+            Value::Stream {
+                store_id,
+                handle_id,
+            }
         }
     })
 }
@@ -385,7 +402,10 @@ mod tests {
         let mut s = state();
         // Synthetic handle no register ever produced. Even if
         // store_id happens to match, the handle_id lookup misses.
-        let bogus = Value::ErrorContext { store_id: s.store_id, handle_id: 999 };
+        let bogus = Value::ErrorContext {
+            store_id: s.store_id,
+            handle_id: 999,
+        };
         let err = value_to_wasmtime(&bogus, &mut s).unwrap_err();
         assert!(err.to_string().contains("not registered"), "err was: {err}");
         assert!(err.to_string().contains("ErrorContext"), "err was: {err}");
@@ -394,7 +414,10 @@ mod tests {
     #[test]
     fn future_missing_id_rejected_cleanly() {
         let mut s = state();
-        let bogus = Value::Future { store_id: s.store_id, handle_id: 999 };
+        let bogus = Value::Future {
+            store_id: s.store_id,
+            handle_id: 999,
+        };
         let err = value_to_wasmtime(&bogus, &mut s).unwrap_err();
         assert!(err.to_string().contains("not registered"), "err was: {err}");
         assert!(err.to_string().contains("Future"), "err was: {err}");
@@ -403,7 +426,10 @@ mod tests {
     #[test]
     fn stream_missing_id_rejected_cleanly() {
         let mut s = state();
-        let bogus = Value::Stream { store_id: s.store_id, handle_id: 999 };
+        let bogus = Value::Stream {
+            store_id: s.store_id,
+            handle_id: 999,
+        };
         let err = value_to_wasmtime(&bogus, &mut s).unwrap_err();
         assert!(err.to_string().contains("not registered"), "err was: {err}");
         assert!(err.to_string().contains("Stream"), "err was: {err}");
@@ -491,7 +517,10 @@ mod tests {
         let mut s = state();
         let lowered = value_to_wasmtime(&list_form, &mut s).expect("lower ok");
         let lifted = wasmtime_to_value(&lowered, &mut s).expect("lift ok");
-        assert_eq!(lifted, Value::Bytes(Bytes::from_static(&[0x42, 0x00, 0xff])));
+        assert_eq!(
+            lifted,
+            Value::Bytes(Bytes::from_static(&[0x42, 0x00, 0xff]))
+        );
     }
 
     #[test]
@@ -499,7 +528,10 @@ mod tests {
         let mut s = state();
         // store_id + 1 — guaranteed to belong to a different (or
         // future) store, so the store-id guard trips first.
-        let bogus = Value::ErrorContext { store_id: s.store_id.wrapping_add(1), handle_id: 0 };
+        let bogus = Value::ErrorContext {
+            store_id: s.store_id.wrapping_add(1),
+            handle_id: 0,
+        };
         let err = value_to_wasmtime(&bogus, &mut s).unwrap_err();
         assert!(err.to_string().contains("cross-store"), "err was: {err}");
     }

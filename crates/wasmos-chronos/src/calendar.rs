@@ -348,20 +348,11 @@ mod tests {
         // Before anchor → first fire at anchor.
         assert_eq!(next_fire(&s, dt(500), dt(0)).unwrap(), Some(dt(1_000)));
         // Exactly at anchor → next fire at anchor + interval.
-        assert_eq!(
-            next_fire(&s, dt(1_000), dt(0)).unwrap(),
-            Some(dt(1_060))
-        );
+        assert_eq!(next_fire(&s, dt(1_000), dt(0)).unwrap(), Some(dt(1_060)));
         // Between fires → next fire at next boundary.
-        assert_eq!(
-            next_fire(&s, dt(1_030), dt(0)).unwrap(),
-            Some(dt(1_060))
-        );
+        assert_eq!(next_fire(&s, dt(1_030), dt(0)).unwrap(), Some(dt(1_060)));
         // Exactly on a boundary → the following boundary.
-        assert_eq!(
-            next_fire(&s, dt(1_120), dt(0)).unwrap(),
-            Some(dt(1_180))
-        );
+        assert_eq!(next_fire(&s, dt(1_120), dt(0)).unwrap(), Some(dt(1_180)));
     }
 
     #[test]

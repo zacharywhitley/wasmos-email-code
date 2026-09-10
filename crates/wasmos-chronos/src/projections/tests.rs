@@ -5,11 +5,11 @@ use wasmos_sql_types::value::Value;
 
 use crate::store::InMemoryStore;
 use crate::types::{
-    occurrence_id, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, Datetime,
-    DeliveryPolicy, ExecutionIdentity, ExecutionResult, ExecutionState, InvocationTarget,
-    JobPolicies, JobSpec, JobState, LocalityPolicy, MisfirePolicy, Occurrence, OnceSchedule,
-    OccurrenceState, PlacementFallback, PlacementPolicy, PrincipalKind, PrincipalRef,
-    RetentionPolicy, RetryPolicy, Schedule, ServiceTarget, TimeoutPolicy,
+    occurrence_id, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, Datetime, DeliveryPolicy,
+    ExecutionIdentity, ExecutionResult, ExecutionState, InvocationTarget, JobPolicies, JobSpec,
+    JobState, LocalityPolicy, MisfirePolicy, Occurrence, OccurrenceState, OnceSchedule,
+    PlacementFallback, PlacementPolicy, PrincipalKind, PrincipalRef, RetentionPolicy, RetryPolicy,
+    Schedule, ServiceTarget, TimeoutPolicy,
 };
 
 fn scan_ctx(schema: &str, relation: &str) -> ScanRequest {
@@ -111,7 +111,11 @@ fn schemas_advertises_wasmos_chronos_jobs_with_expected_columns() {
     let jobs = &schemas[0].relations[0];
     assert_eq!(jobs.relation_name, "jobs");
     assert_eq!(jobs.kind, RelationKind::Snapshot);
-    let names: Vec<&str> = jobs.columns.iter().map(|c| c.column_name.as_str()).collect();
+    let names: Vec<&str> = jobs
+        .columns
+        .iter()
+        .map(|c| c.column_name.as_str())
+        .collect();
     assert_eq!(
         names,
         vec![
@@ -236,8 +240,7 @@ fn schemas_advertises_six_relations() {
     // completed_at_ns and outcome are the only nullable columns —
     // populated once the attempt reaches a terminal state.
     for col in &attempts.columns {
-        let expect_nullable =
-            matches!(col.column_name.as_str(), "completed_at_ns" | "outcome");
+        let expect_nullable = matches!(col.column_name.as_str(), "completed_at_ns" | "outcome");
         assert_eq!(
             col.nullable, expect_nullable,
             "column {} nullable mismatch",
@@ -331,10 +334,7 @@ fn scan_occurrences_returns_a_row_per_occurrence() {
         other => panic!("expected UUID string, got {other:?}"),
     }
     // scheduled_at_ns of first row corresponds to 4_000 seconds.
-    assert_eq!(
-        first.columns[3],
-        Value::S64(4_000i64 * 1_000_000_000)
-    );
+    assert_eq!(first.columns[3], Value::S64(4_000i64 * 1_000_000_000));
     // deadline_at_ns is null for the fixture.
     assert_eq!(first.columns[5], Value::Null);
     // state column is kebab-case.
@@ -406,14 +406,8 @@ fn scan_executions_result_kind_is_success_when_execution_succeeded() {
     let row = &rows.rows[0];
     assert_eq!(row.columns[3], Value::String("succeeded".into()));
     // started_at + completed_at populated.
-    assert_eq!(
-        row.columns[5],
-        Value::S64(2_100i64 * 1_000_000_000)
-    );
-    assert_eq!(
-        row.columns[6],
-        Value::S64(2_200i64 * 1_000_000_000)
-    );
+    assert_eq!(row.columns[5], Value::S64(2_100i64 * 1_000_000_000));
+    assert_eq!(row.columns[6], Value::S64(2_200i64 * 1_000_000_000));
     // result_kind = success.
     assert_eq!(row.columns[8], Value::String("success".into()));
 }
@@ -461,13 +455,25 @@ fn scan_jobs_with_namespace_filter_pushdown_returns_matching() {
     let store: Arc<dyn ChronosStore> = inmem.clone();
     let projections = ChronosProjectionProvider::new(store);
     inmem
-        .create_job(spec_in("prod", "a"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("prod", "a"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     inmem
-        .create_job(spec_in("prod", "b"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("prod", "b"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     inmem
-        .create_job(spec_in("staging", "c"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("staging", "c"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     let rows = projections
         .scan(&scan_ctx_with_filter(
@@ -522,13 +528,25 @@ fn scan_jobs_with_namespace_and_state_filter_pushdown_returns_matching() {
     let store: Arc<dyn ChronosStore> = inmem.clone();
     let projections = ChronosProjectionProvider::new(store);
     let prod_a = inmem
-        .create_job(spec_in("prod", "a"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("prod", "a"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     inmem
-        .create_job(spec_in("prod", "b"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("prod", "b"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     let staging_c = inmem
-        .create_job(spec_in("staging", "c"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("staging", "c"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     inmem
         .set_job_state(
@@ -596,16 +614,27 @@ fn scan_occurrences_with_job_id_filter_pushdown_returns_matching() {
     let store: Arc<dyn ChronosStore> = inmem.clone();
     let projections = ChronosProjectionProvider::new(store);
     let job_a = inmem
-        .create_job(spec_in("prod", "a"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("prod", "a"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     let job_b = inmem
-        .create_job(spec_in("prod", "b"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("prod", "b"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     inmem
         .materialize_occurrences(
             job_a.id,
             1,
-            vec![make_occurrence(job_a.id, 2_000), make_occurrence(job_a.id, 3_000)],
+            vec![
+                make_occurrence(job_a.id, 2_000),
+                make_occurrence(job_a.id, 3_000),
+            ],
             None,
         )
         .unwrap();
@@ -614,7 +643,11 @@ fn scan_occurrences_with_job_id_filter_pushdown_returns_matching() {
         .unwrap();
     let filter = format!("job_id = '{}'", job_a.id);
     let rows = projections
-        .scan(&scan_ctx_with_filter("wasmos.chronos", "occurrences", &filter))
+        .scan(&scan_ctx_with_filter(
+            "wasmos.chronos",
+            "occurrences",
+            &filter,
+        ))
         .unwrap();
     assert_eq!(rows.rows.len(), 2);
     for row in &rows.rows {
@@ -839,11 +872,7 @@ fn scan_attempts_with_unknown_execution_id_filter_returns_empty() {
     let unknown = uuid::Uuid::now_v7();
     let filter = format!("execution_id = '{unknown}'");
     let rows = projections
-        .scan(&scan_ctx_with_filter(
-            "wasmos.chronos",
-            "attempts",
-            &filter,
-        ))
+        .scan(&scan_ctx_with_filter("wasmos.chronos", "attempts", &filter))
         .unwrap();
     assert!(rows.rows.is_empty());
     // Sanity-check the negative side: an unknown filter key still
@@ -987,13 +1016,7 @@ fn scan_failures_respects_limit() {
     for (idx, start_secs) in [(1u32, 2_000i64), (2, 2_100), (3, 2_200)] {
         let occ = uuid::Uuid::now_v7();
         let exec = inmem
-            .create_execution(
-                occ,
-                job.id,
-                idx,
-                None,
-                Datetime::from_unix_secs(start_secs),
-            )
+            .create_execution(occ, job.id, idx, None, Datetime::from_unix_secs(start_secs))
             .unwrap();
         inmem
             .mark_execution_running(exec.id, Datetime::from_unix_secs(start_secs + 10))
@@ -1067,8 +1090,8 @@ fn scan_with_unknown_filter_key_returns_unsupported_filter() {
 
 use wasmos_capability::CapabilityId as AuthCapabilityId;
 use wasmos_capability_authority::{
-    CapabilityAuthority as Auth, Constraint as AuthConstraint,
-    GenesisPolicy, Grant, Principal as AuthPrincipal, SqliteGrantStore,
+    CapabilityAuthority as Auth, Constraint as AuthConstraint, GenesisPolicy, Grant,
+    Principal as AuthPrincipal, SqliteGrantStore,
 };
 
 fn scan_ctx_as(schema: &str, relation: &str, principal_wire: &str) -> ScanRequest {
@@ -1103,9 +1126,7 @@ fn auth_with_ns_grant(user: &str, ns: &str) -> Arc<Auth> {
     };
     let store: Arc<dyn wasmos_capability_authority::GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().unwrap());
-    Arc::new(
-        Auth::open(store, GenesisPolicy::Config(vec![grant])).expect("open authority"),
-    )
+    Arc::new(Auth::open(store, GenesisPolicy::Config(vec![grant])).expect("open authority"))
 }
 
 #[test]
@@ -1118,15 +1139,27 @@ fn scan_jobs_returns_all_rows_when_no_authority_attached() {
     let store: Arc<dyn ChronosStore> = inmem.clone();
     let projections = ChronosProjectionProvider::new(store);
     inmem
-        .create_job(spec_in("prod", "a"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("prod", "a"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     inmem
-        .create_job(spec_in("staging", "b"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("staging", "b"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     let rows = projections
         .scan(&scan_ctx_as("wasmos.chronos", "jobs", "user:anyone"))
         .unwrap();
-    assert_eq!(rows.rows.len(), 2, "permissive default must expose every row");
+    assert_eq!(
+        rows.rows.len(),
+        2,
+        "permissive default must expose every row"
+    );
 }
 
 #[test]
@@ -1136,11 +1169,14 @@ fn scan_jobs_filters_rows_when_authority_denies_namespace() {
     let inmem = Arc::new(InMemoryStore::new());
     let store: Arc<dyn ChronosStore> = inmem.clone();
     let authority = auth_with_ns_grant("alice", "prod");
-    let projections =
-        ChronosProjectionProvider::new(store).with_authority(authority);
+    let projections = ChronosProjectionProvider::new(store).with_authority(authority);
 
     inmem
-        .create_job(spec_in("prod", "prod-a"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("prod", "prod-a"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     inmem
         .create_job(
@@ -1176,11 +1212,14 @@ fn scan_occurrences_filters_by_owning_job_namespace() {
     let inmem = Arc::new(InMemoryStore::new());
     let store: Arc<dyn ChronosStore> = inmem.clone();
     let authority = auth_with_ns_grant("carol", "prod");
-    let projections =
-        ChronosProjectionProvider::new(store).with_authority(authority);
+    let projections = ChronosProjectionProvider::new(store).with_authority(authority);
 
     let prod = inmem
-        .create_job(spec_in("prod", "prod-a"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("prod", "prod-a"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     let staging = inmem
         .create_job(
@@ -1235,11 +1274,14 @@ fn scan_executions_filters_by_owning_job_namespace() {
     let inmem = Arc::new(InMemoryStore::new());
     let store: Arc<dyn ChronosStore> = inmem.clone();
     let authority = auth_with_ns_grant("dan", "prod");
-    let projections =
-        ChronosProjectionProvider::new(store).with_authority(authority);
+    let projections = ChronosProjectionProvider::new(store).with_authority(authority);
 
     let prod = inmem
-        .create_job(spec_in("prod", "prod-a"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("prod", "prod-a"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     let staging = inmem
         .create_job(
@@ -1285,11 +1327,14 @@ fn scan_job_revisions_filters_by_owning_job_namespace() {
     let inmem = Arc::new(InMemoryStore::new());
     let store: Arc<dyn ChronosStore> = inmem.clone();
     let authority = auth_with_ns_grant("erin", "prod");
-    let projections =
-        ChronosProjectionProvider::new(store).with_authority(authority);
+    let projections = ChronosProjectionProvider::new(store).with_authority(authority);
 
     let prod = inmem
-        .create_job(spec_in("prod", "prod-a"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec_in("prod", "prod-a"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     // Bump prod job to revision 2 so job_revisions carries 2 rows
     // for it.

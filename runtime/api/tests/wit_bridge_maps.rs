@@ -21,9 +21,7 @@ fn hashmap_string_to_u32_single_entry_round_trips() {
     let v = m.to_value();
     assert_eq!(
         v,
-        Value::Map(vec![
-            (Value::String("count".into()), Value::U32(42)),
-        ])
+        Value::Map(vec![(Value::String("count".into()), Value::U32(42)),])
     );
     assert_eq!(HashMap::<String, u32>::from_value(v).unwrap(), m);
 }
@@ -39,9 +37,7 @@ fn hashmap_wit_enum_key_composes() {
     let v = m.to_value();
     assert_eq!(
         v,
-        Value::Map(vec![
-            (Value::Enum("beta".into()), Value::U32(7)),
-        ])
+        Value::Map(vec![(Value::Enum("beta".into()), Value::U32(7)),])
     );
     assert_eq!(HashMap::<Kind, u32>::from_value(v).unwrap(), m);
 }
@@ -66,10 +62,13 @@ fn hashmap_wire_duplicate_keys_last_wins() {
 fn btreemap_string_to_u32_multi_entry_round_trips_sorted() {
     // BTreeMap iteration is key-sorted → wire order is
     // predictable. Load-bearing for diff-stable tests.
-    let m: BTreeMap<String, u32> =
-        [("b".to_string(), 2u32), ("a".into(), 1u32), ("c".into(), 3u32)]
-            .into_iter()
-            .collect();
+    let m: BTreeMap<String, u32> = [
+        ("b".to_string(), 2u32),
+        ("a".into(), 1u32),
+        ("c".into(), 3u32),
+    ]
+    .into_iter()
+    .collect();
     let v = m.to_value();
     // Sorted alphabetically by key: a, b, c.
     assert_eq!(
@@ -112,9 +111,7 @@ fn map_key_type_mismatch_names_the_context() {
     // Value::Map pair with a non-String key, but Rust type
     // expects String — the inner error surfaces with "key:"
     // wrapping.
-    let v = Value::Map(vec![
-        (Value::U32(999), Value::U32(1)),
-    ]);
+    let v = Value::Map(vec![(Value::U32(999), Value::U32(1))]);
     let e = HashMap::<String, u32>::from_value(v).unwrap_err();
     let msg = e.to_string();
     assert!(msg.contains("key:"), "err missing key context: {msg}");
@@ -123,9 +120,10 @@ fn map_key_type_mismatch_names_the_context() {
 
 #[test]
 fn map_value_type_mismatch_names_the_context() {
-    let v = Value::Map(vec![
-        (Value::String("k".into()), Value::String("not-a-u32".into())),
-    ]);
+    let v = Value::Map(vec![(
+        Value::String("k".into()),
+        Value::String("not-a-u32".into()),
+    )]);
     let e = HashMap::<String, u32>::from_value(v).unwrap_err();
     let msg = e.to_string();
     assert!(msg.contains("value:"), "err missing value context: {msg}");
@@ -153,11 +151,23 @@ fn wit_record_with_map_fields_round_trips() {
         [("max-mem".to_string(), 1024u64), ("max-cpu".into(), 8u64)]
             .into_iter()
             .collect();
-    let c = Config { name: "svc".into(), options: opts, limits: limits.clone() };
+    let c = Config {
+        name: "svc".into(),
+        options: opts,
+        limits: limits.clone(),
+    };
     let v = c.to_value();
-    let Value::Record(pairs) = &v else { panic!("expected Record") };
+    let Value::Record(pairs) = &v else {
+        panic!("expected Record")
+    };
 
-    let find = |name: &str| pairs.iter().find(|(n, _)| n == name).map(|(_, v)| v).unwrap();
+    let find = |name: &str| {
+        pairs
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v)
+            .unwrap()
+    };
     let limits_v = find("limits");
     // BTreeMap → sorted wire pairs by key: max-cpu, max-mem.
     assert_eq!(

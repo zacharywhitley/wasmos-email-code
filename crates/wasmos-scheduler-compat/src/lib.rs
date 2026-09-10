@@ -301,9 +301,8 @@ impl ChronosSchedulerCompat {
             metadata,
             enabled: true,
         };
-        let spec_json = serde_json::to_string(&spec).map_err(|e| {
-            ProcedureError::Internal(format!("serialize converted spec: {e}"))
-        })?;
+        let spec_json = serde_json::to_string(&spec)
+            .map_err(|e| ProcedureError::Internal(format!("serialize converted spec: {e}")))?;
         // Forward through Chronos with the caller's context so the
         // SqlService's central check remains coherent (though the
         // capability strings differ across surfaces — the adapter's
@@ -343,10 +342,7 @@ impl ChronosSchedulerCompat {
             TransitionKind::Pause => "pause-job",
             TransitionKind::Resume => "resume-job",
         };
-        let call = vec![
-            Value::String(job_id_str),
-            Value::S64(job.revision as i64),
-        ];
+        let call = vec![Value::String(job_id_str), Value::S64(job.revision as i64)];
         let result = self.chronos.invoke(target_proc, &call, context)?;
         // The ADR-0013 procedures return Void; Chronos's pause/resume
         // return Rows(revision) and delete returns Void. Normalize.
@@ -482,36 +478,32 @@ fn parse_trigger(json: &str, now: Datetime) -> Result<Schedule, ProcedureError> 
     let val = value.get("value");
     match kind {
         "at" => {
-            let ts = val
-                .and_then(serde_json::Value::as_i64)
-                .ok_or_else(|| {
-                    ProcedureError::InvalidArgument("trigger.value: expected i64 unix seconds".into())
-                })?;
+            let ts = val.and_then(serde_json::Value::as_i64).ok_or_else(|| {
+                ProcedureError::InvalidArgument("trigger.value: expected i64 unix seconds".into())
+            })?;
             Ok(Schedule::Once(OnceSchedule {
                 at: Datetime::from_unix_secs(ts),
             }))
         }
         "after" => {
-            let secs = val
-                .and_then(serde_json::Value::as_u64)
-                .ok_or_else(|| {
-                    ProcedureError::InvalidArgument(
-                        "trigger.value: expected u64 seconds duration".into(),
-                    )
-                })?;
-            let at_secs = now.seconds.saturating_add(i64::try_from(secs).unwrap_or(i64::MAX));
+            let secs = val.and_then(serde_json::Value::as_u64).ok_or_else(|| {
+                ProcedureError::InvalidArgument(
+                    "trigger.value: expected u64 seconds duration".into(),
+                )
+            })?;
+            let at_secs = now
+                .seconds
+                .saturating_add(i64::try_from(secs).unwrap_or(i64::MAX));
             Ok(Schedule::Once(OnceSchedule {
                 at: Datetime::from_unix_secs(at_secs),
             }))
         }
         "cron" => {
-            let expr = val
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| {
-                    ProcedureError::InvalidArgument(
-                        "trigger.value: expected cron expression string".into(),
-                    )
-                })?;
+            let expr = val.and_then(serde_json::Value::as_str).ok_or_else(|| {
+                ProcedureError::InvalidArgument(
+                    "trigger.value: expected cron expression string".into(),
+                )
+            })?;
             Ok(Schedule::Cron(wasmos_chronos::types::CronSchedule {
                 expression: expr.to_string(),
                 dialect: wasmos_chronos::types::CronDialect::StandardFiveField,
@@ -616,14 +608,9 @@ fn execution_to_firing_json(exec: &Execution) -> Result<String, ProcedureError> 
         .map_err(|e| ProcedureError::Internal(format!("serialize firing: {e}")))
 }
 
-fn expect_uuid(
-    args: &[Value],
-    idx: usize,
-    name: &str,
-) -> Result<uuid::Uuid, ProcedureError> {
+fn expect_uuid(args: &[Value], idx: usize, name: &str) -> Result<uuid::Uuid, ProcedureError> {
     let s = expect_text(args, idx, name)?;
-    uuid::Uuid::parse_str(s)
-        .map_err(|e| ProcedureError::InvalidArgument(format!("{name}: {e}")))
+    uuid::Uuid::parse_str(s).map_err(|e| ProcedureError::InvalidArgument(format!("{name}: {e}")))
 }
 
 fn expect_text<'a>(args: &'a [Value], idx: usize, name: &str) -> Result<&'a str, ProcedureError> {
@@ -686,9 +673,7 @@ mod tests {
     use std::sync::Arc;
 
     use wasmos_chronos::store::InMemoryStore;
-    use wasmos_chronos::types::{
-        occurrence_id, ExecutionResult, Occurrence, OccurrenceState,
-    };
+    use wasmos_chronos::types::{occurrence_id, ExecutionResult, Occurrence, OccurrenceState};
     use wasmos_time::VirtualClock;
 
     fn ctx() -> InvocationContext {
@@ -731,10 +716,8 @@ mod tests {
         use wasmos_capability::CapabilityId;
 
         let (_, adapter) = make_adapter();
-        let re = Regex::new(
-            r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$",
-        )
-        .expect("grammar regex compiles");
+        let re = Regex::new(r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$")
+            .expect("grammar regex compiles");
 
         for def in adapter.procedures() {
             assert!(
@@ -915,9 +898,8 @@ mod tests {
                     "workflow-id should carry ADR-0013 sched: prefix, got {s}"
                 );
                 let rest = s.strip_prefix("sched:").unwrap();
-                uuid::Uuid::parse_str(rest).unwrap_or_else(|e| {
-                    panic!("sched:{rest} — expected valid UUID, got {e}")
-                });
+                uuid::Uuid::parse_str(rest)
+                    .unwrap_or_else(|e| panic!("sched:{rest} — expected valid UUID, got {e}"));
             }
             other => panic!("expected WorkflowId, got {other:?}"),
         }
@@ -1050,7 +1032,13 @@ mod tests {
             .materialize_occurrences(job_id, 1, vec![occ.clone()], Some(scheduled_at))
             .unwrap();
         let exec = inmem
-            .create_execution(occ.id, job_id, 1, None, Datetime::from_unix_secs(1_800_000_060))
+            .create_execution(
+                occ.id,
+                job_id,
+                1,
+                None,
+                Datetime::from_unix_secs(1_800_000_060),
+            )
             .unwrap();
         let started_at = Datetime::from_unix_secs(1_800_000_070);
         inmem.mark_execution_running(exec.id, started_at).unwrap();
@@ -1071,7 +1059,10 @@ mod tests {
             ProcedureResult::Rows(r) => r,
             other => panic!("expected Rows, got {other:?}"),
         };
-        assert!(rows.len() >= 2, "expected job row + at least one firing row");
+        assert!(
+            rows.len() >= 2,
+            "expected job row + at least one firing row"
+        );
 
         // Row 0 is the job-detail JSON (parses; has a "summary" key
         // per JobDetail's shape).
@@ -1092,7 +1083,10 @@ mod tests {
             .get("workflow_id")
             .and_then(serde_json::Value::as_str)
             .unwrap();
-        assert!(workflow_id.starts_with("chronos:"), "workflow_id: {workflow_id}");
+        assert!(
+            workflow_id.starts_with("chronos:"),
+            "workflow_id: {workflow_id}"
+        );
         assert_eq!(
             firing_val
                 .get("result_summary")
@@ -1104,7 +1098,9 @@ mod tests {
             Some(job_id.to_string().as_str()),
         );
         assert_eq!(
-            firing_val.get("started_at").and_then(serde_json::Value::as_i64),
+            firing_val
+                .get("started_at")
+                .and_then(serde_json::Value::as_i64),
             Some(started_at.seconds),
         );
         assert_eq!(
@@ -1189,8 +1185,8 @@ mod tests {
         };
         assert!(sched_id.starts_with("sched:"), "{sched_id}");
 
-        let chronos_id = sched_workflow_id_to_chronos(&sched_id)
-            .expect("outbound-remapped id must reverse-map");
+        let chronos_id =
+            sched_workflow_id_to_chronos(&sched_id).expect("outbound-remapped id must reverse-map");
         assert!(chronos_id.starts_with("chronos:"), "{chronos_id}");
 
         // The UUID payload is stable across both halves.

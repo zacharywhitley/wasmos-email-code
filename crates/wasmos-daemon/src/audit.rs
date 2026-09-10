@@ -81,7 +81,7 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 use wasmos_audit::{AuditEvent, AuditId, AuditSink, Outcome, SecureLogSink};
-use wasmos_audit_boot::{DEFAULT_AUDIT_TENANT, stream_id, AUDIT_STORAGE_PATH_ENV_VAR};
+use wasmos_audit_boot::{stream_id, AUDIT_STORAGE_PATH_ENV_VAR, DEFAULT_AUDIT_TENANT};
 use wasmos_audit_secure_log::SecureLogAdapter;
 
 /// Component-id ADR-0016 §Runtime-attested context reserves for the
@@ -271,7 +271,11 @@ impl RequestAuditor {
     /// This is deliberate — a failed audit is a failed request.
     pub fn record_request(&self, record: &RequestAuditRecord) -> AuditId {
         let outcome = outcome_for_result_kind(&record.result_kind);
-        let action = format!("{method} {resource}", method = record.method, resource = record.procedure);
+        let action = format!(
+            "{method} {resource}",
+            method = record.method,
+            resource = record.procedure
+        );
         let mut event = AuditEvent::new(REQUEST_EVENT_KIND, action, outcome)
             .with_subject(record.principal.clone())
             .with_resource(record.procedure.clone())
@@ -473,10 +477,8 @@ mod tests {
             stream_id("default", DAEMON_COMPONENT_ID),
             DAEMON_COMPONENT_ID.to_string(),
         );
-        let auditor = RequestAuditor::from_sink(
-            Arc::new(sink),
-            stream_id("default", DAEMON_COMPONENT_ID),
-        );
+        let auditor =
+            RequestAuditor::from_sink(Arc::new(sink), stream_id("default", DAEMON_COMPONENT_ID));
         let record = sample_record();
         let id = auditor.record_request(&record);
         assert_eq!(id.len(), 32);

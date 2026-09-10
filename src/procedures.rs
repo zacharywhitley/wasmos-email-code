@@ -11,6 +11,6 @@
 //! New consumers SHOULD depend on `wasmos-sql-types` directly.
 
 pub use wasmos_sql_types::procedures::{
-    ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition,
-    ProcedureError, ProcedureProvider, ProcedureResult, ReturnShape,
+    ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition, ProcedureError,
+    ProcedureProvider, ProcedureResult, ReturnShape,
 };

@@ -220,10 +220,7 @@ pub struct RuntimeSnapshot {
 impl RuntimeSnapshot {
     /// Convenience constructor for the common "runtime name + caps" case.
     #[must_use]
-    pub fn new(
-        runtime_name: impl Into<String>,
-        capabilities: BootstrapCapabilities,
-    ) -> Self {
+    pub fn new(runtime_name: impl Into<String>, capabilities: BootstrapCapabilities) -> Self {
         Self {
             runtime_name: runtime_name.into(),
             runtime_version: None,
@@ -437,7 +434,10 @@ impl AdoptOnlyRuntimeProvider {
     /// and machine-graph renders.
     #[must_use]
     pub fn new(name: impl Into<String>, snapshot: RuntimeSnapshot) -> Self {
-        Self { name: name.into(), snapshot }
+        Self {
+            name: name.into(),
+            snapshot,
+        }
     }
 }
 
@@ -510,7 +510,8 @@ impl WasmtimeRuntimeProvider {
     pub fn default_declared() -> Self {
         let mut caps = BootstrapCapabilities::empty();
         caps.core_wasm_features.push(WasmFeature::CoreWasm);
-        caps.core_wasm_features.push(WasmFeature::NativeComponentModel);
+        caps.core_wasm_features
+            .push(WasmFeature::NativeComponentModel);
         let snap = RuntimeSnapshot::new("wasmtime", caps).with_version("47.0.2");
         Self::new(snap)
     }
@@ -561,20 +562,18 @@ impl WasmtimeRuntimeProvider {
                     cfg.wasm_component_model(true);
                 }
                 WasmFeature::Other(name) => {
-                    return Err(ProviderError::InvalidRequirements(
-                        alloc::format!("wasmtime provider does not know feature {name:?}"),
-                    ));
+                    return Err(ProviderError::InvalidRequirements(alloc::format!(
+                        "wasmtime provider does not know feature {name:?}"
+                    )));
                 }
             }
         }
         if let Some(limits) = requirements.memory_limits {
             if let (Some(min), Some(max)) = (limits.min_pages, limits.max_pages) {
                 if min > max {
-                    return Err(ProviderError::InvalidRequirements(
-                        alloc::format!(
-                            "memory_limits.min_pages ({min}) exceeds max_pages ({max})"
-                        ),
-                    ));
+                    return Err(ProviderError::InvalidRequirements(alloc::format!(
+                        "memory_limits.min_pages ({min}) exceeds max_pages ({max})"
+                    )));
                 }
             }
             // wasmtime exposes memory bounds via `InstanceLimits` on
@@ -613,8 +612,8 @@ impl RuntimeProvider for WasmtimeRuntimeProvider {
         requirements: &RuntimeRequirements,
     ) -> Result<RuntimeHandle, ProviderError> {
         let cfg = Self::build_config(requirements)?;
-        let engine = wasmtime::Engine::new(&cfg)
-            .map_err(|e| ProviderError::EngineFailed(e.to_string()))?;
+        let engine =
+            wasmtime::Engine::new(&cfg).map_err(|e| ProviderError::EngineFailed(e.to_string()))?;
         Ok(RuntimeHandle::Wasmtime(engine))
     }
 }
@@ -738,8 +737,10 @@ impl WamrRuntimeProvider {
         caps.core_wasm_features.push(WasmFeature::Threads);
         // Runtime-features axis carries the WAMR-specific labels the
         // resolver may match against (parallel of wasmtime's `wasmtime-*`).
-        caps.runtime_features.push(alloc::string::String::from("wamr-interp"));
-        caps.runtime_features.push(alloc::string::String::from("wamr-jit"));
+        caps.runtime_features
+            .push(alloc::string::String::from("wamr-interp"));
+        caps.runtime_features
+            .push(alloc::string::String::from("wamr-jit"));
         let snap = RuntimeSnapshot::new("wamr", caps).with_version("1.0.0");
         Self::new(snap)
     }
@@ -840,7 +841,11 @@ impl WamrRuntimeProvider {
         };
         let heap_bytes = parse_u32_extra(&requirements.extra, "wamr.heap-bytes")?;
         let stack_bytes = parse_u32_extra(&requirements.extra, "wamr.stack-bytes")?;
-        Ok(WamrProvisionConfig { exec_mode, heap_bytes, stack_bytes })
+        Ok(WamrProvisionConfig {
+            exec_mode,
+            heap_bytes,
+            stack_bytes,
+        })
     }
 }
 
@@ -923,7 +928,10 @@ impl MockProvisionProvider {
     /// Build a mock provider with the given name and declared snapshot.
     #[must_use]
     pub fn new(name: impl Into<String>, declared: RuntimeSnapshot) -> Self {
-        Self { name: name.into(), declared }
+        Self {
+            name: name.into(),
+            declared,
+        }
     }
 }
 
@@ -948,9 +956,9 @@ impl RuntimeProvider for MockProvisionProvider {
         // `Other(_)` features so tests exercise the error path.
         for f in &requirements.features_wanted {
             if let WasmFeature::Other(name) = f {
-                return Err(ProviderError::InvalidRequirements(
-                    alloc::format!("mock provider does not know feature {name:?}"),
-                ));
+                return Err(ProviderError::InvalidRequirements(alloc::format!(
+                    "mock provider does not know feature {name:?}"
+                )));
             }
         }
         Ok(RuntimeHandle::Mock("mock-runtime"))
@@ -1024,13 +1032,19 @@ mod tests {
         let mut req = RuntimeRequirements::new()
             .with_feature(WasmFeature::CoreWasm)
             .with_features([WasmFeature::Simd, WasmFeature::BulkMemory])
-            .with_memory_limits(MemoryLimits { min_pages: Some(1), max_pages: Some(16) })
+            .with_memory_limits(MemoryLimits {
+                min_pages: Some(1),
+                max_pages: Some(16),
+            })
             .with_provider_hint("wasmtime");
         req.set_extra("wasmtime.strategy", "cranelift");
         assert_eq!(req.features_wanted.len(), 3);
         assert_eq!(req.memory_limits.and_then(|l| l.max_pages), Some(16));
         assert_eq!(req.provider_hint.as_deref(), Some("wasmtime"));
-        assert_eq!(req.extra.get("wasmtime.strategy").map(String::as_str), Some("cranelift"));
+        assert_eq!(
+            req.extra.get("wasmtime.strategy").map(String::as_str),
+            Some("cranelift")
+        );
     }
 
     // -----------------------------------------------------------------
@@ -1092,8 +1106,8 @@ mod tests {
     fn wasmtime_provider_rejects_unknown_feature() {
         let req = RuntimeRequirements::new()
             .with_feature(WasmFeature::Other(String::from("nonstandard")));
-        let err = WasmtimeRuntimeProvider::build_config(&req)
-            .expect_err("Other(_) must be rejected");
+        let err =
+            WasmtimeRuntimeProvider::build_config(&req).expect_err("Other(_) must be rejected");
         assert!(matches!(err, ProviderError::InvalidRequirements(_)));
     }
 
@@ -1104,8 +1118,8 @@ mod tests {
             min_pages: Some(64),
             max_pages: Some(8),
         });
-        let err = WasmtimeRuntimeProvider::build_config(&req)
-            .expect_err("min > max must be rejected");
+        let err =
+            WasmtimeRuntimeProvider::build_config(&req).expect_err("min > max must be rejected");
         assert!(matches!(err, ProviderError::InvalidRequirements(_)));
     }
 }

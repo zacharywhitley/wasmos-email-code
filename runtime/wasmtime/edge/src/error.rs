@@ -52,9 +52,6 @@ pub(crate) fn internal(err: wasmtime::Error, code: Option<&'static str>) -> Runt
 /// [`internal`] with a static code tag. Used mostly for engine
 /// construction, where a wasmtime error genuinely doesn't fit any
 /// other taxonomy arm.
-pub(crate) fn map_internal<T>(
-    result: wasmtime::Result<T>,
-    code: &'static str,
-) -> RuntimeResult<T> {
+pub(crate) fn map_internal<T>(result: wasmtime::Result<T>, code: &'static str) -> RuntimeResult<T> {
     result.map_err(|e| internal(e, Some(code)))
 }

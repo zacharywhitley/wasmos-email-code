@@ -15,14 +15,14 @@
 //! register every `host:wamr` interface plus the ADR-0004 / ADR-0007
 //! Layer-1 uniform host primitives on a wasmtime component linker.
 
+#[cfg(feature = "wamr")]
+use crate::function_call;
 use crate::{
     host, instance_find_export, instance_new, is_aot, module_export_names, module_from_bytes,
     module_import_names, module_set_wasi_ctx, native_symbol_register, runtime_new, tegmentum,
     wasmos, ExecMode, HostState, NativeSignature, ValType, WamrError, WamrFunction, WamrInstance,
     WamrModule, WamrRuntime, WamrValue, WasiCtx,
 };
-#[cfg(feature = "wamr")]
-use crate::function_call;
 use wasmtime::component::{HasData, Resource};
 
 /// HasData marker so the bindgen'd `add_to_linker` calls can route
@@ -122,8 +122,8 @@ impl host::wamr::instance::HostInstance for HostState {
     ) -> Resource<WamrInstance> {
         let rt = self.table.get(&runtime).expect("runtime lookup");
         let m = self.table.get(&module).expect("module lookup");
-        let inst = instance_new(rt, m, stack_size)
-            .unwrap_or_else(|e| panic!("wamr instance_new: {e}"));
+        let inst =
+            instance_new(rt, m, stack_size).unwrap_or_else(|e| panic!("wamr instance_new: {e}"));
         let resource = self.table.push(inst).expect("instance table push");
         self.last_instance_rep = Some(resource.rep());
         resource
@@ -202,8 +202,7 @@ impl host::wamr::instance::HostFunction for HostState {
             // `wasm_func_get_result_types`, which only yields the four
             // wasm 1.0 valkinds — so Bytes/String here would indicate an
             // internal bug. Surface it as an error rather than panic.
-            let mut mapped: Vec<host::wamr::types::Value> =
-                Vec::with_capacity(rets.len());
+            let mut mapped: Vec<host::wamr::types::Value> = Vec::with_capacity(rets.len());
             for v in rets {
                 let m = match v {
                     WamrValue::I32(x) => host::wamr::types::Value::VI32(x),

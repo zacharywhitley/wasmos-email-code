@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use wasmos_runtime_api::{
-    host_iface, HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value,
+    HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value, host_iface,
 };
 
 /// A no-op `HostCallCtxImpl`: enough to construct a
@@ -135,9 +135,18 @@ async fn unknown_method_surfaces_error_listing_registered_names() {
     // The error names the missing method + lists what IS registered
     // so consumers can tell whether they mistyped or forgot to
     // implement it.
-    assert!(msg.contains("no-such-method"), "expected missing name in error: {msg}");
-    assert!(msg.contains("identity"), "expected registered names listed: {msg}");
-    assert!(msg.contains("add-prefix"), "expected registered names listed: {msg}");
+    assert!(
+        msg.contains("no-such-method"),
+        "expected missing name in error: {msg}"
+    );
+    assert!(
+        msg.contains("identity"),
+        "expected registered names listed: {msg}"
+    );
+    assert!(
+        msg.contains("add-prefix"),
+        "expected registered names listed: {msg}"
+    );
     assert!(
         msg.contains("[method]connection.execute"),
         "expected explicit-override name listed: {msg}"

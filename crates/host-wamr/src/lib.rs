@@ -175,13 +175,13 @@ impl Default for HostState {
 
 mod sdk;
 
-pub use sdk::{
-    function_call, instance_find_export, instance_new, is_aot,
-    module_export_names, module_from_bytes, module_import_names, module_set_wasi_ctx,
-    runtime_new, wasi_attach, ExecMode, WamrError, WamrValue, WasiCtx,
-};
 #[cfg(feature = "wamr")]
 pub(crate) use sdk::map_err;
+pub use sdk::{
+    function_call, instance_find_export, instance_new, is_aot, module_export_names,
+    module_from_bytes, module_import_names, module_set_wasi_ctx, runtime_new, wasi_attach,
+    ExecMode, WamrError, WamrValue, WasiCtx,
+};
 
 // -----------------------------------------------------------------------------
 // native-symbols.wit — register host functions
@@ -196,14 +196,14 @@ pub(crate) use sdk::map_err;
 
 mod natives;
 
-pub use natives::{
-    dispatch_install, dispatch_remove, native_symbol_register,
-    native_symbol_register_with_dispatch, parse_signature_string, CallbackId,
-    NativeSignature, ValType,
-};
 pub(crate) use natives::deferred_natives;
 #[cfg(test)]
 pub(crate) use natives::dispatch;
+pub use natives::{
+    dispatch_install, dispatch_remove, native_symbol_register,
+    native_symbol_register_with_dispatch, parse_signature_string, CallbackId, NativeSignature,
+    ValType,
+};
 
 // -----------------------------------------------------------------------------
 // Linker wiring (skeleton)

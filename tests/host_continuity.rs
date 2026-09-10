@@ -133,16 +133,14 @@ fn continuity_kv_create_and_apply_route_through_the_profile() {
     // reconcile_effect across the WIT boundary. The `Committed`
     // status is `1` in `lookup-op` (0 is reserved for `none`, see the
     // WIT).
-    let looked =
-        <HostState as continuity_kv_wit::Host>::lookup_op(&mut host, "op-1".into());
+    let looked = <HostState as continuity_kv_wit::Host>::lookup_op(&mut host, "op-1".into());
     assert_eq!(
         looked, 1,
         "lookup-op on a journalled op expected Committed (1), got {looked}"
     );
 
     // Absent op returns 0 (none).
-    let missing =
-        <HostState as continuity_kv_wit::Host>::lookup_op(&mut host, "never-seen".into());
+    let missing = <HostState as continuity_kv_wit::Host>::lookup_op(&mut host, "never-seen".into());
     assert_eq!(missing, 0, "lookup-op on an unknown id expected none (0)");
 }
 
@@ -178,7 +176,9 @@ fn host_kv_put_get_lookup_op_round_trip() {
     )
     .expect("get should succeed");
     match got {
-        host_kv_wit::KvOpOutcome::Committed(c) => assert_eq!(c.previous.as_deref(), Some(&b"v1"[..])),
+        host_kv_wit::KvOpOutcome::Committed(c) => {
+            assert_eq!(c.previous.as_deref(), Some(&b"v1"[..]))
+        }
         other => panic!("expected Committed(some), got {other:?}"),
     }
 
@@ -201,15 +201,20 @@ fn continuity_ops_without_ctx_return_internal_error() {
     //   continuity/kv.create-namespace       -> 2 (internal)
     // See the WIT file headers for the wasm-cm limitation.
     let vg = <HostState as substrate_wit::Host>::verify_active(&mut host);
-    assert_eq!(vg, 0, "verify-active without ctx must be the fault sentinel");
+    assert_eq!(
+        vg, 0,
+        "verify-active without ctx must be the fault sentinel"
+    );
 
     let cn = <HostState as continuity_kv_wit::Host>::create_namespace(&mut host, "ns".into());
-    assert_eq!(cn, 2, "continuity/kv.create-namespace without ctx must be Internal (2)");
+    assert_eq!(
+        cn, 2,
+        "continuity/kv.create-namespace without ctx must be Internal (2)"
+    );
 
     // host_kv still has its rich error return — DO NOT modify.
-    let err =
-        <HostState as host_kv_wit::Host>::create_namespace(&mut host, "ns".into())
-            .expect_err("host_kv.create-namespace without HostKvCtx should error");
+    let err = <HostState as host_kv_wit::Host>::create_namespace(&mut host, "ns".into())
+        .expect_err("host_kv.create-namespace without HostKvCtx should error");
     match err {
         host_kv_wit::KvError::Internal(msg) => assert!(msg.contains("HostKvCtx")),
         other => panic!("expected Internal, got {other:?}"),

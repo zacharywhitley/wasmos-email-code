@@ -68,8 +68,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use wasmos_sql_types::projections::{
-    ColumnDefinition, ColumnType, ProjectionError, ProjectionProvider,
-    RelationDefinition, RelationKind, Row, RowStream, ScanRequest, SchemaDefinition,
+    ColumnDefinition, ColumnType, ProjectionError, ProjectionProvider, RelationDefinition,
+    RelationKind, Row, RowStream, ScanRequest, SchemaDefinition,
 };
 use wasmos_sql_types::Value;
 
@@ -138,11 +138,7 @@ impl AuthorityProjections {
         Ok(counts
             .into_iter()
             .map(|((kind, id), count)| Row {
-                columns: vec![
-                    Value::String(kind),
-                    Value::String(id),
-                    Value::S64(count),
-                ],
+                columns: vec![Value::String(kind), Value::String(id), Value::S64(count)],
             })
             .collect())
     }
@@ -154,9 +150,7 @@ impl AuthorityProjections {
         let index = self.authority.index.lock().map_err(poisoned)?;
         let mut counts: BTreeMap<String, i64> = BTreeMap::new();
         for g in index.by_id.values() {
-            let entry = counts
-                .entry(g.capability.as_str().to_string())
-                .or_insert(0);
+            let entry = counts.entry(g.capability.as_str().to_string()).or_insert(0);
             *entry = entry.saturating_add(1);
         }
         Ok(counts
@@ -180,8 +174,8 @@ impl AuthorityProjections {
         Ok(grants
             .into_iter()
             .map(|g| {
-                let constraints_json = serde_json::to_string(&g.constraints)
-                    .unwrap_or_else(|_| "[]".to_string());
+                let constraints_json =
+                    serde_json::to_string(&g.constraints).unwrap_or_else(|_| "[]".to_string());
                 Row {
                     columns: vec![
                         Value::String(g.grant_id.to_string()),
@@ -277,15 +271,15 @@ impl ProjectionProvider for AuthorityProjections {
         // when the SQL planner learns to hand across structured
         // predicates.
         match (request.schema_name.as_str(), request.relation_name.as_str()) {
-            (SCHEMA_PRINCIPALS, RELATION_PRINCIPALS) => {
-                Ok(RowStream { rows: self.principals_rows()? })
-            }
-            (SCHEMA_CAPABILITIES, RELATION_CAPABILITIES) => {
-                Ok(RowStream { rows: self.capabilities_rows()? })
-            }
-            (SCHEMA_GRANTS, RELATION_GRANTS) => {
-                Ok(RowStream { rows: self.grants_rows()? })
-            }
+            (SCHEMA_PRINCIPALS, RELATION_PRINCIPALS) => Ok(RowStream {
+                rows: self.principals_rows()?,
+            }),
+            (SCHEMA_CAPABILITIES, RELATION_CAPABILITIES) => Ok(RowStream {
+                rows: self.capabilities_rows()?,
+            }),
+            (SCHEMA_GRANTS, RELATION_GRANTS) => Ok(RowStream {
+                rows: self.grants_rows()?,
+            }),
             // Unknown schema — surface `SchemaNotFound`. Order of
             // the guards matters: unknown schemas are reported before
             // wrong relations, matching SystemProjections /
@@ -340,8 +334,7 @@ mod tests {
     use wasmos_capability::CapabilityId;
 
     fn open_authority() -> Arc<CapabilityAuthority> {
-        let store: Arc<dyn GrantStore> =
-            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().unwrap());
         Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).unwrap())
     }
 

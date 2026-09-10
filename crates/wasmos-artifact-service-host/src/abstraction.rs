@@ -500,21 +500,32 @@ mod tests {
                 )));
             };
             let s = self.state.lock().unwrap();
-            s.reps.get(&(*store_id, *handle_id)).copied().ok_or_else(|| {
-                RuntimeError::msg(format!(
+            s.reps
+                .get(&(*store_id, *handle_id))
+                .copied()
+                .ok_or_else(|| {
+                    RuntimeError::msg(format!(
                     "stub resource_rep: no rep for (store_id={store_id}, handle_id={handle_id})"
                 ))
-            })
+                })
         }
     }
 
     /// Build a fresh (`handler`, `ctx-state`, `read-counter`) triple.
     /// Wrap the handler in a `SyncHostCallAdapter` at each call site
     /// so `SyncHostCall::call` is the surface under test.
-    fn setup() -> (HostArtifactServiceHost, Arc<Mutex<StubCtxState>>, Arc<AtomicUsize>) {
+    fn setup() -> (
+        HostArtifactServiceHost,
+        Arc<Mutex<StubCtxState>>,
+        Arc<AtomicUsize>,
+    ) {
         let (backend, counter) = MockBackend::new();
         let handler = HostArtifactServiceHost::new(backend);
-        (handler, Arc::new(Mutex::new(StubCtxState::default())), counter)
+        (
+            handler,
+            Arc::new(Mutex::new(StubCtxState::default())),
+            counter,
+        )
     }
 
     fn ctx_from<'a>(state: &Arc<Mutex<StubCtxState>>) -> HostCallContext<'a> {
@@ -557,9 +568,7 @@ mod tests {
         }
     }
 
-    fn compiled_with_imports(
-        imports: &[&str],
-    ) -> wasmos_runtime_api::CompiledComponent {
+    fn compiled_with_imports(imports: &[&str]) -> wasmos_runtime_api::CompiledComponent {
         wasmos_runtime_api::CompiledComponent::from_impl(std::sync::Arc::new(
             MockCompiledComponent {
                 name: "mock",
@@ -572,8 +581,7 @@ mod tests {
     fn install_matching_installs_when_component_imports_the_interface() {
         let component = compiled_with_imports(&[INTERFACE_NAME]);
         let (backend, _) = MockBackend::new();
-        let (imports, report) =
-            super::install_matching(HostImports::new(), &component, backend);
+        let (imports, report) = super::install_matching(HostImports::new(), &component, backend);
         assert!(
             report.installed,
             "component names {INTERFACE_NAME} in its imports — handler must install"
@@ -592,8 +600,7 @@ mod tests {
         // HostImports untouched.
         let component = compiled_with_imports(&["wasi:cli/environment@0.2.6"]);
         let (backend, _) = MockBackend::new();
-        let (imports, report) =
-            super::install_matching(HostImports::new(), &component, backend);
+        let (imports, report) = super::install_matching(HostImports::new(), &component, backend);
         assert!(
             !report.installed,
             "component doesn't import {INTERFACE_NAME} — handler must NOT install"
@@ -614,8 +621,7 @@ mod tests {
         // which is the right signal for a version-drift caller.
         let component = compiled_with_imports(&["host:artifact-service/service@0.2.0"]);
         let (backend, _) = MockBackend::new();
-        let (_imports, report) =
-            super::install_matching(HostImports::new(), &component, backend);
+        let (_imports, report) = super::install_matching(HostImports::new(), &component, backend);
         assert!(
             !report.installed,
             "version-drift imports must NOT match — matcher skips, linker surfaces the mismatch"
@@ -657,7 +663,10 @@ mod tests {
             .call(
                 &mut ctx,
                 "lookup",
-                vec![Value::String("model.onnx".into()), Value::String(String::new())],
+                vec![
+                    Value::String("model.onnx".into()),
+                    Value::String(String::new()),
+                ],
             )
             .expect("dispatch");
         // Return: Result<Resource<ArtifactResource>, ArtifactError>
@@ -723,11 +732,20 @@ mod tests {
         // Return: ArtifactManifest → Value::Record with 6 fields.
         match m_out.as_slice() {
             [Value::Record(fields)] => {
-                let name = fields.iter().find(|(k, _)| k == "name").expect("name field");
+                let name = fields
+                    .iter()
+                    .find(|(k, _)| k == "name")
+                    .expect("name field");
                 assert!(matches!(&name.1, Value::String(s) if s == "tokenizer.json"));
-                let size = fields.iter().find(|(k, _)| k == "size").expect("size field");
+                let size = fields
+                    .iter()
+                    .find(|(k, _)| k == "size")
+                    .expect("size field");
                 assert!(matches!(&size.1, Value::U64(12)));
-                let src = fields.iter().find(|(k, _)| k == "source").expect("source field");
+                let src = fields
+                    .iter()
+                    .find(|(k, _)| k == "source")
+                    .expect("source field");
                 match &src.1 {
                     Value::Option(Some(payload)) => match payload.as_ref() {
                         Value::String(s) => assert_eq!(s, "cache"),
@@ -865,6 +883,4 @@ mod tests {
             "drop should evict the side-table entry"
         );
     }
-
 }
-

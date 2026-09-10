@@ -120,10 +120,7 @@ fn reports_profiling_capability<R: Runtime>(runtime: &R, report: &mut Conformanc
     report.record("metadata.reports_profiling_capability", outcome);
 }
 
-fn reports_pooling_allocator_capability<R: Runtime>(
-    runtime: &R,
-    report: &mut ConformanceReport,
-) {
+fn reports_pooling_allocator_capability<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
     // wasmos:pooling-allocator is optional. Runtimes that don't
     // build the pooling-allocator feature (or have no equivalent
     // pooling story) omit it; consumers who want pooling test

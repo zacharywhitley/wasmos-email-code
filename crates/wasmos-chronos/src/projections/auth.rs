@@ -74,11 +74,7 @@ pub(super) fn resolve_namespace(
     if let Some(cached) = cache.get(&job_id) {
         return cached.clone();
     }
-    let ns = store
-        .get_job(job_id)
-        .ok()
-        .flatten()
-        .map(|j| j.namespace);
+    let ns = store.get_job(job_id).ok().flatten().map(|j| j.namespace);
     cache.insert(job_id, ns.clone());
     ns
 }

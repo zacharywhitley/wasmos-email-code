@@ -152,17 +152,15 @@ fn http_fetch(req: HttpRequest) -> std::result::Result<HttpResponse, WasmosError
     let mut builder = client.request(method, &req.url);
 
     for (name, value) in req.headers.into_iter() {
-        let hname = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|e| {
-            WasmosError {
+        let hname =
+            reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|e| WasmosError {
                 category: WasmosErrCat::InvalidArgument,
                 message: format!("invalid header name {name:?}: {e}"),
-            }
-        })?;
-        let hval =
-            reqwest::header::HeaderValue::from_bytes(&value).map_err(|e| WasmosError {
-                category: WasmosErrCat::InvalidArgument,
-                message: format!("invalid header value for {name:?}: {e}"),
             })?;
+        let hval = reqwest::header::HeaderValue::from_bytes(&value).map_err(|e| WasmosError {
+            category: WasmosErrCat::InvalidArgument,
+            message: format!("invalid header value for {name:?}: {e}"),
+        })?;
         builder = builder.header(hname, hval);
     }
 
@@ -190,10 +188,7 @@ fn http_fetch(req: HttpRequest) -> std::result::Result<HttpResponse, WasmosError
 }
 
 impl wasmos::host::http::Host for HostState {
-    fn fetch(
-        &mut self,
-        req: HttpRequest,
-    ) -> std::result::Result<HttpResponse, WasmosError> {
+    fn fetch(&mut self, req: HttpRequest) -> std::result::Result<HttpResponse, WasmosError> {
         http_fetch(req)
     }
 }
@@ -229,9 +224,9 @@ impl wasmos::host::http::Host for HostState {
 //   response side of the handshake automatically.
 // ---------------------------------------------------------------------------
 
+use crate::wasmos::host::websocket::{Frame as WsFrame, HostConnection as WsHostConnection};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
-use crate::wasmos::host::websocket::{Frame as WsFrame, HostConnection as WsHostConnection};
 
 type WsSocket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
 
@@ -280,33 +275,37 @@ fn ws_open(
     headers: Option<Vec<(String, Vec<u8>)>>,
 ) -> std::result::Result<WasmosWebsocketConnection, WasmosError> {
     use tungstenite::client::IntoClientRequest;
-    let mut req = url.as_str().into_client_request().map_err(ws_classify_err)?;
+    let mut req = url
+        .as_str()
+        .into_client_request()
+        .map_err(ws_classify_err)?;
     // Subprotocols surface as a comma-separated `Sec-WebSocket-Protocol`
     // header per RFC 6455 §4.1.
     if let Some(protos) = subprotocols {
         if !protos.is_empty() {
             let joined = protos.join(", ");
-            let val = tungstenite::http::HeaderValue::from_str(&joined).map_err(|e| WasmosError {
-                category: WasmosErrCat::InvalidArgument,
-                message: format!("invalid subprotocol list {joined:?}: {e}"),
-            })?;
+            let val =
+                tungstenite::http::HeaderValue::from_str(&joined).map_err(|e| WasmosError {
+                    category: WasmosErrCat::InvalidArgument,
+                    message: format!("invalid subprotocol list {joined:?}: {e}"),
+                })?;
             req.headers_mut().insert("sec-websocket-protocol", val);
         }
     }
     if let Some(hs) = headers {
         for (name, value) in hs {
-            let hname = tungstenite::http::HeaderName::from_bytes(name.as_bytes()).map_err(|e| {
-                WasmosError {
-                    category: WasmosErrCat::InvalidArgument,
-                    message: format!("invalid header name {name:?}: {e}"),
-                }
-            })?;
-            let hval = tungstenite::http::HeaderValue::from_bytes(&value).map_err(|e| {
-                WasmosError {
+            let hname =
+                tungstenite::http::HeaderName::from_bytes(name.as_bytes()).map_err(|e| {
+                    WasmosError {
+                        category: WasmosErrCat::InvalidArgument,
+                        message: format!("invalid header name {name:?}: {e}"),
+                    }
+                })?;
+            let hval =
+                tungstenite::http::HeaderValue::from_bytes(&value).map_err(|e| WasmosError {
                     category: WasmosErrCat::InvalidArgument,
                     message: format!("invalid header value for {name:?}: {e}"),
-                }
-            })?;
+                })?;
             req.headers_mut().insert(hname, hval);
         }
     }
@@ -436,11 +435,7 @@ impl WsHostConnection for HostState {
         ws_close(conn, code, reason)
     }
 
-    fn drop(
-        &mut self,
-        rep: Resource<WasmosWebsocketConnection>,
-    ) -> wasmtime::Result<()> {
+    fn drop(&mut self, rep: Resource<WasmosWebsocketConnection>) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt)
     }
 }
-

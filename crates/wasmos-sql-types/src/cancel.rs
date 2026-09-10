@@ -135,11 +135,17 @@ mod tests {
         let b = a.clone();
         assert!(!a.is_cancelled() && !b.is_cancelled());
         a.cancel();
-        assert!(b.is_cancelled(), "cancel on original must be visible via clone");
+        assert!(
+            b.is_cancelled(),
+            "cancel on original must be visible via clone"
+        );
 
         let c = CancelToken::new();
         let d = c.clone();
         d.cancel();
-        assert!(c.is_cancelled(), "cancel on clone must be visible via original");
+        assert!(
+            c.is_cancelled(),
+            "cancel on clone must be visible via original"
+        );
     }
 }

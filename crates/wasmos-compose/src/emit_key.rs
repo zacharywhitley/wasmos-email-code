@@ -82,8 +82,12 @@ pub fn derive_emit_key(plan: &PlanV1) -> Result<Digest, Error> {
     ));
 
     let mut bytes = Vec::new();
-    ciborium::into_writer(&ciborium::value::Value::Map(envelope), &mut bytes)
-        .map_err(|e| Error::new(crate::error::ErrorCode::InternalError, format!("cbor encode: {e}")))?;
+    ciborium::into_writer(&ciborium::value::Value::Map(envelope), &mut bytes).map_err(|e| {
+        Error::new(
+            crate::error::ErrorCode::InternalError,
+            format!("cbor encode: {e}"),
+        )
+    })?;
 
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
@@ -194,13 +198,11 @@ mod tests {
     #[test]
     fn emit_key_changes_when_a_component_digest_changes() {
         let mut p1 = plan_with(
-            vec![
-                ComponentSpec {
-                    id: "root".into(),
-                    digest: vec![0xAA; 32],
-                    source: None,
-                },
-            ],
+            vec![ComponentSpec {
+                id: "root".into(),
+                digest: vec![0xAA; 32],
+                source: None,
+            }],
             "root",
         );
         let k1 = derive_emit_key(&p1).unwrap();

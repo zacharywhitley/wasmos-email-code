@@ -1351,7 +1351,10 @@ mod tests {
         assert_eq!(a, b);
         // Different inputs → different outputs.
         assert_ne!(a, occurrence_id(job, 2, ts));
-        assert_ne!(a, occurrence_id(job, 1, Datetime::from_unix_secs(1_800_000_001)));
+        assert_ne!(
+            a,
+            occurrence_id(job, 1, Datetime::from_unix_secs(1_800_000_001))
+        );
     }
 
     #[test]

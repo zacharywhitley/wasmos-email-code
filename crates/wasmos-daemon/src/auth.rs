@@ -54,8 +54,8 @@ use axum::http::HeaderMap;
 use uuid::Uuid;
 use wasmos_capability::CapabilityId;
 use wasmos_capability_authority::{
-    AuthorityProjections, CapabilityAuthority, Principal, PrincipalKind,
-    RELATION_GRANTS, SCHEMA_GRANTS,
+    AuthorityProjections, CapabilityAuthority, Principal, PrincipalKind, RELATION_GRANTS,
+    SCHEMA_GRANTS,
 };
 use wasmos_sql_types::projections::{ProjectionProvider, ScanRequest};
 use wasmos_sql_types::Value;
@@ -125,11 +125,12 @@ impl AuthError {
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
-            AuthError::MissingAuthorization
-            | AuthError::MalformedAuthorization => "unauthenticated",
-            AuthError::UnknownToken
-            | AuthError::RevokedToken
-            | AuthError::ExpiredToken => "invalid-token",
+            AuthError::MissingAuthorization | AuthError::MalformedAuthorization => {
+                "unauthenticated"
+            }
+            AuthError::UnknownToken | AuthError::RevokedToken | AuthError::ExpiredToken => {
+                "invalid-token"
+            }
             AuthError::ScopeMismatch { .. } => "forbidden",
         }
     }
@@ -150,9 +151,9 @@ impl AuthError {
             AuthError::UnknownToken => "token does not name a known grant".into(),
             AuthError::RevokedToken => "token names a revoked grant".into(),
             AuthError::ExpiredToken => "token names an expired grant".into(),
-            AuthError::ScopeMismatch { required, granted } => format!(
-                "token grants {granted}; procedure requires {required}"
-            ),
+            AuthError::ScopeMismatch { required, granted } => {
+                format!("token grants {granted}; procedure requires {required}")
+            }
         }
     }
 
@@ -283,8 +284,7 @@ pub fn lookup_grant(
         let cap_s = column_string(&row.columns, 3)?;
         let kind = parse_kind(kind_s).ok_or(AuthError::UnknownToken)?;
         let principal = Principal::new(kind, id_s.clone());
-        let capability = CapabilityId::new(cap_s.clone())
-            .map_err(|_| AuthError::UnknownToken)?;
+        let capability = CapabilityId::new(cap_s.clone()).map_err(|_| AuthError::UnknownToken)?;
         return Ok(ResolvedToken {
             grant_id,
             principal_wire: format!("{}:{}", kind_s, id_s),
@@ -323,10 +323,7 @@ pub fn authenticate(
 ///
 /// [`AuthError::ScopeMismatch`] with both capability strings for the
 /// operator to see the diff in the response body.
-pub fn check_scope(
-    resolved: &ResolvedToken,
-    required_capability: &str,
-) -> Result<(), AuthError> {
+pub fn check_scope(resolved: &ResolvedToken, required_capability: &str) -> Result<(), AuthError> {
     if resolved.capability.as_str() == required_capability {
         Ok(())
     } else {

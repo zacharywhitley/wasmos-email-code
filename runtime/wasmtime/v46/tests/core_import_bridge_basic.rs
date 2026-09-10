@@ -10,9 +10,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use wasmos_runtime_api::{
-    CoreImportContext, CoreImportFn, CoreImports, CoreValue, RuntimeResult,
-};
+use wasmos_runtime_api::{CoreImportContext, CoreImportFn, CoreImports, CoreValue, RuntimeResult};
 use wasmos_runtime_wasmtime_v46::core_import_bridge;
 use wasmtime::{Config, Engine, Linker, Module, Store};
 

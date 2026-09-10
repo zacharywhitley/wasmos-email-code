@@ -166,9 +166,7 @@ impl HostTerminalService {
         opts: SpawnOptions,
     ) -> RuntimeResult<Result<Resource<PtyResource>, TerminalError>> {
         if opts.argv.is_empty() {
-            return Ok(Err(TerminalError::SpawnFailed(
-                "argv is empty".to_string(),
-            )));
+            return Ok(Err(TerminalError::SpawnFailed("argv is empty".to_string())));
         }
         if opts.cols == 0 || opts.rows == 0 {
             return Ok(Err(TerminalError::SpawnFailed(format!(

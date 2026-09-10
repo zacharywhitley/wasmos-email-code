@@ -15,7 +15,6 @@ use wasmos_runtime::internal::HostState;
 use wasmos_runtime::projections::Value;
 use wasmtime::component::Linker;
 
-
 #[tokio::test(flavor = "multi_thread")]
 async fn init_returns_a_ready_system() {
     let system = init().await.expect("init must succeed on slice 5");
@@ -77,7 +76,11 @@ async fn two_init_calls_produce_distinct_system_ids() {
     let a = init().await.expect("init a");
     let b = init().await.expect("init b");
     assert_ne!(a.id(), b.id(), "system ids must differ across boots");
-    assert_ne!(a.boot_id(), b.boot_id(), "boot ids must differ across boots");
+    assert_ne!(
+        a.boot_id(),
+        b.boot_id(),
+        "boot ids must differ across boots"
+    );
 }
 
 // ---- ADR-0027 §Rollout Step 1 — init_with(BootstrapOptions) ----
@@ -167,9 +170,10 @@ async fn init_publishes_configuration_attempts_via_sql() {
     let last = out.rows.last().unwrap();
     assert!(matches!(&last[2], Value::String(s) if s == "selected"));
     // At least one hardcoded-default row present.
-    let has_default = out.rows.iter().any(|r| {
-        matches!(&r[1], Value::String(s) if s == "hardcoded-default")
-    });
+    let has_default = out
+        .rows
+        .iter()
+        .any(|r| matches!(&r[1], Value::String(s) if s == "hardcoded-default"));
     assert!(has_default, "hardcoded-default must appear in attempts");
 }
 
@@ -178,9 +182,7 @@ async fn init_publishes_configuration_sources_via_sql() {
     let system = init().await.expect("init");
     let out = system
         .sql()
-        .execute(
-            "SELECT source_id, source_type FROM \"wasmos.configuration.sources\"",
-        )
+        .execute("SELECT source_id, source_type FROM \"wasmos.configuration.sources\"")
         .expect("select sources");
     // Hardcoded default carries one provenance record.
     assert_eq!(out.rows.len(), 1);
@@ -365,9 +367,7 @@ async fn started_at_and_ready_at_land_in_projection() {
     let system = init().await.expect("init");
     let out = system
         .sql()
-        .execute(
-            "SELECT started_at, ready_at FROM \"wasmos.system.info\"",
-        )
+        .execute("SELECT started_at, ready_at FROM \"wasmos.system.info\"")
         .expect("select timestamps");
     let row = &out.rows[0];
     let started = match &row[0] {

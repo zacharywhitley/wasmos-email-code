@@ -5,14 +5,12 @@
 use crate::{
     audit_log_provider, caps, config_keys, discover_security_providers, pkcs11_meta,
     pkcs11_providers_from, register_discovered, render_discovery, render_pkcs11_objects,
-    software_providers, tpm_providers, tpm_providers_from, Pkcs11Details, Pkcs11Key,
-    Pkcs11Object, Pkcs11ObjectClass, Pkcs11Presence, Pkcs11Walker, SecurityProbe,
-    StaticPkcs11Walker, StaticProbe, TpmDetails, TpmPresence,
+    software_providers, tpm_providers, tpm_providers_from, Pkcs11Details, Pkcs11Key, Pkcs11Object,
+    Pkcs11ObjectClass, Pkcs11Presence, Pkcs11Walker, SecurityProbe, StaticPkcs11Walker,
+    StaticProbe, TpmDetails, TpmPresence,
 };
 use alloc::string::String;
-use wasmos_capability::{
-    CapabilityId, ProviderProvenance, ProviderRegistry, TrustProperty,
-};
+use wasmos_capability::{CapabilityId, ProviderProvenance, ProviderRegistry, TrustProperty};
 
 fn cid(s: &str) -> CapabilityId {
     CapabilityId::new(s).unwrap()
@@ -68,14 +66,16 @@ fn software_fallback_is_always_present() {
     ] {
         for p in [Pkcs11Presence::Absent, Pkcs11Presence::Available] {
             let rows = discover_security_providers(&MockProbe { tpm, pkcs11: p });
-            let sw_sign = rows.iter().any(|r| {
-                r.id.as_str() == "fc-signer-sw" && r.capability == cid(caps::SIGN)
-            });
-            let sw_rng = rows.iter().any(|r| {
-                r.id.as_str() == "wasmos-getrandom"
-                    && r.capability == cid(caps::RANDOM)
-            });
-            assert!(sw_sign, "software signer missing (tpm={tpm:?}, pkcs11={p:?})");
+            let sw_sign = rows
+                .iter()
+                .any(|r| r.id.as_str() == "fc-signer-sw" && r.capability == cid(caps::SIGN));
+            let sw_rng = rows
+                .iter()
+                .any(|r| r.id.as_str() == "wasmos-getrandom" && r.capability == cid(caps::RANDOM));
+            assert!(
+                sw_sign,
+                "software signer missing (tpm={tpm:?}, pkcs11={p:?})"
+            );
             assert!(sw_rng, "software RNG missing (tpm={tpm:?}, pkcs11={p:?})");
         }
     }
@@ -129,9 +129,9 @@ fn mock_tpm_is_software_provenance_and_weak_trust() {
     assert!(sign.trust.contains(TrustProperty::Ephemeral));
     // Mock deliberately does not claim attestation — see
     // tpm_capabilities().
-    let attestation = rows.iter().any(|r| {
-        r.id.as_str() == "citadel-mock-tpm" && r.capability == cid(caps::ATTESTATION)
-    });
+    let attestation = rows
+        .iter()
+        .any(|r| r.id.as_str() == "citadel-mock-tpm" && r.capability == cid(caps::ATTESTATION));
     assert!(!attestation, "mock TPM must not claim attestation");
 }
 
@@ -143,9 +143,7 @@ fn vtpm_claims_attestation_but_software_provenance() {
     });
     let attest = rows
         .iter()
-        .find(|r| {
-            r.id.as_str() == "citadel-vtpm" && r.capability == cid(caps::ATTESTATION)
-        })
+        .find(|r| r.id.as_str() == "citadel-vtpm" && r.capability == cid(caps::ATTESTATION))
         .expect("vTPM attestation row");
     assert_eq!(attest.provenance, ProviderProvenance::SoftwareFallback);
     assert!(attest.trust.contains(TrustProperty::Attestable));
@@ -178,7 +176,10 @@ fn pkcs11_available_carries_hardware_backed_host_interface() {
     assert!(sign.trust.contains(TrustProperty::HardwareBacked));
     assert!(sign.trust.contains(TrustProperty::NonExtractableKey));
     assert!(sign.trust.contains(TrustProperty::Persistent));
-    assert_eq!(sign.configuration.get("scheme").map(String::as_str), Some("pkcs11"));
+    assert_eq!(
+        sign.configuration.get("scheme").map(String::as_str),
+        Some("pkcs11")
+    );
 }
 
 #[test]
@@ -256,7 +257,9 @@ fn tpm_details_stamps_device_and_spec_version_on_every_row() {
     assert!(!rows.is_empty(), "hardware tier must emit rows");
     for r in &rows {
         assert_eq!(
-            r.configuration.get(config_keys::TPM_TIER).map(String::as_str),
+            r.configuration
+                .get(config_keys::TPM_TIER)
+                .map(String::as_str),
             Some("hardware"),
         );
         assert_eq!(
@@ -353,16 +356,12 @@ fn pkcs11_details_with_keys_emits_one_row_per_key() {
         .with_module_url("file:///usr/lib/pkcs11/opensc-pkcs11.so")
         .with_slot_index(1)
         .with_key(Pkcs11Key {
-            pkcs11_uri: String::from(
-                "pkcs11:token=Prod%20HSM;object=signer-a;type=private",
-            ),
+            pkcs11_uri: String::from("pkcs11:token=Prod%20HSM;object=signer-a;type=private"),
             algorithm: Some(String::from("EdDSA")),
             kid: Some(String::from("kid-a")),
         })
         .with_key(Pkcs11Key {
-            pkcs11_uri: String::from(
-                "pkcs11:token=Prod%20HSM;object=signer-b;type=private",
-            ),
+            pkcs11_uri: String::from("pkcs11:token=Prod%20HSM;object=signer-b;type=private"),
             algorithm: Some(String::from("ES256")),
             kid: None,
         });
@@ -537,9 +536,7 @@ fn pkcs11_meta_reads_uri_algorithm_kid_from_per_key_row() {
         .with_module_url("file:///opt/hsm/mod.so")
         .with_slot_index(1)
         .with_key(Pkcs11Key {
-            pkcs11_uri: String::from(
-                "pkcs11:token=Prod;object=signer;type=private",
-            ),
+            pkcs11_uri: String::from("pkcs11:token=Prod;object=signer;type=private"),
             algorithm: Some(String::from("EdDSA")),
             kid: Some(String::from("kid-xyz")),
         });
@@ -585,9 +582,10 @@ fn pkcs11_meta_slot_index_reports_none_on_malformed_config() {
     let details = Pkcs11Details::just(Pkcs11Presence::Available);
     let rows = pkcs11_providers_from(&details);
     let mut broken = rows.into_iter().next().unwrap();
-    broken
-        .configuration
-        .insert(String::from(config_keys::PKCS11_SLOT_INDEX), String::from("not-a-number"));
+    broken.configuration.insert(
+        String::from(config_keys::PKCS11_SLOT_INDEX),
+        String::from("not-a-number"),
+    );
     assert_eq!(pkcs11_meta::slot_index(&broken), None);
 }
 
@@ -614,9 +612,7 @@ fn static_walker_returns_pre_collected_objects() {
                 .with_label("signer-a")
                 .with_id(alloc::vec![0x01, 0xab]),
         )
-        .with(
-            Pkcs11Object::new(Pkcs11ObjectClass::Certificate).with_label("cert-a"),
-        );
+        .with(Pkcs11Object::new(Pkcs11ObjectClass::Certificate).with_label("cert-a"));
     let out = walker.walk();
     assert_eq!(out.len(), 2);
     assert_eq!(out[0].class, Pkcs11ObjectClass::PublicKey);
@@ -707,9 +703,8 @@ fn walker_that_returned_zero_of_a_class_stamps_zero() {
     // "Walker ran, none present" is a legitimate operator-UX
     // signal — the config bag stamps `"0"` for the missing class
     // so operators know the walk did happen.
-    let walker = StaticPkcs11Walker::new(alloc::vec![
-        Pkcs11Object::new(Pkcs11ObjectClass::PublicKey),
-    ]);
+    let walker =
+        StaticPkcs11Walker::new(alloc::vec![Pkcs11Object::new(Pkcs11ObjectClass::PublicKey),]);
     let details = Pkcs11Details::just(Pkcs11Presence::Available).walk_with(&walker);
     let rows = pkcs11_providers_from(&details);
     for r in &rows {
@@ -749,9 +744,8 @@ fn render_pkcs11_objects_covers_every_entry() {
 
 #[test]
 fn render_pkcs11_objects_empty_id_bytes_show_as_empty_sentinel() {
-    let objects = alloc::vec![
-        Pkcs11Object::new(Pkcs11ObjectClass::Certificate).with_id(alloc::vec![]),
-    ];
+    let objects =
+        alloc::vec![Pkcs11Object::new(Pkcs11ObjectClass::Certificate).with_id(alloc::vec![]),];
     let rendered = render_pkcs11_objects(&objects);
     assert!(
         rendered.contains("id=<empty>"),

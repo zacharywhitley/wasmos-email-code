@@ -7,8 +7,8 @@
 //! exercise the trait directly, keep tests fast + offline.
 
 use wasmos_runtime::projections::{
-    ColumnType, ProjectionError, ProjectionProvider, RelationKind, ScanRequest,
-    SystemProjections, Value,
+    ColumnType, ProjectionError, ProjectionProvider, RelationKind, ScanRequest, SystemProjections,
+    Value,
 };
 
 fn empty_scan(schema: &str, relation: &str) -> ScanRequest {
@@ -69,12 +69,19 @@ fn schemas_advertise_the_slice_7_catalog() {
     assert_eq!(total_relations, 7);
 
     // Spot-check the system.info shape.
-    let sys = schemas.iter().find(|s| s.schema_name == "wasmos.system").unwrap();
+    let sys = schemas
+        .iter()
+        .find(|s| s.schema_name == "wasmos.system")
+        .unwrap();
     let info = &sys.relations[0];
     assert_eq!(info.relation_name, "info");
     assert!(matches!(info.kind, RelationKind::Snapshot));
-    assert!(info.columns.iter().any(|c| c.column_name == "started_at"
-        && matches!(c.column_type, ColumnType::TimestampNs)));
+    assert!(
+        info.columns
+            .iter()
+            .any(|c| c.column_name == "started_at"
+                && matches!(c.column_type, ColumnType::TimestampNs))
+    );
     assert!(info
         .columns
         .iter()
@@ -112,7 +119,9 @@ fn scan_system_info_returns_the_captured_boot_snapshot() {
 #[test]
 fn scan_runtime_providers_reports_wasmtime() {
     let p = probe();
-    let out = p.scan(&empty_scan("wasmos.runtime", "providers")).expect("scan");
+    let out = p
+        .scan(&empty_scan("wasmos.runtime", "providers"))
+        .expect("scan");
     assert_eq!(out.rows.len(), 1);
     let row = &out.rows[0];
     assert!(matches!(&row.columns[0], Value::String(s) if s == "wasmtime"));
@@ -127,7 +136,9 @@ fn scan_runtime_providers_reports_wasmtime() {
 #[test]
 fn scan_runtime_features_is_non_empty_and_includes_native_wasip2_host() {
     let p = probe();
-    let out = p.scan(&empty_scan("wasmos.runtime", "features")).expect("scan");
+    let out = p
+        .scan(&empty_scan("wasmos.runtime", "features"))
+        .expect("scan");
     assert!(
         !out.rows.is_empty(),
         "wasmos.runtime.features must be non-empty in slice 3"
@@ -152,7 +163,9 @@ fn scan_runtime_features_is_non_empty_and_includes_native_wasip2_host() {
 #[test]
 fn scan_components_instances_is_empty_until_component_manager_ships() {
     let p = probe();
-    let out = p.scan(&empty_scan("wasmos.components", "instances")).expect("scan");
+    let out = p
+        .scan(&empty_scan("wasmos.components", "instances"))
+        .expect("scan");
     assert!(
         out.rows.is_empty(),
         "wasmos.components.instances is a placeholder in slice 3 — no live tracking yet"
@@ -219,16 +232,16 @@ fn scan_configuration_attempts_with_records() {
 #[test]
 fn scan_configuration_sources_with_records() {
     use wasmos_runtime::projections::ConfigurationSourceRecord;
-    let p = SystemProjections::boot_snapshot("sys", "boot").with_configuration_sources(
-        vec![ConfigurationSourceRecord {
+    let p = SystemProjections::boot_snapshot("sys", "boot").with_configuration_sources(vec![
+        ConfigurationSourceRecord {
             source_id: "embedded".into(),
             source_type: "in-code".into(),
             source_reference: "src/bootstrap.rs".into(),
             source_digest: "sha256:xyz".into(),
             priority: 0,
             signer: Some("wasmos-project".into()),
-        }],
-    );
+        },
+    ]);
     let out = p
         .scan(&empty_scan("wasmos.configuration", "sources"))
         .expect("scan");
@@ -237,16 +250,16 @@ fn scan_configuration_sources_with_records() {
     assert!(matches!(&out.rows[0].columns[5], Value::String(s) if s == "wasmos-project"));
 
     // Empty signer round-trips as Null.
-    let p2 = SystemProjections::boot_snapshot("sys", "boot").with_configuration_sources(
-        vec![ConfigurationSourceRecord {
+    let p2 = SystemProjections::boot_snapshot("sys", "boot").with_configuration_sources(vec![
+        ConfigurationSourceRecord {
             source_id: "hardcoded".into(),
             source_type: "in-code".into(),
             source_reference: "src/bootstrap.rs".into(),
             source_digest: "sha256:xyz".into(),
             priority: 0,
             signer: None,
-        }],
-    );
+        },
+    ]);
     let out2 = p2
         .scan(&empty_scan("wasmos.configuration", "sources"))
         .expect("scan");

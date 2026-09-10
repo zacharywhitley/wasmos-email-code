@@ -27,8 +27,8 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::spanned::Spanned;
 use syn::{
-    parse_macro_input, Attribute, Data, DeriveInput, Expr, ExprLit, Fields, GenericArgument,
-    ImplItem, ItemImpl, Lit, LitStr, Meta, PathArguments, ReturnType, Type,
+    Attribute, Data, DeriveInput, Expr, ExprLit, Fields, GenericArgument, ImplItem, ItemImpl, Lit,
+    LitStr, Meta, PathArguments, ReturnType, Type, parse_macro_input,
 };
 
 /// `#[host_iface]` — attribute macro on an `impl Foo { ... }` block
@@ -327,7 +327,9 @@ fn expand_host_iface(input: ItemImpl, mode: HostIfaceMode) -> syn::Result<TokenS
     // opt-in-to-dispatch, and mismatching the mode is user error.
     let wants_async = mode == HostIfaceMode::Async;
     for item in &input.items {
-        let ImplItem::Fn(fn_item) = item else { continue };
+        let ImplItem::Fn(fn_item) = item else {
+            continue;
+        };
         let fn_is_async = fn_item.sig.asyncness.is_some();
         if fn_is_async != wants_async {
             // Wrong-flavour fn: surface any `#[method]` attribute as
@@ -607,21 +609,27 @@ fn extract_drop_resource_inner_ty(sig: &syn::Signature) -> Result<TokenStream2, 
     // presence + count, not the name; type-checking is left to
     // rustc on the generated call site).
     if inputs.next().is_none() {
-        return Err("drop handler expects `ctx: &mut HostCallContext<'_>` before the \
+        return Err(
+            "drop handler expects `ctx: &mut HostCallContext<'_>` before the \
                     Resource<T> arg (missing entirely)"
-            .to_string());
+                .to_string(),
+        );
     }
     // Exactly one remaining arg: Resource<T>.
     let Some(res_arg) = inputs.next() else {
         return Err("drop handler expects one `Resource<T>` arg after ctx".to_string());
     };
     if inputs.next().is_some() {
-        return Err("drop handler expects exactly one arg after ctx (`Resource<T>`), \
+        return Err(
+            "drop handler expects exactly one arg after ctx (`Resource<T>`), \
                     got more"
-            .to_string());
+                .to_string(),
+        );
     }
     let syn::FnArg::Typed(pat_ty) = res_arg else {
-        return Err("drop handler's third arg must be a typed pattern (`name: Resource<T>`)".to_string());
+        return Err(
+            "drop handler's third arg must be a typed pattern (`name: Resource<T>`)".to_string(),
+        );
     };
     let Type::Path(type_path) = pat_ty.ty.as_ref() else {
         return Err("drop handler's `Resource<T>` arg must be a plain path type".to_string());
@@ -669,10 +677,15 @@ fn extract_method_override(attrs: &[Attribute]) -> syn::Result<Option<String>> {
         // `#[method = "..."]` (equals). syn represents both via Meta.
         let name: LitStr = match &attr.meta {
             Meta::List(list) => syn::parse2(list.tokens.clone()).map_err(|e| {
-                syn::Error::new(list.span(), format!("#[method(...)] expected a string literal: {e}"))
+                syn::Error::new(
+                    list.span(),
+                    format!("#[method(...)] expected a string literal: {e}"),
+                )
             })?,
             Meta::NameValue(nv) => match &nv.value {
-                Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => s.clone(),
+                Expr::Lit(ExprLit {
+                    lit: Lit::Str(s), ..
+                }) => s.clone(),
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &nv.value,
@@ -1490,8 +1503,7 @@ fn classify_option_arg(args: &PathArguments) -> Result<ArgShape, String> {
         Some(GenericArgument::Type(Type::Path(inner))) => inner,
         _ => {
             return Err(
-                "#[host_iface]: `Option<T>` arg supports only Value + primitive T"
-                    .to_string(),
+                "#[host_iface]: `Option<T>` arg supports only Value + primitive T".to_string(),
             );
         }
     };
@@ -1542,9 +1554,8 @@ fn arg_lift_expr(
         }
         ArgShape::Primitive(variant) => {
             let variant_ident = syn::Ident::new(variant, proc_macro2::Span::call_site());
-            let mismatch_msg = format!(
-                "method \"{method_name}\" arg {index}: expected Value::{variant}, got "
-            );
+            let mismatch_msg =
+                format!("method \"{method_name}\" arg {index}: expected Value::{variant}, got ");
             quote! {
                 let #bind_ident = match __iter.next().expect("arity") {
                     ::wasmos_runtime_api::Value::#variant_ident(__v) => __v,
@@ -1560,9 +1571,8 @@ fn arg_lift_expr(
         }
         // Phase 6.7.c — Option arg lifts.
         ArgShape::OptionValue => {
-            let mismatch_msg = format!(
-                "method \"{method_name}\" arg {index}: expected Value::Option, got "
-            );
+            let mismatch_msg =
+                format!("method \"{method_name}\" arg {index}: expected Value::Option, got ");
             quote! {
                 let #bind_ident: ::std::option::Option<::wasmos_runtime_api::Value> =
                     match __iter.next().expect("arity") {
@@ -1581,9 +1591,8 @@ fn arg_lift_expr(
         }
         ArgShape::OptionPrimitive(variant) => {
             let variant_ident = syn::Ident::new(variant, proc_macro2::Span::call_site());
-            let outer_mismatch = format!(
-                "method \"{method_name}\" arg {index}: expected Value::Option, got "
-            );
+            let outer_mismatch =
+                format!("method \"{method_name}\" arg {index}: expected Value::Option, got ");
             let inner_mismatch = format!(
                 "method \"{method_name}\" arg {index}: Option payload expected Value::{variant}, got "
             );
@@ -1666,9 +1675,8 @@ fn arg_lift_expr(
         }
         ArgShape::VecOfPrimitive(variant) => {
             let variant_ident = syn::Ident::new(variant, proc_macro2::Span::call_site());
-            let outer_mismatch = format!(
-                "method \"{method_name}\" arg {index}: expected Value::List, got "
-            );
+            let outer_mismatch =
+                format!("method \"{method_name}\" arg {index}: expected Value::List, got ");
             let inner_mismatch = format!(
                 "method \"{method_name}\" arg {index}: List element expected Value::{variant}, got "
             );
@@ -1705,9 +1713,8 @@ fn arg_lift_expr(
         // per-element diagnostic via `?`. Only the outer wrong-shape
         // (not-a-List) needs its own arg-position message.
         ArgShape::VecOfCustom(ty) => {
-            let outer_mismatch = format!(
-                "method \"{method_name}\" arg {index}: expected Value::List, got "
-            );
+            let outer_mismatch =
+                format!("method \"{method_name}\" arg {index}: expected Value::List, got ");
             quote! {
                 let #bind_ident = match __iter.next().expect("arity") {
                     ::wasmos_runtime_api::Value::List(__list) => {
@@ -1769,9 +1776,8 @@ fn arg_lift_expr(
         // errors come from WitBridge itself.
         // Phase 6.12 Session 3c — routed through WitBridgeCtx.
         ArgShape::OptionCustom(ty) => {
-            let outer_mismatch = format!(
-                "method \"{method_name}\" arg {index}: expected Value::Option, got "
-            );
+            let outer_mismatch =
+                format!("method \"{method_name}\" arg {index}: expected Value::Option, got ");
             quote! {
                 let #bind_ident = match __iter.next().expect("arity") {
                     ::wasmos_runtime_api::Value::Option(::std::option::Option::Some(__boxed)) => {
@@ -1799,9 +1805,8 @@ fn arg_lift_expr(
         // outer-Option lift as OptionCustom, but Some case goes
         // through the ctx-mediated typed_resource_rep path.
         ArgShape::OptionResource(inner_ty) => {
-            let outer_mismatch = format!(
-                "method \"{method_name}\" arg {index}: expected Value::Option, got "
-            );
+            let outer_mismatch =
+                format!("method \"{method_name}\" arg {index}: expected Value::Option, got ");
             quote! {
                 let #bind_ident = match __iter.next().expect("arity") {
                     ::wasmos_runtime_api::Value::Option(::std::option::Option::Some(__boxed)) => {
@@ -2060,7 +2065,9 @@ fn extract_wit_variant_override(attrs: &[Attribute]) -> syn::Result<Option<Strin
                 )
             })?,
             Meta::NameValue(nv) => match &nv.value {
-                Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => s.clone(),
+                Expr::Lit(ExprLit {
+                    lit: Lit::Str(s), ..
+                }) => s.clone(),
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &nv.value,
@@ -2187,8 +2194,7 @@ fn expand_wit_record(input: DeriveInput) -> syn::Result<TokenStream2> {
     }
 
     // Walk fields: collect (Rust field ident, WIT name, field type token stream).
-    let mut fields: Vec<(&syn::Ident, String, &syn::Type)> =
-        Vec::with_capacity(named_fields.len());
+    let mut fields: Vec<(&syn::Ident, String, &syn::Type)> = Vec::with_capacity(named_fields.len());
     for field in named_fields {
         let ident = field.ident.as_ref().expect("named field has ident");
         let wit_name = match extract_wit_field_override(&field.attrs)? {
@@ -2423,7 +2429,9 @@ fn extract_wit_field_override(attrs: &[Attribute]) -> syn::Result<Option<String>
                 )
             })?,
             Meta::NameValue(nv) => match &nv.value {
-                Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => s.clone(),
+                Expr::Lit(ExprLit {
+                    lit: Lit::Str(s), ..
+                }) => s.clone(),
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &nv.value,
@@ -2580,7 +2588,11 @@ fn expand_wit_variant(input: DeriveInput) -> syn::Result<TokenStream2> {
                 CaseShape::Struct(fields)
             }
         };
-        cases.push(Case { ident: variant.ident.clone(), wit_name, shape });
+        cases.push(Case {
+            ident: variant.ident.clone(),
+            wit_name,
+            shape,
+        });
     }
 
     // Build the to_value match arms.
@@ -2604,11 +2616,13 @@ fn expand_wit_variant(input: DeriveInput) -> syn::Result<TokenStream2> {
             },
             CaseShape::Struct(fields) => {
                 let field_binds = fields.iter().map(|(id, _, _)| quote! { #id });
-                let record_pairs = fields.iter().map(|(id, wit, ty)| quote! {
-                    (
-                        ::std::string::String::from(#wit),
-                        <#ty as ::wasmos_runtime_api::WitBridge>::to_value(#id),
-                    ),
+                let record_pairs = fields.iter().map(|(id, wit, ty)| {
+                    quote! {
+                        (
+                            ::std::string::String::from(#wit),
+                            <#ty as ::wasmos_runtime_api::WitBridge>::to_value(#id),
+                        ),
+                    }
                 });
                 quote! {
                     Self::#case_ident { #(#field_binds),* } =>
@@ -2958,7 +2972,9 @@ fn extract_wit_case_override(attrs: &[Attribute]) -> syn::Result<Option<String>>
                 )
             })?,
             Meta::NameValue(nv) => match &nv.value {
-                Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => s.clone(),
+                Expr::Lit(ExprLit {
+                    lit: Lit::Str(s), ..
+                }) => s.clone(),
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &nv.value,
@@ -3032,16 +3048,15 @@ fn expand_host_resource_type(input: DeriveInput) -> syn::Result<TokenStream2> {
     let type_ident = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
-    let (interface, name) = extract_wit_resource_attr(&input.attrs)?
-        .ok_or_else(|| {
-            syn::Error::new_spanned(
-                &input.ident,
-                "#[derive(HostResourceType)] requires a \
+    let (interface, name) = extract_wit_resource_attr(&input.attrs)?.ok_or_else(|| {
+        syn::Error::new_spanned(
+            &input.ident,
+            "#[derive(HostResourceType)] requires a \
                  `#[wit_resource(interface = \"…\", name = \"…\")]` attribute \
                  identifying which WIT interface + resource-name this Rust marker \
                  represents.",
-            )
-        })?;
+        )
+    })?;
 
     let expanded = quote! {
         impl #impl_generics ::wasmos_runtime_api::HostResourceType for #type_ident #ty_generics
@@ -3102,7 +3117,9 @@ fn extract_wit_resource_attr(attrs: &[Attribute]) -> syn::Result<Option<(String,
         syn::parse::Parser::parse2(parser, list.tokens.clone())?;
         found = Some((interface, resource_name));
     }
-    let Some((iface, name)) = found else { return Ok(None) };
+    let Some((iface, name)) = found else {
+        return Ok(None);
+    };
     let iface = iface.ok_or_else(|| {
         syn::Error::new(
             proc_macro2::Span::call_site(),
@@ -3373,7 +3390,9 @@ fn extract_wit_flag_override(attrs: &[Attribute]) -> syn::Result<Option<String>>
                 )
             })?,
             Meta::NameValue(nv) => match &nv.value {
-                Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) => s.clone(),
+                Expr::Lit(ExprLit {
+                    lit: Lit::Str(s), ..
+                }) => s.clone(),
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &nv.value,
@@ -3455,10 +3474,7 @@ mod tests {
     }
 
     fn assert_matches(shape: &ReturnShape, predicate: impl Fn(&ReturnShape) -> bool, label: &str) {
-        assert!(
-            predicate(shape),
-            "expected {label}, got {shape:?}"
-        );
+        assert!(predicate(shape), "expected {label}, got {shape:?}");
     }
 
     #[test]
@@ -3528,7 +3544,10 @@ mod tests {
     #[test]
     fn classify_wrong_outer_type_rejected() {
         let err = classify_from_str("-> Option<u32>").unwrap_err();
-        assert!(err.contains("Option") || err.contains("RuntimeResult"), "err: {err}");
+        assert!(
+            err.contains("Option") || err.contains("RuntimeResult"),
+            "err: {err}"
+        );
     }
 
     #[test]
@@ -3560,7 +3579,10 @@ mod tests {
     #[test]
     fn classify_non_empty_tuple_rejected() {
         let err = classify_from_str("-> RuntimeResult<(u32, u32)>").unwrap_err();
-        assert!(err.contains("tuple") || err.contains("Vec<Value>"), "err: {err}");
+        assert!(
+            err.contains("tuple") || err.contains("Vec<Value>"),
+            "err: {err}"
+        );
     }
 
     // Phase 6.7.c — container classifier tests.
@@ -3633,8 +3655,7 @@ mod tests {
         // through the `WitBridgeCtx` container impls (Option<T> and
         // Vec<T> both satisfy WitBridgeCtx when T does). The previous
         // "nested containers rejected" contract was lifted.
-        let out =
-            classify_from_str("-> RuntimeResult<Option<Vec<u32>>>").expect("classifies");
+        let out = classify_from_str("-> RuntimeResult<Option<Vec<u32>>>").expect("classifies");
         assert!(
             matches!(out, ReturnShape::OptionCustom(_)),
             "expected OptionCustom, got {out:?}"

@@ -110,9 +110,9 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                 let v = args
                     .get(i + 1)
                     .ok_or_else(|| "missing value for --brotli-quality".to_string())?;
-                brotli_quality = v.parse::<i32>().map_err(|_| {
-                    format!("--brotli-quality expects an integer 0-11, got `{v}`")
-                })?;
+                brotli_quality = v
+                    .parse::<i32>()
+                    .map_err(|_| format!("--brotli-quality expects an integer 0-11, got `{v}`"))?;
                 if !(0..=11).contains(&brotli_quality) {
                     return Err(format!(
                         "--brotli-quality out of range: expected 0-11, got {brotli_quality}"
@@ -219,8 +219,7 @@ fn run(cli: &Cli) -> Result<(), String> {
 
     let mut files: Vec<PathBuf> = Vec::new();
     for root in &roots {
-        let meta = fs::metadata(root)
-            .map_err(|e| format!("stat {}: {e}", root.display()))?;
+        let meta = fs::metadata(root).map_err(|e| format!("stat {}: {e}", root.display()))?;
         if meta.is_dir() {
             collect_files(root, &mut files)?;
         } else {
@@ -233,8 +232,7 @@ fn run(cli: &Cli) -> Result<(), String> {
     let mut totals = Totals::default();
 
     for path in files {
-        let bytes = fs::read(&path)
-            .map_err(|e| format!("read {}: {e}", path.display()))?;
+        let bytes = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
         let kind = ArtifactKind::from_extension(&path);
         // Brotli sizing rules, in order:
         //   1. If the file is itself a .br, its on-disk size IS the
@@ -254,8 +252,10 @@ fn run(cli: &Cli) -> Result<(), String> {
                 .map_err(|e| format!("brotli {}: {e}", path.display()))? as u64
         };
         let wasm_sections = if matches!(kind, ArtifactKind::Wasm) {
-            Some(parse_wasm_sections(&bytes)
-                .map_err(|e| format!("parse wasm {}: {e}", path.display()))?)
+            Some(
+                parse_wasm_sections(&bytes)
+                    .map_err(|e| format!("parse wasm {}: {e}", path.display()))?,
+            )
         } else {
             None
         };
@@ -283,8 +283,7 @@ fn run(cli: &Cli) -> Result<(), String> {
     let report = Report { artifacts, totals };
 
     if cli.json {
-        let s = serde_json::to_string_pretty(&report)
-            .map_err(|e| format!("json: {e}"))?;
+        let s = serde_json::to_string_pretty(&report).map_err(|e| format!("json: {e}"))?;
         println!("{s}");
     } else {
         print_human(&report);
@@ -293,8 +292,7 @@ fn run(cli: &Cli) -> Result<(), String> {
 }
 
 fn collect_files(root: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let read = fs::read_dir(root)
-        .map_err(|e| format!("read_dir {}: {e}", root.display()))?;
+    let read = fs::read_dir(root).map_err(|e| format!("read_dir {}: {e}", root.display()))?;
     for entry in read {
         let entry = entry.map_err(|e| format!("dir entry: {e}"))?;
         let path = entry.path();
@@ -412,8 +410,8 @@ fn print_human(report: &Report) {
         "  on-disk:         {}",
         human_bytes(report.totals.bytes)
     );
-    let brotli_pct = 100u64
-        .saturating_sub(percent_of(report.totals.brotli_bytes, report.totals.bytes));
+    let brotli_pct =
+        100u64.saturating_sub(percent_of(report.totals.brotli_bytes, report.totals.bytes));
     let _ = writeln!(
         out,
         "  brotli:          {}  (-{}%)",
@@ -444,11 +442,7 @@ fn percent_of(numer: u64, denom: u64) -> u64 {
 // display string, not doing arithmetic.
 #[allow(clippy::cast_precision_loss)]
 fn human_bytes(n: u64) -> String {
-    const UNITS: &[(&str, u64)] = &[
-        ("GiB", 1 << 30),
-        ("MiB", 1 << 20),
-        ("KiB", 1 << 10),
-    ];
+    const UNITS: &[(&str, u64)] = &[("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)];
     for (name, factor) in UNITS {
         if n >= *factor {
             return format!("{:.1} {name}", n as f64 / *factor as f64);
@@ -456,4 +450,3 @@ fn human_bytes(n: u64) -> String {
     }
     format!("{n} B")
 }
-

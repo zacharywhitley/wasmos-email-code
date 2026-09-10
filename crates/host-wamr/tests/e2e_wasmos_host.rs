@@ -66,12 +66,14 @@ fn timers_wait_for_nanos_bounds_a_short_sleep() {
     assert!(
         elapsed >= target,
         "wait-for-nanos({:?}) returned early: elapsed = {:?}",
-        target, elapsed,
+        target,
+        elapsed,
     );
     assert!(
         elapsed < Duration::from_secs(2),
         "wait-for-nanos({:?}) took unreasonably long: elapsed = {:?}",
-        target, elapsed,
+        target,
+        elapsed,
     );
 }
 
@@ -119,7 +121,8 @@ fn timers_wait_until_future_bounds_delay() {
     assert!(
         elapsed >= delta,
         "wait-until future returned early: elapsed = {:?}, delta = {:?}",
-        elapsed, delta,
+        elapsed,
+        delta,
     );
     assert!(
         elapsed < Duration::from_secs(2),
@@ -157,26 +160,24 @@ fn spawn_echo_server_blocking() -> SocketAddr {
                     Err(_) => return,
                 };
                 let io = TokioIo::new(stream);
-                let svc = service_fn(
-                    |req: HyperReq<hyper::body::Incoming>| async move {
-                        // Echo the request body back in the response body and set
-                        // custom headers so the test can assert round-trip fidelity.
-                        let method = req.method().clone();
-                        let body_bytes = req
-                            .into_body()
-                            .collect()
-                            .await
-                            .map(|c| c.to_bytes())
-                            .unwrap_or_default();
-                        let resp = HyperResp::builder()
-                            .status(201)
-                            .header("x-echo-method", method.as_str())
-                            .header("content-type", "application/octet-stream")
-                            .body(Full::new(body_bytes))
-                            .expect("build response");
-                        Ok::<_, Infallible>(resp)
-                    },
-                );
+                let svc = service_fn(|req: HyperReq<hyper::body::Incoming>| async move {
+                    // Echo the request body back in the response body and set
+                    // custom headers so the test can assert round-trip fidelity.
+                    let method = req.method().clone();
+                    let body_bytes = req
+                        .into_body()
+                        .collect()
+                        .await
+                        .map(|c| c.to_bytes())
+                        .unwrap_or_default();
+                    let resp = HyperResp::builder()
+                        .status(201)
+                        .header("x-echo-method", method.as_str())
+                        .header("content-type", "application/octet-stream")
+                        .body(Full::new(body_bytes))
+                        .expect("build response");
+                    Ok::<_, Infallible>(resp)
+                });
                 tokio::spawn(async move {
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(io, svc)
@@ -201,8 +202,8 @@ fn http_fetch_round_trips_status_headers_and_body() {
         body: b"payload".to_vec(),
         timeout_ns: 5_000_000_000, // 5s
     };
-    let resp = HttpHost::fetch(&mut host, req)
-        .expect("fetch must succeed against the local echo server");
+    let resp =
+        HttpHost::fetch(&mut host, req).expect("fetch must succeed against the local echo server");
 
     assert_eq!(resp.status, 201, "echo server returns 201");
     assert_eq!(resp.body, b"payload".to_vec(), "body must round-trip");

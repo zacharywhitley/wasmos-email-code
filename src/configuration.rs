@@ -230,10 +230,9 @@ pub async fn resolve_configuration_from_component_bytes(
     };
     let mut store: Store<ProviderStoreState> = Store::new(engine, state);
 
-    let bindings =
-        ConfigurationProvider::instantiate_async(&mut store, &component, &linker)
-            .await
-            .map_err(|e| ConfigurationError::ProviderInstantiate(e.to_string()))?;
+    let bindings = ConfigurationProvider::instantiate_async(&mut store, &component, &linker)
+        .await
+        .map_err(|e| ConfigurationError::ProviderInstantiate(e.to_string()))?;
 
     let wit_ctx = context.to_wit();
     let wit_result = bindings
@@ -248,9 +247,7 @@ pub async fn resolve_configuration_from_component_bytes(
     }
 }
 
-fn map_provider_error(
-    e: wasmos::configuration::types::ConfigurationError,
-) -> ConfigurationError {
+fn map_provider_error(e: wasmos::configuration::types::ConfigurationError) -> ConfigurationError {
     use wasmos::configuration::types::ConfigurationError as W;
     match e {
         W::NotFound => ConfigurationError::NotFound,

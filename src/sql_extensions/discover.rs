@@ -152,8 +152,8 @@ pub fn discover_sql_extensions(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::config::ConfigValue;
+    use super::*;
 
     // Env-var mutation in a multithreaded test process is racy; a
     // per-file mutex serializes THIS module's tests. Other test files
@@ -196,24 +196,20 @@ mod tests {
 
     #[test]
     fn unset_env_and_no_specs_returns_empty() {
-        let discovered =
-            with_env(None, || discover_sql_extensions(&probe_ctx(), &[]));
+        let discovered = with_env(None, || discover_sql_extensions(&probe_ctx(), &[]));
         assert!(discovered.is_empty());
     }
 
     #[test]
     fn empty_env_returns_empty() {
-        let discovered =
-            with_env(Some(""), || discover_sql_extensions(&probe_ctx(), &[]));
+        let discovered = with_env(Some(""), || discover_sql_extensions(&probe_ctx(), &[]));
         assert!(discovered.is_empty());
     }
 
     #[test]
     fn missing_env_path_lands_as_failed_entry() {
         let missing = "/definitely/not/here/wasmos-9c2b-ext.wasm";
-        let discovered = with_env(Some(missing), || {
-            discover_sql_extensions(&probe_ctx(), &[])
-        });
+        let discovered = with_env(Some(missing), || discover_sql_extensions(&probe_ctx(), &[]));
         assert_eq!(discovered.len(), 1);
         assert!(!discovered[0].is_loaded());
         assert_eq!(discovered[0].path(), std::path::Path::new(missing));
@@ -250,9 +246,7 @@ mod tests {
             path: path.clone(),
             config,
         };
-        let discovered = with_env(None, || {
-            discover_sql_extensions(&probe_ctx(), &[spec])
-        });
+        let discovered = with_env(None, || discover_sql_extensions(&probe_ctx(), &[spec]));
         let _ = std::fs::remove_file(&path);
         assert_eq!(discovered.len(), 1);
         match &discovered[0] {
@@ -275,9 +269,7 @@ mod tests {
             path: PathBuf::from("/definitely/not/here/gone.wasm"),
             config: Default::default(),
         };
-        let discovered = with_env(None, || {
-            discover_sql_extensions(&probe_ctx(), &[spec])
-        });
+        let discovered = with_env(None, || discover_sql_extensions(&probe_ctx(), &[spec]));
         assert_eq!(discovered.len(), 1);
         assert!(!discovered[0].is_loaded());
     }

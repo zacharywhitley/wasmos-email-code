@@ -18,13 +18,13 @@ use wasmos_sql_types::CancelToken;
 
 use crate::core::{retry_delay, RetryDecision};
 use crate::types::{
-    Datetime, ExecutionError, ExecutionResult, ExecutionState, InvocationTarget, Job,
-    Occurrence, OccurrenceState, SchedulerError,
+    Datetime, ExecutionError, ExecutionResult, ExecutionState, InvocationTarget, Job, Occurrence,
+    OccurrenceState, SchedulerError,
 };
 
 use super::helpers::{
-    add_duration, build_context, derive_dispatch_capability, principal_kind_str,
-    principal_subject, procedure_err_to_execution_err, UnbindOnDrop,
+    add_duration, build_context, derive_dispatch_capability, principal_kind_str, principal_subject,
+    procedure_err_to_execution_err, UnbindOnDrop,
 };
 use super::{DispatchOutcome, Dispatcher, DispatcherReport};
 
@@ -90,9 +90,7 @@ impl Dispatcher {
                 kind: "wasmos.chronos.execution.blocked".to_string(),
                 tenant: self.tenant.clone(),
                 capability: required_cap,
-                subject_kind: Some(
-                    principal_kind_str(&job.identity.principal.kind).to_string(),
-                ),
+                subject_kind: Some(principal_kind_str(&job.identity.principal.kind).to_string()),
             });
             self.store.complete_execution(
                 exec.id,
@@ -134,8 +132,7 @@ impl Dispatcher {
         // Hand the cancel token in so the callee's
         // `InvocationContext.cancel` observes the same flag the
         // registry raises on `cancel-execution`.
-        let dispatch_outcome =
-            self.invoke_target(&job.target, job, &exec, occ, token.clone());
+        let dispatch_outcome = self.invoke_target(&job.target, job, &exec, occ, token.clone());
         let attempt = exec.attempt_count;
 
         // Post-invoke cancellation check. If the flag was raised
@@ -216,8 +213,7 @@ impl Dispatcher {
             ExecutionResult::Failure(err),
             now,
         ) {
-            Ok(_)
-            | Err(SchedulerError::InvalidPolicy(_) | SchedulerError::NotFound(_)) => {}
+            Ok(_) | Err(SchedulerError::InvalidPolicy(_) | SchedulerError::NotFound(_)) => {}
             Err(e) => return Err(e),
         }
         match self

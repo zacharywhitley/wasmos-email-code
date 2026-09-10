@@ -40,10 +40,8 @@
 
 use std::sync::Mutex;
 
-use wasmos_runtime_api::preemption::{
-    BoxedPreemptionHandler, PreemptionHandler, YieldDecision,
-};
 use wasmos_runtime_api::RuntimeResult;
+use wasmos_runtime_api::preemption::{BoxedPreemptionHandler, PreemptionHandler, YieldDecision};
 use wasmtime::component::Linker;
 
 use crate::error::instantiation;

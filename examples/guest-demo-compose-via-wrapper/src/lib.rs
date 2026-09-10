@@ -60,14 +60,14 @@
 
 #[cfg(target_family = "wasm")]
 #[allow(missing_docs)] // wit-bindgen-generated variants / fields;
-    // the WIT files are the canonical documentation.
+// the WIT files are the canonical documentation.
 #[allow(unsafe_code)] // The `export!` macro's expansion carries
-    // `unsafe fn` + `#[export_name = ...]` decls the wasm ABI
-    // requires — same allowance every other in-workspace
-    // wit-bindgen-generated guest applies via its own isolated
-    // workspace root; scoped here to the macro's module so the
-    // rest of the crate stays under the workspace's
-    // `unsafe_code = "deny"`.
+                      // `unsafe fn` + `#[export_name = ...]` decls the wasm ABI
+                      // requires — same allowance every other in-workspace
+                      // wit-bindgen-generated guest applies via its own isolated
+                      // workspace root; scoped here to the macro's module so the
+                      // rest of the crate stays under the workspace's
+                      // `unsafe_code = "deny"`.
 mod component {
     // Fixture's OUTER world: declares the exported `run`
     // function + carries the two sys:compose imports the

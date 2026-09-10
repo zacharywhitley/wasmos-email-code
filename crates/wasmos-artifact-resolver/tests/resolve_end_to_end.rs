@@ -5,8 +5,8 @@
 //! `FetchFailed` naming the specific digest.
 
 use wasmos_artifact_cache::{Digest, MemoryCache};
-use wasmos_manifest_codec::parse;
 use wasmos_artifact_resolver::{resolve_manifest, ResolveError};
+use wasmos_manifest_codec::parse;
 
 const MANIFEST_TEMPLATE: &str = r#"{
     "control-plane": { "digest": "$CP" },

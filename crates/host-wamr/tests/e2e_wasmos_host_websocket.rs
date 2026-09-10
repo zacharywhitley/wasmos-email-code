@@ -95,9 +95,11 @@ fn websocket_round_trips_text_and_binary_frames() {
         WsFrame::Text(text_payload.clone()),
     )
     .expect("send text frame");
-    let echoed_text =
-        WsHostConn::recv(&mut host, wasmtime::component::Resource::new_borrow(conn.rep()))
-            .expect("recv text frame");
+    let echoed_text = WsHostConn::recv(
+        &mut host,
+        wasmtime::component::Resource::new_borrow(conn.rep()),
+    )
+    .expect("recv text frame");
     match echoed_text {
         WsFrame::Text(s) => assert_eq!(s, text_payload, "text frame must round-trip byte-for-byte"),
         WsFrame::Binary(b) => panic!("expected text frame back, got binary ({} bytes)", b.len()),
@@ -111,9 +113,11 @@ fn websocket_round_trips_text_and_binary_frames() {
         WsFrame::Binary(bin_payload.clone()),
     )
     .expect("send binary frame");
-    let echoed_bin =
-        WsHostConn::recv(&mut host, wasmtime::component::Resource::new_borrow(conn.rep()))
-            .expect("recv binary frame");
+    let echoed_bin = WsHostConn::recv(
+        &mut host,
+        wasmtime::component::Resource::new_borrow(conn.rep()),
+    )
+    .expect("recv binary frame");
     match echoed_bin {
         WsFrame::Binary(b) => {
             assert_eq!(b, bin_payload, "binary frame must round-trip byte-for-byte")

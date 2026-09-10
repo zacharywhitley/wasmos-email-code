@@ -30,7 +30,10 @@ fn reports_deterministic_capability_iteration<R: Runtime>(
                 .to_string(),
         )
     };
-    report.record("capabilities.reports_deterministic_capability_iteration", outcome);
+    report.record(
+        "capabilities.reports_deterministic_capability_iteration",
+        outcome,
+    );
 }
 
 fn satisfies_self<R: Runtime>(runtime: &R, report: &mut ConformanceReport) {
@@ -62,7 +65,8 @@ fn does_not_declare_wasmos_fuel<R: Runtime>(runtime: &R, report: &mut Conformanc
         Outcome::Passed
     } else {
         Outcome::Skipped(
-            "runtime declares wasmos:fuel — outside Phase 0 baseline; revisit this check".to_string(),
+            "runtime declares wasmos:fuel — outside Phase 0 baseline; revisit this check"
+                .to_string(),
         )
     };
     report.record("capabilities.does_not_declare_wasmos_fuel", outcome);

@@ -17,17 +17,15 @@
 //! handlers via the sibling `use component::{...};` in `mod.rs`.
 
 use wasmos_audit::{AuditEvent, Outcome};
-use wasmos_sql_types::procedures::{
-    InvocationContext, ProcedureError, ProcedureResult,
-};
+use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
 use wasmos_sql_types::Value;
 
 use crate::loader;
 use crate::provider::ComponentManager;
 
 use super::helpers::{
-    decode_load_args, decode_single_uuid, lane_str, loader_err,
-    maybe_bump_denied, poisoned, registry_err,
+    decode_load_args, decode_single_uuid, lane_str, loader_err, maybe_bump_denied, poisoned,
+    registry_err,
 };
 
 pub(super) fn handle_load<S: Send + 'static>(
@@ -90,9 +88,8 @@ pub(super) fn handle_load<S: Send + 'static>(
                 .with_field("lane", lane_str(outcome.record.lane)),
             );
 
-            let result = ProcedureResult::Rows(vec![Value::String(
-                outcome.component_id.to_string(),
-            )]);
+            let result =
+                ProcedureResult::Rows(vec![Value::String(outcome.component_id.to_string())]);
             if let Some(op) = ctx.operation_id.as_deref() {
                 state.idempotency.put(op.into(), result.clone());
             }

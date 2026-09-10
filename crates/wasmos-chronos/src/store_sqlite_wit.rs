@@ -26,9 +26,7 @@ use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
 
-use crate::store::{
-    ChronosStore, InsertResult, JobPage, JobsFilter, OccurrencePage,
-};
+use crate::store::{ChronosStore, InsertResult, JobPage, JobsFilter, OccurrencePage};
 use crate::types::{
     Datetime, Execution, ExecutionId, ExecutionResult, ExecutionState, Job, JobDetail, JobId,
     JobPolicies, JobRevision, JobSpec, JobState, JobSummary, Occurrence, OccurrenceId,
@@ -195,8 +193,7 @@ fn convert_err(e: WitDatabaseError) -> SchedulerError {
 // ---------------------------------------------------------------------
 
 fn to_blob<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, SchedulerError> {
-    serde_json::to_vec(value)
-        .map_err(|e| SchedulerError::InternalError(format!("serialize: {e}")))
+    serde_json::to_vec(value).map_err(|e| SchedulerError::InternalError(format!("serialize: {e}")))
 }
 
 fn from_blob<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, SchedulerError> {
@@ -848,9 +845,7 @@ impl ChronosStore for WitSqliteStore {
             sql.push_str(&format!(" AND state = ?{}", params.len()));
         }
         sql.push_str(" ORDER BY namespace, name");
-        let result = conn
-            .query_with_params(&sql, &params)
-            .map_err(convert_err)?;
+        let result = conn.query_with_params(&sql, &params).map_err(convert_err)?;
         let mut all: Vec<JobSummary> = Vec::with_capacity(result.rows.len());
         for row in &result.rows {
             let cols = &row.columns;
@@ -1144,10 +1139,7 @@ impl ChronosStore for WitSqliteStore {
     ) -> Result<Occurrence, SchedulerError> {
         let conn = self.lock()?;
         let delta_i64 = i64::try_from(count_delta).unwrap_or(i64::MAX);
-        let params = vec![
-            WitValue::Integer(delta_i64),
-            WitValue::Text(id.to_string()),
-        ];
+        let params = vec![WitValue::Integer(delta_i64), WitValue::Text(id.to_string())];
         let exec = conn
             .execute_with_params(
                 "UPDATE chronos_occurrences
@@ -1429,10 +1421,7 @@ impl ChronosStore for WitSqliteStore {
         Ok(out)
     }
 
-    fn has_active_execution_for_job(
-        &self,
-        job_id: JobId,
-    ) -> Result<bool, SchedulerError> {
+    fn has_active_execution_for_job(&self, job_id: JobId) -> Result<bool, SchedulerError> {
         let conn = self.lock()?;
         let params = vec![WitValue::Text(job_id.to_string())];
         let result = conn
@@ -1470,10 +1459,7 @@ impl ChronosStore for WitSqliteStore {
         Ok(out)
     }
 
-    fn count_active_executions_for_job(
-        &self,
-        job_id: JobId,
-    ) -> Result<usize, SchedulerError> {
+    fn count_active_executions_for_job(&self, job_id: JobId) -> Result<usize, SchedulerError> {
         let conn = self.lock()?;
         let params = vec![WitValue::Text(job_id.to_string())];
         let result = conn
@@ -1493,10 +1479,7 @@ impl ChronosStore for WitSqliteStore {
         }
     }
 
-    fn scan_all_occurrences(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<Occurrence>, SchedulerError> {
+    fn scan_all_occurrences(&self, limit: u32) -> Result<Vec<Occurrence>, SchedulerError> {
         let conn = self.lock()?;
         let params = vec![WitValue::Integer(i64::from(limit))];
         let result = conn
@@ -1515,10 +1498,7 @@ impl ChronosStore for WitSqliteStore {
         Ok(out)
     }
 
-    fn scan_all_executions(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<Execution>, SchedulerError> {
+    fn scan_all_executions(&self, limit: u32) -> Result<Vec<Execution>, SchedulerError> {
         let conn = self.lock()?;
         let params = vec![WitValue::Integer(i64::from(limit))];
         let result = conn
@@ -1538,10 +1518,7 @@ impl ChronosStore for WitSqliteStore {
         Ok(out)
     }
 
-    fn scan_all_job_revisions(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<JobRevision>, SchedulerError> {
+    fn scan_all_job_revisions(&self, limit: u32) -> Result<Vec<JobRevision>, SchedulerError> {
         let conn = self.lock()?;
         let params = vec![WitValue::Integer(i64::from(limit))];
         let result = conn

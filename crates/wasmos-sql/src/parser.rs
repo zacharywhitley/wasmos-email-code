@@ -56,9 +56,8 @@ pub fn parse_call(sql: &str) -> Result<(String, String, Vec<Value>), SqlError> {
     // Practically the FQN doesn't contain `'`, but scanning quote-
     // aware here costs nothing and keeps the two paren-scanning paths
     // consistent.
-    let paren_open = find_unquoted(rest, b'(').ok_or_else(|| {
-        SqlError::Syntax("CALL: missing '('".into())
-    })?;
+    let paren_open =
+        find_unquoted(rest, b'(').ok_or_else(|| SqlError::Syntax("CALL: missing '('".into()))?;
     let fqn_raw = rest[..paren_open].trim();
 
     // Locate the matching close paren scanning quote-aware from after
@@ -66,9 +65,8 @@ pub fn parse_call(sql: &str) -> Result<(String, String, Vec<Value>), SqlError> {
     // already-trimmed trailing `;`) — reject stray tokens rather than
     // silently ignoring them.
     let after_open = &rest[paren_open + 1..];
-    let close_offset = find_unquoted(after_open, b')').ok_or_else(|| {
-        SqlError::Syntax("CALL: missing ')'".into())
-    })?;
+    let close_offset = find_unquoted(after_open, b')')
+        .ok_or_else(|| SqlError::Syntax("CALL: missing ')'".into()))?;
     let args_raw = after_open[..close_offset].trim();
     let tail = after_open[close_offset + 1..].trim();
     if !tail.is_empty() {
@@ -247,15 +245,14 @@ mod call_parser_tests {
     //! unterminated strings and malformed tokens surface the
     //! documented error taxonomy.
     use super::{parse_call, parse_call_args};
-    use wasmos_sql_types::Value;
     use crate::SqlError;
+    use wasmos_sql_types::Value;
 
     // ---- happy-path regressions (well-formed CALLs stay working) --
 
     #[test]
     fn zero_arg_call_still_parses() {
-        let (schema, procedure, args) =
-            parse_call("CALL wasmos.system.refresh()").expect("parse");
+        let (schema, procedure, args) = parse_call("CALL wasmos.system.refresh()").expect("parse");
         assert_eq!(schema, "wasmos.system");
         assert_eq!(procedure, "refresh");
         assert!(args.is_empty());
@@ -272,8 +269,7 @@ mod call_parser_tests {
 
     #[test]
     fn single_quoted_single_arg_still_parses() {
-        let (_s, _p, args) =
-            parse_call("CALL mock.demo.echo('hello')").expect("parse");
+        let (_s, _p, args) = parse_call("CALL mock.demo.echo('hello')").expect("parse");
         assert_eq!(args.len(), 1);
         assert!(matches!(&args[0], Value::String(s) if s == "hello"));
     }
@@ -293,8 +289,7 @@ mod call_parser_tests {
     #[test]
     fn integer_and_null_and_float_args_decode() {
         let (_s, _p, args) =
-            parse_call("CALL mock.demo.echo('x', 42, 3.5, NULL, null)")
-                .expect("parse");
+            parse_call("CALL mock.demo.echo('x', 42, 3.5, NULL, null)").expect("parse");
         assert_eq!(args.len(), 5);
         assert!(matches!(&args[0], Value::String(s) if s == "x"));
         assert!(matches!(&args[1], Value::S64(42)));
@@ -324,8 +319,7 @@ mod call_parser_tests {
 
     #[test]
     fn multi_arg_with_commas_inside_strings() {
-        let (_s, _p, args) =
-            parse_call("CALL foo.bar('a,b', 'c,d', 3)").expect("parse");
+        let (_s, _p, args) = parse_call("CALL foo.bar('a,b', 'c,d', 3)").expect("parse");
         assert_eq!(args.len(), 3);
         assert!(matches!(&args[0], Value::String(s) if s == "a,b"));
         assert!(matches!(&args[1], Value::String(s) if s == "c,d"));
@@ -339,7 +333,9 @@ mod call_parser_tests {
         let sql = "CALL wasmos.scheduler.schedule('nightly', 'wasmos.system.refresh', '[]', '{\"kind\":\"cron\",\"value\":\"0 3 * * *\"}')";
         let (_s, _p, args) = parse_call(sql).expect("parse");
         assert_eq!(args.len(), 4);
-        assert!(matches!(&args[3], Value::String(s) if s == "{\"kind\":\"cron\",\"value\":\"0 3 * * *\"}"));
+        assert!(
+            matches!(&args[3], Value::String(s) if s == "{\"kind\":\"cron\",\"value\":\"0 3 * * *\"}")
+        );
     }
 
     #[test]
@@ -357,8 +353,7 @@ mod call_parser_tests {
     fn paren_inside_single_quoted_string_is_literal() {
         // The close-paren scan is quote-aware too — a `)` inside a
         // string must not close the argument list.
-        let (_s, _p, args) =
-            parse_call("CALL foo.bar('a(b)c', 1)").expect("parse");
+        let (_s, _p, args) = parse_call("CALL foo.bar('a(b)c', 1)").expect("parse");
         assert_eq!(args.len(), 2);
         assert!(matches!(&args[0], Value::String(s) if s == "a(b)c"));
         assert!(matches!(&args[1], Value::S64(1)));
@@ -415,8 +410,7 @@ mod call_parser_tests {
 
     #[test]
     fn trailing_semicolon_still_ok() {
-        let (_s, _p, args) =
-            parse_call("CALL foo.bar('a,b') ; ").expect("parse");
+        let (_s, _p, args) = parse_call("CALL foo.bar('a,b') ; ").expect("parse");
         assert_eq!(args.len(), 1);
         assert!(matches!(&args[0], Value::String(s) if s == "a,b"));
     }

@@ -123,7 +123,6 @@ pub use pkcs11::{
     StaticPkcs11Walker,
 };
 
-
 pub mod config_keys;
 pub mod pkcs11_meta;
 
@@ -132,8 +131,8 @@ pub use probe::{SecurityProbe, StaticProbe};
 
 mod providers;
 pub use providers::{
-    audit_log_provider, pkcs11_providers, pkcs11_providers_from, software_providers,
-    tpm_providers, tpm_providers_from,
+    audit_log_provider, pkcs11_providers, pkcs11_providers_from, software_providers, tpm_providers,
+    tpm_providers_from,
 };
 
 mod discovery;

@@ -35,8 +35,8 @@
 //! `crate::latest::...` and moving the definition here would rename
 //! the path.
 
-use crate::{host, GuestStoreState, HostState};
 use crate::host::wasmtime as w;
+use crate::{host, GuestStoreState, HostState};
 
 /// State backing the `host:bootstrap` interface. Zero-value default:
 /// no artifacts, no args.

@@ -34,12 +34,10 @@ use hyper::{Request as HyperReq, Response as HyperResp};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 
-use wasmos_runtime::wasmos::host::http::{
-    Host as HttpHost, Request as HttpRequest,
-};
+use wasmos_runtime::internal::HostState;
+use wasmos_runtime::wasmos::host::http::{Host as HttpHost, Request as HttpRequest};
 use wasmos_runtime::wasmos::host::timers::Host as TimersHost;
 use wasmos_runtime::wasmos::runtime::types::ErrorCategory;
-use wasmos_runtime::internal::HostState;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn timers_wait_for_nanos_zero_returns_immediately() {

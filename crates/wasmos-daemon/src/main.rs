@@ -153,15 +153,9 @@ async fn main() -> anyhow::Result<()> {
             let bootstrap_path = paths::default_bootstrap_token_path();
             let source = cli::resolve_token(token.as_deref(), &bootstrap_path)
                 .map_err(|e| anyhow::anyhow!("token resolution: {e}"))?;
-            let id = cli::issue_grant(
-                &socket_path,
-                &source.token,
-                &principal,
-                &capability,
-                ttl,
-            )
-            .await
-            .map_err(|e| anyhow::anyhow!("issue-token: {e}"))?;
+            let id = cli::issue_grant(&socket_path, &source.token, &principal, &capability, ttl)
+                .await
+                .map_err(|e| anyhow::anyhow!("issue-token: {e}"))?;
             // Print the grant-id on one line, no decoration —
             // designed to be captured into `$WASMOS_TOKEN` via
             // command substitution.

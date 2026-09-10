@@ -29,9 +29,7 @@ use wasmos_runtime::bootstrap::{self, System, SystemState};
 use wasmos_sql_types::procedures::{InvocationContext, ProcedureResult};
 use wasmos_sql_types::Value;
 
-use crate::audit::{
-    self, RequestAuditRecord, RequestAuditor, DEFAULT_TENANT, REQUEST_EVENT_KIND,
-};
+use crate::audit::{self, RequestAuditRecord, RequestAuditor, DEFAULT_TENANT, REQUEST_EVENT_KIND};
 
 /// Environment variable that overrides both the CLI `--socket` flag
 /// and the XDG default. Historical daemon consulted the same var; kept
@@ -340,14 +338,11 @@ pub async fn serve(
     // which WARNs on missing ambient AuditContext. Wrap here so the
     // event carries a stable `bootstrap-mint` invocation-id (same
     // shape G4b's per-request scope uses in procedures.rs::finalize).
-    let bootstrap_grant_id =
-        wasmos_audit::AuditContext::scope(
-            wasmos_audit::AuditContext::new("bootstrap-mint"),
-            || mint_bootstrap_admin_grant(&system),
-        )
-        .map_err(|e| {
-            anyhow::anyhow!("failed to mint bootstrap admin grant: {e}")
-        })?;
+    let bootstrap_grant_id = wasmos_audit::AuditContext::scope(
+        wasmos_audit::AuditContext::new("bootstrap-mint"),
+        || mint_bootstrap_admin_grant(&system),
+    )
+    .map_err(|e| anyhow::anyhow!("failed to mint bootstrap admin grant: {e}"))?;
     write_bootstrap_token(&bootstrap_token_path, &bootstrap_grant_id)?;
     info!(
         path = %bootstrap_token_path.display(),
@@ -550,9 +545,7 @@ fn chmod_0600(_path: &Path) -> anyhow::Result<()> {
 #[cfg(unix)]
 fn chmod_0600_soft(path: &Path, purpose: &'static str) {
     use std::os::unix::fs::PermissionsExt;
-    if let Err(err) =
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-    {
+    if let Err(err) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
         tracing::warn!(
             path = %path.display(),
             purpose,
@@ -566,8 +559,7 @@ fn chmod_0600_soft(path: &Path, purpose: &'static str) {
 }
 
 #[cfg(not(unix))]
-fn chmod_0600_soft(_path: &Path, _purpose: &'static str) {
-}
+fn chmod_0600_soft(_path: &Path, _purpose: &'static str) {}
 
 /// Resolve the first of {SIGINT, SIGTERM} to arrive. Both are graceful
 /// shutdown signals — SIGINT covers ctrl-c on a foreground `just`

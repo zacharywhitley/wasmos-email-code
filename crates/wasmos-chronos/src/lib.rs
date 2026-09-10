@@ -157,9 +157,7 @@ pub mod store_sqlite;
 pub mod store_sqlite_wit;
 pub mod types;
 
-pub use install::{
-    install_all, install_all_late_dispatcher, ChronosHandles, InstallOptions,
-};
+pub use install::{install_all, install_all_late_dispatcher, ChronosHandles, InstallOptions};
 pub use leader::{
     new_leader_view_slot, null_leader_view_slot, LeaderView, LeaderViewSlot, NullLeaderView,
 };

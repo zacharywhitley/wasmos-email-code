@@ -96,7 +96,9 @@ fn firing_history_survives_scheduler_store_drop_and_reopen() {
 
     let reopened = KvStore::new(backend).expect("reopen KV store");
 
-    let firings = reopened.list_firings(id).expect("list_firings post-restart");
+    let firings = reopened
+        .list_firings(id)
+        .expect("list_firings post-restart");
     assert_eq!(firings.len(), 1, "one firing seeded before restart");
     let f = &firings[0];
     assert_eq!(f.job_id, id);

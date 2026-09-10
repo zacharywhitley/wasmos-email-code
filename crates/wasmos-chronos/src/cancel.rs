@@ -101,7 +101,10 @@ impl ChronosCancellationRegistry {
     /// consistent, and quietly dropping cancel signals is worse than
     /// crashing the writer path.
     pub fn bind_token(&self, id: ExecutionId, token: CancelToken) {
-        let mut guard = self.inner.lock().expect("cancellation registry mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .expect("cancellation registry mutex poisoned");
         if let Some(prev) = guard.get(&id) {
             if prev.is_cancelled() {
                 // Cancel-then-register race: an operator raised the
@@ -137,7 +140,10 @@ impl ChronosCancellationRegistry {
     ///
     /// See [`Self::bind_token`].
     pub fn mark_cancel(&self, id: ExecutionId) -> bool {
-        let mut guard = self.inner.lock().expect("cancellation registry mutex poisoned");
+        let mut guard = self
+            .inner
+            .lock()
+            .expect("cancellation registry mutex poisoned");
         if let Some(existing) = guard.get(&id) {
             if existing.is_cancelled() {
                 return false;
@@ -206,7 +212,10 @@ mod tests {
     fn signal_and_is_cancelled_round_trip() {
         let reg = ChronosCancellationRegistry::new();
         let id = ExecutionId::now_v7();
-        assert!(!reg.is_cancelled(id), "fresh registry must not be cancelled");
+        assert!(
+            !reg.is_cancelled(id),
+            "fresh registry must not be cancelled"
+        );
         reg.signal(id);
         assert!(reg.is_cancelled(id), "signalled id must read as cancelled");
         let other = ExecutionId::now_v7();
@@ -234,7 +243,10 @@ mod tests {
         reg.signal(id);
         assert!(reg.is_cancelled(id));
         reg.clear(id);
-        assert!(!reg.is_cancelled(id), "cleared id must not read as cancelled");
+        assert!(
+            !reg.is_cancelled(id),
+            "cleared id must not read as cancelled"
+        );
         // Clearing an already-cleared id is a no-op, not an error.
         reg.clear(id);
     }
@@ -296,13 +308,19 @@ mod tests {
 
         // Operator cancels ahead of registration.
         assert!(reg.mark_cancel(id), "cancel-then-register returns true");
-        assert!(reg.is_cancelled(id), "pre-inserted placeholder reads as cancelled");
+        assert!(
+            reg.is_cancelled(id),
+            "pre-inserted placeholder reads as cancelled"
+        );
 
         // Dispatcher now binds its own fresh token (which starts
         // un-raised). The registry MUST cancel it to preserve the
         // pre-existing intent.
         let dispatcher_token = CancelToken::new();
-        assert!(!dispatcher_token.is_cancelled(), "sanity: dispatcher's fresh token starts un-raised");
+        assert!(
+            !dispatcher_token.is_cancelled(),
+            "sanity: dispatcher's fresh token starts un-raised"
+        );
         reg.bind_token(id, dispatcher_token.clone());
         assert!(
             dispatcher_token.is_cancelled(),
@@ -320,7 +338,10 @@ mod tests {
         let id = ExecutionId::now_v7();
         let token = CancelToken::new();
         reg.bind_token(id, token.clone());
-        assert!(!token.is_cancelled(), "bind on empty slot preserves token state");
+        assert!(
+            !token.is_cancelled(),
+            "bind on empty slot preserves token state"
+        );
         assert!(!reg.is_cancelled(id));
     }
 

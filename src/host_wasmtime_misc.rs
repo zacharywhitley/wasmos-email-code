@@ -20,15 +20,15 @@
 use wasmtime::component::Resource;
 
 use crate::conversions::{
-    err, wasmtime_val_to_wit, wit_field_desc_to_wasmtime_field,
-    wit_field_storage_to_wasmtime, wit_val_to_wasmtime, wt_err,
+    err, wasmtime_val_to_wit, wit_field_desc_to_wasmtime_field, wit_field_storage_to_wasmtime,
+    wit_val_to_wasmtime, wt_err,
 };
 use crate::host::wasmtime as w;
 use crate::internal::HostState;
 use crate::{
     HostAnyRef, HostArrayRef, HostArrayRefPre, HostArrayType, HostCache, HostEngine,
-    HostEngineConfig, HostExternRef, HostSharedMemory, HostStore, HostStructRef,
-    HostStructRefPre, HostStructType,
+    HostEngineConfig, HostExternRef, HostSharedMemory, HostStore, HostStructRef, HostStructRefPre,
+    HostStructType,
 };
 use w::refs::Val;
 use w::types::{Error, Mutability};

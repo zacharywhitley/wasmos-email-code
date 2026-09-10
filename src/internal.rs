@@ -81,7 +81,6 @@
 // boundary).
 #![allow(deprecated)]
 
-
 // ---------------------------------------------------------------------
 // Physically-owned definitions (ADR-0027 §Rollout Step 4).
 //
@@ -228,8 +227,8 @@ pub fn add_all_to_linker<T: Send + 'static>(
 /// [`crate::caps`] is a `#[deprecated] pub use` alias steering new
 /// callers here.
 pub mod caps {
-    use crate::host;
     use super::{HostData, HostState};
+    use crate::host;
     use wasmtime::component::Linker;
 
     /// Core value types + mutability enum.
@@ -739,8 +738,10 @@ pub mod caps {
 
 use wasmtime::component::ResourceTable;
 
-use crate::{BootstrapCtx, CapsCtx, GrantsCtx, continuity, grants_introspect, host_invocation, host_kv, host_network, wasip2_host};
-
+use crate::{
+    continuity, grants_introspect, host_invocation, host_kv, host_network, wasip2_host,
+    BootstrapCtx, CapsCtx, GrantsCtx,
+};
 
 /// Per-store state for guest-created wasmtime stores.
 ///
@@ -810,7 +811,6 @@ impl GuestStoreState {
         }
     }
 }
-
 
 /// State the outer `wasmtime::Store<HostState>` carries around.
 ///
@@ -964,7 +964,6 @@ pub struct HostState {
     /// admission, not authority-resolved grant introspection.
     pub instance_grants: Vec<grants_introspect::GuestGrant>,
 }
-
 
 impl HostState {
     pub fn new() -> Self {
@@ -1149,5 +1148,3 @@ impl HostState {
         self
     }
 }
-
-

@@ -116,8 +116,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                 let (kid, hex_str) = v
                     .split_once('=')
                     .ok_or_else(|| format!("--trust expects KID=HEX, got `{v}`"))?;
-                let bytes =
-                    hex::decode(hex_str).map_err(|e| format!("--trust hex decode: {e}"))?;
+                let bytes = hex::decode(hex_str).map_err(|e| format!("--trust hex decode: {e}"))?;
                 if bytes.len() != 32 {
                     return Err(format!(
                         "--trust key must be 32 bytes (64 hex chars); got {}",
@@ -154,7 +153,10 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         allow_unsigned,
         signature_url,
     };
-    Ok(Cli { config, summary_json })
+    Ok(Cli {
+        config,
+        summary_json,
+    })
 }
 
 fn run(cli: &Cli) -> Result<(), String> {

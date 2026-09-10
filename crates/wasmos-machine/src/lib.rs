@@ -202,7 +202,9 @@ impl ProbeError {
     /// Convenience constructor.
     #[must_use]
     pub fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into() }
+        Self {
+            message: message.into(),
+        }
     }
 }
 

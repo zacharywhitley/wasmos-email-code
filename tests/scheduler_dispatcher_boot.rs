@@ -17,9 +17,9 @@
 
 use std::time::{Duration, Instant};
 
+use uuid::Uuid;
 use wasmos_runtime::bootstrap::init;
 use wasmos_scheduler::{Job, Trigger};
-use uuid::Uuid;
 
 /// Deadline for the async firing pipeline to land the firing record.
 /// The driver spawns dispatch on a separate tokio task; poll on the

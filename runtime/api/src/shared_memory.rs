@@ -86,7 +86,10 @@ impl SharedMemoryDescriptor {
     /// because callers may want to build these programmatically before
     /// knowing final values.
     pub fn new(min_pages: u32, max_pages: u32) -> Self {
-        Self { min_pages, max_pages }
+        Self {
+            min_pages,
+            max_pages,
+        }
     }
 }
 
@@ -135,7 +138,9 @@ impl SharedMemory {
     /// Clone the underlying Arc into a fresh handle. Cheap; shares
     /// the same allocation.
     pub fn clone_handle(&self) -> Self {
-        Self { inner: Arc::clone(&self.inner) }
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
     }
 
     /// Read a contiguous byte slice from the shared region — Phase

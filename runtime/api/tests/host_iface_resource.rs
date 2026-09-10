@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use wasmos_runtime_api::{
-    host_iface, HostCall, HostCallContext, HostCallCtxImpl, HostResourceType, Resource,
-    RuntimeError, RuntimeResult, Value,
+    HostCall, HostCallContext, HostCallCtxImpl, HostResourceType, Resource, RuntimeError,
+    RuntimeResult, Value, host_iface,
 };
 
 // ─── Rich stub ctx that tracks new_host_resource / resource_rep ───
@@ -61,15 +61,23 @@ impl HostCallCtxImpl for StubCtx {
         rep: u32,
     ) -> RuntimeResult<Value> {
         let mut s = self.shared.inner.lock().unwrap();
-        s.creations.push((interface.to_string(), resource_name.to_string(), rep));
+        s.creations
+            .push((interface.to_string(), resource_name.to_string(), rep));
         let handle_id = s.next_handle;
         s.next_handle += 1;
         let store_id = 0xCAFEu64;
         s.reps.insert((store_id, handle_id), rep);
-        Ok(Value::Resource { store_id, handle_id })
+        Ok(Value::Resource {
+            store_id,
+            handle_id,
+        })
     }
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
-        let Value::Resource { store_id, handle_id } = value else {
+        let Value::Resource {
+            store_id,
+            handle_id,
+        } = value
+        else {
             return Err(RuntimeError::msg(format!(
                 "test stub resource_rep: expected Value::Resource, got {value:?}"
             )));
@@ -118,7 +126,9 @@ fn derive_populates_associated_consts() {
 fn new_typed_resource_calls_through_with_interface_and_name() {
     let shared = shared_state();
     let mut ctx = ctx_of(&shared);
-    let v = ctx.new_typed_resource::<ScalarCallback>(42).expect("new_typed_resource");
+    let v = ctx
+        .new_typed_resource::<ScalarCallback>(42)
+        .expect("new_typed_resource");
     // Handle is opaque; verify the ctx recorded the right creation.
     assert!(matches!(v, Value::Resource { .. }));
     assert_eq!(
@@ -247,7 +257,10 @@ async fn host_iface_lifts_resource_arg_and_recovers_rep() {
     let host = RuntimeHost::new();
     // Pre-mint via the ctx path so the stub has a rep to recover.
     // Register the same label in the backend directly.
-    host.scalar_registry.lock().unwrap().insert(42, "prebuilt".into());
+    host.scalar_registry
+        .lock()
+        .unwrap()
+        .insert(42, "prebuilt".into());
     let handle_v = ctx.new_typed_resource::<ScalarCallback>(42).unwrap();
 
     let out = host
@@ -279,12 +292,19 @@ async fn host_iface_full_round_trip_takes_and_returns_resource() {
     // Two creations recorded: the pre-mint + the round-trip
     // return path. Both with rep=99.
     let creations = shared.creations();
-    assert_eq!(creations.len(), 2, "expected 2 creations, got {creations:?}");
-    assert_eq!(creations[1], (
-        "duckdb:extension/runtime".to_string(),
-        "scalar-callback".to_string(),
-        99,
-    ));
+    assert_eq!(
+        creations.len(),
+        2,
+        "expected 2 creations, got {creations:?}"
+    );
+    assert_eq!(
+        creations[1],
+        (
+            "duckdb:extension/runtime".to_string(),
+            "scalar-callback".to_string(),
+            99,
+        )
+    );
 }
 
 #[tokio::test]
@@ -295,7 +315,10 @@ async fn host_iface_resource_arg_error_propagates_from_ctx() {
     // Fabricate a Value::Resource with a handle_id the stub has
     // never recorded — resource_rep will error, and the classifier
     // propagates via `?`.
-    let bogus = Value::Resource { store_id: 0xCAFE, handle_id: 999 };
+    let bogus = Value::Resource {
+        store_id: 0xCAFE,
+        handle_id: 999,
+    };
     let e = host
         .call(&mut ctx, "lookup-scalar", vec![bogus])
         .await
@@ -439,7 +462,9 @@ struct SyncDropTrackingHost {
 
 impl SyncDropTrackingHost {
     fn new() -> Self {
-        Self { drops: Arc::new(Mutex::new(Vec::new())) }
+        Self {
+            drops: Arc::new(Mutex::new(Vec::new())),
+        }
     }
 }
 

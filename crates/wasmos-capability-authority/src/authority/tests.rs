@@ -9,8 +9,8 @@ use crate::grant::{Constraint, Grant};
 use crate::principal::Principal;
 use crate::store::{GrantStore, SqliteGrantStore};
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use uuid::Uuid;
 use wasmos_capability::CapabilityId;
 use wasmos_sql_types::procedures::{ExecutionClass, ProcedureDefinition};
@@ -35,8 +35,7 @@ impl Clock for TestClock {
 }
 
 fn open_empty() -> Arc<CapabilityAuthority> {
-    let store: Arc<dyn GrantStore> =
-        Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+    let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().unwrap());
     Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).unwrap())
 }
 
@@ -91,20 +90,13 @@ fn every_required_capability_matches_adr_0012_grammar() {
     use regex::Regex;
     use wasmos_sql_types::procedures::ProcedureProvider;
 
-    let store: Arc<dyn GrantStore> =
-        Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+    let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().unwrap());
     let clock: Arc<dyn Clock> = TestClock::at(0);
-    let auth = CapabilityAuthority::open_with_clock(
-        store,
-        GenesisPolicy::Config(vec![]),
-        clock,
-    )
-    .expect("authority opens with empty genesis");
+    let auth = CapabilityAuthority::open_with_clock(store, GenesisPolicy::Config(vec![]), clock)
+        .expect("authority opens with empty genesis");
 
-    let re = Regex::new(
-        r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$",
-    )
-    .expect("grammar regex compiles");
+    let re = Regex::new(r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$")
+        .expect("grammar regex compiles");
 
     for def in auth.procedures() {
         assert!(
@@ -147,13 +139,8 @@ fn open_with_config_replays_grants() {
         revoked_at: None,
         provenance: Some("configuration://sha256:test".into()),
     };
-    let store: Arc<dyn GrantStore> =
-        Arc::new(SqliteGrantStore::open_in_memory().unwrap());
-    let auth = CapabilityAuthority::open(
-        store,
-        GenesisPolicy::Config(vec![seed.clone()]),
-    )
-    .unwrap();
+    let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+    let auth = CapabilityAuthority::open(store, GenesisPolicy::Config(vec![seed.clone()])).unwrap();
     assert_eq!(auth.grant_count(), 1);
 }
 
@@ -170,21 +157,15 @@ fn open_is_idempotent_across_reopen() {
         revoked_at: None,
         provenance: None,
     };
-    let store: Arc<dyn GrantStore> =
-        Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+    let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().unwrap());
     // First open seeds the row.
-    let _first = CapabilityAuthority::open(
-        store.clone(),
-        GenesisPolicy::Config(vec![seed.clone()]),
-    )
-    .unwrap();
+    let _first =
+        CapabilityAuthority::open(store.clone(), GenesisPolicy::Config(vec![seed.clone()]))
+            .unwrap();
     // Second open with the same seed must not error; the
     // pre-existing row wins on id conflict.
-    let second = CapabilityAuthority::open(
-        store,
-        GenesisPolicy::Config(vec![seed.clone()]),
-    )
-    .unwrap();
+    let second =
+        CapabilityAuthority::open(store, GenesisPolicy::Config(vec![seed.clone()])).unwrap();
     assert_eq!(second.grant_count(), 1);
 }
 
@@ -193,8 +174,7 @@ fn open_rehydrates_secondary_index_from_store() {
     // Grants exist in the store from a prior boot. `open` must
     // rebuild `by_pk` on the sweep so `check(...)` reaches them
     // on the very first call.
-    let store: Arc<dyn GrantStore> =
-        Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+    let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().unwrap());
     let seed = Grant {
         grant_id: Uuid::now_v7(),
         principal: Principal::user("alice"),
@@ -235,7 +215,10 @@ fn check_permits_when_matching_live_grant_exists() {
         &CapabilityId::new("wasmos:component-manager/load").unwrap(),
         &[],
     );
-    assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    assert!(
+        matches!(d, Decision::Permit { .. }),
+        "expected Permit, got {d:?}"
+    );
 }
 
 #[test]
@@ -338,11 +321,9 @@ fn check_denies_after_revoke() {
 #[test]
 fn check_denies_when_expired_via_injected_clock() {
     let clock = TestClock::at(50);
-    let store: Arc<dyn GrantStore> =
-        Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+    let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().unwrap());
     let auth = Arc::new(
-        CapabilityAuthority::open_with_clock(store, GenesisPolicy::None, clock.clone())
-            .unwrap(),
+        CapabilityAuthority::open_with_clock(store, GenesisPolicy::None, clock.clone()).unwrap(),
     );
     // Grant expires at t=100. Clock at 50 → permit.
     let _g = seed_grant(
@@ -354,7 +335,10 @@ fn check_denies_when_expired_via_injected_clock() {
     );
     let cap = CapabilityId::new("wasmos:scheduler/read").unwrap();
     let d = auth.check(&Principal::user("carol"), &cap, &[]);
-    assert!(matches!(d, Decision::Permit { .. }), "at t=50 grant is still live, got {d:?}");
+    assert!(
+        matches!(d, Decision::Permit { .. }),
+        "at t=50 grant is still live, got {d:?}"
+    );
 
     // Advance the clock past expiry.
     clock.set(200);
@@ -383,7 +367,10 @@ fn check_matches_constraints_by_exact_equality() {
     // Empty request constraints → any grant with matching
     // principal+capability satisfies (v1 semantics per module doc).
     let d = auth.check(&Principal::user("dave"), &cap, &[]);
-    assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    assert!(
+        matches!(d, Decision::Permit { .. }),
+        "expected Permit, got {d:?}"
+    );
 
     // Matching request constraint → permit.
     let d = auth.check(
@@ -391,7 +378,10 @@ fn check_matches_constraints_by_exact_equality() {
         &cap,
         &[Constraint::new("env", serde_json::json!("prod"))],
     );
-    assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    assert!(
+        matches!(d, Decision::Permit { .. }),
+        "expected Permit, got {d:?}"
+    );
 
     // Non-matching request constraint (different value) → deny.
     let d = auth.check(
@@ -476,7 +466,10 @@ fn check_falls_through_multiple_grants_and_permits_first_match() {
         &CapabilityId::new(cap_str).unwrap(),
         &[Constraint::new("env", serde_json::json!("prod"))],
     );
-    assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    assert!(
+        matches!(d, Decision::Permit { .. }),
+        "expected Permit, got {d:?}"
+    );
 }
 
 // ---- Bootstrap-paradox seed (Slice-S7 follow-on) -----------------
@@ -494,7 +487,10 @@ fn bootstrap_paradox_service_wasmos_runtime_permits_admin() {
         &CapabilityId::new(CAP_ADMIN).unwrap(),
         &[],
     );
-    assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    assert!(
+        matches!(d, Decision::Permit { .. }),
+        "expected Permit, got {d:?}"
+    );
 }
 
 #[test]
@@ -509,7 +505,10 @@ fn bootstrap_paradox_boot_principal_permits_read() {
         &CapabilityId::new(CAP_READ).unwrap(),
         &[],
     );
-    assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    assert!(
+        matches!(d, Decision::Permit { .. }),
+        "expected Permit, got {d:?}"
+    );
 }
 
 #[test]
@@ -524,7 +523,10 @@ fn bootstrap_paradox_does_not_apply_to_user_principal() {
         &CapabilityId::new(CAP_ADMIN).unwrap(),
         &[],
     );
-    assert!(matches!(d, Decision::Deny(_)), "user principal must be denied, got {d:?}");
+    assert!(
+        matches!(d, Decision::Deny(_)),
+        "user principal must be denied, got {d:?}"
+    );
 }
 
 #[test]
@@ -539,7 +541,10 @@ fn bootstrap_paradox_does_not_apply_to_unrelated_capability() {
         &CapabilityId::new("wasmos:component-manager/load").unwrap(),
         &[],
     );
-    assert!(matches!(d, Decision::Deny(_)), "unrelated cap must be denied, got {d:?}");
+    assert!(
+        matches!(d, Decision::Deny(_)),
+        "unrelated cap must be denied, got {d:?}"
+    );
 }
 
 #[test]
@@ -552,14 +557,19 @@ fn bootstrap_paradox_other_service_principal_is_not_seeded() {
         &CapabilityId::new(CAP_ADMIN).unwrap(),
         &[],
     );
-    assert!(matches!(d, Decision::Deny(_)), "sibling service must be denied, got {d:?}");
+    assert!(
+        matches!(d, Decision::Deny(_)),
+        "sibling service must be denied, got {d:?}"
+    );
 }
 
 #[test]
 fn definitions_use_adr_0012_grammar() {
     let defs = build_definitions();
-    let by_name: HashMap<&str, &ProcedureDefinition> =
-        defs.iter().map(|d| (d.procedure_name.as_str(), d)).collect();
+    let by_name: HashMap<&str, &ProcedureDefinition> = defs
+        .iter()
+        .map(|d| (d.procedure_name.as_str(), d))
+        .collect();
     assert_eq!(by_name["grant"].required_capability, CAP_ADMIN);
     assert_eq!(by_name["revoke"].required_capability, CAP_ADMIN);
     assert_eq!(by_name["list"].required_capability, CAP_ADMIN);
@@ -595,11 +605,9 @@ fn execution_classes_match_adr_0011() {
 
 fn open_with_test_clock(t: u64) -> (Arc<CapabilityAuthority>, Arc<TestClock>) {
     let clock = TestClock::at(t);
-    let store: Arc<dyn GrantStore> =
-        Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+    let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().unwrap());
     let auth = Arc::new(
-        CapabilityAuthority::open_with_clock(store, GenesisPolicy::None, clock.clone())
-            .unwrap(),
+        CapabilityAuthority::open_with_clock(store, GenesisPolicy::None, clock.clone()).unwrap(),
     );
     (auth, clock)
 }
@@ -775,10 +783,24 @@ fn sweep_expired_walks_multiple_grants_in_one_pass() {
     assert_eq!(report.swept, 2);
     assert_eq!(report.at_unix, 300);
 
-    assert!(auth.store().load(expired1.grant_id).unwrap().revoked_at.is_some());
-    assert!(auth.store().load(expired2.grant_id).unwrap().revoked_at.is_some());
+    assert!(auth
+        .store()
+        .load(expired1.grant_id)
+        .unwrap()
+        .revoked_at
+        .is_some());
+    assert!(auth
+        .store()
+        .load(expired2.grant_id)
+        .unwrap()
+        .revoked_at
+        .is_some());
     assert!(
-        auth.store().load(live.grant_id).unwrap().revoked_at.is_none(),
+        auth.store()
+            .load(live.grant_id)
+            .unwrap()
+            .revoked_at
+            .is_none(),
         "live grant must not be swept"
     );
 }
@@ -808,15 +830,11 @@ fn open_empty_with_metrics(
     counter: Arc<RecorderCounter>,
     tenant: &str,
 ) -> Arc<CapabilityAuthority> {
-    let store: Arc<dyn GrantStore> =
-        Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+    let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().unwrap());
     Arc::new(
         CapabilityAuthority::open(store, GenesisPolicy::None)
             .unwrap()
-            .with_metrics(
-                counter as Arc<dyn wasmos_metrics::DenialCounter>,
-                tenant,
-            ),
+            .with_metrics(counter as Arc<dyn wasmos_metrics::DenialCounter>, tenant),
     )
 }
 
@@ -896,10 +914,7 @@ fn seed_network_grant(
                 NETWORK_CONNECT_IDENTITY_KEY,
                 serde_json::json!(identity_pattern),
             ),
-            Constraint::new(
-                NETWORK_CONNECT_PROTOCOL_KEY,
-                serde_json::json!(protocol),
-            ),
+            Constraint::new(NETWORK_CONNECT_PROTOCOL_KEY, serde_json::json!(protocol)),
         ],
         None,
     )
@@ -907,7 +922,10 @@ fn seed_network_grant(
 
 #[test]
 fn identity_pattern_star_matches_everything_non_empty() {
-    assert!(identity_pattern_matches("*", "wasmos:actor/customer-123/cart"));
+    assert!(identity_pattern_matches(
+        "*",
+        "wasmos:actor/customer-123/cart"
+    ));
     assert!(identity_pattern_matches("*", "anything"));
     assert!(!identity_pattern_matches("*", ""));
 }
@@ -960,7 +978,10 @@ fn check_network_connect_permits_exact_identity_and_protocol_match() {
         "wasmos:actor/customer-123/cart",
         "chronos.replay/1",
     );
-    assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    assert!(
+        matches!(d, Decision::Permit { .. }),
+        "expected Permit, got {d:?}"
+    );
     assert_eq!(d.grant_id(), Some(g.grant_id));
 }
 
@@ -995,7 +1016,10 @@ fn check_network_connect_permits_wildcard_identity_pattern_on_specific_peer() {
         "wasmos:actor/customer-999/cart",
         "chronos.replay/1",
     );
-    assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    assert!(
+        matches!(d, Decision::Permit { .. }),
+        "expected Permit, got {d:?}"
+    );
 }
 
 #[test]
@@ -1012,7 +1036,10 @@ fn check_network_connect_permits_wildcard_protocol_on_specific_protocol() {
         "wasmos:actor/customer-123/cart",
         "kv.stream/1",
     );
-    assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    assert!(
+        matches!(d, Decision::Permit { .. }),
+        "expected Permit, got {d:?}"
+    );
 }
 
 #[test]
@@ -1067,10 +1094,7 @@ fn check_network_connect_denies_when_grant_is_revoked() {
     let Decision::Deny(reason) = d else {
         panic!("expected Deny after revoke, got {d:?}");
     };
-    assert!(
-        reason.contains("revoked"),
-        "unexpected reason: {reason}"
-    );
+    assert!(reason.contains("revoked"), "unexpected reason: {reason}");
 }
 
 #[test]
@@ -1104,10 +1128,7 @@ fn check_network_send_permits_when_send_grant_matches() {
                 NETWORK_CONNECT_IDENTITY_KEY,
                 serde_json::json!("wasmos:actor/customer-123/cart"),
             ),
-            Constraint::new(
-                NETWORK_CONNECT_PROTOCOL_KEY,
-                serde_json::json!("echo/1"),
-            ),
+            Constraint::new(NETWORK_CONNECT_PROTOCOL_KEY, serde_json::json!("echo/1")),
         ],
         None,
     );
@@ -1116,7 +1137,10 @@ fn check_network_send_permits_when_send_grant_matches() {
         "wasmos:actor/customer-123/cart",
         "echo/1",
     );
-    assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    assert!(
+        matches!(d, Decision::Permit { .. }),
+        "expected Permit, got {d:?}"
+    );
     assert_eq!(d.grant_id(), Some(g.grant_id));
 }
 
@@ -1157,10 +1181,7 @@ fn check_network_recv_permits_when_recv_grant_matches() {
                 NETWORK_CONNECT_IDENTITY_KEY,
                 serde_json::json!("wasmos:actor/*/cart"),
             ),
-            Constraint::new(
-                NETWORK_CONNECT_PROTOCOL_KEY,
-                serde_json::json!("*"),
-            ),
+            Constraint::new(NETWORK_CONNECT_PROTOCOL_KEY, serde_json::json!("*")),
         ],
         None,
     );
@@ -1169,7 +1190,10 @@ fn check_network_recv_permits_when_recv_grant_matches() {
         "wasmos:actor/customer-999/cart",
         "any/proto",
     );
-    assert!(matches!(d, Decision::Permit { .. }), "expected Permit, got {d:?}");
+    assert!(
+        matches!(d, Decision::Permit { .. }),
+        "expected Permit, got {d:?}"
+    );
 }
 
 #[test]
@@ -1203,10 +1227,7 @@ fn check_network_send_deny_names_send_op_in_reason() {
                 NETWORK_CONNECT_IDENTITY_KEY,
                 serde_json::json!("wasmos:actor/other/cart"),
             ),
-            Constraint::new(
-                NETWORK_CONNECT_PROTOCOL_KEY,
-                serde_json::json!("echo/1"),
-            ),
+            Constraint::new(NETWORK_CONNECT_PROTOCOL_KEY, serde_json::json!("echo/1")),
         ],
         None,
     );

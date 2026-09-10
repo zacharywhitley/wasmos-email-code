@@ -82,14 +82,19 @@ async fn handle(
             // provably sees them one at a time.
             let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, Infallible>>(4);
             tokio::spawn(async move {
-                let _ = tx.send(Ok(Frame::data(Bytes::from_static(b"chunk-1|")))).await;
+                let _ = tx
+                    .send(Ok(Frame::data(Bytes::from_static(b"chunk-1|"))))
+                    .await;
                 sleep(Duration::from_millis(30)).await;
-                let _ = tx.send(Ok(Frame::data(Bytes::from_static(b"chunk-2|")))).await;
+                let _ = tx
+                    .send(Ok(Frame::data(Bytes::from_static(b"chunk-2|"))))
+                    .await;
                 sleep(Duration::from_millis(30)).await;
-                let _ = tx.send(Ok(Frame::data(Bytes::from_static(b"chunk-3")))).await;
+                let _ = tx
+                    .send(Ok(Frame::data(Bytes::from_static(b"chunk-3"))))
+                    .await;
             });
-            let body_stream =
-                tokio_stream::wrappers::ReceiverStream::new(rx);
+            let body_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
             let body = BodyExt::boxed(StreamBody::new(body_stream));
             Ok(HyperResp::builder()
                 .status(200)
@@ -182,7 +187,8 @@ async fn streaming_get_delivers_headers_before_body_and_chunks_incrementally() {
     // Full body is chunk-1|chunk-2|chunk-3. Reassemble and check.
     let assembled: Vec<u8> = chunks.iter().flat_map(|(b, _)| b.iter().copied()).collect();
     assert_eq!(
-        assembled, b"chunk-1|chunk-2|chunk-3".to_vec(),
+        assembled,
+        b"chunk-1|chunk-2|chunk-3".to_vec(),
         "body reassembles correctly, got {:?}",
         String::from_utf8_lossy(&assembled),
     );
@@ -214,7 +220,10 @@ async fn streaming_post_round_trips_body_via_echo() {
     let req = StreamingRequest {
         method: "POST".into(),
         url,
-        headers: vec![("content-type".to_string(), b"application/octet-stream".to_vec())],
+        headers: vec![(
+            "content-type".to_string(),
+            b"application/octet-stream".to_vec(),
+        )],
         timeout_ns: 5_000_000_000,
     };
 

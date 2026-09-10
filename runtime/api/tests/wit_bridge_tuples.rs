@@ -22,7 +22,10 @@ fn arity_2_primitives_round_trips() {
         v,
         Value::Tuple(vec![Value::U32(7), Value::String("hi".into())])
     );
-    assert_eq!(<(u32, String)>::from_value(v).unwrap(), (7u32, "hi".to_string()));
+    assert_eq!(
+        <(u32, String)>::from_value(v).unwrap(),
+        (7u32, "hi".to_string())
+    );
 }
 
 #[test]
@@ -31,16 +34,26 @@ fn arity_3_mixed_kinds() {
     let v = t.to_value();
     assert_eq!(
         v,
-        Value::Tuple(vec![Value::Bool(true), Value::S64(-1_000_000), Value::Char('W')])
+        Value::Tuple(vec![
+            Value::Bool(true),
+            Value::S64(-1_000_000),
+            Value::Char('W')
+        ])
     );
-    assert_eq!(<(bool, i64, char)>::from_value(v).unwrap(), (true, -1_000_000i64, 'W'));
+    assert_eq!(
+        <(bool, i64, char)>::from_value(v).unwrap(),
+        (true, -1_000_000i64, 'W')
+    );
 }
 
 #[test]
 fn arity_4_and_5_and_6_round_trip() {
     // Cover the remaining arities with a compact per-shape check.
     let t4: (u8, u16, u32, u64) = (1, 2, 3, 4);
-    assert_eq!(<(u8, u16, u32, u64)>::from_value(t4.to_value()).unwrap(), t4);
+    assert_eq!(
+        <(u8, u16, u32, u64)>::from_value(t4.to_value()).unwrap(),
+        t4
+    );
 
     let t5: (bool, u32, String, f32, i8) = (true, 100, "x".into(), 2.5, -3);
     assert_eq!(
@@ -98,7 +111,10 @@ fn per_position_type_mismatch_names_the_element_index() {
     let e = <(u32, u32)>::from_value(v).unwrap_err();
     let msg = e.to_string();
     assert!(msg.contains("element 1"), "err missing position: {msg}");
-    assert!(msg.contains("U32"), "err missing expected inner type: {msg}");
+    assert!(
+        msg.contains("U32"),
+        "err missing expected inner type: {msg}"
+    );
 }
 
 // ─── Nested composition ──────────────────────────────────────
@@ -129,19 +145,24 @@ fn wit_record_with_tuple_fields_round_trips() {
         priority_pair: (Priority::High, Priority::Low),
     };
     let v = j.to_value();
-    let Value::Record(pairs) = &v else { panic!("expected Record") };
+    let Value::Record(pairs) = &v else {
+        panic!("expected Record")
+    };
 
-    let find = |name: &str| pairs.iter().find(|(n, _)| n == name).map(|(_, v)| v).unwrap();
+    let find = |name: &str| {
+        pairs
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v)
+            .unwrap()
+    };
     assert_eq!(
         find("slot"),
         &Value::Tuple(vec![Value::U32(17), Value::U32(42)])
     );
     assert_eq!(
         find("priority-pair"),
-        &Value::Tuple(vec![
-            Value::Enum("high".into()),
-            Value::Enum("low".into()),
-        ])
+        &Value::Tuple(vec![Value::Enum("high".into()), Value::Enum("low".into()),])
     );
 
     let lifted = Job::from_value(v).unwrap();
@@ -166,6 +187,9 @@ fn wit_record_tuple_field_arity_mismatch_surfaces_via_derive() {
     ]);
     let e = Job::from_value(v).unwrap_err();
     let msg = e.to_string();
-    assert!(msg.contains("2 elements") || msg.contains("2-tuple"), "err: {msg}");
+    assert!(
+        msg.contains("2 elements") || msg.contains("2-tuple"),
+        "err: {msg}"
+    );
     assert!(msg.contains("got 3"), "err: {msg}");
 }

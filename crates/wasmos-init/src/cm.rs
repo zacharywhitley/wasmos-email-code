@@ -60,10 +60,7 @@ pub fn maybe_select_cm(
     match wasmcm_selector::select(config) {
         Ok(sel) => {
             let info = describe_selection(&sel);
-            log.info(
-                "component-model",
-                render_selection_log_line(&info).as_str(),
-            );
+            log.info("component-model", render_selection_log_line(&info).as_str());
             Ok((Some(sel), Some(info)))
         }
         Err(err) => {

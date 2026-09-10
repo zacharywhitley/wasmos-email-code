@@ -30,13 +30,13 @@ use uuid::Uuid;
 
 use wasm_continuity::{
     CapabilityRequirement as WcCapabilityRequirement,
-    CompatibilityRequirement as WcCompatibilityRequirement,
-    ComponentDigest as WcComponentDigest, ComponentIdentity as WcComponentIdentity,
-    ContinuityEnvelope as WcContinuityEnvelope, Disposition as WcDisposition,
-    EffectState as WcEffectState, EffectStatus as WcEffectStatus, EnvelopeBody as WcEnvelopeBody,
-    Generation as WcGeneration, Integrity as WcIntegrity, LogicalEncoding as WcLogicalEncoding,
-    LogicalState as WcLogicalState, ProfileVersion as WcProfileVersion,
-    ReplayPolicy as WcReplayPolicy, ResourceState as WcResourceState, WorkloadId as WcWorkloadId,
+    CompatibilityRequirement as WcCompatibilityRequirement, ComponentDigest as WcComponentDigest,
+    ComponentIdentity as WcComponentIdentity, ContinuityEnvelope as WcContinuityEnvelope,
+    Disposition as WcDisposition, EffectState as WcEffectState, EffectStatus as WcEffectStatus,
+    EnvelopeBody as WcEnvelopeBody, Generation as WcGeneration, Integrity as WcIntegrity,
+    LogicalEncoding as WcLogicalEncoding, LogicalState as WcLogicalState,
+    ProfileVersion as WcProfileVersion, ReplayPolicy as WcReplayPolicy,
+    ResourceState as WcResourceState, WorkloadId as WcWorkloadId,
 };
 
 use wasmtime::component::{Component, Linker};
@@ -130,15 +130,15 @@ fn resolve_guest_wasm() -> PathBuf {
                 .join("wasm32-unknown-unknown/wasm-release/guest_continuity_counter.wasm"),
         );
         candidates.push(
-            PathBuf::from(t)
-                .join("wasm32-unknown-unknown/release/guest_continuity_counter.wasm"),
+            PathBuf::from(t).join("wasm32-unknown-unknown/release/guest_continuity_counter.wasm"),
         );
     }
     candidates.push(
         guest_dir.join("target/wasm32-unknown-unknown/wasm-release/guest_continuity_counter.wasm"),
     );
-    candidates
-        .push(guest_dir.join("target/wasm32-unknown-unknown/release/guest_continuity_counter.wasm"));
+    candidates.push(
+        guest_dir.join("target/wasm32-unknown-unknown/release/guest_continuity_counter.wasm"),
+    );
     candidates.push(
         workspace_root
             .join("target/wasm32-unknown-unknown/wasm-release/guest_continuity_counter.wasm"),
@@ -152,9 +152,7 @@ fn resolve_guest_wasm() -> PathBuf {
             return c.clone();
         }
     }
-    panic!(
-        "built guest but couldn't find output in any of these candidate paths: {candidates:#?}"
-    );
+    panic!("built guest but couldn't find output in any of these candidate paths: {candidates:#?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -371,10 +369,9 @@ fn wit_envelope_body_to_wc(b: counter_types::EnvelopeBody) -> WcEnvelopeBody {
 fn wit_integrity_to_wc(i: counter_types::Integrity) -> WcIntegrity {
     match i {
         counter_types::Integrity::Blake3(bytes) => {
-            let arr: [u8; 32] = bytes
-                .as_slice()
-                .try_into()
-                .unwrap_or_else(|_| panic!("blake3 integrity must be 32 bytes, got {}", bytes.len()));
+            let arr: [u8; 32] = bytes.as_slice().try_into().unwrap_or_else(|_| {
+                panic!("blake3 integrity must be 32 bytes, got {}", bytes.len())
+            });
             WcIntegrity::Blake3(arr)
         }
     }
@@ -454,8 +451,8 @@ fn guest_restore_after_freeze_reproduces_state_in_a_fresh_instance() {
     let (engine_a, component_a) = load_engine_and_component();
     let linker_a = linker_for_test(&engine_a);
     let mut store_a = Store::new(&engine_a, fresh_host());
-    let bindings_a = CounterWorkload::instantiate(&mut store_a, &component_a, &linker_a)
-        .expect("instantiate A");
+    let bindings_a =
+        CounterWorkload::instantiate(&mut store_a, &component_a, &linker_a).expect("instantiate A");
     for _ in 0..5 {
         bindings_a
             .wasmos_continuity_counter()
@@ -478,8 +475,8 @@ fn guest_restore_after_freeze_reproduces_state_in_a_fresh_instance() {
     let (engine_b, component_b) = load_engine_and_component();
     let linker_b = linker_for_test(&engine_b);
     let mut store_b = Store::new(&engine_b, fresh_host());
-    let bindings_b = CounterWorkload::instantiate(&mut store_b, &component_b, &linker_b)
-        .expect("instantiate B");
+    let bindings_b =
+        CounterWorkload::instantiate(&mut store_b, &component_b, &linker_b).expect("instantiate B");
 
     // Pre-restore, the fresh instance's counter reads as 0.
     let before = bindings_b

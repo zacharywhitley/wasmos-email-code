@@ -32,7 +32,11 @@ fn analytics_schemas_advertise_wasmos_history_and_telemetry() {
     // wasmos_history has audit_events + instance_events.
     let hist = &schemas[0];
     assert_eq!(hist.relations.len(), 2);
-    let rels: Vec<_> = hist.relations.iter().map(|r| r.relation_name.as_str()).collect();
+    let rels: Vec<_> = hist
+        .relations
+        .iter()
+        .map(|r| r.relation_name.as_str())
+        .collect();
     assert_eq!(rels, vec!["audit_events", "instance_events"]);
     // Both are EventLog kind — spec §24 says analytical data is
     // append-only.
@@ -54,7 +58,9 @@ fn analytics_scans_return_empty_row_streams() {
         ("wasmos_history", "instance_events"),
         ("telemetry", "metrics"),
     ] {
-        let out = a.scan(&empty_scan(schema, rel)).expect(&format!("scan {schema}.{rel}"));
+        let out = a
+            .scan(&empty_scan(schema, rel))
+            .expect(&format!("scan {schema}.{rel}"));
         assert!(
             out.rows.is_empty(),
             "{schema}.{rel} is placeholder in slice 8 — expected empty rows"
@@ -258,8 +264,14 @@ async fn sqlite_engine_owns_wasmos_star() {
     // belong to DuckDB.
     for row in &out.rows {
         if let Value::String(name) = &row[0] {
-            assert!(!name.starts_with("wasmos_history"), "SQLite owns wasmos.* only, saw {name}");
-            assert!(!name.starts_with("telemetry"), "SQLite owns wasmos.* only, saw {name}");
+            assert!(
+                !name.starts_with("wasmos_history"),
+                "SQLite owns wasmos.* only, saw {name}"
+            );
+            assert!(
+                !name.starts_with("telemetry"),
+                "SQLite owns wasmos.* only, saw {name}"
+            );
         }
     }
 }
@@ -286,7 +298,11 @@ async fn duckdb_engine_owns_wasmos_history_and_telemetry() {
              SELECT COUNT(*) AS c FROM \"telemetry.metrics\"",
         )
         .expect("count analytical tables");
-    assert_eq!(out.rows.len(), 3, "expected one COUNT row per analytical table");
+    assert_eq!(
+        out.rows.len(),
+        3,
+        "expected one COUNT row per analytical table"
+    );
     for row in &out.rows {
         assert!(
             matches!(&row[0], Value::S64(0)),

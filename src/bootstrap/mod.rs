@@ -69,49 +69,46 @@ use util::{fresh_id, make_boot_event, now_ns};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use wasmtime::{Config, Engine};
+use crate::component_manager_boot::{RuntimeLaneDispatcher, RuntimeLinkerBuilder};
+#[allow(deprecated)]
+use crate::HostState;
 use wasmos_audit::AuditSink;
 use wasmos_capability::{Provider, ProviderRegistry};
 use wasmos_capability_authority::{
     install as install_authority, install_projections as install_authority_projections,
     CapabilityAuthority,
 };
-use wasmos_metrics::{DenialCounter, DenialsProjection, InMemoryDenialCounter};
 use wasmos_component_manager::{
     install as install_component_manager,
     install_projections as install_component_manager_projections, ComponentManager,
     Config as ComponentManagerConfig,
 };
-use crate::component_manager_boot::{RuntimeLaneDispatcher, RuntimeLinkerBuilder};
 use wasmos_component_manager::{LaneDispatcher, LinkerBuilder};
-#[allow(deprecated)]
-use crate::HostState;
+use wasmos_metrics::{DenialCounter, DenialsProjection, InMemoryDenialCounter};
 use wasmos_scheduler::{
-    install as install_scheduler, InMemoryStore as SchedulerInMemoryStore,
-    SchedulerEngine, SchedulerStore,
+    install as install_scheduler, InMemoryStore as SchedulerInMemoryStore, SchedulerEngine,
+    SchedulerStore,
 };
+use wasmtime::{Config, Engine};
 // ADR-0015 Chronos boot integration — the install helper wraps
 // procedure + projection + dispatcher + planner + driver in one
 // call and returns a handle carrying the shared late-swap slot the
 // SqlService dispatcher swap fills in below.
-use wasmos_chronos::{
-    install_all_late_dispatcher, ChronosHandles, InstallOptions,
-};
-use wasmos_chronos::store::InMemoryStore as ChronosInMemoryStore;
 use wasmos_chronos::store::ChronosStore as ChronosStoreTrait;
+use wasmos_chronos::store::InMemoryStore as ChronosInMemoryStore;
 use wasmos_chronos::store_sqlite::SqliteStore as ChronosSqliteStore;
+use wasmos_chronos::{install_all_late_dispatcher, ChronosHandles, InstallOptions};
 use wasmos_sql_types::dispatcher::ProcedureDispatcher;
 use wasmos_sql_types::procedures::{
-    InvocationContext as ProcInvocationContext, ProcedureError,
-    ProcedureProvider, ProcedureResult,
+    InvocationContext as ProcInvocationContext, ProcedureError, ProcedureProvider, ProcedureResult,
 };
 use wasmos_sql_types::Value as ProcValue;
 
 use crate::analytics::AnalyticsProjections;
 use crate::audit_boot::{
     build_audit_wiring, scoped_sink as scoped_audit_sink, AuditWiring,
-    CAPABILITY_AUTHORITY_COMPONENT_ID, CHRONOS_COMPONENT_ID,
-    COMPONENT_MANAGER_COMPONENT_ID, SQL_SERVICE_COMPONENT_ID,
+    CAPABILITY_AUTHORITY_COMPONENT_ID, CHRONOS_COMPONENT_ID, COMPONENT_MANAGER_COMPONENT_ID,
+    SQL_SERVICE_COMPONENT_ID,
 };
 use crate::capability_authority_boot::{
     genesis_grant_count, load_enforce_flag, load_genesis_policy,
@@ -120,18 +117,17 @@ use crate::capability_authority_boot::{
 use crate::capability_translation::WasmosCapabilityRouter;
 use crate::chronos_boot::load_chronos_storage_path;
 use crate::configuration::{
-    resolve_configuration_from_component_bytes, BootContext, ConfigurationError,
-    ProvenanceRecord, SystemConfiguration,
+    resolve_configuration_from_component_bytes, BootContext, ConfigurationError, ProvenanceRecord,
+    SystemConfiguration,
 };
 use crate::projections::{
-    BootEventRecord, ConfigurationAttemptRecord, ConfigurationSourceRecord,
-    ProjectionProvider, SystemProjections,
+    BootEventRecord, ConfigurationAttemptRecord, ConfigurationSourceRecord, ProjectionProvider,
+    SystemProjections,
 };
 use crate::providers_projection::DiscoveredProvidersProjection;
 use crate::sql::{SqlError, SqlService};
 use crate::sql_extensions::{
-    discover_sql_extensions, parse_sql_extensions_from_body, DiscoveredExtension,
-    ExtensionInstance,
+    discover_sql_extensions, parse_sql_extensions_from_body, DiscoveredExtension, ExtensionInstance,
 };
 
 /// Env var the [`ConfigurationCandidate::EnvPath`] discovery slot
@@ -412,7 +408,9 @@ impl System {
     /// cooperative cancel against a running execution — same
     /// registry the SqlService's `wasmos.chronos.cancel-execution`
     /// procedure writes into and the dispatcher polls.
-    pub fn chronos_cancellation(&self) -> &std::sync::Arc<wasmos_chronos::cancel::ChronosCancellationRegistry> {
+    pub fn chronos_cancellation(
+        &self,
+    ) -> &std::sync::Arc<wasmos_chronos::cancel::ChronosCancellationRegistry> {
         &self.chronos.cancellation
     }
 
@@ -598,14 +596,12 @@ async fn load_env_path_provider(
             path.display()
         )));
     }
-    let bytes = std::fs::read(path).map_err(|e| {
-        DiscoveryAttemptOutcome::Failed(format!("read {}: {e}", path.display()))
-    })?;
+    let bytes = std::fs::read(path)
+        .map_err(|e| DiscoveryAttemptOutcome::Failed(format!("read {}: {e}", path.display())))?;
     let mut config = Config::new();
     config.wasm_component_model(true);
-    let engine = Engine::new(&config).map_err(|e| {
-        DiscoveryAttemptOutcome::Failed(format!("engine construction: {e}"))
-    })?;
+    let engine = Engine::new(&config)
+        .map_err(|e| DiscoveryAttemptOutcome::Failed(format!("engine construction: {e}")))?;
     match resolve_configuration_from_component_bytes(&engine, &bytes, ctx).await {
         Ok(cfg) => Ok(cfg),
         // `NotFound` from a provider is the "I don't have anything
@@ -628,10 +624,8 @@ fn build_hardcoded_default(system_id: &str) -> SystemConfiguration {
         version: "1.0.0".into(),
         digest: "sha256:embedded-provider-slice2-stub".into(),
         body_content_type: "application/json".into(),
-        body: format!(
-            r#"{{"metadata":{{"profile":"default","system_id":"{system_id}"}}}}"#
-        )
-        .into_bytes(),
+        body: format!(r#"{{"metadata":{{"profile":"default","system_id":"{system_id}"}}}}"#)
+            .into_bytes(),
         provenance: vec![crate::configuration::ProvenanceRecord {
             source_id: "hardcoded-default".into(),
             source_type: "in-code".into(),
@@ -722,10 +716,7 @@ impl BootstrapOptions {
     /// common case; the field itself is `pub` for callers who prefer
     /// struct-literal syntax.
     #[must_use]
-    pub fn with_linker_builder(
-        mut self,
-        builder: Arc<dyn LinkerBuilder<HostState>>,
-    ) -> Self {
+    pub fn with_linker_builder(mut self, builder: Arc<dyn LinkerBuilder<HostState>>) -> Self {
         self.linker_builder = Some(builder);
         self
     }
@@ -850,12 +841,10 @@ pub async fn init_with(options: BootstrapOptions) -> Result<System, InitError> {
     // Failed entries (missing / non-file) land as `Failed` outcomes
     // so the boot record surfaces them; successful entries flow into
     // `build_service_graph` for install-once semantics.
-    let provider_specs =
-        parse_sql_extensions_from_body(&cfg.body, &cfg.body_content_type);
+    let provider_specs = parse_sql_extensions_from_body(&cfg.body, &cfg.body_content_type);
     let discovered_exts = discover_sql_extensions(&boot_ctx, &provider_specs);
-    let (loaded_exts, failed_exts): (Vec<_>, Vec<_>) = discovered_exts
-        .into_iter()
-        .partition(|d| d.is_loaded());
+    let (loaded_exts, failed_exts): (Vec<_>, Vec<_>) =
+        discovered_exts.into_iter().partition(|d| d.is_loaded());
     let ext_paths: Vec<String> = loaded_exts
         .iter()
         .map(|d| d.path().display().to_string())
@@ -925,8 +914,7 @@ pub async fn init_with(options: BootstrapOptions) -> Result<System, InitError> {
     // `Arc<dyn DenialCounter>` (for consumers) and
     // `Arc<dyn DenialSnapshotProvider>` (for the `DenialsProjection`
     // adapter registered below).
-    let denial_counter: Arc<InMemoryDenialCounter> =
-        Arc::new(InMemoryDenialCounter::new());
+    let denial_counter: Arc<InMemoryDenialCounter> = Arc::new(InMemoryDenialCounter::new());
 
     // ADR-0016 Phase 3 (G4a re-order) — resolve the audit wiring
     // BEFORE constructing the authority / component-manager /
@@ -940,14 +928,11 @@ pub async fn init_with(options: BootstrapOptions) -> Result<System, InitError> {
     // audit + metrics rows for the same denial correlated on one
     // tenant identity.
     let audit_wiring: AuditWiring = build_audit_wiring(&cfg);
-    let chronos_audit_sink =
-        scoped_audit_sink(&audit_wiring, CHRONOS_COMPONENT_ID);
-    let authority_audit_sink =
-        scoped_audit_sink(&audit_wiring, CAPABILITY_AUTHORITY_COMPONENT_ID);
+    let chronos_audit_sink = scoped_audit_sink(&audit_wiring, CHRONOS_COMPONENT_ID);
+    let authority_audit_sink = scoped_audit_sink(&audit_wiring, CAPABILITY_AUTHORITY_COMPONENT_ID);
     // ADR-0016 Phase 5 — SqlService's own scoped sink for the
     // central-check deny emission in `execute_call`.
-    let sql_audit_sink =
-        scoped_audit_sink(&audit_wiring, SQL_SERVICE_COMPONENT_ID);
+    let sql_audit_sink = scoped_audit_sink(&audit_wiring, SQL_SERVICE_COMPONENT_ID);
     // ADR-0016 Phase 4 — component-manager's own scoped sink for
     // load/unload lifecycle emission (`wasmos.components.component.{load,remove}`).
     let component_manager_audit_sink =
@@ -976,9 +961,7 @@ pub async fn init_with(options: BootstrapOptions) -> Result<System, InitError> {
         "phase-6b",
         "info",
         "system.capability_authority.wired",
-        format!(
-            "genesis_grants={genesis_count} enforce={enforce_capabilities} store=in-memory"
-        ),
+        format!("genesis_grants={genesis_count} enforce={enforce_capabilities} store=in-memory"),
     ));
     if enforce_capabilities {
         // Emit the flip event only when enforce=true — a fresh boot
@@ -1078,10 +1061,16 @@ pub async fn init_with(options: BootstrapOptions) -> Result<System, InitError> {
                         "chronos: SqliteStore::open({path}) failed: {e}; \
                          falling back to in-memory store"
                     );
-                    (Arc::new(ChronosInMemoryStore::new()), "in-memory".to_string())
+                    (
+                        Arc::new(ChronosInMemoryStore::new()),
+                        "in-memory".to_string(),
+                    )
                 }
             },
-            None => (Arc::new(ChronosInMemoryStore::new()), "in-memory".to_string()),
+            None => (
+                Arc::new(ChronosInMemoryStore::new()),
+                "in-memory".to_string(),
+            ),
         };
     let chronos_clock: Arc<dyn wasmos_time::Clock> = Arc::new(wasmos_time::SystemClock);
     let chronos = install_all_late_dispatcher(
@@ -1093,9 +1082,7 @@ pub async fn init_with(options: BootstrapOptions) -> Result<System, InitError> {
             // `wasmos.chronos.execution.blocked` on the deny path,
             // matching the audit `Outcome::Denied` event committed
             // by ADR-0015 §Consequences.
-            metrics: Some(
-                Arc::clone(&denial_counter) as Arc<dyn DenialCounter>,
-            ),
+            metrics: Some(Arc::clone(&denial_counter) as Arc<dyn DenialCounter>),
             tenant: Some(metrics_tenant.clone()),
             ..InstallOptions::default()
         },
@@ -1105,9 +1092,7 @@ pub async fn init_with(options: BootstrapOptions) -> Result<System, InitError> {
         "phase-6e",
         "info",
         "system.chronos.wired",
-        format!(
-            "store={chronos_store_kind} driver=spawned dispatcher=stub"
-        ),
+        format!("store={chronos_store_kind} driver=spawned dispatcher=stub"),
     ));
 
     // ADR-0016 Phase 3 boot event (G4a re-order note) — the
@@ -1167,7 +1152,10 @@ pub async fn init_with(options: BootstrapOptions) -> Result<System, InitError> {
         "phase-8",
         "info",
         "boot.record.published",
-        format!("state=ready degraded=false attempts={}", discovery.attempts.len()),
+        format!(
+            "state=ready degraded=false attempts={}",
+            discovery.attempts.len()
+        ),
     ));
 
     // Task #21 — construct the shared runtime provider registry.
@@ -1220,12 +1208,9 @@ pub async fn init_with(options: BootstrapOptions) -> Result<System, InitError> {
     // Registered after build_service_graph like the Chronos surfaces
     // so a future central-check flip on the `wasmos.system.metrics`
     // schema reads the enforce state build_service_graph set.
-    let denials_projection: Arc<dyn ProjectionProvider> = Arc::new(
-        DenialsProjection::new(
-            Arc::clone(&denial_counter)
-                as Arc<dyn wasmos_metrics::DenialSnapshotProvider>,
-        ),
-    );
+    let denials_projection: Arc<dyn ProjectionProvider> = Arc::new(DenialsProjection::new(
+        Arc::clone(&denial_counter) as Arc<dyn wasmos_metrics::DenialSnapshotProvider>,
+    ));
     sql.register_provider(Arc::clone(&denials_projection));
     providers.push(Arc::clone(&denials_projection));
 
@@ -1257,9 +1242,8 @@ pub async fn init_with(options: BootstrapOptions) -> Result<System, InitError> {
     // yet). Log a warning if it ever fails; the boot proceeds
     // regardless (dispatch would fall back to the stub and firings
     // would report err:internal).
-    let dispatcher: Arc<dyn ProcedureDispatcher> = Arc::new(
-        crate::scheduler_dispatcher::SqlServiceDispatcher::from_sql_service(&sql),
-    );
+    let dispatcher: Arc<dyn ProcedureDispatcher> =
+        Arc::new(crate::scheduler_dispatcher::SqlServiceDispatcher::from_sql_service(&sql));
     if let Err(e) = scheduler.set_dispatcher(Arc::clone(&dispatcher)) {
         log::warn!(
             "scheduler dispatcher swap failed at boot: {e}; \
@@ -1322,9 +1306,7 @@ pub async fn init_with(options: BootstrapOptions) -> Result<System, InitError> {
 fn build_component_manager_with_metrics_and_audit_and_wasmcm(
     metrics: Option<(Arc<dyn DenialCounter>, String)>,
     audit: Option<Arc<dyn wasmos_audit::AuditSink>>,
-    wasmcm_runtime_guest: Option<
-        wasmcm_cm_host::component_runtime::RuntimeGuest,
-    >,
+    wasmcm_runtime_guest: Option<wasmcm_cm_host::component_runtime::RuntimeGuest>,
     capability_router: Option<Arc<WasmosCapabilityRouter>>,
     linker_builder: Option<Arc<dyn LinkerBuilder<HostState>>>,
 ) -> Result<Arc<ComponentManager<HostState>>, InitError> {
@@ -1344,10 +1326,9 @@ fn build_component_manager_with_metrics_and_audit_and_wasmcm(
     if let Some(router) = capability_router {
         dispatcher = dispatcher.with_capability_router(router);
     }
-    let lane_dispatcher: Arc<dyn LaneDispatcher<HostState>> =
-        Arc::new(dispatcher);
-    let sink: Arc<dyn wasmos_audit::AuditSink> = audit
-        .unwrap_or_else(|| Arc::new(wasmos_audit::NullAuditSink::new()));
+    let lane_dispatcher: Arc<dyn LaneDispatcher<HostState>> = Arc::new(dispatcher);
+    let sink: Arc<dyn wasmos_audit::AuditSink> =
+        audit.unwrap_or_else(|| Arc::new(wasmos_audit::NullAuditSink::new()));
     let mut cm = ComponentManager::<HostState>::new_with_linker_lane_and_audit(
         ComponentManagerConfig::default(),
         builder,
@@ -1396,9 +1377,7 @@ fn spawn_scheduler(rt_handle: tokio::runtime::Handle) -> Arc<SchedulerEngine> {
 
 impl From<wasmos_component_manager::EngineInitError> for InitError {
     fn from(e: wasmos_component_manager::EngineInitError) -> Self {
-        InitError::ServiceInitializationFailed(format!(
-            "component-manager engine: {e}"
-        ))
+        InitError::ServiceInitializationFailed(format!("component-manager engine: {e}"))
     }
 }
 
@@ -1530,8 +1509,7 @@ fn build_service_graph(
         .into_iter()
         .map(|e| std::sync::Arc::new(e) as std::sync::Arc<dyn wasmos_sql::SqlExtensionLifecycle>)
         .collect();
-    let mut sql =
-        SqlService::with_extensions_and_audit(extensions, sql_audit_sink)?;
+    let mut sql = SqlService::with_extensions_and_audit(extensions, sql_audit_sink)?;
     sql.register_provider(projections.clone());
 
     // Slice 8: register the analytical projections alongside
@@ -1587,8 +1565,7 @@ fn build_service_graph(
     // `handle_start` transition through the procedure surface is
     // immediately visible through the substrate's `cm:` provider.
     let cm_workflow_state = Arc::clone(component_manager.workflow_state());
-    let component_manager_projections =
-        install_component_manager_projections(component_manager);
+    let component_manager_projections = install_component_manager_projections(component_manager);
     sql.register_provider(component_manager_projections.clone());
 
     // ADR-0013 Slice-S1/S2 — register the scheduler engine as a
@@ -1613,12 +1590,9 @@ fn build_service_graph(
     // hydrates from the scheduler's firing history. The component-
     // manager (`cm:`) and capability-authority (`auth:`) providers
     // register alongside in the follow-up slices (§S3/S4).
-    let workflow_substrate =
-        Arc::new(wasmos_workflow::WorkflowSubstrate::new());
+    let workflow_substrate = Arc::new(wasmos_workflow::WorkflowSubstrate::new());
     workflow_substrate
-        .install_workflow(Arc::new(
-            wasmos_workflow::NullWorkflowProvider::new(),
-        ))
+        .install_workflow(Arc::new(wasmos_workflow::NullWorkflowProvider::new()))
         .expect("null workflow provider registers");
     // ADR-0014 §S2 wire-through — the scheduler's firings become
     // `sched:*` workflows the substrate can query. Uses the store
@@ -1628,9 +1602,9 @@ fn build_service_graph(
     // scheduler's dispatcher is immediately visible through
     // wasmos.workflow.status.
     workflow_substrate
-        .install_workflow(
-            wasmos_scheduler::SchedulerWorkflowProvider::shared(scheduler_store),
-        )
+        .install_workflow(wasmos_scheduler::SchedulerWorkflowProvider::shared(
+            scheduler_store,
+        ))
         .expect("scheduler workflow provider registers");
     // ADR-0014 §S3 — component-manager provider under `cm:`
     // hydrates from the CM's in-memory WorkflowState. Shares the
@@ -1639,9 +1613,7 @@ fn build_service_graph(
     // through `wasmos.workflow.status('cm:<uuid>')`.
     workflow_substrate
         .install_workflow(
-            wasmos_component_manager::ComponentManagerWorkflowProvider::shared(
-                cm_workflow_state,
-            ),
+            wasmos_component_manager::ComponentManagerWorkflowProvider::shared(cm_workflow_state),
         )
         .expect("component-manager workflow provider registers");
     // ADR-0014 §S4 — authority provider under `auth:` hydrates
@@ -1657,9 +1629,7 @@ fn build_service_graph(
             ),
         )
         .expect("authority workflow provider registers");
-    sql.register_procedure_provider(
-        workflow_substrate.clone() as Arc<dyn ProcedureProvider>,
-    );
+    sql.register_procedure_provider(workflow_substrate.clone() as Arc<dyn ProcedureProvider>);
     let workflows_projection: Arc<dyn ProjectionProvider> = Arc::new(
         wasmos_workflow::WorkflowsProjection::new(workflow_substrate.clone()),
     );
@@ -1734,20 +1704,14 @@ fn build_service_graph(
 /// Convert bootstrap's DiscoveryAttempt records into the projection-
 /// side ConfigurationAttemptRecord shape. Boundary layer so the
 /// projections crate stays independent of bootstrap types.
-fn attempts_to_records(
-    attempts: &[DiscoveryAttempt],
-) -> Vec<ConfigurationAttemptRecord> {
+fn attempts_to_records(attempts: &[DiscoveryAttempt]) -> Vec<ConfigurationAttemptRecord> {
     attempts
         .iter()
         .enumerate()
         .map(|(i, a)| {
             let (kind, detail) = match &a.outcome {
-                DiscoveryAttemptOutcome::Skipped(reason) => {
-                    ("skipped", reason.clone())
-                }
-                DiscoveryAttemptOutcome::Failed(reason) => {
-                    ("failed", reason.clone())
-                }
+                DiscoveryAttemptOutcome::Skipped(reason) => ("skipped", reason.clone()),
+                DiscoveryAttemptOutcome::Failed(reason) => ("failed", reason.clone()),
                 DiscoveryAttemptOutcome::Selected => ("selected", String::new()),
             };
             ConfigurationAttemptRecord {
@@ -1762,9 +1726,7 @@ fn attempts_to_records(
 
 /// Convert configuration provenance records into the projection-
 /// side ConfigurationSourceRecord shape.
-fn provenance_to_records(
-    provenance: &[ProvenanceRecord],
-) -> Vec<ConfigurationSourceRecord> {
+fn provenance_to_records(provenance: &[ProvenanceRecord]) -> Vec<ConfigurationSourceRecord> {
     provenance
         .iter()
         .map(|p| ConfigurationSourceRecord {
@@ -1867,8 +1829,7 @@ fn recovery_system(
     // recovery_authority has an empty genesis (see above), so every
     // check denies — matches recovery mode's "no grants available"
     // posture without a special-case code path.
-    let recovery_capability_router =
-        WasmosCapabilityRouter::arc(Arc::clone(&recovery_authority));
+    let recovery_capability_router = WasmosCapabilityRouter::arc(Arc::clone(&recovery_authority));
     let recovery_component_manager = build_component_manager_with_metrics_and_audit_and_wasmcm(
         None,
         Some(Arc::clone(&recovery_component_manager_audit_sink)),
@@ -1887,8 +1848,7 @@ fn recovery_system(
     // driver ticks against an empty store, which is harmless and
     // preserves symmetry so the CALL / SELECT surfaces remain live
     // for operators inspecting a degraded system.
-    let recovery_chronos_store: Arc<dyn ChronosStoreTrait> =
-        Arc::new(ChronosInMemoryStore::new());
+    let recovery_chronos_store: Arc<dyn ChronosStoreTrait> = Arc::new(ChronosInMemoryStore::new());
     let recovery_chronos_clock: Arc<dyn wasmos_time::Clock> = Arc::new(wasmos_time::SystemClock);
     let recovery_chronos = install_all_late_dispatcher(
         recovery_chronos_store,
@@ -1937,7 +1897,10 @@ fn recovery_system(
         Arc::clone(&recovery_provider_registry),
     )
     .unwrap_or_else(|_| {
-        (SqlService::new().expect("in-memory sqlite always opens"), Vec::new())
+        (
+            SqlService::new().expect("in-memory sqlite always opens"),
+            Vec::new(),
+        )
     });
 
     // ADR-0015 — register Chronos surfaces on the recovery SqlService
@@ -1953,12 +1916,10 @@ fn recovery_system(
     // ADR-0016 companion — recovery-mode metrics projection. Empty
     // rows but queryable, matching the surface symmetry the recovery
     // authority + chronos surfaces already provide.
-    let recovery_denials_projection: Arc<dyn ProjectionProvider> = Arc::new(
-        DenialsProjection::new(
-            Arc::clone(&recovery_denial_counter)
-                as Arc<dyn wasmos_metrics::DenialSnapshotProvider>,
-        ),
-    );
+    let recovery_denials_projection: Arc<dyn ProjectionProvider> =
+        Arc::new(DenialsProjection::new(
+            Arc::clone(&recovery_denial_counter) as Arc<dyn wasmos_metrics::DenialSnapshotProvider>
+        ));
     sql.register_provider(Arc::clone(&recovery_denials_projection));
     providers.push(Arc::clone(&recovery_denials_projection));
 
@@ -2028,4 +1989,3 @@ fn extract_active_profile(cfg: &SystemConfiguration) -> Option<String> {
     let end = tail.find('"')?;
     Some(tail[..end].to_string())
 }
-

@@ -28,8 +28,8 @@
 
 use wasmos_machine::WasmFeature;
 use wasmos_runtime_provider::{
-    MemoryLimits, ProviderError, RuntimeHandle, RuntimeProvider, RuntimeRequirements,
-    WamrExecMode, WamrRuntimeProvider,
+    MemoryLimits, ProviderError, RuntimeHandle, RuntimeProvider, RuntimeRequirements, WamrExecMode,
+    WamrRuntimeProvider,
 };
 
 #[test]
@@ -58,8 +58,8 @@ fn build_config_accepts_supported_features() {
         .with_feature(WasmFeature::ReferenceTypes)
         .with_feature(WasmFeature::Simd)
         .with_feature(WasmFeature::Threads);
-    let cfg = WamrRuntimeProvider::build_config(&req)
-        .expect("supported features must translate cleanly");
+    let cfg =
+        WamrRuntimeProvider::build_config(&req).expect("supported features must translate cleanly");
     // Defaults on the extras axis when none are set.
     assert_eq!(cfg.exec_mode, WamrExecMode::Interpreter);
     assert_eq!(cfg.heap_bytes, None);
@@ -104,8 +104,8 @@ fn build_config_rejects_gc_exceptions_tailcalls_memory64() {
 
 #[test]
 fn build_config_rejects_other_feature() {
-    let req = RuntimeRequirements::new()
-        .with_feature(WasmFeature::Other(String::from("relaxed-simd")));
+    let req =
+        RuntimeRequirements::new().with_feature(WasmFeature::Other(String::from("relaxed-simd")));
     let err = WamrRuntimeProvider::build_config(&req)
         .expect_err("Other(_) must be rejected — mirrors wasmtime provider");
     assert!(matches!(err, ProviderError::InvalidRequirements(_)));
@@ -128,8 +128,7 @@ fn build_config_parses_exec_mode_extras() {
     // Unknown value → reject with diagnostic.
     let mut req = RuntimeRequirements::new().with_feature(WasmFeature::CoreWasm);
     req.set_extra("wamr.exec-mode", "cranelift");
-    let err = WamrRuntimeProvider::build_config(&req)
-        .expect_err("unknown exec-mode must reject");
+    let err = WamrRuntimeProvider::build_config(&req).expect_err("unknown exec-mode must reject");
     assert!(matches!(err, ProviderError::InvalidRequirements(_)));
 }
 
@@ -145,11 +144,13 @@ fn build_config_parses_heap_and_stack_bytes() {
     // Unparseable value on either key → reject.
     let mut req = RuntimeRequirements::new();
     req.set_extra("wamr.heap-bytes", "not-a-number");
-    let err = WamrRuntimeProvider::build_config(&req)
-        .expect_err("garbage decimal must reject");
+    let err = WamrRuntimeProvider::build_config(&req).expect_err("garbage decimal must reject");
     match err {
         ProviderError::InvalidRequirements(msg) => {
-            assert!(msg.contains("wamr.heap-bytes"), "diag should name the key: {msg}");
+            assert!(
+                msg.contains("wamr.heap-bytes"),
+                "diag should name the key: {msg}"
+            );
         }
         other => panic!("expected InvalidRequirements, got {other:?}"),
     }
@@ -161,8 +162,7 @@ fn build_config_rejects_inverted_memory_bounds() {
         min_pages: Some(64),
         max_pages: Some(8),
     });
-    let err = WamrRuntimeProvider::build_config(&req)
-        .expect_err("min > max must reject");
+    let err = WamrRuntimeProvider::build_config(&req).expect_err("min > max must reject");
     assert!(matches!(err, ProviderError::InvalidRequirements(_)));
 }
 

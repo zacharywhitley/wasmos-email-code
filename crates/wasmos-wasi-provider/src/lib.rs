@@ -412,9 +412,8 @@ fn wasi_provider_id(prefix: &str, short: &str) -> ProviderId {
     s.push_str(prefix);
     s.push('-');
     s.push_str(short);
-    ProviderId::new(s).expect(
-        "wasmos-wasi-provider: prefix + short must combine to a valid ProviderId",
-    )
+    ProviderId::new(s)
+        .expect("wasmos-wasi-provider: prefix + short must combine to a valid ProviderId")
 }
 
 /// Compute the trust set for a subsystem row. Every WASI row is
@@ -575,10 +574,7 @@ pub fn workerd_wasi_provider(cap_id: &str, persistence: bool) -> Option<Provider
 /// Only on static-vocabulary invariant violation — see
 /// [`wasi_rs_provider`].
 #[must_use]
-pub fn wasmos_native_wasip2_host_provider(
-    cap_id: &str,
-    persistence: bool,
-) -> Option<Provider> {
+pub fn wasmos_native_wasip2_host_provider(cap_id: &str, persistence: bool) -> Option<Provider> {
     // The four subsystems whose -cm adapter passes wasip3_native_link
     // smoke on wasmtime AND whose imports the native wasip2:host
     // covers. cli isn't listed because wasi-p3-cli-cm's exports are
@@ -650,10 +646,7 @@ pub struct WasiDiscoveryOptions {
 /// can run on any CM-capable engine; wasmtime happens to be one,
 /// workerd is one via jco, and the browser is one via jco.
 #[must_use]
-pub fn discover_wasi_providers(
-    hint: RuntimeHint,
-    options: WasiDiscoveryOptions,
-) -> Vec<Provider> {
+pub fn discover_wasi_providers(hint: RuntimeHint, options: WasiDiscoveryOptions) -> Vec<Provider> {
     let mut out = Vec::new();
     for s in SUBSYSTEMS {
         if let Some(p) = wasi_rs_provider(s.cap, options.persistence) {
@@ -667,9 +660,7 @@ pub fn discover_wasi_providers(
             }
         }
         for s in SUBSYSTEMS {
-            if let Some(p) =
-                wasmos_native_wasip2_host_provider(s.cap, options.persistence)
-            {
+            if let Some(p) = wasmos_native_wasip2_host_provider(s.cap, options.persistence) {
                 out.push(p);
             }
         }
@@ -756,7 +747,10 @@ mod tests {
     #[test]
     fn caps_vocabulary_is_grammar_valid() {
         for c in WASI_CAPS {
-            assert!(CapabilityId::new(*c).is_ok(), "{c} rejected by CapabilityId");
+            assert!(
+                CapabilityId::new(*c).is_ok(),
+                "{c} rejected by CapabilityId"
+            );
         }
     }
 
@@ -825,7 +819,10 @@ mod tests {
     fn workerd_row_only_for_supported_subset() {
         // Supported.
         for c in [caps::CLOCKS_MONOTONIC, caps::RANDOM, caps::IO_STREAMS] {
-            assert!(workerd_wasi_provider(c, false).is_some(), "workerd should cover {c}");
+            assert!(
+                workerd_wasi_provider(c, false).is_some(),
+                "workerd should cover {c}"
+            );
         }
         // Not supported by workerd today.
         for c in [caps::FILESYSTEM, caps::SOCKETS] {
@@ -843,8 +840,12 @@ mod tests {
         // wasmos-native (2 clocks + random + filesystem + sockets)
         // = 20.
         assert_eq!(rows.len(), 7 + 8 + 5);
-        assert!(rows.iter().all(|r| !r.id.as_str().starts_with(JCO_SHIM_PROVIDER_PREFIX)));
-        assert!(rows.iter().all(|r| !r.id.as_str().starts_with(WORKERD_PROVIDER_PREFIX)));
+        assert!(rows
+            .iter()
+            .all(|r| !r.id.as_str().starts_with(JCO_SHIM_PROVIDER_PREFIX)));
+        assert!(rows
+            .iter()
+            .all(|r| !r.id.as_str().starts_with(WORKERD_PROVIDER_PREFIX)));
         // wasmos-native rows land in the emitted set.
         assert!(
             rows.iter()
@@ -857,8 +858,12 @@ mod tests {
     fn discovery_browser_hint_returns_portable_plus_jco() {
         let rows = discover_wasi_providers(RuntimeHint::Browser, WasiDiscoveryOptions::default());
         assert_eq!(rows.len(), 7 + 8);
-        assert!(rows.iter().all(|r| !r.id.as_str().starts_with(WASMTIME_WASI_PROVIDER_PREFIX)));
-        assert!(rows.iter().all(|r| !r.id.as_str().starts_with(WORKERD_PROVIDER_PREFIX)));
+        assert!(rows
+            .iter()
+            .all(|r| !r.id.as_str().starts_with(WASMTIME_WASI_PROVIDER_PREFIX)));
+        assert!(rows
+            .iter()
+            .all(|r| !r.id.as_str().starts_with(WORKERD_PROVIDER_PREFIX)));
     }
 
     #[test]
@@ -866,8 +871,12 @@ mod tests {
         let rows = discover_wasi_providers(RuntimeHint::Workerd, WasiDiscoveryOptions::default());
         // 7 portable + 6 workerd (cli + 2 clocks + random + 2 io) = 13.
         assert_eq!(rows.len(), 7 + 6);
-        assert!(rows.iter().all(|r| !r.id.as_str().starts_with(WASMTIME_WASI_PROVIDER_PREFIX)));
-        assert!(rows.iter().all(|r| !r.id.as_str().starts_with(JCO_SHIM_PROVIDER_PREFIX)));
+        assert!(rows
+            .iter()
+            .all(|r| !r.id.as_str().starts_with(WASMTIME_WASI_PROVIDER_PREFIX)));
+        assert!(rows
+            .iter()
+            .all(|r| !r.id.as_str().starts_with(JCO_SHIM_PROVIDER_PREFIX)));
     }
 
     #[test]
@@ -910,7 +919,10 @@ mod tests {
                 // wasmos-native both cover it.
                 assert!(reg.has_provider_for(&cid(c)));
             } else {
-                assert!(reg.has_provider_for(&cid(c)), "no provider registered for {c}");
+                assert!(
+                    reg.has_provider_for(&cid(c)),
+                    "no provider registered for {c}"
+                );
             }
         }
     }
@@ -960,7 +972,9 @@ mod tests {
         let rows = wasi_rs_providers(WasiDiscoveryOptions::default());
         // 8 subsystems, sockets skipped → 7 rows.
         assert_eq!(rows.len(), 7);
-        assert!(rows.iter().all(|r| r.provenance == ProviderProvenance::WasmosService));
+        assert!(rows
+            .iter()
+            .all(|r| r.provenance == ProviderProvenance::WasmosService));
     }
 
     #[test]
@@ -982,11 +996,18 @@ mod tests {
         // A hint admits exactly one of {wasmtime-wasi, jco-shim,
         // workerd-native}. Prevents accidentally emitting the same
         // subsystem under two host-facing lanes.
-        for h in [RuntimeHint::Wasmtime, RuntimeHint::Browser, RuntimeHint::Workerd] {
+        for h in [
+            RuntimeHint::Wasmtime,
+            RuntimeHint::Browser,
+            RuntimeHint::Workerd,
+        ] {
             let count = usize::from(h.admits_wasmtime_wasi())
                 + usize::from(h.admits_jco_shim())
                 + usize::from(h.admits_workerd_native());
-            assert_eq!(count, 1, "hint {h:?} admits {count} host lanes; expected exactly 1");
+            assert_eq!(
+                count, 1,
+                "hint {h:?} admits {count} host lanes; expected exactly 1"
+            );
         }
     }
 

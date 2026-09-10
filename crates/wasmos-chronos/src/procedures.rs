@@ -53,7 +53,7 @@ use crate::store::{ChronosStore, JobsFilter};
 use crate::types::{
     occurrence_id, Datetime, ExecutionIdentity, JobId, JobPolicies, JobSpec, JobState, KeyValue,
     Occurrence, OccurrenceState, PageRequest, PlacementPolicy, PrincipalKind, PrincipalRef,
-    SchedulerError, Schedule,
+    Schedule, SchedulerError,
 };
 
 /// Fully-qualified schema for Chronos procedures.
@@ -102,11 +102,7 @@ impl ChronosProcedureProvider {
     /// dispatcher polls another, and the cooperative path becomes a
     /// no-op.
     pub fn new(store: Arc<dyn ChronosStore>, clock: Arc<dyn Clock>) -> Self {
-        Self::new_with_registry(
-            store,
-            clock,
-            Arc::new(ChronosCancellationRegistry::new()),
-        )
+        Self::new_with_registry(store, clock, Arc::new(ChronosCancellationRegistry::new()))
     }
 
     /// Construct a provider with an externally-owned cancellation
@@ -335,14 +331,10 @@ impl ChronosProcedureProvider {
             Ok(s) => s,
             Err(e) => {
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.create",
-                        "create-job",
-                        Outcome::Failure,
-                    )
-                    .with_subject(subject.clone())
-                    .with_resource("job:<unparsed>")
-                    .with_field("error", format!("{e:?}")),
+                    AuditEvent::new("wasmos.chronos.job.create", "create-job", Outcome::Failure)
+                        .with_subject(subject.clone())
+                        .with_resource("job:<unparsed>")
+                        .with_field("error", format!("{e:?}")),
                 );
                 return Err(e);
             }
@@ -351,14 +343,10 @@ impl ChronosProcedureProvider {
             Ok(s) => s,
             Err(e) => {
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.create",
-                        "create-job",
-                        Outcome::Failure,
-                    )
-                    .with_subject(subject.clone())
-                    .with_resource("job:<unparsed>")
-                    .with_field("error", format!("spec-json: {e}")),
+                    AuditEvent::new("wasmos.chronos.job.create", "create-job", Outcome::Failure)
+                        .with_subject(subject.clone())
+                        .with_resource("job:<unparsed>")
+                        .with_field("error", format!("spec-json: {e}")),
                 );
                 return Err(ProcedureError::InvalidArgument(format!("spec-json: {e}")));
             }
@@ -368,22 +356,15 @@ impl ChronosProcedureProvider {
         // instead of failing later at planner tick.
         if let Err(e) = crate::calendar::next_fire(&spec.schedule, self.now(), self.now()) {
             self.audit.record(
-                AuditEvent::new(
-                    "wasmos.chronos.job.create",
-                    "create-job",
-                    Outcome::Failure,
-                )
-                .with_subject(subject)
-                .with_resource(format!("job:{}/{}", spec.namespace, spec.name))
-                .with_field("error", format!("schedule: {e}")),
+                AuditEvent::new("wasmos.chronos.job.create", "create-job", Outcome::Failure)
+                    .with_subject(subject)
+                    .with_resource(format!("job:{}/{}", spec.namespace, spec.name))
+                    .with_field("error", format!("schedule: {e}")),
             );
             return Err(ProcedureError::InvalidArgument(format!("schedule: {e}")));
         }
         let attempted_resource = format!("job:{}/{}", spec.namespace, spec.name);
-        match self
-            .store
-            .create_job(spec, created_by.clone(), self.now())
-        {
+        match self.store.create_job(spec, created_by.clone(), self.now()) {
             Ok(job) => {
                 // Success — one event per successful lifecycle
                 // mutation, per ADR-0015 §Consequences. Fail-closed
@@ -391,17 +372,15 @@ impl ChronosProcedureProvider {
                 // cannot commit, its `record` panics/traps and this
                 // invocation fails with it. We do not swallow.
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.create",
-                        "create-job",
-                        Outcome::Success,
-                    )
-                    .with_subject(subject)
-                    .with_resource(format!("job:{}/{}", job.namespace, job.name))
-                    .with_field("job-id", job.id.to_string())
-                    .with_field("revision", job.revision.to_string()),
+                    AuditEvent::new("wasmos.chronos.job.create", "create-job", Outcome::Success)
+                        .with_subject(subject)
+                        .with_resource(format!("job:{}/{}", job.namespace, job.name))
+                        .with_field("job-id", job.id.to_string())
+                        .with_field("revision", job.revision.to_string()),
                 );
-                Ok(ProcedureResult::Rows(vec![Value::String(job.id.to_string())]))
+                Ok(ProcedureResult::Rows(vec![Value::String(
+                    job.id.to_string(),
+                )]))
             }
             Err(e) => {
                 let mapped = scheduler_err_to_procedure_err(e);
@@ -415,14 +394,10 @@ impl ChronosProcedureProvider {
                     Outcome::Failure
                 };
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.create",
-                        "create-job",
-                        outcome,
-                    )
-                    .with_subject(subject)
-                    .with_resource(attempted_resource)
-                    .with_field("error", format!("{mapped:?}")),
+                    AuditEvent::new("wasmos.chronos.job.create", "create-job", outcome)
+                        .with_subject(subject)
+                        .with_resource(attempted_resource)
+                        .with_field("error", format!("{mapped:?}")),
                 );
                 Err(mapped)
             }
@@ -442,14 +417,10 @@ impl ChronosProcedureProvider {
             Ok(v) => v,
             Err(e) => {
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.update",
-                        "update-job",
-                        Outcome::Failure,
-                    )
-                    .with_subject(subject.clone())
-                    .with_resource("job:<unparsed>")
-                    .with_field("error", format!("{e:?}")),
+                    AuditEvent::new("wasmos.chronos.job.update", "update-job", Outcome::Failure)
+                        .with_subject(subject.clone())
+                        .with_resource("job:<unparsed>")
+                        .with_field("error", format!("{e:?}")),
                 );
                 return Err(e);
             }
@@ -458,14 +429,10 @@ impl ChronosProcedureProvider {
             Ok(v) => v,
             Err(e) => {
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.update",
-                        "update-job",
-                        Outcome::Failure,
-                    )
-                    .with_subject(subject.clone())
-                    .with_resource(format!("job:{id}"))
-                    .with_field("error", format!("{e:?}")),
+                    AuditEvent::new("wasmos.chronos.job.update", "update-job", Outcome::Failure)
+                        .with_subject(subject.clone())
+                        .with_resource(format!("job:{id}"))
+                        .with_field("error", format!("{e:?}")),
                 );
                 return Err(e);
             }
@@ -474,15 +441,11 @@ impl ChronosProcedureProvider {
             Ok(v) => v,
             Err(e) => {
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.update",
-                        "update-job",
-                        Outcome::Failure,
-                    )
-                    .with_subject(subject.clone())
-                    .with_resource(format!("job:{id}"))
-                    .with_field("expected-revision", expected_revision.to_string())
-                    .with_field("error", format!("{e:?}")),
+                    AuditEvent::new("wasmos.chronos.job.update", "update-job", Outcome::Failure)
+                        .with_subject(subject.clone())
+                        .with_resource(format!("job:{id}"))
+                        .with_field("expected-revision", expected_revision.to_string())
+                        .with_field("error", format!("{e:?}")),
                 );
                 return Err(e);
             }
@@ -491,15 +454,11 @@ impl ChronosProcedureProvider {
             Ok(v) => v,
             Err(e) => {
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.update",
-                        "update-job",
-                        Outcome::Failure,
-                    )
-                    .with_subject(subject.clone())
-                    .with_resource(format!("job:{id}"))
-                    .with_field("expected-revision", expected_revision.to_string())
-                    .with_field("error", format!("spec-json: {e}")),
+                    AuditEvent::new("wasmos.chronos.job.update", "update-job", Outcome::Failure)
+                        .with_subject(subject.clone())
+                        .with_resource(format!("job:{id}"))
+                        .with_field("expected-revision", expected_revision.to_string())
+                        .with_field("error", format!("spec-json: {e}")),
                 );
                 return Err(ProcedureError::InvalidArgument(format!("spec-json: {e}")));
             }
@@ -509,16 +468,12 @@ impl ChronosProcedureProvider {
         // unknown timezone past the planner tick.
         if let Err(e) = crate::calendar::next_fire(&spec.schedule, self.now(), self.now()) {
             self.audit.record(
-                AuditEvent::new(
-                    "wasmos.chronos.job.update",
-                    "update-job",
-                    Outcome::Failure,
-                )
-                .with_subject(subject)
-                .with_resource(format!("job:{}/{}", spec.namespace, spec.name))
-                .with_field("job-id", id.to_string())
-                .with_field("expected-revision", expected_revision.to_string())
-                .with_field("error", format!("schedule: {e}")),
+                AuditEvent::new("wasmos.chronos.job.update", "update-job", Outcome::Failure)
+                    .with_subject(subject)
+                    .with_resource(format!("job:{}/{}", spec.namespace, spec.name))
+                    .with_field("job-id", id.to_string())
+                    .with_field("expected-revision", expected_revision.to_string())
+                    .with_field("error", format!("schedule: {e}")),
             );
             return Err(ProcedureError::InvalidArgument(format!("schedule: {e}")));
         }
@@ -529,16 +484,12 @@ impl ChronosProcedureProvider {
         {
             Ok(job) => {
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.update",
-                        "update-job",
-                        Outcome::Success,
-                    )
-                    .with_subject(subject)
-                    .with_resource(format!("job:{}/{}", job.namespace, job.name))
-                    .with_field("job-id", job.id.to_string())
-                    .with_field("expected-revision", expected_revision.to_string())
-                    .with_field("new-revision", job.revision.to_string()),
+                    AuditEvent::new("wasmos.chronos.job.update", "update-job", Outcome::Success)
+                        .with_subject(subject)
+                        .with_resource(format!("job:{}/{}", job.namespace, job.name))
+                        .with_field("job-id", job.id.to_string())
+                        .with_field("expected-revision", expected_revision.to_string())
+                        .with_field("new-revision", job.revision.to_string()),
                 );
                 Ok(ProcedureResult::Rows(vec![Value::S64(job.revision as i64)]))
             }
@@ -550,16 +501,12 @@ impl ChronosProcedureProvider {
                     Outcome::Failure
                 };
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.update",
-                        "update-job",
-                        outcome,
-                    )
-                    .with_subject(subject)
-                    .with_resource(attempted_resource)
-                    .with_field("job-id", id.to_string())
-                    .with_field("expected-revision", expected_revision.to_string())
-                    .with_field("error", format!("{mapped:?}")),
+                    AuditEvent::new("wasmos.chronos.job.update", "update-job", outcome)
+                        .with_subject(subject)
+                        .with_resource(attempted_resource)
+                        .with_field("job-id", id.to_string())
+                        .with_field("expected-revision", expected_revision.to_string())
+                        .with_field("error", format!("{mapped:?}")),
                 );
                 Err(mapped)
             }
@@ -580,9 +527,7 @@ impl ChronosProcedureProvider {
 
     fn invoke_list_jobs(&self, args: &[Value]) -> Result<ProcedureResult, ProcedureError> {
         let namespace = opt_text(args, 0).map(str::to_owned);
-        let state = opt_text(args, 1)
-            .map(parse_job_state)
-            .transpose()?;
+        let state = opt_text(args, 1).map(parse_job_state).transpose()?;
         let cursor = opt_text(args, 2).map(str::to_owned);
         let limit = opt_integer(args, 3).unwrap_or(50);
         let filter = JobsFilter {
@@ -653,14 +598,10 @@ impl ChronosProcedureProvider {
             Ok(v) => v,
             Err(e) => {
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.delete",
-                        "delete-job",
-                        Outcome::Failure,
-                    )
-                    .with_subject(subject.clone())
-                    .with_resource("job:<unparsed>")
-                    .with_field("error", format!("{e:?}")),
+                    AuditEvent::new("wasmos.chronos.job.delete", "delete-job", Outcome::Failure)
+                        .with_subject(subject.clone())
+                        .with_resource("job:<unparsed>")
+                        .with_field("error", format!("{e:?}")),
                 );
                 return Err(e);
             }
@@ -669,14 +610,10 @@ impl ChronosProcedureProvider {
             Ok(v) => v,
             Err(e) => {
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.delete",
-                        "delete-job",
-                        Outcome::Failure,
-                    )
-                    .with_subject(subject.clone())
-                    .with_resource(format!("job:{id}"))
-                    .with_field("error", format!("{e:?}")),
+                    AuditEvent::new("wasmos.chronos.job.delete", "delete-job", Outcome::Failure)
+                        .with_subject(subject.clone())
+                        .with_resource(format!("job:{id}"))
+                        .with_field("error", format!("{e:?}")),
                 );
                 return Err(e);
             }
@@ -688,15 +625,11 @@ impl ChronosProcedureProvider {
         match self.store.delete_job(id, expected_revision) {
             Ok(()) => {
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.delete",
-                        "delete-job",
-                        Outcome::Success,
-                    )
-                    .with_subject(subject)
-                    .with_resource(format!("job:{id}"))
-                    .with_field("job-id", id.to_string())
-                    .with_field("expected-revision", expected_revision.to_string()),
+                    AuditEvent::new("wasmos.chronos.job.delete", "delete-job", Outcome::Success)
+                        .with_subject(subject)
+                        .with_resource(format!("job:{id}"))
+                        .with_field("job-id", id.to_string())
+                        .with_field("expected-revision", expected_revision.to_string()),
                 );
                 Ok(ProcedureResult::Void)
             }
@@ -708,16 +641,12 @@ impl ChronosProcedureProvider {
                     Outcome::Failure
                 };
                 self.audit.record(
-                    AuditEvent::new(
-                        "wasmos.chronos.job.delete",
-                        "delete-job",
-                        outcome,
-                    )
-                    .with_subject(subject)
-                    .with_resource(format!("job:{id}"))
-                    .with_field("job-id", id.to_string())
-                    .with_field("expected-revision", expected_revision.to_string())
-                    .with_field("error", format!("{mapped:?}")),
+                    AuditEvent::new("wasmos.chronos.job.delete", "delete-job", outcome)
+                        .with_subject(subject)
+                        .with_resource(format!("job:{id}"))
+                        .with_field("job-id", id.to_string())
+                        .with_field("expected-revision", expected_revision.to_string())
+                        .with_field("error", format!("{mapped:?}")),
                 );
                 Err(mapped)
             }
@@ -859,11 +788,7 @@ impl ChronosProcedureProvider {
 // Argument decoders
 // ---------------------------------------------------------------------
 
-fn expect_text<'a>(
-    args: &'a [Value],
-    idx: usize,
-    name: &str,
-) -> Result<&'a str, ProcedureError> {
+fn expect_text<'a>(args: &'a [Value], idx: usize, name: &str) -> Result<&'a str, ProcedureError> {
     match args.get(idx) {
         Some(Value::String(s)) => Ok(s.as_str()),
         Some(other) => Err(ProcedureError::InvalidArgument(format!(
@@ -890,8 +815,7 @@ fn opt_integer(args: &[Value], idx: usize) -> Option<i64> {
 
 fn expect_uuid(args: &[Value], idx: usize, name: &str) -> Result<JobId, ProcedureError> {
     let s = expect_text(args, idx, name)?;
-    uuid::Uuid::parse_str(s)
-        .map_err(|e| ProcedureError::InvalidArgument(format!("{name}: {e}")))
+    uuid::Uuid::parse_str(s).map_err(|e| ProcedureError::InvalidArgument(format!("{name}: {e}")))
 }
 
 fn expect_u64(args: &[Value], idx: usize, name: &str) -> Result<u64, ProcedureError> {
@@ -968,7 +892,13 @@ fn param(name: &str, ty: &str, required: bool) -> ParameterDefinition {
 
 // Suppress unused-import warnings — kept for future use.
 #[allow(dead_code)]
-type _Keep = (JobPolicies, PlacementPolicy, Schedule, ExecutionIdentity, KeyValue);
+type _Keep = (
+    JobPolicies,
+    PlacementPolicy,
+    Schedule,
+    ExecutionIdentity,
+    KeyValue,
+);
 
 // ---------------------------------------------------------------------
 // Tests
@@ -1006,7 +936,11 @@ mod tests {
         }
     }
 
-    fn make_provider() -> (Arc<InMemoryStore>, Arc<VirtualClock>, ChronosProcedureProvider) {
+    fn make_provider() -> (
+        Arc<InMemoryStore>,
+        Arc<VirtualClock>,
+        ChronosProcedureProvider,
+    ) {
         let inmem = Arc::new(InMemoryStore::new());
         let vclock = Arc::new(VirtualClock::new());
         vclock.set_unix(1_100);
@@ -1095,10 +1029,8 @@ mod tests {
         use wasmos_capability::CapabilityId;
 
         let (_, _, provider) = make_provider();
-        let re = Regex::new(
-            r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$",
-        )
-        .expect("grammar regex compiles");
+        let re = Regex::new(r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$")
+            .expect("grammar regex compiles");
 
         for def in provider.procedures() {
             assert!(
@@ -1404,8 +1336,7 @@ mod tests {
         // Positive case for the cron validation path: a valid
         // expression + IANA zone must round-trip through create-job.
         let (_, _, provider) = make_provider();
-        let spec_json =
-            serde_json::to_string(&cron_spec("0 * * * *", "America/New_York")).unwrap();
+        let spec_json = serde_json::to_string(&cron_spec("0 * * * *", "America/New_York")).unwrap();
         let created = provider
             .invoke("create-job", &[Value::String(spec_json)], &ctx())
             .expect("valid cron must be accepted");
@@ -1431,8 +1362,7 @@ mod tests {
             ProcedureResult::Rows(mut rows) => rows.remove(0),
             other => panic!("expected Rows, got {other:?}"),
         };
-        let bad_spec_json =
-            serde_json::to_string(&cron_spec("not a valid cron", "UTC")).unwrap();
+        let bad_spec_json = serde_json::to_string(&cron_spec("not a valid cron", "UTC")).unwrap();
         let err = provider
             .invoke(
                 "update-job",
@@ -1688,7 +1618,11 @@ mod tests {
             "1",
         );
         assert_eq!(
-            e.fields.iter().find(|f| f.key == "new-revision").unwrap().value,
+            e.fields
+                .iter()
+                .find(|f| f.key == "new-revision")
+                .unwrap()
+                .value,
             "2",
             "successful update bumps revision by 1",
         );

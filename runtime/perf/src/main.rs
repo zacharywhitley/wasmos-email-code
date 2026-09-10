@@ -50,16 +50,19 @@ use std::time::{Duration, Instant};
 
 use wasmos_runtime_api::RuntimeConfig;
 use wasmos_runtime_conformance::run_conformance_timed;
-use wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
-use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 #[cfg(feature = "wamr")]
 use wasmos_runtime_wamr::WamrRuntime;
+use wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
+use wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime;
 
 /// How many times to run the suite per adapter. 5 is enough for a
 /// stable mean without making the CLI feel slow; override via env
 /// (`WASMOS_PERF_RUNS=20`) for finer-grained numbers.
 fn runs_from_env() -> usize {
-    std::env::var("WASMOS_PERF_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(5)
+    std::env::var("WASMOS_PERF_RUNS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5)
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
@@ -89,9 +92,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!();
 
     let v48_runs = measure_adapter("wasmtime v48 (LTS)", runs, time_v48_suite).await?;
-    let edge_runs = measure_adapter("wasmtime edge",       runs, time_edge_suite).await?;
+    let edge_runs = measure_adapter("wasmtime edge", runs, time_edge_suite).await?;
     #[cfg(feature = "wamr")]
-    let wamr_runs = measure_adapter("wamr",                runs, time_wamr_suite).await?;
+    let wamr_runs = measure_adapter("wamr", runs, time_wamr_suite).await?;
 
     let v48_total: Vec<Duration> = v48_runs.iter().map(|r| r.total).collect();
     let edge_total: Vec<Duration> = edge_runs.iter().map(|r| r.total).collect();
@@ -204,7 +207,10 @@ fn print_module_summary(v48: &[RunTiming], edge: &[RunTiming]) {
     println!();
     println!("=========================================================");
     println!("Per-module means (sorted by |LTS-vs-edge delta%|)");
-    println!("{:<28}  {:>10}  {:>10}  {:>10}", "module", "v48 mean", "edge mean", "delta%");
+    println!(
+        "{:<28}  {:>10}  {:>10}  {:>10}",
+        "module", "v48 mean", "edge mean", "delta%"
+    );
     println!("{}", "-".repeat(64));
 
     let v48_means = aggregate_module_means(v48);
@@ -228,7 +234,9 @@ fn print_module_summary(v48: &[RunTiming], edge: &[RunTiming]) {
         })
         .collect();
     rows.sort_by(|a, b| {
-        b.3.abs().partial_cmp(&a.3.abs()).unwrap_or(std::cmp::Ordering::Equal)
+        b.3.abs()
+            .partial_cmp(&a.3.abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
 
     for (name, v48_m, edge_m, delta_pct) in rows {
@@ -237,9 +245,7 @@ fn print_module_summary(v48: &[RunTiming], edge: &[RunTiming]) {
         // the row level — small modules (like `metadata`) can
         // easily swing 50% on noise but the absolute delta is
         // insignificant.
-        let marker = if delta_pct.abs() > 20.0
-            && v48_m > Duration::from_millis(10)
-        {
+        let marker = if delta_pct.abs() > 20.0 && v48_m > Duration::from_millis(10) {
             "!!"
         } else {
             "  "
@@ -265,7 +271,10 @@ fn aggregate_module_means(runs: &[RunTiming]) -> HashMap<&'static str, Duration>
             buckets.entry(*name).or_default().push(*dur);
         }
     }
-    buckets.into_iter().map(|(name, samples)| (name, mean(&samples))).collect()
+    buckets
+        .into_iter()
+        .map(|(name, samples)| (name, mean(&samples)))
+        .collect()
 }
 
 /// Emit a two-column table with min/mean/max per adapter + the
@@ -274,10 +283,13 @@ fn aggregate_module_means(runs: &[RunTiming]) -> HashMap<&'static str, Duration>
 fn print_summary(v48: &[Duration], edge: &[Duration]) {
     println!();
     println!("=========================================================");
-    println!("{:<12}  {:>10}  {:>10}  {:>10}", "adapter", "min", "mean", "max");
+    println!(
+        "{:<12}  {:>10}  {:>10}  {:>10}",
+        "adapter", "min", "mean", "max"
+    );
     println!("{}", "-".repeat(57));
     print_row("v48 (LTS)", v48);
-    print_row("edge",       edge);
+    print_row("edge", edge);
     println!("{}", "-".repeat(57));
     // Delta: mean(edge) - mean(v48). Negative = edge is faster.
     let d_edge = mean(edge);
@@ -294,7 +306,10 @@ fn print_summary(v48: &[Duration], edge: &[Duration]) {
         "delta",
         "",
         format!("{sign}{:.2}%", delta_pct),
-        format!("{sign}{}", format_duration(Duration::from_nanos(delta_ns.unsigned_abs() as u64))),
+        format!(
+            "{sign}{}",
+            format_duration(Duration::from_nanos(delta_ns.unsigned_abs() as u64))
+        ),
     );
     println!();
     if delta_pct.abs() > 10.0 {
@@ -356,10 +371,13 @@ fn print_cross_runtime_summary(v48: &[Duration], wamr: &[Duration]) {
     println!();
     println!("=========================================================");
     println!("Cross-runtime — wasmtime v48 vs WAMR");
-    println!("{:<12}  {:>10}  {:>10}  {:>10}", "adapter", "min", "mean", "max");
+    println!(
+        "{:<12}  {:>10}  {:>10}  {:>10}",
+        "adapter", "min", "mean", "max"
+    );
     println!("{}", "-".repeat(57));
     print_row("v48 (LTS)", v48);
-    print_row("wamr",      wamr);
+    print_row("wamr", wamr);
     println!("{}", "-".repeat(57));
     println!(
         "NOTE: WAMR is a partial-capability adapter — ~35 of the 55 conformance\n\
@@ -381,7 +399,10 @@ fn print_cross_runtime_module_summary(v48: &[RunTiming], wamr: &[RunTiming]) {
     println!();
     println!("=========================================================");
     println!("Per-module means — WAMR vs v48 (only modules WAMR ran)");
-    println!("{:<28}  {:>10}  {:>10}  {:>10}", "module", "v48 mean", "wamr mean", "delta%");
+    println!(
+        "{:<28}  {:>10}  {:>10}  {:>10}",
+        "module", "v48 mean", "wamr mean", "delta%"
+    );
     println!("{}", "-".repeat(64));
 
     let v48_means = aggregate_module_means(v48);
@@ -412,7 +433,9 @@ fn print_cross_runtime_module_summary(v48: &[RunTiming], wamr: &[RunTiming]) {
     // Sort by |delta_pct| desc (same convention as the LTS-vs-edge
     // table) so the biggest surprise is at the top.
     rows.sort_by(|a, b| {
-        b.3.abs().partial_cmp(&a.3.abs()).unwrap_or(std::cmp::Ordering::Equal)
+        b.3.abs()
+            .partial_cmp(&a.3.abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
 
     for (name, v48_m, wamr_m, delta_pct, trivial) in rows {

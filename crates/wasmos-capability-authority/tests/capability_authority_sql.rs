@@ -77,9 +77,8 @@ impl Clock for TestClock {
 fn service_with_authority() -> (SqlService, Arc<CapabilityAuthority>) {
     let store: Arc<dyn GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().expect("open in-mem store"));
-    let authority = Arc::new(
-        CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"),
-    );
+    let authority =
+        Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"));
     let mut svc = SqlService::new().expect("open in-memory SqlService");
     svc.register_procedure_provider(install(authority.clone()));
     (svc, authority)
@@ -88,18 +87,12 @@ fn service_with_authority() -> (SqlService, Arc<CapabilityAuthority>) {
 /// Same shape as [`service_with_authority`] but with an injected
 /// [`TestClock`]. Handed back to the caller so the test body can
 /// advance the clock between CALLs.
-fn service_with_clock(
-    clock: Arc<TestClock>,
-) -> (SqlService, Arc<CapabilityAuthority>) {
+fn service_with_clock(clock: Arc<TestClock>) -> (SqlService, Arc<CapabilityAuthority>) {
     let store: Arc<dyn GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().expect("open in-mem store"));
     let authority = Arc::new(
-        CapabilityAuthority::open_with_clock(
-            store,
-            GenesisPolicy::None,
-            clock,
-        )
-        .expect("open authority"),
+        CapabilityAuthority::open_with_clock(store, GenesisPolicy::None, clock)
+            .expect("open authority"),
     );
     let mut svc = SqlService::new().expect("open in-memory SqlService");
     svc.register_procedure_provider(install(authority.clone()));
@@ -124,7 +117,14 @@ fn six_procedures_enumerated_alongside_intrinsics() {
         .map(|p| p.procedure_name.clone())
         .collect();
     assert_eq!(ours.len(), 6, "got: {ours:?}");
-    for expected in ["grant", "revoke", "list", "check", "sweep-expired", "bulk-grant"] {
+    for expected in [
+        "grant",
+        "revoke",
+        "list",
+        "check",
+        "sweep-expired",
+        "bulk-grant",
+    ] {
         assert!(
             ours.iter().any(|n| n == expected),
             "missing procedure: {expected} in {ours:?}"
@@ -143,9 +143,7 @@ fn required_capabilities_use_adr_0012_grammar() {
     let cap = |name: &str| -> String {
         procs
             .iter()
-            .find(|p| {
-                p.schema_name == "wasmos.capabilities" && p.procedure_name == name
-            })
+            .find(|p| p.schema_name == "wasmos.capabilities" && p.procedure_name == name)
             .unwrap_or_else(|| panic!("procedure not found: {name}"))
             .required_capability
             .clone()
@@ -244,9 +242,7 @@ fn call_revoke_soft_deletes_and_list_still_shows_row() {
 // ---- Slice-S3 check semantics -------------------------------------
 
 fn check_bool(svc: &SqlService, principal: &str, cap: &str, constraints: &str) -> bool {
-    let sql = format!(
-        "CALL wasmos.capabilities.check('{principal}', '{cap}', '{constraints}')"
-    );
+    let sql = format!("CALL wasmos.capabilities.check('{principal}', '{cap}', '{constraints}')");
     let out = svc.execute(&sql).expect("CALL check");
     assert_eq!(out.column_names, vec!["result"]);
     assert_eq!(out.rows.len(), 1);
@@ -321,10 +317,8 @@ fn check_respects_expiry_via_test_clock() {
     // and check must flip to false.
     let clock = TestClock::arc(50);
     let (svc, _auth) = service_with_clock(clock.clone());
-    svc.execute(
-        "CALL wasmos.capabilities.grant('user:carol', 'wasmos:scheduler/read', '[]', 1)",
-    )
-    .expect("CALL grant with ttl");
+    svc.execute("CALL wasmos.capabilities.grant('user:carol', 'wasmos:scheduler/read', '[]', 1)")
+        .expect("CALL grant with ttl");
     assert!(check_bool(
         &svc,
         "user:carol",
@@ -405,9 +399,7 @@ fn call_sweep_expired_from_sql() {
 
     // Grant + TTL through the CALL path (ttl_secs=1 → 1e9 ns).
     let out = svc
-        .execute(
-            "CALL wasmos.capabilities.grant('user:tara', 'wasmos:scheduler/read', '[]', 1)",
-        )
+        .execute("CALL wasmos.capabilities.grant('user:tara', 'wasmos:scheduler/read', '[]', 1)")
         .expect("CALL grant with ttl");
     let handle = match &out.rows[0][0] {
         wasmos_sql_types::Value::String(s) => s.clone(),
@@ -440,7 +432,10 @@ fn call_sweep_expired_from_sql() {
         wasmos_sql_types::Value::String(s) => s.clone(),
         other => panic!("expected json/string, got {other:?}"),
     };
-    assert!(row.contains(&handle), "list row must include swept handle {handle}: {row}");
+    assert!(
+        row.contains(&handle),
+        "list row must include swept handle {handle}: {row}"
+    );
     assert!(
         !row.contains("\"revoked_at\":null"),
         "sweep must stamp revoked_at: {row}"
@@ -479,9 +474,7 @@ fn call_sweep_expired_rejects_extra_arguments() {
 fn call_grant_rejects_bad_capability_grammar() {
     let (svc, _auth) = service_with_authority();
     let err = svc
-        .execute(
-            "CALL wasmos.capabilities.grant('user:alice', 'no whitespace allowed', '[]')",
-        )
+        .execute("CALL wasmos.capabilities.grant('user:alice', 'no whitespace allowed', '[]')")
         .expect_err("must reject whitespace in capability id");
     assert!(
         matches!(err, wasmos_sql::SqlError::InvalidArgument(_)),

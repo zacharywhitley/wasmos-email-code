@@ -23,16 +23,13 @@ use wasmos_capability::{
     RequirementClass,
 };
 use wasmos_control_plane_ref::{
-    ControlPlaneErrorCause, GraphSetBridge, ReferenceOrchestrator,
-    DEFAULT_REQUIRED_CAPABILITIES,
+    ControlPlaneErrorCause, GraphSetBridge, ReferenceOrchestrator, DEFAULT_REQUIRED_CAPABILITIES,
 };
 use wasmos_graph::{
     DesiredGraph, DivergenceKind, GraphSet, NodeId, NodeState, RunningGraph, SystemEdgeKind,
     SystemNode, SystemNodeKind,
 };
-use wasmos_handoff::{
-    perform_handoff_populating, HandoffContext, StubGraphs, StubOrchestrator,
-};
+use wasmos_handoff::{perform_handoff_populating, HandoffContext, StubGraphs, StubOrchestrator};
 use wasmos_init::{run_bootstrap, InitConfig, InitState, RuntimeIntent};
 use wasmos_inspect::{render, Inspect, WitDivergenceKind, WitNodeState};
 use wasmos_machine::{BootstrapCapabilities, StaticProbeSource, WasmFeature};
@@ -83,9 +80,11 @@ fn stub_init_config() -> InitConfig {
 fn seed_registry() -> ProviderRegistry {
     let mut reg = ProviderRegistry::new();
     for c in DEFAULT_REQUIRED_CAPABILITIES {
-        reg.register(
-            Provider::new(pid(&format!("prov-{c}")), cap(c), ProviderProvenance::HostNative),
-        );
+        reg.register(Provider::new(
+            pid(&format!("prov-{c}")),
+            cap(c),
+            ProviderProvenance::HostNative,
+        ));
     }
     reg
 }
@@ -99,23 +98,16 @@ fn boot_and_build_graphs() -> (GraphSet, ProviderRegistry, BootstrapLog) {
     caps.core_wasm_features.push(WasmFeature::CoreWasm);
     caps.core_wasm_features.push(WasmFeature::Simd);
     let probe = StaticProbeSource::new(caps);
-    let boot = run_bootstrap(
-        stub_init_config(),
-        &probe,
-        "wasmtime-test",
-        seed_registry(),
-    )
-    .expect("bootstrap should reach RUNNING");
+    let boot = run_bootstrap(stub_init_config(), &probe, "wasmtime-test", seed_registry())
+        .expect("bootstrap should reach RUNNING");
     assert_eq!(boot.state, InitState::Running);
-    assert_eq!(boot.resolved.nodes.len(), DEFAULT_REQUIRED_CAPABILITIES.len());
+    assert_eq!(
+        boot.resolved.nodes.len(),
+        DEFAULT_REQUIRED_CAPABILITIES.len()
+    );
 
     let desired = DesiredGraph::from_init(stub_init_config().desired_system, &[]);
-    let graphs = GraphSet::new(
-        desired,
-        boot.machine,
-        boot.resolved,
-        RunningGraph::new(),
-    );
+    let graphs = GraphSet::new(desired, boot.machine, boot.resolved, RunningGraph::new());
     (graphs, boot.providers, boot.log)
 }
 
@@ -164,11 +156,16 @@ fn scenario_load_and_inspect_three_components() {
     for i in 0..3 {
         let id_str = format!("cmp-{i}");
         assert!(
-            g.running.system_nodes().iter().any(|n| n.id.as_str() == id_str),
+            g.running
+                .system_nodes()
+                .iter()
+                .any(|n| n.id.as_str() == id_str),
             "system_nodes should include {id_str}"
         );
         assert!(
-            orch.component_registry().keys().any(|k| k.as_str() == id_str),
+            orch.component_registry()
+                .keys()
+                .any(|k| k.as_str() == id_str),
             "registry should include {id_str}"
         );
     }
@@ -237,8 +234,14 @@ fn scenario_replace_with_edge_preserves_resolved_and_records_successor() {
         .iter()
         .map(|n| n.id.as_str())
         .collect();
-    assert!(sys_ids.contains(&"cmp-b"), "system_nodes must include cmp-b");
-    assert!(!sys_ids.contains(&"cmp-a"), "system_nodes must have dropped cmp-a");
+    assert!(
+        sys_ids.contains(&"cmp-b"),
+        "system_nodes must include cmp-b"
+    );
+    assert!(
+        !sys_ids.contains(&"cmp-a"),
+        "system_nodes must have dropped cmp-a"
+    );
 
     // system_edges includes a Replaces edge — new(cmp-b) → old(cmp-a).
     let edge = g
@@ -302,8 +305,7 @@ fn scenario_failure_flags_divergence_unhealthy() {
     assert!(running
         .divergence
         .iter()
-        .any(|d| d.capability == "component-model"
-            && d.kind == WitDivergenceKind::Unhealthy));
+        .any(|d| d.capability == "component-model" && d.kind == WitDivergenceKind::Unhealthy));
 
     // Reason recorded on the system-node annotation.
     let sys = g
@@ -403,12 +405,7 @@ fn stub_orchestrator_leaves_baseline_untouched() {
         Provider::new(pid("prov-x"), cap("x"), ProviderProvenance::HostNative),
     );
     let log = BootstrapLog::new();
-    let ctx = HandoffContext::new(
-        BootstrapCapabilities::empty(),
-        reg,
-        graphs,
-        log,
-    );
+    let ctx = HandoffContext::new(BootstrapCapabilities::empty(), reg, graphs, log);
     perform_handoff_populating(&mut orch, ctx).unwrap();
     assert!(orch.accepted());
     // Nothing else observable — StubGraphs discards populate_running_at_handoff
@@ -454,7 +451,8 @@ fn part_c_end_to_end_flow_renders_populated_graph() {
             "b",
         ))
         .unwrap();
-    orch.grant_capability(&a_id, &b_id, &cap("wasi.http")).unwrap();
+    orch.grant_capability(&a_id, &b_id, &cap("wasi.http"))
+        .unwrap();
 
     // Read back via wasmos-inspect + render helpers.
     let shared = orch.graphs();
@@ -554,10 +552,8 @@ fn bridge_provider_for_returns_resolved_provider_after_widening() {
     // `resolved_graph_matching_seed` — each one resolves to a
     // `prov-{cap}` HostNative provider.
     for c in DEFAULT_REQUIRED_CAPABILITIES {
-        let got = <GraphSetBridge as wasmos_handoff::BootstrapGraphs>::provider_for(
-            &bridge,
-            &cap(c),
-        );
+        let got =
+            <GraphSetBridge as wasmos_handoff::BootstrapGraphs>::provider_for(&bridge, &cap(c));
         let got = got.unwrap_or_else(|| panic!("bridge should surface provider for {c}"));
         assert_eq!(got.id.as_str(), &format!("prov-{c}"));
         assert_eq!(got.capability, cap(c));

@@ -120,10 +120,10 @@ pub struct CompositionResult {
 /// is not present in its own package table — an invariant
 /// violation, never surfaced during normal operation.
 #[allow(clippy::too_many_lines)] // The wiring loop is a single
-    // sequence with no natural split — every step depends on
-    // state built by the previous one. Splitting into helpers
-    // would move borrow-checker friction around without making
-    // the flow easier to read.
+                                 // sequence with no natural split — every step depends on
+                                 // state built by the previous one. Splitting into helpers
+                                 // would move borrow-checker friction around without making
+                                 // the flow easier to read.
 pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionResult, Error> {
     plan.validate()?;
 
@@ -213,25 +213,21 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
     // Wire bindings: alias each provider's export, set as the
     // argument on the consumer's import.
     for binding in &plan.bindings {
-        let consumer = binding
-            .consumer_id
-            .as_deref()
-            .unwrap_or(plan.root.as_str());
+        let consumer = binding.consumer_id.as_deref().unwrap_or(plan.root.as_str());
         let provider = binding.provider_id.as_str();
         let consumer_node = instances[consumer];
         let provider_node = instances[provider];
-        let alias =
-            graph
-                .alias_instance_export(provider_node, &binding.export_name)
-                .map_err(|e| {
-                    Error::new(
-                        ErrorCode::EmitCompositionFailed,
-                        format!(
-                            "alias {:?}::{:?}: {e}",
-                            binding.provider_id, binding.export_name,
-                        ),
-                    )
-                })?;
+        let alias = graph
+            .alias_instance_export(provider_node, &binding.export_name)
+            .map_err(|e| {
+                Error::new(
+                    ErrorCode::EmitCompositionFailed,
+                    format!(
+                        "alias {:?}::{:?}: {e}",
+                        binding.provider_id, binding.export_name,
+                    ),
+                )
+            })?;
         // The `rename` field, when present, is the name the
         // consumer's import goes by — the wiring point. When
         // absent, the plug's export_name doubles as the socket's
@@ -263,17 +259,15 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
                     ),
                 )
             })?;
-        graph
-            .export(alias, &exp.interface_name)
-            .map_err(|e| {
-                Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!(
-                        "explicit-export {:?}::{:?}: {e}",
-                        exp.source_instance, exp.interface_name,
-                    ),
-                )
-            })?;
+        graph.export(alias, &exp.interface_name).map_err(|e| {
+            Error::new(
+                ErrorCode::EmitCompositionFailed,
+                format!(
+                    "explicit-export {:?}::{:?}: {e}",
+                    exp.source_instance, exp.interface_name,
+                ),
+            )
+        })?;
     }
 
     // Auto-surface the root's exports at the outer world so the
@@ -284,7 +278,8 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
     let root_exports: Vec<String> = {
         // Package `.ty()` returns a world id; the world's
         // exports are keyed by interface name.
-        let world = &graph.types()[graph.packages()
+        let world = &graph.types()[graph
+            .packages()
             .find(|p| p.name() == plan.root.as_str() && p.version().is_none())
             .expect("root package registered")
             .ty()];
@@ -295,23 +290,21 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
     let _ = root_pkg; // packages[..].0 already consumed via find; keep binding for clarity.
     let root_node = instances[plan.root.as_str()];
     for name in root_exports {
-        let alias = graph
-            .alias_instance_export(root_node, &name)
-            .map_err(|e| {
-                Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!("alias root export {name:?}: {e}"),
-                )
-            })?;
+        let alias = graph.alias_instance_export(root_node, &name).map_err(|e| {
+            Error::new(
+                ErrorCode::EmitCompositionFailed,
+                format!("alias root export {name:?}: {e}"),
+            )
+        })?;
         // `export` refuses duplicates — silently ignore that error
         // since an explicit-export on the root is redundant, not
         // fatal.
         let _ = graph.export(alias, &name);
     }
 
-    let bytes = graph.encode(EncodeOptions::default()).map_err(|e| {
-        Error::new(ErrorCode::EmitLinkError, format!("wac-graph encode: {e}"))
-    })?;
+    let bytes = graph
+        .encode(EncodeOptions::default())
+        .map_err(|e| Error::new(ErrorCode::EmitLinkError, format!("wac-graph encode: {e}")))?;
 
     let mut hasher = Sha256::new();
     hasher.update(&bytes);

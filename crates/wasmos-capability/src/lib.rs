@@ -475,11 +475,7 @@ pub struct Provider {
 impl Provider {
     /// Minimal constructor — everything else is added chainably.
     #[must_use]
-    pub fn new(
-        id: ProviderId,
-        capability: CapabilityId,
-        provenance: ProviderProvenance,
-    ) -> Self {
+    pub fn new(id: ProviderId, capability: CapabilityId, provenance: ProviderProvenance) -> Self {
         Self {
             id,
             capability: capability.clone(),
@@ -532,11 +528,7 @@ impl Provider {
 
     /// Insert a configuration key/value (chainable).
     #[must_use]
-    pub fn with_configuration(
-        mut self,
-        key: impl Into<String>,
-        value: impl Into<String>,
-    ) -> Self {
+    pub fn with_configuration(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.configuration.insert(key.into(), value.into());
         self
     }
@@ -629,10 +621,7 @@ mod tests {
     #[test]
     fn capability_id_rejects_empty_and_whitespace() {
         assert_eq!(CapabilityId::new(""), Err(CapabilityIdError::Empty));
-        assert_eq!(
-            CapabilityId::new("a b"),
-            Err(CapabilityIdError::Whitespace)
-        );
+        assert_eq!(CapabilityId::new("a b"), Err(CapabilityIdError::Whitespace));
         assert!(CapabilityId::new("crypto.sign").is_ok());
     }
 
@@ -650,17 +639,26 @@ mod tests {
             .with_tag("wasi")
             .with_tag("io");
         assert_eq!(c.version.as_deref(), Some("0.2.0"));
-        assert_eq!(c.tags, alloc::vec![String::from("wasi"), String::from("io")]);
+        assert_eq!(
+            c.tags,
+            alloc::vec![String::from("wasi"), String::from("io")]
+        );
     }
 
     #[test]
     fn requirement_constructors_default_class() {
-        assert_eq!(Requirement::required(cap("x")).class, RequirementClass::Required);
+        assert_eq!(
+            Requirement::required(cap("x")).class,
+            RequirementClass::Required
+        );
         assert_eq!(
             Requirement::preferred(cap("x")).class,
             RequirementClass::Preferred
         );
-        assert_eq!(Requirement::optional(cap("x")).class, RequirementClass::Optional);
+        assert_eq!(
+            Requirement::optional(cap("x")).class,
+            RequirementClass::Optional
+        );
         assert_eq!(
             Requirement::forbidden(cap("x")).class,
             RequirementClass::Forbidden
@@ -699,7 +697,11 @@ mod tests {
             "component-model",
             ProviderProvenance::Synthesized,
         ));
-        reg.register(prov("citadel-tpm", "crypto.sign", ProviderProvenance::HardwareBacked));
+        reg.register(prov(
+            "citadel-tpm",
+            "crypto.sign",
+            ProviderProvenance::HardwareBacked,
+        ));
 
         let cm_providers = reg.providers_for(&cap("component-model"));
         assert_eq!(cm_providers.len(), 2);
@@ -733,6 +735,9 @@ mod tests {
         assert_eq!(p.requires[0].as_str(), "hardware.tpm2");
         assert_eq!(p.optional_requires[0].as_str(), "crypto.random");
         assert_eq!(p.version.as_deref(), Some("0.1.0"));
-        assert_eq!(p.configuration.get("device").map(String::as_str), Some("/dev/tpm0"));
+        assert_eq!(
+            p.configuration.get("device").map(String::as_str),
+            Some("/dev/tpm0")
+        );
     }
 }

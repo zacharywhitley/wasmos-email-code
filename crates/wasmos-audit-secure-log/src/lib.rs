@@ -108,8 +108,8 @@ impl SecureLogAdapter {
     /// disappear when the adapter drops.
     #[must_use]
     pub fn open_in_memory() -> Self {
-        let store = SqliteSecureLogStore::open_in_memory()
-            .expect("in-memory sqlite open cannot fail");
+        let store =
+            SqliteSecureLogStore::open_in_memory().expect("in-memory sqlite open cannot fail");
         let log = NativeSecureLog::new(Box::new(store), Box::new(WasmosAuditEncoder(CborEncoder)));
         Self {
             inner: Mutex::new(Box::new(log)),
@@ -234,7 +234,10 @@ mod tests {
             // Round-trip via the ordinal shape: both enums have the
             // same discriminants (0..=7), so a total mapping is the
             // only correct answer.
-            assert_eq!(format!("{s:?}").to_lowercase(), format!("{mapped:?}").to_lowercase());
+            assert_eq!(
+                format!("{s:?}").to_lowercase(),
+                format!("{mapped:?}").to_lowercase()
+            );
         }
     }
 }

@@ -45,11 +45,7 @@ pub enum RetryDecision {
 /// (production). We don't take a Rand source directly so the module
 /// stays dep-free and the tests never need to plumb an RNG through.
 #[must_use]
-pub fn retry_delay(
-    policy: &RetryPolicy,
-    attempt_number: u32,
-    jitter_roll: f64,
-) -> RetryDecision {
+pub fn retry_delay(policy: &RetryPolicy, attempt_number: u32, jitter_roll: f64) -> RetryDecision {
     debug_assert!((0.0..1.0).contains(&jitter_roll));
     // maximum_attempts = 3 means attempts 1, 2, 3 are allowed —
     // after attempt 3 fails, we give up.
@@ -149,7 +145,7 @@ fn ns_to_duration(ns: u128) -> Duration {
 #[must_use]
 pub fn can_transition_occurrence(from: OccurrenceState, to: OccurrenceState) -> bool {
     use OccurrenceState::{
-        Blocked, Cancelled, Claimed, Eligible, Expired, Failed, Pending, Running, RetryWait,
+        Blocked, Cancelled, Claimed, Eligible, Expired, Failed, Pending, RetryWait, Running,
         Skipped, Succeeded,
     };
     match (from, to) {
@@ -352,7 +348,7 @@ mod tests {
         assert!(can_transition_occurrence(Running, RetryWait));
         assert!(can_transition_occurrence(RetryWait, Eligible));
         assert!(can_transition_occurrence(Claimed, Eligible)); // claim expired
-        // Terminal → never valid.
+                                                               // Terminal → never valid.
         for terminal in [Succeeded, Failed, Skipped, Cancelled, Expired, Blocked] {
             for target in [Pending, Eligible, Claimed, Running, RetryWait, Succeeded] {
                 assert!(

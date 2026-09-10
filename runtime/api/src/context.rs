@@ -184,8 +184,14 @@ impl std::fmt::Debug for ExecutionContext {
             .field("core_imports", &self.core_imports)
             .field("shared_memory_imports", &self.shared_memory_imports)
             .field("preemption_slot", &self.preemption_slot)
-            .field("consumer_state", &self.consumer_state.as_ref().map(|_| "<opaque>"))
-            .field("epoch_callback", &self.epoch_callback.as_ref().map(|_| "<opaque>"))
+            .field(
+                "consumer_state",
+                &self.consumer_state.as_ref().map(|_| "<opaque>"),
+            )
+            .field(
+                "epoch_callback",
+                &self.epoch_callback.as_ref().map(|_| "<opaque>"),
+            )
             .finish()
     }
 }
@@ -235,10 +241,7 @@ impl ExecutionContext {
     /// host handlers via
     /// [`crate::HostCallContext::consumer_state`]. See the field's
     /// docstring for the full contract + motivating workload.
-    pub fn with_consumer_state<T: std::any::Any + Send + 'static>(
-        mut self,
-        state: T,
-    ) -> Self {
+    pub fn with_consumer_state<T: std::any::Any + Send + 'static>(mut self, state: T) -> Self {
         self.consumer_state = Some(Box::new(state));
         self
     }
@@ -311,7 +314,9 @@ impl ExecutionContext {
         name: impl Into<String>,
         memory: SharedMemory,
     ) -> Self {
-        self.shared_memory_imports.memories.insert((module.into(), name.into()), memory);
+        self.shared_memory_imports
+            .memories
+            .insert((module.into(), name.into()), memory);
         self
     }
 }

@@ -392,7 +392,9 @@ pub fn discover_providers() -> Vec<Provider> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syscall::{DiscoverySource, InterfaceType, NanosTpmStatus, TpmState, TpmSyscallError};
+    use crate::syscall::{
+        DiscoverySource, InterfaceType, NanosTpmStatus, TpmState, TpmSyscallError,
+    };
     use core::time::Duration;
 
     fn status(state: TpmState, discovery_source: DiscoverySource) -> NanosTpmStatus {
@@ -447,10 +449,7 @@ mod tests {
     fn ready_acpi_discovery_emits_rows_with_stable_configuration() {
         // "STM" — a real vendor tag on an ACPI-discovered TPM — is the
         // canonical hardware case now.
-        let rows = probe_from_status(
-            Ok(status(TpmState::Ready, DiscoverySource::Acpi)),
-            "STM",
-        );
+        let rows = probe_from_status(Ok(status(TpmState::Ready, DiscoverySource::Acpi)), "STM");
         assert!(!rows.is_empty(), "ready state must emit rows");
 
         for r in &rows {
@@ -466,15 +465,21 @@ mod tests {
             assert!(r.trust.contains(TrustProperty::Persistent));
             assert!(!r.trust.contains(TrustProperty::ExtractableKey));
             assert_eq!(
-                r.configuration.get(config_keys::INTERFACE).map(String::as_str),
+                r.configuration
+                    .get(config_keys::INTERFACE)
+                    .map(String::as_str),
                 Some("crb"),
             );
             assert_eq!(
-                r.configuration.get(config_keys::DISCOVERY_SOURCE).map(String::as_str),
+                r.configuration
+                    .get(config_keys::DISCOVERY_SOURCE)
+                    .map(String::as_str),
                 Some("acpi"),
             );
             assert_eq!(
-                r.configuration.get(config_keys::MANUFACTURER).map(String::as_str),
+                r.configuration
+                    .get(config_keys::MANUFACTURER)
+                    .map(String::as_str),
                 Some("STM"),
             );
             assert_eq!(
@@ -496,7 +501,9 @@ mod tests {
         for r in &rows {
             assert_eq!(r.provenance, ProviderProvenance::SoftwareFallback);
             assert_eq!(
-                r.configuration.get(config_keys::DISCOVERY_SOURCE).map(String::as_str),
+                r.configuration
+                    .get(config_keys::DISCOVERY_SOURCE)
+                    .map(String::as_str),
                 Some("qemu-fixed"),
             );
         }
@@ -504,17 +511,11 @@ mod tests {
 
     #[test]
     fn row_set_covers_every_declared_capability_once() {
-        let rows = probe_from_status(
-            Ok(status(TpmState::Ready, DiscoverySource::Acpi)),
-            "STM",
-        );
+        let rows = probe_from_status(Ok(status(TpmState::Ready, DiscoverySource::Acpi)), "STM");
         let expected = nanos_crb_capabilities();
         assert_eq!(rows.len(), expected.len());
         for cap in &expected {
-            let matches: Vec<_> = rows
-                .iter()
-                .filter(|r| &r.capability == cap)
-                .collect();
+            let matches: Vec<_> = rows.iter().filter(|r| &r.capability == cap).collect();
             assert_eq!(
                 matches.len(),
                 1,
@@ -525,10 +526,7 @@ mod tests {
 
     #[test]
     fn every_row_cross_lists_the_other_capabilities_as_provides() {
-        let rows = probe_from_status(
-            Ok(status(TpmState::Ready, DiscoverySource::Acpi)),
-            "STM",
-        );
+        let rows = probe_from_status(Ok(status(TpmState::Ready, DiscoverySource::Acpi)), "STM");
         let expected = nanos_crb_capabilities();
         for r in &rows {
             assert!(r.provides.contains(&r.capability));
@@ -557,26 +555,24 @@ mod tests {
     fn probe_from_status_uses_manufacturer_for_provenance() {
         // Same source + status, only the manufacturer differs — the
         // provenance stamp flips.
-        let hw = probe_from_status(
-            Ok(status(TpmState::Ready, DiscoverySource::Acpi)),
-            "STM",
-        );
-        let sw = probe_from_status(
-            Ok(status(TpmState::Ready, DiscoverySource::Acpi)),
-            "SW",
-        );
+        let hw = probe_from_status(Ok(status(TpmState::Ready, DiscoverySource::Acpi)), "STM");
+        let sw = probe_from_status(Ok(status(TpmState::Ready, DiscoverySource::Acpi)), "SW");
         assert!(!hw.is_empty() && !sw.is_empty());
         for r in &hw {
             assert_eq!(r.provenance, ProviderProvenance::HardwareBacked);
             assert_eq!(
-                r.configuration.get(config_keys::MANUFACTURER).map(String::as_str),
+                r.configuration
+                    .get(config_keys::MANUFACTURER)
+                    .map(String::as_str),
                 Some("STM"),
             );
         }
         for r in &sw {
             assert_eq!(r.provenance, ProviderProvenance::SoftwareFallback);
             assert_eq!(
-                r.configuration.get(config_keys::MANUFACTURER).map(String::as_str),
+                r.configuration
+                    .get(config_keys::MANUFACTURER)
+                    .map(String::as_str),
                 Some("SW"),
             );
         }
@@ -653,7 +649,10 @@ mod tests {
         assert_eq!(discovery_source_tag(DiscoverySource::Acpi), "acpi");
         assert_eq!(discovery_source_tag(DiscoverySource::Platform), "platform");
         assert_eq!(discovery_source_tag(DiscoverySource::Manifest), "manifest");
-        assert_eq!(discovery_source_tag(DiscoverySource::QemuFixed), "qemu-fixed");
+        assert_eq!(
+            discovery_source_tag(DiscoverySource::QemuFixed),
+            "qemu-fixed"
+        );
         assert_eq!(discovery_source_tag(DiscoverySource::Unknown(7)), "unknown");
     }
 }

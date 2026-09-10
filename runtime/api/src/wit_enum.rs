@@ -240,11 +240,7 @@ pub fn wit_variant_missing_payload(type_name: &str, case: &str) -> RuntimeError 
 /// Value::Variant carried an unexpected payload" error.
 /// Phase 6.7.d.3.
 #[doc(hidden)]
-pub fn wit_variant_unexpected_payload(
-    type_name: &str,
-    case: &str,
-    got: &Value,
-) -> RuntimeError {
+pub fn wit_variant_unexpected_payload(type_name: &str, case: &str, got: &Value) -> RuntimeError {
     RuntimeError::msg(format!(
         "WitVariant::from_value for {type_name}: case {case:?} is a unit case but \
          Value::Variant.payload = Some({got:?}) — expected None"
@@ -264,11 +260,7 @@ pub fn wit_flags_not_flags(type_name: &str, got: &Value) -> RuntimeError {
 /// Rust type doesn't have" error naming the type + offending flag +
 /// expected set. Phase (post-6.7.e).
 #[doc(hidden)]
-pub fn wit_flags_unknown_flag(
-    type_name: &str,
-    got: &str,
-    expected: &[&str],
-) -> RuntimeError {
+pub fn wit_flags_unknown_flag(type_name: &str, got: &str, expected: &[&str]) -> RuntimeError {
     RuntimeError::msg(format!(
         "WitFlags::from_value for {type_name}: unknown flag {got:?} — expected \
          one of {expected:?}"
@@ -293,10 +285,7 @@ macro_rules! impl_wit_bridge_primitive {
         // `.to_value_ctx(ctx)?` on any primitive; the ctx is
         // ignored.
         impl WitBridgeCtx for $rust {
-            fn from_value_ctx(
-                value: Value,
-                _ctx: &mut HostCallContext<'_>,
-            ) -> RuntimeResult<Self> {
+            fn from_value_ctx(value: Value, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Self> {
                 <Self as WitBridge>::from_value(value)
             }
             fn to_value_ctx(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<Value> {
@@ -696,12 +685,16 @@ where
             Value::Map(pairs) => {
                 let mut out = HashMap::with_capacity(pairs.len());
                 for (kv, vv) in pairs {
-                    let k = K::from_value_ctx(kv, ctx).map_err(|e| RuntimeError::msg(format!(
-                        "WitBridgeCtx<HashMap<K, V>>::from_value_ctx: key: {e}"
-                    )))?;
-                    let v = V::from_value_ctx(vv, ctx).map_err(|e| RuntimeError::msg(format!(
-                        "WitBridgeCtx<HashMap<K, V>>::from_value_ctx: value: {e}"
-                    )))?;
+                    let k = K::from_value_ctx(kv, ctx).map_err(|e| {
+                        RuntimeError::msg(format!(
+                            "WitBridgeCtx<HashMap<K, V>>::from_value_ctx: key: {e}"
+                        ))
+                    })?;
+                    let v = V::from_value_ctx(vv, ctx).map_err(|e| {
+                        RuntimeError::msg(format!(
+                            "WitBridgeCtx<HashMap<K, V>>::from_value_ctx: value: {e}"
+                        ))
+                    })?;
                     out.insert(k, v);
                 }
                 Ok(out)
@@ -730,12 +723,14 @@ where
             Value::Map(pairs) => {
                 let mut out = HashMap::with_capacity(pairs.len());
                 for (kv, vv) in pairs {
-                    let k = K::from_value(kv).map_err(|e| RuntimeError::msg(format!(
-                        "WitBridge<HashMap<K, V>>::from_value: key: {e}"
-                    )))?;
-                    let v = V::from_value(vv).map_err(|e| RuntimeError::msg(format!(
-                        "WitBridge<HashMap<K, V>>::from_value: value: {e}"
-                    )))?;
+                    let k = K::from_value(kv).map_err(|e| {
+                        RuntimeError::msg(format!("WitBridge<HashMap<K, V>>::from_value: key: {e}"))
+                    })?;
+                    let v = V::from_value(vv).map_err(|e| {
+                        RuntimeError::msg(format!(
+                            "WitBridge<HashMap<K, V>>::from_value: value: {e}"
+                        ))
+                    })?;
                     out.insert(k, v);
                 }
                 Ok(out)
@@ -746,7 +741,11 @@ where
         }
     }
     fn to_value(&self) -> Value {
-        Value::Map(self.iter().map(|(k, v)| (k.to_value(), v.to_value())).collect())
+        Value::Map(
+            self.iter()
+                .map(|(k, v)| (k.to_value(), v.to_value()))
+                .collect(),
+        )
     }
 }
 
@@ -760,12 +759,16 @@ where
             Value::Map(pairs) => {
                 let mut out = BTreeMap::new();
                 for (kv, vv) in pairs {
-                    let k = K::from_value_ctx(kv, ctx).map_err(|e| RuntimeError::msg(format!(
-                        "WitBridgeCtx<BTreeMap<K, V>>::from_value_ctx: key: {e}"
-                    )))?;
-                    let v = V::from_value_ctx(vv, ctx).map_err(|e| RuntimeError::msg(format!(
-                        "WitBridgeCtx<BTreeMap<K, V>>::from_value_ctx: value: {e}"
-                    )))?;
+                    let k = K::from_value_ctx(kv, ctx).map_err(|e| {
+                        RuntimeError::msg(format!(
+                            "WitBridgeCtx<BTreeMap<K, V>>::from_value_ctx: key: {e}"
+                        ))
+                    })?;
+                    let v = V::from_value_ctx(vv, ctx).map_err(|e| {
+                        RuntimeError::msg(format!(
+                            "WitBridgeCtx<BTreeMap<K, V>>::from_value_ctx: value: {e}"
+                        ))
+                    })?;
                     out.insert(k, v);
                 }
                 Ok(out)
@@ -795,12 +798,16 @@ where
             Value::Map(pairs) => {
                 let mut out = BTreeMap::new();
                 for (kv, vv) in pairs {
-                    let k = K::from_value(kv).map_err(|e| RuntimeError::msg(format!(
-                        "WitBridge<BTreeMap<K, V>>::from_value: key: {e}"
-                    )))?;
-                    let v = V::from_value(vv).map_err(|e| RuntimeError::msg(format!(
-                        "WitBridge<BTreeMap<K, V>>::from_value: value: {e}"
-                    )))?;
+                    let k = K::from_value(kv).map_err(|e| {
+                        RuntimeError::msg(format!(
+                            "WitBridge<BTreeMap<K, V>>::from_value: key: {e}"
+                        ))
+                    })?;
+                    let v = V::from_value(vv).map_err(|e| {
+                        RuntimeError::msg(format!(
+                            "WitBridge<BTreeMap<K, V>>::from_value: value: {e}"
+                        ))
+                    })?;
                     out.insert(k, v);
                 }
                 Ok(out)
@@ -812,7 +819,11 @@ where
     }
     fn to_value(&self) -> Value {
         // BTreeMap iteration is key-sorted — diff-stable wire.
-        Value::Map(self.iter().map(|(k, v)| (k.to_value(), v.to_value())).collect())
+        Value::Map(
+            self.iter()
+                .map(|(k, v)| (k.to_value(), v.to_value()))
+                .collect(),
+        )
     }
 }
 
@@ -877,9 +888,11 @@ impl<T: WitBridgeCtx, E: WitBridgeCtx> WitBridgeCtx for Result<T, E> {
                     Some(boxed) => T::from_value_ctx(*boxed, ctx),
                     None => T::from_value_ctx(Value::Unit, ctx),
                 }
-                .map_err(|e| RuntimeError::msg(format!(
-                    "WitBridgeCtx<Result<T, E>>::from_value_ctx: Ok payload: {e}"
-                )))?;
+                .map_err(|e| {
+                    RuntimeError::msg(format!(
+                        "WitBridgeCtx<Result<T, E>>::from_value_ctx: Ok payload: {e}"
+                    ))
+                })?;
                 Ok(Ok(t))
             }
             Err(payload) => {
@@ -887,9 +900,11 @@ impl<T: WitBridgeCtx, E: WitBridgeCtx> WitBridgeCtx for Result<T, E> {
                     Some(boxed) => E::from_value_ctx(*boxed, ctx),
                     None => E::from_value_ctx(Value::Unit, ctx),
                 }
-                .map_err(|inner_err| RuntimeError::msg(format!(
-                    "WitBridgeCtx<Result<T, E>>::from_value_ctx: Err payload: {inner_err}"
-                )))?;
+                .map_err(|inner_err| {
+                    RuntimeError::msg(format!(
+                        "WitBridgeCtx<Result<T, E>>::from_value_ctx: Err payload: {inner_err}"
+                    ))
+                })?;
                 Ok(Err(e))
             }
         }
@@ -931,9 +946,11 @@ impl<T: WitBridge, E: WitBridge> WitBridge for Result<T, E> {
                     Some(boxed) => T::from_value(*boxed),
                     None => T::from_value(Value::Unit),
                 }
-                .map_err(|e| RuntimeError::msg(format!(
-                    "WitBridge<Result<T, E>>::from_value: Ok payload: {e}"
-                )))?;
+                .map_err(|e| {
+                    RuntimeError::msg(format!(
+                        "WitBridge<Result<T, E>>::from_value: Ok payload: {e}"
+                    ))
+                })?;
                 Ok(Ok(t))
             }
             Err(payload) => {
@@ -941,9 +958,11 @@ impl<T: WitBridge, E: WitBridge> WitBridge for Result<T, E> {
                     Some(boxed) => E::from_value(*boxed),
                     None => E::from_value(Value::Unit),
                 }
-                .map_err(|inner_err| RuntimeError::msg(format!(
-                    "WitBridge<Result<T, E>>::from_value: Err payload: {inner_err}"
-                )))?;
+                .map_err(|inner_err| {
+                    RuntimeError::msg(format!(
+                        "WitBridge<Result<T, E>>::from_value: Err payload: {inner_err}"
+                    ))
+                })?;
                 Ok(Err(e))
             }
         }

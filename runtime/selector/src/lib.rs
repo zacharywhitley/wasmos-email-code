@@ -70,6 +70,7 @@ compile_error!(
 // Re-export the runtime-api entry points so consumers only import
 // from `wasmos_runtime_select::*` and get every type they need. Keeps
 // the Cargo.toml [dependencies] block small on the consumer side.
+pub use wasmos_runtime_api::capability::well_known;
 pub use wasmos_runtime_api::{
     CapabilityId, CompileOptions, CompiledComponent, CompiledModule, ComponentSource,
     ExecutionContext, ExecutionLimits, HostCall, HostImports, Instance, InstanceImpl, Preopen,
@@ -78,7 +79,6 @@ pub use wasmos_runtime_api::{
     WasiEnvironment,
 };
 pub use wasmos_runtime_api::{error, host_imports, runtime, wasi};
-pub use wasmos_runtime_api::capability::well_known;
 
 /// The concrete [`Runtime`] implementation this build selected.
 ///

@@ -55,7 +55,11 @@ impl<T> Resource<T> {
     /// Consumers get instances from runtime methods, never from this
     /// constructor directly.
     pub fn from_raw(handle: u32, owned: bool) -> Self {
-        Self { handle, owned, _phantom: PhantomData }
+        Self {
+            handle,
+            owned,
+            _phantom: PhantomData,
+        }
     }
 
     /// The opaque handle value. Adapter-facing — consumers should
@@ -75,7 +79,11 @@ impl<T> Resource<T> {
 // want (T is a phantom marker).
 impl<T> Clone for Resource<T> {
     fn clone(&self) -> Self {
-        Self { handle: self.handle, owned: self.owned, _phantom: PhantomData }
+        Self {
+            handle: self.handle,
+            owned: self.owned,
+            _phantom: PhantomData,
+        }
     }
 }
 

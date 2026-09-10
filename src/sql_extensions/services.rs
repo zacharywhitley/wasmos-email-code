@@ -291,10 +291,7 @@ impl ExtensionServices for SqlHostServices {
     /// produce a bogus empty entry). Missing key returns `Ok(None)`;
     /// an empty stored String value returns `Ok(Some(vec![]))` — the
     /// "explicitly empty" case is distinct from "not set".
-    fn get_string_list(
-        &mut self,
-        path: &str,
-    ) -> Result<Option<Vec<String>>, ConfigError> {
+    fn get_string_list(&mut self, path: &str) -> Result<Option<Vec<String>>, ConfigError> {
         if path.is_empty() {
             return Err(ConfigError::InvalidKey(
                 "empty config key is not addressable".into(),
@@ -326,13 +323,7 @@ impl ExtensionServices for SqlHostServices {
         // static tracing Level. `event!` requires the level literal at
         // compile time; a `to_tracing_level` helper doesn't fit — every
         // arm has to expand a distinct macro invocation.
-        emit_event(
-            &self.extension_name,
-            level,
-            message,
-            target,
-            &[],
-        );
+        emit_event(&self.extension_name, level, message, target, &[]);
     }
 
     /// Structured-fields log emission. Each [`LogField`] lands as a
@@ -349,13 +340,7 @@ impl ExtensionServices for SqlHostServices {
     /// the iteration below can select `?` / `=` / `%` per-variant
     /// against the same event site.
     fn log_fields(&mut self, level: LogLevel, message: &str, fields: &[LogField]) {
-        emit_event(
-            &self.extension_name,
-            level,
-            message,
-            None,
-            fields,
-        );
+        emit_event(&self.extension_name, level, message, None, fields);
     }
 
     // `query` and `nested_exec` intentionally left at trait defaults —
@@ -527,10 +512,10 @@ fn parse_bytes_fallback(path: &str, raw: &str) -> Result<Option<Vec<u8>>, Config
     }
     let mut out = Vec::with_capacity(raw.len() / 2);
     for chunk in raw.as_bytes().chunks(2) {
-        let hex = std::str::from_utf8(chunk)
-            .map_err(|_| type_mismatch(path, "bytes (hex)", raw))?;
-        let byte = u8::from_str_radix(hex, 16)
-            .map_err(|_| type_mismatch(path, "bytes (hex)", raw))?;
+        let hex =
+            std::str::from_utf8(chunk).map_err(|_| type_mismatch(path, "bytes (hex)", raw))?;
+        let byte =
+            u8::from_str_radix(hex, 16).map_err(|_| type_mismatch(path, "bytes (hex)", raw))?;
         out.push(byte);
     }
     Ok(Some(out))
@@ -634,11 +619,7 @@ mod tests {
 
     #[test]
     fn get_i64_parses_signed_integers() {
-        let mut svc = services_with(&[
-            ("pos", "42"),
-            ("neg", "-7"),
-            ("padded", "  1024  "),
-        ]);
+        let mut svc = services_with(&[("pos", "42"), ("neg", "-7"), ("padded", "  1024  ")]);
         assert_eq!(svc.get_i64("pos").unwrap(), Some(42));
         assert_eq!(svc.get_i64("neg").unwrap(), Some(-7));
         assert_eq!(svc.get_i64("padded").unwrap(), Some(1024));
@@ -675,7 +656,10 @@ mod tests {
     #[test]
     fn get_bytes_parses_lowercase_hex() {
         let mut svc = services_with(&[("k", "deadbeef")]);
-        assert_eq!(svc.get_bytes("k").unwrap(), Some(vec![0xde, 0xad, 0xbe, 0xef]));
+        assert_eq!(
+            svc.get_bytes("k").unwrap(),
+            Some(vec![0xde, 0xad, 0xbe, 0xef])
+        );
     }
 
     #[test]
@@ -736,10 +720,7 @@ mod tests {
         assert!(matches!(svc.get_i64(""), Err(ConfigError::InvalidKey(_))));
         assert!(matches!(svc.get_u64(""), Err(ConfigError::InvalidKey(_))));
         assert!(matches!(svc.get_f64(""), Err(ConfigError::InvalidKey(_))));
-        assert!(matches!(
-            svc.get_bytes(""),
-            Err(ConfigError::InvalidKey(_))
-        ));
+        assert!(matches!(svc.get_bytes(""), Err(ConfigError::InvalidKey(_))));
         assert!(matches!(
             svc.get_string_list(""),
             Err(ConfigError::InvalidKey(_))
@@ -780,8 +761,14 @@ mod tests {
         // is the subscriber's job (out of scope here).
         let mut svc = SqlHostServices::new("test-ext");
         let fields = vec![
-            LogField { key: "op".into(), value: "load".into() },
-            LogField { key: "n".into(), value: "1".into() },
+            LogField {
+                key: "op".into(),
+                value: "load".into(),
+            },
+            LogField {
+                key: "n".into(),
+                value: "1".into(),
+            },
         ];
         svc.log_fields(LogLevel::Debug, "call", &fields);
         svc.log_fields(LogLevel::Debug, "empty", &[]);
@@ -857,10 +844,7 @@ mod tests {
 
     #[test]
     fn typed_bytes_cell_short_circuits_hex_parse() {
-        let mut svc = services_with_typed(vec![(
-            "raw",
-            ConfigValue::Bytes(vec![0xde, 0xad]),
-        )]);
+        let mut svc = services_with_typed(vec![("raw", ConfigValue::Bytes(vec![0xde, 0xad]))]);
         assert_eq!(svc.get_bytes("raw").unwrap(), Some(vec![0xde, 0xad]));
     }
 

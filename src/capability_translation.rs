@@ -40,13 +40,10 @@
 
 use std::sync::{Arc, RwLock};
 
-use wasmcm_cm_host::{
-    CapabilityRouter, RouterError, SharedCapabilityRouter, TranslatedCap,
-};
 use wasmcm_cm_host::bindings::wasmcm::host::types as crt;
+use wasmcm_cm_host::{CapabilityRouter, RouterError, SharedCapabilityRouter, TranslatedCap};
 use wasmos_capability_authority::{
-    CapabilityAuthority, CapabilityId, Constraint, Decision, Principal,
-    BOOTSTRAP_SERVICE_ID,
+    CapabilityAuthority, CapabilityId, Constraint, Decision, Principal, BOOTSTRAP_SERVICE_ID,
 };
 
 /// Router impl that maps WIT `capability{name, scope}` → ADR-0012
@@ -149,7 +146,10 @@ fn parse_scope(scope: &str) -> Option<Constraint> {
         Some((k, v)) => (k, v),
         None => (scope, ""),
     };
-    Some(Constraint::new(key, serde_json::Value::String(value.into())))
+    Some(Constraint::new(
+        key,
+        serde_json::Value::String(value.into()),
+    ))
 }
 
 impl CapabilityRouter for WasmosCapabilityRouter {
@@ -271,14 +271,11 @@ pub fn parse_principal_str(s: &str) -> Option<Principal> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasmos_capability_authority::{
-        GenesisPolicy, Grant, GrantStore, SqliteGrantStore,
-    };
+    use wasmos_capability_authority::{GenesisPolicy, Grant, GrantStore, SqliteGrantStore};
 
     fn open_empty_authority() -> Arc<CapabilityAuthority> {
         let store: Arc<dyn GrantStore> = Arc::new(
-            SqliteGrantStore::open_in_memory()
-                .expect("in-memory grant store opens infallibly"),
+            SqliteGrantStore::open_in_memory().expect("in-memory grant store opens infallibly"),
         );
         Arc::new(
             CapabilityAuthority::open(store, GenesisPolicy::None)
@@ -288,8 +285,7 @@ mod tests {
 
     fn open_authority_with_grants(grants: Vec<Grant>) -> Arc<CapabilityAuthority> {
         let store: Arc<dyn GrantStore> = Arc::new(
-            SqliteGrantStore::open_in_memory()
-                .expect("in-memory grant store opens infallibly"),
+            SqliteGrantStore::open_in_memory().expect("in-memory grant store opens infallibly"),
         );
         Arc::new(
             CapabilityAuthority::open(store, GenesisPolicy::Config(grants))
@@ -366,8 +362,7 @@ mod tests {
             .expect("must permit");
         assert_eq!(translated.resolved_name, "wasmos:host/timers/now");
         let json: serde_json::Value =
-            serde_json::from_slice(&translated.frame_bytes)
-                .expect("frame parses as JSON");
+            serde_json::from_slice(&translated.frame_bytes).expect("frame parses as JSON");
         assert_eq!(json["cap_string"], "wasmos:host/timers/now");
         assert_eq!(json["grant_id"], seed_id.to_string());
         assert_eq!(json["principal"], "service:wasmos-runtime");
@@ -377,10 +372,7 @@ mod tests {
     fn parse_scope_splits_on_first_equals() {
         let c = parse_scope("key=value").expect("some");
         assert_eq!(c.key, "key");
-        assert_eq!(
-            c.value,
-            serde_json::Value::String("value".into())
-        );
+        assert_eq!(c.value, serde_json::Value::String("value".into()));
 
         // Value containing further `=` — split on FIRST only.
         let c = parse_scope("target=chronos.dispatch.job=42").expect("some");
@@ -419,10 +411,7 @@ mod tests {
             format_principal(&Principal::component("cid-42")),
             "component:cid-42"
         );
-        assert_eq!(
-            format_principal(&Principal::user("alice")),
-            "user:alice"
-        );
+        assert_eq!(format_principal(&Principal::user("alice")), "user:alice");
     }
 
     // ---- ADR-0026 §Rollout F.7 — parse_principal_str + set_principal ----
@@ -480,11 +469,9 @@ mod tests {
             revoked_at: None,
             provenance: None,
         };
-        let store: Arc<dyn wasmos_capability_authority::GrantStore> =
-            Arc::new(
-                wasmos_capability_authority::SqliteGrantStore::open_in_memory()
-                    .expect("store"),
-            );
+        let store: Arc<dyn wasmos_capability_authority::GrantStore> = Arc::new(
+            wasmos_capability_authority::SqliteGrantStore::open_in_memory().expect("store"),
+        );
         let authority = Arc::new(
             CapabilityAuthority::open(
                 store,

@@ -109,18 +109,21 @@ pub async fn run_conformance_timed<R: Runtime>(
         }};
     }
 
-    run_module_timed!("metadata",                  checks::metadata::run);
-    run_module_timed!("capabilities",              checks::capabilities::run);
-    run_module_timed!("compilation",               checks::compilation::run);
-    run_module_timed!("compile_cache",             checks::compile_cache::run);
-    run_module_timed!("instantiation",             checks::instantiation::run);
-    run_module_timed!("invocation",                checks::invocation::run);
-    run_module_timed!("limits",                    checks::limits::run);
-    run_module_timed!("shared_memory",             checks::shared_memory::run);
-    run_module_timed!("preemption",                checks::preemption::run);
-    run_module_timed!("cargo_component_fixture",   checks::cargo_component_fixture::run);
-    run_module_timed!("component_metadata",        checks::component_metadata::run);
-    run_module_timed!("boundary",                  checks::boundary::run);
+    run_module_timed!("metadata", checks::metadata::run);
+    run_module_timed!("capabilities", checks::capabilities::run);
+    run_module_timed!("compilation", checks::compilation::run);
+    run_module_timed!("compile_cache", checks::compile_cache::run);
+    run_module_timed!("instantiation", checks::instantiation::run);
+    run_module_timed!("invocation", checks::invocation::run);
+    run_module_timed!("limits", checks::limits::run);
+    run_module_timed!("shared_memory", checks::shared_memory::run);
+    run_module_timed!("preemption", checks::preemption::run);
+    run_module_timed!(
+        "cargo_component_fixture",
+        checks::cargo_component_fixture::run
+    );
+    run_module_timed!("component_metadata", checks::component_metadata::run);
+    run_module_timed!("boundary", checks::boundary::run);
 
     (report, timings)
 }

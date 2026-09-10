@@ -7,7 +7,7 @@
 //! working alongside typed methods on the same impl block.
 
 use wasmos_runtime_api::{
-    host_iface, HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value,
+    HostCall, HostCallContext, HostCallCtxImpl, RuntimeResult, Value, host_iface,
 };
 
 struct StubCtx;
@@ -39,19 +39,12 @@ struct MixedArgs;
 impl MixedArgs {
     // Zero-arg method — arity check must reject anything but empty
     // args.
-    async fn ping(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-    ) -> RuntimeResult<u32> {
+    async fn ping(&self, _ctx: &mut HostCallContext<'_>) -> RuntimeResult<u32> {
         Ok(7)
     }
 
     // One typed arg — u32.
-    async fn double(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        n: u32,
-    ) -> RuntimeResult<u32> {
+    async fn double(&self, _ctx: &mut HostCallContext<'_>, n: u32) -> RuntimeResult<u32> {
         Ok(n.saturating_mul(2))
     }
 
@@ -78,11 +71,7 @@ impl MixedArgs {
     }
 
     // Value-typed arg — the macro passes the raw Value through.
-    async fn echo_value(
-        &self,
-        _ctx: &mut HostCallContext<'_>,
-        v: Value,
-    ) -> RuntimeResult<Value> {
+    async fn echo_value(&self, _ctx: &mut HostCallContext<'_>, v: Value) -> RuntimeResult<Value> {
         Ok(v)
     }
 

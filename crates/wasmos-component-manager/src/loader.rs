@@ -130,10 +130,7 @@ pub trait LinkerBuilder<S>: Send + Sync + 'static {
     /// router-resolved cap-string, the body is the router-emitted
     /// opaque payload. Embedders that don't care about body
     /// bytes can pass an empty `Vec<u8>` per row.
-    fn build_store_state_with_grants(
-        &self,
-        _grants: Vec<(String, Vec<u8>)>,
-    ) -> S {
+    fn build_store_state_with_grants(&self, _grants: Vec<(String, Vec<u8>)>) -> S {
         self.build_store_state()
     }
 }
@@ -167,9 +164,7 @@ pub trait LinkerBuilder<S>: Send + Sync + 'static {
 /// builder.add_to_linker(&mut linker).unwrap();
 /// let _state: () = builder.build_store_state();
 /// ```
-pub struct NullLinkerBuilder<S: Default + Send + 'static>(
-    std::marker::PhantomData<fn() -> S>,
-);
+pub struct NullLinkerBuilder<S: Default + Send + 'static>(std::marker::PhantomData<fn() -> S>);
 
 impl<S: Default + Send + 'static> NullLinkerBuilder<S> {
     /// Fresh null builder. No allocation; the `PhantomData` is a
@@ -620,10 +615,7 @@ pub fn resolve_source(source: &str) -> Result<Vec<u8>, LoaderError> {
 ///
 /// [`LoaderError::Compile`] wrapping the wasmtime error when the
 /// bytes fail component-model validation.
-pub fn compile_component(
-    engine: &Engine,
-    bytes: &[u8],
-) -> Result<CompiledComponent, LoaderError> {
+pub fn compile_component(engine: &Engine, bytes: &[u8]) -> Result<CompiledComponent, LoaderError> {
     let component = Component::from_binary(engine, bytes)
         .map_err(|e| LoaderError::Compile(format!("{e:#}")))?;
     let mut hasher = Sha256::new();
@@ -720,13 +712,7 @@ pub fn instantiate_component_scoped<S: Send + 'static>(
     builder: &dyn LinkerBuilder<S>,
     allowed_caps: &[String],
 ) -> Result<InstantiateResult<S>, LoaderError> {
-    instantiate_component_scoped_with_grants(
-        engine,
-        compiled,
-        builder,
-        allowed_caps,
-        Vec::new(),
-    )
+    instantiate_component_scoped_with_grants(engine, compiled, builder, allowed_caps, Vec::new())
 }
 
 /// ADR-0026 §Rollout F.6c — scoped instantiate with a per-instance
@@ -756,9 +742,7 @@ pub fn instantiate_component_scoped_with_grants<S: Send + 'static>(
     let mut linker: Linker<S> = Linker::new(engine);
     builder
         .add_to_linker_scoped(&mut linker, allowed_caps)
-        .map_err(|e| {
-            LoaderError::Instantiate(format!("add_to_linker_scoped: {e:#}"))
-        })?;
+        .map_err(|e| LoaderError::Instantiate(format!("add_to_linker_scoped: {e:#}")))?;
     let mut store = Store::new(engine, builder.build_store_state_with_grants(grants));
     let instance = linker
         .instantiate(&mut store, compiled)
@@ -985,7 +969,9 @@ mod tests {
         let mut linker: Linker<()> = Linker::new(&engine);
         // add_to_linker is Ok; nothing to observe on the linker
         // itself (wasmtime does not expose a "count registered" API).
-        builder.add_to_linker(&mut linker).expect("null add_to_linker");
+        builder
+            .add_to_linker(&mut linker)
+            .expect("null add_to_linker");
         // build_store_state hands back S::default() — unit is unit.
         let _state: () = builder.build_store_state();
 
@@ -1002,20 +988,8 @@ mod tests {
     fn load_into_registry_assigns_unique_uuids() {
         // Legacy Slice-A stub path — still used by `start`.
         let mut r: Registry<()> = Registry::new();
-        let a = load_into_registry(
-            &mut r,
-            "a".into(),
-            "{}".into(),
-            "{}".into(),
-            "p".into(),
-        );
-        let b = load_into_registry(
-            &mut r,
-            "b".into(),
-            "{}".into(),
-            "{}".into(),
-            "p".into(),
-        );
+        let a = load_into_registry(&mut r, "a".into(), "{}".into(), "{}".into(), "p".into());
+        let b = load_into_registry(&mut r, "b".into(), "{}".into(), "{}".into(), "p".into());
         assert_ne!(a.component_id, b.component_id);
         assert_eq!(r.component_count(), 2);
         // Slice-A stub records leave sha256 empty.
@@ -1050,8 +1024,7 @@ mod tests {
     fn compile_component_populates_sha256_and_size() {
         let engine = test_engine();
         let bytes = tiny_component_bytes();
-        let compiled =
-            compile_component(&engine, &bytes).expect("empty component parses");
+        let compiled = compile_component(&engine, &bytes).expect("empty component parses");
         assert_eq!(compiled.size, bytes.len() as u64);
         // sha256 of the exact input bytes is deterministic.
         let mut h = Sha256::new();
@@ -1118,15 +1091,7 @@ mod tests {
         let bytes = tiny_component_bytes();
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         let mut r: Registry<()> = Registry::new();
-        let out = load(
-            &mut r,
-            &engine,
-            "demo".into(),
-            b64,
-            "{}".into(),
-            "p".into(),
-        )
-        .expect("load");
+        let out = load(&mut r, &engine, "demo".into(), b64, "{}".into(), "p".into()).expect("load");
         assert_eq!(out.record.size, bytes.len() as u64);
         assert_eq!(out.record.sha256.len(), 64, "sha256 hex is 64 chars");
         assert!(
@@ -1268,12 +1233,10 @@ mod tests {
     #[test]
     fn load_bad_bytes_returns_compile_error() {
         let engine = test_engine();
-        let b64 =
-            base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
+        let b64 = base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
         let mut r: Registry<()> = Registry::new();
-        let err =
-            load(&mut r, &engine, "bad".into(), b64, "{}".into(), "p".into())
-                .expect_err("garbage must not compile");
+        let err = load(&mut r, &engine, "bad".into(), b64, "{}".into(), "p".into())
+            .expect_err("garbage must not compile");
         assert!(matches!(err, LoaderError::Compile(_)), "{err:?}");
         // Failed load must not leave a partial record behind.
         assert_eq!(r.component_count(), 0);
@@ -1288,10 +1251,10 @@ mod tests {
         let bytes = tiny_component_bytes();
         let compiled = Component::from_binary(&engine, &bytes).expect("compile");
         let builder = NullLinkerBuilder::<()>::new();
-        let live = instantiate_component(&engine, &compiled, &builder)
-            .expect("instantiate");
-        let (store, _instance) =
-            live.as_native().expect("Native variant on the wasmtime path");
+        let live = instantiate_component(&engine, &compiled, &builder).expect("instantiate");
+        let (store, _instance) = live
+            .as_native()
+            .expect("Native variant on the wasmtime path");
         assert_eq!(
             Arc::strong_count(store),
             1,
@@ -1310,10 +1273,10 @@ mod tests {
         let bytes = tiny_component_bytes();
         let compiled = Component::from_binary(&engine, &bytes).expect("compile");
         let builder = NullLinkerBuilder::<()>::new();
-        let live = instantiate_component(&engine, &compiled, &builder)
-            .expect("instantiate");
-        let (store, _instance) =
-            live.as_native().expect("Native variant on the wasmtime path");
+        let live = instantiate_component(&engine, &compiled, &builder).expect("instantiate");
+        let (store, _instance) = live
+            .as_native()
+            .expect("Native variant on the wasmtime path");
         let witness = store.clone();
         assert_eq!(Arc::strong_count(&witness), 2);
         drop(live);

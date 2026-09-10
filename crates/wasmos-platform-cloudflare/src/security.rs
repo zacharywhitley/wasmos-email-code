@@ -276,11 +276,15 @@ mod tests {
         assert!(!row.trust.contains(TrustProperty::Ephemeral));
         assert_eq!(row.version.as_deref(), Some(PROVIDER_VERSION));
         assert_eq!(
-            row.configuration.get(config_keys::BINDING).map(String::as_str),
+            row.configuration
+                .get(config_keys::BINDING)
+                .map(String::as_str),
             Some("MY_BUCKET"),
         );
         assert_eq!(
-            row.configuration.get(config_keys::WORKER_URL).map(String::as_str),
+            row.configuration
+                .get(config_keys::WORKER_URL)
+                .map(String::as_str),
             Some("http://worker"),
         );
         assert_eq!(
@@ -288,7 +292,9 @@ mod tests {
             Some("object-store"),
         );
         assert_eq!(
-            row.configuration.get(config_keys::WIRE_SEGMENT).map(String::as_str),
+            row.configuration
+                .get(config_keys::WIRE_SEGMENT)
+                .map(String::as_str),
             Some("r2"),
         );
     }
@@ -298,7 +304,9 @@ mod tests {
         let row = build_kv_provider("http://worker", "MY_KV");
         assert!(row.trust.contains(TrustProperty::Persistent));
         assert_eq!(
-            row.configuration.get(config_keys::WIRE_SEGMENT).map(String::as_str),
+            row.configuration
+                .get(config_keys::WIRE_SEGMENT)
+                .map(String::as_str),
             Some("kv"),
         );
     }
@@ -312,7 +320,9 @@ mod tests {
         assert!(row.trust.contains(TrustProperty::Ephemeral));
         assert!(!row.trust.contains(TrustProperty::Persistent));
         assert_eq!(
-            row.configuration.get(config_keys::WIRE_SEGMENT).map(String::as_str),
+            row.configuration
+                .get(config_keys::WIRE_SEGMENT)
+                .map(String::as_str),
             Some("do"),
         );
     }

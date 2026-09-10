@@ -69,9 +69,7 @@ use std::{
 };
 
 use wasmos_audit::{AuditEvent, AuditSink, Outcome};
-use wasmos_capability_authority::{
-    CapabilityAuthority, Decision, Principal, PrincipalKind,
-};
+use wasmos_capability_authority::{CapabilityAuthority, Decision, Principal, PrincipalKind};
 use wasmtime::component::{Linker, Resource};
 
 use crate::{HostData, HostState};
@@ -112,10 +110,10 @@ pub use wasmos::host::network::NetworkError;
 // the trait-crate error as `TraitNetworkError` and provide bridges
 // in both directions below. The two enums are shape-identical, so
 // the bridges are straight match arms.
+pub use wasmos_transport_trait::NetworkError as TraitNetworkError;
 pub use wasmos_transport_trait::{
     BoxConnection, Connection, NullTransport, TransportProvider, TransportRegistry,
 };
-pub use wasmos_transport_trait::NetworkError as TraitNetworkError;
 
 impl From<TraitNetworkError> for NetworkError {
     fn from(e: TraitNetworkError) -> Self {
@@ -258,9 +256,7 @@ impl HostNetworkConnection {
             inner,
             String::new(),
             String::new(),
-            Principal::service(
-                wasmos_capability_authority::BOOTSTRAP_SERVICE_ID,
-            ),
+            Principal::service(wasmos_capability_authority::BOOTSTRAP_SERVICE_ID),
             None,
             None,
         )
@@ -391,16 +387,12 @@ impl network_wit::Host for HostState {
 /// treat the call as coming from that component. Empty producer
 /// (boot path / unwrapped test harness) falls back to the
 /// wasmos-runtime service principal.
-fn principal_from_scope(
-    scope: &Option<crate::host_invocation::InvocationScope>,
-) -> Principal {
+fn principal_from_scope(scope: &Option<crate::host_invocation::InvocationScope>) -> Principal {
     match scope {
         Some(s) if !s.producer.is_empty() => {
             Principal::new(PrincipalKind::Component, s.producer.clone())
         }
-        _ => Principal::service(
-            wasmos_capability_authority::BOOTSTRAP_SERVICE_ID,
-        ),
+        _ => Principal::service(wasmos_capability_authority::BOOTSTRAP_SERVICE_ID),
     }
 }
 
@@ -554,9 +546,7 @@ impl network_wit::HostConnection for HostState {
                 // sink on the transport, not the audit log.
                 conn.inner.recv().await.map_err(Into::into)
             }
-            Ok(FirstCheckOutcome::CacheHitPermit) => {
-                conn.inner.recv().await.map_err(Into::into)
-            }
+            Ok(FirstCheckOutcome::CacheHitPermit) => conn.inner.recv().await.map_err(Into::into),
             Err(err) => Err(err),
         }
     }
@@ -567,10 +557,7 @@ impl network_wit::HostConnection for HostState {
         }
     }
 
-    async fn drop(
-        &mut self,
-        rep: Resource<HostNetworkConnection>,
-    ) -> wasmtime::Result<()> {
+    async fn drop(&mut self, rep: Resource<HostNetworkConnection>) -> wasmtime::Result<()> {
         self.table
             .delete(rep)
             .map(|_| ())
@@ -843,9 +830,7 @@ mod tests {
         }
     }
 
-    fn expect_err(
-        result: Result<BoxConnection, TraitNetworkError>,
-    ) -> TraitNetworkError {
+    fn expect_err(result: Result<BoxConnection, TraitNetworkError>) -> TraitNetworkError {
         match result {
             Ok(_) => panic!("expected Err, got Ok"),
             Err(e) => e,
@@ -901,9 +886,9 @@ mod tests {
     use std::sync::Mutex as StdMutex;
     use wasmos_audit::{AuditEvent, AuditId, AuditSink};
     use wasmos_capability_authority::{
-        CapabilityAuthority, CapabilityId, Constraint, GenesisPolicy, Grant, GrantStore,
-        Principal, SqliteGrantStore, CAP_NETWORK_RECV, CAP_NETWORK_SEND,
-        NETWORK_CONNECT_IDENTITY_KEY, NETWORK_CONNECT_PROTOCOL_KEY,
+        CapabilityAuthority, CapabilityId, Constraint, GenesisPolicy, Grant, GrantStore, Principal,
+        SqliteGrantStore, CAP_NETWORK_RECV, CAP_NETWORK_SEND, NETWORK_CONNECT_IDENTITY_KEY,
+        NETWORK_CONNECT_PROTOCOL_KEY,
     };
 
     /// Test-only sink that records everything into an
@@ -941,8 +926,7 @@ mod tests {
         fn send<'a>(
             &'a self,
             data: &'a [u8],
-        ) -> Pin<Box<dyn Future<Output = Result<(), TraitNetworkError>> + Send + 'a>>
-        {
+        ) -> Pin<Box<dyn Future<Output = Result<(), TraitNetworkError>> + Send + 'a>> {
             Box::pin(async move {
                 self.sent.lock().unwrap().push(data.to_vec());
                 Ok(())
@@ -950,8 +934,7 @@ mod tests {
         }
         fn recv<'a>(
             &'a self,
-        ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, TraitNetworkError>> + Send + 'a>>
-        {
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, TraitNetworkError>> + Send + 'a>> {
             Box::pin(async move {
                 match self.replies.lock().unwrap().pop() {
                     Some(r) => Ok(r),
@@ -974,8 +957,7 @@ mod tests {
         with_send: bool,
         with_recv: bool,
     ) -> (Arc<CapabilityAuthority>, Arc<dyn GrantStore>) {
-        let store: Arc<dyn GrantStore> =
-            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        let store: Arc<dyn GrantStore> = Arc::new(SqliteGrantStore::open_in_memory().unwrap());
         if with_send {
             let g = Grant {
                 grant_id: uuid::Uuid::now_v7(),
@@ -1010,8 +992,7 @@ mod tests {
             };
             store.put(&g).unwrap();
         }
-        let auth =
-            Arc::new(CapabilityAuthority::open(store.clone(), GenesisPolicy::None).unwrap());
+        let auth = Arc::new(CapabilityAuthority::open(store.clone(), GenesisPolicy::None).unwrap());
         (auth, store)
     }
 
@@ -1042,8 +1023,7 @@ mod tests {
     #[test]
     fn send_permit_emits_success_once_across_many_calls() {
         let principal = Principal::component("comp-1");
-        let (auth, _store) =
-            authority_with_grants(&principal, "iroh://peer", "echo/1", true, true);
+        let (auth, _store) = authority_with_grants(&principal, "iroh://peer", "echo/1", true, true);
         let audit = Arc::new(RecordingSink::default());
         let conn = conn_for_tests(
             "iroh://peer",
@@ -1065,17 +1045,13 @@ mod tests {
             1,
             "success must emit exactly once per (connection, verb)"
         );
-        assert_eq!(
-            audit.count("wasmos.host.network.send", Outcome::Denied),
-            0,
-        );
+        assert_eq!(audit.count("wasmos.host.network.send", Outcome::Denied), 0,);
     }
 
     #[test]
     fn recv_permit_emits_success_once_across_many_calls() {
         let principal = Principal::component("comp-1");
-        let (auth, _store) =
-            authority_with_grants(&principal, "iroh://peer", "echo/1", true, true);
+        let (auth, _store) = authority_with_grants(&principal, "iroh://peer", "echo/1", true, true);
         let audit = Arc::new(RecordingSink::default());
         let conn = conn_for_tests(
             "iroh://peer",
@@ -1087,10 +1063,7 @@ mod tests {
         for _ in 0..10 {
             let _ = check_and_cache_recv(&conn);
         }
-        assert_eq!(
-            audit.count("wasmos.host.network.recv", Outcome::Success),
-            1,
-        );
+        assert_eq!(audit.count("wasmos.host.network.recv", Outcome::Success), 1,);
     }
 
     #[test]
@@ -1118,10 +1091,7 @@ mod tests {
             3,
             "denied audits emit every call — attacker-probe signal"
         );
-        assert_eq!(
-            audit.count("wasmos.host.network.send", Outcome::Success),
-            0,
-        );
+        assert_eq!(audit.count("wasmos.host.network.send", Outcome::Success), 0,);
     }
 
     #[test]
@@ -1143,10 +1113,7 @@ mod tests {
                 other => panic!("expected Unauthorized, got {other:?}"),
             }
         }
-        assert_eq!(
-            audit.count("wasmos.host.network.recv", Outcome::Denied),
-            3,
-        );
+        assert_eq!(audit.count("wasmos.host.network.recv", Outcome::Denied), 3,);
     }
 
     #[test]
@@ -1168,10 +1135,6 @@ mod tests {
         // Even the permissive path emits the seeding Success audit —
         // operators still want to see the first byte-stream verb on
         // a session.
-        assert_eq!(
-            audit.count("wasmos.host.network.send", Outcome::Success),
-            1,
-        );
+        assert_eq!(audit.count("wasmos.host.network.send", Outcome::Success), 1,);
     }
-
 }

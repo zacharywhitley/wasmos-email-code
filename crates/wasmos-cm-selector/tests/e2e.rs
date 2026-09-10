@@ -116,8 +116,7 @@ fn no_cm_requirement_skips_selector_gracefully() {
         .map(|e| e.message.as_str())
         .collect();
     assert!(
-        msgs.iter()
-            .any(|m| m.contains("skipping selector")),
+        msgs.iter().any(|m| m.contains("skipping selector")),
         "expected selector-skipped log line; got {msgs:?}"
     );
 }
@@ -361,8 +360,7 @@ fn bootresult_cm_selection_survives_inspect_round_trip() {
         running,
     );
 
-    let insp = Inspect::new(&graphs, &boot.providers)
-        .with_component_model_selection(Some(info));
+    let insp = Inspect::new(&graphs, &boot.providers).with_component_model_selection(Some(info));
     let sel = insp
         .component_model_selection()
         .expect("inspect surfaces the selection");
@@ -394,8 +392,8 @@ fn run_bootstrap_with_cm_pins_provider_by_name_via_prefer() {
         &probe_with_native_cm(),
         "wasmtime-test",
         cm_provider_registry(),
-        None,                    // no mode override
-        Some("wasmtime-core"),   // pin by name
+        None,                  // no mode override
+        Some("wasmtime-core"), // pin by name
     )
     .expect("prefer=wasmtime-core must select the Portable provider");
 

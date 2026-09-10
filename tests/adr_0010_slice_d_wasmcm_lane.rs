@@ -39,14 +39,10 @@ use base64::Engine as _;
 use wasmos_component_manager::{
     ComponentManager, Config as CmConfig, LaneDispatcher, LinkerBuilder,
 };
-use wasmos_runtime::component_manager_boot::{
-    RuntimeLaneDispatcher, RuntimeLinkerBuilder,
-};
+use wasmos_runtime::component_manager_boot::{RuntimeLaneDispatcher, RuntimeLinkerBuilder};
 use wasmos_runtime::internal::HostState;
 use wasmos_runtime::load_runtime_guest_bytes;
-use wasmos_sql_types::procedures::{
-    InvocationContext, ProcedureProvider, ProcedureResult,
-};
+use wasmos_sql_types::procedures::{InvocationContext, ProcedureProvider, ProcedureResult};
 use wasmos_sql_types::Value;
 
 /// Trivial empty-component fixture — `wat::parse_str("(component)")`.
@@ -77,11 +73,10 @@ fn ctx() -> InvocationContext {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires wasmcm_runtime_guest.wasm; run via `cargo test --test adr_0010_slice_d_wasmcm_lane -- --ignored`"]
 async fn wasm_cm_lane_load_and_instantiate_succeeds_with_runtime_guest_attached() {
-    let runtime_guest_bytes = load_runtime_guest_bytes()
-        .expect("wasmcm_runtime_guest.wasm — build it in wasm-cm first");
-    let runtime_guest =
-        wasmcm_cm_host::component_runtime::RuntimeGuest::new(&runtime_guest_bytes)
-            .expect("construct RuntimeGuest from bytes");
+    let runtime_guest_bytes =
+        load_runtime_guest_bytes().expect("wasmcm_runtime_guest.wasm — build it in wasm-cm first");
+    let runtime_guest = wasmcm_cm_host::component_runtime::RuntimeGuest::new(&runtime_guest_bytes)
+        .expect("construct RuntimeGuest from bytes");
 
     // Wire the CM with a linker-builder + a lane-dispatcher that has
     // the runtime-guest attached.
@@ -122,10 +117,7 @@ async fn wasm_cm_lane_load_and_instantiate_succeeds_with_runtime_guest_attached(
     let inst_out = cm
         .invoke(
             "instantiate",
-            &[
-                Value::String(cid.clone()),
-                Value::String("{}".into()),
-            ],
+            &[Value::String(cid.clone()), Value::String("{}".into())],
             &ctx(),
         )
         .expect(
@@ -136,10 +128,17 @@ async fn wasm_cm_lane_load_and_instantiate_succeeds_with_runtime_guest_attached(
         panic!("expected Rows from instantiate");
     };
     let Value::String(iid) = &inst_rows[0] else {
-        panic!("expected string handle from instantiate, got {:?}", inst_rows[0]);
+        panic!(
+            "expected string handle from instantiate, got {:?}",
+            inst_rows[0]
+        );
     };
     let parsed = uuid::Uuid::parse_str(iid).expect("parseable uuid");
-    assert_eq!(parsed.get_version_num(), 7, "instantiate must return a UUIDv7");
+    assert_eq!(
+        parsed.get_version_num(),
+        7,
+        "instantiate must return a UUIDv7"
+    );
 
     // Cross-check via the `instances(cid)` procedure — the row
     // exists, confirming the InstanceRecord landed in the registry.
@@ -196,10 +195,7 @@ async fn wasm_cm_lane_instantiate_errors_when_runtime_guest_not_attached() {
     let err = cm
         .invoke(
             "instantiate",
-            &[
-                Value::String(cid.clone()),
-                Value::String("{}".into()),
-            ],
+            &[Value::String(cid.clone()), Value::String("{}".into())],
             &ctx(),
         )
         .expect_err(

@@ -333,7 +333,11 @@ pub struct AdmissionRefused {
 
 impl std::fmt::Display for AdmissionRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "admission refused for `{}`: {}", self.digest, self.reason)
+        write!(
+            f,
+            "admission refused for `{}`: {}",
+            self.digest, self.reason
+        )
     }
 }
 
@@ -395,11 +399,7 @@ mod tests {
     fn intersect_caps_empty_when_requested_disjoint_from_granted() {
         // Executor obligation §1 in action: submitter asked for caps
         // the controller didn't grant → nothing survives.
-        let out = intersect_caps(
-            vec![cap("a")],
-            &[cap("z")],
-            &[cap("a"), cap("z")],
-        );
+        let out = intersect_caps(vec![cap("a")], &[cap("z")], &[cap("a"), cap("z")]);
         assert!(out.is_empty());
     }
 
@@ -408,11 +408,7 @@ mod tests {
         // Executor obligation §2 in action: the outer host never
         // granted the embedder authority for these caps → nothing
         // survives even though controller and submitter agreed.
-        let out = intersect_caps(
-            vec![cap("a"), cap("b")],
-            &[cap("a"), cap("b")],
-            &[cap("c")],
-        );
+        let out = intersect_caps(vec![cap("a"), cap("b")], &[cap("a"), cap("b")], &[cap("c")]);
         assert!(out.is_empty());
     }
 

@@ -28,7 +28,7 @@ use bytes::Bytes;
 
 use wasmos_runtime_api::capability::well_known::{WASI_P2, WASM_COMPONENT_MODEL};
 use wasmos_runtime_api::config::RuntimeConfig;
-use wasmos_runtime_api::{ComponentSource, RuntimeCapabilities, Runtime, RuntimeChannel};
+use wasmos_runtime_api::{ComponentSource, Runtime, RuntimeCapabilities, RuntimeChannel};
 use wasmos_runtime_wasmtime_edge::WasmtimeEdgeRuntime;
 
 /// The smallest valid Wasm component — an empty component whose only
@@ -48,7 +48,10 @@ async fn compile_a_minimal_component_end_to_end() {
     // architectural invariant is that consumers program against the
     // abstraction, never the underlying runtime.
     let bytes = Bytes::from(wat::parse_str(MINIMAL_COMPONENT_WAT).unwrap());
-    let source = ComponentSource::Bytes { bytes, name: Some("minimal".to_string()) };
+    let source = ComponentSource::Bytes {
+        bytes,
+        name: Some("minimal".to_string()),
+    };
 
     let compiled = runtime
         .compile_component(source, Default::default())
@@ -153,7 +156,10 @@ async fn compile_a_minimal_core_module() {
 
     // The smallest valid core module.
     let bytes = Bytes::from(wat::parse_str("(module)").unwrap());
-    let source = ComponentSource::Bytes { bytes, name: Some("empty-module".to_string()) };
+    let source = ComponentSource::Bytes {
+        bytes,
+        name: Some("empty-module".to_string()),
+    };
 
     let compiled = runtime
         .compile_module(source, Default::default())
@@ -175,7 +181,10 @@ async fn accepts_profiling_strategy_none_on_every_platform() {
     // upfront; the ProfilingStrategy enum is the request shape.
     use wasmos_runtime_api::config::ProfilingStrategy;
 
-    let cfg = RuntimeConfig { profiling: ProfilingStrategy::None, ..Default::default() };
+    let cfg = RuntimeConfig {
+        profiling: ProfilingStrategy::None,
+        ..Default::default()
+    };
     let _runtime =
         WasmtimeEdgeRuntime::new(cfg).expect("None strategy must succeed on every platform");
 }
@@ -193,7 +202,10 @@ async fn accepts_platform_specific_profiling_strategies_or_fails_cleanly() {
         ProfilingStrategy::JitDump,
         ProfilingStrategy::VTune,
     ] {
-        let cfg = RuntimeConfig { profiling: strategy, ..Default::default() };
+        let cfg = RuntimeConfig {
+            profiling: strategy,
+            ..Default::default()
+        };
         match WasmtimeEdgeRuntime::new(cfg) {
             Ok(_) => {}
             Err(wasmos_runtime_api::RuntimeError::Internal(_))
@@ -210,8 +222,10 @@ async fn accepts_ondemand_allocation_strategy() {
     // Phase 8d — OnDemand is the default; every platform must
     // accept it, whether pooling is compiled in or not.
     use wasmos_runtime_api::config::AllocationStrategy;
-    let cfg =
-        RuntimeConfig { allocation_strategy: AllocationStrategy::OnDemand, ..Default::default() };
+    let cfg = RuntimeConfig {
+        allocation_strategy: AllocationStrategy::OnDemand,
+        ..Default::default()
+    };
     let _ = WasmtimeEdgeRuntime::new(cfg).expect("OnDemand must construct");
 }
 
@@ -253,8 +267,7 @@ async fn create_shared_memory_returns_a_handle_with_expected_size() {
     // wasmtime::...` in this test file — the whole point is that a
     // consumer creating shared memory never names wasmtime types.
     use wasmos_runtime_api::shared_memory::{SharedMemoryDescriptor, WASM_PAGE_SIZE};
-    let runtime =
-        WasmtimeEdgeRuntime::new(RuntimeConfig::default()).expect("engine");
+    let runtime = WasmtimeEdgeRuntime::new(RuntimeConfig::default()).expect("engine");
     let handle = runtime
         .create_shared_memory(SharedMemoryDescriptor::new(2, 4))
         .await
@@ -274,15 +287,20 @@ async fn create_shared_memory_rejects_max_below_min() {
     // surface as a portable RuntimeError::Internal, not blow up
     // inside wasmtime with a stray error.
     use wasmos_runtime_api::shared_memory::SharedMemoryDescriptor;
-    let runtime =
-        WasmtimeEdgeRuntime::new(RuntimeConfig::default()).expect("engine");
+    let runtime = WasmtimeEdgeRuntime::new(RuntimeConfig::default()).expect("engine");
     let err = runtime
         .create_shared_memory(SharedMemoryDescriptor::new(4, 2))
         .await
         .expect_err("max_pages < min_pages must be rejected");
     let msg = err.to_string();
-    assert!(msg.contains("max_pages"), "error should name max_pages: {msg}");
-    assert!(msg.contains("min_pages"), "error should name min_pages: {msg}");
+    assert!(
+        msg.contains("max_pages"),
+        "error should name max_pages: {msg}"
+    );
+    assert!(
+        msg.contains("min_pages"),
+        "error should name min_pages: {msg}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -292,8 +310,7 @@ async fn shared_memory_handle_can_be_cloned_and_shares_the_backing() {
     // path holds one handle per guest imported into the region; the
     // clone must not deep-copy or reallocate.
     use wasmos_runtime_api::shared_memory::SharedMemoryDescriptor;
-    let runtime =
-        WasmtimeEdgeRuntime::new(RuntimeConfig::default()).expect("engine");
+    let runtime = WasmtimeEdgeRuntime::new(RuntimeConfig::default()).expect("engine");
     let h1 = runtime
         .create_shared_memory(SharedMemoryDescriptor::new(1, 2))
         .await

@@ -296,8 +296,7 @@ impl DenialSnapshotProvider for InMemoryDenialCounter {
         let Ok(g) = self.counts.lock() else {
             return Vec::new();
         };
-        let mut out: Vec<(DenialKey, u64)> =
-            g.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        let mut out: Vec<(DenialKey, u64)> = g.iter().map(|(k, v)| (k.clone(), *v)).collect();
         // Deterministic scan order — kind, then tenant, then
         // capability, then subject_kind. Matches the natural
         // `PartialOrd`/`Ord` derive on `DenialKey`.
@@ -361,7 +360,12 @@ mod tests {
     #[test]
     fn in_memory_bump_increments_single_key() {
         let c = InMemoryDenialCounter::new();
-        let k = key("wasmos.chronos.execution.blocked", "default", "wasmos:chronos/dispatch@target=x/y", Some("service"));
+        let k = key(
+            "wasmos.chronos.execution.blocked",
+            "default",
+            "wasmos:chronos/dispatch@target=x/y",
+            Some("service"),
+        );
         c.bump(k.clone());
         c.bump(k.clone());
         c.bump(k.clone());
@@ -374,9 +378,24 @@ mod tests {
     #[test]
     fn in_memory_distinct_keys_accumulate_independently() {
         let c = InMemoryDenialCounter::new();
-        let k1 = key("wasmos.chronos.execution.blocked", "acme", "wasmos:chronos/dispatch@target=x/y", Some("service"));
-        let k2 = key("wasmos.capabilities.check.denied", "acme", "wasmos:component-manager/load", Some("user"));
-        let k3 = key("wasmos.chronos.execution.blocked", "beta", "wasmos:chronos/dispatch@target=x/y", Some("service"));
+        let k1 = key(
+            "wasmos.chronos.execution.blocked",
+            "acme",
+            "wasmos:chronos/dispatch@target=x/y",
+            Some("service"),
+        );
+        let k2 = key(
+            "wasmos.capabilities.check.denied",
+            "acme",
+            "wasmos:component-manager/load",
+            Some("user"),
+        );
+        let k3 = key(
+            "wasmos.chronos.execution.blocked",
+            "beta",
+            "wasmos:chronos/dispatch@target=x/y",
+            Some("service"),
+        );
         c.bump(k1.clone());
         c.bump(k2.clone());
         c.bump(k1.clone());

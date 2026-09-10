@@ -41,9 +41,14 @@ fn error_msg_constructor_reports_unspecified_runtime<R: Runtime>(
                 ))
             }
         }
-        other => Outcome::Failed(format!("RuntimeError::msg should be Internal variant; got {other:?}")),
+        other => Outcome::Failed(format!(
+            "RuntimeError::msg should be Internal variant; got {other:?}"
+        )),
     };
-    report.record("boundary.error_msg_constructor_reports_unspecified_runtime", outcome);
+    report.record(
+        "boundary.error_msg_constructor_reports_unspecified_runtime",
+        outcome,
+    );
 }
 
 fn empty_capability_set_is_satisfied_by_anything<R: Runtime>(
@@ -60,7 +65,10 @@ fn empty_capability_set_is_satisfied_by_anything<R: Runtime>(
     } else {
         Outcome::Failed("runtime.capabilities.satisfies(empty) returned false".to_string())
     };
-    report.record("boundary.empty_capability_set_is_satisfied_by_anything", outcome);
+    report.record(
+        "boundary.empty_capability_set_is_satisfied_by_anything",
+        outcome,
+    );
 }
 
 async fn compiled_component_name_is_stable_across_calls<R: Runtime>(
@@ -93,7 +101,10 @@ async fn compiled_component_name_is_stable_across_calls<R: Runtime>(
             "name() should be stable and preserve source; got {first:?}, then {second:?}"
         ))
     };
-    report.record("boundary.compiled_component_name_is_stable_across_calls", outcome);
+    report.record(
+        "boundary.compiled_component_name_is_stable_across_calls",
+        outcome,
+    );
 }
 
 /// Not called from `run` — this is a static-runtime-property check

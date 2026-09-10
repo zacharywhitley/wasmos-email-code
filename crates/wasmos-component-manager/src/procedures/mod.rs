@@ -26,9 +26,7 @@
 
 use std::collections::VecDeque;
 
-use wasmos_sql_types::procedures::{
-    InvocationContext, ProcedureError, ProcedureResult,
-};
+use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
 use wasmos_sql_types::Value;
 
 use crate::provider::ComponentManager;
@@ -142,7 +140,9 @@ pub fn dispatch<S: Send + 'static>(
 // list — table of ComponentRecord rows, one JSON per row.
 // ---------------------------------------------------------------------
 
-fn handle_list<S: Send + 'static>(cm: &ComponentManager<S>) -> Result<ProcedureResult, ProcedureError> {
+fn handle_list<S: Send + 'static>(
+    cm: &ComponentManager<S>,
+) -> Result<ProcedureResult, ProcedureError> {
     let state = cm.state.lock().map_err(poisoned)?;
     let rows: Vec<Value> = state
         .registry
@@ -151,7 +151,6 @@ fn handle_list<S: Send + 'static>(cm: &ComponentManager<S>) -> Result<ProcedureR
         .collect();
     Ok(ProcedureResult::Rows(rows))
 }
-
 
 // ---------------------------------------------------------------------
 // instances — filtered table read.
@@ -190,7 +189,6 @@ fn handle_instances<S: Send + 'static>(
         .collect();
     Ok(ProcedureResult::Rows(rows))
 }
-
 
 // ---------------------------------------------------------------------
 // start — workflow-class handler now lives in `start.rs`; see

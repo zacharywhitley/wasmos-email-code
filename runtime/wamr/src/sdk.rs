@@ -25,8 +25,8 @@
 //! but honours wamrx's `!Send` types.
 
 use std::collections::BTreeMap;
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::thread;
 
 use std::any::Any;
@@ -125,18 +125,22 @@ impl WamrCoreImportCtx {
     /// [`CurrentInstanceGuard`] RAII shape.
     #[allow(unsafe_code)]
     fn instance(&self) -> RuntimeResult<&wamrx::Instance> {
-        let ptr = CURRENT_INSTANCE
-            .with(|c| c.get())
-            .ok_or_else(|| RuntimeError::msg(
+        let ptr = CURRENT_INSTANCE.with(|c| c.get()).ok_or_else(|| {
+            RuntimeError::msg(
                 "WAMR CoreImportContext: no current instance in TLS — \
                  CoreImportFn called outside of a WAMR runtime worker context",
-            ))?;
+            )
+        })?;
         // SAFETY: See fn docstring + CurrentInstanceGuard.
         Ok(unsafe { ptr.as_ref() })
     }
 
     /// Look up the guest-exported memory by name.
-    fn memory<'a>(&self, inst: &'a wamrx::Instance, name: &str) -> RuntimeResult<wamrx::Memory<'a>> {
+    fn memory<'a>(
+        &self,
+        inst: &'a wamrx::Instance,
+        name: &str,
+    ) -> RuntimeResult<wamrx::Memory<'a>> {
         inst.get_memory(name).map_err(|e| {
             RuntimeError::msg(format!(
                 "WAMR CoreImportContext: guest does not export a memory named {name:?}: {e}"
@@ -146,12 +150,7 @@ impl WamrCoreImportCtx {
 }
 
 impl CoreImportCtxImpl for WamrCoreImportCtx {
-    fn guest_memory_read(
-        &mut self,
-        name: &str,
-        offset: u64,
-        dest: &mut [u8],
-    ) -> RuntimeResult<()> {
+    fn guest_memory_read(&mut self, name: &str, offset: u64, dest: &mut [u8]) -> RuntimeResult<()> {
         let inst = self.instance()?;
         let mem = self.memory(inst, name)?;
         let src = mem.data();
@@ -178,12 +177,7 @@ impl CoreImportCtxImpl for WamrCoreImportCtx {
         Ok(())
     }
 
-    fn guest_memory_write(
-        &mut self,
-        name: &str,
-        offset: u64,
-        src: &[u8],
-    ) -> RuntimeResult<()> {
+    fn guest_memory_write(&mut self, name: &str, offset: u64, src: &[u8]) -> RuntimeResult<()> {
         let inst = self.instance()?;
         let mut mem = self.memory(inst, name)?;
         let dest = mem.data_mut();
@@ -216,11 +210,7 @@ impl CoreImportCtxImpl for WamrCoreImportCtx {
         Ok(mem.data().len() as u64)
     }
 
-    fn guest_memory_grow(
-        &mut self,
-        _name: &str,
-        _delta_pages: u64,
-    ) -> RuntimeResult<u64> {
+    fn guest_memory_grow(&mut self, _name: &str, _delta_pages: u64) -> RuntimeResult<u64> {
         // wamrx 0.3's public `Memory` type doesn't expose a
         // `grow()` method. WAMR itself supports memory.grow at
         // the guest level; there's no host-side grow API on the
@@ -333,9 +323,7 @@ impl CoreImportCtxImpl for WamrCoreImportCtx {
     }
 }
 use wasmos_runtime_api::runtime::ModuleInstanceImpl;
-use wasmos_runtime_api::shared_memory::{
-    SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl,
-};
+use wasmos_runtime_api::shared_memory::{SharedMemory, SharedMemoryDescriptor, SharedMemoryImpl};
 use wasmos_runtime_api::{CoreValue, RuntimeError, RuntimeResult};
 
 /// Monotonic id space shared between Modules and Instances.
@@ -476,7 +464,9 @@ impl WorkerHandle {
             .map_err(|e| RuntimeError::msg(format!("wamr worker thread spawn: {e}")))?;
 
         match init_rx.recv() {
-            Ok(Ok(())) => Ok(Self { inner: Arc::new(WorkerHandleInner { tx }) }),
+            Ok(Ok(())) => Ok(Self {
+                inner: Arc::new(WorkerHandleInner { tx }),
+            }),
             Ok(Err(e)) => Err(RuntimeError::msg(format!("wamr engine init: {e}"))),
             Err(_) => Err(RuntimeError::msg(
                 "wamr worker thread died before reporting engine init",
@@ -546,14 +536,14 @@ fn worker_loop(engine: Engine, rx: mpsc::Receiver<Command>) {
                 };
                 let _ = resp.send(out);
             }
-            Command::Instantiate { module_id, core_imports, handle, resp } => {
+            Command::Instantiate {
+                module_id,
+                core_imports,
+                handle,
+                resp,
+            } => {
                 let out = match modules.get(&module_id) {
-                    Some(bytes) => instantiate_with_imports(
-                        &engine,
-                        bytes,
-                        core_imports,
-                        handle,
-                    ),
+                    Some(bytes) => instantiate_with_imports(&engine, bytes, core_imports, handle),
                     None => Err(wamrx::Error::ModuleLoad(format!(
                         "no such module id: {module_id}"
                     ))),
@@ -566,7 +556,12 @@ fn worker_loop(engine: Engine, rx: mpsc::Receiver<Command>) {
                 });
                 let _ = resp.send(inst_id);
             }
-            Command::Call { instance_id, name, args, resp } => {
+            Command::Call {
+                instance_id,
+                name,
+                args,
+                resp,
+            } => {
                 let out = match instances.get(&instance_id) {
                     Some(inst) => {
                         // Phase 6.13 Session 4 — stash the
@@ -591,22 +586,25 @@ fn worker_loop(engine: Engine, rx: mpsc::Receiver<Command>) {
                 instances.remove(&id);
             }
             Command::CreateSharedMemory { descriptor, resp } => {
-                let out = create_shared_memory_container(&engine, &descriptor).map(
-                    |inst| {
-                        // Read the initial byte size (min pages *
-                        // WASM_PAGE_SIZE) via wamrx's safe Memory
-                        // API so the wasmos-side handle can
-                        // answer `data_size_bytes` cheaply.
-                        let byte_size = shared_memory_byte_size(&inst);
-                        let id = next_shared_memory_id;
-                        next_shared_memory_id += 1;
-                        shared_memories.insert(id, inst);
-                        (id, descriptor.min_pages as u64, byte_size)
-                    },
-                );
+                let out = create_shared_memory_container(&engine, &descriptor).map(|inst| {
+                    // Read the initial byte size (min pages *
+                    // WASM_PAGE_SIZE) via wamrx's safe Memory
+                    // API so the wasmos-side handle can
+                    // answer `data_size_bytes` cheaply.
+                    let byte_size = shared_memory_byte_size(&inst);
+                    let id = next_shared_memory_id;
+                    next_shared_memory_id += 1;
+                    shared_memories.insert(id, inst);
+                    (id, descriptor.min_pages as u64, byte_size)
+                });
                 let _ = resp.send(out);
             }
-            Command::ReadSharedMemory { id, offset, len, resp } => {
+            Command::ReadSharedMemory {
+                id,
+                offset,
+                len,
+                resp,
+            } => {
                 let out = match shared_memories.get(&id) {
                     Some(inst) => shared_memory_read(inst, offset, len),
                     None => Err(RuntimeError::msg(format!(
@@ -615,7 +613,12 @@ fn worker_loop(engine: Engine, rx: mpsc::Receiver<Command>) {
                 };
                 let _ = resp.send(out);
             }
-            Command::WriteSharedMemory { id, offset, bytes, resp } => {
+            Command::WriteSharedMemory {
+                id,
+                offset,
+                bytes,
+                resp,
+            } => {
                 let out = match shared_memories.get(&id) {
                     Some(inst) => shared_memory_write(inst, offset, &bytes),
                     None => Err(RuntimeError::msg(format!(
@@ -694,8 +697,7 @@ fn instantiate_with_imports(
                     // Trampoline: marshal params → call async
                     // handler on the tokio runtime via
                     // `block_on` → marshal results back.
-                    let args: Vec<CoreValue> =
-                        params.iter().copied().map(wamr_to_core).collect();
+                    let args: Vec<CoreValue> = params.iter().copied().map(wamr_to_core).collect();
                     // Phase 6.13 Session 4 — real CoreImportContext.
                     // WamrCoreImportCtx reaches the current
                     // instance via CURRENT_INSTANCE TLS (set by
@@ -706,10 +708,7 @@ fn instantiate_with_imports(
                     // WamrCoreImportCtx docs.
                     let call_out = handle_cloned.block_on(async {
                         let mut ctx_impl = WamrCoreImportCtx::default();
-                        let mut ctx =
-                            ::wasmos_runtime_api::CoreImportContext::new(
-                                &mut ctx_impl,
-                            );
+                        let mut ctx = ::wasmos_runtime_api::CoreImportContext::new(&mut ctx_impl);
                         handler.call(&mut ctx, args).await
                     });
                     match call_out {
@@ -740,9 +739,7 @@ fn instantiate_with_imports(
                             // path — a panic in the Rust
                             // closure surfaces to the guest as
                             // a trap.
-                            panic!(
-                                "core-import handler returned error: {e}"
-                            );
+                            panic!("core-import handler returned error: {e}");
                         }
                     }
                 },
@@ -766,14 +763,10 @@ fn instantiate_with_imports(
                 fn_name,
                 ty.clone(),
                 move |params: &[Val], results: &mut [Val]| {
-                    let args: Vec<CoreValue> =
-                        params.iter().copied().map(wamr_to_core).collect();
+                    let args: Vec<CoreValue> = params.iter().copied().map(wamr_to_core).collect();
                     let call_out = handle_cloned.block_on(async {
                         let mut ctx_impl = WamrCoreImportCtx::default();
-                        let mut ctx =
-                            ::wasmos_runtime_api::CoreImportContext::new(
-                                &mut ctx_impl,
-                            );
+                        let mut ctx = ::wasmos_runtime_api::CoreImportContext::new(&mut ctx_impl);
                         static_import.call(&mut ctx, args).await
                     });
                     match call_out {
@@ -792,9 +785,7 @@ fn instantiate_with_imports(
                             }
                         }
                         Err(e) => {
-                            panic!(
-                                "static core-import handler returned error: {e}"
-                            );
+                            panic!("static core-import handler returned error: {e}");
                         }
                     }
                 },
@@ -831,9 +822,7 @@ fn parse_module_import_signatures(
     let mut imports: HashMap<(String, String), FuncType> = HashMap::new();
 
     for payload in Parser::new(0).parse_all(bytes) {
-        let payload = payload.map_err(|e| {
-            wamrx::Error::ModuleLoad(format!("wasmparser: {e}"))
-        })?;
+        let payload = payload.map_err(|e| wamrx::Error::ModuleLoad(format!("wasmparser: {e}")))?;
         match payload {
             Payload::TypeSection(reader) => {
                 types = collect_func_types(reader)?;
@@ -852,9 +841,7 @@ fn collect_func_types(
 ) -> Result<Vec<FuncType>, wamrx::Error> {
     let mut out = Vec::new();
     for rec in reader {
-        let rec = rec.map_err(|e| {
-            wamrx::Error::ModuleLoad(format!("type section: {e}"))
-        })?;
+        let rec = rec.map_err(|e| wamrx::Error::ModuleLoad(format!("type section: {e}")))?;
         // Every type in this section is a `RecGroup` of one or
         // more sub-types; for the core-Wasm subset wamrx
         // supports, each rec-group contains exactly one function
@@ -900,7 +887,9 @@ fn collect_func_imports(
 ) -> Result<(), wamrx::Error> {
     use wasmparser::{Imports, TypeRef};
 
-    let resolve = |mod_name: &str, name: &str, tref: TypeRef,
+    let resolve = |mod_name: &str,
+                   name: &str,
+                   tref: TypeRef,
                    out: &mut HashMap<(String, String), FuncType>|
      -> Result<(), wamrx::Error> {
         // Only function imports (TypeRef::Func / TypeRef::FuncExact).
@@ -922,26 +911,22 @@ fn collect_func_imports(
     };
 
     for group in reader {
-        let group = group.map_err(|e| {
-            wamrx::Error::ModuleLoad(format!("import section: {e}"))
-        })?;
+        let group = group.map_err(|e| wamrx::Error::ModuleLoad(format!("import section: {e}")))?;
         match group {
             Imports::Single(_, imp) => {
                 resolve(imp.module, imp.name, imp.ty, out)?;
             }
             Imports::Compact1 { module, items } => {
                 for item in items {
-                    let item = item.map_err(|e| {
-                        wamrx::Error::ModuleLoad(format!("compact1 import: {e}"))
-                    })?;
+                    let item = item
+                        .map_err(|e| wamrx::Error::ModuleLoad(format!("compact1 import: {e}")))?;
                     resolve(module, item.name, item.ty, out)?;
                 }
             }
             Imports::Compact2 { module, ty, names } => {
                 for name in names {
-                    let name = name.map_err(|e| {
-                        wamrx::Error::ModuleLoad(format!("compact2 import: {e}"))
-                    })?;
+                    let name = name
+                        .map_err(|e| wamrx::Error::ModuleLoad(format!("compact2 import: {e}")))?;
                     resolve(module, name, ty, out)?;
                 }
             }
@@ -950,9 +935,7 @@ fn collect_func_imports(
     Ok(())
 }
 
-fn wasmparser_to_wamrx_valtype(
-    v: wasmparser::ValType,
-) -> Result<ValType, wamrx::Error> {
+fn wasmparser_to_wamrx_valtype(v: wasmparser::ValType) -> Result<ValType, wamrx::Error> {
     use wasmparser::ValType as W;
     match v {
         W::I32 => Ok(ValType::I32),
@@ -1044,8 +1027,11 @@ pub(crate) async fn wamr_compile_module(
         .map_err(|_| RuntimeError::msg("wamr worker dropped the compile-response channel"))?
         .map_err(map_wamrx_err)?;
     // Worker's id is the source of truth for both maps.
-    let handle: Arc<dyn CompiledModuleImpl> =
-        Arc::new(WamrCompiledModule { id: out_id, name, worker: worker.clone() });
+    let handle: Arc<dyn CompiledModuleImpl> = Arc::new(WamrCompiledModule {
+        id: out_id,
+        name,
+        worker: worker.clone(),
+    });
     Ok(wasmos_runtime_api::CompiledModule::from_impl(handle))
 }
 
@@ -1405,8 +1391,12 @@ impl SharedMemoryImpl for WamrSharedMemory {
 
     fn read(&self, offset: usize, len: usize) -> RuntimeResult<Vec<u8>> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<u8>, RuntimeError>>(1);
-        self.worker
-            .send(Command::ReadSharedMemory { id: self.id, offset, len, resp: tx })?;
+        self.worker.send(Command::ReadSharedMemory {
+            id: self.id,
+            offset,
+            len,
+            resp: tx,
+        })?;
         match rx.recv() {
             Ok(res) => res,
             Err(_) => Err(RuntimeError::msg(
@@ -1450,7 +1440,10 @@ pub(crate) async fn wamr_create_shared_memory(
     descriptor: SharedMemoryDescriptor,
 ) -> RuntimeResult<SharedMemory> {
     let (tx, rx) = oneshot::channel();
-    worker.send(Command::CreateSharedMemory { descriptor, resp: tx })?;
+    worker.send(Command::CreateSharedMemory {
+        descriptor,
+        resp: tx,
+    })?;
     let (id, pages, bytes) = rx
         .await
         .map_err(|_| {

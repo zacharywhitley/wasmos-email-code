@@ -154,7 +154,11 @@ async fn wamr_core_import_ctx_end_to_end() {
             .expect("compile");
 
         let core_imports = CoreImports::new()
-            .register("env", "write_at", Arc::new(WriteAt) as Arc<dyn CoreImportFn>)
+            .register(
+                "env",
+                "write_at",
+                Arc::new(WriteAt) as Arc<dyn CoreImportFn>,
+            )
             .register("env", "read_at", Arc::new(ReadAt) as Arc<dyn CoreImportFn>);
         let mut ctx = ExecutionContext::new();
         ctx.core_imports = core_imports;
@@ -163,10 +167,7 @@ async fn wamr_core_import_ctx_end_to_end() {
             .await
             .expect("instantiate");
 
-        let out = instance
-            .call_function("run", &[])
-            .await
-            .expect("call run");
+        let out = instance.call_function("run", &[]).await.expect("call run");
         assert_eq!(
             out,
             vec![CoreValue::I32(0xDEADBEEFu32 as i32)],
@@ -221,7 +222,10 @@ async fn wamr_core_import_ctx_end_to_end() {
         let rt = WamrRuntime::new();
         let compiled = rt
             .compile_module(
-                ComponentSource::Bytes { bytes: Bytes::from(wasm), name: None },
+                ComponentSource::Bytes {
+                    bytes: Bytes::from(wasm),
+                    name: None,
+                },
                 CompileOptions::default(),
             )
             .await

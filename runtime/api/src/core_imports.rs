@@ -62,12 +62,7 @@ pub trait CoreImportCtxImpl: Send {
     /// Errors when `name` is not a guest-exported memory, when
     /// the offset+length range is out of bounds, or when the
     /// adapter can't map the export name.
-    fn guest_memory_read(
-        &mut self,
-        name: &str,
-        offset: u64,
-        dest: &mut [u8],
-    ) -> RuntimeResult<()>;
+    fn guest_memory_read(&mut self, name: &str, offset: u64, dest: &mut [u8]) -> RuntimeResult<()>;
 
     /// Write `src` bytes into guest-exported memory `name`
     /// starting at `offset`.
@@ -75,12 +70,7 @@ pub trait CoreImportCtxImpl: Send {
     /// Errors as [`Self::guest_memory_read`], plus when the
     /// guest memory is read-only in the adapter's view (rare —
     /// only relevant for adapters that model read-only imports).
-    fn guest_memory_write(
-        &mut self,
-        name: &str,
-        offset: u64,
-        src: &[u8],
-    ) -> RuntimeResult<()>;
+    fn guest_memory_write(&mut self, name: &str, offset: u64, src: &[u8]) -> RuntimeResult<()>;
 
     /// Return the current size of guest-exported memory `name`
     /// in BYTES. Multiply by [`crate::WASM_PAGE_SIZE`] if you
@@ -91,11 +81,7 @@ pub trait CoreImportCtxImpl: Send {
     /// pages (64 KiB each). Returns the previous page count on
     /// success; errors when the grow would exceed the memory's
     /// declared maximum (or the adapter's hard cap).
-    fn guest_memory_grow(
-        &mut self,
-        name: &str,
-        delta_pages: u64,
-    ) -> RuntimeResult<u64>;
+    fn guest_memory_grow(&mut self, name: &str, delta_pages: u64) -> RuntimeResult<u64>;
 
     /// Zero-copy read access to a `[offset, offset+len)` slice of
     /// guest-exported memory `name`. Invokes `f` with the slice
@@ -213,12 +199,7 @@ impl<'a> CoreImportContext<'a> {
 
     /// Write `src` bytes into guest-exported memory `name` at
     /// `offset`. See [`CoreImportCtxImpl::guest_memory_write`].
-    pub fn guest_memory_write(
-        &mut self,
-        name: &str,
-        offset: u64,
-        src: &[u8],
-    ) -> RuntimeResult<()> {
+    pub fn guest_memory_write(&mut self, name: &str, offset: u64, src: &[u8]) -> RuntimeResult<()> {
         self.inner.guest_memory_write(name, offset, src)
     }
 
@@ -231,11 +212,7 @@ impl<'a> CoreImportContext<'a> {
     /// Grow guest-exported memory `name` by `delta_pages` (64
     /// KiB each). Returns previous page count. See
     /// [`CoreImportCtxImpl::guest_memory_grow`].
-    pub fn guest_memory_grow(
-        &mut self,
-        name: &str,
-        delta_pages: u64,
-    ) -> RuntimeResult<u64> {
+    pub fn guest_memory_grow(&mut self, name: &str, delta_pages: u64) -> RuntimeResult<u64> {
         self.inner.guest_memory_grow(name, delta_pages)
     }
 
@@ -368,11 +345,12 @@ pub trait CoreImportFn: Send + Sync + 'static {
 // The API is landed now so consumers don't have to re-migrate
 // once the perf case triggers.
 
-type StaticInvokeFn = for<'ctx> fn(
-    handler: &'ctx (dyn Any + Send + Sync),
-    ctx: &'ctx mut CoreImportContext<'_>,
-    args: Vec<CoreValue>,
-) -> Pin<Box<dyn Future<Output = RuntimeResult<Vec<CoreValue>>> + Send + 'ctx>>;
+type StaticInvokeFn =
+    for<'ctx> fn(
+        handler: &'ctx (dyn Any + Send + Sync),
+        ctx: &'ctx mut CoreImportContext<'_>,
+        args: Vec<CoreValue>,
+    ) -> Pin<Box<dyn Future<Output = RuntimeResult<Vec<CoreValue>>> + Send + 'ctx>>;
 
 /// One monomorphized core-import handler + its type-erased
 /// dispatch shim. Constructed by [`CoreImports::register_static`];
@@ -704,22 +682,14 @@ pub trait TypedCoreImportFn<Args, Ret>: Send + Sync + 'static {
     /// Adapter has already lifted the raw wasm values into `Args`;
     /// the handler produces `Ret` which the adapter lowers back to
     /// the native wasm return format.
-    fn call(
-        &self,
-        ctx: &mut CoreImportContext<'_>,
-        args: Args,
-    ) -> RuntimeResult<Ret>;
+    fn call(&self, ctx: &mut CoreImportContext<'_>, args: Args) -> RuntimeResult<Ret>;
 }
 
 impl<F, Args, Ret> TypedCoreImportFn<Args, Ret> for F
 where
     F: Fn(&mut CoreImportContext<'_>, Args) -> RuntimeResult<Ret> + Send + Sync + 'static,
 {
-    fn call(
-        &self,
-        ctx: &mut CoreImportContext<'_>,
-        args: Args,
-    ) -> RuntimeResult<Ret> {
+    fn call(&self, ctx: &mut CoreImportContext<'_>, args: Args) -> RuntimeResult<Ret> {
         (self)(ctx, args)
     }
 }
@@ -760,7 +730,9 @@ macro_rules! typed_scalar_impl {
                     [CoreValue::$variant(v)] => Ok(*v),
                     other => Err(crate::error::RuntimeError::msg(format!(
                         "TypedCoreArgs<{}>::from_core_values: expected [CoreValue::{}], got {:?}",
-                        stringify!($ty), stringify!($variant), other,
+                        stringify!($ty),
+                        stringify!($variant),
+                        other,
                     ))),
                 }
             }

@@ -123,9 +123,7 @@ impl SigningAuditLog {
         F: FnOnce(&Provider) -> Option<Box<dyn Signer>>,
     {
         match select_signer_provider(registry) {
-            None => Self::unsigned(
-                "no crypto.sign provider registered — audit log unsigned",
-            ),
+            None => Self::unsigned("no crypto.sign provider registered — audit log unsigned"),
             Some(metadata) => match signer_ctor(metadata) {
                 Some(signer) => Self::new(signer, metadata.clone()),
                 None => Self::unsigned(format!(
@@ -177,9 +175,7 @@ impl SigningAuditLog {
         prev_sig: Option<&[u8]>,
     ) -> Vec<u8> {
         let ps = prev_sig.unwrap_or(&[]);
-        let mut buf = Vec::with_capacity(
-            8 + 4 + kind.len() + 4 + message.len() + 4 + ps.len(),
-        );
+        let mut buf = Vec::with_capacity(8 + 4 + kind.len() + 4 + message.len() + 4 + ps.len());
         buf.extend_from_slice(&index.to_be_bytes());
         let k = kind.as_bytes();
         buf.extend_from_slice(&u32_be(k.len()));
@@ -196,10 +192,7 @@ impl SigningAuditLog {
 impl AuditLog for SigningAuditLog {
     fn record(&mut self, kind: &str, message: &str) {
         let index = self.chain.len() as u64;
-        let prev_sig = self
-            .chain
-            .last()
-            .and_then(|r| r.signature.clone());
+        let prev_sig = self.chain.last().and_then(|r| r.signature.clone());
         let to_sign = Self::to_sign_bytes(index, kind, message, prev_sig.as_deref());
 
         // If we have a signer, try to sign. Failure demotes into
@@ -207,11 +200,7 @@ impl AuditLog for SigningAuditLog {
         let (signature, signer_id, downgrade) = match self.signer.as_mut() {
             None => (None, None, true),
             Some(s) => match s.sign(&to_sign) {
-                Ok(sig) => (
-                    Some(sig),
-                    Some(String::from(s.provider_id())),
-                    false,
-                ),
+                Ok(sig) => (Some(sig), Some(String::from(s.provider_id())), false),
                 Err(err) => {
                     // First-failure notice — subsequent failures don't
                     // overwrite the specific first cause.
@@ -329,9 +318,7 @@ impl SigningSecureLogger {
         F: FnOnce(&Provider) -> Option<Box<dyn Signer>>,
     {
         match select_signer_provider(registry) {
-            None => Self::unsigned(
-                "no crypto.sign provider registered — secure log unsigned",
-            ),
+            None => Self::unsigned("no crypto.sign provider registered — secure log unsigned"),
             Some(metadata) => match signer_ctor(metadata) {
                 Some(signer) => Self::new(signer, metadata.clone()),
                 None => Self::unsigned(format!(
@@ -386,11 +373,7 @@ impl SecureLogger for SigningSecureLogger {
         let (signature, signer_id, downgrade) = match self.signer.as_mut() {
             None => (None, None, true),
             Some(s) => match s.sign(&to_sign) {
-                Ok(sig) => (
-                    Some(sig),
-                    Some(String::from(s.provider_id())),
-                    false,
-                ),
+                Ok(sig) => (Some(sig), Some(String::from(s.provider_id())), false),
                 Err(err) => {
                     if self.downgrade_notice.is_none() {
                         self.downgrade_notice = Some(format!(

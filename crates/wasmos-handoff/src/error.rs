@@ -57,7 +57,9 @@ impl HandoffError {
     pub fn explanation(&self) -> String {
         match self {
             Self::MissingCapability { capability } => {
-                format!("orchestrator requires capability '{capability}' but no provider is registered")
+                format!(
+                    "orchestrator requires capability '{capability}' but no provider is registered"
+                )
             }
             Self::OrchestratorDeclined { reason } => {
                 format!("orchestrator declined the handoff: {reason}")

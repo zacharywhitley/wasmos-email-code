@@ -167,12 +167,7 @@ mod tests {
         }
         let mut log = BootstrapLog::new();
         log.info("boot", "test");
-        HandoffContext::new(
-            BootstrapCapabilities::empty(),
-            registry,
-            graphs,
-            log,
-        )
+        HandoffContext::new(BootstrapCapabilities::empty(), registry, graphs, log)
     }
 
     /// Test-only orchestrator that always refuses.
@@ -205,8 +200,7 @@ mod tests {
     }
     impl AuditLog for CapturingAudit {
         fn record(&mut self, kind: &str, message: &str) {
-            self.records
-                .push((kind.to_string(), message.to_string()));
+            self.records.push((kind.to_string(), message.to_string()));
         }
     }
 
@@ -250,8 +244,7 @@ mod tests {
         let ctx = ctx_with(seed_registry_with(&["component-model"]));
         // Orchestrator asks for `crypto.sign` which is NOT in the
         // registry. Delegation must not happen.
-        let mut orch = StubOrchestrator::new("needs-crypto")
-            .with_required(cap("crypto.sign"));
+        let mut orch = StubOrchestrator::new("needs-crypto").with_required(cap("crypto.sign"));
         let err = perform_handoff(&mut orch, ctx).unwrap_err();
         assert_eq!(
             err,
@@ -270,19 +263,19 @@ mod tests {
     fn context_construction_round_trips() {
         let reg = seed_registry_with(&["component-model", "wasi.filesystem"]);
         let mut graphs = StubGraphs::new();
-        graphs.push(cap("component-model"), prov("cm-provider", "component-model"));
+        graphs.push(
+            cap("component-model"),
+            prov("cm-provider", "component-model"),
+        );
         let mut log = BootstrapLog::new();
         log.info("boot", "hello");
 
-        let audit: Box<dyn AuditLog> = Box::new(CapturingAudit { records: Vec::new() });
+        let audit: Box<dyn AuditLog> = Box::new(CapturingAudit {
+            records: Vec::new(),
+        });
 
-        let ctx = HandoffContext::new(
-            BootstrapCapabilities::empty(),
-            reg,
-            graphs,
-            log,
-        )
-        .with_audit_log(audit);
+        let ctx = HandoffContext::new(BootstrapCapabilities::empty(), reg, graphs, log)
+            .with_audit_log(audit);
 
         assert_eq!(ctx.providers.len(), 2);
         assert_eq!(ctx.graphs.resolved_capabilities().len(), 1);
@@ -308,7 +301,10 @@ mod tests {
         let err = perform_handoff(&mut orch, ctx).unwrap_err();
         match err {
             HandoffError::ContextIncomplete { field } => {
-                assert!(field.contains("empty"), "field describes emptiness: {field}");
+                assert!(
+                    field.contains("empty"),
+                    "field describes emptiness: {field}"
+                );
             }
             other => panic!("wrong variant: {other:?}"),
         }
@@ -357,7 +353,9 @@ mod tests {
             .map(|e| e.message.as_str())
             .collect();
         assert!(
-            handoff_events.iter().any(|m| m.starts_with("handoff → drainer")),
+            handoff_events
+                .iter()
+                .any(|m| m.starts_with("handoff → drainer")),
             "handoff start event missing: {handoff_events:?}"
         );
     }
@@ -537,8 +535,7 @@ mod tests {
 
     #[test]
     fn signing_audit_log_unsigned_records_downgrade() {
-        let mut log =
-            SigningAuditLog::unsigned("no crypto.sign registered");
+        let mut log = SigningAuditLog::unsigned("no crypto.sign registered");
         log.record("boot.start", "hi");
         log.record("boot.end", "bye");
         let chain = log.chain();
@@ -548,10 +545,7 @@ mod tests {
             assert!(r.downgrade, "every unsigned record carries downgrade");
             assert!(r.signer_provider_id.is_none());
         }
-        assert_eq!(
-            log.downgrade_notice(),
-            Some("no crypto.sign registered"),
-        );
+        assert_eq!(log.downgrade_notice(), Some("no crypto.sign registered"),);
     }
 
     #[test]
@@ -633,8 +627,7 @@ mod tests {
 
     #[test]
     fn signing_secure_logger_unsigned_marks_downgrade() {
-        let mut logger =
-            SigningSecureLogger::unsigned("no crypto.sign row");
+        let mut logger = SigningSecureLogger::unsigned("no crypto.sign row");
         logger.log("first");
         let e = &logger.entries()[0];
         assert!(e.signature.is_none());
@@ -650,8 +643,7 @@ mod tests {
             id: String::from("fc-signer-sw"),
             counter: 0,
         });
-        let audit: Box<dyn AuditLog> =
-            Box::new(SigningAuditLog::new(signer, signer_provider()));
+        let audit: Box<dyn AuditLog> = Box::new(SigningAuditLog::new(signer, signer_provider()));
         let ctx = ctx_with(seed_registry_with(&["component-model"])).with_audit_log(audit);
         let mut orch = StubOrchestrator::new("stub");
         perform_handoff(&mut orch, ctx).unwrap();
@@ -751,9 +743,7 @@ mod tests {
         }
     }
 
-    fn recording_ctx_with(
-        registry: ProviderRegistry,
-    ) -> HandoffContext<RecordingGraphs> {
+    fn recording_ctx_with(registry: ProviderRegistry) -> HandoffContext<RecordingGraphs> {
         let mut stub = StubGraphs::new();
         for c in registry.capabilities() {
             let p = registry
@@ -829,8 +819,7 @@ mod tests {
     #[test]
     fn perform_handoff_populating_skips_populator_on_missing_capability() {
         let ctx = recording_ctx_with(seed_registry_with(&["component-model"]));
-        let mut orch = StubOrchestrator::new("needs-crypto")
-            .with_required(cap("crypto.sign"));
+        let mut orch = StubOrchestrator::new("needs-crypto").with_required(cap("crypto.sign"));
         let err = perform_handoff_populating(&mut orch, ctx).unwrap_err();
         assert!(matches!(err, HandoffError::MissingCapability { .. }));
         // We can't observe the populator directly (context moved) but

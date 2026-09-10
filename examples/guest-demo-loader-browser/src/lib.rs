@@ -36,63 +36,64 @@
 #[cfg(target_family = "wasm")]
 mod component {
 
-#[allow(warnings)]
-mod bindings {
-    // include! is relative to this source file (lib.rs), so it picks up
-    // src/bindings.rs even though we're nested inside `mod component`.
-    include!("bindings.rs");
-}
+    #[allow(warnings)]
+    mod bindings {
+        // include! is relative to this source file (lib.rs), so it picks up
+        // src/bindings.rs even though we're nested inside `mod component`.
+        include!("bindings.rs");
+    }
 
-use bindings::wasmos::runtime::component_model::{Component as RuntimeComponent, Instance, Runtime};
-use bindings::wasmos::runtime::types::{Capability, ResourceLimits, Value};
+    use bindings::wasmos::runtime::component_model::{
+        Component as RuntimeComponent, Instance, Runtime,
+    };
+    use bindings::wasmos::runtime::types::{Capability, ResourceLimits, Value};
 
-/// The browser-hello nested guest's compiled component. Path is
-/// relative to this file.
-const NESTED_WASM: &[u8] = include_bytes!(
-    "../../../target/wasm32-unknown-unknown/release/guest_demo_nested_browser_hello.wasm"
-);
+    /// The browser-hello nested guest's compiled component. Path is
+    /// relative to this file.
+    const NESTED_WASM: &[u8] = include_bytes!(
+        "../../../target/wasm32-unknown-unknown/release/guest_demo_nested_browser_hello.wasm"
+    );
 
-struct Component;
+    struct Component;
 
-impl bindings::Guest for Component {
-    fn run() -> i32 {
-        let rt = Runtime::new(ResourceLimits {
-            max_memory_bytes: Some(16 * 1024 * 1024),
-            cycle_budget: None,
-        });
+    impl bindings::Guest for Component {
+        fn run() -> i32 {
+            let rt = Runtime::new(ResourceLimits {
+                max_memory_bytes: Some(16 * 1024 * 1024),
+                cycle_budget: None,
+            });
 
-        let comp = match RuntimeComponent::from_bytes(&rt, NESTED_WASM) {
-            Ok(c) => c,
-            Err(_) => return -4,
-        };
+            let comp = match RuntimeComponent::from_bytes(&rt, NESTED_WASM) {
+                Ok(c) => c,
+                Err(_) => return -4,
+            };
 
-        // The nested imports browser:console/console.log. Grant the
-        // matching cap so host-js hands over wasi-polyfill's console
-        // import bundle at instantiate time. Any other name (or an
-        // absent grant) triggers a jco destructure failure and this
-        // path returns -5.
-        let caps = [Capability {
-            name: "browser:console".to_string(),
-            scope: None,
-        }];
-        let inst = match Instance::from_component(&rt, &comp, &caps) {
-            Ok(i) => i,
-            Err(_) => return -5,
-        };
+            // The nested imports browser:console/console.log. Grant the
+            // matching cap so host-js hands over wasi-polyfill's console
+            // import bundle at instantiate time. Any other name (or an
+            // absent grant) triggers a jco destructure failure and this
+            // path returns -5.
+            let caps = [Capability {
+                name: "browser:console".to_string(),
+                scope: None,
+            }];
+            let inst = match Instance::from_component(&rt, &comp, &caps) {
+                Ok(i) => i,
+                Err(_) => return -5,
+            };
 
-        let results = match inst.invoke("add", &[Value::VI32(20), Value::VI32(22)]) {
-            Ok(r) => r,
-            Err(_) => return -6,
-        };
+            let results = match inst.invoke("add", &[Value::VI32(20), Value::VI32(22)]) {
+                Ok(r) => r,
+                Err(_) => return -6,
+            };
 
-        match results.into_iter().next() {
-            Some(Value::VI32(x)) => x,
-            Some(_) => -2,
-            None => -1,
+            match results.into_iter().next() {
+                Some(Value::VI32(x)) => x,
+                Some(_) => -2,
+                None => -1,
+            }
         }
     }
-}
 
-bindings::export!(Component with_types_in bindings);
-
+    bindings::export!(Component with_types_in bindings);
 } // mod component

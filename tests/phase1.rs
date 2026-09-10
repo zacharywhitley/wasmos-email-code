@@ -6,44 +6,43 @@
 //! An end-to-end test with a real guest component is deferred until we have a
 //! guest crate that imports `host:wasmtime`.
 
+use wasmos_runtime::internal::{add_all_to_linker, add_to_linker, caps, HostState};
 use wasmtime::component::{Linker, Resource};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::internal::{add_to_linker, add_all_to_linker, caps, HostState};
 
-use wasmos_runtime::host::wasmtime as w;
-use w::config::HostEngineConfig;
-use w::engine::HostEngine;
-use w::instance::{HostInstance, HostWasmGlobal, HostWasmMemory};
-use w::refs::HostWasmFunc;
-use w::linker::HostLinker;
-use w::module::HostModule;
-use w::module_compile::Host as ModuleCompileHost;
-use w::module_wat::Host as ModuleWatHost;
-use w::store::{HostStore, StoreLimits};
-use w::trap::TrapCode;
-use w::types::{Mutability, ValType};
-use w::refs::Val;
-use w::wasi::HostWasiCtxBuilder;
+use w::cache::{Host as CacheHost, HostCache};
+use w::compiler::{Host as CompilerHost, RegallocAlgorithm};
 use w::component::{
     ComponentVal, HostComponent, HostComponentFunc, HostComponentInstance, HostComponentLinker,
 };
-use w::cache::{Host as CacheHost, HostCache};
-use w::logging::{Host as LoggingHost, LogLevel};
-use w::compiler::{Host as CompilerHost, RegallocAlgorithm};
-use w::profiling::{Host as ProfilingHost, ProfilingStrategy};
+use w::config::HostEngineConfig;
 use w::debug::{BacktraceDetails, Host as DebugHost};
+use w::engine::HostEngine;
 use w::gc::{Collector, Host as GcHost};
-use w::threads::HostSharedMemory;
+use w::gc_heap::{
+    FieldStorage, FieldTypeDescriptor, HostArrayRef, HostArrayRefPre, HostArrayType, HostStructRef,
+    HostStructRefPre, HostStructType,
+};
+use w::instance::{HostInstance, HostWasmGlobal, HostWasmMemory};
 use w::interrupt::Host as InterruptHost;
+use w::linker::HostLinker;
+use w::logging::{Host as LoggingHost, LogLevel};
+use w::module::HostModule;
+use w::module_compile::Host as ModuleCompileHost;
+use w::module_wat::Host as ModuleWatHost;
+use w::profiling::{Host as ProfilingHost, ProfilingStrategy};
+use w::refs::HostWasmFunc;
+use w::refs::Val;
 use w::runtime_info::Host as RuntimeInfoHost;
-use wasmos_runtime::{BootstrapCtx, BootstrapArtifact, CapsCtx};
+use w::store::{HostStore, StoreLimits};
+use w::threads::HostSharedMemory;
+use w::trap::TrapCode;
+use w::types::{Mutability, ValType};
+use w::wasi::HostWasiCtxBuilder;
 use wasmos_runtime::host::bootstrap::bootstrap::Host as BootstrapHost;
 use wasmos_runtime::host::caps::caps::Host as CapsQueryHost;
-use w::gc_heap::{
-    FieldStorage, FieldTypeDescriptor,
-    HostArrayRef, HostArrayRefPre, HostArrayType,
-    HostStructRef, HostStructRefPre, HostStructType,
-};
+use wasmos_runtime::host::wasmtime as w;
+use wasmos_runtime::{BootstrapArtifact, BootstrapCtx, CapsCtx};
 
 /// Borrow-copy of an owned `Resource<T>`. Safe because we drive impls
 /// directly from Rust; the resource-table only frees on explicit `drop`.
@@ -82,40 +81,47 @@ async fn phase1_end_to_end_add_and_memory() {
                 i32.add)
             (data (i32.const 0) "hello"))
     "#;
-    let module = <HostState as ModuleWatHost>::from_wat(
-        s, b(&engine), wat.to_string()
-    ).expect("from_wat");
+    let module =
+        <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("from_wat");
 
     let store = <HostState as HostStore>::new(s, engine);
-    let instance = <HostState as HostInstance>::instantiate(
-        s, b(&store), module
-    ).await.expect("instantiate");
+    let instance = <HostState as HostInstance>::instantiate(s, b(&store), module)
+        .await
+        .expect("instantiate");
 
     let names = <HostState as HostInstance>::export_names(s, b(&instance), b(&store)).await;
     assert!(names.contains(&"add".to_string()), "no add: {names:?}");
     assert!(names.contains(&"mem".to_string()), "no mem: {names:?}");
 
-    let f = <HostState as HostInstance>::get_func(
-        s, b(&instance), b(&store), "add".to_string()
-    ).await.expect("no `add` export");
-    let results = <HostState as HostWasmFunc>::call(
-        s, f, b(&store), vec![Val::VI32(21), Val::VI32(21)]
-    ).await.expect("call");
+    let f = <HostState as HostInstance>::get_func(s, b(&instance), b(&store), "add".to_string())
+        .await
+        .expect("no `add` export");
+    let results =
+        <HostState as HostWasmFunc>::call(s, f, b(&store), vec![Val::VI32(21), Val::VI32(21)])
+            .await
+            .expect("call");
     assert_eq!(results.len(), 1);
     match &results[0] {
         Val::VI32(x) => assert_eq!(*x, 42),
         other => panic!("expected i32(42), got {other:?}"),
     }
 
-    let mem = <HostState as HostInstance>::get_memory(
-        s, b(&instance), b(&store), "mem".to_string()
-    ).await.expect("no `mem` export");
+    let mem =
+        <HostState as HostInstance>::get_memory(s, b(&instance), b(&store), "mem".to_string())
+            .await
+            .expect("no `mem` export");
 
-    let bytes = <HostState as HostWasmMemory>::read(s, b(&mem), b(&store), 0, 5).await.expect("read");
+    let bytes = <HostState as HostWasmMemory>::read(s, b(&mem), b(&store), 0, 5)
+        .await
+        .expect("read");
     assert_eq!(&bytes, b"hello");
 
-    <HostState as HostWasmMemory>::write(s, b(&mem), b(&store), 6, b"WORLD".to_vec()).await.expect("write");
-    let back = <HostState as HostWasmMemory>::read(s, mem, store, 6, 5).await.expect("read back");
+    <HostState as HostWasmMemory>::write(s, b(&mem), b(&store), 6, b"WORLD".to_vec())
+        .await
+        .expect("write");
+    let back = <HostState as HostWasmMemory>::read(s, mem, store, 6, 5)
+        .await
+        .expect("read back");
     assert_eq!(&back, b"WORLD");
 }
 
@@ -129,26 +135,34 @@ async fn phase1_linker_registers_and_resolves() {
     let store = <HostState as HostStore>::new(s, b(&engine));
 
     let a_wat = r#"(module (func (export "f") (result i32) i32.const 7))"#;
-    let a_mod = <HostState as ModuleWatHost>::from_wat(s, b(&engine), a_wat.to_string()).expect("A compile");
-    let a_inst = <HostState as HostInstance>::instantiate(s, b(&store), a_mod).await.expect("A instantiate");
+    let a_mod = <HostState as ModuleWatHost>::from_wat(s, b(&engine), a_wat.to_string())
+        .expect("A compile");
+    let a_inst = <HostState as HostInstance>::instantiate(s, b(&store), a_mod)
+        .await
+        .expect("A instantiate");
 
     let b_wat = r#"
         (module
             (import "a" "f" (func $af (result i32)))
             (func (export "g") (result i32) call $af))
     "#;
-    let b_mod = <HostState as ModuleWatHost>::from_wat(s, b(&engine), b_wat.to_string()).expect("B compile");
+    let b_mod = <HostState as ModuleWatHost>::from_wat(s, b(&engine), b_wat.to_string())
+        .expect("B compile");
 
     let linker = <HostState as HostLinker>::new(s, engine).await;
-    <HostState as HostLinker>::define_instance(
-        s, b(&linker), b(&store), "a".to_string(), a_inst,
-    ).await.expect("define_instance");
-    let b_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), b_mod).await.expect("B instantiate");
+    <HostState as HostLinker>::define_instance(s, b(&linker), b(&store), "a".to_string(), a_inst)
+        .await
+        .expect("define_instance");
+    let b_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), b_mod)
+        .await
+        .expect("B instantiate");
 
-    let g = <HostState as HostInstance>::get_func(
-        s, b_inst, b(&store), "g".to_string()
-    ).await.expect("no g");
-    let out = <HostState as HostWasmFunc>::call(s, g, store, vec![]).await.expect("call g");
+    let g = <HostState as HostInstance>::get_func(s, b_inst, b(&store), "g".to_string())
+        .await
+        .expect("no g");
+    let out = <HostState as HostWasmFunc>::call(s, g, store, vec![])
+        .await
+        .expect("call g");
     match &out[..] {
         [Val::VI32(x)] => assert_eq!(*x, 7),
         other => panic!("expected [i32(7)], got {other:?}"),
@@ -172,20 +186,23 @@ async fn phase2_1_introspection_reports_real_types() {
             (func (export "f") (param i32 f32) (result i64)
                 i64.const 0))
     "#;
-    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
-    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).await.expect("instantiate");
+    let m =
+        <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m)
+        .await
+        .expect("instantiate");
 
-    let f = <HostState as HostInstance>::get_func(
-        s, b(&inst), b(&store), "f".to_string(),
-    ).await.expect("no f");
+    let f = <HostState as HostInstance>::get_func(s, b(&inst), b(&store), "f".to_string())
+        .await
+        .expect("no f");
     let params = <HostState as HostWasmFunc>::param_types(s, b(&f), b(&store)).await;
     let results = <HostState as HostWasmFunc>::result_types(s, f, b(&store)).await;
     assert_eq!(params, vec![ValType::I32, ValType::F32]);
     assert_eq!(results, vec![ValType::I64]);
 
-    let g = <HostState as HostInstance>::get_global(
-        s, inst, b(&store), "g".to_string(),
-    ).await.expect("no g");
+    let g = <HostState as HostInstance>::get_global(s, inst, b(&store), "g".to_string())
+        .await
+        .expect("no g");
     assert_eq!(
         <HostState as HostWasmGlobal>::content_type(s, b(&g), b(&store)).await,
         ValType::I64,
@@ -209,11 +226,15 @@ async fn phase2_1_linker_define_func_composes_across_modules() {
 
     // Module A: exports a function returning 100.
     let a_wat = r#"(module (func (export "hundred") (result i32) i32.const 100))"#;
-    let a_mod = <HostState as ModuleWatHost>::from_wat(s, b(&engine), a_wat.to_string()).expect("A");
-    let a_inst = <HostState as HostInstance>::instantiate(s, b(&store), a_mod).await.expect("A i");
-    let hundred = <HostState as HostInstance>::get_func(
-        s, a_inst, b(&store), "hundred".to_string(),
-    ).await.expect("no hundred");
+    let a_mod =
+        <HostState as ModuleWatHost>::from_wat(s, b(&engine), a_wat.to_string()).expect("A");
+    let a_inst = <HostState as HostInstance>::instantiate(s, b(&store), a_mod)
+        .await
+        .expect("A i");
+    let hundred =
+        <HostState as HostInstance>::get_func(s, a_inst, b(&store), "hundred".to_string())
+            .await
+            .expect("no hundred");
 
     // Module B imports "env.callback" and adds 1.
     let b_wat = r#"
@@ -224,17 +245,29 @@ async fn phase2_1_linker_define_func_composes_across_modules() {
                 i32.const 1
                 i32.add))
     "#;
-    let b_mod = <HostState as ModuleWatHost>::from_wat(s, b(&engine), b_wat.to_string()).expect("B");
+    let b_mod =
+        <HostState as ModuleWatHost>::from_wat(s, b(&engine), b_wat.to_string()).expect("B");
 
     let linker = <HostState as HostLinker>::new(s, engine).await;
     <HostState as HostLinker>::define_func(
-        s, b(&linker), b(&store), "env".to_string(), "callback".to_string(), hundred,
-    ).await.expect("define_func");
-    let b_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), b_mod).await.expect("B i");
-    let run = <HostState as HostInstance>::get_func(
-        s, b_inst, b(&store), "run".to_string(),
-    ).await.expect("no run");
-    let out = <HostState as HostWasmFunc>::call(s, run, store, vec![]).await.expect("run");
+        s,
+        b(&linker),
+        b(&store),
+        "env".to_string(),
+        "callback".to_string(),
+        hundred,
+    )
+    .await
+    .expect("define_func");
+    let b_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), b_mod)
+        .await
+        .expect("B i");
+    let run = <HostState as HostInstance>::get_func(s, b_inst, b(&store), "run".to_string())
+        .await
+        .expect("no run");
+    let out = <HostState as HostWasmFunc>::call(s, run, store, vec![])
+        .await
+        .expect("run");
     match &out[..] {
         [Val::VI32(x)] => assert_eq!(*x, 101),
         other => panic!("expected [i32(101)], got {other:?}"),
@@ -260,20 +293,35 @@ async fn phase2_2_trap_surfaces_code_and_backtrace() {
                 i32.const 0
                 i32.div_s))
     "#;
-    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
-    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).await.expect("i");
-    let bomb = <HostState as HostInstance>::get_func(
-        s, inst, b(&store), "bomb".to_string(),
-    ).await.expect("no bomb");
+    let m =
+        <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m)
+        .await
+        .expect("i");
+    let bomb = <HostState as HostInstance>::get_func(s, inst, b(&store), "bomb".to_string())
+        .await
+        .expect("no bomb");
 
-    let err = <HostState as HostWasmFunc>::call(s, bomb, store, vec![]).await.expect_err("bomb didn't trap");
-    assert_eq!(err.trap_code, Some(TrapCode::IntegerDivideByZero),
-        "expected divide-by-zero, got {:?} — message={:?}", err.trap_code, err.message);
+    let err = <HostState as HostWasmFunc>::call(s, bomb, store, vec![])
+        .await
+        .expect_err("bomb didn't trap");
+    assert_eq!(
+        err.trap_code,
+        Some(TrapCode::IntegerDivideByZero),
+        "expected divide-by-zero, got {:?} — message={:?}",
+        err.trap_code,
+        err.message
+    );
     let bt = err.wasm_backtrace.as_ref().expect("no backtrace");
     assert!(!bt.is_empty(), "empty backtrace");
     // Innermost frame should be `bomb`.
-    assert_eq!(bt[0].func_name.as_deref(), Some("bomb"),
-        "frame 0 = {:?}, full bt = {:?}", bt[0].func_name, bt);
+    assert_eq!(
+        bt[0].func_name.as_deref(),
+        Some("bomb"),
+        "frame 0 = {:?}, full bt = {:?}",
+        bt[0].func_name,
+        bt
+    );
 }
 
 /// Phase 2.3: any core module instantiated through a `linker` can import
@@ -309,13 +357,18 @@ async fn phase2_3_wasi_args_reflected_after_attach() {
                 i32.const 0
                 i32.load))
     "#;
-    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let m =
+        <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
     let linker = <HostState as HostLinker>::new(s, engine).await;
-    let inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), m).await.expect("instantiate");
-    let argc = <HostState as HostInstance>::get_func(
-        s, inst, b(&store), "argc".to_string(),
-    ).await.expect("no argc");
-    let out = <HostState as HostWasmFunc>::call(s, argc, store, vec![]).await.expect("call argc");
+    let inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), m)
+        .await
+        .expect("instantiate");
+    let argc = <HostState as HostInstance>::get_func(s, inst, b(&store), "argc".to_string())
+        .await
+        .expect("no argc");
+    let out = <HostState as HostWasmFunc>::call(s, argc, store, vec![])
+        .await
+        .expect("call argc");
     match &out[..] {
         [Val::VI32(x)] => assert_eq!(*x, 2, "argc should be 2 after two `arg` calls"),
         other => panic!("expected [i32(2)], got {other:?}"),
@@ -347,18 +400,27 @@ async fn phase2_4_component_compile_instantiate_call() {
                 (canon lift (core func $mi "add")))
         )
     "#;
-    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.to_string()).await.expect("compile");
+    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.to_string())
+        .await
+        .expect("compile");
 
     let linker = <HostState as HostComponentLinker>::new(s, engine).await;
-    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c).await.expect("i");
+    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c)
+        .await
+        .expect("i");
 
-    let add = <HostState as HostComponentInstance>::get_func(
-        s, inst, b(&store), "add".to_string(),
-    ).await.expect("no add");
+    let add = <HostState as HostComponentInstance>::get_func(s, inst, b(&store), "add".to_string())
+        .await
+        .expect("no add");
 
     let out = <HostState as HostComponentFunc>::call(
-        s, add, store, vec![ComponentVal::CvU32(19), ComponentVal::CvU32(23)],
-    ).await.expect("call add");
+        s,
+        add,
+        store,
+        vec![ComponentVal::CvU32(19), ComponentVal::CvU32(23)],
+    )
+    .await
+    .expect("call add");
     match &out[..] {
         [ComponentVal::CvU32(x)] => assert_eq!(*x, 42),
         other => panic!("expected [u32(42)], got {other:?}"),
@@ -377,24 +439,34 @@ async fn phase3_1_store_limits_reject_memory_growth() {
     let store = <HostState as HostStore>::new(s, b(&engine));
 
     // Cap total memory at 64 KiB — one wasm page.
-    <HostState as HostStore>::set_limits(s, b(&store), StoreLimits {
-        max_memory_size: Some(65536),
-        max_table_elements: None,
-        max_instances: None,
-        max_tables: None,
-        max_memories: None,
-    });
+    <HostState as HostStore>::set_limits(
+        s,
+        b(&store),
+        StoreLimits {
+            max_memory_size: Some(65536),
+            max_table_elements: None,
+            max_instances: None,
+            max_tables: None,
+            max_memories: None,
+        },
+    );
 
     let wat = r#"(module (memory (export "mem") 1))"#;
-    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
-    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).await.expect("instantiate");
-    let mem = <HostState as HostInstance>::get_memory(
-        s, inst, b(&store), "mem".to_string(),
-    ).await.expect("no mem");
+    let m =
+        <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m)
+        .await
+        .expect("instantiate");
+    let mem = <HostState as HostInstance>::get_memory(s, inst, b(&store), "mem".to_string())
+        .await
+        .expect("no mem");
 
     // Growing by 1 page (would put us at 128 KiB, past the 64 KiB cap) fails.
     let res = <HostState as HostWasmMemory>::grow(s, mem, store, 1).await;
-    assert!(res.is_err(), "grow past limit should have failed, got {res:?}");
+    assert!(
+        res.is_err(),
+        "grow past limit should have failed, got {res:?}"
+    );
 }
 
 /// Phase 3.2: attach a compilation cache to a config; a second engine built
@@ -415,8 +487,8 @@ async fn phase3_2_cache_records_hits_across_engines() {
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
 
-    let cache = <HostState as HostCache>::open(s, cache_dir.to_string_lossy().into())
-        .expect("open cache");
+    let cache =
+        <HostState as HostCache>::open(s, cache_dir.to_string_lossy().into()).expect("open cache");
 
     let wat = r#"(module (func (export "f") (result i32) i32.const 1))"#;
 
@@ -457,21 +529,29 @@ async fn phase3_3_log_messages_flow_through_the_log_crate() {
 
     struct CapturingLogger;
     impl log::Log for CapturingLogger {
-        fn enabled(&self, _m: &log::Metadata) -> bool { true }
+        fn enabled(&self, _m: &log::Metadata) -> bool {
+            true
+        }
         fn log(&self, record: &log::Record) {
             CAPTURED
                 .get()
                 .expect("captured init")
                 .lock()
                 .unwrap()
-                .push((record.level(), record.target().into(), record.args().to_string()));
+                .push((
+                    record.level(),
+                    record.target().into(),
+                    record.args().to_string(),
+                ));
         }
         fn flush(&self) {}
     }
 
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| {
-        CAPTURED.set(Mutex::new(Vec::new())).expect("captured only set once");
+        CAPTURED
+            .set(Mutex::new(Vec::new()))
+            .expect("captured only set once");
         log::set_boxed_logger(Box::new(CapturingLogger)).expect("set logger");
         log::set_max_level(log::LevelFilter::Trace);
     });
@@ -480,8 +560,8 @@ async fn phase3_3_log_messages_flow_through_the_log_crate() {
     let mut outer_store = Store::new(&outer_engine, HostState::new());
     let s = outer_store.data_mut();
 
-    <HostState as LoggingHost>::log(s, LogLevel::Info,  "guest.demo".into(), "started".into());
-    <HostState as LoggingHost>::log(s, LogLevel::Warn,  "guest.demo".into(), "careful".into());
+    <HostState as LoggingHost>::log(s, LogLevel::Info, "guest.demo".into(), "started".into());
+    <HostState as LoggingHost>::log(s, LogLevel::Warn, "guest.demo".into(), "careful".into());
     <HostState as LoggingHost>::log(s, LogLevel::Error, "guest.demo".into(), "bad".into());
 
     let captured = CAPTURED.get().unwrap().lock().unwrap();
@@ -491,9 +571,18 @@ async fn phase3_3_log_messages_flow_through_the_log_crate() {
         .cloned()
         .collect();
     assert_eq!(mine.len(), 3, "expected 3 records, got {mine:?}");
-    assert_eq!(mine[0], (log::Level::Info,  "guest.demo".into(), "started".into()));
-    assert_eq!(mine[1], (log::Level::Warn,  "guest.demo".into(), "careful".into()));
-    assert_eq!(mine[2], (log::Level::Error, "guest.demo".into(), "bad".into()));
+    assert_eq!(
+        mine[0],
+        (log::Level::Info, "guest.demo".into(), "started".into())
+    );
+    assert_eq!(
+        mine[1],
+        (log::Level::Warn, "guest.demo".into(), "careful".into())
+    );
+    assert_eq!(
+        mine[2],
+        (log::Level::Error, "guest.demo".into(), "bad".into())
+    );
 
     // Bring the level back down so other tests don't drown in wasmtime's own
     // internal debug/trace records flowing through the capturing logger.
@@ -516,13 +605,20 @@ async fn phase3_4_compiler_setters_produce_a_working_engine() {
     <HostState as CompilerHost>::set_parallel_compilation(s, b(&cfg), false);
     <HostState as CompilerHost>::set_cranelift_debug_verifier(s, b(&cfg), false);
     <HostState as CompilerHost>::set_cranelift_nan_canonicalization(s, b(&cfg), true);
-    <HostState as CompilerHost>::set_cranelift_regalloc_algorithm(s, b(&cfg), RegallocAlgorithm::Backtracking);
+    <HostState as CompilerHost>::set_cranelift_regalloc_algorithm(
+        s,
+        b(&cfg),
+        RegallocAlgorithm::Backtracking,
+    );
 
     let engine = <HostState as HostEngine>::from_config(s, cfg).expect("from_config");
 
     let m = <HostState as ModuleWatHost>::from_wat(
-        s, engine, r#"(module (func (export "z") (result i32) i32.const 0))"#.to_string(),
-    ).expect("compile");
+        s,
+        engine,
+        r#"(module (func (export "z") (result i32) i32.const 0))"#.to_string(),
+    )
+    .expect("compile");
     let exports = <HostState as HostModule>::exports(s, m);
     assert!(exports.iter().any(|e| e.name == "z"));
 }
@@ -551,8 +647,11 @@ async fn phase3_5_profiling_setter_accepts_all_strategies() {
     }
     let engine = <HostState as HostEngine>::from_config(s, cfg).expect("from_config");
     let _m = <HostState as ModuleWatHost>::from_wat(
-        s, engine, r#"(module (func (export "z")))"#.to_string(),
-    ).expect("compile");
+        s,
+        engine,
+        r#"(module (func (export "z")))"#.to_string(),
+    )
+    .expect("compile");
 }
 
 /// Phase 3.6: the debug-info config setters all take effect and the engine
@@ -574,15 +673,26 @@ async fn phase3_6_debug_setters_dont_break_the_backtrace() {
     let engine = <HostState as HostEngine>::from_config(s, cfg).expect("from_config");
     let store = <HostState as HostStore>::new(s, b(&engine));
     let m = <HostState as ModuleWatHost>::from_wat(
-        s, engine,
-        r#"(module (func $bomb (export "bomb") (result i32) i32.const 1 i32.const 0 i32.div_s))"#.into(),
-    ).expect("compile");
-    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).await.expect("i");
-    let f = <HostState as HostInstance>::get_func(s, inst, b(&store), "bomb".into()).await
+        s,
+        engine,
+        r#"(module (func $bomb (export "bomb") (result i32) i32.const 1 i32.const 0 i32.div_s))"#
+            .into(),
+    )
+    .expect("compile");
+    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m)
+        .await
+        .expect("i");
+    let f = <HostState as HostInstance>::get_func(s, inst, b(&store), "bomb".into())
+        .await
         .expect("no bomb");
-    let err = <HostState as HostWasmFunc>::call(s, f, store, vec![]).await.expect_err("bomb didn't trap");
+    let err = <HostState as HostWasmFunc>::call(s, f, store, vec![])
+        .await
+        .expect_err("bomb didn't trap");
     let bt = err.wasm_backtrace.as_ref().expect("backtrace missing");
-    assert!(!bt.is_empty(), "no frames captured despite wasm-backtrace enabled");
+    assert!(
+        !bt.is_empty(),
+        "no frames captured despite wasm-backtrace enabled"
+    );
 }
 
 /// Phase 3.7: gc / threads stubs.
@@ -603,14 +713,16 @@ async fn phase3_7_stubs_behave_as_advertised() {
     <HostState as GcHost>::set_wasm_gc(s, b(&cfg), true);
     <HostState as GcHost>::set_collector(s, b(&cfg), Collector::Copying);
 
-    let engine = <HostState as HostEngine>::from_config(s, cfg).expect("engine builds with gc+funcrefs on");
+    let engine =
+        <HostState as HostEngine>::from_config(s, cfg).expect("engine builds with gc+funcrefs on");
 
     // threads — shared-memory.open requires `max`; None is rejected up front.
     let res = <HostState as HostSharedMemory>::open(s, b(&engine), 1, None);
     let e = res.expect_err("shared-memory.open should require `max`");
     assert!(
         e.message.contains("`max` is required"),
-        "unexpected error message: {}", e.message,
+        "unexpected error message: {}",
+        e.message,
     );
 }
 
@@ -644,15 +756,19 @@ async fn phase3_8_component_can_import_wasi_p2_random() {
                 (canon lift (core func $mi "run")))
         )
     "#;
-    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.to_string()).await
+    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.to_string())
+        .await
         .expect("component compile");
     let linker = <HostState as HostComponentLinker>::new(s, engine).await;
-    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c).await
+    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c)
+        .await
         .expect("instantiate — did wasi:random get wired?");
-    let run = <HostState as HostComponentInstance>::get_func(
-        s, inst, b(&store), "run".into(),
-    ).await.expect("no run");
-    let out = <HostState as HostComponentFunc>::call(s, run, store, vec![]).await.expect("call");
+    let run = <HostState as HostComponentInstance>::get_func(s, inst, b(&store), "run".into())
+        .await
+        .expect("no run");
+    let out = <HostState as HostComponentFunc>::call(s, run, store, vec![])
+        .await
+        .expect("call");
     match &out[..] {
         [ComponentVal::CvU64(_)] => {} // any 64-bit value is valid
         other => panic!("expected [u64], got {other:?}"),
@@ -677,7 +793,10 @@ async fn phase3_10_minimum_bootstrap_omits_optional_caps() {
     // Re-adding an already-registered interface must fail — proves each
     // `caps::*` actually registers something with the linker (not a no-op).
     let res = caps::engine(&mut linker, |s| s);
-    assert!(res.is_err(), "expected duplicate registration to error, got Ok");
+    assert!(
+        res.is_err(),
+        "expected duplicate registration to error, got Ok"
+    );
 }
 
 /// Phase 5.3: `attach-to` populates both the preview-1 ctx (used by core
@@ -712,12 +831,18 @@ async fn phase5_3_attach_to_wires_both_p1_and_p2_wasi() {
                 i32.const 0
                 i32.load))
     "#;
-    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), core_wat.to_string()).expect("core compile");
+    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), core_wat.to_string())
+        .expect("core compile");
     let linker = <HostState as HostLinker>::new(s, b(&engine)).await;
-    let core_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), m).await.expect("core i");
-    let argc = <HostState as HostInstance>::get_func(s, core_inst, b(&store), "argc".into()).await
+    let core_inst = <HostState as HostLinker>::instantiate(s, linker, b(&store), m)
+        .await
+        .expect("core i");
+    let argc = <HostState as HostInstance>::get_func(s, core_inst, b(&store), "argc".into())
+        .await
         .expect("no argc");
-    let out = <HostState as HostWasmFunc>::call(s, argc, b(&store), vec![]).await.expect("call argc");
+    let out = <HostState as HostWasmFunc>::call(s, argc, b(&store), vec![])
+        .await
+        .expect("call argc");
     assert!(
         matches!(out.as_slice(), [Val::VI32(2)]),
         "p1 argc: expected [i32(2)], got {out:?}",
@@ -740,13 +865,19 @@ async fn phase5_3_attach_to_wires_both_p1_and_p2_wasi() {
                 (canon lift (core func $mi "run")))
         )
     "#;
-    let c = <HostState as HostComponent>::from_wat(s, b(&engine), comp_wat.to_string()).await.expect("comp compile");
+    let c = <HostState as HostComponent>::from_wat(s, b(&engine), comp_wat.to_string())
+        .await
+        .expect("comp compile");
     let clinker = <HostState as HostComponentLinker>::new(s, engine).await;
-    let cinst = <HostState as HostComponentLinker>::instantiate(s, clinker, b(&store), c).await
+    let cinst = <HostState as HostComponentLinker>::instantiate(s, clinker, b(&store), c)
+        .await
         .expect("comp instantiate — did attach_to break p2?");
-    let run = <HostState as HostComponentInstance>::get_func(s, cinst, b(&store), "run".into()).await
+    let run = <HostState as HostComponentInstance>::get_func(s, cinst, b(&store), "run".into())
+        .await
         .expect("no run");
-    let out = <HostState as HostComponentFunc>::call(s, run, store, vec![]).await.expect("call comp run");
+    let out = <HostState as HostComponentFunc>::call(s, run, store, vec![])
+        .await
+        .expect("call comp run");
     assert!(
         matches!(out.as_slice(), [ComponentVal::CvU64(_)]),
         "expected [u64(*)], got {out:?}",
@@ -780,15 +911,27 @@ async fn phase6_2_shared_memory_crosses_stores() {
 
     let linker_a = <HostState as HostLinker>::new(s, b(&engine)).await;
     <HostState as HostLinker>::define_shared_memory(
-        s, b(&linker_a), b(&store_a),
-        "env".into(), "shm".into(), b(&sm),
-    ).await.expect("define shm on linker A");
+        s,
+        b(&linker_a),
+        b(&store_a),
+        "env".into(),
+        "shm".into(),
+        b(&sm),
+    )
+    .await
+    .expect("define shm on linker A");
 
     let linker_b = <HostState as HostLinker>::new(s, b(&engine)).await;
     <HostState as HostLinker>::define_shared_memory(
-        s, b(&linker_b), b(&store_b),
-        "env".into(), "shm".into(), b(&sm),
-    ).await.expect("define shm on linker B");
+        s,
+        b(&linker_b),
+        b(&store_b),
+        "env".into(),
+        "shm".into(),
+        b(&sm),
+    )
+    .await
+    .expect("define shm on linker B");
 
     // Writer: instantiate in store A, store 0x1234 at address 0.
     let writer_wat = r#"
@@ -799,12 +942,17 @@ async fn phase6_2_shared_memory_crosses_stores() {
                 local.get 1
                 i32.store))
     "#;
-    let writer_m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), writer_wat.into()).expect("compile writer");
-    let writer_inst = <HostState as HostLinker>::instantiate(s, b(&linker_a), b(&store_a), writer_m).await
-        .expect("instantiate writer");
-    let write = <HostState as HostInstance>::get_func(s, writer_inst, b(&store_a), "write".into()).await
+    let writer_m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), writer_wat.into())
+        .expect("compile writer");
+    let writer_inst =
+        <HostState as HostLinker>::instantiate(s, b(&linker_a), b(&store_a), writer_m)
+            .await
+            .expect("instantiate writer");
+    let write = <HostState as HostInstance>::get_func(s, writer_inst, b(&store_a), "write".into())
+        .await
         .expect("no write");
-    <HostState as HostWasmFunc>::call(s, write, b(&store_a), vec![Val::VI32(0), Val::VI32(0x1234)]).await
+    <HostState as HostWasmFunc>::call(s, write, b(&store_a), vec![Val::VI32(0), Val::VI32(0x1234)])
+        .await
         .expect("writer.write");
 
     // Reader: instantiate in store B, load from address 0.
@@ -815,12 +963,17 @@ async fn phase6_2_shared_memory_crosses_stores() {
                 local.get 0
                 i32.load))
     "#;
-    let reader_m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), reader_wat.into()).expect("compile reader");
-    let reader_inst = <HostState as HostLinker>::instantiate(s, b(&linker_b), b(&store_b), reader_m).await
-        .expect("instantiate reader");
-    let read = <HostState as HostInstance>::get_func(s, reader_inst, b(&store_b), "read".into()).await
+    let reader_m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), reader_wat.into())
+        .expect("compile reader");
+    let reader_inst =
+        <HostState as HostLinker>::instantiate(s, b(&linker_b), b(&store_b), reader_m)
+            .await
+            .expect("instantiate reader");
+    let read = <HostState as HostInstance>::get_func(s, reader_inst, b(&store_b), "read".into())
+        .await
         .expect("no read");
-    let got = <HostState as HostWasmFunc>::call(s, read, store_b, vec![Val::VI32(0)]).await
+    let got = <HostState as HostWasmFunc>::call(s, read, store_b, vec![Val::VI32(0)])
+        .await
         .expect("reader.read");
     match got.as_slice() {
         [Val::VI32(v)] => assert_eq!(*v, 0x1234, "reader saw {v:#x}, expected 0x1234"),
@@ -879,10 +1032,15 @@ async fn phase5_4_component_val_covers_the_new_list_variants() {
     ];
     for v in samples {
         assert!(
-            matches!(v,
-                CV::CvListU8(_) | CV::CvListS32(_) | CV::CvListU32(_)
-                | CV::CvListS64(_) | CV::CvListU64(_)
-                | CV::CvListString(_) | CV::CvKvStrings(_)
+            matches!(
+                v,
+                CV::CvListU8(_)
+                    | CV::CvListS32(_)
+                    | CV::CvListU32(_)
+                    | CV::CvListS64(_)
+                    | CV::CvListU64(_)
+                    | CV::CvListString(_)
+                    | CV::CvKvStrings(_)
             ),
             "unexpected variant: {v:?}",
         );
@@ -904,8 +1062,14 @@ async fn phase7_2_container_component_val_round_trip() {
     let samples: Vec<CV> = vec![
         CV::CvList(vec![0, 1, 2]),
         CV::CvTuple(vec![0, 1]),
-        CV::CvRecord(vec![RecordField { name: "k".into(), value: 3 }]),
-        CV::CvVariant(VariantNode { case: "some".into(), payload: Some(4) }),
+        CV::CvRecord(vec![RecordField {
+            name: "k".into(),
+            value: 3,
+        }]),
+        CV::CvVariant(VariantNode {
+            case: "some".into(),
+            payload: Some(4),
+        }),
         CV::CvOption(Some(5)),
         CV::CvOption(None),
         CV::CvResultOk(Some(6)),
@@ -950,10 +1114,15 @@ async fn phase7_2_container_component_val_round_trip() {
             (func (export "pair") (param "x" (tuple u32 string)) (result (tuple u32 string))
                 (canon lift (core func $mi "id") (memory $memory) (realloc $realloc) string-encoding=utf8)))
     "#;
-    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.into()).await.expect("compile component");
+    let c = <HostState as HostComponent>::from_wat(s, b(&engine), wat.into())
+        .await
+        .expect("compile component");
     let linker = <HostState as HostComponentLinker>::new(s, engine).await;
-    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c).await.expect("instantiate");
-    let pair = <HostState as HostComponentInstance>::get_func(s, inst, b(&store), "pair".into()).await
+    let inst = <HostState as HostComponentLinker>::instantiate(s, linker, b(&store), c)
+        .await
+        .expect("instantiate");
+    let pair = <HostState as HostComponentInstance>::get_func(s, inst, b(&store), "pair".into())
+        .await
         .expect("no pair");
 
     // Build the arena:
@@ -966,7 +1135,9 @@ async fn phase7_2_container_component_val_round_trip() {
         CV::CvString("hi".into()),
     ];
 
-    let out = <HostState as HostComponentFunc>::call(s, pair, store, args).await.expect("call pair");
+    let out = <HostState as HostComponentFunc>::call(s, pair, store, args)
+        .await
+        .expect("call pair");
 
     // Expected: cv-tuple at position 0 with 2 children pointing at the
     // scalars that follow it in the arena.
@@ -975,10 +1146,17 @@ async fn phase7_2_container_component_val_round_trip() {
         panic!("expected root cv-tuple, got {root:?} (full: {out:?})");
     };
     assert_eq!(children.len(), 2, "tuple should have 2 children");
-    let first = rest.get(children[0] as usize - 1).expect("first child in arena");
-    let second = rest.get(children[1] as usize - 1).expect("second child in arena");
+    let first = rest
+        .get(children[0] as usize - 1)
+        .expect("first child in arena");
+    let second = rest
+        .get(children[1] as usize - 1)
+        .expect("second child in arena");
     assert!(matches!(first, CV::CvU32(42)), "first field: {first:?}");
-    assert!(matches!(second, CV::CvString(s) if s == "hi"), "second field: {second:?}");
+    assert!(
+        matches!(second, CV::CvString(s) if s == "hi"),
+        "second field: {second:?}"
+    );
 }
 
 /// Phase 8.1: `interrupt.epoch-deadline-trap` on a store makes a spinning
@@ -1008,8 +1186,11 @@ async fn phase8_1_epoch_deadline_trap_stops_a_spinning_module() {
                 (loop $l (br $l))))
     "#;
     let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.into()).expect("compile");
-    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).await.expect("instantiate");
-    let spin = <HostState as HostInstance>::get_func(s, inst, b(&store), "spin".into()).await
+    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m)
+        .await
+        .expect("instantiate");
+    let spin = <HostState as HostInstance>::get_func(s, inst, b(&store), "spin".into())
+        .await
         .expect("no spin");
 
     // Bump the epoch once so the store's deadline (0 beyond current) is
@@ -1017,11 +1198,15 @@ async fn phase8_1_epoch_deadline_trap_stops_a_spinning_module() {
     <HostState as HostEngine>::increment_epoch(s, engine);
 
     // spin() should trap on the first epoch check inside the loop.
-    let e = <HostState as HostWasmFunc>::call(s, spin, store, vec![]).await
+    let e = <HostState as HostWasmFunc>::call(s, spin, store, vec![])
+        .await
         .expect_err("spin should have trapped");
     assert_eq!(
-        e.trap_code, Some(TrapCode::Interrupt),
-        "expected interrupt trap, got {:?} — message={:?}", e.trap_code, e.message,
+        e.trap_code,
+        Some(TrapCode::Interrupt),
+        "expected interrupt trap, got {:?} — message={:?}",
+        e.trap_code,
+        e.message,
     );
 }
 
@@ -1053,16 +1238,20 @@ async fn phase8_2_struct_ref_alloc_get_and_set_fields() {
             storage: FieldStorage::StValType(ValType::I32),
         },
     ];
-    let ty = <HostState as HostStructType>::create(s, b(&engine), fields)
-        .expect("create struct-type");
+    let ty =
+        <HostState as HostStructType>::create(s, b(&engine), fields).expect("create struct-type");
     assert_eq!(<HostState as HostStructType>::field_count(s, b(&ty)), 2);
 
     let pre = <HostState as HostStructRefPre>::create(s, b(&store), b(&ty))
         .expect("create struct-ref-pre");
 
     let inst = <HostState as HostStructRef>::alloc(
-        s, b(&store), b(&pre), vec![Val::VI32(10), Val::VI32(20)],
-    ).expect("alloc struct-ref");
+        s,
+        b(&store),
+        b(&pre),
+        vec![Val::VI32(10), Val::VI32(20)],
+    )
+    .expect("alloc struct-ref");
 
     // Read both fields.
     match <HostState as HostStructRef>::get_field(s, b(&inst), b(&store), 0).expect("get f0") {
@@ -1105,8 +1294,8 @@ async fn phase9_1_array_ref_alloc_get_set_and_len() {
     };
     let ty = <HostState as HostArrayType>::create(s, b(&engine), elem).expect("array-type");
     let pre = <HostState as HostArrayRefPre>::create(s, b(&store), b(&ty)).expect("pre");
-    let arr = <HostState as HostArrayRef>::alloc(s, b(&store), b(&pre), 4, Val::VI32(7))
-        .expect("alloc");
+    let arr =
+        <HostState as HostArrayRef>::alloc(s, b(&store), b(&pre), 4, Val::VI32(7)).expect("alloc");
 
     // Length is what we asked for.
     let len = <HostState as HostArrayRef>::len(s, b(&arr), b(&store)).expect("len");
@@ -1146,20 +1335,17 @@ async fn phase10_1_struct_upcast_to_anyref_and_downcast() {
     let engine = <HostState as HostEngine>::from_config(s, cfg).expect("engine");
     let store = <HostState as HostStore>::new(s, b(&engine));
 
-    let fields = vec![
-        FieldTypeDescriptor {
-            mutability: Mutability::Mutable,
-            storage: FieldStorage::StValType(ValType::I32),
-        },
-    ];
+    let fields = vec![FieldTypeDescriptor {
+        mutability: Mutability::Mutable,
+        storage: FieldStorage::StValType(ValType::I32),
+    }];
     let ty = <HostState as HostStructType>::create(s, b(&engine), fields).expect("struct-type");
     let pre = <HostState as HostStructRefPre>::create(s, b(&store), b(&ty)).expect("pre");
     let sr = <HostState as HostStructRef>::alloc(s, b(&store), b(&pre), vec![Val::VI32(42)])
         .expect("alloc");
 
     // Upcast to anyref.
-    let ar = <HostState as HostStructRef>::to_anyref(s, b(&sr), b(&store))
-        .expect("upcast");
+    let ar = <HostState as HostStructRef>::to_anyref(s, b(&sr), b(&store)).expect("upcast");
 
     // Downcast back to struct-ref.
     let sr2 = <HostState as HostStructRef>::try_from_anyref(s, b(&store), b(&ar))
@@ -1197,13 +1383,20 @@ async fn phase12_3_valtype_reports_specific_gc_heap_types() {
         (module
             (global (export "g") anyref (ref.null any)))
     "#;
-    let m = <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
-    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m).await.expect("instantiate");
-    let g = <HostState as HostInstance>::get_global(
-        s, b(&inst), b(&store), "g".to_string()
-    ).await.expect("no g");
+    let m =
+        <HostState as ModuleWatHost>::from_wat(s, b(&engine), wat.to_string()).expect("compile");
+    let inst = <HostState as HostInstance>::instantiate(s, b(&store), m)
+        .await
+        .expect("instantiate");
+    let g = <HostState as HostInstance>::get_global(s, b(&inst), b(&store), "g".to_string())
+        .await
+        .expect("no g");
     let ty = <HostState as HostWasmGlobal>::content_type(s, g, store).await;
-    assert_eq!(ty, ValType::Anyref, "anyref-typed global should map to WIT Anyref (was Externref)");
+    assert_eq!(
+        ty,
+        ValType::Anyref,
+        "anyref-typed global should map to WIT Anyref (was Externref)"
+    );
 }
 
 /// Phase 12.2: multi-thread tokio + N stores in parallel.
@@ -1254,7 +1447,9 @@ async fn phase12_2_multi_thread_concurrent_stores() {
                 .expect("instantiate");
             let run = inst.get_func(&mut store, "run").expect("run export");
             let mut out = vec![wasmtime::component::Val::U32(0)];
-            run.call_async(&mut store, &[], &mut out).await.expect("call run");
+            run.call_async(&mut store, &[], &mut out)
+                .await
+                .expect("call run");
             match &out[0] {
                 wasmtime::component::Val::U32(x) => *x,
                 other => panic!("expected u32, got {other:?}"),
@@ -1290,17 +1485,23 @@ async fn phase14_1_bootstrap_reports_artifacts_and_args() {
     let outer_engine = Engine::default();
     let mut ctx = BootstrapCtx::default();
     ctx.args = vec!["--policy=strict".into(), "--verbose".into()];
-    ctx.artifacts.insert("policy".into(), BootstrapArtifact {
-        role: "policy-doc".into(),
-        digest: "blake3:test".into(),
-        bytes: b"{\"mode\":\"strict\"}".to_vec(),
-    });
+    ctx.artifacts.insert(
+        "policy".into(),
+        BootstrapArtifact {
+            role: "policy-doc".into(),
+            digest: "blake3:test".into(),
+            bytes: b"{\"mode\":\"strict\"}".to_vec(),
+        },
+    );
     let state = HostState::new().with_bootstrap(ctx);
     let mut outer_store = Store::new(&outer_engine, state);
     let s = outer_store.data_mut();
 
     let args = <HostState as BootstrapHost>::args(s);
-    assert_eq!(args, vec!["--policy=strict".to_string(), "--verbose".into()]);
+    assert_eq!(
+        args,
+        vec!["--policy=strict".to_string(), "--verbose".into()]
+    );
 
     let arts = <HostState as BootstrapHost>::list_artifacts(s);
     assert_eq!(arts.len(), 1);
@@ -1338,4 +1539,3 @@ async fn phase14_1_caps_report_granted_has_require() {
         .expect_err("ungranted require must fail");
     assert!(err.contains("policy requires cap"), "unexpected: {err}");
 }
-

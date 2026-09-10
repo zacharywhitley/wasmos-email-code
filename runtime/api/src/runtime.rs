@@ -9,8 +9,8 @@ use crate::context::ExecutionContext;
 use crate::error::{CapabilityError, RuntimeError, RuntimeResult};
 use crate::metadata::RuntimeMetadata;
 use crate::preemption::{
-    cooperative_preemption_unavailable, BoxedPreemptionHandler, PreemptionHandler,
-    PreemptionOutcome,
+    BoxedPreemptionHandler, PreemptionHandler, PreemptionOutcome,
+    cooperative_preemption_unavailable,
 };
 use crate::shared_memory::{SharedMemory, SharedMemoryDescriptor};
 use crate::value::{CoreValue, Value};
@@ -217,11 +217,7 @@ impl Instance {
     ///   traps during execution.
     /// - `RuntimeError::Internal` for other runtime-side failures
     ///   (value-marshalling mismatch, resource-table exhaustion).
-    pub async fn call_export(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> RuntimeResult<Vec<Value>> {
+    pub async fn call_export(&mut self, name: &str, args: &[Value]) -> RuntimeResult<Vec<Value>> {
         self.inner.call_export(name, args).await
     }
 
@@ -368,7 +364,9 @@ impl Instance {
 
 impl std::fmt::Debug for Instance {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Instance").field("name", &self.name()).finish_non_exhaustive()
+        f.debug_struct("Instance")
+            .field("name", &self.name())
+            .finish_non_exhaustive()
     }
 }
 
@@ -414,8 +412,7 @@ pub trait InstanceImpl: Send + 'static {
 
     /// Dynamically call an exported function by name. See
     /// [`Instance::call_export`].
-    async fn call_export(&mut self, name: &str, args: &[Value])
-        -> RuntimeResult<Vec<Value>>;
+    async fn call_export(&mut self, name: &str, args: &[Value]) -> RuntimeResult<Vec<Value>>;
 
     /// ADR-0029 Phase 6.5.e follow-up (2026-09-02) — has this
     /// instance's memory-growth ever been vetoed by the
@@ -448,7 +445,9 @@ pub trait InstanceImpl: Send + 'static {
     /// function reference.
     async fn get_export(&mut self, name: &str) -> RuntimeResult<ExportHandle> {
         Ok(ExportHandle::from_impl(::std::sync::Arc::new(
-            SyntheticExportHandle { name: name.to_string() },
+            SyntheticExportHandle {
+                name: name.to_string(),
+            },
         )))
     }
 
@@ -554,7 +553,9 @@ impl ::std::fmt::Debug for ExportHandle {
 
 impl Clone for ExportHandle {
     fn clone(&self) -> Self {
-        Self { inner: ::std::sync::Arc::clone(&self.inner) }
+        Self {
+            inner: ::std::sync::Arc::clone(&self.inner),
+        }
     }
 }
 
@@ -638,7 +639,9 @@ impl ModuleInstance {
 
 impl std::fmt::Debug for ModuleInstance {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ModuleInstance").field("name", &self.name()).finish_non_exhaustive()
+        f.debug_struct("ModuleInstance")
+            .field("name", &self.name())
+            .finish_non_exhaustive()
     }
 }
 

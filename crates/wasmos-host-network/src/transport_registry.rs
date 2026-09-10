@@ -80,8 +80,9 @@ impl NetworkBackend for TransportRegistryBackend {
         // `block_on` doesn't panic with "cannot start a runtime
         // from within a runtime" — required because the wasmtime
         // v48 sync-bridge dispatches handlers on a live worker.
-        let boxed = tokio::task::block_in_place(|| handle.block_on(self.registry.dial(peer, protocol)))
-            .map_err(map_transport_err)?;
+        let boxed =
+            tokio::task::block_in_place(|| handle.block_on(self.registry.dial(peer, protocol)))
+                .map_err(map_transport_err)?;
         Ok(Box::new(TransportConnection {
             inner: Arc::new(Mutex::new(Some(boxed))),
         }))
@@ -109,8 +110,7 @@ impl NetworkConnection for TransportConnection {
         })?;
         let g = self.inner.lock().unwrap();
         let conn = g.as_ref().ok_or(NetworkError::Closed)?;
-        tokio::task::block_in_place(|| handle.block_on(conn.send(data)))
-            .map_err(map_transport_err)
+        tokio::task::block_in_place(|| handle.block_on(conn.send(data))).map_err(map_transport_err)
     }
 
     fn recv(&mut self) -> Result<Vec<u8>, NetworkError> {
@@ -121,8 +121,7 @@ impl NetworkConnection for TransportConnection {
         })?;
         let g = self.inner.lock().unwrap();
         let conn = g.as_ref().ok_or(NetworkError::Closed)?;
-        tokio::task::block_in_place(|| handle.block_on(conn.recv()))
-            .map_err(map_transport_err)
+        tokio::task::block_in_place(|| handle.block_on(conn.recv())).map_err(map_transport_err)
     }
 
     fn close(&mut self) {
@@ -230,9 +229,7 @@ mod tests {
                     .ok_or(wasmos_transport_trait::NetworkError::Closed)
             })
         }
-        fn close<'a>(
-            &'a self,
-        ) -> Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        fn close<'a>(&'a self) -> Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
             Box::pin(async {})
         }
     }
@@ -249,12 +246,11 @@ mod tests {
         // Run the (sync) backend calls on a blocking thread so
         // `Handle::current()` inside them succeeds — mirrors
         // exactly what the sync-bridge does at runtime.
-        let mut conn = tokio::task::spawn_blocking(move || {
-            backend.connect("mock://peer", "mock.echo/1")
-        })
-        .await
-        .unwrap()
-        .expect("connect");
+        let mut conn =
+            tokio::task::spawn_blocking(move || backend.connect("mock://peer", "mock.echo/1"))
+                .await
+                .unwrap()
+                .expect("connect");
         assert_eq!(dials.load(Ordering::SeqCst), 1);
 
         let recv = tokio::task::spawn_blocking(move || {
@@ -269,10 +265,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn empty_registry_returns_unresolved() {
         let backend = TransportRegistryBackend::new(TransportRegistry::new());
-        let r =
-            tokio::task::spawn_blocking(move || backend.connect("mock://peer", "mock.echo/1"))
-                .await
-                .unwrap();
+        let r = tokio::task::spawn_blocking(move || backend.connect("mock://peer", "mock.echo/1"))
+            .await
+            .unwrap();
         assert!(matches!(r, Err(NetworkError::Unresolved)));
     }
 }

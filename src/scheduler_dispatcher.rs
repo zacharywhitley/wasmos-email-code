@@ -156,19 +156,18 @@ impl ProcedureDispatcher for SqlServiceDispatcher {
                             );
                             return Err(ProcedureError::Unauthorized);
                         };
-                        let capability =
-                            match CapabilityId::new(&def.required_capability) {
-                                Ok(c) => c,
-                                Err(e) => {
-                                    log::info!(
-                                        target: "wasmos.sql.capability_check",
-                                        "dispatch {schema}.{procedure} denied: \
-                                         malformed required_capability {:?}: {e:?}",
-                                        def.required_capability
-                                    );
-                                    return Err(ProcedureError::Unauthorized);
-                                }
-                            };
+                        let capability = match CapabilityId::new(&def.required_capability) {
+                            Ok(c) => c,
+                            Err(e) => {
+                                log::info!(
+                                    target: "wasmos.sql.capability_check",
+                                    "dispatch {schema}.{procedure} denied: \
+                                     malformed required_capability {:?}: {e:?}",
+                                    def.required_capability
+                                );
+                                return Err(ProcedureError::Unauthorized);
+                            }
+                        };
                         let principal = parse_principal_wire(&context.principal);
                         if let Decision::Deny(reason) =
                             authority.check(&principal, &capability, &[])

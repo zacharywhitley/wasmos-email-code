@@ -32,9 +32,8 @@ async fn read_json(resp: axum::response::Response) -> (StatusCode, JsonValue) {
         .await
         .expect("body collect")
         .to_bytes();
-    let parsed: JsonValue = serde_json::from_slice(&body).unwrap_or_else(|e| {
-        panic!("body not JSON ({e}): {}", String::from_utf8_lossy(&body))
-    });
+    let parsed: JsonValue = serde_json::from_slice(&body)
+        .unwrap_or_else(|e| panic!("body not JSON ({e}): {}", String::from_utf8_lossy(&body)));
     (status, parsed)
 }
 
@@ -120,7 +119,9 @@ async fn call_without_authorization_header_returns_401() {
     let (status, body) = read_json(resp).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
     assert_eq!(
-        body.get("error").and_then(|e| e.get("code")).and_then(JsonValue::as_str),
+        body.get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_str),
         Some("unauthenticated"),
         "body: {body}"
     );
@@ -140,7 +141,9 @@ async fn call_with_bearer_garbage_returns_401() {
     let (status, body) = read_json(resp).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
     assert_eq!(
-        body.get("error").and_then(|e| e.get("code")).and_then(JsonValue::as_str),
+        body.get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_str),
         Some("unauthenticated"),
     );
 }
@@ -163,7 +166,9 @@ async fn call_with_unknown_uuid_returns_401() {
     let (status, body) = read_json(resp).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
     assert_eq!(
-        body.get("error").and_then(|e| e.get("code")).and_then(JsonValue::as_str),
+        body.get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_str),
         Some("invalid-token"),
     );
 }
@@ -175,11 +180,7 @@ async fn call_with_unknown_uuid_returns_401() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn call_with_valid_token_and_matching_grant_returns_200() {
     let state = fresh_state().await;
-    let token = mint_grant(
-        &state,
-        "user:test-caller",
-        "wasmos:component-manager/read",
-    );
+    let token = mint_grant(&state, "user:test-caller", "wasmos:component-manager/read");
     let resp = call_procedure(
         State(state),
         Path("wasmos.components.list".into()),
@@ -202,11 +203,7 @@ async fn call_with_valid_token_and_matching_grant_returns_200() {
 async fn call_with_valid_token_but_wrong_capability_returns_403() {
     // Token covers `read` but the target procedure requires `load`.
     let state = fresh_state().await;
-    let token = mint_grant(
-        &state,
-        "user:test-caller",
-        "wasmos:component-manager/read",
-    );
+    let token = mint_grant(&state, "user:test-caller", "wasmos:component-manager/read");
     let resp = call_procedure(
         State(state),
         Path("wasmos.components.load".into()),
@@ -223,7 +220,9 @@ async fn call_with_valid_token_but_wrong_capability_returns_403() {
     let (status, body) = read_json(resp).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "body: {body}");
     assert_eq!(
-        body.get("error").and_then(|e| e.get("code")).and_then(JsonValue::as_str),
+        body.get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_str),
         Some("forbidden"),
     );
     // Message must name both caps so the operator can see the diff
@@ -245,11 +244,7 @@ async fn call_with_valid_token_but_wrong_capability_returns_403() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn revoked_token_returns_401() {
     let state = fresh_state().await;
-    let token = mint_grant(
-        &state,
-        "user:test-caller",
-        "wasmos:component-manager/read",
-    );
+    let token = mint_grant(&state, "user:test-caller", "wasmos:component-manager/read");
     // Sanity: token works before revoke.
     let ok = call_procedure(
         State(state.clone()),
@@ -274,7 +269,9 @@ async fn revoked_token_returns_401() {
     let (status, body) = read_json(resp).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "body: {body}");
     assert_eq!(
-        body.get("error").and_then(|e| e.get("code")).and_then(JsonValue::as_str),
+        body.get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_str),
         Some("invalid-token"),
     );
     // Message must specifically call out "revoked" so an operator

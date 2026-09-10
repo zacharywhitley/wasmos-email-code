@@ -75,9 +75,9 @@ impl<'a> HostCallCtxImpl for HostCallCtxAdapter<'a> {
         // Allocate a fresh ResourceDynamic (owned) and convert to
         // the untyped ResourceAny wasmtime's Val::Resource expects.
         let rd = ResourceDynamic::new_own(rep, discriminant);
-        let ra = rd.try_into_resource_any(&mut self.store).map_err(|e| {
-            RuntimeError::msg(format!("try_into_resource_any: {e}"))
-        })?;
+        let ra = rd
+            .try_into_resource_any(&mut self.store)
+            .map_err(|e| RuntimeError::msg(format!("try_into_resource_any: {e}")))?;
         // Register in the store's handle table so the standard
         // Value::Resource marshal path on return picks it up. The
         // rep is carried inside the ResourceAny (via ResourceDynamic
@@ -86,7 +86,10 @@ impl<'a> HostCallCtxImpl for HostCallCtxAdapter<'a> {
         // discovered on round-trip that handle_ids change per-lift
         // and a handle_id-keyed map can't survive.
         let (store_id, handle_id) = self.store.data_mut().register_resource(ra);
-        Ok(Value::Resource { store_id, handle_id })
+        Ok(Value::Resource {
+            store_id,
+            handle_id,
+        })
     }
 
     /// ADR-0029 Phase 6.5.e Session 5 (2026-09-02) — mirror of
@@ -96,15 +99,15 @@ impl<'a> HostCallCtxImpl for HostCallCtxAdapter<'a> {
     /// through [`AdapterHostState::consumer_state`]. See
     /// `v48/src/host_imports.rs` for the design docstring.
     fn consumer_state(&mut self) -> Option<&mut (dyn std::any::Any + Send)> {
-        self.store
-            .data_mut()
-            .consumer_state
-            .as_deref_mut()
+        self.store.data_mut().consumer_state.as_deref_mut()
     }
 
     fn resource_rep(&mut self, value: &Value) -> RuntimeResult<u32> {
         match value {
-            Value::Resource { store_id, handle_id } => {
+            Value::Resource {
+                store_id,
+                handle_id,
+            } => {
                 // Phase 6.2.b.3 revision — recover rep from the
                 // ResourceAny directly rather than a parallel map.
                 //
@@ -128,12 +131,18 @@ impl<'a> HostCallCtxImpl for HostCallCtxAdapter<'a> {
                          doesn't match this store's {expected_store_id}"
                     )));
                 }
-                let ra = self.store.data().resources.get(handle_id).copied().ok_or_else(|| {
-                    RuntimeError::msg(format!(
-                        "resource_rep: no ResourceAny registered for handle_id={handle_id} \
+                let ra = self
+                    .store
+                    .data()
+                    .resources
+                    .get(handle_id)
+                    .copied()
+                    .ok_or_else(|| {
+                        RuntimeError::msg(format!(
+                            "resource_rep: no ResourceAny registered for handle_id={handle_id} \
                          — either it was consumed (double-take) or never registered"
-                    ))
-                })?;
+                        ))
+                    })?;
                 // Convert to ResourceDynamic to extract the rep.
                 // Consumes the copy but leaves the original in
                 // state.resources for continued round-tripping.
@@ -259,8 +268,7 @@ pub(crate) fn wire_host_imports(
                         let drop_resource_name = drop_resource_name.clone();
                         Box::new(async move {
                             use wasmtime::AsContextMut;
-                            let mut adapter_ctx =
-                                HostCallCtxAdapter::new(store.as_context_mut());
+                            let mut adapter_ctx = HostCallCtxAdapter::new(store.as_context_mut());
                             let mut ctx = HostCallContext::new(&mut adapter_ctx);
                             drop_handler
                                 .on_resource_drop(&mut ctx, &drop_resource_name, rep)
@@ -293,15 +301,11 @@ pub(crate) fn wire_host_imports(
                 // match the versioned key wire_host_imports had
                 // inserted from wasmtime's own component-type import
                 // iteration.
-                host_resource_types.insert(
-                    (iface_name.to_string(), method.to_string()),
-                    discriminant,
-                );
+                host_resource_types
+                    .insert((iface_name.to_string(), method.to_string()), discriminant);
                 if let Some(base) = strip_iface_version(iface_name) {
-                    host_resource_types.insert(
-                        (base.to_string(), method.to_string()),
-                        discriminant,
-                    );
+                    host_resource_types
+                        .insert((base.to_string(), method.to_string()), discriminant);
                 }
                 continue;
             }

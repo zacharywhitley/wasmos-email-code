@@ -9,12 +9,12 @@ use uuid::Uuid;
 
 use crate::store::{ChronosStore, InsertResult};
 use crate::types::{
-    occurrence_id, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, Datetime,
-    DeliveryPolicy, Duration, ExecutionIdentity, ExponentialBackoff, InvocationTarget,
-    JitterPolicy, JobId, JobPolicies, JobSpec, JobState, LocalityPolicy, MisfirePolicy,
-    Occurrence, OccurrenceId, OccurrenceState, OnceSchedule, PageRequest, PlacementFallback,
-    PlacementPolicy, PrincipalKind, PrincipalRef, RetentionPolicy, RetryPolicy, Schedule,
-    SchedulerError, ServiceTarget, TimeoutPolicy,
+    occurrence_id, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, Datetime, DeliveryPolicy,
+    Duration, ExecutionIdentity, ExponentialBackoff, InvocationTarget, JitterPolicy, JobId,
+    JobPolicies, JobSpec, JobState, LocalityPolicy, MisfirePolicy, Occurrence, OccurrenceId,
+    OccurrenceState, OnceSchedule, PageRequest, PlacementFallback, PlacementPolicy, PrincipalKind,
+    PrincipalRef, RetentionPolicy, RetryPolicy, Schedule, SchedulerError, ServiceTarget,
+    TimeoutPolicy,
 };
 
 fn now() -> Datetime {
@@ -120,9 +120,7 @@ fn update_bumps_revision_and_writes_snapshot() {
         .unwrap();
     let mut new = spec("prod", "nightly");
     new.enabled = false;
-    let updated = store
-        .update_job(job.id, 1, new, creator(), now())
-        .unwrap();
+    let updated = store.update_job(job.id, 1, new, creator(), now()).unwrap();
     assert_eq!(updated.revision, 2);
     assert_eq!(updated.state, JobState::Paused);
     assert!(store.get_revision(job.id, 1).unwrap().is_some());
@@ -151,7 +149,12 @@ fn scan_due_returns_only_enabled_with_next_fire_le_horizon() {
         .create_job(spec("prod", "b"), creator(), now())
         .unwrap();
     store
-        .materialize_occurrences(a.id, 1, vec![], Some(Datetime::from_unix_secs(1_800_000_030)))
+        .materialize_occurrences(
+            a.id,
+            1,
+            vec![],
+            Some(Datetime::from_unix_secs(1_800_000_030)),
+        )
         .unwrap();
     let due = store
         .scan_due_jobs(Datetime::from_unix_secs(1_800_000_060), 10)
@@ -226,9 +229,7 @@ fn get_occurrence_and_list_occurrences_read_back_via_index() {
         .unwrap();
     assert_eq!(page.occurrences.len(), 2);
     // Descending scheduled_at.
-    assert!(
-        page.occurrences[0].scheduled_at > page.occurrences[1].scheduled_at
-    );
+    assert!(page.occurrences[0].scheduled_at > page.occurrences[1].scheduled_at);
     assert_eq!(page.page.next_cursor, Some("2".into()));
 }
 
@@ -347,7 +348,9 @@ fn sqlite_scan_ready_executions_filters_correctly() {
     let store = SqliteStore::open_in_memory().unwrap();
     let job_id = Uuid::now_v7();
     let occ_id = Uuid::now_v7();
-    store.create_execution(occ_id, job_id, 1, None, now()).unwrap();
+    store
+        .create_execution(occ_id, job_id, 1, None, now())
+        .unwrap();
     store
         .create_execution(
             occ_id,
@@ -483,10 +486,20 @@ fn sqlite_scan_all_occurrences_returns_all_ordered_by_scheduled_at_desc() {
         coalesced_count: 1,
     };
     store
-        .materialize_occurrences(job_a.id, 1, vec![mk(job_a.id, 100), mk(job_a.id, 300)], None)
+        .materialize_occurrences(
+            job_a.id,
+            1,
+            vec![mk(job_a.id, 100), mk(job_a.id, 300)],
+            None,
+        )
         .unwrap();
     store
-        .materialize_occurrences(job_b.id, 1, vec![mk(job_b.id, 200), mk(job_b.id, 400)], None)
+        .materialize_occurrences(
+            job_b.id,
+            1,
+            vec![mk(job_b.id, 200), mk(job_b.id, 400)],
+            None,
+        )
         .unwrap();
     let all = store.scan_all_occurrences(100).unwrap();
     assert_eq!(all.len(), 4);
@@ -553,10 +566,7 @@ fn sqlite_scan_all_executions_returns_all_ordered_by_started_at_desc_nulls_last(
 // coalesce_occurrence (Queue overflow — Coalesce)
 // ------------------------------------------------------------
 
-fn sqlite_seed_pending_occurrence_with_count(
-    store: &SqliteStore,
-    count: u64,
-) -> OccurrenceId {
+fn sqlite_seed_pending_occurrence_with_count(store: &SqliteStore, count: u64) -> OccurrenceId {
     let job = store
         .create_job(spec("prod", "coalesce"), creator(), now())
         .unwrap();
@@ -619,7 +629,11 @@ fn sqlite_coalesce_occurrence_on_missing_id_returns_not_found() {
 fn sqlite_scan_all_job_revisions_returns_all_ordered_by_effective_at_desc() {
     let store = SqliteStore::open_in_memory().unwrap();
     let job_a = store
-        .create_job(spec("prod", "a"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec("prod", "a"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     store
         .set_job_state(
@@ -631,7 +645,11 @@ fn sqlite_scan_all_job_revisions_returns_all_ordered_by_effective_at_desc() {
         )
         .unwrap();
     let _job_b = store
-        .create_job(spec("prod", "b"), creator(), Datetime::from_unix_secs(1_050))
+        .create_job(
+            spec("prod", "b"),
+            creator(),
+            Datetime::from_unix_secs(1_050),
+        )
         .unwrap();
     let all = store.scan_all_job_revisions(100).unwrap();
     assert_eq!(all.len(), 3);
@@ -643,7 +661,11 @@ fn sqlite_scan_all_job_revisions_returns_all_ordered_by_effective_at_desc() {
 fn sqlite_scan_all_job_revisions_respects_limit() {
     let store = SqliteStore::open_in_memory().unwrap();
     let job_a = store
-        .create_job(spec("prod", "a"), creator(), Datetime::from_unix_secs(1_000))
+        .create_job(
+            spec("prod", "a"),
+            creator(),
+            Datetime::from_unix_secs(1_000),
+        )
         .unwrap();
     store
         .set_job_state(
@@ -655,7 +677,11 @@ fn sqlite_scan_all_job_revisions_respects_limit() {
         )
         .unwrap();
     store
-        .create_job(spec("prod", "b"), creator(), Datetime::from_unix_secs(1_050))
+        .create_job(
+            spec("prod", "b"),
+            creator(),
+            Datetime::from_unix_secs(1_050),
+        )
         .unwrap();
     let limited = store.scan_all_job_revisions(2).unwrap();
     assert_eq!(limited.len(), 2);

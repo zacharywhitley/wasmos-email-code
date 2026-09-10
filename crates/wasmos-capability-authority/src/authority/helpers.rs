@@ -28,11 +28,7 @@ use super::{NETWORK_CONNECT_IDENTITY_KEY, NETWORK_CONNECT_PROTOCOL_KEY};
 /// of each key is honored; a well-formed grant carries one identity
 /// and one protocol.
 #[must_use]
-pub fn network_grant_matches(
-    constraints: &[Constraint],
-    peer: &str,
-    protocol: &str,
-) -> bool {
+pub fn network_grant_matches(constraints: &[Constraint], peer: &str, protocol: &str) -> bool {
     let mut peer_ok = false;
     let mut proto_ok = false;
     for c in constraints {
@@ -78,16 +74,15 @@ pub fn identity_pattern_matches(pattern: &str, identity: &str) -> bool {
     if pat_parts.len() != id_parts.len() {
         return false;
     }
-    pat_parts
-        .iter()
-        .zip(id_parts.iter())
-        .all(|(p, i)| {
+    pat_parts.iter().zip(id_parts.iter()).all(
+        |(p, i)| {
             if *p == "*" {
                 !i.is_empty()
             } else {
                 p == i
             }
-        })
+        },
+    )
 }
 
 /// Construct a [`NullAuditSink`]-backed handle for the default
@@ -144,10 +139,7 @@ pub(super) fn principal_kind_str(kind: &PrincipalKind) -> &'static str {
 /// Typed comparators, subset semantics, wildcard values, and other
 /// richer matchers are Slice-12+ per ADR-0011 §Non-goals.
 #[must_use]
-pub fn constraints_satisfy(
-    request: &[Constraint],
-    grant: &[Constraint],
-) -> bool {
+pub fn constraints_satisfy(request: &[Constraint], grant: &[Constraint]) -> bool {
     request.iter().all(|req_c| {
         grant
             .iter()

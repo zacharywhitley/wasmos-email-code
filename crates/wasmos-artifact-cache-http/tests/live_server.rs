@@ -21,17 +21,10 @@ struct TestServer {
 impl TestServer {
     fn start<F>(handler: F) -> Self
     where
-        F: Fn(&tiny_http::Request) -> Response<std::io::Cursor<Vec<u8>>>
-            + Send
-            + Sync
-            + 'static,
+        F: Fn(&tiny_http::Request) -> Response<std::io::Cursor<Vec<u8>>> + Send + Sync + 'static,
     {
         let server = Arc::new(Server::http("127.0.0.1:0").expect("bind test server"));
-        let port = server
-            .server_addr()
-            .to_ip()
-            .expect("ip addr")
-            .port();
+        let port = server.server_addr().to_ip().expect("ip addr").port();
         let handler = Arc::new(handler);
         let server_thread = Arc::clone(&server);
         let handle = thread::spawn(move || {
@@ -40,7 +33,10 @@ impl TestServer {
                 let _ = request.respond(response);
             }
         });
-        Self { port, _handle: handle }
+        Self {
+            port,
+            _handle: handle,
+        }
     }
 
     fn origin(&self) -> String {
@@ -56,10 +52,9 @@ fn fetch_verified_ok() {
 
     let server = TestServer::start(move |req| {
         assert_eq!(req.url(), expected_path);
-        Response::from_data(content.to_vec())
-            .with_header(
-                Header::from_bytes(&b"Content-Type"[..], &b"application/wasm"[..]).unwrap(),
-            )
+        Response::from_data(content.to_vec()).with_header(
+            Header::from_bytes(&b"Content-Type"[..], &b"application/wasm"[..]).unwrap(),
+        )
     });
 
     let source = HttpSource::new(server.origin());
@@ -72,9 +67,7 @@ fn missing_maps_to_not_found() {
     let server = TestServer::start(|_req| {
         Response::from_string("nope")
             .with_status_code(404)
-            .with_header(
-                Header::from_bytes(&b"Content-Type"[..], &b"text/plain"[..]).unwrap(),
-            )
+            .with_header(Header::from_bytes(&b"Content-Type"[..], &b"text/plain"[..]).unwrap())
     });
 
     let source = HttpSource::new(server.origin());

@@ -24,8 +24,14 @@
 use std::sync::Mutex;
 
 use wasmos_daemon::platform::discover_platform_providers;
-use wasmos_platform_cloudflare::{DO_BINDING_ENV, DO_PROVIDER_ID, KV_BINDING_ENV, KV_PROVIDER_ID, R2_BINDING_ENV, R2_PROVIDER_ID, WORKER_URL_ENV};
-use wasmos_platform_fly::{APP_NAME_ENV, API_TOKEN_ENV, FLY_API_TOKEN_ENV, FLY_APP_NAME_ENV, MACHINES_PROVIDER_ID, VOLUMES_ENV, VOLUME_PROVIDER_ID};
+use wasmos_platform_cloudflare::{
+    DO_BINDING_ENV, DO_PROVIDER_ID, KV_BINDING_ENV, KV_PROVIDER_ID, R2_BINDING_ENV, R2_PROVIDER_ID,
+    WORKER_URL_ENV,
+};
+use wasmos_platform_fly::{
+    API_TOKEN_ENV, APP_NAME_ENV, FLY_API_TOKEN_ENV, FLY_APP_NAME_ENV, MACHINES_PROVIDER_ID,
+    VOLUMES_ENV, VOLUME_PROVIDER_ID,
+};
 
 /// Serialize every env-var-mutating test in this file so cargo's
 /// parallel harness doesn't race them. Same shape as
@@ -40,10 +46,7 @@ struct EnvSnapshot {
 
 impl EnvSnapshot {
     fn capture(vars: &[&'static str]) -> Self {
-        let entries = vars
-            .iter()
-            .map(|v| (*v, std::env::var(v).ok()))
-            .collect();
+        let entries = vars.iter().map(|v| (*v, std::env::var(v).ok())).collect();
         Self { entries }
     }
 }
@@ -174,7 +177,11 @@ fn cloudflare_partial_bindings_produce_partial_rows() {
 
     let rows = discover_platform_providers();
     let ids: Vec<&str> = rows.iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(ids, vec![R2_PROVIDER_ID], "only R2 should emit; got {ids:?}");
+    assert_eq!(
+        ids,
+        vec![R2_PROVIDER_ID],
+        "only R2 should emit; got {ids:?}"
+    );
 }
 
 #[test]
@@ -337,7 +344,11 @@ async fn daemon_boot_registers_platform_providers_into_runtime_registry() {
         rows.len(),
     );
     let count = system.register_providers(rows.clone());
-    assert_eq!(count, rows.len(), "register_providers must return row count");
+    assert_eq!(
+        count,
+        rows.len(),
+        "register_providers must return row count"
+    );
 
     // The runtime registry now holds the CF rows.
     let reg = system.provider_registry();
@@ -362,9 +373,7 @@ async fn daemon_boot_registers_platform_providers_into_runtime_registry() {
         .expect("refresh must succeed");
     let out = system
         .sql()
-        .execute(
-            "SELECT COUNT(*) FROM \"wasmos.providers.discovered\"",
-        )
+        .execute("SELECT COUNT(*) FROM \"wasmos.providers.discovered\"")
         .expect("SELECT COUNT must reach the discovered-providers projection");
     // COUNT(*) returns exactly one row with one S64 column.
     assert_eq!(out.rows.len(), 1);

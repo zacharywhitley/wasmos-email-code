@@ -213,9 +213,8 @@ mod tests {
             "wasmos:component-manager/load",
             None,
         ));
-        let projection = DenialsProjection::new(
-            Arc::clone(&counter) as Arc<dyn DenialSnapshotProvider>,
-        );
+        let projection =
+            DenialsProjection::new(Arc::clone(&counter) as Arc<dyn DenialSnapshotProvider>);
         let out = projection.scan(&scan_denials()).expect("scan");
         assert_eq!(out.rows.len(), 2);
         // Sorted by (kind, tenant, capability, subject_kind).
