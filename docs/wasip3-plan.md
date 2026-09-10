@@ -1,9 +1,16 @@
 # WASI Preview 3 (wasip3) support across the tegmentum ecosystem
 
-**Status (2026-09-08):** Phases 1-3 LANDED. Rust nightly `wasm32-wasip3`
-target is live (rustc 1.100.0-nightly 2026-09-07) and validated end-to-end
-against the wasi-rs `wasi-p3-*-cm` stack. Next actionable work is Phase 7
-(wasmos adapter async wiring) — see the current-status table below.
+**Status (2026-09-10):** Phases 1-7 LANDED (native-host async). Rust
+nightly `wasm32-wasip3` target is live (rustc 1.100.0-nightly 2026-09-07)
+and validated end-to-end against the wasi-rs `wasi-p3-*-cm` stack.
+Phase 6 shipped both the WIT reshape (`browser:fetch-async` /
+`browser:websocket-async` resource shape) AND the JS-side reference
+impls + wire adapters in `@tegmentum/wasmos-host-js`. Phase 7's
+native-host async is complete (adapter-wasmtime → `Func::call_async`;
+`e2e_nested_cm_async` green). Only guest-observable CM async remains
+deferred, blocked on two external upstream gates (wit-bindgen ↔
+wasm-tools kebab-case; wasmtime nested `&mut Store`). See the
+current-status table below.
 
 Plans the addition of WASI 0.3 (aka wasip3, "Preview 3") support to
 the tegmentum wasm ecosystem. wasip3 is the async-native successor
