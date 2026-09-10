@@ -1,0 +1,21 @@
+/// Minimal guest that imports `browser:fetch-async@0.3.0` and
+/// exports a probe function proving the import + resource shape
+/// build cleanly against wit-bindgen 0.60.
+///
+/// Deliberately narrow: `probe` calls `send-open` with a hardcoded
+/// GET request, immediately drops the returned `in-flight` handle,
+/// and returns a sentinel. That's enough to exercise the whole
+/// import surface — resource ctor, resource drop, RequestHead
+/// lower — without needing to hold streams live across a host
+/// await (which would require guest-side async scaffolding
+/// wit-bindgen 0.60 supports but isn't the point of this fixture).
+package guest:demo-fetch-async;
+
+world fetch-async-guest {
+    import browser:fetch-async/fetch-async@0.3.0;
+
+    /// Kick off a request against a hardcoded URL and drop the
+    /// in-flight handle. Returns 42 to signal the export was
+    /// callable end-to-end.
+    export probe: func() -> u32;
+}

@@ -49,6 +49,13 @@ exclude = [
     # isolation shape as adapter-wasm-cm's build recipe. See
     # `runtime/fixtures-p3/src/lib.rs` for the build recipe.
     "runtime/fixtures-p3",
+    # Guest wasm-component demo for browser:fetch-async. Same
+    # bare-cargo pipeline rationale as fixtures-p3 — needs
+    # wit-bindgen 0.60 for the browser-wit `stream<u8>` surface.
+    # Companion to wasmos-host-js's fetch-async-wire.ts wire
+    # adapter; the built .component.wasm proves the JS-side wire
+    # closes the loop against a real cargo-built guest.
+    "examples/guest-demo-fetch-async",
     # Isolated workspace root — the wasmos-chronos-admin-client crate
     # is a native rlib wrapping `wasmtime::component::bindgen!` for
     # ADR-0015 §Rollout S3b. Its own `[workspace]` block plus this

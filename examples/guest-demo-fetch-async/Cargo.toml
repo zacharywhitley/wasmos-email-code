@@ -1,0 +1,19 @@
+[package]
+name = "guest-demo-fetch-async"
+version = "0.1.0"
+edition = "2024"
+description = "Guest wasm-component demo: imports browser:fetch-async@0.3.0 and exports a `probe` function. Companion to `runtime/fixtures-p3/` — same bare-cargo + `wasm-tools component new` pipeline, same wit-bindgen 0.60 (cargo-component 0.21.1's internal wit-bindgen 0.41 doesn't accept the browser:fetch-async surface with `stream<u8>` returns on resource methods). Proves the wire adapter loop closes end-to-end from a real cargo-built guest through wit-js-bindgen `--role implementer` bindings on top of `@tegmentum/wasmos-host-js`'s `makeFetchAsyncWireImpl`."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }
+
+# Excluded from the root workspace so bare `cargo build --target
+# wasm32-unknown-unknown` here doesn't walk up into the parent
+# workspace's native-default members list.
+[workspace]
