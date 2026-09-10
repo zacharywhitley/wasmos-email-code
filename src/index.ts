@@ -25,3 +25,10 @@ export * from './browser-fetch-async.js'
 // `stream<frame>`; sibling of browser-fetch-async, uses the
 // standard `WebSocket` global.
 export * from './browser-websocket-async.js'
+
+// Bridge between JS ReadableStream/WritableStream and the
+// component-model `stream<u8>` handle protocol. Generator-
+// independent — sits beside wit-js-bindgen's per-module scheduler
+// and gives host code a place to convert between JS-native
+// streaming primitives and Scheduler-managed handles.
+export * from './cm-stream-bridge.js'
