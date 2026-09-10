@@ -56,6 +56,10 @@ exclude = [
     # adapter; the built .component.wasm proves the JS-side wire
     # closes the loop against a real cargo-built guest.
     "examples/guest-demo-fetch-async",
+    # Sibling of guest-demo-fetch-async — imports
+    # browser:websocket-async@0.3.0, exports probe: func() -> u32.
+    # Same bare-cargo pipeline rationale.
+    "examples/guest-demo-websocket-async",
     # Isolated workspace root — the wasmos-chronos-admin-client crate
     # is a native rlib wrapping `wasmtime::component::bindgen!` for
     # ADR-0015 §Rollout S3b. Its own `[workspace]` block plus this

@@ -1,0 +1,18 @@
+[package]
+name = "guest-demo-websocket-async"
+version = "0.1.0"
+edition = "2024"
+description = "Guest wasm-component demo: imports browser:websocket-async@0.3.0 and exports a `probe` function. Sibling of guest-demo-fetch-async — same bare-cargo + `wasm-tools component new` pipeline, same wit-bindgen 0.60. Proves the wire adapter loop closes for the second async browser-wit surface."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }
+
+# Excluded from the root workspace so bare `cargo build --target
+# wasm32-unknown-unknown` here doesn't walk up into the parent.
+[workspace]

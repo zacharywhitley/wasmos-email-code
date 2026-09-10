@@ -1,0 +1,19 @@
+/// Minimal guest that imports `browser:websocket-async@0.3.0` and
+/// exports a probe function proving the import + resource shape
+/// build cleanly against wit-bindgen 0.60.
+///
+/// Sibling of `guest-demo-fetch-async` — same shape, same proof
+/// point. `probe` calls `connect` with a hardcoded URL, checks the
+/// tag of the result, and returns 42 (ok) or 0 (err); either
+/// outcome exercises the send-connect wire and the connection
+/// resource drop.
+package guest:demo-websocket-async;
+
+world websocket-async-guest {
+    import browser:websocket-async/websocket-async@0.3.0;
+
+    /// Call `connect` on a hardcoded URL, discard the returned
+    /// connection resource, and return a sentinel indicating which
+    /// arm of the result was observed. Returns 42 on ok, 0 on err.
+    export probe: func() -> u32;
+}

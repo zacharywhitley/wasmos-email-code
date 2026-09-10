@@ -1,0 +1,142 @@
+package browser:websocket-async@0.3.0;
+
+/// WebSocket API via component-model `stream<frame>`, layering on
+/// `browser:web-stream@0.1.0`'s shared framing vocabulary.
+///
+/// Deliberately narrow: `connect` opens a duplex stream pair; the
+/// stream carries `frame` values (text or binary) rather than raw
+/// bytes so callers don't have to reconstruct framing from a
+/// `stream<u8>`. Control frames (ping/pong/close) are handled by
+/// the host and surface as `close-info` on graceful shutdown.
+///
+/// Rationale (wasip3-plan.md §6):
+///   - The browser's WebSocket API is message-framed, not
+///     byte-oriented — a `stream<u8>` would force each consumer to
+///     reimplement Text/Binary discrimination. Using `stream<frame>`
+///     keeps the vocabulary honest.
+///   - Reusing `browser:web-stream@0.1.0::types::frame` means the
+///     same frame type covers future streaming APIs (WebRTC data
+///     channels, EventSource, Server-Sent Events) without each
+///     inventing its own text/binary discriminant.
+///
+/// Interface-shape-only until a JS host implements it (planned in
+/// wasmbrowsers). Coexists with any hypothetical
+/// `browser:websocket@0.1.0` resource-based sibling if one lands.
+
+interface websocket-async {
+    use browser:web-stream/types@0.1.0.{frame};
+
+    /// A WebSocket subprotocol negotiation preference. Ordered by
+    /// caller preference; the host picks the first one the server
+    /// accepts. Empty list = no subprotocol required (server's
+    /// choice or none).
+    type subprotocols = list<string>;
+
+    /// One key/value header pair. Repeated headers are multiple
+    /// entries with the same key. WebSocket handshakes MAY carry
+    /// custom headers (auth tokens, tracing) — the browser's
+    /// standard `WebSocket` constructor doesn't expose this but
+    /// server-shaped hosts (Node ws, Cloudflare Workers) do.
+    record header {
+        name: string,
+        value: string,
+    }
+
+    /// Reason attached to a graceful close. Delivered by both sides
+    /// of the handshake; the host surfaces the server's close-code
+    /// + reason to the caller when the outbound stream is drained.
+    record close-info {
+        /// RFC 6455 close code — 1000 = normal, 1001 = going away, etc.
+        code: u16,
+        /// Human-readable reason (empty when the server omits it).
+        reason: string,
+    }
+
+    /// WebSocket connection failure. Bucketed to match the browser's
+    /// observable error surface — the caller can pick the specific
+    /// arm even when the underlying JS runtime only exposes
+    /// coarse-grained errors via `onerror`.
+    variant connect-error {
+        /// Handshake reached the server but the response wasn't a
+        /// valid Upgrade — HTTP status carried in the u16.
+        handshake-failed(u16),
+        /// DNS resolution failed. String is the queried host name.
+        dns(string),
+        /// TLS handshake or certificate validation failed.
+        tls(string),
+        /// The client's subprotocol list didn't intersect the
+        /// server's. String is the server's chosen subprotocol (may
+        /// be empty when the server offered none).
+        subprotocol-mismatch(string),
+        /// Malformed URL — must be ws:// or wss://.
+        invalid-url,
+        /// The host cannot honour the request (unsupported scheme,
+        /// custom headers on a browser-only host, etc.). String
+        /// names the missing capability.
+        unsupported(string),
+        /// Generic network-level failure. String is host-formatted.
+        network(string),
+    }
+
+    /// A live WebSocket connection. The two frame streams are
+    /// exposed as method returns so they stay outside aggregate
+    /// positions.
+    ///
+    /// - `outbound` — writer for frames going TO the server. The
+    ///   caller writes; the host flushes over the socket. Closing
+    ///   the writer triggers a graceful close with code 1000.
+    /// - `inbound` — reader for frames coming FROM the server.
+    ///   Yields until the server closes; `close-info` is available
+    ///   via `close-info` after the reader is exhausted.
+    ///
+    /// The two streams are independent — either half can close
+    /// first (server closes send-side; client closes receive-side).
+    /// Consumers using `wit_bindgen::spawn_local` on the guest side
+    /// can drive both halves concurrently.
+    resource connection {
+        /// The outbound frame stream — text or binary frames the
+        /// caller writes to send to the server.
+        outbound: func() -> stream<frame>;
+
+        /// The inbound frame stream — text or binary frames the
+        /// server sent. Closes when the server closes the socket
+        /// (graceful or error) — check `close-info` afterwards.
+        inbound: func() -> stream<frame>;
+
+        /// Close the connection with a caller-supplied code + reason.
+        /// If omitted (defaults 1000/""), same as dropping the
+        /// resource — but with the explicit call the caller can
+        /// signal a specific reason to the server.
+        close: func(code: option<u16>, reason: option<string>);
+
+        /// Once `inbound` is drained, this returns the close-info
+        /// the server sent. Before drain it returns `none`.
+        close-info: func() -> option<close-info>;
+    }
+
+    /// Open a WebSocket to `url`. Returns a `connection` resource
+    /// whose method surface exposes the duplex frame streams and
+    /// the completion state.
+    ///
+    /// Streams live on the resource's method surface (not inside a
+    /// tuple return) so wit-js-bindgen 0.0.1 accepts the shape —
+    /// its Phase D "streams inside aggregates" support isn't there
+    /// yet.
+    ///
+    /// Sync-shaped WIT signature (returning a resource rather than
+    /// `async func`) — same wit-bindgen/wasm-tools
+    /// convergence-blocker rationale as
+    /// `wasmos:runtime/component-model.instance.invoke-async` and
+    /// `browser:fetch-async::send-open`. Host-side JSPI can suspend
+    /// inside the impl during the handshake.
+    connect:
+        func(
+            url: string,
+            subprotocols: subprotocols,
+            headers: list<header>,
+        ) -> result<connection, connect-error>;
+}
+
+world websocket-async-host {
+    export websocket-async;
+}

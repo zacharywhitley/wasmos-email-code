@@ -30,6 +30,7 @@
 !tests/e2e-fixtures/*.wat
 !tests/e2e-grants-introspect-wasm/fixtures/*.wasm
 !examples/guest-demo-fetch-async/*.wasm
+!examples/guest-demo-websocket-async/*.wasm
 
 # IDE
 .vscode/

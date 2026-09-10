@@ -1,0 +1,49 @@
+package browser:web-stream@0.1.0;
+
+/// Reusable component-model streaming primitives for browser hosts.
+/// Not exclusive to `browser:fetch-async` — WebSocket, MediaStream,
+/// and any future browser API that surfaces as a bidirectional byte
+/// or record stream should compose over this interface.
+///
+/// Rationale (wasip3-plan.md §6): `stream<u8>` alone covers byte
+/// streams (fetch bodies, WebSocket binary frames), but browser
+/// APIs also carry framed sequences (WebSocket text messages,
+/// MediaStream chunks, EventSource) that deserve typed streaming
+/// entries. Rather than teach each `browser:*` interface its own
+/// stream shape, this package hosts the small set of
+/// stream-carrying value types every browser interface can pull
+/// from — same convention as `wasi:io/streams` before the wasip3
+/// spec absorbed it into canonical stream types.
+///
+/// Interface-shape-only until at least one consumer wires it in.
+/// Adding a consumer here (e.g. `browser:websocket-async`) is a
+/// separate design decision — this package's job is to hold the
+/// vocabulary.
+
+interface types {
+    /// A discrete WebSocket-shaped frame. Text frames carry a UTF-8
+    /// string; binary frames carry raw bytes. Deliberately narrow —
+    /// close-frame semantics are handled at the connection level, not
+    /// at the frame vocabulary level.
+    variant frame {
+        text(string),
+        binary(list<u8>),
+    }
+
+    /// A ReadableStream chunk with backpressure metadata. The `high-
+    /// water-mark-hit` bool signals the reader that the writer's
+    /// buffer is near capacity — flow-control advice, not a hard
+    /// stop.
+    record backpressured-chunk {
+        bytes: list<u8>,
+        high-water-mark-hit: bool,
+    }
+}
+
+world web-stream-scaffold {
+    /// Placeholder world so tooling that scans package worlds sees
+    /// this package's shape. Real consumers (e.g. a future
+    /// `browser:websocket-async`) will define their own worlds that
+    /// import `types` from this package.
+    import types;
+}
