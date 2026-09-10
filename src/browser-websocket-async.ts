@@ -14,17 +14,22 @@
  * `ev.data instanceof ArrayBuffer` on incoming frames + explicit
  * `.send(string | Uint8Array)` on outbound.
  *
- * ## Not wired to a wasm boundary yet
+ * ## WIT surface + wire glue
  *
- * Sibling of `browser-fetch-async.ts`. Wiring this into a running
- * wasm component requires either (a) wit-js-bindgen support for
- * `browser:websocket-async` or (b) hand-written glue bridging the
- * CM `stream<frame>` canonical-ABI intrinsics to the JS ReadableStream
- * / WritableStream here. Neither in this file — this is the
- * algorithm.
+ * The current WIT (browser-wit `dca5f07`) uses `connect(url,
+ * subprotocols, headers) -> result<connection, connect-error>`
+ * where `connection` is a resource whose methods return the frame
+ * streams: `outbound: func() -> stream<frame>` +
+ * `inbound: func() -> stream<frame>`. `wit-js-bindgen` emits
+ * bindings for `--world websocket-async-host` since the reshape.
+ *
+ * A wire adapter mapping the resource shape onto `websocketConnect`
+ * here is the missing piece. Sibling of the fetch-async adapter
+ * sketch in `./browser-fetch-async.ts`.
  *
  * @see /Users/zacharywhitley/git/browser-wit/websocket-async.wit
  * @see /Users/zacharywhitley/git/browser-wit/web-stream.wit
+ * @see ./cm-stream-bridge.ts
  * @see docs/wasip3-plan.md §6 (browser-wit streaming variants)
  */
 

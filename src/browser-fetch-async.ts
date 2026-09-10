@@ -27,16 +27,32 @@
  * abstract the flow-control semantics; a JS-side ReadableStream
  * suffices.
  *
- * ## Not wired to a wasm boundary yet
+ * ## WIT surface + wire glue
  *
- * Actually plumbing this into a running wasm component requires
- * either (a) wit-js-bindgen support for `browser:fetch-async` (a
- * distinct WIT world from what wit-js-bindgen emits today) or (b) a
- * hand-written glue module bridging the `stream<u8>` canonical-ABI
- * intrinsics to the JS ReadableStream / WritableStream here.
- * Neither is in-scope for this file — this is the algorithm.
+ * The current WIT (browser-wit `dca5f07`) uses a `send-open(req:
+ * request-head) -> in-flight` shape where `in-flight` is a resource
+ * exposing `outbound: func() -> stream<u8>`, `inbound: func() ->
+ * stream<u8>`, `head: func() -> option<response-head>`, and
+ * `error: func() -> option<fetch-error>`. `wit-js-bindgen` emits
+ * bindings for `--world fetch-async-host` since the reshape.
+ *
+ * A wire adapter turning the resource surface into calls to
+ * `fetchAsyncSend` here is the missing piece. Sketch:
+ *
+ *   host-side `in-flight` impl:
+ *     - construct with `{ req, resultPromise }` state
+ *     - `outbound()` returns a fresh writable stream; on write we
+ *       push into `req.body`
+ *     - `inbound()` returns the ReadableStream from the resolved
+ *       fetch result
+ *     - `head()` returns the head once resultPromise resolves
+ *     - `error()` returns the error arm when it's ok=false
+ *
+ * The `cm-stream-bridge` module (StreamPump / StreamSink) provides
+ * the JS-side building blocks that adapter would compose.
  *
  * @see /Users/zacharywhitley/git/browser-wit/fetch-async.wit
+ * @see ./cm-stream-bridge.ts
  * @see docs/wasip3-plan.md §6 (browser-wit streaming variants)
  */
 
