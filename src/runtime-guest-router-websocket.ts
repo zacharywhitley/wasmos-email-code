@@ -47,6 +47,26 @@ import {
   type Value,
 } from './tagged-wire-codec.js'
 
+function frameToWireValue(f: { kind: 'text'; text: string } | { kind: 'binary'; data: Uint8Array }): Value {
+  if (f.kind === 'text') {
+    return {
+      kind: 'variant',
+      caseIndex: 0,
+      caseName: 'text',
+      payload: { kind: 'string', val: f.text },
+    }
+  }
+  return {
+    kind: 'variant',
+    caseIndex: 1,
+    caseName: 'binary',
+    payload: {
+      kind: 'list',
+      items: Array.from(f.data).map((b) => ({ kind: 'u8', val: b })),
+    },
+  }
+}
+
 // -----------------------------------------------------------------
 // Router state
 // -----------------------------------------------------------------
@@ -67,21 +87,14 @@ export type WebsocketAsyncMethod =
   | '[resource-drop]connection'
 
 /**
- * Runtime-guest stream primitives — see `runtime-guest-router-fetch.ts`
- * for the same interface's documentation.
- *
- * **Note.** websocket-async's inbound/outbound streams carry `frame`
- * (a text/binary variant), not `u8`. The current
- * `wasmcm_stream_write_host_bytes` export only pushes `U8`
- * `ComponentValue` items, so the router uses `WebsocketStreamContext` here
- * only to allocate the pair — the writer is closed immediately,
- * yielding an empty inbound stream. Real frame pushing needs a new
- * `wasmcm_stream_write_host_frames` (typed-variant push) in wasm-cm.
- * Tracked as the next arc after the fetch inbound wiring.
+ * Runtime-guest stream primitives for the websocket router. Uses
+ * `writeItems` (wasm-cm's `wasmcm_stream_write_host_items` export)
+ * to push wire-encoded `stream<frame>` items — variants with
+ * text/binary payload — onto the writer end.
  */
 export interface WebsocketStreamContext {
   newPair(): { writerHandle: number; readerHandle: number }
-  writeBytes(writerHandle: number, bytes: Uint8Array): void
+  writeItems(writerHandle: number, frameBytes: Uint8Array): void
   closeWriter(writerHandle: number): void
 }
 
@@ -89,9 +102,10 @@ export interface WebsocketAsyncRouterConfig {
   /** See runtime-guest-router-fetch.ts §"funcIdx mapping" for how to discover. */
   funcIdxMap: Record<number, WebsocketAsyncMethod>
   /**
-   * Optional bridge to runtime-guest streams. Allocates the pair for
-   * inbound(); frame-typed writes not yet supported (see interface
-   * doc for the limitation).
+   * Optional bridge to runtime-guest streams. When present,
+   * `[method]connection.inbound` allocates a real stream<frame> pair
+   * and pipes the underlying WebsocketConnection's inbound frame
+   * stream onto the writer.
    */
   streams?: WebsocketStreamContext
 }
@@ -176,6 +190,7 @@ export function makeWebsocketAsyncTaggedWireRouter(
   let nextHandle = 1
   const map = config.funcIdxMap
   const streams = config.streams
+  const pumps: Promise<void>[] = []
 
   const router = ((funcIdx: number, args: Uint8Array): Uint8Array => {
     const method = map[funcIdx]
@@ -235,12 +250,42 @@ export function makeWebsocketAsyncTaggedWireRouter(
       }
       case '[method]connection.inbound': {
         if (!streams) return encodeFrame([{ kind: 'stream', handle: 0 }])
-        // Allocate a pair, close the writer immediately — the guest
-        // sees an empty inbound stream. Real frame-typed pushes need
-        // an additional wasm-cm export beyond what's currently
-        // available. See WebsocketStreamContext docs for the tracked follow-up.
+        const values = decodeFrame(args)
+        const h = extractHandleArg(values)
+        const state = conns.get(h)
         const { writerHandle, readerHandle } = streams.newPair()
-        streams.closeWriter(writerHandle)
+        // Pump WebsocketConnection.inbound (ReadableStream<Frame>)
+        // onto the writer via `writeItems` (typed variants).
+        const pump = (async () => {
+          if (!state) {
+            streams.closeWriter(writerHandle)
+            return
+          }
+          const res = await state.promise
+          if (!res.ok) {
+            streams.closeWriter(writerHandle)
+            return
+          }
+          const reader = res.inbound.getReader()
+          try {
+            for (;;) {
+              const { done, value } = await reader.read()
+              if (done) break
+              if (!value) continue
+              const frameWire =
+                value.kind === 'text'
+                  ? frameToWireValue({ kind: 'text', text: value.text })
+                  : frameToWireValue({ kind: 'binary', data: value.data })
+              streams.writeItems(writerHandle, encodeFrame([frameWire]))
+            }
+          } catch {
+            // Ignore — closing the writer signals end-of-stream.
+          } finally {
+            reader.releaseLock()
+            streams.closeWriter(writerHandle)
+          }
+        })()
+        pumps.push(pump)
         return encodeFrame([{ kind: 'stream', handle: readerHandle }])
       }
       case '[method]connection.outbound': {
@@ -267,6 +312,7 @@ export function makeWebsocketAsyncTaggedWireRouter(
 
   router.awaitAll = async () => {
     await Promise.all([...conns.values()].map((s) => s.promise.catch(() => undefined)))
+    await Promise.all(pumps.map((p) => p.catch(() => undefined)))
   }
   router.liveHandles = () => conns.size
 

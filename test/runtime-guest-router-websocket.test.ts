@@ -21,6 +21,7 @@ interface StubWS {
   send(_: string | ArrayBuffer | Uint8Array): void
   close(code?: number, reason?: string): void
   simulateOpen(): void
+  simulateMessage(data: unknown): void
   simulateClose(code: number, reason: string): void
 }
 
@@ -56,6 +57,9 @@ function stubWebSocket(opts: { autoOpen?: boolean } = {}): {
     simulateOpen(): void {
       this.readyState = OPEN
       if (this.onopen) this.onopen()
+    }
+    simulateMessage(data: unknown): void {
+      if (this.onmessage) this.onmessage({ data })
     }
     simulateClose(code: number, reason: string): void {
       this.readyState = CLOSED
@@ -180,20 +184,34 @@ describe('makeWebsocketAsyncTaggedWireRouter — funcIdx 3/4 (streams)', () => {
     const frame = router(3, ownHandleFrame(1))
     expect(decodeFrame(frame)[0]).toEqual({ kind: 'stream', handle: 0 })
   })
-  test('inbound with streamContext allocates a pair (writer immediately closed)', () => {
+  test('inbound with streamContext allocates a pair + pumps frames', async () => {
+    const stub = stubWebSocket({ autoOpen: true })
+    ;(globalThis as { WebSocket?: unknown }).WebSocket = stub.Ctor
+    const written: Uint8Array[] = []
     let closed: number | undefined
     const streams = {
       newPair: () => ({ writerHandle: 7, readerHandle: 6 }),
-      writeBytes: () => {},
+      writeItems: (_h: number, bytes: Uint8Array) => {
+        written.push(new Uint8Array(bytes))
+      },
       closeWriter: (h: number) => {
         closed = h
       },
     }
     const router = makeWebsocketAsyncTaggedWireRouter({ funcIdxMap: FULL_MAP, streams })
+    // connect first — allocate a connection handle.
+    router(0, connectArgsFrame('wss://example.test/'))
+    // Simulate the server sending one text frame and closing.
+    // Give the connection microtask a beat to open.
+    await new Promise((r) => queueMicrotask(() => r(undefined)))
+    const ws = stub.last()!
+    ws.simulateMessage('hi')
+    ws.simulateClose(1000, 'bye')
+    // inbound: kicks off the pump.
     const frame = router(3, ownHandleFrame(1))
     expect(decodeFrame(frame)[0]).toEqual({ kind: 'stream', handle: 6 })
-    // Writer end must be closed immediately — frame-typed pushes
-    // aren't supported yet, so the guest sees an empty stream.
+    await router.awaitAll()
+    expect(written.length).toBeGreaterThanOrEqual(1)
     expect(closed).toBe(7)
   })
   test('outbound returns TAG_STREAM(0) (stub)', () => {
