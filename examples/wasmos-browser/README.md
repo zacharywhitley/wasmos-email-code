@@ -350,7 +350,14 @@ const b = await bootRuntimeGuest(bytes, { jspi: 'auto', transport })
   `makeFetchAsyncWireImpl` / `makeWebsocketAsyncWireImpl`. Compose them
   into the wit-js-bindgen impl bag alongside this scaffold's
   runtime-guest imports. See wasmos-host-js's README §Usage for the
-  end-to-end wiring example.
+  end-to-end wiring example. Reference vitest suites in that repo
+  (`test/fetch-async-runtime-guest-instantiate.test.ts` /
+  `test/websocket-async-runtime-guest-instantiate.test.ts`) drive real
+  cargo-built guest components (from wasmos's
+  `examples/guest-demo-fetch-async` / `guest-demo-websocket-async`)
+  through this scaffold's tagged-wire path — `bootRuntimeGuest` →
+  `parseComponent` → `registerHostProvider` → `registerRouter` →
+  `instantiateWithImports` → `callExport("probe")` returns cleanly.
 - **No jco transpilation.** By design. The runtime-guest is the
   portable executor; jco is not on this path.
 - **No Node fallback.** The `bootRuntimeGuestFromUrl` entry point
