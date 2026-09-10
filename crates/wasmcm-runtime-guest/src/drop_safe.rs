@@ -65,9 +65,8 @@ pub fn drop_component_value_vec(mut v: Vec<ComponentValue>) {
         // pair that matches the original allocation done by the Vec
         // (via `Global::allocate`, which uses the same global
         // allocator). No aliasing because we just consumed `v`.
-        let layout = unsafe {
-            core::alloc::Layout::from_size_align_unchecked(cv_size * cap, cv_align)
-        };
+        let layout =
+            unsafe { core::alloc::Layout::from_size_align_unchecked(cv_size * cap, cv_align) };
         unsafe { alloc::alloc::dealloc(ptr, layout) };
     }
 }

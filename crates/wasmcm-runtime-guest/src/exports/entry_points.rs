@@ -1079,11 +1079,7 @@ pub extern "C" fn wasmcm_call_export_v2(
                 // SAFETY: caller warrants arg_frame_ptr..+arg_frame_len
                 // is a valid readable range; `off + 8 <= cap <= arg_frame_len`.
                 let word = core::ptr::read_unaligned(base.add(off).cast::<u64>());
-                crate::diag::record(
-                    crate::diag::op::CALL_EXPORT_ARG_BYTE,
-                    off as u64,
-                    word,
-                );
+                crate::diag::record(crate::diag::op::CALL_EXPORT_ARG_BYTE, off as u64, word);
             }
         }
     }
