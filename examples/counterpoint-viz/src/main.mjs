@@ -126,12 +126,25 @@ function main() {
 
     const fixtureSel = document.getElementById("fixture-select");
     if (fixtureSel) {
-        fixtureSel.addEventListener("change", (e) => {
+        fixtureSel.addEventListener("change", async (e) => {
             const key = e.target.value;
             const spec = FIXTURES[key];
-            if (!spec) return;
-            const t = spec.build();
-            installTrace(t, { sourceLabel: `in-page:${spec.label}` });
+            if (spec) {
+                const t = spec.build();
+                installTrace(t, { sourceLabel: `in-page:${spec.label}` });
+                return;
+            }
+            // Unknown key → try loading from public/traces/<key>.json.
+            try {
+                const t = await loadTraceFromUrl(`/traces/${key}.json`);
+                installTrace(t, { sourceLabel: `url:/traces/${key}.json` });
+            } catch (err) {
+                console.error("[cpviz] fixture load failed:", err);
+                badges.setRun(
+                    `load-failed: ${err.message || err}`,
+                    fixture.vertexCount,
+                );
+            }
         });
     }
 
