@@ -19,3 +19,9 @@ export type { WasmosHostHttpRequest, WasmosHostHttpResponse } from './http-types
 // `ReadableStream<Uint8Array>` on both directions. Standalone
 // module, no wire dependency on the http-* SAB transports.
 export * from './browser-fetch-async.js'
+
+// Reference implementation of `browser:websocket-async@0.3.0`
+// (browser-wit/websocket-async.wit) — WebSocket over
+// `stream<frame>`; sibling of browser-fetch-async, uses the
+// standard `WebSocket` global.
+export * from './browser-websocket-async.js'
