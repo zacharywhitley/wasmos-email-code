@@ -20,13 +20,17 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
-# Composition engine — the plan.wit `import-binding` docs name
-# "the composer's wac-graph wiring loop" as the intended
-# integration point. Consumed as a library only; the `wac`
-# CLI is never invoked. Companion `wac-types` supplies
-# `Package::from_bytes`.
+# Composition engine — currently `wac-graph` is the mechanical
+# composer, but the `native` module is a wasm-encoder-based
+# replacement being built in slices (see src/native.rs). Once
+# `native` reaches parity + handles the resource-identity case
+# wac-graph can't, `wac-graph` + `wac-types` are dropped.
 wac-graph = "0.10"
 wac-types = "0.10"
+# Native composer substrate — used by `native` module to build
+# composed components without wac-graph.
+wasm-encoder = "0.247"
+wasmparser = { workspace = true }
 
 [dev-dependencies]
 # Round-trip: parse component-model wat text into toy

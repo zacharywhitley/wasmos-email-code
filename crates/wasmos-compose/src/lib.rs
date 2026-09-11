@@ -58,11 +58,13 @@
 pub mod compose;
 pub mod emit_key;
 pub mod error;
+pub mod native;
 pub mod plan;
 
 pub use compose::{compose, BlobProvider, CompositionResult};
 pub use emit_key::derive_emit_key;
 pub use error::{Error, ErrorCode};
+pub use native::{compose_native, NativeCompositionOptions, PackageTypes};
 pub use plan::{
     Capability, CapabilityLevel, ComponentId, ComponentSpec, DeterminismMode, Digest,
     ExplicitExport, ImportBinding, LinkageMode, PlanV1, Policy, ResourceLimits, SecretBinding,
