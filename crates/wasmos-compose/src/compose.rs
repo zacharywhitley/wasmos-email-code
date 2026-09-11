@@ -304,7 +304,21 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
 
     let bytes = graph
         .encode(EncodeOptions::default())
-        .map_err(|e| Error::new(ErrorCode::EmitLinkError, format!("wac-graph encode: {e}")))?;
+        .map_err(|e| {
+            // wac-graph's EncodeError::ValidationFailure wraps a
+            // wasmparser::BinaryReaderError as `#[source]`; the
+            // top-level Display just says "encoding produced a
+            // component that failed validation" without pointing
+            // at WHICH import/export/type failed. Walk the source
+            // chain so the operator sees the underlying diagnostic.
+            let mut msg = format!("wac-graph encode: {e}");
+            let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
+            while let Some(s) = src {
+                msg.push_str(&format!(" — {s}"));
+                src = s.source();
+            }
+            Error::new(ErrorCode::EmitLinkError, msg)
+        })?;
 
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
