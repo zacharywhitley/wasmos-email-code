@@ -274,6 +274,77 @@ pub fn compose_native(
         return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
     }
 
+    // 3b.2 Outer-import synthesis check. wac-graph handles the case
+    // where a participating component has outer imports that no
+    // binding satisfies: it lifts each such import to the composed
+    // component's outer world (reencoding its type from the sub-
+    // component's own bytes) and forwards it as an instantiation
+    // arg. Native's slice-2b covers that migration but the full
+    // reencode-and-forward path isn't wired to `compose_native`
+    // yet — the ReencodeComponent scaffolding is exercised only by
+    // slice-2b unit tests (`slice2b_reencode_*`).
+    //
+    // Emitting a sub-component instantiation with fewer args than
+    // it has imports produces a component that fails wasmparser
+    // validation ("missing import named ...") — the ORT-composed
+    // .wasm regression documented in monai-wasm's
+    // docs/wasmos-compose-ort-regression.md. Detect the case and
+    // surface a slice-2b marker; `compose()`'s `native_can_fallback`
+    // gate then routes to wac-graph, which handles this fully.
+    let mut unsatisfied: Vec<(String, String)> = Vec::new();
+    {
+        // The set of (consumer, import_name) pairs that bindings
+        // cover. Consumer defaults to plan.root.
+        let mut covered: HashSet<(String, String)> = HashSet::new();
+        for b in &plan.bindings {
+            let consumer = b
+                .consumer_id
+                .as_deref()
+                .unwrap_or(root_id)
+                .to_string();
+            let name = b.rename.as_deref().unwrap_or(&b.import_name).to_string();
+            covered.insert((consumer, name));
+        }
+        // Deterministic iteration order: plan.components declaration
+        // order — matches how compose_native embeds subcomponents.
+        for spec in &plan.components {
+            if !needed.contains(&spec.id) {
+                continue;
+            }
+            let Some(kinds) = package_kinds.get(&spec.id) else {
+                continue;
+            };
+            let mut names: Vec<&String> = kinds.imports.keys().collect();
+            names.sort();
+            for import_name in names {
+                if covered.contains(&(spec.id.clone(), import_name.clone())) {
+                    continue;
+                }
+                unsatisfied.push((spec.id.clone(), import_name.clone()));
+            }
+        }
+    }
+    if !unsatisfied.is_empty() {
+        let mut msg = String::from(
+            "native composer defers to wac-graph for outer-import \
+             synthesis (slice 2b — reencoding sub-component import \
+             types onto the composed outer world is not yet ported \
+             to compose_native). Unsatisfied imports (component, \
+             import_name):",
+        );
+        for (c, n) in unsatisfied.iter().take(6) {
+            let _ = write!(&mut msg, "\n  * {c:?} imports {n:?}");
+        }
+        if unsatisfied.len() > 6 {
+            let _ = write!(
+                &mut msg,
+                "\n  * ... {} more",
+                unsatisfied.len() - 6,
+            );
+        }
+        return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
+    }
+
     // 3c. Build instantiation args per consumer.
     //     For each binding, alias provider.export[export_name] and
     //     stage it under the consumer's import_name (or `rename`

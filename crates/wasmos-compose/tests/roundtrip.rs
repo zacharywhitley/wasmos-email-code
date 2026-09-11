@@ -122,6 +122,73 @@ fn compose_two_components_produces_a_valid_component() {
     assert_eq!(result.emit_key, result2.emit_key);
 }
 
+/// Regression guard for the ORT-composed .wasm bug: when a
+/// participating component's outer imports are NOT all covered by
+/// plan bindings, `compose_native`'s slice-2 path emitted an
+/// instantiation with the args it DID know about and silently
+/// dropped the rest, producing a component that failed wasmparser
+/// validation with `missing import named ...`. `compose()` now
+/// detects that case and defers to wac-graph (the migration seam),
+/// which lifts each unsatisfied import onto the composed outer
+/// world and forwards it as an instantiation arg.
+///
+/// Test shape: a consumer with an outer import that NO binding
+/// covers. Expected: compose succeeds AND the output validates
+/// under wasmparser (a slice-2 output would fail this).
+#[test]
+fn unsatisfied_outer_imports_lift_to_the_composed_world() {
+    let consumer_src = r#"
+(component
+  (import "outer:iface/thing@0.1.0" (instance $t))
+)
+"#;
+    let consumer_bytes =
+        wat::parse_str(consumer_src).expect("valid consumer wat");
+    let consumer_digest = sha256(&consumer_bytes);
+
+    let plan = PlanV1 {
+        version: "1".into(),
+        root: "consumer".into(),
+        components: vec![ComponentSpec {
+            id: "consumer".into(),
+            digest: consumer_digest.clone(),
+            source: None,
+        }],
+        bindings: vec![],
+        secrets: vec![],
+        policy: Policy {
+            determinism: DeterminismMode::Strict,
+            capabilities: vec![],
+            tenant: None,
+            limits: ResourceLimits::default(),
+        },
+        linkage: LinkageMode::Static,
+        explicit_exports: vec![],
+    };
+
+    let mut blobs: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+    blobs.insert(consumer_digest, consumer_bytes);
+
+    let result = compose(&plan, &blobs).expect(
+        "compose must succeed when a participating component has \
+         an outer import no binding covers (the ORT-composed .wasm \
+         regression exposed the earlier failure mode)",
+    );
+    assert!(
+        wasmparser::Parser::is_component(&result.bytes),
+        "compose output must be a component"
+    );
+    // Full validation catches the specific bug: an instantiation
+    // with missing args.
+    wasmparser::Validator::new()
+        .validate_all(&result.bytes)
+        .expect(
+            "composed component must pass full wasmparser validation \
+             — the ORT regression surfaced here as 'missing import \
+             named ...' before the outer-import lift landed",
+        );
+}
+
 /// Plans that name a component nobody references still succeed —
 /// wac-graph drops unused packages at encode time. Regression
 /// guard: this crate did NOT reject unreferenced components at
