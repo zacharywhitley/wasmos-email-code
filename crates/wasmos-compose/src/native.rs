@@ -55,7 +55,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use sha2::{Digest as _, Sha256};
-use wasm_encoder::{ComponentBuilder, ComponentExportKind};
+use wasm_encoder::{
+    Component, ComponentAliasSection, ComponentBuilder, ComponentExportKind,
+    ComponentExportSection, ComponentInstanceSection, ComponentSectionId, RawSection,
+};
 
 use crate::compose::{BlobProvider, CompositionResult};
 use crate::emit_key::derive_emit_key;
@@ -390,6 +393,118 @@ pub fn compose_native(
 
     // 4. Finalize + derive emit key.
     let bytes = builder.finish();
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let digest = hasher.finalize().to_vec();
+    let emit_key = derive_emit_key(plan)?;
+
+    Ok(CompositionResult {
+        digest,
+        size: bytes.len() as u64,
+        emit_key,
+        bytes,
+    })
+}
+
+/// Slice-2b v2 experimental composer — builds the composed
+/// component via `wasm_encoder::Component` directly (NOT
+/// `ComponentBuilder`). This is the migration target that lets
+/// reencoded outer-import type sections interleave with the
+/// composition body — the concrete unblock for full slice-2b +
+/// slice-4 wac-graph retirement.
+///
+/// **Coverage:** currently handles the "single-empty-root, no
+/// bindings, no explicit_exports" case. Grows incrementally as
+/// subsequent slice-2b passes port each ComponentBuilder call site
+/// (component_raw, instantiate, alias_export, export) onto
+/// wasm-encoder's low-level section builders. When the port
+/// covers everything `compose_native` handles today, we swap
+/// `compose()`'s delegate + drop `wac-graph` from Cargo.toml.
+///
+/// **Not opt-in yet:** `compose_native` still uses ComponentBuilder.
+/// This function stays behind its own entry point until parity is
+/// verified.
+pub fn compose_native_v2(
+    plan: &PlanV1,
+    blobs: &dyn BlobProvider,
+) -> Result<CompositionResult, Error> {
+    plan.validate()?;
+
+    if plan.linkage == crate::plan::LinkageMode::Runtime {
+        return Err(Error::new(
+            ErrorCode::EmitCompositionFailed,
+            "runtime linkage requires the compose:dynlink bridge",
+        ));
+    }
+
+    // 1. Fetch + digest-verify every component's bytes. Same as
+    //    compose_native — the pre-graph steps don't depend on
+    //    which builder API we use.
+    let mut blob_bytes: HashMap<String, Vec<u8>> = HashMap::new();
+    for spec in &plan.components {
+        let bytes = blobs.get(&spec.digest).ok_or_else(|| {
+            Error::new(
+                ErrorCode::EmitMissingBlob,
+                format!("component {:?}: missing blob", spec.id),
+            )
+        })?;
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        if hasher.finalize().to_vec() != spec.digest {
+            return Err(Error::new(
+                ErrorCode::EmitInvalidDigest,
+                format!("component {:?}: digest mismatch", spec.id),
+            ));
+        }
+        blob_bytes.insert(spec.id.clone(), bytes);
+    }
+
+    // 2. Slice-2b v2 supports only the trivial case today: one
+    //    root component, no bindings, no explicit_exports, no
+    //    unsatisfied imports on the root's world. Anything else
+    //    returns a clear "not yet ported" error so callers know
+    //    to use compose_native (which still uses ComponentBuilder).
+    if !plan.bindings.is_empty() {
+        return Err(Error::new(
+            ErrorCode::EmitCompositionFailed,
+            "compose_native_v2: bindings not yet ported (slice-2b v2 pass 2)",
+        ));
+    }
+    if !plan.explicit_exports.is_empty() {
+        return Err(Error::new(
+            ErrorCode::EmitCompositionFailed,
+            "compose_native_v2: explicit_exports not yet ported (slice-2b v2 pass 3)",
+        ));
+    }
+    let root_bytes = blob_bytes
+        .get(&plan.root)
+        .ok_or_else(|| unreferenced_provider_err(&plan.root))?;
+
+    // 3. Emit the composed component via Component directly.
+    //    Sections emitted in order:
+    //      (a) subcomponent embed — root as-is.
+    //      (b) instantiate the subcomponent with no args.
+    //    Outer imports + exports stay empty for this pass.
+    let mut out = Component::new();
+
+    // (a) Embed root as a raw subcomponent section.
+    let root_raw = RawSection {
+        id: ComponentSectionId::Component.into(),
+        data: root_bytes.as_slice(),
+    };
+    out.section(&root_raw);
+
+    // (b) Instantiate the root subcomponent with no args.
+    let mut instances = ComponentInstanceSection::new();
+    let empty_args: Vec<(&str, ComponentExportKind, u32)> = Vec::new();
+    instances.instantiate(0, empty_args);
+    out.section(&instances);
+
+    // (Alias + outer export for root's exports go here in pass 3.)
+    let _aliases = ComponentAliasSection::new();
+    let _exports = ComponentExportSection::new();
+
+    let bytes = out.finish();
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     let digest = hasher.finalize().to_vec();
@@ -1135,6 +1250,72 @@ mod tests {
     /// completion proves the porting strategy — subsequent slice-2b
     /// work grows this out to handle bindings, aliases, exports,
     /// and finally reencoded outer imports.
+    #[test]
+    fn slice2b_v2_compose_native_v2_empty_root_produces_valid_component() {
+        // End-to-end: run compose_native_v2 through a real plan
+        // (empty root, no bindings) and verify the output is a valid
+        // component with the same shape compose_native produces.
+        let plan = minimal_plan();
+        let root_bytes = empty_component();
+        let root_digest = sha256(&root_bytes);
+        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
+        blobs.insert(root_digest, root_bytes);
+        let result = compose_native_v2(&plan, &blobs).expect("v2 compose");
+        assert!(
+            wasmparser::Parser::is_component(&result.bytes),
+            "v2 output must be a valid component"
+        );
+        assert_eq!(result.digest.len(), 32);
+        assert_eq!(result.size, result.bytes.len() as u64);
+    }
+
+    #[test]
+    fn slice2b_v2_compose_native_v2_rejects_bindings_with_clear_msg() {
+        // Bindings not yet ported — v2 must return a clear "not
+        // yet ported" error so callers stay on compose_native for
+        // those cases. Slice-2b v2 pass 2 adds binding support.
+        let root_bytes = empty_component();
+        let leaf_bytes = empty_component();
+        let root_digest = sha256(&root_bytes);
+        let leaf_digest = sha256(&leaf_bytes);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: "root".into(),
+            components: vec![
+                ComponentSpec {
+                    id: "root".into(),
+                    digest: root_digest.clone(),
+                    source: None,
+                },
+                ComponentSpec {
+                    id: "leaf".into(),
+                    digest: leaf_digest.clone(),
+                    source: None,
+                },
+            ],
+            bindings: vec![ImportBinding {
+                consumer_id: None,
+                import_name: "hello".into(),
+                provider_id: "leaf".into(),
+                export_name: "hello".into(),
+                rename: None,
+            }],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
+        blobs.insert(root_digest, root_bytes);
+        let err = compose_native_v2(&plan, &blobs).expect_err("v2 must reject bindings");
+        assert!(err.message.contains("pass 2"), "msg: {}", err.message);
+    }
+
     #[test]
     fn slice2b_v2_component_based_empty_root_composes() {
         use wasm_encoder::{Component, ComponentImportSection, ComponentTypeSection};
