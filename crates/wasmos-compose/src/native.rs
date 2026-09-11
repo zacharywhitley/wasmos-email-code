@@ -57,7 +57,7 @@ use std::fmt::Write as _;
 use sha2::{Digest as _, Sha256};
 use wasm_encoder::{
     Alias, Component, ComponentAliasSection, ComponentBuilder, ComponentExportKind,
-    ComponentInstanceSection, ComponentSectionId, RawSection,
+    ComponentExportSection, ComponentInstanceSection, ComponentSectionId, RawSection,
 };
 
 use crate::compose::{BlobProvider, CompositionResult};
@@ -459,23 +459,19 @@ pub fn compose_native_v2(
         blob_bytes.insert(spec.id.clone(), bytes);
     }
 
-    // 2. Slice-2b v2 pass 2: bindings + aliases now supported.
-    //    Remaining unsupported cases still return clear "pass N"
-    //    markers so callers stay on compose_native.
-    if !plan.explicit_exports.is_empty() {
-        return Err(Error::new(
-            ErrorCode::EmitCompositionFailed,
-            "compose_native_v2: explicit_exports not yet ported (slice-2b v2 pass 3)",
-        ));
-    }
-
-    // 3. Determine participating components — same as compose_native.
+    // 2. Determine participating components — same as compose_native.
+    //    Slice-2b v2 pass 3: explicit_exports source_instances also
+    //    participate (they need a subcomponent embed + instantiation
+    //    so their exports can be aliased at the outer world).
     let root_id = plan.root.as_str();
     let mut needed: HashSet<String> = HashSet::new();
     needed.insert(root_id.to_string());
     for b in &plan.bindings {
         needed.insert(b.consumer_id.as_deref().unwrap_or(root_id).to_string());
         needed.insert(b.provider_id.clone());
+    }
+    for e in &plan.explicit_exports {
+        needed.insert(e.source_instance.clone());
     }
 
     // 4. Read each participating component's kinds so bindings can
@@ -656,6 +652,61 @@ pub fn compose_native_v2(
         out.section(&instances);
         instance_indexes.insert(id.clone(), next_instance_idx);
         next_instance_idx += 1;
+    }
+
+    // 6e. Slice-2b v2 pass 3 — explicit_exports. For each declared
+    //     export, alias the source instance's export, then emit a
+    //     top-level ComponentExportSection referencing the alias.
+    //     Instance-kind only in the current pass (matches pass-2
+    //     binding-alias policy); other kinds surface a clear
+    //     "pass 3b" marker.
+    for exp in &plan.explicit_exports {
+        let inst = *instance_indexes.get(&exp.source_instance).ok_or_else(|| {
+            Error::new(
+                ErrorCode::EmitCompositionFailed,
+                format!(
+                    "explicit-export {:?}: source instance {:?} not instantiated",
+                    exp.interface_name, exp.source_instance,
+                ),
+            )
+        })?;
+        let source_kinds = package_kinds
+            .get(&exp.source_instance)
+            .ok_or_else(|| unreferenced_provider_err(&exp.source_instance))?;
+        let kind = source_kinds.exports.get(&exp.interface_name).copied().ok_or_else(|| {
+            Error::new(
+                ErrorCode::EmitCompositionFailed,
+                format!(
+                    "explicit-export {:?}: source {:?} does not export {:?}",
+                    exp.interface_name, exp.source_instance, exp.interface_name,
+                ),
+            )
+        })?;
+        let alias_idx = match kind {
+            ComponentExportKind::Instance => {
+                let mut aliases = ComponentAliasSection::new();
+                aliases.alias(Alias::InstanceExport {
+                    instance: inst,
+                    kind,
+                    name: &exp.interface_name,
+                });
+                out.section(&aliases);
+                let idx = next_instance_idx;
+                next_instance_idx += 1;
+                idx
+            }
+            _ => {
+                return Err(Error::new(
+                    ErrorCode::EmitCompositionFailed,
+                    format!(
+                        "compose_native_v2: explicit-export alias kind {kind:?} not yet ported (pass 3b)"
+                    ),
+                ));
+            }
+        };
+        let mut exports = ComponentExportSection::new();
+        exports.export(&exp.interface_name, kind, alias_idx, None);
+        out.section(&exports);
     }
 
     let bytes = out.finish();
@@ -1424,10 +1475,12 @@ mod tests {
     }
 
     #[test]
-    fn slice2b_v2_compose_native_v2_rejects_explicit_exports_with_pass3_msg() {
-        // explicit_exports not yet ported — v2 pass 2 supports
-        // bindings but not explicit_exports. Locks in the "pass 3"
-        // contract for the next slice-2b v2 iteration.
+    fn slice2b_v2_compose_native_v2_explicit_export_missing_interface_reports_lookup_error() {
+        // Pass-3 semantics: explicit_exports now runs a lookup on
+        // the source instance's exports. An empty component has no
+        // exports, so requesting one MUST fail with a "does not
+        // export" error — proving the pass-3 code path is
+        // executed (the previous pass-3 rejection banner is gone).
         let root_bytes = empty_component();
         let root_digest = sha256(&root_bytes);
         let plan = PlanV1 {
@@ -1454,8 +1507,55 @@ mod tests {
         };
         let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
         blobs.insert(root_digest, root_bytes);
-        let err = compose_native_v2(&plan, &blobs).expect_err("v2 must reject explicit_exports");
-        assert!(err.message.contains("pass 3"), "msg: {}", err.message);
+        let err = compose_native_v2(&plan, &blobs)
+            .expect_err("empty source cannot supply an explicit-export interface");
+        assert!(!err.message.contains("pass 3"), "still on pass-3 banner: {}", err.message);
+        assert!(
+            err.message.contains("does not export"),
+            "expected lookup error, got: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn slice2b_v2_compose_native_v2_explicit_export_unknown_instance_reports_instance_error() {
+        // Pass-3 boundary check: if plan.explicit_exports references
+        // a source_instance that isn't in the plan.components list,
+        // the composer must fail with a clear "referenced but not
+        // declared" error rather than silently continuing.
+        let root_bytes = empty_component();
+        let root_digest = sha256(&root_bytes);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: "root".into(),
+            components: vec![ComponentSpec {
+                id: "root".into(),
+                digest: root_digest.clone(),
+                source: None,
+            }],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![crate::plan::ExplicitExport {
+                source_instance: "ghost".into(),
+                interface_name: "x".into(),
+            }],
+        };
+        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
+        blobs.insert(root_digest, root_bytes);
+        let err = compose_native_v2(&plan, &blobs)
+            .expect_err("ghost source_instance must fail");
+        assert!(
+            err.message.contains("ghost"),
+            "expected error to name the missing instance, got: {}",
+            err.message
+        );
     }
 
     #[test]
