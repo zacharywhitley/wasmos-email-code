@@ -65,6 +65,45 @@ use crate::emit_key::derive_emit_key;
 use crate::error::{Error, ErrorCode};
 use crate::plan::PlanV1;
 
+/// Per-kind index counters for the low-level v2 composer path.
+///
+/// Each `ComponentExportKind` addresses a distinct index space
+/// in the component-model binary format. An `Alias::InstanceExport`
+/// that targets an Instance-kind export produces a new item in the
+/// instance space, a Func-kind alias produces one in the func space,
+/// and so on. `bump(kind)` advances the counter for the given kind
+/// and returns the pre-increment value (the alias's item index).
+///
+/// `component` and `instance` seed from the manual counters used by
+/// the participating-package embed + provider instantiation loops so
+/// aliases don't collide with subcomponent/instance indexes emitted
+/// earlier in the file.
+#[derive(Debug, Clone)]
+struct KindCounters {
+    module: u32,
+    func: u32,
+    value: u32,
+    type_: u32,
+    component: u32,
+    instance: u32,
+}
+
+impl KindCounters {
+    fn bump(&mut self, kind: ComponentExportKind) -> u32 {
+        let counter = match kind {
+            ComponentExportKind::Module => &mut self.module,
+            ComponentExportKind::Func => &mut self.func,
+            ComponentExportKind::Value => &mut self.value,
+            ComponentExportKind::Type => &mut self.type_,
+            ComponentExportKind::Component => &mut self.component,
+            ComponentExportKind::Instance => &mut self.instance,
+        };
+        let idx = *counter;
+        *counter += 1;
+        idx
+    }
+}
+
 /// Opt-in flags that steer the native composer during rollout.
 #[derive(Debug, Clone, Default)]
 pub struct NativeCompositionOptions {
@@ -559,13 +598,19 @@ pub fn compose_native_v2(
 
     // 6c. For each binding, emit an alias section aliasing the
     //     provider's export. Track the alias's item index.
-    //     Aliases increase the alias-item space by kind.
+    //     Aliases increase the alias-item space by kind — each
+    //     ComponentExportKind lives in its own index space, so
+    //     the counters here are strictly per-kind. Slice-2b v2
+    //     pass 2b: all kinds handled.
     let mut binding_aliases: Vec<(String, String, ComponentExportKind, u32)> = Vec::new();
-    // Per-kind counters (aliased items land in the kind's index
-    // space). We only alias Instance exports in the current
-    // participating-consumer set — matches v1's alias_export
-    // usage.
-    let mut next_instance_idx_after_alias = next_instance_idx;
+    let mut kind_counters = KindCounters {
+        module: 0,
+        func: 0,
+        value: 0,
+        type_: 0,
+        component: next_component_idx,
+        instance: next_instance_idx,
+    };
     for binding in &plan.bindings {
         let consumer = binding
             .consumer_id
@@ -604,26 +649,7 @@ pub fn compose_native_v2(
             name: &binding.export_name,
         });
         out.section(&aliases);
-        let alias_idx = match export_kind {
-            ComponentExportKind::Instance => {
-                let idx = next_instance_idx_after_alias;
-                next_instance_idx_after_alias += 1;
-                idx
-            }
-            _ => {
-                // Other kinds (Func, Component, Type, Module,
-                // Value) have their own index spaces. Slice-2b v2
-                // pass 2 handles Instance only; extend the
-                // counter table as more kinds appear in real
-                // plans.
-                return Err(Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!(
-                        "compose_native_v2: alias kind {export_kind:?} not yet ported (pass 2b)"
-                    ),
-                ));
-            }
-        };
+        let alias_idx = kind_counters.bump(export_kind);
         let arg_name = binding
             .rename
             .as_deref()
@@ -631,7 +657,10 @@ pub fn compose_native_v2(
             .to_string();
         binding_aliases.push((consumer, arg_name, export_kind, alias_idx));
     }
-    next_instance_idx = next_instance_idx_after_alias;
+    // Bindings may alias out of exports of any kind, so counters
+    // now flow through kind_counters. Sync back to the local
+    // instance_idx variable used below for instantiations.
+    next_instance_idx = kind_counters.instance;
 
     // 6d. Instantiate root + remaining consumers with the collected
     //     binding args.
@@ -652,11 +681,12 @@ pub fn compose_native_v2(
         out.section(&instances);
         instance_indexes.insert(id.clone(), next_instance_idx);
         next_instance_idx += 1;
+        kind_counters.instance = next_instance_idx;
     }
 
     // 6e. Root exports — surface every root export at the outer
     //     world. Matches v1 3f. wac-graph does this automatically,
-    //     the v2 emitter mirrors.
+    //     the v2 emitter mirrors. All ComponentExportKinds handled.
     {
         let root_inst = *instance_indexes
             .get(root_id)
@@ -665,14 +695,6 @@ pub fn compose_native_v2(
             .get(root_id)
             .expect("root always in package_kinds");
         for (name, kind) in &root_kinds.exports {
-            if !matches!(kind, ComponentExportKind::Instance) {
-                return Err(Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!(
-                        "compose_native_v2: root export {name:?} of kind {kind:?} not yet ported (pass 3b)"
-                    ),
-                ));
-            }
             let mut aliases = ComponentAliasSection::new();
             aliases.alias(Alias::InstanceExport {
                 instance: root_inst,
@@ -680,8 +702,7 @@ pub fn compose_native_v2(
                 name,
             });
             out.section(&aliases);
-            let alias_idx = next_instance_idx;
-            next_instance_idx += 1;
+            let alias_idx = kind_counters.bump(*kind);
             let mut exports = ComponentExportSection::new();
             exports.export(name, *kind, alias_idx, None);
             out.section(&exports);
@@ -691,9 +712,7 @@ pub fn compose_native_v2(
     // 6f. Slice-2b v2 pass 3 — explicit_exports. For each declared
     //     export, alias the source instance's export, then emit a
     //     top-level ComponentExportSection referencing the alias.
-    //     Instance-kind only in the current pass (matches pass-2
-    //     binding-alias policy); other kinds surface a clear
-    //     "pass 3b" marker.
+    //     All ComponentExportKinds handled (pass-2b unified).
     for exp in &plan.explicit_exports {
         let inst = *instance_indexes.get(&exp.source_instance).ok_or_else(|| {
             Error::new(
@@ -716,28 +735,14 @@ pub fn compose_native_v2(
                 ),
             )
         })?;
-        let alias_idx = match kind {
-            ComponentExportKind::Instance => {
-                let mut aliases = ComponentAliasSection::new();
-                aliases.alias(Alias::InstanceExport {
-                    instance: inst,
-                    kind,
-                    name: &exp.interface_name,
-                });
-                out.section(&aliases);
-                let idx = next_instance_idx;
-                next_instance_idx += 1;
-                idx
-            }
-            _ => {
-                return Err(Error::new(
-                    ErrorCode::EmitCompositionFailed,
-                    format!(
-                        "compose_native_v2: explicit-export alias kind {kind:?} not yet ported (pass 3b)"
-                    ),
-                ));
-            }
-        };
+        let mut aliases = ComponentAliasSection::new();
+        aliases.alias(Alias::InstanceExport {
+            instance: inst,
+            kind,
+            name: &exp.interface_name,
+        });
+        out.section(&aliases);
+        let alias_idx = kind_counters.bump(kind);
         let mut exports = ComponentExportSection::new();
         exports.export(&exp.interface_name, kind, alias_idx, None);
         out.section(&exports);
