@@ -39,7 +39,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use clap::{Parser, Subcommand};
 
-use wasmos_runtime_api::wasi::WasiEnvironment;
+use wasmos_runtime_api::wasi::{Preopen, WasiEnvironment};
 use wasmos_runtime_select::{
     ComponentSource, ExecutionContext, Runtime, RuntimeConfig, SELECTED_ADAPTER_LABEL,
     SelectedRuntime,
@@ -96,6 +96,27 @@ enum Command {
         /// guest resolves via `linker.resolve-by-id`).
         #[arg(long = "bootstrap-artifact", value_name = "SPEC")]
         bootstrap_artifacts: Vec<String>,
+
+        /// Preopen a host directory into the guest's wasi:filesystem
+        /// namespace. Repeat once per preopen. Syntax matches
+        /// `wasmtime run --dir`:
+        ///
+        ///   --dir HOST[::GUEST][:ro]
+        ///
+        /// `GUEST` defaults to `HOST`. Suffix `:ro` for read-only.
+        #[arg(long = "dir", value_name = "SPEC")]
+        dirs: Vec<String>,
+
+        /// Set a guest environment variable. Repeat once per var:
+        ///
+        ///   --env KEY=VALUE
+        #[arg(long = "env", value_name = "KEY=VALUE")]
+        envs: Vec<String>,
+
+        /// Positional arguments passed to the guest as `argv[1..]`.
+        /// `argv[0]` is always the component's file name.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
 
     /// Run the ADR §29 conformance suite against the selected
@@ -115,7 +136,21 @@ async fn main() -> Result<()> {
             inherit_stdio,
             allow_network,
             bootstrap_artifacts,
-        } => run_component(component, inherit_stdio, allow_network, bootstrap_artifacts).await,
+            dirs,
+            envs,
+            args,
+        } => {
+            run_component(
+                component,
+                inherit_stdio,
+                allow_network,
+                bootstrap_artifacts,
+                dirs,
+                envs,
+                args,
+            )
+            .await
+        }
         Command::Conform => run_conform().await,
     }
 }
@@ -136,21 +171,25 @@ async fn run_component(
     inherit_stdio: bool,
     allow_network: bool,
     bootstrap_artifacts: Vec<String>,
+    dirs: Vec<String>,
+    envs: Vec<String>,
+    args: Vec<String>,
 ) -> Result<()> {
     let bytes = std::fs::read(&path)
         .map_err(|e| anyhow::anyhow!("failed to read {}: {e}", path.display()))?;
+
+    let component_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("component")
+        .to_string();
 
     let runtime = SelectedRuntime::new(RuntimeConfig::default())
         .map_err(|e| anyhow::anyhow!("runtime construction failed: {e}"))?;
 
     let source = ComponentSource::Bytes {
         bytes: Bytes::from(bytes),
-        name: Some(
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("component")
-                .to_string(),
-        ),
+        name: Some(component_name.clone()),
     };
     let component = runtime
         .compile_component(source, Default::default())
@@ -165,6 +204,26 @@ async fn run_component(
     };
     if allow_network {
         wasi = wasi.with_network();
+    }
+
+    // argv[0] = component name (wasmtime convention). Positional args
+    // after become argv[1..].
+    wasi = wasi.with_arg(component_name);
+    for a in &args {
+        wasi = wasi.with_arg(a.clone());
+    }
+
+    // Env vars.
+    for spec in &envs {
+        let (k, v) = spec.split_once('=').ok_or_else(|| {
+            anyhow::anyhow!("--env {spec:?}: expected `KEY=VALUE`")
+        })?;
+        wasi = wasi.with_env(k, v);
+    }
+
+    // Preopens.
+    for spec in &dirs {
+        wasi = wasi.with_preopen(parse_dir_spec(spec)?);
     }
 
     // Optional host:bootstrap satisfier — for guests that import
@@ -214,6 +273,26 @@ struct ArtifactSpec {
     path: PathBuf,
     role: String,
     digest: String,
+}
+
+/// Parse `--dir HOST[::GUEST][:ro]` (wasmtime-syntax).
+///
+/// `GUEST` defaults to `HOST`. A trailing `:ro` on the guest part
+/// makes the preopen read-only; without it, read-write.
+fn parse_dir_spec(spec: &str) -> Result<Preopen> {
+    let (host_str, guest_str) = match spec.split_once("::") {
+        Some((h, g)) => (h, g),
+        None => (spec, spec),
+    };
+    let (guest_path, read_only) = match guest_str.strip_suffix(":ro") {
+        Some(g) => (g.to_string(), true),
+        None => (guest_str.to_string(), false),
+    };
+    Ok(Preopen {
+        host_path: PathBuf::from(host_str),
+        guest_path,
+        read_only,
+    })
 }
 
 /// Parse `name=path[:role[:digest]]`. `role` defaults to `"artifact"`;

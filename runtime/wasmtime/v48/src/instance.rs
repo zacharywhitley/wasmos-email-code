@@ -99,13 +99,26 @@ impl InstanceImpl for WasmtimeInstance {
             RuntimeError::MissingImport(MissingImportError::method("wasi:cli/run@0.2.0", "run"))
         })?;
 
-        let result = command
-            .wasi_cli_run()
-            .call_run(&mut self.store)
-            .await
-            .map_err(|e| internal(e, Some("wasi:cli/run.run")))?;
-
-        Ok(result)
+        match command.wasi_cli_run().call_run(&mut self.store).await {
+            Ok(result) => Ok(result),
+            Err(e) => {
+                // wasi:cli/exit.exit / exit-with-code raises an
+                // anyhow error wrapping wasmtime_wasi::I32Exit. Treat
+                // that as a normal termination: exit(0) => Ok(Ok(())),
+                // exit(N != 0) => Ok(Err(())). This mirrors wasmtime
+                // CLI's `-S cli-exit-with-code` behavior so guests
+                // that call `System.exit(0)` do not surface as
+                // runtime errors to the operator.
+                if let Some(exit) = e.downcast_ref::<wasmtime_wasi::I32Exit>() {
+                    if exit.0 == 0 {
+                        return Ok(Ok(()));
+                    } else {
+                        return Ok(Err(()));
+                    }
+                }
+                Err(internal(e, Some("wasi:cli/run.run")))
+            }
+        }
     }
 
     async fn call_wasi_http_incoming_handler(
