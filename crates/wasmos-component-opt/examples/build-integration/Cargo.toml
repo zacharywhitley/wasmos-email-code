@@ -1,0 +1,19 @@
+[package]
+name = "example-build-integration"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Example crate: runs wasmos-component-opt from build.rs to optimize a component and embed the result."
+
+# Isolated workspace root — this example is not part of the wasmos
+# workspace walk; the parent Cargo.toml's `exclude` list ensures
+# `cargo build --workspace` at the wasmos root skips it. Build it
+# on its own with `cargo build -p example-build-integration` from
+# this directory (or `cargo run` to see the output).
+[workspace]
+
+[dependencies]
+
+[build-dependencies]
+wasmos-component-opt = { path = "../.." }
+anyhow = "1"

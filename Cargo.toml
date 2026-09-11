@@ -40,6 +40,10 @@ exclude = [
     # `crates/wasmos-audit-provider` — cargo-component expansion is
     # not part of `cargo build --workspace`.
     "runtime/fixtures",
+    # Example crate for wasmos-component-opt showing the build.rs
+    # integration pattern. Own `[workspace]` block; not part of the
+    # top-level walk.
+    "crates/wasmos-component-opt/examples/build-integration",
     # ADR-0029 Phase 5.3 preview3-Value fixture. Bare-cargo build
     # (`cargo build --target wasm32-unknown-unknown` +
     # `wasm-tools component new`) rather than cargo-component

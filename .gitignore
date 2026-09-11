@@ -31,6 +31,8 @@
 !tests/e2e-grants-introspect-wasm/fixtures/*.wasm
 !examples/guest-demo-fetch-async/*.wasm
 !examples/guest-demo-websocket-async/*.wasm
+# wasmos-component-opt build-integration example input fixture.
+!crates/wasmos-component-opt/examples/build-integration/input/*.wasm
 
 # IDE
 .vscode/
