@@ -318,9 +318,13 @@ pub fn pipeline_for(level: OptLevel) -> Pipeline {
             p.add(dce::DeadEntityElimination);
             p.add(unused_imports::UnusedImportElimination);
         }
-        // -O2 and above: -O1 plus module/type dedup, run to fixed point.
+        // -O2 and above: -O1 plus type/module dedup and the safe
+        // canonical-ABI identity-adapter fusion. Run to fixed point —
+        // the fuse pass leaves orphan Lift/Lower entries for the
+        // following DCE round to reclaim.
         OptLevel::O2 | OptLevel::O3 | OptLevel::Os | OptLevel::Oz => {
             p.add(alias_cleanup::AliasCleanup);
+            p.add(canonical_fuse::FuseIdentityAdapters);
             p.add(dce::DeadEntityElimination);
             p.add(unused_imports::UnusedImportElimination);
             p.add(type_dedup::TypeDeduplication);

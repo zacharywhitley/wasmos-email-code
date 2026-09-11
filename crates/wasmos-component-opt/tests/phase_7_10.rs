@@ -150,6 +150,60 @@ fn metabolix_selects_the_lower_cost_pipeline() {
 }
 
 #[test]
+fn o2_pipeline_includes_canonical_fuse_identity() {
+    // The identity-chain fixture has a lift(lower(import)) boundary
+    // that -O1 alone can't touch. Running -O2 must fuse + DCE and
+    // reduce the observable shape to `export → import` — the two
+    // canonical operations dissolve and type-dedup merges the two
+    // structurally-equal function types.
+    use wasmos_component_opt::{OptLevel, Optimizer};
+
+    let bytes = identity_chain_component();
+    let ir = Optimizer::new()
+        .level(OptLevel::O2)
+        .optimize_to_ir(&bytes)
+        .expect("optimize");
+    let report = wasmos_component_opt::canonical_analysis::analyze(&ir);
+    assert_eq!(report.totals.lifts, 0, "-O2 must have removed every lift");
+    assert_eq!(report.totals.lowers, 0, "-O2 must have removed every lower");
+    assert_eq!(
+        report.totals.redundant_lift_of_lower, 0,
+        "boundary pattern must be gone"
+    );
+    // The import stays because the export references it — that's
+    // the whole point of the fusion (semantically-equivalent shorter
+    // chain).
+    assert_eq!(ir.imports.len(), 1);
+    assert_eq!(ir.exports.len(), 1);
+    assert_eq!(ir.component_types.len(), 1, "type-dedup merges the twin");
+    assert_eq!(
+        ir.core_funcs.len(),
+        0,
+        "-O2 must have removed the unreachable alias's core func"
+    );
+    assert_eq!(ir.aliases.len(), 0);
+    assert_eq!(ir.core_modules.len(), 0);
+}
+
+#[test]
+fn o1_pipeline_leaves_canonical_boundary_intact() {
+    // Sanity check: -O1 doesn't run the fuse pass, so the boundary
+    // must survive. Protects the level-diff from regressing.
+    use wasmos_component_opt::{OptLevel, Optimizer};
+
+    let bytes = identity_chain_component();
+    let ir = Optimizer::new()
+        .level(OptLevel::O1)
+        .optimize_to_ir(&bytes)
+        .expect("optimize");
+    let report = wasmos_component_opt::canonical_analysis::analyze(&ir);
+    assert_eq!(
+        report.totals.redundant_lift_of_lower, 1,
+        "-O1 must NOT fuse — that's -O2's job"
+    );
+}
+
+#[test]
 fn fusion_analysis_runs_without_error() {
     let bytes = identity_chain_component();
     let ir = parse(&bytes).unwrap();

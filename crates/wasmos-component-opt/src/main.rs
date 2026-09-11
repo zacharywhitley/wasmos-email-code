@@ -1027,8 +1027,8 @@ fn parse_core_opt_level(s: Option<&str>) -> Result<wasmos_component_opt::core_op
 
 fn pipeline_boxes_for_level(level: OptLevel) -> Vec<Box<dyn wasmos_component_opt::Pass>> {
     use wasmos_component_opt::passes::{
-        AliasCleanup, DeadEntityElimination, DuplicateModuleElimination, TypeDeduplication,
-        UnusedImportElimination,
+        AliasCleanup, DeadEntityElimination, DuplicateModuleElimination, FuseIdentityAdapters,
+        TypeDeduplication, UnusedImportElimination,
     };
     let mut out: Vec<Box<dyn wasmos_component_opt::Pass>> = Vec::new();
     match level {
@@ -1040,6 +1040,7 @@ fn pipeline_boxes_for_level(level: OptLevel) -> Vec<Box<dyn wasmos_component_opt
         }
         OptLevel::O2 | OptLevel::O3 | OptLevel::Os | OptLevel::Oz => {
             out.push(Box::new(AliasCleanup));
+            out.push(Box::new(FuseIdentityAdapters));
             out.push(Box::new(DeadEntityElimination));
             out.push(Box::new(UnusedImportElimination));
             out.push(Box::new(TypeDeduplication));
