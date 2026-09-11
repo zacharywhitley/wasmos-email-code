@@ -46,7 +46,9 @@ pub fn verify_ir(c: &Component) -> Result<()> {
         }
     }
 
-    // Aliases must reference a known core instance.
+    // Aliases must reference a known core instance (or, for
+    // InstanceExport/Outer, external targets we trust wasm-encoder
+    // to reject if bogus).
     for (id, alias) in c.aliases.iter() {
         match alias {
             Alias::CoreInstanceExport { instance, .. } => {
@@ -55,6 +57,12 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                         "alias {id:?} references missing core instance {instance:?}"
                     );
                 }
+            }
+            Alias::InstanceExport { .. } | Alias::Outer { .. } => {
+                // No IR-level resolution: the writer relies on
+                // wasm-encoder to reject invalid outer/instance
+                // references at encode time, and the post-emit
+                // wasmparser validation catches any survivor.
             }
         }
     }
@@ -74,6 +82,12 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                                  kind {kind:?}, not Func"
                             );
                         }
+                    }
+                    Alias::InstanceExport { .. } | Alias::Outer { .. } => {
+                        bail!(
+                            "core function {id:?} sources alias {a:?} but that alias is a \
+                             component-level {alias:?} — cross-kind sourcing is invalid"
+                        );
                     }
                 }
             }
@@ -112,6 +126,20 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                 }
                 if let Some(r) = &ft.result {
                     verify_component_val_type_ref(c, r, id)?;
+                }
+            }
+            // Pass-through types are opaque bytes — their inner refs
+            // are not modeled at the IR level. The writer re-parses
+            // and re-encodes them through wasm-encoder's roundtrip
+            // reencoder, and the final output goes through
+            // wasmparser validation post-emit. Trust the round-trip.
+            ComponentType::PassThrough(_) => {}
+            // Alias-slot placeholders reference an alias by IR id.
+            ComponentType::AliasSlot(aid) => {
+                if c.aliases.get(*aid).is_none() {
+                    bail!(
+                        "component type {id:?} is an alias slot pointing at missing alias {aid:?}"
+                    );
                 }
             }
         }

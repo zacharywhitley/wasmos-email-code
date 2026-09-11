@@ -14,10 +14,10 @@
 use anyhow::{Context, Result, bail};
 use wasmparser::{
     CanonicalFunction, CanonicalOption as WpCanonicalOption, ComponentAlias, ComponentExternalKind,
-    ComponentType as WpComponentType, ComponentTypeRef as WpComponentTypeRef,
-    ComponentValType as WpComponentValType, Encoding, ExternalKind, Instance,
-    InstantiationArgKind, Parser, Payload, PrimitiveValType as WpPrimitiveValType,
-    TypeBounds as WpTypeBounds,
+    ComponentOuterAliasKind as WpComponentOuterAliasKind, ComponentType as WpComponentType,
+    ComponentTypeRef as WpComponentTypeRef, ComponentValType as WpComponentValType, Encoding,
+    ExternalKind, Instance, InstantiationArgKind, Parser, Payload,
+    PrimitiveValType as WpPrimitiveValType, TypeBounds as WpTypeBounds,
 };
 
 use crate::ir::{
@@ -25,7 +25,8 @@ use crate::ir::{
     ComponentExportTarget, ComponentExternKind, ComponentFunc, ComponentFuncId, ComponentFuncParam,
     ComponentFuncType, ComponentType, ComponentTypeId, ComponentTypeRef, ComponentValType,
     CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId, CoreInstantiateArg,
-    CoreModule, CoreModuleId, CoreTypeId, Export, ExportId, Import, PrimitiveValType, TypeBounds,
+    CoreModule, CoreModuleId, CoreTypeId, Export, ExportId, Import, OuterAliasKind,
+    PassThroughKind, PassThroughType, PrimitiveValType, TypeBounds,
 };
 
 /// Root-level wasmparser index-space tracking for the component we're
@@ -226,19 +227,65 @@ fn translate_root_payload(
                             CoreExternKind::Tag => ctx.core_tags.push(alias_id),
                         }
                     }
-                    ComponentAlias::InstanceExport { .. } => bail!(
-                        "component instance-export aliases are not yet supported"
-                    ),
-                    ComponentAlias::Outer { .. } => {
-                        bail!("outer aliases are not yet supported")
+                    ComponentAlias::InstanceExport {
+                        kind,
+                        instance_index,
+                        name,
+                    } => {
+                        let ir_kind = translate_component_extern_kind(kind);
+                        let alias_id = c.aliases.push(Alias::InstanceExport {
+                            kind: ir_kind,
+                            instance_index,
+                            name: name.to_string(),
+                        });
+                        // Every instance-export alias populates its
+                        // target kind's component index space. Track
+                        // component-type slots so subsequent imports
+                        // that reference them by binary index resolve.
+                        if ir_kind == ComponentExternKind::Type {
+                            let ct = c.component_types.push(ComponentType::AliasSlot(alias_id));
+                            ctx.component_types.push(ct);
+                        }
+                    }
+                    ComponentAlias::Outer { kind, count, index } => {
+                        let ir_kind = match kind {
+                            WpComponentOuterAliasKind::CoreModule => OuterAliasKind::CoreModule,
+                            WpComponentOuterAliasKind::CoreType => OuterAliasKind::CoreType,
+                            WpComponentOuterAliasKind::Type => OuterAliasKind::Type,
+                            WpComponentOuterAliasKind::Component => OuterAliasKind::Component,
+                        };
+                        let alias_id = c.aliases.push(Alias::Outer {
+                            kind: ir_kind,
+                            count,
+                            index,
+                        });
+                        // Outer aliases of kind Type populate the
+                        // component-type index space at this scope.
+                        if ir_kind == OuterAliasKind::Type {
+                            let ct = c.component_types.push(ComponentType::AliasSlot(alias_id));
+                            ctx.component_types.push(ct);
+                        }
                     }
                 }
             }
         }
 
         Payload::ComponentTypeSection(rdr) => {
-            for entry in rdr {
-                let ty = entry.context("failed to decode component type entry")?;
+            let section_end = rdr.range().end;
+            // Collect (offset, wp_ty) pairs first so we can compute
+            // each entry's byte range as `[this_offset .. next_offset)`.
+            let mut entries: Vec<(usize, WpComponentType<'_>)> = Vec::new();
+            for entry in rdr.into_iter_with_offsets() {
+                let (offset, ty) = entry.context("failed to decode component type entry")?;
+                entries.push((offset, ty));
+            }
+            for i in 0..entries.len() {
+                let (offset, ref ty) = entries[i];
+                let end = if i + 1 < entries.len() {
+                    entries[i + 1].0
+                } else {
+                    section_end
+                };
                 let ir_ty = match ty {
                     WpComponentType::Func(ft) => {
                         if ft.async_ {
@@ -258,17 +305,28 @@ fn translate_root_payload(
                             .transpose()?;
                         ComponentType::Func(ComponentFuncType { params, result })
                     }
-                    WpComponentType::Defined(_) => {
-                        bail!("component defined types are not yet supported")
-                    }
-                    WpComponentType::Component(_) => {
-                        bail!("component types are not yet supported")
-                    }
-                    WpComponentType::Instance(_) => {
-                        bail!("instance types are not yet supported")
-                    }
+                    // Round-trip constructs the reader does not yet
+                    // structurally model. The IR just carries the
+                    // encoded entry bytes so the writer can splice
+                    // them back into the output type section
+                    // verbatim. See PassThroughType in `ir`.
+                    WpComponentType::Defined(_) => ComponentType::PassThrough(PassThroughType {
+                        kind: PassThroughKind::Defined,
+                        encoded: bytes[offset..end].to_vec(),
+                    }),
+                    WpComponentType::Instance(_) => ComponentType::PassThrough(PassThroughType {
+                        kind: PassThroughKind::Instance,
+                        encoded: bytes[offset..end].to_vec(),
+                    }),
+                    WpComponentType::Component(_) => ComponentType::PassThrough(PassThroughType {
+                        kind: PassThroughKind::Component,
+                        encoded: bytes[offset..end].to_vec(),
+                    }),
                     WpComponentType::Resource { .. } => {
-                        bail!("resource types are not yet supported")
+                        ComponentType::PassThrough(PassThroughType {
+                            kind: PassThroughKind::Resource,
+                            encoded: bytes[offset..end].to_vec(),
+                        })
                     }
                 };
                 let id = c.component_types.push(ir_ty);
@@ -389,9 +447,20 @@ fn translate_root_payload(
                         let id = c.component_funcs.push(ComponentFunc::Import(import_id));
                         ctx.component_funcs.push(id);
                     }
-                    other => bail!(
-                        "component imports of kind {other:?} are not yet supported by the reader"
-                    ),
+                    // Non-Func imports (Instance / Module / Value /
+                    // Type / Component) populate their own index
+                    // spaces. Since the IR does not yet model
+                    // ComponentInstance / component index space at
+                    // read time for these constructs, we still push
+                    // the Import into c.imports (so the writer
+                    // re-emits it verbatim), but skip populating a
+                    // typed IR entity. Passes never reach through
+                    // these imports.
+                    ComponentTypeRef::Instance(_)
+                    | ComponentTypeRef::Module(_)
+                    | ComponentTypeRef::Value(_)
+                    | ComponentTypeRef::Type(_)
+                    | ComponentTypeRef::Component(_) => {}
                 }
             }
         }
@@ -427,6 +496,17 @@ fn translate_root_payload(
 // ============================================================================
 // Conversions
 // ============================================================================
+
+fn translate_component_extern_kind(k: ComponentExternalKind) -> ComponentExternKind {
+    match k {
+        ComponentExternalKind::Module => ComponentExternKind::Module,
+        ComponentExternalKind::Func => ComponentExternKind::Func,
+        ComponentExternalKind::Value => ComponentExternKind::Value,
+        ComponentExternalKind::Type => ComponentExternKind::Type,
+        ComponentExternalKind::Instance => ComponentExternKind::Instance,
+        ComponentExternalKind::Component => ComponentExternKind::Component,
+    }
+}
 
 fn translate_core_extern_kind(k: ExternalKind) -> Result<CoreExternKind> {
     Ok(match k {

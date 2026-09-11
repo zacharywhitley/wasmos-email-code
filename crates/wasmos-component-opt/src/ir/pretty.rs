@@ -80,6 +80,17 @@ pub fn render(c: &Component) -> String {
                     "core-instance-export ci{} \"{name}\" as {kind:?}",
                     instance.index()
                 ),
+                Alias::InstanceExport {
+                    instance_index,
+                    kind,
+                    name,
+                } => format!(
+                    "instance-export ci{} \"{name}\" as {kind:?}",
+                    instance_index
+                ),
+                Alias::Outer { kind, count, index } => {
+                    format!("outer {kind:?} count={count} index={index}")
+                }
             };
             let _ = writeln!(out, "alias a{} = {s}", id.index());
         }
@@ -157,6 +168,12 @@ fn render_type(ty: &ComponentType) -> String {
                 let _ = write!(s, " -> {}", render_val_type(r));
             }
             s
+        }
+        ComponentType::PassThrough(pt) => {
+            format!("passthrough({:?}, {} bytes)", pt.kind, pt.encoded.len())
+        }
+        ComponentType::AliasSlot(aid) => {
+            format!("alias-slot(a{})", aid.index())
         }
     }
 }

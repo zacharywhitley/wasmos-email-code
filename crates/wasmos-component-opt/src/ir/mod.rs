@@ -292,6 +292,39 @@ pub enum CoreValType {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ComponentType {
     Func(ComponentFuncType),
+    /// A component-type entry the IR does not yet structurally model
+    /// (Defined / Instance / Component / Resource). Round-tripped
+    /// verbatim as pre-encoded body bytes so non-structural passes
+    /// (DCE, alias-cleanup, strip-custom, module-dedup) can still run
+    /// over the containing component. Structural passes that need to
+    /// inspect these types skip them.
+    PassThrough(PassThroughType),
+    /// A component-type-index-space slot occupied by an alias whose
+    /// target kind is Type. Aliases go through the aliases arena for
+    /// emission; this variant only exists so `ctx.component_types`
+    /// (the reader's binary-index → IR-id map) stays consistent when
+    /// aliases interleave with type sections.
+    AliasSlot(AliasId),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PassThroughType {
+    /// The variant tag, so pass-authors can gate on kind cheaply.
+    pub kind: PassThroughKind,
+    /// Encoded bytes for this ONE component-type-section entry —
+    /// starting with the wasmparser variant tag byte (e.g. `0x42` for
+    /// Instance, `0x41` for Component, `0x3f` for Resource, or one of
+    /// the ComponentDefinedType tags for Defined) and running to the
+    /// end of the entry. Does NOT include the section's count prefix.
+    pub encoded: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PassThroughKind {
+    Defined,
+    Instance,
+    Component,
+    Resource,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -436,6 +469,34 @@ pub enum Alias {
         kind: CoreExternKind,
         name: String,
     },
+    /// Alias an export out of a component-scope instance. Round-tripped
+    /// at the section level; the IR does not (yet) model the target
+    /// component-instance index space structurally, so the referenced
+    /// `instance_index` is stored as its binary index and re-emitted
+    /// verbatim.
+    InstanceExport {
+        kind: ComponentExternKind,
+        /// Binary index into the component-instance index space at
+        /// the point this alias was defined. NOT an IR ID.
+        instance_index: u32,
+        name: String,
+    },
+    /// Outer alias — reference into an enclosing component's index
+    /// space. `count` is the number of scopes to climb; `kind` +
+    /// `index` name the target within that outer scope.
+    Outer {
+        kind: OuterAliasKind,
+        count: u32,
+        index: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OuterAliasKind {
+    CoreModule,
+    CoreType,
+    Type,
+    Component,
 }
 
 // ============================================================================

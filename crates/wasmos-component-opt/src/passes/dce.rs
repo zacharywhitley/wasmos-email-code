@@ -88,6 +88,21 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
             queue_type_ref(&mut queue, t);
         }
     }
+    // Conservative seed for pass-through component types. Their
+    // encoded body bytes can reference other component types by
+    // index, but the IR does not model those references. To avoid
+    // dropping a Func type that a pass-through inner reference needs,
+    // we keep every component type live when any pass-through is
+    // present. This is a temporary over-approximation that will
+    // narrow as pass-through kinds get first-class IR representations.
+    let has_pass_through = c.component_types.iter().any(|(_, t)| {
+        matches!(t, ComponentType::PassThrough(_) | ComponentType::AliasSlot(_))
+    });
+    if has_pass_through {
+        for (id, _) in c.component_types.iter() {
+            queue.push(Ref::ComponentType(id));
+        }
+    }
 
     while let Some(r) = queue.pop() {
         match r {
@@ -129,6 +144,12 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                         Alias::CoreInstanceExport { instance, .. } => {
                             queue.push(Ref::CoreInstance(*instance));
                         }
+                        // InstanceExport / Outer aliases reference
+                        // targets outside the IR's typed index
+                        // spaces (component-instance space by binary
+                        // index, or outer scope). No IR-level
+                        // predecessor to enqueue.
+                        Alias::InstanceExport { .. } | Alias::Outer { .. } => {}
                     }
                 }
             }
@@ -163,6 +184,20 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                             if let Some(r) = &ft.result {
                                 queue_val_type_refs(&mut queue, r);
                             }
+                        }
+                        // Pass-through types are round-tripped verbatim
+                        // and can carry inner refs the IR doesn't yet
+                        // model. To stay conservative (never delete a
+                        // type that might be reached from a construct
+                        // we can't inspect), we don't walk into them.
+                        // The type entry itself is kept live by having
+                        // been enqueued.
+                        ComponentType::PassThrough(_) => {}
+                        // Alias-slot placeholders: the actual alias
+                        // lives in the aliases arena. Enqueue it so
+                        // it survives compaction.
+                        ComponentType::AliasSlot(aid) => {
+                            queue.push(Ref::Alias(*aid));
                         }
                     }
                 }
@@ -392,6 +427,17 @@ fn remap_component_type(
             }
             ComponentType::Func(ft)
         }
+        // Pass-through types are opaque bytes — no IR-level refs to
+        // remap. If inner refs exist inside the encoded payload they
+        // point at outer indices that the current DCE compaction only
+        // ever renumbers monotonically for surviving entries; since
+        // pass-throughs are always kept live (see the walker above),
+        // pass-throughs' inner encoded indices remain valid.
+        ComponentType::PassThrough(pt) => ComponentType::PassThrough(pt),
+        // Alias-slot placeholders point at an alias arena id. The
+        // aliases arena isn't compacted by this pass beyond the
+        // dedicated alias remap, so the id stays valid.
+        ComponentType::AliasSlot(aid) => ComponentType::AliasSlot(aid),
     }
 }
 
@@ -454,6 +500,10 @@ fn remap_alias(a: Alias, instance_remap: &[Option<CoreInstanceId>]) -> Alias {
             kind,
             name,
         },
+        // InstanceExport / Outer round-trip verbatim — their binary
+        // index / scope-count references live outside the IR's typed
+        // index spaces and are not affected by compaction.
+        other @ Alias::InstanceExport { .. } | other @ Alias::Outer { .. } => other,
     }
 }
 

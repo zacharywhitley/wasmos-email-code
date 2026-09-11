@@ -25,7 +25,7 @@ use crate::ir::{
     Alias, ArenaId, CanonicalOption, Component, ComponentExportTarget, ComponentExternKind,
     ComponentFunc, ComponentFuncId, ComponentType, ComponentTypeId, ComponentTypeRef,
     ComponentValType, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId,
-    CoreModuleId, ImportId, PrimitiveValType, TypeBounds,
+    CoreModuleId, ImportId, PassThroughKind, PassThroughType, PrimitiveValType, TypeBounds,
 };
 
 pub fn encode(c: &Component) -> Result<Vec<u8>> {
@@ -52,6 +52,20 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 enc.params(params).result(result);
                 component_type_idx.insert(id, idx);
             }
+            ComponentType::PassThrough(pt) => {
+                let idx = emit_pass_through_type(&mut b, pt).with_context(|| {
+                    format!(
+                        "re-emitting pass-through component type {:?} ({:?})",
+                        id, pt.kind
+                    )
+                })?;
+                component_type_idx.insert(id, idx);
+            }
+            ComponentType::AliasSlot(_) => {
+                // The alias itself is emitted later in the aliases
+                // loop. Skip here; the index-space bookkeeping is
+                // handled by ComponentBuilder when the alias lands.
+            }
         }
     }
 
@@ -72,9 +86,17 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                     }
                 }
             }
-            other => bail!(
-                "component imports of kind {other:?} are not yet supported by the writer"
-            ),
+            // Non-Func imports round-trip verbatim through the same
+            // b.import() call above. The IR does not yet model the
+            // typed target these produce (Instance / Module / etc),
+            // so we don't populate an index-space map; passes that
+            // want to reach through them will need first-class IR
+            // support to land first.
+            ComponentTypeRef::Instance(_)
+            | ComponentTypeRef::Module(_)
+            | ComponentTypeRef::Value(_)
+            | ComponentTypeRef::Type(_)
+            | ComponentTypeRef::Component(_) => {}
         }
     }
 
@@ -127,27 +149,71 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
         if aliases_emitted_by_core_func.contains(&aid) {
             continue;
         }
-        let Alias::CoreInstanceExport {
-            instance,
-            kind,
-            name,
-        } = alias;
-        if *kind == CoreExternKind::Func {
-            // A Func-kind alias without a CoreFunc backing it is dead —
-            // skip so we don't leave an unreferenced index-space entry.
-            continue;
+        match alias {
+            Alias::CoreInstanceExport {
+                instance,
+                kind,
+                name,
+            } => {
+                if *kind == CoreExternKind::Func {
+                    // A Func-kind alias without a CoreFunc backing
+                    // it is dead — skip so we don't leave an
+                    // unreferenced index-space entry.
+                    continue;
+                }
+                let inst_idx = *core_instance_idx.get(instance).with_context(|| {
+                    format!("alias {aid:?} references unknown core instance {instance:?}")
+                })?;
+                let enc_kind = match kind {
+                    CoreExternKind::Func => EncExportKind::Func,
+                    CoreExternKind::Table => EncExportKind::Table,
+                    CoreExternKind::Memory => EncExportKind::Memory,
+                    CoreExternKind::Global => EncExportKind::Global,
+                    CoreExternKind::Tag => EncExportKind::Tag,
+                };
+                let _created_idx = b.core_alias_export(None, inst_idx, name.as_str(), enc_kind);
+            }
+            Alias::InstanceExport {
+                kind,
+                instance_index,
+                name,
+            } => {
+                let enc_kind = translate_component_extern_kind(*kind);
+                let _created_idx = b.alias_export(*instance_index, name.as_str(), enc_kind);
+            }
+            Alias::Outer { kind, count, index } => {
+                use wasm_encoder::{Alias as EncAlias, ComponentOuterAliasKind};
+                let enc_kind = match kind {
+                    crate::ir::OuterAliasKind::CoreModule => {
+                        ComponentOuterAliasKind::CoreModule
+                    }
+                    crate::ir::OuterAliasKind::CoreType => ComponentOuterAliasKind::CoreType,
+                    crate::ir::OuterAliasKind::Type => ComponentOuterAliasKind::Type,
+                    crate::ir::OuterAliasKind::Component => ComponentOuterAliasKind::Component,
+                };
+                let _created_idx = b.alias(
+                    None,
+                    EncAlias::Outer {
+                        kind: enc_kind,
+                        count: *count,
+                        index: *index,
+                    },
+                );
+            }
         }
-        let inst_idx = *core_instance_idx.get(instance).with_context(|| {
-            format!("alias {aid:?} references unknown core instance {instance:?}")
-        })?;
-        let enc_kind = match kind {
-            CoreExternKind::Func => EncExportKind::Func,
-            CoreExternKind::Table => EncExportKind::Table,
-            CoreExternKind::Memory => EncExportKind::Memory,
-            CoreExternKind::Global => EncExportKind::Global,
-            CoreExternKind::Tag => EncExportKind::Tag,
-        };
-        let _created_idx = b.core_alias_export(None, inst_idx, name.as_str(), enc_kind);
+    }
+
+    fn translate_component_extern_kind(
+        k: crate::ir::ComponentExternKind,
+    ) -> wasm_encoder::ComponentExportKind {
+        match k {
+            crate::ir::ComponentExternKind::Module => ComponentExportKind::Module,
+            crate::ir::ComponentExternKind::Func => ComponentExportKind::Func,
+            crate::ir::ComponentExternKind::Value => ComponentExportKind::Value,
+            crate::ir::ComponentExternKind::Type => ComponentExportKind::Type,
+            crate::ir::ComponentExternKind::Instance => ComponentExportKind::Instance,
+            crate::ir::ComponentExternKind::Component => ComponentExportKind::Component,
+        }
     }
 
     // Core funcs — order-preserving dispatch (Alias vs Lower).
@@ -157,11 +223,17 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 let alias = c.aliases.get(*alias_id).with_context(|| {
                     format!("core func {id:?} references missing alias {alias_id:?}")
                 })?;
-                let Alias::CoreInstanceExport {
-                    instance,
-                    kind,
-                    name,
-                } = alias;
+                let (instance, kind, name) = match alias {
+                    Alias::CoreInstanceExport {
+                        instance,
+                        kind,
+                        name,
+                    } => (instance, kind, name),
+                    other => bail!(
+                        "core func {id:?} sources alias {alias_id:?} but that alias is \
+                         a component-level {other:?} — cross-kind sourcing is invalid"
+                    ),
+                };
                 if *kind != CoreExternKind::Func {
                     bail!(
                         "alias {alias_id:?} feeding core func {id:?} has kind {kind:?}, \
@@ -326,6 +398,109 @@ fn translate_type_ref(
             })?,
         ),
     })
+}
+
+/// Reconstruct a pass-through component-type entry back into the output
+/// component via `ComponentBuilder`.
+///
+/// The reader captured the raw entry bytes (starting with the variant
+/// tag byte) from the source binary. We build a synthetic single-entry
+/// component-type section body (`count=1` LEB + `entry_bytes`), feed
+/// that back through `wasmparser` to recover a `WpComponentType`, then
+/// use `wasm-encoder`'s `RoundtripReencoder` to re-emit into the
+/// builder's type space. Returns the type index the builder assigned.
+fn emit_pass_through_type(
+    b: &mut wasm_encoder::ComponentBuilder,
+    pt: &PassThroughType,
+) -> Result<u32> {
+    use wasm_encoder::reencode::{Reencode, RoundtripReencoder, component_utils};
+    use wasmparser::{BinaryReader, ComponentTypeSectionReader};
+
+    // Prepend a `count=1` LEB byte so wasmparser's section reader
+    // accepts the payload. Single-byte 0x01 is the LEB128 encoding
+    // of 1.
+    let mut synth = Vec::with_capacity(pt.encoded.len() + 1);
+    synth.push(0x01);
+    synth.extend_from_slice(&pt.encoded);
+
+    let reader = ComponentTypeSectionReader::new(BinaryReader::new(&synth, 0))
+        .map_err(|e| anyhow::anyhow!("re-reading pass-through type entry: {e}"))?;
+    let mut iter = reader.into_iter();
+    let wp_ty = iter
+        .next()
+        .context("pass-through type entry produced no items on re-read")?
+        .map_err(|e| anyhow::anyhow!("re-reading pass-through type entry: {e}"))?;
+    if iter.next().is_some() {
+        bail!("pass-through type entry produced more than one item on re-read");
+    }
+
+    let mut reencoder = RoundtripReencoder;
+    match pt.kind {
+        PassThroughKind::Defined => {
+            let (idx, encoder) = b.type_defined(None);
+            let wp_defined = match wp_ty {
+                wasmparser::ComponentType::Defined(d) => d,
+                other => bail!(
+                    "pass-through kind Defined but wasmparser reparsed {:?}",
+                    other_kind_label(&other)
+                ),
+            };
+            component_utils::parse_component_defined_type(&mut reencoder, encoder, wp_defined)
+                .map_err(|e| anyhow::anyhow!("reencode defined type: {e:?}"))?;
+            Ok(idx)
+        }
+        PassThroughKind::Instance => {
+            let wp_decls = match wp_ty {
+                wasmparser::ComponentType::Instance(d) => d,
+                other => bail!(
+                    "pass-through kind Instance but wasmparser reparsed {:?}",
+                    other_kind_label(&other)
+                ),
+            };
+            let it = component_utils::component_instance_type(&mut reencoder, wp_decls)
+                .map_err(|e| anyhow::anyhow!("reencode instance type: {e:?}"))?;
+            Ok(b.type_instance(None, &it))
+        }
+        PassThroughKind::Component => {
+            let wp_decls = match wp_ty {
+                wasmparser::ComponentType::Component(d) => d,
+                other => bail!(
+                    "pass-through kind Component but wasmparser reparsed {:?}",
+                    other_kind_label(&other)
+                ),
+            };
+            let ct = component_utils::component_type(&mut reencoder, wp_decls)
+                .map_err(|e| anyhow::anyhow!("reencode component type: {e:?}"))?;
+            Ok(b.type_component(None, &ct))
+        }
+        PassThroughKind::Resource => {
+            let (rep, dtor) = match wp_ty {
+                wasmparser::ComponentType::Resource { rep, dtor } => (rep, dtor),
+                other => bail!(
+                    "pass-through kind Resource but wasmparser reparsed {:?}",
+                    other_kind_label(&other)
+                ),
+            };
+            let rep_enc = reencoder
+                .val_type(rep)
+                .map_err(|e| anyhow::anyhow!("reencode resource rep type: {e:?}"))?;
+            let dtor_enc = dtor
+                .map(|i| reencoder.function_index(i))
+                .transpose()
+                .map_err(|e| anyhow::anyhow!("reencode resource dtor index: {e:?}"))?;
+            Ok(b.type_resource(None, rep_enc, dtor_enc))
+        }
+    }
+}
+
+fn other_kind_label(t: &wasmparser::ComponentType<'_>) -> &'static str {
+    match t {
+        wasmparser::ComponentType::Func(_) => "Func",
+        wasmparser::ComponentType::Defined(_) => "Defined",
+        wasmparser::ComponentType::Instance(_) => "Instance",
+        wasmparser::ComponentType::Component(_) => "Component",
+        wasmparser::ComponentType::Resource { .. } => "Resource",
+    }
 }
 
 fn translate_canonical_options(

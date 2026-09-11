@@ -99,6 +99,16 @@ impl Pass for TypeDeduplication {
                 }
                 ComponentType::Func(ft)
             }
+            // Pass-through types are opaque encoded bytes: the IR
+            // cannot rewrite the inner index references embedded in
+            // them. To stay correct, they never participate in
+            // deduplication (see the fingerprint builder above) and
+            // survive here unchanged. See the pass-through-alive
+            // guard in `fingerprint_types` below.
+            ComponentType::PassThrough(pt) => ComponentType::PassThrough(pt),
+            // Alias slots are index-preserving placeholders; also
+            // never merged.
+            ComponentType::AliasSlot(aid) => ComponentType::AliasSlot(aid),
         });
         c.imports.transform(|_, mut imp| {
             imp.type_ref = remap_type_ref(imp.type_ref, &resolve);
@@ -188,6 +198,38 @@ fn fingerprint_type(ty: &ComponentType, per_type_fps: &[String]) -> String {
                 Some(r) => fp_val(&mut out, r, per_type_fps),
                 None => out.push_str("()"),
             }
+        }
+        // Pass-through types get a unique fingerprint per IR-arena
+        // position so they never merge with anything — the byte
+        // payload is opaque here and we can't safely dedupe it.
+        // §17.4 also forbids merging resources; the same policy
+        // covers those.
+        ComponentType::PassThrough(pt) => {
+            out.push_str("passthrough[");
+            out.push_str(match pt.kind {
+                crate::ir::PassThroughKind::Defined => "defined",
+                crate::ir::PassThroughKind::Instance => "instance",
+                crate::ir::PassThroughKind::Component => "component",
+                crate::ir::PassThroughKind::Resource => "resource",
+            });
+            out.push_str("::");
+            out.push_str(&format!("len{}", pt.encoded.len()));
+            out.push_str("::");
+            // Hash-slot placeholder: use the raw payload so byte-
+            // identical entries could in principle merge, but the
+            // encoded bytes carry index refs so this is only safe
+            // within an isolated pass. We keep it disabled by
+            // making the fingerprint index-unique instead — see
+            // `fingerprint_types` fp_val handling for the
+            // passthrough-alive guard.
+            out.push_str(&format!("{:p}", pt as *const _));
+            out.push(']');
+        }
+        ComponentType::AliasSlot(aid) => {
+            // Never dedup alias slots — the alias identity carries
+            // semantic meaning at the reader's binary index space
+            // level. Unique per arena position.
+            out.push_str(&format!("aliasslot[a{}]", aid.index()));
         }
     }
     out

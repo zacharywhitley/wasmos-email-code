@@ -307,6 +307,12 @@ fn walk_alias_tree(
             name,
             instance,
         }) => (format!("{kind:?}").to_lowercase(), name.clone(), Some(*instance)),
+        Some(Alias::InstanceExport { kind, name, .. }) => {
+            (format!("{kind:?}").to_lowercase(), name.clone(), None)
+        }
+        Some(Alias::Outer { kind, .. }) => {
+            (format!("outer-{kind:?}").to_lowercase(), String::new(), None)
+        }
         None => return,
     };
     let mut label = Node::Alias {
@@ -467,6 +473,12 @@ pub fn render_dot(c: &Component) -> String {
             Alias::CoreInstanceExport { kind, name, .. } => {
                 (format!("{kind:?}").to_lowercase(), name.clone())
             }
+            Alias::InstanceExport { kind, name, .. } => {
+                (format!("{kind:?}").to_lowercase(), name.clone())
+            }
+            Alias::Outer { kind, .. } => {
+                (format!("outer-{kind:?}").to_lowercase(), String::new())
+            }
         };
         let n = Node::Alias {
             id: id.index(),
@@ -578,13 +590,17 @@ pub fn render_dot(c: &Component) -> String {
         }
     }
     for (id, _) in c.aliases.iter() {
-        let Alias::CoreInstanceExport { instance, .. } = &c.aliases[id];
-        let _ = writeln!(
-            out,
-            "  alias_{} -> inst_{};",
-            id.index(),
-            instance.index()
-        );
+        // Only CoreInstanceExport aliases point at an IR core instance;
+        // InstanceExport uses a binary index, Outer references an outer
+        // scope. Neither has a graph edge we can render at this layer.
+        if let Alias::CoreInstanceExport { instance, .. } = &c.aliases[id] {
+            let _ = writeln!(
+                out,
+                "  alias_{} -> inst_{};",
+                id.index(),
+                instance.index()
+            );
+        }
     }
     for (id, inst) in c.core_instances.iter() {
         let CoreInstance::Instantiate { module, args } = inst;

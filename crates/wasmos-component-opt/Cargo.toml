@@ -22,5 +22,5 @@ serde_json = { workspace = true }
 wasmparser = { workspace = true }
 # Kept in step with wasmos-compose so wasm-encoder and wasmparser
 # share a single copy across the workspace.
-wasm-encoder = "0.253"
+wasm-encoder = { version = "0.253", features = ["wasmparser"] }
 wasmprinter = "0.253"
