@@ -1022,4 +1022,119 @@ mod tests {
         let opts = NativeCompositionOptions::default();
         let _ = compose_native(&plan, &blobs, &opts);
     }
+
+    // ── Slice 2b foundation ────────────────────────────────────────
+    //
+    // Exercises `wasm-encoder::reencode::component_utils` end-to-end
+    // — the primitive slice 2b's full implementation builds on.
+    // `reencode_source_types` walks a source component's
+    // ComponentTypeSection + ComponentImportSection through a
+    // `RoundtripReencoder` into a fresh output component. The full
+    // slice-2b integration wires this into `compose_native`'s
+    // participating-consumer walk so unsatisfied imports lift to
+    // the outer world with reconstructed types.
+    //
+    // Cargo.toml aligns wasm-encoder to 0.253 (matching the
+    // workspace wasmparser pin) so the parse_component_* helpers'
+    // reader-type signatures match this crate's wasmparser imports.
+
+    #[allow(dead_code)]
+    fn reencode_source_types(source_bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        use wasm_encoder::reencode::component_utils::{
+            parse_component_import_section, parse_component_type_section,
+        };
+        use wasm_encoder::reencode::RoundtripReencoder;
+        use wasm_encoder::{Component, ComponentImportSection, ComponentTypeSection};
+
+        let mut reencoder = RoundtripReencoder;
+        let mut types = ComponentTypeSection::new();
+        let mut imports = ComponentImportSection::new();
+        let mut saw_types = false;
+        let mut saw_imports = false;
+
+        let parser = wasmparser::Parser::new(0);
+        for payload in parser.parse_all(source_bytes) {
+            let payload = payload.map_err(|e| {
+                Error::new(
+                    ErrorCode::EmitCompositionFailed,
+                    format!("wasmparser: {e}"),
+                )
+            })?;
+            match payload {
+                wasmparser::Payload::ComponentTypeSection(reader) => {
+                    saw_types = true;
+                    parse_component_type_section(&mut reencoder, &mut types, reader).map_err(
+                        |e| {
+                            Error::new(
+                                ErrorCode::EmitCompositionFailed,
+                                format!("reencode types: {e}"),
+                            )
+                        },
+                    )?;
+                }
+                wasmparser::Payload::ComponentImportSection(reader) => {
+                    saw_imports = true;
+                    parse_component_import_section(&mut reencoder, &mut imports, reader).map_err(
+                        |e| {
+                            Error::new(
+                                ErrorCode::EmitCompositionFailed,
+                                format!("reencode imports: {e}"),
+                            )
+                        },
+                    )?;
+                }
+                _ => {}
+            }
+        }
+
+        let mut out = Component::new();
+        if saw_types {
+            out.section(&types);
+        }
+        if saw_imports {
+            out.section(&imports);
+        }
+        Ok(out.finish())
+    }
+
+    #[test]
+    fn slice2b_reencode_empty_component_is_empty() {
+        let src = wat::parse_str("(component)").expect("valid empty component");
+        let out = reencode_source_types(&src).expect("reencode");
+        assert!(wasmparser::Parser::is_component(&out));
+    }
+
+    #[test]
+    fn slice2b_reencode_typed_component_preserves_shape() {
+        let src = wat::parse_str(
+            r#"
+(component
+  (type $t (func (param "x" u32) (result u32)))
+  (import "double" (func (type $t)))
+)
+"#,
+        )
+        .expect("valid typed component");
+        let out = reencode_source_types(&src).expect("reencode");
+        assert!(
+            wasmparser::Parser::is_component(&out),
+            "reencoded output must be a component"
+        );
+        let parser = wasmparser::Parser::new(0);
+        let mut got_type = false;
+        let mut got_import = false;
+        for payload in parser.parse_all(&out) {
+            match payload.unwrap() {
+                wasmparser::Payload::ComponentTypeSection(reader) => {
+                    got_type = reader.count() > 0;
+                }
+                wasmparser::Payload::ComponentImportSection(reader) => {
+                    got_import = reader.count() > 0;
+                }
+                _ => {}
+            }
+        }
+        assert!(got_type, "reencoded output must retain a type section");
+        assert!(got_import, "reencoded output must retain an import section");
+    }
 }

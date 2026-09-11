@@ -28,8 +28,12 @@ thiserror = { workspace = true }
 wac-graph = "0.10"
 wac-types = "0.10"
 # Native composer substrate — used by `native` module to build
-# composed components without wac-graph.
-wasm-encoder = "0.247"
+# composed components without wac-graph. Version aligned with the
+# workspace's wasmparser 0.253 so the `reencode` module's
+# component_utils::parse_component_*_section signatures take
+# the same wasmparser reader types the rest of this crate uses
+# (needed for slice 2b's outer-import type reconstruction).
+wasm-encoder = { version = "0.253", features = ["wasmparser"] }
 wasmparser = { workspace = true }
 
 [dev-dependencies]
