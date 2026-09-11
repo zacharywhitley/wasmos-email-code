@@ -374,10 +374,15 @@ fn native_can_fallback(err: &Error) -> bool {
     }
     // Native's own "not-yet-implemented" markers. Kept in sync
     // with native.rs slicing messages.
+    //
+    // NOT included: `slice 3` markers. A slice-3 conflict is a
+    // REAL preserve-open refusal — the plan is unsafe to compose
+    // regardless of composer. Falling back to wac-graph on a
+    // slice-3 error re-triggers the exact wasmparser trap slice
+    // 3 was catching.
     const NATIVE_GAP_MARKERS: &[&str] = &[
         "nested provider bindings",
         "slice 2b",
-        "slice 3",
     ];
     let msg = &err.message;
     NATIVE_GAP_MARKERS.iter().any(|m| msg.contains(m))
@@ -572,16 +577,24 @@ mod tests {
     }
 
     #[test]
-    fn slice4_native_can_fallback_recognizes_slice_markers() {
-        // Errors carrying native's own "not-yet-implemented"
-        // markers must be fallback-eligible. Anything else stays
-        // fatal.
-        let native_gap = Error::new(
+    fn slice4_native_can_fallback_recognizes_only_gap_markers() {
+        // "nested provider bindings" is a native gap — fallback OK.
+        let gap = Error::new(
+            ErrorCode::EmitCompositionFailed,
+            "nested provider bindings (a plug is itself a consumer) \
+             deferred to slice 2b",
+        );
+        assert!(native_can_fallback(&gap));
+
+        // "slice 3" markers are REAL preserve-open refusals —
+        // MUST NOT fall back. Falling back re-triggers the exact
+        // wasmparser trap slice 3 catches.
+        let slice3_refusal = Error::new(
             ErrorCode::EmitCompositionFailed,
             "native composer detected `use`-transitive plug conflicts \
              (slice 3 preserve-open detection). ...",
         );
-        assert!(native_can_fallback(&native_gap));
+        assert!(!native_can_fallback(&slice3_refusal));
 
         let real_error = Error::new(
             ErrorCode::EmitCompositionFailed,
@@ -591,7 +604,7 @@ mod tests {
 
         let non_gap_code = Error::new(
             ErrorCode::EmitMissingBlob,
-            "carries a slice 3 marker but the code is fatal",
+            "carries a slice 2b marker but the code is fatal",
         );
         assert!(!native_can_fallback(&non_gap_code));
     }
