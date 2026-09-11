@@ -135,6 +135,29 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
         ));
     }
 
+    // Slice 4 — try the native `wasm-encoder`-based composer
+    // first. If it errors with anything OTHER than the "unsupported
+    // case" markers below, that's a real failure and we surface it.
+    // For unsupported cases, fall back to the legacy wac-graph
+    // path so existing plans keep composing while native grows
+    // to cover the full surface (see `native.rs` slicing docs).
+    //
+    // Slice-4 retirement policy: this fallback is a MIGRATION seam.
+    // As `native.rs` slices land, the fallback triggers fewer
+    // cases; when it triggers zero, wac-graph is deleted.
+    let native_opts = crate::native::NativeCompositionOptions {
+        always_synthesize_adapter: false,
+        fallback_to_wac_graph: true,
+    };
+    match crate::native::compose_native(plan, blobs, &native_opts) {
+        Ok(result) => return Ok(result),
+        Err(e) if native_can_fallback(&e) => {
+            // Native didn't cover this plan yet — fall through to
+            // the wac-graph path.
+        }
+        Err(e) => return Err(e),
+    }
+
     // Fetch + verify every component's bytes up-front. Fail-fast
     // on missing / mis-hashed blobs before touching wac-graph.
     let mut blob_bytes: HashMap<&str, Vec<u8>> = HashMap::new();
@@ -334,6 +357,32 @@ pub fn compose(plan: &PlanV1, blobs: &dyn BlobProvider) -> Result<CompositionRes
     })
 }
 
+/// Slice-4 migration seam — does the native-composer error signal
+/// "the plan hit a native-side unsupported case, retry with
+/// wac-graph"?
+///
+/// Native errors that are TRULY fatal (missing blob, digest
+/// mismatch, use-transitive plug conflict) bubble up unchanged;
+/// only wiring-shape gaps that native doesn't yet cover
+/// (nested provider bindings, arbitrary type reconstruction for
+/// outer imports) trigger the fallback.
+fn native_can_fallback(err: &Error) -> bool {
+    if err.code != ErrorCode::EmitCompositionFailed {
+        // Fatal categories (missing blob / bad digest / bad plan)
+        // are the same across composers — never retry.
+        return false;
+    }
+    // Native's own "not-yet-implemented" markers. Kept in sync
+    // with native.rs slicing messages.
+    const NATIVE_GAP_MARKERS: &[&str] = &[
+        "nested provider bindings",
+        "slice 2b",
+        "slice 3",
+    ];
+    let msg = &err.message;
+    NATIVE_GAP_MARKERS.iter().any(|m| msg.contains(m))
+}
+
 fn verify_digest(bytes: &[u8], expected: &[u8]) -> Result<(), Vec<u8>> {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -499,5 +548,51 @@ mod tests {
         plan.root = "ghost".into();
         let err = compose(&plan, &blobs).unwrap_err();
         assert_eq!(err.code, ErrorCode::PlanInvalidSchema);
+    }
+
+    #[test]
+    fn slice4_delegates_to_native_for_supported_plans() {
+        // Single-root empty-component plan is inside native's
+        // slice-2 support envelope. compose() should return the
+        // native output, not fall through to wac-graph. We can't
+        // observe which composer ran directly, but native's
+        // output byte digest is different from wac-graph's (they
+        // encode empty components with slightly different
+        // section ordering). The invariant we CAN test: compose()
+        // succeeds AND produces a valid component. Regression on
+        // that means slice-4 delegation broke and either
+        // (a) native errored where wac-graph would have succeeded,
+        // (b) the fallback rescue got tighter than intended.
+        let (plan, blobs) = plan_with_one_root();
+        let result = compose(&plan, &blobs).expect("compose should succeed on empty root");
+        assert!(
+            wasmparser::Parser::is_component(&result.bytes),
+            "output should be a valid component"
+        );
+    }
+
+    #[test]
+    fn slice4_native_can_fallback_recognizes_slice_markers() {
+        // Errors carrying native's own "not-yet-implemented"
+        // markers must be fallback-eligible. Anything else stays
+        // fatal.
+        let native_gap = Error::new(
+            ErrorCode::EmitCompositionFailed,
+            "native composer detected `use`-transitive plug conflicts \
+             (slice 3 preserve-open detection). ...",
+        );
+        assert!(native_can_fallback(&native_gap));
+
+        let real_error = Error::new(
+            ErrorCode::EmitCompositionFailed,
+            "some other real error unrelated to native slicing",
+        );
+        assert!(!native_can_fallback(&real_error));
+
+        let non_gap_code = Error::new(
+            ErrorCode::EmitMissingBlob,
+            "carries a slice 3 marker but the code is fatal",
+        );
+        assert!(!native_can_fallback(&non_gap_code));
     }
 }

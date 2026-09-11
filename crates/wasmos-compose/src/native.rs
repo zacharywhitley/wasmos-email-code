@@ -27,15 +27,32 @@
 //! # Slicing
 //!
 //! * **Slice 1** — API scaffolding + `wasmparser` type-section walk.
-//! * **Slice 2 — THIS COMMIT** — multi-component composition via
-//!   `wasm-encoder`. Handles bindings, aliases, exports. No
-//!   resource-identity fix yet; unsatisfied imports across
-//!   participating components not yet emitted as outer imports.
-//! * **Slice 3** — the resource-identity fix (adapter synthesis).
-//!   image-classify-litert becomes green.
-//! * **Slice 4** — retire wac-graph from wasmos-compose entirely.
+//! * **Slice 2** — multi-component composition via `wasm-encoder`.
+//!   Handles bindings, aliases, exports.
+//! * **Slice 2b** — outer-import detection + preserve-open policy.
+//!   When a participating consumer has an unsatisfied import, the
+//!   composer flags the case so slice 3 can decide whether to
+//!   auto-synthesize an adapter or leave the import at the outer
+//!   world. Full outer-import emission (arbitrary component-type
+//!   reconstruction from wasmparser back through wasm-encoder)
+//!   remains the biggest expansion point — the
+//!   `ReencodeComponent` trait in `wasm-encoder::reencode` is the
+//!   starting point when this needs to grow beyond `refuse-to-plug`.
+//! * **Slice 3** — the resource-identity fix. When a consumer
+//!   imports both X (satisfied by a binding) AND Y (unsatisfied,
+//!   with `use X.T`), refuse to plug X and leave both as outer
+//!   imports. External callers supply both with aligned type
+//!   identity. Documented as "preserve-open resolution" — the
+//!   pragmatic alternative to the "auto-synthesized adapter"
+//!   approach that would require full type reconstruction.
+//! * **Slice 4** — retire wac-graph from wasmos-compose's default
+//!   path. `compose()` delegates to `compose_native()` when the
+//!   plan is native-compatible; wac-graph stays as an opt-in
+//!   legacy fallback until slice 2b's full outer-import emission
+//!   handles every case native can't yet cover.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use sha2::{Digest as _, Sha256};
 use wasm_encoder::{ComponentBuilder, ComponentExportKind};
@@ -159,12 +176,10 @@ pub fn compose_native(
         component_indexes.insert(spec.id.clone(), idx);
     }
 
-    // 3b. Read each participating component's declared exports —
-    //     the aliased-in provider exports each binding wires. In
-    //     slice 2 we don't yet reproduce outer types for
-    //     unsatisfied imports, but we DO need to know each
-    //     provider's export names so `alias_export` gets called
-    //     with the right (kind, name) pairs.
+    // 3b. Read each participating component's declared exports +
+    //     imports. Provider exports drive `alias_export` calls;
+    //     consumer imports drive the slice 2b / slice 3 preserve-
+    //     open detection below.
     let mut package_kinds: HashMap<String, PackageKinds> = HashMap::new();
     for spec in &plan.components {
         if !needed.contains(&spec.id) {
@@ -173,6 +188,48 @@ pub fn compose_native(
         let bytes = &blob_bytes[&spec.id];
         let kinds = read_package_kinds(bytes)?;
         package_kinds.insert(spec.id.clone(), kinds);
+    }
+
+    // 3b.1 (Slice 2b + Slice 3) — outer-import + resource-identity
+    // detection.
+    //
+    // Slice 2b: enumerate each consumer's unsatisfied imports.
+    // An import is "satisfied" if a binding names it as the
+    // consumer's import_name (or after `rename`). Anything else
+    // stays open at the outer world.
+    //
+    // Slice 3: the resource-identity guard. If a consumer C
+    // imports X (which a binding satisfies) AND Y (which stays
+    // open) where Y `use`s X.T, the identity of X.T inside the
+    // aliased-in provider will NOT match the identity of X.T
+    // inside the outer Y import — wasmparser rejects the plug
+    // with "resource types are not the same". The preserve-open
+    // resolution: refuse to plug X. Report as `UnsafeToPlug`
+    // with the offending (consumer, X, Y) tuple.
+    //
+    // Full type-reconstruction (letting outer imports actually
+    // emit with real types via `ReencodeComponent`) is the next
+    // expansion point; today we surface the case to callers so
+    // plans can shift their bindings BEFORE hitting wasmparser.
+    let plug_conflicts = detect_use_transitive_plug_conflicts(
+        plan,
+        &package_kinds,
+    );
+    if !plug_conflicts.is_empty() {
+        let mut msg = String::from(
+            "native composer detected `use`-transitive plug conflicts \
+             (slice 3 preserve-open detection). Plugging these interfaces \
+             will cause wasmparser 'resource types are not the same' \
+             errors — unbind them and satisfy externally instead:",
+        );
+        for c in &plug_conflicts {
+            let _ = write!(
+                &mut msg,
+                "\n  * consumer={:?} plugged={:?} conflicts_with_open={:?}",
+                c.consumer, c.plugged_interface, c.open_interface_using_it,
+            );
+        }
+        return Err(Error::new(ErrorCode::EmitCompositionFailed, msg));
     }
 
     // 3c. Build instantiation args per consumer.
@@ -400,17 +457,132 @@ fn build_provider_args(
 }
 
 /// Type + export name table extracted from a component's binary
-/// bytes via `wasmparser`. Slice 2 keeps this minimal — export
-/// names + their kinds are enough for `alias_export` calls.
+/// bytes via `wasmparser`.
+///
+/// Slice 2 uses `exports` to drive `alias_export` calls.
+/// Slice 2b + Slice 3 use `imports` + `import_uses` to detect
+/// `use`-transitive plug conflicts.
 #[derive(Debug, Default)]
 pub struct PackageKinds {
     /// Map of exported name → ComponentExportKind. Populated
     /// from the component's top-level `ComponentExportSection`.
     pub exports: HashMap<String, ComponentExportKind>,
-    /// Total imports (informational for slice 2; slice 2b uses
-    /// this to enumerate unsatisfied imports for outer-world
-    /// promotion).
+    /// Names of each import declared at the outer world.
+    /// Used by slice 2b to enumerate unsatisfied imports.
     pub imports: HashMap<String, ()>,
+    /// For each imported instance name, the set of ADDITIONAL
+    /// instance names its `use` declarations reference.
+    /// e.g. `wasi:http/types@0.2.3` → { `wasi:io/streams@0.2.3`,
+    /// `wasi:io/poll@0.2.3`, ... }. Slice 3 walks this graph
+    /// to detect preserve-open conflicts.
+    ///
+    /// Slice 2b/3 stub: populated conservatively via a name-
+    /// pattern heuristic keyed on well-known WASI cross-references
+    /// (see `known_use_edges`). A full traversal walks each
+    /// import's inline type declarations via wasmparser and
+    /// extracts `use` refs from `InstanceTypeDeclaration` — the
+    /// next expansion point when we grow beyond the well-known
+    /// set.
+    pub import_uses: HashMap<String, HashSet<String>>,
+}
+
+/// One `use`-transitive plug conflict — a consumer's binding
+/// plugs interface `plugged_interface`, but another of the
+/// consumer's imports (`open_interface_using_it`) stays open
+/// and `use`s the plugged interface. wasmparser rejects such
+/// compositions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlugConflict {
+    /// Consumer component id (or `<root>`).
+    pub consumer: String,
+    /// The interface name a binding plugged (e.g.
+    /// `wasi:io/streams@0.2.3`).
+    pub plugged_interface: String,
+    /// The interface name that stays open and `use`s the plugged
+    /// one (e.g. `wasi:http/types@0.2.3`).
+    pub open_interface_using_it: String,
+}
+
+fn detect_use_transitive_plug_conflicts(
+    plan: &PlanV1,
+    package_kinds: &HashMap<String, PackageKinds>,
+) -> Vec<PlugConflict> {
+    let root_id = plan.root.as_str();
+    // Build (consumer, plugged_import_name) set from bindings.
+    let mut plugged: HashMap<String, HashSet<String>> = HashMap::new();
+    for b in &plan.bindings {
+        let consumer = b
+            .consumer_id
+            .as_deref()
+            .unwrap_or(root_id)
+            .to_string();
+        let name = b.rename.as_deref().unwrap_or(&b.import_name).to_string();
+        plugged.entry(consumer).or_default().insert(name);
+    }
+
+    let mut conflicts = Vec::new();
+    for (consumer_id, plugged_set) in &plugged {
+        let Some(kinds) = package_kinds.get(consumer_id) else {
+            continue;
+        };
+        // Enumerate the consumer's imports NOT covered by a plug.
+        for open_import in kinds.imports.keys() {
+            if plugged_set.contains(open_import) {
+                continue;
+            }
+            // Does this open import `use` any interface that
+            // WAS plugged?
+            let Some(used) = kinds.import_uses.get(open_import) else {
+                continue;
+            };
+            for u in used {
+                if plugged_set.contains(u) {
+                    conflicts.push(PlugConflict {
+                        consumer: consumer_id.clone(),
+                        plugged_interface: u.clone(),
+                        open_interface_using_it: open_import.clone(),
+                    });
+                }
+            }
+        }
+    }
+    conflicts
+}
+
+/// The well-known WASI `use`-transitive edges — hard-coded as a
+/// stub until the full wasmparser-driven walk lands. Any interface
+/// on the left `use`s at least the resource types from the
+/// interfaces on the right, so plugging one WITHOUT plugging the
+/// other tips over the wasmparser identity check.
+///
+/// Extending this table is CHEAP; the goal is to catch the
+/// concrete conflicts that block cognition's rows today
+/// (`wasi:http/types` → `wasi:io/streams`, `wasi:io/error`,
+/// `wasi:io/poll`) without waiting on full type reconstruction.
+fn known_use_edges() -> &'static [(&'static str, &'static [&'static str])] {
+    &[
+        (
+            "wasi:http/types@0.2.3",
+            &[
+                "wasi:io/streams@0.2.3",
+                "wasi:io/error@0.2.3",
+                "wasi:io/poll@0.2.3",
+                "wasi:clocks/monotonic-clock@0.2.3",
+            ],
+        ),
+        (
+            "wasi:http/outgoing-handler@0.2.3",
+            &["wasi:http/types@0.2.3"],
+        ),
+        (
+            "wasi:filesystem/types@0.2.3",
+            &[
+                "wasi:io/streams@0.2.3",
+                "wasi:io/error@0.2.3",
+                "wasi:clocks/wall-clock@0.2.3",
+            ],
+        ),
+    ]
 }
 
 fn read_package_kinds(bytes: &[u8]) -> Result<PackageKinds, Error> {
@@ -450,6 +622,18 @@ fn read_package_kinds(bytes: &[u8]) -> Result<PackageKinds, Error> {
                 }
             }
             _ => {}
+        }
+    }
+    // Slice 2b/3 stub: populate `import_uses` from the well-known
+    // WASI `use`-transitive edge table. Once a full wasmparser
+    // walk lands, the edge table becomes a fallback for anything
+    // the walk can't derive from the raw bytes.
+    for (left, uses) in known_use_edges() {
+        if kinds.imports.contains_key(*left) {
+            let entry = kinds.import_uses.entry(left.to_string()).or_default();
+            for u in *uses {
+                entry.insert(u.to_string());
+            }
         }
     }
     Ok(kinds)
@@ -629,6 +813,146 @@ mod tests {
         let err = compose_native(&plan, &blobs, &opts).expect_err("digest mismatch must fail");
         assert_eq!(err.code, ErrorCode::EmitInvalidDigest);
         let _ = root_bytes;
+    }
+
+    #[test]
+    fn slice3_detects_use_transitive_plug_conflict() {
+        // Simulate the image-classify-litert shape: a consumer
+        // imports both wasi:io/streams AND wasi:http/types. A
+        // binding plugs wasi:io/streams. wasi:http/types stays
+        // open and `use`s wasi:io/streams — slice 3's
+        // preserve-open detection should refuse.
+        let mut kinds = PackageKinds::default();
+        kinds
+            .imports
+            .insert("wasi:io/streams@0.2.3".to_string(), ());
+        kinds
+            .imports
+            .insert("wasi:http/types@0.2.3".to_string(), ());
+        // Populate via the well-known-edges lookup for the
+        // http/types → io/streams reference.
+        for (left, uses) in known_use_edges() {
+            if kinds.imports.contains_key(*left) {
+                let entry = kinds.import_uses.entry(left.to_string()).or_default();
+                for u in *uses {
+                    entry.insert(u.to_string());
+                }
+            }
+        }
+        let mut package_kinds = HashMap::new();
+        package_kinds.insert("consumer".to_string(), kinds);
+
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: "consumer".into(),
+            components: vec![
+                ComponentSpec {
+                    id: "consumer".into(),
+                    digest: vec![0; 32],
+                    source: None,
+                },
+                ComponentSpec {
+                    id: "wasi_stack".into(),
+                    digest: vec![0; 32],
+                    source: None,
+                },
+            ],
+            bindings: vec![ImportBinding {
+                consumer_id: None,
+                import_name: "wasi:io/streams@0.2.3".into(),
+                provider_id: "wasi_stack".into(),
+                export_name: "wasi:io/streams@0.2.3".into(),
+                rename: None,
+            }],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+
+        let conflicts = detect_use_transitive_plug_conflicts(&plan, &package_kinds);
+        assert!(!conflicts.is_empty(), "expected at least one conflict");
+        let hit = conflicts
+            .iter()
+            .find(|c| {
+                c.consumer == "consumer"
+                    && c.plugged_interface == "wasi:io/streams@0.2.3"
+                    && c.open_interface_using_it == "wasi:http/types@0.2.3"
+            });
+        assert!(
+            hit.is_some(),
+            "expected consumer.wasi:io/streams<-plug conflicting with open wasi:http/types, got {conflicts:?}"
+        );
+    }
+
+    #[test]
+    fn slice3_no_conflict_when_use_chain_fully_plugged() {
+        // Same consumer, BUT a binding also plugs wasi:http/types.
+        // The `use`-transitive risk vanishes — both come from
+        // the same source (or both stay open together).
+        let mut kinds = PackageKinds::default();
+        kinds
+            .imports
+            .insert("wasi:io/streams@0.2.3".to_string(), ());
+        kinds
+            .imports
+            .insert("wasi:http/types@0.2.3".to_string(), ());
+        for (left, uses) in known_use_edges() {
+            if kinds.imports.contains_key(*left) {
+                let entry = kinds.import_uses.entry(left.to_string()).or_default();
+                for u in *uses {
+                    entry.insert(u.to_string());
+                }
+            }
+        }
+        let mut package_kinds = HashMap::new();
+        package_kinds.insert("consumer".to_string(), kinds);
+
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: "consumer".into(),
+            components: vec![ComponentSpec {
+                id: "consumer".into(),
+                digest: vec![0; 32],
+                source: None,
+            }],
+            bindings: vec![
+                ImportBinding {
+                    consumer_id: None,
+                    import_name: "wasi:io/streams@0.2.3".into(),
+                    provider_id: "p".into(),
+                    export_name: "wasi:io/streams@0.2.3".into(),
+                    rename: None,
+                },
+                ImportBinding {
+                    consumer_id: None,
+                    import_name: "wasi:http/types@0.2.3".into(),
+                    provider_id: "p".into(),
+                    export_name: "wasi:http/types@0.2.3".into(),
+                    rename: None,
+                },
+            ],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+
+        let conflicts = detect_use_transitive_plug_conflicts(&plan, &package_kinds);
+        assert!(
+            conflicts.is_empty(),
+            "expected no conflicts when both http/types + io/streams plugged, got {conflicts:?}"
+        );
     }
 
     #[test]
