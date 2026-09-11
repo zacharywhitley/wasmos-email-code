@@ -1104,6 +1104,25 @@ mod tests {
         assert!(wasmparser::Parser::is_component(&out));
     }
 
+    /// Slice-2b acceptance check against a REAL cognition-shaped
+    /// component. Env-var-gated: set
+    /// `WASMOS_COMPOSE_SLICE2B_FIXTURE` to a `.wasm` on disk to
+    /// exercise the reencoder end-to-end. Skipped otherwise so the
+    /// bench harness doesn't take a hard fixture dep.
+    #[test]
+    fn slice2b_reencode_real_component_if_fixture_provided() {
+        let path = match std::env::var("WASMOS_COMPOSE_SLICE2B_FIXTURE") {
+            Ok(p) => p,
+            Err(_) => return, // no fixture available; opt-in
+        };
+        let src = std::fs::read(&path).expect("fixture readable");
+        let out = reencode_source_types(&src).expect("reencode real component");
+        assert!(
+            wasmparser::Parser::is_component(&out),
+            "reencoded real-component bytes must still be a component"
+        );
+    }
+
     #[test]
     fn slice2b_reencode_typed_component_preserves_shape() {
         let src = wat::parse_str(
