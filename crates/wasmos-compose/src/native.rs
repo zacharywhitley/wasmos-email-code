@@ -1642,6 +1642,50 @@ mod tests {
     }
 
     #[test]
+    fn slice2b_v2_output_validates_via_wasmparser() {
+        // Sanity guard: whatever compose_native_v2 emits for a
+        // simple bindings plan MUST pass wasmparser's full component
+        // validation, not just the is_component magic-number check.
+        // Catches structural regressions in the section-emit order
+        // (component, then instances, then aliases, then more
+        // instances, then exports — a wrong order slips past
+        // is_component but wasmparser::Validator flags it).
+        let root_bytes = empty_component();
+        let leaf_bytes = empty_component();
+        let root_digest = sha256(&root_bytes);
+        let leaf_digest = sha256(&leaf_bytes);
+        let plan = PlanV1 {
+            version: "1".into(),
+            root: "root".into(),
+            components: vec![
+                ComponentSpec { id: "root".into(), digest: root_digest.clone(), source: None },
+                ComponentSpec { id: "leaf".into(), digest: leaf_digest.clone(), source: None },
+            ],
+            bindings: vec![],
+            secrets: vec![],
+            policy: Policy {
+                determinism: DeterminismMode::Audit,
+                capabilities: vec![],
+                tenant: None,
+                limits: ResourceLimits::default(),
+            },
+            linkage: LinkageMode::Static,
+            explicit_exports: vec![],
+        };
+        let mut blobs = HashMap::<Vec<u8>, Vec<u8>>::new();
+        blobs.insert(root_digest, root_bytes);
+        blobs.insert(leaf_digest, leaf_bytes);
+        let result = compose_native_v2(&plan, &blobs).expect("v2 must compose");
+        // Full component-model validation.
+        let mut validator = wasmparser::Validator::new_with_features(
+            wasmparser::WasmFeatures::default(),
+        );
+        validator
+            .validate_all(&result.bytes)
+            .expect("v2 output must pass full wasmparser validation");
+    }
+
+    #[test]
     fn slice2b_v2_component_based_empty_root_composes() {
         use wasm_encoder::{Component, ComponentImportSection, ComponentTypeSection};
 
