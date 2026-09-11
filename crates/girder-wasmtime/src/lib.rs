@@ -478,6 +478,20 @@ pub struct GirderEngine {
     /// composite so an extra registration with the same interface
     /// name wins.
     extra_host_imports: Arc<Mutex<wasmos_runtime_api::HostImports>>,
+    /// Optional `wasi:filesystem` preopens granted to every
+    /// TurnWasi-flavored actor at spawn time. Empty by default
+    /// (matching the sandboxed-out-of-the-box invariant); populated
+    /// via [`GirderEngine::add_wasi_preopen`] BEFORE spawning
+    /// actors whose component reads bundle bytes / config files
+    /// through wasi:fs. Same pattern as `extra_host_imports`.
+    ///
+    /// Enables the specific host-trait wiring cognition's
+    /// `inference-provider-ort` needs when built without the
+    /// `wasmos-artifact-service` feature — the provider reads
+    /// model weights from a WASI-preopened `/models/<name>/`
+    /// directory. Without a preopen the provider surfaces
+    /// `inference-error::model-not-found` on every `load`.
+    extra_wasi_preopens: Arc<Mutex<Vec<wasmos_runtime_api::Preopen>>>,
 }
 
 impl GirderEngine {
@@ -615,10 +629,9 @@ impl GirderEngine {
             ..Default::default()
         };
         let wasmos_runtime: Arc<dyn wasmos_runtime_api::Runtime> = Arc::new(
-            wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime::new(wasmos_config)
-                .map_err(|e| {
-                    wasmtime::Error::msg(format!("WasmtimeV48Runtime construction: {e}"))
-                })?,
+            wasmos_runtime_wasmtime_v48::WasmtimeV48Runtime::new(wasmos_config).map_err(|e| {
+                wasmtime::Error::msg(format!("WasmtimeV48Runtime construction: {e}"))
+            })?,
         );
 
         Ok(Self {
@@ -629,9 +642,8 @@ impl GirderEngine {
             _ticker: ticker,
             wasmos_runtime,
             wasmos_components: Arc::new(Mutex::new(HashMap::new())),
-            extra_host_imports: Arc::new(Mutex::new(
-                wasmos_runtime_api::HostImports::new(),
-            )),
+            extra_host_imports: Arc::new(Mutex::new(wasmos_runtime_api::HostImports::new())),
+            extra_wasi_preopens: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -662,10 +674,43 @@ impl GirderEngine {
     /// Snapshot the currently-registered extras. Used at actor-spawn
     /// time to merge into the local composite. Cloned; safe to hand
     /// off across await points.
-    pub(crate) fn extra_host_imports_snapshot(
-        &self,
-    ) -> wasmos_runtime_api::HostImports {
+    pub(crate) fn extra_host_imports_snapshot(&self) -> wasmos_runtime_api::HostImports {
         self.extra_host_imports.lock().unwrap().clone()
+    }
+
+    /// Grant a `wasi:filesystem` preopen to every subsequently-
+    /// spawned TurnWasi-flavored actor. Idempotent-safe;
+    /// accumulates. Actors already spawned when this is called
+    /// do NOT retroactively receive the new preopen.
+    ///
+    /// Motivation: cognition's `inference-provider-ort` (when
+    /// built without the `wasmos-artifact-service` feature)
+    /// reads model weights from `/models/<name>/*.onnx` via
+    /// `wasi:filesystem`. Without a preopen it surfaces
+    /// `inference-error::model-not-found` on every `load`.
+    /// A host-side embedder that wants to serve real MONAI
+    /// bundles from a local directory calls this before
+    /// spawning:
+    ///
+    /// ```ignore
+    /// use girder_wasmtime::GirderEngine;
+    /// use wasmos_runtime_api::Preopen;
+    /// let engine = GirderEngine::new()?;
+    /// engine.add_wasi_preopen(Preopen::read_only(
+    ///     "/tmp/monai-bundle-cache", "/models",
+    /// ));
+    /// ```
+    pub fn add_wasi_preopen(&self, preopen: wasmos_runtime_api::Preopen) {
+        self.extra_wasi_preopens.lock().unwrap().push(preopen);
+    }
+
+    /// Snapshot the currently-registered preopens. Used at
+    /// actor-spawn time (TurnWasi path only) to seed the
+    /// `WasiEnvironment` with. Cloned; safe across awaits.
+    pub(crate) fn extra_wasi_preopens_snapshot(
+        &self,
+    ) -> Vec<wasmos_runtime_api::Preopen> {
+        self.extra_wasi_preopens.lock().unwrap().clone()
     }
 
     /// Borrow the underlying `wasmtime::Engine`. Needed by external
@@ -788,8 +833,7 @@ mod extra_host_imports_tests {
     #[test]
     fn add_and_snapshot_roundtrip() {
         let engine = GirderEngine::new().expect("engine");
-        let extras = HostImports::new()
-            .register("cognition:demo/a@0.1.0", Arc::new(FakeHandler));
+        let extras = HostImports::new().register("cognition:demo/a@0.1.0", Arc::new(FakeHandler));
         engine.add_host_imports(extras);
 
         let snap = engine.extra_host_imports_snapshot();
@@ -885,23 +929,28 @@ impl TurnActorInstance {
         // TurnWasi flavor: expose the sandboxed wasi:cli/wasi:io/
         // wasi:filesystem/wasi:clocks/wasi:random surface so C++
         // guests built with wasi-sdk (which import wasi:io/streams,
-        // wasi:cli/environment, etc.) can link. Sandboxed = no host
+        // wasi:cli/environment, etc.) can link. Default = no host
         // stdio, no preopens, no network — the actor is still a
         // hermetic Turn actor, just one whose guest is a full wasi
         // component rather than a bare girder:actor implementer.
+        //
+        // The engine's `add_wasi_preopen(...)` hook grants
+        // wasi:filesystem preopens BEFORE spawn — used by
+        // downstream integrators whose guest reads bundle bytes
+        // via wasi:fs (e.g. cognition's inference-provider-ort
+        // without the wasmos-artifact-service feature).
         if wasi {
-            ctx = ctx.with_wasi(wasmos_runtime_api::WasiEnvironment::sandboxed());
+            let mut env = wasmos_runtime_api::WasiEnvironment::sandboxed();
+            for preopen in engine.extra_wasi_preopens_snapshot() {
+                env = env.with_preopen(preopen);
+            }
+            ctx = ctx.with_wasi(env);
         }
 
-        let mut instance = engine
-            .wasmos_runtime
-            .instantiate(compiled, ctx)
-            .await?;
+        let mut instance = engine.wasmos_runtime.instantiate(compiled, ctx).await?;
 
         // Cache export handles for init + handle.
-        let init_handle = instance
-            .get_export("girder:actor/turn@0.1.0#init")
-            .await?;
+        let init_handle = instance.get_export("girder:actor/turn@0.1.0#init").await?;
         let handle_handle = instance
             .get_export("girder:actor/turn@0.1.0#handle")
             .await?;
@@ -917,7 +966,11 @@ impl TurnActorInstance {
             .await?;
         parse_turn_init_result(&out)?;
 
-        Ok(Self { instance, handle_handle, cancel })
+        Ok(Self {
+            instance,
+            handle_handle,
+            cancel,
+        })
     }
 
     /// One turn. `Ok` = instance still alive (a reply or a graceful
@@ -1022,7 +1075,10 @@ fn parse_handle_result(
             // (Box::new(Value::String(msg))) }`. Discriminants
             // are `invalid-message` and `internal`.
             let msg = match payload.as_deref() {
-                Some(wasmos_runtime_api::Value::Variant { discriminant, payload }) => {
+                Some(wasmos_runtime_api::Value::Variant {
+                    discriminant,
+                    payload,
+                }) => {
                     let inner = match payload.as_deref() {
                         Some(wasmos_runtime_api::Value::String(s)) => s.clone(),
                         Some(v) => format!("{v:?}"),
@@ -1174,9 +1230,8 @@ impl ControlActorInstance {
             .await?;
 
         // init(args: list<u8>) -> result<_, string>
-        let init_arg = wasmos_runtime_api::Value::Bytes(
-            wasmos_runtime_api::Bytes::copy_from_slice(init_args),
-        );
+        let init_arg =
+            wasmos_runtime_api::Value::Bytes(wasmos_runtime_api::Bytes::copy_from_slice(init_args));
         let init_out = instance
             .call_export_handle(&init_handle, &[init_arg])
             .await?;
@@ -1218,10 +1273,7 @@ impl ControlActorInstance {
     /// `host.set-timer` during `init` (`None` = no timer). The runtime reads
     /// this after instantiation to decide whether to drive [`tick`](Self::tick).
     pub fn requested_timer(&self) -> Option<u32> {
-        self.timer_slot
-            .lock()
-            .map(|slot| *slot)
-            .unwrap_or(None)
+        self.timer_slot.lock().map(|slot| *slot).unwrap_or(None)
     }
 
     /// #2f: drive one proactive sweep — the host calls this on the requested
@@ -1463,7 +1515,11 @@ impl LoopActorInstance {
         // turn_slices from 0 anyway, so init's slice consumption
         // is irrelevant. The reset was cosmetic under the wit-
         // bindgen path; drop it here.
-        Ok(Self { instance, run_handle, cancel })
+        Ok(Self {
+            instance,
+            run_handle,
+            cancel,
+        })
     }
 
     pub async fn run(&mut self) -> wasmos_runtime_api::RuntimeResult<()> {

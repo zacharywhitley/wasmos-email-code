@@ -195,24 +195,24 @@ fn spawn_component(
             let engine = ctx.engine.clone();
             let path = p.clone();
             tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current().block_on(async move {
-                    engine.load_component_wasmos(&path).await
-                })
+                tokio::runtime::Handle::current()
+                    .block_on(async move { engine.load_component_wasmos(&path).await })
             })
             .map_err(|e| wasmtime::Error::msg(format!("load_component_wasmos: {e}")))?
         }
-        ModuleRef::CompiledId(id) => ctx
-            .compiled
-            .lock()
-            .unwrap()
-            .get(id)
-            .cloned()
-            .ok_or_else(|| {
-                wasmtime::Error::msg(format!(
-                    "unknown CompiledId {id} — was the component precompiled through the \
+        ModuleRef::CompiledId(id) => {
+            ctx.compiled
+                .lock()
+                .unwrap()
+                .get(id)
+                .cloned()
+                .ok_or_else(|| {
+                    wasmtime::Error::msg(format!(
+                        "unknown CompiledId {id} — was the component precompiled through the \
                      same Runtime instance?"
-                ))
-            })?,
+                    ))
+                })?
+        }
     };
     let incarnation = mint_incarnation(&ctx.next_incarnation);
     let (mailbox, rx) = Mailbox::new(spec.budgets.mailbox_capacity as usize);
@@ -624,6 +624,25 @@ impl Runtime {
     /// [`girder_wasmtime::GirderEngine::add_host_imports`].
     pub fn add_host_imports(&self, extras: wasmos_runtime_api::HostImports) {
         self.engine.add_host_imports(extras);
+    }
+
+    /// Grant a `wasi:filesystem` preopen to every subsequently-
+    /// spawned TurnWasi-flavored actor. Idempotent-safe;
+    /// accumulates across calls. Already-spawned actors do not
+    /// retroactively receive the new preopen.
+    ///
+    /// Motivation: cognition's `inference-provider-ort` (built
+    /// without `--features wasmos-artifact-service`) reads
+    /// model weights via `wasi:filesystem` from
+    /// `/models/<name>/*.onnx`. Without a preopen the provider
+    /// surfaces `inference-error::model-not-found` on every
+    /// `load`. Downstream embedders that serve real MONAI bundles
+    /// from a local directory grant the preopen here.
+    ///
+    /// Delegates to
+    /// [`girder_wasmtime::GirderEngine::add_wasi_preopen`].
+    pub fn add_wasi_preopen(&self, preopen: wasmos_runtime_api::Preopen) {
+        self.engine.add_wasi_preopen(preopen);
     }
 
     /// Link this node to `peer` over `end` — a loopback pair (phase 1) or a
