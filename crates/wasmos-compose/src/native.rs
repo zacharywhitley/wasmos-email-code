@@ -654,7 +654,41 @@ pub fn compose_native_v2(
         next_instance_idx += 1;
     }
 
-    // 6e. Slice-2b v2 pass 3 — explicit_exports. For each declared
+    // 6e. Root exports — surface every root export at the outer
+    //     world. Matches v1 3f. wac-graph does this automatically,
+    //     the v2 emitter mirrors.
+    {
+        let root_inst = *instance_indexes
+            .get(root_id)
+            .expect("root always instantiated");
+        let root_kinds = package_kinds
+            .get(root_id)
+            .expect("root always in package_kinds");
+        for (name, kind) in &root_kinds.exports {
+            if !matches!(kind, ComponentExportKind::Instance) {
+                return Err(Error::new(
+                    ErrorCode::EmitCompositionFailed,
+                    format!(
+                        "compose_native_v2: root export {name:?} of kind {kind:?} not yet ported (pass 3b)"
+                    ),
+                ));
+            }
+            let mut aliases = ComponentAliasSection::new();
+            aliases.alias(Alias::InstanceExport {
+                instance: root_inst,
+                kind: *kind,
+                name,
+            });
+            out.section(&aliases);
+            let alias_idx = next_instance_idx;
+            next_instance_idx += 1;
+            let mut exports = ComponentExportSection::new();
+            exports.export(name, *kind, alias_idx, None);
+            out.section(&exports);
+        }
+    }
+
+    // 6f. Slice-2b v2 pass 3 — explicit_exports. For each declared
     //     export, alias the source instance's export, then emit a
     //     top-level ComponentExportSection referencing the alias.
     //     Instance-kind only in the current pass (matches pass-2
