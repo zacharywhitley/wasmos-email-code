@@ -1,0 +1,500 @@
+//! Semantic intermediate representation for WebAssembly components.
+//!
+//! Every semantically addressable entity gets a stable, typed ID here.
+//! Binary indices are reconstructed only in the writer; passes never
+//! see them. See §2.2, §6.1, and §60 of the project spec.
+//!
+//! The IR is intentionally minimal in this milestone. It covers the
+//! constructs needed to roundtrip the Phase 1 synthetic component:
+//! embedded core modules (as opaque bytes), core-module instantiation,
+//! core-instance-export aliases, component function types, canonical
+//! lifts, and component function exports. Unsupported constructs are
+//! rejected at read time with precise diagnostics per §2.4.
+//!
+//! Everything here is kept in one module for readability during
+//! bootstrap. It will split into submodules (types, funcs, instances,
+//! …) once the surface expands.
+
+use std::hash::Hash;
+use std::marker::PhantomData;
+use std::ops::Index;
+
+use serde::{Deserialize, Serialize};
+
+pub mod pretty;
+
+// ============================================================================
+// Typed IDs and Arena
+// ============================================================================
+
+pub trait ArenaId: Copy + Eq + Hash + std::fmt::Debug + Ord {
+    fn from_index(i: u32) -> Self;
+    fn index(self) -> u32;
+}
+
+macro_rules! define_id {
+    ($(#[$attr:meta])* $name:ident) => {
+        $(#[$attr])*
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord,
+            Serialize, Deserialize,
+        )]
+        #[serde(transparent)]
+        pub struct $name(pub u32);
+
+        impl ArenaId for $name {
+            #[inline]
+            fn from_index(i: u32) -> Self { Self(i) }
+            #[inline]
+            fn index(self) -> u32 { self.0 }
+        }
+    };
+}
+
+define_id!(ComponentTypeId);
+define_id!(CoreTypeId);
+define_id!(ImportId);
+define_id!(ExportId);
+define_id!(InstanceId);
+define_id!(CoreInstanceId);
+define_id!(ComponentFuncId);
+define_id!(CoreFuncId);
+define_id!(CoreModuleId);
+define_id!(NestedComponentId);
+define_id!(AliasId);
+define_id!(ResourceId);
+
+/// Stable-ID arena backed by a `Vec`. Insertion order is preserved so
+/// deterministic emission (§14) is trivial.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Arena<I: ArenaId, T> {
+    #[serde(bound(
+        serialize = "T: Serialize",
+        deserialize = "T: Deserialize<'de>",
+    ))]
+    items: Vec<T>,
+    #[serde(skip)]
+    _marker: PhantomData<fn() -> I>,
+}
+
+impl<I: ArenaId, T> Default for Arena<I, T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<I: ArenaId, T> Arena<I, T> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, item: T) -> I {
+        let id = I::from_index(self.items.len() as u32);
+        self.items.push(item);
+        id
+    }
+
+    pub fn get(&self, id: I) -> Option<&T> {
+        self.items.get(id.index() as usize)
+    }
+
+    pub fn get_mut(&mut self, id: I) -> Option<&mut T> {
+        self.items.get_mut(id.index() as usize)
+    }
+
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (I, &T)> + '_ {
+        self.items
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (I::from_index(i as u32), t))
+    }
+
+    pub fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = (I, &mut T)> + '_ {
+        self.items
+            .iter_mut()
+            .enumerate()
+            .map(|(i, t)| (I::from_index(i as u32), t))
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn ids(&self) -> impl DoubleEndedIterator<Item = I> {
+        (0..self.items.len() as u32).map(I::from_index)
+    }
+
+    /// Rebuild the arena keeping only entries where `keep(id, &item)`
+    /// returns true. Returns a remap: `remap[old_index] == Some(new_id)`
+    /// for surviving entries, `None` for removed ones.
+    ///
+    /// Passes use this to compact live entities; every reference to
+    /// this arena from other arenas must be walked with the returned
+    /// remap immediately after this call, otherwise the IR is broken.
+    pub fn retain_remap<F>(&mut self, mut keep: F) -> Vec<Option<I>>
+    where
+        F: FnMut(I, &T) -> bool,
+    {
+        let old = std::mem::take(&mut self.items);
+        let mut remap = Vec::with_capacity(old.len());
+        for (i, item) in old.into_iter().enumerate() {
+            let old_id = I::from_index(i as u32);
+            if keep(old_id, &item) {
+                let new_id = I::from_index(self.items.len() as u32);
+                self.items.push(item);
+                remap.push(Some(new_id));
+            } else {
+                remap.push(None);
+            }
+        }
+        remap
+    }
+
+    /// Replace every item in place with `f(id, item)`. Preserves IDs.
+    pub fn transform<F>(&mut self, mut f: F)
+    where
+        F: FnMut(I, T) -> T,
+    {
+        let old = std::mem::take(&mut self.items);
+        self.items = old
+            .into_iter()
+            .enumerate()
+            .map(|(i, item)| f(I::from_index(i as u32), item))
+            .collect();
+    }
+}
+
+impl<I: ArenaId, T> Index<I> for Arena<I, T> {
+    type Output = T;
+    fn index(&self, id: I) -> &T {
+        &self.items[id.index() as usize]
+    }
+}
+
+// ============================================================================
+// Root component
+// ============================================================================
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct Component {
+    pub component_types: Arena<ComponentTypeId, ComponentType>,
+    pub core_types: Arena<CoreTypeId, CoreType>,
+    pub imports: Arena<ImportId, Import>,
+    pub exports: Arena<ExportId, Export>,
+    pub instances: Arena<InstanceId, ComponentInstance>,
+    pub core_instances: Arena<CoreInstanceId, CoreInstance>,
+    pub component_funcs: Arena<ComponentFuncId, ComponentFunc>,
+    pub core_funcs: Arena<CoreFuncId, CoreFunc>,
+    pub core_modules: Arena<CoreModuleId, CoreModule>,
+    pub nested_components: Arena<NestedComponentId, NestedComponent>,
+    pub aliases: Arena<AliasId, Alias>,
+    pub resources: Arena<ResourceId, Resource>,
+
+    /// Custom sections at component scope, preserved in insertion
+    /// order per §41. Emitted after every other section by the writer.
+    #[serde(default)]
+    pub custom_sections: Vec<CustomSection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomSection {
+    pub name: String,
+    /// Raw section payload (contents only; the name is not encoded here).
+    pub data: Vec<u8>,
+}
+
+impl Component {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+// ============================================================================
+// Core modules (opaque bytes for now — §11)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoreModule {
+    /// Raw core-wasm bytes. Includes the module preamble.
+    pub bytes: Vec<u8>,
+}
+
+/// Nested component payload. Also opaque bytes for now; recursive IR
+/// import lands with the composition work in §21.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NestedComponent {
+    pub bytes: Vec<u8>,
+}
+
+// ============================================================================
+// Core-side kinds
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoreExternKind {
+    Func,
+    Table,
+    Memory,
+    Global,
+    Tag,
+}
+
+// ============================================================================
+// Component-side kinds
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ComponentExternKind {
+    Module,
+    Func,
+    Value,
+    Type,
+    Instance,
+    Component,
+}
+
+// ============================================================================
+// Core types
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CoreType {
+    /// Function type: (params) -> (results).
+    Func {
+        params: Vec<CoreValType>,
+        results: Vec<CoreValType>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoreValType {
+    I32,
+    I64,
+    F32,
+    F64,
+    V128,
+    FuncRef,
+    ExternRef,
+}
+
+// ============================================================================
+// Component types
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ComponentType {
+    Func(ComponentFuncType),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComponentFuncType {
+    pub params: Vec<ComponentFuncParam>,
+    pub result: Option<ComponentValType>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComponentFuncParam {
+    pub name: String,
+    pub ty: ComponentValType,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ComponentValType {
+    Primitive(PrimitiveValType),
+    Ref(ComponentTypeId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrimitiveValType {
+    Bool,
+    S8,
+    U8,
+    S16,
+    U16,
+    S32,
+    U32,
+    S64,
+    U64,
+    F32,
+    F64,
+    Char,
+    String,
+    ErrorContext,
+}
+
+// ============================================================================
+// Imports and exports
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Import {
+    pub name: String,
+    pub type_ref: ComponentTypeRef,
+}
+
+/// Type ascription used in imports/exports. Modeled to match the six
+/// Component Model type-reference shapes; the reader may still bail on
+/// variants whose *target* isn't yet handled elsewhere.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ComponentTypeRef {
+    Module(CoreTypeId),
+    Func(ComponentTypeId),
+    Value(ComponentValType),
+    Type(TypeBounds),
+    Instance(ComponentTypeId),
+    Component(ComponentTypeId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TypeBounds {
+    Eq(ComponentTypeId),
+    SubResource,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Export {
+    pub name: String,
+    pub kind: ComponentExternKind,
+    pub target: ComponentExportTarget,
+    pub ascribed_type: Option<ComponentTypeRef>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ComponentExportTarget {
+    Func(ComponentFuncId),
+}
+
+// ============================================================================
+// Instances
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CoreInstance {
+    /// Instantiate a core module with the given args.
+    Instantiate {
+        module: CoreModuleId,
+        args: Vec<CoreInstantiateArg>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CoreInstantiateArg {
+    pub name: String,
+    pub instance: CoreInstanceId,
+}
+
+/// Component-level instance. Populated when a component instantiates
+/// one of its nested components or bundles items as an instance via
+/// FromExports.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ComponentInstance {
+    /// Instantiate a nested component with the given typed args.
+    /// Args carry names + typed IR IDs (Func/Type/Module/etc).
+    Instantiate {
+        component: NestedComponentId,
+        args: Vec<ComponentInstanceItem>,
+    },
+    /// Bundle a set of existing items into a new component instance.
+    FromExports(Vec<ComponentInstanceItem>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComponentInstanceItem {
+    pub name: String,
+    pub target: ComponentInstanceItemRef,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ComponentInstanceItemRef {
+    Func(ComponentFuncId),
+    Module(CoreModuleId),
+    Type(ComponentTypeId),
+    Component(NestedComponentId),
+    Instance(InstanceId),
+}
+
+// ============================================================================
+// Aliases
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Alias {
+    /// Alias an export out of a core instance. The result populates
+    /// the appropriate core index space (funcs, memories, …) — the IR
+    /// tracks that via the corresponding `CoreFunc`/etc. entry that
+    /// points back at this alias.
+    CoreInstanceExport {
+        instance: CoreInstanceId,
+        kind: CoreExternKind,
+        name: String,
+    },
+}
+
+// ============================================================================
+// Core funcs
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CoreFunc {
+    /// Core function produced by aliasing an export from a core instance.
+    Alias(AliasId),
+    /// Core function produced by lowering a component function.
+    Lower(CanonicalLower),
+}
+
+// ============================================================================
+// Component funcs and canonical operations
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ComponentFunc {
+    Lift(CanonicalLift),
+    Import(ImportId),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanonicalLift {
+    pub core_func: CoreFuncId,
+    pub ty: ComponentTypeId,
+    pub options: Vec<CanonicalOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanonicalLower {
+    pub func: ComponentFuncId,
+    pub options: Vec<CanonicalOption>,
+}
+
+/// Canonical ABI options. `Memory` and `CoreType` carry raw indices
+/// for now because their target index spaces (core memories, core
+/// types created via aliases) are not fully modeled in the IR yet;
+/// they are preserved verbatim so passes that don't inspect them
+/// aren't broken.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CanonicalOption {
+    Utf8,
+    Utf16,
+    CompactUtf16,
+    Memory(u32),
+    Realloc(CoreFuncId),
+    PostReturn(CoreFuncId),
+    Async,
+    Callback(CoreFuncId),
+    CoreType(u32),
+    Gc,
+}
+
+// ============================================================================
+// Resources
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Resource {}

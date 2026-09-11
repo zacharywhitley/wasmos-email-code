@@ -1,0 +1,267 @@
+//! Builder-style embedding facade (§44).
+//!
+//! Wraps the parse → passes → core-opt → encode → validate pipeline
+//! behind a fluent builder so tools that embed `component-opt` don't
+//! have to assemble it by hand.
+//!
+//! ```no_run
+//! use wasmos_component_opt::{Optimizer, OptLevel};
+//!
+//! # let input_bytes: &[u8] = &[];
+//! let optimized = Optimizer::new()
+//!     .level(OptLevel::O2)
+//!     .retain_export("infer")
+//!     .strip_names(true)
+//!     .optimize(input_bytes)?;
+//! # anyhow::Ok::<()>(())
+//! ```
+
+use std::collections::HashSet;
+
+use anyhow::{Context, Result};
+
+use crate::core_opt::{CoreOptConfig, CoreOptLevel, CoreOptimizer, ExternalCoreOptimizer};
+use crate::ir::Component;
+use crate::passes::{
+    AliasCleanup, DeadEntityElimination, DuplicateModuleElimination, PassContext, Pipeline,
+    RetainExports, StripCustom, StripCustomConfig, TypeDeduplication, UnusedImportElimination,
+};
+use crate::{encode, parse, validate_binary};
+
+pub use crate::passes::OptLevel;
+
+#[derive(Default)]
+pub struct Optimizer {
+    level: Option<OptLevel>,
+    retain_exports: HashSet<String>,
+    strip: StripCustomConfig,
+    core_optimizer: Option<Box<dyn CoreOptimizer>>,
+    core_opt_config: CoreOptConfig,
+    verify_each: bool,
+    validate_output: bool,
+    max_iterations: usize,
+    explain: bool,
+}
+
+impl Optimizer {
+    /// Preset tuned for wasmos deploy artifacts.
+    ///
+    /// - `-O2` component-level pipeline
+    /// - strips `name`/`component-name`, `producers`, and `.debug*`
+    ///   custom sections
+    /// - runs `wasm-opt` at `-Oz` over every embedded core module
+    /// - re-validates via `wasmparser` before returning
+    ///
+    /// Pass `.retain_export("wasi:my-world/…")` for each interface
+    /// wasmos will actually invoke on the artifact — DCE then strips
+    /// everything else and unused imports collapse.
+    pub fn wasmos() -> Self {
+        Self::new()
+            .level(OptLevel::O2)
+            .strip_names(true)
+            .strip_producers(true)
+            .strip_debug(true)
+            .wasm_opt()
+            .core_opt_level(CoreOptLevel::Oz)
+    }
+
+    pub fn new() -> Self {
+        Self {
+            level: Some(OptLevel::O1),
+            retain_exports: HashSet::new(),
+            strip: StripCustomConfig::default(),
+            core_optimizer: None,
+            core_opt_config: CoreOptConfig::default(),
+            verify_each: false,
+            validate_output: true,
+            max_iterations: 16,
+            explain: false,
+        }
+    }
+
+    pub fn level(mut self, level: OptLevel) -> Self {
+        self.level = Some(level);
+        self
+    }
+
+    pub fn retain_export(mut self, name: impl Into<String>) -> Self {
+        self.retain_exports.insert(name.into());
+        self
+    }
+
+    pub fn retain_exports<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for n in names {
+            self.retain_exports.insert(n.into());
+        }
+        self
+    }
+
+    pub fn strip_names(mut self, yes: bool) -> Self {
+        self.strip.strip_names = yes;
+        self
+    }
+
+    pub fn strip_producers(mut self, yes: bool) -> Self {
+        self.strip.strip_producers = yes;
+        self
+    }
+
+    pub fn strip_debug(mut self, yes: bool) -> Self {
+        self.strip.strip_debug = yes;
+        self
+    }
+
+    pub fn strip_all_custom_sections(mut self, yes: bool) -> Self {
+        self.strip.strip_all_custom = yes;
+        self
+    }
+
+    pub fn strip_unused_capabilities(self, yes: bool) -> Self {
+        // Section-19's "strip unused capabilities" is the composition of
+        // DCE + unused-imports at every optimization level ≥ O1. This
+        // builder call is a hint kept for API symmetry with §19; the
+        // work happens whenever `level >= O1`.
+        let _ = yes;
+        self
+    }
+
+    pub fn core_optimizer(mut self, opt: impl CoreOptimizer + 'static) -> Self {
+        self.core_optimizer = Some(Box::new(opt));
+        self
+    }
+
+    pub fn wasm_opt(mut self) -> Self {
+        self.core_optimizer = Some(Box::new(ExternalCoreOptimizer::wasm_opt()));
+        self
+    }
+
+    pub fn core_opt_level(mut self, level: CoreOptLevel) -> Self {
+        self.core_opt_config.level = level;
+        self
+    }
+
+    pub fn verify_each(mut self, yes: bool) -> Self {
+        self.verify_each = yes;
+        self
+    }
+
+    pub fn validate_output(mut self, yes: bool) -> Self {
+        self.validate_output = yes;
+        self
+    }
+
+    pub fn max_iterations(mut self, n: usize) -> Self {
+        self.max_iterations = n;
+        self
+    }
+
+    pub fn explain(mut self, yes: bool) -> Self {
+        self.explain = yes;
+        self
+    }
+
+    /// Run the full pipeline: parse → passes → core-opt → encode → validate.
+    pub fn optimize(&self, input: &[u8]) -> Result<Vec<u8>> {
+        let (bytes, _stats) = self.optimize_with_stats(input)?;
+        Ok(bytes)
+    }
+
+    /// Same as `optimize`, but also returns the pass log for programmatic
+    /// consumption (§29).
+    pub fn optimize_with_stats(&self, input: &[u8]) -> Result<(Vec<u8>, RunStats)> {
+        let mut component = parse(input)?;
+        if self.verify_each {
+            crate::verify::verify_ir(&component)
+                .context("IR verification failed before running any pass")?;
+        }
+
+        let mut pipeline = self.build_pipeline();
+        let mut ctx = PassContext::new().with_explain(self.explain);
+        let iterations = pipeline.run_fixed_point(&mut component, &mut ctx, self.max_iterations)?;
+
+        let core_opt_stats = if let Some(opt) = self.core_optimizer.as_deref() {
+            Some(crate::core_opt::optimize_all_modules(
+                &mut component,
+                opt,
+                &self.core_opt_config,
+            )?)
+        } else {
+            None
+        };
+
+        if self.verify_each {
+            crate::verify::verify_ir(&component)
+                .context("IR verification failed after running the pipeline")?;
+        }
+
+        let out = encode(&component)?;
+        if self.validate_output {
+            validate_binary(&out)?;
+        }
+
+        Ok((
+            out,
+            RunStats {
+                iterations,
+                pass_log: ctx.log,
+                core_opt: core_opt_stats,
+            },
+        ))
+    }
+
+    /// Return the optimized IR without encoding it. Useful for tools
+    /// that want to run additional analyses.
+    pub fn optimize_to_ir(&self, input: &[u8]) -> Result<Component> {
+        let mut component = parse(input)?;
+        let mut pipeline = self.build_pipeline();
+        let mut ctx = PassContext::new().with_explain(self.explain);
+        pipeline.run_fixed_point(&mut component, &mut ctx, self.max_iterations)?;
+        if let Some(opt) = self.core_optimizer.as_deref() {
+            crate::core_opt::optimize_all_modules(&mut component, opt, &self.core_opt_config)?;
+        }
+        Ok(component)
+    }
+
+    fn build_pipeline(&self) -> Pipeline {
+        let mut p = Pipeline::new();
+        if !self.retain_exports.is_empty() {
+            p.add(RetainExports {
+                keep: self.retain_exports.clone(),
+            });
+        }
+        if self.strip.strip_names
+            || self.strip.strip_producers
+            || self.strip.strip_debug
+            || self.strip.strip_all_custom
+        {
+            p.add(StripCustom(self.strip));
+        }
+        match self.level.unwrap_or(OptLevel::O1) {
+            OptLevel::O0 => {}
+            OptLevel::O1 => {
+                p.add(AliasCleanup);
+                p.add(DeadEntityElimination);
+                p.add(UnusedImportElimination);
+            }
+            OptLevel::O2 | OptLevel::O3 | OptLevel::Os | OptLevel::Oz => {
+                p.add(AliasCleanup);
+                p.add(DeadEntityElimination);
+                p.add(UnusedImportElimination);
+                p.add(TypeDeduplication);
+                p.add(DuplicateModuleElimination);
+            }
+        }
+        p
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct RunStats {
+    pub iterations: usize,
+    pub pass_log: Vec<crate::passes::PassLogEntry>,
+    pub core_opt: Option<crate::core_opt::CoreOptStats>,
+}

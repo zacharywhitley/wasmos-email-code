@@ -1,0 +1,175 @@
+//! Phase 1 roundtrip integration: build the synthetic component with
+//! `wasm-encoder`, parse it into IR, verify, encode from IR, validate,
+//! and confirm the re-emitted binary is structurally equivalent per
+//! `inspect`. Byte identity is explicitly not required (§34).
+
+use wasmos_component_opt::inspect::{UnitKind, inspect};
+use wasmos_component_opt::verify::verify_ir;
+use wasmos_component_opt::{encode, parse, validate_binary};
+use wasm_encoder::{
+    CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentTypeRef,
+    ComponentValType, ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg,
+    PrimitiveValType, TypeSection,
+};
+
+fn synthetic_component() -> Vec<u8> {
+    let core_bytes = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function([], []);
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        m.section(&funcs);
+        let mut exports = ExportSection::new();
+        exports.export("run", ExportKind::Func, 0);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        f.instructions().end();
+        code.function(&f);
+        m.section(&code);
+        m.finish()
+    };
+    let mut c = ComponentBuilder::default();
+    let module_idx = c.core_module_raw(None, &core_bytes);
+    let no_args: [(&str, ModuleArg); 0] = [];
+    let core_instance_idx = c.core_instantiate(None, module_idx, no_args);
+    let core_func_idx = c.core_alias_export(None, core_instance_idx, "run", ExportKind::Func);
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let no_params: [(&str, ComponentValType); 0] = [];
+    ty_enc.params(no_params).result(None);
+    let no_options: [CanonicalOption; 0] = [];
+    let comp_func_idx = c.lift_func(None, core_func_idx, ty_idx, no_options);
+    c.export("run", ComponentExportKind::Func, comp_func_idx, None);
+    c.finish()
+}
+
+#[test]
+fn synthetic_component_roundtrips_through_ir() {
+    let original = synthetic_component();
+    validate_binary(&original).expect("input must validate");
+
+    let ir = parse(&original).expect("parse must succeed");
+    verify_ir(&ir).expect("IR must verify");
+
+    let re_encoded = encode(&ir).expect("encode must succeed");
+    validate_binary(&re_encoded).expect("re-encoded output must validate");
+
+    let before = inspect(&original).unwrap();
+    let after = inspect(&re_encoded).unwrap();
+
+    assert_eq!(before.kind, UnitKind::Component);
+    assert_eq!(after.kind, UnitKind::Component);
+
+    assert_eq!(before.sections.component_nested_modules, 1);
+    assert_eq!(after.sections.component_nested_modules, 1);
+
+    assert_eq!(before.sections.component_core_instances, 1);
+    assert_eq!(after.sections.component_core_instances, 1);
+
+    assert_eq!(before.sections.component_aliases, 1);
+    assert_eq!(after.sections.component_aliases, 1);
+
+    assert_eq!(before.sections.component_types, 1);
+    assert_eq!(after.sections.component_types, 1);
+
+    assert_eq!(before.sections.component_canonicals, 1);
+    assert_eq!(after.sections.component_canonicals, 1);
+
+    assert_eq!(before.sections.component_exports, 1);
+    assert_eq!(after.sections.component_exports, 1);
+
+    assert_eq!(before.canonicals.lifts, 1);
+    assert_eq!(after.canonicals.lifts, 1);
+    assert_eq!(before.canonicals.lowers, 0);
+    assert_eq!(after.canonicals.lowers, 0);
+
+    assert_eq!(before.nested_modules.len(), 1);
+    assert_eq!(after.nested_modules.len(), 1);
+
+    let before_mod = &before.nested_modules[0];
+    let after_mod = &after.nested_modules[0];
+    assert_eq!(before_mod.sections.core_exports, after_mod.sections.core_exports);
+    assert_eq!(before_mod.sections.core_functions, after_mod.sections.core_functions);
+    assert_eq!(
+        before_mod.sections.core_function_bodies,
+        after_mod.sections.core_function_bodies
+    );
+    assert_eq!(before_mod.sections.core_types, after_mod.sections.core_types);
+    assert_eq!(before_mod.byte_size, after_mod.byte_size);
+}
+
+fn import_plus_unused_component() -> Vec<u8> {
+    let mut c = ComponentBuilder::default();
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let no_params: [(&str, ComponentValType); 0] = [];
+    ty_enc.params(no_params).result(None);
+    // Import "log" of type (): (). Nothing references it — a real
+    // unused-import candidate.
+    let _import_func_idx = c.import("log", ComponentTypeRef::Func(ty_idx));
+    c.finish()
+}
+
+fn import_and_reexport_component() -> Vec<u8> {
+    let mut c = ComponentBuilder::default();
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let params: [(&str, ComponentValType); 1] = [(
+        "msg",
+        ComponentValType::Primitive(PrimitiveValType::String),
+    )];
+    ty_enc.params(params).result(None);
+    let import_func_idx = c.import("log", ComponentTypeRef::Func(ty_idx));
+    // Re-export the imported function directly.
+    c.export("log", ComponentExportKind::Func, import_func_idx, None);
+    c.finish()
+}
+
+#[test]
+fn import_only_component_roundtrips() {
+    let original = import_plus_unused_component();
+    validate_binary(&original).expect("input must validate");
+    let ir = parse(&original).expect("parse");
+    verify_ir(&ir).expect("verify");
+    assert_eq!(ir.imports.len(), 1);
+    assert_eq!(ir.component_funcs.len(), 1);
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("re-encoded validates");
+
+    let after = inspect(&re).unwrap();
+    assert_eq!(after.sections.component_imports, 1);
+    assert_eq!(after.sections.component_exports, 0);
+}
+
+#[test]
+fn import_and_reexport_roundtrips() {
+    let original = import_and_reexport_component();
+    validate_binary(&original).expect("input must validate");
+    let ir = parse(&original).expect("parse");
+    verify_ir(&ir).expect("verify");
+    assert_eq!(ir.imports.len(), 1);
+    assert_eq!(ir.exports.len(), 1);
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("re-encoded validates");
+
+    let after = inspect(&re).unwrap();
+    assert_eq!(after.sections.component_imports, 1);
+    assert_eq!(after.sections.component_exports, 1);
+    assert_eq!(after.sections.component_types, 1);
+}
+
+#[test]
+fn ir_verify_catches_dangling_export() {
+    use wasmos_component_opt::ir::{
+        ComponentExportTarget, ComponentFuncId, ComponentExternKind, Export,
+    };
+
+    let mut c = wasmos_component_opt::ir::Component::new();
+    c.exports.push(Export {
+        name: "dangling".to_string(),
+        kind: ComponentExternKind::Func,
+        target: ComponentExportTarget::Func(ComponentFuncId(999)),
+        ascribed_type: None,
+    });
+    assert!(verify_ir(&c).is_err(), "dangling export must be caught");
+}

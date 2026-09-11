@@ -1,0 +1,286 @@
+# Plan status
+
+A running map of the project specification (sections referenced) to
+the implementation. Kept next to the code so future contributors can
+see at a glance what's done, what's partial, and what's deferred.
+
+## Legend
+
+| Marker | Meaning                                    |
+|--------|--------------------------------------------|
+| DONE   | landed and covered by tests                |
+| PART   | landed for the currently-modeled subset    |
+| DEFER  | intentionally not implemented (see notes)  |
+| OPEN   | not yet started                            |
+
+## Sections
+
+### Foundations (§1–§4)
+
+- **§1 Purpose** — a component-level optimizer complementing Binaryen. DONE.
+- **§2.1 Component semantics first-class** — the IR is a graph of typed
+  entities; the reader translates wasmparser payloads into it. DONE.
+- **§2.2 Stable IDs, not binary indices** — every entity has a typed
+  `ArenaId`; the writer assigns binary indices only during emission.
+  DONE (`src/ir/mod.rs`).
+- **§2.3 Parse once, transform many** — passes operate on `&mut Component`;
+  no pass touches wasmparser events. DONE.
+- **§2.4 Preserve unknown information** — every unsupported construct
+  fails safely with a precise diagnostic (never silently). Custom
+  sections are preserved by default. DONE.
+- **§3 Non-goals** — respected: we depend on `wit-component`,
+  `wasmparser`, `wasm-encoder`, and (optionally) Binaryen. DONE.
+- **§4 Ecosystem integration** — using the bytecodealliance crates
+  throughout. DONE.
+
+### Workspace + IR (§5–§14)
+
+- **§5 Workspace structure** — single crate today; will split when APIs
+  stabilize. Per §5's own guidance. PART.
+- **§6 Core IR** — `Component` with the arenas from §60. DONE.
+- **§7 Entity references** — every reference is typed. DONE.
+- **§8 Component graph** — reachability engine + `graph` subcommand
+  render (text/dot/json). DONE.
+- **§9 Type representation** — function types and value types today;
+  defined/instance/component/resource types not yet modeled. PART.
+- **§10 Canonical ABI representation** — full option set modeled;
+  Realloc/PostReturn/Callback reference typed core-func IDs; Memory
+  and CoreType hold raw indices until the arenas that back them come
+  online. PART.
+- **§11 Core module representation** — opaque bytes plus metadata
+  scaffold. DONE.
+- **§12 Import pipeline** — see §60 below. DONE for the modeled subset.
+- **§13 Writer** — deterministic canonical section order; binary
+  indices reconstructed from stable IDs. DONE.
+- **§14 Deterministic output** — arenas are Vec-backed and iterated in
+  insertion order; BTreeMap/BTreeSet everywhere ordering matters. DONE.
+
+### Passes + Analyses (§15–§17)
+
+- **§15 Pass framework** — `Pass` trait with name/description/safety
+  and `run(&mut Component, &mut PassContext) -> Result<PassResult>`;
+  `Pipeline` runs to fixed point. DONE.
+- **§16 Analysis framework** — reachability lives in `passes::dce`;
+  capability analysis in `src/capabilities/`; canonical-boundary
+  analysis in `src/canonical_analysis/`. Reachability memoized in
+  `PassContext` and invalidated automatically on any mutating pass;
+  passes call `ctx.reachability(component)` instead of recomputing.
+  DONE.
+- **§17.1 Dead export elim** — `retain-exports` pass. DONE.
+- **§17.2 Dead entity elim** — `dce` pass. DONE.
+- **§17.3 Unused import elim** — `unused-imports` pass. DONE.
+- **§17.4 Type dedup** — `type-dedup` pass (structural fingerprints).
+  DONE for function types; resource nominal identity not yet a case
+  since resource types aren't modeled.
+- **§17.5 Alias simplification** — `alias-cleanup` pass removes
+  unreferenced aliases. Chain collapsing is trivial (no chains
+  exist yet in the IR — outer aliases aren't modeled). PART.
+- **§17.6 Duplicate module elim** — `module-dedup` pass, SHA-256
+  based. DONE.
+- **§17.7 Dead nested component elim** — subsumed by DCE's
+  reachability; no separate registered pass. PART.
+- **§17.8 Dead instance elim** — subsumed by DCE. PART.
+
+### Canonical ABI / Specialization / Capabilities (§18–§20)
+
+- **§18 Canonical ABI optimization (analysis first)** — `canonical`
+  subcommand reports redundant `lower(lift)` / `lift(lower)`
+  boundaries and canonical-option clusters. DONE (report-only per
+  §52).
+- **§19 Component specialization** — `retain-exports` + `--retain-export`
+  CLI. Interface-level specialization not yet a separate pass.
+  PART.
+- **§20 Capability minimization** — `capabilities` subcommand +
+  `strip-*` flags. DONE.
+
+### Pipelines + Fixed Point (§21–§24)
+
+- **§21 Composition** — deferred as spec-recommended (existing
+  wasm-tools compose is deprecated). DEFER.
+- **§22 Core module optimization** — `--core-opt` runs an external
+  `wasm-opt` (or any equivalent) per embedded module; each optimized
+  module is re-validated before it lands back in the IR. DONE.
+- **§23 Optimization pipelines** — `-O 0/1/2/3/s/z`. `-O 3/s/z` alias
+  `-O 2` today per §23's own guidance. DONE.
+- **§24 Fixed-point optimization** — `Pipeline::run_fixed_point` with
+  a defensive iteration cap. DONE.
+
+### CLI (§25–§30)
+
+- **§25 CLI** — `validate`, `inspect`, `survey`, `roundtrip`,
+  `optimize`, `passes`, `graph`, `capabilities`, `canonical`,
+  `diff`, `content-hash`, `wat`, `ir`, `bench`. DONE.
+- **§26 Basic optimization CLI** — `optimize` with stdin/stdout and
+  `-o`. DONE.
+- **§27 Inspect** — text and JSON, per-unit tallies recursively. DONE.
+- **§28 Graph** — text/dot/json. DONE.
+- **§29 Explain mode** — `--explain` on `optimize` prints a per-pass
+  account of what was removed. DONE.
+- **§30 Optimization statistics** — `--stats` prints before/after
+  entity counts. DONE.
+
+### Verification + Tests (§31–§36)
+
+- **§31 Verification** — every optimized artifact re-validates by
+  default; `--no-validate` is the escape hatch. DONE.
+- **§32 IR verification** — `verify_ir` with the invariants that
+  apply to the current subset; `--verify-each` runs it before + after
+  the pipeline. DONE.
+- **§33 Differential testing** — not yet automated against Wasmtime
+  (would need a runtime). OPEN.
+- **§34 Round-trip tests** — synthetic + import-only + import-and-
+  re-export + a 108-case stress matrix. DONE for the modeled subset.
+- **§35 Fuzzing** — no `wasm-smith`/`cargo-fuzz` scaffolding yet.
+  Stress matrix serves in the interim. OPEN.
+- **§36 Golden tests** — inline snapshot tests today (`tests/golden.rs`);
+  from-disk snapshot infrastructure with an update flag is deferred.
+  PART.
+
+### Perf + Classification (§37–§45)
+
+- **§37 Performance targets** — `--timings` on `optimize`, `bench`
+  subcommand for averaged runs. Formal targets not tracked in CI.
+  DONE (instrumentation).
+- **§38 Pass safety classification** — every pass declares
+  `PassSafety::{Safe,Specializing,Aggressive,Experimental}`; `passes`
+  lists them. DONE.
+- **§39 Pass registration** — `registered_passes()` and `make_pass()`
+  for CLI `--passes`. DONE.
+- **§40 Diagnostics** — errors name IR IDs and source indices; unsupported
+  constructs describe themselves. DONE for the current surface.
+- **§41 Metadata policy** — custom sections preserved by default;
+  strip-names / strip-producers / strip-debug / strip-custom flags.
+  DONE.
+- **§42 Content hashing** — SHA-256 for module dedup + `content-hash`
+  CLI. DONE.
+- **§43 Library API** — `component_opt::{parse, encode, validate_binary,
+  Pipeline, Pass, ...}` — CLI is a thin wrapper. DONE.
+- **§44 Embedding API** — fluent `Optimizer::new().level(...)
+  .retain_export(...).strip_names(...).core_optimizer(...).optimize(...)`
+  facade shipped in `src/facade.rs`. `optimize_with_stats` returns
+  the pass log; `optimize_to_ir` skips encoding for downstream
+  analysis consumers. DONE.
+- **§45 Inspection API** — `capabilities::analyze`, `graph::render_*`,
+  `canonical_analysis::analyze`, `inspect::inspect` — all callable
+  independently of optimization. DONE.
+
+### Phased plan (§46–§56)
+
+- **§46 Phase 0 corpus** — `survey` subcommand with markdown output.
+  Aims at `reports/component-model-corpus.md` when pointed at a real
+  corpus. DONE.
+- **§47 Phase 1 lossless roundtrip** — first hard gate met for the
+  synthetic-plus-imports-plus-nested subset. DONE.
+- **§48 Phase 2 inspection tooling** — inspect, graph, capabilities,
+  validate all shipped. DONE.
+- **§49 Phase 3 first safe optimization arc** — the seven passes
+  above. Fixed-point cleanup wired into `-O 1/2`. DONE.
+- **§50 Phase 4 core optimizer integration** — external wasm-opt
+  subprocess. DONE.
+- **§51 Phase 5 specialization** — retain-export + strip-custom.
+  DONE (interface/known-import specializations OPEN).
+- **§52 Phase 6 canonical ABI analysis** — `canonical` subcommand.
+  DONE (report-only).
+- **§53 Phase 7 canonical ABI transformations** — `canonical-fuse-identity`
+  pass rewrites `lift(lower(f))` chains where both boundaries carry
+  no options, redirects every user, and lets DCE reclaim the
+  intermediate boundary. Narrow scope on purpose per §53's guidance.
+  DONE for the identity-adapter case.
+- **§54 Phase 8 component fusion** — `fusion` analysis command +
+  `ComponentInstance` IR entities (`Instantiate` / `FromExports` with
+  typed refs) and a corresponding `component_analysis` module.
+  Report-only; actual fusion rewrites remain future work per §54's
+  own framing as "advanced link-time optimization".
+  DONE (analysis).
+- **§55 Phase 9 cost model** — `CostModel` trait + `Size`, `Startup`,
+  and `Capability` implementations; `cost` subcommand renders a
+  report and scalar. Passes and pipelines can pick among rewrites
+  deterministically. DONE.
+- **§56 Phase 10 Metabolix integration** — `Metabolix` trait +
+  `RuleBasedMetabolix` that scores multiple candidate pipelines
+  under a cost model and picks the lowest scalar. `metabolix`
+  subcommand shells out to it end-to-end. Correctness path does not
+  depend on Metabolix (§56). DONE (rule-based; learned policies are
+  a downstream extension point).
+
+### Future work (§57–§58)
+
+- **§57 Distributed optimization** — belongs above component-opt per
+  the spec. DEFER.
+- **§58 Future binary packaging** — DEFER.
+
+### Deliverables & engineering rules (§59–§69)
+
+- **§59 Initial repository deliverables** — shipped (workspace, CLI,
+  ir/reader/writer/verify, tests/fixtures, README). DONE.
+- **§60 Initial data structures** — all present in `src/ir/mod.rs`.
+  DONE.
+- **§61 First hard gate** — met for the synthetic subset. DONE.
+- **§62 Second hard gate** — met (DCE removes unreachable entities,
+  emitted output validates, behavior preserved in structural terms).
+  DONE.
+- **§63 Third hard gate** — met (unused-import elimination on the
+  `emit_unused_import_component` example: 103 → 86 B, imports 1 → 0).
+  DONE.
+- **§64 No stringly-typed semantics** — typed IDs and enums throughout.
+  DONE.
+- **§65 Transform IR, never patch bytes** — binary indices only in the
+  writer. DONE.
+- **§66 Every pass has preconditions** — each pass module documents
+  Purpose / Safety / Preconditions / Transformation / Preserves. DONE.
+- **§67 Correctness before compression** — no aggressive passes ship;
+  everything is SAFE except `retain-exports` (SPECIALIZING). DONE.
+- **§68 Project definition** — README long/short forms in place. DONE.
+- **§69 Target end state** — architecture diagram matches
+  `README.md`. DONE for the scope covered.
+
+## Deferred by design
+
+- Distributed optimization (§57) — belongs above `component-opt`.
+- New packaging format (§58) — layer above standard artifacts.
+- Composition (§21) — `wasm-tools compose` is deprecated; upstream
+  direction unclear.
+
+## Test surface
+
+40 tests across 13 test binaries (as of this writing):
+
+| binary | count | scope                                              |
+|--------|-------|----------------------------------------------------|
+| smoke  | 6     | empty core module, empty component roundtrip       |
+| inspect| 3     | payload walker on synthetic components             |
+| roundtrip | 4  | full IR pipeline on synthetic + import fixtures    |
+| survey | 2     | corpus aggregator on a mixed directory             |
+| passes | 6     | each pass individually + short pipelines           |
+| specialization | 6 | retain-exports, strip-custom, capabilities, graph |
+| golden | 4     | type-dedup, canonical, nested components, module-dedup |
+| stress | 1     | 108-case matrix of generated components            |
+| commands | 3   | ir, canonical, inspect-before-after                |
+| facade | 4     | Optimizer builder end-to-end                       |
+| doctest | 1    | Optimizer facade rustdoc example                   |
+
+## Next-up shortlist
+
+If you're picking up work from here, the highest-value items still
+open are:
+
+1. **Component-level instances** (§60). ComponentInstanceSection support
+   and Alias::InstanceExport unblock composition-style components,
+   which are prevalent in wit-component output.
+2. **Resource types** (§9, spec §17.4 nominal-identity caveat).
+   `ComponentType::Resource { rep, dtor }` in the IR + reader/writer,
+   plus resource-related canonical ops (ResourceNew/Drop/Rep) that
+   the analysis walker already counts.
+3. **From-disk golden test infrastructure** (§36). Move
+   `tests/golden.rs`'s inline expectations to `tests/golden/*.txt`
+   with an `UPDATE_GOLDEN=1` env var to refresh.
+4. **wasm-smith based fuzz target** (§35). Feed generated valid
+   components through `parse → verify → encode → validate` to
+   surface reader/writer bugs the stress matrix doesn't cover.
+5. **Differential runtime testing** (§33). Instantiate the input and
+   the optimized output in Wasmtime and compare observable behavior
+   for a bounded set of inputs.
+6. **Canonical ABI transformations** (§53). Currently report-only;
+   each pattern needs its own justification and negative tests.
+7. **Cost model** (§55). Simple size + import-count baseline with a
+   plugin trait so §56 can grow on top.

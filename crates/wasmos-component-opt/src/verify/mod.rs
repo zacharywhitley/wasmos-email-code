@@ -1,0 +1,258 @@
+//! Verification: binary-level validation and IR invariant checks.
+//!
+//! Binary validation runs `wasmparser::Validator`. IR verification
+//! (§32 of the spec) walks the arenas and rejects any dangling ID,
+//! type-vs-target mismatch, or duplicate export name.
+
+use std::collections::HashSet;
+
+use anyhow::{Context, Result, bail};
+use wasmparser::{Validator, WasmFeatures};
+
+use crate::ir::{
+    Alias, ArenaId, CanonicalOption, Component, ComponentExportTarget, ComponentFunc,
+    ComponentType, ComponentTypeRef, CoreExternKind, CoreFunc, CoreInstance, TypeBounds,
+};
+
+pub fn validate_binary(bytes: &[u8]) -> Result<()> {
+    let mut validator = Validator::new_with_features(WasmFeatures::all());
+    validator
+        .validate_all(bytes)
+        .context("wasmparser rejected the input")?;
+    Ok(())
+}
+
+pub fn verify_ir(c: &Component) -> Result<()> {
+    // Core instances must reference a known module and known instance args.
+    for (id, inst) in c.core_instances.iter() {
+        match inst {
+            CoreInstance::Instantiate { module, args } => {
+                if c.core_modules.get(*module).is_none() {
+                    bail!(
+                        "core instance {id:?} references missing core module {module:?}"
+                    );
+                }
+                for arg in args {
+                    if c.core_instances.get(arg.instance).is_none() {
+                        bail!(
+                            "core instance {id:?} instantiation arg {:?} references missing \
+                             core instance {:?}",
+                            arg.name,
+                            arg.instance
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Aliases must reference a known core instance.
+    for (id, alias) in c.aliases.iter() {
+        match alias {
+            Alias::CoreInstanceExport { instance, .. } => {
+                if c.core_instances.get(*instance).is_none() {
+                    bail!(
+                        "alias {id:?} references missing core instance {instance:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Core funcs must resolve their sources and match kinds.
+    for (id, cf) in c.core_funcs.iter() {
+        match cf {
+            CoreFunc::Alias(a) => {
+                let alias = c.aliases.get(*a).with_context(|| {
+                    format!("core function {id:?} references missing alias {a:?}")
+                })?;
+                match alias {
+                    Alias::CoreInstanceExport { kind, .. } => {
+                        if *kind != CoreExternKind::Func {
+                            bail!(
+                                "core function {id:?} sources alias {a:?} but the alias is of \
+                                 kind {kind:?}, not Func"
+                            );
+                        }
+                    }
+                }
+            }
+            CoreFunc::Lower(lower) => {
+                if c.component_funcs.get(lower.func).is_none() {
+                    bail!(
+                        "core function {id:?} (lower) references unknown component func {:?}",
+                        lower.func
+                    );
+                }
+                verify_canonical_options(c, &lower.options).with_context(|| {
+                    format!("canonical options for lower feeding core func {id:?}")
+                })?;
+            }
+        }
+    }
+
+    // At most one CoreFunc per Alias — the writer assumes this.
+    {
+        let mut seen: HashSet<u32> = HashSet::new();
+        for (_id, cf) in c.core_funcs.iter() {
+            if let CoreFunc::Alias(a) = cf {
+                if !seen.insert(a.index()) {
+                    bail!("alias {a:?} is referenced by more than one core function");
+                }
+            }
+        }
+    }
+
+    // Component types.
+    for (id, ty) in c.component_types.iter() {
+        match ty {
+            ComponentType::Func(ft) => {
+                for p in &ft.params {
+                    verify_component_val_type_ref(c, &p.ty, id)?;
+                }
+                if let Some(r) = &ft.result {
+                    verify_component_val_type_ref(c, r, id)?;
+                }
+            }
+        }
+    }
+
+    // Imports must resolve any type refs.
+    for (id, imp) in c.imports.iter() {
+        verify_type_ref(c, &imp.type_ref).with_context(|| {
+            format!("import {id:?} ({:?}) references invalid type", imp.name)
+        })?;
+    }
+
+    // Component funcs must resolve their sources.
+    for (id, cf) in c.component_funcs.iter() {
+        match cf {
+            ComponentFunc::Lift(lift) => {
+                if c.core_funcs.get(lift.core_func).is_none() {
+                    bail!(
+                        "component function {id:?} lifts unknown core function {:?}",
+                        lift.core_func
+                    );
+                }
+                if c.component_types.get(lift.ty).is_none() {
+                    bail!(
+                        "component function {id:?} lifts with unknown component type {:?}",
+                        lift.ty
+                    );
+                }
+                verify_canonical_options(c, &lift.options).with_context(|| {
+                    format!("canonical options for lift feeding component func {id:?}")
+                })?;
+            }
+            ComponentFunc::Import(iid) => {
+                let imp = c.imports.get(*iid).with_context(|| {
+                    format!(
+                        "component function {id:?} claims to come from missing import {iid:?}"
+                    )
+                })?;
+                if !matches!(imp.type_ref, ComponentTypeRef::Func(_)) {
+                    bail!(
+                        "component function {id:?} sources import {iid:?} but the import's \
+                         type ref is not a function"
+                    );
+                }
+            }
+        }
+    }
+
+    // At most one ComponentFunc per Import — writer invariant.
+    {
+        let mut seen: HashSet<u32> = HashSet::new();
+        for (_id, cf) in c.component_funcs.iter() {
+            if let ComponentFunc::Import(iid) = cf {
+                if !seen.insert(iid.index()) {
+                    bail!(
+                        "import {iid:?} is referenced by more than one component function"
+                    );
+                }
+            }
+        }
+    }
+
+    // Exports must resolve and export names must be unique.
+    let mut export_names: HashSet<&str> = HashSet::new();
+    for (id, e) in c.exports.iter() {
+        if !export_names.insert(e.name.as_str()) {
+            bail!("duplicate component export name {:?}", e.name);
+        }
+        match e.target {
+            ComponentExportTarget::Func(cf_id) => {
+                if c.component_funcs.get(cf_id).is_none() {
+                    bail!(
+                        "export {id:?} ({:?}) references unknown component function {cf_id:?}",
+                        e.name
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn verify_component_val_type_ref(
+    c: &Component,
+    t: &crate::ir::ComponentValType,
+    parent_ty_id: crate::ir::ComponentTypeId,
+) -> Result<()> {
+    if let crate::ir::ComponentValType::Ref(rid) = t {
+        if c.component_types.get(*rid).is_none() {
+            bail!(
+                "component type {parent_ty_id:?} references missing component type {rid:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn verify_type_ref(c: &Component, r: &ComponentTypeRef) -> Result<()> {
+    match r {
+        ComponentTypeRef::Module(cid) => {
+            if c.core_types.get(*cid).is_none() {
+                bail!("core type ref points at missing core type {cid:?}");
+            }
+        }
+        ComponentTypeRef::Func(ty)
+        | ComponentTypeRef::Instance(ty)
+        | ComponentTypeRef::Component(ty) => {
+            if c.component_types.get(*ty).is_none() {
+                bail!("type ref points at missing component type {ty:?}");
+            }
+        }
+        ComponentTypeRef::Value(_) => {}
+        ComponentTypeRef::Type(TypeBounds::Eq(ty)) => {
+            if c.component_types.get(*ty).is_none() {
+                bail!("type-bound Eq points at missing component type {ty:?}");
+            }
+        }
+        ComponentTypeRef::Type(TypeBounds::SubResource) => {}
+    }
+    Ok(())
+}
+
+fn verify_canonical_options(c: &Component, options: &[CanonicalOption]) -> Result<()> {
+    for o in options {
+        match o {
+            CanonicalOption::Utf8
+            | CanonicalOption::Utf16
+            | CanonicalOption::CompactUtf16
+            | CanonicalOption::Memory(_)
+            | CanonicalOption::CoreType(_)
+            | CanonicalOption::Async
+            | CanonicalOption::Gc => {}
+            CanonicalOption::Realloc(cf)
+            | CanonicalOption::PostReturn(cf)
+            | CanonicalOption::Callback(cf) => {
+                if c.core_funcs.get(*cf).is_none() {
+                    bail!("canonical option references missing core func {cf:?}");
+                }
+            }
+        }
+    }
+    Ok(())
+}

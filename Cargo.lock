@@ -6311,6 +6311,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-component-opt"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+ "wasm-encoder 0.253.0",
+ "wasmparser 0.253.0",
+ "wasmprinter 0.253.0",
+]
+
+[[package]]
 name = "wasmos-compose"
 version = "0.1.0"
 dependencies = [
@@ -7087,6 +7100,17 @@ dependencies = [
  "anyhow",
  "termcolor",
  "wasmparser 0.251.0",
+]
+
+[[package]]
+name = "wasmprinter"
+version = "0.253.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cafccdb2ba2cffd9c4f96b88a9710651d63266e858d54be262a141b528b26dac"
+dependencies = [
+ "anyhow",
+ "termcolor",
+ "wasmparser 0.253.0",
 ]
 
 [[package]]

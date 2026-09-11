@@ -1,0 +1,567 @@
+//! Component binary → IR importer.
+//!
+//! Translates `wasmparser` payloads into the stable-ID IR defined in
+//! `crate::ir`. See §12 of the project spec.
+//!
+//! This importer only covers the Phase 1 synthetic-component subset
+//! (embedded core modules as opaque bytes, core-module instantiation,
+//! core-instance-export aliases, component function types, canonical
+//! lifts, and component function exports). Every other Component
+//! Model construct fails safely with a precise diagnostic per §2.4.
+//! The set of supported constructs grows one shape at a time as the
+//! corpus (§46) expands.
+
+use anyhow::{Context, Result, bail};
+use wasmparser::{
+    CanonicalFunction, CanonicalOption as WpCanonicalOption, ComponentAlias, ComponentExternalKind,
+    ComponentType as WpComponentType, ComponentTypeRef as WpComponentTypeRef,
+    ComponentValType as WpComponentValType, Encoding, ExternalKind, Instance,
+    InstantiationArgKind, Parser, Payload, PrimitiveValType as WpPrimitiveValType,
+    TypeBounds as WpTypeBounds,
+};
+
+use crate::ir::{
+    Alias, AliasId, CanonicalLift, CanonicalLower, CanonicalOption, Component,
+    ComponentExportTarget, ComponentExternKind, ComponentFunc, ComponentFuncId, ComponentFuncParam,
+    ComponentFuncType, ComponentType, ComponentTypeId, ComponentTypeRef, ComponentValType,
+    CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId, CoreInstantiateArg,
+    CoreModule, CoreModuleId, CoreTypeId, Export, ExportId, Import, PrimitiveValType, TypeBounds,
+};
+
+/// Root-level wasmparser index-space tracking for the component we're
+/// currently reading. Every entry maps a binary index (position in
+/// the wasmparser index space) to the IR ID we've assigned. Nested
+/// components maintain their own contexts; we don't recurse yet.
+///
+/// For core-instance-export aliases of non-Func kinds we don't yet
+/// materialize typed IR entities, but we do track their aliases so
+/// index-space counts stay coherent. This is what lets a component
+/// that aliases out a memory + a func from the same core instance
+/// round-trip cleanly.
+#[derive(Debug, Default)]
+struct ImportContext {
+    core_modules: Vec<CoreModuleId>,
+    core_instances: Vec<CoreInstanceId>,
+    core_funcs: Vec<CoreFuncId>,
+    core_memories: Vec<AliasId>,
+    core_tables: Vec<AliasId>,
+    core_globals: Vec<AliasId>,
+    core_tags: Vec<AliasId>,
+    component_types: Vec<ComponentTypeId>,
+    component_funcs: Vec<ComponentFuncId>,
+    #[allow(dead_code)]
+    exports: Vec<ExportId>,
+}
+
+pub fn parse(bytes: &[u8]) -> Result<Component> {
+    let mut c = Component::new();
+    let mut ctx = ImportContext::default();
+    let mut depth: usize = 0;
+
+    for payload in Parser::new(0).parse_all(bytes) {
+        let payload = payload.context("wasmparser failed while decoding component")?;
+
+        match &payload {
+            Payload::Version { encoding, .. } => {
+                depth += 1;
+                if depth == 1 {
+                    if !matches!(encoding, Encoding::Component) {
+                        bail!(
+                            "expected a WebAssembly component at the root, got a core module"
+                        );
+                    }
+                }
+                continue;
+            }
+            Payload::End(_) => {
+                depth = depth
+                    .checked_sub(1)
+                    .context("unbalanced End payload while reading component")?;
+                continue;
+            }
+            _ => {}
+        }
+
+        // Sub-component/module contents pass through untranslated. Their bytes
+        // are captured whole via ModuleSection / ComponentSection at depth 1.
+        if depth != 1 {
+            continue;
+        }
+
+        translate_root_payload(&mut c, &mut ctx, payload, bytes)?;
+    }
+
+    if depth != 0 {
+        bail!("reader finished with unbalanced depth (unclosed unit)");
+    }
+    Ok(c)
+}
+
+fn translate_root_payload(
+    c: &mut Component,
+    ctx: &mut ImportContext,
+    payload: Payload<'_>,
+    bytes: &[u8],
+) -> Result<()> {
+    match payload {
+        Payload::ModuleSection {
+            unchecked_range, ..
+        } => {
+            let start = unchecked_range.start as usize;
+            let end = unchecked_range.end as usize;
+            if end > bytes.len() {
+                bail!(
+                    "nested module byte range 0x{start:x}..0x{end:x} exceeds input length 0x{:x}",
+                    bytes.len()
+                );
+            }
+            let module_bytes = bytes[start..end].to_vec();
+            let id = c.core_modules.push(CoreModule {
+                bytes: module_bytes,
+            });
+            ctx.core_modules.push(id);
+        }
+
+        Payload::ComponentSection {
+            unchecked_range, ..
+        } => {
+            let start = unchecked_range.start as usize;
+            let end = unchecked_range.end as usize;
+            if end > bytes.len() {
+                bail!(
+                    "nested component byte range 0x{start:x}..0x{end:x} exceeds input length 0x{:x}",
+                    bytes.len()
+                );
+            }
+            let component_bytes = bytes[start..end].to_vec();
+            let _id = c.nested_components.push(crate::ir::NestedComponent {
+                bytes: component_bytes,
+            });
+            // Component-level index space isn't yet wired for cross-refs;
+            // nested components pass through opaque like nested modules.
+        }
+
+        Payload::InstanceSection(rdr) => {
+            for entry in rdr {
+                let entry = entry.context("failed to decode core instance entry")?;
+                match entry {
+                    Instance::Instantiate { module_index, args } => {
+                        let module = *ctx
+                            .core_modules
+                            .get(module_index as usize)
+                            .with_context(|| {
+                                format!(
+                                    "core instance references unknown module index {module_index}"
+                                )
+                            })?;
+                        let mut ir_args = Vec::with_capacity(args.len());
+                        for arg in args.iter() {
+                            match arg.kind {
+                                InstantiationArgKind::Instance => {
+                                    let instance = *ctx
+                                        .core_instances
+                                        .get(arg.index as usize)
+                                        .with_context(|| {
+                                            format!(
+                                                "core instance arg {:?} references unknown core \
+                                                 instance index {}",
+                                                arg.name, arg.index
+                                            )
+                                        })?;
+                                    ir_args.push(CoreInstantiateArg {
+                                        name: arg.name.to_string(),
+                                        instance,
+                                    });
+                                }
+                            }
+                        }
+                        let id = c.core_instances.push(CoreInstance::Instantiate {
+                            module,
+                            args: ir_args,
+                        });
+                        ctx.core_instances.push(id);
+                    }
+                    Instance::FromExports(_) => {
+                        bail!(
+                            "core instance `from exports` is not yet supported (lands with \
+                             composition-style instances)"
+                        );
+                    }
+                }
+            }
+        }
+
+        Payload::ComponentAliasSection(rdr) => {
+            for entry in rdr {
+                let alias = entry.context("failed to decode component alias entry")?;
+                match alias {
+                    ComponentAlias::CoreInstanceExport {
+                        kind,
+                        instance_index,
+                        name,
+                    } => {
+                        let instance = *ctx
+                            .core_instances
+                            .get(instance_index as usize)
+                            .with_context(|| {
+                                format!(
+                                    "core-instance-export alias references unknown core \
+                                     instance index {instance_index}"
+                                )
+                            })?;
+                        let kind = translate_core_extern_kind(kind)?;
+                        let alias_id = c.aliases.push(Alias::CoreInstanceExport {
+                            instance,
+                            kind,
+                            name: name.to_string(),
+                        });
+                        match kind {
+                            CoreExternKind::Func => {
+                                let cf = c.core_funcs.push(CoreFunc::Alias(alias_id));
+                                ctx.core_funcs.push(cf);
+                            }
+                            CoreExternKind::Memory => ctx.core_memories.push(alias_id),
+                            CoreExternKind::Table => ctx.core_tables.push(alias_id),
+                            CoreExternKind::Global => ctx.core_globals.push(alias_id),
+                            CoreExternKind::Tag => ctx.core_tags.push(alias_id),
+                        }
+                    }
+                    ComponentAlias::InstanceExport { .. } => bail!(
+                        "component instance-export aliases are not yet supported"
+                    ),
+                    ComponentAlias::Outer { .. } => {
+                        bail!("outer aliases are not yet supported")
+                    }
+                }
+            }
+        }
+
+        Payload::ComponentTypeSection(rdr) => {
+            for entry in rdr {
+                let ty = entry.context("failed to decode component type entry")?;
+                let ir_ty = match ty {
+                    WpComponentType::Func(ft) => {
+                        if ft.async_ {
+                            bail!("async component function types are not yet supported");
+                        }
+                        let mut params = Vec::with_capacity(ft.params.len());
+                        for (name, wp_ty) in ft.params.iter() {
+                            params.push(ComponentFuncParam {
+                                name: (*name).to_string(),
+                                ty: translate_component_val_type(wp_ty)?,
+                            });
+                        }
+                        let result = ft
+                            .result
+                            .as_ref()
+                            .map(translate_component_val_type)
+                            .transpose()?;
+                        ComponentType::Func(ComponentFuncType { params, result })
+                    }
+                    WpComponentType::Defined(_) => {
+                        bail!("component defined types are not yet supported")
+                    }
+                    WpComponentType::Component(_) => {
+                        bail!("component types are not yet supported")
+                    }
+                    WpComponentType::Instance(_) => {
+                        bail!("instance types are not yet supported")
+                    }
+                    WpComponentType::Resource { .. } => {
+                        bail!("resource types are not yet supported")
+                    }
+                };
+                let id = c.component_types.push(ir_ty);
+                ctx.component_types.push(id);
+            }
+        }
+
+        Payload::ComponentCanonicalSection(rdr) => {
+            for entry in rdr {
+                let cf = entry.context("failed to decode canonical function entry")?;
+                match cf {
+                    CanonicalFunction::Lift {
+                        core_func_index,
+                        type_index,
+                        options,
+                    } => {
+                        let core_func = *ctx
+                            .core_funcs
+                            .get(core_func_index as usize)
+                            .with_context(|| {
+                                format!(
+                                    "canonical lift references unknown core function \
+                                     index {core_func_index}"
+                                )
+                            })?;
+                        let ty = *ctx
+                            .component_types
+                            .get(type_index as usize)
+                            .with_context(|| {
+                                format!(
+                                    "canonical lift references unknown component type \
+                                     index {type_index}"
+                                )
+                            })?;
+                        let ir_options = translate_canonical_options(&options, ctx)?;
+                        let id = c.component_funcs.push(ComponentFunc::Lift(CanonicalLift {
+                            core_func,
+                            ty,
+                            options: ir_options,
+                        }));
+                        ctx.component_funcs.push(id);
+                    }
+                    CanonicalFunction::Lower {
+                        func_index,
+                        options,
+                    } => {
+                        let func = *ctx.component_funcs.get(func_index as usize).with_context(
+                            || {
+                                format!(
+                                    "canonical lower references unknown component function \
+                                     index {func_index}"
+                                )
+                            },
+                        )?;
+                        let ir_options = translate_canonical_options(&options, ctx)?;
+                        let id = c.core_funcs.push(CoreFunc::Lower(CanonicalLower {
+                            func,
+                            options: ir_options,
+                        }));
+                        ctx.core_funcs.push(id);
+                    }
+                    other => bail!(
+                        "canonical function {other:?} is not yet supported by the reader"
+                    ),
+                }
+            }
+        }
+
+        Payload::ComponentExportSection(rdr) => {
+            for entry in rdr {
+                let e = entry.context("failed to decode component export entry")?;
+                let kind = translate_component_external_kind(e.kind);
+                if e.ty.is_some() {
+                    bail!("ascribed export types are not yet supported");
+                }
+                let target = match kind {
+                    ComponentExternKind::Func => {
+                        let id = *ctx.component_funcs.get(e.index as usize).with_context(
+                            || {
+                                format!(
+                                    "component export references unknown component function \
+                                     index {}",
+                                    e.index
+                                )
+                            },
+                        )?;
+                        // An export projects the item into the current
+                        // component's index space, so subsequent references
+                        // to the next index resolve to the same underlying
+                        // entity. Shadow the target ID accordingly.
+                        ctx.component_funcs.push(id);
+                        ComponentExportTarget::Func(id)
+                    }
+                    other => bail!(
+                        "component exports of kind {other:?} are not yet supported by the reader"
+                    ),
+                };
+                c.exports.push(Export {
+                    name: e.name.name.to_string(),
+                    kind,
+                    target,
+                    ascribed_type: None,
+                });
+            }
+        }
+
+        Payload::ComponentImportSection(rdr) => {
+            for entry in rdr {
+                let imp = entry.context("failed to decode component import entry")?;
+                let type_ref = translate_component_type_ref(&imp.ty, ctx)?;
+                let import_id = c.imports.push(Import {
+                    name: imp.name.name.to_string(),
+                    type_ref: type_ref.clone(),
+                });
+                // Populate the appropriate index space for the imported entity.
+                match &type_ref {
+                    ComponentTypeRef::Func(_) => {
+                        let id = c.component_funcs.push(ComponentFunc::Import(import_id));
+                        ctx.component_funcs.push(id);
+                    }
+                    other => bail!(
+                        "component imports of kind {other:?} are not yet supported by the reader"
+                    ),
+                }
+            }
+        }
+
+        Payload::CoreTypeSection(_) => {
+            bail!("core-type sections in components are not yet supported by the reader")
+        }
+        Payload::ComponentInstanceSection(_) => {
+            bail!("component instance sections are not yet supported by the reader")
+        }
+        Payload::ComponentStartSection { .. } => {
+            bail!("component start sections are not yet supported by the reader")
+        }
+
+        // Preserve every root-level custom section verbatim (§41).
+        // Strip flags in the writer, not here.
+        Payload::CustomSection(r) => {
+            c.custom_sections.push(crate::ir::CustomSection {
+                name: r.name().to_string(),
+                data: r.data().to_vec(),
+            });
+        }
+
+        Payload::UnknownSection { id, .. } => {
+            bail!("unknown section id 0x{id:02x} — refusing to lose it silently")
+        }
+
+        _ => {}
+    }
+    Ok(())
+}
+
+// ============================================================================
+// Conversions
+// ============================================================================
+
+fn translate_core_extern_kind(k: ExternalKind) -> Result<CoreExternKind> {
+    Ok(match k {
+        ExternalKind::Func => CoreExternKind::Func,
+        ExternalKind::Table => CoreExternKind::Table,
+        ExternalKind::Memory => CoreExternKind::Memory,
+        ExternalKind::Global => CoreExternKind::Global,
+        ExternalKind::Tag => CoreExternKind::Tag,
+        ExternalKind::FuncExact => bail!(
+            "core extern kind FuncExact (exact-type function reference) is not yet supported"
+        ),
+    })
+}
+
+fn translate_component_external_kind(k: ComponentExternalKind) -> ComponentExternKind {
+    match k {
+        ComponentExternalKind::Module => ComponentExternKind::Module,
+        ComponentExternalKind::Func => ComponentExternKind::Func,
+        ComponentExternalKind::Value => ComponentExternKind::Value,
+        ComponentExternalKind::Type => ComponentExternKind::Type,
+        ComponentExternalKind::Instance => ComponentExternKind::Instance,
+        ComponentExternalKind::Component => ComponentExternKind::Component,
+    }
+}
+
+fn translate_component_val_type(t: &WpComponentValType) -> Result<ComponentValType> {
+    Ok(match t {
+        WpComponentValType::Primitive(p) => ComponentValType::Primitive(translate_primitive(*p)),
+        WpComponentValType::Type(_) => bail!(
+            "component val type references (indexed types) are not yet supported by the reader"
+        ),
+    })
+}
+
+fn translate_primitive(p: WpPrimitiveValType) -> PrimitiveValType {
+    match p {
+        WpPrimitiveValType::Bool => PrimitiveValType::Bool,
+        WpPrimitiveValType::S8 => PrimitiveValType::S8,
+        WpPrimitiveValType::U8 => PrimitiveValType::U8,
+        WpPrimitiveValType::S16 => PrimitiveValType::S16,
+        WpPrimitiveValType::U16 => PrimitiveValType::U16,
+        WpPrimitiveValType::S32 => PrimitiveValType::S32,
+        WpPrimitiveValType::U32 => PrimitiveValType::U32,
+        WpPrimitiveValType::S64 => PrimitiveValType::S64,
+        WpPrimitiveValType::U64 => PrimitiveValType::U64,
+        WpPrimitiveValType::F32 => PrimitiveValType::F32,
+        WpPrimitiveValType::F64 => PrimitiveValType::F64,
+        WpPrimitiveValType::Char => PrimitiveValType::Char,
+        WpPrimitiveValType::String => PrimitiveValType::String,
+        WpPrimitiveValType::ErrorContext => PrimitiveValType::ErrorContext,
+    }
+}
+
+fn translate_canonical_options(
+    options: &[WpCanonicalOption],
+    ctx: &ImportContext,
+) -> Result<Vec<CanonicalOption>> {
+    let mut out = Vec::with_capacity(options.len());
+    for o in options {
+        out.push(match o {
+            WpCanonicalOption::UTF8 => CanonicalOption::Utf8,
+            WpCanonicalOption::UTF16 => CanonicalOption::Utf16,
+            WpCanonicalOption::CompactUTF16 => CanonicalOption::CompactUtf16,
+            WpCanonicalOption::Memory(idx) => CanonicalOption::Memory(*idx),
+            WpCanonicalOption::Realloc(idx) => {
+                let cf = *ctx.core_funcs.get(*idx as usize).with_context(|| {
+                    format!("canonical realloc option references unknown core func {idx}")
+                })?;
+                CanonicalOption::Realloc(cf)
+            }
+            WpCanonicalOption::PostReturn(idx) => {
+                let cf = *ctx.core_funcs.get(*idx as usize).with_context(|| {
+                    format!(
+                        "canonical post-return option references unknown core func {idx}"
+                    )
+                })?;
+                CanonicalOption::PostReturn(cf)
+            }
+            WpCanonicalOption::Async => CanonicalOption::Async,
+            WpCanonicalOption::Callback(idx) => {
+                let cf = *ctx.core_funcs.get(*idx as usize).with_context(|| {
+                    format!("canonical callback option references unknown core func {idx}")
+                })?;
+                CanonicalOption::Callback(cf)
+            }
+            WpCanonicalOption::CoreType(idx) => CanonicalOption::CoreType(*idx),
+            WpCanonicalOption::Gc => CanonicalOption::Gc,
+        });
+    }
+    Ok(out)
+}
+
+fn translate_component_type_ref(
+    r: &WpComponentTypeRef,
+    ctx: &ImportContext,
+) -> Result<ComponentTypeRef> {
+    Ok(match r {
+        WpComponentTypeRef::Module(idx) => {
+            // Core-type index space is not yet populated in ctx; refuse for now
+            // so this can't silently drift.
+            let _: u32 = *idx;
+            bail!("component import of a core module type is not yet supported")
+        }
+        WpComponentTypeRef::Func(idx) => {
+            let ty = *ctx.component_types.get(*idx as usize).with_context(|| {
+                format!("import type ref points at unknown component type {idx}")
+            })?;
+            ComponentTypeRef::Func(ty)
+        }
+        WpComponentTypeRef::Value(v) => {
+            ComponentTypeRef::Value(translate_component_val_type(v)?)
+        }
+        WpComponentTypeRef::Type(WpTypeBounds::Eq(idx)) => {
+            let ty = *ctx.component_types.get(*idx as usize).with_context(|| {
+                format!("type-bound eq ref points at unknown component type {idx}")
+            })?;
+            ComponentTypeRef::Type(TypeBounds::Eq(ty))
+        }
+        WpComponentTypeRef::Type(WpTypeBounds::SubResource) => {
+            ComponentTypeRef::Type(TypeBounds::SubResource)
+        }
+        WpComponentTypeRef::Instance(idx) => {
+            let ty = *ctx.component_types.get(*idx as usize).with_context(|| {
+                format!("instance type ref points at unknown component type {idx}")
+            })?;
+            ComponentTypeRef::Instance(ty)
+        }
+        WpComponentTypeRef::Component(idx) => {
+            let ty = *ctx.component_types.get(*idx as usize).with_context(|| {
+                format!("component type ref points at unknown component type {idx}")
+            })?;
+            ComponentTypeRef::Component(ty)
+        }
+    })
+}
+
+// Suppress unused warnings for types the reader tracks but doesn't yet fully wire.
+const _: fn(CoreTypeId) = |_| {};

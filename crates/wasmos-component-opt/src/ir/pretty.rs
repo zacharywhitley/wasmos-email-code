@@ -1,0 +1,188 @@
+//! Compact text renderer for the IR. Not a WIT printer — this is a
+//! diagnostic view aimed at pass authors. Output is stable per IR
+//! shape so it can back golden tests.
+
+use std::fmt::Write as _;
+
+use crate::ir::{
+    Alias, ArenaId, Component, ComponentExportTarget, ComponentFunc, ComponentType,
+    ComponentValType, CoreFunc, CoreInstance, PrimitiveValType,
+};
+
+pub fn render(c: &Component) -> String {
+    let mut out = String::new();
+
+    if !c.component_types.is_empty() {
+        let _ = writeln!(out, "; component types");
+        for (id, ty) in c.component_types.iter() {
+            let _ = writeln!(out, "type ct{} = {}", id.index(), render_type(ty));
+        }
+    }
+    if !c.imports.is_empty() {
+        let _ = writeln!(out, "; imports");
+        for (id, imp) in c.imports.iter() {
+            let _ = writeln!(
+                out,
+                "import imp{} {:?}: {:?}",
+                id.index(),
+                imp.name,
+                imp.type_ref
+            );
+        }
+    }
+    if !c.core_modules.is_empty() {
+        let _ = writeln!(out, "; core modules");
+        for (id, m) in c.core_modules.iter() {
+            let _ = writeln!(out, "core-module cm{} ({} B)", id.index(), m.bytes.len());
+        }
+    }
+    if !c.nested_components.is_empty() {
+        let _ = writeln!(out, "; nested components (opaque)");
+        for (id, nc) in c.nested_components.iter() {
+            let _ = writeln!(
+                out,
+                "nested-component nc{} ({} B)",
+                id.index(),
+                nc.bytes.len()
+            );
+        }
+    }
+    if !c.core_instances.is_empty() {
+        let _ = writeln!(out, "; core instances");
+        for (id, inst) in c.core_instances.iter() {
+            let s = match inst {
+                CoreInstance::Instantiate { module, args } => {
+                    let mut argstr = String::new();
+                    for (i, a) in args.iter().enumerate() {
+                        if i > 0 {
+                            argstr.push_str(", ");
+                        }
+                        let _ = write!(argstr, "{}: ci{}", a.name, a.instance.index());
+                    }
+                    format!(
+                        "instantiate cm{} with [{argstr}]",
+                        module.index()
+                    )
+                }
+            };
+            let _ = writeln!(out, "core-instance ci{} = {s}", id.index());
+        }
+    }
+    if !c.aliases.is_empty() {
+        let _ = writeln!(out, "; aliases");
+        for (id, a) in c.aliases.iter() {
+            let s = match a {
+                Alias::CoreInstanceExport {
+                    instance,
+                    kind,
+                    name,
+                } => format!(
+                    "core-instance-export ci{} \"{name}\" as {kind:?}",
+                    instance.index()
+                ),
+            };
+            let _ = writeln!(out, "alias a{} = {s}", id.index());
+        }
+    }
+    if !c.core_funcs.is_empty() {
+        let _ = writeln!(out, "; core funcs");
+        for (id, cf) in c.core_funcs.iter() {
+            let s = match cf {
+                CoreFunc::Alias(a) => format!("alias-of a{}", a.index()),
+                CoreFunc::Lower(l) => format!(
+                    "lower cf{} options={:?}",
+                    l.func.index(),
+                    l.options
+                ),
+            };
+            let _ = writeln!(out, "core-func corefn{} = {s}", id.index());
+        }
+    }
+    if !c.component_funcs.is_empty() {
+        let _ = writeln!(out, "; component funcs");
+        for (id, cf) in c.component_funcs.iter() {
+            let s = match cf {
+                ComponentFunc::Lift(l) => format!(
+                    "lift corefn{} : ct{} options={:?}",
+                    l.core_func.index(),
+                    l.ty.index(),
+                    l.options
+                ),
+                ComponentFunc::Import(iid) => format!("import imp{}", iid.index()),
+            };
+            let _ = writeln!(out, "component-func cf{} = {s}", id.index());
+        }
+    }
+    if !c.exports.is_empty() {
+        let _ = writeln!(out, "; exports");
+        for (id, e) in c.exports.iter() {
+            let target = match e.target {
+                ComponentExportTarget::Func(cf) => format!("cf{}", cf.index()),
+            };
+            let _ = writeln!(
+                out,
+                "export e{} {:?} = {target} ({:?})",
+                id.index(),
+                e.name,
+                e.kind
+            );
+        }
+    }
+    if !c.custom_sections.is_empty() {
+        let _ = writeln!(out, "; custom sections");
+        for cs in &c.custom_sections {
+            let _ = writeln!(
+                out,
+                "custom \"{}\" ({} B)",
+                cs.name,
+                cs.data.len()
+            );
+        }
+    }
+    out
+}
+
+fn render_type(ty: &ComponentType) -> String {
+    match ty {
+        ComponentType::Func(ft) => {
+            let mut s = String::from("func(");
+            for (i, p) in ft.params.iter().enumerate() {
+                if i > 0 {
+                    s.push_str(", ");
+                }
+                let _ = write!(s, "{}: {}", p.name, render_val_type(&p.ty));
+            }
+            s.push(')');
+            if let Some(r) = &ft.result {
+                let _ = write!(s, " -> {}", render_val_type(r));
+            }
+            s
+        }
+    }
+}
+
+fn render_val_type(t: &ComponentValType) -> String {
+    match t {
+        ComponentValType::Primitive(p) => render_primitive(*p).to_string(),
+        ComponentValType::Ref(id) => format!("ct{}", id.index()),
+    }
+}
+
+fn render_primitive(p: PrimitiveValType) -> &'static str {
+    match p {
+        PrimitiveValType::Bool => "bool",
+        PrimitiveValType::S8 => "s8",
+        PrimitiveValType::U8 => "u8",
+        PrimitiveValType::S16 => "s16",
+        PrimitiveValType::U16 => "u16",
+        PrimitiveValType::S32 => "s32",
+        PrimitiveValType::U32 => "u32",
+        PrimitiveValType::S64 => "s64",
+        PrimitiveValType::U64 => "u64",
+        PrimitiveValType::F32 => "f32",
+        PrimitiveValType::F64 => "f64",
+        PrimitiveValType::Char => "char",
+        PrimitiveValType::String => "string",
+        PrimitiveValType::ErrorContext => "error-context",
+    }
+}

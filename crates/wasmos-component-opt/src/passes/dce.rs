@@ -1,0 +1,515 @@
+//! Dead-entity elimination.
+//!
+//! Purpose:      remove IR entities unreachable from external exports.
+//! Safety:       SAFE.
+//! Preconditions:
+//!               - IR passes `verify_ir` (no dangling refs going in).
+//! Transformation:
+//!               - Compute reachable set from every export, walking
+//!                 every typed reference across arenas.
+//!               - Compact each arena to keep only reachable entities
+//!                 and remap surviving cross-references.
+//! Preserves:
+//!               - Set of exports and their observable types.
+//!               - Every reference chain that reaches an export.
+//! Invalidates:  every cached analysis.
+
+use std::collections::HashSet;
+
+use anyhow::Result;
+
+use super::{Pass, PassContext, PassResult, PassSafety, PassStats};
+use crate::ir::{
+    Alias, AliasId, ArenaId, CanonicalOption, Component, ComponentExportTarget, ComponentFunc,
+    ComponentFuncId, ComponentType, ComponentTypeId, ComponentTypeRef, ComponentValType, CoreFunc,
+    CoreFuncId, CoreInstance, CoreInstanceId, CoreModuleId, CoreTypeId, ImportId, TypeBounds,
+};
+
+pub struct DeadEntityElimination;
+
+impl Pass for DeadEntityElimination {
+    fn name(&self) -> &'static str {
+        "dce"
+    }
+    fn description(&self) -> &'static str {
+        "Remove IR entities unreachable from external exports (§17.2)."
+    }
+    fn safety(&self) -> PassSafety {
+        PassSafety::Safe
+    }
+
+    fn run(&mut self, c: &mut Component, ctx: &mut PassContext) -> Result<PassResult> {
+        let live = ctx.reachability(c).clone();
+        let removed = compact(c, &live, ctx.explain);
+        let total_removed = removed.total();
+        if total_removed == 0 {
+            return Ok(PassResult::unchanged());
+        }
+        let mut notes = Vec::new();
+        if ctx.explain {
+            removed.push_notes(&mut notes);
+        }
+        Ok(PassResult::changed(PassStats {
+            removed_entities: total_removed,
+            notes,
+        }))
+    }
+}
+
+// ============================================================================
+// Reachability
+// ============================================================================
+
+#[derive(Debug, Default, Clone)]
+pub struct LiveSets {
+    pub component_types: HashSet<ComponentTypeId>,
+    pub core_types: HashSet<CoreTypeId>,
+    pub component_funcs: HashSet<ComponentFuncId>,
+    pub core_funcs: HashSet<CoreFuncId>,
+    pub core_modules: HashSet<CoreModuleId>,
+    pub core_instances: HashSet<CoreInstanceId>,
+    pub aliases: HashSet<AliasId>,
+    pub imports: HashSet<ImportId>,
+}
+
+/// Walk reachability from every export in `c` and mark every entity
+/// transitively required to serve those exports. Imports are treated
+/// as roots only when reached — an import with no reachable user is
+/// dropped by `compact`.
+pub fn compute_reachable(c: &Component) -> LiveSets {
+    let mut live = LiveSets::default();
+    let mut queue: Vec<Ref> = Vec::new();
+
+    for (_id, e) in c.exports.iter() {
+        match e.target {
+            ComponentExportTarget::Func(cf) => queue.push(Ref::ComponentFunc(cf)),
+        }
+        if let Some(ref t) = e.ascribed_type {
+            queue_type_ref(&mut queue, t);
+        }
+    }
+
+    while let Some(r) = queue.pop() {
+        match r {
+            Ref::ComponentFunc(id) => {
+                if !live.component_funcs.insert(id) {
+                    continue;
+                }
+                if let Some(cf) = c.component_funcs.get(id) {
+                    match cf {
+                        ComponentFunc::Lift(l) => {
+                            queue.push(Ref::CoreFunc(l.core_func));
+                            queue.push(Ref::ComponentType(l.ty));
+                            queue_option_refs(&mut queue, &l.options);
+                        }
+                        ComponentFunc::Import(iid) => queue.push(Ref::Import(*iid)),
+                    }
+                }
+            }
+            Ref::CoreFunc(id) => {
+                if !live.core_funcs.insert(id) {
+                    continue;
+                }
+                if let Some(cf) = c.core_funcs.get(id) {
+                    match cf {
+                        CoreFunc::Alias(a) => queue.push(Ref::Alias(*a)),
+                        CoreFunc::Lower(l) => {
+                            queue.push(Ref::ComponentFunc(l.func));
+                            queue_option_refs(&mut queue, &l.options);
+                        }
+                    }
+                }
+            }
+            Ref::Alias(id) => {
+                if !live.aliases.insert(id) {
+                    continue;
+                }
+                if let Some(a) = c.aliases.get(id) {
+                    match a {
+                        Alias::CoreInstanceExport { instance, .. } => {
+                            queue.push(Ref::CoreInstance(*instance));
+                        }
+                    }
+                }
+            }
+            Ref::CoreInstance(id) => {
+                if !live.core_instances.insert(id) {
+                    continue;
+                }
+                if let Some(inst) = c.core_instances.get(id) {
+                    match inst {
+                        CoreInstance::Instantiate { module, args } => {
+                            queue.push(Ref::CoreModule(*module));
+                            for arg in args {
+                                queue.push(Ref::CoreInstance(arg.instance));
+                            }
+                        }
+                    }
+                }
+            }
+            Ref::CoreModule(id) => {
+                live.core_modules.insert(id);
+            }
+            Ref::ComponentType(id) => {
+                if !live.component_types.insert(id) {
+                    continue;
+                }
+                if let Some(ty) = c.component_types.get(id) {
+                    match ty {
+                        ComponentType::Func(ft) => {
+                            for p in &ft.params {
+                                queue_val_type_refs(&mut queue, &p.ty);
+                            }
+                            if let Some(r) = &ft.result {
+                                queue_val_type_refs(&mut queue, r);
+                            }
+                        }
+                    }
+                }
+            }
+            Ref::Import(id) => {
+                if !live.imports.insert(id) {
+                    continue;
+                }
+                if let Some(imp) = c.imports.get(id) {
+                    queue_type_ref(&mut queue, &imp.type_ref);
+                }
+            }
+            Ref::CoreType(id) => {
+                live.core_types.insert(id);
+            }
+        }
+    }
+
+    live
+}
+
+fn queue_option_refs(queue: &mut Vec<Ref>, options: &[CanonicalOption]) {
+    for o in options {
+        match o {
+            CanonicalOption::Realloc(cf)
+            | CanonicalOption::PostReturn(cf)
+            | CanonicalOption::Callback(cf) => queue.push(Ref::CoreFunc(*cf)),
+            CanonicalOption::Utf8
+            | CanonicalOption::Utf16
+            | CanonicalOption::CompactUtf16
+            | CanonicalOption::Memory(_)
+            | CanonicalOption::CoreType(_)
+            | CanonicalOption::Async
+            | CanonicalOption::Gc => {}
+        }
+    }
+}
+
+fn queue_val_type_refs(queue: &mut Vec<Ref>, t: &ComponentValType) {
+    if let ComponentValType::Ref(id) = t {
+        queue.push(Ref::ComponentType(*id));
+    }
+}
+
+fn queue_type_ref(queue: &mut Vec<Ref>, r: &ComponentTypeRef) {
+    match r {
+        ComponentTypeRef::Module(id) => queue.push(Ref::CoreType(*id)),
+        ComponentTypeRef::Func(id)
+        | ComponentTypeRef::Instance(id)
+        | ComponentTypeRef::Component(id) => queue.push(Ref::ComponentType(*id)),
+        ComponentTypeRef::Type(TypeBounds::Eq(id)) => queue.push(Ref::ComponentType(*id)),
+        ComponentTypeRef::Type(TypeBounds::SubResource) => {}
+        ComponentTypeRef::Value(v) => queue_val_type_refs(queue, v),
+    }
+}
+
+enum Ref {
+    ComponentType(ComponentTypeId),
+    CoreType(CoreTypeId),
+    ComponentFunc(ComponentFuncId),
+    CoreFunc(CoreFuncId),
+    CoreModule(CoreModuleId),
+    CoreInstance(CoreInstanceId),
+    Alias(AliasId),
+    Import(ImportId),
+}
+
+// ============================================================================
+// Compaction
+// ============================================================================
+
+#[derive(Debug, Default)]
+struct RemovedCounts {
+    component_types: usize,
+    core_types: usize,
+    component_funcs: usize,
+    core_funcs: usize,
+    core_modules: usize,
+    core_instances: usize,
+    aliases: usize,
+    imports: usize,
+}
+
+impl RemovedCounts {
+    fn total(&self) -> usize {
+        self.component_types
+            + self.core_types
+            + self.component_funcs
+            + self.core_funcs
+            + self.core_modules
+            + self.core_instances
+            + self.aliases
+            + self.imports
+    }
+
+    fn push_notes(&self, notes: &mut Vec<String>) {
+        let pairs = [
+            ("component types", self.component_types),
+            ("core types", self.core_types),
+            ("component funcs", self.component_funcs),
+            ("core funcs", self.core_funcs),
+            ("core modules", self.core_modules),
+            ("core instances", self.core_instances),
+            ("aliases", self.aliases),
+            ("imports", self.imports),
+        ];
+        for (label, n) in pairs {
+            if n > 0 {
+                notes.push(format!("removed {n} {label}"));
+            }
+        }
+    }
+}
+
+fn compact(c: &mut Component, live: &LiveSets, _explain: bool) -> RemovedCounts {
+    let before = counts(c);
+
+    let ct_remap = c
+        .component_types
+        .retain_remap(|id, _| live.component_types.contains(&id));
+    let core_ty_remap = c
+        .core_types
+        .retain_remap(|id, _| live.core_types.contains(&id));
+    let imp_remap = c
+        .imports
+        .retain_remap(|id, _| live.imports.contains(&id));
+    let module_remap = c
+        .core_modules
+        .retain_remap(|id, _| live.core_modules.contains(&id));
+    let instance_remap = c
+        .core_instances
+        .retain_remap(|id, _| live.core_instances.contains(&id));
+    let alias_remap = c
+        .aliases
+        .retain_remap(|id, _| live.aliases.contains(&id));
+    let cf_remap = c
+        .core_funcs
+        .retain_remap(|id, _| live.core_funcs.contains(&id));
+    let compf_remap = c
+        .component_funcs
+        .retain_remap(|id, _| live.component_funcs.contains(&id));
+
+    // Now rewrite every surviving item's cross-references.
+
+    c.component_types.transform(|_, ty| remap_component_type(ty, &ct_remap));
+    c.imports.transform(|_, imp| crate::ir::Import {
+        type_ref: remap_type_ref(imp.type_ref, &ct_remap, &core_ty_remap),
+        ..imp
+    });
+    c.core_instances
+        .transform(|_, inst| remap_core_instance(inst, &module_remap, &instance_remap));
+    c.aliases
+        .transform(|_, a| remap_alias(a, &instance_remap));
+    c.core_funcs
+        .transform(|_, cf| remap_core_func(cf, &alias_remap, &compf_remap, &cf_remap));
+    c.component_funcs
+        .transform(|_, cf| remap_component_func(cf, &cf_remap, &ct_remap, &imp_remap));
+
+    // Exports.
+    for (_id, e) in c.exports.iter_mut() {
+        e.target = remap_export_target(e.target, &compf_remap);
+        if let Some(t) = e.ascribed_type.take() {
+            e.ascribed_type = Some(remap_type_ref(t, &ct_remap, &core_ty_remap));
+        }
+    }
+
+    let after = counts(c);
+    RemovedCounts {
+        component_types: before.component_types - after.component_types,
+        core_types: before.core_types - after.core_types,
+        component_funcs: before.component_funcs - after.component_funcs,
+        core_funcs: before.core_funcs - after.core_funcs,
+        core_modules: before.core_modules - after.core_modules,
+        core_instances: before.core_instances - after.core_instances,
+        aliases: before.aliases - after.aliases,
+        imports: before.imports - after.imports,
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Counts {
+    component_types: usize,
+    core_types: usize,
+    component_funcs: usize,
+    core_funcs: usize,
+    core_modules: usize,
+    core_instances: usize,
+    aliases: usize,
+    imports: usize,
+}
+
+fn counts(c: &Component) -> Counts {
+    Counts {
+        component_types: c.component_types.len(),
+        core_types: c.core_types.len(),
+        component_funcs: c.component_funcs.len(),
+        core_funcs: c.core_funcs.len(),
+        core_modules: c.core_modules.len(),
+        core_instances: c.core_instances.len(),
+        aliases: c.aliases.len(),
+        imports: c.imports.len(),
+    }
+}
+
+// ============================================================================
+// Remapping helpers
+// ============================================================================
+
+fn look_up<I: ArenaId>(remap: &[Option<I>], id: I) -> I {
+    remap
+        .get(id.index() as usize)
+        .and_then(|x| *x)
+        .expect("attempt to remap a dropped ID — the pass kept a reference to a dead entity")
+}
+
+fn remap_component_type(
+    ty: ComponentType,
+    ct_remap: &[Option<ComponentTypeId>],
+) -> ComponentType {
+    match ty {
+        ComponentType::Func(mut ft) => {
+            for p in ft.params.iter_mut() {
+                remap_val_type_in_place(&mut p.ty, ct_remap);
+            }
+            if let Some(ref mut r) = ft.result {
+                remap_val_type_in_place(r, ct_remap);
+            }
+            ComponentType::Func(ft)
+        }
+    }
+}
+
+fn remap_val_type_in_place(t: &mut ComponentValType, ct_remap: &[Option<ComponentTypeId>]) {
+    if let ComponentValType::Ref(id) = t {
+        *id = look_up(ct_remap, *id);
+    }
+}
+
+fn remap_type_ref(
+    r: ComponentTypeRef,
+    ct_remap: &[Option<ComponentTypeId>],
+    core_ty_remap: &[Option<CoreTypeId>],
+) -> ComponentTypeRef {
+    match r {
+        ComponentTypeRef::Module(id) => ComponentTypeRef::Module(look_up(core_ty_remap, id)),
+        ComponentTypeRef::Func(id) => ComponentTypeRef::Func(look_up(ct_remap, id)),
+        ComponentTypeRef::Value(v) => {
+            let mut v = v;
+            remap_val_type_in_place(&mut v, ct_remap);
+            ComponentTypeRef::Value(v)
+        }
+        ComponentTypeRef::Type(TypeBounds::Eq(id)) => {
+            ComponentTypeRef::Type(TypeBounds::Eq(look_up(ct_remap, id)))
+        }
+        ComponentTypeRef::Type(TypeBounds::SubResource) => {
+            ComponentTypeRef::Type(TypeBounds::SubResource)
+        }
+        ComponentTypeRef::Instance(id) => ComponentTypeRef::Instance(look_up(ct_remap, id)),
+        ComponentTypeRef::Component(id) => ComponentTypeRef::Component(look_up(ct_remap, id)),
+    }
+}
+
+fn remap_core_instance(
+    inst: CoreInstance,
+    module_remap: &[Option<CoreModuleId>],
+    instance_remap: &[Option<CoreInstanceId>],
+) -> CoreInstance {
+    match inst {
+        CoreInstance::Instantiate { module, mut args } => {
+            for a in args.iter_mut() {
+                a.instance = look_up(instance_remap, a.instance);
+            }
+            CoreInstance::Instantiate {
+                module: look_up(module_remap, module),
+                args,
+            }
+        }
+    }
+}
+
+fn remap_alias(a: Alias, instance_remap: &[Option<CoreInstanceId>]) -> Alias {
+    match a {
+        Alias::CoreInstanceExport {
+            instance,
+            kind,
+            name,
+        } => Alias::CoreInstanceExport {
+            instance: look_up(instance_remap, instance),
+            kind,
+            name,
+        },
+    }
+}
+
+fn remap_core_func(
+    cf: CoreFunc,
+    alias_remap: &[Option<AliasId>],
+    compf_remap: &[Option<ComponentFuncId>],
+    cf_remap: &[Option<CoreFuncId>],
+) -> CoreFunc {
+    match cf {
+        CoreFunc::Alias(a) => CoreFunc::Alias(look_up(alias_remap, a)),
+        CoreFunc::Lower(mut l) => {
+            l.func = look_up(compf_remap, l.func);
+            l.options = remap_options(l.options, cf_remap);
+            CoreFunc::Lower(l)
+        }
+    }
+}
+
+fn remap_component_func(
+    cf: ComponentFunc,
+    cf_remap: &[Option<CoreFuncId>],
+    ct_remap: &[Option<ComponentTypeId>],
+    imp_remap: &[Option<ImportId>],
+) -> ComponentFunc {
+    match cf {
+        ComponentFunc::Lift(mut l) => {
+            l.core_func = look_up(cf_remap, l.core_func);
+            l.ty = look_up(ct_remap, l.ty);
+            l.options = remap_options(l.options, cf_remap);
+            ComponentFunc::Lift(l)
+        }
+        ComponentFunc::Import(iid) => ComponentFunc::Import(look_up(imp_remap, iid)),
+    }
+}
+
+fn remap_options(
+    options: Vec<CanonicalOption>,
+    cf_remap: &[Option<CoreFuncId>],
+) -> Vec<CanonicalOption> {
+    options
+        .into_iter()
+        .map(|o| match o {
+            CanonicalOption::Realloc(cf) => CanonicalOption::Realloc(look_up(cf_remap, cf)),
+            CanonicalOption::PostReturn(cf) => CanonicalOption::PostReturn(look_up(cf_remap, cf)),
+            CanonicalOption::Callback(cf) => CanonicalOption::Callback(look_up(cf_remap, cf)),
+            other => other,
+        })
+        .collect()
+}
+
+fn remap_export_target(
+    t: ComponentExportTarget,
+    compf_remap: &[Option<ComponentFuncId>],
+) -> ComponentExportTarget {
+    match t {
+        ComponentExportTarget::Func(cf) => ComponentExportTarget::Func(look_up(compf_remap, cf)),
+    }
+}

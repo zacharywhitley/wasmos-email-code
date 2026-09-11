@@ -1,0 +1,363 @@
+//! IR → component binary emitter.
+//!
+//! Assigns binary indices from stable IR IDs and drives
+//! `wasm-encoder::ComponentBuilder`. See §13 and §14 of the project
+//! spec — output is deterministic in a canonical order.
+//!
+//! Emission strategy: for every index-space entity we iterate the
+//! backing arena in insertion order and dispatch on the variant to
+//! call the right `ComponentBuilder` method. Section positioning in
+//! the output binary is decided by the builder from the sequence of
+//! calls; because IR insertion order was set by the reader in binary
+//! order, it already respects dependency order.
+
+use std::collections::HashMap;
+
+use anyhow::{Context, Result, bail};
+use wasm_encoder::{
+    CanonicalOption as EncCanonicalOption, ComponentBuilder, ComponentExportKind,
+    ComponentTypeRef as EncComponentTypeRef, ComponentValType as EncComponentValType,
+    ExportKind as EncExportKind, ModuleArg, PrimitiveValType as EncPrimitiveValType,
+    TypeBounds as EncTypeBounds,
+};
+
+use crate::ir::{
+    Alias, ArenaId, CanonicalOption, Component, ComponentExportTarget, ComponentExternKind,
+    ComponentFunc, ComponentFuncId, ComponentType, ComponentTypeId, ComponentTypeRef,
+    ComponentValType, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId,
+    CoreModuleId, ImportId, PrimitiveValType, TypeBounds,
+};
+
+pub fn encode(c: &Component) -> Result<Vec<u8>> {
+    let mut b = ComponentBuilder::default();
+
+    let mut core_module_idx: HashMap<CoreModuleId, u32> = HashMap::new();
+    let mut core_instance_idx: HashMap<CoreInstanceId, u32> = HashMap::new();
+    let mut core_func_idx: HashMap<CoreFuncId, u32> = HashMap::new();
+    let mut component_type_idx: HashMap<ComponentTypeId, u32> = HashMap::new();
+    let mut component_func_idx: HashMap<ComponentFuncId, u32> = HashMap::new();
+    let mut import_produced_func_idx: HashMap<ImportId, u32> = HashMap::new();
+
+    // Component types come first — imports and canonical operations reference them.
+    for (id, ty) in c.component_types.iter() {
+        match ty {
+            ComponentType::Func(ft) => {
+                let (idx, mut enc) = b.type_function(None);
+                let params: Vec<(&str, EncComponentValType)> = ft
+                    .params
+                    .iter()
+                    .map(|p| (p.name.as_str(), translate_val_type(&p.ty)))
+                    .collect();
+                let result = ft.result.as_ref().map(translate_val_type);
+                enc.params(params).result(result);
+                component_type_idx.insert(id, idx);
+            }
+        }
+    }
+
+    // Imports next: they produce entries in various index spaces.
+    // Pre-populate `component_func_idx` for any ComponentFunc::Import
+    // entries so later core-func lowers can resolve their target.
+    for (id, import) in c.imports.iter() {
+        let type_ref = translate_type_ref(&import.type_ref, &component_type_idx)?;
+        let produced = b.import(import.name.as_str(), type_ref);
+        match &import.type_ref {
+            ComponentTypeRef::Func(_) => {
+                import_produced_func_idx.insert(id, produced);
+                for (cf_id, cf) in c.component_funcs.iter() {
+                    if let ComponentFunc::Import(iid) = cf {
+                        if *iid == id {
+                            component_func_idx.insert(cf_id, produced);
+                        }
+                    }
+                }
+            }
+            other => bail!(
+                "component imports of kind {other:?} are not yet supported by the writer"
+            ),
+        }
+    }
+
+    // Core modules and their instantiations.
+    for (id, module) in c.core_modules.iter() {
+        let idx = b.core_module_raw(None, &module.bytes);
+        core_module_idx.insert(id, idx);
+    }
+    // Nested components pass through as opaque bytes.
+    for (_id, nested) in c.nested_components.iter() {
+        b.component_raw(None, &nested.bytes);
+    }
+    for (id, inst) in c.core_instances.iter() {
+        match inst {
+            CoreInstance::Instantiate { module, args } => {
+                let module_idx = *core_module_idx.get(module).with_context(|| {
+                    format!("core instance {id:?} references unknown module {module:?}")
+                })?;
+                let encoded_args: Vec<(&str, ModuleArg)> = args
+                    .iter()
+                    .map(|a| {
+                        let inst_idx = *core_instance_idx.get(&a.instance).with_context(|| {
+                            format!(
+                                "core instance {id:?} arg {:?} references unknown core \
+                                 instance {:?}",
+                                a.name, a.instance
+                            )
+                        })?;
+                        Ok((a.name.as_str(), ModuleArg::Instance(inst_idx)))
+                    })
+                    .collect::<Result<_>>()?;
+                let idx = b.core_instantiate(None, module_idx, encoded_args);
+                core_instance_idx.insert(id, idx);
+            }
+        }
+    }
+
+    // Emit non-Func core-instance-export aliases first — the reader
+    // sees them in their original order but the IR doesn't materialize
+    // typed entities for them, so the writer has to walk the aliases
+    // arena and emit any alias that isn't already backed by a CoreFunc.
+    let mut aliases_emitted_by_core_func: std::collections::HashSet<crate::ir::AliasId> =
+        std::collections::HashSet::new();
+    for (_id, cf) in c.core_funcs.iter() {
+        if let CoreFunc::Alias(a) = cf {
+            aliases_emitted_by_core_func.insert(*a);
+        }
+    }
+    for (aid, alias) in c.aliases.iter() {
+        if aliases_emitted_by_core_func.contains(&aid) {
+            continue;
+        }
+        let Alias::CoreInstanceExport {
+            instance,
+            kind,
+            name,
+        } = alias;
+        if *kind == CoreExternKind::Func {
+            // A Func-kind alias without a CoreFunc backing it is dead —
+            // skip so we don't leave an unreferenced index-space entry.
+            continue;
+        }
+        let inst_idx = *core_instance_idx.get(instance).with_context(|| {
+            format!("alias {aid:?} references unknown core instance {instance:?}")
+        })?;
+        let enc_kind = match kind {
+            CoreExternKind::Func => EncExportKind::Func,
+            CoreExternKind::Table => EncExportKind::Table,
+            CoreExternKind::Memory => EncExportKind::Memory,
+            CoreExternKind::Global => EncExportKind::Global,
+            CoreExternKind::Tag => EncExportKind::Tag,
+        };
+        let _created_idx = b.core_alias_export(None, inst_idx, name.as_str(), enc_kind);
+    }
+
+    // Core funcs — order-preserving dispatch (Alias vs Lower).
+    for (id, cf) in c.core_funcs.iter() {
+        match cf {
+            CoreFunc::Alias(alias_id) => {
+                let alias = c.aliases.get(*alias_id).with_context(|| {
+                    format!("core func {id:?} references missing alias {alias_id:?}")
+                })?;
+                let Alias::CoreInstanceExport {
+                    instance,
+                    kind,
+                    name,
+                } = alias;
+                if *kind != CoreExternKind::Func {
+                    bail!(
+                        "alias {alias_id:?} feeding core func {id:?} has kind {kind:?}, \
+                         expected Func"
+                    );
+                }
+                let inst_idx = *core_instance_idx.get(instance).with_context(|| {
+                    format!(
+                        "alias {alias_id:?} references unknown core instance {instance:?}"
+                    )
+                })?;
+                let produced =
+                    b.core_alias_export(None, inst_idx, name.as_str(), EncExportKind::Func);
+                core_func_idx.insert(id, produced);
+            }
+            CoreFunc::Lower(lower) => {
+                let comp_func_idx_val =
+                    *component_func_idx.get(&lower.func).with_context(|| {
+                        format!(
+                            "canonical lower feeding core func {id:?} references unknown \
+                             component func {:?}",
+                            lower.func
+                        )
+                    })?;
+                let options = translate_canonical_options(&lower.options, &core_func_idx)?;
+                let produced = b.lower_func(None, comp_func_idx_val, options);
+                core_func_idx.insert(id, produced);
+            }
+        }
+    }
+
+    // Component funcs — order-preserving dispatch (Lift vs Import).
+    for (id, cf) in c.component_funcs.iter() {
+        match cf {
+            ComponentFunc::Lift(lift) => {
+                let core_func_encoded = *core_func_idx.get(&lift.core_func).with_context(|| {
+                    format!(
+                        "canonical lift {id:?} references unknown core func {:?}",
+                        lift.core_func
+                    )
+                })?;
+                let ty_encoded = *component_type_idx.get(&lift.ty).with_context(|| {
+                    format!(
+                        "canonical lift {id:?} references unknown component type {:?}",
+                        lift.ty
+                    )
+                })?;
+                let options = translate_canonical_options(&lift.options, &core_func_idx)?;
+                let produced = b.lift_func(None, core_func_encoded, ty_encoded, options);
+                component_func_idx.insert(id, produced);
+            }
+            ComponentFunc::Import(import_id) => {
+                let produced = *import_produced_func_idx.get(import_id).with_context(|| {
+                    format!(
+                        "component func {id:?} claims to come from import {import_id:?} but \
+                         that import was not emitted first — writer ordering is out of sync"
+                    )
+                })?;
+                component_func_idx.insert(id, produced);
+            }
+        }
+    }
+
+    // Preserved custom sections (§41). Strip via passes/CLI flags, not
+    // here — the writer's default is to keep everything the reader saw.
+    for cs in &c.custom_sections {
+        b.custom_section(&wasm_encoder::CustomSection {
+            name: std::borrow::Cow::Borrowed(cs.name.as_str()),
+            data: std::borrow::Cow::Borrowed(cs.data.as_slice()),
+        });
+    }
+
+    // Component exports.
+    for (_id, export) in c.exports.iter() {
+        let (kind, idx) = match export.target {
+            ComponentExportTarget::Func(cf_id) => {
+                let idx = *component_func_idx.get(&cf_id).with_context(|| {
+                    format!(
+                        "export {:?} references unknown component func {cf_id:?}",
+                        export.name
+                    )
+                })?;
+                (ComponentExportKind::Func, idx)
+            }
+        };
+        if export.ascribed_type.is_some() {
+            bail!("ascribed export types are not yet supported by the writer");
+        }
+        if export.kind != ComponentExternKind::Func {
+            bail!(
+                "component exports of kind {:?} are not yet supported by the writer",
+                export.kind
+            );
+        }
+        b.export(export.name.as_str(), kind, idx, None);
+    }
+
+    Ok(b.finish())
+}
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+fn translate_val_type(t: &ComponentValType) -> EncComponentValType {
+    match t {
+        ComponentValType::Primitive(p) => EncComponentValType::Primitive(translate_primitive(*p)),
+        ComponentValType::Ref(id) => EncComponentValType::Type(id.index()),
+    }
+}
+
+fn translate_primitive(p: PrimitiveValType) -> EncPrimitiveValType {
+    match p {
+        PrimitiveValType::Bool => EncPrimitiveValType::Bool,
+        PrimitiveValType::S8 => EncPrimitiveValType::S8,
+        PrimitiveValType::U8 => EncPrimitiveValType::U8,
+        PrimitiveValType::S16 => EncPrimitiveValType::S16,
+        PrimitiveValType::U16 => EncPrimitiveValType::U16,
+        PrimitiveValType::S32 => EncPrimitiveValType::S32,
+        PrimitiveValType::U32 => EncPrimitiveValType::U32,
+        PrimitiveValType::S64 => EncPrimitiveValType::S64,
+        PrimitiveValType::U64 => EncPrimitiveValType::U64,
+        PrimitiveValType::F32 => EncPrimitiveValType::F32,
+        PrimitiveValType::F64 => EncPrimitiveValType::F64,
+        PrimitiveValType::Char => EncPrimitiveValType::Char,
+        PrimitiveValType::String => EncPrimitiveValType::String,
+        PrimitiveValType::ErrorContext => EncPrimitiveValType::ErrorContext,
+    }
+}
+
+fn translate_type_ref(
+    r: &ComponentTypeRef,
+    component_type_idx: &HashMap<ComponentTypeId, u32>,
+) -> Result<EncComponentTypeRef> {
+    Ok(match r {
+        ComponentTypeRef::Module(_) => {
+            bail!("core-module type refs are not yet supported by the writer")
+        }
+        ComponentTypeRef::Func(ty) => EncComponentTypeRef::Func(
+            *component_type_idx
+                .get(ty)
+                .with_context(|| format!("type ref points at unknown component type {ty:?}"))?,
+        ),
+        ComponentTypeRef::Value(v) => EncComponentTypeRef::Value(translate_val_type(v)),
+        ComponentTypeRef::Type(TypeBounds::Eq(ty)) => {
+            let idx = *component_type_idx.get(ty).with_context(|| {
+                format!("type-bound Eq ref points at unknown component type {ty:?}")
+            })?;
+            EncComponentTypeRef::Type(EncTypeBounds::Eq(idx))
+        }
+        ComponentTypeRef::Type(TypeBounds::SubResource) => {
+            EncComponentTypeRef::Type(EncTypeBounds::SubResource)
+        }
+        ComponentTypeRef::Instance(ty) => EncComponentTypeRef::Instance(
+            *component_type_idx.get(ty).with_context(|| {
+                format!("instance type ref points at unknown component type {ty:?}")
+            })?,
+        ),
+        ComponentTypeRef::Component(ty) => EncComponentTypeRef::Component(
+            *component_type_idx.get(ty).with_context(|| {
+                format!("component type ref points at unknown component type {ty:?}")
+            })?,
+        ),
+    })
+}
+
+fn translate_canonical_options(
+    options: &[CanonicalOption],
+    core_func_idx: &HashMap<CoreFuncId, u32>,
+) -> Result<Vec<EncCanonicalOption>> {
+    let mut out = Vec::with_capacity(options.len());
+    for o in options {
+        out.push(match o {
+            CanonicalOption::Utf8 => EncCanonicalOption::UTF8,
+            CanonicalOption::Utf16 => EncCanonicalOption::UTF16,
+            CanonicalOption::CompactUtf16 => EncCanonicalOption::CompactUTF16,
+            CanonicalOption::Memory(idx) => EncCanonicalOption::Memory(*idx),
+            CanonicalOption::Realloc(cf) => EncCanonicalOption::Realloc(
+                *core_func_idx.get(cf).with_context(|| {
+                    format!("realloc option references unknown core func {cf:?}")
+                })?,
+            ),
+            CanonicalOption::PostReturn(cf) => EncCanonicalOption::PostReturn(
+                *core_func_idx.get(cf).with_context(|| {
+                    format!("post-return option references unknown core func {cf:?}")
+                })?,
+            ),
+            CanonicalOption::Async => EncCanonicalOption::Async,
+            CanonicalOption::Callback(cf) => EncCanonicalOption::Callback(
+                *core_func_idx.get(cf).with_context(|| {
+                    format!("callback option references unknown core func {cf:?}")
+                })?,
+            ),
+            CanonicalOption::CoreType(idx) => EncCanonicalOption::CoreType(*idx),
+            CanonicalOption::Gc => EncCanonicalOption::Gc,
+        });
+    }
+    Ok(out)
+}

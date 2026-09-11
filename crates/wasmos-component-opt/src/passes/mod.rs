@@ -1,0 +1,331 @@
+//! Pass framework and built-in passes.
+//!
+//! A `Pass` is a mutable transformation over the IR. `Pipeline` runs
+//! a sequence of passes, logging what each one did. `run_fixed_point`
+//! keeps invoking the pipeline until no pass reports a change,
+//! subject to a safety limit (§24).
+//!
+//! Every pass declares:
+//!
+//!   - a stable `name()` used by CLI flags and the `passes` command,
+//!   - a `safety()` classification (§38): Safe, Specializing,
+//!     Aggressive, or Experimental,
+//!   - a `description()` for the CLI listing.
+//!
+//! §66's per-pass documentation lives in each pass module.
+
+use anyhow::Result;
+
+use crate::ir::Component;
+
+pub mod alias_cleanup;
+pub mod canonical_fuse;
+pub mod dce;
+pub mod module_dedup;
+pub mod retain_exports;
+pub mod strip_custom;
+pub mod type_dedup;
+pub mod unused_imports;
+
+pub use alias_cleanup::AliasCleanup;
+pub use canonical_fuse::FuseIdentityAdapters;
+pub use dce::DeadEntityElimination;
+pub use module_dedup::DuplicateModuleElimination;
+pub use retain_exports::RetainExports;
+pub use strip_custom::{StripCustom, StripCustomConfig};
+pub use type_dedup::TypeDeduplication;
+pub use unused_imports::UnusedImportElimination;
+
+// ============================================================================
+// Traits and shared types
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassSafety {
+    Safe,
+    Specializing,
+    Aggressive,
+    Experimental,
+}
+
+impl std::fmt::Display for PassSafety {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PassSafety::Safe => f.write_str("SAFE"),
+            PassSafety::Specializing => f.write_str("SPECIALIZING"),
+            PassSafety::Aggressive => f.write_str("AGGRESSIVE"),
+            PassSafety::Experimental => f.write_str("EXPERIMENTAL"),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct PassStats {
+    pub removed_entities: usize,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PassResult {
+    pub changed: bool,
+    pub stats: PassStats,
+}
+
+impl PassResult {
+    pub fn unchanged() -> Self {
+        Self {
+            changed: false,
+            stats: PassStats::default(),
+        }
+    }
+    pub fn changed(stats: PassStats) -> Self {
+        Self {
+            changed: true,
+            stats,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct PassContext {
+    pub explain: bool,
+    pub log: Vec<PassLogEntry>,
+    /// Analysis cache — invalidated when a pass reports `changed`.
+    /// See §16.
+    pub(crate) analyses: analyses::AnalysisCache,
+}
+
+impl PassContext {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_explain(mut self, explain: bool) -> Self {
+        self.explain = explain;
+        self
+    }
+
+    /// Reachability analysis from every export. Cheap to call from
+    /// multiple passes in a pipeline — the result is memoized until
+    /// a mutating pass invalidates it.
+    pub fn reachability<'a>(&'a mut self, c: &crate::ir::Component) -> &'a dce::LiveSets {
+        self.analyses.reachability(c)
+    }
+
+    /// Called by `Pipeline` after every pass that reports `changed`.
+    pub(crate) fn invalidate_analyses(&mut self) {
+        self.analyses.invalidate();
+    }
+}
+
+pub mod analyses {
+    use super::dce;
+    use crate::ir::Component;
+
+    #[derive(Debug, Default)]
+    pub struct AnalysisCache {
+        epoch: u64,
+        reachability: Option<(u64, dce::LiveSets)>,
+    }
+
+    impl AnalysisCache {
+        pub fn invalidate(&mut self) {
+            self.epoch = self.epoch.wrapping_add(1);
+        }
+
+        pub fn reachability<'a>(&'a mut self, c: &Component) -> &'a dce::LiveSets {
+            let cur = self.epoch;
+            let hit = matches!(self.reachability, Some((e, _)) if e == cur);
+            if !hit {
+                let sets = dce::compute_reachable(c);
+                self.reachability = Some((cur, sets));
+            }
+            &self.reachability.as_ref().unwrap().1
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PassLogEntry {
+    pub pass: String,
+    pub message: String,
+}
+
+pub trait Pass {
+    fn name(&self) -> &'static str;
+    fn description(&self) -> &'static str {
+        ""
+    }
+    fn safety(&self) -> PassSafety {
+        PassSafety::Safe
+    }
+    fn run(&mut self, c: &mut Component, ctx: &mut PassContext) -> Result<PassResult>;
+}
+
+// ============================================================================
+// Registry
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub struct PassInfo {
+    pub name: &'static str,
+    pub safety: PassSafety,
+    pub description: &'static str,
+}
+
+pub fn registered_passes() -> Vec<PassInfo> {
+    let mut all: Vec<PassInfo> = vec![
+        info(&alias_cleanup::AliasCleanup),
+        info(&unused_imports::UnusedImportElimination),
+        info(&dce::DeadEntityElimination),
+        info(&module_dedup::DuplicateModuleElimination),
+        info(&type_dedup::TypeDeduplication),
+        info(&retain_exports::RetainExports {
+            keep: std::collections::HashSet::new(),
+        }),
+        info(&strip_custom::StripCustom(
+            strip_custom::StripCustomConfig::default(),
+        )),
+        info(&canonical_fuse::FuseIdentityAdapters),
+    ];
+    all.sort_by_key(|p| p.name);
+    all
+}
+
+fn info<P: Pass>(p: &P) -> PassInfo {
+    PassInfo {
+        name: p.name(),
+        safety: p.safety(),
+        description: p.description(),
+    }
+}
+
+pub fn make_pass(name: &str) -> Option<Box<dyn Pass>> {
+    match name {
+        "alias-cleanup" | "aliases" => Some(Box::new(alias_cleanup::AliasCleanup)),
+        "unused-imports" => Some(Box::new(unused_imports::UnusedImportElimination)),
+        "dce" => Some(Box::new(dce::DeadEntityElimination)),
+        "module-dedup" => Some(Box::new(module_dedup::DuplicateModuleElimination)),
+        "type-dedup" => Some(Box::new(type_dedup::TypeDeduplication)),
+        "canonical-fuse-identity" | "canonical-fuse" => {
+            Some(Box::new(canonical_fuse::FuseIdentityAdapters))
+        }
+        _ => None,
+    }
+}
+
+// ============================================================================
+// Pipelines
+// ============================================================================
+
+pub struct Pipeline {
+    passes: Vec<Box<dyn Pass>>,
+}
+
+impl Default for Pipeline {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Pipeline {
+    pub fn new() -> Self {
+        Self { passes: Vec::new() }
+    }
+
+    pub fn add<P: Pass + 'static>(&mut self, pass: P) -> &mut Self {
+        self.passes.push(Box::new(pass));
+        self
+    }
+
+    pub fn add_boxed(&mut self, pass: Box<dyn Pass>) -> &mut Self {
+        self.passes.push(pass);
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.passes.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.passes.len()
+    }
+
+    /// Run each pass exactly once.
+    pub fn run(&mut self, c: &mut Component, ctx: &mut PassContext) -> Result<bool> {
+        let mut any_changed = false;
+        for pass in &mut self.passes {
+            let result = pass.run(c, ctx)?;
+            if result.changed {
+                any_changed = true;
+                ctx.invalidate_analyses();
+                if ctx.explain {
+                    ctx.log.push(PassLogEntry {
+                        pass: pass.name().to_string(),
+                        message: format!(
+                            "changed: removed {} entities",
+                            result.stats.removed_entities
+                        ),
+                    });
+                    for note in result.stats.notes {
+                        ctx.log.push(PassLogEntry {
+                            pass: pass.name().to_string(),
+                            message: note,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(any_changed)
+    }
+
+    /// Run passes to fixed point, bounded by `max_iterations`. See §24.
+    pub fn run_fixed_point(
+        &mut self,
+        c: &mut Component,
+        ctx: &mut PassContext,
+        max_iterations: usize,
+    ) -> Result<usize> {
+        for iter in 0..max_iterations {
+            if !self.run(c, ctx)? {
+                return Ok(iter);
+            }
+        }
+        Ok(max_iterations)
+    }
+}
+
+// ============================================================================
+// Convenience pipelines
+// ============================================================================
+
+#[derive(Debug, Clone, Copy)]
+pub enum OptLevel {
+    O0,
+    O1,
+    O2,
+    O3,
+    Os,
+    Oz,
+}
+
+pub fn pipeline_for(level: OptLevel) -> Pipeline {
+    let mut p = Pipeline::new();
+    match level {
+        OptLevel::O0 => {}
+        OptLevel::O1 => {
+            p.add(alias_cleanup::AliasCleanup);
+            p.add(dce::DeadEntityElimination);
+            p.add(unused_imports::UnusedImportElimination);
+        }
+        // -O2 and above: -O1 plus module/type dedup, run to fixed point.
+        OptLevel::O2 | OptLevel::O3 | OptLevel::Os | OptLevel::Oz => {
+            p.add(alias_cleanup::AliasCleanup);
+            p.add(dce::DeadEntityElimination);
+            p.add(unused_imports::UnusedImportElimination);
+            p.add(type_dedup::TypeDeduplication);
+            p.add(module_dedup::DuplicateModuleElimination);
+        }
+    }
+    p
+}

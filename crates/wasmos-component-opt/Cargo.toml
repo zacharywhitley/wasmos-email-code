@@ -1,0 +1,26 @@
+[package]
+name = "wasmos-component-opt"
+version = "0.1.0"
+edition = "2021"
+description = "Component-level optimizer for wasmos. Parses WebAssembly components into a stable-ID IR, runs semantics-preserving component-level transformations (DCE, unused-import elimination, module/type dedup, canonical-ABI adapter fusion, retain-export specialization), can drive Binaryen on embedded core modules, and emits validated Component Model binaries."
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+
+[lib]
+crate-type = ["rlib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "wasmos-component-opt"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { version = "4", features = ["derive"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+wasmparser = { workspace = true }
+# Kept in step with wasmos-compose so wasm-encoder and wasmparser
+# share a single copy across the workspace.
+wasm-encoder = "0.253"
+wasmprinter = "0.253"
