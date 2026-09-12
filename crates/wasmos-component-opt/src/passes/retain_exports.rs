@@ -8,7 +8,15 @@
 //! Preconditions:
 //!               - IR passes verify_ir.
 //! Transformation:
-//!               - Keep exports whose `name` is in `keep`; drop others.
+//!               - Keep exports whose `name` matches an entry in `keep`.
+//!               - Match rule (reach-through, §7 follow-on):
+//!                 * exact match on export name (`"wasi:cli/run@0.2.0"`)
+//!                 * OR any retain entry looks like `"<export-name>#<item>"`
+//!                   — the caller wants to retain some item inside this
+//!                   exported instance. Full structural reach-through
+//!                   into instance-type exports requires structural
+//!                   Instance types (follow-on #2); today we keep the
+//!                   whole instance in this case.
 //!               - Rely on `dce` to clean up newly-unreachable entities.
 
 use std::collections::HashSet;
@@ -47,7 +55,19 @@ impl Pass for RetainExports {
 
     fn run(&mut self, c: &mut Component, ctx: &mut PassContext) -> Result<PassResult> {
         let before = c.exports.len();
-        let _ = c.exports.retain_remap(|_, e| self.keep.contains(&e.name));
+        let keep = &self.keep;
+        // Precompute the set of "instance-level" prefixes the retain
+        // list references — e.g. `"wasi:cli/run@0.2.0"` from a
+        // retain entry `"wasi:cli/run@0.2.0#run"`. Used to keep an
+        // exported instance alive when the caller wants a specific
+        // item inside it.
+        let reach_through: HashSet<&str> = keep
+            .iter()
+            .filter_map(|s| s.split_once('#').map(|(prefix, _)| prefix))
+            .collect();
+        let _ = c.exports.retain_remap(|_, e| {
+            keep.contains(&e.name) || reach_through.contains(e.name.as_str())
+        });
         let after = c.exports.len();
         if before == after {
             return Ok(PassResult::unchanged());

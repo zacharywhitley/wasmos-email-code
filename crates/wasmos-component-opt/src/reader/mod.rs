@@ -342,7 +342,7 @@ fn translate_root_payload(
         Payload::ComponentCanonicalSection(rdr) => {
             for entry in rdr {
                 let cf = entry.context("failed to decode canonical function entry")?;
-                match cf {
+                match &cf {
                     CanonicalFunction::Lift {
                         core_func_index,
                         type_index,
@@ -350,7 +350,7 @@ fn translate_root_payload(
                     } => {
                         let core_func = *ctx
                             .core_funcs
-                            .get(core_func_index as usize)
+                            .get(*core_func_index as usize)
                             .with_context(|| {
                                 format!(
                                     "canonical lift references unknown core function \
@@ -359,14 +359,14 @@ fn translate_root_payload(
                             })?;
                         let ty = *ctx
                             .component_types
-                            .get(type_index as usize)
+                            .get(*type_index as usize)
                             .with_context(|| {
                                 format!(
                                     "canonical lift references unknown component type \
                                      index {type_index}"
                                 )
                             })?;
-                        let ir_options = translate_canonical_options(&options, ctx)?;
+                        let ir_options = translate_canonical_options(options, ctx)?;
                         let id = c.component_funcs.push(ComponentFunc::Lift(CanonicalLift {
                             core_func,
                             ty,
@@ -379,7 +379,7 @@ fn translate_root_payload(
                         func_index,
                         options,
                     } => {
-                        let func = *ctx.component_funcs.get(func_index as usize).with_context(
+                        let func = *ctx.component_funcs.get(*func_index as usize).with_context(
                             || {
                                 format!(
                                     "canonical lower references unknown component function \
@@ -387,7 +387,7 @@ fn translate_root_payload(
                                 )
                             },
                         )?;
-                        let ir_options = translate_canonical_options(&options, ctx)?;
+                        let ir_options = translate_canonical_options(options, ctx)?;
                         let id = c.core_funcs.push(CoreFunc::Lower(CanonicalLower {
                             func,
                             options: ir_options,
@@ -395,8 +395,18 @@ fn translate_root_payload(
                         ctx.core_funcs.push(id);
                         c.section_order.push(SectionItem::CanonicalLower(id));
                     }
+                    // Resource / Stream / Future / Task / Thread /
+                    // Waitable / Subtask / ContextGet-Set /
+                    // ErrorContext / Barrier canonicals: ComponentBuilder
+                    // in wasm-encoder 0.253 has no public raw-canonical
+                    // section accessor, so we can't splice per-entry
+                    // bytes into the output. Reader bails to keep the
+                    // reader-writer contract honest; nested-component
+                    // recursion falls through gracefully on this.
                     other => bail!(
-                        "canonical function {other:?} is not yet supported by the reader"
+                        "canonical function {other:?} is not yet supported \
+                         by the reader (needs upstream ComponentBuilder \
+                         raw-canonical accessor to round-trip)"
                     ),
                 }
             }
