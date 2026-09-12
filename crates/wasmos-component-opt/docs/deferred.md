@@ -28,11 +28,24 @@ for hoisting nested-to-outer matches.
   self-contained bodies (no outer-alias decls) but those cases
   are already covered — an outer that has the same type gets
   matched by today's `CrossComponentDedup`.
-- Empirical check on cognition/dist: no instance type is
-  self-contained enough to be hoistable without body-byte
-  rewrites *and* appears in ≥2 nesteds *and* is absent from
-  the outer. The interesting shape doesn't exist in the
-  corpus today.
+- Empirical check on wasmos/dist + tests/e2e-fixtures
+  (2026-09-12, survey binary in scratchpad): 137
+  nested-only-plus-≥2-hits byte-fingerprints across the
+  corpus, of which 37 pass a shallow self-contained heuristic
+  (no top-level `alias outer` in the InstanceTypeDeclaration
+  list). The largest contributor
+  (`composed_stdfs_over_zerofs.wasm`) has 13 shallow-hoistable
+  candidates; four other composed_* artifacts contribute
+  2–7 each. The byte-hash comparison is lexical, not
+  structural — the true hoistable set (a subset of what
+  survives structural equivalence) is at most that size.
+  Assuming each hoisted body averages ~60 bytes across two
+  dup copies, corpus-wide savings are on the KB scale —
+  consistent with the "few KB per artifact" estimate for the
+  sibling body-decomposition item. That's 0.02–0.05% of the
+  −9.59 MB / 13.5% that `-O 2 --core-opt` already achieves,
+  so the delta doesn't justify the byte-level surgery risk on
+  today's corpus.
 - Risk profile: byte-level wasm rewrites that must produce a
   spec-legal binary. High risk of producing structurally-
   valid-but-semantically-wrong output (see the
@@ -85,6 +98,12 @@ refactor. wit-generated composed artifacts don't currently hit
 this pattern — every WIT interface produces a structurally
 distinct Instance type.
 
+The 2026-09-12 survey (see cross-nested item above) is
+consistent with this: the byte-level fingerprint counts
+lexical dups across nesteds, not same-scope structural dups
+inside the outer's type space. No outer table in the current
+corpus has same-scope Instance-type dups.
+
 ## Cognition-side integration
 
 Wiring `wasmos-component-opt optimize --level 2 --core-opt`
@@ -94,6 +113,6 @@ pre-optimized. Not wasmos work — belongs in cognition's
 
 ## Upstream
 
-- `wasm-encoder::ComponentBuilder::instantiate_exports` for
-  component-level `ComponentInstance::FromExports`. See
-  `upstream-needs.md`.
+- `wasm-encoder::ComponentBuilder::instantiate_exports` —
+  filed as bytecodealliance/wasm-tools#2655, patched locally
+  in the meantime. See `upstream-needs.md`.
