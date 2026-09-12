@@ -2,22 +2,34 @@
 
 ## wasm-encoder: public `ComponentBuilder::instantiate_exports`
 
-**Status**: still needed for full component-level
-`ComponentInstance::FromExports` round-trip.
+**Status**: filed upstream, patched locally.
+
+- Upstream PR: bytecodealliance/wasm-tools#2655 (against `main`,
+  wasm-encoder 0.259.0).
+- Local patch: wasmos's root `Cargo.toml` has a `[patch.crates-io]`
+  block redirecting `wasm-encoder` (and `wasmparser`, which
+  wasm-encoder's `wasmparser` feature pulls from the same
+  workspace) to the tegmentum/wasm-tools fork on branch
+  `wasmos/component-instantiate-exports-0.253` — v1.253.0 tag
+  with the one-method addition cherry-picked on top.
+- Once the upstream PR lands and ships in a wasm-encoder release
+  we consume, drop the `[patch.crates-io]` block and remove the
+  fork branch.
 
 `ComponentBuilder` has `instantiate(component_index, args)` for
 the `Instantiate` variant of a component-instance-section entry
-but has no public analogue for `FromExports` — the variant that
+but had no public analogue for `FromExports` — the variant that
 bundles a set of existing items into a new component instance.
-The underlying `ComponentInstanceSection::export_items` exists;
-it's just not exposed through the builder facade.
+The underlying `ComponentInstanceSection::export_items` was
+public; it just wasn't exposed through the builder facade.
 
-`ComponentBuilder::core_instantiate_exports` DOES exist for the
-core-level analogue — wasmos-component-opt already uses it to
-round-trip core-level `Instance::FromExports` — so the shape is
-already precedented. Duplicate it at the component level.
+`ComponentBuilder::core_instantiate_exports` already existed for
+the core-level analogue — wasmos-component-opt uses it to
+round-trip core-level `Instance::FromExports` — so the shape was
+already precedented. The new method duplicates it at the
+component level.
 
-**Suggested signature** (mirrors `core_instantiate_exports`):
+**Signature** (mirrors `core_instantiate_exports`):
 ```rust
 pub fn instantiate_exports<'a, E>(
     &mut self,
@@ -56,7 +68,9 @@ lands structurally (see `CoreFunc::Canonical(CanonicalOp)`).
 
 ## Filing
 
-The remaining upstream PR goes to `bytecodealliance/wasm-tools`,
-targeting the `main` branch of the `wasm-encoder` crate. wasmos
-pins 0.253; once the change lands in a released tag we bump the
-pin here.
+Filed as bytecodealliance/wasm-tools#2655, targeting `main` (the
+wasm-encoder crate at 0.259.0). While upstream reviews, wasmos
+pulls the addition via `[patch.crates-io]` off the tegmentum fork
+branch cut from v1.253.0 (matching wasmos's declared pin). Once
+the change lands in a released tag we bump the pin here and drop
+the patch.

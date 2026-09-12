@@ -975,3 +975,18 @@ datalink-dynlink  = { path = "../datalink/crates/datalink-dynlink" }
 [patch."https://github.com/tegmentum/wasmos.git"]
 wasmos-runtime-api          = { path = "runtime/api" }
 wasmos-runtime-wasmtime-v48 = { path = "runtime/wasmtime/v48" }
+
+# wasmos-component-opt needs `ComponentBuilder::instantiate_exports`
+# for full component-level `ComponentInstance::FromExports` round-trip.
+# The method mirrors the existing `core_instantiate_exports` and is a
+# 12-line addition; the underlying `ComponentInstanceSection::export_items`
+# is already public. Filed as a PR against bytecodealliance/wasm-tools;
+# once merged and released in a wasm-encoder version we consume, drop
+# this patch. See `crates/wasmos-component-opt/docs/upstream-needs.md`.
+[patch.crates-io]
+wasm-encoder = { git = "https://github.com/tegmentum/wasm-tools.git", branch = "wasmos/component-instantiate-exports-0.253" }
+# wasm-encoder's `wasmparser` feature pulls wasmparser from the same
+# wasm-tools workspace, so we must patch wasmparser to the same source
+# — otherwise wasmos-component-opt sees two distinct wasmparser crates
+# (crates.io 0.253 and git-checkout 0.253) whose types don't unify.
+wasmparser = { git = "https://github.com/tegmentum/wasm-tools.git", branch = "wasmos/component-instantiate-exports-0.253" }

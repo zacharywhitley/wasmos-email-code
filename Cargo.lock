@@ -5893,8 +5893,7 @@ dependencies = [
 [[package]]
 name = "wasm-encoder"
 version = "0.253.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59972d6cd272259de647b7c1f1912e45e289c75ffd4be04e10695507cd7e1b59"
+source = "git+https://github.com/tegmentum/wasm-tools.git?branch=wasmos%2Fcomponent-instantiate-exports-0.253#985734e268b555ad31845d2f543c186a41d3a187"
 dependencies = [
  "leb128fmt",
  "wasmparser 0.253.0",
@@ -7044,8 +7043,7 @@ dependencies = [
 [[package]]
 name = "wasmparser"
 version = "0.253.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19db11f87d2486580e1e8b6f494c54df7e0566b87d0b599db843c24019667339"
+source = "git+https://github.com/tegmentum/wasm-tools.git?branch=wasmos%2Fcomponent-instantiate-exports-0.253#985734e268b555ad31845d2f543c186a41d3a187"
 dependencies = [
  "bitflags 2.13.1",
  "hashbrown 0.17.1",
