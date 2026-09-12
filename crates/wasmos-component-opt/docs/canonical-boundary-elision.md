@@ -2,7 +2,17 @@
 
 **Status:** CBE-0 through CBE-5 landed 2026-09-12. CBE-6 through
 CBE-9 remain R&D-gated per this doc's own milestone plan
-(negative-fixture coverage in place).
+(negative-fixture coverage in place). §18 reentrancy safety
+hardened same day — the proof rejects self-referential sandwiches
+(where the source func is itself a `Lift`) with
+`ElisionBarrier::ReentrancyRisk`, matching Wasmtime's runtime
+"cannot enter component instance" guard. §28 explain mode and
+§29 barrier-breakdown statistics are wired through
+`PassContext::explain`. §36 differential runtime testing landed
+as `tests/canonical_elision_differential.rs` — the pass's
+output validates at bytes level; end-to-end Wasmtime execution
+is blocked on an upstream Wasmtime limitation (re-export of an
+imported function). See the test file for the recorded diagnostic.
 
 - CBE-0 (canonical IR shape + `NormalizedCanonicalOptions`) —
   `src/canonical/options.rs`.

@@ -20,10 +20,14 @@
 use anyhow::Result;
 
 use super::{Pass, PassContext, PassResult, PassSafety, PassStats};
+use std::collections::BTreeMap;
+
 use crate::canonical::proof::{
     is_flat_composite_domain, is_memory_based_domain, is_scalar_domain,
 };
-use crate::canonical::{find_boundary_candidates, prove_elidable};
+use crate::canonical::{
+    ElisionBarrier, ElisionVerdict, find_boundary_candidates, prove_elidable,
+};
 use crate::ir::{
     Component, ComponentExportTarget, ComponentFuncId, ComponentInstance,
     ComponentInstanceItemRef, CoreFunc,
@@ -80,7 +84,7 @@ impl Pass for CanonicalBoundaryElision {
         PassSafety::Experimental
     }
 
-    fn run(&mut self, c: &mut Component, _ctx: &mut PassContext) -> Result<PassResult> {
+    fn run(&mut self, c: &mut Component, ctx: &mut PassContext) -> Result<PassResult> {
         let candidates = find_boundary_candidates(c);
         if candidates.is_empty() {
             return Ok(PassResult::unchanged());
@@ -88,23 +92,72 @@ impl Pass for CanonicalBoundaryElision {
         let mut redirects: Vec<(ComponentFuncId, ComponentFuncId)> = Vec::new();
         let mut in_domain_rejected = 0usize;
         let mut out_of_domain = 0usize;
-        for cand in &candidates {
+        // §29 statistics rollup — how many candidates each barrier
+        // knocked out. Sorted (BTreeMap) so the note order is
+        // deterministic across runs.
+        let mut barrier_counts: BTreeMap<String, usize> = BTreeMap::new();
+        // §28 per-candidate explanations. Populated when the caller
+        // requests `--explain`.
+        let mut elide_explanations: Vec<String> = Vec::new();
+        let mut reject_explanations: Vec<String> = Vec::new();
+        for (idx, cand) in candidates.iter().enumerate() {
             let proof = prove_elidable(cand, c);
-            if !proof.verdict.is_elidable() {
-                in_domain_rejected += 1;
-                continue;
+            match &proof.verdict {
+                ElisionVerdict::Rejected(bs) => {
+                    for b in bs {
+                        *barrier_counts.entry(b.to_string()).or_insert(0) += 1;
+                    }
+                    in_domain_rejected += 1;
+                    if ctx.explain {
+                        reject_explanations
+                            .push(format_reject_row(idx, cand, bs));
+                    }
+                    continue;
+                }
+                ElisionVerdict::Elidable => {}
             }
             if !self.candidate_in_domain(cand, c) {
                 out_of_domain += 1;
+                if ctx.explain {
+                    reject_explanations.push(format!(
+                        "CB{idx}: out-of-domain for milestone {:?} — proof passed but signature outside gate",
+                        self.milestone
+                    ));
+                }
                 continue;
             }
             // No self-redirect (identity is meaningless).
             if cand.result_func == cand.lower_source_func {
                 continue;
             }
+            if ctx.explain {
+                elide_explanations.push(format_elide_row(idx, cand));
+            }
             redirects.push((cand.result_func, cand.lower_source_func));
         }
         if redirects.is_empty() {
+            // Still return a `changed = false` result, but stash the
+            // explain / barrier notes so callers with `--explain` can
+            // see what happened.
+            if ctx.explain {
+                let mut stats = PassStats::default();
+                stats.notes.push(format!(
+                    "canonical-boundary-elision: {} candidate(s) — 0 elided, {} rejected, {} out-of-domain",
+                    candidates.len(),
+                    in_domain_rejected,
+                    out_of_domain,
+                ));
+                if !barrier_counts.is_empty() {
+                    stats.notes.push(render_barrier_table(&barrier_counts));
+                }
+                for r in reject_explanations {
+                    stats.notes.push(r);
+                }
+                return Ok(PassResult {
+                    changed: false,
+                    stats,
+                });
+            }
             return Ok(PassResult::unchanged());
         }
 
@@ -200,12 +253,61 @@ impl Pass for CanonicalBoundaryElision {
 
         let mut stats = PassStats::default();
         stats.notes.push(format!(
-            "elided {n_before} boundary pair(s); rewrote {rewrites} ref(s); \
-             rejected {in_domain_rejected}; out-of-domain {out_of_domain}",
+            "canonical-boundary-elision: {} candidate(s) — {} elided ({} refs rewritten), {} rejected, {} out-of-domain",
+            candidates.len(),
+            n_before,
+            rewrites,
+            in_domain_rejected,
+            out_of_domain,
         ));
+        stats.removed_entities = n_before;
+        if !barrier_counts.is_empty() {
+            stats.notes.push(render_barrier_table(&barrier_counts));
+        }
+        if ctx.explain {
+            for e in elide_explanations {
+                stats.notes.push(e);
+            }
+            for r in reject_explanations {
+                stats.notes.push(r);
+            }
+        }
         // We don't compact arenas — DCE handles that in a follow-up
         // pass. `changed: true` invalidates cached analyses so the
         // subsequent DCE run sees the redirects.
         Ok(PassResult::changed(stats))
     }
+}
+
+fn format_elide_row(idx: usize, cand: &crate::canonical::BoundaryCandidate) -> String {
+    format!(
+        "CB{idx}: elided — replaced component func {:?} with {:?} (removed lower {:?} + lift {:?}, {} core-path node(s))",
+        cand.result_func,
+        cand.lower_source_func,
+        cand.lower_owner,
+        cand.lift_core_func,
+        cand.core_path.len(),
+    )
+}
+
+fn format_reject_row(
+    idx: usize,
+    cand: &crate::canonical::BoundaryCandidate,
+    bs: &[ElisionBarrier],
+) -> String {
+    let names: Vec<String> = bs.iter().map(|b| b.to_string()).collect();
+    format!(
+        "CB{idx}: retained — component func {:?} kept (barriers: {})",
+        cand.result_func,
+        names.join(", "),
+    )
+}
+
+fn render_barrier_table(counts: &BTreeMap<String, usize>) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::from("barrier breakdown:");
+    for (name, n) in counts {
+        let _ = write!(s, "\n  {name}: {n}");
+    }
+    s
 }

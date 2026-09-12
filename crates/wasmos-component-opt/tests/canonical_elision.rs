@@ -9,9 +9,9 @@ use wasmos_component_opt::canonical::{
 use wasmos_component_opt::parse;
 
 use wasm_encoder::{
-    CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentValType,
-    ExportKind, Function, FunctionSection, InstanceType, Module, ModuleArg, PrimitiveValType,
-    TypeSection,
+    CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentTypeRef,
+    ComponentValType, ExportKind, Function, FunctionSection, InstanceType, Module, ModuleArg,
+    PrimitiveValType, TypeSection,
 };
 
 /// Build a component with the shape:
@@ -82,22 +82,68 @@ fn scalar_lift_lower_sandwich() -> Vec<u8> {
 }
 
 #[test]
-fn scalar_sandwich_is_elidable() {
+fn scalar_sandwich_rejected_by_reentrancy() {
+    // Self-referential sandwich — the outer lift routes through
+    // the same component's own inner lift. §18 fires because
+    // Wasmtime enforces a runtime "may-enter" flag that would
+    // trap on the second lift. Reentrancy safety must catch it.
     let bytes = scalar_lift_lower_sandwich();
     let ir = parse(&bytes).expect("parse");
     let candidates = find_boundary_candidates(&ir);
-    assert_eq!(
-        candidates.len(),
-        1,
-        "expected exactly one lift(lower(F)) sandwich; got {}",
-        candidates.len()
-    );
+    assert_eq!(candidates.len(), 1);
+    let proof = prove_elidable(&candidates[0], &ir);
+    match proof.verdict {
+        ElisionVerdict::Rejected(bs) => {
+            assert!(
+                bs.contains(&ElisionBarrier::ReentrancyRisk),
+                "expected ReentrancyRisk; got {bs:?}"
+            );
+        }
+        v => panic!("expected Rejected(ReentrancyRisk); got {v:?}"),
+    }
+}
+
+/// Cross-instance-style sandwich — the source func is an
+/// `import`, not a lift, so §18's reentrancy guard doesn't fire.
+/// This is the shape a real WAC-composed component produces when
+/// bridging between two nested subcomponents.
+fn import_lift_lower_sandwich() -> Vec<u8> {
+    let mut c = ComponentBuilder::default();
+
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let np: [(&str, ComponentValType); 0] = [];
+    ty_enc.params(np).result(Some(ComponentValType::Primitive(
+        PrimitiveValType::U32,
+    )));
+
+    // Import the source as a component func. F0 = ComponentFunc::Import.
+    let f0 = c.import("src", ComponentTypeRef::Func(ty_idx));
+
+    // Lower it → core func CF0.
+    let no_opts: [CanonicalOption; 0] = [];
+    let cf0 = c.lower_func(None, f0, no_opts.clone());
+
+    // Bundle CF0 into a core instance; alias out; lift.
+    let items: [(&str, ExportKind, u32); 1] = [("run", ExportKind::Func, cf0)];
+    let bundle = c.core_instantiate_exports(None, items);
+    let bundled = c.core_alias_export(None, bundle, "run", ExportKind::Func);
+    let f1 = c.lift_func(None, bundled, ty_idx, no_opts);
+    c.export("run", ComponentExportKind::Func, f1, None);
+    c.finish()
+}
+
+#[test]
+fn import_sourced_sandwich_is_elidable() {
+    let bytes = import_lift_lower_sandwich();
+    let ir = parse(&bytes).expect("parse");
+    let candidates = find_boundary_candidates(&ir);
+    assert_eq!(candidates.len(), 1);
     let proof = prove_elidable(&candidates[0], &ir);
     assert_eq!(
         proof.verdict,
         ElisionVerdict::Elidable,
-        "expected Elidable, got {:?}",
-        proof.verdict,
+        "import-sourced sandwich must prove elidable; got {:?}",
+        proof.verdict
     );
 }
 
@@ -322,33 +368,29 @@ fn string_encoding_mismatch_rejected() {
 }
 
 #[test]
-fn scalar_sandwich_rewrite_landed_and_validates() {
+fn import_sourced_sandwich_rewrite_landed_and_validates() {
     use wasmos_component_opt::passes::{
         CanonicalBoundaryElision, Pass, PassContext,
     };
     use wasmos_component_opt::{encode, validate_binary};
 
-    let bytes = scalar_lift_lower_sandwich();
+    let bytes = import_lift_lower_sandwich();
     let mut ir = parse(&bytes).expect("parse");
     let mut pass = CanonicalBoundaryElision::default();
     let mut ctx = PassContext::new();
     let result = pass.run(&mut ir, &mut ctx).expect("pass");
     assert!(
         result.changed,
-        "expected the pass to rewrite the elidable sandwich"
+        "expected the pass to rewrite the elidable import-sourced sandwich"
     );
 
     // The rewritten IR must still encode + validate.
     let re = encode(&ir).expect("encode");
     validate_binary(&re).expect("rewritten component must validate");
 
-    // The candidate should no longer show as elidable — the outer
-    // lift's use sites now point at the source component func, so
-    // the outer lift is unreachable.
+    // Post-rewrite: the "run" export must now target the imported
+    // func directly (the source), not the outer lift's result.
     let cands = find_boundary_candidates(&ir);
-    // If a candidate still exists (the pass doesn't remove the
-    // lift/lower entries — DCE would), the export should now point
-    // at the SOURCE, not the outer lift's result.
     let export = ir
         .exports
         .iter()
@@ -365,6 +407,24 @@ fn scalar_sandwich_rewrite_landed_and_validates() {
         }
         _ => panic!("expected func export"),
     }
+}
+
+#[test]
+fn scalar_sandwich_rewrite_no_op_when_reentrant() {
+    use wasmos_component_opt::passes::{
+        CanonicalBoundaryElision, Pass, PassContext,
+    };
+    // The self-referential sandwich is REJECTED by reentrancy
+    // safety, so the pass must leave it alone.
+    let bytes = scalar_lift_lower_sandwich();
+    let mut ir = parse(&bytes).expect("parse");
+    let mut pass = CanonicalBoundaryElision::default();
+    let mut ctx = PassContext::new();
+    let result = pass.run(&mut ir, &mut ctx).expect("pass");
+    assert!(
+        !result.changed,
+        "reentrant sandwich must not be rewritten"
+    );
 }
 
 #[test]
@@ -396,13 +456,14 @@ fn make_bare_ir_with_lift_lower(
     param_ty: wasmos_component_opt::ir::ComponentValType,
     result_ty: Option<wasmos_component_opt::ir::ComponentValType>,
 ) -> wasmos_component_opt::ir::Component {
-    // Build an IR with a lift-lower sandwich whose signature is
-    // the caller-supplied (param, result). No core module — the
-    // core-func chain is fake but the pass's IR-level walk
-    // doesn't need a real core.
+    // Build an IR with an import-sourced lift(lower(F)) sandwich —
+    // F is a `ComponentFunc::Import`, so §18's reentrancy safety
+    // passes. The core-func chain is synthetic (no real module),
+    // but the pass's IR-level walk doesn't need a real core module
+    // to trace and rewrite.
     use wasmos_component_opt::ir::{
         Alias, Component, ComponentFunc, ComponentFuncParam, ComponentFuncType, ComponentType,
-        CoreExportItem, CoreExternKind, CoreFunc, CoreInstance,
+        ComponentTypeRef, CoreExportItem, CoreExternKind, CoreFunc, CoreInstance, Import,
     };
 
     let mut c = Component::new();
@@ -416,32 +477,16 @@ fn make_bare_ir_with_lift_lower(
         result: result_ty,
     }));
 
-    // Core module: opaque bytes (never re-emitted).
-    let module_id = c
-        .core_modules
-        .push(wasmos_component_opt::ir::CoreModule { bytes: vec![] });
-    let inst_id = c.core_instances.push(CoreInstance::Instantiate {
-        module: module_id,
-        args: vec![],
-    });
-    // Alias `src` out of that instance → core func 0.
-    let alias_src = c.aliases.push(Alias::CoreInstanceExport {
-        instance: inst_id,
-        kind: CoreExternKind::Func,
+    // Import "src" as a component func of that type.
+    let import_id = c.imports.push(Import {
         name: "src".into(),
+        type_ref: ComponentTypeRef::Func(func_ty),
     });
-    let _src_cf = c.core_funcs.push(CoreFunc::Alias(alias_src));
+    let f0 = c
+        .component_funcs
+        .push(ComponentFunc::Import(import_id));
 
-    // Lift F0 (references core-func slot 0).
-    let f0 = c.component_funcs.push(ComponentFunc::Lift(
-        wasmos_component_opt::ir::CanonicalLift {
-            core_func: _src_cf,
-            ty: func_ty,
-            options: vec![],
-        },
-    ));
-
-    // Lower F0 → core-func slot 1.
+    // Lower F0 → core-func slot 0.
     let _cf_lower = c.core_funcs.push(CoreFunc::Lower(
         wasmos_component_opt::ir::CanonicalLower {
             func: f0,
@@ -450,13 +495,13 @@ fn make_bare_ir_with_lift_lower(
     ));
 
     // FromExports instance bundling that lower under name "run".
-    // The `index` here is the binary index (1) of the lower's
-    // core-func slot, matching arena insertion order.
+    // The `index` here is the binary index (0) of the lower's
+    // core-func slot.
     let bundle = c.core_instances.push(CoreInstance::FromExports {
         items: vec![CoreExportItem {
             name: "run".into(),
             kind: CoreExternKind::Func,
-            index: 1,
+            index: 0,
         }],
     });
     let alias_bundled = c.aliases.push(Alias::CoreInstanceExport {
@@ -563,6 +608,63 @@ fn cbe5_string_encoding_mismatch_still_rejects() {
     // The already-existing round-tripped string_sandwich test
     // covers this end-to-end; keep a nominal pin at the milestone
     // name so future readers can locate it.
+}
+
+// ============================================================================
+// §28 explain mode + §29 statistics rollup
+// ============================================================================
+
+#[test]
+fn explain_mode_emits_per_candidate_rationale() {
+    use wasmos_component_opt::passes::{
+        CanonicalBoundaryElision, Pass, PassContext,
+    };
+
+    let bytes = import_lift_lower_sandwich();
+    let mut ir = parse(&bytes).expect("parse");
+    let mut pass = CanonicalBoundaryElision::default();
+    let mut ctx = PassContext::new().with_explain(true);
+    let result = pass.run(&mut ir, &mut ctx).expect("pass");
+    assert!(result.changed);
+    let joined = result.stats.notes.join("\n");
+    assert!(
+        joined.contains("canonical-boundary-elision:"),
+        "summary line missing: {joined}"
+    );
+    assert!(
+        joined.contains("CB0: elided"),
+        "per-candidate row missing: {joined}"
+    );
+}
+
+#[test]
+fn barrier_breakdown_captured_for_rejected_candidates() {
+    use wasmos_component_opt::passes::{
+        CanonicalBoundaryElision, Pass, PassContext,
+    };
+    let bytes = scalar_sandwich_with_post_return();
+    let mut ir = parse(&bytes).expect("parse");
+    let mut pass = CanonicalBoundaryElision::default();
+    // Turn on explain so barriers land in notes.
+    let mut ctx = PassContext::new().with_explain(true);
+    let result = pass.run(&mut ir, &mut ctx).expect("pass");
+    assert!(
+        !result.changed,
+        "post-return sandwich must not have been rewritten"
+    );
+    let joined = result.stats.notes.join("\n");
+    assert!(
+        joined.contains("barrier breakdown:"),
+        "barrier table missing: {joined}"
+    );
+    assert!(
+        joined.contains("lift uses post-return"),
+        "expected the post-return barrier by display name: {joined}"
+    );
+    assert!(
+        joined.contains("CB0: retained"),
+        "per-candidate retained row missing: {joined}"
+    );
 }
 
 // ============================================================================

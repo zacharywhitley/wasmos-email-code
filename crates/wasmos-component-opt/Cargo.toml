@@ -24,3 +24,10 @@ wasmparser = { workspace = true }
 # share a single copy across the workspace.
 wasm-encoder = { version = "0.253", features = ["wasmparser"] }
 wasmprinter = "0.253"
+
+# Differential runtime tests for canonical boundary elision
+# (design §36) instantiate both the input and the optimized
+# component in Wasmtime and assert equal observable behavior.
+# Dev-only — the library itself doesn't depend on wasmtime.
+[dev-dependencies]
+wasmtime = { workspace = true, features = ["component-model-bytes"] }

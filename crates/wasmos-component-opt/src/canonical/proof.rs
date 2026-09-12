@@ -92,12 +92,28 @@ pub fn prove_elidable(candidate: &BoundaryCandidate, c: &Component) -> BoundaryE
     // proof row anyway so §27's per-row rendering has a value here.
     let core_path_identity = ProofResult::Pass;
 
-    // Obligation 7 (§18). Version-1 approximation: treat the whole
-    // outer component as a single semantic domain. This is
-    // *conservative* only because we simultaneously reject any
-    // candidate whose forwarding path crosses an unknown
-    // instantiation shape.
-    let reentrancy_safety = ProofResult::Pass;
+    // Obligation 7 (§18). Wasmtime (and any spec-compliant runtime)
+    // enforces a runtime "may-enter" flag: once a top-level call
+    // enters a component, any subsequent `canon lift` in the same
+    // component during that execution traps
+    // (`cannot enter component instance`).
+    //
+    // A `lift(lower(F))` sandwich where `F` is itself a
+    // `ComponentFunc::Lift` is precisely that shape — invoking the
+    // outer lift triggers the lower, which routes through the
+    // inner lift, and the second lift trips the guard. So
+    // conservatively: if the lower's source is another Lift in
+    // the same component, fail with `ReentrancyRisk`.
+    //
+    // A legitimate cross-component candidate arrives via a nested
+    // component's export bridged by canonical plumbing at the
+    // outer scope; the source function then materializes as
+    // `ComponentFunc::Import` or `ComponentFunc::Alias`, not
+    // `Lift`. Those cases pass this obligation.
+    let reentrancy_safety = match c.component_funcs.get(candidate.lower_source_func) {
+        Some(ComponentFunc::Lift(_)) => ProofResult::Fail(ElisionBarrier::ReentrancyRisk),
+        _ => ProofResult::Pass,
+    };
 
     // Obligation 8 (§19). Elision itself never removes instances or
     // start functions — DCE does that in a later pass. The rewrite
