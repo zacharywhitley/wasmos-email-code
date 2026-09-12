@@ -218,6 +218,49 @@ fn component_instance_from_exports_roundtrips() {
     assert_eq!(after.sections.component_instances, 1);
 }
 
+/// Prove the structural writer path is actually taken by
+/// clearing the `body` bytes on an `InstanceType` before re-emit —
+/// the fallback path would produce nothing (empty body), but the
+/// structural path reads only `decls` (+ their captured `raw`)
+/// and should re-emit an equivalent instance type. If the
+/// output validates, the writer used the structural path.
+#[test]
+fn instance_type_structural_writer_uses_decls_only() {
+    use wasm_encoder::{
+        InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType,
+    };
+    use wasmos_component_opt::ir::{ComponentType, InstanceType};
+
+    // Build a component with an instance type body.
+    let mut c = ComponentBuilder::default();
+    let mut it = EncInstanceType::new();
+    let np: [(&str, ComponentValType); 0] = [];
+    let mut ty_enc = it.ty().function();
+    ty_enc.params(np).result(Some(ComponentValType::Primitive(
+        EncPrimitiveValType::U32,
+    )));
+    it.export("run", wasm_encoder::ComponentTypeRef::Func(0));
+    let _ = c.type_instance(None, &it);
+    let bytes = c.finish();
+    validate_binary(&bytes).expect("input validates");
+
+    let mut ir = parse(&bytes).expect("parse");
+    // Wipe body bytes on every Instance type — force the writer
+    // to use the structural decl path.
+    for (_, ty) in ir.component_types.iter_mut() {
+        if let ComponentType::Instance(it) = ty {
+            let empty = InstanceType {
+                decls: it.decls.clone(),
+                exports: it.exports.clone(),
+                body: Vec::new(),
+            };
+            *it = empty;
+        }
+    }
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("structural re-emit must validate");
+}
+
 #[test]
 fn instance_type_decls_capture_raw_bytes() {
     // Groundwork for the deferred body-decomposition item: the

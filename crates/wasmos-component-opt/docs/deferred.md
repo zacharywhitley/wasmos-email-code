@@ -64,18 +64,35 @@ writer build a `wasm_encoder::InstanceType` directly from
 IR-level decls. Symmetric change for `NestedComponentType`.
 
 **Why it's partly-done.** The `decls` field is populated,
-`body_hash` values on inner Type / CoreType decls are now
-real (FNV-1a over wasmparser's Debug output), and
-fingerprinting works. As of 2026-09-12 the reader also
-stashes each `InstanceDecl::{CoreType,Type}` (and the
-matching `ComponentTypeDecl` variants) with a `raw: Vec<u8>`
-byte range from the containing body — the groundwork for
-per-decl emission via
-`RoundtripReencoder::parse_component_instance_type_declaration`.
-But the writer still emits via `RoundtripReencoder` on
-`body: Vec<u8>` — the raw ranges are populated but
-unconsumed. Test coverage in `tests/roundtrip.rs`
-(`instance_type_decls_capture_raw_bytes`).
+`body_hash` values on inner Type / CoreType decls are real
+(FNV-1a over wasmparser's Debug output), and fingerprinting
+works. As of 2026-09-12 the reader stashes each
+`InstanceDecl::{CoreType,Type}` (and matching
+`ComponentTypeDecl` variants) with a `raw: Vec<u8>` byte
+range from the containing body, and as of the same date the
+writer flip landed too: `try_emit_instance_type_from_decls`
+and `try_emit_component_type_from_decls` walk `decls`,
+drive `wasm_encoder::InstanceType` / `ComponentType`
+decl-by-decl, and re-encode `CoreType` / `Type` sub-decls
+by feeding the captured `raw` through
+`RoundtripReencoder::parse_component_{core,}_type`. Other
+decl variants (OuterAlias / InstanceExportAlias / Export /
+Import) emit structurally from their fields.
+`body: Vec<u8>` still lives on the IR entries as a safety
+fallback — if any decl fails structural re-emit, the writer
+falls back to whole-body reencoding. Test coverage:
+`tests/roundtrip.rs::instance_type_structural_writer_uses_decls_only`
+wipes `body` explicitly and asserts the structural path
+alone re-emits a valid component.
+
+**What still blocks type-dedup / cross-nested promotion.**
+Even with structural per-decl emission the writer can't
+survive arena compaction on Instance/Component types
+because inner `raw` bytes still contain nested references
+(a Type decl's own inner body can carry `alias outer N X`
+that would shift under compaction). Full compaction-safe
+support needs recursive structural decomposition of every
+inner ComponentType case, not just the outer wrapper.
 
 **Why it's not fully built.**
 

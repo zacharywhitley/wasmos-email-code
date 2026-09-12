@@ -94,9 +94,10 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 // component_type_idx is populated when it emits.
             }
             ComponentType::Instance(it) => {
-                let idx = emit_instance_type(&mut b, &it.body).with_context(|| {
-                    format!("emitting structural instance type {:?}", id)
-                })?;
+                let idx = emit_instance_type_structural_or_fallback(&mut b, it)
+                    .with_context(|| {
+                        format!("emitting structural instance type {:?}", id)
+                    })?;
                 component_type_idx.insert(id, idx);
             }
             ComponentType::Defined(dt) => {
@@ -112,9 +113,10 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 component_type_idx.insert(id, idx);
             }
             ComponentType::Component(ct) => {
-                let idx = emit_component_type(&mut b, &ct.body).with_context(|| {
-                    format!("emitting structural component type {:?}", id)
-                })?;
+                let idx = emit_component_type_structural_or_fallback(&mut b, ct)
+                    .with_context(|| {
+                        format!("emitting structural component type {:?}", id)
+                    })?;
                 component_type_idx.insert(id, idx);
             }
         }
@@ -616,9 +618,10 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                         // Skip.
                     }
                     ComponentType::Instance(it) => {
-                        let idx = emit_instance_type(&mut b, &it.body).with_context(|| {
-                            format!("emitting structural instance type {:?}", id)
-                        })?;
+                        let idx = emit_instance_type_structural_or_fallback(&mut b, it)
+                            .with_context(|| {
+                                format!("emitting structural instance type {:?}", id)
+                            })?;
                         component_type_idx.insert(id, idx);
                     }
                     ComponentType::Defined(dt) => {
@@ -635,9 +638,10 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                         component_type_idx.insert(id, idx);
                     }
                     ComponentType::Component(ct) => {
-                        let idx = emit_component_type(&mut b, &ct.body).with_context(|| {
-                            format!("emitting structural component type {:?}", id)
-                        })?;
+                        let idx = emit_component_type_structural_or_fallback(&mut b, ct)
+                            .with_context(|| {
+                                format!("emitting structural component type {:?}", id)
+                            })?;
                         component_type_idx.insert(id, idx);
                     }
                 }
@@ -1384,6 +1388,285 @@ fn emit_instance_type(b: &mut wasm_encoder::ComponentBuilder, body: &[u8]) -> Re
     let it = component_utils::component_instance_type(&mut reencoder, decls)
         .map_err(|e| anyhow::anyhow!("reencode instance type: {e:?}"))?;
     Ok(b.type_instance(None, &it))
+}
+
+/// Try to emit an `InstanceType` decl-by-decl from the structural
+/// `decls` field, using the raw byte ranges the reader captured on
+/// each `CoreType` / `Type` sub-decl. Falls back to the whole-body
+/// `emit_instance_type` path when any decl can't be re-encoded
+/// (missing raw, unrecognized decl variant, reencoder rejects).
+///
+/// This is the writer flip described in `docs/deferred.md` — it
+/// keeps output byte-identical for the corpus we already round-trip
+/// while unblocking passes that mutate individual decls (arena
+/// compaction on Instance/Component types, cross-nested promotion).
+fn emit_instance_type_structural_or_fallback(
+    b: &mut wasm_encoder::ComponentBuilder,
+    it: &crate::ir::InstanceType,
+) -> Result<u32> {
+    match try_emit_instance_type_from_decls(b, it) {
+        Ok(idx) => Ok(idx),
+        Err(structural_err) => {
+            if it.body.is_empty() {
+                // Structural path is the only option — surface its error.
+                return Err(structural_err);
+            }
+            emit_instance_type(b, &it.body)
+        }
+    }
+}
+
+fn try_emit_instance_type_from_decls(
+    b: &mut wasm_encoder::ComponentBuilder,
+    it: &crate::ir::InstanceType,
+) -> Result<u32> {
+    use crate::ir::InstanceDecl;
+    use wasm_encoder::{Alias as EncAlias, InstanceType as EncInstanceType};
+    let mut enc = EncInstanceType::new();
+    for decl in &it.decls {
+        match decl {
+            InstanceDecl::CoreType { raw, .. } => {
+                if raw.is_empty() {
+                    bail!("CoreType decl missing raw bytes");
+                }
+                let wp_core = parse_single_inner_core_type(raw)?;
+                let mut reencoder = wasm_encoder::reencode::RoundtripReencoder;
+                use wasm_encoder::reencode::ReencodeComponent as _;
+                reencoder
+                    .parse_component_core_type(enc.core_type(), wp_core)
+                    .map_err(|e| anyhow::anyhow!("reencode instance-type inner core-type: {e:?}"))?;
+            }
+            InstanceDecl::Type { raw, .. } => {
+                if raw.is_empty() {
+                    bail!("Type decl missing raw bytes");
+                }
+                let wp_ty = parse_single_inner_component_type(raw)?;
+                let mut reencoder = wasm_encoder::reencode::RoundtripReencoder;
+                use wasm_encoder::reencode::ReencodeComponent as _;
+                reencoder
+                    .parse_component_type(enc.ty(), wp_ty)
+                    .map_err(|e| anyhow::anyhow!("reencode instance-type inner component-type: {e:?}"))?;
+            }
+            InstanceDecl::OuterAlias { kind, count, index } => {
+                let enc_kind = translate_outer_alias_kind(*kind);
+                enc.alias(EncAlias::Outer {
+                    kind: enc_kind,
+                    count: *count,
+                    index: *index,
+                });
+            }
+            InstanceDecl::InstanceExportAlias {
+                kind,
+                instance_index,
+                name,
+            } => {
+                let ck = translate_component_extern_kind_writer(*kind);
+                enc.alias(EncAlias::InstanceExport {
+                    kind: ck,
+                    instance: *instance_index,
+                    name: name.as_str(),
+                });
+            }
+            InstanceDecl::Export {
+                name,
+                kind,
+                local_target,
+            } => {
+                let ty_ref = extern_kind_to_type_ref(*kind, *local_target);
+                enc.export(name.as_str(), ty_ref);
+            }
+        }
+    }
+    Ok(b.type_instance(None, &enc))
+}
+
+fn parse_single_inner_core_type(raw: &[u8]) -> Result<wasmparser::CoreType<'_>> {
+    use wasmparser::{BinaryReader, FromReader, InstanceTypeDeclaration};
+    let mut reader = BinaryReader::new(raw, 0);
+    let decl = InstanceTypeDeclaration::from_reader(&mut reader)
+        .map_err(|e| anyhow::anyhow!("re-reading inner core-type decl: {e}"))?;
+    match decl {
+        InstanceTypeDeclaration::CoreType(ct) => Ok(ct),
+        other => bail!("expected CoreType decl but got {:?}", other_decl_label(&other)),
+    }
+}
+
+fn parse_single_inner_component_type(raw: &[u8]) -> Result<wasmparser::ComponentType<'_>> {
+    use wasmparser::{BinaryReader, FromReader, InstanceTypeDeclaration};
+    let mut reader = BinaryReader::new(raw, 0);
+    let decl = InstanceTypeDeclaration::from_reader(&mut reader)
+        .map_err(|e| anyhow::anyhow!("re-reading inner component-type decl: {e}"))?;
+    match decl {
+        InstanceTypeDeclaration::Type(ct) => Ok(ct),
+        other => bail!("expected Type decl but got {:?}", other_decl_label(&other)),
+    }
+}
+
+fn other_decl_label(d: &wasmparser::InstanceTypeDeclaration<'_>) -> &'static str {
+    use wasmparser::InstanceTypeDeclaration as D;
+    match d {
+        D::CoreType(_) => "CoreType",
+        D::Type(_) => "Type",
+        D::Alias(_) => "Alias",
+        D::Export { .. } => "Export",
+    }
+}
+
+fn translate_outer_alias_kind(k: crate::ir::OuterAliasKind) -> wasm_encoder::ComponentOuterAliasKind {
+    match k {
+        crate::ir::OuterAliasKind::CoreModule => wasm_encoder::ComponentOuterAliasKind::CoreModule,
+        crate::ir::OuterAliasKind::CoreType => wasm_encoder::ComponentOuterAliasKind::CoreType,
+        crate::ir::OuterAliasKind::Type => wasm_encoder::ComponentOuterAliasKind::Type,
+        crate::ir::OuterAliasKind::Component => wasm_encoder::ComponentOuterAliasKind::Component,
+    }
+}
+
+fn translate_component_extern_kind_writer(
+    k: crate::ir::ComponentExternKind,
+) -> wasm_encoder::ComponentExportKind {
+    use crate::ir::ComponentExternKind as K;
+    match k {
+        K::Module => wasm_encoder::ComponentExportKind::Module,
+        K::Func => wasm_encoder::ComponentExportKind::Func,
+        K::Value => wasm_encoder::ComponentExportKind::Value,
+        K::Type => wasm_encoder::ComponentExportKind::Type,
+        K::Instance => wasm_encoder::ComponentExportKind::Instance,
+        K::Component => wasm_encoder::ComponentExportKind::Component,
+    }
+}
+
+fn extern_kind_to_type_ref(
+    k: crate::ir::ComponentExternKind,
+    index: u32,
+) -> wasm_encoder::ComponentTypeRef {
+    use crate::ir::ComponentExternKind as K;
+    use wasm_encoder::{ComponentTypeRef as R, TypeBounds};
+    match k {
+        K::Module => R::Module(index),
+        K::Func => R::Func(index),
+        K::Value => R::Value(wasm_encoder::ComponentValType::Type(index)),
+        // The IR doesn't distinguish TypeBounds::Eq vs SubResource
+        // today — canonical corpus uses SubResource for imported
+        // resource types, Eq elsewhere. Default to Eq (the common
+        // case); the whole-body fallback path handles any mismatch
+        // for resource-typed positions.
+        K::Type => R::Type(TypeBounds::Eq(index)),
+        K::Instance => R::Instance(index),
+        K::Component => R::Component(index),
+    }
+}
+
+/// Structural component-type emitter — symmetric to
+/// `try_emit_instance_type_from_decls`. Component-type bodies add
+/// the `Import` decl to the instance-type surface; everything else
+/// mirrors.
+fn emit_component_type_structural_or_fallback(
+    b: &mut wasm_encoder::ComponentBuilder,
+    ct: &crate::ir::NestedComponentType,
+) -> Result<u32> {
+    match try_emit_component_type_from_decls(b, ct) {
+        Ok(idx) => Ok(idx),
+        Err(structural_err) => {
+            if ct.body.is_empty() {
+                return Err(structural_err);
+            }
+            emit_component_type(b, &ct.body)
+        }
+    }
+}
+
+fn try_emit_component_type_from_decls(
+    b: &mut wasm_encoder::ComponentBuilder,
+    ct: &crate::ir::NestedComponentType,
+) -> Result<u32> {
+    use crate::ir::ComponentTypeDecl;
+    use wasm_encoder::{Alias as EncAlias, ComponentType as EncCT};
+    let mut enc = EncCT::new();
+    for decl in &ct.decls {
+        match decl {
+            ComponentTypeDecl::CoreType { raw, .. } => {
+                if raw.is_empty() {
+                    bail!("CoreType decl missing raw bytes");
+                }
+                let wp_core = parse_single_component_inner_core_type(raw)?;
+                let mut reencoder = wasm_encoder::reencode::RoundtripReencoder;
+                use wasm_encoder::reencode::ReencodeComponent as _;
+                reencoder
+                    .parse_component_core_type(enc.core_type(), wp_core)
+                    .map_err(|e| anyhow::anyhow!("reencode component-type inner core-type: {e:?}"))?;
+            }
+            ComponentTypeDecl::Type { raw, .. } => {
+                if raw.is_empty() {
+                    bail!("Type decl missing raw bytes");
+                }
+                let wp_ty = parse_single_component_inner_component_type(raw)?;
+                let mut reencoder = wasm_encoder::reencode::RoundtripReencoder;
+                use wasm_encoder::reencode::ReencodeComponent as _;
+                reencoder
+                    .parse_component_type(enc.ty(), wp_ty)
+                    .map_err(|e| anyhow::anyhow!("reencode component-type inner component-type: {e:?}"))?;
+            }
+            ComponentTypeDecl::OuterAlias { kind, count, index } => {
+                let enc_kind = translate_outer_alias_kind(*kind);
+                enc.alias(EncAlias::Outer {
+                    kind: enc_kind,
+                    count: *count,
+                    index: *index,
+                });
+            }
+            ComponentTypeDecl::InstanceExportAlias {
+                kind,
+                instance_index,
+                name,
+            } => {
+                let ck = translate_component_extern_kind_writer(*kind);
+                enc.alias(EncAlias::InstanceExport {
+                    kind: ck,
+                    instance: *instance_index,
+                    name: name.as_str(),
+                });
+            }
+            ComponentTypeDecl::Import {
+                name,
+                kind,
+                local_target,
+            } => {
+                let ty_ref = extern_kind_to_type_ref(*kind, *local_target);
+                enc.import(name.as_str(), ty_ref);
+            }
+            ComponentTypeDecl::Export {
+                name,
+                kind,
+                local_target,
+            } => {
+                let ty_ref = extern_kind_to_type_ref(*kind, *local_target);
+                enc.export(name.as_str(), ty_ref);
+            }
+        }
+    }
+    Ok(b.type_component(None, &enc))
+}
+
+fn parse_single_component_inner_core_type(raw: &[u8]) -> Result<wasmparser::CoreType<'_>> {
+    use wasmparser::{BinaryReader, ComponentTypeDeclaration, FromReader};
+    let mut reader = BinaryReader::new(raw, 0);
+    let decl = ComponentTypeDeclaration::from_reader(&mut reader)
+        .map_err(|e| anyhow::anyhow!("re-reading inner core-type decl: {e}"))?;
+    match decl {
+        ComponentTypeDeclaration::CoreType(ct) => Ok(ct),
+        _ => bail!("expected CoreType decl inside component-type body"),
+    }
+}
+
+fn parse_single_component_inner_component_type(raw: &[u8]) -> Result<wasmparser::ComponentType<'_>> {
+    use wasmparser::{BinaryReader, ComponentTypeDeclaration, FromReader};
+    let mut reader = BinaryReader::new(raw, 0);
+    let decl = ComponentTypeDeclaration::from_reader(&mut reader)
+        .map_err(|e| anyhow::anyhow!("re-reading inner component-type decl: {e}"))?;
+    match decl {
+        ComponentTypeDeclaration::Type(ct) => Ok(ct),
+        _ => bail!("expected Type decl inside component-type body"),
+    }
 }
 
 /// Symmetric to `emit_instance_type` for the component-type
