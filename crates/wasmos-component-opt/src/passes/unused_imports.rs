@@ -34,6 +34,9 @@ impl Pass for UnusedImportElimination {
     }
 
     fn run(&mut self, c: &mut Component, ctx: &mut PassContext) -> Result<PassResult> {
+        if super::dce::has_opaque_entries(c) {
+            return Ok(PassResult::unchanged());
+        }
         let live = ctx.reachability(c).clone();
 
         let mut dead_imports: HashSet<ImportId> = HashSet::new();
@@ -80,9 +83,12 @@ impl Pass for UnusedImportElimination {
         });
         // Rewrite exports and lowers that reference component funcs.
         for (_id, e) in c.exports.iter_mut() {
-            let crate::ir::ComponentExportTarget::Func(cf_id) = &mut e.target;
-            *cf_id = compf_remap[cf_id.index() as usize]
-                .expect("live export target must survive unused-imports");
+            if let crate::ir::ComponentExportTarget::Func(cf_id) = &mut e.target {
+                *cf_id = compf_remap[cf_id.index() as usize]
+                    .expect("live export target must survive unused-imports");
+            }
+            // Raw export targets: index-space entries outside the IR
+            // — unaffected by the component-func remap.
         }
         c.core_funcs.transform(|_, cf| match cf {
             crate::ir::CoreFunc::Lower(mut l) => {
@@ -92,6 +98,33 @@ impl Pass for UnusedImportElimination {
             }
             other => other,
         });
+
+        // Fix up section_order for the two arenas we compacted.
+        if !c.section_order.is_empty() {
+            c.section_order.retain_mut(|item| match item {
+                crate::ir::SectionItem::Import(id) => match import_remap
+                    .get(id.index() as usize)
+                    .and_then(|x| *x)
+                {
+                    Some(new) => {
+                        *id = new;
+                        true
+                    }
+                    None => false,
+                },
+                crate::ir::SectionItem::CanonicalLift(id) => match compf_remap
+                    .get(id.index() as usize)
+                    .and_then(|x| *x)
+                {
+                    Some(new) => {
+                        *id = new;
+                        true
+                    }
+                    None => false,
+                },
+                _ => true,
+            });
+        }
 
         let mut notes = Vec::new();
         if ctx.explain {

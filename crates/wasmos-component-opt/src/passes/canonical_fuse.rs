@@ -102,9 +102,13 @@ impl Pass for FuseIdentityAdapters {
         // Rewrite every reference to a redirected outer func.
         // Exports.
         for (_id, e) in c.exports.iter_mut() {
-            let ComponentExportTarget::Func(cf) = &mut e.target;
-            if let Some(new) = resolved.get(cf) {
-                *cf = *new;
+            // Only Func exports carry a component-func ID we can
+            // redirect. Raw exports name external index-space
+            // entries and are not affected by canonical fusion.
+            if let ComponentExportTarget::Func(cf) = &mut e.target {
+                if let Some(new) = resolved.get(cf) {
+                    *cf = *new;
+                }
             }
         }
         // Lowers reference component funcs.

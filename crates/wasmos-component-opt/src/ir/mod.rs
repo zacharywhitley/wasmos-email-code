@@ -202,6 +202,45 @@ pub struct Component {
     /// order per §41. Emitted after every other section by the writer.
     #[serde(default)]
     pub custom_sections: Vec<CustomSection>,
+
+    /// Section-emission order recorded by the reader — one entry per
+    /// item in the source binary, in section-payload order. The
+    /// writer walks this list to reproduce the source's section
+    /// interleaving so index-space bookkeeping stays coherent when
+    /// items in different index spaces refer to each other by binary
+    /// index (aliases populating type slots, imports referencing
+    /// alias-produced types, etc). When empty (e.g. Component::new()),
+    /// the writer falls back to emitting per-arena in insertion
+    /// order — the pre-section-order behavior — for backwards
+    /// compatibility with hand-built IRs.
+    #[serde(default)]
+    pub section_order: Vec<SectionItem>,
+}
+
+/// One item in the reader's recorded section-emission order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SectionItem {
+    /// A component-type-section entry (Func / PassThrough / AliasSlot).
+    ComponentType(ComponentTypeId),
+    /// A component-import-section entry.
+    Import(ImportId),
+    /// A component-alias-section entry.
+    Alias(AliasId),
+    /// A canonical-function entry (Lift → ComponentFunc, Lower → CoreFunc).
+    /// The IR-level target is inferable from arena order.
+    CanonicalLift(ComponentFuncId),
+    CanonicalLower(CoreFuncId),
+    /// A core-instance-section entry.
+    CoreInstance(CoreInstanceId),
+    /// A core-module or nested-component embedding.
+    CoreModule(CoreModuleId),
+    NestedComponent(NestedComponentId),
+    /// A component-instance-section entry.
+    ComponentInstance(InstanceId),
+    /// A component-export-section entry.
+    Export(ExportId),
+    /// A custom-section entry (index into `custom_sections`).
+    CustomSection(u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -403,6 +442,14 @@ pub struct Export {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ComponentExportTarget {
     Func(ComponentFuncId),
+    /// Round-trip an export whose target index space the IR does not
+    /// yet track. Stores the wasmparser kind and binary index; the
+    /// writer emits directly through `b.export()`. Passes that need
+    /// structural reach-through skip these.
+    Raw {
+        kind: ComponentExternKind,
+        index: u32,
+    },
 }
 
 // ============================================================================
@@ -437,6 +484,13 @@ pub enum ComponentInstance {
     },
     /// Bundle a set of existing items into a new component instance.
     FromExports(Vec<ComponentInstanceItem>),
+    /// Round-trip a component-instance entry whose args reference
+    /// index spaces the IR does not yet track. Carries the raw
+    /// wasmparser section-entry bytes (starting with the variant
+    /// tag byte, `0x00` for Instantiate or `0x01` for FromExports)
+    /// so the writer can re-emit via wasm-encoder's roundtrip
+    /// reencoder verbatim.
+    PassThrough(Vec<u8>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

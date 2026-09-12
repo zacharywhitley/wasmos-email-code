@@ -39,6 +39,16 @@ impl Pass for DeadEntityElimination {
     }
 
     fn run(&mut self, c: &mut Component, ctx: &mut PassContext) -> Result<PassResult> {
+        // Skip compaction when opaque IR entries are present. Their
+        // encoded body bytes / raw indices reference items whose
+        // liveness the reachability walker cannot inspect; dropping
+        // items DCE thinks are dead would shift binary index spaces
+        // out from under those opaque refs. Once the IR fully models
+        // Instance/Defined/Component/Resource types + typed exports
+        // and aliases, this guard can loosen.
+        if has_opaque_entries(c) {
+            return Ok(PassResult::unchanged());
+        }
         let live = ctx.reachability(c).clone();
         let removed = compact(c, &live, ctx.explain);
         let total_removed = removed.total();
@@ -54,6 +64,30 @@ impl Pass for DeadEntityElimination {
             notes,
         }))
     }
+}
+
+/// Does the component contain any IR entry whose internal references
+/// the reachability walker cannot inspect? Used to gate every pass
+/// that compacts arenas — those refs would shift binary index spaces
+/// out from under the opaque entries.
+pub fn has_opaque_entries(c: &Component) -> bool {
+    let opaque_type = c.component_types.iter().any(|(_, t)| {
+        matches!(
+            t,
+            ComponentType::PassThrough(_) | ComponentType::AliasSlot(_)
+        )
+    });
+    let opaque_export = c.exports.iter().any(|(_, e)| {
+        matches!(e.target, crate::ir::ComponentExportTarget::Raw { .. })
+    });
+    let opaque_alias = c.aliases.iter().any(|(_, a)| {
+        matches!(a, Alias::InstanceExport { .. } | Alias::Outer { .. })
+    });
+    let opaque_instance = c
+        .instances
+        .iter()
+        .any(|(_, i)| matches!(i, crate::ir::ComponentInstance::PassThrough(_)));
+    opaque_type || opaque_export || opaque_alias || opaque_instance
 }
 
 // ============================================================================
@@ -83,6 +117,10 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
     for (_id, e) in c.exports.iter() {
         match e.target {
             ComponentExportTarget::Func(cf) => queue.push(Ref::ComponentFunc(cf)),
+            // Raw exports target index spaces outside the IR — no
+            // typed entity to enqueue. The export itself is kept
+            // live via the exports arena.
+            ComponentExportTarget::Raw { .. } => {}
         }
         if let Some(ref t) = e.ascribed_type {
             queue_type_ref(&mut queue, t);
@@ -364,6 +402,90 @@ fn compact(c: &mut Component, live: &LiveSets, _explain: bool) -> RemovedCounts 
         }
     }
 
+    // section_order carries IR IDs; remap each entry to the new
+    // post-compaction ID, dropping entries whose target got
+    // deleted. exports and component_instances aren't compacted
+    // by DCE today; keep them as-is.
+    if !c.section_order.is_empty() {
+        c.section_order.retain_mut(|item| match item {
+            crate::ir::SectionItem::ComponentType(id) => match ct_remap
+                .get(id.index() as usize)
+                .and_then(|x| *x)
+            {
+                Some(new) => {
+                    *id = new;
+                    true
+                }
+                None => false,
+            },
+            crate::ir::SectionItem::Import(id) => match imp_remap
+                .get(id.index() as usize)
+                .and_then(|x| *x)
+            {
+                Some(new) => {
+                    *id = new;
+                    true
+                }
+                None => false,
+            },
+            crate::ir::SectionItem::CoreModule(id) => match module_remap
+                .get(id.index() as usize)
+                .and_then(|x| *x)
+            {
+                Some(new) => {
+                    *id = new;
+                    true
+                }
+                None => false,
+            },
+            crate::ir::SectionItem::CoreInstance(id) => match instance_remap
+                .get(id.index() as usize)
+                .and_then(|x| *x)
+            {
+                Some(new) => {
+                    *id = new;
+                    true
+                }
+                None => false,
+            },
+            crate::ir::SectionItem::Alias(id) => match alias_remap
+                .get(id.index() as usize)
+                .and_then(|x| *x)
+            {
+                Some(new) => {
+                    *id = new;
+                    true
+                }
+                None => false,
+            },
+            crate::ir::SectionItem::CanonicalLift(id) => match compf_remap
+                .get(id.index() as usize)
+                .and_then(|x| *x)
+            {
+                Some(new) => {
+                    *id = new;
+                    true
+                }
+                None => false,
+            },
+            crate::ir::SectionItem::CanonicalLower(id) => match cf_remap
+                .get(id.index() as usize)
+                .and_then(|x| *x)
+            {
+                Some(new) => {
+                    *id = new;
+                    true
+                }
+                None => false,
+            },
+            // Not compacted by DCE:
+            crate::ir::SectionItem::NestedComponent(_)
+            | crate::ir::SectionItem::ComponentInstance(_)
+            | crate::ir::SectionItem::Export(_)
+            | crate::ir::SectionItem::CustomSection(_) => true,
+        });
+    }
+
     let after = counts(c);
     RemovedCounts {
         component_types: before.component_types - after.component_types,
@@ -561,5 +683,10 @@ fn remap_export_target(
 ) -> ComponentExportTarget {
     match t {
         ComponentExportTarget::Func(cf) => ComponentExportTarget::Func(look_up(compf_remap, cf)),
+        // Raw exports carry a binary index outside the IR's remap
+        // scope — unchanged.
+        ComponentExportTarget::Raw { kind, index } => {
+            ComponentExportTarget::Raw { kind, index }
+        }
     }
 }

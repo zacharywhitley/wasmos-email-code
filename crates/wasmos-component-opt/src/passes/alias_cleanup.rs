@@ -35,6 +35,9 @@ impl Pass for AliasCleanup {
     }
 
     fn run(&mut self, c: &mut Component, ctx: &mut PassContext) -> Result<PassResult> {
+        if super::dce::has_opaque_entries(c) {
+            return Ok(PassResult::unchanged());
+        }
         // Every alias currently reachable through *some* live entity in
         // the IR. Since we haven't run DCE, we treat any entity present
         // as live and look at whether that entity's references reach an

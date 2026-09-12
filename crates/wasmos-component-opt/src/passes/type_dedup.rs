@@ -45,6 +45,24 @@ impl Pass for TypeDeduplication {
         if n == 0 {
             return Ok(PassResult::unchanged());
         }
+        // Bail early when any pass-through or alias-slot component
+        // type is present. Their encoded body bytes reference other
+        // component types by binary index; if we renumber the arena,
+        // those inner references become stale and the writer emits
+        // an invalid component. Once the reader fully structurally
+        // models Instance/Defined/Component/Resource types, this
+        // guard can loosen to "skip only entries that carry inner
+        // refs".
+        let has_opaque = c.component_types.iter().any(|(_, t)| {
+            matches!(
+                t,
+                ComponentType::PassThrough(_) | ComponentType::AliasSlot(_)
+            )
+        });
+        if has_opaque {
+            let _ = ctx;
+            return Ok(PassResult::unchanged());
+        }
         let mut fps: Vec<String> = (0..n).map(|i| format!("t{i}")).collect();
         for _ in 0..8 {
             let mut new_fps: Vec<String> = Vec::with_capacity(n);

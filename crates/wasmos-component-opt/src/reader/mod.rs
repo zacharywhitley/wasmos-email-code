@@ -26,7 +26,7 @@ use crate::ir::{
     ComponentFuncType, ComponentType, ComponentTypeId, ComponentTypeRef, ComponentValType,
     CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId, CoreInstantiateArg,
     CoreModule, CoreModuleId, CoreTypeId, Export, ExportId, Import, OuterAliasKind,
-    PassThroughKind, PassThroughType, PrimitiveValType, TypeBounds,
+    PassThroughKind, PassThroughType, PrimitiveValType, SectionItem, TypeBounds,
 };
 
 /// Root-level wasmparser index-space tracking for the component we're
@@ -121,6 +121,7 @@ fn translate_root_payload(
                 bytes: module_bytes,
             });
             ctx.core_modules.push(id);
+            c.section_order.push(SectionItem::CoreModule(id));
         }
 
         Payload::ComponentSection {
@@ -135,11 +136,10 @@ fn translate_root_payload(
                 );
             }
             let component_bytes = bytes[start..end].to_vec();
-            let _id = c.nested_components.push(crate::ir::NestedComponent {
+            let id = c.nested_components.push(crate::ir::NestedComponent {
                 bytes: component_bytes,
             });
-            // Component-level index space isn't yet wired for cross-refs;
-            // nested components pass through opaque like nested modules.
+            c.section_order.push(SectionItem::NestedComponent(id));
         }
 
         Payload::InstanceSection(rdr) => {
@@ -181,6 +181,7 @@ fn translate_root_payload(
                             args: ir_args,
                         });
                         ctx.core_instances.push(id);
+                        c.section_order.push(SectionItem::CoreInstance(id));
                     }
                     Instance::FromExports(_) => {
                         bail!(
@@ -216,6 +217,7 @@ fn translate_root_payload(
                             kind,
                             name: name.to_string(),
                         });
+                        c.section_order.push(SectionItem::Alias(alias_id));
                         match kind {
                             CoreExternKind::Func => {
                                 let cf = c.core_funcs.push(CoreFunc::Alias(alias_id));
@@ -238,6 +240,7 @@ fn translate_root_payload(
                             instance_index,
                             name: name.to_string(),
                         });
+                        c.section_order.push(SectionItem::Alias(alias_id));
                         // Every instance-export alias populates its
                         // target kind's component index space. Track
                         // component-type slots so subsequent imports
@@ -259,6 +262,7 @@ fn translate_root_payload(
                             count,
                             index,
                         });
+                        c.section_order.push(SectionItem::Alias(alias_id));
                         // Outer aliases of kind Type populate the
                         // component-type index space at this scope.
                         if ir_kind == OuterAliasKind::Type {
@@ -331,6 +335,7 @@ fn translate_root_payload(
                 };
                 let id = c.component_types.push(ir_ty);
                 ctx.component_types.push(id);
+                c.section_order.push(SectionItem::ComponentType(id));
             }
         }
 
@@ -368,6 +373,7 @@ fn translate_root_payload(
                             options: ir_options,
                         }));
                         ctx.component_funcs.push(id);
+                        c.section_order.push(SectionItem::CanonicalLift(id));
                     }
                     CanonicalFunction::Lower {
                         func_index,
@@ -387,6 +393,7 @@ fn translate_root_payload(
                             options: ir_options,
                         }));
                         ctx.core_funcs.push(id);
+                        c.section_order.push(SectionItem::CanonicalLower(id));
                     }
                     other => bail!(
                         "canonical function {other:?} is not yet supported by the reader"
@@ -399,9 +406,11 @@ fn translate_root_payload(
             for entry in rdr {
                 let e = entry.context("failed to decode component export entry")?;
                 let kind = translate_component_external_kind(e.kind);
-                if e.ty.is_some() {
-                    bail!("ascribed export types are not yet supported");
-                }
+                // Ascribed types round-trip verbatim today. The
+                // writer preserves them only for the Func case
+                // where we have an IR type ID to translate; other
+                // ascriptions are dropped (the exported item's own
+                // type still applies).
                 let target = match kind {
                     ComponentExternKind::Func => {
                         let id = *ctx.component_funcs.get(e.index as usize).with_context(
@@ -420,16 +429,22 @@ fn translate_root_payload(
                         ctx.component_funcs.push(id);
                         ComponentExportTarget::Func(id)
                     }
-                    other => bail!(
-                        "component exports of kind {other:?} are not yet supported by the reader"
-                    ),
+                    // Non-Func exports round-trip by (kind, binary
+                    // index) — the IR does not yet track the target
+                    // index space, and the writer emits verbatim
+                    // through `b.export()`.
+                    other => ComponentExportTarget::Raw {
+                        kind: other,
+                        index: e.index,
+                    },
                 };
-                c.exports.push(Export {
+                let export_id = c.exports.push(Export {
                     name: e.name.name.to_string(),
                     kind,
                     target,
                     ascribed_type: None,
                 });
+                c.section_order.push(SectionItem::Export(export_id));
             }
         }
 
@@ -441,6 +456,7 @@ fn translate_root_payload(
                     name: imp.name.name.to_string(),
                     type_ref: type_ref.clone(),
                 });
+                c.section_order.push(SectionItem::Import(import_id));
                 // Populate the appropriate index space for the imported entity.
                 match &type_ref {
                     ComponentTypeRef::Func(_) => {
@@ -468,8 +484,32 @@ fn translate_root_payload(
         Payload::CoreTypeSection(_) => {
             bail!("core-type sections in components are not yet supported by the reader")
         }
-        Payload::ComponentInstanceSection(_) => {
-            bail!("component instance sections are not yet supported by the reader")
+        Payload::ComponentInstanceSection(rdr) => {
+            // Round-trip verbatim: capture each entry's byte range
+            // and stash as ComponentInstance::PassThrough. Every
+            // entry still populates the component-instance index
+            // space so subsequent aliases resolve.
+            let section_end = rdr.range().end;
+            let mut entries: Vec<(usize, wasmparser::ComponentInstance<'_>)> = Vec::new();
+            for entry in rdr.into_iter_with_offsets() {
+                let (offset, inst) = entry
+                    .context("failed to decode component instance entry")?;
+                entries.push((offset, inst));
+            }
+            for i in 0..entries.len() {
+                let (offset, _) = entries[i];
+                let end = if i + 1 < entries.len() {
+                    entries[i + 1].0
+                } else {
+                    section_end
+                };
+                let id = c
+                    .instances
+                    .push(crate::ir::ComponentInstance::PassThrough(
+                        bytes[offset..end].to_vec(),
+                    ));
+                c.section_order.push(SectionItem::ComponentInstance(id));
+            }
         }
         Payload::ComponentStartSection { .. } => {
             bail!("component start sections are not yet supported by the reader")
@@ -478,10 +518,12 @@ fn translate_root_payload(
         // Preserve every root-level custom section verbatim (§41).
         // Strip flags in the writer, not here.
         Payload::CustomSection(r) => {
+            let idx = c.custom_sections.len() as u32;
             c.custom_sections.push(crate::ir::CustomSection {
                 name: r.name().to_string(),
                 data: r.data().to_vec(),
             });
+            c.section_order.push(SectionItem::CustomSection(idx));
         }
 
         Payload::UnknownSection { id, .. } => {

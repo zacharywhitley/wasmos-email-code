@@ -217,6 +217,10 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                     );
                 }
             }
+            // Raw exports resolve against index spaces the IR does
+            // not track; trust wasm-encoder + post-emit wasmparser
+            // validation.
+            ComponentExportTarget::Raw { .. } => {}
         }
     }
 

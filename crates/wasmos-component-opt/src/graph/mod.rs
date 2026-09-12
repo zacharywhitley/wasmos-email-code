@@ -112,6 +112,12 @@ pub fn render_text(c: &Component) -> String {
                 true,
                 &mut HashSet::new(),
             ),
+            ComponentExportTarget::Raw { kind, index } => {
+                let _ = writeln!(
+                    &mut out,
+                    "  → (raw {kind:?} at binary index {index}, not walked)"
+                );
+            }
         }
     }
     out
@@ -541,6 +547,10 @@ pub fn render_dot(c: &Component) -> String {
                     cf_id.index()
                 );
             }
+            ComponentExportTarget::Raw { .. } => {
+                // Raw exports target index spaces the IR doesn't
+                // model; no graph edge to render.
+            }
         }
     }
     for (id, cf) in c.component_funcs.iter() {
@@ -656,6 +666,9 @@ pub fn render_json(c: &Component) -> GraphJson {
         chain.push(Node::Export { name: e.name.clone() });
         match e.target {
             ComponentExportTarget::Func(cf_id) => collect_chain(&mut chain, c, cf_id),
+            ComponentExportTarget::Raw { .. } => {
+                // No IR chain to collect for Raw exports.
+            }
         }
         exports.push(ExportChain {
             name: e.name.clone(),

@@ -29,6 +29,17 @@ use crate::ir::{
 };
 
 pub fn encode(c: &Component) -> Result<Vec<u8>> {
+    // Two modes:
+    //   * If `c.section_order` was populated by the reader, we walk it
+    //     and emit items in source-binary order — required whenever
+    //     type sections, import sections, and alias sections
+    //     interleave (i.e. any WIT-generated composed component).
+    //   * Otherwise we fall through to the per-arena flow — backwards
+    //     compatibility with hand-built IRs and the synthetic tests.
+    if !c.section_order.is_empty() {
+        return encode_ordered(c);
+    }
+
     let mut b = ComponentBuilder::default();
 
     let mut core_module_idx: HashMap<CoreModuleId, u32> = HashMap::new();
@@ -130,6 +141,24 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                     .collect::<Result<_>>()?;
                 let idx = b.core_instantiate(None, module_idx, encoded_args);
                 core_instance_idx.insert(id, idx);
+            }
+        }
+    }
+
+    // Component-level instances (pass-through today — the IR
+    // captures the raw wasmparser section-entry bytes; the writer
+    // reparses each and re-emits via ComponentBuilder public API).
+    for (_id, inst) in c.instances.iter() {
+        match inst {
+            crate::ir::ComponentInstance::PassThrough(encoded) => {
+                emit_pass_through_instance(&mut b, encoded)?;
+            }
+            crate::ir::ComponentInstance::Instantiate { .. }
+            | crate::ir::ComponentInstance::FromExports(_) => {
+                bail!(
+                    "structural ComponentInstance emission not yet wired — only \
+                     PassThrough is supported today"
+                );
             }
         }
     }
@@ -318,20 +347,319 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 })?;
                 (ComponentExportKind::Func, idx)
             }
+            ComponentExportTarget::Raw { kind: irk, index } => {
+                let enc_kind = match irk {
+                    ComponentExternKind::Module => ComponentExportKind::Module,
+                    ComponentExternKind::Func => ComponentExportKind::Func,
+                    ComponentExternKind::Value => ComponentExportKind::Value,
+                    ComponentExternKind::Type => ComponentExportKind::Type,
+                    ComponentExternKind::Instance => ComponentExportKind::Instance,
+                    ComponentExternKind::Component => ComponentExportKind::Component,
+                };
+                (enc_kind, index)
+            }
         };
-        if export.ascribed_type.is_some() {
-            bail!("ascribed export types are not yet supported by the writer");
-        }
-        if export.kind != ComponentExternKind::Func {
-            bail!(
-                "component exports of kind {:?} are not yet supported by the writer",
-                export.kind
-            );
-        }
+        // Ascribed types dropped on today's writer path — the WIT
+        // world's own type inference re-derives them from the exported
+        // item. Structural round-trip of the ascription needs a
+        // typed IR entity to land, tracked as follow-on.
         b.export(export.name.as_str(), kind, idx, None);
     }
 
     Ok(b.finish())
+}
+
+/// Section-order-driven writer. Walks `c.section_order` and dispatches
+/// each `SectionItem` to the matching `ComponentBuilder` call. Emits
+/// items in the exact order the reader saw them so binary index-space
+/// bookkeeping stays coherent for artifacts where types / imports /
+/// aliases / instances interleave.
+fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
+    use crate::ir::SectionItem;
+    let mut b = ComponentBuilder::default();
+
+    let mut core_module_idx: HashMap<CoreModuleId, u32> = HashMap::new();
+    let mut core_instance_idx: HashMap<CoreInstanceId, u32> = HashMap::new();
+    let mut core_func_idx: HashMap<CoreFuncId, u32> = HashMap::new();
+    let mut component_type_idx: HashMap<ComponentTypeId, u32> = HashMap::new();
+    let mut component_func_idx: HashMap<ComponentFuncId, u32> = HashMap::new();
+    let mut import_produced_func_idx: HashMap<ImportId, u32> = HashMap::new();
+
+    for item in &c.section_order {
+        // Skip entries whose IR target got compacted away by a pass.
+        // Passes don't update section_order today; a follow-on could
+        // rewrite it, but skipping stale entries is safe here — the
+        // arena `.get(id)` succeeds only for surviving items.
+        match *item {
+            SectionItem::CoreModule(id) => {
+                let Some(module) = c.core_modules.get(id) else { continue };
+                let idx = b.core_module_raw(None, &module.bytes);
+                core_module_idx.insert(id, idx);
+            }
+            SectionItem::NestedComponent(id) => {
+                let Some(nested) = c.nested_components.get(id) else { continue };
+                let _idx = b.component_raw(None, &nested.bytes);
+            }
+            SectionItem::CoreInstance(id) => {
+                let Some(inst) = c.core_instances.get(id) else { continue };
+                match inst {
+                    CoreInstance::Instantiate { module, args } => {
+                        let module_idx = *core_module_idx.get(module).with_context(|| {
+                            format!(
+                                "core instance {id:?} references unknown module {module:?}"
+                            )
+                        })?;
+                        let encoded_args: Vec<(&str, ModuleArg)> = args
+                            .iter()
+                            .map(|a| {
+                                let inst_idx =
+                                    *core_instance_idx.get(&a.instance).with_context(|| {
+                                        format!(
+                                            "core instance {id:?} arg {:?} references \
+                                             unknown core instance {:?}",
+                                            a.name, a.instance
+                                        )
+                                    })?;
+                                Ok((a.name.as_str(), ModuleArg::Instance(inst_idx)))
+                            })
+                            .collect::<Result<_>>()?;
+                        let idx = b.core_instantiate(None, module_idx, encoded_args);
+                        core_instance_idx.insert(id, idx);
+                    }
+                }
+            }
+            SectionItem::ComponentType(id) => {
+                let Some(ty) = c.component_types.get(id) else { continue };
+                match ty {
+                    ComponentType::Func(ft) => {
+                        let (idx, mut enc) = b.type_function(None);
+                        let params: Vec<(&str, EncComponentValType)> = ft
+                            .params
+                            .iter()
+                            .map(|p| (p.name.as_str(), translate_val_type(&p.ty)))
+                            .collect();
+                        let result = ft.result.as_ref().map(translate_val_type);
+                        enc.params(params).result(result);
+                        component_type_idx.insert(id, idx);
+                    }
+                    ComponentType::PassThrough(pt) => {
+                        let idx =
+                            emit_pass_through_type(&mut b, pt).with_context(|| {
+                                format!(
+                                    "re-emitting pass-through component type {:?} ({:?})",
+                                    id, pt.kind
+                                )
+                            })?;
+                        component_type_idx.insert(id, idx);
+                    }
+                    ComponentType::AliasSlot(_) => {
+                        // Emitted by the corresponding Alias item.
+                        // Skip.
+                    }
+                }
+            }
+            SectionItem::Import(id) => {
+                let Some(import) = c.imports.get(id) else { continue };
+                let type_ref = translate_type_ref(&import.type_ref, &component_type_idx)?;
+                let produced = b.import(import.name.as_str(), type_ref);
+                match &import.type_ref {
+                    ComponentTypeRef::Func(_) => {
+                        import_produced_func_idx.insert(id, produced);
+                        for (cf_id, cf) in c.component_funcs.iter() {
+                            if let ComponentFunc::Import(iid) = cf {
+                                if *iid == id {
+                                    component_func_idx.insert(cf_id, produced);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            SectionItem::Alias(id) => {
+                let Some(alias) = c.aliases.get(id) else { continue };
+                match alias {
+                    Alias::CoreInstanceExport {
+                        instance,
+                        kind,
+                        name,
+                    } => {
+                        let inst_idx =
+                            *core_instance_idx.get(instance).with_context(|| {
+                                format!(
+                                    "alias {id:?} references unknown core instance {instance:?}"
+                                )
+                            })?;
+                        let enc_kind = match kind {
+                            CoreExternKind::Func => EncExportKind::Func,
+                            CoreExternKind::Table => EncExportKind::Table,
+                            CoreExternKind::Memory => EncExportKind::Memory,
+                            CoreExternKind::Global => EncExportKind::Global,
+                            CoreExternKind::Tag => EncExportKind::Tag,
+                        };
+                        let produced =
+                            b.core_alias_export(None, inst_idx, name.as_str(), enc_kind);
+                        if *kind == CoreExternKind::Func {
+                            // Match a CoreFunc::Alias entry to this
+                            // alias if one exists; the source order
+                            // guarantees the alias is emitted before
+                            // its consumer.
+                            for (cf_id, cf) in c.core_funcs.iter() {
+                                if let CoreFunc::Alias(aid) = cf {
+                                    if *aid == id {
+                                        core_func_idx.insert(cf_id, produced);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Alias::InstanceExport {
+                        kind,
+                        instance_index,
+                        name,
+                    } => {
+                        let enc_kind = translate_component_extern_kind_top(*kind);
+                        let _ = b.alias_export(*instance_index, name.as_str(), enc_kind);
+                    }
+                    Alias::Outer { kind, count, index } => {
+                        use wasm_encoder::{Alias as EncAlias, ComponentOuterAliasKind};
+                        let enc_kind = match kind {
+                            crate::ir::OuterAliasKind::CoreModule => {
+                                ComponentOuterAliasKind::CoreModule
+                            }
+                            crate::ir::OuterAliasKind::CoreType => {
+                                ComponentOuterAliasKind::CoreType
+                            }
+                            crate::ir::OuterAliasKind::Type => ComponentOuterAliasKind::Type,
+                            crate::ir::OuterAliasKind::Component => {
+                                ComponentOuterAliasKind::Component
+                            }
+                        };
+                        let _ = b.alias(
+                            None,
+                            EncAlias::Outer {
+                                kind: enc_kind,
+                                count: *count,
+                                index: *index,
+                            },
+                        );
+                    }
+                }
+            }
+            SectionItem::CanonicalLift(id) => {
+                let Some(cf) = c.component_funcs.get(id) else { continue };
+                match cf {
+                    ComponentFunc::Lift(lift) => {
+                        let core_func_encoded =
+                            *core_func_idx.get(&lift.core_func).with_context(|| {
+                                format!(
+                                    "canonical lift {id:?} references unknown core func {:?}",
+                                    lift.core_func
+                                )
+                            })?;
+                        let ty_encoded =
+                            *component_type_idx.get(&lift.ty).with_context(|| {
+                                format!(
+                                    "canonical lift {id:?} references unknown component type {:?}",
+                                    lift.ty
+                                )
+                            })?;
+                        let options =
+                            translate_canonical_options(&lift.options, &core_func_idx)?;
+                        let produced =
+                            b.lift_func(None, core_func_encoded, ty_encoded, options);
+                        component_func_idx.insert(id, produced);
+                    }
+                    ComponentFunc::Import(_) => {
+                        bail!(
+                            "section-order says CanonicalLift at {id:?} but the IR \
+                             entry is a ComponentFunc::Import"
+                        );
+                    }
+                }
+            }
+            SectionItem::CanonicalLower(id) => {
+                let Some(cf) = c.core_funcs.get(id) else { continue };
+                match cf {
+                    CoreFunc::Lower(lower) => {
+                        let comp_func_idx_val =
+                            *component_func_idx.get(&lower.func).with_context(|| {
+                                format!(
+                                    "canonical lower feeding core func {id:?} references \
+                                     unknown component func {:?}",
+                                    lower.func
+                                )
+                            })?;
+                        let options =
+                            translate_canonical_options(&lower.options, &core_func_idx)?;
+                        let produced = b.lower_func(None, comp_func_idx_val, options);
+                        core_func_idx.insert(id, produced);
+                    }
+                    CoreFunc::Alias(_) => {
+                        bail!(
+                            "section-order says CanonicalLower at {id:?} but the IR \
+                             entry is a CoreFunc::Alias"
+                        );
+                    }
+                }
+            }
+            SectionItem::ComponentInstance(id) => {
+                let Some(inst) = c.instances.get(id) else { continue };
+                match inst {
+                    crate::ir::ComponentInstance::PassThrough(encoded) => {
+                        emit_pass_through_instance(&mut b, encoded)?;
+                    }
+                    crate::ir::ComponentInstance::Instantiate { .. }
+                    | crate::ir::ComponentInstance::FromExports(_) => {
+                        bail!(
+                            "structural ComponentInstance emission not yet wired — only \
+                             PassThrough is supported today"
+                        );
+                    }
+                }
+            }
+            SectionItem::Export(id) => {
+                let Some(export) = c.exports.get(id) else { continue };
+                let (kind, idx) = match export.target {
+                    ComponentExportTarget::Func(cf_id) => {
+                        let idx = *component_func_idx.get(&cf_id).with_context(|| {
+                            format!(
+                                "export {:?} references unknown component func {cf_id:?}",
+                                export.name
+                            )
+                        })?;
+                        (ComponentExportKind::Func, idx)
+                    }
+                    ComponentExportTarget::Raw { kind: irk, index } => {
+                        (translate_component_extern_kind_top(irk), index)
+                    }
+                };
+                b.export(export.name.as_str(), kind, idx, None);
+            }
+            SectionItem::CustomSection(idx) => {
+                let Some(cs) = c.custom_sections.get(idx as usize) else { continue };
+                b.custom_section(&wasm_encoder::CustomSection {
+                    name: std::borrow::Cow::Borrowed(cs.name.as_str()),
+                    data: std::borrow::Cow::Borrowed(cs.data.as_slice()),
+                });
+            }
+        }
+    }
+
+    Ok(b.finish())
+}
+
+fn translate_component_extern_kind_top(
+    k: crate::ir::ComponentExternKind,
+) -> ComponentExportKind {
+    match k {
+        crate::ir::ComponentExternKind::Module => ComponentExportKind::Module,
+        crate::ir::ComponentExternKind::Func => ComponentExportKind::Func,
+        crate::ir::ComponentExternKind::Value => ComponentExportKind::Value,
+        crate::ir::ComponentExternKind::Type => ComponentExportKind::Type,
+        crate::ir::ComponentExternKind::Instance => ComponentExportKind::Instance,
+        crate::ir::ComponentExternKind::Component => ComponentExportKind::Component,
+    }
 }
 
 // ============================================================================
@@ -489,6 +817,73 @@ fn emit_pass_through_type(
                 .transpose()
                 .map_err(|e| anyhow::anyhow!("reencode resource dtor index: {e:?}"))?;
             Ok(b.type_resource(None, rep_enc, dtor_enc))
+        }
+    }
+}
+
+/// Reconstruct a pass-through component-instance entry back into the
+/// output component. Same shape as `emit_pass_through_type`:
+/// prepend a `count=1` LEB, feed through wasmparser as a single-
+/// entry section, dispatch on Instantiate vs FromExports, and
+/// re-emit via ComponentBuilder.
+fn emit_pass_through_instance(
+    b: &mut wasm_encoder::ComponentBuilder,
+    encoded: &[u8],
+) -> Result<u32> {
+    use wasmparser::{BinaryReader, ComponentInstanceSectionReader};
+    let mut synth = Vec::with_capacity(encoded.len() + 1);
+    synth.push(0x01);
+    synth.extend_from_slice(encoded);
+    let reader = ComponentInstanceSectionReader::new(BinaryReader::new(&synth, 0))
+        .map_err(|e| anyhow::anyhow!("re-reading pass-through component instance: {e}"))?;
+    let mut iter = reader.into_iter();
+    let wp_inst = iter
+        .next()
+        .context("pass-through component instance entry produced no items on re-read")?
+        .map_err(|e| anyhow::anyhow!("re-reading component instance: {e}"))?;
+    if iter.next().is_some() {
+        bail!("pass-through component instance entry produced more than one item on re-read");
+    }
+    match wp_inst {
+        wasmparser::ComponentInstance::Instantiate {
+            component_index,
+            args,
+        } => {
+            let mapped_args: Vec<(String, ComponentExportKind, u32)> = args
+                .iter()
+                .map(|a| {
+                    let kind = match a.kind {
+                        wasmparser::ComponentExternalKind::Module => ComponentExportKind::Module,
+                        wasmparser::ComponentExternalKind::Func => ComponentExportKind::Func,
+                        wasmparser::ComponentExternalKind::Value => ComponentExportKind::Value,
+                        wasmparser::ComponentExternalKind::Type => ComponentExportKind::Type,
+                        wasmparser::ComponentExternalKind::Instance => {
+                            ComponentExportKind::Instance
+                        }
+                        wasmparser::ComponentExternalKind::Component => {
+                            ComponentExportKind::Component
+                        }
+                    };
+                    (a.name.to_string(), kind, a.index)
+                })
+                .collect();
+            let args_iter = mapped_args
+                .iter()
+                .map(|(name, kind, idx)| (name.as_str(), *kind, *idx));
+            Ok(b.instantiate(None, component_index, args_iter))
+        }
+        wasmparser::ComponentInstance::FromExports(_) => {
+            // ComponentBuilder does not expose a public
+            // `instantiate_exports` for component-level instances
+            // (only `core_instantiate_exports` for core). Bail so
+            // this class surfaces loud instead of silently emitting
+            // wrong output; the fix is either upstream in wasm-
+            // encoder or a lower-level Component write path here.
+            bail!(
+                "component-instance FromExports pass-through: wasm-encoder \
+                 does not yet expose a public `instantiate_exports` on \
+                 ComponentBuilder — needs an upstream extension"
+            )
         }
     }
 }

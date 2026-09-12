@@ -129,6 +129,9 @@ pub fn render(c: &Component) -> String {
         for (id, e) in c.exports.iter() {
             let target = match e.target {
                 ComponentExportTarget::Func(cf) => format!("cf{}", cf.index()),
+                ComponentExportTarget::Raw { kind, index } => {
+                    format!("raw({kind:?}, idx={index})")
+                }
             };
             let _ = writeln!(
                 out,

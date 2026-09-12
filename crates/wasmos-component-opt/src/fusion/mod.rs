@@ -78,6 +78,11 @@ pub fn analyze(c: &Component) -> FusionReport {
                 id.index(),
                 items.len()
             )),
+            ComponentInstance::PassThrough(bytes) => report.notes.push(format!(
+                "instance {} round-trips {} bytes (pass-through)",
+                id.index(),
+                bytes.len()
+            )),
         }
     }
     report
