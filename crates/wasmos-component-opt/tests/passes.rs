@@ -15,7 +15,8 @@ use wasmos_component_opt::{encode, parse, validate_binary};
 use wasm_encoder::{
     Alias as EncAlias, CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind,
     ComponentOuterAliasKind, ComponentTypeRef, ComponentValType, ExportKind, ExportSection,
-    Function, FunctionSection, InstanceType as EncInstanceType, Module, ModuleArg, TypeSection,
+    Function, FunctionSection, InstanceType as EncInstanceType, Module, ModuleArg,
+    PrimitiveValType as EncPrimitiveValType, TypeBounds as EncTypeBounds, TypeSection,
 };
 
 fn tiny_core_module_run() -> Vec<u8> {
@@ -266,6 +267,161 @@ fn component_with_two_identical_instance_types() -> Vec<u8> {
     let _ = c.type_instance(None, &it2);
 
     c.finish()
+}
+
+/// Build a small component that shape-mirrors the deep-nested
+/// t5 subcomponents that surfaced the TypeDedupByAlias binary-
+/// index-skew bug: Type-kind imports interleaved with defined
+/// types, then a survivor-and-dupe pair placed AFTER the imports
+/// so their binary indices depend on Type-kind imports being
+/// counted in the running-index walk. If they're skipped, the
+/// pass emits `alias outer 0 N` targeting the wrong slot.
+fn component_with_type_imports_exports_and_duplicate_primitive() -> Vec<u8> {
+    // Mirror the T5 deep-nested shape that triggered the
+    // binary-index-skew bug. Layout:
+    //
+    //   type 0 = record            (later a merge target)
+    //   import 1 = (eq 0)          (Type-kind → binary slot 1)
+    //   type 2 = func              (a NON-defined type — this
+    //                               is where a mis-counted alias
+    //                               would land)
+    //   import 3 = func-import     (produces core-func space,
+    //                               NOT the type space, so it
+    //                               must be skipped in the
+    //                               binary-type-idx walk)
+    //   type 4 = record (dupe)     (structural dupe of type 0)
+    //   export 5 = type 4
+    //   type 6 = list (type 5)     (referenced later; needs to
+    //                               resolve to a defined type)
+    //
+    // Without the pass's Type-kind-import-counting fix, its
+    // running_ty_idx for the type-0 survivor computes to 0, but
+    // its actual binary index is also 0 → alias target happens
+    // to be right there. For the DUPE (idx 4), the pass without
+    // the fix computes running_ty_idx=2 and emits
+    // `alias outer 0 <survivor's stored idx>` — which is idx 0
+    // because survivor was first-seen; that's still correct in
+    // this specific case.
+    //
+    // The failure mode we want to catch: post-import types
+    // getting stored binary indices that DIFFER between the
+    // survivor and its use sites — i.e. cases where subsequent
+    // types reference the survivor by its actual binary index
+    // but the alias remap uses the mis-counted one. So we add a
+    // second dupe further down that structurally matches an
+    // EARLIER post-import type — that path exposes the skew.
+    let mut c = ComponentBuilder::default();
+
+    // type 0 = record — first-seen "survivor" fingerprint.
+    let (ty0, enc0) = c.type_defined(None);
+    enc0.record([
+        ("a", ComponentValType::Primitive(EncPrimitiveValType::U32)),
+        ("b", ComponentValType::Primitive(EncPrimitiveValType::U32)),
+    ]);
+
+    // Type-kind import (binary type slot 1).
+    let _ = c.import(
+        "import-type-a",
+        ComponentTypeRef::Type(EncTypeBounds::Eq(ty0)),
+    );
+
+    // type 2 = list u32 — a distinct structural fingerprint;
+    // TypeDedupByAlias won't merge this with anything.
+    let (ty2, enc2) = c.type_defined(None);
+    enc2.list(ComponentValType::Primitive(EncPrimitiveValType::U32));
+
+    // Another Type-kind import (binary type slot 3).
+    let _ = c.import(
+        "import-type-b",
+        ComponentTypeRef::Type(EncTypeBounds::Eq(ty2)),
+    );
+
+    // type 4 = record (a: u32, b: u32) — the actual duplicate
+    // of type 0. TypeDedupByAlias must emit
+    // `alias outer 0 0` to point at ty0.
+    // Without the fix: running_ty_idx for ty0 was 0 (correct),
+    // for ty2 was 1 (WRONG — actual is 2), for the dupe is 2
+    // (WRONG — actual is 4). But the alias emits the SURVIVOR's
+    // stored index which is 0 — still correct. So this dupe
+    // alone doesn't fail. Add another dupe below that duplicates
+    // ty2 (list u32) to expose the skew.
+    let (dupe1, enc_d1) = c.type_defined(None);
+    enc_d1.record([
+        ("a", ComponentValType::Primitive(EncPrimitiveValType::U32)),
+        ("b", ComponentValType::Primitive(EncPrimitiveValType::U32)),
+    ]);
+
+    // type 5 = list u32 — duplicate of type 2.
+    // The survivor (ty2) has actual binary index 2, but the
+    // pass without the fix stored idx 1. So the emitted alias
+    // becomes `alias outer 0 1` — pointing at import 1's type
+    // slot (an eq-alias of ty0, which is a record). Downstream
+    // uses of THIS aliased slot as a "list u32" then break at
+    // validation.
+    let (dupe2, enc_d2) = c.type_defined(None);
+    enc_d2.list(ComponentValType::Primitive(EncPrimitiveValType::U32));
+
+    // Export the two dupes (Type-kind exports produce slots 6 and 7).
+    c.export("exp-record", ComponentExportKind::Type, dupe1, None);
+    c.export("exp-list", ComponentExportKind::Type, dupe2, None);
+
+    let _ = (survivor_unused(ty0), dupe1, dupe2);
+    c.finish()
+}
+
+fn survivor_unused<T>(t: T) -> T {
+    t
+}
+
+#[test]
+fn type_dedup_by_alias_survives_type_imports_and_exports() {
+    let bytes = component_with_type_imports_exports_and_duplicate_primitive();
+    validate_binary(&bytes).expect("hand-built input must be valid");
+
+    let mut ir = parse(&bytes).expect("parse");
+    verify_ir(&ir).expect("verify");
+    let mut ctx = PassContext::default();
+    let r = TypeDedupByAlias.run(&mut ir, &mut ctx).expect("pass ran");
+    assert!(r.changed, "two dupes must merge (record + list)");
+    assert_eq!(r.stats.removed_entities, 2, "two dupes merged");
+
+    let out = encode(&ir).expect("encode after TypeDedupByAlias");
+    validate_binary(&out).expect("output must validate");
+
+    // Precise assertion: the pass must have emitted TWO
+    // Alias::Outer entries. In the intended (fixed) behaviour
+    // their targets are the survivor binary indices —
+    // 0 (the record) and 2 (the list). If the pass miscounts
+    // Type-kind imports, the list-alias points at 1 (a
+    // record-import) instead of 2, and this assertion fails.
+    let alias_targets: Vec<u32> = ir
+        .aliases
+        .iter()
+        .filter_map(|(_, a)| match a {
+            wasmos_component_opt::ir::Alias::Outer {
+                kind: wasmos_component_opt::ir::OuterAliasKind::Type,
+                count: 0,
+                index,
+            } => Some(*index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        alias_targets.len(),
+        2,
+        "expected two count-0 outer-Type aliases"
+    );
+    // Sorted for order-independence.
+    let mut targets = alias_targets;
+    targets.sort();
+    assert_eq!(
+        targets,
+        vec![0, 2],
+        "alias targets must point at survivor binary indices 0 (record) and 2 (list); \
+         got {:?} — indicates the pass miscounts type-space slots produced by \
+         Type-kind imports/exports",
+        targets
+    );
 }
 
 #[test]
