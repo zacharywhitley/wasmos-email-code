@@ -791,10 +791,12 @@ fn translate_root_payload(
             bail!("core-type sections in components are not yet supported by the reader")
         }
         Payload::ComponentInstanceSection(rdr) => {
-            // Round-trip verbatim: capture each entry's byte range
-            // and stash as ComponentInstance::PassThrough. Every
-            // entry still populates the component-instance index
-            // space so subsequent aliases resolve.
+            // Attempt structural decomposition: `FromExports` with
+            // typed Func items resolves to `ComponentInstance::
+            // FromExports` in the IR so the CBE-6 alias-through-
+            // FromExports resolver can walk it. Anything the
+            // decomposer can't classify (Instantiate; non-Func
+            // items) falls back to `PassThrough` verbatim.
             let section_end = rdr.range().end;
             let mut entries: Vec<(usize, wasmparser::ComponentInstance<'_>)> = Vec::new();
             for entry in rdr.into_iter_with_offsets() {
@@ -803,17 +805,19 @@ fn translate_root_payload(
                 entries.push((offset, inst));
             }
             for i in 0..entries.len() {
-                let (offset, _) = entries[i];
+                let (offset, wp_inst) = &entries[i];
                 let end = if i + 1 < entries.len() {
                     entries[i + 1].0
                 } else {
                     section_end
                 };
-                let id = c
-                    .instances
-                    .push(crate::ir::ComponentInstance::PassThrough(
-                        bytes[offset..end].to_vec(),
-                    ));
+                let ir_inst = match try_decompose_component_instance(wp_inst, &ctx) {
+                    Some(s) => s,
+                    None => crate::ir::ComponentInstance::PassThrough(
+                        bytes[*offset..end].to_vec(),
+                    ),
+                };
+                let id = c.instances.push(ir_inst);
                 c.section_order.push(SectionItem::ComponentInstance(id));
             }
         }
@@ -1141,6 +1145,48 @@ fn type_ref_local_index(r: &WpComponentTypeRef) -> u32 {
 /// Import decls inside instance-type / component-type bodies.
 fn type_ref_is_sub_resource(r: &WpComponentTypeRef) -> bool {
     matches!(r, WpComponentTypeRef::Type(WpTypeBounds::SubResource))
+}
+
+/// Attempt to decompose a wasmparser `ComponentInstance` entry
+/// into a structural IR variant. Returns None for shapes we
+/// can't classify — the caller falls back to `PassThrough` in
+/// that case so we never regress round-trip correctness.
+///
+/// Today only `FromExports` with Func items resolves; other
+/// item kinds (Type / Instance / Component / Module / Value) and
+/// `Instantiate` are pending IR substrate.
+fn try_decompose_component_instance(
+    wp: &wasmparser::ComponentInstance<'_>,
+    ctx: &ImportContext,
+) -> Option<crate::ir::ComponentInstance> {
+    match wp {
+        wasmparser::ComponentInstance::FromExports(exports) => {
+            let mut items = Vec::with_capacity(exports.len());
+            for e in exports.iter() {
+                let target = match e.kind {
+                    ComponentExternalKind::Func => {
+                        let cf_id = *ctx
+                            .component_funcs
+                            .get(e.index as usize)?;
+                        crate::ir::ComponentInstanceItemRef::Func(cf_id)
+                    }
+                    // Non-Func items would need typed IR ID resolution
+                    // for Module / Type / Instance / Component / Value
+                    // — substrate we don't yet have. Bail so the
+                    // caller keeps the bytes verbatim.
+                    _ => return None,
+                };
+                items.push(crate::ir::ComponentInstanceItem {
+                    name: e.name.name.to_string(),
+                    target,
+                });
+            }
+            Some(crate::ir::ComponentInstance::FromExports(items))
+        }
+        // Instantiate carries a component-space index plus typed
+        // args; deferred until CBE-6's full alias-type substrate.
+        wasmparser::ComponentInstance::Instantiate { .. } => None,
+    }
 }
 
 /// Translate a wasmparser core `ValType` onto our IR's `CoreValType`.

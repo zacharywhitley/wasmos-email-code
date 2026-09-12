@@ -44,6 +44,24 @@ imported function). See the test file for the recorded diagnostic.
   lands. Pinned by
   `cbe6_alias_sourced_sandwich_pending_type_substrate`.
 
+- **Reader-side ComponentInstance decomposition.**
+  Previously the reader stored every `ComponentInstance`
+  entry as `PassThrough` opaque bytes, which meant the
+  CBE-6 alias-through-FromExports resolver couldn't run on
+  real components (the FromExports items landed as bytes,
+  not as a structural `FromExports(items)`). The reader now
+  decomposes `ComponentInstance::FromExports` with Func items
+  into the structural IR variant, resolving each item's
+  binary index against `ctx.component_funcs`. Non-Func items
+  and `Instantiate` still fall back to PassThrough. Adds a
+  new differential test
+  (`fromexports_wrapped_sandwich_before_and_after_match_in_wasmtime`)
+  proving the pass rewrites the FromExports-wrapped sandwich
+  end-to-end at IR + bytes level — Wasmtime instantiation
+  still trips its re-export-of-import guard (the guard
+  follows alias chains past the wrap), so full runtime
+  equality still waits on upstream Wasmtime.
+
 - **§26 + §48 pipeline plumbing.** `pipeline_for_canonical_
   elision(Milestone)` returns the design's recommended
   sequence (elision → cleanup → DCE → elision → cleanup →
