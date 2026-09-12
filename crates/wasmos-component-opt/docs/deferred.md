@@ -176,6 +176,21 @@ for synthetic IR mutations; see the comment near
 `ir_verify_catches_stale_inner_component_type_ref` in
 `tests/roundtrip.rs`.
 
+**Writer flip landed symmetrically for `NestedComponentType`
+Func/Defined inner decls** (`try_emit_component_type_from_decls`).
+The Instance-side and Component-side structural writers now
+share the same `try_emit_inner_func_structural` /
+`try_emit_inner_defined_structural` helpers, which take a
+`wasm_encoder::ComponentTypeEncoder<'_>` instead of a
+particular container type. Each side builds its own
+`outer_ir_to_local` map by walking `alias outer 1 <bin>`
+decls at emit time and inverts the outer's
+`component_type_idx` — Func/Defined ComponentTypeId refs
+that route through the map emit structurally; any that
+don't fall back to the captured `raw` bytes on that decl,
+and structural error on the whole body falls back to raw
+body reencoding.
+
 **Regression pins added 2026-09-12** covering the new paths:
 - `type_dedup_merges_instance_types_without_outer_alias_refs`
   (passes.rs): same-scope Instance-type dedup via the
@@ -199,10 +214,6 @@ inner ComponentType case, not just the outer wrapper.
 **What's still not built** (updated 2026-09-12 after
 multi-slice landing):
 
-- `Func` / `Defined` writer flip. Requires an IR-ID →
-  local-binary-index reverse map computed at emit time by
-  walking the InstanceType's decl stream once ahead of the
-  Type sub-decl emit. Well-defined but nontrivial substrate.
 - `LocalRef` `ComponentValType` variant. Inner refs today
   either resolve to an outer arena entry (via the
   local-type-map's outer-alias slot) or fall back to

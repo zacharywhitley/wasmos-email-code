@@ -1492,7 +1492,7 @@ fn try_emit_instance_type_from_decls(
                     match boxed {
                         crate::ir::InnerComponentType::Func(ft) => {
                             if let Some(()) = try_emit_inner_func_structural(
-                                &mut enc,
+                                enc.ty(),
                                 ft,
                                 &outer_ir_to_local,
                             ) {
@@ -1502,7 +1502,7 @@ fn try_emit_instance_type_from_decls(
                         }
                         crate::ir::InnerComponentType::Defined(dt) => {
                             if let Some(()) = try_emit_inner_defined_structural(
-                                &mut enc,
+                                enc.ty(),
                                 dt,
                                 &outer_ir_to_local,
                             ) {
@@ -1586,8 +1586,10 @@ fn try_emit_instance_type_from_decls(
 /// Try structural emit of an inner Func type. Returns `Some(())`
 /// on success; `None` when a typed ref can't route through
 /// `outer_ir_to_local` (caller falls back to raw bytes).
+/// Accepts a `ComponentTypeEncoder` so both Instance-side and
+/// Component-side callers can reuse this helper.
 fn try_emit_inner_func_structural(
-    enc: &mut wasm_encoder::InstanceType,
+    ty_enc: wasm_encoder::ComponentTypeEncoder<'_>,
     ft: &crate::ir::ComponentFuncType,
     outer_ir_to_local: &HashMap<ComponentTypeId, u32>,
 ) -> Option<()> {
@@ -1603,19 +1605,21 @@ fn try_emit_inner_func_structural(
         None => None,
         Some(r) => Some(translate_ir_val_to_local(r, outer_ir_to_local)?),
     };
-    let mut fn_enc = enc.ty().function();
+    let mut fn_enc = ty_enc.function();
     fn_enc.params(params_vec).result(result_opt);
     Some(())
 }
 
 /// Try structural emit of an inner Defined type. Returns
 /// `Some(())` on success; `None` when a typed ref can't route.
+/// Accepts a `ComponentTypeEncoder` so both Instance-side and
+/// Component-side callers can reuse this helper.
 fn try_emit_inner_defined_structural(
-    enc: &mut wasm_encoder::InstanceType,
+    ty_enc: wasm_encoder::ComponentTypeEncoder<'_>,
     dt: &DefinedType,
     outer_ir_to_local: &HashMap<ComponentTypeId, u32>,
 ) -> Option<()> {
-    let d_enc = enc.ty().defined_type();
+    let d_enc = ty_enc.defined_type();
     match dt {
         DefinedType::Primitive(p) => {
             d_enc.primitive(translate_primitive(*p));
@@ -1836,14 +1840,15 @@ fn extern_kind_to_type_ref(
 fn emit_component_type_structural_or_fallback(
     b: &mut wasm_encoder::ComponentBuilder,
     ct: &crate::ir::NestedComponentType,
-    _outer_type_idx: &HashMap<ComponentTypeId, u32>,
+    outer_type_idx: &HashMap<ComponentTypeId, u32>,
 ) -> Result<u32> {
-    // Same rationale as `emit_instance_type_structural_or_fallback`.
-    // Component-type bodies also carry Type sub-decls with inner
-    // Func/Defined, but their symmetric writer flip is a future
-    // slice — for now, delegate to the existing raw-driven path
-    // so nothing regresses on component-type shapes.
-    match try_emit_component_type_from_decls(b, ct) {
+    // Symmetric to `emit_instance_type_structural_or_fallback`.
+    // The structural path now attempts Func/Defined inner-decl
+    // emission through the outer-IR-to-local-slot map; any decl
+    // that can't route falls back to raw bytes on that decl (and
+    // the whole helper still falls back to raw body on structural
+    // error).
+    match try_emit_component_type_from_decls(b, ct, outer_type_idx) {
         Ok(idx) => Ok(idx),
         Err(structural_err) => {
             if ct.body.is_empty() {
@@ -1857,10 +1862,21 @@ fn emit_component_type_structural_or_fallback(
 fn try_emit_component_type_from_decls(
     b: &mut wasm_encoder::ComponentBuilder,
     ct: &crate::ir::NestedComponentType,
+    outer_type_idx: &HashMap<ComponentTypeId, u32>,
 ) -> Result<u32> {
     use crate::ir::ComponentTypeDecl;
     use wasm_encoder::{Alias as EncAlias, ComponentType as EncCT};
     let mut enc = EncCT::new();
+    // Mirror the Instance-side outer-alias tracking so inner
+    // Func/Defined decls can route their ComponentTypeId refs
+    // back to the local component-type-space slots this body
+    // establishes via `alias outer 1 <bin_idx>` decls.
+    let outer_binary_to_ir: HashMap<u32, ComponentTypeId> = outer_type_idx
+        .iter()
+        .map(|(&id, &bin)| (bin, id))
+        .collect();
+    let mut outer_ir_to_local: HashMap<ComponentTypeId, u32> = HashMap::new();
+    let mut local_type_counter: u32 = 0;
     for decl in &ct.decls {
         match decl {
             ComponentTypeDecl::CoreType { raw, .. } => {
@@ -1873,13 +1889,39 @@ fn try_emit_component_type_from_decls(
                 reencoder
                     .parse_component_core_type(enc.core_type(), wp_core)
                     .map_err(|e| anyhow::anyhow!("reencode component-type inner core-type: {e:?}"))?;
+                // CoreType occupies the local core-type space, not
+                // component-type space.
             }
             ComponentTypeDecl::Type { raw, inner, .. } => {
                 if let Some(boxed) = inner.as_deref() {
                     if let crate::ir::InnerComponentType::Resource(r) = boxed {
                         let rep = translate_core_val_type_writer(r.rep);
                         enc.ty().resource(rep, r.dtor);
+                        local_type_counter += 1;
                         continue;
+                    }
+                    match boxed {
+                        crate::ir::InnerComponentType::Func(ft) => {
+                            if let Some(()) = try_emit_inner_func_structural(
+                                enc.ty(),
+                                ft,
+                                &outer_ir_to_local,
+                            ) {
+                                local_type_counter += 1;
+                                continue;
+                            }
+                        }
+                        crate::ir::InnerComponentType::Defined(dt) => {
+                            if let Some(()) = try_emit_inner_defined_structural(
+                                enc.ty(),
+                                dt,
+                                &outer_ir_to_local,
+                            ) {
+                                local_type_counter += 1;
+                                continue;
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 if raw.is_empty() {
@@ -1891,6 +1933,7 @@ fn try_emit_component_type_from_decls(
                 reencoder
                     .parse_component_type(enc.ty(), wp_ty)
                     .map_err(|e| anyhow::anyhow!("reencode component-type inner component-type: {e:?}"))?;
+                local_type_counter += 1;
             }
             ComponentTypeDecl::OuterAlias { kind, count, index } => {
                 let enc_kind = translate_outer_alias_kind(*kind);
@@ -1899,6 +1942,14 @@ fn try_emit_component_type_from_decls(
                     count: *count,
                     index: *index,
                 });
+                if matches!(kind, crate::ir::OuterAliasKind::Type) {
+                    if *count == 1 {
+                        if let Some(&outer_id) = outer_binary_to_ir.get(index) {
+                            outer_ir_to_local.insert(outer_id, local_type_counter);
+                        }
+                    }
+                    local_type_counter += 1;
+                }
             }
             ComponentTypeDecl::InstanceExportAlias {
                 kind,
@@ -1911,6 +1962,9 @@ fn try_emit_component_type_from_decls(
                     instance: *instance_index,
                     name: name.as_str(),
                 });
+                if matches!(kind, crate::ir::ComponentExternKind::Type) {
+                    local_type_counter += 1;
+                }
             }
             ComponentTypeDecl::Import {
                 name,
@@ -1924,6 +1978,9 @@ fn try_emit_component_type_from_decls(
                     *type_bounds_sub_resource,
                 );
                 enc.import(name.as_str(), ty_ref);
+                if matches!(kind, crate::ir::ComponentExternKind::Type) {
+                    local_type_counter += 1;
+                }
             }
             ComponentTypeDecl::Export {
                 name,
@@ -1937,9 +1994,17 @@ fn try_emit_component_type_from_decls(
                     *type_bounds_sub_resource,
                 );
                 enc.export(name.as_str(), ty_ref);
+                if matches!(kind, crate::ir::ComponentExternKind::Type) {
+                    local_type_counter += 1;
+                }
             }
         }
     }
+    // Silence dead_code lint: `local_type_counter` may go unread
+    // after the last iteration if no subsequent inner decl consults
+    // `outer_ir_to_local`; the arm above still needs it to keep
+    // the map's slot numbering aligned.
+    let _ = local_type_counter;
     Ok(b.type_component(None, &enc))
 }
 
