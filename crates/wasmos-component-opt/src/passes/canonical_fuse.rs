@@ -154,6 +154,11 @@ fn inner_component_func_type(
             crate::ir::ComponentTypeRef::Func(ty) => c.component_types.get(*ty),
             _ => None,
         },
+        // Alias-sourced funcs point at an outer scope's or an
+        // instance-export's typed slot; we don't model that
+        // typed target at the IR level here, so canonical-fuse
+        // conservatively skips them.
+        ComponentFunc::Alias(_) => None,
     }
 }
 

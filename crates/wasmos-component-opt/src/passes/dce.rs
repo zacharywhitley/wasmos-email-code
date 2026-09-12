@@ -98,7 +98,11 @@ pub fn has_opaque_entries(c: &Component) -> bool {
         .instances
         .iter()
         .any(|(_, i)| matches!(i, crate::ir::ComponentInstance::PassThrough(_)));
-    opaque_type || opaque_export || opaque_alias || opaque_instance
+    let opaque_core_instance = c
+        .core_instances
+        .iter()
+        .any(|(_, i)| matches!(i, crate::ir::CoreInstance::FromExports { .. }));
+    opaque_type || opaque_export || opaque_alias || opaque_instance || opaque_core_instance
 }
 
 // ============================================================================
@@ -174,6 +178,7 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                             queue_option_refs(&mut queue, &l.options);
                         }
                         ComponentFunc::Import(iid) => queue.push(Ref::Import(*iid)),
+                        ComponentFunc::Alias(a) => queue.push(Ref::Alias(*a)),
                     }
                 }
             }
@@ -187,6 +192,11 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                         CoreFunc::Lower(l) => {
                             queue.push(Ref::ComponentFunc(l.func));
                             queue_option_refs(&mut queue, &l.options);
+                        }
+                        CoreFunc::ResourceNew(ty)
+                        | CoreFunc::ResourceDrop(ty)
+                        | CoreFunc::ResourceRep(ty) => {
+                            queue.push(Ref::ComponentType(*ty));
                         }
                     }
                 }
@@ -221,6 +231,8 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                                 queue.push(Ref::CoreInstance(arg.instance));
                             }
                         }
+                        // No IR-level refs — opaque under DCE.
+                        CoreInstance::FromExports { .. } => {}
                     }
                 }
             }
@@ -419,9 +431,9 @@ fn compact(c: &mut Component, live: &LiveSets, _explain: bool) -> RemovedCounts 
     c.aliases
         .transform(|_, a| remap_alias(a, &instance_remap));
     c.core_funcs
-        .transform(|_, cf| remap_core_func(cf, &alias_remap, &compf_remap, &cf_remap));
+        .transform(|_, cf| remap_core_func(cf, &alias_remap, &compf_remap, &cf_remap, &ct_remap));
     c.component_funcs
-        .transform(|_, cf| remap_component_func(cf, &cf_remap, &ct_remap, &imp_remap));
+        .transform(|_, cf| remap_component_func(cf, &cf_remap, &ct_remap, &imp_remap, &alias_remap));
 
     // Exports.
     for (_id, e) in c.exports.iter_mut() {
@@ -645,6 +657,11 @@ fn remap_core_instance(
                 args,
             }
         }
+        // FromExports items reference raw core index spaces the
+        // IR does not track — no IR-level refs to remap. The
+        // opaque guard prevents compaction when these exist, so
+        // this branch is only reached during identity transforms.
+        other @ CoreInstance::FromExports { .. } => other,
     }
 }
 
@@ -671,6 +688,7 @@ fn remap_core_func(
     alias_remap: &[Option<AliasId>],
     compf_remap: &[Option<ComponentFuncId>],
     cf_remap: &[Option<CoreFuncId>],
+    ct_remap: &[Option<ComponentTypeId>],
 ) -> CoreFunc {
     match cf {
         CoreFunc::Alias(a) => CoreFunc::Alias(look_up(alias_remap, a)),
@@ -679,6 +697,9 @@ fn remap_core_func(
             l.options = remap_options(l.options, cf_remap);
             CoreFunc::Lower(l)
         }
+        CoreFunc::ResourceNew(ty) => CoreFunc::ResourceNew(look_up(ct_remap, ty)),
+        CoreFunc::ResourceDrop(ty) => CoreFunc::ResourceDrop(look_up(ct_remap, ty)),
+        CoreFunc::ResourceRep(ty) => CoreFunc::ResourceRep(look_up(ct_remap, ty)),
     }
 }
 
@@ -687,6 +708,7 @@ fn remap_component_func(
     cf_remap: &[Option<CoreFuncId>],
     ct_remap: &[Option<ComponentTypeId>],
     imp_remap: &[Option<ImportId>],
+    alias_remap: &[Option<AliasId>],
 ) -> ComponentFunc {
     match cf {
         ComponentFunc::Lift(mut l) => {
@@ -696,6 +718,7 @@ fn remap_component_func(
             ComponentFunc::Lift(l)
         }
         ComponentFunc::Import(iid) => ComponentFunc::Import(look_up(imp_remap, iid)),
+        ComponentFunc::Alias(a) => ComponentFunc::Alias(look_up(alias_remap, a)),
     }
 }
 

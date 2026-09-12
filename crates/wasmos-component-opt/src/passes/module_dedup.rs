@@ -72,6 +72,8 @@ impl Pass for DuplicateModuleElimination {
                 module: resolve(module),
                 args,
             },
+            // No core-module refs — pass through unchanged.
+            other @ CoreInstance::FromExports { .. } => other,
         });
 
         let notes = if ctx.explain {

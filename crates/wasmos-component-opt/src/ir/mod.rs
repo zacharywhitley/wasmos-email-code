@@ -560,6 +560,23 @@ pub enum CoreInstance {
         module: CoreModuleId,
         args: Vec<CoreInstantiateArg>,
     },
+    /// Bundle a set of core-space items as a fresh core instance.
+    /// Emitted via `ComponentBuilder::core_instantiate_exports`.
+    /// Items reference the appropriate core index spaces by
+    /// binary index at emit time; the outer writer is responsible
+    /// for preserving those index spaces (which it does when
+    /// `section_order` is populated — the same regime this pass
+    /// runs under).
+    FromExports { items: Vec<CoreExportItem> },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CoreExportItem {
+    pub name: String,
+    pub kind: CoreExternKind,
+    /// Binary index into the corresponding core index space
+    /// (funcs / tables / memories / globals / tags).
+    pub index: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -660,6 +677,15 @@ pub enum CoreFunc {
     Alias(AliasId),
     /// Core function produced by lowering a component function.
     Lower(CanonicalLower),
+    /// Core function that constructs a new owned handle to a resource.
+    /// Emitted via `ComponentBuilder::resource_new`.
+    ResourceNew(ComponentTypeId),
+    /// Core function that drops a resource handle.
+    /// Emitted via `ComponentBuilder::resource_drop`.
+    ResourceDrop(ComponentTypeId),
+    /// Core function that returns the underlying i32 rep of a
+    /// resource handle. Emitted via `ComponentBuilder::resource_rep`.
+    ResourceRep(ComponentTypeId),
 }
 
 // ============================================================================
@@ -670,6 +696,13 @@ pub enum CoreFunc {
 pub enum ComponentFunc {
     Lift(CanonicalLift),
     Import(ImportId),
+    /// Component function produced by an instance-export or outer
+    /// alias whose kind is Func. The alias emits itself (via the
+    /// aliases arena + section_order); this entry exists so the
+    /// reader can track the component-func binary index space
+    /// coherently when subsequent canonicals reference the alias-
+    /// produced func by index.
+    Alias(AliasId),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

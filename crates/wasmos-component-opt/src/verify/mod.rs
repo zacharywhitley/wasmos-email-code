@@ -10,8 +10,9 @@ use anyhow::{Context, Result, bail};
 use wasmparser::{Validator, WasmFeatures};
 
 use crate::ir::{
-    Alias, ArenaId, CanonicalOption, Component, ComponentExportTarget, ComponentFunc,
-    ComponentType, ComponentTypeRef, CoreExternKind, CoreFunc, CoreInstance, TypeBounds,
+    Alias, ArenaId, CanonicalOption, Component, ComponentExportTarget, ComponentExternKind,
+    ComponentFunc, ComponentType, ComponentTypeRef, CoreExternKind, CoreFunc, CoreInstance,
+    TypeBounds,
 };
 
 pub fn validate_binary(bytes: &[u8]) -> Result<()> {
@@ -43,6 +44,11 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                     }
                 }
             }
+            // FromExports carries binary indices into raw core
+            // index spaces the IR does not model structurally.
+            // wasm-encoder validates at emit time; the post-emit
+            // wasmparser validator catches any residual issue.
+            CoreInstance::FromExports { .. } => {}
         }
     }
 
@@ -101,6 +107,16 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                 verify_canonical_options(c, &lower.options).with_context(|| {
                     format!("canonical options for lower feeding core func {id:?}")
                 })?;
+            }
+            CoreFunc::ResourceNew(ty)
+            | CoreFunc::ResourceDrop(ty)
+            | CoreFunc::ResourceRep(ty) => {
+                if c.component_types.get(*ty).is_none() {
+                    bail!(
+                        "core function {id:?} (resource canonical) references unknown \
+                         component type {ty:?}"
+                    );
+                }
             }
         }
     }
@@ -193,6 +209,25 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                         "component function {id:?} sources import {iid:?} but the import's \
                          type ref is not a function"
                     );
+                }
+            }
+            ComponentFunc::Alias(a) => {
+                let alias = c.aliases.get(*a).with_context(|| {
+                    format!(
+                        "component function {id:?} references missing alias {a:?}"
+                    )
+                })?;
+                match alias {
+                    Alias::InstanceExport {
+                        kind: ComponentExternKind::Func,
+                        ..
+                    }
+                    | Alias::Outer { .. } => {}
+                    other => bail!(
+                        "component function {id:?} sources alias {a:?} but its \
+                         shape is {other:?} — expected InstanceExport(kind=Func) \
+                         or Outer"
+                    ),
                 }
             }
         }

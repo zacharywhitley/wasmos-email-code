@@ -26,10 +26,10 @@ use crate::ir::{
     Alias, AliasId, CanonicalLift, CanonicalLower, CanonicalOption, Component,
     ComponentExportTarget, ComponentExternKind, ComponentFunc, ComponentFuncId, ComponentFuncParam,
     ComponentFuncType, ComponentType, ComponentTypeId, ComponentTypeRef, ComponentValType,
-    CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId, CoreInstantiateArg,
-    CoreModule, CoreModuleId, CoreTypeId, CoreValType, DefinedShape, DefinedType, Export, ExportId,
-    Import, InstanceExportDecl, InstanceType, OuterAliasKind, PassThroughKind, PassThroughType,
-    PrimitiveValType, ResourceType, SectionItem, TypeBounds,
+    CoreExportItem, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId,
+    CoreInstantiateArg, CoreModule, CoreModuleId, CoreTypeId, CoreValType, DefinedShape,
+    DefinedType, Export, ExportId, Import, InstanceExportDecl, InstanceType, OuterAliasKind,
+    PassThroughKind, PassThroughType, PrimitiveValType, ResourceType, SectionItem, TypeBounds,
 };
 
 /// Root-level wasmparser index-space tracking for the component we're
@@ -186,11 +186,18 @@ fn translate_root_payload(
                         ctx.core_instances.push(id);
                         c.section_order.push(SectionItem::CoreInstance(id));
                     }
-                    Instance::FromExports(_) => {
-                        bail!(
-                            "core instance `from exports` is not yet supported (lands with \
-                             composition-style instances)"
-                        );
+                    Instance::FromExports(exports) => {
+                        let mut items = Vec::with_capacity(exports.len());
+                        for e in exports.iter() {
+                            items.push(CoreExportItem {
+                                name: e.name.to_string(),
+                                kind: translate_core_extern_kind(e.kind)?,
+                                index: e.index,
+                            });
+                        }
+                        let id = c.core_instances.push(CoreInstance::FromExports { items });
+                        ctx.core_instances.push(id);
+                        c.section_order.push(SectionItem::CoreInstance(id));
                     }
                 }
             }
@@ -246,11 +253,22 @@ fn translate_root_payload(
                         c.section_order.push(SectionItem::Alias(alias_id));
                         // Every instance-export alias populates its
                         // target kind's component index space. Track
-                        // component-type slots so subsequent imports
-                        // that reference them by binary index resolve.
-                        if ir_kind == ComponentExternKind::Type {
-                            let ct = c.component_types.push(ComponentType::AliasSlot(alias_id));
-                            ctx.component_types.push(ct);
+                        // typed component-func / component-type slots
+                        // so subsequent canonicals / imports that
+                        // reference them by binary index resolve.
+                        match ir_kind {
+                            ComponentExternKind::Type => {
+                                let ct = c
+                                    .component_types
+                                    .push(ComponentType::AliasSlot(alias_id));
+                                ctx.component_types.push(ct);
+                            }
+                            ComponentExternKind::Func => {
+                                let cf =
+                                    c.component_funcs.push(ComponentFunc::Alias(alias_id));
+                                ctx.component_funcs.push(cf);
+                            }
+                            _ => {}
                         }
                     }
                     ComponentAlias::Outer { kind, count, index } => {
@@ -302,13 +320,13 @@ fn translate_root_payload(
                         for (name, wp_ty) in ft.params.iter() {
                             params.push(ComponentFuncParam {
                                 name: (*name).to_string(),
-                                ty: translate_component_val_type(wp_ty)?,
+                                ty: translate_component_val_type_ctx(wp_ty, ctx)?,
                             });
                         }
                         let result = ft
                             .result
                             .as_ref()
-                            .map(translate_component_val_type)
+                            .map(|t| translate_component_val_type_ctx(t, ctx))
                             .transpose()?;
                         ComponentType::Func(ComponentFuncType { params, result })
                     }
@@ -425,18 +443,34 @@ fn translate_root_payload(
                         ctx.core_funcs.push(id);
                         c.section_order.push(SectionItem::CanonicalLower(id));
                     }
-                    // Resource / Stream / Future / Task / Thread /
-                    // Waitable / Subtask / ContextGet-Set /
-                    // ErrorContext / Barrier canonicals: ComponentBuilder
-                    // in wasm-encoder 0.253 has no public raw-canonical
-                    // section accessor, so we can't splice per-entry
-                    // bytes into the output. Reader bails to keep the
-                    // reader-writer contract honest; nested-component
-                    // recursion falls through gracefully on this.
+                    CanonicalFunction::ResourceNew { resource }
+                    | CanonicalFunction::ResourceDrop { resource }
+                    | CanonicalFunction::ResourceRep { resource } => {
+                        let ty = *ctx.component_types.get(*resource as usize).with_context(
+                            || {
+                                format!(
+                                    "resource canonical references unknown component type {resource}"
+                                )
+                            },
+                        )?;
+                        let ir_variant = match &cf {
+                            CanonicalFunction::ResourceNew { .. } => CoreFunc::ResourceNew(ty),
+                            CanonicalFunction::ResourceDrop { .. } => CoreFunc::ResourceDrop(ty),
+                            CanonicalFunction::ResourceRep { .. } => CoreFunc::ResourceRep(ty),
+                            _ => unreachable!(),
+                        };
+                        let id = c.core_funcs.push(ir_variant);
+                        ctx.core_funcs.push(id);
+                        c.section_order.push(SectionItem::CanonicalLower(id));
+                    }
+                    // Stream / Future / Task / Thread / Waitable /
+                    // Subtask / ContextGet-Set / ErrorContext /
+                    // Barrier canonicals: still bail — those need
+                    // separate structural modeling (each variant
+                    // carries different index/kind combinations).
+                    // The recursion falls through gracefully.
                     other => bail!(
-                        "canonical function {other:?} is not yet supported \
-                         by the reader (needs upstream ComponentBuilder \
-                         raw-canonical accessor to round-trip)"
+                        "canonical function {other:?} is not yet supported by the reader"
                     ),
                 }
             }
@@ -617,14 +651,24 @@ fn translate_component_external_kind(k: ComponentExternalKind) -> ComponentExter
     }
 }
 
-fn translate_component_val_type(t: &WpComponentValType) -> Result<ComponentValType> {
+/// Translate a wasmparser `ComponentValType`. Indexed refs (into
+/// this component's type space) are surfaced structurally so
+/// type-dedup / DCE can walk them.
+fn translate_component_val_type_ctx(
+    t: &WpComponentValType,
+    ctx: &ImportContext,
+) -> Result<ComponentValType> {
     Ok(match t {
         WpComponentValType::Primitive(p) => ComponentValType::Primitive(translate_primitive(*p)),
-        WpComponentValType::Type(_) => bail!(
-            "component val type references (indexed types) are not yet supported by the reader"
-        ),
+        WpComponentValType::Type(idx) => {
+            let ty = *ctx.component_types.get(*idx as usize).with_context(|| {
+                format!("component val type ref points at unknown component type {idx}")
+            })?;
+            ComponentValType::Ref(ty)
+        }
     })
 }
+
 
 fn translate_primitive(p: WpPrimitiveValType) -> PrimitiveValType {
     match p {
@@ -702,7 +746,7 @@ fn translate_component_type_ref(
             ComponentTypeRef::Func(ty)
         }
         WpComponentTypeRef::Value(v) => {
-            ComponentTypeRef::Value(translate_component_val_type(v)?)
+            ComponentTypeRef::Value(translate_component_val_type_ctx(v, ctx)?)
         }
         WpComponentTypeRef::Type(WpTypeBounds::Eq(idx)) => {
             let ty = *ctx.component_types.get(*idx as usize).with_context(|| {

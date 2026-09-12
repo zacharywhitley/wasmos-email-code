@@ -24,9 +24,9 @@ use wasm_encoder::{
 use crate::ir::{
     Alias, ArenaId, CanonicalOption, Component, ComponentExportTarget, ComponentExternKind,
     ComponentFunc, ComponentFuncId, ComponentType, ComponentTypeId, ComponentTypeRef,
-    ComponentValType, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId,
-    CoreModuleId, CoreValType, ImportId, PassThroughKind, PassThroughType, PrimitiveValType,
-    ResourceType, TypeBounds,
+    ComponentValType, CoreExportItem, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance,
+    CoreInstanceId, CoreModuleId, CoreValType, ImportId, PassThroughKind, PassThroughType,
+    PrimitiveValType, ResourceType, TypeBounds,
 };
 
 pub fn encode(c: &Component) -> Result<Vec<u8>> {
@@ -161,6 +161,10 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 let idx = b.core_instantiate(None, module_idx, encoded_args);
                 core_instance_idx.insert(id, idx);
             }
+            CoreInstance::FromExports { items } => {
+                let idx = emit_core_instantiate_exports(&mut b, items);
+                core_instance_idx.insert(id, idx);
+            }
         }
     }
 
@@ -227,7 +231,31 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 name,
             } => {
                 let enc_kind = translate_component_extern_kind(*kind);
-                let _created_idx = b.alias_export(*instance_index, name.as_str(), enc_kind);
+                let created_idx = b.alias_export(*instance_index, name.as_str(), enc_kind);
+                // Wire this alias's produced binary index into the
+                // matching typed index-space map so downstream
+                // consumers (canonicals, imports, exports) resolve.
+                match *kind {
+                    ComponentExternKind::Func => {
+                        for (cf_id, cf) in c.component_funcs.iter() {
+                            if let ComponentFunc::Alias(aid_ref) = cf {
+                                if *aid_ref == aid {
+                                    component_func_idx.insert(cf_id, created_idx);
+                                }
+                            }
+                        }
+                    }
+                    ComponentExternKind::Type => {
+                        for (ct_id, ty) in c.component_types.iter() {
+                            if let ComponentType::AliasSlot(aid_ref) = ty {
+                                if *aid_ref == aid {
+                                    component_type_idx.insert(ct_id, created_idx);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
             Alias::Outer { kind, count, index } => {
                 use wasm_encoder::{Alias as EncAlias, ComponentOuterAliasKind};
@@ -239,7 +267,7 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                     crate::ir::OuterAliasKind::Type => ComponentOuterAliasKind::Type,
                     crate::ir::OuterAliasKind::Component => ComponentOuterAliasKind::Component,
                 };
-                let _created_idx = b.alias(
+                let created_idx = b.alias(
                     None,
                     EncAlias::Outer {
                         kind: enc_kind,
@@ -247,6 +275,18 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                         index: *index,
                     },
                 );
+                // Outer aliases of kind Type populate the type
+                // index space; record the mapping for their
+                // AliasSlot entry.
+                if *kind == crate::ir::OuterAliasKind::Type {
+                    for (ct_id, ty) in c.component_types.iter() {
+                        if let ComponentType::AliasSlot(aid_ref) = ty {
+                            if *aid_ref == aid {
+                                component_type_idx.insert(ct_id, created_idx);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -310,6 +350,27 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 let produced = b.lower_func(None, comp_func_idx_val, options);
                 core_func_idx.insert(id, produced);
             }
+            CoreFunc::ResourceNew(ty) => {
+                let ty_idx = *component_type_idx.get(ty).with_context(|| {
+                    format!("resource-new {id:?} references unknown component type {ty:?}")
+                })?;
+                let produced = b.resource_new(ty_idx);
+                core_func_idx.insert(id, produced);
+            }
+            CoreFunc::ResourceDrop(ty) => {
+                let ty_idx = *component_type_idx.get(ty).with_context(|| {
+                    format!("resource-drop {id:?} references unknown component type {ty:?}")
+                })?;
+                let produced = b.resource_drop(ty_idx);
+                core_func_idx.insert(id, produced);
+            }
+            CoreFunc::ResourceRep(ty) => {
+                let ty_idx = *component_type_idx.get(ty).with_context(|| {
+                    format!("resource-rep {id:?} references unknown component type {ty:?}")
+                })?;
+                let produced = b.resource_rep(ty_idx);
+                core_func_idx.insert(id, produced);
+            }
         }
     }
 
@@ -341,6 +402,11 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                     )
                 })?;
                 component_func_idx.insert(id, produced);
+            }
+            ComponentFunc::Alias(_) => {
+                // Alias-produced funcs are emitted from the aliases
+                // arena; their binary index is populated in the
+                // aliases pass below. Skip here.
             }
         }
     }
@@ -444,6 +510,10 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                             })
                             .collect::<Result<_>>()?;
                         let idx = b.core_instantiate(None, module_idx, encoded_args);
+                        core_instance_idx.insert(id, idx);
+                    }
+                    CoreInstance::FromExports { items } => {
+                        let idx = emit_core_instantiate_exports(&mut b, items);
                         core_instance_idx.insert(id, idx);
                     }
                 }
@@ -557,7 +627,28 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                         name,
                     } => {
                         let enc_kind = translate_component_extern_kind_top(*kind);
-                        let _ = b.alias_export(*instance_index, name.as_str(), enc_kind);
+                        let produced = b.alias_export(*instance_index, name.as_str(), enc_kind);
+                        match *kind {
+                            ComponentExternKind::Func => {
+                                for (cf_id, cf) in c.component_funcs.iter() {
+                                    if let ComponentFunc::Alias(aid_ref) = cf {
+                                        if *aid_ref == id {
+                                            component_func_idx.insert(cf_id, produced);
+                                        }
+                                    }
+                                }
+                            }
+                            ComponentExternKind::Type => {
+                                for (ct_id, ty) in c.component_types.iter() {
+                                    if let ComponentType::AliasSlot(aid_ref) = ty {
+                                        if *aid_ref == id {
+                                            component_type_idx.insert(ct_id, produced);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                     Alias::Outer { kind, count, index } => {
                         use wasm_encoder::{Alias as EncAlias, ComponentOuterAliasKind};
@@ -573,7 +664,7 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                                 ComponentOuterAliasKind::Component
                             }
                         };
-                        let _ = b.alias(
+                        let produced = b.alias(
                             None,
                             EncAlias::Outer {
                                 kind: enc_kind,
@@ -581,6 +672,15 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                                 index: *index,
                             },
                         );
+                        if *kind == crate::ir::OuterAliasKind::Type {
+                            for (ct_id, ty) in c.component_types.iter() {
+                                if let ComponentType::AliasSlot(aid_ref) = ty {
+                                    if *aid_ref == id {
+                                        component_type_idx.insert(ct_id, produced);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -614,6 +714,12 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                              entry is a ComponentFunc::Import"
                         );
                     }
+                    ComponentFunc::Alias(_) => {
+                        bail!(
+                            "section-order says CanonicalLift at {id:?} but the IR \
+                             entry is a ComponentFunc::Alias"
+                        );
+                    }
                 }
             }
             SectionItem::CanonicalLower(id) => {
@@ -631,6 +737,33 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                         let options =
                             translate_canonical_options(&lower.options, &core_func_idx)?;
                         let produced = b.lower_func(None, comp_func_idx_val, options);
+                        core_func_idx.insert(id, produced);
+                    }
+                    CoreFunc::ResourceNew(ty) => {
+                        let ty_idx = *component_type_idx.get(ty).with_context(|| {
+                            format!(
+                                "resource-new {id:?} references unknown component type {ty:?}"
+                            )
+                        })?;
+                        let produced = b.resource_new(ty_idx);
+                        core_func_idx.insert(id, produced);
+                    }
+                    CoreFunc::ResourceDrop(ty) => {
+                        let ty_idx = *component_type_idx.get(ty).with_context(|| {
+                            format!(
+                                "resource-drop {id:?} references unknown component type {ty:?}"
+                            )
+                        })?;
+                        let produced = b.resource_drop(ty_idx);
+                        core_func_idx.insert(id, produced);
+                    }
+                    CoreFunc::ResourceRep(ty) => {
+                        let ty_idx = *component_type_idx.get(ty).with_context(|| {
+                            format!(
+                                "resource-rep {id:?} references unknown component type {ty:?}"
+                            )
+                        })?;
+                        let produced = b.resource_rep(ty_idx);
                         core_func_idx.insert(id, produced);
                     }
                     CoreFunc::Alias(_) => {
@@ -929,6 +1062,31 @@ fn emit_pass_through_instance(
             )
         }
     }
+}
+
+/// Emit a `CoreInstance::FromExports` entry via
+/// `ComponentBuilder::core_instantiate_exports`. Items reference
+/// the appropriate core index spaces by binary index at the point
+/// of emission — preserved by the writer when `section_order`
+/// drives emission (the default regime for reader-parsed inputs).
+fn emit_core_instantiate_exports(
+    b: &mut wasm_encoder::ComponentBuilder,
+    items: &[CoreExportItem],
+) -> u32 {
+    let mapped: Vec<(&str, EncExportKind, u32)> = items
+        .iter()
+        .map(|it| {
+            let kind = match it.kind {
+                CoreExternKind::Func => EncExportKind::Func,
+                CoreExternKind::Table => EncExportKind::Table,
+                CoreExternKind::Memory => EncExportKind::Memory,
+                CoreExternKind::Global => EncExportKind::Global,
+                CoreExternKind::Tag => EncExportKind::Tag,
+            };
+            (it.name.as_str(), kind, it.index)
+        })
+        .collect();
+    b.core_instantiate_exports(None, mapped)
 }
 
 /// Re-emit a structural `ComponentType::Instance` from its captured

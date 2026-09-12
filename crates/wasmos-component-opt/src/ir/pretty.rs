@@ -64,6 +64,17 @@ pub fn render(c: &Component) -> String {
                         module.index()
                     )
                 }
+                CoreInstance::FromExports { items } => {
+                    let mut s = String::from("from-exports [");
+                    for (i, it) in items.iter().enumerate() {
+                        if i > 0 {
+                            s.push_str(", ");
+                        }
+                        let _ = write!(s, "{}:{:?}={}", it.name, it.kind, it.index);
+                    }
+                    s.push(']');
+                    s
+                }
             };
             let _ = writeln!(out, "core-instance ci{} = {s}", id.index());
         }
@@ -105,6 +116,9 @@ pub fn render(c: &Component) -> String {
                     l.func.index(),
                     l.options
                 ),
+                CoreFunc::ResourceNew(ty) => format!("resource.new ct{}", ty.index()),
+                CoreFunc::ResourceDrop(ty) => format!("resource.drop ct{}", ty.index()),
+                CoreFunc::ResourceRep(ty) => format!("resource.rep ct{}", ty.index()),
             };
             let _ = writeln!(out, "core-func corefn{} = {s}", id.index());
         }
@@ -120,6 +134,7 @@ pub fn render(c: &Component) -> String {
                     l.options
                 ),
                 ComponentFunc::Import(iid) => format!("import imp{}", iid.index()),
+                ComponentFunc::Alias(a) => format!("alias-of a{}", a.index()),
             };
             let _ = writeln!(out, "component-func cf{} = {s}", id.index());
         }

@@ -44,6 +44,10 @@ pub enum Node {
     CoreFuncLower {
         id: u32,
     },
+    CoreFuncResource {
+        id: u32,
+        resource_op: String,
+    },
     Alias {
         id: u32,
         core_kind: String,
@@ -68,6 +72,7 @@ impl Node {
             Node::ComponentFuncImport { id } => format!("component func #{id} (import)"),
             Node::CoreFuncAlias { id } => format!("core func #{id} (alias)"),
             Node::CoreFuncLower { id } => format!("core func #{id} (lower)"),
+            Node::CoreFuncResource { id, resource_op } => format!("core func #{id} (resource.{resource_op})"),
             Node::Alias {
                 id,
                 core_kind,
@@ -159,6 +164,7 @@ fn walk_component_func_tree(
     let node = match c.component_funcs.get(id) {
         Some(ComponentFunc::Lift(_)) => Node::ComponentFuncLift { id: id.index() },
         Some(ComponentFunc::Import(_)) => Node::ComponentFuncImport { id: id.index() },
+        Some(ComponentFunc::Alias(_)) => Node::ComponentFuncLift { id: id.index() },
         None => return,
     };
     let mut label = node.label();
@@ -178,6 +184,9 @@ fn walk_component_func_tree(
         }
         ComponentFunc::Import(iid) => {
             walk_import_tree(out, c, *iid, &cprefix, true, visited);
+        }
+        ComponentFunc::Alias(a) => {
+            walk_alias_tree(out, c, *a, &cprefix, true, visited);
         }
     }
 }
@@ -277,6 +286,18 @@ fn walk_core_func_tree(
     let node = match c.core_funcs.get(id) {
         Some(CoreFunc::Alias(_)) => Node::CoreFuncAlias { id: id.index() },
         Some(CoreFunc::Lower(_)) => Node::CoreFuncLower { id: id.index() },
+        Some(CoreFunc::ResourceNew(_)) => Node::CoreFuncResource {
+            id: id.index(),
+            resource_op: "new".to_string(),
+        },
+        Some(CoreFunc::ResourceDrop(_)) => Node::CoreFuncResource {
+            id: id.index(),
+            resource_op: "drop".to_string(),
+        },
+        Some(CoreFunc::ResourceRep(_)) => Node::CoreFuncResource {
+            id: id.index(),
+            resource_op: "rep".to_string(),
+        },
         None => return,
     };
     let mut label = node.label();
@@ -293,6 +314,16 @@ fn walk_core_func_tree(
         CoreFunc::Lower(lower) => {
             walk_options_tree(out, c, &lower.options, &cprefix, false, visited);
             walk_component_func_tree(out, c, lower.func, &cprefix, true, visited);
+        }
+        CoreFunc::ResourceNew(ty)
+        | CoreFunc::ResourceDrop(ty)
+        | CoreFunc::ResourceRep(ty) => {
+            let _ = writeln!(
+                out,
+                "{}component type #{}",
+                line(&cprefix, true),
+                ty.index()
+            );
         }
     }
 }
@@ -503,6 +534,18 @@ pub fn render_dot(c: &Component) -> String {
         let n = match cf {
             CoreFunc::Alias(_) => Node::CoreFuncAlias { id: id.index() },
             CoreFunc::Lower(_) => Node::CoreFuncLower { id: id.index() },
+            CoreFunc::ResourceNew(_) => Node::CoreFuncResource {
+                id: id.index(),
+                resource_op: "new".to_string(),
+            },
+            CoreFunc::ResourceDrop(_) => Node::CoreFuncResource {
+                id: id.index(),
+                resource_op: "drop".to_string(),
+            },
+            CoreFunc::ResourceRep(_) => Node::CoreFuncResource {
+                id: id.index(),
+                resource_op: "rep".to_string(),
+            },
         };
         let _ = writeln!(
             out,
@@ -516,6 +559,7 @@ pub fn render_dot(c: &Component) -> String {
         let n = match cf {
             ComponentFunc::Lift(_) => Node::ComponentFuncLift { id: id.index() },
             ComponentFunc::Import(_) => Node::ComponentFuncImport { id: id.index() },
+            ComponentFunc::Alias(_) => Node::ComponentFuncLift { id: id.index() },
         };
         let _ = writeln!(
             out,
@@ -577,6 +621,14 @@ pub fn render_dot(c: &Component) -> String {
                     iid.index()
                 );
             }
+            ComponentFunc::Alias(a) => {
+                let _ = writeln!(
+                    out,
+                    "  compfn_{} -> alias_{};",
+                    id.index(),
+                    a.index()
+                );
+            }
         }
     }
     for (id, cf) in c.core_funcs.iter() {
@@ -597,6 +649,16 @@ pub fn render_dot(c: &Component) -> String {
                     l.func.index()
                 );
             }
+            CoreFunc::ResourceNew(ty)
+            | CoreFunc::ResourceDrop(ty)
+            | CoreFunc::ResourceRep(ty) => {
+                let _ = writeln!(
+                    out,
+                    "  corefn_{} -> ct_{} [label=\"resource\"];",
+                    id.index(),
+                    ty.index()
+                );
+            }
         }
     }
     for (id, _) in c.aliases.iter() {
@@ -613,21 +675,27 @@ pub fn render_dot(c: &Component) -> String {
         }
     }
     for (id, inst) in c.core_instances.iter() {
-        let CoreInstance::Instantiate { module, args } = inst;
-        let _ = writeln!(
-            out,
-            "  inst_{} -> mod_{} [label=\"instantiates\"];",
-            id.index(),
-            module.index()
-        );
-        for arg in args {
-            let _ = writeln!(
-                out,
-                "  inst_{} -> inst_{} [label={:?}];",
-                id.index(),
-                arg.instance.index(),
-                arg.name
-            );
+        match inst {
+            CoreInstance::Instantiate { module, args } => {
+                let _ = writeln!(
+                    out,
+                    "  inst_{} -> mod_{} [label=\"instantiates\"];",
+                    id.index(),
+                    module.index()
+                );
+                for arg in args {
+                    let _ = writeln!(
+                        out,
+                        "  inst_{} -> inst_{} [label={:?}];",
+                        id.index(),
+                        arg.instance.index(),
+                        arg.name
+                    );
+                }
+            }
+            // FromExports draws no edges: items reference raw
+            // core index spaces the graph layer doesn't model.
+            CoreInstance::FromExports { .. } => {}
         }
     }
 
@@ -704,6 +772,12 @@ fn collect_chain(chain: &mut Vec<Node>, c: &Component, id: ComponentFuncId) {
                     });
                 }
             }
+            ComponentFunc::Alias(_) => {
+                // Alias-sourced funcs — chain terminates at the
+                // alias itself; the graph layer doesn't chase into
+                // outer / instance-export target scopes.
+                chain.push(Node::ComponentFuncLift { id: id.index() });
+            }
         }
     }
 }
@@ -730,6 +804,21 @@ fn collect_chain_core(chain: &mut Vec<Node>, c: &Component, id: CoreFuncId) {
             CoreFunc::Lower(l) => {
                 chain.push(Node::CoreFuncLower { id: id.index() });
                 collect_chain(chain, c, l.func);
+            }
+            CoreFunc::ResourceNew(ty)
+            | CoreFunc::ResourceDrop(ty)
+            | CoreFunc::ResourceRep(ty) => {
+                let resource_op = match cf {
+                    CoreFunc::ResourceNew(_) => "new",
+                    CoreFunc::ResourceDrop(_) => "drop",
+                    _ => "rep",
+                }
+                .to_string();
+                chain.push(Node::CoreFuncResource {
+                    id: id.index(),
+                    resource_op,
+                });
+                chain.push(Node::ComponentType { id: ty.index() });
             }
         }
     }
