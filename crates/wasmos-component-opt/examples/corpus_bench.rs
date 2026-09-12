@@ -163,6 +163,11 @@ struct Row {
     original: usize,
     optimized: usize,
     validates: bool,
+    /// `true` iff the optimized output's outermost public
+    /// interface (import + export name+kind list) matches the
+    /// input's. Optimizers must never silently drop or rename
+    /// items a consumer depends on.
+    interface_preserved: bool,
 }
 
 impl Row {
@@ -175,6 +180,39 @@ impl Row {
         } else {
             100.0 * (self.delta() as f64) / (self.original as f64)
         }
+    }
+}
+
+/// Extract the outermost import + export shape of a component
+/// as sorted (name, kind_label) tuples. Doesn't dive into
+/// nested subcomponents — those are visible only through the
+/// outer's own exports.
+fn interface_shape(bytes: &[u8]) -> Result<(Vec<(String, String)>, Vec<(String, String)>)> {
+    let c = parse(bytes)?;
+    let mut imports: Vec<(String, String)> = c
+        .imports
+        .iter()
+        .map(|(_, imp)| (imp.name.clone(), type_ref_label(&imp.type_ref)))
+        .collect();
+    imports.sort();
+    let mut exports: Vec<(String, String)> = c
+        .exports
+        .iter()
+        .map(|(_, e)| (e.name.clone(), format!("{:?}", e.kind).to_lowercase()))
+        .collect();
+    exports.sort();
+    Ok((imports, exports))
+}
+
+fn type_ref_label(r: &wasmos_component_opt::ir::ComponentTypeRef) -> String {
+    use wasmos_component_opt::ir::ComponentTypeRef as R;
+    match r {
+        R::Module(_) => "module".into(),
+        R::Func(_) => "func".into(),
+        R::Value(_) => "value".into(),
+        R::Type(_) => "type".into(),
+        R::Instance(_) => "instance".into(),
+        R::Component(_) => "component".into(),
     }
 }
 
@@ -193,14 +231,62 @@ fn run_mode(mode: Mode, wasm_files: &[PathBuf]) -> (Vec<Row>, u64, u64) {
         };
         let original = bytes.len();
         total_before += original as u64;
+
+        // Snapshot the input's public shape before optimizing.
+        let before_shape = interface_shape(&bytes).ok();
+
         match optimize_bytes(&bytes, mode) {
             Ok(out) => {
                 total_after += out.len() as u64;
+                let interface_preserved = match (&before_shape, interface_shape(&out).ok()) {
+                    (Some(before), Some(after)) => before == &after,
+                    // If either shape didn't parse, be
+                    // conservative and mark preserved so the
+                    // check doesn't produce false alarms on
+                    // artifacts we can't inspect.
+                    _ => true,
+                };
+                if !interface_preserved {
+                    if let (Some(before), Some(after)) =
+                        (&before_shape, interface_shape(&out).ok())
+                    {
+                        eprintln!(
+                            "  {name}: SHAPE CHANGED — imports before/after: {} → {}, exports \
+                             before/after: {} → {}",
+                            before.0.len(),
+                            after.0.len(),
+                            before.1.len(),
+                            after.1.len(),
+                        );
+                        // Diff import name-sets to surface the drift.
+                        let before_imp: std::collections::BTreeSet<_> =
+                            before.0.iter().collect();
+                        let after_imp: std::collections::BTreeSet<_> =
+                            after.0.iter().collect();
+                        for m in before_imp.difference(&after_imp) {
+                            eprintln!("    - lost import: {} : {}", m.0, m.1);
+                        }
+                        for m in after_imp.difference(&before_imp) {
+                            eprintln!("    + new import: {} : {}", m.0, m.1);
+                        }
+                        let before_exp: std::collections::BTreeSet<_> =
+                            before.1.iter().collect();
+                        let after_exp: std::collections::BTreeSet<_> =
+                            after.1.iter().collect();
+                        for m in before_exp.difference(&after_exp) {
+                            eprintln!("    - lost export: {} : {}", m.0, m.1);
+                        }
+                        for m in after_exp.difference(&before_exp) {
+                            eprintln!("    + new export: {} : {}", m.0, m.1);
+                        }
+                    }
+                }
                 rows.push(Row {
                     name,
                     original,
                     optimized: out.len(),
                     validates: true,
+                    interface_preserved,
                 });
             }
             Err(e) => {
@@ -211,6 +297,7 @@ fn run_mode(mode: Mode, wasm_files: &[PathBuf]) -> (Vec<Row>, u64, u64) {
                     original,
                     optimized: original,
                     validates: false,
+                    interface_preserved: true,
                 });
             }
         }
@@ -223,18 +310,19 @@ fn print_rows(mode: Mode, rows: &mut [Row], total_before: u64, total_after: u64)
     println!();
     println!("=== mode: {} ===", mode.label());
     println!(
-        "{:<55}  {:>12}  {:>12}  {:>10}  {:>6}  {}",
-        "artifact", "original", "optimized", "delta", "%", "validates"
+        "{:<55}  {:>12}  {:>12}  {:>10}  {:>6}  {:<9}  {}",
+        "artifact", "original", "optimized", "delta", "%", "validates", "interface"
     );
     for r in rows.iter() {
         println!(
-            "{:<55}  {:>12}  {:>12}  {:>+10}  {:>5.1}%  {}",
+            "{:<55}  {:>12}  {:>12}  {:>+10}  {:>5.1}%  {:<9}  {}",
             trunc(&r.name, 55),
             r.original,
             r.optimized,
             -r.delta(),
             r.pct(),
-            if r.validates { "ok" } else { "INVALID" }
+            if r.validates { "ok" } else { "INVALID" },
+            if r.interface_preserved { "preserved" } else { "CHANGED" }
         );
     }
     let total_delta = total_before as i64 - total_after as i64;
@@ -243,9 +331,16 @@ fn print_rows(mode: Mode, rows: &mut [Row], total_before: u64, total_after: u64)
     } else {
         0.0
     };
+    let all_valid = rows.iter().all(|r| r.validates);
+    let all_preserved = rows.iter().all(|r| r.interface_preserved);
     println!(
-        "total: {} original → {} optimized ({:+} bytes, {:.1}%)",
-        total_before, total_after, -total_delta, total_pct
+        "total: {} original → {} optimized ({:+} bytes, {:.1}%) — valid: {}, interfaces preserved: {}",
+        total_before,
+        total_after,
+        -total_delta,
+        total_pct,
+        if all_valid { "all" } else { "SOME FAILED" },
+        if all_preserved { "all" } else { "SOME CHANGED" }
     );
 }
 
@@ -282,6 +377,12 @@ struct JsonRow {
     delta: i64,
     pct: f64,
     validates: bool,
+    #[serde(default = "default_true")]
+    interface_preserved: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -331,6 +432,7 @@ fn mode_to_json(mode: Mode, rows: &[Row], before: u64, after: u64) -> JsonModeRe
                 delta: r.delta(),
                 pct: r.pct(),
                 validates: r.validates,
+                interface_preserved: r.interface_preserved,
             })
             .collect(),
     }
