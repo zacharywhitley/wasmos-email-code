@@ -547,6 +547,16 @@ fn structural_component_instance_from_exports_emits() {
     assert_eq!(after.sections.component_instances, 1);
 }
 
+// Note: `InnerComponentType::Resource` is not a legitimately-
+// reachable state from a valid component — wasmparser rejects
+// `type (resource ...)` decls inside an instance-type body
+// with "resources can only be defined within a concrete
+// component". The writer flip for inner Resource types (see
+// `try_emit_instance_type_from_decls`) is defensive substrate
+// code for IR mutations that construct such a state
+// synthetically; no roundtrip test can exercise it end-to-end
+// without triggering the wasmparser check.
+
 #[test]
 fn ir_verify_catches_stale_inner_component_type_ref() {
     // verify_ir now walks `InstanceDecl::Type::inner` and
