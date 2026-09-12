@@ -51,12 +51,8 @@ addressed inside wasmos-component-opt itself:
 
 ## Not yet handled
 
-The remaining canonical variants still bail at the reader —
-`Stream*` / `Future*` / `Task*` / `Thread*` / `Waitable*` /
-`Subtask*` / `ContextGet-Set` / `ErrorContext*` / `Barrier`.
-Cognition's corpus doesn't use them today, so this is
-lower-priority than the above; each lands with its own
-structural IR shape when a corpus artifact starts using it.
+Nothing at the reader level: every canonical variant now
+lands structurally (see `CoreFunc::Canonical(CanonicalOp)`).
 
 ## Filing
 
