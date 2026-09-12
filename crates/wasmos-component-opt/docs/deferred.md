@@ -66,9 +66,16 @@ IR-level decls. Symmetric change for `NestedComponentType`.
 **Why it's partly-done.** The `decls` field is populated,
 `body_hash` values on inner Type / CoreType decls are now
 real (FNV-1a over wasmparser's Debug output), and
-fingerprinting works. But the writer still emits via
-`RoundtripReencoder` on `body: Vec<u8>` — the actual bytes
-never re-encode from decls.
+fingerprinting works. As of 2026-09-12 the reader also
+stashes each `InstanceDecl::{CoreType,Type}` (and the
+matching `ComponentTypeDecl` variants) with a `raw: Vec<u8>`
+byte range from the containing body — the groundwork for
+per-decl emission via
+`RoundtripReencoder::parse_component_instance_type_declaration`.
+But the writer still emits via `RoundtripReencoder` on
+`body: Vec<u8>` — the raw ranges are populated but
+unconsumed. Test coverage in `tests/roundtrip.rs`
+(`instance_type_decls_capture_raw_bytes`).
 
 **Why it's not fully built.**
 

@@ -197,7 +197,7 @@ fn fingerprint_instance_decls(
             out.push(';');
         }
         match d {
-            D::CoreType { body_hash } => out.push_str(&format!("coretype:{body_hash:x}")),
+            D::CoreType { body_hash, .. } => out.push_str(&format!("coretype:{body_hash:x}")),
             D::Type { body_hash, .. } => out.push_str(&format!("type:{body_hash:x}")),
             D::OuterAlias { kind, count, index: _ } => {
                 // Normalise to outer-scope frame: outer count 1 ==

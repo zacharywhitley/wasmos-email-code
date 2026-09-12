@@ -344,13 +344,22 @@ fn translate_root_payload(
                     // are for cross-scope fingerprinting; the
                     // writer still uses body bytes.
                     WpComponentType::Instance(wp_decls) => {
+                        let body_slice = &bytes[offset..end];
+                        let decl_ranges = compute_instance_decl_ranges(body_slice);
                         let mut decls: Vec<InstanceDecl> = Vec::with_capacity(wp_decls.len());
                         let mut exports: Vec<InstanceExportDecl> = Vec::new();
-                        for d in wp_decls.iter() {
+                        for (i, d) in wp_decls.iter().enumerate() {
+                            let raw_for = |i: usize| -> Vec<u8> {
+                                decl_ranges
+                                    .get(i)
+                                    .map(|(s, e)| body_slice[*s..*e].to_vec())
+                                    .unwrap_or_default()
+                            };
                             match d {
                                 WpInstanceTypeDeclaration::CoreType(inner_ct) => {
                                     decls.push(InstanceDecl::CoreType {
                                         body_hash: hash_core_type(inner_ct),
+                                        raw: raw_for(i),
                                     });
                                 }
                                 WpInstanceTypeDeclaration::Type(inner_ty) => {
@@ -359,6 +368,7 @@ fn translate_root_payload(
                                     decls.push(InstanceDecl::Type {
                                         body_hash: hash_component_type(inner_ty),
                                         is_resource,
+                                        raw: raw_for(i),
                                     });
                                 }
                                 WpInstanceTypeDeclaration::Alias(a) => {
@@ -406,7 +416,10 @@ fn translate_root_payload(
                                             // component model spec; if we see
                                             // one, fall back to a coarse
                                             // marker instead of failing.
-                                            InstanceDecl::CoreType { body_hash: 0 }
+                                            InstanceDecl::CoreType {
+                                                body_hash: 0,
+                                                raw: Vec::new(),
+                                            }
                                         }
                                     };
                                     decls.push(ir_decl);
@@ -438,15 +451,24 @@ fn translate_root_payload(
                     // Import decls). Body bytes still round-trip
                     // via the reencoder.
                     WpComponentType::Component(decls) => {
+                        let body_slice = &bytes[offset..end];
+                        let decl_ranges = compute_component_decl_ranges(body_slice);
                         let mut imports_flat = Vec::new();
                         let mut exports_flat = Vec::new();
                         let mut ir_decls: Vec<crate::ir::ComponentTypeDecl> =
                             Vec::with_capacity(decls.len());
-                        for d in decls.iter() {
+                        for (i, d) in decls.iter().enumerate() {
+                            let raw_for = |i: usize| -> Vec<u8> {
+                                decl_ranges
+                                    .get(i)
+                                    .map(|(s, e)| body_slice[*s..*e].to_vec())
+                                    .unwrap_or_default()
+                            };
                             match d {
                                 wasmparser::ComponentTypeDeclaration::CoreType(inner_ct) => {
                                     ir_decls.push(crate::ir::ComponentTypeDecl::CoreType {
                                         body_hash: hash_core_type(inner_ct),
+                                        raw: raw_for(i),
                                     });
                                 }
                                 wasmparser::ComponentTypeDeclaration::Type(inner_ty) => {
@@ -457,6 +479,7 @@ fn translate_root_payload(
                                     ir_decls.push(crate::ir::ComponentTypeDecl::Type {
                                         body_hash: hash_component_type(inner_ty),
                                         is_resource,
+                                        raw: raw_for(i),
                                     });
                                 }
                                 wasmparser::ComponentTypeDeclaration::Alias(a) => {
@@ -499,6 +522,7 @@ fn translate_root_payload(
                                             ..
                                         } => crate::ir::ComponentTypeDecl::CoreType {
                                             body_hash: 0,
+                                            raw: Vec::new(),
                                         },
                                     };
                                     ir_decls.push(ir_decl);
@@ -1300,4 +1324,62 @@ fn fnv1a(bytes: &[u8]) -> u64 {
         h = h.wrapping_mul(0x100000001b3);
     }
     h
+}
+
+/// Walk an instance-type body and return the byte range each
+/// declaration occupies (relative to `body`). `body` starts at the
+/// 0x42 InstanceType variant tag; after the tag comes a LEB decl
+/// count followed by each `InstanceTypeDeclaration` in sequence.
+///
+/// Returns an empty vec on any parse failure — a future writer
+/// slice consumes this best-effort (empty `raw` on a decl means
+/// "fall back to whole-body re-encode"). Groundwork for the
+/// per-decl emit path described in `docs/deferred.md`.
+fn compute_instance_decl_ranges(body: &[u8]) -> Vec<(usize, usize)> {
+    use wasmparser::{BinaryReader, FromReader};
+    let mut r = BinaryReader::new(body, 0);
+    // Consume the InstanceType variant tag (0x42) so subsequent
+    // reads land on the decl count.
+    if r.read_u8().is_err() {
+        return Vec::new();
+    }
+    let count = match r.read_var_u32() {
+        Ok(n) => n,
+        Err(_) => return Vec::new(),
+    };
+    let mut ranges = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let start = r.current_position();
+        if WpInstanceTypeDeclaration::from_reader(&mut r).is_err() {
+            return Vec::new();
+        }
+        let end = r.current_position();
+        ranges.push((start, end));
+    }
+    ranges
+}
+
+/// Symmetric to `compute_instance_decl_ranges`, but for a
+/// component-type body (variant tag 0x41), whose inner decls follow
+/// the `ComponentTypeDeclaration` shape (adds `Import`).
+fn compute_component_decl_ranges(body: &[u8]) -> Vec<(usize, usize)> {
+    use wasmparser::{BinaryReader, FromReader};
+    let mut r = BinaryReader::new(body, 0);
+    if r.read_u8().is_err() {
+        return Vec::new();
+    }
+    let count = match r.read_var_u32() {
+        Ok(n) => n,
+        Err(_) => return Vec::new(),
+    };
+    let mut ranges = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let start = r.current_position();
+        if wasmparser::ComponentTypeDeclaration::from_reader(&mut r).is_err() {
+            return Vec::new();
+        }
+        let end = r.current_position();
+        ranges.push((start, end));
+    }
+    ranges
 }

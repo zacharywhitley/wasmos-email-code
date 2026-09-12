@@ -423,13 +423,28 @@ pub struct InstanceExportDecl {
 pub enum InstanceDecl {
     /// A nested core-type decl. `body_hash` is a stable digest of
     /// the encoded bytes so structurally-identical inner core
-    /// types match even without full IR decomposition.
-    CoreType { body_hash: u64 },
+    /// types match even without full IR decomposition. `raw` is
+    /// the exact byte range of this decl inside the containing
+    /// instance-type body (starting at the 0x00 CoreType tag)
+    /// captured by the reader; empty when the reader couldn't
+    /// pin it down. Populated so a future writer slice can drive
+    /// `wasm_encoder::InstanceType::core_type` decl-by-decl —
+    /// see deferred item "Full structural InstanceType body
+    /// decomposition".
+    CoreType { body_hash: u64, raw: Vec<u8> },
     /// A nested component-type decl. `is_resource` flags Resource
     /// declarations specifically — they cannot cross a component
     /// boundary per Component Model §17.4, so cross-component-
-    /// dedup uses this to gate safety.
-    Type { body_hash: u64, is_resource: bool },
+    /// dedup uses this to gate safety. `raw` is the exact byte
+    /// range of this decl inside the containing instance-type
+    /// body (starting at the 0x01 Type tag) captured by the
+    /// reader; empty when the reader couldn't pin it down. See
+    /// the CoreType arm's note for the motivation.
+    Type {
+        body_hash: u64,
+        is_resource: bool,
+        raw: Vec<u8>,
+    },
     /// An outer alias into an enclosing scope. Fingerprint keys
     /// on `(kind, count)` only — `index` is round-tripped
     /// verbatim via the body bytes but excluded from
@@ -528,10 +543,14 @@ pub struct NestedComponentImportDecl {
 pub enum ComponentTypeDecl {
     CoreType {
         body_hash: u64,
+        /// See `InstanceDecl::CoreType::raw`.
+        raw: Vec<u8>,
     },
     Type {
         body_hash: u64,
         is_resource: bool,
+        /// See `InstanceDecl::Type::raw`.
+        raw: Vec<u8>,
     },
     OuterAlias {
         kind: OuterAliasKind,

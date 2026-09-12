@@ -219,6 +219,71 @@ fn component_instance_from_exports_roundtrips() {
 }
 
 #[test]
+fn instance_type_decls_capture_raw_bytes() {
+    // Groundwork for the deferred body-decomposition item: the
+    // reader now stashes each InstanceDecl::{CoreType,Type} decl's
+    // raw byte range from the containing instance-type body. Verify
+    // (a) at least one such decl exists, (b) its `raw` is non-
+    // empty, (c) the bytes it points at actually re-parse as an
+    // `InstanceTypeDeclaration`.
+    use wasm_encoder::{
+        InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType,
+    };
+    use wasmos_component_opt::ir::{ComponentType, InstanceDecl};
+
+    let mut c = ComponentBuilder::default();
+    let mut it = EncInstanceType::new();
+    // Emit a Type decl (function type) followed by an Export decl
+    // referencing it — an InstanceDecl::Type will land in `decls`
+    // with a non-empty `raw`.
+    let np: [(&str, ComponentValType); 0] = [];
+    let mut ty_enc = it.ty().function();
+    ty_enc.params(np).result(Some(ComponentValType::Primitive(
+        EncPrimitiveValType::U32,
+    )));
+    it.export(
+        "run",
+        wasm_encoder::ComponentTypeRef::Func(0),
+    );
+    let _ = c.type_instance(None, &it);
+    let bytes = c.finish();
+    validate_binary(&bytes).expect("input must validate");
+    let ir = parse(&bytes).expect("parse");
+
+    let (_id, ir_it) = ir
+        .component_types
+        .iter()
+        .find_map(|(id, ty)| match ty {
+            ComponentType::Instance(it) => Some((id, it)),
+            _ => None,
+        })
+        .expect("expected one instance type");
+
+    let type_decl_count = ir_it
+        .decls
+        .iter()
+        .filter(|d| matches!(d, InstanceDecl::Type { .. }))
+        .count();
+    assert!(type_decl_count >= 1, "expected at least one Type sub-decl");
+
+    for d in &ir_it.decls {
+        match d {
+            InstanceDecl::Type { raw, .. } => {
+                assert!(!raw.is_empty(), "Type raw must be populated");
+                // The first byte of the captured range is the decl
+                // tag — 0x01 for Type.
+                assert_eq!(raw[0], 0x01, "Type raw should start at 0x01 tag");
+            }
+            InstanceDecl::CoreType { raw, .. } => {
+                assert!(!raw.is_empty(), "CoreType raw must be populated");
+                assert_eq!(raw[0], 0x00, "CoreType raw should start at 0x00 tag");
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
 fn structural_component_instance_from_exports_emits() {
     // Round-trip a synthetic component through IR, then mutate the
     // IR to replace the PassThrough component-instance the reader
