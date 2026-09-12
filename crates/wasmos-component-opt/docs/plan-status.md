@@ -284,3 +284,9 @@ open are:
    each pattern needs its own justification and negative tests.
 7. **Cost model** (§55). Simple size + import-count baseline with a
    plugin trait so §56 can grow on top.
+8. **Canonical Boundary Elision.** Own design doc at
+   `docs/canonical-boundary-elision.md`; delivers
+   `lift(lower(F)) => F` behind a proof system. Ten milestones
+   CBE-0 through CBE-9 land the pass one semantic-domain category
+   at a time. Not started; CBE-0 (canonical IR shape +
+   `NormalizedCanonicalOptions`) is the first slice.

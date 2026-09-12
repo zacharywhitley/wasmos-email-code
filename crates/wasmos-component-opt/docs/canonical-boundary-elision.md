@@ -1,0 +1,2103 @@
+# Canonical Boundary Elision
+
+**Status: design.** Not implemented. Milestones CBE-0 through CBE-9
+in §40 are the incremental delivery plan; the first landed slice
+will be CBE-0 (canonical IR shape + normalized options) with the
+scaffolding gated behind an `--experimental-canonical-elision`
+flag until differential testing closes.
+
+The pipeline position, IR requirements, and CLI surface below are
+authoritative for the initial landing. Any deviation should update
+this document before code lands.
+
+## 1. Purpose
+
+Canonical Boundary Elision removes redundant WebAssembly Component
+Model canonical ABI transitions.
+
+The target pattern is:
+
+```text
+component function
+      |
+      | canon lower
+      v
+core function
+      |
+      | forwarding / plumbing
+      v
+core function
+      |
+      | canon lift
+      v
+component function
+```
+
+When the lower/lift sequence preserves exactly the same
+component-level semantics, `component-opt` may replace the entire
+sequence with the original component function.
+
+Conceptually:
+
+```text
+lift(lower(F))  =>  F
+```
+
+subject to a complete proof that the intervening canonical ABI
+operations introduce no observable semantic effect.
+
+This optimization belongs at the `component-opt` layer because the
+relevant semantics exist above core WebAssembly. `canon lift`
+creates a component function from a core function while
+`canon lower` creates a core function from a component function;
+their behavior depends on component function types and configurable
+canonical ABI options.
+
+The optimization must be:
+
+- semantics preserving;
+- conservative;
+- auditable;
+- independently testable;
+- disabled for unsupported Component Model features;
+- capable of explaining why a boundary was or was not elided.
+
+## 2. Motivation
+
+Component composition can create repeated canonical ABI boundaries.
+
+For example:
+
+```text
+Component A export
+        |
+        v
+     lower
+        |
+        v
+adapter/core plumbing
+        |
+        v
+      lift
+        |
+        v
+Component B import
+```
+
+If both sides expose the same logical WIT function and the
+intermediate plumbing performs no transformation, the lowering and
+lifting may simply convert:
+
+```text
+component value
+    ->
+canonical ABI representation
+    ->
+component value
+```
+
+without changing its semantics.
+
+That introduces:
+
+- marshaling;
+- linear-memory reads/writes;
+- allocation;
+- string encoding/decoding;
+- handle-table operations;
+- wrapper calls;
+- adapter functions;
+- additional core instances;
+- additional imports;
+- code size.
+
+Removing the boundary can therefore reduce both runtime overhead
+and generated component structure.
+
+The Component Model design itself notes that a fixed canonical ABI
+permits aggressive optimization between components using that ABI.
+
+## 3. Scope
+
+Version 1 supports only the simplest provably safe form:
+
+```text
+component function F
+        |
+     canon lower
+        |
+      core F'
+        |
+ zero-effect forwarding path
+        |
+      core F''
+        |
+      canon lift
+        |
+ component function G
+```
+
+where `G` is semantically equivalent to `F`.
+
+Version 1 does not attempt:
+
+- arbitrary adapter equivalence;
+- conversion between differing canonical options;
+- resource-table optimization;
+- async canonical ABI elision;
+- shared-memory fusion;
+- cross-component memory aliasing;
+- code-generation-level ABI fusion;
+- arbitrary core-Wasm symbolic equivalence.
+
+These can be added after the basic proof system is trustworthy.
+
+## 4. Terminology
+
+Use the following terminology consistently.
+
+### Canonical boundary
+
+A `canon lift` or `canon lower` operation.
+
+### Boundary pair
+
+A lower/lift pair connected through a core-level forwarding path.
+
+### Candidate
+
+A boundary pair that structurally appears potentially redundant.
+
+### Proof
+
+The set of semantic conditions establishing that deleting the pair
+preserves behavior.
+
+### Elidable
+
+A candidate for which all required proof obligations succeed.
+
+### Barrier
+
+A construct that prevents elision.
+
+Example barriers:
+
+```text
+different component types
+different string encoding
+observable adapter body
+resource ownership transition
+post-return
+async
+different effective canonical memory semantics
+```
+
+## 5. High-Level Architecture
+
+Add the following subsystem:
+
+```text
+component-opt
+|
++-- ir
+|
++-- analysis
+|   |
+|   +-- canonical_graph
+|   +-- forwarding_analysis
+|   +-- canonical_equivalence
+|   +-- resource_flow
+|
++-- passes
+    |
+    +-- canonical_boundary_analysis
+    +-- canonical_boundary_elision
+```
+
+Pipeline:
+
+```text
+Component IR
+    |
+    v
+Canonical Graph Analysis
+    |
+    v
+Candidate Detection
+    |
+    v
+Proof Construction
+    |
+    +---- rejected candidate
+    |
+    v
+Elision Plan
+    |
+    v
+IR Rewrite
+    |
+    v
+DCE / Alias Cleanup
+    |
+    v
+IR Verification
+```
+
+## 6. IR Requirements
+
+The base `component-opt` IR must represent canonical operations
+explicitly.
+
+### Canonical lower
+
+```rust
+pub struct CanonicalLower {
+    pub id: CanonicalLowerId,
+
+    pub source_func: ComponentFuncId,
+
+    pub result_core_func: CoreFuncId,
+
+    pub options: CanonicalOptions,
+
+    pub metadata: SourceMetadata,
+}
+```
+
+### Canonical lift
+
+```rust
+pub struct CanonicalLift {
+    pub id: CanonicalLiftId,
+
+    pub source_core_func: CoreFuncId,
+
+    pub result_func: ComponentFuncId,
+
+    pub ty: ComponentFuncTypeId,
+
+    pub options: CanonicalOptions,
+
+    pub metadata: SourceMetadata,
+}
+```
+
+`wasm-encoder` currently exposes distinct `lift` and `lower`
+operations in its canonical function section, matching this
+representation cleanly.
+
+## 7. Normalized Canonical Options
+
+Do not compare raw option lists.
+
+Normalize them first.
+
+```rust
+pub struct NormalizedCanonicalOptions {
+    pub string_encoding: StringEncoding,
+
+    pub memory: Option<CoreMemoryId>,
+
+    pub realloc: Option<CoreFuncId>,
+
+    pub post_return: Option<CoreFuncId>,
+
+    pub async_: bool,
+
+    pub callback: Option<CoreFuncId>,
+
+    pub unsupported: Vec<CanonicalFeature>,
+}
+```
+
+The canonical ABI currently defines configurable string encoding,
+memory, realloc, post-return, async, and callback-related behavior.
+UTF-8 is the default string encoding when no encoding is specified.
+
+Normalization therefore converts:
+
+```text
+no encoding option
+```
+
+to:
+
+```text
+UTF8
+```
+
+before comparison.
+
+## 8. Canonical Graph
+
+Build a graph specifically describing component/core transitions.
+
+Example:
+
+```text
+ComponentFunc F3
+    |
+    | Lower L2
+    v
+CoreFunc CF8
+    |
+    | Alias
+    v
+CoreFunc CF11
+    |
+    | Instance export
+    v
+CoreFunc CF14
+    |
+    | Lift L7
+    v
+ComponentFunc F9
+```
+
+Relevant edge types:
+
+```rust
+pub enum CanonicalEdge {
+    Lower(CanonicalLowerId),
+
+    Lift(CanonicalLiftId),
+
+    CoreAlias,
+
+    ComponentAlias,
+
+    CoreInstanceExport,
+
+    CoreInstanceImport,
+
+    ForwardingWrapper,
+
+    UnknownCoreExecution,
+
+    ResourceOperation,
+
+    MemoryTransformation,
+}
+```
+
+The analyzer must distinguish between:
+
+```text
+identity plumbing
+```
+
+and:
+
+```text
+actual computation
+```
+
+## 9. Candidate Detection
+
+A candidate begins with a `CanonicalLift`.
+
+Walk backward from:
+
+```text
+Lift.source_core_func
+```
+
+through known identity-preserving core plumbing.
+
+If the path eventually reaches a core function created by
+`CanonicalLower`, record:
+
+```rust
+pub struct BoundaryCandidate {
+    pub lower: CanonicalLowerId,
+
+    pub lift: CanonicalLiftId,
+
+    pub source_func: ComponentFuncId,
+
+    pub result_func: ComponentFuncId,
+
+    pub core_path: Vec<CorePathNode>,
+}
+```
+
+Example:
+
+```text
+lift L10
+   |
+core alias
+   |
+instance export
+   |
+core alias
+   |
+lower L3
+```
+
+Candidate detection must stop at any unknown core computation.
+
+## 10. Identity-Preserving Core Plumbing
+
+Version 1 should whitelist identity-preserving graph nodes.
+
+Allowed:
+
+```text
+core function alias
+core instance export forwarding
+core instance import forwarding
+component alias
+direct re-export
+```
+
+Potentially allowed later:
+
+```text
+trivial core forwarding function
+```
+
+Example:
+
+```wat
+(func (param i32) (result i32)
+    local.get 0)
+```
+
+Do not support arbitrary forwarding functions in the first
+implementation.
+
+The initial rule should be:
+
+> No executable core-Wasm function body may exist between the lower
+> and lift.
+
+That makes the initial correctness argument substantially stronger.
+
+## 11. Proof Object
+
+Candidate detection does not imply optimization.
+
+For each candidate construct an explicit proof:
+
+```rust
+pub struct BoundaryElisionProof {
+    pub candidate: BoundaryCandidate,
+
+    pub type_equivalence: ProofResult,
+
+    pub canonical_option_equivalence: ProofResult,
+
+    pub core_path_identity: ProofResult,
+
+    pub resource_safety: ProofResult,
+
+    pub post_return_safety: ProofResult,
+
+    pub async_safety: ProofResult,
+
+    pub reentrancy_safety: ProofResult,
+
+    pub start_effect_safety: ProofResult,
+
+    pub verdict: ElisionVerdict,
+}
+```
+
+Verdicts:
+
+```rust
+pub enum ElisionVerdict {
+    Elidable,
+
+    Rejected(Vec<ElisionBarrier>),
+
+    Unsupported(Vec<UnsupportedFeature>),
+}
+```
+
+The optimizer may rewrite only candidates with:
+
+```text
+Elidable
+```
+
+## 12. Proof Obligation 1 — Component Type Identity
+
+The lowered function and lifted result must have semantically
+identical component function types.
+
+Require:
+
+```text
+type(source_func) == type(result_func)
+```
+
+using `component-opt` type equivalence, not binary type-index
+equality.
+
+This comparison must include:
+
+```text
+parameter count
+parameter names where semantically relevant
+parameter types
+result type
+async designation
+resource identity
+```
+
+Structural equality is acceptable for ordinary structural values.
+
+Resource types require identity-aware comparison.
+
+Example allowed:
+
+```text
+func(string, u32) -> result<u64, error>
+```
+
+to the exact same effective type.
+
+Reject:
+
+```text
+func(string) -> string
+```
+
+vs:
+
+```text
+func(list<u8>) -> list<u8>
+```
+
+even if the underlying canonical core ABI happens to look similar.
+
+## 13. Proof Obligation 2 — Canonical Representation Compatibility
+
+The lower and lift must produce and consume compatible canonical
+representations.
+
+At minimum compare:
+
+```text
+string encoding
+pointer width
+effective memory
+realloc semantics
+```
+
+The canonical ABI's memory option determines which linear memory
+is used for loads/stores, while realloc controls canonical
+allocations.
+
+However, do not make the mistake of requiring:
+
+```text
+lower.memory == lift.memory
+```
+
+in every future case.
+
+For direct identity bypass, the point is precisely that the
+canonical representation no longer exists.
+
+Therefore the correct question is:
+
+> Does removing both boundaries remove all dependence on the
+> canonical representation without changing observable behavior?
+
+For Version 1, use a stricter approximation:
+
+```text
+if type requires canonical memory:
+    require normalized option compatibility
+```
+
+and reject anything complicated.
+
+This can later be relaxed with a stronger proof system.
+
+## 14. Proof Obligation 3 — No Post-Return Semantics
+
+Version 1 rejects any candidate where the lift has `post-return`.
+
+`post-return` is explicitly used after lifted return values have
+been consumed and may perform memory deallocation or destructors.
+
+Therefore:
+
+```text
+lift.options.post_return != None
+    =>
+BARRIER_POST_RETURN
+```
+
+Do not try to prove it irrelevant initially.
+
+This restriction can eventually be weakened if analysis establishes
+that the associated return representation is never materialized and
+the cleanup would therefore also disappear legitimately.
+
+That is future work.
+
+## 15. Proof Obligation 4 — Resource Safety
+
+Version 1 rejects candidates whose transitive parameter or result
+types contain:
+
+```text
+own<T>
+borrow<T>
+resource
+```
+
+Resource handles carry lifetime and ownership behavior. A `borrow`
+must obey call-scoped lifetime constraints, and asynchronous
+execution adds explicit lend/borrow accounting.
+
+Therefore initial behavior:
+
+```text
+contains_resource(type)
+    =>
+BARRIER_RESOURCE
+```
+
+This is deliberately conservative.
+
+Resource elision should become a separate milestone with its own
+resource-flow proof.
+
+## 16. Proof Obligation 5 — Synchronous Only
+
+Version 1 rejects:
+
+```text
+async lower
+async lift
+callback
+future
+stream
+error-context-related asynchronous constructs
+```
+
+Async materially changes canonical ABI behavior and call lifecycle.
+
+Therefore:
+
+```text
+async == true
+    =>
+BARRIER_ASYNC
+```
+
+This must be a hard rule initially.
+
+## 17. Proof Obligation 6 — No Observable Adapter
+
+The path between lower and lift must contain only identity plumbing.
+
+Reject if the path crosses:
+
+```text
+core function body
+table indirection not proven constant
+call_indirect
+memory store/load
+global mutation
+resource builtin
+canonical builtin
+host function
+unknown import
+start function
+```
+
+Version 1 requires a purely structural path.
+
+Example allowed:
+
+```text
+lower
+ -> alias
+ -> instance export
+ -> alias
+ -> lift
+```
+
+Example rejected:
+
+```text
+lower
+ -> core wrapper function
+ -> lift
+```
+
+even if the wrapper currently appears trivial.
+
+## 18. Proof Obligation 7 — Reentrancy / Component Boundary Semantics
+
+Component boundaries may enforce runtime invariants beyond
+marshaling.
+
+The Component Model linking design explicitly describes runtime
+guards associated with canonical lifting in cases involving
+reentrant component invocation.
+
+Therefore do not assume:
+
+```text
+lift(lower(F))
+```
+
+is universally removable merely because types and ABI options
+match.
+
+Version 1 should require that source and destination belong to the
+same effective component-instance semantic domain.
+
+Represent:
+
+```rust
+pub struct ComponentDomainId(...);
+```
+
+and compute:
+
+```text
+domain(source_func)
+domain(result_func)
+```
+
+Initial rule:
+
+```text
+domains must be identical
+```
+
+Cross-instance elision must wait for a stronger proof.
+
+## 19. Proof Obligation 8 — No Component Start or Instantiation Effects Removed
+
+Deleting adapters may later make instances unreachable.
+
+The boundary-elision pass itself must not directly delete instances.
+
+Instead:
+
+```text
+elide canonical pair
+    |
+    v
+mark now-unreachable entities
+    |
+    v
+ordinary DCE
+```
+
+DCE remains responsible for deciding whether instances/modules can
+be removed safely.
+
+If an instance has observable startup behavior, DCE must retain it.
+
+This keeps concerns separated.
+
+## 20. Initial Elision Rule
+
+The first production rule should therefore be intentionally strict.
+
+A candidate is elidable only if all are true:
+
+```text
+1. lower source and lift result have equivalent component function types
+
+2. path from lower-result core func to lift-source core func
+   contains structural forwarding only
+
+3. neither boundary is async
+
+4. lift has no callback
+
+5. lift has no post-return
+
+6. function type transitively contains no resource/own/borrow
+
+7. no unsupported canonical feature participates
+
+8. source and destination are in the same proven component semantic domain
+
+9. canonical options are compatible under the Version-1 compatibility rules
+
+10. no observable instantiation/start effect is directly removed by the rewrite
+```
+
+Anything else is rejected.
+
+False negatives are acceptable.
+
+False positives are not.
+
+## 21. Canonical Option Compatibility
+
+Implement:
+
+```rust
+fn compatible_for_elision(
+    lower: &NormalizedCanonicalOptions,
+    lift: &NormalizedCanonicalOptions,
+    ty: ComponentFuncTypeId,
+    ctx: &AnalysisContext,
+) -> CompatibilityResult;
+```
+
+Classification:
+
+```rust
+enum CompatibilityResult {
+    Equivalent,
+    Irrelevant,
+    Incompatible(Reason),
+    Unsupported(Reason),
+}
+```
+
+Examples:
+
+### Pure scalar function
+
+```text
+func(u32, s64) -> u64
+```
+
+No canonical memory is required.
+
+Therefore differences in:
+
+```text
+memory
+realloc
+string encoding
+```
+
+may be irrelevant if they are semantically unused.
+
+Do not require syntactic equality when the option cannot affect
+the type.
+
+### String function
+
+```text
+func(string) -> string
+```
+
+Encoding/memory/allocation semantics participate.
+
+Version 1 should require a conservative compatibility match.
+
+## 22. Type ABI Requirements Analysis
+
+Add:
+
+```rust
+pub struct CanonicalRequirements {
+    pub requires_memory: bool,
+
+    pub requires_realloc_for_params: bool,
+
+    pub requires_realloc_for_results: bool,
+
+    pub uses_strings: bool,
+
+    pub uses_lists: bool,
+
+    pub uses_resources: bool,
+
+    pub uses_async_values: bool,
+}
+```
+
+Compute recursively from component types.
+
+Examples:
+
+```text
+u32
+ =>
+requires_memory = false
+
+record { x: u32, y: u32 }
+ =>
+possibly flat core representation
+requires_memory based on canonical flattening threshold
+
+string
+ =>
+uses_strings = true
+requires_memory = true
+
+list<u8>
+ =>
+uses_lists = true
+requires_memory = true
+```
+
+Do not approximate flattening rules manually long-term.
+
+Prefer centralizing canonical ABI classification in one module so
+it can track the specification.
+
+## 23. Rewrite
+
+Given:
+
+```text
+F1
+ |
+lower L1
+ |
+CF1
+ |
+forwarding
+ |
+CF2
+ |
+lift L2
+ |
+F2
+```
+
+replace all uses of:
+
+```text
+F2
+```
+
+with:
+
+```text
+F1
+```
+
+Then mark:
+
+```text
+L2
+L1
+associated aliases
+forwarding core funcs
+```
+
+as potentially dead.
+
+Do not immediately delete shared entities.
+
+The following normal pipeline handles cleanup:
+
+```text
+CanonicalBoundaryElision
+    |
+    v
+AliasCleanup
+    |
+    v
+DeadEntityElimination
+    |
+    v
+UnusedImportElimination
+    |
+    v
+TypeCleanup
+```
+
+## 24. Use Replacement
+
+Provide a generic IR primitive:
+
+```rust
+fn replace_component_func_uses(
+    old: ComponentFuncId,
+    new: ComponentFuncId,
+    component: &mut Component,
+) -> Result<ReplacementStats>;
+```
+
+This must update every legal use site:
+
+```text
+component exports
+instance arguments
+aliases
+canonical lower sources
+component instantiations
+component start references where legal
+nested references
+```
+
+No elision pass should implement ad-hoc reference rewriting.
+
+## 25. Shared Boundary Handling
+
+Example:
+
+```text
+             -> lift A
+lower X -----|
+             -> lift B
+```
+
+If `lift A` is elidable but `lift B` is not:
+
+```text
+replace A with source component function
+retain lower X for B
+```
+
+Therefore do not assume lower/lift pairs are one-to-one.
+
+Use counts must be tracked explicitly.
+
+Only DCE removes the lower after all remaining uses disappear.
+
+## 26. Fixed-Point Behavior
+
+Boundary elision can expose additional boundary pairs.
+
+Example:
+
+```text
+F
+ ↓ lower
+ ↑ lift
+ G
+ ↓ lower
+ ↑ lift
+ H
+```
+
+First pass:
+
+```text
+F -> G eliminated
+```
+
+produces:
+
+```text
+F
+ ↓ lower
+ ↑ lift
+ H
+```
+
+which may expose another pair.
+
+Therefore include the pass in a cleanup fixed point:
+
+```text
+loop:
+    canonical-boundary-elision
+    alias-cleanup
+    DCE
+
+until unchanged
+```
+
+Use a defensive iteration limit.
+
+## 27. Analysis Command
+
+Expose analysis independently:
+
+```text
+component-opt canonical-boundaries app.wasm
+```
+
+Output:
+
+```text
+Boundary candidate CB0
+
+source:
+  component func F12
+  type: foo:bar/process
+
+lower:
+  L4
+
+core path:
+  CF17
+  -> alias CF21
+  -> instance export CF29
+
+lift:
+  L9
+
+result:
+  component func F31
+
+type equivalence:
+  PASS
+
+core path identity:
+  PASS
+
+canonical representation:
+  PASS
+
+resource safety:
+  PASS
+
+post-return:
+  PASS
+
+async:
+  PASS
+
+component domain:
+  PASS
+
+VERDICT:
+  ELIDABLE
+```
+
+Rejected example:
+
+```text
+VERDICT:
+  NOT ELIDABLE
+
+barriers:
+  - lift uses post-return CF44
+  - result transitively contains own<database.connection>
+```
+
+This command is important for development.
+
+## 28. Explain Mode
+
+Optimization:
+
+```text
+component-opt optimize app.wasm \
+    --canonical-elision \
+    --explain
+```
+
+Example:
+
+```text
+[canonical-elision]
+
+CB3:
+  replaced component func F38 with F12
+
+  removed boundary:
+    lower L6
+    lift L14
+
+  reason:
+    equivalent type
+    pure forwarding path
+    no resource semantics
+    no post-return
+    synchronous ABI
+
+  newly unreachable:
+    alias A9
+    core instance export CF31
+```
+
+For rejected candidates:
+
+```text
+CB4:
+  retained
+
+  barrier:
+    string encoding mismatch
+      lower: utf8
+      lift: utf16
+```
+
+## 29. Statistics
+
+Add:
+
+```text
+canonical candidates:       31
+elidable:                    18
+elided:                      18
+
+rejected:
+  post-return:                4
+  resource semantics:         3
+  async:                      2
+  adapter computation:        3
+  domain mismatch:            1
+
+canonical lowers removed:    15
+canonical lifts removed:     18
+
+core forwarding entities
+removed after DCE:           26
+```
+
+Performance stats should eventually include:
+
+```text
+estimated ABI crossings removed
+estimated memory copies removed
+```
+
+but only when estimates are defensible.
+
+## 30. Safety Classification
+
+Register the first implementation as:
+
+```text
+SAFE
+```
+
+only after differential testing closes.
+
+During development:
+
+```text
+EXPERIMENTAL
+```
+
+CLI:
+
+```text
+--experimental-canonical-elision
+```
+
+until promoted.
+
+## 31. Test Strategy
+
+Testing needs several layers.
+
+### Structural tests
+
+Verify candidate detection.
+
+### Proof tests
+
+Verify individual proof obligations.
+
+### Rewrite tests
+
+Verify correct reference replacement.
+
+### Validation tests
+
+Verify emitted components validate.
+
+### Runtime differential tests
+
+Verify behavior before and after optimization.
+
+## 32. Minimal Positive Fixtures
+
+Start with scalar-only functions.
+
+Example logical WIT:
+
+```wit
+add: func(a: u32, b: u32) -> u32;
+```
+
+Construct:
+
+```text
+component F
+ ↓ lower
+core alias
+ ↑ lift
+component G
+```
+
+Expected:
+
+```text
+G uses replaced with F
+lower/lift become dead
+```
+
+## 33. Negative Fixtures
+
+Create one fixture for every barrier.
+
+### Type mismatch
+
+```text
+u32 -> u32
+vs
+u64 -> u64
+```
+
+Must not elide.
+
+### Post-return
+
+Must not elide.
+
+### Resources
+
+```wit
+use: func(x: own<foo>);
+```
+
+Must not elide initially.
+
+### Async
+
+Must not elide.
+
+### Adapter body
+
+```text
+lower
+ -> executable core wrapper
+ -> lift
+```
+
+Must not elide.
+
+### Component-domain difference
+
+Must not elide.
+
+### Unsupported future canonical option
+
+Must not elide.
+
+## 34. Canonical Option Matrix
+
+Build tests covering:
+
+```text
+scalar / scalar
+string / string
+list / list
+record / record
+variant / variant
+option / option
+result / result
+tuple / tuple
+flags / flags
+enum / enum
+```
+
+with combinations of:
+
+```text
+utf8
+utf16
+latin1+utf16
+memory identity
+realloc identity
+```
+
+Positive cases should begin conservatively.
+
+## 35. Resource Test Corpus
+
+Even though Version 1 rejects resource cases, test them heavily.
+
+The analyzer must correctly identify:
+
+```text
+direct own<T>
+direct borrow<T>
+resource nested in record
+resource nested in option
+resource nested in result
+resource nested in variant
+resource nested in list
+```
+
+Example:
+
+```wit
+record x {
+    conn: option<borrow<connection>>,
+}
+```
+
+must trigger:
+
+```text
+BARRIER_RESOURCE
+```
+
+## 36. Differential Runtime Testing
+
+For every positive fixture:
+
+```text
+original component
+      |
+      v
+Wasmtime
+      |
+ result + trace A
+
+optimized component
+      |
+      v
+Wasmtime
+      |
+ result + trace B
+
+assert A == B
+```
+
+Trace observable imports.
+
+Example host instrumentation:
+
+```text
+clock calls
+filesystem calls
+logging
+host function calls
+resource creation/drop
+traps
+```
+
+Even when results match, side effects must also match.
+
+## 37. Property Testing
+
+Generate component functions containing resource-free synchronous
+types.
+
+Construct artificial:
+
+```text
+lower -> alias plumbing -> lift
+```
+
+Then verify:
+
+```text
+optimization always validates
+```
+
+and where executable:
+
+```text
+behavior(original) == behavior(optimized)
+```
+
+Use wasm-smith / component generators where practical.
+
+## 38. Idempotence
+
+Require:
+
+```text
+opt(opt(component)) == opt(component)
+```
+
+for canonical boundary elision after fixed-point convergence.
+
+At minimum emitted semantic IR should be identical.
+
+Prefer byte-identical deterministic output.
+
+## 39. Debug Verification
+
+Development build:
+
+```text
+run pass
+   |
+   v
+IR verify
+   |
+   v
+encode
+   |
+   v
+wasmparser validate
+```
+
+`wasmparser` exposes Component Model canonical sections and
+validation support suitable for this validation loop.
+
+Support:
+
+```text
+--verify-each
+```
+
+## 40. Implementation Milestones
+
+### CBE-0 — Canonical IR
+
+Implement:
+
+```text
+CanonicalLower
+CanonicalLift
+NormalizedCanonicalOptions
+canonical operation indexing
+```
+
+Gate:
+
+All existing component corpus roundtrips.
+
+### CBE-1 — Canonical Graph
+
+Implement backward traversal:
+
+```text
+lift
+ ->
+core aliases
+ ->
+instance export/import plumbing
+ ->
+lower
+```
+
+No optimization.
+
+Deliver:
+
+```text
+component-opt canonical-boundaries
+```
+
+Gate:
+
+Candidate graph matches hand-inspected fixtures.
+
+### CBE-2 — Proof Framework
+
+Implement:
+
+```text
+BoundaryCandidate
+BoundaryElisionProof
+ElisionBarrier
+ElisionVerdict
+```
+
+No mutation.
+
+Gate:
+
+Every fixture reports the expected verdict and barrier.
+
+### CBE-3 — Scalar Identity Elision
+
+Support only resource-free scalar signatures:
+
+```text
+bool
+u8/u16/u32/u64
+s8/s16/s32/s64
+f32/f64
+char
+```
+
+No strings.
+
+No lists.
+
+No memory.
+
+No realloc.
+
+No post-return.
+
+No async.
+
+This is the safest first real transformation.
+
+Gate:
+
+```text
+100% differential test pass
+100% validation pass
+```
+
+### CBE-4 — Composite Flattened Values
+
+Add:
+
+```text
+record
+tuple
+flags
+enum
+variant
+option
+result
+```
+
+only where canonical lowering remains register-only under the
+canonical ABI.
+
+Gate independently.
+
+### CBE-5 — Memory-Based Values
+
+Add:
+
+```text
+string
+list
+large composites
+```
+
+Introduce full canonical-requirements analysis.
+
+Do not merely compare options syntactically.
+
+Gate with allocation/memory tracing.
+
+### CBE-6 — Cross-Instance Analysis
+
+Investigate whether some same-component-domain instance boundaries
+can safely disappear.
+
+Do not implement until Component Model reentrancy and instance
+semantics are represented explicitly.
+
+### CBE-7 — Resource-Aware Elision
+
+Separate research and implementation arc.
+
+Required first:
+
+```text
+resource identity tracking
+own transfer analysis
+borrow lifetime analysis
+resource table effect analysis
+destructor effect analysis
+```
+
+Only then allow:
+
+```text
+own<T>
+borrow<T>
+```
+
+through the optimizer.
+
+### CBE-8 — Post-Return Elision
+
+Investigate whether removal of the entire canonical representation
+makes associated post-return behavior provably unnecessary.
+
+Requires proof that:
+
+```text
+allocation removed
+temporary representation removed
+destructor semantics preserved elsewhere
+```
+
+Do not combine this with CBE-5.
+
+### CBE-9 — Async
+
+Treat as a separate subsystem.
+
+Current async canonical ABI includes task lifecycle, callback
+behavior, streams/futures, borrowing rules, and concurrency
+semantics.
+
+No synchronous proof should silently generalize to async.
+
+## 41. Initial Rust Modules
+
+Recommended structure:
+
+```text
+src/
+├── analysis/
+│   ├── canonical_graph.rs
+│   ├── canonical_requirements.rs
+│   ├── component_domain.rs
+│   └── resource_flow.rs
+│
+├── canonical/
+│   ├── options.rs
+│   ├── candidate.rs
+│   ├── proof.rs
+│   └── barriers.rs
+│
+├── passes/
+│   └── canonical_boundary_elision.rs
+│
+└── cli/
+    └── canonical_boundaries.rs
+```
+
+## 42. Primary APIs
+
+Candidate detection:
+
+```rust
+pub fn find_boundary_candidates(
+    component: &Component,
+    analyses: &AnalysisContext,
+) -> Result<Vec<BoundaryCandidate>>;
+```
+
+Proof:
+
+```rust
+pub fn prove_elidable(
+    candidate: &BoundaryCandidate,
+    component: &Component,
+    analyses: &AnalysisContext,
+) -> Result<BoundaryElisionProof>;
+```
+
+Rewrite:
+
+```rust
+pub fn elide_boundary(
+    proof: &BoundaryElisionProof,
+    component: &mut Component,
+) -> Result<RewriteResult>;
+```
+
+Require:
+
+```rust
+assert!(proof.verdict.is_elidable());
+```
+
+inside the rewrite API.
+
+Do not expose an unchecked rewrite through the public optimizer
+interface.
+
+## 43. Barrier Enum
+
+Use explicit machine-readable barriers.
+
+```rust
+pub enum ElisionBarrier {
+    TypeMismatch,
+
+    CoreComputation,
+
+    ResourceSemantics,
+
+    PostReturn,
+
+    Async,
+
+    Callback,
+
+    ComponentDomainMismatch,
+
+    ReentrancyRisk,
+
+    CanonicalMemoryMismatch,
+
+    ReallocMismatch,
+
+    StringEncodingMismatch,
+
+    StartEffect,
+
+    UnsupportedFeature,
+
+    UnknownSemantics,
+}
+```
+
+These should appear in:
+
+```text
+CLI output
+JSON output
+tests
+statistics
+telemetry
+```
+
+## 44. JSON Analysis Output
+
+Support:
+
+```text
+component-opt canonical-boundaries app.wasm \
+    --format json
+```
+
+Example:
+
+```json
+{
+  "candidate": "CB14",
+  "source": "F12",
+  "result": "F38",
+  "lower": "L6",
+  "lift": "L14",
+  "verdict": "elidable",
+  "proof": {
+    "type_equivalence": true,
+    "core_path_identity": true,
+    "resource_free": true,
+    "post_return_free": true,
+    "synchronous": true,
+    "same_component_domain": true
+  }
+}
+```
+
+This gives future tooling and Metabolix a stable analysis surface.
+
+## 45. Do Not Couple Analysis to Rewrite
+
+A major design rule:
+
+```text
+candidate detection
+proof
+rewrite
+```
+
+must remain separate.
+
+That permits:
+
+```text
+analysis-only mode
+optimizer diagnostics
+regression testing
+future cost-model decisions
+Metabolix integration
+manual inspection
+```
+
+The proof system should be useful even when optimization is
+disabled.
+
+## 46. Do Not Equate Core Signatures With Component Semantics
+
+This is a critical rule.
+
+Two component functions may lower to identical core signatures
+while having different semantic types.
+
+Example:
+
+```text
+s32
+u32
+```
+
+may both use:
+
+```text
+i32
+```
+
+at the core level.
+
+That does not mean their component types are interchangeable.
+
+Optimization must be anchored in:
+
+```text
+component semantic type
+```
+
+not:
+
+```text
+derived core signature
+```
+
+## 47. Do Not Equate Matching Options With Identity
+
+Likewise:
+
+```text
+same type
+same memory
+same realloc
+same encoding
+```
+
+does not automatically prove elision.
+
+Component-domain semantics, resource handling, reentrancy, and
+intervening computation still matter.
+
+The proof must remain conjunctive:
+
+```text
+type proof
+AND
+ABI proof
+AND
+path proof
+AND
+lifecycle proof
+AND
+domain proof
+```
+
+## 48. Optimization Pipeline Position
+
+Recommended placement:
+
+```text
+parse
+ ↓
+normalize aliases
+ ↓
+build analyses
+ ↓
+canonical boundary elision
+ ↓
+alias cleanup
+ ↓
+DCE
+ ↓
+unused import elimination
+ ↓
+type cleanup
+ ↓
+canonical boundary elision again
+ ↓
+fixed point
+ ↓
+core module optimization
+ ↓
+verify
+ ↓
+emit
+```
+
+Running canonical elision before DCE is important because
+eliminating the boundary may make substantial adapter infrastructure
+unreachable.
+
+Running it again after cleanup catches newly exposed pairs.
+
+## 49. Expected Long-Term Evolution
+
+The initial rule handles:
+
+```text
+lift(lower(F))
+    ->
+F
+```
+
+The mature optimizer can generalize this into canonical boundary
+algebra.
+
+Possible future transforms:
+
+```text
+lift(lower(F)) -> F
+
+lower(lift(CF)) -> CF
+
+lift(A(lower(F))) -> A'(F)
+
+lower(A(lift(CF))) -> A''(CF)
+
+duplicate canonical adapters -> shared adapter
+
+adjacent canonical representations -> fused representation
+```
+
+Eventually `component-opt` can reason about canonical transitions
+similarly to how an SSA optimizer reasons about casts and
+conversions.
+
+The first identity-elision rule establishes the infrastructure for
+all of this.
+
+## 50. End-State Model
+
+Conceptually, canonical boundaries should become edges in the
+component optimizer's semantic graph:
+
+```text
+Component Value Space
+       |
+       | canonical transform
+       v
+Core ABI Value Space
+       |
+       | canonical transform
+       v
+Component Value Space
+```
+
+`component-opt` asks whether composition of those transforms is:
+
+```text
+identity
+```
+
+If so:
+
+```text
+T⁻¹(T(x)) = x
+```
+
+and the boundary disappears.
+
+But the optimizer must establish that this is an identity over the
+**full Component Model semantics**, not merely over raw bits.
+
+That means considering:
+
+```text
+types
+memory
+allocation
+strings
+resources
+lifetimes
+post-return
+instances
+reentrancy
+async
+observable adapter behavior
+```
+
+The implementation strategy should therefore be:
+
+> Start with the smallest domain in which identity is easy to prove,
+> establish the proof/rewrite infrastructure, and expand the supported
+> semantic domain one category at a time.
+
+The first useful production target is deliberately narrow:
+
+```text
+synchronous
+resource-free
+scalar or register-only values
+same component semantic domain
+pure structural forwarding path
+no post-return
+no executable adapter
+```
+
+Once that works, `component-opt` has demonstrated its core thesis:
+it can remove Component Model overhead that a core-WebAssembly
+optimizer cannot even see.

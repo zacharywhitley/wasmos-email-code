@@ -116,7 +116,20 @@ corpus has same-scope Instance-type dups.
 Wiring `wasmos-component-opt optimize --level 2 --core-opt`
 into the cognition build pipeline so shipped artifacts land
 pre-optimized. Not wasmos work — belongs in cognition's
-`Makefile` or dist-build script.
+`Makefile` or dist-build script. Landed 2026-09-12 in
+`cognition/scripts/compose.sh` +
+`cognition/scripts/lib/component-opt.sh` (post-compose shrink
+pass, opts in `--core-opt` when Binaryen's `wasm-opt` is on
+PATH).
+
+## Canonical Boundary Elision
+
+A new pass — `lift(lower(F)) => F` — with its own proof
+system, milestone plan, and CLI surface. Own design doc at
+`docs/canonical-boundary-elision.md`. Not started; the ten
+milestones there land the pass one semantic-domain category
+at a time (scalar-only first; strings/lists/resources/async
+each gated behind their own proofs).
 
 ## Upstream
 
