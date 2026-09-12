@@ -255,9 +255,11 @@ fn classify_instance_inner_coverage(
     for d in decls {
         if let D::Type { inner, .. } = d {
             match inner.as_deref() {
-                Some(I::Func(_)) | Some(I::Defined(_)) | Some(I::Resource(_)) => {
-                    decomposed += 1
-                }
+                Some(I::Func(_))
+                | Some(I::Defined(_))
+                | Some(I::Resource(_))
+                | Some(I::Instance(_))
+                | Some(I::Component(_)) => decomposed += 1,
                 Some(I::RecursiveOpaque) => opaque += 1,
                 None => unset += 1,
             }
@@ -277,9 +279,11 @@ fn classify_component_inner_coverage(
     for d in decls {
         if let D::Type { inner, .. } = d {
             match inner.as_deref() {
-                Some(I::Func(_)) | Some(I::Defined(_)) | Some(I::Resource(_)) => {
-                    decomposed += 1
-                }
+                Some(I::Func(_))
+                | Some(I::Defined(_))
+                | Some(I::Resource(_))
+                | Some(I::Instance(_))
+                | Some(I::Component(_)) => decomposed += 1,
                 Some(I::RecursiveOpaque) => opaque += 1,
                 None => unset += 1,
             }

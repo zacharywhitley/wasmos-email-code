@@ -369,6 +369,13 @@ fn verify_inner_component_type(
             Ok(())
         }
         I::Defined(dt) => verify_defined_refs(c, dt, parent),
+        // Nested Instance/Component inner types recurse into
+        // their own decl streams. Outer-arena refs inside those
+        // bodies still route through `verify_component_val_type_ref`
+        // which only checks `Ref(..)` variants — sibling
+        // `LocalRef` refs are body-local and skip the outer check.
+        I::Instance(it) => verify_instance_decls_inner(c, parent, &it.decls),
+        I::Component(ct) => verify_component_decls_inner(c, parent, &ct.decls),
     }
 }
 

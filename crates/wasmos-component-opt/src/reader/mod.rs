@@ -1384,10 +1384,217 @@ fn try_decompose_inner_component_type(
                 None => crate::ir::InnerComponentType::RecursiveOpaque,
             }
         }
-        WpComponentType::Instance(_) | WpComponentType::Component(_) => {
-            crate::ir::InnerComponentType::RecursiveOpaque
+        WpComponentType::Instance(wp_decls) => {
+            match build_nested_instance_type_from_wp_decls(wp_decls, _ctx) {
+                Some(it) => crate::ir::InnerComponentType::Instance(Box::new(it)),
+                None => crate::ir::InnerComponentType::RecursiveOpaque,
+            }
+        }
+        WpComponentType::Component(wp_decls) => {
+            match build_nested_component_type_from_wp_decls(wp_decls, _ctx) {
+                Some(ct) => crate::ir::InnerComponentType::Component(Box::new(ct)),
+                None => crate::ir::InnerComponentType::RecursiveOpaque,
+            }
         }
     })))
+}
+
+/// Inspection-only builder for a nested Instance type appearing
+/// inside a Type decl of an enclosing InstanceType /
+/// NestedComponentType body. Produces structural decls (with
+/// per-decl `raw` and top-level `body` empty — the enclosing
+/// decl's `raw` bytes remain the emission source) and a
+/// recursively-computed `has_outer_alias_refs`. Returns `None`
+/// if any nested decl can't be classified (defensive; today the
+/// walker handles all cases so `None` is unreachable, but a
+/// future extension may need the fallback).
+fn build_nested_instance_type_from_wp_decls(
+    wp_decls: &[WpInstanceTypeDeclaration<'_>],
+    ctx: &ImportContext,
+) -> Option<crate::ir::InstanceType> {
+    let local_map = build_instance_local_type_map(wp_decls, ctx);
+    let mut decls: Vec<InstanceDecl> = Vec::with_capacity(wp_decls.len());
+    let mut exports: Vec<InstanceExportDecl> = Vec::new();
+    for d in wp_decls.iter() {
+        match d {
+            WpInstanceTypeDeclaration::CoreType(inner_ct) => {
+                decls.push(InstanceDecl::CoreType {
+                    body_hash: hash_core_type(inner_ct),
+                    raw: Vec::new(),
+                });
+            }
+            WpInstanceTypeDeclaration::Type(inner_ty) => {
+                let is_resource =
+                    matches!(inner_ty, WpComponentType::Resource { .. });
+                let inner = try_decompose_inner_component_type(inner_ty, ctx, &local_map)
+                    .ok()
+                    .flatten();
+                decls.push(InstanceDecl::Type {
+                    body_hash: hash_component_type(inner_ty),
+                    is_resource,
+                    raw: Vec::new(),
+                    inner,
+                });
+            }
+            WpInstanceTypeDeclaration::Alias(a) => match a {
+                wasmparser::ComponentAlias::Outer { kind, count, index } => {
+                    let ir_kind = match kind {
+                        WpComponentOuterAliasKind::CoreModule => OuterAliasKind::CoreModule,
+                        WpComponentOuterAliasKind::CoreType => OuterAliasKind::CoreType,
+                        WpComponentOuterAliasKind::Type => OuterAliasKind::Type,
+                        WpComponentOuterAliasKind::Component => OuterAliasKind::Component,
+                    };
+                    decls.push(InstanceDecl::OuterAlias {
+                        kind: ir_kind,
+                        count: *count,
+                        index: *index,
+                    });
+                }
+                wasmparser::ComponentAlias::InstanceExport {
+                    kind,
+                    instance_index,
+                    name,
+                } => decls.push(InstanceDecl::InstanceExportAlias {
+                    kind: translate_component_extern_kind(*kind),
+                    instance_index: *instance_index,
+                    name: name.to_string(),
+                }),
+                wasmparser::ComponentAlias::CoreInstanceExport { .. } => {
+                    decls.push(InstanceDecl::CoreType {
+                        body_hash: 0,
+                        raw: Vec::new(),
+                    });
+                }
+            },
+            WpInstanceTypeDeclaration::Export { name, ty } => {
+                let ir_kind = type_ref_kind(ty);
+                let local_target = type_ref_local_index(ty);
+                let type_bounds_sub_resource = type_ref_is_sub_resource(ty);
+                exports.push(InstanceExportDecl {
+                    name: name.name.to_string(),
+                    kind: ir_kind,
+                });
+                decls.push(InstanceDecl::Export {
+                    name: name.name.to_string(),
+                    kind: ir_kind,
+                    local_target,
+                    type_bounds_sub_resource,
+                });
+            }
+        }
+    }
+    let has_outer_alias_refs = wp_decls.iter().any(instance_decl_has_outer_alias);
+    Some(crate::ir::InstanceType {
+        decls,
+        exports,
+        body: Vec::new(),
+        has_outer_alias_refs,
+    })
+}
+
+/// Symmetric inspection-only builder for a nested Component
+/// type. See `build_nested_instance_type_from_wp_decls` for
+/// contract; adds Import decl coverage.
+fn build_nested_component_type_from_wp_decls(
+    wp_decls: &[wasmparser::ComponentTypeDeclaration<'_>],
+    ctx: &ImportContext,
+) -> Option<crate::ir::NestedComponentType> {
+    use crate::ir::ComponentTypeDecl as CTD;
+    let local_map = build_component_local_type_map(wp_decls, ctx);
+    let mut decls: Vec<CTD> = Vec::with_capacity(wp_decls.len());
+    let mut exports: Vec<InstanceExportDecl> = Vec::new();
+    let mut imports_flat: Vec<crate::ir::NestedComponentImportDecl> = Vec::new();
+    for d in wp_decls.iter() {
+        match d {
+            wasmparser::ComponentTypeDeclaration::CoreType(inner_ct) => {
+                decls.push(CTD::CoreType {
+                    body_hash: hash_core_type(inner_ct),
+                    raw: Vec::new(),
+                });
+            }
+            wasmparser::ComponentTypeDeclaration::Type(inner_ty) => {
+                let is_resource =
+                    matches!(inner_ty, WpComponentType::Resource { .. });
+                let inner = try_decompose_inner_component_type(inner_ty, ctx, &local_map)
+                    .ok()
+                    .flatten();
+                decls.push(CTD::Type {
+                    body_hash: hash_component_type(inner_ty),
+                    is_resource,
+                    raw: Vec::new(),
+                    inner,
+                });
+            }
+            wasmparser::ComponentTypeDeclaration::Alias(a) => match a {
+                wasmparser::ComponentAlias::Outer { kind, count, index } => {
+                    let ir_kind = match kind {
+                        WpComponentOuterAliasKind::CoreModule => OuterAliasKind::CoreModule,
+                        WpComponentOuterAliasKind::CoreType => OuterAliasKind::CoreType,
+                        WpComponentOuterAliasKind::Type => OuterAliasKind::Type,
+                        WpComponentOuterAliasKind::Component => OuterAliasKind::Component,
+                    };
+                    decls.push(CTD::OuterAlias {
+                        kind: ir_kind,
+                        count: *count,
+                        index: *index,
+                    });
+                }
+                wasmparser::ComponentAlias::InstanceExport {
+                    kind,
+                    instance_index,
+                    name,
+                } => decls.push(CTD::InstanceExportAlias {
+                    kind: translate_component_extern_kind(*kind),
+                    instance_index: *instance_index,
+                    name: name.to_string(),
+                }),
+                wasmparser::ComponentAlias::CoreInstanceExport { .. } => {
+                    decls.push(CTD::CoreType {
+                        body_hash: 0,
+                        raw: Vec::new(),
+                    });
+                }
+            },
+            wasmparser::ComponentTypeDeclaration::Import(imp) => {
+                let ir_kind = type_ref_kind(&imp.ty);
+                let local_target = type_ref_local_index(&imp.ty);
+                let type_bounds_sub_resource = type_ref_is_sub_resource(&imp.ty);
+                imports_flat.push(crate::ir::NestedComponentImportDecl {
+                    name: imp.name.name.to_string(),
+                    kind: ir_kind,
+                });
+                decls.push(CTD::Import {
+                    name: imp.name.name.to_string(),
+                    kind: ir_kind,
+                    local_target,
+                    type_bounds_sub_resource,
+                });
+            }
+            wasmparser::ComponentTypeDeclaration::Export { name, ty } => {
+                let ir_kind = type_ref_kind(ty);
+                let local_target = type_ref_local_index(ty);
+                let type_bounds_sub_resource = type_ref_is_sub_resource(ty);
+                exports.push(InstanceExportDecl {
+                    name: name.name.to_string(),
+                    kind: ir_kind,
+                });
+                decls.push(CTD::Export {
+                    name: name.name.to_string(),
+                    kind: ir_kind,
+                    local_target,
+                    type_bounds_sub_resource,
+                });
+            }
+        }
+    }
+    let has_outer_alias_refs = wp_decls.iter().any(component_decl_has_outer_alias);
+    Some(crate::ir::NestedComponentType {
+        imports: imports_flat,
+        exports,
+        decls,
+        body: Vec::new(),
+        has_outer_alias_refs,
+    })
 }
 
 fn val_type_has_typed_ref(t: &WpComponentValType) -> bool {

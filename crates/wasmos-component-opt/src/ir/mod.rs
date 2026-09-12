@@ -519,10 +519,17 @@ pub enum InnerComponentType {
     Defined(Box<DefinedType>),
     /// Nested resource declaration.
     Resource(ResourceType),
-    /// A nested `Instance` or `Component` type — recursion the
-    /// reader hasn't fully modeled yet. Callers that see this
-    /// variant should route through the enclosing decl's `raw`
-    /// bytes.
+    /// Nested instance type — its own body decls, exports, and
+    /// outer-alias flag. Inspection substrate: nested decls'
+    /// `body` bytes and per-decl `raw` are left empty; the
+    /// enclosing decl's `raw` remains the emission source.
+    Instance(Box<InstanceType>),
+    /// Nested component type — mirrors `Instance` above. Same
+    /// inspection-only semantics.
+    Component(Box<NestedComponentType>),
+    /// The reader couldn't fully materialize this inner type —
+    /// callers should route emission through the enclosing
+    /// decl's `raw` bytes.
     RecursiveOpaque,
 }
 

@@ -488,6 +488,80 @@ fn instance_type_decls_populate_inner_component_type() {
 }
 
 #[test]
+fn instance_type_decls_populate_nested_instance_inner() {
+    // Nested Instance/Component sub-variant slice: a Type decl
+    // inside an outer InstanceType body containing another
+    // instance-type body should now materialize as
+    // `InnerComponentType::Instance(...)` with structural
+    // sub-decls, rather than collapsing to `RecursiveOpaque`.
+    use wasm_encoder::{
+        InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType,
+    };
+    use wasmos_component_opt::ir::{
+        ComponentType, InnerComponentType, InstanceDecl,
+    };
+
+    let mut c = ComponentBuilder::default();
+    let mut outer_it = EncInstanceType::new();
+    // Inside the outer instance-type body, declare a nested
+    // instance type that exports a function returning u32.
+    let mut inner_it = EncInstanceType::new();
+    {
+        let np: [(&str, ComponentValType); 0] = [];
+        let mut fn_enc = inner_it.ty().function();
+        fn_enc.params(np).result(Some(ComponentValType::Primitive(
+            EncPrimitiveValType::U32,
+        )));
+    }
+    outer_it.ty().instance(&inner_it);
+    let _ = c.type_instance(None, &outer_it);
+    let bytes = c.finish();
+    validate_binary(&bytes).expect("input validates");
+
+    let ir = parse(&bytes).expect("parse");
+    let (_, ir_it) = ir
+        .component_types
+        .iter()
+        .find_map(|(id, ty)| match ty {
+            ComponentType::Instance(it) => Some((id, it)),
+            _ => None,
+        })
+        .expect("expected outer instance type");
+    let nested_type_decl = ir_it
+        .decls
+        .iter()
+        .find(|d| matches!(d, InstanceDecl::Type { .. }))
+        .expect("expected nested Type sub-decl");
+    match nested_type_decl {
+        InstanceDecl::Type { inner, .. } => match inner.as_deref() {
+            Some(InnerComponentType::Instance(nested)) => {
+                // Nested body should carry the Func decl.
+                assert!(
+                    nested
+                        .decls
+                        .iter()
+                        .any(|d| matches!(d, InstanceDecl::Type { .. })),
+                    "nested body missing Func Type sub-decl"
+                );
+                // Inspection-only: nested body bytes are empty.
+                assert!(nested.body.is_empty(), "nested body should be inspection-only");
+            }
+            other => panic!(
+                "expected InnerComponentType::Instance for nested instance-type; \
+                 got {other:?}"
+            ),
+        },
+        _ => unreachable!(),
+    }
+
+    // Full roundtrip through the outer decl's `raw` bytes still
+    // works — the enclosing InstanceType writer emits from `raw`
+    // for non-{Func,Defined,Resource} inners.
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("re-emitted component must validate");
+}
+
+#[test]
 fn instance_type_decls_capture_raw_bytes() {
     // Groundwork for the deferred body-decomposition item: the
     // reader now stashes each InstanceDecl::{CoreType,Type} decl's

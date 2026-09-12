@@ -176,6 +176,26 @@ for synthetic IR mutations; see the comment near
 `ir_verify_catches_stale_inner_component_type_ref` in
 `tests/roundtrip.rs`.
 
+**Nested Instance / Component sub-variants landed.**
+`InnerComponentType` gained two more variants:
+`Instance(Box<InstanceType>)` and
+`Component(Box<NestedComponentType>)`. When a Type decl inside
+an outer InstanceType / NestedComponentType body contains a
+`type $x = (instance …)` or `type $x = (component …)`, the
+reader now recursively materializes the nested body via
+`build_nested_instance_type_from_wp_decls` /
+`build_nested_component_type_from_wp_decls` — full decl
+stream, exports, imports (Component only), and
+`has_outer_alias_refs` — instead of collapsing to
+`RecursiveOpaque`. The nested body is inspection substrate:
+per-decl `raw` and top-level `body` are left empty; the
+enclosing decl's `raw` remains the emission source through
+the writer's existing `_ => {}` fall-through. Verify recurses
+into the nested decl stream. Fingerprints tag Instance/Component
+inner decls with `decls={N}:oar={0,1}:{body_hash}` plus (for
+Component) `imports={M}` so nested-shape differences don't
+collide with body_hash-only opaque tiers.
+
 **`LocalRef` `ComponentValType` variant landed.**
 `ComponentValType` grew a third variant, `LocalRef(u32)`, that
 represents "refer to sibling decl at position N of this body's
@@ -235,12 +255,6 @@ inner ComponentType case, not just the outer wrapper.
 **What's still not built** (updated 2026-09-12 after
 multi-slice landing):
 
-- Nested Instance / Component recursive sub-variants. Today
-  `InnerComponentType` has no `Instance` or `Component`
-  variants — nested Instance-types-inside-a-Type-decl land
-  as `RecursiveOpaque`. Adding these variants means
-  materializing the nested body with its own local-type-
-  map, symmetric to what the outer walk does.
 - Multi-scope outer aliases (`count > 1`). Requires a
   scope stack that tracks each enclosing binary type space.
 - Async-decorated Funcs. Blocked on async ABI representation

@@ -199,6 +199,21 @@ fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl
                     Some(crate::ir::InnerComponentType::Resource(_)) => {
                         out.push_str(&format!("type:resource:{body_hash:x}"));
                     }
+                    Some(crate::ir::InnerComponentType::Instance(it)) => {
+                        out.push_str(&format!(
+                            "type:instance:decls={}:oar={}:{body_hash:x}",
+                            it.decls.len(),
+                            it.has_outer_alias_refs as u8,
+                        ));
+                    }
+                    Some(crate::ir::InnerComponentType::Component(ct)) => {
+                        out.push_str(&format!(
+                            "type:component:decls={}:imports={}:oar={}:{body_hash:x}",
+                            ct.decls.len(),
+                            ct.imports.len(),
+                            ct.has_outer_alias_refs as u8,
+                        ));
+                    }
                     Some(crate::ir::InnerComponentType::RecursiveOpaque)
                     | None => {
                         out.push_str(&format!("type:{body_hash:x}"));

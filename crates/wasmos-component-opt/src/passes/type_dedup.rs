@@ -438,6 +438,27 @@ fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl
                         // equal resource decls don't collide.
                         out.push_str(&format!("type:resource:{body_hash:x}"));
                     }
+                    Some(crate::ir::InnerComponentType::Instance(it)) => {
+                        // Nested Instance body — tag with decl
+                        // count + outer-alias flag + body_hash
+                        // fallback. Full recursive fingerprint is
+                        // a future refinement; today's shape
+                        // matches the RecursiveOpaque tier plus
+                        // extra structural signals.
+                        out.push_str(&format!(
+                            "type:instance:decls={}:oar={}:{body_hash:x}",
+                            it.decls.len(),
+                            it.has_outer_alias_refs as u8,
+                        ));
+                    }
+                    Some(crate::ir::InnerComponentType::Component(ct)) => {
+                        out.push_str(&format!(
+                            "type:component:decls={}:imports={}:oar={}:{body_hash:x}",
+                            ct.decls.len(),
+                            ct.imports.len(),
+                            ct.has_outer_alias_refs as u8,
+                        ));
+                    }
                     Some(crate::ir::InnerComponentType::RecursiveOpaque)
                     | None => {
                         out.push_str(&format!("type:{body_hash:x}"));
