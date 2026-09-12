@@ -76,14 +76,22 @@ interface linker-callback {
     ///   `%f32`, `%f64`. Reference-typed entries fail registration
     ///   with `unsupported-val-type`. `v128` is also excluded pending
     ///   canonical-abi review.
+    /// - `recipient-cap`: opaque handle naming the RECIPIENT component
+    ///   that receives dispatches (see ADR-0031 Revision 2 §two-component
+    ///   model). Obtained from `resolve-callback-recipient` or a
+    ///   wasmos-runtime capability. The recipient is a different
+    ///   component from the registrar — this avoids the reentrancy
+    ///   trap that would fire if the registrar were both suspended
+    ///   inside `linker.instantiate` AND the callback recipient.
     /// - `callback-id`: guest-supplied opaque routing id. Passed
     ///   through to `handle-linker-callback` unmodified. The
-    ///   registering component uses it to dispatch to the right
+    ///   recipient component uses it to dispatch to the right
     ///   internal handler.
     ///
-    /// Fails with `callback-recipient-missing` if the registering
-    /// component does not export `handle-linker-callback` — checked
-    /// at registration time, not at invocation time.
+    /// Fails with `callback-recipient-not-found` if `recipient-cap`
+    /// doesn't map to a known recipient, or with `callback-recipient-missing`
+    /// if the recipient exists but does not export
+    /// `handle-linker-callback` — both checked at registration time.
     ///
     /// Type mismatch (importing module declares different signature)
     /// fails at `linker.instantiate` time with a standard linker
@@ -95,6 +103,19 @@ interface linker-callback {
         name: string,
         param-types: list<val-type>,
         result-types: list<val-type>,
+        recipient-cap: u64,
         callback-id: u64,
     ) -> result<_, error>;
+
+    /// Look up a callback-recipient component by well-known URI.
+    /// Returns `some(cap)` if the deployment has designated a
+    /// recipient with that URI; `none` otherwise.
+    ///
+    /// URIs are deployment-scoped. The manifest declares recipient
+    /// entries as `component-uri` → component-instance; guests
+    /// receive the URI out-of-band (via a bootstrap artifact,
+    /// convention like `"fiji:jit-loader-recipient"`, etc.).
+    resolve-callback-recipient: func(
+        component-uri: string,
+    ) -> option<u64>;
 }

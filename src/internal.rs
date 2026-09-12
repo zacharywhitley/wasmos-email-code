@@ -963,6 +963,20 @@ pub struct HostState {
     /// interface pre-dates ADR-0026 and speaks per-workload cap
     /// admission, not authority-resolved grant introspection.
     pub instance_grants: Vec<grants_introspect::GuestGrant>,
+
+    /// ADR-0031 §Recipient identity. Registry mapping opaque `u64`
+    /// recipient-caps to the component instance that receives
+    /// linker-callback dispatches. Populated by the embedder via
+    /// [`Self::with_callback_recipient`]. Empty by default; guests
+    /// calling `resolve-callback-recipient` on an unconfigured
+    /// deployment see `None`.
+    pub callback_recipients: std::collections::HashMap<u64, wasmtime::component::Instance>,
+    /// ADR-0031 companion URI→cap lookup table backing the
+    /// `resolve-callback-recipient` interface.
+    pub callback_recipient_uris: std::collections::HashMap<String, u64>,
+    /// ADR-0031 next-cap allocator. Monotonic. 0 is reserved as
+    /// "no recipient"; first allocated cap is 1.
+    pub next_callback_recipient_cap: u64,
 }
 
 impl HostState {
@@ -1012,7 +1026,44 @@ impl HostState {
             // default; the F.6c native-lane wiring populates via
             // `HostState::with_instance_grants` at instantiate.
             instance_grants: Vec::new(),
+            // ADR-0031 §Recipient identity. Empty registry until the
+            // embedder wires recipients via
+            // [`Self::with_callback_recipient`]. See
+            // `docs/adr/ADR-0031-linker-host-callback.md`.
+            callback_recipients: std::collections::HashMap::new(),
+            callback_recipient_uris: std::collections::HashMap::new(),
+            next_callback_recipient_cap: 0,
         }
+    }
+
+    /// Register a callback recipient under `uri`. Returns the cap
+    /// allocated to it (for the embedder's own record-keeping; guests
+    /// look it up via `resolve-callback-recipient`).
+    ///
+    /// If the URI is already registered, this UPDATES the mapping to
+    /// point at the new instance and returns the existing cap. That
+    /// lets embedders replace a recipient (e.g. after a component
+    /// upgrade) without invalidating outstanding registrations.
+    ///
+    /// See ADR-0031 (`docs/adr/ADR-0031-linker-host-callback.md`).
+    #[must_use]
+    pub fn with_callback_recipient(
+        mut self,
+        uri: impl Into<String>,
+        instance: wasmtime::component::Instance,
+    ) -> Self {
+        let uri = uri.into();
+        let cap = if let Some(existing) = self.callback_recipient_uris.get(&uri) {
+            *existing
+        } else {
+            self.next_callback_recipient_cap =
+                self.next_callback_recipient_cap.wrapping_add(1);
+            let new_cap = self.next_callback_recipient_cap;
+            self.callback_recipient_uris.insert(uri.clone(), new_cap);
+            new_cap
+        };
+        self.callback_recipients.insert(cap, instance);
+        self
     }
 
     /// Capture the audit tenant this `HostState` was booted against.

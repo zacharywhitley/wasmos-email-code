@@ -1,6 +1,7 @@
 # ADR 0031 — Linker host-callback primitive for `host:wasmtime`
 
-- **Status:** Proposed
+- **Status:** Proposed (Revision 2 — 2026-09-12: two-component model
+  after reentrancy analysis)
 - **Date:** 2026-09-12
 - **Supersedes:** —
 - **Superseded by:** —
@@ -72,6 +73,93 @@ language-runtime-general. Endive/JVM (which consumes
 `adapter-wasm-cm` rather than a native adapter per ADR-0004) hits
 the same wall for the same reason.
 
+## Revision 2 — reentrancy resolution: two-component model
+
+Prototype implementation surfaced a design flaw in Revision 1's
+"caller's own component receives the callback" shape.
+
+### The flaw
+
+The concrete execution flow for Fiji's use case (and every use case
+this ADR serves):
+
+1. Component X calls `linker.instantiate(inner_module)` on a linker
+   with a `define-func-with-callback` registration
+2. Inside `instantiate`, the nested wasm module invokes the
+   registered import
+3. The wasmtime linker closure fires; needs to dispatch to a
+   component's `handle-linker-callback` export
+4. **X is currently on the stack** — suspended inside step 1
+
+Wasmtime traps reentrant calls into the same component instance.
+If the recipient IS X, dispatch fails with a reentrancy trap.
+Revision 1 didn't spot this because the WIT shape looked correct
+in isolation.
+
+### Resolution
+
+**The callback recipient is a DIFFERENT component from the
+registrar.** Split responsibilities:
+
+- **Component X (registrar)**: instantiates the substrate,
+  registers the callback, drives the workload. Calls
+  `linker.instantiate` and is suspended inside it when the
+  callback fires.
+- **Component Y (recipient)**: exports `handle-linker-callback`.
+  Not on any wasmtime stack when the callback fires. Free to
+  invoke `host:wasmtime` operations arbitrarily — including
+  `module-compile`, `linker.instantiate` on its OWN linker, etc.
+
+X and Y are wired at deployment time. See §Recipient identity below.
+
+### Recipient identity
+
+The registrar names the recipient by a **recipient-cap** — an
+opaque `u64` handle wasmos assigns when the embedder designates a
+component as a callback recipient. Two ways this gets designated:
+
+1. **Manifest-declared**: the wasmos deployment manifest names
+   which component acts as the recipient. Wasmos assigns
+   recipient-cap at load-time; guests receive it via a
+   `wasmos:runtime` capability call
+   (`get-callback-recipient() -> option<u64>`).
+2. **Registrar declares by identity**: the registrar imports
+   `host:wasmtime/callback-recipient-registry` (new interface,
+   see WIT below) and calls
+   `resolve(component-uri: string) -> option<u64>` to look up
+   a recipient by well-known name. Fits ad-hoc deployments
+   where the recipient is discovered at runtime.
+
+Either path produces a `u64` handle the registrar passes into
+`define-func-with-callback`.
+
+### What this changes concretely
+
+- **WIT**: `define-func-with-callback` gains a
+  `recipient-cap: u64` parameter. If invalid, registration
+  fails with `error::callback-recipient-not-found`.
+- **Recipient identification**: new interface
+  `callback-recipient-registry` with `resolve` and
+  `list-recipients`.
+- **Deployment**: manifests can declare `callback-recipient`
+  entries naming component-role tuples that get resolved to
+  `u64` handles at load.
+- **Fiji integration**: fiji-jvm-cli-jit.component.wasm becomes
+  a composition of TWO components:
+  - `fiji-jit-registrar` — instantiates the substrate,
+    registers callback, is on-stack during `linker.instantiate`
+  - `fiji-jit-recipient` — exports `handle-linker-callback`,
+    does the compile+install work via `host:wasmtime`
+  Both together satisfy the fiji:jit-loader/host@0.1.0 contract
+  the substrate expects.
+
+### What this doesn't change
+
+- Security posture (still opt-in on both sides)
+- Execution semantics (still sync, still deadline-bounded, still
+  trap-propagating)
+- ABI (still numeric val-types only)
+
 ## Decision
 
 Add to `wit/linker.wit`:
@@ -98,13 +186,19 @@ variant callback-val {
 /// module with mismatched param or result types fails
 /// `linker.instantiate` with a linker error.
 ///
+/// `recipient-cap` identifies the RECIPIENT component that receives
+/// dispatches. MUST be a valid cap obtained from
+/// `callback-recipient-registry.resolve` or a wasmos-runtime
+/// capability call. The recipient is a different component from the
+/// registrar (see §Revision 2 reentrancy resolution).
+///
 /// `callback-id` is guest-supplied and opaque to the host. The
-/// registering component uses it to route dispatches to the right
+/// recipient component uses it to route dispatches to the right
 /// internal handler.
 ///
 /// Dispatch is **synchronous**: the wasm thread blocks until the
-/// component's callback returns. Callback execution consumes the
-/// caller's execution-deadline budget, not a separate quota.
+/// recipient's callback returns. Callback execution consumes the
+/// registrar's execution-deadline budget, not a separate quota.
 ///
 /// A callback that returns `err(<error>)` traps the calling wasm
 /// function; the guest sees a standard wasm trap.
@@ -114,8 +208,17 @@ define-func-with-callback: func(
     name: string,
     param-types: list<val-type>,
     result-types: list<val-type>,
+    recipient-cap: u64,
     callback-id: u64,
 ) -> result<_, error>;
+
+/// Look up a callback-recipient component by well-known URI.
+/// Returns the `recipient-cap` to pass to
+/// `define-func-with-callback`. Deployments configure the
+/// URI→component mapping via manifest.
+resolve-callback-recipient: func(
+    component-uri: string,
+) -> option<u64>;
 ```
 
 Add to a companion world file (`wit/callback-recipient.wit`):

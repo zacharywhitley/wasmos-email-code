@@ -262,25 +262,125 @@ impl w::linker::Host for HostState {}
 // reachable and that their bindgen picks up the new WIT. Follow-up
 // slice implements the real dispatch.
 impl w::linker_callback::Host for HostState {
+    /// ADR-0031 §Decision — register a linker host-callback import.
+    ///
+    /// This slice validates the registration path end-to-end:
+    ///
+    /// 1. Look up the recipient by cap (rejects invalid caps).
+    /// 2. Validate `param-types` + `result-types` are numeric-only.
+    /// 3. Build a `wasmtime::FuncType`.
+    /// 4. Register on the linker via `linker.func_new` with a closure
+    ///    that TRAPS with a descriptive error on invocation. The
+    ///    cross-store dispatch slice (nested-wasm → outer-store
+    ///    component-export via async yield) is a follow-up; the
+    ///    closure at this slice proves the linker-mechanic works and
+    ///    surfaces the correct recipient + callback-id at trap time
+    ///    for debugging.
+    ///
+    /// A wasm module importing the callback name that never invokes
+    /// it instantiates cleanly — proves the register-time type
+    /// admission succeeds.
     fn define_func_with_callback(
         &mut self,
-        _linker: Resource<HostLinker>,
-        _store: Resource<HostStore>,
-        _module: String,
-        _name: String,
-        _param_types: Vec<w::types::ValType>,
-        _result_types: Vec<w::types::ValType>,
-        _callback_id: u64,
+        linker: Resource<HostLinker>,
+        store: Resource<HostStore>,
+        module: String,
+        name: String,
+        param_types: Vec<w::types::ValType>,
+        result_types: Vec<w::types::ValType>,
+        recipient_cap: u64,
+        callback_id: u64,
     ) -> std::result::Result<(), Error> {
-        Err(Error {
-            message: "ADR-0031 linker-callback: dispatch impl not yet landed \
-                      (see host_wasmtime_component.rs TODO). WIT surface is \
-                      registerable but calls return this error until the \
-                      export-bridge slice completes."
-                .to_string(),
-            trap_code: None,
-            wasm_backtrace: None,
-        })
+        // Step 1 — recipient lookup.
+        if !self.callback_recipients.contains_key(&recipient_cap) {
+            return Err(Error {
+                message: format!(
+                    "ADR-0031 linker-callback: recipient-cap {recipient_cap} not found in \
+                     registry — embedder must call HostState::with_callback_recipient before \
+                     guest can register (module={module:?}, name={name:?})"
+                ),
+                trap_code: None,
+                wasm_backtrace: None,
+            });
+        }
+
+        // Step 2 — signature validation. Numeric val-types only at
+        // v0.11; reference types and v128 rejected per ADR-0031 §ABI.
+        fn numeric_only(vt: &w::types::ValType) -> Result<wasmtime::ValType, String> {
+            match vt {
+                w::types::ValType::I32 => Ok(wasmtime::ValType::I32),
+                w::types::ValType::I64 => Ok(wasmtime::ValType::I64),
+                w::types::ValType::F32 => Ok(wasmtime::ValType::F32),
+                w::types::ValType::F64 => Ok(wasmtime::ValType::F64),
+                other => Err(format!("{other:?} not permitted in callback ABI")),
+            }
+        }
+        let mut wt_params: Vec<wasmtime::ValType> = Vec::with_capacity(param_types.len());
+        for vt in &param_types {
+            wt_params.push(numeric_only(vt).map_err(|msg| Error {
+                message: format!(
+                    "ADR-0031 linker-callback: unsupported-val-type in param-types \
+                     (module={module:?}, name={name:?}): {msg}"
+                ),
+                trap_code: None,
+                wasm_backtrace: None,
+            })?);
+        }
+        let mut wt_results: Vec<wasmtime::ValType> = Vec::with_capacity(result_types.len());
+        for vt in &result_types {
+            wt_results.push(numeric_only(vt).map_err(|msg| Error {
+                message: format!(
+                    "ADR-0031 linker-callback: unsupported-val-type in result-types \
+                     (module={module:?}, name={name:?}): {msg}"
+                ),
+                trap_code: None,
+                wasm_backtrace: None,
+            })?);
+        }
+
+        // Step 3 — build wasmtime::FuncType.
+        let store_ref = self.stores.get_mut(&store).map_err(err)?;
+        let engine = store_ref.engine().clone();
+        let ft = wasmtime::FuncType::new(&engine, wt_params, wt_results);
+
+        // Step 4 — register on the linker.
+        //
+        // The closure closes over the module/name/recipient_cap/
+        // callback_id so trap messages identify which registration
+        // fired. Full cross-store dispatch is a follow-up slice; the
+        // trap here says exactly what's missing so integrations
+        // debugging the mechanic know where to look.
+        let mod_owned = module.clone();
+        let name_owned = name.clone();
+        let linker_ref = self.linker_table.get_mut(&linker).map_err(err)?;
+        linker_ref
+            .func_new(
+                &module,
+                &name,
+                ft,
+                move |_caller: wasmtime::Caller<'_, GuestStoreState>,
+                      _wt_args: &[wasmtime::Val],
+                      _wt_results: &mut [wasmtime::Val]|
+                      -> Result<(), wasmtime::Error> {
+                    Err(wasmtime::Error::msg(format!(
+                        "ADR-0031 linker-callback: cross-store dispatch to recipient \
+                         cap={recipient_cap} callback-id={callback_id} \
+                         (module={mod_owned:?} name={name_owned:?}) not yet plumbed. \
+                         Follow-up slice adds async yield through outer HostState store \
+                         to reach recipient's handle-linker-callback export. See \
+                         host_wasmtime_component.rs and ADR-0031 §Implementation."
+                    )))
+                },
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// ADR-0031 §Recipient identity — look up a cap by well-known URI.
+    /// Real: returns whatever the embedder registered via
+    /// `HostState::with_callback_recipient`.
+    fn resolve_callback_recipient(&mut self, component_uri: String) -> Option<u64> {
+        self.callback_recipient_uris.get(&component_uri).copied()
     }
 }
 
