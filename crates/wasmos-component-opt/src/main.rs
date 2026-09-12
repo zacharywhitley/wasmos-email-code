@@ -148,6 +148,13 @@ enum Command {
         #[arg(long)]
         no_validate: bool,
 
+        /// Disable recursion into nested-component subcomponents. By
+        /// default every NestedComponent's bytes flow through the same
+        /// strip + pipeline; turn off for tools that intentionally
+        /// hold the nested payloads opaque.
+        #[arg(long)]
+        no_recurse_nested: bool,
+
         /// Optional output path. Defaults to stdout.
         #[arg(short = 'o', long)]
         output: Option<PathBuf>,
@@ -364,6 +371,7 @@ fn main() -> Result<()> {
             verify_each,
             timings,
             no_validate,
+            no_recurse_nested,
             output,
         } => cmd_optimize(OptimizeArgs {
             input: input.clone(),
@@ -382,6 +390,7 @@ fn main() -> Result<()> {
             verify_each,
             timings,
             no_validate,
+            no_recurse_nested,
             output,
         }),
         Command::Passes => cmd_passes(),
@@ -864,6 +873,7 @@ fn format_survey_text(report: &wasmos_component_opt::CorpusReport) -> String {
     out
 }
 
+#[derive(Clone)]
 struct OptimizeArgs {
     input: PathBuf,
     level: OptLevel,
@@ -882,6 +892,84 @@ struct OptimizeArgs {
     timings: bool,
     no_validate: bool,
     output: Option<PathBuf>,
+    no_recurse_nested: bool,
+}
+
+/// Sub-optimization helper: recursively optimize a nested-component's
+/// bytes using the same config as the outer run. Avoids the file-I/O
+/// path — takes bytes in, returns bytes out.
+fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
+    use wasmos_component_opt::core_opt::{CoreOptConfig, CoreOptimizer, ExternalCoreOptimizer};
+    use wasmos_component_opt::passes::{RetainExports, StripCustom, StripCustomConfig};
+    use std::collections::HashSet;
+
+    let mut component = parse(bytes)?;
+
+    let strip_cfg = StripCustomConfig {
+        strip_names: args.strip_names,
+        strip_producers: args.strip_producers,
+        strip_debug: args.strip_debug,
+        strip_all_custom: args.strip_custom,
+    };
+    let has_strip = args.strip_names
+        || args.strip_producers
+        || args.strip_debug
+        || args.strip_custom;
+
+    let mut pipeline: Pipeline = if let Some(names) = &args.passes {
+        let mut p = Pipeline::new();
+        for name in names {
+            let pass = make_pass(name)
+                .with_context(|| format!("unknown pass name {name:?}"))?;
+            p.add_boxed(pass);
+        }
+        p
+    } else {
+        let mut p = Pipeline::new();
+        if !args.retain_export.is_empty() {
+            let keep: HashSet<String> = args.retain_export.iter().cloned().collect();
+            p.add(RetainExports { keep });
+        }
+        if has_strip {
+            p.add(StripCustom(strip_cfg));
+        }
+        for boxed in pipeline_boxes_for_level(args.level) {
+            p.add_boxed(boxed);
+        }
+        p
+    };
+    let mut ctx = PassContext::new().with_explain(false);
+    pipeline.run_fixed_point(&mut component, &mut ctx, 16)?;
+
+    if !args.no_recurse_nested {
+        for (_id, nested) in component.nested_components.iter_mut() {
+            match optimize_bytes(&nested.bytes, args) {
+                Ok(opt) => {
+                    nested.bytes = opt;
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    if args.core_opt {
+        let cfg = CoreOptConfig {
+            level: parse_core_opt_level(args.core_opt_level.as_deref())?,
+            extra_args: Vec::new(),
+        };
+        let optimizer = ExternalCoreOptimizer {
+            program: args.core_opt_cmd.clone(),
+            ..ExternalCoreOptimizer::wasm_opt()
+        };
+        wasmos_component_opt::core_opt::optimize_all_modules(
+            &mut component,
+            &optimizer as &dyn CoreOptimizer,
+            &cfg,
+        )?;
+    }
+
+    let out = encode(&component)?;
+    Ok(out)
 }
 
 fn cmd_optimize(args: OptimizeArgs) -> Result<()> {
@@ -969,6 +1057,40 @@ fn cmd_optimize(args: OptimizeArgs) -> Result<()> {
     } else {
         None
     };
+
+    // Recurse into nested-component subcomponents and run the same
+    // strip + pipeline over each. Where the real per-artifact size
+    // wins live for WIT-generated composed components — the outer
+    // shell is thin plumbing; the bulk is inside. Failures on any
+    // one nested component fall back to keeping its original bytes.
+    if !args.no_recurse_nested {
+        for (_id, nested) in component.nested_components.iter_mut() {
+            let before = nested.bytes.len();
+            let mut sub_args = args.clone();
+            sub_args.no_recurse_nested = false;
+            sub_args.stats = false;
+            sub_args.timings = false;
+            sub_args.no_validate = true; // outer validates the whole
+            match optimize_bytes(&nested.bytes, &sub_args) {
+                Ok(optimized) => {
+                    if args.explain && optimized.len() != before {
+                        eprintln!(
+                            "[nested] {} → {} bytes ({:+})",
+                            before,
+                            optimized.len(),
+                            optimized.len() as i64 - before as i64
+                        );
+                    }
+                    nested.bytes = optimized;
+                }
+                Err(e) => {
+                    if args.explain {
+                        eprintln!("[nested] skipped: {e}");
+                    }
+                }
+            }
+        }
+    }
 
     if args.verify_each {
         verify_ir(&component).context("IR verification failed after running the pipeline")?;

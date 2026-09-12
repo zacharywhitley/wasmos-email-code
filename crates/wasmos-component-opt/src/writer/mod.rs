@@ -359,11 +359,12 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 (enc_kind, index)
             }
         };
-        // Ascribed types dropped on today's writer path — the WIT
-        // world's own type inference re-derives them from the exported
-        // item. Structural round-trip of the ascription needs a
-        // typed IR entity to land, tracked as follow-on.
-        b.export(export.name.as_str(), kind, idx, None);
+        let ascribed = export
+            .ascribed_type
+            .as_ref()
+            .map(|t| translate_type_ref(t, &component_type_idx))
+            .transpose()?;
+        b.export(export.name.as_str(), kind, idx, ascribed);
     }
 
     Ok(b.finish())
@@ -634,7 +635,12 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                         (translate_component_extern_kind_top(irk), index)
                     }
                 };
-                b.export(export.name.as_str(), kind, idx, None);
+                let ascribed = export
+                    .ascribed_type
+                    .as_ref()
+                    .map(|t| translate_type_ref(t, &component_type_idx))
+                    .transpose()?;
+                b.export(export.name.as_str(), kind, idx, ascribed);
             }
             SectionItem::CustomSection(idx) => {
                 let Some(cs) = c.custom_sections.get(idx as usize) else { continue };

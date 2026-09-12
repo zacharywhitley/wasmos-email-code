@@ -406,11 +406,14 @@ fn translate_root_payload(
             for entry in rdr {
                 let e = entry.context("failed to decode component export entry")?;
                 let kind = translate_component_external_kind(e.kind);
-                // Ascribed types round-trip verbatim today. The
-                // writer preserves them only for the Func case
-                // where we have an IR type ID to translate; other
-                // ascriptions are dropped (the exported item's own
-                // type still applies).
+                // Optional ascribed type — round-tripped through
+                // the IR when it targets a component-type slot the
+                // reader can resolve; skipped verbatim otherwise
+                // (a follow-on lands full structural coverage).
+                let ascribed_type = match &e.ty {
+                    Some(ty_ref) => translate_component_type_ref(ty_ref, ctx).ok(),
+                    None => None,
+                };
                 let target = match kind {
                     ComponentExternKind::Func => {
                         let id = *ctx.component_funcs.get(e.index as usize).with_context(
@@ -442,7 +445,7 @@ fn translate_root_payload(
                     name: e.name.name.to_string(),
                     kind,
                     target,
-                    ascribed_type: None,
+                    ascribed_type,
                 });
                 c.section_order.push(SectionItem::Export(export_id));
             }

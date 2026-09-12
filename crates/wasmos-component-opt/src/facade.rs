@@ -42,6 +42,15 @@ pub struct Optimizer {
     validate_output: bool,
     max_iterations: usize,
     explain: bool,
+    /// Whether to recurse into nested-component subcomponents and run
+    /// the same pipeline over each. Where the real per-artifact size
+    /// wins live for WIT-generated composed components (the outer
+    /// shell is thin plumbing; the bulk is inside). Default: on for
+    /// levels ≥ O1.
+    recurse_nested: bool,
+    /// Depth limit for nested recursion. Defends against pathological
+    /// inputs; typical WIT worlds nest 2-4 levels deep.
+    max_nested_depth: usize,
 }
 
 impl Optimizer {
@@ -77,7 +86,23 @@ impl Optimizer {
             validate_output: true,
             max_iterations: 16,
             explain: false,
+            recurse_nested: true,
+            max_nested_depth: 6,
         }
+    }
+
+    /// Enable/disable recursion into nested-component subcomponents.
+    /// Default: on. Turn off for tools that intentionally hold the
+    /// nested payloads opaque.
+    pub fn recurse_nested(mut self, yes: bool) -> Self {
+        self.recurse_nested = yes;
+        self
+    }
+
+    /// Depth limit for nested-component recursion. Default: 6.
+    pub fn max_nested_depth(mut self, depth: usize) -> Self {
+        self.max_nested_depth = depth;
+        self
     }
 
     pub fn level(mut self, level: OptLevel) -> Self {
@@ -174,6 +199,14 @@ impl Optimizer {
     /// Same as `optimize`, but also returns the pass log for programmatic
     /// consumption (§29).
     pub fn optimize_with_stats(&self, input: &[u8]) -> Result<(Vec<u8>, RunStats)> {
+        self.optimize_with_stats_at_depth(input, 0)
+    }
+
+    fn optimize_with_stats_at_depth(
+        &self,
+        input: &[u8],
+        depth: usize,
+    ) -> Result<(Vec<u8>, RunStats)> {
         let mut component = parse(input)?;
         if self.verify_each {
             crate::verify::verify_ir(&component)
@@ -183,6 +216,29 @@ impl Optimizer {
         let mut pipeline = self.build_pipeline();
         let mut ctx = PassContext::new().with_explain(self.explain);
         let iterations = pipeline.run_fixed_point(&mut component, &mut ctx, self.max_iterations)?;
+
+        // Recurse into nested-component subcomponents and run the
+        // same pipeline over each. This is where the real per-
+        // artifact size wins live for WIT-generated composed
+        // components — the outer shell is thin plumbing; the bulk
+        // is inside. Guarded by `recurse_nested` + `max_nested_depth`.
+        if self.recurse_nested && depth < self.max_nested_depth {
+            for (_id, nested) in component.nested_components.iter_mut() {
+                match self.optimize_with_stats_at_depth(&nested.bytes, depth + 1) {
+                    Ok((optimized, _sub_stats)) => {
+                        nested.bytes = optimized;
+                    }
+                    Err(_e) => {
+                        // Silently keep the original bytes; the
+                        // outer validate step catches invalid
+                        // subcomponents anyway. Reader coverage gaps
+                        // for constructs deep in WIT worlds
+                        // (ResourceDrop canonicals, etc) surface
+                        // here as no-op recursion.
+                    }
+                }
+            }
+        }
 
         let core_opt_stats = if let Some(opt) = self.core_optimizer.as_deref() {
             Some(crate::core_opt::optimize_all_modules(
@@ -200,7 +256,9 @@ impl Optimizer {
         }
 
         let out = encode(&component)?;
-        if self.validate_output {
+        // Only validate at the outermost level; nested
+        // subcomponents are validated transitively.
+        if self.validate_output && depth == 0 {
             validate_binary(&out)?;
         }
 
