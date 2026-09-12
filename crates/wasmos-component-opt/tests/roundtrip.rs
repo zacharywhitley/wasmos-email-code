@@ -306,12 +306,21 @@ fn instance_type_decls_populate_inner_component_type() {
     match type_decl {
         InstanceDecl::Type { inner, .. } => {
             let inner = inner.as_ref().expect("inner populated");
-            // Func inner types stay opaque until the inner-ctx
-            // substrate lands — verify the marker fires.
+            // Pure-primitive Func now decomposes structurally.
             match inner.as_ref() {
-                InnerComponentType::RecursiveOpaque => {}
+                InnerComponentType::Func(ft) => {
+                    // params: (); result: u32
+                    assert!(ft.params.is_empty(), "expected () params; got {:?}", ft.params);
+                    use wasmos_component_opt::ir::PrimitiveValType;
+                    match ft.result.as_ref() {
+                        Some(wasmos_component_opt::ir::ComponentValType::Primitive(
+                            PrimitiveValType::U32,
+                        )) => {}
+                        other => panic!("expected u32 result; got {other:?}"),
+                    }
+                }
                 other => panic!(
-                    "expected RecursiveOpaque for inner Func today; got {other:?}"
+                    "expected structural Func inner for pure-primitive sig; got {other:?}"
                 ),
             }
         }

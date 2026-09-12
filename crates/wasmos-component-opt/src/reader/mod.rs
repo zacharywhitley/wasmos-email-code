@@ -1227,7 +1227,7 @@ fn component_decl_has_outer_alias(d: &wasmparser::ComponentTypeDeclaration<'_>) 
 /// can flip to structural emit here too.
 fn try_decompose_inner_component_type(
     ty: &WpComponentType<'_>,
-    _ctx: &ImportContext,
+    ctx: &ImportContext,
 ) -> Result<Option<Box<crate::ir::InnerComponentType>>> {
     Ok(Some(Box::new(match ty {
         WpComponentType::Resource { rep, dtor } => {
@@ -1240,20 +1240,110 @@ fn try_decompose_inner_component_type(
                 dtor: *dtor,
             })
         }
-        WpComponentType::Func(_)
-        | WpComponentType::Defined(_) => {
-            // Func params/result val-types and Defined-type
-            // inner refs are into the enclosing body's LOCAL
-            // type space. The reader's `translate_component_
-            // val_type_ctx` resolves against the OUTER's ctx,
-            // which is wrong here. Leave these as opaque markers
-            // until the substrate for inner-ctx lands.
-            crate::ir::InnerComponentType::RecursiveOpaque
+        WpComponentType::Func(ft) => {
+            // Only decompose structurally when every param /
+            // result is a primitive — no typed refs into the
+            // enclosing body's LOCAL type space, which the
+            // reader doesn't yet track. Async-decorated funcs
+            // stay opaque too (the flag participates in
+            // canonical-ABI semantics that the inner IR doesn't
+            // model yet).
+            if ft.async_ || func_type_has_typed_refs(ft) {
+                crate::ir::InnerComponentType::RecursiveOpaque
+            } else {
+                let params: Vec<ComponentFuncParam> = ft
+                    .params
+                    .iter()
+                    .map(|(name, wp_ty)| ComponentFuncParam {
+                        name: (*name).to_string(),
+                        ty: translate_primitive_val_type(wp_ty),
+                    })
+                    .collect();
+                let result = ft.result.as_ref().map(translate_primitive_val_type);
+                crate::ir::InnerComponentType::Func(ComponentFuncType {
+                    params,
+                    result,
+                })
+            }
+        }
+        WpComponentType::Defined(d) => {
+            // Same rule: only decompose when the inner defined
+            // type is pure-primitive (no `Type(idx)` refs, no
+            // Own/Borrow which reference outer-scope resources
+            // in ways we'd resolve wrong without inner-ctx).
+            if defined_type_has_typed_refs(d) {
+                crate::ir::InnerComponentType::RecursiveOpaque
+            } else {
+                // Safe: no typed refs, so `translate_defined_type`
+                // never consults `ctx.component_types` — only the
+                // pure-primitive arms run.
+                let dt = translate_defined_type(d, ctx)?;
+                crate::ir::InnerComponentType::Defined(Box::new(dt))
+            }
         }
         WpComponentType::Instance(_) | WpComponentType::Component(_) => {
             crate::ir::InnerComponentType::RecursiveOpaque
         }
     })))
+}
+
+fn val_type_has_typed_ref(t: &WpComponentValType) -> bool {
+    matches!(t, WpComponentValType::Type(_))
+}
+
+fn func_type_has_typed_refs(ft: &wasmparser::ComponentFuncType<'_>) -> bool {
+    ft.params.iter().any(|(_, t)| val_type_has_typed_ref(t))
+        || ft
+            .result
+            .as_ref()
+            .map(val_type_has_typed_ref)
+            .unwrap_or(false)
+}
+
+fn defined_type_has_typed_refs(d: &WpComponentDefinedType<'_>) -> bool {
+    use wasmparser::ComponentDefinedType as W;
+    match d {
+        W::Primitive(_) => false,
+        W::Flags(_) | W::Enum(_) => false,
+        W::Record(fields) => {
+            fields.iter().any(|(_, t)| val_type_has_typed_ref(t))
+        }
+        W::Variant(cases) => cases.iter().any(|c| {
+            c.ty.as_ref().map(val_type_has_typed_ref).unwrap_or(false)
+        }),
+        W::List(t)
+        | W::FixedLengthList(t, _)
+        | W::Option(t) => val_type_has_typed_ref(t),
+        W::Map(k, v) => val_type_has_typed_ref(k) || val_type_has_typed_ref(v),
+        W::Tuple(ts) => ts.iter().any(val_type_has_typed_ref),
+        W::Result { ok, err } => {
+            ok.as_ref().map(val_type_has_typed_ref).unwrap_or(false)
+                || err.as_ref().map(val_type_has_typed_ref).unwrap_or(false)
+        }
+        // Own/Borrow carry a raw type index into the enclosing
+        // body's LOCAL type space — count as a typed ref.
+        W::Own(_) | W::Borrow(_) => true,
+        // Stream/Future can carry inner val-types.
+        W::Stream(t) | W::Future(t) => {
+            t.as_ref().map(val_type_has_typed_ref).unwrap_or(false)
+        }
+    }
+}
+
+/// Fast-path val-type translator that assumes the input is
+/// primitive. Panics if the caller violates the assumption —
+/// it's only ever called from paths guarded by
+/// `val_type_has_typed_ref == false`.
+fn translate_primitive_val_type(t: &WpComponentValType) -> ComponentValType {
+    match t {
+        WpComponentValType::Primitive(p) => {
+            ComponentValType::Primitive(translate_primitive(*p))
+        }
+        WpComponentValType::Type(_) => unreachable!(
+            "translate_primitive_val_type invoked on a typed ref — \
+             callers must gate with val_type_has_typed_ref first",
+        ),
+    }
 }
 
 /// Recursively walk a `ComponentType` and report whether ANY
