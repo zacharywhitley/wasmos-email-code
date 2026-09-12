@@ -82,7 +82,7 @@ pub fn prove_elidable(candidate: &BoundaryCandidate, c: &Component) -> BoundaryE
         }
     };
     let async_safety = prove_async(&lower_opts, &lift_opts);
-    let post_return_safety = prove_no_post_return(&lift_opts);
+    let post_return_safety = prove_post_return_safety(&lift_opts, candidate, c);
     let (canonical_option_equivalence, resource_safety) =
         prove_options_and_resources(candidate, c, &lower_opts, &lift_opts);
 
@@ -265,12 +265,43 @@ fn val_types_equivalent(a: &ComponentValType, b: &ComponentValType, _c: &Compone
     }
 }
 
-/// §14. Post-return on the lift is a hard barrier at V1.
-fn prove_no_post_return(lift: &NormalizedCanonicalOptions) -> ProofResult {
-    if lift.post_return.is_some() {
-        ProofResult::Fail(ElisionBarrier::PostReturn)
-    } else {
+/// §14 + CBE-8 refinement. Post-return runs after lifted return
+/// values are consumed and canonically performs deallocation or
+/// destructor work on values the canonical ABI moved through
+/// linear memory. If the function type participates in no
+/// memory-based dimension of the canonical representation, there
+/// is nothing for post-return to deallocate — the callback
+/// wouldn't observe anything on either side of an elided
+/// boundary. In that case post-return elision is safe.
+///
+/// Concretely: if `CanonicalRequirements::requires_memory` is
+/// false, we pass this obligation even when a post-return
+/// callback is declared. Otherwise we bail with `PostReturn`,
+/// matching the design's V1 conservative rule for the memory
+/// case (design §14: "Do not try to prove it irrelevant
+/// initially. This restriction can eventually be weakened if
+/// analysis establishes that the associated return
+/// representation is never materialized …" — that's exactly
+/// the no-memory case).
+fn prove_post_return_safety(
+    lift: &NormalizedCanonicalOptions,
+    candidate: &BoundaryCandidate,
+    c: &Component,
+) -> ProofResult {
+    if lift.post_return.is_none() {
+        return ProofResult::Pass;
+    }
+    let Some(ty) = resolve_func_type(candidate.lift_owner, c) else {
+        return ProofResult::Fail(ElisionBarrier::PostReturn);
+    };
+    let req = compute_requirements(ty, c);
+    if !req.requires_memory {
+        // No canonical memory participates → post-return has
+        // nothing to deallocate → the callback is effectively
+        // dead alongside the elided representation. Safe.
         ProofResult::Pass
+    } else {
+        ProofResult::Fail(ElisionBarrier::PostReturn)
     }
 }
 

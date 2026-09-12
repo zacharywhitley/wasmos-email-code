@@ -366,3 +366,32 @@ pub fn pipeline_for(level: OptLevel) -> Pipeline {
     }
     p
 }
+
+/// The canonical-boundary-elision pipeline recommended by
+/// design §48: place elision BEFORE DCE so the elided
+/// boundary's supporting entities become unreachable and DCE
+/// can reclaim them, then run elision AGAIN after cleanup to
+/// catch chains exposed by the first pass (design §26 fixed-
+/// point behavior). Callers loop the returned pipeline through
+/// `Pipeline::run_fixed_point` to hit convergence.
+///
+/// Not wired into `pipeline_for(OptLevel::O2)` — the elision
+/// pass is `PassSafety::Experimental` per design §30 until
+/// differential runtime testing closes. Invoke explicitly.
+pub fn pipeline_for_canonical_elision(
+    milestone: canonical_boundary_elision::Milestone,
+) -> Pipeline {
+    let mut p = Pipeline::new();
+    // Round 1 — canonical-boundary-elision, then alias/DCE
+    // cleanup so downstream analyses see the trimmed graph.
+    p.add(canonical_boundary_elision::CanonicalBoundaryElision::new(milestone));
+    p.add(alias_cleanup::AliasCleanup);
+    p.add(dce::DeadEntityElimination);
+    p.add(unused_imports::UnusedImportElimination);
+    // Round 2 — a second elision pass catches chains that
+    // became visible after the first cleanup (design §26).
+    p.add(canonical_boundary_elision::CanonicalBoundaryElision::new(milestone));
+    p.add(alias_cleanup::AliasCleanup);
+    p.add(dce::DeadEntityElimination);
+    p
+}

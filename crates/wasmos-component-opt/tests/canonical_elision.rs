@@ -244,8 +244,13 @@ fn scalar_sandwich_with_post_return() -> Vec<u8> {
 }
 
 #[test]
-fn post_return_lift_rejected() {
-    let bytes = scalar_sandwich_with_post_return();
+fn post_return_lift_still_fires_with_memory() {
+    // CBE-8 loosening: post-return is safe when the type
+    // requires no canonical memory. But when the type IS
+    // memory-based, the callback has real destructor semantics
+    // and the barrier still fires. This fixture pairs
+    // `string` (memory-based) with a post-return callback.
+    let bytes = string_sandwich_with_post_return();
     let ir = parse(&bytes).expect("parse");
     let cands = find_boundary_candidates(&ir);
     assert_eq!(cands.len(), 1);
@@ -258,6 +263,128 @@ fn post_return_lift_rejected() {
             );
         }
         v => panic!("expected Rejected(...); got {:?}", v),
+    }
+}
+
+/// String-typed sandwich with an import source (so no
+/// reentrancy risk fires) and post-return declared on the
+/// outer lift. Under CBE-8 the memory-based type keeps
+/// post-return semantically live, so the barrier survives.
+fn string_sandwich_with_post_return() -> Vec<u8> {
+    let core_bytes = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        // src: () -> (i32, i32)  [ptr, len]
+        types.ty().function(
+            [],
+            [wasm_encoder::ValType::I32, wasm_encoder::ValType::I32],
+        );
+        // realloc: (i32, i32, i32, i32) -> i32
+        types.ty().function(
+            [
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+                wasm_encoder::ValType::I32,
+            ],
+            [wasm_encoder::ValType::I32],
+        );
+        // post-return: (i32, i32) -> ()  [ptr, len]
+        types.ty().function(
+            [wasm_encoder::ValType::I32, wasm_encoder::ValType::I32],
+            [],
+        );
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        funcs.function(1);
+        funcs.function(2);
+        m.section(&funcs);
+        let mut mems = wasm_encoder::MemorySection::new();
+        mems.memory(wasm_encoder::MemoryType {
+            minimum: 1,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+        m.section(&mems);
+        let mut exports = wasm_encoder::ExportSection::new();
+        exports.export("mem", ExportKind::Memory, 0);
+        exports.export("realloc", ExportKind::Func, 1);
+        exports.export("post", ExportKind::Func, 2);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        f.instructions().i32_const(0).i32_const(0).end();
+        code.function(&f);
+        let mut r = Function::new([]);
+        r.instructions().i32_const(0).end();
+        code.function(&r);
+        let mut p = Function::new([]);
+        p.instructions().end();
+        code.function(&p);
+        m.section(&code);
+        m.finish()
+    };
+    let mut c = ComponentBuilder::default();
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let np: [(&str, ComponentValType); 0] = [];
+    ty_enc.params(np).result(Some(ComponentValType::Primitive(
+        PrimitiveValType::String,
+    )));
+    let mod_idx = c.core_module_raw(None, &core_bytes);
+    let na: [(&str, ModuleArg); 0] = [];
+    let mi = c.core_instantiate(None, mod_idx, na);
+    let realloc_cf = c.core_alias_export(None, mi, "realloc", ExportKind::Func);
+    let post_cf = c.core_alias_export(None, mi, "post", ExportKind::Func);
+    let mem_alias = c.core_alias_export(None, mi, "mem", ExportKind::Memory);
+    // Import the source component func — no reentrancy risk.
+    let f0 = c.import("src", ComponentTypeRef::Func(ty_idx));
+    let base_opts = [
+        CanonicalOption::UTF8,
+        CanonicalOption::Memory(mem_alias),
+        CanonicalOption::Realloc(realloc_cf),
+    ];
+    let cf0 = c.lower_func(None, f0, base_opts.clone());
+    let items: [(&str, ExportKind, u32); 1] = [("run", ExportKind::Func, cf0)];
+    let bi = c.core_instantiate_exports(None, items);
+    let bundled = c.core_alias_export(None, bi, "run", ExportKind::Func);
+    // Outer lift declares post-return in addition to the base
+    // memory/realloc/encoding options.
+    let mut outer_opts: Vec<CanonicalOption> = base_opts.to_vec();
+    outer_opts.push(CanonicalOption::PostReturn(post_cf));
+    let f1 = c.lift_func(None, bundled, ty_idx, outer_opts);
+    c.export("run", ComponentExportKind::Func, f1, None);
+    c.finish()
+}
+
+#[test]
+fn cbe8_post_return_scalar_now_elides() {
+    // The old fixture (scalar signature with post-return) used
+    // to reject with `PostReturn`. Under CBE-8 the callback has
+    // nothing to deallocate — no memory participates — so
+    // post-return safety passes. The scalar sandwich still
+    // rejects for the OTHER reason (self-referential Lift source
+    // → `ReentrancyRisk`), but the PostReturn barrier must NOT
+    // appear.
+    let bytes = scalar_sandwich_with_post_return();
+    let ir = parse(&bytes).expect("parse");
+    let cands = find_boundary_candidates(&ir);
+    assert_eq!(cands.len(), 1);
+    let proof = prove_elidable(&cands[0], &ir);
+    match proof.verdict {
+        ElisionVerdict::Rejected(bs) => {
+            assert!(
+                !bs.contains(&ElisionBarrier::PostReturn),
+                "PostReturn barrier must NOT fire under CBE-8 for no-memory sig; got {bs:?}"
+            );
+            assert!(
+                bs.contains(&ElisionBarrier::ReentrancyRisk),
+                "expected ReentrancyRisk to remain the barrier; got {bs:?}"
+            );
+        }
+        v => panic!("expected Rejected(...); got {v:?}"),
     }
 }
 
@@ -615,6 +742,25 @@ fn cbe5_string_encoding_mismatch_still_rejects() {
 // ============================================================================
 
 #[test]
+fn cbe_fixed_point_pipeline_composes_with_dce() {
+    use wasmos_component_opt::passes::{Milestone, PassContext, Pipeline};
+    use wasmos_component_opt::{encode, pipeline_for_canonical_elision, validate_binary};
+
+    // The recommended §48 pipeline: elision → cleanup → DCE →
+    // elision → cleanup → DCE. Feed a real elidable sandwich
+    // through it and assert the output validates.
+    let bytes = import_lift_lower_sandwich();
+    let mut ir = parse(&bytes).expect("parse");
+    let mut pipeline: Pipeline = pipeline_for_canonical_elision(Milestone::Cbe3);
+    let mut ctx = PassContext::new();
+    let _ = pipeline
+        .run_fixed_point(&mut ir, &mut ctx, 8)
+        .expect("fixed-point run");
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("post-pipeline component must validate");
+}
+
+#[test]
 fn explain_mode_emits_per_candidate_rationale() {
     use wasmos_component_opt::passes::{
         CanonicalBoundaryElision, Pass, PassContext,
@@ -642,7 +788,7 @@ fn barrier_breakdown_captured_for_rejected_candidates() {
     use wasmos_component_opt::passes::{
         CanonicalBoundaryElision, Pass, PassContext,
     };
-    let bytes = scalar_sandwich_with_post_return();
+    let bytes = string_sandwich_with_post_return();
     let mut ir = parse(&bytes).expect("parse");
     let mut pass = CanonicalBoundaryElision::default();
     // Turn on explain so barriers land in notes.
@@ -665,6 +811,76 @@ fn barrier_breakdown_captured_for_rejected_candidates() {
         joined.contains("CB0: retained"),
         "per-candidate retained row missing: {joined}"
     );
+}
+
+// ============================================================================
+// CBE-6 — cross-instance-domain (positive coverage at IR level)
+// ============================================================================
+
+/// Alias-sourced sandwich — source is `ComponentFunc::Alias`.
+/// Reentrancy safety passes (source is not a Lift), but the
+/// current IR doesn't track the type an instance-export alias
+/// produces, so §12 type-equivalence can't be proved. Pins the
+/// current rejection at `UnknownSemantics`; graduating this to
+/// Elidable is exactly the CBE-6 substrate work.
+#[test]
+fn cbe6_alias_sourced_sandwich_pending_type_substrate() {
+    use wasmos_component_opt::ir::{
+        Alias, AliasId, CanonicalLift, CanonicalLower, Component,
+        ComponentExternKind, ComponentFunc, ComponentFuncParam, ComponentFuncType,
+        ComponentType, ComponentValType, CoreExportItem, CoreExternKind, CoreFunc,
+        CoreInstance, PrimitiveValType,
+    };
+
+    let mut c = Component::new();
+    let func_ty = c.component_types.push(ComponentType::Func(ComponentFuncType {
+        params: vec![ComponentFuncParam {
+            name: "x".into(),
+            ty: ComponentValType::Primitive(PrimitiveValType::U32),
+        }],
+        result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+    }));
+    let alias_id: AliasId = c.aliases.push(Alias::InstanceExport {
+        kind: ComponentExternKind::Func,
+        instance_index: 0,
+        name: "src".into(),
+    });
+    let f0 = c.component_funcs.push(ComponentFunc::Alias(alias_id));
+    let _cf_lower = c.core_funcs.push(CoreFunc::Lower(CanonicalLower {
+        func: f0,
+        options: vec![],
+    }));
+    let bundle = c.core_instances.push(CoreInstance::FromExports {
+        items: vec![CoreExportItem {
+            name: "run".into(),
+            kind: CoreExternKind::Func,
+            index: 0,
+        }],
+    });
+    let alias_bundled = c.aliases.push(Alias::CoreInstanceExport {
+        instance: bundle,
+        kind: CoreExternKind::Func,
+        name: "run".into(),
+    });
+    let bundled_cf = c.core_funcs.push(CoreFunc::Alias(alias_bundled));
+    let _f1 = c.component_funcs.push(ComponentFunc::Lift(CanonicalLift {
+        core_func: bundled_cf,
+        ty: func_ty,
+        options: vec![],
+    }));
+
+    let cands = find_boundary_candidates(&c);
+    assert_eq!(cands.len(), 1);
+    let proof = prove_elidable(&cands[0], &c);
+    match proof.verdict {
+        ElisionVerdict::Rejected(bs) => {
+            assert!(
+                bs.contains(&ElisionBarrier::UnknownSemantics),
+                "expected UnknownSemantics (alias-produced type unresolved); got {bs:?}"
+            );
+        }
+        v => panic!("expected Rejected(UnknownSemantics); got {v:?}"),
+    }
 }
 
 // ============================================================================
@@ -788,13 +1004,15 @@ fn cbe9_async_lift_rejected() {
     }
 }
 
-/// CBE-8 — post-return is already covered by
-/// `post_return_lift_rejected`. Keep a nominal pin here so grep
-/// finds the milestone by name.
+/// CBE-8 milestone pin — post-return with memory-based type is
+/// covered by `post_return_lift_still_fires_with_memory`.
+/// `cbe8_post_return_scalar_now_elides` covers the CBE-8
+/// loosening: no-memory type + post-return → PostReturn
+/// barrier drops. Keep this stub so grep finds the milestone
+/// name.
 #[test]
 fn cbe8_post_return_pin() {
-    // Explicit re-run so the milestone name shows up in test output.
-    let bytes = scalar_sandwich_with_post_return();
+    let bytes = string_sandwich_with_post_return();
     let ir = parse(&bytes).expect("parse");
     let cands = find_boundary_candidates(&ir);
     assert_eq!(cands.len(), 1);

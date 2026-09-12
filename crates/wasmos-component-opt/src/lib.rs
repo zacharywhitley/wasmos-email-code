@@ -26,7 +26,8 @@ pub use facade::{Optimizer, RunStats};
 pub use inspect::{UnitReport, inspect as inspect_bytes};
 pub use ir::Component;
 pub use passes::{
-    OptLevel, Pass, PassContext, PassInfo, Pipeline, make_pass, pipeline_for, registered_passes,
+    OptLevel, Pass, PassContext, PassInfo, Pipeline, make_pass,
+    pipeline_for, pipeline_for_canonical_elision, registered_passes,
 };
 pub use reader::parse;
 pub use survey::{CorpusReport, survey_dir};

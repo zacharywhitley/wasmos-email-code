@@ -1,9 +1,9 @@
 # Canonical Boundary Elision
 
-**Status:** CBE-0 through CBE-5 landed 2026-09-12. CBE-6 through
-CBE-9 remain R&D-gated per this doc's own milestone plan
-(negative-fixture coverage in place). §18 reentrancy safety
-hardened same day — the proof rejects self-referential sandwiches
+**Status:** CBE-0 through CBE-5 landed 2026-09-12. CBE-6/7/9
+remain R&D-gated per this doc's own milestone plan. CBE-8
+loosened same day (see below). §18 reentrancy safety hardened
+2026-09-12 — the proof rejects self-referential sandwiches
 (where the source func is itself a `Lift`) with
 `ElisionBarrier::ReentrancyRisk`, matching Wasmtime's runtime
 "cannot enter component instance" guard. §28 explain mode and
@@ -13,6 +13,40 @@ as `tests/canonical_elision_differential.rs` — the pass's
 output validates at bytes level; end-to-end Wasmtime execution
 is blocked on an upstream Wasmtime limitation (re-export of an
 imported function). See the test file for the recorded diagnostic.
+
+**Follow-up refinements (2026-09-12, second pass):**
+
+- **CBE-8 loosening.** `post-return`'s canonical role is to
+  deallocate the return-value representation after the caller
+  consumes it. When the function type participates in no
+  memory-based dimension (`CanonicalRequirements::requires_
+  memory == false`), post-return has nothing to deallocate and
+  the callback is dead alongside the elided representation.
+  `prove_post_return_safety` now accepts post-return in that
+  case; the `PostReturn` barrier survives for memory-based
+  signatures. Tests: `cbe8_post_return_scalar_now_elides` +
+  `post_return_lift_still_fires_with_memory`.
+
+- **CBE-6 alias-source substrate gap identified.** An alias-
+  sourced sandwich (source is `ComponentFunc::Alias`) passes
+  reentrancy safety by construction, but §12 type-equivalence
+  can't complete because the current IR doesn't track the
+  type an instance-export alias produces. The proof rejects
+  such candidates with `ElisionBarrier::UnknownSemantics`
+  today; graduating this to Elidable is exactly what the
+  design says CBE-6 needs — a `ComponentDomainId` (or
+  equivalent alias-type-tracking) substrate. Test pins the
+  current behavior: `cbe6_alias_sourced_sandwich_pending_
+  type_substrate`.
+
+- **§26 + §48 pipeline plumbing.** `pipeline_for_canonical_
+  elision(Milestone)` returns the design's recommended
+  sequence (elision → cleanup → DCE → elision → cleanup →
+  DCE) suitable for `Pipeline::run_fixed_point`. Not wired
+  into `pipeline_for(OptLevel::O2)` — the pass is still
+  `PassSafety::Experimental` per §30 until real runtime
+  differential coverage lands. Test:
+  `cbe_fixed_point_pipeline_composes_with_dce`.
 
 - CBE-0 (canonical IR shape + `NormalizedCanonicalOptions`) —
   `src/canonical/options.rs`.
