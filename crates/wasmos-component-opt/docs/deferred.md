@@ -85,6 +85,20 @@ falls back to whole-body reencoding. Test coverage:
 wipes `body` explicitly and asserts the structural path
 alone re-emits a valid component.
 
+**Outer-alias tracking landed 2026-09-12** as the next
+substrate slice on this axis. `InstanceType` and
+`NestedComponentType` gained a
+`has_outer_alias_refs: bool` field that the reader
+populates by recursively walking every wasmparser
+`ComponentType` / `InstanceTypeDeclaration` /
+`ComponentTypeDeclaration` variant looking for
+`Alias::Outer` decls. `type_dedup`'s opaque guard refined
+from "any Instance/Component type blocks dedup" to "only
+Instance/Component types whose body carries at least one
+outer alias block dedup". Real-world artifacts that use
+Instance types WITHOUT outer aliases (self-contained
+interfaces) can now participate in dedup.
+
 **What still blocks type-dedup / cross-nested promotion.**
 Even with structural per-decl emission the writer can't
 survive arena compaction on Instance/Component types

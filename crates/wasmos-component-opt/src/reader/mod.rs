@@ -451,10 +451,14 @@ fn translate_root_payload(
                                 }
                             }
                         }
+                        let has_outer_alias_refs = wp_decls
+                            .iter()
+                            .any(instance_decl_has_outer_alias);
                         ComponentType::Instance(InstanceType {
                             decls,
                             exports,
                             body: bytes[offset..end].to_vec(),
+                            has_outer_alias_refs,
                         })
                     }
                     // Full nested component-type entry: decompose the
@@ -573,11 +577,15 @@ fn translate_root_payload(
                                 }
                             }
                         }
+                        let has_outer_alias_refs = decls
+                            .iter()
+                            .any(component_decl_has_outer_alias);
                         ComponentType::Component(crate::ir::NestedComponentType {
                             imports: imports_flat,
                             exports: exports_flat,
                             decls: ir_decls,
                             body: bytes[offset..end].to_vec(),
+                            has_outer_alias_refs,
                         })
                     }
                     // Resource types: capture rep + dtor
@@ -1154,6 +1162,60 @@ fn type_ref_local_index(r: &WpComponentTypeRef) -> u32 {
 /// Import decls inside instance-type / component-type bodies.
 fn type_ref_is_sub_resource(r: &WpComponentTypeRef) -> bool {
     matches!(r, WpComponentTypeRef::Type(WpTypeBounds::SubResource))
+}
+
+/// Recursively walk an `InstanceTypeDeclaration` and report
+/// whether ANY nested `Alias::Outer` decl references an
+/// enclosing scope. Passes that compact the outer's type arena
+/// use this flag to decide whether it's safe to renumber
+/// indices under a given Instance/Component type body.
+fn instance_decl_has_outer_alias(d: &WpInstanceTypeDeclaration<'_>) -> bool {
+    match d {
+        WpInstanceTypeDeclaration::Alias(a) => {
+            matches!(a, wasmparser::ComponentAlias::Outer { .. })
+        }
+        WpInstanceTypeDeclaration::Type(inner) => {
+            component_type_has_outer_alias(inner)
+        }
+        // CoreType inner bodies use the core-type declaration
+        // stream which doesn't carry outer aliases directly (the
+        // component-model spec routes those through the
+        // component-level Alias decl). Treat as no-outer-alias.
+        WpInstanceTypeDeclaration::CoreType(_) => false,
+        WpInstanceTypeDeclaration::Export { .. } => false,
+    }
+}
+
+/// Recursively walk a `ComponentTypeDeclaration` (component-type
+/// body, which extends instance-type decls with `Import`).
+fn component_decl_has_outer_alias(d: &wasmparser::ComponentTypeDeclaration<'_>) -> bool {
+    match d {
+        wasmparser::ComponentTypeDeclaration::Alias(a) => {
+            matches!(a, wasmparser::ComponentAlias::Outer { .. })
+        }
+        wasmparser::ComponentTypeDeclaration::Type(inner) => {
+            component_type_has_outer_alias(inner)
+        }
+        wasmparser::ComponentTypeDeclaration::CoreType(_) => false,
+        wasmparser::ComponentTypeDeclaration::Import(_) => false,
+        wasmparser::ComponentTypeDeclaration::Export { .. } => false,
+    }
+}
+
+/// Recursively walk a `ComponentType` and report whether ANY
+/// `Alias::Outer` shows up inside its declaration streams.
+fn component_type_has_outer_alias(t: &WpComponentType<'_>) -> bool {
+    match t {
+        WpComponentType::Defined(_) => false,
+        WpComponentType::Func(_) => false,
+        WpComponentType::Resource { .. } => false,
+        WpComponentType::Instance(decls) => {
+            decls.iter().any(instance_decl_has_outer_alias)
+        }
+        WpComponentType::Component(decls) => {
+            decls.iter().any(component_decl_has_outer_alias)
+        }
+    }
 }
 
 /// Attempt to decompose a wasmparser `ComponentInstance` entry

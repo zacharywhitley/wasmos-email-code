@@ -406,6 +406,20 @@ pub struct InstanceType {
     /// wasmparser + `RoundtripReencoder` to re-emit — decls are
     /// for fingerprinting only, not emission.
     pub body: Vec<u8>,
+    /// True iff any `alias outer` decl exists inside this
+    /// instance-type body (including deep inside nested Type /
+    /// CoreType decls, walked recursively at reader time).
+    /// Set to `true` when the reader can't fully walk the body
+    /// (defensive fallback). Passes that compact the outer's
+    /// type arena must skip components whose Instance/Component
+    /// types report `true` — inner bytes carry outer-scope
+    /// indices that would shift under compaction.
+    #[serde(default = "default_true")]
+    pub has_outer_alias_refs: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// One `export` declaration inside an instance-type body.
@@ -537,6 +551,12 @@ pub struct NestedComponentType {
     /// Full encoded body bytes of the component-type entry —
     /// used by the writer for verbatim round-trip.
     pub body: Vec<u8>,
+    /// See `InstanceType::has_outer_alias_refs`. Same guarantee:
+    /// `true` iff any `alias outer` decl exists anywhere inside
+    /// this component-type body (walked recursively); `true` on
+    /// defensive fallback when the reader can't fully classify.
+    #[serde(default = "default_true")]
+    pub has_outer_alias_refs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

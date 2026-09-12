@@ -49,28 +49,33 @@ impl Pass for TypeDeduplication {
         // type is present. Their encoded body bytes reference other
         // component types by binary index; if we renumber the arena,
         // those inner references become stale and the writer emits
-        // an invalid component. Once the reader fully structurally
-        // models Instance/Defined/Component/Resource types, this
-        // guard can loosen to "skip only entries that carry inner
-        // refs".
-        // Structural Instance/Defined types still carry raw body
-        // bytes with binary refs to other component types embedded
-        // inside; arena compaction would shift indices under those
-        // refs. Resources are nominal — never merged either way.
-        // PassThrough (only Component-type entries today) and
-        // AliasSlot are also opacity-inducing, same reasoning.
-        let has_opaque = c.component_types.iter().any(|(_, t)| {
-            matches!(
-                t,
-                ComponentType::PassThrough(_)
-                    | ComponentType::AliasSlot(_)
-                    | ComponentType::ImportSlot(_)
-                    | ComponentType::ExportSlot(_)
-                    | ComponentType::Component(_)
-                    | ComponentType::Instance(_)
-                    | ComponentType::Defined(_)
-                    | ComponentType::Resource(_)
-            )
+        // an invalid component.
+        //
+        // Instance / Component types loosen this: the reader
+        // recursively walks their bodies and sets
+        // `has_outer_alias_refs = false` when NO nested
+        // `alias outer` decl exists anywhere inside. Bodies that
+        // pass that check reference only self-scope indices,
+        // which the writer's structural per-decl emit path (also
+        // landed via the `raw` byte capture) preserves under
+        // compaction. Bodies that flag `has_outer_alias_refs` stay
+        // opaque and block compaction the way they always have.
+        //
+        // Defined / Resource types stay opaque here too: Defined's
+        // inner refs into the outer type arena would shift under
+        // compaction (they're not walked by `remap_defined_refs`
+        // consistently across every variant yet); Resource types
+        // are nominal and never merged.
+        let has_opaque = c.component_types.iter().any(|(_, t)| match t {
+            ComponentType::PassThrough(_)
+            | ComponentType::AliasSlot(_)
+            | ComponentType::ImportSlot(_)
+            | ComponentType::ExportSlot(_)
+            | ComponentType::Defined(_)
+            | ComponentType::Resource(_) => true,
+            ComponentType::Instance(it) => it.has_outer_alias_refs,
+            ComponentType::Component(ct) => ct.has_outer_alias_refs,
+            ComponentType::Func(_) => false,
         });
         if has_opaque {
             let _ = ctx;

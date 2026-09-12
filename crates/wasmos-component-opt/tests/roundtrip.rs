@@ -253,6 +253,7 @@ fn instance_type_structural_writer_uses_decls_only() {
                 decls: it.decls.clone(),
                 exports: it.exports.clone(),
                 body: Vec::new(),
+                has_outer_alias_refs: it.has_outer_alias_refs,
             };
             *it = empty;
         }
