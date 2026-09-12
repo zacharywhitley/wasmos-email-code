@@ -13,11 +13,13 @@
 
 use anyhow::{Context, Result, bail};
 use wasmparser::{
-    CanonicalFunction, CanonicalOption as WpCanonicalOption, ComponentAlias, ComponentExternalKind,
+    CanonicalFunction, CanonicalOption as WpCanonicalOption, ComponentAlias,
+    ComponentDefinedType as WpComponentDefinedType, ComponentExternalKind,
     ComponentOuterAliasKind as WpComponentOuterAliasKind, ComponentType as WpComponentType,
     ComponentTypeRef as WpComponentTypeRef, ComponentValType as WpComponentValType, Encoding,
-    ExternalKind, Instance, InstantiationArgKind, Parser, Payload,
-    PrimitiveValType as WpPrimitiveValType, TypeBounds as WpTypeBounds,
+    ExternalKind, Instance, InstanceTypeDeclaration as WpInstanceTypeDeclaration,
+    InstantiationArgKind, Parser, Payload, PrimitiveValType as WpPrimitiveValType,
+    TypeBounds as WpTypeBounds, ValType as WpValType,
 };
 
 use crate::ir::{
@@ -25,8 +27,9 @@ use crate::ir::{
     ComponentExportTarget, ComponentExternKind, ComponentFunc, ComponentFuncId, ComponentFuncParam,
     ComponentFuncType, ComponentType, ComponentTypeId, ComponentTypeRef, ComponentValType,
     CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId, CoreInstantiateArg,
-    CoreModule, CoreModuleId, CoreTypeId, Export, ExportId, Import, OuterAliasKind,
-    PassThroughKind, PassThroughType, PrimitiveValType, SectionItem, TypeBounds,
+    CoreModule, CoreModuleId, CoreTypeId, CoreValType, DefinedShape, DefinedType, Export, ExportId,
+    Import, InstanceExportDecl, InstanceType, OuterAliasKind, PassThroughKind, PassThroughType,
+    PrimitiveValType, ResourceType, SectionItem, TypeBounds,
 };
 
 /// Root-level wasmparser index-space tracking for the component we're
@@ -309,27 +312,54 @@ fn translate_root_payload(
                             .transpose()?;
                         ComponentType::Func(ComponentFuncType { params, result })
                     }
-                    // Round-trip constructs the reader does not yet
-                    // structurally model. The IR just carries the
-                    // encoded entry bytes so the writer can splice
-                    // them back into the output type section
-                    // verbatim. See PassThroughType in `ir`.
-                    WpComponentType::Defined(_) => ComponentType::PassThrough(PassThroughType {
-                        kind: PassThroughKind::Defined,
-                        encoded: bytes[offset..end].to_vec(),
-                    }),
-                    WpComponentType::Instance(_) => ComponentType::PassThrough(PassThroughType {
-                        kind: PassThroughKind::Instance,
-                        encoded: bytes[offset..end].to_vec(),
-                    }),
+                    // Defined types: capture the top-level shape tag
+                    // structurally and keep the entry body bytes so
+                    // the writer round-trips through
+                    // `RoundtripReencoder::parse_component_defined_type`.
+                    // The inner value-type refs remain in body bytes;
+                    // walking each variant's payload into IR-level
+                    // ComponentValType refs is a future extension.
+                    WpComponentType::Defined(d) => ComponentType::Defined(Box::new(DefinedType {
+                        shape: defined_shape_of(d),
+                        body: bytes[offset..end].to_vec(),
+                    })),
+                    // Instance types: surface every `export`
+                    // declaration structurally (name + kind), keep
+                    // the entry body bytes for verbatim round-trip.
+                    // The writer feeds the body through
+                    // `RoundtripReencoder::component_instance_type`
+                    // and calls `type_instance`.
+                    WpComponentType::Instance(decls) => {
+                        let mut exports = Vec::new();
+                        for d in decls.iter() {
+                            if let WpInstanceTypeDeclaration::Export { name, ty } = d {
+                                exports.push(InstanceExportDecl {
+                                    name: name.name.to_string(),
+                                    kind: type_ref_kind(ty),
+                                });
+                            }
+                        }
+                        ComponentType::Instance(InstanceType {
+                            exports,
+                            body: bytes[offset..end].to_vec(),
+                        })
+                    }
+                    // Full nested component-type entries stay as
+                    // PassThrough: their body carries import decls
+                    // (which instance/type bodies do not have) and
+                    // an independent inner scope, so structural
+                    // decomposition is a separate follow-on.
                     WpComponentType::Component(_) => ComponentType::PassThrough(PassThroughType {
                         kind: PassThroughKind::Component,
                         encoded: bytes[offset..end].to_vec(),
                     }),
-                    WpComponentType::Resource { .. } => {
-                        ComponentType::PassThrough(PassThroughType {
-                            kind: PassThroughKind::Resource,
-                            encoded: bytes[offset..end].to_vec(),
+                    // Resource types: capture rep + dtor
+                    // structurally. Nominal identity is enforced by
+                    // `type-dedup` (never merges Resource entries).
+                    WpComponentType::Resource { rep, dtor } => {
+                        ComponentType::Resource(ResourceType {
+                            rep: translate_core_val_type(*rep)?,
+                            dtor: *dtor,
                         })
                     }
                 };
@@ -700,3 +730,64 @@ fn translate_component_type_ref(
 
 // Suppress unused warnings for types the reader tracks but doesn't yet fully wire.
 const _: fn(CoreTypeId) = |_| {};
+
+/// Map a wasmparser component-defined-type onto our stable shape enum.
+fn defined_shape_of(d: &WpComponentDefinedType<'_>) -> DefinedShape {
+    match d {
+        WpComponentDefinedType::Primitive(_) => DefinedShape::Primitive,
+        WpComponentDefinedType::Record(_) => DefinedShape::Record,
+        WpComponentDefinedType::Variant(_) => DefinedShape::Variant,
+        WpComponentDefinedType::List(_) => DefinedShape::List,
+        WpComponentDefinedType::Map(_, _) => DefinedShape::Map,
+        WpComponentDefinedType::FixedLengthList(_, _) => DefinedShape::FixedLengthList,
+        WpComponentDefinedType::Tuple(_) => DefinedShape::Tuple,
+        WpComponentDefinedType::Flags(_) => DefinedShape::Flags,
+        WpComponentDefinedType::Enum(_) => DefinedShape::Enum,
+        WpComponentDefinedType::Option(_) => DefinedShape::Option,
+        WpComponentDefinedType::Result { .. } => DefinedShape::Result,
+        WpComponentDefinedType::Own(_) => DefinedShape::Own,
+        WpComponentDefinedType::Borrow(_) => DefinedShape::Borrow,
+        WpComponentDefinedType::Stream(_) => DefinedShape::Stream,
+        WpComponentDefinedType::Future(_) => DefinedShape::Future,
+    }
+}
+
+/// Surface just the "kind" (Func/Instance/Type/…) of a wasmparser
+/// component-type-ref without needing to resolve the referenced index.
+/// Used by the reader when populating `InstanceExportDecl` for
+/// instance-type bodies — we don't need the target index because the
+/// full body bytes carry it verbatim.
+fn type_ref_kind(r: &WpComponentTypeRef) -> ComponentExternKind {
+    match r {
+        WpComponentTypeRef::Module(_) => ComponentExternKind::Module,
+        WpComponentTypeRef::Func(_) => ComponentExternKind::Func,
+        WpComponentTypeRef::Value(_) => ComponentExternKind::Value,
+        WpComponentTypeRef::Type(_) => ComponentExternKind::Type,
+        WpComponentTypeRef::Instance(_) => ComponentExternKind::Instance,
+        WpComponentTypeRef::Component(_) => ComponentExternKind::Component,
+    }
+}
+
+/// Translate a wasmparser core `ValType` onto our IR's `CoreValType`.
+/// Component resource `rep` fields use the core value-type space.
+fn translate_core_val_type(v: WpValType) -> Result<CoreValType> {
+    Ok(match v {
+        WpValType::I32 => CoreValType::I32,
+        WpValType::I64 => CoreValType::I64,
+        WpValType::F32 => CoreValType::F32,
+        WpValType::F64 => CoreValType::F64,
+        WpValType::V128 => CoreValType::V128,
+        WpValType::Ref(r) => {
+            if r.is_func_ref() {
+                CoreValType::FuncRef
+            } else if r.is_extern_ref() {
+                CoreValType::ExternRef
+            } else {
+                bail!(
+                    "component resource rep uses reference type {r:?} — only funcref \
+                     and externref are modeled today"
+                );
+            }
+        }
+    })
+}

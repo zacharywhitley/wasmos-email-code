@@ -53,10 +53,20 @@ impl Pass for TypeDeduplication {
         // models Instance/Defined/Component/Resource types, this
         // guard can loosen to "skip only entries that carry inner
         // refs".
+        // Structural Instance/Defined types still carry raw body
+        // bytes with binary refs to other component types embedded
+        // inside; arena compaction would shift indices under those
+        // refs. Resources are nominal — never merged either way.
+        // PassThrough (only Component-type entries today) and
+        // AliasSlot are also opacity-inducing, same reasoning.
         let has_opaque = c.component_types.iter().any(|(_, t)| {
             matches!(
                 t,
-                ComponentType::PassThrough(_) | ComponentType::AliasSlot(_)
+                ComponentType::PassThrough(_)
+                    | ComponentType::AliasSlot(_)
+                    | ComponentType::Instance(_)
+                    | ComponentType::Defined(_)
+                    | ComponentType::Resource(_)
             )
         });
         if has_opaque {
@@ -127,7 +137,11 @@ impl Pass for TypeDeduplication {
             // Alias slots are index-preserving placeholders; also
             // never merged.
             ComponentType::AliasSlot(aid) => ComponentType::AliasSlot(aid),
-            // Structural scaffolds — no IR-level refs to remap yet.
+            // Structural Instance/Defined/Resource types keep
+            // their IR-level refs (target indices baked into body
+            // bytes) unchanged. Compaction is gated by the opaque
+            // guard, so this transform never runs when these are
+            // present.
             other @ ComponentType::Instance(_)
             | other @ ComponentType::Defined(_)
             | other @ ComponentType::Resource(_) => other,
@@ -253,13 +267,79 @@ fn fingerprint_type(ty: &ComponentType, per_type_fps: &[String]) -> String {
             // level. Unique per arena position.
             out.push_str(&format!("aliasslot[a{}]", aid.index()));
         }
-        // Structural scaffolds — always unique fingerprint until
-        // the structural modeling lands (#2/#3/#4).
-        ComponentType::Instance(_) => out.push_str("scaffold[instance]"),
-        ComponentType::Defined(_) => out.push_str("scaffold[defined]"),
-        ComponentType::Resource(_) => out.push_str("scaffold[resource]"),
+        // Structural instance types: fingerprint by the exported
+        // name+kind list (structural fast-path) AND the raw body
+        // bytes (byte-identical bodies with matching exports are
+        // structurally equivalent). Two instance types with
+        // different byte bodies but matching exports fail the tail
+        // check, so they don't merge — safe conservative rule.
+        ComponentType::Instance(it) => {
+            out.push_str("instance[exports=");
+            for (i, e) in it.exports.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&e.name);
+                out.push(':');
+                out.push_str(match e.kind {
+                    crate::ir::ComponentExternKind::Module => "module",
+                    crate::ir::ComponentExternKind::Func => "func",
+                    crate::ir::ComponentExternKind::Value => "value",
+                    crate::ir::ComponentExternKind::Type => "type",
+                    crate::ir::ComponentExternKind::Instance => "instance",
+                    crate::ir::ComponentExternKind::Component => "component",
+                });
+            }
+            out.push_str(";body=");
+            out.push_str(&hash_bytes(&it.body));
+            out.push(']');
+        }
+        // Structural defined types: fingerprint by shape tag +
+        // body-byte hash. Fine-grained variant-by-variant walks
+        // (record field-by-field) are a future extension.
+        ComponentType::Defined(dt) => {
+            out.push_str("defined[");
+            out.push_str(match dt.shape {
+                crate::ir::DefinedShape::Primitive => "primitive",
+                crate::ir::DefinedShape::Record => "record",
+                crate::ir::DefinedShape::Variant => "variant",
+                crate::ir::DefinedShape::List => "list",
+                crate::ir::DefinedShape::Map => "map",
+                crate::ir::DefinedShape::FixedLengthList => "fixed-length-list",
+                crate::ir::DefinedShape::Tuple => "tuple",
+                crate::ir::DefinedShape::Flags => "flags",
+                crate::ir::DefinedShape::Enum => "enum",
+                crate::ir::DefinedShape::Option => "option",
+                crate::ir::DefinedShape::Result => "result",
+                crate::ir::DefinedShape::Own => "own",
+                crate::ir::DefinedShape::Borrow => "borrow",
+                crate::ir::DefinedShape::Stream => "stream",
+                crate::ir::DefinedShape::Future => "future",
+            });
+            out.push_str("::");
+            out.push_str(&hash_bytes(&dt.body));
+            out.push(']');
+        }
+        // Resource types are NOMINAL: every entry is a distinct
+        // identity. Use the ResourceType allocation pointer as a
+        // unique tag so no two entries share a fingerprint.
+        // §17.4/§9.
+        ComponentType::Resource(r) => {
+            out.push_str(&format!("resource[nominal:{:p}]", r as *const _));
+        }
     }
     out
+}
+
+/// Cheap non-cryptographic byte fingerprint. FxHash-style rolling
+/// hash — good enough for equivalence checks inside a single pass.
+fn hash_bytes(b: &[u8]) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &x in b {
+        h ^= x as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
 }
 
 fn fp_val(out: &mut String, t: &ComponentValType, per_type_fps: &[String]) {

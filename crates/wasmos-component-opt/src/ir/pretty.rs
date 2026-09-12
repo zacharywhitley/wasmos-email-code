@@ -178,9 +178,32 @@ fn render_type(ty: &ComponentType) -> String {
         ComponentType::AliasSlot(aid) => {
             format!("alias-slot(a{})", aid.index())
         }
-        ComponentType::Instance(_) => "instance(<structural-scaffold>)".to_string(),
-        ComponentType::Defined(_) => "defined(<structural-scaffold>)".to_string(),
-        ComponentType::Resource(_) => "resource(<structural-scaffold>)".to_string(),
+        ComponentType::Instance(it) => {
+            let mut s = String::from("instance(");
+            for (i, e) in it.exports.iter().enumerate() {
+                if i > 0 {
+                    s.push_str(", ");
+                }
+                let kind = match e.kind {
+                    crate::ir::ComponentExternKind::Module => "module",
+                    crate::ir::ComponentExternKind::Func => "func",
+                    crate::ir::ComponentExternKind::Value => "value",
+                    crate::ir::ComponentExternKind::Type => "type",
+                    crate::ir::ComponentExternKind::Instance => "instance",
+                    crate::ir::ComponentExternKind::Component => "component",
+                };
+                let _ = write!(s, "{}: {kind}", e.name);
+            }
+            let _ = write!(s, "; body={} bytes)", it.body.len());
+            s
+        }
+        ComponentType::Defined(dt) => {
+            format!("defined({:?}, {} bytes)", dt.shape, dt.body.len())
+        }
+        ComponentType::Resource(r) => match r.dtor {
+            Some(idx) => format!("resource(rep={:?}, dtor=cf{idx})", r.rep),
+            None => format!("resource(rep={:?})", r.rep),
+        },
     }
 }
 

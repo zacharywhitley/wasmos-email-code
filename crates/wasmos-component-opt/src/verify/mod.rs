@@ -142,8 +142,13 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                     );
                 }
             }
-            // Structural scaffolds — no inner IR refs to verify
-            // until the structural modeling lands (#2/#3/#4).
+            // Structural Instance/Defined types carry raw body
+            // bytes whose inner refs the IR does not model; the
+            // writer round-trips them through wasmparser +
+            // wasm-encoder's `RoundtripReencoder`, and the
+            // post-emit binary validation catches any surviving
+            // dangling ref. Resource types carry rep+dtor
+            // directly; validated by wasm-encoder at emit time.
             ComponentType::Instance(_)
             | ComponentType::Defined(_)
             | ComponentType::Resource(_) => {}

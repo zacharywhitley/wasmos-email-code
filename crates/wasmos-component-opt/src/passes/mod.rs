@@ -322,10 +322,13 @@ pub fn pipeline_for(level: OptLevel) -> Pipeline {
             p.add(dce::DeadEntityElimination);
             p.add(unused_imports::UnusedImportElimination);
         }
-        // -O2 and above: -O1 plus type/module dedup and the safe
-        // canonical-ABI identity-adapter fusion. Run to fixed point —
-        // the fuse pass leaves orphan Lift/Lower entries for the
-        // following DCE round to reclaim.
+        // -O2 and above: -O1 plus type/module dedup, the safe
+        // canonical-ABI identity-adapter fusion, and cross-component
+        // instance-type hoisting. Run to fixed point — the fuse
+        // pass leaves orphan Lift/Lower entries for the following
+        // DCE round to reclaim, and cross-component-dedup mutates
+        // nested-component bytes so downstream passes see the
+        // updated shape.
         OptLevel::O2 | OptLevel::O3 | OptLevel::Os | OptLevel::Oz => {
             p.add(alias_cleanup::AliasCleanup);
             p.add(canonical_fuse::FuseIdentityAdapters);
@@ -333,6 +336,7 @@ pub fn pipeline_for(level: OptLevel) -> Pipeline {
             p.add(unused_imports::UnusedImportElimination);
             p.add(type_dedup::TypeDeduplication);
             p.add(module_dedup::DuplicateModuleElimination);
+            p.add(cross_component_dedup::CrossComponentDedup);
         }
     }
     p

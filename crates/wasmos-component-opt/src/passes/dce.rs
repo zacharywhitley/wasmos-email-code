@@ -71,10 +71,21 @@ impl Pass for DeadEntityElimination {
 /// that compacts arenas — those refs would shift binary index spaces
 /// out from under the opaque entries.
 pub fn has_opaque_entries(c: &Component) -> bool {
+    // Structural Instance/Defined types still carry raw body bytes
+    // whose inner refs are binary indices into the component-type
+    // space. Arena compaction would shift those indices out from
+    // under the bytes; treat them as opaque like PassThrough.
+    // Resource has no inner refs to other component types, but the
+    // spec requires nominal identity — never merge/drop distinct
+    // resource types, so also opaque to compaction.
     let opaque_type = c.component_types.iter().any(|(_, t)| {
         matches!(
             t,
-            ComponentType::PassThrough(_) | ComponentType::AliasSlot(_)
+            ComponentType::PassThrough(_)
+                | ComponentType::AliasSlot(_)
+                | ComponentType::Instance(_)
+                | ComponentType::Defined(_)
+                | ComponentType::Resource(_)
         )
     });
     let opaque_export = c.exports.iter().any(|(_, e)| {
@@ -134,7 +145,14 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
     // present. This is a temporary over-approximation that will
     // narrow as pass-through kinds get first-class IR representations.
     let has_pass_through = c.component_types.iter().any(|(_, t)| {
-        matches!(t, ComponentType::PassThrough(_) | ComponentType::AliasSlot(_))
+        matches!(
+            t,
+            ComponentType::PassThrough(_)
+                | ComponentType::AliasSlot(_)
+                | ComponentType::Instance(_)
+                | ComponentType::Defined(_)
+                | ComponentType::Resource(_)
+        )
     });
     if has_pass_through {
         for (id, _) in c.component_types.iter() {
@@ -237,9 +255,14 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                         ComponentType::AliasSlot(aid) => {
                             queue.push(Ref::Alias(*aid));
                         }
-                        // Structural scaffolds (#2/#3/#4) — not yet
-                        // populated by the reader; when they are, walk
-                        // through their inner refs like Func.
+                        // Structural Instance/Defined types carry
+                        // raw body bytes whose inner refs the walker
+                        // cannot inspect — the outer conservative
+                        // seed (see the pass-through branch above)
+                        // keeps every ComponentType live when any
+                        // of these variants exist, so nothing here.
+                        // Resource types have no component-type
+                        // refs to enqueue.
                         ComponentType::Instance(_)
                         | ComponentType::Defined(_)
                         | ComponentType::Resource(_) => {}
@@ -566,7 +589,11 @@ fn remap_component_type(
         // aliases arena isn't compacted by this pass beyond the
         // dedicated alias remap, so the id stays valid.
         ComponentType::AliasSlot(aid) => ComponentType::AliasSlot(aid),
-        // Structural scaffolds — no IR-level refs to remap yet.
+        // Structural Instance/Defined types carry their inner
+        // refs as raw body bytes — no IR-level refs to remap.
+        // Compaction is gated by the opaque guard, so this
+        // transform never runs when these variants are present.
+        // Resource types have no component-type refs.
         other @ ComponentType::Instance(_)
         | other @ ComponentType::Defined(_)
         | other @ ComponentType::Resource(_) => other,

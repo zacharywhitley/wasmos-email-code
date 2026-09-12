@@ -7,15 +7,15 @@
 
 use wasmos_component_opt::inspect::inspect;
 use wasmos_component_opt::passes::{
-    AliasCleanup, DeadEntityElimination, DuplicateModuleElimination, Pass, PassContext,
-    Pipeline, UnusedImportElimination,
+    AliasCleanup, CrossComponentDedup, DeadEntityElimination, DuplicateModuleElimination, Pass,
+    PassContext, Pipeline, UnusedImportElimination,
 };
 use wasmos_component_opt::verify::verify_ir;
 use wasmos_component_opt::{encode, parse, validate_binary};
 use wasm_encoder::{
-    CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ComponentTypeRef,
-    ComponentValType, ExportKind, ExportSection, Function, FunctionSection, Module, ModuleArg,
-    TypeSection,
+    Alias as EncAlias, CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind,
+    ComponentOuterAliasKind, ComponentTypeRef, ComponentValType, ExportKind, ExportSection,
+    Function, FunctionSection, InstanceType as EncInstanceType, Module, ModuleArg, TypeSection,
 };
 
 fn tiny_core_module_run() -> Vec<u8> {
@@ -208,6 +208,113 @@ fn module_dedup_merges_identical_modules() {
     assert_eq!(after.sections.component_exports, 2);
     assert_eq!(after.sections.component_nested_modules, 1);
     assert_eq!(after.sections.component_core_instances, 2);
+}
+
+/// Build a shared instance-type body. Both the nested and the
+/// outer emit this same sequence of declarations so the encoded
+/// bytes come out byte-identical, giving cross-component-dedup a
+/// fingerprint match to hoist against.
+fn populate_wide_instance_type(it: &mut EncInstanceType, n_exports: usize) {
+    // Define a function type *inside* the instance body. Instance
+    // exports must reference the instance-body-local type space.
+    let np: [(&str, ComponentValType); 0] = [];
+    let mut ty_enc = it.ty().function();
+    ty_enc.params(np).result(None);
+    for i in 0..n_exports {
+        it.export(
+            &format!("op-{i}"),
+            wasm_encoder::ComponentTypeRef::Func(0),
+        );
+    }
+}
+
+fn nested_component_with_wide_instance_type() -> Vec<u8> {
+    let mut c = ComponentBuilder::default();
+    let mut it = EncInstanceType::new();
+    populate_wide_instance_type(&mut it, 40);
+    let _ = c.type_instance(None, &it);
+    c.finish()
+}
+
+fn outer_with_matching_instance_type_and_two_nesteds() -> Vec<u8> {
+    let nested_bytes = nested_component_with_wide_instance_type();
+
+    let mut c = ComponentBuilder::default();
+    let mut it = EncInstanceType::new();
+    populate_wide_instance_type(&mut it, 40);
+    let _outer_it_idx = c.type_instance(None, &it);
+
+    // Embed the same nested twice. The outer's binary-type-space
+    // index for the instance type is `0` (only entry in outer type
+    // space) — cross-component-dedup discovers this automatically.
+    c.component_raw(None, &nested_bytes);
+    c.component_raw(None, &nested_bytes);
+
+    c.finish()
+}
+
+#[test]
+fn cross_component_dedup_hoists_matching_instance_types() {
+    let bytes = outer_with_matching_instance_type_and_two_nesteds();
+    validate_binary(&bytes).expect("outer valid");
+
+    // Sanity: sizes of the nested bytes before we start.
+    let mut ir = parse(&bytes).expect("parse");
+    verify_ir(&ir).expect("verify");
+    assert_eq!(ir.nested_components.len(), 2);
+    let before_bytes: Vec<usize> = ir
+        .nested_components
+        .iter()
+        .map(|(_, n)| n.bytes.len())
+        .collect();
+
+    // Both nesteds have exactly one structural instance type.
+    for (_, n) in ir.nested_components.iter() {
+        let inner = parse(&n.bytes).expect("nested parse");
+        let inst_count = inner
+            .component_types
+            .iter()
+            .filter(|(_, t)| matches!(t, wasmos_component_opt::ir::ComponentType::Instance(_)))
+            .count();
+        assert_eq!(inst_count, 1, "nested has one structural instance type");
+    }
+
+    let mut ctx = PassContext::default();
+    let r = CrossComponentDedup.run(&mut ir, &mut ctx).expect("pass ran");
+    assert!(r.changed, "pass must report hoisted matches");
+    assert_eq!(
+        r.stats.removed_entities, 2,
+        "both nested instance types must be hoisted"
+    );
+
+    // Each nested's byte payload shrank.
+    let after_bytes: Vec<usize> = ir
+        .nested_components
+        .iter()
+        .map(|(_, n)| n.bytes.len())
+        .collect();
+    for (i, (before, after)) in before_bytes.iter().zip(after_bytes.iter()).enumerate() {
+        assert!(
+            after < before,
+            "nested {i} bytes must shrink: {before} -> {after}"
+        );
+    }
+
+    // And the whole outer still round-trips + validates.
+    let re = encode(&ir).expect("encode after cross-component-dedup");
+    validate_binary(&re).expect("outer valid after cross-component-dedup");
+}
+
+// Silences the unused-import warning when only the two symbols below
+// are needed — `EncAlias` + `ComponentOuterAliasKind` are used by the
+// forthcoming inner-alias tests but the cross-dedup test above
+// doesn't need them directly.
+#[allow(dead_code)]
+fn _keep_alias_imports_alive() {
+    let _ = (
+        std::marker::PhantomData::<EncAlias>,
+        std::marker::PhantomData::<ComponentOuterAliasKind>,
+    );
 }
 
 #[test]

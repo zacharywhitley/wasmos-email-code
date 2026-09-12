@@ -25,7 +25,8 @@ use crate::ir::{
     Alias, ArenaId, CanonicalOption, Component, ComponentExportTarget, ComponentExternKind,
     ComponentFunc, ComponentFuncId, ComponentType, ComponentTypeId, ComponentTypeRef,
     ComponentValType, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId,
-    CoreModuleId, ImportId, PassThroughKind, PassThroughType, PrimitiveValType, TypeBounds,
+    CoreModuleId, CoreValType, ImportId, PassThroughKind, PassThroughType, PrimitiveValType,
+    ResourceType, TypeBounds,
 };
 
 pub fn encode(c: &Component) -> Result<Vec<u8>> {
@@ -77,13 +78,23 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 // loop. Skip here; the index-space bookkeeping is
                 // handled by ComponentBuilder when the alias lands.
             }
-            ComponentType::Instance(_)
-            | ComponentType::Defined(_)
-            | ComponentType::Resource(_) => {
-                bail!(
-                    "structural Instance/Defined/Resource emission is a follow-on \
-                     (#2/#3/#4); reader does not populate these variants today"
-                );
+            ComponentType::Instance(it) => {
+                let idx = emit_instance_type(&mut b, &it.body).with_context(|| {
+                    format!("emitting structural instance type {:?}", id)
+                })?;
+                component_type_idx.insert(id, idx);
+            }
+            ComponentType::Defined(dt) => {
+                let idx = emit_defined_type(&mut b, &dt.body).with_context(|| {
+                    format!("emitting structural defined type {:?}", id)
+                })?;
+                component_type_idx.insert(id, idx);
+            }
+            ComponentType::Resource(r) => {
+                let idx = emit_resource_type(&mut b, r).with_context(|| {
+                    format!("emitting structural resource type {:?}", id)
+                })?;
+                component_type_idx.insert(id, idx);
             }
         }
     }
@@ -465,13 +476,23 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                         // Emitted by the corresponding Alias item.
                         // Skip.
                     }
-                    ComponentType::Instance(_)
-                    | ComponentType::Defined(_)
-                    | ComponentType::Resource(_) => {
-                        bail!(
-                            "structural Instance/Defined/Resource emission is a \
-                             follow-on (#2/#3/#4)"
-                        );
+                    ComponentType::Instance(it) => {
+                        let idx = emit_instance_type(&mut b, &it.body).with_context(|| {
+                            format!("emitting structural instance type {:?}", id)
+                        })?;
+                        component_type_idx.insert(id, idx);
+                    }
+                    ComponentType::Defined(dt) => {
+                        let idx = emit_defined_type(&mut b, &dt.body).with_context(|| {
+                            format!("emitting structural defined type {:?}", id)
+                        })?;
+                        component_type_idx.insert(id, idx);
+                    }
+                    ComponentType::Resource(r) => {
+                        let idx = emit_resource_type(&mut b, r).with_context(|| {
+                            format!("emitting structural resource type {:?}", id)
+                        })?;
+                        component_type_idx.insert(id, idx);
                     }
                 }
             }
@@ -908,6 +929,86 @@ fn emit_pass_through_instance(
             )
         }
     }
+}
+
+/// Re-emit a structural `ComponentType::Instance` from its captured
+/// body bytes. Wraps the body with a `count=1` LEB byte, feeds it
+/// through wasmparser as a single-entry type section, and drives
+/// wasm-encoder's `RoundtripReencoder` to reconstruct the instance
+/// type in the builder's type space.
+fn emit_instance_type(b: &mut wasm_encoder::ComponentBuilder, body: &[u8]) -> Result<u32> {
+    use wasm_encoder::reencode::{RoundtripReencoder, component_utils};
+    use wasmparser::{BinaryReader, ComponentTypeSectionReader};
+
+    let mut synth = Vec::with_capacity(body.len() + 1);
+    synth.push(0x01);
+    synth.extend_from_slice(body);
+    let reader = ComponentTypeSectionReader::new(BinaryReader::new(&synth, 0))
+        .map_err(|e| anyhow::anyhow!("re-reading structural instance type body: {e}"))?;
+    let mut iter = reader.into_iter();
+    let wp_ty = iter
+        .next()
+        .context("structural instance-type body produced no items on re-read")?
+        .map_err(|e| anyhow::anyhow!("re-reading structural instance type: {e}"))?;
+    let decls = match wp_ty {
+        wasmparser::ComponentType::Instance(d) => d,
+        other => bail!(
+            "structural instance type but wasmparser reparsed {:?}",
+            other_kind_label(&other)
+        ),
+    };
+    let mut reencoder = RoundtripReencoder;
+    let it = component_utils::component_instance_type(&mut reencoder, decls)
+        .map_err(|e| anyhow::anyhow!("reencode instance type: {e:?}"))?;
+    Ok(b.type_instance(None, &it))
+}
+
+/// Re-emit a structural `ComponentType::Defined` from its captured
+/// body bytes. Same shape as `emit_instance_type` — the reencoder
+/// dispatches on the ComponentDefinedType variant that wasmparser
+/// recovers from the body.
+fn emit_defined_type(b: &mut wasm_encoder::ComponentBuilder, body: &[u8]) -> Result<u32> {
+    use wasm_encoder::reencode::{RoundtripReencoder, component_utils};
+    use wasmparser::{BinaryReader, ComponentTypeSectionReader};
+
+    let mut synth = Vec::with_capacity(body.len() + 1);
+    synth.push(0x01);
+    synth.extend_from_slice(body);
+    let reader = ComponentTypeSectionReader::new(BinaryReader::new(&synth, 0))
+        .map_err(|e| anyhow::anyhow!("re-reading structural defined type body: {e}"))?;
+    let mut iter = reader.into_iter();
+    let wp_ty = iter
+        .next()
+        .context("structural defined-type body produced no items on re-read")?
+        .map_err(|e| anyhow::anyhow!("re-reading structural defined type: {e}"))?;
+    let d = match wp_ty {
+        wasmparser::ComponentType::Defined(d) => d,
+        other => bail!(
+            "structural defined type but wasmparser reparsed {:?}",
+            other_kind_label(&other)
+        ),
+    };
+    let mut reencoder = RoundtripReencoder;
+    let (idx, encoder) = b.type_defined(None);
+    component_utils::parse_component_defined_type(&mut reencoder, encoder, d)
+        .map_err(|e| anyhow::anyhow!("reencode defined type: {e:?}"))?;
+    Ok(idx)
+}
+
+/// Emit a structural `ComponentType::Resource` from its parsed
+/// rep-valtype + optional dtor index.
+fn emit_resource_type(b: &mut wasm_encoder::ComponentBuilder, r: &ResourceType) -> Result<u32> {
+    use wasm_encoder::ValType as EncValType;
+    let rep_enc = match r.rep {
+        CoreValType::I32 => EncValType::I32,
+        CoreValType::I64 => EncValType::I64,
+        CoreValType::F32 => EncValType::F32,
+        CoreValType::F64 => EncValType::F64,
+        CoreValType::V128 => EncValType::V128,
+        CoreValType::FuncRef => EncValType::FUNCREF,
+        CoreValType::ExternRef => EncValType::EXTERNREF,
+    };
+    Ok(b.type_resource(None, rep_enc, r.dtor))
 }
 
 fn other_kind_label(t: &wasmparser::ComponentType<'_>) -> &'static str {

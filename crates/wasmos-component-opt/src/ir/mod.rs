@@ -338,21 +338,22 @@ pub enum ComponentType {
     /// over the containing component. Structural passes that need to
     /// inspect these types skip them.
     PassThrough(PassThroughType),
-    /// Structural instance type — follow-on #2. Not populated by the
-    /// current reader; kept here so the shape is stable across the
-    /// upcoming structural-modeling work. When populated, the writer
-    /// will emit via `ComponentBuilder::type_instance` and
-    /// `type-dedup` will fingerprint through it.
-    #[allow(dead_code)]
+    /// Structural instance type. Populated by the reader for every
+    /// `WpComponentType::Instance` entry; the writer emits via
+    /// `ComponentBuilder::type_instance`. Type-dedup fingerprints
+    /// through its `decls`, so structurally-equal instance types
+    /// merge across the whole component.
     Instance(InstanceType),
     /// Structural defined type (record / variant / list / tuple /
-    /// flags / enum / option / result / own / borrow) — follow-on #4.
-    /// Not populated by the current reader.
-    #[allow(dead_code)]
+    /// flags / enum / option / result / own / borrow). Populated
+    /// by the reader; the writer routes through
+    /// `RoundtripReencoder::parse_component_defined_type`. Full
+    /// per-variant IR modeling of the inner refs is a follow-on;
+    /// today body bytes keep those refs opaque.
     Defined(Box<DefinedType>),
-    /// Structural resource type — follow-on #3. Not populated by the
-    /// current reader.
-    #[allow(dead_code)]
+    /// Structural resource type — carries the rep val-type + dtor
+    /// index. Nominal identity: type-dedup never merges distinct
+    /// resource types.
     Resource(ResourceType),
     /// A component-type-index-space slot occupied by an alias whose
     /// target kind is Type. Aliases go through the aliases arena for
@@ -362,48 +363,84 @@ pub enum ComponentType {
     AliasSlot(AliasId),
 }
 
-/// Structural instance type — follow-on #2. Placeholder shape;
-/// details land alongside the reader/writer/type-dedup wiring in
-/// the follow-on commit.
+/// Structural instance type. Carries the raw encoded body bytes
+/// for verbatim round-trip via `RoundtripReencoder`, plus the
+/// exported-item name+kind list surfaced structurally so
+/// `type-dedup` gets a fast-path shape check before hashing the
+/// body. Full IR modeling of every intra-body declaration
+/// (`Type`/`CoreType`/`Alias`) is a future extension — today the
+/// body bytes are opaque past the export-name/kind list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstanceType {
-    /// Sequence of type declarations (CoreType / Type / Alias) plus
-    /// name→type-ref Export decls, in source order. Only Exports are
-    /// structurally comparable at the dedup layer today; the other
-    /// three carry raw encoded payload for round-trip.
-    pub decls: Vec<InstanceDecl>,
+    /// Every `export` declaration inside the instance-type body,
+    /// in source order, surfaced from the wasmparser
+    /// `InstanceTypeDeclaration::Export` items. Type-dedup uses
+    /// this list to cheaply reject non-equivalent instance types
+    /// before comparing full bodies.
+    pub exports: Vec<InstanceExportDecl>,
+    /// The full encoded body bytes of the instance-type entry
+    /// (starting at the `0x42` variant tag; running to the end of
+    /// the entry). The writer feeds this back through wasmparser +
+    /// wasm-encoder's `RoundtripReencoder` to re-emit.
+    pub body: Vec<u8>,
 }
 
+/// One `export` declaration inside an instance-type body.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum InstanceDecl {
-    /// A named export declaration (`export "foo": ty`).
-    Export { name: String, ty: ComponentTypeRef },
-    /// Pre-encoded bytes for a CoreType / Type / Alias declaration
-    /// inside the instance-type body — round-tripped verbatim.
-    Raw(Vec<u8>),
+pub struct InstanceExportDecl {
+    pub name: String,
+    pub kind: ComponentExternKind,
 }
 
-/// Structural defined type — follow-on #4. Placeholder that will
-/// grow into a full sum type covering record / variant / list /
-/// tuple / flags / enum / option / result / own / borrow.
+/// Structural defined type — carries the top-level shape tag +
+/// raw body bytes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum DefinedType {
-    /// Pre-encoded body bytes for the entire defined-type entry.
-    /// Kept as a variant so `type-dedup` gets a byte-based
-    /// fingerprint slot to hash against.
-    Raw(Vec<u8>),
+pub struct DefinedType {
+    /// Which variant of `wasmparser::ComponentDefinedType` this is —
+    /// record / variant / list / tuple / flags / enum / option /
+    /// result / own / borrow / fixed-size list / stream / future /
+    /// primitive. Used as the fast-path dedup filter.
+    pub shape: DefinedShape,
+    /// Raw encoded bytes of the defined-type entry (starting from
+    /// the sub-tag byte after the section-level count). Used by the
+    /// writer to re-emit through RoundtripReencoder.
+    pub body: Vec<u8>,
 }
 
-/// Structural resource type — follow-on #3. Carries the resource's
-/// nominal identity + rep type + optional dtor for identity-
-/// preserving cross-scope unification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DefinedShape {
+    Primitive,
+    Record,
+    Variant,
+    List,
+    Map,
+    FixedLengthList,
+    Tuple,
+    Flags,
+    Enum,
+    Option,
+    Result,
+    Own,
+    Borrow,
+    Stream,
+    Future,
+}
+
+/// Structural resource type — nominal identity (§17.4/§9).
+/// Two resources are equivalent iff they refer to the same
+/// nominal identity; type-dedup MUST NOT merge distinct resources
+/// even if their rep + dtor match. Round-tripped via
+/// `ComponentBuilder::type_resource(rep, dtor)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResourceType {
-    /// Pre-encoded body bytes (rep valtype + dtor index) — captured
-    /// verbatim so the writer can re-emit through
-    /// `ComponentBuilder::type_resource` once the structural fields
-    /// are populated.
-    pub encoded: Vec<u8>,
+    /// Which core value type represents this resource (i32/i64/…).
+    /// Stored as a stable enum rather than raw bytes so the writer
+    /// need not reparse.
+    pub rep: CoreValType,
+    /// Optional destructor core-func index. Kept as a raw binary
+    /// index because the destructor lives in a nested component's
+    /// core-func index space, which the outer IR does not track.
+    pub dtor: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
