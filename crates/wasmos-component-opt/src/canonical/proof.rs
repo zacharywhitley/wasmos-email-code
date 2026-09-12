@@ -331,6 +331,7 @@ fn val_types_equivalent(a: &ComponentValType, b: &ComponentValType, _c: &Compone
             // reports TypeMismatch when we're not certain.
             x == y
         }
+        (ComponentValType::LocalRef(x), ComponentValType::LocalRef(y)) => x == y,
         _ => false,
     }
 }

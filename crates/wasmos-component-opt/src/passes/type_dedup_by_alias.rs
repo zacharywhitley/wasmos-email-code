@@ -341,6 +341,7 @@ fn fp_val(s: &mut String, t: &crate::ir::ComponentValType) {
     match t {
         crate::ir::ComponentValType::Primitive(p) => s.push_str(&format!("{p:?}")),
         crate::ir::ComponentValType::Ref(id) => s.push_str(&format!("ct{}", id.index())),
+        crate::ir::ComponentValType::LocalRef(n) => s.push_str(&format!("local{n}")),
     }
 }
 

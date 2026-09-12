@@ -86,6 +86,16 @@ fn walk_val(v: &ComponentValType, c: &Component, r: &mut CanonicalRequirements, 
     match v {
         ComponentValType::Primitive(p) => walk_prim(*p, r, is_result),
         ComponentValType::Ref(id) => walk_ref(*id, c, r, is_result),
+        // LocalRef only appears inside InnerComponentType payloads
+        // (nested Instance/Component type bodies). Outer
+        // Component.component_types entries never carry LocalRef,
+        // so reaching this arm means an inner val leaked into an
+        // outer walk — an IR construction bug.
+        ComponentValType::LocalRef(_) => unreachable!(
+            "canonical walker traversed a LocalRef in an outer \
+             component type entry; LocalRef must stay inside \
+             InnerComponentType::{{Func,Defined}} payloads"
+        ),
     }
 }
 

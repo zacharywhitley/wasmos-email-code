@@ -349,6 +349,7 @@ fn render_val_type(t: &ComponentValType) -> String {
     match t {
         ComponentValType::Primitive(p) => render_primitive(*p).to_string(),
         ComponentValType::Ref(id) => format!("ct{}", id.index()),
+        ComponentValType::LocalRef(n) => format!("local{n}"),
     }
 }
 

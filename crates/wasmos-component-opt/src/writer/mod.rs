@@ -973,6 +973,11 @@ fn translate_val_type(t: &ComponentValType) -> EncComponentValType {
     match t {
         ComponentValType::Primitive(p) => EncComponentValType::Primitive(translate_primitive(*p)),
         ComponentValType::Ref(id) => EncComponentValType::Type(id.index()),
+        ComponentValType::LocalRef(_) => unreachable!(
+            "LocalRef only appears inside InnerComponentType::{{Func,Defined}} \
+             payloads; outer arena entries must resolve refs to ComponentTypeId \
+             — this call site is walking an outer entry",
+        ),
     }
 }
 
@@ -1748,6 +1753,12 @@ fn translate_ir_val_to_local(
             let local = *outer_ir_to_local.get(id)?;
             Some(wasm_encoder::ComponentValType::Type(local))
         }
+        crate::ir::ComponentValType::LocalRef(n) => {
+            // Sibling reference — emit at the same binary slot the
+            // reader observed. The writer walks decls in order and
+            // preserves 1:1 slot alignment.
+            Some(wasm_encoder::ComponentValType::Type(*n))
+        }
     }
 }
 
@@ -2175,6 +2186,10 @@ fn translate_val_type_via_map(
             })?;
             wasm_encoder::ComponentValType::Type(idx)
         }
+        ComponentValType::LocalRef(_) => unreachable!(
+            "LocalRef only appears inside InnerComponentType payloads; \
+             outer DefinedType entries must not carry sibling refs",
+        ),
     })
 }
 

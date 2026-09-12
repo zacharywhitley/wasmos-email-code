@@ -608,6 +608,7 @@ fn fp_val_inner(out: &mut String, v: &crate::ir::ComponentValType) {
     match v {
         V::Primitive(p) => out.push_str(&format!("p:{p:?}")),
         V::Ref(id) => out.push_str(&format!("r:t{}", id.index())),
+        V::LocalRef(n) => out.push_str(&format!("l:{n}")),
     }
 }
 
@@ -778,6 +779,11 @@ fn fp_val(out: &mut String, t: &ComponentValType, per_type_fps: &[String]) {
                     .unwrap_or("?"),
             );
             out.push(')');
+        }
+        ComponentValType::LocalRef(n) => {
+            // Stable, position-based tag — two bodies with the
+            // same sibling-slot pattern hash the same.
+            out.push_str(&format!("local{n}"));
         }
     }
 }

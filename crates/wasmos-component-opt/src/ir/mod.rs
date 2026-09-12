@@ -697,6 +697,11 @@ pub struct ComponentFuncParam {
 pub enum ComponentValType {
     Primitive(PrimitiveValType),
     Ref(ComponentTypeId),
+    /// Inner-body sibling reference — resolves to the Nth entry
+    /// in the enclosing `InstanceType` / `NestedComponentType`
+    /// body's local component-type space. Only appears inside
+    /// `InnerComponentType::{Func,Defined}` payloads.
+    LocalRef(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -176,6 +176,27 @@ for synthetic IR mutations; see the comment near
 `ir_verify_catches_stale_inner_component_type_ref` in
 `tests/roundtrip.rs`.
 
+**`LocalRef` `ComponentValType` variant landed.**
+`ComponentValType` grew a third variant, `LocalRef(u32)`, that
+represents "refer to sibling decl at position N of this body's
+local component-type space". The reader emits it in place of
+the old `None` bail-out inside `translate_inner_val_type` when
+a slot maps to `None` (locally-defined types, or refs we can't
+route through the outer arena). The writer's
+`translate_ir_val_to_local` re-emits at the same binary slot,
+so decl-stream 1:1 alignment carries the reference across the
+roundtrip. Outer arena walkers (`translate_val_type`,
+`translate_val_type_via_map`, canonical `walk_val`) treat
+LocalRef as `unreachable!()` — by construction it appears only
+inside `InnerComponentType::{Func,Defined}` payloads.
+`ir/pretty.rs` renders it as `local<N>`; fingerprint helpers
+in `type_dedup` / `type_dedup_by_alias` hash it as
+position-stable `local{N}` / `l:{N}` tags. Test:
+`instance_type_inner_func_resolves_borrow_through_local_type_map`
+now asserts the sibling-ref path structurally (borrow at slot
+1, func param → `LocalRef(1)`) with a full encode-parse-encode
+roundtrip.
+
 **Writer flip landed symmetrically for `NestedComponentType`
 Func/Defined inner decls** (`try_emit_component_type_from_decls`).
 The Instance-side and Component-side structural writers now
@@ -214,13 +235,6 @@ inner ComponentType case, not just the outer wrapper.
 **What's still not built** (updated 2026-09-12 after
 multi-slice landing):
 
-- `LocalRef` `ComponentValType` variant. Inner refs today
-  either resolve to an outer arena entry (via the
-  local-type-map's outer-alias slot) or fall back to
-  `RecursiveOpaque` (when they point at a locally-defined
-  Type slot). A `LocalRef(u32)` variant would represent
-  "refer to sibling decl at position N of this body",
-  closing that fallback path.
 - Nested Instance / Component recursive sub-variants. Today
   `InnerComponentType` has no `Instance` or `Component`
   variants — nested Instance-types-inside-a-Type-decl land

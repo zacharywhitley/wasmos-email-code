@@ -358,21 +358,65 @@ fn instance_type_inner_func_resolves_borrow_through_local_type_map() {
     }
 
     // The func decl references local slot 1 (the borrow).
-    // Slot 1 is None in the local map (locally-defined), so
-    // the reader cannot route it back to the outer arena and
-    // the inner should fall back to RecursiveOpaque.
+    // Slot 1 is a locally-defined type in the body's local
+    // component-type space — with the `LocalRef` slice landed,
+    // the reader now records the sibling reference structurally
+    // as `ComponentValType::LocalRef(1)` instead of falling back
+    // to `RecursiveOpaque`.
     match func_decl {
         InstanceDecl::Type { inner, .. } => {
             let inner = inner.as_ref().expect("func inner populated");
             match inner.as_ref() {
-                InnerComponentType::RecursiveOpaque => {
-                    // Correct: local slot 1 has no outer ID.
+                InnerComponentType::Func(ft) => {
+                    assert_eq!(ft.params.len(), 1);
+                    match &ft.params[0].ty {
+                        wasmos_component_opt::ir::ComponentValType::LocalRef(n) => {
+                            assert_eq!(*n, 1, "func param must ref local slot 1 (the borrow)");
+                        }
+                        other => panic!(
+                            "expected LocalRef(1) for func param; got {other:?}"
+                        ),
+                    }
                 }
                 other => panic!(
-                    "expected RecursiveOpaque for func referring to local-only slot; got {other:?}"
+                    "expected structural Func with LocalRef param; got {other:?}"
                 ),
             }
         }
+        _ => unreachable!(),
+    }
+
+    // Full roundtrip: encoding the IR must produce a valid
+    // component whose bytes decode back with the same LocalRef
+    // structure. Exercises the writer's `translate_ir_val_to_local`
+    // LocalRef arm.
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("re-emitted component must validate");
+    let ir2 = parse(&re).expect("re-parse");
+    let (_, ir_it2) = ir2
+        .component_types
+        .iter()
+        .find_map(|(id, ty)| match ty {
+            ComponentType::Instance(it) => Some((id, it)),
+            _ => None,
+        })
+        .expect("expected instance type after roundtrip");
+    let func_decl2 = ir_it2
+        .decls
+        .iter()
+        .filter(|d| matches!(d, InstanceDecl::Type { .. }))
+        .nth(1)
+        .expect("func sub-decl after roundtrip");
+    match func_decl2 {
+        InstanceDecl::Type { inner, .. } => match inner.as_deref() {
+            Some(InnerComponentType::Func(ft)) => match &ft.params[0].ty {
+                wasmos_component_opt::ir::ComponentValType::LocalRef(n) => {
+                    assert_eq!(*n, 1, "roundtripped LocalRef must preserve slot");
+                }
+                other => panic!("expected LocalRef after roundtrip; got {other:?}"),
+            },
+            other => panic!("expected structural Func after roundtrip; got {other:?}"),
+        },
         _ => unreachable!(),
     }
 }

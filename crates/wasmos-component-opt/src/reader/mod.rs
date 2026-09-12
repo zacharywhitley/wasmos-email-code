@@ -1453,9 +1453,12 @@ fn translate_primitive_val_type(t: &WpComponentValType) -> ComponentValType {
 }
 
 /// Inner-scope val-type translator. Resolves typed refs through
-/// the enclosing body's local-type map. Returns `None` when a
-/// ref hits a locally-defined type slot (no outer IR ID) so the
-/// caller can fall back to opaque round-trip.
+/// the enclosing body's local-type map. Slots that route to an
+/// outer IR entry become `Ref`; slots that map to `None`
+/// (locally-defined sibling Type decls, or refs we can't route
+/// through the outer arena) become `LocalRef(idx)` so the writer
+/// can re-emit them at the same binary slot. Returns `None` only
+/// when `idx` is beyond the local type space (malformed input).
 fn translate_inner_val_type(
     t: &WpComponentValType,
     local_map: &LocalTypeMap,
@@ -1464,11 +1467,13 @@ fn translate_inner_val_type(
         WpComponentValType::Primitive(p) => {
             Some(ComponentValType::Primitive(translate_primitive(*p)))
         }
-        WpComponentValType::Type(idx) => local_map
-            .get(*idx as usize)
-            .copied()
-            .flatten()
-            .map(ComponentValType::Ref),
+        WpComponentValType::Type(idx) => {
+            let slot = local_map.get(*idx as usize)?;
+            match slot {
+                Some(outer_id) => Some(ComponentValType::Ref(*outer_id)),
+                None => Some(ComponentValType::LocalRef(*idx)),
+            }
+        }
     }
 }
 
