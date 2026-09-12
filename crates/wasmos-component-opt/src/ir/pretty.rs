@@ -216,7 +216,13 @@ fn render_type(ty: &ComponentType) -> String {
                 };
                 let _ = write!(s, "{}: {kind}", e.name);
             }
-            let _ = write!(s, "; body={} bytes)", it.body.len());
+            let (typed, opaque, none) = classify_instance_inner_coverage(&it.decls);
+            let _ = write!(
+                s,
+                "; body={} bytes; inner=[decomposed={typed}, opaque={opaque}, unset={none}]; outer_alias_refs={})",
+                it.body.len(),
+                it.has_outer_alias_refs,
+            );
             s
         }
         ComponentType::Defined(dt) => render_defined_type(dt),
@@ -224,13 +230,62 @@ fn render_type(ty: &ComponentType) -> String {
             Some(idx) => format!("resource(rep={:?}, dtor=cf{idx})", r.rep),
             None => format!("resource(rep={:?})", r.rep),
         },
-        ComponentType::Component(ct) => format!(
-            "component(imports={}, exports={}, body={} bytes)",
-            ct.imports.len(),
-            ct.exports.len(),
-            ct.body.len()
-        ),
+        ComponentType::Component(ct) => {
+            let (typed, opaque, none) =
+                classify_component_inner_coverage(&ct.decls);
+            format!(
+                "component(imports={}, exports={}, body={} bytes; inner=[decomposed={typed}, opaque={opaque}, unset={none}]; outer_alias_refs={})",
+                ct.imports.len(),
+                ct.exports.len(),
+                ct.body.len(),
+                ct.has_outer_alias_refs,
+            )
+        }
     }
+}
+
+fn classify_instance_inner_coverage(
+    decls: &[crate::ir::InstanceDecl],
+) -> (usize, usize, usize) {
+    use crate::ir::InstanceDecl as D;
+    use crate::ir::InnerComponentType as I;
+    let mut decomposed = 0;
+    let mut opaque = 0;
+    let mut unset = 0;
+    for d in decls {
+        if let D::Type { inner, .. } = d {
+            match inner.as_deref() {
+                Some(I::Func(_)) | Some(I::Defined(_)) | Some(I::Resource(_)) => {
+                    decomposed += 1
+                }
+                Some(I::RecursiveOpaque) => opaque += 1,
+                None => unset += 1,
+            }
+        }
+    }
+    (decomposed, opaque, unset)
+}
+
+fn classify_component_inner_coverage(
+    decls: &[crate::ir::ComponentTypeDecl],
+) -> (usize, usize, usize) {
+    use crate::ir::ComponentTypeDecl as D;
+    use crate::ir::InnerComponentType as I;
+    let mut decomposed = 0;
+    let mut opaque = 0;
+    let mut unset = 0;
+    for d in decls {
+        if let D::Type { inner, .. } = d {
+            match inner.as_deref() {
+                Some(I::Func(_)) | Some(I::Defined(_)) | Some(I::Resource(_)) => {
+                    decomposed += 1
+                }
+                Some(I::RecursiveOpaque) => opaque += 1,
+                None => unset += 1,
+            }
+        }
+    }
+    (decomposed, opaque, unset)
 }
 
 fn render_defined_type(dt: &crate::ir::DefinedType) -> String {
