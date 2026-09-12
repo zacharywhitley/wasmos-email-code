@@ -405,8 +405,11 @@ pub enum InstanceDecl {
     /// the encoded bytes so structurally-identical inner core
     /// types match even without full IR decomposition.
     CoreType { body_hash: u64 },
-    /// A nested component-type decl.
-    Type { body_hash: u64 },
+    /// A nested component-type decl. `is_resource` flags Resource
+    /// declarations specifically — they cannot cross a component
+    /// boundary per Component Model §17.4, so cross-component-
+    /// dedup uses this to gate safety.
+    Type { body_hash: u64, is_resource: bool },
     /// An outer alias into an enclosing scope. Fingerprint keys
     /// on `(kind, count)` only — `index` is round-tripped
     /// verbatim via the body bytes but excluded from

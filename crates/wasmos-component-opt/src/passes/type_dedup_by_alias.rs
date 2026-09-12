@@ -195,7 +195,7 @@ fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl
         }
         match d {
             D::CoreType { body_hash } => out.push_str(&format!("coretype:{body_hash:x}")),
-            D::Type { body_hash } => out.push_str(&format!("type:{body_hash:x}")),
+            D::Type { body_hash, .. } => out.push_str(&format!("type:{body_hash:x}")),
             D::OuterAlias { kind, count, index: _ } => {
                 out.push_str(&format!("outer:{kind:?}:count={count}"));
             }

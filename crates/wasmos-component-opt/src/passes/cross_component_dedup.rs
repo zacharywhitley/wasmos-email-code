@@ -61,6 +61,9 @@ impl Pass for CrossComponentDedup {
         if outer_fps.is_empty() {
             return Ok(PassResult::unchanged());
         }
+        // Precompute outer's binary-index → ComponentTypeId table
+        // so the safety check can resolve outer-alias targets.
+        let outer_ty_at = outer_type_slots(c);
         if c.nested_components.is_empty() {
             return Ok(PassResult::unchanged());
         }
@@ -95,7 +98,7 @@ impl Pass for CrossComponentDedup {
                 continue;
             }
 
-            let matches = matches_for_inner(&inner, &outer_fps);
+            let matches = matches_for_inner(&inner, c, &outer_fps, &outer_ty_at);
             if matches.is_empty() {
                 continue;
             }
@@ -240,7 +243,7 @@ fn fingerprint_instance_decls(
         }
         match d {
             D::CoreType { body_hash } => out.push_str(&format!("coretype:{body_hash:x}")),
-            D::Type { body_hash } => out.push_str(&format!("type:{body_hash:x}")),
+            D::Type { body_hash, .. } => out.push_str(&format!("type:{body_hash:x}")),
             D::OuterAlias { kind, count, index: _ } => {
                 // Normalise to outer-scope frame: outer count 1 ==
                 // depth-1 nested count 2 == depth-2 count 3, etc.
@@ -265,16 +268,139 @@ fn fingerprint_instance_decls(
 /// True iff hoisting the given instance type across a component
 /// boundary is safe. Per Component Model §17.4, an outer alias
 /// cannot resolve to a type that transitively references
-/// resources that live in another component — every resource has
-/// nominal identity per component. As a conservative first
-/// approximation, we skip any Instance whose declared exports
-/// include a Type-kind export (which in wit-generated components
-/// is almost always a resource) or any Own/Borrow-referring
-/// export.
-fn safe_for_cross_hoist(it: &InstanceType) -> bool {
-    !it.exports
-        .iter()
-        .any(|e| e.kind == crate::ir::ComponentExternKind::Type)
+/// resources not defined in the current component.
+///
+/// Conservative rule: any Type-kind export makes hoisting
+/// unsafe. In practice this rejects most WIT interfaces (which
+/// use resources), but keeps the pass strictly correct — a
+/// deeper transitive resource check remains a follow-on.
+fn safe_for_cross_hoist(
+    it: &InstanceType,
+    _outer: &Component,
+    _outer_ty_at: &[ComponentTypeId],
+) -> bool {
+    for e in &it.exports {
+        if e.kind == crate::ir::ComponentExternKind::Type {
+            return false;
+        }
+    }
+    true
+}
+
+#[allow(dead_code)]
+fn safe_for_cross_hoist_experimental(
+    it: &InstanceType,
+    outer: &Component,
+    outer_ty_at: &[ComponentTypeId],
+) -> bool {
+    use crate::ir::InstanceDecl;
+
+    // Precompute the sequence of type-slot-producing decls with
+    // their originating decl indices. The local component-type
+    // index space of an instance body is populated in source
+    // order by CoreType/Type/OuterAlias(kind=Type)/InstanceExport-
+    // Alias(kind=Type) decls.
+    let mut type_slots: Vec<&InstanceDecl> = Vec::new();
+    for d in &it.decls {
+        let contributes = match d {
+            InstanceDecl::Type { .. } => true,
+            InstanceDecl::OuterAlias {
+                kind: OuterAliasKind::Type,
+                ..
+            } => true,
+            InstanceDecl::InstanceExportAlias {
+                kind: crate::ir::ComponentExternKind::Type,
+                ..
+            } => true,
+            // CoreType goes into a separate index space; ignored here.
+            _ => false,
+        };
+        if contributes {
+            type_slots.push(d);
+        }
+    }
+
+    for e in &it.decls {
+        if let InstanceDecl::Export {
+            kind: crate::ir::ComponentExternKind::Type,
+            local_target,
+            ..
+        } = e
+        {
+            let Some(target) = type_slots.get(*local_target as usize) else {
+                // Can't resolve; be conservative.
+                return false;
+            };
+            match target {
+                InstanceDecl::Type { is_resource: true, .. } => {
+                    // Locally-declared resource — a Type-kind
+                    // export of a local resource IS a resource,
+                    // which cannot cross a component boundary.
+                    return false;
+                }
+                InstanceDecl::Type { is_resource: false, .. } => {
+                    // Locally-declared non-resource type
+                    // (record / variant / etc.). Safe.
+                }
+                InstanceDecl::OuterAlias {
+                    kind: OuterAliasKind::Type,
+                    index,
+                    ..
+                } => {
+                    // Look up outer's type at the given binary
+                    // index. If it's a Resource, unsafe.
+                    let Some(&outer_ct_id) = outer_ty_at.get(*index as usize) else {
+                        return false;
+                    };
+                    match outer.component_types.get(outer_ct_id) {
+                        Some(ComponentType::Resource(_)) => return false,
+                        Some(ComponentType::AliasSlot(_)) => return false,
+                        _ => {}
+                    }
+                }
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+/// Build a table from outer binary-type-space index → outer
+/// ComponentTypeId. Symmetric with `outer_instance_fingerprints`
+/// but stores every type-slot (not only Instance).
+fn outer_type_slots(c: &Component) -> Vec<ComponentTypeId> {
+    let mut out = Vec::new();
+    if c.section_order.is_empty() {
+        for (id, _) in c.component_types.iter() {
+            out.push(id);
+        }
+        return out;
+    }
+    for item in &c.section_order {
+        match *item {
+            SectionItem::ComponentType(id) => {
+                out.push(id);
+            }
+            SectionItem::Alias(id) => {
+                if let Some(a) = c.aliases.get(id) {
+                    if produces_type_slot(a) {
+                        // The AliasSlot in component_types is the
+                        // corresponding entry. Find it.
+                        for (ct_id, ty) in c.component_types.iter() {
+                            if let ComponentType::AliasSlot(aid_ref) = ty {
+                                if *aid_ref == id {
+                                    out.push(ct_id);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Find every inner instance type whose fingerprint matches one of
@@ -283,12 +409,14 @@ fn safe_for_cross_hoist(it: &InstanceType) -> bool {
 /// match.
 fn matches_for_inner(
     inner: &Component,
+    outer: &Component,
     outer_fps: &HashMap<String, u32>,
+    outer_ty_at: &[ComponentTypeId],
 ) -> Vec<(ComponentTypeId, u32)> {
     let mut out = Vec::new();
     for (id, ty) in inner.component_types.iter() {
         if let ComponentType::Instance(it) = ty {
-            if !safe_for_cross_hoist(it) {
+            if !safe_for_cross_hoist(it, outer, outer_ty_at) {
                 continue;
             }
             // Fingerprint with depth=0 on both sides — for

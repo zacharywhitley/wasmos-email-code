@@ -359,8 +359,13 @@ fn translate_root_payload(
                                     // level fingerprinting.
                                     decls.push(InstanceDecl::CoreType { body_hash: 0 });
                                 }
-                                WpInstanceTypeDeclaration::Type(_) => {
-                                    decls.push(InstanceDecl::Type { body_hash: 0 });
+                                WpInstanceTypeDeclaration::Type(inner_ty) => {
+                                    let is_resource =
+                                        matches!(inner_ty, WpComponentType::Resource { .. });
+                                    decls.push(InstanceDecl::Type {
+                                        body_hash: 0,
+                                        is_resource,
+                                    });
                                 }
                                 WpInstanceTypeDeclaration::Alias(a) => {
                                     let ir_decl = match a {
