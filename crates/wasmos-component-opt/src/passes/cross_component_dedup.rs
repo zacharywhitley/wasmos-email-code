@@ -178,10 +178,6 @@ fn outer_instance_fingerprints(c: &Component) -> HashMap<String, u32> {
                         out.entry(fp).or_insert(ty_idx);
                         ty_idx += 1;
                     }
-                    Some(ComponentType::AliasSlot(_)) => {
-                        // Alias-produced type slot; counted below via
-                        // its Alias section entry.
-                    }
                     Some(_) => {
                         ty_idx += 1;
                     }
@@ -191,6 +187,23 @@ fn outer_instance_fingerprints(c: &Component) -> HashMap<String, u32> {
             SectionItem::Alias(id) => {
                 if let Some(a) = c.aliases.get(id) {
                     if produces_type_slot(a) {
+                        ty_idx += 1;
+                    }
+                }
+            }
+            // Type-kind imports/exports also produce type-space
+            // slots. Not counting them here skews every
+            // subsequent binary index.
+            SectionItem::Import(id) => {
+                if let Some(imp) = c.imports.get(id) {
+                    if matches!(imp.type_ref, crate::ir::ComponentTypeRef::Type(_)) {
+                        ty_idx += 1;
+                    }
+                }
+            }
+            SectionItem::Export(id) => {
+                if let Some(e) = c.exports.get(id) {
+                    if e.kind == crate::ir::ComponentExternKind::Type {
                         ty_idx += 1;
                     }
                 }
@@ -389,6 +402,38 @@ fn outer_type_slots(c: &Component) -> Vec<ComponentTypeId> {
                         for (ct_id, ty) in c.component_types.iter() {
                             if let ComponentType::AliasSlot(aid_ref) = ty {
                                 if *aid_ref == id {
+                                    out.push(ct_id);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Type-kind imports produce a type-space slot backed
+            // by a ComponentType::ImportSlot entry.
+            SectionItem::Import(id) => {
+                if let Some(imp) = c.imports.get(id) {
+                    if matches!(imp.type_ref, crate::ir::ComponentTypeRef::Type(_)) {
+                        for (ct_id, ty) in c.component_types.iter() {
+                            if let ComponentType::ImportSlot(iid) = ty {
+                                if *iid == id {
+                                    out.push(ct_id);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Type-kind exports produce a type-space slot backed
+            // by a ComponentType::ExportSlot entry.
+            SectionItem::Export(id) => {
+                if let Some(e) = c.exports.get(id) {
+                    if e.kind == crate::ir::ComponentExternKind::Type {
+                        for (ct_id, ty) in c.component_types.iter() {
+                            if let ComponentType::ExportSlot(eid) = ty {
+                                if *eid == id {
                                     out.push(ct_id);
                                     break;
                                 }

@@ -254,6 +254,85 @@ fn outer_with_matching_instance_type_and_two_nesteds() -> Vec<u8> {
     c.finish()
 }
 
+/// Outer variant that puts a Type-kind import BEFORE the
+/// instance type it means to share with the nesteds. Exercises
+/// CrossComponentDedup's binary-index computation against
+/// Type-kind imports interleaved with the target instance type.
+fn outer_with_type_import_then_instance_type_and_two_nesteds() -> Vec<u8> {
+    let nested_bytes = nested_component_with_wide_instance_type();
+
+    let mut c = ComponentBuilder::default();
+
+    // type 0 = u32 — an "outer" defined type imported below.
+    let (ty0, enc0) = c.type_defined(None);
+    enc0.primitive(EncPrimitiveValType::U32);
+
+    // Type-kind import at binary slot 1. Without the fix in
+    // outer_instance_fingerprints, this shifts every subsequent
+    // slot counter and the recorded binary index of the
+    // instance-type target below would be wrong.
+    let _ = c.import(
+        "import-something",
+        ComponentTypeRef::Type(EncTypeBounds::Eq(ty0)),
+    );
+
+    // Instance type at binary slot 2 (matches the nested's copy).
+    let mut it = EncInstanceType::new();
+    populate_wide_instance_type(&mut it, 40);
+    let _ = c.type_instance(None, &it);
+
+    // Two nesteds referencing the same instance-type structure.
+    c.component_raw(None, &nested_bytes);
+    c.component_raw(None, &nested_bytes);
+
+    c.finish()
+}
+
+#[test]
+fn cross_component_dedup_binary_index_survives_type_imports() {
+    let bytes = outer_with_type_import_then_instance_type_and_two_nesteds();
+    validate_binary(&bytes).expect("input valid");
+
+    let mut ir = parse(&bytes).expect("parse");
+    verify_ir(&ir).expect("verify");
+    let mut ctx = PassContext::default();
+    let r = CrossComponentDedup.run(&mut ir, &mut ctx).expect("pass ran");
+    assert!(r.changed, "matching instance types must hoist");
+    assert_eq!(r.stats.removed_entities, 2, "one per nested");
+
+    // Inspect each rewritten nested and confirm its outer-alias
+    // targets the correct binary type index in the outer — 2,
+    // not 1. If the fix is missing, targets end up as 1 (the
+    // Type-kind import slot) instead of 2 (the instance type).
+    for (nid, nc) in ir.nested_components.iter() {
+        let inner = parse(&nc.bytes).expect("rewritten nested parses");
+        let outer_alias_target: Option<u32> = inner
+            .aliases
+            .iter()
+            .filter_map(|(_, a)| match a {
+                wasmos_component_opt::ir::Alias::Outer {
+                    kind: wasmos_component_opt::ir::OuterAliasKind::Type,
+                    count: 1,
+                    index,
+                } => Some(*index),
+                _ => None,
+            })
+            .next();
+        let Some(idx) = outer_alias_target else {
+            panic!("nested {nid:?} must have an outer-Type alias post-hoist");
+        };
+        assert_eq!(
+            idx, 2,
+            "nested {nid:?} outer-alias index must be 2 (instance type in outer); \
+             got {idx} — indicates CrossComponentDedup miscounts type-space slots \
+             produced by Type-kind imports in the outer"
+        );
+    }
+
+    let out = encode(&ir).expect("encode after cross-component-dedup");
+    validate_binary(&out).expect("output valid");
+}
+
 fn component_with_two_identical_instance_types() -> Vec<u8> {
     let mut c = ComponentBuilder::default();
     // Emit the same wide instance type twice at the outer scope.
