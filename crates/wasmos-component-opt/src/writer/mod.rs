@@ -1443,7 +1443,21 @@ fn try_emit_instance_type_from_decls(
                     .parse_component_core_type(enc.core_type(), wp_core)
                     .map_err(|e| anyhow::anyhow!("reencode instance-type inner core-type: {e:?}"))?;
             }
-            InstanceDecl::Type { raw, .. } => {
+            InstanceDecl::Type { raw, inner, .. } => {
+                // Prefer structural emit for the Resource inner
+                // variant — its fields (rep + dtor) don't need
+                // local-ref translation, so the writer can drive
+                // the encoder directly. Func / Defined / opaque
+                // cases still route through `raw` because typed
+                // refs would need an IR-ID → local-binary-index
+                // reverse map (deferred substrate).
+                if let Some(boxed) = inner.as_deref() {
+                    if let crate::ir::InnerComponentType::Resource(r) = boxed {
+                        let rep = translate_core_val_type_writer(r.rep);
+                        enc.ty().resource(rep, r.dtor);
+                        continue;
+                    }
+                }
                 if raw.is_empty() {
                     bail!("Type decl missing raw bytes");
                 }
@@ -1614,7 +1628,14 @@ fn try_emit_component_type_from_decls(
                     .parse_component_core_type(enc.core_type(), wp_core)
                     .map_err(|e| anyhow::anyhow!("reencode component-type inner core-type: {e:?}"))?;
             }
-            ComponentTypeDecl::Type { raw, .. } => {
+            ComponentTypeDecl::Type { raw, inner, .. } => {
+                if let Some(boxed) = inner.as_deref() {
+                    if let crate::ir::InnerComponentType::Resource(r) = boxed {
+                        let rep = translate_core_val_type_writer(r.rep);
+                        enc.ty().resource(rep, r.dtor);
+                        continue;
+                    }
+                }
                 if raw.is_empty() {
                     bail!("Type decl missing raw bytes");
                 }
@@ -1849,8 +1870,12 @@ fn translate_val_type_via_map(
 /// Emit a structural `ComponentType::Resource` from its parsed
 /// rep-valtype + optional dtor index.
 fn emit_resource_type(b: &mut wasm_encoder::ComponentBuilder, r: &ResourceType) -> Result<u32> {
+    Ok(b.type_resource(None, translate_core_val_type_writer(r.rep), r.dtor))
+}
+
+fn translate_core_val_type_writer(t: CoreValType) -> wasm_encoder::ValType {
     use wasm_encoder::ValType as EncValType;
-    let rep_enc = match r.rep {
+    match t {
         CoreValType::I32 => EncValType::I32,
         CoreValType::I64 => EncValType::I64,
         CoreValType::F32 => EncValType::F32,
@@ -1858,8 +1883,7 @@ fn emit_resource_type(b: &mut wasm_encoder::ComponentBuilder, r: &ResourceType) 
         CoreValType::V128 => EncValType::V128,
         CoreValType::FuncRef => EncValType::FUNCREF,
         CoreValType::ExternRef => EncValType::EXTERNREF,
-    };
-    Ok(b.type_resource(None, rep_enc, r.dtor))
+    }
 }
 
 fn other_kind_label(t: &wasmparser::ComponentType<'_>) -> &'static str {
