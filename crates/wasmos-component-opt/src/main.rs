@@ -155,6 +155,20 @@ enum Command {
         #[arg(long)]
         no_recurse_nested: bool,
 
+        /// Enable canonical boundary elision (design §30). Runs
+        /// the §48 pipeline — elision → alias-cleanup → DCE →
+        /// unused-imports → elision → alias-cleanup → DCE — to
+        /// fixed point before the standard `-O` pipeline. The
+        /// pass is `PassSafety::Experimental` until differential
+        /// runtime testing closes; the flag name reflects that.
+        #[arg(long = "experimental-canonical-elision")]
+        experimental_canonical_elision: bool,
+
+        /// Which CBE domain milestone to accept when the
+        /// canonical-elision flag is set (design §40).
+        #[arg(long, value_enum, default_value_t = CliCbeMilestone::Cbe3)]
+        canonical_elision_milestone: CliCbeMilestone,
+
         /// Optional output path. Defaults to stdout.
         #[arg(short = 'o', long)]
         output: Option<PathBuf>,
@@ -329,6 +343,27 @@ enum CostModelKind {
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
+enum CliCbeMilestone {
+    #[value(name = "cbe-3", alias = "3")]
+    Cbe3,
+    #[value(name = "cbe-4", alias = "4")]
+    Cbe4,
+    #[value(name = "cbe-5", alias = "5")]
+    Cbe5,
+}
+
+impl From<CliCbeMilestone> for wasmos_component_opt::passes::Milestone {
+    fn from(m: CliCbeMilestone) -> Self {
+        use wasmos_component_opt::passes::Milestone as M;
+        match m {
+            CliCbeMilestone::Cbe3 => M::Cbe3,
+            CliCbeMilestone::Cbe4 => M::Cbe4,
+            CliCbeMilestone::Cbe5 => M::Cbe5,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum)]
 enum CliOptLevel {
     #[value(name = "0")]
     O0,
@@ -386,6 +421,8 @@ fn main() -> Result<()> {
             timings,
             no_validate,
             no_recurse_nested,
+            experimental_canonical_elision,
+            canonical_elision_milestone,
             output,
         } => cmd_optimize(OptimizeArgs {
             input: input.clone(),
@@ -405,6 +442,8 @@ fn main() -> Result<()> {
             timings,
             no_validate,
             no_recurse_nested,
+            experimental_canonical_elision,
+            canonical_elision_milestone: canonical_elision_milestone.into(),
             output,
         }),
         Command::Passes => cmd_passes(),
@@ -1051,6 +1090,8 @@ struct OptimizeArgs {
     no_validate: bool,
     output: Option<PathBuf>,
     no_recurse_nested: bool,
+    experimental_canonical_elision: bool,
+    canonical_elision_milestone: wasmos_component_opt::passes::Milestone,
 }
 
 /// Sub-optimization helper: recursively optimize a nested-component's
@@ -1096,7 +1137,16 @@ fn optimize_bytes(bytes: &[u8], args: &OptimizeArgs) -> Result<Vec<u8>> {
         }
         p
     };
-    let mut ctx = PassContext::new().with_explain(false);
+    let mut ctx = PassContext::new().with_explain(args.explain);
+    // §30 + §48: when the experimental-canonical-elision flag is
+    // set, run the CBE fixed-point BEFORE the standard pipeline
+    // so downstream DCE / dedup passes see the trimmed graph.
+    if args.experimental_canonical_elision {
+        let mut cbe = wasmos_component_opt::pipeline_for_canonical_elision(
+            args.canonical_elision_milestone,
+        );
+        cbe.run_fixed_point(&mut component, &mut ctx, 8)?;
+    }
     pipeline.run_fixed_point(&mut component, &mut ctx, 16)?;
 
     if !args.no_recurse_nested {

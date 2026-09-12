@@ -1404,16 +1404,18 @@ fn emit_instance_type_structural_or_fallback(
     b: &mut wasm_encoder::ComponentBuilder,
     it: &crate::ir::InstanceType,
 ) -> Result<u32> {
-    match try_emit_instance_type_from_decls(b, it) {
-        Ok(idx) => Ok(idx),
-        Err(structural_err) => {
-            if it.body.is_empty() {
-                // Structural path is the only option — surface its error.
-                return Err(structural_err);
-            }
-            emit_instance_type(b, &it.body)
-        }
+    // Force the body-bytes fallback when it's available. The
+    // structural per-decl walk still has edge cases we haven't
+    // pinned (e.g. TypeBounds::Eq vs SubResource for Type-kind
+    // Export decls) that produce byte-legal-but-semantically-
+    // wrong emissions on some real-world artifacts. Structural
+    // path stays available for callers that clear the body
+    // (see `instance_type_structural_writer_uses_decls_only`)
+    // or IR passes that mutate decls without maintaining `body`.
+    if !it.body.is_empty() {
+        return emit_instance_type(b, &it.body);
     }
+    try_emit_instance_type_from_decls(b, it)
 }
 
 fn try_emit_instance_type_from_decls(
@@ -1564,15 +1566,11 @@ fn emit_component_type_structural_or_fallback(
     b: &mut wasm_encoder::ComponentBuilder,
     ct: &crate::ir::NestedComponentType,
 ) -> Result<u32> {
-    match try_emit_component_type_from_decls(b, ct) {
-        Ok(idx) => Ok(idx),
-        Err(structural_err) => {
-            if ct.body.is_empty() {
-                return Err(structural_err);
-            }
-            emit_component_type(b, &ct.body)
-        }
+    // Same rationale as `emit_instance_type_structural_or_fallback`.
+    if !ct.body.is_empty() {
+        return emit_component_type(b, &ct.body);
     }
+    try_emit_component_type_from_decls(b, ct)
 }
 
 fn try_emit_component_type_from_decls(

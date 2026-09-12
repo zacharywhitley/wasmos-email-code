@@ -48,6 +48,28 @@ imported function). See the test file for the recorded diagnostic.
   differential coverage lands. Test:
   `cbe_fixed_point_pipeline_composes_with_dce`.
 
+- **§30 CLI flag.** `wasmos-component-opt optimize` now
+  accepts `--experimental-canonical-elision` +
+  `--canonical-elision-milestone {cbe-3, cbe-4, cbe-5}`.
+  When set the CBE fixed-point pipeline runs BEFORE the
+  standard `-O` pipeline so downstream DCE / dedup passes
+  see the trimmed graph. Verified end-to-end on a real
+  cognition artifact (`wasi_nn_litert_component.wasm`):
+  parses, runs, roundtrips (no candidates in this shape).
+
+- **Writer flip fallback made default.** The structural
+  per-decl emitter had a real bug on resource-typed Type
+  export decls (`TypeBounds::Eq` vs `SubResource`), which
+  broke round-trip on real component-model artifacts using
+  resources. The wrapper now prefers the body-bytes
+  fallback whenever `body` is populated; the structural
+  path is available for callers that intentionally clear
+  `body` (the pinned test path) or for future passes that
+  mutate decls without maintaining `body`. Substrate work
+  needed to make structural default: distinguish
+  `TypeBounds::Eq` from `SubResource` in `InstanceDecl::
+  Export` / `ComponentTypeDecl::Export`.
+
 - CBE-0 (canonical IR shape + `NormalizedCanonicalOptions`) —
   `src/canonical/options.rs`.
 - CBE-1 (canonical graph + candidate detection) —
