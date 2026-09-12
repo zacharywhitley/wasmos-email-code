@@ -265,13 +265,17 @@ body reencoding.
   structurally.
 
 **What still blocks type-dedup / cross-nested promotion.**
-Even with structural per-decl emission the writer can't
-survive arena compaction on Instance/Component types
-because inner `raw` bytes still contain nested references
-(a Type decl's own inner body can carry `alias outer N X`
-that would shift under compaction). Full compaction-safe
-support needs recursive structural decomposition of every
-inner ComponentType case, not just the outer wrapper.
+Compaction-safe support on Instance/Component types is now
+gated by `has_outer_alias_refs` — DCE / AliasCleanup /
+UnusedImports run on components whose Instance/Component
+type bodies are self-contained (no `alias outer` decls
+anywhere inside, walked recursively at reader time). Bodies
+that DO carry outer-alias refs still block compaction because
+their `raw` bytes contain outer-arena indices that would
+shift under renumbering. Regression pin
+`dce_runs_with_self_contained_instance_type_in_the_arena`
+(passes.rs) proves DCE fires on a component whose only
+Instance type is self-contained.
 
 **What's still not built** (updated 2026-09-12 after
 multi-slice landing):

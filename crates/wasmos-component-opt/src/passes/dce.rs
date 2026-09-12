@@ -73,22 +73,24 @@ impl Pass for DeadEntityElimination {
 pub fn has_opaque_entries(c: &Component) -> bool {
     // PassThrough (Component-type entries) and AliasSlot carry
     // binary refs / alias identity we can't safely renumber under
-    // compaction. Instance still carries raw body bytes with inner
-    // refs, so it's opaque too. Resource is nominal — never merged
-    // or dropped by compacting passes. Defined is now fully
-    // structural (its refs are IR-level ComponentValType) and
-    // survives compaction cleanly, so it's NOT in the list.
-    let opaque_type = c.component_types.iter().any(|(_, t)| {
-        matches!(
-            t,
-            ComponentType::PassThrough(_)
-                | ComponentType::AliasSlot(_)
-                | ComponentType::ImportSlot(_)
-                | ComponentType::ExportSlot(_)
-                | ComponentType::Instance(_)
-                | ComponentType::Component(_)
-                | ComponentType::Resource(_)
-        )
+    // compaction. Instance / Component types are opaque only when
+    // their body carries `alias outer` refs into the outer arena —
+    // a self-contained body has body-local refs (LocalRef /
+    // structural inner Func/Defined) that don't shift under
+    // outer-arena renumbering. Resource is nominal — never merged
+    // or dropped by compacting passes; kept opaque to avoid
+    // spurious renumbering. Defined is fully structural (its refs
+    // are IR-level ComponentValType) and survives compaction
+    // cleanly, so it's NOT in the list.
+    let opaque_type = c.component_types.iter().any(|(_, t)| match t {
+        ComponentType::PassThrough(_)
+        | ComponentType::AliasSlot(_)
+        | ComponentType::ImportSlot(_)
+        | ComponentType::ExportSlot(_)
+        | ComponentType::Resource(_) => true,
+        ComponentType::Instance(it) => it.has_outer_alias_refs,
+        ComponentType::Component(ct) => ct.has_outer_alias_refs,
+        _ => false,
     });
     let opaque_export = c.exports.iter().any(|(_, e)| {
         matches!(e.target, crate::ir::ComponentExportTarget::Raw { .. })

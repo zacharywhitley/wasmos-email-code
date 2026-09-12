@@ -503,6 +503,89 @@ fn type_dedup_by_alias_survives_type_imports_and_exports() {
     );
 }
 
+/// Same shape as `component_with_unused_import_and_used_export`
+/// but also declares an Instance type whose body carries no
+/// outer-alias refs. Pre-slice this Instance-type entry would
+/// have kept DCE's opaque gate closed (blocking compaction);
+/// with the refined gate, DCE runs and prunes the unused
+/// import.
+fn component_unused_import_plus_self_contained_instance_type() -> Vec<u8> {
+    let core_bytes = tiny_core_module_run();
+    let mut c = ComponentBuilder::default();
+
+    // Type 0: () -> () for the import (unused).
+    let (log_ty, mut log_ty_enc) = c.type_function(None);
+    let np: [(&str, ComponentValType); 0] = [];
+    log_ty_enc.params(np).result(None);
+    let _log_idx = c.import("log", ComponentTypeRef::Func(log_ty));
+
+    // Self-contained Instance type — no outer-alias decls inside.
+    // Populate an inner Func + a couple of exports so it looks
+    // like a real interface.
+    let mut it = EncInstanceType::new();
+    populate_wide_instance_type(&mut it, 4);
+    let _it_idx = c.type_instance(None, &it);
+
+    // Live export.
+    let (run_ty, mut run_ty_enc) = c.type_function(None);
+    run_ty_enc.params(np).result(None);
+    let mod_idx = c.core_module_raw(None, &core_bytes);
+    let no_args: [(&str, ModuleArg); 0] = [];
+    let core_inst = c.core_instantiate(None, mod_idx, no_args);
+    let core_func = c.core_alias_export(None, core_inst, "run", ExportKind::Func);
+    let no_options: [CanonicalOption; 0] = [];
+    let comp_func = c.lift_func(None, core_func, run_ty, no_options);
+    c.export("run", ComponentExportKind::Func, comp_func, None);
+
+    c.finish()
+}
+
+#[test]
+fn dce_runs_with_self_contained_instance_type_in_the_arena() {
+    // Regression pin for the DCE compaction gate refinement:
+    // Instance types with `has_outer_alias_refs=false` no
+    // longer block DCE. The input carries one such Instance
+    // type plus an unused import — DCE should fire and prune
+    // the import.
+    let bytes = component_unused_import_plus_self_contained_instance_type();
+    let mut ir = parse_verify(&bytes);
+
+    // Sanity: the Instance type in this input is flagged
+    // `has_outer_alias_refs=false` (population helper doesn't
+    // emit outer aliases).
+    let self_contained = ir
+        .component_types
+        .iter()
+        .filter_map(|(_, t)| match t {
+            wasmos_component_opt::ir::ComponentType::Instance(it) => Some(it),
+            _ => None,
+        })
+        .all(|it| !it.has_outer_alias_refs);
+    assert!(
+        self_contained,
+        "populate_wide_instance_type must not emit outer aliases; \
+         if it does, this test is exercising the wrong code path"
+    );
+    assert!(!ir.imports.is_empty(), "input must start with an unused import");
+
+    let mut ctx = PassContext::default();
+    let r = DeadEntityElimination.run(&mut ir, &mut ctx).unwrap();
+    assert!(
+        r.changed,
+        "DCE must fire on a self-contained Instance-type component; \
+         the compaction gate refinement is regressed if this fails"
+    );
+    assert_eq!(
+        ir.imports.len(),
+        0,
+        "unused import must be pruned by DCE"
+    );
+
+    let out = encode_verify(&ir);
+    let after = inspect(&out).unwrap();
+    assert_eq!(after.sections.component_imports, 0);
+}
+
 #[test]
 fn type_dedup_merges_instance_types_without_outer_alias_refs() {
     // The refined `type_dedup` guard: Instance types with
