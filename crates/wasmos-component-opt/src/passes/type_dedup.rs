@@ -66,6 +66,7 @@ impl Pass for TypeDeduplication {
                     | ComponentType::AliasSlot(_)
                     | ComponentType::ImportSlot(_)
                     | ComponentType::ExportSlot(_)
+                    | ComponentType::Component(_)
                     | ComponentType::Instance(_)
                     | ComponentType::Defined(_)
                     | ComponentType::Resource(_)
@@ -145,6 +146,7 @@ impl Pass for TypeDeduplication {
             // body bytes or absent; the opaque guard gates
             // compaction so this arm rarely runs.
             other @ ComponentType::Instance(_)
+            | other @ ComponentType::Component(_)
             | other @ ComponentType::Resource(_) => other,
             // Defined: walk each variant and remap structural
             // inner refs so cross-refs survive dedup.
@@ -355,6 +357,29 @@ fn fingerprint_type(ty: &ComponentType, per_type_fps: &[String]) -> String {
         // §17.4/§9.
         ComponentType::Resource(r) => {
             out.push_str(&format!("resource[nominal:{:p}]", r as *const _));
+        }
+        // Component types: fingerprint via the structural decl
+        // list (analogous to Instance types).
+        ComponentType::Component(ct) => {
+            out.push_str("component[imports=");
+            for (i, imp) in ct.imports.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&imp.name);
+                out.push(':');
+                out.push_str(&format!("{:?}", imp.kind));
+            }
+            out.push_str(";exports=");
+            for (i, e) in ct.exports.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&e.name);
+                out.push(':');
+                out.push_str(&format!("{:?}", e.kind));
+            }
+            out.push(']');
         }
     }
     out

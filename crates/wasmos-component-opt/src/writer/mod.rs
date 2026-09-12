@@ -107,6 +107,12 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 })?;
                 component_type_idx.insert(id, idx);
             }
+            ComponentType::Component(ct) => {
+                let idx = emit_component_type(&mut b, &ct.body).with_context(|| {
+                    format!("emitting structural component type {:?}", id)
+                })?;
+                component_type_idx.insert(id, idx);
+            }
         }
     }
 
@@ -616,6 +622,12 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                     ComponentType::Resource(r) => {
                         let idx = emit_resource_type(&mut b, r).with_context(|| {
                             format!("emitting structural resource type {:?}", id)
+                        })?;
+                        component_type_idx.insert(id, idx);
+                    }
+                    ComponentType::Component(ct) => {
+                        let idx = emit_component_type(&mut b, &ct.body).with_context(|| {
+                            format!("emitting structural component type {:?}", id)
                         })?;
                         component_type_idx.insert(id, idx);
                     }
@@ -1204,6 +1216,36 @@ fn emit_instance_type(b: &mut wasm_encoder::ComponentBuilder, body: &[u8]) -> Re
     let it = component_utils::component_instance_type(&mut reencoder, decls)
         .map_err(|e| anyhow::anyhow!("reencode instance type: {e:?}"))?;
     Ok(b.type_instance(None, &it))
+}
+
+/// Symmetric to `emit_instance_type` for the component-type
+/// case. Feeds body bytes through `RoundtripReencoder::component_type`
+/// and emits via `ComponentBuilder::type_component`.
+fn emit_component_type(b: &mut wasm_encoder::ComponentBuilder, body: &[u8]) -> Result<u32> {
+    use wasm_encoder::reencode::{RoundtripReencoder, component_utils};
+    use wasmparser::{BinaryReader, ComponentTypeSectionReader};
+
+    let mut synth = Vec::with_capacity(body.len() + 1);
+    synth.push(0x01);
+    synth.extend_from_slice(body);
+    let reader = ComponentTypeSectionReader::new(BinaryReader::new(&synth, 0))
+        .map_err(|e| anyhow::anyhow!("re-reading structural component type body: {e}"))?;
+    let mut iter = reader.into_iter();
+    let wp_ty = iter
+        .next()
+        .context("structural component-type body produced no items on re-read")?
+        .map_err(|e| anyhow::anyhow!("re-reading structural component type: {e}"))?;
+    let decls = match wp_ty {
+        wasmparser::ComponentType::Component(d) => d,
+        other => bail!(
+            "structural component type but wasmparser reparsed {:?}",
+            other_kind_label(&other)
+        ),
+    };
+    let mut reencoder = RoundtripReencoder;
+    let ct = component_utils::component_type(&mut reencoder, decls)
+        .map_err(|e| anyhow::anyhow!("reencode component type: {e:?}"))?;
+    Ok(b.type_component(None, &ct))
 }
 
 /// Emit a structural `ComponentType::Defined` via

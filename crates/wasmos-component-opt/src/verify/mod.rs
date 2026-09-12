@@ -182,7 +182,9 @@ pub fn verify_ir(c: &Component) -> Result<()> {
             // Instance still has body-bytes-carried inner refs;
             // Resource has rep+dtor only. Both round-trip via
             // wasm-encoder + post-emit wasmparser validation.
-            ComponentType::Instance(_) | ComponentType::Resource(_) => {}
+            ComponentType::Instance(_)
+            | ComponentType::Component(_)
+            | ComponentType::Resource(_) => {}
             // Defined is fully structural — verify each variant's
             // inner ComponentValType / ComponentTypeId refs.
             ComponentType::Defined(dt) => {

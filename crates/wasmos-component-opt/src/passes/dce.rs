@@ -86,6 +86,7 @@ pub fn has_opaque_entries(c: &Component) -> bool {
                 | ComponentType::ImportSlot(_)
                 | ComponentType::ExportSlot(_)
                 | ComponentType::Instance(_)
+                | ComponentType::Component(_)
                 | ComponentType::Resource(_)
         )
     });
@@ -269,6 +270,11 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                         // The type entry itself is kept live by having
                         // been enqueued.
                         ComponentType::PassThrough(_) => {}
+                        // Structural component-type entries: opaque
+                        // walk-through (their inner refs are baked
+                        // into body bytes). Same conservative
+                        // treatment as PassThrough / Instance.
+                        ComponentType::Component(_) => {}
                         // Alias-slot placeholders: the actual alias
                         // lives in the aliases arena. Enqueue it so
                         // it survives compaction.
@@ -670,10 +676,11 @@ fn remap_component_type(
         // Export-slot placeholders reference an export id;
         // similarly stable.
         ComponentType::ExportSlot(eid) => ComponentType::ExportSlot(eid),
-        // Instance types carry their inner refs as raw body
-        // bytes — no IR-level refs to remap; the opaque guard
-        // gates compaction. Resource has no refs.
+        // Instance / Component types carry their inner refs as
+        // raw body bytes — no IR-level refs to remap; the opaque
+        // guard gates compaction. Resource has no refs.
         other @ ComponentType::Instance(_)
+        | other @ ComponentType::Component(_)
         | other @ ComponentType::Resource(_) => other,
         // Defined types are fully structural — walk each variant
         // and remap inner ComponentValType refs so cross-refs

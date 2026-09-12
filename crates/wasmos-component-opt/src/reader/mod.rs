@@ -29,8 +29,7 @@ use crate::ir::{
     CoreExportItem, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId,
     CoreInstantiateArg, CoreModule, CoreModuleId, CoreTypeId, CoreValType, DefinedType, Export,
     ExportId, Import, InstanceDecl, InstanceExportDecl, InstanceType, OuterAliasKind,
-    PassThroughKind, PassThroughType, PrimitiveValType, RecordField, ResourceType, SectionItem,
-    TypeBounds, VariantCase,
+    PrimitiveValType, RecordField, ResourceType, SectionItem, TypeBounds, VariantCase,
 };
 
 /// Root-level wasmparser index-space tracking for the component we're
@@ -438,15 +437,112 @@ fn translate_root_payload(
                             body: bytes[offset..end].to_vec(),
                         })
                     }
-                    // Full nested component-type entries stay as
-                    // PassThrough: their body carries import decls
-                    // (which instance/type bodies do not have) and
-                    // an independent inner scope, so structural
-                    // decomposition is a separate follow-on.
-                    WpComponentType::Component(_) => ComponentType::PassThrough(PassThroughType {
-                        kind: PassThroughKind::Component,
-                        encoded: bytes[offset..end].to_vec(),
-                    }),
+                    // Full nested component-type entry: decompose the
+                    // decl stream structurally for fingerprinting
+                    // (mirrors the InstanceType shape but adds
+                    // Import decls). Body bytes still round-trip
+                    // via the reencoder.
+                    WpComponentType::Component(decls) => {
+                        let mut imports_flat = Vec::new();
+                        let mut exports_flat = Vec::new();
+                        let mut ir_decls: Vec<crate::ir::ComponentTypeDecl> =
+                            Vec::with_capacity(decls.len());
+                        for d in decls.iter() {
+                            match d {
+                                wasmparser::ComponentTypeDeclaration::CoreType(_) => {
+                                    ir_decls.push(crate::ir::ComponentTypeDecl::CoreType {
+                                        body_hash: 0,
+                                    });
+                                }
+                                wasmparser::ComponentTypeDeclaration::Type(inner_ty) => {
+                                    let is_resource = matches!(
+                                        inner_ty,
+                                        WpComponentType::Resource { .. }
+                                    );
+                                    ir_decls.push(crate::ir::ComponentTypeDecl::Type {
+                                        body_hash: 0,
+                                        is_resource,
+                                    });
+                                }
+                                wasmparser::ComponentTypeDeclaration::Alias(a) => {
+                                    let ir_decl = match a {
+                                        wasmparser::ComponentAlias::Outer {
+                                            kind,
+                                            count,
+                                            index,
+                                        } => {
+                                            let ir_kind = match kind {
+                                                WpComponentOuterAliasKind::CoreModule => {
+                                                    OuterAliasKind::CoreModule
+                                                }
+                                                WpComponentOuterAliasKind::CoreType => {
+                                                    OuterAliasKind::CoreType
+                                                }
+                                                WpComponentOuterAliasKind::Type => {
+                                                    OuterAliasKind::Type
+                                                }
+                                                WpComponentOuterAliasKind::Component => {
+                                                    OuterAliasKind::Component
+                                                }
+                                            };
+                                            crate::ir::ComponentTypeDecl::OuterAlias {
+                                                kind: ir_kind,
+                                                count: *count,
+                                                index: *index,
+                                            }
+                                        }
+                                        wasmparser::ComponentAlias::InstanceExport {
+                                            kind,
+                                            instance_index,
+                                            name,
+                                        } => crate::ir::ComponentTypeDecl::InstanceExportAlias {
+                                            kind: translate_component_extern_kind(*kind),
+                                            instance_index: *instance_index,
+                                            name: name.to_string(),
+                                        },
+                                        wasmparser::ComponentAlias::CoreInstanceExport {
+                                            ..
+                                        } => crate::ir::ComponentTypeDecl::CoreType {
+                                            body_hash: 0,
+                                        },
+                                    };
+                                    ir_decls.push(ir_decl);
+                                }
+                                wasmparser::ComponentTypeDeclaration::Import(imp) => {
+                                    let ir_kind = type_ref_kind(&imp.ty);
+                                    let local_target = type_ref_local_index(&imp.ty);
+                                    imports_flat.push(crate::ir::NestedComponentImportDecl {
+                                        name: imp.name.name.to_string(),
+                                        kind: ir_kind,
+                                    });
+                                    ir_decls.push(crate::ir::ComponentTypeDecl::Import {
+                                        name: imp.name.name.to_string(),
+                                        kind: ir_kind,
+                                        local_target,
+                                    });
+                                }
+                                wasmparser::ComponentTypeDeclaration::Export { name, ty } => {
+                                    let ir_kind = type_ref_kind(ty);
+                                    let local_target = type_ref_local_index(ty);
+                                    exports_flat.push(InstanceExportDecl {
+                                        name: name.name.to_string(),
+                                        kind: ir_kind,
+                                    });
+                                    ir_decls.push(crate::ir::ComponentTypeDecl::Export {
+                                        name: name.name.to_string(),
+                                        kind: ir_kind,
+                                        local_target,
+                                    });
+                                }
+                            }
+                        }
+                        ComponentType::Component(crate::ir::NestedComponentType {
+                            imports: imports_flat,
+                            exports: exports_flat,
+                            decls: ir_decls,
+                            body: bytes[offset..end].to_vec(),
+                        })
+                    }
                     // Resource types: capture rep + dtor
                     // structurally. Nominal identity is enforced by
                     // `type-dedup` (never merges Resource entries).

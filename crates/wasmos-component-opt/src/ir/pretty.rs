@@ -224,6 +224,12 @@ fn render_type(ty: &ComponentType) -> String {
             Some(idx) => format!("resource(rep={:?}, dtor=cf{idx})", r.rep),
             None => format!("resource(rep={:?})", r.rep),
         },
+        ComponentType::Component(ct) => format!(
+            "component(imports={}, exports={}, body={} bytes)",
+            ct.imports.len(),
+            ct.exports.len(),
+            ct.body.len()
+        ),
     }
 }
 

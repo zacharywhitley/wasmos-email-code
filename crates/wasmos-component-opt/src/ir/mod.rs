@@ -355,6 +355,12 @@ pub enum ComponentType {
     /// index. Nominal identity: type-dedup never merges distinct
     /// resource types.
     Resource(ResourceType),
+    /// A component-type declaration (i.e. a `type` entry whose
+    /// contents describe a component's own imports/exports).
+    /// Carries structural per-decl information for fingerprinting
+    /// plus raw body bytes for verbatim round-trip via
+    /// `RoundtripReencoder`.
+    Component(NestedComponentType),
     /// A component-type-index-space slot occupied by an alias whose
     /// target kind is Type. Aliases go through the aliases arena for
     /// emission; this variant only exists so `ctx.component_types`
@@ -488,6 +494,65 @@ pub struct RecordField {
 pub struct VariantCase {
     pub name: String,
     pub ty: Option<ComponentValType>,
+}
+
+/// Structural component-type declaration. Similar shape to
+/// `InstanceType` but with an additional `imports` list — a
+/// component-type body can carry `import` declarations that
+/// don't appear inside instance-type bodies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NestedComponentType {
+    /// Import declarations (name + kind) captured for
+    /// fingerprinting.
+    pub imports: Vec<NestedComponentImportDecl>,
+    /// Export declarations (name + kind).
+    pub exports: Vec<InstanceExportDecl>,
+    /// The full per-decl sequence in source order (CoreType /
+    /// Type / OuterAlias / InstanceExportAlias / Import /
+    /// Export). Fingerprints use this to compute scope-agnostic
+    /// digests.
+    pub decls: Vec<ComponentTypeDecl>,
+    /// Full encoded body bytes of the component-type entry —
+    /// used by the writer for verbatim round-trip.
+    pub body: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NestedComponentImportDecl {
+    pub name: String,
+    pub kind: ComponentExternKind,
+}
+
+/// One declaration inside a component-type body.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ComponentTypeDecl {
+    CoreType {
+        body_hash: u64,
+    },
+    Type {
+        body_hash: u64,
+        is_resource: bool,
+    },
+    OuterAlias {
+        kind: OuterAliasKind,
+        count: u32,
+        index: u32,
+    },
+    InstanceExportAlias {
+        kind: ComponentExternKind,
+        instance_index: u32,
+        name: String,
+    },
+    Import {
+        name: String,
+        kind: ComponentExternKind,
+        local_target: u32,
+    },
+    Export {
+        name: String,
+        kind: ComponentExternKind,
+        local_target: u32,
+    },
 }
 
 /// Structural resource type — nominal identity (§17.4/§9).
