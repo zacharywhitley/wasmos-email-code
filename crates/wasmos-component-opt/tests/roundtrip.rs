@@ -263,6 +263,63 @@ fn instance_type_structural_writer_uses_decls_only() {
 }
 
 #[test]
+fn instance_type_decls_populate_inner_component_type() {
+    // Structural decomposition slice: `InstanceDecl::Type` and
+    // `ComponentTypeDecl::Type` now carry an optional
+    // `InnerComponentType` alongside `raw`. Resource inner
+    // types are ref-safe and get a full structural
+    // `InnerComponentType::Resource`; Func / Defined variants
+    // still map to `RecursiveOpaque` pending inner-ctx substrate.
+    use wasm_encoder::{
+        InstanceType as EncInstanceType, PrimitiveValType as EncPrimitiveValType,
+    };
+    use wasmos_component_opt::ir::{
+        ComponentType, InnerComponentType, InstanceDecl,
+    };
+
+    let mut c = ComponentBuilder::default();
+    let mut it = EncInstanceType::new();
+    // Emit a Func inner Type decl.
+    let np: [(&str, ComponentValType); 0] = [];
+    let mut fn_enc = it.ty().function();
+    fn_enc.params(np).result(Some(ComponentValType::Primitive(
+        EncPrimitiveValType::U32,
+    )));
+    let _ = c.type_instance(None, &it);
+    let bytes = c.finish();
+    validate_binary(&bytes).expect("input validates");
+
+    let ir = parse(&bytes).expect("parse");
+    let (_, ir_it) = ir
+        .component_types
+        .iter()
+        .find_map(|(id, ty)| match ty {
+            ComponentType::Instance(it) => Some((id, it)),
+            _ => None,
+        })
+        .expect("expected an instance type");
+    let type_decl = ir_it
+        .decls
+        .iter()
+        .find(|d| matches!(d, InstanceDecl::Type { .. }))
+        .expect("expected a Type sub-decl");
+    match type_decl {
+        InstanceDecl::Type { inner, .. } => {
+            let inner = inner.as_ref().expect("inner populated");
+            // Func inner types stay opaque until the inner-ctx
+            // substrate lands — verify the marker fires.
+            match inner.as_ref() {
+                InnerComponentType::RecursiveOpaque => {}
+                other => panic!(
+                    "expected RecursiveOpaque for inner Func today; got {other:?}"
+                ),
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
 fn instance_type_decls_capture_raw_bytes() {
     // Groundwork for the deferred body-decomposition item: the
     // reader now stashes each InstanceDecl::{CoreType,Type} decl's

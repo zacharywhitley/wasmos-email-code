@@ -99,6 +99,24 @@ outer alias block dedup". Real-world artifacts that use
 Instance types WITHOUT outer aliases (self-contained
 interfaces) can now participate in dedup.
 
+**Structural inner-type substrate landed 2026-09-12.**
+`InstanceDecl::Type` and `ComponentTypeDecl::Type` gained
+an optional `inner: Option<Box<InnerComponentType>>` field
+(serde-defaults to `None`). The reader populates it via
+`try_decompose_inner_component_type`: `Resource` inner
+variants land structurally (dtor refs live in the outer's
+core-func space, so they're ref-safe); `Func` and
+`Defined` map to `InnerComponentType::RecursiveOpaque`
+because their inner val-type refs are into the enclosing
+body's LOCAL type space (which the reader doesn't yet
+track — routing them through the outer's ctx would
+resolve to the wrong types). The writer keeps using `raw`
+bytes for these decls; `inner` is inspection-only today.
+The remaining substrate to fully enable structural emit
+here is inner-body local-type-space tracking, which needs
+walking each enclosing body's decl stream to build a per-
+body type table.
+
 **What still blocks type-dedup / cross-nested promotion.**
 Even with structural per-decl emission the writer can't
 survive arena compaction on Instance/Component types

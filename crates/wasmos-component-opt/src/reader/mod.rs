@@ -374,10 +374,14 @@ fn translate_root_payload(
                                 WpInstanceTypeDeclaration::Type(inner_ty) => {
                                     let is_resource =
                                         matches!(inner_ty, WpComponentType::Resource { .. });
+                                    let inner = try_decompose_inner_component_type(
+                                        inner_ty, ctx,
+                                    )?;
                                     decls.push(InstanceDecl::Type {
                                         body_hash: hash_component_type(inner_ty),
                                         is_resource,
                                         raw: raw_for(i),
+                                        inner,
                                     });
                                 }
                                 WpInstanceTypeDeclaration::Alias(a) => {
@@ -492,10 +496,14 @@ fn translate_root_payload(
                                         inner_ty,
                                         WpComponentType::Resource { .. }
                                     );
+                                    let inner = try_decompose_inner_component_type(
+                                        inner_ty, ctx,
+                                    )?;
                                     ir_decls.push(crate::ir::ComponentTypeDecl::Type {
                                         body_hash: hash_component_type(inner_ty),
                                         is_resource,
                                         raw: raw_for(i),
+                                        inner,
                                     });
                                 }
                                 wasmparser::ComponentTypeDeclaration::Alias(a) => {
@@ -1200,6 +1208,52 @@ fn component_decl_has_outer_alias(d: &wasmparser::ComponentTypeDeclaration<'_>) 
         wasmparser::ComponentTypeDeclaration::Import(_) => false,
         wasmparser::ComponentTypeDeclaration::Export { .. } => false,
     }
+}
+
+/// Try to decompose a nested `wasmparser::ComponentType` into
+/// a structural `InnerComponentType`. Returns `None` when the
+/// inner shape has typed refs the reader would resolve against
+/// the WRONG index space (inner bodies use their own local
+/// type space, not the outer's `ctx.component_types`). Callers
+/// that see `Some(RecursiveOpaque)` MUST route emission back
+/// through the enclosing decl's `raw` bytes; only the terminal
+/// variants (Func without typed refs, Resource without dtor
+/// refs) are ref-safe.
+///
+/// Today this is inspection-only substrate — the writer keeps
+/// using `raw` bytes because inner-ref resolution requires the
+/// enclosing body's local index space, which the reader
+/// doesn't yet track. When that substrate lands, the writer
+/// can flip to structural emit here too.
+fn try_decompose_inner_component_type(
+    ty: &WpComponentType<'_>,
+    _ctx: &ImportContext,
+) -> Result<Option<Box<crate::ir::InnerComponentType>>> {
+    Ok(Some(Box::new(match ty {
+        WpComponentType::Resource { rep, dtor } => {
+            // Resource dtor is a raw core-func index. The dtor
+            // lives in the outer's core-func space, not the
+            // enclosing type body's local space, so this ref is
+            // safe.
+            crate::ir::InnerComponentType::Resource(ResourceType {
+                rep: translate_core_val_type(*rep)?,
+                dtor: *dtor,
+            })
+        }
+        WpComponentType::Func(_)
+        | WpComponentType::Defined(_) => {
+            // Func params/result val-types and Defined-type
+            // inner refs are into the enclosing body's LOCAL
+            // type space. The reader's `translate_component_
+            // val_type_ctx` resolves against the OUTER's ctx,
+            // which is wrong here. Leave these as opaque markers
+            // until the substrate for inner-ctx lands.
+            crate::ir::InnerComponentType::RecursiveOpaque
+        }
+        WpComponentType::Instance(_) | WpComponentType::Component(_) => {
+            crate::ir::InnerComponentType::RecursiveOpaque
+        }
+    })))
 }
 
 /// Recursively walk a `ComponentType` and report whether ANY

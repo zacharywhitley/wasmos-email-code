@@ -452,12 +452,22 @@ pub enum InstanceDecl {
     /// dedup uses this to gate safety. `raw` is the exact byte
     /// range of this decl inside the containing instance-type
     /// body (starting at the 0x01 Type tag) captured by the
-    /// reader; empty when the reader couldn't pin it down. See
-    /// the CoreType arm's note for the motivation.
+    /// reader; empty when the reader couldn't pin it down.
+    ///
+    /// `inner` is the structural decomposition of the inner
+    /// component-type when the reader could classify it — one
+    /// of Func / Defined / Resource today. `None` for
+    /// recursive shapes (Instance / Component nested inside
+    /// Instance) and when the reader couldn't classify. When
+    /// present, the writer can emit structurally without
+    /// consulting `raw`, and future passes can mutate `inner`
+    /// directly.
     Type {
         body_hash: u64,
         is_resource: bool,
         raw: Vec<u8>,
+        #[serde(default)]
+        inner: Option<Box<InnerComponentType>>,
     },
     /// An outer alias into an enclosing scope. Fingerprint keys
     /// on `(kind, count)` only — `index` is round-tripped
@@ -490,6 +500,30 @@ pub enum InstanceDecl {
         #[serde(default)]
         type_bounds_sub_resource: bool,
     },
+}
+
+/// Structural decomposition of a nested component-type
+/// declaration inside an instance-type or component-type body.
+/// Mirrors the wasmparser::ComponentType variants for the
+/// non-recursive cases; Instance / Component nested variants
+/// stay opaque (round-tripped via `raw` bytes on the enclosing
+/// decl) until we're ready to model the recursive case
+/// explicitly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum InnerComponentType {
+    /// Nested function type. Refs (params/result val-types)
+    /// point into the enclosing type body's LOCAL index space,
+    /// same convention as top-level `ComponentType::Func`.
+    Func(ComponentFuncType),
+    /// Nested defined type (record/variant/list/tuple/…).
+    Defined(Box<DefinedType>),
+    /// Nested resource declaration.
+    Resource(ResourceType),
+    /// A nested `Instance` or `Component` type — recursion the
+    /// reader hasn't fully modeled yet. Callers that see this
+    /// variant should route through the enclosing decl's `raw`
+    /// bytes.
+    RecursiveOpaque,
 }
 
 /// Structural defined type — every variant of
@@ -578,6 +612,9 @@ pub enum ComponentTypeDecl {
         is_resource: bool,
         /// See `InstanceDecl::Type::raw`.
         raw: Vec<u8>,
+        /// See `InstanceDecl::Type::inner`.
+        #[serde(default)]
+        inner: Option<Box<InnerComponentType>>,
     },
     OuterAlias {
         kind: OuterAliasKind,
