@@ -179,12 +179,21 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                     );
                 }
             }
-            // Instance still has body-bytes-carried inner refs;
-            // Resource has rep+dtor only. Both round-trip via
-            // wasm-encoder + post-emit wasmparser validation.
-            ComponentType::Instance(_)
-            | ComponentType::Component(_)
-            | ComponentType::Resource(_) => {}
+            // Instance / Component: bodies still round-trip via
+            // raw bytes, but the recursive-decomposition
+            // substrate populates `inner` on Type sub-decls
+            // whenever it can resolve refs against the outer
+            // arena. Verify those refs land somewhere valid so
+            // a stale IR (e.g. after a pass mutates arena
+            // ordering without updating `inner`) is caught here
+            // rather than at emit time.
+            ComponentType::Instance(it) => {
+                verify_instance_decls_inner(c, id, &it.decls)?;
+            }
+            ComponentType::Component(ct) => {
+                verify_component_decls_inner(c, id, &ct.decls)?;
+            }
+            ComponentType::Resource(_) => {}
             // Defined is fully structural — verify each variant's
             // inner ComponentValType / ComponentTypeId refs.
             ComponentType::Defined(dt) => {
@@ -307,6 +316,60 @@ fn verify_component_val_type_ref(
         }
     }
     Ok(())
+}
+
+/// Verify `inner` payloads on `InstanceDecl::Type` sub-decls
+/// resolve their outer-scope refs. Only `Defined` currently
+/// carries structural refs into the outer arena (Own/Borrow
+/// especially); Func gets a shape check.
+fn verify_instance_decls_inner(
+    c: &Component,
+    parent: crate::ir::ComponentTypeId,
+    decls: &[crate::ir::InstanceDecl],
+) -> Result<()> {
+    use crate::ir::InstanceDecl as D;
+    for d in decls {
+        if let D::Type { inner: Some(inner), .. } = d {
+            verify_inner_component_type(c, parent, inner)?;
+        }
+    }
+    Ok(())
+}
+
+fn verify_component_decls_inner(
+    c: &Component,
+    parent: crate::ir::ComponentTypeId,
+    decls: &[crate::ir::ComponentTypeDecl],
+) -> Result<()> {
+    use crate::ir::ComponentTypeDecl as D;
+    for d in decls {
+        if let D::Type { inner: Some(inner), .. } = d {
+            verify_inner_component_type(c, parent, inner)?;
+        }
+    }
+    Ok(())
+}
+
+fn verify_inner_component_type(
+    c: &Component,
+    parent: crate::ir::ComponentTypeId,
+    inner: &crate::ir::InnerComponentType,
+) -> Result<()> {
+    use crate::ir::InnerComponentType as I;
+    match inner {
+        I::RecursiveOpaque => Ok(()),
+        I::Resource(_) => Ok(()),
+        I::Func(ft) => {
+            for p in &ft.params {
+                verify_component_val_type_ref(c, &p.ty, parent)?;
+            }
+            if let Some(r) = &ft.result {
+                verify_component_val_type_ref(c, r, parent)?;
+            }
+            Ok(())
+        }
+        I::Defined(dt) => verify_defined_refs(c, dt, parent),
+    }
 }
 
 fn verify_defined_refs(

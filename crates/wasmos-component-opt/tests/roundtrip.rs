@@ -548,6 +548,44 @@ fn structural_component_instance_from_exports_emits() {
 }
 
 #[test]
+fn ir_verify_catches_stale_inner_component_type_ref() {
+    // verify_ir now walks `InstanceDecl::Type::inner` and
+    // rejects dangling ComponentTypeId refs — the defensive
+    // check that would fire if a future pass mutated the
+    // outer arena without updating an `inner` payload.
+    use wasmos_component_opt::ir::{
+        Component, ComponentType, ComponentTypeId, DefinedType, InnerComponentType,
+        InstanceDecl, InstanceType,
+    };
+    use wasmos_component_opt::verify::verify_ir;
+
+    let mut c = Component::new();
+    // Instance type carrying a Type sub-decl whose `inner`
+    // Defined:Own points at a bogus ComponentTypeId(999).
+    let bad_inner = InnerComponentType::Defined(Box::new(DefinedType::Own(
+        ComponentTypeId(999),
+    )));
+    let it = InstanceType {
+        decls: vec![InstanceDecl::Type {
+            body_hash: 0,
+            is_resource: false,
+            raw: Vec::new(),
+            inner: Some(Box::new(bad_inner)),
+        }],
+        exports: Vec::new(),
+        body: Vec::new(),
+        has_outer_alias_refs: false,
+    };
+    let _ = c.component_types.push(ComponentType::Instance(it));
+    let err = verify_ir(&c).expect_err("expected dangling-ref rejection");
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains("missing component type") && msg.contains("999"),
+        "expected verify error about missing ComponentTypeId(999); got {msg}"
+    );
+}
+
+#[test]
 fn ir_verify_catches_dangling_export() {
     use wasmos_component_opt::ir::{
         ComponentExportTarget, ComponentFuncId, ComponentExternKind, Export,
