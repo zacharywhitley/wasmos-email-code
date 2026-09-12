@@ -182,7 +182,11 @@ fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl
                 name,
                 kind,
                 local_target,
-            } => out.push_str(&format!("export:{name}:{kind:?}:local={local_target}")),
+                type_bounds_sub_resource,
+            } => out.push_str(&format!(
+                "export:{name}:{kind:?}:local={local_target}:sub={}",
+                *type_bounds_sub_resource as u8
+            )),
         }
     }
 }

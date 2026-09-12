@@ -70,6 +70,21 @@ imported function). See the test file for the recorded diagnostic.
   `TypeBounds::Eq` from `SubResource` in `InstanceDecl::
   Export` / `ComponentTypeDecl::Export`.
 
+- **TypeBounds substrate landed; structural writer restored
+  as default.** `InstanceDecl::Export` and
+  `ComponentTypeDecl::{Export,Import}` now carry a
+  `type_bounds_sub_resource: bool` marker (serde-default
+  false so pre-existing serialized IRs deserialize). The
+  reader captures it from
+  `WpComponentTypeRef::Type(TypeBounds::SubResource)`; the
+  writer's `extern_kind_to_type_ref` uses it to emit the
+  correct bound variant. With the gap closed, the wrapper
+  prefers the structural path and falls back to body-bytes
+  only on unrecognized decls. Verified end-to-end on
+  `wasi_nn_litert_component.wasm` — full recurse-nested +
+  CBE-5 completes (was previously broken by the
+  `TypeBounds` mismatch).
+
 - CBE-0 (canonical IR shape + `NormalizedCanonicalOptions`) —
   `src/canonical/options.rs`.
 - CBE-1 (canonical graph + candidate detection) —

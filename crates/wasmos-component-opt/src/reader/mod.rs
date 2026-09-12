@@ -427,6 +427,8 @@ fn translate_root_payload(
                                 WpInstanceTypeDeclaration::Export { name, ty } => {
                                     let ir_kind = type_ref_kind(ty);
                                     let local_target = type_ref_local_index(ty);
+                                    let type_bounds_sub_resource =
+                                        type_ref_is_sub_resource(ty);
                                     exports.push(InstanceExportDecl {
                                         name: name.name.to_string(),
                                         kind: ir_kind,
@@ -435,6 +437,7 @@ fn translate_root_payload(
                                         name: name.name.to_string(),
                                         kind: ir_kind,
                                         local_target,
+                                        type_bounds_sub_resource,
                                     });
                                 }
                             }
@@ -530,6 +533,8 @@ fn translate_root_payload(
                                 wasmparser::ComponentTypeDeclaration::Import(imp) => {
                                     let ir_kind = type_ref_kind(&imp.ty);
                                     let local_target = type_ref_local_index(&imp.ty);
+                                    let type_bounds_sub_resource =
+                                        type_ref_is_sub_resource(&imp.ty);
                                     imports_flat.push(crate::ir::NestedComponentImportDecl {
                                         name: imp.name.name.to_string(),
                                         kind: ir_kind,
@@ -538,11 +543,14 @@ fn translate_root_payload(
                                         name: imp.name.name.to_string(),
                                         kind: ir_kind,
                                         local_target,
+                                        type_bounds_sub_resource,
                                     });
                                 }
                                 wasmparser::ComponentTypeDeclaration::Export { name, ty } => {
                                     let ir_kind = type_ref_kind(ty);
                                     let local_target = type_ref_local_index(ty);
+                                    let type_bounds_sub_resource =
+                                        type_ref_is_sub_resource(ty);
                                     exports_flat.push(InstanceExportDecl {
                                         name: name.name.to_string(),
                                         kind: ir_kind,
@@ -551,6 +559,7 @@ fn translate_root_payload(
                                         name: name.name.to_string(),
                                         kind: ir_kind,
                                         local_target,
+                                        type_bounds_sub_resource,
                                     });
                                 }
                             }
@@ -1123,6 +1132,15 @@ fn type_ref_local_index(r: &WpComponentTypeRef) -> u32 {
         WpComponentTypeRef::Type(WpTypeBounds::SubResource) => 0,
         WpComponentTypeRef::Value(_) => 0,
     }
+}
+
+/// True iff the type ref is `Type(TypeBounds::SubResource)`. Used
+/// by the decl-capture path so the writer can re-emit
+/// `TypeBounds::SubResource` verbatim (vs. the default
+/// `TypeBounds::Eq(local_target)`) on resource-typed Export /
+/// Import decls inside instance-type / component-type bodies.
+fn type_ref_is_sub_resource(r: &WpComponentTypeRef) -> bool {
+    matches!(r, WpComponentTypeRef::Type(WpTypeBounds::SubResource))
 }
 
 /// Translate a wasmparser core `ValType` onto our IR's `CoreValType`.

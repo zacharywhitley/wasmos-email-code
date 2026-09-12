@@ -464,10 +464,17 @@ pub enum InstanceDecl {
     /// index into the instance body's own local index space
     /// (populated by the preceding decls) — stable across scopes
     /// as long as decl sequence matches.
+    ///
+    /// `type_bounds_sub_resource` distinguishes `TypeBounds::
+    /// SubResource` from the default `TypeBounds::Eq(local_target)`
+    /// on Type-kind exports; ignored for non-Type kinds. Set
+    /// only when the reader observed a SubResource bound.
     Export {
         name: String,
         kind: ComponentExternKind,
         local_target: u32,
+        #[serde(default)]
+        type_bounds_sub_resource: bool,
     },
 }
 
@@ -566,11 +573,17 @@ pub enum ComponentTypeDecl {
         name: String,
         kind: ComponentExternKind,
         local_target: u32,
+        /// See `InstanceDecl::Export::type_bounds_sub_resource`.
+        #[serde(default)]
+        type_bounds_sub_resource: bool,
     },
     Export {
         name: String,
         kind: ComponentExternKind,
         local_target: u32,
+        /// See `InstanceDecl::Export::type_bounds_sub_resource`.
+        #[serde(default)]
+        type_bounds_sub_resource: bool,
     },
 }
 

@@ -1404,18 +1404,23 @@ fn emit_instance_type_structural_or_fallback(
     b: &mut wasm_encoder::ComponentBuilder,
     it: &crate::ir::InstanceType,
 ) -> Result<u32> {
-    // Force the body-bytes fallback when it's available. The
-    // structural per-decl walk still has edge cases we haven't
-    // pinned (e.g. TypeBounds::Eq vs SubResource for Type-kind
-    // Export decls) that produce byte-legal-but-semantically-
-    // wrong emissions on some real-world artifacts. Structural
-    // path stays available for callers that clear the body
-    // (see `instance_type_structural_writer_uses_decls_only`)
-    // or IR passes that mutate decls without maintaining `body`.
-    if !it.body.is_empty() {
-        return emit_instance_type(b, &it.body);
+    // Try the structural path first — the TypeBounds gap that
+    // used to make this unsafe (Eq vs SubResource on Type-kind
+    // Export decls) was closed by tracking
+    // `type_bounds_sub_resource` at reader time. If any decl
+    // still fails to re-encode (missing raw, unrecognized
+    // shape), fall back to the whole-body path when `body` is
+    // populated; if the caller cleared `body` on purpose,
+    // surface the structural error.
+    match try_emit_instance_type_from_decls(b, it) {
+        Ok(idx) => Ok(idx),
+        Err(structural_err) => {
+            if it.body.is_empty() {
+                return Err(structural_err);
+            }
+            emit_instance_type(b, &it.body)
+        }
     }
-    try_emit_instance_type_from_decls(b, it)
 }
 
 fn try_emit_instance_type_from_decls(
@@ -1473,8 +1478,13 @@ fn try_emit_instance_type_from_decls(
                 name,
                 kind,
                 local_target,
+                type_bounds_sub_resource,
             } => {
-                let ty_ref = extern_kind_to_type_ref(*kind, *local_target);
+                let ty_ref = extern_kind_to_type_ref(
+                    *kind,
+                    *local_target,
+                    *type_bounds_sub_resource,
+                );
                 enc.export(name.as_str(), ty_ref);
             }
         }
@@ -1540,6 +1550,7 @@ fn translate_component_extern_kind_writer(
 fn extern_kind_to_type_ref(
     k: crate::ir::ComponentExternKind,
     index: u32,
+    type_bounds_sub_resource: bool,
 ) -> wasm_encoder::ComponentTypeRef {
     use crate::ir::ComponentExternKind as K;
     use wasm_encoder::{ComponentTypeRef as R, TypeBounds};
@@ -1547,12 +1558,17 @@ fn extern_kind_to_type_ref(
         K::Module => R::Module(index),
         K::Func => R::Func(index),
         K::Value => R::Value(wasm_encoder::ComponentValType::Type(index)),
-        // The IR doesn't distinguish TypeBounds::Eq vs SubResource
-        // today — canonical corpus uses SubResource for imported
-        // resource types, Eq elsewhere. Default to Eq (the common
-        // case); the whole-body fallback path handles any mismatch
-        // for resource-typed positions.
-        K::Type => R::Type(TypeBounds::Eq(index)),
+        // Reader captures `TypeBounds::SubResource` explicitly on
+        // Type-kind Export/Import decls whose source declares a
+        // fresh resource type. Default to `Eq(index)` when the
+        // marker is absent (the common case).
+        K::Type => {
+            if type_bounds_sub_resource {
+                R::Type(TypeBounds::SubResource)
+            } else {
+                R::Type(TypeBounds::Eq(index))
+            }
+        }
         K::Instance => R::Instance(index),
         K::Component => R::Component(index),
     }
@@ -1567,10 +1583,15 @@ fn emit_component_type_structural_or_fallback(
     ct: &crate::ir::NestedComponentType,
 ) -> Result<u32> {
     // Same rationale as `emit_instance_type_structural_or_fallback`.
-    if !ct.body.is_empty() {
-        return emit_component_type(b, &ct.body);
+    match try_emit_component_type_from_decls(b, ct) {
+        Ok(idx) => Ok(idx),
+        Err(structural_err) => {
+            if ct.body.is_empty() {
+                return Err(structural_err);
+            }
+            emit_component_type(b, &ct.body)
+        }
     }
-    try_emit_component_type_from_decls(b, ct)
 }
 
 fn try_emit_component_type_from_decls(
@@ -1628,16 +1649,26 @@ fn try_emit_component_type_from_decls(
                 name,
                 kind,
                 local_target,
+                type_bounds_sub_resource,
             } => {
-                let ty_ref = extern_kind_to_type_ref(*kind, *local_target);
+                let ty_ref = extern_kind_to_type_ref(
+                    *kind,
+                    *local_target,
+                    *type_bounds_sub_resource,
+                );
                 enc.import(name.as_str(), ty_ref);
             }
             ComponentTypeDecl::Export {
                 name,
                 kind,
                 local_target,
+                type_bounds_sub_resource,
             } => {
-                let ty_ref = extern_kind_to_type_ref(*kind, *local_target);
+                let ty_ref = extern_kind_to_type_ref(
+                    *kind,
+                    *local_target,
+                    *type_bounds_sub_resource,
+                );
                 enc.export(name.as_str(), ty_ref);
             }
         }
