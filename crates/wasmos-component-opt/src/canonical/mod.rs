@@ -17,8 +17,10 @@ pub mod barriers;
 pub mod candidate;
 pub mod options;
 pub mod proof;
+pub mod requirements;
 
 pub use barriers::ElisionBarrier;
 pub use candidate::{BoundaryCandidate, CorePathNode, find_boundary_candidates};
 pub use options::{NormalizedCanonicalOptions, StringEncoding, normalize_options};
 pub use proof::{BoundaryElisionProof, ElisionVerdict, ProofResult, prove_elidable};
+pub use requirements::{CanonicalRequirements, compute as compute_requirements};

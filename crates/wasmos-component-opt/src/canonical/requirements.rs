@@ -1,0 +1,263 @@
+//! Canonical requirements analysis. Design §22.
+//!
+//! Given a component function type, decide which canonical-ABI
+//! dimensions actually participate in its representation. The
+//! answer drives the options-compatibility check (§21) and the
+//! per-milestone domain gates (CBE-3 scalar-only, CBE-4 flat
+//! composite, CBE-5 memory-based).
+//!
+//! The classification is intentionally conservative — a false
+//! "requires memory" costs us a rejection, but a false "doesn't
+//! require memory" is a soundness bug.
+
+use crate::ir::{
+    Component, ComponentFuncType, ComponentType, ComponentTypeId, ComponentValType,
+    DefinedType, PrimitiveValType,
+};
+
+/// Which canonical-ABI dimensions a type touches. Every field is a
+/// monotone-OR union across params + results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CanonicalRequirements {
+    pub requires_memory: bool,
+    pub requires_realloc_for_params: bool,
+    pub requires_realloc_for_results: bool,
+    pub uses_strings: bool,
+    pub uses_lists: bool,
+    pub uses_resources: bool,
+    pub uses_async_values: bool,
+    /// Records / variants / tuples / etc. that carry only scalar
+    /// leaves — under the canonical ABI these flatten to register
+    /// args when the leaf count fits within the ABI flattening
+    /// budget. CBE-4's positive domain gates on this.
+    ///
+    /// Union semantics: a func whose signature contains BOTH a
+    /// flat composite AND a scalar is still "flat_composite = true"
+    /// as long as no leaf touches strings/lists/resources.
+    pub uses_flat_composite: bool,
+}
+
+impl CanonicalRequirements {
+    /// True when the type is purely scalar — no composites, no
+    /// memory, no resources, no async. CBE-3's domain.
+    pub fn is_scalar(&self) -> bool {
+        !self.requires_memory
+            && !self.uses_strings
+            && !self.uses_lists
+            && !self.uses_resources
+            && !self.uses_async_values
+            && !self.uses_flat_composite
+    }
+
+    /// True when the type sits inside CBE-4's domain: scalar
+    /// leaves possibly wrapped in flat composites, but no memory,
+    /// strings, lists, resources, or async values.
+    pub fn is_flat_composite(&self) -> bool {
+        !self.requires_memory
+            && !self.uses_strings
+            && !self.uses_lists
+            && !self.uses_resources
+            && !self.uses_async_values
+    }
+
+    /// True when the type sits inside CBE-5's domain: strings /
+    /// lists / large composites allowed, but no resources or
+    /// async values. Options-compatibility still gates the actual
+    /// elision.
+    pub fn is_memory_based(&self) -> bool {
+        !self.uses_resources && !self.uses_async_values
+    }
+}
+
+/// Compute requirements for a component function type. Walks the
+/// full parameter + result tree once, monotonically ORing flags.
+pub fn compute(ty: &ComponentFuncType, c: &Component) -> CanonicalRequirements {
+    let mut r = CanonicalRequirements::default();
+    for p in &ty.params {
+        walk_val(&p.ty, c, &mut r, /*result_slot*/ false);
+    }
+    if let Some(t) = &ty.result {
+        walk_val(t, c, &mut r, /*result_slot*/ true);
+    }
+    r
+}
+
+fn walk_val(v: &ComponentValType, c: &Component, r: &mut CanonicalRequirements, is_result: bool) {
+    match v {
+        ComponentValType::Primitive(p) => walk_prim(*p, r, is_result),
+        ComponentValType::Ref(id) => walk_ref(*id, c, r, is_result),
+    }
+}
+
+fn walk_prim(p: PrimitiveValType, r: &mut CanonicalRequirements, is_result: bool) {
+    match p {
+        PrimitiveValType::String => {
+            r.uses_strings = true;
+            r.requires_memory = true;
+            if is_result {
+                r.requires_realloc_for_results = true;
+            } else {
+                r.requires_realloc_for_params = true;
+            }
+        }
+        PrimitiveValType::ErrorContext => {
+            // Async-adjacent; the async proof catches the
+            // rejection independently. Still: it participates in
+            // canonical memory.
+            r.requires_memory = true;
+            r.uses_async_values = true;
+        }
+        _ => {}
+    }
+}
+
+fn walk_ref(id: ComponentTypeId, c: &Component, r: &mut CanonicalRequirements, is_result: bool) {
+    let Some(ty) = c.component_types.get(id) else {
+        // Unresolved refs land as "resource" — the safest fallback
+        // that guarantees rejection.
+        r.uses_resources = true;
+        return;
+    };
+    match ty {
+        ComponentType::Resource(_) => r.uses_resources = true,
+        ComponentType::Func(_) => {
+            // A first-class func in a value slot is a handle-like
+            // construct; CBE-3/4/5 don't handle it.
+            r.uses_resources = true;
+        }
+        ComponentType::Defined(d) => walk_defined(d, c, r, is_result),
+        ComponentType::Instance(_)
+        | ComponentType::Component(_)
+        | ComponentType::AliasSlot(_)
+        | ComponentType::ImportSlot(_)
+        | ComponentType::ExportSlot(_)
+        | ComponentType::PassThrough(_) => {
+            // Opaque or non-value-shaped; force rejection.
+            r.uses_resources = true;
+        }
+    }
+}
+
+fn walk_defined(d: &DefinedType, c: &Component, r: &mut CanonicalRequirements, is_result: bool) {
+    match d {
+        DefinedType::Primitive(p) => walk_prim(*p, r, is_result),
+        DefinedType::Record(fields) => {
+            r.uses_flat_composite = true;
+            for f in fields {
+                walk_val(&f.ty, c, r, is_result);
+            }
+        }
+        DefinedType::Tuple(fields) => {
+            r.uses_flat_composite = true;
+            for t in fields {
+                walk_val(t, c, r, is_result);
+            }
+        }
+        DefinedType::Variant(cases) => {
+            r.uses_flat_composite = true;
+            for case in cases {
+                if let Some(t) = &case.ty {
+                    walk_val(t, c, r, is_result);
+                }
+            }
+        }
+        DefinedType::Flags(_) | DefinedType::Enum(_) => {
+            r.uses_flat_composite = true;
+        }
+        DefinedType::Option(inner) => {
+            r.uses_flat_composite = true;
+            walk_val(inner, c, r, is_result);
+        }
+        DefinedType::Result { ok, err } => {
+            r.uses_flat_composite = true;
+            if let Some(t) = ok {
+                walk_val(t, c, r, is_result);
+            }
+            if let Some(t) = err {
+                walk_val(t, c, r, is_result);
+            }
+        }
+        DefinedType::List(inner) | DefinedType::FixedLengthList(inner, _) => {
+            r.uses_lists = true;
+            r.requires_memory = true;
+            if is_result {
+                r.requires_realloc_for_results = true;
+            } else {
+                r.requires_realloc_for_params = true;
+            }
+            walk_val(inner, c, r, is_result);
+        }
+        DefinedType::Map(k, v) => {
+            r.uses_lists = true;
+            r.requires_memory = true;
+            if is_result {
+                r.requires_realloc_for_results = true;
+            } else {
+                r.requires_realloc_for_params = true;
+            }
+            walk_val(k, c, r, is_result);
+            walk_val(v, c, r, is_result);
+        }
+        DefinedType::Own(_) | DefinedType::Borrow(_) => r.uses_resources = true,
+        DefinedType::Stream(_) | DefinedType::Future(_) => {
+            r.uses_async_values = true;
+            r.uses_resources = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{Component, ComponentFuncParam, ComponentFuncType, PrimitiveValType};
+
+    fn func(params: Vec<(&str, ComponentValType)>, result: Option<ComponentValType>) -> ComponentFuncType {
+        ComponentFuncType {
+            params: params
+                .into_iter()
+                .map(|(n, t)| ComponentFuncParam { name: n.to_string(), ty: t })
+                .collect(),
+            result,
+        }
+    }
+
+    #[test]
+    fn scalar_only() {
+        let c = Component::new();
+        let ty = func(
+            vec![("a", ComponentValType::Primitive(PrimitiveValType::U32))],
+            Some(ComponentValType::Primitive(PrimitiveValType::U64)),
+        );
+        let r = compute(&ty, &c);
+        assert!(r.is_scalar());
+    }
+
+    #[test]
+    fn string_requires_memory_and_realloc_for_params() {
+        let c = Component::new();
+        let ty = func(
+            vec![("s", ComponentValType::Primitive(PrimitiveValType::String))],
+            None,
+        );
+        let r = compute(&ty, &c);
+        assert!(r.uses_strings);
+        assert!(r.requires_memory);
+        assert!(r.requires_realloc_for_params);
+        assert!(!r.requires_realloc_for_results);
+        assert!(!r.is_scalar());
+        assert!(!r.is_flat_composite());
+        assert!(r.is_memory_based());
+    }
+
+    #[test]
+    fn string_result_requires_realloc_for_results() {
+        let c = Component::new();
+        let ty = func(
+            vec![],
+            Some(ComponentValType::Primitive(PrimitiveValType::String)),
+        );
+        let r = compute(&ty, &c);
+        assert!(r.requires_realloc_for_results);
+        assert!(!r.requires_realloc_for_params);
+    }
+}

@@ -10,13 +10,9 @@
 
 use crate::canonical::barriers::ElisionBarrier;
 use crate::canonical::candidate::BoundaryCandidate;
-use crate::canonical::options::{
-    CanonicalFeature, NormalizedCanonicalOptions, normalize_options,
-};
-use crate::ir::{
-    Component, ComponentFunc, ComponentFuncType, ComponentType, ComponentTypeId,
-    ComponentValType, CoreFunc, DefinedType, PrimitiveValType,
-};
+use crate::canonical::options::{NormalizedCanonicalOptions, normalize_options};
+use crate::canonical::requirements::{CanonicalRequirements, compute as compute_requirements};
+use crate::ir::{Component, ComponentFunc, ComponentFuncType, ComponentType, ComponentValType, CoreFunc};
 
 /// Per-obligation outcome. Split from the verdict so the analysis
 /// CLI can render each row independently even when the whole
@@ -277,9 +273,9 @@ fn prove_async(
 }
 
 /// §13 + §15 combined. Walk the function's parameter/result types
-/// once, decide resource safety along the way, then compare the
-/// normalized options only for the dimensions the type actually
-/// participates in.
+/// once (via `compute_requirements`), decide resource safety, then
+/// compare normalized options only for the dimensions the type
+/// actually participates in.
 fn prove_options_and_resources(
     candidate: &BoundaryCandidate,
     c: &Component,
@@ -292,202 +288,62 @@ fn prove_options_and_resources(
             ProofResult::Fail(ElisionBarrier::UnknownSemantics),
         );
     };
-    let mut classifier = TypeClassifier::default();
-    classifier.visit_func(ty, c);
+    let req = compute_requirements(ty, c);
 
-    let resource = if classifier.has_resource {
+    let resource = if req.uses_resources {
         ProofResult::Fail(ElisionBarrier::ResourceSemantics)
     } else {
         ProofResult::Pass
     };
 
-    // Version-1 approximation. If the type never touches memory we
-    // don't compare memory/realloc/encoding at all — those options
-    // are semantically unused. If it does, they must match under
-    // strict equality.
+    // §21: an option only "participates" when the type touches
+    // the dimension it configures. String encoding matters iff
+    // `uses_strings`; canonical memory matters iff
+    // `requires_memory`; realloc matters iff the param/result
+    // realloc requirement fires for the corresponding side.
     let options = if !lower.unsupported.is_empty() || !lift.unsupported.is_empty() {
         ProofResult::Fail(ElisionBarrier::UnsupportedFeature)
-    } else if classifier.uses_strings && lower.string_encoding != lift.string_encoding {
+    } else if req.uses_strings && lower.string_encoding != lift.string_encoding {
         ProofResult::Fail(ElisionBarrier::StringEncodingMismatch)
-    } else if classifier.requires_memory && lower.memory != lift.memory {
+    } else if req.requires_memory && lower.memory != lift.memory {
         ProofResult::Fail(ElisionBarrier::CanonicalMemoryMismatch)
-    } else if classifier.requires_realloc && lower.realloc != lift.realloc {
+    } else if realloc_dimension_participates(&req) && lower.realloc != lift.realloc {
         ProofResult::Fail(ElisionBarrier::ReallocMismatch)
     } else {
-        // For CBE-3's initial slice, additionally reject anything
-        // that touches memory at all — strings/lists arrive with
-        // CBE-5. Keep the granular barriers above so intermediate
-        // milestones can loosen this without moving code.
-        let _ = (
-            &canonical_features(lower),
-            &canonical_features(lift),
-        );
         ProofResult::Pass
     };
 
     (options, resource)
 }
 
-#[derive(Default)]
-struct TypeClassifier {
-    has_resource: bool,
-    uses_strings: bool,
-    uses_lists: bool,
-    requires_memory: bool,
-    requires_realloc: bool,
-    uses_futures_or_streams: bool,
+fn realloc_dimension_participates(req: &CanonicalRequirements) -> bool {
+    req.requires_realloc_for_params || req.requires_realloc_for_results
 }
 
-impl TypeClassifier {
-    fn visit_func(&mut self, ty: &ComponentFuncType, c: &Component) {
-        for p in &ty.params {
-            self.visit_val(&p.ty, c);
-        }
-        if let Some(r) = &ty.result {
-            self.visit_val(r, c);
-        }
-    }
-    fn visit_val(&mut self, v: &ComponentValType, c: &Component) {
-        match v {
-            ComponentValType::Primitive(p) => self.visit_prim(*p),
-            ComponentValType::Ref(id) => self.visit_ref(*id, c),
-        }
-    }
-    fn visit_prim(&mut self, p: PrimitiveValType) {
-        match p {
-            PrimitiveValType::String => {
-                self.uses_strings = true;
-                self.requires_memory = true;
-                self.requires_realloc = true;
-            }
-            PrimitiveValType::ErrorContext => {
-                // Error-context is async-adjacent; the async proof
-                // catches it, but flag the memory dimension too so
-                // future work slots in cleanly.
-                self.requires_memory = true;
-            }
-            _ => {}
-        }
-    }
-    fn visit_ref(&mut self, id: ComponentTypeId, c: &Component) {
-        let Some(ty) = c.component_types.get(id) else {
-            self.has_resource = true; // safest fallback
-            return;
-        };
-        match ty {
-            ComponentType::Resource(_) => self.has_resource = true,
-            ComponentType::Func(_) => {
-                // A first-class func value in a component is a
-                // handle-like construct — treat as unsupported for
-                // now (CBE-3 rejects anything non-scalar anyway).
-                self.has_resource = true;
-            }
-            ComponentType::Defined(d) => self.visit_defined(d, c),
-            ComponentType::Instance(_)
-            | ComponentType::Component(_)
-            | ComponentType::AliasSlot(_)
-            | ComponentType::ImportSlot(_)
-            | ComponentType::ExportSlot(_)
-            | ComponentType::PassThrough(_) => {
-                // Opaque or non-value-shaped — force rejection so
-                // CBE-3 doesn't accidentally elide.
-                self.has_resource = true;
-            }
-        }
-    }
-    fn visit_defined(&mut self, d: &DefinedType, c: &Component) {
-        match d {
-            DefinedType::Primitive(p) => self.visit_prim(*p),
-            DefinedType::Record(fields) => {
-                for f in fields {
-                    self.visit_val(&f.ty, c);
-                }
-                // Records may flatten but a conservative bound
-                // treats them as potentially memory-touching until
-                // CBE-4 refines this.
-                self.requires_memory = true;
-            }
-            DefinedType::Variant(cases) => {
-                for case in cases {
-                    if let Some(t) = &case.ty {
-                        self.visit_val(t, c);
-                    }
-                }
-                self.requires_memory = true;
-            }
-            DefinedType::List(inner) | DefinedType::FixedLengthList(inner, _) => {
-                self.uses_lists = true;
-                self.requires_memory = true;
-                self.requires_realloc = true;
-                self.visit_val(inner, c);
-            }
-            DefinedType::Map(k, v) => {
-                self.uses_lists = true;
-                self.requires_memory = true;
-                self.requires_realloc = true;
-                self.visit_val(k, c);
-                self.visit_val(v, c);
-            }
-            DefinedType::Tuple(fields) => {
-                for t in fields {
-                    self.visit_val(t, c);
-                }
-            }
-            DefinedType::Flags(_) | DefinedType::Enum(_) => {}
-            DefinedType::Option(inner) => self.visit_val(inner, c),
-            DefinedType::Result { ok, err } => {
-                if let Some(t) = ok {
-                    self.visit_val(t, c);
-                }
-                if let Some(t) = err {
-                    self.visit_val(t, c);
-                }
-            }
-            DefinedType::Own(_) | DefinedType::Borrow(_) => self.has_resource = true,
-            DefinedType::Stream(_) | DefinedType::Future(_) => {
-                self.uses_futures_or_streams = true;
-                self.has_resource = true;
-            }
-        }
-    }
-}
-
-fn canonical_features(opts: &NormalizedCanonicalOptions) -> &[CanonicalFeature] {
-    &opts.unsupported
-}
-
-#[allow(dead_code)]
-fn is_scalar_only_type(ty: &ComponentFuncType, c: &Component) -> bool {
-    let mut cls = TypeClassifier::default();
-    cls.visit_func(ty, c);
-    !cls.has_resource
-        && !cls.uses_strings
-        && !cls.uses_lists
-        && !cls.requires_memory
-        && !cls.requires_realloc
-        && !cls.uses_futures_or_streams
-}
-
-/// Public helper: CBE-3 (scalar-only rewrite) will call this to
-/// decide whether a type falls inside its supported domain. Kept
-/// alongside `prove_elidable` so both the proof and the pass share
-/// one classification.
+/// Public helper: the elision pass uses this to decide whether a
+/// candidate's type falls inside CBE-3's scalar-only domain.
 pub fn is_scalar_domain(candidate: &BoundaryCandidate, c: &Component) -> bool {
-    let Some(ty) = resolve_func_type(candidate.lift_owner, c) else {
-        return false;
-    };
-    let mut cls = TypeClassifier::default();
-    cls.visit_func(ty, c);
-    !cls.has_resource
-        && !cls.uses_strings
-        && !cls.uses_lists
-        && !cls.requires_memory
-        && !cls.requires_realloc
-        && !cls.uses_futures_or_streams
+    domain_requirements(candidate, c).map_or(false, |r| r.is_scalar())
 }
 
-/// Ensure Sync-friendly variant of the unused `_c` in the resolver
-/// signature above. (Documentation-only helper — pruned by the
-/// compiler in release builds.)
-#[cfg(test)]
-fn _sanity() {}
+/// CBE-4's domain: scalar leaves in flat composites (record /
+/// tuple / variant / option / result / flags / enum). No memory,
+/// no strings, no lists, no resources, no async.
+pub fn is_flat_composite_domain(candidate: &BoundaryCandidate, c: &Component) -> bool {
+    domain_requirements(candidate, c).map_or(false, |r| r.is_flat_composite())
+}
+
+/// CBE-5's domain: strings / lists / large composites permitted;
+/// resources and async still rejected. Elision still gated on
+/// options compatibility (see `prove_options_and_resources`).
+pub fn is_memory_based_domain(candidate: &BoundaryCandidate, c: &Component) -> bool {
+    domain_requirements(candidate, c).map_or(false, |r| r.is_memory_based())
+}
+
+fn domain_requirements(
+    candidate: &BoundaryCandidate,
+    c: &Component,
+) -> Option<CanonicalRequirements> {
+    let ty = resolve_func_type(candidate.lift_owner, c)?;
+    Some(compute_requirements(ty, c))
+}

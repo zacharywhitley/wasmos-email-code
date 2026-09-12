@@ -1,7 +1,8 @@
 # Canonical Boundary Elision
 
-**Status:** CBE-0 through CBE-3 landed 2026-09-12. CBE-4 onward
-still pending.
+**Status:** CBE-0 through CBE-5 landed 2026-09-12. CBE-6 through
+CBE-9 remain R&D-gated per this doc's own milestone plan
+(negative-fixture coverage in place).
 
 - CBE-0 (canonical IR shape + `NormalizedCanonicalOptions`) —
   `src/canonical/options.rs`.
@@ -13,15 +14,25 @@ still pending.
   `src/canonical/{proof,barriers}.rs`.
 - CBE-3 (scalar-only rewrite, `PassSafety::Experimental`) —
   `src/passes/canonical_boundary_elision.rs`. Invocable as
-  `--passes canonical-boundary-elision` (or `cbe`). Currently
-  covers `bool`, integers, floats, and `char` only. All other
-  signatures are rejected by the scalar-domain gate that guards
-  the rewrite in addition to the standard proof obligations.
+  `--passes cbe-3` (or the default alias `cbe`).
+- CBE-4 (composite-flat rewrite — record/tuple/variant/option/
+  result/flags/enum whose leaves are scalar). Same pass, wider
+  domain gate; invocable as `--passes cbe-4`.
+- CBE-5 (memory-based rewrite — strings/lists/large composites
+  gated on canonical-options compatibility per §21). Same pass,
+  widest gate today; invocable as `--passes cbe-5`.
+- CBE-6, 7, 8, 9 (cross-instance, resource-aware, post-return,
+  async): design gates these behind unimplemented substrate work
+  (§18, §15, §14, §16). The pass rejects them via the standard
+  proof obligations today; `tests/canonical_elision.rs` pins the
+  correct barrier for each so a future implementer knows exactly
+  which fixture graduates when substrate work lands.
 
 The rewrite mutates use-sites only; the elided lift/lower/plumbing
 becomes unreachable and is removed by the ordinary DCE pass
-(design §19, §23). Test coverage lives in
-`tests/canonical_elision.rs`.
+(design §19, §23). §22's `CanonicalRequirements` analysis lives at
+`src/canonical/requirements.rs` and drives both the domain gate
+and the options-compatibility check.
 
 The pipeline position, IR requirements, and CLI surface below are
 authoritative. Any deviation should update this document before

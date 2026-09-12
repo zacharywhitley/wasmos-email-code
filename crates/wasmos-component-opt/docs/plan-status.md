@@ -285,9 +285,11 @@ open are:
 7. **Cost model** (§55). Simple size + import-count baseline with a
    plugin trait so §56 can grow on top.
 8. **Canonical Boundary Elision.** Own design doc at
-   `docs/canonical-boundary-elision.md`. CBE-0 through CBE-3
+   `docs/canonical-boundary-elision.md`. CBE-0 through CBE-5
    landed 2026-09-12 (canonical IR shape + normalized options +
-   candidate detection + proof framework + scalar-only rewrite
-   pass, plus `canonical-boundaries` CLI subcommand). Remaining
-   milestones CBE-4 through CBE-9 widen the supported semantic
-   domain — see the design doc for the plan.
+   candidate detection + proof framework + rewrite pass with
+   scalar / flat-composite / memory-based domain gates, plus
+   `canonical-boundaries` CLI subcommand + `CanonicalRequirements`
+   analysis). CBE-6 through CBE-9 remain R&D-gated per the
+   design doc; negative-fixture coverage pins the correct
+   barrier for each pending milestone.

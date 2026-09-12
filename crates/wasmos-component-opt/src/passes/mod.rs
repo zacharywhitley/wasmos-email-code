@@ -31,7 +31,7 @@ pub mod type_dedup_by_alias;
 pub mod unused_imports;
 
 pub use alias_cleanup::AliasCleanup;
-pub use canonical_boundary_elision::CanonicalBoundaryElision;
+pub use canonical_boundary_elision::{CanonicalBoundaryElision, Milestone};
 pub use canonical_fuse::FuseIdentityAdapters;
 pub use cross_component_dedup::CrossComponentDedup;
 pub use dce::DeadEntityElimination;
@@ -194,7 +194,7 @@ pub fn registered_passes() -> Vec<PassInfo> {
             strip_custom::StripCustomConfig::default(),
         )),
         info(&canonical_fuse::FuseIdentityAdapters),
-        info(&canonical_boundary_elision::CanonicalBoundaryElision),
+        info(&canonical_boundary_elision::CanonicalBoundaryElision::default()),
         info(&cross_component_dedup::CrossComponentDedup),
     ];
     all.sort_by_key(|p| p.name);
@@ -220,9 +220,23 @@ pub fn make_pass(name: &str) -> Option<Box<dyn Pass>> {
         "canonical-fuse-identity" | "canonical-fuse" => {
             Some(Box::new(canonical_fuse::FuseIdentityAdapters))
         }
-        "canonical-boundary-elision" | "cbe" => Some(Box::new(
-            canonical_boundary_elision::CanonicalBoundaryElision,
+        // Default flavor: CBE-3 (scalar only) — the safest domain.
+        "canonical-boundary-elision" | "cbe" | "cbe-3" => Some(Box::new(
+            canonical_boundary_elision::CanonicalBoundaryElision::new(
+                canonical_boundary_elision::Milestone::Cbe3,
+            ),
         )),
+        // CBE-4: additionally accepts record / tuple / variant /
+        // option / result / flags / enum whose leaves are scalars.
+        "cbe-4" => Some(Box::new(canonical_boundary_elision::CanonicalBoundaryElision::new(
+            canonical_boundary_elision::Milestone::Cbe4,
+        ))),
+        // CBE-5: additionally accepts strings / lists / large
+        // composites — gated on canonical-options compatibility
+        // (memory + realloc + encoding).
+        "cbe-5" => Some(Box::new(canonical_boundary_elision::CanonicalBoundaryElision::new(
+            canonical_boundary_elision::Milestone::Cbe5,
+        ))),
         "cross-component-dedup" => Some(Box::new(cross_component_dedup::CrossComponentDedup)),
         _ => None,
     }

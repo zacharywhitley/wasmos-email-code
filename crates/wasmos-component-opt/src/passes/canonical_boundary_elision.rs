@@ -1,36 +1,82 @@
-//! Canonical boundary elision — first mutation slice (CBE-3).
+//! Canonical boundary elision — CBE-3, CBE-4, and CBE-5.
 //!
 //! For every `lift(lower(F))` sandwich that (a) proves elidable
-//! per §12–§19 and (b) falls inside the scalar-only domain of §40's
-//! CBE-3, redirect every use of the outer lift's result component
-//! func back to the lower's source. The now-unreachable
+//! per §12–§19 and (b) falls inside the configured semantic
+//! domain, redirect every use of the outer lift's result
+//! component func back to the lower's source. The now-unreachable
 //! lift/lower/plumbing entities are left to DCE.
 //!
+//! Milestone gate: `Milestone::Cbe3` (scalar only) is the default,
+//! matching design §40's ordering — earlier milestones stay
+//! safe while later ones prove out. `Milestone::Cbe4` widens to
+//! flat composites (record/tuple/option/result/variant/flags/
+//! enum), `Milestone::Cbe5` widens further to strings/lists/
+//! large composites gated on canonical-options compatibility.
+//!
 //! Safety: `PassSafety::Experimental` until differential runtime
-//! testing closes (design §30).
+//! testing closes (design §30). Barriers stay granular in the
+//! proof output so telemetry can classify rejections precisely.
 
 use anyhow::Result;
 
 use super::{Pass, PassContext, PassResult, PassSafety, PassStats};
+use crate::canonical::proof::{
+    is_flat_composite_domain, is_memory_based_domain, is_scalar_domain,
+};
 use crate::canonical::{find_boundary_candidates, prove_elidable};
-use crate::canonical::proof::is_scalar_domain;
 use crate::ir::{
     Component, ComponentExportTarget, ComponentFuncId, ComponentInstance,
     ComponentInstanceItemRef, CoreFunc,
 };
 
-pub struct CanonicalBoundaryElision;
+/// Which of the design's semantic-domain milestones the pass
+/// accepts. CBE-3 is the safest and default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Milestone {
+    Cbe3,
+    Cbe4,
+    Cbe5,
+}
+
+impl Default for Milestone {
+    fn default() -> Self {
+        Milestone::Cbe3
+    }
+}
+
+#[derive(Default)]
+pub struct CanonicalBoundaryElision {
+    pub milestone: Milestone,
+}
+
+impl CanonicalBoundaryElision {
+    pub fn new(milestone: Milestone) -> Self {
+        Self { milestone }
+    }
+
+    fn candidate_in_domain(
+        &self,
+        cand: &crate::canonical::BoundaryCandidate,
+        c: &Component,
+    ) -> bool {
+        match self.milestone {
+            Milestone::Cbe3 => is_scalar_domain(cand, c),
+            Milestone::Cbe4 => is_flat_composite_domain(cand, c),
+            Milestone::Cbe5 => is_memory_based_domain(cand, c),
+        }
+    }
+}
 
 impl Pass for CanonicalBoundaryElision {
     fn name(&self) -> &'static str {
         "canonical-boundary-elision"
     }
     fn description(&self) -> &'static str {
-        "Elide `lift(lower(F)) => F` for the scalar-only domain (design §40 CBE-3)."
+        "Elide `lift(lower(F)) => F` for the CBE-3/4/5 semantic domains (design §40)."
     }
     fn safety(&self) -> PassSafety {
-        // Bumps to `Safe` after CBE-3's differential runtime tests
-        // close (design §30). Until then, opt-in via the pass name.
+        // Bumps to `Safe` after differential runtime tests close
+        // (design §30). Until then, opt-in via the pass name.
         PassSafety::Experimental
     }
 
@@ -40,13 +86,16 @@ impl Pass for CanonicalBoundaryElision {
             return Ok(PassResult::unchanged());
         }
         let mut redirects: Vec<(ComponentFuncId, ComponentFuncId)> = Vec::new();
+        let mut in_domain_rejected = 0usize;
+        let mut out_of_domain = 0usize;
         for cand in &candidates {
             let proof = prove_elidable(cand, c);
             if !proof.verdict.is_elidable() {
+                in_domain_rejected += 1;
                 continue;
             }
-            if !is_scalar_domain(cand, c) {
-                // Belongs to CBE-4/CBE-5's future domains.
+            if !self.candidate_in_domain(cand, c) {
+                out_of_domain += 1;
                 continue;
             }
             // No self-redirect (identity is meaningless).
@@ -151,7 +200,8 @@ impl Pass for CanonicalBoundaryElision {
 
         let mut stats = PassStats::default();
         stats.notes.push(format!(
-            "elided {n_before} boundary pair(s); rewrote {rewrites} ref(s)",
+            "elided {n_before} boundary pair(s); rewrote {rewrites} ref(s); \
+             rejected {in_domain_rejected}; out-of-domain {out_of_domain}",
         ));
         // We don't compact arenas — DCE handles that in a follow-up
         // pass. `changed: true` invalidates cached analyses so the
