@@ -1,0 +1,100 @@
+package host:wasmtime@0.10.0;
+
+/// Linker host-callback primitive.
+///
+/// PROTOTYPE — filed at 0.10.0 for prototype simplicity. Per ADR-0031
+/// this ships in host:wasmtime@0.11.0 in the accepted form; the
+/// version bump depends on the WIT tooling's cross-package resolution
+/// (`linker-callback` uses `linker`, and 0.11 packages currently can't
+/// `use` from 0.10 packages without duplicating the linker resource).
+/// The version-and-namespacing story is a formal ADR-review concern;
+/// the WIT-shape and semantics below are the load-bearing content.
+///
+/// `linker.define-func` at 0.10.0 accepts only `borrow<wasm-func>`
+/// handles from `instance.get-func`. The Linker is wasm-to-wasm only:
+/// a component cannot register its own logic as a host-side callback
+/// target for a wasm module's core-wasm import.
+///
+/// This interface adds `define-func-with-callback`. When a wasm module
+/// subsequently instantiated through the linker imports a function
+/// matching `(module, name)` with a compatible signature, invocations
+/// dispatch back to the registering component's exported
+/// `handle-linker-callback` (see `callback-recipient.wit`) with the
+/// supplied `callback-id`.
+///
+/// ## Motivation
+///
+/// Language runtimes with in-wasm substrates (Fiji JVM, Endive, Python
+/// eval, Ruby JIT hooks, MCJIT-style loaders) need to satisfy core-wasm
+/// imports with host callbacks. Fiji's `env.fiji_jit_instantiate_into_table`
+/// is the concrete driver — the JIT install path compiles wasm bytes,
+/// instantiates against a shared memory + table, and grows the table
+/// with the new instance's `jit_func` export. wasmtime-native embedders
+/// satisfy this via `wasmtime::Linker::func_wrap`; no equivalent
+/// existed at 0.10.0.
+///
+/// See ADR-0031 (`docs/adr/ADR-0031-linker-host-callback.md`) for the
+/// full rationale, security analysis, and alternatives.
+///
+/// ## Semantics summary
+///
+/// - **Dispatch scope**: registration captures the registering
+///   component's identity. Dispatches always route to that component,
+///   even if the linker is subsequently handed to another component.
+/// - **Execution**: synchronous, single-threaded. Wasm thread blocks
+///   on the callback until it returns.
+/// - **Deadline**: callback execution consumes the caller's
+///   execution-deadline budget. No separate quota.
+/// - **Trap**: `err(msg)` return traps the calling wasm function.
+/// - **ABI**: numeric val types only (i32/i64/f32/f64). Reference
+///   types are deliberately not carried across the callback boundary.
+/// - **Opt-in**: only components that export
+///   `callback-recipient#handle-linker-callback` can receive
+///   dispatches. Registration from a component without that export
+///   fails at register-time.
+///
+/// ## Security posture
+///
+/// The primitive changes the SHAPE of how a component's capabilities
+/// can be invoked from wasm code it hosts, not the SET of capabilities
+/// the component has. The callback executes with the registering
+/// component's existing capability set; no escalation, no new grant.
+/// See ADR-0031 §Security analysis.
+interface linker-callback {
+    use linker.{linker};
+    use store.{store};
+    use types.{val-type, error};
+
+    /// Register `(module, name)` on `linker` as a host-callback import.
+    ///
+    /// - `linker`: the linker to install the registration on
+    /// - `store`: the store the future instantiation will run in
+    /// - `module`, `name`: core-wasm import identity the wasm module
+    ///   will use (e.g. `("env", "fiji_jit_instantiate_into_table")`)
+    /// - `param-types`, `result-types`: core-wasm function signature.
+    ///   Only numeric val-types are permitted at v0.11: `%i32`, `%i64`,
+    ///   `%f32`, `%f64`. Reference-typed entries fail registration
+    ///   with `unsupported-val-type`. `v128` is also excluded pending
+    ///   canonical-abi review.
+    /// - `callback-id`: guest-supplied opaque routing id. Passed
+    ///   through to `handle-linker-callback` unmodified. The
+    ///   registering component uses it to dispatch to the right
+    ///   internal handler.
+    ///
+    /// Fails with `callback-recipient-missing` if the registering
+    /// component does not export `handle-linker-callback` — checked
+    /// at registration time, not at invocation time.
+    ///
+    /// Type mismatch (importing module declares different signature)
+    /// fails at `linker.instantiate` time with a standard linker
+    /// type error, same as any other define-func mismatch.
+    define-func-with-callback: func(
+        linker: borrow<linker>,
+        store: borrow<store>,
+        module: string,
+        name: string,
+        param-types: list<val-type>,
+        result-types: list<val-type>,
+        callback-id: u64,
+    ) -> result<_, error>;
+}

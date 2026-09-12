@@ -223,6 +223,67 @@ impl w::linker::HostLinker for HostState {
 
 impl w::linker::Host for HostState {}
 
+// ADR-0031 prototype: Linker host-callback primitive.
+//
+// The WIT is landed and this trait impl proves the wire-up point. The
+// FULL implementation of `define_func_with_callback` needs to:
+//
+//   1. Verify the registering component exports
+//      `callback-recipient/handle-linker-callback`. If not, return
+//      `error::callback-recipient-missing`.
+//   2. Validate `param_types` and `result_types` are numeric val-types
+//      only (i32/i64/f32/f64). Reject reference types + v128 with
+//      `unsupported-val-type`.
+//   3. Build a wasmtime FuncType from the sig.
+//   4. On the specified linker, register `(module, name)` via
+//      `linker.func_new` (sync) or `func_new_async` (async), with a
+//      closure that:
+//        a. Lifts wasmtime `Val` args → `callback-val`.
+//        b. Dispatches to the registering component's
+//           `handle-linker-callback` export with (callback_id, args).
+//           Uses the existing sync_export_bridge / async_bridge
+//           machinery in runtime/wasmtime/v48/src/{sync,async}_bridge*.
+//        c. Lowers returned `callback-val` → wasmtime `Val` results.
+//        d. Propagates `err(msg)` as a `wasmtime::Trap` carrying
+//           `LinkerCallbackError { msg }`.
+//   5. Store the registering component's identity in the store's
+//      HostState so dispatches always route to the correct component
+//      even after linker sharing (ADR-0022).
+//
+// The bridge machinery for #4b is nontrivial: dispatching to a
+// component-level export from inside a wasmtime linker callback needs
+// yielding through the async runtime + reacquiring the store lock.
+// runtime/wasmtime/v48/src/sync_export_bridge.rs is the closest
+// existing pattern; extending it to accept an arbitrary export identity
+// (rather than a fixed one) is the next slice of work.
+//
+// For the prototype's initial commit this returns
+// `error::not-implemented`, letting consumers verify the interface is
+// reachable and that their bindgen picks up the new WIT. Follow-up
+// slice implements the real dispatch.
+impl w::linker_callback::Host for HostState {
+    fn define_func_with_callback(
+        &mut self,
+        _linker: Resource<HostLinker>,
+        _store: Resource<HostStore>,
+        _module: String,
+        _name: String,
+        _param_types: Vec<w::types::ValType>,
+        _result_types: Vec<w::types::ValType>,
+        _callback_id: u64,
+    ) -> std::result::Result<(), Error> {
+        Err(Error {
+            message: "ADR-0031 linker-callback: dispatch impl not yet landed \
+                      (see host_wasmtime_component.rs TODO). WIT surface is \
+                      registerable but calls return this error until the \
+                      export-bridge slice completes."
+                .to_string(),
+            trap_code: None,
+            wasm_backtrace: None,
+        })
+    }
+}
+
 impl w::wasi::HostWasiCtxBuilder for HostState {
     fn new(&mut self) -> Resource<HostWasiCtxBuilder> {
         self.table

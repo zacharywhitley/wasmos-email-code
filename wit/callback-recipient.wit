@@ -1,0 +1,56 @@
+package host:wasmtime@0.10.0;
+
+/// Callback-recipient interface — companion export for
+/// `linker-callback.define-func-with-callback` (ADR-0031).
+///
+/// PROTOTYPE — filed at 0.10.0 for prototype simplicity. Per ADR-0031
+/// the accepted form ships in `host:wasmtime@0.11.0`. See
+/// `linker-callback.wit` header for the version-story rationale.
+///
+/// Components that call
+/// `host:wasmtime/linker-callback.define-func-with-callback` MUST
+/// export this interface. Registration verifies the export exists;
+/// components without it get `error::callback-recipient-missing`.
+///
+/// See ADR-0031 (`docs/adr/ADR-0031-linker-host-callback.md`).
+interface callback-recipient {
+    /// Callback ABI value type. Same shape as `refs.val` numeric
+    /// cases only — callbacks operate at core-wasm ABI, so reference
+    /// types are not carried at v0.11.
+    ///
+    /// v128 is deliberately excluded pending canonical-abi review of
+    /// how the component-model boundary should encode 128-bit values;
+    /// language runtimes that need SIMD in callbacks can register a
+    /// separate scalar-shaped callback and route themselves.
+    variant callback-val {
+        v-i32(s32),
+        v-i64(s64),
+        v-f32(f32),
+        v-f64(f64),
+    }
+
+    /// Handle a linker-callback dispatch.
+    ///
+    /// - `id`: the `callback-id` the component passed at
+    ///   `define-func-with-callback` time. Opaque to the host.
+    /// - `args`: the wasm-side call's arguments, in declaration order.
+    ///   Type and count match the `param-types` declared at
+    ///   registration.
+    ///
+    /// Return `ok(results)` with values matching the declared
+    /// `result-types`. Returning a wrong count or wrong type traps
+    /// the calling wasm function.
+    ///
+    /// Return `err(msg)` to trap the calling wasm function. `msg` is
+    /// attached to the trap for embedder diagnostics; the wasm side
+    /// sees a standard trap it can catch or propagate.
+    ///
+    /// Reentrancy: the callback MAY invoke other `host:wasmtime`
+    /// operations freely, including `linker.instantiate`. It MUST
+    /// NOT call into the specific wasm instance currently suspended
+    /// on this callback (wasmtime traps that).
+    handle-linker-callback: func(
+        id: u64,
+        args: list<callback-val>,
+    ) -> result<list<callback-val>, string>;
+}

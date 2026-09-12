@@ -18,6 +18,11 @@ world runtime-host {
     import module-wat;
     import instance;
     import linker;
+    // ADR-0031 prototype: Linker host-callback primitive.
+    // Language-runtime substrates (Fiji JVM etc.) use this to satisfy
+    // core-wasm imports with component-level callbacks. Guests that
+    // import this MUST also export callback-recipient.
+    import linker-callback;
     import wasi;
     import component;
     import cache;
