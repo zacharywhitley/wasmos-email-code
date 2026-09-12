@@ -169,7 +169,42 @@ fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl
         }
         match d {
             D::CoreType { body_hash, .. } => out.push_str(&format!("coretype:{body_hash:x}")),
-            D::Type { body_hash, .. } => out.push_str(&format!("type:{body_hash:x}")),
+            D::Type {
+                body_hash,
+                is_resource,
+                inner,
+                ..
+            } => {
+                // Consume the recursive-decomposition substrate:
+                // structural `inner` gives more precise
+                // fingerprints than the FNV-1a over wasmparser
+                // Debug output, and doesn't drift across
+                // wasmparser versions. Falls back to body_hash
+                // when the reader marked the decl opaque.
+                match inner.as_deref() {
+                    Some(crate::ir::InnerComponentType::Func(ft)) => {
+                        out.push_str(&format!(
+                            "type:func:params={}:sub={}",
+                            ft.params.len(),
+                            *is_resource as u8,
+                        ));
+                    }
+                    Some(crate::ir::InnerComponentType::Defined(_)) => {
+                        // The defined-type payload compares by
+                        // its serde representation via body_hash;
+                        // tag the kind so it never collides with
+                        // Func / Resource shapes.
+                        out.push_str(&format!("type:defined:{body_hash:x}"));
+                    }
+                    Some(crate::ir::InnerComponentType::Resource(_)) => {
+                        out.push_str(&format!("type:resource:{body_hash:x}"));
+                    }
+                    Some(crate::ir::InnerComponentType::RecursiveOpaque)
+                    | None => {
+                        out.push_str(&format!("type:{body_hash:x}"));
+                    }
+                }
+            }
             D::OuterAlias { kind, count, index: _ } => {
                 out.push_str(&format!("outer:{kind:?}:count={count}"));
             }
