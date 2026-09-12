@@ -348,21 +348,16 @@ fn translate_root_payload(
                         let mut exports: Vec<InstanceExportDecl> = Vec::new();
                         for d in wp_decls.iter() {
                             match d {
-                                WpInstanceTypeDeclaration::CoreType(_) => {
-                                    // We don't materialize the
-                                    // inner CoreType bytes since
-                                    // wasmparser holds the
-                                    // decoded shape not the raw
-                                    // slice. Use a coarse marker
-                                    // — good enough for shape-
-                                    // level fingerprinting.
-                                    decls.push(InstanceDecl::CoreType { body_hash: 0 });
+                                WpInstanceTypeDeclaration::CoreType(inner_ct) => {
+                                    decls.push(InstanceDecl::CoreType {
+                                        body_hash: hash_core_type(inner_ct),
+                                    });
                                 }
                                 WpInstanceTypeDeclaration::Type(inner_ty) => {
                                     let is_resource =
                                         matches!(inner_ty, WpComponentType::Resource { .. });
                                     decls.push(InstanceDecl::Type {
-                                        body_hash: 0,
+                                        body_hash: hash_component_type(inner_ty),
                                         is_resource,
                                     });
                                 }
@@ -449,9 +444,9 @@ fn translate_root_payload(
                             Vec::with_capacity(decls.len());
                         for d in decls.iter() {
                             match d {
-                                wasmparser::ComponentTypeDeclaration::CoreType(_) => {
+                                wasmparser::ComponentTypeDeclaration::CoreType(inner_ct) => {
                                     ir_decls.push(crate::ir::ComponentTypeDecl::CoreType {
-                                        body_hash: 0,
+                                        body_hash: hash_core_type(inner_ct),
                                     });
                                 }
                                 wasmparser::ComponentTypeDeclaration::Type(inner_ty) => {
@@ -460,7 +455,7 @@ fn translate_root_payload(
                                         WpComponentType::Resource { .. }
                                     );
                                     ir_decls.push(crate::ir::ComponentTypeDecl::Type {
-                                        body_hash: 0,
+                                        body_hash: hash_component_type(inner_ty),
                                         is_resource,
                                     });
                                 }
@@ -1280,4 +1275,29 @@ fn translate_canonical_op(
             cancellable: *cancellable,
         },
     })
+}
+
+/// Cheap hash of a wasmparser `ComponentType` used for
+/// content-addressable fingerprinting of inner `Type` decls
+/// inside instance-type / component-type bodies. Uses the
+/// Debug representation as the input — stable per wasmparser
+/// version and different types produce different strings.
+fn hash_component_type(t: &wasmparser::ComponentType<'_>) -> u64 {
+    let s = format!("{t:?}");
+    fnv1a(s.as_bytes())
+}
+
+/// Symmetric hash for inner CoreType decls.
+fn hash_core_type(t: &wasmparser::CoreType<'_>) -> u64 {
+    let s = format!("{t:?}");
+    fnv1a(s.as_bytes())
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
 }
