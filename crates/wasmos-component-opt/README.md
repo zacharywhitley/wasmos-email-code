@@ -93,7 +93,11 @@ Concrete numbers over the current cognition/dist corpus (16 artifacts, 71.3 MB t
 | Mode | Total delta | Ratio |
 |---|---|---|
 | `-O 2` alone | -1.3 KB | 0.0 % |
+| `-O 2 --strip` | -70 KB | 0.1 % |
 | `-O 2 --core-opt` | -9.59 MB | 13.5 % |
+| `-O 2 --core-opt --strip` | **-9.66 MB** | **13.5 %** |
+
+Where `--strip` is shorthand for `--strip-names --strip-producers --strip-debug`. Strip alone hardly moves the needle; core-opt is the lever; both together adds ~70 KB on top of core-opt because wasm-opt internally strips some names already.
 
 Biggest single wins with `--core-opt`:
 
@@ -112,6 +116,12 @@ Every output revalidates through `wasmparser::Validator`. Reproduce end-to-end w
 
 ```
 cargo run --release --example corpus_bench -- <dir> --core-opt
+```
+
+Or run all four modes side-by-side:
+
+```
+cargo run --release --example corpus_bench -- <dir> --matrix
 ```
 
 ## Optimization architecture
