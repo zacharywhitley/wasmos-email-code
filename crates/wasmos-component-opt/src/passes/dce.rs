@@ -83,6 +83,8 @@ pub fn has_opaque_entries(c: &Component) -> bool {
             t,
             ComponentType::PassThrough(_)
                 | ComponentType::AliasSlot(_)
+                | ComponentType::ImportSlot(_)
+                | ComponentType::ExportSlot(_)
                 | ComponentType::Instance(_)
                 | ComponentType::Resource(_)
         )
@@ -270,6 +272,16 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                         ComponentType::AliasSlot(aid) => {
                             queue.push(Ref::Alias(*aid));
                         }
+                        // Import-slot placeholders: the import
+                        // itself lives in the imports arena.
+                        ComponentType::ImportSlot(iid) => {
+                            queue.push(Ref::Import(*iid));
+                        }
+                        // Export-slot placeholders: the export
+                        // itself lives in the exports arena and
+                        // is always reachable (all exports are
+                        // roots). No further refs to enqueue.
+                        ComponentType::ExportSlot(_) => {}
                         // Structural Instance types carry raw body
                         // bytes with inner refs the walker cannot
                         // inspect; the outer conservative seed
@@ -649,6 +661,12 @@ fn remap_component_type(
         // aliases arena isn't compacted by this pass beyond the
         // dedicated alias remap, so the id stays valid.
         ComponentType::AliasSlot(aid) => ComponentType::AliasSlot(aid),
+        // Import-slot placeholders reference an import id;
+        // similarly stable across compaction here.
+        ComponentType::ImportSlot(iid) => ComponentType::ImportSlot(iid),
+        // Export-slot placeholders reference an export id;
+        // similarly stable.
+        ComponentType::ExportSlot(eid) => ComponentType::ExportSlot(eid),
         // Instance types carry their inner refs as raw body
         // bytes — no IR-level refs to remap; the opaque guard
         // gates compaction. Resource has no refs.

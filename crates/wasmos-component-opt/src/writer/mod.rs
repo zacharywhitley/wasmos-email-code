@@ -78,6 +78,17 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 // loop. Skip here; the index-space bookkeeping is
                 // handled by ComponentBuilder when the alias lands.
             }
+            ComponentType::ImportSlot(_) => {
+                // The import itself is emitted via the imports
+                // loop / section_order Import branch. Skip here;
+                // component_type_idx for this slot is populated
+                // when the corresponding Import emits.
+            }
+            ComponentType::ExportSlot(_) => {
+                // The export itself is emitted via the exports
+                // loop / section_order Export branch. Skip here;
+                // component_type_idx is populated when it emits.
+            }
             ComponentType::Instance(it) => {
                 let idx = emit_instance_type(&mut b, &it.body).with_context(|| {
                     format!("emitting structural instance type {:?}", id)
@@ -116,16 +127,25 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                     }
                 }
             }
-            // Non-Func imports round-trip verbatim through the same
-            // b.import() call above. The IR does not yet model the
-            // typed target these produce (Instance / Module / etc),
-            // so we don't populate an index-space map; passes that
-            // want to reach through them will need first-class IR
-            // support to land first.
+            // Type-kind imports produce a new entry in the
+            // component-type index space. Wire the produced
+            // binary index into component_type_idx so downstream
+            // refs to the corresponding ImportSlot resolve.
+            ComponentTypeRef::Type(_) => {
+                for (ct_id, ty) in c.component_types.iter() {
+                    if let ComponentType::ImportSlot(iid) = ty {
+                        if *iid == id {
+                            component_type_idx.insert(ct_id, produced);
+                        }
+                    }
+                }
+            }
+            // Instance / Module / Value / Component imports
+            // produce entries in their own index spaces which
+            // aren't referenced structurally by the IR today.
             ComponentTypeRef::Instance(_)
             | ComponentTypeRef::Module(_)
             | ComponentTypeRef::Value(_)
-            | ComponentTypeRef::Type(_)
             | ComponentTypeRef::Component(_) => {}
         }
     }
@@ -421,7 +441,7 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
     }
 
     // Component exports.
-    for (_id, export) in c.exports.iter() {
+    for (id, export) in c.exports.iter() {
         let (kind, idx) = match export.target {
             ComponentExportTarget::Func(cf_id) => {
                 let idx = *component_func_idx.get(&cf_id).with_context(|| {
@@ -449,7 +469,21 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
             .as_ref()
             .map(|t| translate_type_ref(t, &component_type_idx))
             .transpose()?;
-        b.export(export.name.as_str(), kind, idx, ascribed);
+        let produced = b.export(export.name.as_str(), kind, idx, ascribed);
+        // Type-kind exports create a new nominal-identity slot
+        // in the component-type index space. Wire the produced
+        // binary index into component_type_idx for the
+        // corresponding ExportSlot placeholder so subsequent
+        // types referencing this exported slot resolve.
+        if kind == ComponentExportKind::Type {
+            for (ct_id, ty) in c.component_types.iter() {
+                if let ComponentType::ExportSlot(eid) = ty {
+                    if *eid == id {
+                        component_type_idx.insert(ct_id, produced);
+                    }
+                }
+            }
+        }
     }
 
     Ok(b.finish())
@@ -546,6 +580,14 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                         // Emitted by the corresponding Alias item.
                         // Skip.
                     }
+                    ComponentType::ImportSlot(_) => {
+                        // Emitted by the corresponding Import item.
+                        // Skip.
+                    }
+                    ComponentType::ExportSlot(_) => {
+                        // Emitted by the corresponding Export item.
+                        // Skip.
+                    }
                     ComponentType::Instance(it) => {
                         let idx = emit_instance_type(&mut b, &it.body).with_context(|| {
                             format!("emitting structural instance type {:?}", id)
@@ -578,6 +620,15 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                             if let ComponentFunc::Import(iid) = cf {
                                 if *iid == id {
                                     component_func_idx.insert(cf_id, produced);
+                                }
+                            }
+                        }
+                    }
+                    ComponentTypeRef::Type(_) => {
+                        for (ct_id, ty) in c.component_types.iter() {
+                            if let ComponentType::ImportSlot(iid) = ty {
+                                if *iid == id {
+                                    component_type_idx.insert(ct_id, produced);
                                 }
                             }
                         }
@@ -811,7 +862,16 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                     .as_ref()
                     .map(|t| translate_type_ref(t, &component_type_idx))
                     .transpose()?;
-                b.export(export.name.as_str(), kind, idx, ascribed);
+                let produced = b.export(export.name.as_str(), kind, idx, ascribed);
+                if kind == ComponentExportKind::Type {
+                    for (ct_id, ty) in c.component_types.iter() {
+                        if let ComponentType::ExportSlot(eid) = ty {
+                            if *eid == id {
+                                component_type_idx.insert(ct_id, produced);
+                            }
+                        }
+                    }
+                }
             }
             SectionItem::CustomSection(idx) => {
                 let Some(cs) = c.custom_sections.get(idx as usize) else { continue };

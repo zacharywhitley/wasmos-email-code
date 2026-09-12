@@ -64,6 +64,8 @@ impl Pass for TypeDeduplication {
                 t,
                 ComponentType::PassThrough(_)
                     | ComponentType::AliasSlot(_)
+                    | ComponentType::ImportSlot(_)
+                    | ComponentType::ExportSlot(_)
                     | ComponentType::Instance(_)
                     | ComponentType::Defined(_)
                     | ComponentType::Resource(_)
@@ -137,6 +139,8 @@ impl Pass for TypeDeduplication {
             // Alias slots are index-preserving placeholders; also
             // never merged.
             ComponentType::AliasSlot(aid) => ComponentType::AliasSlot(aid),
+            ComponentType::ImportSlot(iid) => ComponentType::ImportSlot(iid),
+            ComponentType::ExportSlot(eid) => ComponentType::ExportSlot(eid),
             // Instance/Resource: refs (if any) are baked into
             // body bytes or absent; the opaque guard gates
             // compaction so this arm rarely runs.
@@ -316,6 +320,15 @@ fn fingerprint_type(ty: &ComponentType, per_type_fps: &[String]) -> String {
             // semantic meaning at the reader's binary index space
             // level. Unique per arena position.
             out.push_str(&format!("aliasslot[a{}]", aid.index()));
+        }
+        ComponentType::ImportSlot(iid) => {
+            // Never dedup import slots — the import identity is
+            // observable (name + kind); unique per arena position.
+            out.push_str(&format!("importslot[i{}]", iid.index()));
+        }
+        ComponentType::ExportSlot(eid) => {
+            // Never dedup export slots — same reasoning.
+            out.push_str(&format!("exportslot[e{}]", eid.index()));
         }
         // Instance types: fingerprint via the structural decl
         // list, which ignores outer-alias raw indices — those

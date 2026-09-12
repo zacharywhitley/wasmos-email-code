@@ -158,6 +158,22 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                     );
                 }
             }
+            // Import-slot placeholders reference an import by IR id.
+            ComponentType::ImportSlot(iid) => {
+                if c.imports.get(*iid).is_none() {
+                    bail!(
+                        "component type {id:?} is an import slot pointing at missing import {iid:?}"
+                    );
+                }
+            }
+            // Export-slot placeholders reference an export by IR id.
+            ComponentType::ExportSlot(eid) => {
+                if c.exports.get(*eid).is_none() {
+                    bail!(
+                        "component type {id:?} is an export slot pointing at missing export {eid:?}"
+                    );
+                }
+            }
             // Instance still has body-bytes-carried inner refs;
             // Resource has rep+dtor only. Both round-trip via
             // wasm-encoder + post-emit wasmparser validation.

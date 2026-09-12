@@ -190,6 +190,12 @@ fn render_type(ty: &ComponentType) -> String {
         ComponentType::PassThrough(pt) => {
             format!("passthrough({:?}, {} bytes)", pt.kind, pt.encoded.len())
         }
+        ComponentType::ImportSlot(iid) => {
+            format!("import-slot(imp{})", iid.index())
+        }
+        ComponentType::ExportSlot(eid) => {
+            format!("export-slot(e{})", eid.index())
+        }
         ComponentType::AliasSlot(aid) => {
             format!("alias-slot(a{})", aid.index())
         }

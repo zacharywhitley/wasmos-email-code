@@ -361,6 +361,20 @@ pub enum ComponentType {
     /// (the reader's binary-index → IR-id map) stays consistent when
     /// aliases interleave with type sections.
     AliasSlot(AliasId),
+    /// A component-type-index-space slot occupied by an import whose
+    /// kind is Type. Imports emit themselves via the imports arena;
+    /// this variant exists purely so the reader's ctx.component_types
+    /// tracks the binary-index slot that a Type-kind import
+    /// produces. Never emitted directly by the writer.
+    ImportSlot(ImportId),
+    /// A component-type-index-space slot occupied by an export
+    /// whose kind is Type. Exports of typed items project a new
+    /// binary type-space slot with a distinct nominal identity
+    /// (later types may reference the exported slot, not the
+    /// underlying type). Analogous to ImportSlot — the export
+    /// itself is emitted via the exports arena; this variant only
+    /// tracks the index-space slot.
+    ExportSlot(ExportId),
 }
 
 /// Structural instance type. Carries the raw encoded body bytes

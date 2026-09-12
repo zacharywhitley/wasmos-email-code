@@ -582,10 +582,24 @@ fn translate_root_payload(
                         ctx.component_funcs.push(id);
                         ComponentExportTarget::Func(id)
                     }
-                    // Non-Func exports round-trip by (kind, binary
-                    // index) — the IR does not yet track the target
-                    // index space, and the writer emits verbatim
-                    // through `b.export()`.
+                    ComponentExternKind::Type => {
+                        // We need to attribute the export's
+                        // resulting component-type-space slot to a
+                        // NEW ComponentType entry (`ExportSlot`),
+                        // deferred until we have the ExportId.
+                        // Push a placeholder now — this branch
+                        // just picks the export target; the
+                        // ExportSlot lands right after we create
+                        // the Export.
+                        ComponentExportTarget::Raw {
+                            kind: ComponentExternKind::Type,
+                            index: e.index,
+                        }
+                    }
+                    // Other non-Func exports round-trip by (kind,
+                    // binary index) — the IR does not yet track the
+                    // target index space, and the writer emits
+                    // verbatim through `b.export()`.
                     other => ComponentExportTarget::Raw {
                         kind: other,
                         index: e.index,
@@ -598,6 +612,15 @@ fn translate_root_payload(
                     ascribed_type,
                 });
                 c.section_order.push(SectionItem::Export(export_id));
+                // Type-kind exports project a new
+                // component-type-space slot with distinct
+                // identity. Track it via an ExportSlot placeholder
+                // so subsequent refs to the exported binary index
+                // resolve correctly.
+                if kind == ComponentExternKind::Type {
+                    let ct = c.component_types.push(ComponentType::ExportSlot(export_id));
+                    ctx.component_types.push(ct);
+                }
             }
         }
 
@@ -616,19 +639,26 @@ fn translate_root_payload(
                         let id = c.component_funcs.push(ComponentFunc::Import(import_id));
                         ctx.component_funcs.push(id);
                     }
-                    // Non-Func imports (Instance / Module / Value /
-                    // Type / Component) populate their own index
-                    // spaces. Since the IR does not yet model
-                    // ComponentInstance / component index space at
-                    // read time for these constructs, we still push
-                    // the Import into c.imports (so the writer
-                    // re-emits it verbatim), but skip populating a
-                    // typed IR entity. Passes never reach through
-                    // these imports.
+                    // Type-kind imports produce a new entry in the
+                    // component-type index space. Register a
+                    // placeholder in c.component_types + ctx so
+                    // subsequent references (canonicals, other
+                    // imports/exports, instance-type bodies, ...)
+                    // resolve. The writer emits the import via the
+                    // imports arena and skips the ImportSlot
+                    // placeholder from the type-emission path.
+                    ComponentTypeRef::Type(_) => {
+                        let ct = c.component_types.push(ComponentType::ImportSlot(import_id));
+                        ctx.component_types.push(ct);
+                    }
+                    // Instance / Module / Value / Component imports
+                    // populate their own index spaces (not
+                    // component-type), which we don't model
+                    // structurally today; the writer re-emits them
+                    // verbatim via b.import().
                     ComponentTypeRef::Instance(_)
                     | ComponentTypeRef::Module(_)
                     | ComponentTypeRef::Value(_)
-                    | ComponentTypeRef::Type(_)
                     | ComponentTypeRef::Component(_) => {}
                 }
             }
