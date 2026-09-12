@@ -223,6 +223,142 @@ impl w::linker::HostLinker for HostState {
 
 impl w::linker::Host for HostState {}
 
+/// ADR-0031 §Invocation slice — canonical-ABI codec + dispatch.
+///
+/// Called from the linker-callback closure's Some(outer_store) branch.
+/// Marshals numeric wasmtime::Val args to component::Val (encoded as
+/// `list<callback-val>` where each element is a `Val::Variant("v-*", …)`),
+/// invokes the recipient component's
+/// `host:wasmtime/callback-recipient@0.10.0#handle-linker-callback`
+/// export, and lifts the returned `result<list<callback-val>, string>`
+/// back to wasmtime::Val write-slots.
+///
+/// Sync path: uses `wasmtime::component::Func::call` which is fine when
+/// the callback signature contains no futures/streams (numeric-only ABI
+/// per ADR-0031 §ABI guarantees this).
+///
+/// Runtime failure modes:
+/// - Recipient doesn't export the interface → Err("interface export missing")
+/// - Recipient's method returns `Err(msg)` → Err(msg) propagated as trap
+/// - Lift/lower type mismatch → Err with diagnostic
+fn dispatch_to_recipient(
+    outer_store: &mut wasmtime::Store<HostState>,
+    recipient: wasmtime::component::Instance,
+    callback_id: u64,
+    wt_args: &[wasmtime::Val],
+    wt_results: &mut [wasmtime::Val],
+) -> Result<(), String> {
+    use wasmtime::component::Val;
+
+    // Marshal args: [Val::U64(id), Val::List([Val::Variant("v-*", …), …])]
+    let mut cb_val_list: Vec<Val> = Vec::with_capacity(wt_args.len());
+    for (i, v) in wt_args.iter().enumerate() {
+        cb_val_list.push(match v {
+            wasmtime::Val::I32(x) => Val::Variant("v-i32".to_string(), Some(Box::new(Val::S32(*x)))),
+            wasmtime::Val::I64(x) => Val::Variant("v-i64".to_string(), Some(Box::new(Val::S64(*x)))),
+            wasmtime::Val::F32(bits) => Val::Variant(
+                "v-f32".to_string(),
+                Some(Box::new(Val::Float32(f32::from_bits(*bits)))),
+            ),
+            wasmtime::Val::F64(bits) => Val::Variant(
+                "v-f64".to_string(),
+                Some(Box::new(Val::Float64(f64::from_bits(*bits)))),
+            ),
+            other => {
+                return Err(format!(
+                    "linker-callback arg[{i}] is {other:?} but ABI is numeric-only \
+                     (register-time check should have rejected this)"
+                ));
+            }
+        });
+    }
+    let args = [Val::U64(callback_id), Val::List(cb_val_list)];
+    let mut results: [Val; 1] = [Val::Bool(false)];
+
+    // Look up the recipient's handle-linker-callback export.
+    // Path: host:wasmtime/callback-recipient@0.10.0 (interface) →
+    //       handle-linker-callback (method).
+    let iface_name = "host:wasmtime/callback-recipient@0.10.0";
+    let (iface_item, iface_idx) = recipient
+        .get_export(&mut *outer_store, None, iface_name)
+        .ok_or_else(|| {
+            format!("recipient does not export interface {iface_name:?}")
+        })?;
+    if !matches!(iface_item, wasmtime::component::types::ComponentItem::ComponentInstance(_)) {
+        return Err(format!("recipient's {iface_name:?} export is not an instance"));
+    }
+    let method_name = "handle-linker-callback";
+    let (method_item, method_idx) = recipient
+        .get_export(&mut *outer_store, Some(&iface_idx), method_name)
+        .ok_or_else(|| {
+            format!("recipient interface {iface_name:?} does not export {method_name:?}")
+        })?;
+    if !matches!(method_item, wasmtime::component::types::ComponentItem::ComponentFunc(_)) {
+        return Err(format!(
+            "recipient's {iface_name:?}/{method_name:?} export is not a function"
+        ));
+    }
+    let func = recipient
+        .get_func(&mut *outer_store, &method_idx)
+        .ok_or_else(|| {
+            format!("recipient get_func for {iface_name:?}/{method_name:?} returned None")
+        })?;
+
+    // Synchronous dispatch. Numeric ABI has no futures/streams to
+    // await, so sync call is legal even on an async engine.
+    func.call(&mut *outer_store, &args, &mut results)
+        .map_err(|e| format!("handle-linker-callback call failed: {e}"))?;
+
+    // Lift result: Val::Result(Ok(Some(Val::List(...)))) or Val::Result(Err(Some(Val::String(msg)))).
+    let ret_list = match &results[0] {
+        Val::Result(Ok(Some(inner))) => match inner.as_ref() {
+            Val::List(items) => items,
+            other => {
+                return Err(format!(
+                    "handle-linker-callback Ok payload expected List, got {other:?}"
+                ));
+            }
+        },
+        Val::Result(Ok(None)) => {
+            return Err("handle-linker-callback Ok payload was None (expected List)".to_string());
+        }
+        Val::Result(Err(Some(err_val))) => match err_val.as_ref() {
+            Val::String(msg) => return Err(format!("recipient trap: {msg}")),
+            other => return Err(format!("recipient err payload expected String, got {other:?}")),
+        },
+        Val::Result(Err(None)) => return Err("recipient trap: (no message)".to_string()),
+        other => return Err(format!("handle-linker-callback returned {other:?} (expected Result)")),
+    };
+
+    // Lower results into wt_results.
+    if ret_list.len() != wt_results.len() {
+        return Err(format!(
+            "handle-linker-callback returned {} results, callback signature expects {}",
+            ret_list.len(),
+            wt_results.len()
+        ));
+    }
+    for (i, cb_val) in ret_list.iter().enumerate() {
+        match cb_val {
+            Val::Variant(name, Some(payload)) => match (name.as_str(), payload.as_ref()) {
+                ("v-i32", Val::S32(x)) => wt_results[i] = wasmtime::Val::I32(*x),
+                ("v-i64", Val::S64(x)) => wt_results[i] = wasmtime::Val::I64(*x),
+                ("v-f32", Val::Float32(x)) => wt_results[i] = wasmtime::Val::F32(x.to_bits()),
+                ("v-f64", Val::Float64(x)) => wt_results[i] = wasmtime::Val::F64(x.to_bits()),
+                (n, p) => {
+                    return Err(format!(
+                        "recipient result[{i}]: unexpected variant \"{n}\" with payload {p:?}"
+                    ));
+                }
+            },
+            other => {
+                return Err(format!("recipient result[{i}] is {other:?} (expected Variant)"));
+            }
+        }
+    }
+    Ok(())
+}
+
 // ADR-0031 prototype: Linker host-callback primitive.
 //
 // The WIT is landed and this trait impl proves the wire-up point. The
@@ -384,12 +520,10 @@ impl w::linker_callback::Host for HostState {
                 ft,
                 move |_caller: wasmtime::Caller<'_, GuestStoreState>,
                       wt_args: &[wasmtime::Val],
-                      _wt_results: &mut [wasmtime::Val]|
+                      wt_results: &mut [wasmtime::Val]|
                       -> Result<(), wasmtime::Error> {
-                    // Lift args: wasmtime::Val -> callback-val.
-                    // Numeric-only per ADR-0031 §ABI; anything else
-                    // reaching here is a wasmos bug (type-check at
-                    // register time should have caught it).
+                    // Lift args: wasmtime::Val -> canonical repr.
+                    // Numeric-only per ADR-0031 §ABI.
                     let mut lifted: Vec<String> = Vec::with_capacity(wt_args.len());
                     for (i, v) in wt_args.iter().enumerate() {
                         let repr = match v {
@@ -414,15 +548,58 @@ impl w::linker_callback::Host for HostState {
                         lifted.push(repr);
                     }
 
-                    Err(wasmtime::Error::msg(format!(
-                        "ADR-0031 linker-callback: cross-store dispatch to recipient \
-                         cap={recipient_cap} callback-id={callback_id} \
-                         (module={mod_owned:?} name={name_owned:?}) not yet plumbed. \
-                         Marshalled args: [{}]. Follow-up slice picks (a/b/c) from \
-                         host_wasmtime_component.rs comment — see ADR-0031 \
-                         §Invocation slice recon.",
-                        lifted.join(", ")
-                    )))
+                    // ADR-0031 §Invocation slice — scoped-TLS reborrow.
+                    // Reach the outer Store<HostState> that the embedder
+                    // placed into TLS via callback_dispatch_tls::set at
+                    // the guest-invocation frame.
+                    let dispatch_outcome =
+                        crate::callback_dispatch_tls::try_get(|access| match access {
+                            crate::callback_dispatch_tls::TryGet::Some(outer_store) => {
+                                let recipient_instance = {
+                                    let host_state: &mut HostState = outer_store.data_mut();
+                                    let Some(inst) =
+                                        host_state.callback_recipients.get(&recipient_cap)
+                                    else {
+                                        return Err(format!(
+                                            "recipient cap {recipient_cap} disappeared from \
+                                             registry between register-time and dispatch"
+                                        ));
+                                    };
+                                    *inst
+                                };
+                                dispatch_to_recipient(
+                                    outer_store,
+                                    recipient_instance,
+                                    callback_id,
+                                    wt_args,
+                                    wt_results,
+                                )
+                            }
+                            crate::callback_dispatch_tls::TryGet::None => Err(format!(
+                                "ADR-0031 callback-dispatch TLS not set — embedder must wrap \
+                                 wasmtime call with callback_dispatch_tls::set(&mut store, \
+                                 || …). See src/callback_dispatch_tls.rs module docs. \
+                                 recipient cap={recipient_cap} callback-id={callback_id} \
+                                 module={mod_owned:?} name={name_owned:?}"
+                            )),
+                            crate::callback_dispatch_tls::TryGet::Taken => Err(format!(
+                                "ADR-0031 callback-dispatch TLS Taken — a callback higher on \
+                                 the stack already holds the outer-store reborrow. \
+                                 recipient cap={recipient_cap} callback-id={callback_id}"
+                            )),
+                        });
+                    let _ = &lifted; // args repr retained for future diagnostic hooks
+
+                    match dispatch_outcome {
+                        Ok(()) => {
+                            // Once the codec lands, results are written
+                            // into wt_results here. For now, the Ok
+                            // branch is unreachable.
+                            let _ = wt_results;
+                            Ok(())
+                        }
+                        Err(msg) => Err(wasmtime::Error::msg(msg)),
+                    }
                 },
             )
             .map_err(err)?;
