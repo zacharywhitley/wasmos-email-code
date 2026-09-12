@@ -219,6 +219,45 @@ fn component_instance_from_exports_roundtrips() {
 }
 
 #[test]
+fn structural_component_instance_from_exports_emits() {
+    // Round-trip a synthetic component through IR, then mutate the
+    // IR to replace the PassThrough component-instance the reader
+    // captured with a structural FromExports referencing the same
+    // typed target. Emit and validate: the writer must now dispatch
+    // through the structural path, not just PassThrough.
+    use wasmos_component_opt::ir::{
+        ComponentInstance, ComponentInstanceItem, ComponentInstanceItemRef,
+    };
+
+    let original = component_instance_from_exports();
+    let mut ir = parse(&original).expect("parse");
+    // The synthetic component has exactly one component-instance
+    // (the FromExports bundle). Rewrite its IR entry from PassThrough
+    // to a structural FromExports referencing the same func by
+    // typed ID.
+    assert_eq!(ir.instances.len(), 1, "expected one component-instance entry");
+    let (inst_id, _) = ir.instances.iter().next().unwrap();
+    let cf_id = ir
+        .component_funcs
+        .iter()
+        .next()
+        .map(|(id, _)| id)
+        .expect("component func present");
+    let structural = ComponentInstance::FromExports(vec![ComponentInstanceItem {
+        name: "run".to_string(),
+        target: ComponentInstanceItemRef::Func(cf_id),
+    }]);
+    *ir.instances.get_mut(inst_id).unwrap() = structural;
+    // section_order still points at the same InstanceId — the
+    // encode_ordered branch will pick up the mutated variant.
+    verify_ir(&ir).expect("verify");
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("structural FromExports must validate");
+    let after = inspect(&re).unwrap();
+    assert_eq!(after.sections.component_instances, 1);
+}
+
+#[test]
 fn ir_verify_catches_dangling_export() {
     use wasmos_component_opt::ir::{
         ComponentExportTarget, ComponentFuncId, ComponentExternKind, Export,

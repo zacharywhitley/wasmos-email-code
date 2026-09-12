@@ -75,15 +75,15 @@ addressed inside wasmos-component-opt itself:
 Nothing at the reader level: every canonical variant now
 lands structurally (see `CoreFunc::Canonical(CanonicalOp)`).
 
-At the writer level, the pass-through path
-(`emit_pass_through_instance`) now emits both `Instantiate` and
-`FromExports` component-instance entries via `ComponentBuilder`.
-The two structural bails
-(`ComponentInstance::{Instantiate,FromExports}` outside
-`PassThrough`) remain — no reader path or pass constructs those
-variants today, and wiring them requires resolving typed IR
-targets to binary indices; the bail is loud enough to surface
-the day a pass grows that need.
+At the writer level, both paths — the pass-through reencoder
+(`emit_pass_through_instance`) and the structural emitter
+(`emit_component_instance`) — now emit `Instantiate` and
+`FromExports` component-instance entries via
+`ComponentBuilder`. The structural emitter resolves typed IR
+targets (`ComponentInstanceItemRef::{Func,Module,Type,
+Component,Instance}`) to binary indices via the writer's
+per-kind index maps; the two `encode` paths (per-arena and
+`section_order`-driven) share the same helper.
 
 ## Filing
 

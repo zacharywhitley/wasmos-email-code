@@ -23,10 +23,12 @@ use wasm_encoder::{
 
 use crate::ir::{
     Alias, ArenaId, CanonicalOption, Component, ComponentExportTarget, ComponentExternKind,
-    ComponentFunc, ComponentFuncId, ComponentType, ComponentTypeId, ComponentTypeRef,
-    ComponentValType, CoreExportItem, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance,
-    CoreInstanceId, CoreModuleId, CoreValType, DefinedType, ImportId, PassThroughKind,
-    PassThroughType, PrimitiveValType, ResourceType, TypeBounds,
+    ComponentFunc, ComponentFuncId, ComponentInstance as IrComponentInstance,
+    ComponentInstanceItem, ComponentInstanceItemRef, ComponentType, ComponentTypeId,
+    ComponentTypeRef, ComponentValType, CoreExportItem, CoreExternKind, CoreFunc, CoreFuncId,
+    CoreInstance, CoreInstanceId, CoreModuleId, CoreValType, DefinedType, ImportId, InstanceId,
+    NestedComponentId, PassThroughKind, PassThroughType, PrimitiveValType, ResourceType,
+    TypeBounds,
 };
 
 pub fn encode(c: &Component) -> Result<Vec<u8>> {
@@ -48,6 +50,8 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
     let mut core_func_idx: HashMap<CoreFuncId, u32> = HashMap::new();
     let mut component_type_idx: HashMap<ComponentTypeId, u32> = HashMap::new();
     let mut component_func_idx: HashMap<ComponentFuncId, u32> = HashMap::new();
+    let mut nested_component_idx: HashMap<NestedComponentId, u32> = HashMap::new();
+    let mut instance_idx: HashMap<InstanceId, u32> = HashMap::new();
     let mut import_produced_func_idx: HashMap<ImportId, u32> = HashMap::new();
 
     // Component types come first — imports and canonical operations reference them.
@@ -162,8 +166,9 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
         core_module_idx.insert(id, idx);
     }
     // Nested components pass through as opaque bytes.
-    for (_id, nested) in c.nested_components.iter() {
-        b.component_raw(None, &nested.bytes);
+    for (id, nested) in c.nested_components.iter() {
+        let idx = b.component_raw(None, &nested.bytes);
+        nested_component_idx.insert(id, idx);
     }
     for (id, inst) in c.core_instances.iter() {
         match inst {
@@ -194,21 +199,22 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
         }
     }
 
-    // Component-level instances (pass-through today — the IR
-    // captures the raw wasmparser section-entry bytes; the writer
-    // reparses each and re-emits via ComponentBuilder public API).
-    for (_id, inst) in c.instances.iter() {
-        match inst {
-            crate::ir::ComponentInstance::PassThrough(encoded) => {
-                emit_pass_through_instance(&mut b, encoded)?;
-            }
-            crate::ir::ComponentInstance::Instantiate { .. }
-            | crate::ir::ComponentInstance::FromExports(_) => {
-                bail!(
-                    "structural ComponentInstance emission not yet wired — only \
-                     PassThrough is supported today"
-                );
-            }
+    // Component-level instances. PassThrough round-trips via
+    // wasmparser; Instantiate / FromExports emit structurally by
+    // resolving typed IR targets to binary indices.
+    for (id, inst) in c.instances.iter() {
+        let produced = emit_component_instance(
+            &mut b,
+            id,
+            inst,
+            &core_module_idx,
+            &component_type_idx,
+            &component_func_idx,
+            &nested_component_idx,
+            &instance_idx,
+        )?;
+        if let Some(idx) = produced {
+            instance_idx.insert(id, idx);
         }
     }
 
@@ -521,6 +527,8 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
     let mut core_func_idx: HashMap<CoreFuncId, u32> = HashMap::new();
     let mut component_type_idx: HashMap<ComponentTypeId, u32> = HashMap::new();
     let mut component_func_idx: HashMap<ComponentFuncId, u32> = HashMap::new();
+    let mut nested_component_idx: HashMap<NestedComponentId, u32> = HashMap::new();
+    let mut instance_idx: HashMap<InstanceId, u32> = HashMap::new();
     let mut import_produced_func_idx: HashMap<ImportId, u32> = HashMap::new();
 
     for item in &c.section_order {
@@ -536,7 +544,8 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
             }
             SectionItem::NestedComponent(id) => {
                 let Some(nested) = c.nested_components.get(id) else { continue };
-                let _idx = b.component_raw(None, &nested.bytes);
+                let idx = b.component_raw(None, &nested.bytes);
+                nested_component_idx.insert(id, idx);
             }
             SectionItem::CoreInstance(id) => {
                 let Some(inst) = c.core_instances.get(id) else { continue };
@@ -864,17 +873,18 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
             }
             SectionItem::ComponentInstance(id) => {
                 let Some(inst) = c.instances.get(id) else { continue };
-                match inst {
-                    crate::ir::ComponentInstance::PassThrough(encoded) => {
-                        emit_pass_through_instance(&mut b, encoded)?;
-                    }
-                    crate::ir::ComponentInstance::Instantiate { .. }
-                    | crate::ir::ComponentInstance::FromExports(_) => {
-                        bail!(
-                            "structural ComponentInstance emission not yet wired — only \
-                             PassThrough is supported today"
-                        );
-                    }
+                let produced = emit_component_instance(
+                    &mut b,
+                    id,
+                    inst,
+                    &core_module_idx,
+                    &component_type_idx,
+                    &component_func_idx,
+                    &nested_component_idx,
+                    &instance_idx,
+                )?;
+                if let Some(idx) = produced {
+                    instance_idx.insert(id, idx);
                 }
             }
             SectionItem::Export(id) => {
@@ -1092,6 +1102,135 @@ fn emit_pass_through_type(
             Ok(b.type_resource(None, rep_enc, dtor_enc))
         }
     }
+}
+
+/// Emit one `ComponentInstance` entry. `PassThrough` returns `None`
+/// (the pass-through emitter re-parses via wasmparser and drives the
+/// builder itself; no local index-space bookkeeping needed).
+/// `Instantiate` / `FromExports` return `Some(binary_idx)` so the
+/// caller records the produced component-instance index.
+fn emit_component_instance(
+    b: &mut wasm_encoder::ComponentBuilder,
+    id: InstanceId,
+    inst: &IrComponentInstance,
+    core_module_idx: &HashMap<CoreModuleId, u32>,
+    component_type_idx: &HashMap<ComponentTypeId, u32>,
+    component_func_idx: &HashMap<ComponentFuncId, u32>,
+    nested_component_idx: &HashMap<NestedComponentId, u32>,
+    instance_idx: &HashMap<InstanceId, u32>,
+) -> Result<Option<u32>> {
+    match inst {
+        IrComponentInstance::PassThrough(encoded) => {
+            emit_pass_through_instance(b, encoded)?;
+            Ok(None)
+        }
+        IrComponentInstance::Instantiate { component, args } => {
+            let comp_bin = *nested_component_idx.get(component).with_context(|| {
+                format!(
+                    "component instance {id:?} references unknown nested component \
+                     {component:?}"
+                )
+            })?;
+            let mapped: Vec<(String, ComponentExportKind, u32)> = args
+                .iter()
+                .map(|item| resolve_instance_item(
+                    id,
+                    item,
+                    core_module_idx,
+                    component_type_idx,
+                    component_func_idx,
+                    nested_component_idx,
+                    instance_idx,
+                ))
+                .collect::<Result<_>>()?;
+            let iter = mapped
+                .iter()
+                .map(|(name, kind, i)| (name.as_str(), *kind, *i));
+            Ok(Some(b.instantiate(None, comp_bin, iter)))
+        }
+        IrComponentInstance::FromExports(items) => {
+            let mapped: Vec<(String, ComponentExportKind, u32)> = items
+                .iter()
+                .map(|item| resolve_instance_item(
+                    id,
+                    item,
+                    core_module_idx,
+                    component_type_idx,
+                    component_func_idx,
+                    nested_component_idx,
+                    instance_idx,
+                ))
+                .collect::<Result<_>>()?;
+            let iter = mapped
+                .iter()
+                .map(|(name, kind, i)| (name.as_str(), *kind, *i));
+            Ok(Some(b.instantiate_exports(None, iter)))
+        }
+    }
+}
+
+fn resolve_instance_item(
+    inst_id: InstanceId,
+    item: &ComponentInstanceItem,
+    core_module_idx: &HashMap<CoreModuleId, u32>,
+    component_type_idx: &HashMap<ComponentTypeId, u32>,
+    component_func_idx: &HashMap<ComponentFuncId, u32>,
+    nested_component_idx: &HashMap<NestedComponentId, u32>,
+    instance_idx: &HashMap<InstanceId, u32>,
+) -> Result<(String, ComponentExportKind, u32)> {
+    let (kind, idx) = match item.target {
+        ComponentInstanceItemRef::Func(fid) => (
+            ComponentExportKind::Func,
+            *component_func_idx.get(&fid).with_context(|| {
+                format!(
+                    "component instance {inst_id:?} item {:?} references unknown \
+                     component func {fid:?}",
+                    item.name
+                )
+            })?,
+        ),
+        ComponentInstanceItemRef::Module(mid) => (
+            ComponentExportKind::Module,
+            *core_module_idx.get(&mid).with_context(|| {
+                format!(
+                    "component instance {inst_id:?} item {:?} references unknown \
+                     core module {mid:?}",
+                    item.name
+                )
+            })?,
+        ),
+        ComponentInstanceItemRef::Type(tid) => (
+            ComponentExportKind::Type,
+            *component_type_idx.get(&tid).with_context(|| {
+                format!(
+                    "component instance {inst_id:?} item {:?} references unknown \
+                     component type {tid:?}",
+                    item.name
+                )
+            })?,
+        ),
+        ComponentInstanceItemRef::Component(nid) => (
+            ComponentExportKind::Component,
+            *nested_component_idx.get(&nid).with_context(|| {
+                format!(
+                    "component instance {inst_id:?} item {:?} references unknown \
+                     nested component {nid:?}",
+                    item.name
+                )
+            })?,
+        ),
+        ComponentInstanceItemRef::Instance(iid) => (
+            ComponentExportKind::Instance,
+            *instance_idx.get(&iid).with_context(|| {
+                format!(
+                    "component instance {inst_id:?} item {:?} references unknown \
+                     component instance {iid:?}",
+                    item.name
+                )
+            })?,
+        ),
+    };
+    Ok((item.name.clone(), kind, idx))
 }
 
 /// Reconstruct a pass-through component-instance entry back into the
