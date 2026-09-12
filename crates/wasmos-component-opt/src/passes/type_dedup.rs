@@ -127,6 +127,10 @@ impl Pass for TypeDeduplication {
             // Alias slots are index-preserving placeholders; also
             // never merged.
             ComponentType::AliasSlot(aid) => ComponentType::AliasSlot(aid),
+            // Structural scaffolds — no IR-level refs to remap yet.
+            other @ ComponentType::Instance(_)
+            | other @ ComponentType::Defined(_)
+            | other @ ComponentType::Resource(_) => other,
         });
         c.imports.transform(|_, mut imp| {
             imp.type_ref = remap_type_ref(imp.type_ref, &resolve);
@@ -249,6 +253,11 @@ fn fingerprint_type(ty: &ComponentType, per_type_fps: &[String]) -> String {
             // level. Unique per arena position.
             out.push_str(&format!("aliasslot[a{}]", aid.index()));
         }
+        // Structural scaffolds — always unique fingerprint until
+        // the structural modeling lands (#2/#3/#4).
+        ComponentType::Instance(_) => out.push_str("scaffold[instance]"),
+        ComponentType::Defined(_) => out.push_str("scaffold[defined]"),
+        ComponentType::Resource(_) => out.push_str("scaffold[resource]"),
     }
     out
 }

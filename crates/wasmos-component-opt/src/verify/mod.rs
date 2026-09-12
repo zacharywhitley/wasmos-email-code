@@ -142,6 +142,11 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                     );
                 }
             }
+            // Structural scaffolds — no inner IR refs to verify
+            // until the structural modeling lands (#2/#3/#4).
+            ComponentType::Instance(_)
+            | ComponentType::Defined(_)
+            | ComponentType::Resource(_) => {}
         }
     }
 

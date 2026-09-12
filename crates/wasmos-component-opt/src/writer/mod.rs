@@ -77,6 +77,14 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 // loop. Skip here; the index-space bookkeeping is
                 // handled by ComponentBuilder when the alias lands.
             }
+            ComponentType::Instance(_)
+            | ComponentType::Defined(_)
+            | ComponentType::Resource(_) => {
+                bail!(
+                    "structural Instance/Defined/Resource emission is a follow-on \
+                     (#2/#3/#4); reader does not populate these variants today"
+                );
+            }
         }
     }
 
@@ -456,6 +464,14 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                     ComponentType::AliasSlot(_) => {
                         // Emitted by the corresponding Alias item.
                         // Skip.
+                    }
+                    ComponentType::Instance(_)
+                    | ComponentType::Defined(_)
+                    | ComponentType::Resource(_) => {
+                        bail!(
+                            "structural Instance/Defined/Resource emission is a \
+                             follow-on (#2/#3/#4)"
+                        );
                     }
                 }
             }

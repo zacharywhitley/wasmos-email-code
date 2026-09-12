@@ -178,6 +178,9 @@ fn render_type(ty: &ComponentType) -> String {
         ComponentType::AliasSlot(aid) => {
             format!("alias-slot(a{})", aid.index())
         }
+        ComponentType::Instance(_) => "instance(<structural-scaffold>)".to_string(),
+        ComponentType::Defined(_) => "defined(<structural-scaffold>)".to_string(),
+        ComponentType::Resource(_) => "resource(<structural-scaffold>)".to_string(),
     }
 }
 

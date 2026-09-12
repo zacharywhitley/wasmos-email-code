@@ -20,6 +20,7 @@ use crate::ir::Component;
 
 pub mod alias_cleanup;
 pub mod canonical_fuse;
+pub mod cross_component_dedup;
 pub mod dce;
 pub mod module_dedup;
 pub mod retain_exports;
@@ -29,6 +30,7 @@ pub mod unused_imports;
 
 pub use alias_cleanup::AliasCleanup;
 pub use canonical_fuse::FuseIdentityAdapters;
+pub use cross_component_dedup::CrossComponentDedup;
 pub use dce::DeadEntityElimination;
 pub use module_dedup::DuplicateModuleElimination;
 pub use retain_exports::RetainExports;
@@ -187,6 +189,7 @@ pub fn registered_passes() -> Vec<PassInfo> {
             strip_custom::StripCustomConfig::default(),
         )),
         info(&canonical_fuse::FuseIdentityAdapters),
+        info(&cross_component_dedup::CrossComponentDedup),
     ];
     all.sort_by_key(|p| p.name);
     all
@@ -210,6 +213,7 @@ pub fn make_pass(name: &str) -> Option<Box<dyn Pass>> {
         "canonical-fuse-identity" | "canonical-fuse" => {
             Some(Box::new(canonical_fuse::FuseIdentityAdapters))
         }
+        "cross-component-dedup" => Some(Box::new(cross_component_dedup::CrossComponentDedup)),
         _ => None,
     }
 }

@@ -237,6 +237,12 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                         ComponentType::AliasSlot(aid) => {
                             queue.push(Ref::Alias(*aid));
                         }
+                        // Structural scaffolds (#2/#3/#4) — not yet
+                        // populated by the reader; when they are, walk
+                        // through their inner refs like Func.
+                        ComponentType::Instance(_)
+                        | ComponentType::Defined(_)
+                        | ComponentType::Resource(_) => {}
                     }
                 }
             }
@@ -560,6 +566,10 @@ fn remap_component_type(
         // aliases arena isn't compacted by this pass beyond the
         // dedicated alias remap, so the id stays valid.
         ComponentType::AliasSlot(aid) => ComponentType::AliasSlot(aid),
+        // Structural scaffolds — no IR-level refs to remap yet.
+        other @ ComponentType::Instance(_)
+        | other @ ComponentType::Defined(_)
+        | other @ ComponentType::Resource(_) => other,
     }
 }
 
