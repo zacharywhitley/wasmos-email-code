@@ -817,12 +817,105 @@ fn barrier_breakdown_captured_for_rejected_candidates() {
 // CBE-6 — cross-instance-domain (positive coverage at IR level)
 // ============================================================================
 
-/// Alias-sourced sandwich — source is `ComponentFunc::Alias`.
-/// Reentrancy safety passes (source is not a Lift), but the
-/// current IR doesn't track the type an instance-export alias
-/// produces, so §12 type-equivalence can't be proved. Pins the
-/// current rejection at `UnknownSemantics`; graduating this to
-/// Elidable is exactly the CBE-6 substrate work.
+/// CBE-6 substrate slice landed 2026-09-12: an alias that
+/// resolves through a `ComponentInstance::FromExports` item
+/// pointing at another `ComponentFuncId` now has its type
+/// resolvable. The full CBE-6 substrate — resolving through
+/// `ComponentInstance::Instantiate` bodies — is still pending
+/// (needs component-instance type tracking).
+#[test]
+fn cbe6_alias_through_from_exports_resolves() {
+    use wasmos_component_opt::ir::{
+        Alias, AliasId, CanonicalLift, CanonicalLower, Component,
+        ComponentExternKind, ComponentFunc, ComponentFuncParam, ComponentFuncType,
+        ComponentInstance, ComponentInstanceItem, ComponentInstanceItemRef, ComponentType,
+        ComponentTypeRef, ComponentValType, CoreExportItem, CoreExternKind, CoreFunc,
+        CoreInstance, Import, PrimitiveValType,
+    };
+
+    let mut c = Component::new();
+    let func_ty = c.component_types.push(ComponentType::Func(ComponentFuncType {
+        params: vec![ComponentFuncParam {
+            name: "x".into(),
+            ty: ComponentValType::Primitive(PrimitiveValType::U32),
+        }],
+        result: Some(ComponentValType::Primitive(PrimitiveValType::U32)),
+    }));
+
+    // Underlying source: an imported component func.
+    let src_import = c.imports.push(Import {
+        name: "raw".into(),
+        type_ref: ComponentTypeRef::Func(func_ty),
+    });
+    let src_cf = c
+        .component_funcs
+        .push(ComponentFunc::Import(src_import));
+
+    // A component-instance bundling `raw` as `run` via FromExports.
+    let bundled_inst = c.instances.push(ComponentInstance::FromExports(vec![
+        ComponentInstanceItem {
+            name: "run".into(),
+            target: ComponentInstanceItemRef::Func(src_cf),
+        },
+    ]));
+
+    // An alias that pulls `run` out of that instance. Instance
+    // arena has one entry, so its binary index is 0.
+    let _ = bundled_inst;
+    let alias_id: AliasId = c.aliases.push(Alias::InstanceExport {
+        kind: ComponentExternKind::Func,
+        instance_index: 0,
+        name: "run".into(),
+    });
+    let alias_cf = c
+        .component_funcs
+        .push(ComponentFunc::Alias(alias_id));
+
+    // Lower the alias → core func 0.
+    let _cf_lower = c.core_funcs.push(CoreFunc::Lower(CanonicalLower {
+        func: alias_cf,
+        options: vec![],
+    }));
+
+    // Bundle the lower's result as a fresh core-instance export
+    // and alias it out.
+    let bundle = c.core_instances.push(CoreInstance::FromExports {
+        items: vec![CoreExportItem {
+            name: "run".into(),
+            kind: CoreExternKind::Func,
+            index: 0,
+        }],
+    });
+    let alias_bundled = c.aliases.push(Alias::CoreInstanceExport {
+        instance: bundle,
+        kind: CoreExternKind::Func,
+        name: "run".into(),
+    });
+    let bundled_cf = c.core_funcs.push(CoreFunc::Alias(alias_bundled));
+
+    // Outer lift on the aliased-back core func.
+    let _f_lift = c.component_funcs.push(ComponentFunc::Lift(CanonicalLift {
+        core_func: bundled_cf,
+        ty: func_ty,
+        options: vec![],
+    }));
+
+    let cands = find_boundary_candidates(&c);
+    assert_eq!(cands.len(), 1);
+    let proof = prove_elidable(&cands[0], &c);
+    assert_eq!(
+        proof.verdict,
+        ElisionVerdict::Elidable,
+        "alias-through-FromExports must resolve type and prove elidable; got {:?}",
+        proof.verdict
+    );
+}
+
+/// Alias-sourced sandwich whose target instance is
+/// `ComponentInstance::Instantiate` — those instances' export
+/// types live in the opaque nested-component bytes, so the type
+/// stays unresolvable. This pins the remaining CBE-6 substrate
+/// gap (resolving alias types through `Instantiate` bodies).
 #[test]
 fn cbe6_alias_sourced_sandwich_pending_type_substrate() {
     use wasmos_component_opt::ir::{

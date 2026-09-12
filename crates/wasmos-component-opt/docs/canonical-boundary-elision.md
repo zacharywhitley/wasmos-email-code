@@ -27,17 +27,22 @@ imported function). See the test file for the recorded diagnostic.
   signatures. Tests: `cbe8_post_return_scalar_now_elides` +
   `post_return_lift_still_fires_with_memory`.
 
-- **CBE-6 alias-source substrate gap identified.** An alias-
-  sourced sandwich (source is `ComponentFunc::Alias`) passes
-  reentrancy safety by construction, but §12 type-equivalence
-  can't complete because the current IR doesn't track the
-  type an instance-export alias produces. The proof rejects
-  such candidates with `ElisionBarrier::UnknownSemantics`
-  today; graduating this to Elidable is exactly what the
-  design says CBE-6 needs — a `ComponentDomainId` (or
-  equivalent alias-type-tracking) substrate. Test pins the
-  current behavior: `cbe6_alias_sourced_sandwich_pending_
-  type_substrate`.
+- **CBE-6 alias-source substrate — partial slice landed.**
+  `resolve_func_type` now walks through `ComponentFunc::Alias`
+  when the alias resolves through a
+  `ComponentInstance::FromExports` whose matching item points
+  at a `ComponentFuncId`. Recursive (bounded at depth 16). The
+  positive test
+  `cbe6_alias_through_from_exports_resolves` exercises this
+  path end-to-end: an alias whose source is an import,
+  bundled through a FromExports instance, aliased back out,
+  lowered/lifted — the proof now completes at Elidable.
+  The remaining gap is `ComponentInstance::Instantiate` —
+  those instances' export types live inside the instantiated
+  nested component's opaque bytes, so the type stays
+  unresolvable until the full alias-type-tracking substrate
+  lands. Pinned by
+  `cbe6_alias_sourced_sandwich_pending_type_substrate`.
 
 - **§26 + §48 pipeline plumbing.** `pipeline_for_canonical_
   elision(Milestone)` returns the design's recommended

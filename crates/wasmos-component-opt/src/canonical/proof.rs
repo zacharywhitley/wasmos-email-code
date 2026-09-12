@@ -213,10 +213,34 @@ fn prove_type_equivalence(
     }
 }
 
-/// Resolve `f`'s declared component function type. Handles both
-/// `Lift` (which carries its `ty` directly) and `Import` (whose
-/// type comes from the imports arena).
-fn resolve_func_type<'a>(f: crate::ir::ComponentFuncId, c: &'a Component) -> Option<&'a ComponentFuncType> {
+/// Resolve `f`'s declared component function type. Handles
+/// `Lift` (carries its `ty` directly), `Import` (type from the
+/// imports arena), and — as of the CBE-6 substrate slice —
+/// `Alias` when the alias resolves through a
+/// `ComponentInstance::FromExports` instance whose matching
+/// item points at another `ComponentFuncId` we can recurse
+/// into. `Alias::InstanceExport` targeting a
+/// `ComponentInstance::Instantiate` remains unresolvable (the
+/// exported types live inside the instantiated component's
+/// opaque bytes); those cases still land at `UnknownSemantics`
+/// and wait for the full CBE-6 alias-type-tracking substrate.
+fn resolve_func_type<'a>(
+    f: crate::ir::ComponentFuncId,
+    c: &'a Component,
+) -> Option<&'a ComponentFuncType> {
+    resolve_func_type_inner(f, c, 0)
+}
+
+const MAX_ALIAS_RESOLUTION_DEPTH: u32 = 16;
+
+fn resolve_func_type_inner<'a>(
+    f: crate::ir::ComponentFuncId,
+    c: &'a Component,
+    depth: u32,
+) -> Option<&'a ComponentFuncType> {
+    if depth > MAX_ALIAS_RESOLUTION_DEPTH {
+        return None;
+    }
     let entry = c.component_funcs.get(f)?;
     let ty_id = match entry {
         ComponentFunc::Lift(l) => l.ty,
@@ -224,10 +248,56 @@ fn resolve_func_type<'a>(f: crate::ir::ComponentFuncId, c: &'a Component) -> Opt
             crate::ir::ComponentTypeRef::Func(t) => t,
             _ => return None,
         },
-        ComponentFunc::Alias(_) => return None,
+        ComponentFunc::Alias(alias_id) => {
+            return resolve_alias_func_type(*alias_id, c, depth);
+        }
     };
     match c.component_types.get(ty_id)? {
         ComponentType::Func(ft) => Some(ft),
+        _ => None,
+    }
+}
+
+fn resolve_alias_func_type<'a>(
+    alias_id: crate::ir::AliasId,
+    c: &'a Component,
+    depth: u32,
+) -> Option<&'a ComponentFuncType> {
+    use crate::ir::{Alias, ComponentExternKind, ComponentInstance, ComponentInstanceItemRef};
+    let alias = c.aliases.get(alias_id)?;
+    match alias {
+        Alias::InstanceExport {
+            kind: ComponentExternKind::Func,
+            instance_index,
+            name,
+        } => {
+            // Walk the outer's component-instance arena in
+            // insertion order (which equals binary-index order per
+            // the reader's invariant) and find the entry at
+            // `instance_index`.
+            let (_iid, inst) = c
+                .instances
+                .iter()
+                .nth(*instance_index as usize)?;
+            match inst {
+                ComponentInstance::FromExports(items) => {
+                    let item = items
+                        .iter()
+                        .find(|i| i.name == *name)?;
+                    match item.target {
+                        ComponentInstanceItemRef::Func(cf_id) => {
+                            resolve_func_type_inner(cf_id, c, depth + 1)
+                        }
+                        _ => None,
+                    }
+                }
+                // `Instantiate` and `PassThrough` variants keep
+                // their export types inside opaque bytes / other
+                // components; the substrate for those is CBE-6's
+                // full alias-type tracking.
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
