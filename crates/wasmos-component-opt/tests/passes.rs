@@ -8,7 +8,7 @@
 use wasmos_component_opt::inspect::inspect;
 use wasmos_component_opt::passes::{
     AliasCleanup, CrossComponentDedup, DeadEntityElimination, DuplicateModuleElimination, Pass,
-    PassContext, Pipeline, TypeDedupByAlias, UnusedImportElimination,
+    PassContext, Pipeline, TypeDedupByAlias, TypeDeduplication, UnusedImportElimination,
 };
 use wasmos_component_opt::verify::verify_ir;
 use wasmos_component_opt::{encode, parse, validate_binary};
@@ -500,6 +500,65 @@ fn type_dedup_by_alias_survives_type_imports_and_exports() {
          got {:?} — indicates the pass miscounts type-space slots produced by \
          Type-kind imports/exports",
         targets
+    );
+}
+
+#[test]
+fn type_dedup_merges_instance_types_without_outer_alias_refs() {
+    // The refined `type_dedup` guard: Instance types with
+    // `has_outer_alias_refs=false` now participate in dedup.
+    // Two structurally-identical Instance types (no outer
+    // aliases inside) should merge; the raw entry count in
+    // the outer's arena drops.
+    let bytes = component_with_two_identical_instance_types();
+    validate_binary(&bytes).expect("input valid");
+    let before_size = bytes.len();
+
+    let mut ir = parse(&bytes).expect("parse");
+    verify_ir(&ir).expect("verify");
+
+    // Sanity: reader marked both entries has_outer_alias_refs=false.
+    let both_flag_clear = ir
+        .component_types
+        .iter()
+        .filter_map(|(_, t)| match t {
+            wasmos_component_opt::ir::ComponentType::Instance(it) => Some(it),
+            _ => None,
+        })
+        .all(|it| !it.has_outer_alias_refs);
+    assert!(
+        both_flag_clear,
+        "reader must mark both Instance types as outer-alias-free"
+    );
+
+    let mut ctx = PassContext::default();
+    let r = TypeDeduplication.run(&mut ir, &mut ctx).expect("pass ran");
+    assert!(
+        r.changed,
+        "type_dedup must fire on same-scope structurally-identical Instance types with no outer aliases"
+    );
+
+    // Post-dedup: one Instance survives; the merged entry is
+    // dropped from the arena (this pass compacts).
+    let inst_count = ir
+        .component_types
+        .iter()
+        .filter(|(_, t)| {
+            matches!(t, wasmos_component_opt::ir::ComponentType::Instance(_))
+        })
+        .count();
+    assert_eq!(
+        inst_count, 1,
+        "expected one Instance type after dedup; got {inst_count}"
+    );
+
+    let out = encode(&ir).expect("encode after dedup");
+    validate_binary(&out).expect("output valid");
+    assert!(
+        out.len() < before_size,
+        "output must shrink after dedup: {} -> {}",
+        before_size,
+        out.len()
     );
 }
 
