@@ -124,6 +124,32 @@ Or run all four modes side-by-side:
 cargo run --release --example corpus_bench -- <dir> --matrix
 ```
 
+### Baseline regression check (for CI)
+
+Once a corpus is in a good state, checkpoint it as a baseline
+JSON, then re-run future builds against that baseline:
+
+```
+# Snapshot current numbers.
+cargo run --release --example corpus_bench -- <dir> --core-opt --json bench.baseline.json
+
+# In CI, verify no regression + no interface drift + no invalid output.
+scripts/check-baseline.sh <dir> bench.baseline.json --core-opt
+```
+
+`scripts/check-baseline.sh` exits 0 when every artifact
+validates, every interface is preserved, and no per-artifact
+size regressed beyond `REGRESSION_TOLERANCE_BYTES` (default: 0).
+Exits 1 on any correctness or regression failure. Exits 2 on
+invocation errors. Reads a pre-built `corpus_bench` from
+`target/release/examples/corpus_bench` when present; falls
+back to `cargo run --release` otherwise (override with
+`CORPUS_BENCH=/path/to/binary`).
+
+Wire this into your project's CI as a single step — for
+cognition, that's a post-build hook against
+`cognition/dist/*.wasm` with a checked-in baseline.
+
 ## Optimization architecture
 
 ```
