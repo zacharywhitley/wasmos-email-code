@@ -134,11 +134,58 @@ three progressive slices:
   map. When any ref hits `None`, the decl falls back to
   `RecursiveOpaque`.
 
-The writer keeps using `raw` bytes for emission today;
-`inner` is inspection-only substrate. Fully flipping the
-writer to structural inner-decl emission requires
-translating IR ComponentTypeIds BACK into local binary
-indices at emit time — a separate slice.
+The writer keeps using `raw` bytes for `Func` / `Defined`
+inner emission today; those variants of `inner` are
+inspection substrate. Fully flipping the writer for
+`Func` / `Defined` requires translating IR ComponentTypeIds
+BACK into local binary indices at emit time — a separate
+slice.
+
+**Consumers of the `InnerComponentType` substrate landed
+2026-09-12** — the substrate has four real users:
+
+- `passes/type_dedup.rs::fingerprint_instance_decls` prefers
+  the structural `inner` fingerprint (via a new
+  `fingerprint_inner_defined` walker) when present, falling
+  back to `body_hash` for `RecursiveOpaque` / `None`. More
+  precise cross-wasmparser-version fingerprints; kind tags
+  (Func / Defined / Resource) prevent accidental collisions.
+
+- `passes/type_dedup_by_alias.rs` mirrors the same
+  fingerprint refinement.
+
+- `verify_ir` walks `InstanceDecl::Type::inner` and
+  `ComponentTypeDecl::Type::inner` payloads, catching stale
+  ComponentTypeId refs at verify time rather than at emit
+  time. Test: `ir_verify_catches_stale_inner_component_type_ref`.
+
+- `ir/pretty.rs` reports per-InstanceType and
+  per-NestedComponentType inner-decomposition coverage
+  (`inner=[decomposed=N, opaque=M, unset=K]; outer_alias_refs=…`)
+  in the `wasmos-component-opt ir <file>` output — developer
+  diagnostic for reasoning about which optimizations apply.
+
+**Writer flip landed for Resource inner types**
+(`try_emit_instance_type_from_decls`) — inner Resource
+decls emit via `wasm_encoder::ComponentTypeEncoder::resource`
+directly rather than round-tripping `raw` bytes. Note:
+`InnerComponentType::Resource` is unreachable from valid
+input because wasmparser rejects `type (resource …)` inside
+instance-type bodies — the flip is defensive infrastructure
+for synthetic IR mutations; see the comment near
+`ir_verify_catches_stale_inner_component_type_ref` in
+`tests/roundtrip.rs`.
+
+**Regression pins added 2026-09-12** covering the new paths:
+- `type_dedup_merges_instance_types_without_outer_alias_refs`
+  (passes.rs): same-scope Instance-type dedup via the
+  main `TypeDeduplication` pass on the refined guard.
+- `instance_type_inner_func_resolves_borrow_through_local_type_map`
+  (roundtrip.rs): end-to-end proof of the local-type-map
+  resolving `borrow<T>` through an outer alias.
+- `instance_type_decls_populate_inner_component_type`
+  (roundtrip.rs): pure-primitive Func inner decomposes
+  structurally.
 
 **What still blocks type-dedup / cross-nested promotion.**
 Even with structural per-decl emission the writer can't
@@ -149,27 +196,38 @@ that would shift under compaction). Full compaction-safe
 support needs recursive structural decomposition of every
 inner ComponentType case, not just the outer wrapper.
 
-**Why it's not fully built.**
+**What's still not built** (updated 2026-09-12 after
+multi-slice landing):
 
-- The writer would need to build
-  `wasm_encoder::InstanceType` (and the component-type
-  variant) instance-decl by instance-decl. Each `Type` /
-  `CoreType` decl requires structural knowledge of its inner
-  type, which the reader currently captures as `body_hash: u64`
-  only — a hash, not enough to re-emit.
-- Doing it right means either (a) reading each inner decl's
-  raw byte range from the parent binary and stashing it, then
-  splicing through the reencoder per-decl, or (b) fully
-  modeling every wasmparser `ComponentType` case recursively
-  as an IR entity (a large sum type).
-- Payoff is unclear: today's body-bytes round-trip is
-  byte-identical on the whole corpus and fingerprints are
-  precise enough. The main gain would be enabling arena
-  compaction on Instance / Component types via
-  `type-dedup`'s regular path, which the opaque guard
-  currently blocks. That would unlock at most a few KB more
-  per artifact (the `-O 2 --core-opt` delta today is
-  -9.59 MB / 13.5%; component-level dedup contributes ~4 KB).
+- `Func` / `Defined` writer flip. Requires an IR-ID →
+  local-binary-index reverse map computed at emit time by
+  walking the InstanceType's decl stream once ahead of the
+  Type sub-decl emit. Well-defined but nontrivial substrate.
+- `LocalRef` `ComponentValType` variant. Inner refs today
+  either resolve to an outer arena entry (via the
+  local-type-map's outer-alias slot) or fall back to
+  `RecursiveOpaque` (when they point at a locally-defined
+  Type slot). A `LocalRef(u32)` variant would represent
+  "refer to sibling decl at position N of this body",
+  closing that fallback path.
+- Nested Instance / Component recursive sub-variants. Today
+  `InnerComponentType` has no `Instance` or `Component`
+  variants — nested Instance-types-inside-a-Type-decl land
+  as `RecursiveOpaque`. Adding these variants means
+  materializing the nested body with its own local-type-
+  map, symmetric to what the outer walk does.
+- Multi-scope outer aliases (`count > 1`). Requires a
+  scope stack that tracks each enclosing binary type space.
+- Async-decorated Funcs. Blocked on async ABI representation
+  in the IR (also blocks CBE-9 positive elision).
+
+- Payoff on the remaining slices is bounded. Today's body-
+  bytes round-trip is byte-identical on the whole corpus.
+  The main win from full recursion would be enabling arena
+  compaction under Instance/Component types when their
+  inner refs can be renumbered — a few KB more per artifact
+  vs. the -9.59 MB / 13.5% `-O 2 --core-opt` currently
+  delivers.
 
 **Prerequisite for landing.** A concrete corpus artifact whose
 same-scope Instance dedup opportunities would justify the
