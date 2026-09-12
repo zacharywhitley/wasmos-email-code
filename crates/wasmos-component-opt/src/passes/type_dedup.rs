@@ -405,8 +405,44 @@ fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl
             D::CoreType { body_hash, .. } => {
                 out.push_str(&format!("coretype:{body_hash:x}"));
             }
-            D::Type { body_hash, .. } => {
-                out.push_str(&format!("type:{body_hash:x}"));
+            D::Type {
+                body_hash,
+                is_resource,
+                inner,
+                ..
+            } => {
+                // Prefer the structural `inner` fingerprint
+                // when present — it survives across wasmparser
+                // Debug-output changes and correctly distinguishes
+                // Func vs Defined vs Resource shapes that could
+                // coincidentally share a body_hash. Fall back to
+                // body_hash when the reader marked the decl
+                // `RecursiveOpaque` or left `inner` as `None`.
+                match inner.as_deref() {
+                    Some(crate::ir::InnerComponentType::Func(ft)) => {
+                        out.push_str(&format!(
+                            "type:func:params={}:sub={}",
+                            ft.params.len(),
+                            *is_resource as u8,
+                        ));
+                    }
+                    Some(crate::ir::InnerComponentType::Defined(dt)) => {
+                        out.push_str("type:defined[");
+                        fingerprint_inner_defined(out, dt);
+                        out.push(']');
+                    }
+                    Some(crate::ir::InnerComponentType::Resource(_)) => {
+                        // Resource has NOMINAL identity even
+                        // inside inner scope; use body_hash so
+                        // two nominally-distinct-but-structurally-
+                        // equal resource decls don't collide.
+                        out.push_str(&format!("type:resource:{body_hash:x}"));
+                    }
+                    Some(crate::ir::InnerComponentType::RecursiveOpaque)
+                    | None => {
+                        out.push_str(&format!("type:{body_hash:x}"));
+                    }
+                }
             }
             D::OuterAlias { kind, count, index: _ } => {
                 out.push_str(&format!("outer:{kind:?}:count={count}"));
@@ -435,6 +471,145 @@ fn fingerprint_instance_decls(out: &mut String, decls: &[crate::ir::InstanceDecl
 
 /// Cheap non-cryptographic byte fingerprint. FxHash-style rolling
 /// hash — good enough for equivalence checks inside a single pass.
+
+/// Fingerprint an `InnerComponentType::Defined` payload. Simpler
+/// than the top-level `fingerprint_defined` — inner refs use IR
+/// ComponentTypeIds routed through the enclosing body's local-
+/// type-map to outer arena slots, so we can just write the raw
+/// id.index() rather than looking up per_type_fps (which would
+/// be a fingerprint we don't have here since inner types don't
+/// participate in the top-level fingerprint iteration).
+fn fingerprint_inner_defined(out: &mut String, dt: &crate::ir::DefinedType) {
+    use crate::ir::DefinedType as D;
+    match dt {
+        D::Primitive(p) => {
+            out.push_str("prim:");
+            out.push_str(match p {
+                PrimitiveValType::Bool => "bool",
+                PrimitiveValType::S8 => "s8",
+                PrimitiveValType::U8 => "u8",
+                PrimitiveValType::S16 => "s16",
+                PrimitiveValType::U16 => "u16",
+                PrimitiveValType::S32 => "s32",
+                PrimitiveValType::U32 => "u32",
+                PrimitiveValType::S64 => "s64",
+                PrimitiveValType::U64 => "u64",
+                PrimitiveValType::F32 => "f32",
+                PrimitiveValType::F64 => "f64",
+                PrimitiveValType::Char => "char",
+                PrimitiveValType::String => "string",
+                PrimitiveValType::ErrorContext => "errctx",
+            });
+        }
+        D::Record(fs) => {
+            out.push_str("record[");
+            for (i, f) in fs.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&f.name);
+                out.push(':');
+                fp_val_inner(out, &f.ty);
+            }
+            out.push(']');
+        }
+        D::Variant(cs) => {
+            out.push_str("variant[");
+            for (i, c) in cs.iter().enumerate() {
+                if i > 0 {
+                    out.push('|');
+                }
+                out.push_str(&c.name);
+                if let Some(t) = &c.ty {
+                    out.push(':');
+                    fp_val_inner(out, t);
+                }
+            }
+            out.push(']');
+        }
+        D::List(t) => {
+            out.push_str("list:");
+            fp_val_inner(out, t);
+        }
+        D::Map(k, v) => {
+            out.push_str("map[");
+            fp_val_inner(out, k);
+            out.push(',');
+            fp_val_inner(out, v);
+            out.push(']');
+        }
+        D::FixedLengthList(t, n) => {
+            out.push_str(&format!("fll[{n},"));
+            fp_val_inner(out, t);
+            out.push(']');
+        }
+        D::Tuple(elems) => {
+            out.push_str("tuple[");
+            for (i, t) in elems.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                fp_val_inner(out, t);
+            }
+            out.push(']');
+        }
+        D::Flags(names) => {
+            out.push_str("flags[");
+            out.push_str(&names.join(","));
+            out.push(']');
+        }
+        D::Enum(cases) => {
+            out.push_str("enum[");
+            out.push_str(&cases.join(","));
+            out.push(']');
+        }
+        D::Option(t) => {
+            out.push_str("option:");
+            fp_val_inner(out, t);
+        }
+        D::Result { ok, err } => {
+            out.push_str("result[ok=");
+            if let Some(t) = ok {
+                fp_val_inner(out, t);
+            } else {
+                out.push('_');
+            }
+            out.push_str(",err=");
+            if let Some(t) = err {
+                fp_val_inner(out, t);
+            } else {
+                out.push('_');
+            }
+            out.push(']');
+        }
+        D::Own(id) => out.push_str(&format!("own:t{}", id.index())),
+        D::Borrow(id) => out.push_str(&format!("borrow:t{}", id.index())),
+        D::Stream(t) => {
+            out.push_str("stream:");
+            if let Some(t) = t {
+                fp_val_inner(out, t);
+            } else {
+                out.push('_');
+            }
+        }
+        D::Future(t) => {
+            out.push_str("future:");
+            if let Some(t) = t {
+                fp_val_inner(out, t);
+            } else {
+                out.push('_');
+            }
+        }
+    }
+}
+
+fn fp_val_inner(out: &mut String, v: &crate::ir::ComponentValType) {
+    use crate::ir::ComponentValType as V;
+    match v {
+        V::Primitive(p) => out.push_str(&format!("p:{p:?}")),
+        V::Ref(id) => out.push_str(&format!("r:t{}", id.index())),
+    }
+}
 
 fn fingerprint_defined(out: &mut String, dt: &crate::ir::DefinedType, per_type_fps: &[String]) {
     use crate::ir::DefinedType as D;
