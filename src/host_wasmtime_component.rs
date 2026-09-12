@@ -345,11 +345,35 @@ impl w::linker_callback::Host for HostState {
 
         // Step 4 — register on the linker.
         //
-        // The closure closes over the module/name/recipient_cap/
-        // callback_id so trap messages identify which registration
-        // fired. Full cross-store dispatch is a follow-up slice; the
-        // trap here says exactly what's missing so integrations
-        // debugging the mechanic know where to look.
+        // The closure captures module/name/recipient_cap/callback_id
+        // so trap messages identify which registration fired.
+        //
+        // Slice status: register-time + marshalling done; cross-store
+        // dispatch to recipient's `handle-linker-callback` export is
+        // the last piece. Analysis in the ADR §Invocation slice recon:
+        // wasmtime's `Caller<'_, GuestStoreState>` gives access to
+        // nested-store state only. Reaching the recipient (which
+        // lives in the outer `Store<HostState>`) from inside the
+        // closure requires either:
+        //   (a) unsafe raw-pointer capture of the outer store (with
+        //       lifetime invariants enforced by the sync host-call
+        //       chain being on-stack when the closure fires), or
+        //   (b) an async-yield architecture where the closure runs
+        //       under `func_new_async`, yields to a wasmos-provided
+        //       "outer-store dispatcher" future, and resumes with
+        //       the recipient's returned values, or
+        //   (c) recipient collapses to a wasm-func handle in the
+        //       nested store (recipient is a wasm module the
+        //       registrar pre-instantiated), which reduces the
+        //       primitive to `linker.define-func` and eliminates
+        //       the cross-store problem entirely — but the recipient
+        //       loses access to `host:wasmtime` since raw wasm can't
+        //       reach component-model imports.
+        //
+        // The marshalling below (wasmtime::Val -> callback-val)
+        // proves the arg-lift path works and gives integrations
+        // concrete data in trap messages. The final dispatch call
+        // is one of (a/b/c) once ADR-0031 review picks the direction.
         let mod_owned = module.clone();
         let name_owned = name.clone();
         let linker_ref = self.linker_table.get_mut(&linker).map_err(err)?;
@@ -359,16 +383,45 @@ impl w::linker_callback::Host for HostState {
                 &name,
                 ft,
                 move |_caller: wasmtime::Caller<'_, GuestStoreState>,
-                      _wt_args: &[wasmtime::Val],
+                      wt_args: &[wasmtime::Val],
                       _wt_results: &mut [wasmtime::Val]|
                       -> Result<(), wasmtime::Error> {
+                    // Lift args: wasmtime::Val -> callback-val.
+                    // Numeric-only per ADR-0031 §ABI; anything else
+                    // reaching here is a wasmos bug (type-check at
+                    // register time should have caught it).
+                    let mut lifted: Vec<String> = Vec::with_capacity(wt_args.len());
+                    for (i, v) in wt_args.iter().enumerate() {
+                        let repr = match v {
+                            wasmtime::Val::I32(x) => format!("v-i32({x})"),
+                            wasmtime::Val::I64(x) => format!("v-i64({x})"),
+                            wasmtime::Val::F32(bits) => format!(
+                                "v-f32({})",
+                                f32::from_bits(*bits)
+                            ),
+                            wasmtime::Val::F64(bits) => format!(
+                                "v-f64({})",
+                                f64::from_bits(*bits)
+                            ),
+                            other => {
+                                return Err(wasmtime::Error::msg(format!(
+                                    "ADR-0031 linker-callback: arg[{i}] is {other:?} but \
+                                     ABI is numeric-only (register-time check should have \
+                                     rejected this signature — internal bug)"
+                                )));
+                            }
+                        };
+                        lifted.push(repr);
+                    }
+
                     Err(wasmtime::Error::msg(format!(
                         "ADR-0031 linker-callback: cross-store dispatch to recipient \
                          cap={recipient_cap} callback-id={callback_id} \
                          (module={mod_owned:?} name={name_owned:?}) not yet plumbed. \
-                         Follow-up slice adds async yield through outer HostState store \
-                         to reach recipient's handle-linker-callback export. See \
-                         host_wasmtime_component.rs and ADR-0031 §Implementation."
+                         Marshalled args: [{}]. Follow-up slice picks (a/b/c) from \
+                         host_wasmtime_component.rs comment — see ADR-0031 \
+                         §Invocation slice recon.",
+                        lifted.join(", ")
                     )))
                 },
             )

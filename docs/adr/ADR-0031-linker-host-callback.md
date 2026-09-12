@@ -390,6 +390,97 @@ the primitive design is wrong; adjust. The security ADRs
 (ADR-0011 capability-authority, ADR-0021 host-capability-authority)
 remain load-bearing.
 
+## Invocation slice recon
+
+Prototype implementation progressed cleanly through:
+
+1. Registry field on `HostState` + `with_callback_recipient` builder
+2. `resolve-callback-recipient` real lookup
+3. `define-func-with-callback` cap validation, sig validation,
+   `wasmtime::FuncType` construction, `linker.func_new` registration
+4. Closure marshalling args (`wasmtime::Val` → `callback-val`)
+
+The remaining piece — actually invoking the recipient's
+`handle-linker-callback` export from inside the closure — has an
+open architectural question that ADR review needs to resolve. The
+closure runs in `Caller<'_, GuestStoreState>` (nested-store
+context). The recipient is a component instance in
+`Store<HostState>` (outer store). Reaching the outer store from
+inside the closure needs one of:
+
+### Path (a) — unsafe raw-pointer capture
+
+At the entry to `HostLinker::instantiate` (the sync host-call that
+drives nested wasm), bind a raw pointer to the outer
+`Store<HostState>` into a thread-local. The closure dereferences
+that pointer during dispatch. Cleanup happens on `HostLinker::
+instantiate` return (including panic — RAII guard).
+
+Invariants:
+- The outer store IS on the callstack during nested wasm execution
+  (nested wasm runs synchronously inside the outer host-call), so
+  the raw pointer is guaranteed valid for the closure's lifetime.
+- Only ONE nested-wasm execution runs on a given thread at a time
+  (wasmtime is not multi-threaded per store), so thread-local is
+  safe.
+
+Concerns:
+- `unsafe` code with subtle lifetime invariants; needs careful
+  review.
+- Requires wasmtime's per-store reentrancy check to be per-store
+  (not per-thread) — otherwise the outer store is "in a host call"
+  and calling the recipient's export traps. Empirical verification
+  needed; wasmtime's current documentation is unclear.
+
+### Path (b) — async-yield architecture
+
+Convert the closure to `func_new_async`. Inside, the closure
+`.await`s a future that dispatches to the recipient on the outer
+store. The outer runtime is polling; when the closure yields, the
+outer runtime notices a "pending recipient dispatch" on the store,
+runs it, wakes the closure.
+
+Concerns:
+- Requires the ENTIRE chain to be async: outer wasmtime with
+  `async_support(true)`, `HostLinker::instantiate` becomes async,
+  the guest's `linker.instantiate` invocation is async, all
+  wasmos deployments running language runtimes bear the async
+  cost.
+- Recipient dispatch happening while the outer runtime holds
+  `&mut HostState` (currently in the sync host-call chain) is
+  still a borrow-check problem — needs additional plumbing so
+  the outer runtime "releases" the host-state borrow at the yield
+  point.
+
+### Path (c) — collapse to `linker.define-func`
+
+Redefine: the "recipient" is a wasm-func handle the registrar
+obtained by pre-instantiating a helper wasm module in its own
+nested wasmtime. This is just `linker.define-func` (already
+exists at v0.10.0). No new primitive needed.
+
+Concerns:
+- The recipient loses access to `host:wasmtime` — a raw wasm
+  module cannot reach component-model imports. For Fiji's JIT
+  case, the recipient needs to compile+install wasm modules via
+  `host:wasmtime`; a raw wasm module cannot do that.
+- Reduces the primitive's expressive power. May still be viable
+  for language runtimes whose callback needs are purely
+  compute-in-wasm (e.g. a JIT tier-up decision that doesn't
+  itself trigger further compilation).
+
+### Recommended review decision
+
+Path (a) is the most direct for the ADR's driving use case
+(Fiji's JIT). Path (b) is the architecturally cleanest but
+requires substantial rework. Path (c) doesn't need the ADR at
+all and can be documented as a separate pattern for callback
+cases that don't need host:wasmtime access.
+
+The prototype (WIT + registration + marshalling) is coherent
+enough for review against any of the three paths. The choice
+between them is the primary open question for reviewers.
+
 ## Alternatives considered
 
 ### Alt 1 — Redesign guests to poll instead of use callbacks
