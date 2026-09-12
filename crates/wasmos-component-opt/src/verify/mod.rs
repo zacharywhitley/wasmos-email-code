@@ -158,16 +158,15 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                     );
                 }
             }
-            // Structural Instance/Defined types carry raw body
-            // bytes whose inner refs the IR does not model; the
-            // writer round-trips them through wasmparser +
-            // wasm-encoder's `RoundtripReencoder`, and the
-            // post-emit binary validation catches any surviving
-            // dangling ref. Resource types carry rep+dtor
-            // directly; validated by wasm-encoder at emit time.
-            ComponentType::Instance(_)
-            | ComponentType::Defined(_)
-            | ComponentType::Resource(_) => {}
+            // Instance still has body-bytes-carried inner refs;
+            // Resource has rep+dtor only. Both round-trip via
+            // wasm-encoder + post-emit wasmparser validation.
+            ComponentType::Instance(_) | ComponentType::Resource(_) => {}
+            // Defined is fully structural — verify each variant's
+            // inner ComponentValType / ComponentTypeId refs.
+            ComponentType::Defined(dt) => {
+                verify_defined_refs(c, dt, id)?;
+            }
         }
     }
 
@@ -285,6 +284,65 @@ fn verify_component_val_type_ref(
         }
     }
     Ok(())
+}
+
+fn verify_defined_refs(
+    c: &Component,
+    dt: &crate::ir::DefinedType,
+    id: crate::ir::ComponentTypeId,
+) -> Result<()> {
+    use crate::ir::DefinedType as D;
+    let ck = |t: &crate::ir::ComponentValType| verify_component_val_type_ref(c, t, id);
+    match dt {
+        D::Primitive(_) | D::Flags(_) | D::Enum(_) => Ok(()),
+        D::Record(fs) => {
+            for f in fs {
+                ck(&f.ty)?;
+            }
+            Ok(())
+        }
+        D::Variant(cs) => {
+            for case in cs {
+                if let Some(t) = &case.ty {
+                    ck(t)?;
+                }
+            }
+            Ok(())
+        }
+        D::List(t) | D::Option(t) => ck(t),
+        D::Map(k, v) => {
+            ck(k)?;
+            ck(v)
+        }
+        D::FixedLengthList(t, _) => ck(t),
+        D::Tuple(elems) => {
+            for t in elems {
+                ck(t)?;
+            }
+            Ok(())
+        }
+        D::Result { ok, err } => {
+            if let Some(t) = ok {
+                ck(t)?;
+            }
+            if let Some(t) = err {
+                ck(t)?;
+            }
+            Ok(())
+        }
+        D::Own(ty) | D::Borrow(ty) => {
+            if c.component_types.get(*ty).is_none() {
+                bail!("Defined Own/Borrow at {id:?} references missing component type {ty:?}");
+            }
+            Ok(())
+        }
+        D::Stream(t) | D::Future(t) => {
+            if let Some(t) = t {
+                ck(t)?;
+            }
+            Ok(())
+        }
+    }
 }
 
 fn verify_type_ref(c: &Component, r: &ComponentTypeRef) -> Result<()> {

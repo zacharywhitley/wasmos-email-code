@@ -25,8 +25,8 @@ use crate::ir::{
     Alias, ArenaId, CanonicalOption, Component, ComponentExportTarget, ComponentExternKind,
     ComponentFunc, ComponentFuncId, ComponentType, ComponentTypeId, ComponentTypeRef,
     ComponentValType, CoreExportItem, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance,
-    CoreInstanceId, CoreModuleId, CoreValType, ImportId, PassThroughKind, PassThroughType,
-    PrimitiveValType, ResourceType, TypeBounds,
+    CoreInstanceId, CoreModuleId, CoreValType, DefinedType, ImportId, PassThroughKind,
+    PassThroughType, PrimitiveValType, ResourceType, TypeBounds,
 };
 
 pub fn encode(c: &Component) -> Result<Vec<u8>> {
@@ -85,9 +85,9 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 component_type_idx.insert(id, idx);
             }
             ComponentType::Defined(dt) => {
-                let idx = emit_defined_type(&mut b, &dt.body).with_context(|| {
-                    format!("emitting structural defined type {:?}", id)
-                })?;
+                let idx = emit_defined_type(&mut b, dt, &component_type_idx).with_context(
+                    || format!("emitting structural defined type {:?}", id),
+                )?;
                 component_type_idx.insert(id, idx);
             }
             ComponentType::Resource(r) => {
@@ -553,9 +553,10 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                         component_type_idx.insert(id, idx);
                     }
                     ComponentType::Defined(dt) => {
-                        let idx = emit_defined_type(&mut b, &dt.body).with_context(|| {
-                            format!("emitting structural defined type {:?}", id)
-                        })?;
+                        let idx = emit_defined_type(&mut b, dt, &component_type_idx)
+                            .with_context(|| {
+                                format!("emitting structural defined type {:?}", id)
+                            })?;
                         component_type_idx.insert(id, idx);
                     }
                     ComponentType::Resource(r) => {
@@ -1121,36 +1122,122 @@ fn emit_instance_type(b: &mut wasm_encoder::ComponentBuilder, body: &[u8]) -> Re
     Ok(b.type_instance(None, &it))
 }
 
-/// Re-emit a structural `ComponentType::Defined` from its captured
-/// body bytes. Same shape as `emit_instance_type` — the reencoder
-/// dispatches on the ComponentDefinedType variant that wasmparser
-/// recovers from the body.
-fn emit_defined_type(b: &mut wasm_encoder::ComponentBuilder, body: &[u8]) -> Result<u32> {
-    use wasm_encoder::reencode::{RoundtripReencoder, component_utils};
-    use wasmparser::{BinaryReader, ComponentTypeSectionReader};
-
-    let mut synth = Vec::with_capacity(body.len() + 1);
-    synth.push(0x01);
-    synth.extend_from_slice(body);
-    let reader = ComponentTypeSectionReader::new(BinaryReader::new(&synth, 0))
-        .map_err(|e| anyhow::anyhow!("re-reading structural defined type body: {e}"))?;
-    let mut iter = reader.into_iter();
-    let wp_ty = iter
-        .next()
-        .context("structural defined-type body produced no items on re-read")?
-        .map_err(|e| anyhow::anyhow!("re-reading structural defined type: {e}"))?;
-    let d = match wp_ty {
-        wasmparser::ComponentType::Defined(d) => d,
-        other => bail!(
-            "structural defined type but wasmparser reparsed {:?}",
-            other_kind_label(&other)
-        ),
-    };
-    let mut reencoder = RoundtripReencoder;
+/// Emit a structural `ComponentType::Defined` via
+/// `ComponentBuilder::type_defined` + the sum-type-specific
+/// method on `ComponentDefinedTypeEncoder`.
+fn emit_defined_type(
+    b: &mut wasm_encoder::ComponentBuilder,
+    dt: &DefinedType,
+    component_type_idx: &HashMap<ComponentTypeId, u32>,
+) -> Result<u32> {
     let (idx, encoder) = b.type_defined(None);
-    component_utils::parse_component_defined_type(&mut reencoder, encoder, d)
-        .map_err(|e| anyhow::anyhow!("reencode defined type: {e:?}"))?;
+    match dt {
+        DefinedType::Primitive(p) => encoder.primitive(translate_primitive(*p)),
+        DefinedType::Record(fields) => {
+            let mapped: Vec<(&str, wasm_encoder::ComponentValType)> = fields
+                .iter()
+                .map(|f| {
+                    Ok::<_, anyhow::Error>((
+                        f.name.as_str(),
+                        translate_val_type_via_map(&f.ty, component_type_idx)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            encoder.record(mapped);
+        }
+        DefinedType::Variant(cases) => {
+            let mapped: Vec<(&str, Option<wasm_encoder::ComponentValType>)> = cases
+                .iter()
+                .map(|c| {
+                    Ok::<_, anyhow::Error>((
+                        c.name.as_str(),
+                        c.ty.as_ref()
+                            .map(|t| translate_val_type_via_map(t, component_type_idx))
+                            .transpose()?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            encoder.variant(mapped);
+        }
+        DefinedType::List(t) => {
+            encoder.list(translate_val_type_via_map(t, component_type_idx)?)
+        }
+        DefinedType::Map(k, v) => encoder.map(
+            translate_val_type_via_map(k, component_type_idx)?,
+            translate_val_type_via_map(v, component_type_idx)?,
+        ),
+        DefinedType::FixedLengthList(t, n) => encoder
+            .fixed_length_list(translate_val_type_via_map(t, component_type_idx)?, *n),
+        DefinedType::Tuple(elems) => {
+            let mapped: Vec<wasm_encoder::ComponentValType> = elems
+                .iter()
+                .map(|t| translate_val_type_via_map(t, component_type_idx))
+                .collect::<Result<Vec<_>>>()?;
+            encoder.tuple(mapped);
+        }
+        DefinedType::Flags(names) => {
+            encoder.flags(names.iter().map(|s| s.as_str()));
+        }
+        DefinedType::Enum(cases) => {
+            encoder.enum_type(cases.iter().map(|s| s.as_str()));
+        }
+        DefinedType::Option(t) => {
+            encoder.option(translate_val_type_via_map(t, component_type_idx)?)
+        }
+        DefinedType::Result { ok, err } => encoder.result(
+            ok.as_ref()
+                .map(|t| translate_val_type_via_map(t, component_type_idx))
+                .transpose()?,
+            err.as_ref()
+                .map(|t| translate_val_type_via_map(t, component_type_idx))
+                .transpose()?,
+        ),
+        DefinedType::Own(ty) => {
+            let idx = *component_type_idx.get(ty).with_context(|| {
+                format!("own defined type references unknown component type {ty:?}")
+            })?;
+            encoder.own(idx);
+        }
+        DefinedType::Borrow(ty) => {
+            let idx = *component_type_idx.get(ty).with_context(|| {
+                format!("borrow defined type references unknown component type {ty:?}")
+            })?;
+            encoder.borrow(idx);
+        }
+        DefinedType::Stream(t) => encoder.stream(
+            t.as_ref()
+                .map(|t| translate_val_type_via_map(t, component_type_idx))
+                .transpose()?,
+        ),
+        DefinedType::Future(t) => encoder.future(
+            t.as_ref()
+                .map(|t| translate_val_type_via_map(t, component_type_idx))
+                .transpose()?,
+        ),
+    }
     Ok(idx)
+}
+
+/// Like `translate_val_type` but resolves `Ref` refs through the
+/// component_type_idx map so they emit the correct binary
+/// index. Needed inside `emit_defined_type` where the plain
+/// `translate_val_type` uses raw `id.index()` for refs — which
+/// diverges after arena compaction or alias-slot merges.
+fn translate_val_type_via_map(
+    t: &ComponentValType,
+    component_type_idx: &HashMap<ComponentTypeId, u32>,
+) -> Result<wasm_encoder::ComponentValType> {
+    Ok(match t {
+        ComponentValType::Primitive(p) => {
+            wasm_encoder::ComponentValType::Primitive(translate_primitive(*p))
+        }
+        ComponentValType::Ref(id) => {
+            let idx = *component_type_idx.get(id).with_context(|| {
+                format!("defined-type inner ref points at unknown component type {id:?}")
+            })?;
+            wasm_encoder::ComponentValType::Type(idx)
+        }
+    })
 }
 
 /// Emit a structural `ComponentType::Resource` from its parsed

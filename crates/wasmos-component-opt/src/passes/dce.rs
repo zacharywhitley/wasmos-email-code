@@ -71,20 +71,19 @@ impl Pass for DeadEntityElimination {
 /// that compacts arenas — those refs would shift binary index spaces
 /// out from under the opaque entries.
 pub fn has_opaque_entries(c: &Component) -> bool {
-    // Structural Instance/Defined types still carry raw body bytes
-    // whose inner refs are binary indices into the component-type
-    // space. Arena compaction would shift those indices out from
-    // under the bytes; treat them as opaque like PassThrough.
-    // Resource has no inner refs to other component types, but the
-    // spec requires nominal identity — never merge/drop distinct
-    // resource types, so also opaque to compaction.
+    // PassThrough (Component-type entries) and AliasSlot carry
+    // binary refs / alias identity we can't safely renumber under
+    // compaction. Instance still carries raw body bytes with inner
+    // refs, so it's opaque too. Resource is nominal — never merged
+    // or dropped by compacting passes. Defined is now fully
+    // structural (its refs are IR-level ComponentValType) and
+    // survives compaction cleanly, so it's NOT in the list.
     let opaque_type = c.component_types.iter().any(|(_, t)| {
         matches!(
             t,
             ComponentType::PassThrough(_)
                 | ComponentType::AliasSlot(_)
                 | ComponentType::Instance(_)
-                | ComponentType::Defined(_)
                 | ComponentType::Resource(_)
         )
     });
@@ -148,17 +147,21 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
     // we keep every component type live when any pass-through is
     // present. This is a temporary over-approximation that will
     // narrow as pass-through kinds get first-class IR representations.
-    let has_pass_through = c.component_types.iter().any(|(_, t)| {
+    // Conservative seed: whenever any opacity-inducing entry
+    // exists (PassThrough / AliasSlot / Instance / Resource),
+    // keep every ComponentType live because the walker cannot
+    // inspect their inner refs. Defined is now fully structural,
+    // so it doesn't need this seed.
+    let has_opaque_seed = c.component_types.iter().any(|(_, t)| {
         matches!(
             t,
             ComponentType::PassThrough(_)
                 | ComponentType::AliasSlot(_)
                 | ComponentType::Instance(_)
-                | ComponentType::Defined(_)
                 | ComponentType::Resource(_)
         )
     });
-    if has_pass_through {
+    if has_opaque_seed {
         for (id, _) in c.component_types.iter() {
             queue.push(Ref::ComponentType(id));
         }
@@ -267,17 +270,18 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                         ComponentType::AliasSlot(aid) => {
                             queue.push(Ref::Alias(*aid));
                         }
-                        // Structural Instance/Defined types carry
-                        // raw body bytes whose inner refs the walker
-                        // cannot inspect — the outer conservative
-                        // seed (see the pass-through branch above)
-                        // keeps every ComponentType live when any
-                        // of these variants exist, so nothing here.
-                        // Resource types have no component-type
-                        // refs to enqueue.
-                        ComponentType::Instance(_)
-                        | ComponentType::Defined(_)
-                        | ComponentType::Resource(_) => {}
+                        // Structural Instance types carry raw body
+                        // bytes with inner refs the walker cannot
+                        // inspect; the outer conservative seed
+                        // keeps every ComponentType live. Resource
+                        // types have no component-type refs.
+                        ComponentType::Instance(_) | ComponentType::Resource(_) => {}
+                        // Defined types are now fully structural —
+                        // walk into each variant's inner
+                        // ComponentValType / ComponentTypeId refs.
+                        ComponentType::Defined(dt) => {
+                            walk_defined_refs(&mut queue, dt);
+                        }
                     }
                 }
             }
@@ -318,6 +322,50 @@ fn queue_option_refs(queue: &mut Vec<Ref>, options: &[CanonicalOption]) {
 fn queue_val_type_refs(queue: &mut Vec<Ref>, t: &ComponentValType) {
     if let ComponentValType::Ref(id) = t {
         queue.push(Ref::ComponentType(*id));
+    }
+}
+
+fn walk_defined_refs(queue: &mut Vec<Ref>, dt: &crate::ir::DefinedType) {
+    use crate::ir::DefinedType as D;
+    match dt {
+        D::Primitive(_) | D::Flags(_) | D::Enum(_) => {}
+        D::Record(fs) => {
+            for f in fs {
+                queue_val_type_refs(queue, &f.ty);
+            }
+        }
+        D::Variant(cs) => {
+            for c in cs {
+                if let Some(t) = &c.ty {
+                    queue_val_type_refs(queue, t);
+                }
+            }
+        }
+        D::List(t) | D::Option(t) => queue_val_type_refs(queue, t),
+        D::Map(k, v) => {
+            queue_val_type_refs(queue, k);
+            queue_val_type_refs(queue, v);
+        }
+        D::FixedLengthList(t, _) => queue_val_type_refs(queue, t),
+        D::Tuple(elems) => {
+            for t in elems {
+                queue_val_type_refs(queue, t);
+            }
+        }
+        D::Result { ok, err } => {
+            if let Some(t) = ok {
+                queue_val_type_refs(queue, t);
+            }
+            if let Some(t) = err {
+                queue_val_type_refs(queue, t);
+            }
+        }
+        D::Own(ty) | D::Borrow(ty) => queue.push(Ref::ComponentType(*ty)),
+        D::Stream(t) | D::Future(t) => {
+            if let Some(t) = t {
+                queue_val_type_refs(queue, t);
+            }
+        }
     }
 }
 
@@ -601,14 +649,65 @@ fn remap_component_type(
         // aliases arena isn't compacted by this pass beyond the
         // dedicated alias remap, so the id stays valid.
         ComponentType::AliasSlot(aid) => ComponentType::AliasSlot(aid),
-        // Structural Instance/Defined types carry their inner
-        // refs as raw body bytes — no IR-level refs to remap.
-        // Compaction is gated by the opaque guard, so this
-        // transform never runs when these variants are present.
-        // Resource types have no component-type refs.
+        // Instance types carry their inner refs as raw body
+        // bytes — no IR-level refs to remap; the opaque guard
+        // gates compaction. Resource has no refs.
         other @ ComponentType::Instance(_)
-        | other @ ComponentType::Defined(_)
         | other @ ComponentType::Resource(_) => other,
+        // Defined types are fully structural — walk each variant
+        // and remap inner ComponentValType refs so cross-refs
+        // survive compaction.
+        ComponentType::Defined(mut dt) => {
+            remap_defined_refs(&mut dt, ct_remap);
+            ComponentType::Defined(dt)
+        }
+    }
+}
+
+fn remap_defined_refs(
+    dt: &mut Box<crate::ir::DefinedType>,
+    ct_remap: &[Option<ComponentTypeId>],
+) {
+    use crate::ir::DefinedType as D;
+    match dt.as_mut() {
+        D::Primitive(_) | D::Flags(_) | D::Enum(_) => {}
+        D::Record(fs) => {
+            for f in fs {
+                remap_val_type_in_place(&mut f.ty, ct_remap);
+            }
+        }
+        D::Variant(cs) => {
+            for c in cs {
+                if let Some(t) = c.ty.as_mut() {
+                    remap_val_type_in_place(t, ct_remap);
+                }
+            }
+        }
+        D::List(t) | D::Option(t) => remap_val_type_in_place(t, ct_remap),
+        D::Map(k, v) => {
+            remap_val_type_in_place(k, ct_remap);
+            remap_val_type_in_place(v, ct_remap);
+        }
+        D::FixedLengthList(t, _) => remap_val_type_in_place(t, ct_remap),
+        D::Tuple(elems) => {
+            for t in elems {
+                remap_val_type_in_place(t, ct_remap);
+            }
+        }
+        D::Result { ok, err } => {
+            if let Some(t) = ok.as_mut() {
+                remap_val_type_in_place(t, ct_remap);
+            }
+            if let Some(t) = err.as_mut() {
+                remap_val_type_in_place(t, ct_remap);
+            }
+        }
+        D::Own(ty) | D::Borrow(ty) => *ty = look_up(ct_remap, *ty),
+        D::Stream(t) | D::Future(t) => {
+            if let Some(t) = t.as_mut() {
+                remap_val_type_in_place(t, ct_remap);
+            }
+        }
     }
 }
 

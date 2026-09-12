@@ -137,14 +137,17 @@ impl Pass for TypeDeduplication {
             // Alias slots are index-preserving placeholders; also
             // never merged.
             ComponentType::AliasSlot(aid) => ComponentType::AliasSlot(aid),
-            // Structural Instance/Defined/Resource types keep
-            // their IR-level refs (target indices baked into body
-            // bytes) unchanged. Compaction is gated by the opaque
-            // guard, so this transform never runs when these are
-            // present.
+            // Instance/Resource: refs (if any) are baked into
+            // body bytes or absent; the opaque guard gates
+            // compaction so this arm rarely runs.
             other @ ComponentType::Instance(_)
-            | other @ ComponentType::Defined(_)
             | other @ ComponentType::Resource(_) => other,
+            // Defined: walk each variant and remap structural
+            // inner refs so cross-refs survive dedup.
+            ComponentType::Defined(mut dt) => {
+                remap_defined_refs(&mut dt, &resolve);
+                ComponentType::Defined(dt)
+            }
         });
         c.imports.transform(|_, mut imp| {
             imp.type_ref = remap_type_ref(imp.type_ref, &resolve);
@@ -185,6 +188,53 @@ impl Pass for TypeDeduplication {
 fn remap_val_type(t: &mut ComponentValType, resolve: &impl Fn(ComponentTypeId) -> ComponentTypeId) {
     if let ComponentValType::Ref(id) = t {
         *id = resolve(*id);
+    }
+}
+
+fn remap_defined_refs(
+    dt: &mut Box<crate::ir::DefinedType>,
+    resolve: &impl Fn(ComponentTypeId) -> ComponentTypeId,
+) {
+    use crate::ir::DefinedType as D;
+    match dt.as_mut() {
+        D::Primitive(_) | D::Flags(_) | D::Enum(_) => {}
+        D::Record(fs) => {
+            for f in fs {
+                remap_val_type(&mut f.ty, resolve);
+            }
+        }
+        D::Variant(cs) => {
+            for c in cs {
+                if let Some(t) = c.ty.as_mut() {
+                    remap_val_type(t, resolve);
+                }
+            }
+        }
+        D::List(t) | D::Option(t) => remap_val_type(t, resolve),
+        D::Map(k, v) => {
+            remap_val_type(k, resolve);
+            remap_val_type(v, resolve);
+        }
+        D::FixedLengthList(t, _) => remap_val_type(t, resolve),
+        D::Tuple(elems) => {
+            for t in elems {
+                remap_val_type(t, resolve);
+            }
+        }
+        D::Result { ok, err } => {
+            if let Some(t) = ok.as_mut() {
+                remap_val_type(t, resolve);
+            }
+            if let Some(t) = err.as_mut() {
+                remap_val_type(t, resolve);
+            }
+        }
+        D::Own(ty) | D::Borrow(ty) => *ty = resolve(*ty),
+        D::Stream(t) | D::Future(t) => {
+            if let Some(t) = t.as_mut() {
+                remap_val_type(t, resolve);
+            }
+        }
     }
 }
 
@@ -294,30 +344,13 @@ fn fingerprint_type(ty: &ComponentType, per_type_fps: &[String]) -> String {
             out.push_str(&hash_bytes(&it.body));
             out.push(']');
         }
-        // Structural defined types: fingerprint by shape tag +
-        // body-byte hash. Fine-grained variant-by-variant walks
-        // (record field-by-field) are a future extension.
+        // Structural defined types: fingerprint by walking the
+        // decomposed variants + inner ComponentValType refs.
+        // Refs resolve through per_type_fps so cross-references
+        // between deduped types stay coherent.
         ComponentType::Defined(dt) => {
             out.push_str("defined[");
-            out.push_str(match dt.shape {
-                crate::ir::DefinedShape::Primitive => "primitive",
-                crate::ir::DefinedShape::Record => "record",
-                crate::ir::DefinedShape::Variant => "variant",
-                crate::ir::DefinedShape::List => "list",
-                crate::ir::DefinedShape::Map => "map",
-                crate::ir::DefinedShape::FixedLengthList => "fixed-length-list",
-                crate::ir::DefinedShape::Tuple => "tuple",
-                crate::ir::DefinedShape::Flags => "flags",
-                crate::ir::DefinedShape::Enum => "enum",
-                crate::ir::DefinedShape::Option => "option",
-                crate::ir::DefinedShape::Result => "result",
-                crate::ir::DefinedShape::Own => "own",
-                crate::ir::DefinedShape::Borrow => "borrow",
-                crate::ir::DefinedShape::Stream => "stream",
-                crate::ir::DefinedShape::Future => "future",
-            });
-            out.push_str("::");
-            out.push_str(&hash_bytes(&dt.body));
+            fingerprint_defined(&mut out, dt, per_type_fps);
             out.push(']');
         }
         // Resource types are NOMINAL: every entry is a distinct
@@ -340,6 +373,144 @@ fn hash_bytes(b: &[u8]) -> String {
         h = h.wrapping_mul(0x100000001b3);
     }
     format!("{h:016x}")
+}
+
+fn fingerprint_defined(out: &mut String, dt: &crate::ir::DefinedType, per_type_fps: &[String]) {
+    use crate::ir::DefinedType as D;
+    match dt {
+        D::Primitive(p) => {
+            out.push_str("prim:");
+            out.push_str(match p {
+                PrimitiveValType::Bool => "bool",
+                PrimitiveValType::S8 => "s8",
+                PrimitiveValType::U8 => "u8",
+                PrimitiveValType::S16 => "s16",
+                PrimitiveValType::U16 => "u16",
+                PrimitiveValType::S32 => "s32",
+                PrimitiveValType::U32 => "u32",
+                PrimitiveValType::S64 => "s64",
+                PrimitiveValType::U64 => "u64",
+                PrimitiveValType::F32 => "f32",
+                PrimitiveValType::F64 => "f64",
+                PrimitiveValType::Char => "char",
+                PrimitiveValType::String => "string",
+                PrimitiveValType::ErrorContext => "errctx",
+            });
+        }
+        D::Record(fs) => {
+            out.push_str("record[");
+            for (i, f) in fs.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&f.name);
+                out.push(':');
+                fp_val(out, &f.ty, per_type_fps);
+            }
+            out.push(']');
+        }
+        D::Variant(cs) => {
+            out.push_str("variant[");
+            for (i, c) in cs.iter().enumerate() {
+                if i > 0 {
+                    out.push('|');
+                }
+                out.push_str(&c.name);
+                if let Some(t) = &c.ty {
+                    out.push(':');
+                    fp_val(out, t, per_type_fps);
+                }
+            }
+            out.push(']');
+        }
+        D::List(t) => {
+            out.push_str("list:");
+            fp_val(out, t, per_type_fps);
+        }
+        D::Map(k, v) => {
+            out.push_str("map[");
+            fp_val(out, k, per_type_fps);
+            out.push(',');
+            fp_val(out, v, per_type_fps);
+            out.push(']');
+        }
+        D::FixedLengthList(t, n) => {
+            out.push_str(&format!("fll[{n},"));
+            fp_val(out, t, per_type_fps);
+            out.push(']');
+        }
+        D::Tuple(elems) => {
+            out.push_str("tuple[");
+            for (i, t) in elems.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                fp_val(out, t, per_type_fps);
+            }
+            out.push(']');
+        }
+        D::Flags(names) => {
+            out.push_str("flags[");
+            out.push_str(&names.join(","));
+            out.push(']');
+        }
+        D::Enum(cs) => {
+            out.push_str("enum[");
+            out.push_str(&cs.join("|"));
+            out.push(']');
+        }
+        D::Option(t) => {
+            out.push_str("option:");
+            fp_val(out, t, per_type_fps);
+        }
+        D::Result { ok, err } => {
+            out.push_str("result[ok:");
+            match ok {
+                Some(t) => fp_val(out, t, per_type_fps),
+                None => out.push_str("()"),
+            }
+            out.push_str(",err:");
+            match err {
+                Some(t) => fp_val(out, t, per_type_fps),
+                None => out.push_str("()"),
+            }
+            out.push(']');
+        }
+        D::Own(ty) => {
+            out.push_str("own(");
+            out.push_str(
+                per_type_fps
+                    .get(ty.index() as usize)
+                    .map(String::as_str)
+                    .unwrap_or("?"),
+            );
+            out.push(')');
+        }
+        D::Borrow(ty) => {
+            out.push_str("borrow(");
+            out.push_str(
+                per_type_fps
+                    .get(ty.index() as usize)
+                    .map(String::as_str)
+                    .unwrap_or("?"),
+            );
+            out.push(')');
+        }
+        D::Stream(t) => {
+            out.push_str("stream:");
+            match t {
+                Some(t) => fp_val(out, t, per_type_fps),
+                None => out.push_str("()"),
+            }
+        }
+        D::Future(t) => {
+            out.push_str("future:");
+            match t {
+                Some(t) => fp_val(out, t, per_type_fps),
+                None => out.push_str("()"),
+            }
+        }
+    }
 }
 
 fn fp_val(out: &mut String, t: &ComponentValType, per_type_fps: &[String]) {

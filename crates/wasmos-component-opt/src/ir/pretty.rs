@@ -212,13 +212,68 @@ fn render_type(ty: &ComponentType) -> String {
             let _ = write!(s, "; body={} bytes)", it.body.len());
             s
         }
-        ComponentType::Defined(dt) => {
-            format!("defined({:?}, {} bytes)", dt.shape, dt.body.len())
-        }
+        ComponentType::Defined(dt) => render_defined_type(dt),
         ComponentType::Resource(r) => match r.dtor {
             Some(idx) => format!("resource(rep={:?}, dtor=cf{idx})", r.rep),
             None => format!("resource(rep={:?})", r.rep),
         },
+    }
+}
+
+fn render_defined_type(dt: &crate::ir::DefinedType) -> String {
+    use crate::ir::DefinedType as D;
+    match dt {
+        D::Primitive(p) => format!("primitive({})", render_primitive(*p)),
+        D::Record(fs) => {
+            let inner: Vec<String> = fs
+                .iter()
+                .map(|f| format!("{}: {}", f.name, render_val_type(&f.ty)))
+                .collect();
+            format!("record({})", inner.join(", "))
+        }
+        D::Variant(cs) => {
+            let inner: Vec<String> = cs
+                .iter()
+                .map(|c| match &c.ty {
+                    Some(t) => format!("{}: {}", c.name, render_val_type(t)),
+                    None => c.name.clone(),
+                })
+                .collect();
+            format!("variant({})", inner.join(" | "))
+        }
+        D::List(t) => format!("list({})", render_val_type(t)),
+        D::Map(k, v) => format!("map({}, {})", render_val_type(k), render_val_type(v)),
+        D::FixedLengthList(t, n) => {
+            format!("fixed-length-list({}, {n})", render_val_type(t))
+        }
+        D::Tuple(elems) => {
+            let inner: Vec<String> = elems.iter().map(render_val_type).collect();
+            format!("tuple({})", inner.join(", "))
+        }
+        D::Flags(names) => format!("flags({})", names.join(", ")),
+        D::Enum(cases) => format!("enum({})", cases.join(" | ")),
+        D::Option(t) => format!("option({})", render_val_type(t)),
+        D::Result { ok, err } => {
+            let ok = ok
+                .as_ref()
+                .map(render_val_type)
+                .unwrap_or_else(|| "()".into());
+            let er = err
+                .as_ref()
+                .map(render_val_type)
+                .unwrap_or_else(|| "()".into());
+            format!("result(ok={ok}, err={er})")
+        }
+        D::Own(ty) => format!("own(ct{})", ty.index()),
+        D::Borrow(ty) => format!("borrow(ct{})", ty.index()),
+        D::Stream(t) => format!(
+            "stream({})",
+            t.as_ref().map(render_val_type).unwrap_or_else(|| "()".into())
+        ),
+        D::Future(t) => format!(
+            "future({})",
+            t.as_ref().map(render_val_type).unwrap_or_else(|| "()".into())
+        ),
     }
 }
 

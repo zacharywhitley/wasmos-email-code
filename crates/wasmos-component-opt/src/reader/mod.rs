@@ -27,9 +27,10 @@ use crate::ir::{
     ComponentExportTarget, ComponentExternKind, ComponentFunc, ComponentFuncId, ComponentFuncParam,
     ComponentFuncType, ComponentType, ComponentTypeId, ComponentTypeRef, ComponentValType,
     CoreExportItem, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId,
-    CoreInstantiateArg, CoreModule, CoreModuleId, CoreTypeId, CoreValType, DefinedShape,
-    DefinedType, Export, ExportId, Import, InstanceExportDecl, InstanceType, OuterAliasKind,
-    PassThroughKind, PassThroughType, PrimitiveValType, ResourceType, SectionItem, TypeBounds,
+    CoreInstantiateArg, CoreModule, CoreModuleId, CoreTypeId, CoreValType, DefinedType, Export,
+    ExportId, Import, InstanceExportDecl, InstanceType, OuterAliasKind, PassThroughKind,
+    PassThroughType, PrimitiveValType, RecordField, ResourceType, SectionItem, TypeBounds,
+    VariantCase,
 };
 
 /// Root-level wasmparser index-space tracking for the component we're
@@ -330,17 +331,14 @@ fn translate_root_payload(
                             .transpose()?;
                         ComponentType::Func(ComponentFuncType { params, result })
                     }
-                    // Defined types: capture the top-level shape tag
-                    // structurally and keep the entry body bytes so
-                    // the writer round-trips through
-                    // `RoundtripReencoder::parse_component_defined_type`.
-                    // The inner value-type refs remain in body bytes;
-                    // walking each variant's payload into IR-level
-                    // ComponentValType refs is a future extension.
-                    WpComponentType::Defined(d) => ComponentType::Defined(Box::new(DefinedType {
-                        shape: defined_shape_of(d),
-                        body: bytes[offset..end].to_vec(),
-                    })),
+                    // Defined types: full structural decomposition —
+                    // every inner ref is an IR-level ComponentValType
+                    // (or ComponentTypeId for Own/Borrow), so
+                    // type-dedup / cross-component-dedup can walk
+                    // and remap through them.
+                    WpComponentType::Defined(d) => {
+                        ComponentType::Defined(Box::new(translate_defined_type(d, ctx)?))
+                    }
                     // Instance types: surface every `export`
                     // declaration structurally (name + kind), keep
                     // the entry body bytes for verbatim round-trip.
@@ -775,25 +773,100 @@ fn translate_component_type_ref(
 // Suppress unused warnings for types the reader tracks but doesn't yet fully wire.
 const _: fn(CoreTypeId) = |_| {};
 
-/// Map a wasmparser component-defined-type onto our stable shape enum.
-fn defined_shape_of(d: &WpComponentDefinedType<'_>) -> DefinedShape {
-    match d {
-        WpComponentDefinedType::Primitive(_) => DefinedShape::Primitive,
-        WpComponentDefinedType::Record(_) => DefinedShape::Record,
-        WpComponentDefinedType::Variant(_) => DefinedShape::Variant,
-        WpComponentDefinedType::List(_) => DefinedShape::List,
-        WpComponentDefinedType::Map(_, _) => DefinedShape::Map,
-        WpComponentDefinedType::FixedLengthList(_, _) => DefinedShape::FixedLengthList,
-        WpComponentDefinedType::Tuple(_) => DefinedShape::Tuple,
-        WpComponentDefinedType::Flags(_) => DefinedShape::Flags,
-        WpComponentDefinedType::Enum(_) => DefinedShape::Enum,
-        WpComponentDefinedType::Option(_) => DefinedShape::Option,
-        WpComponentDefinedType::Result { .. } => DefinedShape::Result,
-        WpComponentDefinedType::Own(_) => DefinedShape::Own,
-        WpComponentDefinedType::Borrow(_) => DefinedShape::Borrow,
-        WpComponentDefinedType::Stream(_) => DefinedShape::Stream,
-        WpComponentDefinedType::Future(_) => DefinedShape::Future,
-    }
+/// Translate a wasmparser `ComponentDefinedType` into our IR
+/// sum-type. Every inner ref is resolved through the current
+/// component-type index space via `ctx`.
+fn translate_defined_type(
+    d: &WpComponentDefinedType<'_>,
+    ctx: &ImportContext,
+) -> Result<DefinedType> {
+    Ok(match d {
+        WpComponentDefinedType::Primitive(p) => DefinedType::Primitive(translate_primitive(*p)),
+        WpComponentDefinedType::Record(fields) => DefinedType::Record(
+            fields
+                .iter()
+                .map(|(name, ty)| {
+                    Ok(RecordField {
+                        name: (*name).to_string(),
+                        ty: translate_component_val_type_ctx(ty, ctx)?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        WpComponentDefinedType::Variant(cases) => DefinedType::Variant(
+            cases
+                .iter()
+                .map(|c| {
+                    Ok(VariantCase {
+                        name: c.name.to_string(),
+                        ty: c
+                            .ty
+                            .as_ref()
+                            .map(|t| translate_component_val_type_ctx(t, ctx))
+                            .transpose()?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        WpComponentDefinedType::List(t) => {
+            DefinedType::List(translate_component_val_type_ctx(t, ctx)?)
+        }
+        WpComponentDefinedType::Map(k, v) => DefinedType::Map(
+            translate_component_val_type_ctx(k, ctx)?,
+            translate_component_val_type_ctx(v, ctx)?,
+        ),
+        WpComponentDefinedType::FixedLengthList(t, n) => DefinedType::FixedLengthList(
+            translate_component_val_type_ctx(t, ctx)?,
+            *n,
+        ),
+        WpComponentDefinedType::Tuple(elems) => DefinedType::Tuple(
+            elems
+                .iter()
+                .map(|t| translate_component_val_type_ctx(t, ctx))
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        WpComponentDefinedType::Flags(names) => {
+            DefinedType::Flags(names.iter().map(|n| (*n).to_string()).collect())
+        }
+        WpComponentDefinedType::Enum(cases) => {
+            DefinedType::Enum(cases.iter().map(|n| (*n).to_string()).collect())
+        }
+        WpComponentDefinedType::Option(t) => {
+            DefinedType::Option(translate_component_val_type_ctx(t, ctx)?)
+        }
+        WpComponentDefinedType::Result { ok, err } => DefinedType::Result {
+            ok: ok
+                .as_ref()
+                .map(|t| translate_component_val_type_ctx(t, ctx))
+                .transpose()?,
+            err: err
+                .as_ref()
+                .map(|t| translate_component_val_type_ctx(t, ctx))
+                .transpose()?,
+        },
+        WpComponentDefinedType::Own(idx) => {
+            let ty = *ctx.component_types.get(*idx as usize).with_context(|| {
+                format!("own type ref points at unknown component type {idx}")
+            })?;
+            DefinedType::Own(ty)
+        }
+        WpComponentDefinedType::Borrow(idx) => {
+            let ty = *ctx.component_types.get(*idx as usize).with_context(|| {
+                format!("borrow type ref points at unknown component type {idx}")
+            })?;
+            DefinedType::Borrow(ty)
+        }
+        WpComponentDefinedType::Stream(t) => DefinedType::Stream(
+            t.as_ref()
+                .map(|t| translate_component_val_type_ctx(t, ctx))
+                .transpose()?,
+        ),
+        WpComponentDefinedType::Future(t) => DefinedType::Future(
+            t.as_ref()
+                .map(|t| translate_component_val_type_ctx(t, ctx))
+                .transpose()?,
+        ),
+    })
 }
 
 /// Surface just the "kind" (Func/Instance/Type/…) of a wasmparser

@@ -392,38 +392,44 @@ pub struct InstanceExportDecl {
     pub kind: ComponentExternKind,
 }
 
-/// Structural defined type — carries the top-level shape tag +
-/// raw body bytes.
+/// Structural defined type — every variant of
+/// `wasmparser::ComponentDefinedType` decomposed into IR-level
+/// refs so type-dedup / cross-component-dedup can walk and
+/// remap through them without inspecting raw bytes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DefinedType {
-    /// Which variant of `wasmparser::ComponentDefinedType` this is —
-    /// record / variant / list / tuple / flags / enum / option /
-    /// result / own / borrow / fixed-size list / stream / future /
-    /// primitive. Used as the fast-path dedup filter.
-    pub shape: DefinedShape,
-    /// Raw encoded bytes of the defined-type entry (starting from
-    /// the sub-tag byte after the section-level count). Used by the
-    /// writer to re-emit through RoundtripReencoder.
-    pub body: Vec<u8>,
+pub enum DefinedType {
+    Primitive(PrimitiveValType),
+    Record(Vec<RecordField>),
+    Variant(Vec<VariantCase>),
+    List(ComponentValType),
+    Map(ComponentValType, ComponentValType),
+    FixedLengthList(ComponentValType, u32),
+    Tuple(Vec<ComponentValType>),
+    Flags(Vec<String>),
+    Enum(Vec<String>),
+    Option(ComponentValType),
+    Result {
+        ok: Option<ComponentValType>,
+        err: Option<ComponentValType>,
+    },
+    /// Owned handle to a resource type.
+    Own(ComponentTypeId),
+    /// Borrowed handle to a resource type.
+    Borrow(ComponentTypeId),
+    Stream(Option<ComponentValType>),
+    Future(Option<ComponentValType>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum DefinedShape {
-    Primitive,
-    Record,
-    Variant,
-    List,
-    Map,
-    FixedLengthList,
-    Tuple,
-    Flags,
-    Enum,
-    Option,
-    Result,
-    Own,
-    Borrow,
-    Stream,
-    Future,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecordField {
+    pub name: String,
+    pub ty: ComponentValType,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VariantCase {
+    pub name: String,
+    pub ty: Option<ComponentValType>,
 }
 
 /// Structural resource type — nominal identity (§17.4/§9).

@@ -99,11 +99,7 @@ impl Pass for TypeDedupByAlias {
             };
             let fp = match ty {
                 ComponentType::Instance(it) => Some(fingerprint_instance(it)),
-                ComponentType::Defined(dt) => Some(format!(
-                    "defined:{:?}:{}",
-                    dt.shape,
-                    hash_bytes(&dt.body)
-                )),
+                ComponentType::Defined(dt) => Some(fingerprint_defined(dt)),
                 // Func types are handled by the regular compaction
                 // path in TypeDeduplication; skip.
                 // Resource is nominal; never merge.
@@ -195,6 +191,124 @@ fn fingerprint_instance(it: &InstanceType) -> String {
     s.push_str(";body=");
     s.push_str(&hash_bytes(&it.body));
     s
+}
+
+fn fingerprint_defined(dt: &crate::ir::DefinedType) -> String {
+    let mut s = String::from("defined:");
+    fingerprint_defined_inner(&mut s, dt);
+    s
+}
+
+fn fingerprint_defined_inner(s: &mut String, dt: &crate::ir::DefinedType) {
+    use crate::ir::DefinedType as D;
+    match dt {
+        D::Primitive(p) => {
+            s.push_str("prim:");
+            s.push_str(&format!("{p:?}"));
+        }
+        D::Record(fs) => {
+            s.push_str("record[");
+            for (i, f) in fs.iter().enumerate() {
+                if i > 0 {
+                    s.push(',');
+                }
+                s.push_str(&f.name);
+                s.push(':');
+                fp_val(s, &f.ty);
+            }
+            s.push(']');
+        }
+        D::Variant(cs) => {
+            s.push_str("variant[");
+            for (i, c) in cs.iter().enumerate() {
+                if i > 0 {
+                    s.push('|');
+                }
+                s.push_str(&c.name);
+                if let Some(t) = &c.ty {
+                    s.push(':');
+                    fp_val(s, t);
+                }
+            }
+            s.push(']');
+        }
+        D::List(t) => {
+            s.push_str("list:");
+            fp_val(s, t);
+        }
+        D::Map(k, v) => {
+            s.push_str("map[");
+            fp_val(s, k);
+            s.push(',');
+            fp_val(s, v);
+            s.push(']');
+        }
+        D::FixedLengthList(t, n) => {
+            s.push_str(&format!("fll[{n},"));
+            fp_val(s, t);
+            s.push(']');
+        }
+        D::Tuple(elems) => {
+            s.push_str("tuple[");
+            for (i, t) in elems.iter().enumerate() {
+                if i > 0 {
+                    s.push(',');
+                }
+                fp_val(s, t);
+            }
+            s.push(']');
+        }
+        D::Flags(names) => {
+            s.push_str("flags[");
+            s.push_str(&names.join(","));
+            s.push(']');
+        }
+        D::Enum(cs) => {
+            s.push_str("enum[");
+            s.push_str(&cs.join("|"));
+            s.push(']');
+        }
+        D::Option(t) => {
+            s.push_str("option:");
+            fp_val(s, t);
+        }
+        D::Result { ok, err } => {
+            s.push_str("result[ok:");
+            match ok {
+                Some(t) => fp_val(s, t),
+                None => s.push_str("()"),
+            }
+            s.push_str(",err:");
+            match err {
+                Some(t) => fp_val(s, t),
+                None => s.push_str("()"),
+            }
+            s.push(']');
+        }
+        D::Own(ty) => s.push_str(&format!("own(ct{})", ty.index())),
+        D::Borrow(ty) => s.push_str(&format!("borrow(ct{})", ty.index())),
+        D::Stream(t) => {
+            s.push_str("stream:");
+            match t {
+                Some(t) => fp_val(s, t),
+                None => s.push_str("()"),
+            }
+        }
+        D::Future(t) => {
+            s.push_str("future:");
+            match t {
+                Some(t) => fp_val(s, t),
+                None => s.push_str("()"),
+            }
+        }
+    }
+}
+
+fn fp_val(s: &mut String, t: &crate::ir::ComponentValType) {
+    match t {
+        crate::ir::ComponentValType::Primitive(p) => s.push_str(&format!("{p:?}")),
+        crate::ir::ComponentValType::Ref(id) => s.push_str(&format!("ct{}", id.index())),
+    }
 }
 
 fn hash_bytes(b: &[u8]) -> String {
