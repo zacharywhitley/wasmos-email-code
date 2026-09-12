@@ -18,14 +18,21 @@
 //!   --matrix           Run all four combinations (base / +core /
 //!                      +strip / +both) and tabulate each mode.
 //!                      Overrides individual toggles.
+//!   --json <path>      Write the results as JSON to <path>. When
+//!                      combined with --baseline, diffs against
+//!                      that prior JSON file too.
+//!   --baseline <path>  Load a prior --json output and print a
+//!                      diff column (delta-of-delta) for each row.
 //! ```
 //!
 //! Not a test (no assertions) — a repeatable harness for the
 //! "how big are the practical size wins today?" question.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use wasmos_component_opt::core_opt::{
     CoreOptConfig, CoreOptLevel, CoreOptimizer, ExternalCoreOptimizer,
 };
@@ -79,6 +86,7 @@ fn optimize_bytes(bytes: &[u8], mode: Mode) -> Result<Vec<u8>> {
 
 fn optimize_bytes_inner(bytes: &[u8], mode: Mode, top_level: bool) -> Result<Vec<u8>> {
     let mut component = parse(bytes)?;
+    let _ = top_level; // reserved for potential per-level logging
     let mut pipeline = build_pipeline(mode.strip);
     let mut ctx = PassContext::default();
     pipeline.run_fixed_point(&mut component, &mut ctx, 16)?;
@@ -266,6 +274,129 @@ fn print_matrix_summary(runs: &[(Mode, u64, u64)]) {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+struct JsonRow {
+    name: String,
+    original: usize,
+    optimized: usize,
+    delta: i64,
+    pct: f64,
+    validates: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct JsonModeResult {
+    mode: String,
+    core_opt: bool,
+    strip_names: bool,
+    strip_producers: bool,
+    strip_debug: bool,
+    total_before: u64,
+    total_after: u64,
+    total_delta: i64,
+    total_pct: f64,
+    rows: Vec<JsonRow>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct JsonReport {
+    dir: String,
+    n_artifacts: usize,
+    modes: Vec<JsonModeResult>,
+}
+
+fn mode_to_json(mode: Mode, rows: &[Row], before: u64, after: u64) -> JsonModeResult {
+    let total_delta = before as i64 - after as i64;
+    let total_pct = if before > 0 {
+        100.0 * (total_delta as f64) / (before as f64)
+    } else {
+        0.0
+    };
+    JsonModeResult {
+        mode: mode.label().to_string(),
+        core_opt: mode.core_opt,
+        strip_names: mode.strip.strip_names,
+        strip_producers: mode.strip.strip_producers,
+        strip_debug: mode.strip.strip_debug,
+        total_before: before,
+        total_after: after,
+        total_delta,
+        total_pct,
+        rows: rows
+            .iter()
+            .map(|r| JsonRow {
+                name: r.name.clone(),
+                original: r.original,
+                optimized: r.optimized,
+                delta: r.delta(),
+                pct: r.pct(),
+                validates: r.validates,
+            })
+            .collect(),
+    }
+}
+
+fn print_diff(prior: &JsonReport, now: &JsonReport) {
+    println!();
+    println!("=== diff vs baseline ===");
+    let prior_by_mode: BTreeMap<&str, &JsonModeResult> =
+        prior.modes.iter().map(|m| (m.mode.as_str(), m)).collect();
+    for cur in &now.modes {
+        let Some(prev) = prior_by_mode.get(cur.mode.as_str()) else {
+            println!("mode {} — new (no baseline row)", cur.mode);
+            continue;
+        };
+        let dd = cur.total_delta - prev.total_delta;
+        let sign = if dd > 0 {
+            "+"
+        } else if dd < 0 {
+            "-"
+        } else {
+            " "
+        };
+        println!(
+            "{:<24}  prior delta {:>+12} B  now {:>+12} B  ({}{} B change)",
+            cur.mode,
+            -prev.total_delta,
+            -cur.total_delta,
+            sign,
+            dd.abs()
+        );
+        // Per-artifact diffs
+        let prev_rows: BTreeMap<&str, &JsonRow> =
+            prev.rows.iter().map(|r| (r.name.as_str(), r)).collect();
+        for r in &cur.rows {
+            if let Some(pr) = prev_rows.get(r.name.as_str()) {
+                let d = r.delta - pr.delta;
+                if d != 0 {
+                    println!(
+                        "    {:<50}  {:>+10}  vs  {:>+10}  ({:>+10})",
+                        trunc(&r.name, 50),
+                        -pr.delta,
+                        -r.delta,
+                        -d
+                    );
+                }
+            } else {
+                println!("    {:<50}  NEW  {:>+10}", trunc(&r.name, 50), -r.delta);
+            }
+        }
+    }
+}
+
+fn parse_json_flag<'a>(flags: &'a [String], name: &str) -> Option<&'a str> {
+    let mut it = flags.iter();
+    while let Some(f) = it.next() {
+        if f == name {
+            return it.next().map(String::as_str);
+        }
+        if let Some(v) = f.strip_prefix(&format!("{name}=")) {
+            return Some(v);
+        }
+    }
+    None
+}
+
 fn main() -> Result<()> {
     let mut it = std::env::args().skip(1);
     let dir = it.next().context("usage: corpus_bench <dir> [flags…]")?;
@@ -284,6 +415,8 @@ fn main() -> Result<()> {
         strip_debug: strip_all || has("--strip-debug"),
         strip_all_custom: false,
     };
+    let json_out = parse_json_flag(&flags, "--json").map(PathBuf::from);
+    let baseline_path = parse_json_flag(&flags, "--baseline").map(PathBuf::from);
 
     let mut wasm_files: Vec<PathBuf> = std::fs::read_dir(&dir)?
         .filter_map(|e| e.ok())
@@ -296,6 +429,8 @@ fn main() -> Result<()> {
         wasm_files.len(),
         dir.display()
     );
+
+    let mut json_modes: Vec<JsonModeResult> = Vec::new();
 
     if matrix {
         let strip_all_cfg = StripCustomConfig {
@@ -327,12 +462,35 @@ fn main() -> Result<()> {
             let (mut rows, before, after) = run_mode(mode, &wasm_files);
             print_rows(mode, &mut rows, before, after);
             runs.push((mode, before, after));
+            json_modes.push(mode_to_json(mode, &rows, before, after));
         }
         print_matrix_summary(&runs);
     } else {
         let mode = Mode { core_opt, strip };
         let (mut rows, before, after) = run_mode(mode, &wasm_files);
         print_rows(mode, &mut rows, before, after);
+        json_modes.push(mode_to_json(mode, &rows, before, after));
+    }
+
+    let report = JsonReport {
+        dir: dir.display().to_string(),
+        n_artifacts: wasm_files.len(),
+        modes: json_modes,
+    };
+
+    if let Some(baseline) = baseline_path {
+        let prior_bytes = std::fs::read(&baseline)
+            .with_context(|| format!("reading baseline {}", baseline.display()))?;
+        let prior: JsonReport = serde_json::from_slice(&prior_bytes)
+            .with_context(|| format!("parsing baseline JSON at {}", baseline.display()))?;
+        print_diff(&prior, &report);
+    }
+
+    if let Some(out) = json_out {
+        let serialized = serde_json::to_string_pretty(&report)?;
+        std::fs::write(&out, serialized)
+            .with_context(|| format!("writing JSON output to {}", out.display()))?;
+        println!("\nJSON written to {}", out.display());
     }
 
     Ok(())

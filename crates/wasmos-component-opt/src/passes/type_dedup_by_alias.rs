@@ -67,11 +67,6 @@ impl Pass for TypeDedupByAlias {
         for item in &c.section_order {
             match *item {
                 SectionItem::ComponentType(id) => {
-                    // Prior compacting passes may have dropped
-                    // the entry this section-order slot points
-                    // at (or shifted ids beneath it). Skip
-                    // stale slots and keep the binary counter
-                    // moving only for surviving entries.
                     let idx = id.index() as usize;
                     if idx < ty_binary_idx.len() && c.component_types.get(id).is_some() {
                         ty_binary_idx[idx] = Some(running_ty_idx);
@@ -81,6 +76,23 @@ impl Pass for TypeDedupByAlias {
                 SectionItem::Alias(id) => {
                     if let Some(a) = c.aliases.get(id) {
                         if produces_type_slot(a) {
+                            running_ty_idx += 1;
+                        }
+                    }
+                }
+                // Type-kind imports and exports each produce a
+                // new binary type-space slot. Not counting them
+                // here would skew every subsequent binary index.
+                SectionItem::Import(id) => {
+                    if let Some(imp) = c.imports.get(id) {
+                        if matches!(imp.type_ref, crate::ir::ComponentTypeRef::Type(_)) {
+                            running_ty_idx += 1;
+                        }
+                    }
+                }
+                SectionItem::Export(id) => {
+                    if let Some(e) = c.exports.get(id) {
+                        if e.kind == crate::ir::ComponentExternKind::Type {
                             running_ty_idx += 1;
                         }
                     }
