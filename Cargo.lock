@@ -5893,7 +5893,7 @@ dependencies = [
 [[package]]
 name = "wasm-encoder"
 version = "0.253.0"
-source = "git+https://github.com/tegmentum/wasm-tools.git?branch=wasmos%2Fcomponent-instantiate-exports-0.253#985734e268b555ad31845d2f543c186a41d3a187"
+source = "git+https://github.com/tegmentum/wasm-tools.git?branch=wasmos%2Fcomponent-instantiate-exports-0.253#60952aaf64cf67d4b32efb832e79d7b90fa4543f"
 dependencies = [
  "leb128fmt",
  "wasmparser 0.253.0",
@@ -7043,7 +7043,7 @@ dependencies = [
 [[package]]
 name = "wasmparser"
 version = "0.253.0"
-source = "git+https://github.com/tegmentum/wasm-tools.git?branch=wasmos%2Fcomponent-instantiate-exports-0.253#985734e268b555ad31845d2f543c186a41d3a187"
+source = "git+https://github.com/tegmentum/wasm-tools.git?branch=wasmos%2Fcomponent-instantiate-exports-0.253#60952aaf64cf67d4b32efb832e79d7b90fa4543f"
 dependencies = [
  "bitflags 2.13.1",
  "hashbrown 0.17.1",

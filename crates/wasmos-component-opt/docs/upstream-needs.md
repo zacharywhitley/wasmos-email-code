@@ -29,17 +29,26 @@ round-trip core-level `Instance::FromExports` — so the shape was
 already precedented. The new method duplicates it at the
 component level.
 
-**Signature** (mirrors `core_instantiate_exports`):
+**Signature** (follows the section-level
+`ComponentInstanceSection::export_items`, generalized over
+`Into<ComponentExternName<'a>>` so pass-through preserves the rich
+name form — `implements` / `version_suffix` / `external_id` — an item
+can carry):
 ```rust
-pub fn instantiate_exports<'a, E>(
+pub fn instantiate_exports<'a, E, N>(
     &mut self,
     debug_name: Option<&str>,
     exports: E,
 ) -> u32
 where
-    E: IntoIterator<Item = (&'a str, ComponentExportKind, u32)>,
+    E: IntoIterator<Item = (N, ComponentExportKind, u32)>,
     E::IntoIter: ExactSizeIterator,
+    N: Into<ComponentExternName<'a>>,
 ```
+
+`&'a str` satisfies the bound (via the existing
+`From<&'a str> for ComponentExternName<'a>`), so plain-name callers
+write the same call as with `core_instantiate_exports`.
 
 ## Resolved locally
 
@@ -65,6 +74,16 @@ addressed inside wasmos-component-opt itself:
 
 Nothing at the reader level: every canonical variant now
 lands structurally (see `CoreFunc::Canonical(CanonicalOp)`).
+
+At the writer level, the pass-through path
+(`emit_pass_through_instance`) now emits both `Instantiate` and
+`FromExports` component-instance entries via `ComponentBuilder`.
+The two structural bails
+(`ComponentInstance::{Instantiate,FromExports}` outside
+`PassThrough`) remain — no reader path or pass constructs those
+variants today, and wiring them requires resolving typed IR
+targets to binary indices; the bail is loud enough to surface
+the day a pass grows that need.
 
 ## Filing
 

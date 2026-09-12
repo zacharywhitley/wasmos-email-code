@@ -1145,19 +1145,48 @@ fn emit_pass_through_instance(
                 .map(|(name, kind, idx)| (name.as_str(), *kind, *idx));
             Ok(b.instantiate(None, component_index, args_iter))
         }
-        wasmparser::ComponentInstance::FromExports(_) => {
-            // ComponentBuilder does not expose a public
-            // `instantiate_exports` for component-level instances
-            // (only `core_instantiate_exports` for core). Bail so
-            // this class surfaces loud instead of silently emitting
-            // wrong output; the fix is either upstream in wasm-
-            // encoder or a lower-level Component write path here.
-            bail!(
-                "component-instance FromExports pass-through: wasm-encoder \
-                 does not yet expose a public `instantiate_exports` on \
-                 ComponentBuilder — needs an upstream extension"
-            )
+        wasmparser::ComponentInstance::FromExports(exports) => {
+            let mapped: Vec<(wasm_encoder::ComponentExternName<'_>, ComponentExportKind, u32)> =
+                exports
+                    .iter()
+                    .map(|e| {
+                        let kind = match e.kind {
+                            wasmparser::ComponentExternalKind::Module => {
+                                ComponentExportKind::Module
+                            }
+                            wasmparser::ComponentExternalKind::Func => ComponentExportKind::Func,
+                            wasmparser::ComponentExternalKind::Value => {
+                                ComponentExportKind::Value
+                            }
+                            wasmparser::ComponentExternalKind::Type => ComponentExportKind::Type,
+                            wasmparser::ComponentExternalKind::Instance => {
+                                ComponentExportKind::Instance
+                            }
+                            wasmparser::ComponentExternalKind::Component => {
+                                ComponentExportKind::Component
+                            }
+                        };
+                        (translate_extern_name(&e.name), kind, e.index)
+                    })
+                    .collect();
+            Ok(b.instantiate_exports(None, mapped))
         }
+    }
+}
+
+/// Translate a `wasmparser::ComponentExternName` (name + optional
+/// `implements` / `version_suffix` / `external_id` metadata) to the
+/// matching `wasm_encoder::ComponentExternName`. Component-instance
+/// FromExports items in practice ship a plain name, but preserve the
+/// richer form for artifacts that do carry it.
+fn translate_extern_name<'a>(
+    name: &wasmparser::ComponentExternName<'a>,
+) -> wasm_encoder::ComponentExternName<'a> {
+    wasm_encoder::ComponentExternName {
+        name: std::borrow::Cow::Borrowed(name.name),
+        implements: name.implements.map(std::borrow::Cow::Borrowed),
+        version_suffix: name.version_suffix.map(std::borrow::Cow::Borrowed),
+        external_id: name.external_id.map(std::borrow::Cow::Borrowed),
     }
 }
 

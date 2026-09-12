@@ -158,6 +158,66 @@ fn import_and_reexport_roundtrips() {
     assert_eq!(after.sections.component_types, 1);
 }
 
+/// Build a component containing a component-level
+/// `ComponentInstance::FromExports` entry — the case wasm-encoder
+/// exposes via the new `instantiate_exports` builder method. Bundles
+/// an aliased func into a fresh component-instance.
+fn component_instance_from_exports() -> Vec<u8> {
+    let core_bytes = {
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function([], []);
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        funcs.function(0);
+        m.section(&funcs);
+        let mut exports = ExportSection::new();
+        exports.export("run", ExportKind::Func, 0);
+        m.section(&exports);
+        let mut code = CodeSection::new();
+        let mut f = Function::new([]);
+        f.instructions().end();
+        code.function(&f);
+        m.section(&code);
+        m.finish()
+    };
+    let mut c = ComponentBuilder::default();
+    let module_idx = c.core_module_raw(None, &core_bytes);
+    let no_args: [(&str, ModuleArg); 0] = [];
+    let core_instance_idx = c.core_instantiate(None, module_idx, no_args);
+    let core_func_idx =
+        c.core_alias_export(None, core_instance_idx, "run", ExportKind::Func);
+    let (ty_idx, mut ty_enc) = c.type_function(None);
+    let no_params: [(&str, ComponentValType); 0] = [];
+    ty_enc.params(no_params).result(None);
+    let no_options: [CanonicalOption; 0] = [];
+    let comp_func_idx = c.lift_func(None, core_func_idx, ty_idx, no_options);
+    // The new API — bundle the lifted func as a fresh component
+    // instance via FromExports.
+    let bundle_items: [(&str, ComponentExportKind, u32); 1] =
+        [("run", ComponentExportKind::Func, comp_func_idx)];
+    let _bundled_idx = c.instantiate_exports(None, bundle_items);
+    c.export("run", ComponentExportKind::Func, comp_func_idx, None);
+    c.finish()
+}
+
+#[test]
+fn component_instance_from_exports_roundtrips() {
+    let original = component_instance_from_exports();
+    validate_binary(&original).expect("input must validate");
+    let ir = parse(&original).expect("parse");
+    verify_ir(&ir).expect("verify");
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("re-encoded output must validate");
+
+    let before = inspect(&original).unwrap();
+    let after = inspect(&re).unwrap();
+    // The component-instance section carries one entry — the
+    // FromExports bundle — and it must survive round-trip.
+    assert_eq!(before.sections.component_instances, 1);
+    assert_eq!(after.sections.component_instances, 1);
+}
+
 #[test]
 fn ir_verify_catches_dangling_export() {
     use wasmos_component_opt::ir::{
