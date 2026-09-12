@@ -521,6 +521,23 @@ where
     use std::panic::AssertUnwindSafe;
 
     store.data_mut().bind_invocation_scope(scope);
+
+    // ADR-0031 §Embedder wire-up — install the outer store's raw
+    // pointer in the callback-dispatch TLS BEFORE handing &mut store
+    // to the future. Any linker-callback closure that fires during
+    // the future's execution (from nested-wasm on a store the guest
+    // created via host:wasmtime) can `callback_dispatch_tls::try_get`
+    // back to this store to invoke a callback-recipient component's
+    // handle-linker-callback export.
+    //
+    // Safety commentary: the raw-pointer install has aliasing
+    // implications documented on `callback_dispatch_tls::install_raw`;
+    // this call is the concrete embedder side of ADR-0031 §Path (a).
+    // The guard drops at end of scope, restoring the previous TLS
+    // entry unconditionally (including panic path via unwind).
+    let raw_ptr = std::ptr::NonNull::from(&mut *store);
+    let _tls_guard = unsafe { crate::callback_dispatch_tls::install_raw(raw_ptr) };
+
     // Wrap the inner future in AssertUnwindSafe so a panic on the
     // wasm-guest side unwinds through catch_unwind rather than
     // aborting; then run the clear step unconditionally before

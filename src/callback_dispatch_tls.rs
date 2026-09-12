@@ -171,6 +171,80 @@ pub fn try_get<R>(f: impl FnOnce(TryGet<'_>) -> R) -> R {
     }
 }
 
+/// Embedder-side raw-pointer install. Companion to [`set`] for the
+/// specific wasmos guest-invocation pattern where the embedder holds
+/// `&mut Store<HostState>` and hands it to a wasmtime future (which
+/// then holds the borrow for the future's lifetime), while the linker
+/// callback closures nested inside the future's poll want to reach
+/// back to the outer store via [`get`] / [`try_get`].
+///
+/// The safe [`set`] API borrows the store for the entire scope of its
+/// closure, which is incompatible with "pass the store to wasmtime and
+/// let wasmtime own the borrow for the guest future." This function
+/// instead installs a **raw pointer** into TLS without holding a Rust
+/// borrow, returning an RAII guard that clears the entry on drop.
+///
+/// # Safety
+///
+/// This function is `unsafe` because it violates Rust's strict
+/// aliasing rules: the store pointed at by `store_ptr` will typically
+/// be `&mut`-borrowed by wasmtime concurrently with any [`get`] /
+/// [`try_get`] reborrow through TLS. Under strict Rust rules that is
+/// UB.
+///
+/// The pattern is accepted because wasmtime itself does the same
+/// thing internally (see `wasmtime/src/runtime/component/concurrent/
+/// tls.rs`): wasmtime holds an `&mut Store` and lends it through TLS
+/// so its own async futures can reach it across `Future::poll`
+/// boundaries. Wasmos uses this external mirror for the analogous
+/// need at the embedder boundary.
+///
+/// Callers MUST guarantee:
+/// 1. `store_ptr` is valid for the entire lifetime of the returned
+///    guard (the outer wasmos guest-invocation frame is on-stack).
+/// 2. No `&mut Store<HostState>` — held by wasmtime OR by callback
+///    closures — is actively BEING USED at any [`get`] reborrow
+///    site. Wasmtime's per-Instance reentrancy check enforces this
+///    for the case that matters (dispatch to a recipient Instance
+///    that isn't currently on the stack); see ADR-0031 Revision 2.
+/// 3. The returned guard is dropped BEFORE the wasmtime future
+///    completes; the natural place is at the end of the embedder's
+///    guest-invocation function (wasmos's `invoke_with_scope`).
+///
+/// This is the embodiment of ADR-0031 §Path (a) with the pattern the
+/// wasmtime-reentrancy recon fork found in wasmtime's own source
+/// (see the ADR §Path (a) prototype landed for the audit trail).
+pub unsafe fn install_raw(
+    store_ptr: core::ptr::NonNull<wasmtime::Store<HostState>>,
+) -> RawInstallGuard {
+    // Allocate SetStorage on the heap so its lifetime is independent
+    // of any caller stack frame; the guard owns it and drops on
+    // clear.
+    let mut boxed = Box::new(SetStorage::Present(store_ptr));
+    let storage_ptr = NonNull::from(&mut *boxed);
+    let prev = TLS.with(|c| c.replace(Some(storage_ptr)));
+    RawInstallGuard {
+        prev,
+        _storage: boxed,
+    }
+}
+
+/// RAII guard returned by [`install_raw`]. On drop, restores the
+/// previously-installed TLS entry (typically `None` at the outermost
+/// embedder frame).
+pub struct RawInstallGuard {
+    prev: Option<NonNull<SetStorage>>,
+    // Boxed SetStorage lives here so its address is stable and the
+    // pointer stored in TLS remains valid until the guard drops.
+    _storage: Box<SetStorage>,
+}
+
+impl Drop for RawInstallGuard {
+    fn drop(&mut self) {
+        TLS.with(|c| c.set(self.prev));
+    }
+}
+
 /// Panicking variant of [`try_get`]. Use when the surrounding code
 /// requires a `set` scope to be active — e.g. inside a linker
 /// host-callback closure that only runs while nested wasm is
