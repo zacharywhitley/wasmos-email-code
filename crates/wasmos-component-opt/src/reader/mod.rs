@@ -356,7 +356,7 @@ fn translate_root_payload(
                         let body_slice = &bytes[offset..end];
                         let decl_ranges = compute_instance_decl_ranges(body_slice);
                         let local_type_map =
-                            build_instance_local_type_map(wp_decls, ctx);
+                            build_instance_local_type_map(wp_decls, ctx, &[]);
                         let mut decls: Vec<InstanceDecl> = Vec::with_capacity(wp_decls.len());
                         let mut exports: Vec<InstanceExportDecl> = Vec::new();
                         for (i, d) in wp_decls.iter().enumerate() {
@@ -380,6 +380,7 @@ fn translate_root_payload(
                                         inner_ty,
                                         ctx,
                                         &local_type_map,
+                                        &[],
                                     )?;
                                     decls.push(InstanceDecl::Type {
                                         body_hash: hash_component_type(inner_ty),
@@ -478,7 +479,7 @@ fn translate_root_payload(
                         let body_slice = &bytes[offset..end];
                         let decl_ranges = compute_component_decl_ranges(body_slice);
                         let local_type_map =
-                            build_component_local_type_map(decls, ctx);
+                            build_component_local_type_map(decls, ctx, &[]);
                         let mut imports_flat = Vec::new();
                         let mut exports_flat = Vec::new();
                         let mut ir_decls: Vec<crate::ir::ComponentTypeDecl> =
@@ -506,6 +507,7 @@ fn translate_root_payload(
                                         inner_ty,
                                         ctx,
                                         &local_type_map,
+                                        &[],
                                     )?;
                                     ir_decls.push(crate::ir::ComponentTypeDecl::Type {
                                         body_hash: hash_component_type(inner_ty),
@@ -1241,9 +1243,40 @@ fn component_decl_has_outer_alias(d: &wasmparser::ComponentTypeDeclaration<'_>) 
 /// reader can't trace back to an outer ID.
 type LocalTypeMap = Vec<Option<ComponentTypeId>>;
 
+/// Resolve `alias outer C X` from a body whose enclosing scopes
+/// are `enclosing_maps` (ordered outermost → immediate enclosing;
+/// empty at top level). `ctx` is the outermost component's type
+/// space; `count == enclosing_maps.len() + 1` reaches it. `None`
+/// means the slot can't be routed back to an outer arena entry —
+/// the caller will emit `LocalRef` for that slot.
+fn resolve_outer_alias_type(
+    count: u32,
+    index: u32,
+    ctx: &ImportContext,
+    enclosing_maps: &[&LocalTypeMap],
+) -> Option<ComponentTypeId> {
+    let effective = count as usize;
+    let depth = enclosing_maps.len();
+    if effective == 0 {
+        return None;
+    }
+    if effective == depth + 1 {
+        return ctx.component_types.get(index as usize).copied();
+    }
+    if effective <= depth {
+        let target = enclosing_maps[depth - effective];
+        return target.get(index as usize).copied().flatten();
+    }
+    // count > depth + 1: out of range (malformed for the given
+    // nesting depth) — conservative None so the caller emits
+    // LocalRef.
+    None
+}
+
 fn build_instance_local_type_map(
     wp_decls: &[WpInstanceTypeDeclaration<'_>],
     ctx: &ImportContext,
+    enclosing_maps: &[&LocalTypeMap],
 ) -> LocalTypeMap {
     let mut map = Vec::new();
     for d in wp_decls {
@@ -1252,15 +1285,11 @@ fn build_instance_local_type_map(
             WpInstanceTypeDeclaration::Alias(a) => match a {
                 wasmparser::ComponentAlias::Outer {
                     kind: WpComponentOuterAliasKind::Type,
-                    count: 1,
+                    count,
                     index,
                 } => {
-                    map.push(ctx.component_types.get(*index as usize).copied());
+                    map.push(resolve_outer_alias_type(*count, *index, ctx, enclosing_maps));
                 }
-                wasmparser::ComponentAlias::Outer {
-                    kind: WpComponentOuterAliasKind::Type,
-                    ..
-                } => map.push(None),
                 wasmparser::ComponentAlias::InstanceExport {
                     kind: ComponentExternalKind::Type,
                     ..
@@ -1281,6 +1310,7 @@ fn build_instance_local_type_map(
 fn build_component_local_type_map(
     wp_decls: &[wasmparser::ComponentTypeDeclaration<'_>],
     ctx: &ImportContext,
+    enclosing_maps: &[&LocalTypeMap],
 ) -> LocalTypeMap {
     let mut map = Vec::new();
     for d in wp_decls {
@@ -1289,15 +1319,11 @@ fn build_component_local_type_map(
             wasmparser::ComponentTypeDeclaration::Alias(a) => match a {
                 wasmparser::ComponentAlias::Outer {
                     kind: WpComponentOuterAliasKind::Type,
-                    count: 1,
+                    count,
                     index,
                 } => {
-                    map.push(ctx.component_types.get(*index as usize).copied());
+                    map.push(resolve_outer_alias_type(*count, *index, ctx, enclosing_maps));
                 }
-                wasmparser::ComponentAlias::Outer {
-                    kind: WpComponentOuterAliasKind::Type,
-                    ..
-                } => map.push(None),
                 wasmparser::ComponentAlias::InstanceExport {
                     kind: ComponentExternalKind::Type,
                     ..
@@ -1324,6 +1350,7 @@ fn try_decompose_inner_component_type(
     ty: &WpComponentType<'_>,
     _ctx: &ImportContext,
     local_map: &LocalTypeMap,
+    enclosing_maps: &[&LocalTypeMap],
 ) -> Result<Option<Box<crate::ir::InnerComponentType>>> {
     Ok(Some(Box::new(match ty {
         WpComponentType::Resource { rep, dtor } => {
@@ -1385,13 +1412,20 @@ fn try_decompose_inner_component_type(
             }
         }
         WpComponentType::Instance(wp_decls) => {
-            match build_nested_instance_type_from_wp_decls(wp_decls, _ctx) {
+            // Extend the enclosing-scope stack with the current
+            // body's local_map so nested `alias outer C X` decls
+            // walk out through it.
+            let mut new_enclosing = enclosing_maps.to_vec();
+            new_enclosing.push(local_map);
+            match build_nested_instance_type_from_wp_decls(wp_decls, _ctx, &new_enclosing) {
                 Some(it) => crate::ir::InnerComponentType::Instance(Box::new(it)),
                 None => crate::ir::InnerComponentType::RecursiveOpaque,
             }
         }
         WpComponentType::Component(wp_decls) => {
-            match build_nested_component_type_from_wp_decls(wp_decls, _ctx) {
+            let mut new_enclosing = enclosing_maps.to_vec();
+            new_enclosing.push(local_map);
+            match build_nested_component_type_from_wp_decls(wp_decls, _ctx, &new_enclosing) {
                 Some(ct) => crate::ir::InnerComponentType::Component(Box::new(ct)),
                 None => crate::ir::InnerComponentType::RecursiveOpaque,
             }
@@ -1411,8 +1445,9 @@ fn try_decompose_inner_component_type(
 fn build_nested_instance_type_from_wp_decls(
     wp_decls: &[WpInstanceTypeDeclaration<'_>],
     ctx: &ImportContext,
+    enclosing_maps: &[&LocalTypeMap],
 ) -> Option<crate::ir::InstanceType> {
-    let local_map = build_instance_local_type_map(wp_decls, ctx);
+    let local_map = build_instance_local_type_map(wp_decls, ctx, enclosing_maps);
     let mut decls: Vec<InstanceDecl> = Vec::with_capacity(wp_decls.len());
     let mut exports: Vec<InstanceExportDecl> = Vec::new();
     for d in wp_decls.iter() {
@@ -1426,9 +1461,14 @@ fn build_nested_instance_type_from_wp_decls(
             WpInstanceTypeDeclaration::Type(inner_ty) => {
                 let is_resource =
                     matches!(inner_ty, WpComponentType::Resource { .. });
-                let inner = try_decompose_inner_component_type(inner_ty, ctx, &local_map)
-                    .ok()
-                    .flatten();
+                let inner = try_decompose_inner_component_type(
+                    inner_ty,
+                    ctx,
+                    &local_map,
+                    enclosing_maps,
+                )
+                .ok()
+                .flatten();
                 decls.push(InstanceDecl::Type {
                     body_hash: hash_component_type(inner_ty),
                     is_resource,
@@ -1498,9 +1538,10 @@ fn build_nested_instance_type_from_wp_decls(
 fn build_nested_component_type_from_wp_decls(
     wp_decls: &[wasmparser::ComponentTypeDeclaration<'_>],
     ctx: &ImportContext,
+    enclosing_maps: &[&LocalTypeMap],
 ) -> Option<crate::ir::NestedComponentType> {
     use crate::ir::ComponentTypeDecl as CTD;
-    let local_map = build_component_local_type_map(wp_decls, ctx);
+    let local_map = build_component_local_type_map(wp_decls, ctx, enclosing_maps);
     let mut decls: Vec<CTD> = Vec::with_capacity(wp_decls.len());
     let mut exports: Vec<InstanceExportDecl> = Vec::new();
     let mut imports_flat: Vec<crate::ir::NestedComponentImportDecl> = Vec::new();
@@ -1515,8 +1556,13 @@ fn build_nested_component_type_from_wp_decls(
             wasmparser::ComponentTypeDeclaration::Type(inner_ty) => {
                 let is_resource =
                     matches!(inner_ty, WpComponentType::Resource { .. });
-                let inner = try_decompose_inner_component_type(inner_ty, ctx, &local_map)
-                    .ok()
+                let inner = try_decompose_inner_component_type(
+                    inner_ty,
+                    ctx,
+                    &local_map,
+                    enclosing_maps,
+                )
+                .ok()
                     .flatten();
                 decls.push(CTD::Type {
                     body_hash: hash_component_type(inner_ty),

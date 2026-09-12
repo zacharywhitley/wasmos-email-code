@@ -176,6 +176,27 @@ for synthetic IR mutations; see the comment near
 `ir_verify_catches_stale_inner_component_type_ref` in
 `tests/roundtrip.rs`.
 
+**Multi-scope outer aliases landed.**
+`build_instance_local_type_map` /
+`build_component_local_type_map` now take an
+`enclosing_maps: &[&LocalTypeMap]` scope-stack parameter
+(outermost → immediate-enclosing; empty at top level).
+`resolve_outer_alias_type` walks the stack: `count == C`
+picks `enclosing_maps[len - C]` for `C <= depth`, and
+`count == depth + 1` reaches the outer component's
+`ctx.component_types`. `try_decompose_inner_component_type`
+threads the stack through and pushes the current body's
+local_map onto it when recursing into nested Instance /
+Component bodies. Fixed a latent bug: pre-slice, nested
+bodies incorrectly resolved `count == 1` against the
+outermost component's arena regardless of nesting depth,
+producing wrong outer_ids for `Some(...)` slots. Regression
+pin: `nested_instance_inner_resolves_alias_outer_count_2`
+builds a doubly-nested `alias outer 2 0` case and asserts
+the inner `Borrow` resolves to a real outer arena
+ComponentTypeId (plus sibling refs still land as
+`LocalRef`).
+
 **Nested Instance / Component sub-variants landed.**
 `InnerComponentType` gained two more variants:
 `Instance(Box<InstanceType>)` and
@@ -255,8 +276,6 @@ inner ComponentType case, not just the outer wrapper.
 **What's still not built** (updated 2026-09-12 after
 multi-slice landing):
 
-- Multi-scope outer aliases (`count > 1`). Requires a
-  scope stack that tracks each enclosing binary type space.
 - Async-decorated Funcs. Blocked on async ABI representation
   in the IR (also blocks CBE-9 positive elision).
 

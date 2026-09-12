@@ -562,6 +562,135 @@ fn instance_type_decls_populate_nested_instance_inner() {
 }
 
 #[test]
+fn nested_instance_inner_resolves_alias_outer_count_2() {
+    // Multi-scope outer-alias slice: a doubly-nested InstanceType
+    // body carrying `alias outer 2 X` should have its
+    // local-type-map slot resolve to the outer component's arena
+    // ID (scope 2 from the nested body). With the scope stack in
+    // place, inner Func/Defined refs into that slot land as
+    // `Ref(outer_id)` instead of `LocalRef`.
+    use wasm_encoder::{
+        Alias as EncAlias, ComponentOuterAliasKind, ComponentTypeRef as CTR,
+        InstanceType as EncInstanceType, PrimitiveValType as PVT, TypeBounds,
+    };
+    use wasmos_component_opt::ir::{
+        ComponentType, DefinedType, InnerComponentType, InstanceDecl,
+    };
+
+    // Outer component: import a resource so slot 0 in the outer's
+    // type space is a real resource.
+    let mut c = ComponentBuilder::default();
+    let _ = c.import("res", CTR::Type(TypeBounds::SubResource));
+
+    // Outer InstanceType body — enclosing scope (level 1 down
+    // from outer).
+    let mut outer_it = EncInstanceType::new();
+    // Level 2: nested InstanceType body inside the outer's Type
+    // decl. Its `alias outer 2 0` reaches the outer component's
+    // slot 0 (the resource).
+    let mut nested_it = EncInstanceType::new();
+    nested_it.alias(EncAlias::Outer {
+        kind: ComponentOuterAliasKind::Type,
+        count: 2,
+        index: 0,
+    });
+    // A borrow<local 0> where local 0 is the alias-outer-2 slot
+    // — its resolved outer_id points at the outer resource.
+    let dt_encoder = nested_it.ty().defined_type();
+    dt_encoder.borrow(0);
+    // A func with a param typed as slot 1 (the borrow).
+    {
+        let mut fn_enc = nested_it.ty().function();
+        let params: [(&str, ComponentValType); 1] = [(
+            "x",
+            ComponentValType::Type(1),
+        )];
+        fn_enc
+            .params(params)
+            .result(Some(ComponentValType::Primitive(PVT::U32)));
+    }
+    // Outer body declares the nested InstanceType.
+    outer_it.ty().instance(&nested_it);
+    let _ = c.type_instance(None, &outer_it);
+    let bytes = c.finish();
+    validate_binary(&bytes).expect("input validates");
+
+    let ir = parse(&bytes).expect("parse");
+    let outer_it_ir = ir
+        .component_types
+        .iter()
+        .find_map(|(_, ty)| match ty {
+            ComponentType::Instance(it) => Some(it),
+            _ => None,
+        })
+        .expect("outer instance type");
+    let nested_decl = outer_it_ir
+        .decls
+        .iter()
+        .find(|d| matches!(d, InstanceDecl::Type { .. }))
+        .expect("outer body carries a Type decl");
+    let nested_it_ir = match nested_decl {
+        InstanceDecl::Type { inner, .. } => match inner.as_deref() {
+            Some(InnerComponentType::Instance(it)) => it,
+            other => panic!("expected nested Instance inner; got {other:?}"),
+        },
+        _ => unreachable!(),
+    };
+
+    // Locate the borrow and the func inside the nested body.
+    let mut nested_type_decls = nested_it_ir
+        .decls
+        .iter()
+        .filter(|d| matches!(d, InstanceDecl::Type { .. }));
+    let borrow_decl = nested_type_decls.next().expect("nested borrow decl");
+    let func_decl = nested_type_decls.next().expect("nested func decl");
+
+    // The borrow's inner Defined type must carry `Borrow(outer_id)`
+    // where outer_id is a real ComponentTypeId (not LocalRef) —
+    // proving `alias outer 2 0` resolved through the scope stack
+    // to the outer component's type space.
+    match borrow_decl {
+        InstanceDecl::Type { inner, .. } => match inner.as_deref() {
+            Some(InnerComponentType::Defined(dt)) => match dt.as_ref() {
+                DefinedType::Borrow(id) => {
+                    // Verify id is a real outer arena entry.
+                    assert!(
+                        ir.component_types.get(*id).is_some(),
+                        "Borrow target must be a real outer arena entry"
+                    );
+                }
+                other => panic!("expected Borrow; got {other:?}"),
+            },
+            other => panic!("expected structural Defined for borrow; got {other:?}"),
+        },
+        _ => unreachable!(),
+    }
+
+    // The func param references slot 1 (the borrow). Slot 1 is
+    // locally-defined in the nested body, so the func's inner
+    // param lands as LocalRef(1) — unchanged from the single-
+    // scope case. This proves the nested body's local_map is
+    // built correctly.
+    match func_decl {
+        InstanceDecl::Type { inner, .. } => match inner.as_deref() {
+            Some(InnerComponentType::Func(ft)) => match &ft.params[0].ty {
+                wasmos_component_opt::ir::ComponentValType::LocalRef(n) => {
+                    assert_eq!(*n, 1, "func param must LocalRef the borrow slot");
+                }
+                other => panic!("expected LocalRef param; got {other:?}"),
+            },
+            other => panic!("expected structural Func; got {other:?}"),
+        },
+        _ => unreachable!(),
+    }
+
+    // Full roundtrip preserves the nested body via the outer
+    // decl's raw bytes.
+    let re = encode(&ir).expect("encode");
+    validate_binary(&re).expect("re-emitted component must validate");
+}
+
+#[test]
 fn instance_type_decls_capture_raw_bytes() {
     // Groundwork for the deferred body-decomposition item: the
     // reader now stashes each InstanceDecl::{CoreType,Type} decl's
