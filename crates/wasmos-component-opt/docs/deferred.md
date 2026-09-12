@@ -99,23 +99,46 @@ outer alias block dedup". Real-world artifacts that use
 Instance types WITHOUT outer aliases (self-contained
 interfaces) can now participate in dedup.
 
-**Structural inner-type substrate landed 2026-09-12.**
-`InstanceDecl::Type` and `ComponentTypeDecl::Type` gained
-an optional `inner: Option<Box<InnerComponentType>>` field
-(serde-defaults to `None`). The reader populates it via
-`try_decompose_inner_component_type`: `Resource` inner
-variants land structurally (dtor refs live in the outer's
-core-func space, so they're ref-safe); `Func` and
-`Defined` map to `InnerComponentType::RecursiveOpaque`
-because their inner val-type refs are into the enclosing
-body's LOCAL type space (which the reader doesn't yet
-track — routing them through the outer's ctx would
-resolve to the wrong types). The writer keeps using `raw`
-bytes for these decls; `inner` is inspection-only today.
-The remaining substrate to fully enable structural emit
-here is inner-body local-type-space tracking, which needs
-walking each enclosing body's decl stream to build a per-
-body type table.
+**Structural inner-type substrate landed 2026-09-12** in
+three progressive slices:
+
+- Slice 1 (initial): `InstanceDecl::Type` and
+  `ComponentTypeDecl::Type` gained an optional
+  `inner: Option<Box<InnerComponentType>>` field
+  (serde-defaults to `None`). The reader's
+  `try_decompose_inner_component_type` populates
+  `Resource` structurally (dtor refs live in the outer's
+  core-func space, so they're ref-safe). `Func` /
+  `Defined` / `Instance` / `Component` variants land as
+  `RecursiveOpaque`.
+
+- Slice 2 (pure-primitive): `Func` / `Defined` inner
+  variants populate structurally when the inner shape has
+  NO typed refs (only primitives). Predicate helpers
+  `val_type_has_typed_ref`, `func_type_has_typed_refs`,
+  `defined_type_has_typed_refs` gate the safe path;
+  fast-path `translate_primitive_val_type` handles the
+  translation.
+
+- Slice 3 (local-type-map): `Func` / `Defined` with typed
+  refs now populate structurally when EVERY ref resolves
+  through the enclosing body's local-type map to an outer
+  IR ComponentTypeId. `build_instance_local_type_map` and
+  `build_component_local_type_map` walk each body's decl
+  stream and record, per local component-type-space slot,
+  the outer IR ID (for `alias outer 1 <N>`) or `None`
+  (locally-defined types, cross-scope aliases we can't
+  route). New inner translators
+  `translate_inner_val_type` and
+  `translate_inner_defined_type` resolve refs through the
+  map. When any ref hits `None`, the decl falls back to
+  `RecursiveOpaque`.
+
+The writer keeps using `raw` bytes for emission today;
+`inner` is inspection-only substrate. Fully flipping the
+writer to structural inner-decl emission requires
+translating IR ComponentTypeIds BACK into local binary
+indices at emit time — a separate slice.
 
 **What still blocks type-dedup / cross-nested promotion.**
 Even with structural per-decl emission the writer can't

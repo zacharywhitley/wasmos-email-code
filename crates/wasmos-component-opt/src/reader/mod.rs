@@ -355,6 +355,8 @@ fn translate_root_payload(
                     WpComponentType::Instance(wp_decls) => {
                         let body_slice = &bytes[offset..end];
                         let decl_ranges = compute_instance_decl_ranges(body_slice);
+                        let local_type_map =
+                            build_instance_local_type_map(wp_decls, ctx);
                         let mut decls: Vec<InstanceDecl> = Vec::with_capacity(wp_decls.len());
                         let mut exports: Vec<InstanceExportDecl> = Vec::new();
                         for (i, d) in wp_decls.iter().enumerate() {
@@ -375,7 +377,9 @@ fn translate_root_payload(
                                     let is_resource =
                                         matches!(inner_ty, WpComponentType::Resource { .. });
                                     let inner = try_decompose_inner_component_type(
-                                        inner_ty, ctx,
+                                        inner_ty,
+                                        ctx,
+                                        &local_type_map,
                                     )?;
                                     decls.push(InstanceDecl::Type {
                                         body_hash: hash_component_type(inner_ty),
@@ -473,6 +477,8 @@ fn translate_root_payload(
                     WpComponentType::Component(decls) => {
                         let body_slice = &bytes[offset..end];
                         let decl_ranges = compute_component_decl_ranges(body_slice);
+                        let local_type_map =
+                            build_component_local_type_map(decls, ctx);
                         let mut imports_flat = Vec::new();
                         let mut exports_flat = Vec::new();
                         let mut ir_decls: Vec<crate::ir::ComponentTypeDecl> =
@@ -497,7 +503,9 @@ fn translate_root_payload(
                                         WpComponentType::Resource { .. }
                                     );
                                     let inner = try_decompose_inner_component_type(
-                                        inner_ty, ctx,
+                                        inner_ty,
+                                        ctx,
+                                        &local_type_map,
                                     )?;
                                     ir_decls.push(crate::ir::ComponentTypeDecl::Type {
                                         body_hash: hash_component_type(inner_ty),
@@ -1225,9 +1233,97 @@ fn component_decl_has_outer_alias(d: &wasmparser::ComponentTypeDeclaration<'_>) 
 /// enclosing body's local index space, which the reader
 /// doesn't yet track. When that substrate lands, the writer
 /// can flip to structural emit here too.
+/// Local component-type-space table for an enclosing type body.
+/// Each entry represents one slot in the body's local type
+/// space; `Some(outer_id)` means the slot resolves to an outer
+/// IR ComponentTypeId (via `alias outer 1`), `None` means the
+/// slot is locally-defined or resolves through a chain the
+/// reader can't trace back to an outer ID.
+type LocalTypeMap = Vec<Option<ComponentTypeId>>;
+
+fn build_instance_local_type_map(
+    wp_decls: &[WpInstanceTypeDeclaration<'_>],
+    ctx: &ImportContext,
+) -> LocalTypeMap {
+    let mut map = Vec::new();
+    for d in wp_decls {
+        match d {
+            WpInstanceTypeDeclaration::Type(_) => map.push(None),
+            WpInstanceTypeDeclaration::Alias(a) => match a {
+                wasmparser::ComponentAlias::Outer {
+                    kind: WpComponentOuterAliasKind::Type,
+                    count: 1,
+                    index,
+                } => {
+                    map.push(ctx.component_types.get(*index as usize).copied());
+                }
+                wasmparser::ComponentAlias::Outer {
+                    kind: WpComponentOuterAliasKind::Type,
+                    ..
+                } => map.push(None),
+                wasmparser::ComponentAlias::InstanceExport {
+                    kind: ComponentExternalKind::Type,
+                    ..
+                } => map.push(None),
+                _ => {}
+            },
+            WpInstanceTypeDeclaration::Export { ty, .. } => {
+                if matches!(ty, WpComponentTypeRef::Type(_)) {
+                    map.push(None);
+                }
+            }
+            _ => {}
+        }
+    }
+    map
+}
+
+fn build_component_local_type_map(
+    wp_decls: &[wasmparser::ComponentTypeDeclaration<'_>],
+    ctx: &ImportContext,
+) -> LocalTypeMap {
+    let mut map = Vec::new();
+    for d in wp_decls {
+        match d {
+            wasmparser::ComponentTypeDeclaration::Type(_) => map.push(None),
+            wasmparser::ComponentTypeDeclaration::Alias(a) => match a {
+                wasmparser::ComponentAlias::Outer {
+                    kind: WpComponentOuterAliasKind::Type,
+                    count: 1,
+                    index,
+                } => {
+                    map.push(ctx.component_types.get(*index as usize).copied());
+                }
+                wasmparser::ComponentAlias::Outer {
+                    kind: WpComponentOuterAliasKind::Type,
+                    ..
+                } => map.push(None),
+                wasmparser::ComponentAlias::InstanceExport {
+                    kind: ComponentExternalKind::Type,
+                    ..
+                } => map.push(None),
+                _ => {}
+            },
+            wasmparser::ComponentTypeDeclaration::Import(imp) => {
+                if matches!(imp.ty, WpComponentTypeRef::Type(_)) {
+                    map.push(None);
+                }
+            }
+            wasmparser::ComponentTypeDeclaration::Export { ty, .. } => {
+                if matches!(ty, WpComponentTypeRef::Type(_)) {
+                    map.push(None);
+                }
+            }
+            _ => {}
+        }
+    }
+    map
+}
+
 fn try_decompose_inner_component_type(
     ty: &WpComponentType<'_>,
-    ctx: &ImportContext,
+    _ctx: &ImportContext,
+    local_map: &LocalTypeMap,
 ) -> Result<Option<Box<crate::ir::InnerComponentType>>> {
     Ok(Some(Box::new(match ty {
         WpComponentType::Resource { rep, dtor } => {
@@ -1241,44 +1337,51 @@ fn try_decompose_inner_component_type(
             })
         }
         WpComponentType::Func(ft) => {
-            // Only decompose structurally when every param /
-            // result is a primitive — no typed refs into the
-            // enclosing body's LOCAL type space, which the
-            // reader doesn't yet track. Async-decorated funcs
-            // stay opaque too (the flag participates in
-            // canonical-ABI semantics that the inner IR doesn't
-            // model yet).
-            if ft.async_ || func_type_has_typed_refs(ft) {
+            if ft.async_ {
                 crate::ir::InnerComponentType::RecursiveOpaque
             } else {
-                let params: Vec<ComponentFuncParam> = ft
-                    .params
-                    .iter()
-                    .map(|(name, wp_ty)| ComponentFuncParam {
-                        name: (*name).to_string(),
-                        ty: translate_primitive_val_type(wp_ty),
+                // Try to translate params/result. Each typed ref
+                // must resolve through `local_map`; if any ref
+                // hits a `None` slot (locally-defined type we
+                // can't route back to the outer arena), fall
+                // back to opaque.
+                let mut ok = true;
+                let mut params = Vec::with_capacity(ft.params.len());
+                for (name, wp_ty) in ft.params.iter() {
+                    match translate_inner_val_type(wp_ty, local_map) {
+                        Some(t) => params.push(ComponentFuncParam {
+                            name: (*name).to_string(),
+                            ty: t,
+                        }),
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                let mut result = None;
+                if ok {
+                    if let Some(r) = ft.result.as_ref() {
+                        match translate_inner_val_type(r, local_map) {
+                            Some(t) => result = Some(t),
+                            None => ok = false,
+                        }
+                    }
+                }
+                if ok {
+                    crate::ir::InnerComponentType::Func(ComponentFuncType {
+                        params,
+                        result,
                     })
-                    .collect();
-                let result = ft.result.as_ref().map(translate_primitive_val_type);
-                crate::ir::InnerComponentType::Func(ComponentFuncType {
-                    params,
-                    result,
-                })
+                } else {
+                    crate::ir::InnerComponentType::RecursiveOpaque
+                }
             }
         }
         WpComponentType::Defined(d) => {
-            // Same rule: only decompose when the inner defined
-            // type is pure-primitive (no `Type(idx)` refs, no
-            // Own/Borrow which reference outer-scope resources
-            // in ways we'd resolve wrong without inner-ctx).
-            if defined_type_has_typed_refs(d) {
-                crate::ir::InnerComponentType::RecursiveOpaque
-            } else {
-                // Safe: no typed refs, so `translate_defined_type`
-                // never consults `ctx.component_types` — only the
-                // pure-primitive arms run.
-                let dt = translate_defined_type(d, ctx)?;
-                crate::ir::InnerComponentType::Defined(Box::new(dt))
+            match translate_inner_defined_type(d, local_map) {
+                Some(dt) => crate::ir::InnerComponentType::Defined(Box::new(dt)),
+                None => crate::ir::InnerComponentType::RecursiveOpaque,
             }
         }
         WpComponentType::Instance(_) | WpComponentType::Component(_) => {
@@ -1291,6 +1394,7 @@ fn val_type_has_typed_ref(t: &WpComponentValType) -> bool {
     matches!(t, WpComponentValType::Type(_))
 }
 
+#[allow(dead_code)]
 fn func_type_has_typed_refs(ft: &wasmparser::ComponentFuncType<'_>) -> bool {
     ft.params.iter().any(|(_, t)| val_type_has_typed_ref(t))
         || ft
@@ -1300,6 +1404,7 @@ fn func_type_has_typed_refs(ft: &wasmparser::ComponentFuncType<'_>) -> bool {
             .unwrap_or(false)
 }
 
+#[allow(dead_code)]
 fn defined_type_has_typed_refs(d: &WpComponentDefinedType<'_>) -> bool {
     use wasmparser::ComponentDefinedType as W;
     match d {
@@ -1334,6 +1439,7 @@ fn defined_type_has_typed_refs(d: &WpComponentDefinedType<'_>) -> bool {
 /// primitive. Panics if the caller violates the assumption —
 /// it's only ever called from paths guarded by
 /// `val_type_has_typed_ref == false`.
+#[allow(dead_code)]
 fn translate_primitive_val_type(t: &WpComponentValType) -> ComponentValType {
     match t {
         WpComponentValType::Primitive(p) => {
@@ -1344,6 +1450,113 @@ fn translate_primitive_val_type(t: &WpComponentValType) -> ComponentValType {
              callers must gate with val_type_has_typed_ref first",
         ),
     }
+}
+
+/// Inner-scope val-type translator. Resolves typed refs through
+/// the enclosing body's local-type map. Returns `None` when a
+/// ref hits a locally-defined type slot (no outer IR ID) so the
+/// caller can fall back to opaque round-trip.
+fn translate_inner_val_type(
+    t: &WpComponentValType,
+    local_map: &LocalTypeMap,
+) -> Option<ComponentValType> {
+    match t {
+        WpComponentValType::Primitive(p) => {
+            Some(ComponentValType::Primitive(translate_primitive(*p)))
+        }
+        WpComponentValType::Type(idx) => local_map
+            .get(*idx as usize)
+            .copied()
+            .flatten()
+            .map(ComponentValType::Ref),
+    }
+}
+
+/// Inner-scope defined-type translator, mirroring
+/// `translate_defined_type` but routing typed refs through
+/// `local_map`. Returns `None` when any inner ref hits a
+/// locally-defined slot.
+fn translate_inner_defined_type(
+    d: &WpComponentDefinedType<'_>,
+    local_map: &LocalTypeMap,
+) -> Option<DefinedType> {
+    use wasmparser::ComponentDefinedType as W;
+    Some(match d {
+        W::Primitive(p) => DefinedType::Primitive(translate_primitive(*p)),
+        W::Record(fields) => {
+            let mut rf = Vec::with_capacity(fields.len());
+            for (name, t) in fields.iter() {
+                rf.push(RecordField {
+                    name: (*name).to_string(),
+                    ty: translate_inner_val_type(t, local_map)?,
+                });
+            }
+            DefinedType::Record(rf)
+        }
+        W::Variant(cases) => {
+            let mut vc = Vec::with_capacity(cases.len());
+            for c in cases.iter() {
+                let ty = match c.ty.as_ref() {
+                    None => None,
+                    Some(t) => Some(translate_inner_val_type(t, local_map)?),
+                };
+                vc.push(VariantCase {
+                    name: c.name.to_string(),
+                    ty,
+                });
+            }
+            DefinedType::Variant(vc)
+        }
+        W::List(t) => DefinedType::List(translate_inner_val_type(t, local_map)?),
+        W::Map(k, v) => DefinedType::Map(
+            translate_inner_val_type(k, local_map)?,
+            translate_inner_val_type(v, local_map)?,
+        ),
+        W::FixedLengthList(t, n) => DefinedType::FixedLengthList(
+            translate_inner_val_type(t, local_map)?,
+            *n,
+        ),
+        W::Tuple(ts) => {
+            let mut out = Vec::with_capacity(ts.len());
+            for t in ts.iter() {
+                out.push(translate_inner_val_type(t, local_map)?);
+            }
+            DefinedType::Tuple(out)
+        }
+        W::Flags(names) => {
+            DefinedType::Flags(names.iter().map(|n| (*n).to_string()).collect())
+        }
+        W::Enum(cases) => {
+            DefinedType::Enum(cases.iter().map(|n| (*n).to_string()).collect())
+        }
+        W::Option(t) => DefinedType::Option(translate_inner_val_type(t, local_map)?),
+        W::Result { ok, err } => DefinedType::Result {
+            ok: match ok {
+                Some(t) => Some(translate_inner_val_type(t, local_map)?),
+                None => None,
+            },
+            err: match err {
+                Some(t) => Some(translate_inner_val_type(t, local_map)?),
+                None => None,
+            },
+        },
+        W::Own(idx) => {
+            let id = local_map.get(*idx as usize).copied().flatten()?;
+            DefinedType::Own(id)
+        }
+        W::Borrow(idx) => {
+            let id = local_map.get(*idx as usize).copied().flatten()?;
+            DefinedType::Borrow(id)
+        }
+        W::Stream(t) => DefinedType::Stream(match t {
+            Some(t) => Some(translate_inner_val_type(t, local_map)?),
+            None => None,
+        }),
+        W::Future(t) => DefinedType::Future(match t {
+            Some(t) => Some(translate_inner_val_type(t, local_map)?),
+            None => None,
+        }),
+    })
 }
 
 /// Recursively walk a `ComponentType` and report whether ANY
