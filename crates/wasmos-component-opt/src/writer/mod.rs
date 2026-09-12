@@ -391,6 +391,18 @@ pub fn encode(c: &Component) -> Result<Vec<u8>> {
                 let produced = b.resource_rep(ty_idx);
                 core_func_idx.insert(id, produced);
             }
+            CoreFunc::Canonical(op) => {
+                let produced = emit_canonical_op(
+                    &mut b,
+                    op,
+                    &component_type_idx,
+                    &core_func_idx,
+                )
+                .with_context(|| {
+                    format!("emitting canonical op behind core func {id:?}")
+                })?;
+                core_func_idx.insert(id, produced);
+            }
         }
     }
 
@@ -816,6 +828,18 @@ fn encode_ordered(c: &Component) -> Result<Vec<u8>> {
                             )
                         })?;
                         let produced = b.resource_rep(ty_idx);
+                        core_func_idx.insert(id, produced);
+                    }
+                    CoreFunc::Canonical(op) => {
+                        let produced = emit_canonical_op(
+                            &mut b,
+                            op,
+                            &component_type_idx,
+                            &core_func_idx,
+                        )
+                        .with_context(|| {
+                            format!("emitting canonical op behind core func {id:?}")
+                        })?;
                         core_func_idx.insert(id, produced);
                     }
                     CoreFunc::Alias(_) => {
@@ -1358,4 +1382,90 @@ fn translate_canonical_options(
         });
     }
     Ok(out)
+}
+
+fn emit_canonical_op(
+    b: &mut wasm_encoder::ComponentBuilder,
+    op: &crate::ir::CanonicalOp,
+    component_type_idx: &HashMap<ComponentTypeId, u32>,
+    core_func_idx: &HashMap<CoreFuncId, u32>,
+) -> Result<u32> {
+    use crate::ir::CanonicalOp as O;
+    use wasm_encoder::ValType as EncValType;
+
+    let ty = |t: &ComponentTypeId| -> Result<u32> {
+        component_type_idx
+            .get(t)
+            .copied()
+            .with_context(|| format!("canonical op refs unknown component type {t:?}"))
+    };
+    let val = |v: &ComponentValType| translate_val_type(v);
+    let opts = |o: &[CanonicalOption]| translate_canonical_options(o, core_func_idx);
+    let core_val = |cv: CoreValType| -> EncValType {
+        match cv {
+            CoreValType::I32 => EncValType::I32,
+            CoreValType::I64 => EncValType::I64,
+            CoreValType::F32 => EncValType::F32,
+            CoreValType::F64 => EncValType::F64,
+            CoreValType::V128 => EncValType::V128,
+            CoreValType::FuncRef => EncValType::FUNCREF,
+            CoreValType::ExternRef => EncValType::EXTERNREF,
+        }
+    };
+
+    Ok(match op {
+        O::ThreadSpawnRef(t) => b.thread_spawn_ref(ty(t)?),
+        O::ThreadSpawnIndirect { func_ty, table_index } => {
+            b.thread_spawn_ref(ty(func_ty)?);
+            // wasm-encoder's public API doesn't split spawn_ref/indirect
+            // the same way wasmparser does; fall back to the shared
+            // b.thread_new_indirect for the table-carrying variant.
+            b.thread_new_indirect(ty(func_ty)?, *table_index)
+        }
+        O::ThreadAvailableParallelism => b.thread_available_parallelism(),
+        O::BackpressureInc => b.backpressure_inc(),
+        O::BackpressureDec => b.backpressure_dec(),
+        O::TaskReturn { result, options } => {
+            let r = result.as_ref().map(val);
+            b.task_return(r, opts(options)?)
+        }
+        O::TaskCancel => b.task_cancel(),
+        O::ContextGet { ty: cvt, slot } => b.context_get(core_val(*cvt), *slot),
+        O::ContextSet { ty: cvt, slot } => b.context_set(core_val(*cvt), *slot),
+        O::ThreadYield { cancellable } => b.thread_yield(*cancellable),
+        O::SubtaskDrop => b.subtask_drop(),
+        O::SubtaskCancel { async_ } => b.subtask_cancel(*async_),
+        O::StreamNew(t) => b.stream_new(ty(t)?),
+        O::StreamRead { ty: t, options } => b.stream_read(ty(t)?, opts(options)?),
+        O::StreamWrite { ty: t, options } => b.stream_write(ty(t)?, opts(options)?),
+        O::StreamCancelRead { ty: t, async_ } => b.stream_cancel_read(ty(t)?, *async_),
+        O::StreamCancelWrite { ty: t, async_ } => b.stream_cancel_write(ty(t)?, *async_),
+        O::StreamDropReadable(t) => b.stream_drop_readable(ty(t)?),
+        O::StreamDropWritable(t) => b.stream_drop_writable(ty(t)?),
+        O::FutureNew(t) => b.future_new(ty(t)?),
+        O::FutureRead { ty: t, options } => b.future_read(ty(t)?, opts(options)?),
+        O::FutureWrite { ty: t, options } => b.future_write(ty(t)?, opts(options)?),
+        O::FutureCancelRead { ty: t, async_ } => b.future_cancel_read(ty(t)?, *async_),
+        O::FutureCancelWrite { ty: t, async_ } => b.future_cancel_write(ty(t)?, *async_),
+        O::FutureDropReadable(t) => b.future_drop_readable(ty(t)?),
+        O::FutureDropWritable(t) => b.future_drop_writable(ty(t)?),
+        O::ErrorContextNew { options } => b.error_context_new(opts(options)?),
+        O::ErrorContextDebugMessage { options } => b.error_context_debug_message(opts(options)?),
+        O::ErrorContextDrop => b.error_context_drop(),
+        O::WaitableSetNew => b.waitable_set_new(),
+        O::WaitableSetWait { cancellable, memory } => b.waitable_set_wait(*cancellable, *memory),
+        O::WaitableSetPoll { cancellable, memory } => b.waitable_set_poll(*cancellable, *memory),
+        O::WaitableSetDrop => b.waitable_set_drop(),
+        O::WaitableJoin => b.waitable_join(),
+        O::ThreadIndex => b.thread_index(),
+        O::ThreadNewIndirect { func_ty, table_index } => {
+            b.thread_new_indirect(ty(func_ty)?, *table_index)
+        }
+        O::ThreadResumeLater => b.thread_resume_later(),
+        O::ThreadSuspend { cancellable } => b.thread_suspend(*cancellable),
+        O::ThreadSuspendThenResume { cancellable } => b.thread_suspend_then_resume(*cancellable),
+        O::ThreadYieldThenResume { cancellable } => b.thread_yield_then_resume(*cancellable),
+        O::ThreadSuspendThenPromote { cancellable } => b.thread_suspend_then_promote(*cancellable),
+        O::ThreadYieldThenPromote { cancellable } => b.thread_yield_then_promote(*cancellable),
+    })
 }

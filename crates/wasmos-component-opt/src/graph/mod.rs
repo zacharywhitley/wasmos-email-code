@@ -298,6 +298,10 @@ fn walk_core_func_tree(
             id: id.index(),
             resource_op: "rep".to_string(),
         },
+        Some(CoreFunc::Canonical(_)) => Node::CoreFuncResource {
+            id: id.index(),
+            resource_op: "canonical".to_string(),
+        },
         None => return,
     };
     let mut label = node.label();
@@ -324,6 +328,10 @@ fn walk_core_func_tree(
                 line(&cprefix, true),
                 ty.index()
             );
+        }
+        CoreFunc::Canonical(_) => {
+            // Canonical intrinsics carry a variety of refs;
+            // the graph layer summarises them as one node.
         }
     }
 }
@@ -546,6 +554,10 @@ pub fn render_dot(c: &Component) -> String {
                 id: id.index(),
                 resource_op: "rep".to_string(),
             },
+            CoreFunc::Canonical(_) => Node::CoreFuncResource {
+                id: id.index(),
+                resource_op: "canonical".to_string(),
+            },
         };
         let _ = writeln!(
             out,
@@ -658,6 +670,10 @@ pub fn render_dot(c: &Component) -> String {
                     id.index(),
                     ty.index()
                 );
+            }
+            CoreFunc::Canonical(_) => {
+                // Canonical intrinsics carry heterogeneous refs;
+                // no single graph edge captures them.
             }
         }
     }
@@ -819,6 +835,12 @@ fn collect_chain_core(chain: &mut Vec<Node>, c: &Component, id: CoreFuncId) {
                     resource_op,
                 });
                 chain.push(Node::ComponentType { id: ty.index() });
+            }
+            CoreFunc::Canonical(_) => {
+                chain.push(Node::CoreFuncResource {
+                    id: id.index(),
+                    resource_op: "canonical".to_string(),
+                });
             }
         }
     }

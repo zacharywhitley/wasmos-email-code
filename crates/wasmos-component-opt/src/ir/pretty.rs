@@ -119,6 +119,7 @@ pub fn render(c: &Component) -> String {
                 CoreFunc::ResourceNew(ty) => format!("resource.new ct{}", ty.index()),
                 CoreFunc::ResourceDrop(ty) => format!("resource.drop ct{}", ty.index()),
                 CoreFunc::ResourceRep(ty) => format!("resource.rep ct{}", ty.index()),
+                CoreFunc::Canonical(op) => format!("canonical {op:?}"),
             };
             let _ = writeln!(out, "core-func corefn{} = {s}", id.index());
         }

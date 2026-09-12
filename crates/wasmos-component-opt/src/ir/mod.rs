@@ -742,14 +742,134 @@ pub enum CoreFunc {
     /// Core function produced by lowering a component function.
     Lower(CanonicalLower),
     /// Core function that constructs a new owned handle to a resource.
-    /// Emitted via `ComponentBuilder::resource_new`.
     ResourceNew(ComponentTypeId),
     /// Core function that drops a resource handle.
-    /// Emitted via `ComponentBuilder::resource_drop`.
     ResourceDrop(ComponentTypeId),
     /// Core function that returns the underlying i32 rep of a
-    /// resource handle. Emitted via `ComponentBuilder::resource_rep`.
+    /// resource handle.
     ResourceRep(ComponentTypeId),
+    /// One of the many "intrinsic" canonical operations —
+    /// stream/future/task/thread/waitable/subtask/context/
+    /// error-context/backpressure. Each variant maps one-to-one
+    /// with a wasmparser `CanonicalFunction` case and a
+    /// wasm-encoder `ComponentBuilder` method.
+    Canonical(CanonicalOp),
+}
+
+/// The full menu of canonical intrinsic operations, mirroring
+/// wasmparser's `CanonicalFunction` and wasm-encoder's
+/// `ComponentBuilder` methods 1:1. Type indices are captured as
+/// `ComponentTypeId` so DCE can walk reachability; canonical
+/// options carry the same `CanonicalOption` sum used by Lift/
+/// Lower. Core val-types on `ContextGet`/`ContextSet` are
+/// `CoreValType` (currently I32 or I64 per the CM spec).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CanonicalOp {
+    ThreadSpawnRef(ComponentTypeId),
+    ThreadSpawnIndirect {
+        func_ty: ComponentTypeId,
+        table_index: u32,
+    },
+    ThreadAvailableParallelism,
+    BackpressureInc,
+    BackpressureDec,
+    TaskReturn {
+        result: Option<ComponentValType>,
+        options: Vec<CanonicalOption>,
+    },
+    TaskCancel,
+    ContextGet {
+        ty: CoreValType,
+        slot: u32,
+    },
+    ContextSet {
+        ty: CoreValType,
+        slot: u32,
+    },
+    ThreadYield {
+        cancellable: bool,
+    },
+    SubtaskDrop,
+    SubtaskCancel {
+        async_: bool,
+    },
+    StreamNew(ComponentTypeId),
+    StreamRead {
+        ty: ComponentTypeId,
+        options: Vec<CanonicalOption>,
+    },
+    StreamWrite {
+        ty: ComponentTypeId,
+        options: Vec<CanonicalOption>,
+    },
+    StreamCancelRead {
+        ty: ComponentTypeId,
+        async_: bool,
+    },
+    StreamCancelWrite {
+        ty: ComponentTypeId,
+        async_: bool,
+    },
+    StreamDropReadable(ComponentTypeId),
+    StreamDropWritable(ComponentTypeId),
+    FutureNew(ComponentTypeId),
+    FutureRead {
+        ty: ComponentTypeId,
+        options: Vec<CanonicalOption>,
+    },
+    FutureWrite {
+        ty: ComponentTypeId,
+        options: Vec<CanonicalOption>,
+    },
+    FutureCancelRead {
+        ty: ComponentTypeId,
+        async_: bool,
+    },
+    FutureCancelWrite {
+        ty: ComponentTypeId,
+        async_: bool,
+    },
+    FutureDropReadable(ComponentTypeId),
+    FutureDropWritable(ComponentTypeId),
+    ErrorContextNew {
+        options: Vec<CanonicalOption>,
+    },
+    ErrorContextDebugMessage {
+        options: Vec<CanonicalOption>,
+    },
+    ErrorContextDrop,
+    WaitableSetNew,
+    WaitableSetWait {
+        cancellable: bool,
+        memory: u32,
+    },
+    WaitableSetPoll {
+        cancellable: bool,
+        memory: u32,
+    },
+    WaitableSetDrop,
+    WaitableJoin,
+    ThreadIndex,
+    ThreadNewIndirect {
+        func_ty: ComponentTypeId,
+        table_index: u32,
+    },
+    ThreadResumeLater,
+    ThreadSuspend {
+        cancellable: bool,
+    },
+    ThreadSuspendThenResume {
+        cancellable: bool,
+    },
+    ThreadYieldThenResume {
+        cancellable: bool,
+    },
+    ThreadSuspendThenPromote {
+        cancellable: bool,
+    },
+    ThreadYieldThenPromote {
+        cancellable: bool,
+    },
 }
 
 // ============================================================================

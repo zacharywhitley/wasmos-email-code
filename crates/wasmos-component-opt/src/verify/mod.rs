@@ -118,6 +118,11 @@ pub fn verify_ir(c: &Component) -> Result<()> {
                     );
                 }
             }
+            CoreFunc::Canonical(op) => {
+                verify_canonical_op(c, op, id).with_context(|| {
+                    format!("verifying canonical op behind core func {id:?}")
+                })?;
+            }
         }
     }
 
@@ -404,6 +409,88 @@ fn verify_canonical_options(c: &Component, options: &[CanonicalOption]) -> Resul
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn verify_canonical_op(
+    c: &Component,
+    op: &crate::ir::CanonicalOp,
+    id: crate::ir::CoreFuncId,
+) -> Result<()> {
+    use crate::ir::CanonicalOp as O;
+    let check_ty = |ty: &crate::ir::ComponentTypeId, label: &str| -> Result<()> {
+        if c.component_types.get(*ty).is_none() {
+            bail!("core func {id:?} canonical op {label} references unknown component type {ty:?}");
+        }
+        Ok(())
+    };
+    let check_val = |v: &crate::ir::ComponentValType, label: &str| -> Result<()> {
+        verify_component_val_type_ref(
+            c,
+            v,
+            crate::ir::ComponentTypeId(u32::MAX), // dummy for diag
+        )
+        .with_context(|| format!("canonical op {label} value type"))
+    };
+    let check_options = |opts: &[CanonicalOption], label: &str| -> Result<()> {
+        verify_canonical_options(c, opts)
+            .with_context(|| format!("canonical op {label} options"))
+    };
+    match op {
+        O::ThreadSpawnRef(ty) => check_ty(ty, "thread.spawn_ref")?,
+        O::ThreadSpawnIndirect { func_ty, .. } => check_ty(func_ty, "thread.spawn_indirect")?,
+        O::TaskReturn { result, options } => {
+            if let Some(v) = result {
+                check_val(v, "task.return")?;
+            }
+            check_options(options, "task.return")?;
+        }
+        O::StreamNew(ty)
+        | O::StreamDropReadable(ty)
+        | O::StreamDropWritable(ty)
+        | O::FutureNew(ty)
+        | O::FutureDropReadable(ty)
+        | O::FutureDropWritable(ty) => check_ty(ty, "stream/future op")?,
+        O::StreamRead { ty, options }
+        | O::StreamWrite { ty, options }
+        | O::FutureRead { ty, options }
+        | O::FutureWrite { ty, options } => {
+            check_ty(ty, "stream/future read/write")?;
+            check_options(options, "stream/future read/write")?;
+        }
+        O::StreamCancelRead { ty, .. }
+        | O::StreamCancelWrite { ty, .. }
+        | O::FutureCancelRead { ty, .. }
+        | O::FutureCancelWrite { ty, .. } => check_ty(ty, "stream/future cancel")?,
+        O::ErrorContextNew { options }
+        | O::ErrorContextDebugMessage { options } => {
+            check_options(options, "error-context canonical")?;
+        }
+        O::ThreadNewIndirect { func_ty, .. } => check_ty(func_ty, "thread.new_indirect")?,
+        // No refs to check:
+        O::ThreadAvailableParallelism
+        | O::BackpressureInc
+        | O::BackpressureDec
+        | O::TaskCancel
+        | O::ContextGet { .. }
+        | O::ContextSet { .. }
+        | O::ThreadYield { .. }
+        | O::SubtaskDrop
+        | O::SubtaskCancel { .. }
+        | O::ErrorContextDrop
+        | O::WaitableSetNew
+        | O::WaitableSetWait { .. }
+        | O::WaitableSetPoll { .. }
+        | O::WaitableSetDrop
+        | O::WaitableJoin
+        | O::ThreadIndex
+        | O::ThreadResumeLater
+        | O::ThreadSuspend { .. }
+        | O::ThreadSuspendThenResume { .. }
+        | O::ThreadYieldThenResume { .. }
+        | O::ThreadSuspendThenPromote { .. }
+        | O::ThreadYieldThenPromote { .. } => {}
     }
     Ok(())
 }

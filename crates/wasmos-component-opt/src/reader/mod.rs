@@ -23,7 +23,7 @@ use wasmparser::{
 };
 
 use crate::ir::{
-    Alias, AliasId, CanonicalLift, CanonicalLower, CanonicalOption, Component,
+    Alias, AliasId, CanonicalLift, CanonicalLower, CanonicalOp, CanonicalOption, Component,
     ComponentExportTarget, ComponentExternKind, ComponentFunc, ComponentFuncId, ComponentFuncParam,
     ComponentFuncType, ComponentType, ComponentTypeId, ComponentTypeRef, ComponentValType,
     CoreExportItem, CoreExternKind, CoreFunc, CoreFuncId, CoreInstance, CoreInstanceId,
@@ -539,15 +539,14 @@ fn translate_root_payload(
                         ctx.core_funcs.push(id);
                         c.section_order.push(SectionItem::CanonicalLower(id));
                     }
-                    // Stream / Future / Task / Thread / Waitable /
-                    // Subtask / ContextGet-Set / ErrorContext /
-                    // Barrier canonicals: still bail — those need
-                    // separate structural modeling (each variant
-                    // carries different index/kind combinations).
-                    // The recursion falls through gracefully.
-                    other => bail!(
-                        "canonical function {other:?} is not yet supported by the reader"
-                    ),
+                    // Everything else — every intrinsic canonical
+                    // op — maps 1:1 to a CanonicalOp variant.
+                    other => {
+                        let op = translate_canonical_op(other, ctx)?;
+                        let id = c.core_funcs.push(CoreFunc::Canonical(op));
+                        ctx.core_funcs.push(id);
+                        c.section_order.push(SectionItem::CanonicalLower(id));
+                    }
                 }
             }
         }
@@ -1032,5 +1031,157 @@ fn translate_core_val_type(v: WpValType) -> Result<CoreValType> {
                 );
             }
         }
+    })
+}
+
+/// Translate every wasmparser `CanonicalFunction` variant we
+/// don't already handle explicitly (Lift, Lower, Resource*)
+/// into an IR `CanonicalOp`. Bails when a type index or option
+/// can't be resolved through `ctx`.
+fn translate_canonical_op(
+    cf: &wasmparser::CanonicalFunction,
+    ctx: &ImportContext,
+) -> Result<CanonicalOp> {
+    use wasmparser::CanonicalFunction as W;
+
+    let resolve_ty = |idx: u32, label: &str| -> Result<ComponentTypeId> {
+        ctx.component_types
+            .get(idx as usize)
+            .copied()
+            .with_context(|| format!("{label} references unknown component type {idx}"))
+    };
+
+    let map_val_ty = |v: &wasmparser::ComponentValType| -> Result<ComponentValType> {
+        translate_component_val_type_ctx(v, ctx)
+    };
+
+    let map_core_ty = |v: wasmparser::ValType| -> Result<CoreValType> {
+        translate_core_val_type(v)
+    };
+
+    Ok(match cf {
+        W::Lift { .. } | W::Lower { .. } | W::ResourceNew { .. } | W::ResourceDrop { .. }
+        | W::ResourceRep { .. } => {
+            bail!("translate_canonical_op called on a variant handled elsewhere: {cf:?}")
+        }
+        W::ThreadSpawnRef { func_ty_index } => {
+            CanonicalOp::ThreadSpawnRef(resolve_ty(*func_ty_index, "thread.spawn_ref func-ty")?)
+        }
+        W::ThreadSpawnIndirect {
+            func_ty_index,
+            table_index,
+        } => CanonicalOp::ThreadSpawnIndirect {
+            func_ty: resolve_ty(*func_ty_index, "thread.spawn_indirect func-ty")?,
+            table_index: *table_index,
+        },
+        W::ThreadAvailableParallelism => CanonicalOp::ThreadAvailableParallelism,
+        W::BackpressureInc => CanonicalOp::BackpressureInc,
+        W::BackpressureDec => CanonicalOp::BackpressureDec,
+        W::TaskReturn { result, options } => CanonicalOp::TaskReturn {
+            result: result.as_ref().map(map_val_ty).transpose()?,
+            options: translate_canonical_options(options, ctx)?,
+        },
+        W::TaskCancel => CanonicalOp::TaskCancel,
+        W::ContextGet { ty, slot } => CanonicalOp::ContextGet {
+            ty: map_core_ty(*ty)?,
+            slot: *slot,
+        },
+        W::ContextSet { ty, slot } => CanonicalOp::ContextSet {
+            ty: map_core_ty(*ty)?,
+            slot: *slot,
+        },
+        W::ThreadYield { cancellable } => CanonicalOp::ThreadYield {
+            cancellable: *cancellable,
+        },
+        W::SubtaskDrop => CanonicalOp::SubtaskDrop,
+        W::SubtaskCancel { async_ } => CanonicalOp::SubtaskCancel { async_: *async_ },
+        W::StreamNew { ty } => CanonicalOp::StreamNew(resolve_ty(*ty, "stream.new ty")?),
+        W::StreamRead { ty, options } => CanonicalOp::StreamRead {
+            ty: resolve_ty(*ty, "stream.read ty")?,
+            options: translate_canonical_options(options, ctx)?,
+        },
+        W::StreamWrite { ty, options } => CanonicalOp::StreamWrite {
+            ty: resolve_ty(*ty, "stream.write ty")?,
+            options: translate_canonical_options(options, ctx)?,
+        },
+        W::StreamCancelRead { ty, async_ } => CanonicalOp::StreamCancelRead {
+            ty: resolve_ty(*ty, "stream.cancel_read ty")?,
+            async_: *async_,
+        },
+        W::StreamCancelWrite { ty, async_ } => CanonicalOp::StreamCancelWrite {
+            ty: resolve_ty(*ty, "stream.cancel_write ty")?,
+            async_: *async_,
+        },
+        W::StreamDropReadable { ty } => {
+            CanonicalOp::StreamDropReadable(resolve_ty(*ty, "stream.drop_readable ty")?)
+        }
+        W::StreamDropWritable { ty } => {
+            CanonicalOp::StreamDropWritable(resolve_ty(*ty, "stream.drop_writable ty")?)
+        }
+        W::FutureNew { ty } => CanonicalOp::FutureNew(resolve_ty(*ty, "future.new ty")?),
+        W::FutureRead { ty, options } => CanonicalOp::FutureRead {
+            ty: resolve_ty(*ty, "future.read ty")?,
+            options: translate_canonical_options(options, ctx)?,
+        },
+        W::FutureWrite { ty, options } => CanonicalOp::FutureWrite {
+            ty: resolve_ty(*ty, "future.write ty")?,
+            options: translate_canonical_options(options, ctx)?,
+        },
+        W::FutureCancelRead { ty, async_ } => CanonicalOp::FutureCancelRead {
+            ty: resolve_ty(*ty, "future.cancel_read ty")?,
+            async_: *async_,
+        },
+        W::FutureCancelWrite { ty, async_ } => CanonicalOp::FutureCancelWrite {
+            ty: resolve_ty(*ty, "future.cancel_write ty")?,
+            async_: *async_,
+        },
+        W::FutureDropReadable { ty } => {
+            CanonicalOp::FutureDropReadable(resolve_ty(*ty, "future.drop_readable ty")?)
+        }
+        W::FutureDropWritable { ty } => {
+            CanonicalOp::FutureDropWritable(resolve_ty(*ty, "future.drop_writable ty")?)
+        }
+        W::ErrorContextNew { options } => CanonicalOp::ErrorContextNew {
+            options: translate_canonical_options(options, ctx)?,
+        },
+        W::ErrorContextDebugMessage { options } => CanonicalOp::ErrorContextDebugMessage {
+            options: translate_canonical_options(options, ctx)?,
+        },
+        W::ErrorContextDrop => CanonicalOp::ErrorContextDrop,
+        W::WaitableSetNew => CanonicalOp::WaitableSetNew,
+        W::WaitableSetWait { cancellable, memory } => CanonicalOp::WaitableSetWait {
+            cancellable: *cancellable,
+            memory: *memory,
+        },
+        W::WaitableSetPoll { cancellable, memory } => CanonicalOp::WaitableSetPoll {
+            cancellable: *cancellable,
+            memory: *memory,
+        },
+        W::WaitableSetDrop => CanonicalOp::WaitableSetDrop,
+        W::WaitableJoin => CanonicalOp::WaitableJoin,
+        W::ThreadIndex => CanonicalOp::ThreadIndex,
+        W::ThreadNewIndirect {
+            func_ty_index,
+            table_index,
+        } => CanonicalOp::ThreadNewIndirect {
+            func_ty: resolve_ty(*func_ty_index, "thread.new_indirect func-ty")?,
+            table_index: *table_index,
+        },
+        W::ThreadResumeLater => CanonicalOp::ThreadResumeLater,
+        W::ThreadSuspend { cancellable } => CanonicalOp::ThreadSuspend {
+            cancellable: *cancellable,
+        },
+        W::ThreadSuspendThenResume { cancellable } => CanonicalOp::ThreadSuspendThenResume {
+            cancellable: *cancellable,
+        },
+        W::ThreadYieldThenResume { cancellable } => CanonicalOp::ThreadYieldThenResume {
+            cancellable: *cancellable,
+        },
+        W::ThreadSuspendThenPromote { cancellable } => CanonicalOp::ThreadSuspendThenPromote {
+            cancellable: *cancellable,
+        },
+        W::ThreadYieldThenPromote { cancellable } => CanonicalOp::ThreadYieldThenPromote {
+            cancellable: *cancellable,
+        },
     })
 }

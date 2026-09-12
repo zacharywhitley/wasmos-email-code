@@ -203,6 +203,9 @@ pub fn compute_reachable(c: &Component) -> LiveSets {
                         | CoreFunc::ResourceRep(ty) => {
                             queue.push(Ref::ComponentType(*ty));
                         }
+                        CoreFunc::Canonical(op) => {
+                            canonical_op_walk(&mut queue, op);
+                        }
                     }
                 }
             }
@@ -817,6 +820,124 @@ fn remap_core_func(
         CoreFunc::ResourceNew(ty) => CoreFunc::ResourceNew(look_up(ct_remap, ty)),
         CoreFunc::ResourceDrop(ty) => CoreFunc::ResourceDrop(look_up(ct_remap, ty)),
         CoreFunc::ResourceRep(ty) => CoreFunc::ResourceRep(look_up(ct_remap, ty)),
+        CoreFunc::Canonical(op) => CoreFunc::Canonical(remap_canonical_op(op, ct_remap, cf_remap)),
+    }
+}
+
+fn canonical_op_walk(queue: &mut Vec<Ref>, op: &crate::ir::CanonicalOp) {
+    use crate::ir::CanonicalOp as O;
+    let push_ty = |q: &mut Vec<Ref>, t: &ComponentTypeId| q.push(Ref::ComponentType(*t));
+    let push_val = |q: &mut Vec<Ref>, v: &ComponentValType| {
+        if let ComponentValType::Ref(id) = v {
+            q.push(Ref::ComponentType(*id));
+        }
+    };
+    match op {
+        O::ThreadSpawnRef(t)
+        | O::StreamNew(t)
+        | O::StreamDropReadable(t)
+        | O::StreamDropWritable(t)
+        | O::FutureNew(t)
+        | O::FutureDropReadable(t)
+        | O::FutureDropWritable(t) => push_ty(queue, t),
+        O::ThreadSpawnIndirect { func_ty, .. } | O::ThreadNewIndirect { func_ty, .. } => {
+            push_ty(queue, func_ty)
+        }
+        O::TaskReturn { result, options } => {
+            if let Some(v) = result {
+                push_val(queue, v);
+            }
+            queue_option_refs(queue, options);
+        }
+        O::StreamRead { ty, options }
+        | O::StreamWrite { ty, options }
+        | O::FutureRead { ty, options }
+        | O::FutureWrite { ty, options } => {
+            push_ty(queue, ty);
+            queue_option_refs(queue, options);
+        }
+        O::StreamCancelRead { ty, .. }
+        | O::StreamCancelWrite { ty, .. }
+        | O::FutureCancelRead { ty, .. }
+        | O::FutureCancelWrite { ty, .. } => push_ty(queue, ty),
+        O::ErrorContextNew { options } | O::ErrorContextDebugMessage { options } => {
+            queue_option_refs(queue, options);
+        }
+        _ => {}
+    }
+}
+
+fn remap_canonical_op(
+    op: crate::ir::CanonicalOp,
+    ct_remap: &[Option<ComponentTypeId>],
+    cf_remap: &[Option<CoreFuncId>],
+) -> crate::ir::CanonicalOp {
+    use crate::ir::CanonicalOp as O;
+    let map_ty = |t: ComponentTypeId| look_up(ct_remap, t);
+    let map_val = |mut v: ComponentValType| {
+        remap_val_type_in_place(&mut v, ct_remap);
+        v
+    };
+    match op {
+        O::ThreadSpawnRef(t) => O::ThreadSpawnRef(map_ty(t)),
+        O::ThreadSpawnIndirect { func_ty, table_index } => O::ThreadSpawnIndirect {
+            func_ty: map_ty(func_ty),
+            table_index,
+        },
+        O::TaskReturn { result, options } => O::TaskReturn {
+            result: result.map(map_val),
+            options: remap_options(options, cf_remap),
+        },
+        O::StreamNew(t) => O::StreamNew(map_ty(t)),
+        O::StreamRead { ty, options } => O::StreamRead {
+            ty: map_ty(ty),
+            options: remap_options(options, cf_remap),
+        },
+        O::StreamWrite { ty, options } => O::StreamWrite {
+            ty: map_ty(ty),
+            options: remap_options(options, cf_remap),
+        },
+        O::StreamCancelRead { ty, async_ } => O::StreamCancelRead {
+            ty: map_ty(ty),
+            async_,
+        },
+        O::StreamCancelWrite { ty, async_ } => O::StreamCancelWrite {
+            ty: map_ty(ty),
+            async_,
+        },
+        O::StreamDropReadable(t) => O::StreamDropReadable(map_ty(t)),
+        O::StreamDropWritable(t) => O::StreamDropWritable(map_ty(t)),
+        O::FutureNew(t) => O::FutureNew(map_ty(t)),
+        O::FutureRead { ty, options } => O::FutureRead {
+            ty: map_ty(ty),
+            options: remap_options(options, cf_remap),
+        },
+        O::FutureWrite { ty, options } => O::FutureWrite {
+            ty: map_ty(ty),
+            options: remap_options(options, cf_remap),
+        },
+        O::FutureCancelRead { ty, async_ } => O::FutureCancelRead {
+            ty: map_ty(ty),
+            async_,
+        },
+        O::FutureCancelWrite { ty, async_ } => O::FutureCancelWrite {
+            ty: map_ty(ty),
+            async_,
+        },
+        O::FutureDropReadable(t) => O::FutureDropReadable(map_ty(t)),
+        O::FutureDropWritable(t) => O::FutureDropWritable(map_ty(t)),
+        O::ErrorContextNew { options } => O::ErrorContextNew {
+            options: remap_options(options, cf_remap),
+        },
+        O::ErrorContextDebugMessage { options } => O::ErrorContextDebugMessage {
+            options: remap_options(options, cf_remap),
+        },
+        O::ThreadNewIndirect { func_ty, table_index } => O::ThreadNewIndirect {
+            func_ty: map_ty(func_ty),
+            table_index,
+        },
+        // No inner refs to remap:
+        other => other,
     }
 }
 
