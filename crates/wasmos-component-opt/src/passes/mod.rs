@@ -26,6 +26,7 @@ pub mod module_dedup;
 pub mod retain_exports;
 pub mod strip_custom;
 pub mod type_dedup;
+pub mod type_dedup_by_alias;
 pub mod unused_imports;
 
 pub use alias_cleanup::AliasCleanup;
@@ -36,6 +37,7 @@ pub use module_dedup::DuplicateModuleElimination;
 pub use retain_exports::RetainExports;
 pub use strip_custom::{StripCustom, StripCustomConfig};
 pub use type_dedup::TypeDeduplication;
+pub use type_dedup_by_alias::TypeDedupByAlias;
 pub use unused_imports::UnusedImportElimination;
 
 // ============================================================================
@@ -182,6 +184,7 @@ pub fn registered_passes() -> Vec<PassInfo> {
         info(&dce::DeadEntityElimination),
         info(&module_dedup::DuplicateModuleElimination),
         info(&type_dedup::TypeDeduplication),
+        info(&type_dedup_by_alias::TypeDedupByAlias),
         info(&retain_exports::RetainExports {
             keep: std::collections::HashSet::new(),
         }),
@@ -210,6 +213,7 @@ pub fn make_pass(name: &str) -> Option<Box<dyn Pass>> {
         "dce" => Some(Box::new(dce::DeadEntityElimination)),
         "module-dedup" => Some(Box::new(module_dedup::DuplicateModuleElimination)),
         "type-dedup" => Some(Box::new(type_dedup::TypeDeduplication)),
+        "type-dedup-by-alias" => Some(Box::new(type_dedup_by_alias::TypeDedupByAlias)),
         "canonical-fuse-identity" | "canonical-fuse" => {
             Some(Box::new(canonical_fuse::FuseIdentityAdapters))
         }
@@ -335,6 +339,7 @@ pub fn pipeline_for(level: OptLevel) -> Pipeline {
             p.add(dce::DeadEntityElimination);
             p.add(unused_imports::UnusedImportElimination);
             p.add(type_dedup::TypeDeduplication);
+            p.add(type_dedup_by_alias::TypeDedupByAlias);
             p.add(module_dedup::DuplicateModuleElimination);
             p.add(cross_component_dedup::CrossComponentDedup);
         }

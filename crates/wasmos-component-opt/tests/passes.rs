@@ -8,7 +8,7 @@
 use wasmos_component_opt::inspect::inspect;
 use wasmos_component_opt::passes::{
     AliasCleanup, CrossComponentDedup, DeadEntityElimination, DuplicateModuleElimination, Pass,
-    PassContext, Pipeline, UnusedImportElimination,
+    PassContext, Pipeline, TypeDedupByAlias, UnusedImportElimination,
 };
 use wasmos_component_opt::verify::verify_ir;
 use wasmos_component_opt::{encode, parse, validate_binary};
@@ -251,6 +251,67 @@ fn outer_with_matching_instance_type_and_two_nesteds() -> Vec<u8> {
     c.component_raw(None, &nested_bytes);
 
     c.finish()
+}
+
+fn component_with_two_identical_instance_types() -> Vec<u8> {
+    let mut c = ComponentBuilder::default();
+    // Emit the same wide instance type twice at the outer scope.
+    // Both entries end up structurally identical → merge candidates.
+    let mut it1 = EncInstanceType::new();
+    populate_wide_instance_type(&mut it1, 40);
+    let _ = c.type_instance(None, &it1);
+
+    let mut it2 = EncInstanceType::new();
+    populate_wide_instance_type(&mut it2, 40);
+    let _ = c.type_instance(None, &it2);
+
+    c.finish()
+}
+
+#[test]
+fn type_dedup_by_alias_merges_identical_same_scope_instance_types() {
+    let bytes = component_with_two_identical_instance_types();
+    validate_binary(&bytes).expect("input valid");
+    let before_size = bytes.len();
+
+    let mut ir = parse(&bytes).expect("parse");
+    verify_ir(&ir).expect("verify");
+    // Sanity: outer has two Instance entries.
+    let inst_count = ir
+        .component_types
+        .iter()
+        .filter(|(_, t)| matches!(t, wasmos_component_opt::ir::ComponentType::Instance(_)))
+        .count();
+    assert_eq!(inst_count, 2, "outer must start with two instance types");
+
+    let mut ctx = PassContext::default();
+    let r = TypeDedupByAlias.run(&mut ir, &mut ctx).expect("pass ran");
+    assert!(r.changed, "pass must report the merged duplicate");
+    assert_eq!(r.stats.removed_entities, 1, "one duplicate merged");
+
+    // After the pass, one instance type survives; the other is
+    // now an AliasSlot pointing at the survivor.
+    let inst_count = ir
+        .component_types
+        .iter()
+        .filter(|(_, t)| matches!(t, wasmos_component_opt::ir::ComponentType::Instance(_)))
+        .count();
+    let alias_slot_count = ir
+        .component_types
+        .iter()
+        .filter(|(_, t)| matches!(t, wasmos_component_opt::ir::ComponentType::AliasSlot(_)))
+        .count();
+    assert_eq!(inst_count, 1);
+    assert_eq!(alias_slot_count, 1);
+
+    let out = encode(&ir).expect("encode after dedup");
+    validate_binary(&out).expect("output valid");
+    assert!(
+        out.len() < before_size,
+        "output must shrink: {} -> {}",
+        before_size,
+        out.len()
+    );
 }
 
 #[test]
