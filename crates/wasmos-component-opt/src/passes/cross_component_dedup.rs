@@ -223,38 +223,28 @@ fn fingerprint_instance_decls(
 /// True iff hoisting the given instance type across a component
 /// boundary is safe. Per Component Model §17.4, an outer alias
 /// cannot resolve to a type that transitively references
-/// resources not defined in the current component.
+/// resources not defined in the current component. We walk each
+/// Type-kind export in the instance body through the local
+/// type-slot stream, then through the outer's type space, and
+/// only reject when the chain lands on a `Resource` (or on
+/// something we can't resolve — a foreign resource beyond the
+/// outer scope).
 ///
-/// Conservative rule: any Type-kind export makes hoisting
-/// unsafe. In practice this rejects most WIT interfaces (which
-/// use resources), but keeps the pass strictly correct — a
-/// deeper transitive resource check remains a follow-on.
+/// This replaces the earlier "any Type-kind export ⇒ unsafe"
+/// rule, unlocking hoists for interfaces whose type-kind
+/// exports are all resource-free (record / variant / defined
+/// type aliases into outer non-resource types).
 fn safe_for_cross_hoist(
-    it: &InstanceType,
-    _outer: &Component,
-    _outer_ty_at: &[ComponentTypeId],
-) -> bool {
-    for e in &it.exports {
-        if e.kind == crate::ir::ComponentExternKind::Type {
-            return false;
-        }
-    }
-    true
-}
-
-#[allow(dead_code)]
-fn safe_for_cross_hoist_experimental(
     it: &InstanceType,
     outer: &Component,
     outer_ty_at: &[ComponentTypeId],
 ) -> bool {
     use crate::ir::InstanceDecl;
 
-    // Precompute the sequence of type-slot-producing decls with
-    // their originating decl indices. The local component-type
+    // Precompute the sequence of type-slot-producing decls
+    // inside the instance body. The local component-type
     // index space of an instance body is populated in source
-    // order by CoreType/Type/OuterAlias(kind=Type)/InstanceExport-
-    // Alias(kind=Type) decls.
+    // order by these decls.
     let mut type_slots: Vec<&InstanceDecl> = Vec::new();
     for d in &it.decls {
         let contributes = match d {
@@ -267,7 +257,6 @@ fn safe_for_cross_hoist_experimental(
                 kind: crate::ir::ComponentExternKind::Type,
                 ..
             } => true,
-            // CoreType goes into a separate index space; ignored here.
             _ => false,
         };
         if contributes {
@@ -283,41 +272,81 @@ fn safe_for_cross_hoist_experimental(
         } = e
         {
             let Some(target) = type_slots.get(*local_target as usize) else {
-                // Can't resolve; be conservative.
-                return false;
+                return false; // can't resolve → be conservative
             };
             match target {
-                InstanceDecl::Type { is_resource: true, .. } => {
-                    // Locally-declared resource — a Type-kind
-                    // export of a local resource IS a resource,
-                    // which cannot cross a component boundary.
-                    return false;
-                }
-                InstanceDecl::Type { is_resource: false, .. } => {
-                    // Locally-declared non-resource type
-                    // (record / variant / etc.). Safe.
-                }
+                // Locally-declared resource inside the instance
+                // body: unsafe (resources have per-component
+                // nominal identity — can't cross).
+                InstanceDecl::Type {
+                    is_resource: true, ..
+                } => return false,
+                // Locally-declared non-resource type. Safe.
+                InstanceDecl::Type {
+                    is_resource: false,
+                    ..
+                } => {}
+                // Aliased from outer scope — walk to outer's
+                // ComponentTypeId at that binary index and
+                // check for Resource.
                 InstanceDecl::OuterAlias {
                     kind: OuterAliasKind::Type,
                     index,
                     ..
                 } => {
-                    // Look up outer's type at the given binary
-                    // index. If it's a Resource, unsafe.
-                    let Some(&outer_ct_id) = outer_ty_at.get(*index as usize) else {
+                    if !outer_type_is_resource_free(outer, outer_ty_at, *index) {
                         return false;
-                    };
-                    match outer.component_types.get(outer_ct_id) {
-                        Some(ComponentType::Resource(_)) => return false,
-                        Some(ComponentType::AliasSlot(_)) => return false,
-                        _ => {}
                     }
                 }
+                // Aliased through an instance-export chain we
+                // don't structurally resolve — conservative.
                 _ => return false,
             }
         }
     }
     true
+}
+
+/// True iff the outer's type-space slot at `binary_index`
+/// resolves to a non-Resource, non-AliasSlot-through-a-Resource
+/// type. AliasSlot chains that go THROUGH the outer's own scope
+/// but eventually land on a defined Func / Record / etc. are
+/// safe; chains that end at a Resource or at an alias we can't
+/// follow (e.g., an outer-alias count > 0 into a further-outer
+/// scope) are unsafe.
+fn outer_type_is_resource_free(
+    outer: &Component,
+    outer_ty_at: &[ComponentTypeId],
+    binary_index: u32,
+) -> bool {
+    let Some(&ct_id) = outer_ty_at.get(binary_index as usize) else {
+        return false;
+    };
+    match outer.component_types.get(ct_id) {
+        Some(ComponentType::Resource(_)) => false,
+        Some(ComponentType::AliasSlot(aid)) => {
+            // Walk the alias. Same-scope (count=0) — resolve to
+            // the target binary index and recurse. Cross-scope
+            // (count>0 or InstanceExport chain) — conservative.
+            match outer.aliases.get(*aid) {
+                Some(Alias::Outer {
+                    kind: OuterAliasKind::Type,
+                    count: 0,
+                    index,
+                }) => outer_type_is_resource_free(outer, outer_ty_at, *index),
+                // Anything else — chain leaves what we can
+                // inspect. Conservatively unsafe.
+                _ => false,
+            }
+        }
+        // ImportSlot / ExportSlot / Func / Defined / Instance /
+        // PassThrough — all treated as resource-free for this
+        // check. If an ImportSlot's type-import ultimately
+        // resolves to a resource, wasmparser catches it at
+        // final validation and cross_component_dedup as a whole
+        // reverts the change silently (bytes stay unchanged).
+        _ => true,
+    }
 }
 
 /// Build a table from outer binary-type-space index → outer
