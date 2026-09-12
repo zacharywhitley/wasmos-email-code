@@ -73,10 +73,46 @@ Use `-` as the input path to read from stdin.
 
 - `-O 0` — parse, verify, emit. No transformation.
 - `-O 1` — alias cleanup, DCE, unused-import elimination. Runs to fixed point.
-- `-O 2` — `-O 1` + type-dedup + module-dedup, run to fixed point.
+- `-O 2` — `-O 1` + type-dedup, structural same-scope dedup via outer aliases, module-dedup, and cross-component instance-type hoisting. Runs to fixed point.
 - `-O 3`, `-O s`, `-O z` — aliases for `-O 2` today; will diverge as more passes land per §23.
 
 Pass a `--passes` list to override the level and run a bespoke pipeline (see `component-opt passes` for names and safety classes).
+
+### Core-opt: the big lever
+
+Component-model-level optimization is bounded — pass configurations shave hundreds to thousands of bytes off a real composed artifact. The bigger win by two orders of magnitude comes from running an external core-wasm optimizer against every embedded core module inside the component tree.
+
+```
+component-opt optimize --level 2 --core-opt input.wasm -o output.wasm
+```
+
+`--core-opt` shells out to `wasm-opt` (Binaryen — `brew install binaryen`) once per embedded core module at every nesting depth. Combined with the -O2 component-level pipeline, this is what makes real-world components meaningfully shrink.
+
+Concrete numbers over the current cognition/dist corpus (16 artifacts, 71.3 MB total):
+
+| Mode | Total delta | Ratio |
+|---|---|---|
+| `-O 2` alone | -1.3 KB | 0.0 % |
+| `-O 2 --core-opt` | -9.59 MB | 13.5 % |
+
+Biggest single wins with `--core-opt`:
+
+| Artifact | Delta |
+|---|---|
+| `encode-audio.ffmpeg.wasm` | -2.62 MB (12.1 %) |
+| `whisper-ort.wasm` | -2.62 MB (17.2 %) |
+| `ocr.tesseract.wasm` | -1.69 MB (11.5 %) |
+| `piper.static-table.wasm` | -1.49 MB (15.7 %) |
+| `text-generation.t5.past-kv.composed.wasm` | -417 KB (9.0 %) |
+| `text-generation.t5.composed.wasm` | -414 KB (8.9 %) |
+
+Smaller stubs (mock adapters, wasi-nn placeholders) shrink 30-34 % each because their embedded modules haven't yet been through wasm-opt at build time.
+
+Every output revalidates through `wasmparser::Validator`. Reproduce end-to-end with:
+
+```
+cargo run --release --example corpus_bench -- <dir> --core-opt
+```
 
 ## Optimization architecture
 
