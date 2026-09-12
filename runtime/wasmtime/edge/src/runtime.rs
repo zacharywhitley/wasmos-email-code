@@ -1068,6 +1068,9 @@ fn merge_limits(
         table_elements: per_instance
             .table_elements
             .or(runtime_default.table_elements),
+        compile_deadline: per_instance
+            .compile_deadline
+            .or(runtime_default.compile_deadline),
         execution_deadline: per_instance
             .execution_deadline
             .or(runtime_default.execution_deadline),

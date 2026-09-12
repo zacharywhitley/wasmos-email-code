@@ -1,3 +1,15 @@
+# trust-verifier — `compose:dynlink` provider (wasm-component).
+#
+# Own workspace root — the top-level `wasmos-runtime` workspace's
+# `members = ["crates/*"]` glob would otherwise pick this up and the
+# native `cargo build --workspace` walk would try to compile a
+# `wasm32-wasip2`-only cdylib (linker fails looking for the wasm-
+# component export symbols `_compose:dynlink/endpoint@0.1.0` etc.).
+# The `[workspace]` block below plus the matching `exclude` entry in
+# the top-level Cargo.toml keep the two builds fully independent —
+# same isolation pattern as `crates/wasmos-audit-provider`.
+[workspace]
+
 [package]
 name = "trust-verifier"
 version = "0.4.0"

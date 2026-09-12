@@ -31,6 +31,12 @@ exclude = [
     # wit-bindgen expansion that only makes sense on wasm-guest ABIs.
     # Same isolation pattern as tests/e2e-wasm32/guest/.
     "crates/wasmos-audit-provider",
+    # `compose:dynlink` provider (wasm-component) — same wasm-only
+    # cdylib rationale as `wasmos-audit-provider`. Own
+    # `[workspace]` block plus this exclude keep the top-level
+    # native walk from trying to build a wasm32-wasip2 target on
+    # arm64/x86_64.
+    "crates/trust-verifier",
     # ADR-0029 Phase 3b — positive-path conformance fixture. Built
     # via `cargo component build -p wasmos-runtime-fixture-add
     # --release` to produce a wasm32-wasip1 cdylib; the produced
