@@ -53,6 +53,14 @@ struct ImportContext {
     core_tags: Vec<AliasId>,
     component_types: Vec<ComponentTypeId>,
     component_funcs: Vec<ComponentFuncId>,
+    /// Component-space binary index → NestedComponentId. Enables
+    /// structural decomposition of
+    /// `ComponentInstance::Instantiate` in the reader (the IR
+    /// variant targets a `NestedComponentId`, so we can only
+    /// decompose when the wasmparser `component_index` resolves
+    /// to a nested component — imported / outer-aliased
+    /// components stay as `PassThrough`).
+    components: Vec<crate::ir::NestedComponentId>,
     #[allow(dead_code)]
     exports: Vec<ExportId>,
 }
@@ -142,6 +150,7 @@ fn translate_root_payload(
             let id = c.nested_components.push(crate::ir::NestedComponent {
                 bytes: component_bytes,
             });
+            ctx.components.push(id);
             c.section_order.push(SectionItem::NestedComponent(id));
         }
 
@@ -1183,9 +1192,38 @@ fn try_decompose_component_instance(
             }
             Some(crate::ir::ComponentInstance::FromExports(items))
         }
-        // Instantiate carries a component-space index plus typed
-        // args; deferred until CBE-6's full alias-type substrate.
-        wasmparser::ComponentInstance::Instantiate { .. } => None,
+        wasmparser::ComponentInstance::Instantiate {
+            component_index,
+            args,
+        } => {
+            // Resolve the target — only nested components resolve
+            // to a NestedComponentId (the IR variant this maps to).
+            // Imported / outer-aliased components would need a
+            // separate IR variant to model cleanly; bail so the
+            // caller keeps bytes verbatim.
+            let nested_id = *ctx.components.get(*component_index as usize)?;
+            // Resolve args — only Func kind is supported today
+            // (other kinds would need Module / Type / Instance /
+            // Component IR-ID resolution we don't have wired yet).
+            let mut ir_args = Vec::with_capacity(args.len());
+            for a in args.iter() {
+                let target = match a.kind {
+                    ComponentExternalKind::Func => {
+                        let cf = *ctx.component_funcs.get(a.index as usize)?;
+                        crate::ir::ComponentInstanceItemRef::Func(cf)
+                    }
+                    _ => return None,
+                };
+                ir_args.push(crate::ir::ComponentInstanceItem {
+                    name: a.name.to_string(),
+                    target,
+                });
+            }
+            Some(crate::ir::ComponentInstance::Instantiate {
+                component: nested_id,
+                args: ir_args,
+            })
+        }
     }
 }
 
