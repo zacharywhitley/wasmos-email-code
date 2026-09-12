@@ -807,3 +807,122 @@ pub enum CanonicalOption {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Resource {}
+
+// ============================================================================
+// Binary type-space walk
+// ============================================================================
+
+/// One slot in a component's binary component-type-space, as
+/// produced by the reader's section_order.
+#[derive(Debug, Clone, Copy)]
+pub struct TypeSpaceSlot {
+    /// Binary index within the component-type index space.
+    pub binary_index: u32,
+    /// The IR entity that produced this slot, if any (some
+    /// slots may correspond to entries we don't materialize).
+    pub source: TypeSpaceSource,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum TypeSpaceSource {
+    /// A `SectionItem::ComponentType(id)` — a directly-emitted
+    /// type. `id` is the IR arena id in `component_types`.
+    ComponentType(ComponentTypeId),
+    /// A `SectionItem::Alias(id)` whose kind is `Type` — this
+    /// produces a type-space slot via
+    /// `ComponentType::AliasSlot(id)` at some other arena
+    /// position.
+    Alias(AliasId),
+    /// A `SectionItem::Import(id)` whose kind is `Type` —
+    /// produces `ComponentType::ImportSlot(id)`.
+    Import(ImportId),
+    /// A `SectionItem::Export(id)` whose kind is `Type` —
+    /// produces `ComponentType::ExportSlot(id)`.
+    Export(ExportId),
+}
+
+/// Walk the component's `section_order` and emit one
+/// `TypeSpaceSlot` for every entry that produces a
+/// component-type-space binary index — ComponentType,
+/// Type-kind Alias, Type-kind Import, or Type-kind Export.
+///
+/// This is the single source of truth for "which section items
+/// produce a type-space slot, and in what order" — passes that
+/// need to correlate IR entities with their binary indices
+/// should consume this instead of open-coding the walk. Two
+/// passes miscounted Type-kind Import/Export previously
+/// (fixes in TypeDedupByAlias + CrossComponentDedup); this
+/// helper prevents that class of bug.
+///
+/// Falls back to a bare arena walk when `section_order` is
+/// empty — matching the writer's per-arena mode for hand-built
+/// IRs.
+pub fn walk_type_space_slots(c: &Component) -> Vec<TypeSpaceSlot> {
+    let mut out: Vec<TypeSpaceSlot> = Vec::new();
+    if c.section_order.is_empty() {
+        for (id, _) in c.component_types.iter() {
+            out.push(TypeSpaceSlot {
+                binary_index: id.index(),
+                source: TypeSpaceSource::ComponentType(id),
+            });
+        }
+        return out;
+    }
+    let mut idx: u32 = 0;
+    for item in &c.section_order {
+        match *item {
+            SectionItem::ComponentType(id) => {
+                if c.component_types.get(id).is_some() {
+                    out.push(TypeSpaceSlot {
+                        binary_index: idx,
+                        source: TypeSpaceSource::ComponentType(id),
+                    });
+                    idx += 1;
+                }
+            }
+            SectionItem::Alias(id) => {
+                if let Some(a) = c.aliases.get(id) {
+                    if alias_produces_type_slot(a) {
+                        out.push(TypeSpaceSlot {
+                            binary_index: idx,
+                            source: TypeSpaceSource::Alias(id),
+                        });
+                        idx += 1;
+                    }
+                }
+            }
+            SectionItem::Import(id) => {
+                if let Some(imp) = c.imports.get(id) {
+                    if matches!(imp.type_ref, ComponentTypeRef::Type(_)) {
+                        out.push(TypeSpaceSlot {
+                            binary_index: idx,
+                            source: TypeSpaceSource::Import(id),
+                        });
+                        idx += 1;
+                    }
+                }
+            }
+            SectionItem::Export(id) => {
+                if let Some(e) = c.exports.get(id) {
+                    if e.kind == ComponentExternKind::Type {
+                        out.push(TypeSpaceSlot {
+                            binary_index: idx,
+                            source: TypeSpaceSource::Export(id),
+                        });
+                        idx += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn alias_produces_type_slot(a: &Alias) -> bool {
+    match a {
+        Alias::CoreInstanceExport { .. } => false,
+        Alias::InstanceExport { kind, .. } => matches!(kind, ComponentExternKind::Type),
+        Alias::Outer { kind, .. } => matches!(kind, OuterAliasKind::Type),
+    }
+}

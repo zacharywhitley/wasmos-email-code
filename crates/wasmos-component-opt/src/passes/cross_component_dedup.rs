@@ -152,78 +152,20 @@ impl Pass for CrossComponentDedup {
 /// time a type-space slot is produced.
 fn outer_instance_fingerprints(c: &Component) -> HashMap<String, u32> {
     let mut out = HashMap::new();
-    // No section_order → outer wasn't produced by our reader in
-    // section-order mode. Fall back to arena order for the binary
-    // type index — the per-arena writer emits types first.
-    if c.section_order.is_empty() {
-        let mut idx: u32 = 0;
-        for (id, ty) in c.component_types.iter() {
-            if let ComponentType::Instance(it) = ty {
+    // Consume the shared walk so every kind of section item
+    // that produces a type-space slot (ComponentType, Type-kind
+    // Import, Type-kind Export, and Type-kind Alias) counts.
+    for slot in crate::ir::walk_type_space_slots(c) {
+        if let crate::ir::TypeSpaceSource::ComponentType(id) = slot.source {
+            if let Some(ComponentType::Instance(it)) = c.component_types.get(id) {
                 let fp = fingerprint_instance(it);
-                out.entry(fp).or_insert(idx);
+                out.entry(fp).or_insert(slot.binary_index);
             }
-            let _ = id;
-            idx += 1;
-        }
-        return out;
-    }
-
-    let mut ty_idx: u32 = 0;
-    for item in &c.section_order {
-        match *item {
-            SectionItem::ComponentType(id) => {
-                match c.component_types.get(id) {
-                    Some(ComponentType::Instance(it)) => {
-                        let fp = fingerprint_instance(it);
-                        out.entry(fp).or_insert(ty_idx);
-                        ty_idx += 1;
-                    }
-                    Some(_) => {
-                        ty_idx += 1;
-                    }
-                    None => {}
-                }
-            }
-            SectionItem::Alias(id) => {
-                if let Some(a) = c.aliases.get(id) {
-                    if produces_type_slot(a) {
-                        ty_idx += 1;
-                    }
-                }
-            }
-            // Type-kind imports/exports also produce type-space
-            // slots. Not counting them here skews every
-            // subsequent binary index.
-            SectionItem::Import(id) => {
-                if let Some(imp) = c.imports.get(id) {
-                    if matches!(imp.type_ref, crate::ir::ComponentTypeRef::Type(_)) {
-                        ty_idx += 1;
-                    }
-                }
-            }
-            SectionItem::Export(id) => {
-                if let Some(e) = c.exports.get(id) {
-                    if e.kind == crate::ir::ComponentExternKind::Type {
-                        ty_idx += 1;
-                    }
-                }
-            }
-            _ => {}
         }
     }
     out
 }
 
-fn produces_type_slot(a: &Alias) -> bool {
-    match a {
-        Alias::CoreInstanceExport { .. } => false,
-        Alias::InstanceExport { kind, .. } => matches!(
-            kind,
-            crate::ir::ComponentExternKind::Type
-        ),
-        Alias::Outer { kind, .. } => matches!(kind, OuterAliasKind::Type),
-    }
-}
 
 /// Fingerprint one structural instance type. Uses the decl list
 /// so outer-alias raw index values (which differ across scopes)
@@ -382,70 +324,52 @@ fn safe_for_cross_hoist_experimental(
 /// ComponentTypeId. Symmetric with `outer_instance_fingerprints`
 /// but stores every type-slot (not only Instance).
 fn outer_type_slots(c: &Component) -> Vec<ComponentTypeId> {
-    let mut out = Vec::new();
-    if c.section_order.is_empty() {
-        for (id, _) in c.component_types.iter() {
-            out.push(id);
-        }
-        return out;
-    }
-    for item in &c.section_order {
-        match *item {
-            SectionItem::ComponentType(id) => {
-                out.push(id);
-            }
-            SectionItem::Alias(id) => {
-                if let Some(a) = c.aliases.get(id) {
-                    if produces_type_slot(a) {
-                        // The AliasSlot in component_types is the
-                        // corresponding entry. Find it.
-                        for (ct_id, ty) in c.component_types.iter() {
-                            if let ComponentType::AliasSlot(aid_ref) = ty {
-                                if *aid_ref == id {
-                                    out.push(ct_id);
-                                    break;
-                                }
-                            }
-                        }
-                    }
+    // Resolve each type-space slot back to the ComponentTypeId
+    // that occupies it. Aliases / Imports / Exports produce
+    // AliasSlot / ImportSlot / ExportSlot entries in
+    // c.component_types; look them up by the section item's
+    // source id. Anything we can't resolve (should be rare —
+    // an alias-produced slot whose corresponding AliasSlot was
+    // never materialized) is skipped so the returned indices
+    // stay dense.
+    let mut out: Vec<ComponentTypeId> = Vec::new();
+    for slot in crate::ir::walk_type_space_slots(c) {
+        match slot.source {
+            crate::ir::TypeSpaceSource::ComponentType(id) => out.push(id),
+            crate::ir::TypeSpaceSource::Alias(aid) => {
+                if let Some(ct_id) = find_slot_matching(c, |t| {
+                    matches!(t, ComponentType::AliasSlot(x) if *x == aid)
+                }) {
+                    out.push(ct_id);
                 }
             }
-            // Type-kind imports produce a type-space slot backed
-            // by a ComponentType::ImportSlot entry.
-            SectionItem::Import(id) => {
-                if let Some(imp) = c.imports.get(id) {
-                    if matches!(imp.type_ref, crate::ir::ComponentTypeRef::Type(_)) {
-                        for (ct_id, ty) in c.component_types.iter() {
-                            if let ComponentType::ImportSlot(iid) = ty {
-                                if *iid == id {
-                                    out.push(ct_id);
-                                    break;
-                                }
-                            }
-                        }
-                    }
+            crate::ir::TypeSpaceSource::Import(iid) => {
+                if let Some(ct_id) = find_slot_matching(c, |t| {
+                    matches!(t, ComponentType::ImportSlot(x) if *x == iid)
+                }) {
+                    out.push(ct_id);
                 }
             }
-            // Type-kind exports produce a type-space slot backed
-            // by a ComponentType::ExportSlot entry.
-            SectionItem::Export(id) => {
-                if let Some(e) = c.exports.get(id) {
-                    if e.kind == crate::ir::ComponentExternKind::Type {
-                        for (ct_id, ty) in c.component_types.iter() {
-                            if let ComponentType::ExportSlot(eid) = ty {
-                                if *eid == id {
-                                    out.push(ct_id);
-                                    break;
-                                }
-                            }
-                        }
-                    }
+            crate::ir::TypeSpaceSource::Export(eid) => {
+                if let Some(ct_id) = find_slot_matching(c, |t| {
+                    matches!(t, ComponentType::ExportSlot(x) if *x == eid)
+                }) {
+                    out.push(ct_id);
                 }
             }
-            _ => {}
         }
     }
     out
+}
+
+fn find_slot_matching(
+    c: &Component,
+    mut pred: impl FnMut(&ComponentType) -> bool,
+) -> Option<ComponentTypeId> {
+    c.component_types
+        .iter()
+        .find(|(_, t)| pred(t))
+        .map(|(id, _)| id)
 }
 
 /// Find every inner instance type whose fingerprint matches one of

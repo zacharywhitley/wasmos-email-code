@@ -52,52 +52,25 @@ impl Pass for TypeDedupByAlias {
             return Ok(PassResult::unchanged());
         }
 
-        // First pass: walk section_order in order, tracking the
-        // binary type-space slot each ComponentType / AliasSlot
-        // section entry produces. Along the way, compute a
-        // fingerprint per structurally-dedup-eligible entry and
-        // record the survivor's binary index for each fingerprint.
+        // First pass: build the ComponentTypeId → binary index
+        // map by consuming the ir helper. Doing it here rather
+        // than open-coding the section_order walk keeps the
+        // Type-kind-import/export-counting rule in one place —
+        // that rule got miscounted historically in this pass +
+        // CrossComponentDedup (see `walk_type_space_slots`
+        // docs).
         //
         // Order matters: the survivor MUST come before the
         // duplicate in binary order so `alias outer 0 <idx>` is
         // resolvable at the duplicate's emission point.
         let mut ty_binary_idx: Vec<Option<u32>> =
             vec![None; c.component_types.len()];
-        let mut running_ty_idx: u32 = 0;
-        for item in &c.section_order {
-            match *item {
-                SectionItem::ComponentType(id) => {
-                    let idx = id.index() as usize;
-                    if idx < ty_binary_idx.len() && c.component_types.get(id).is_some() {
-                        ty_binary_idx[idx] = Some(running_ty_idx);
-                        running_ty_idx += 1;
-                    }
+        for slot in crate::ir::walk_type_space_slots(c) {
+            if let crate::ir::TypeSpaceSource::ComponentType(id) = slot.source {
+                let idx = id.index() as usize;
+                if idx < ty_binary_idx.len() {
+                    ty_binary_idx[idx] = Some(slot.binary_index);
                 }
-                SectionItem::Alias(id) => {
-                    if let Some(a) = c.aliases.get(id) {
-                        if produces_type_slot(a) {
-                            running_ty_idx += 1;
-                        }
-                    }
-                }
-                // Type-kind imports and exports each produce a
-                // new binary type-space slot. Not counting them
-                // here would skew every subsequent binary index.
-                SectionItem::Import(id) => {
-                    if let Some(imp) = c.imports.get(id) {
-                        if matches!(imp.type_ref, crate::ir::ComponentTypeRef::Type(_)) {
-                            running_ty_idx += 1;
-                        }
-                    }
-                }
-                SectionItem::Export(id) => {
-                    if let Some(e) = c.exports.get(id) {
-                        if e.kind == crate::ir::ComponentExternKind::Type {
-                            running_ty_idx += 1;
-                        }
-                    }
-                }
-                _ => {}
             }
         }
 
@@ -178,17 +151,6 @@ impl Pass for TypeDedupByAlias {
                  outer-alias-count-0 slots"
             )],
         }))
-    }
-}
-
-fn produces_type_slot(a: &Alias) -> bool {
-    match a {
-        Alias::CoreInstanceExport { .. } => false,
-        Alias::InstanceExport { kind, .. } => matches!(
-            kind,
-            crate::ir::ComponentExternKind::Type
-        ),
-        Alias::Outer { kind, .. } => matches!(kind, OuterAliasKind::Type),
     }
 }
 
